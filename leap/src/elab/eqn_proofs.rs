@@ -213,6 +213,13 @@ impl<C: Core> Elab<C> {
         realizes
     }
 
+    /// A realization replayed on the command branch remains a direct
+    /// constant of that branch after the command's local set is cleared.
+    pub(in crate::elab) fn is_direct_realization(&self, n: Name) -> bool {
+        self.branch_realized.contains(&n) || (self.realized_consts.contains(&n)
+            && !self.async_realized.contains(&n) && !self.dropped_realized.contains(&n))
+    }
+
     /// Lean's `Environment.contains n` (`skipRealize := true`): `n` is a constant of this branch, not one an earlier
     /// declaration's asynchronous proof realized only there (the command's frontend linters see those).
     pub(in crate::elab) fn contains_on_branch(&self, n: Name) -> bool {

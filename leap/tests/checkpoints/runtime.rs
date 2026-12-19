@@ -1207,13 +1207,53 @@ elab "realize_helper" : tactic => do
     addDecl <| .thmDecl { name := `replayOwner.test, levelParams := [], type := mkConst ``True, value := mkConst ``True.intro }
   checkReplay #[7, 0, 1]
 
+initialize replayInputs : IO.Ref (Option (Environment × Environment × Environment)) ← IO.mkRef none
+
 elab "replay_helper" : tactic => do
   let before ← getEnv
-  let after ← withoutModifyingEnv do
+  let (after, both) ← withoutModifyingEnv do
     addDecl <| .thmDecl { name := `replayOwner.direct, levelParams := [], type := mkConst ``True, value := mkConst ``True.intro }
-    getEnv
+    let after ← getEnv
+    addDecl <| .thmDecl { name := `replayOwner.other, levelParams := [], type := mkConst ``True, value := mkConst ``True.intro }
+    return (after, ← getEnv)
+  replayInputs.set (some (before, after, both))
   setEnv (← before.replayConsts before after (skipExisting := true))
   checkReplay #[7, 0, 1, 3, 3]
+
+def checkReplayInputs : CoreM Unit := do
+  let dest := (← getEnv).setExporting false
+  let some (before, after, both) ← replayInputs.get | throwError "missing replay inputs"
+  let first := `replayOwner.direct
+  let second := `replayOwner.other
+  unless !before.contains first && after.contains first && !after.contains second && both.contains second do
+    throwError "saved environments lost their local declarations"
+  let direct ← both.getLocalConstantInfos (skipTheoremSubDecls := true)
+  let names := (direct.map (·.name)).filter fun n => n == first || n == second
+  unless names == #[first, second] && (Kernel.check both {} (mkConst second)).isOk do
+    throwError "saved declarations missing from enumeration or kernel query"
+  let merged ← dest.replayConsts before both
+  unless merged.containsOnBranch first && merged.containsOnBranch second && (merged.find? second).isSome do
+    throwError "replay did not add direct async declarations"
+  unless (merged.constants.find? first).isSome && (merged.constants.find? second).isNone &&
+      !(Kernel.check merged {} (mkConst second)).isOk && replayLog.getState merged == #[7, 0, 1, 3, 3] do
+    throwError "failed replay changed the checked environment"
+  let stillRejected ← merged.replayConsts before before
+  let subset ← stillRejected.replayConsts before after (skipExisting := true)
+  unless subset.contains second && (subset.constants.find? second).isNone &&
+      !(Kernel.check subset {} (mkConst second)).isOk do
+    throwError "a later replay exposed an unchecked declaration"
+  let later := `replayOwner.later
+  let extended ← withoutModifyingEnv do
+    setEnv both.unlockAsync
+    addDecl <| .thmDecl { name := later, levelParams := [], type := mkConst ``True, value := mkConst ``True.intro }
+    getEnv
+  let next ← both.replayConsts both extended (skipExisting := true)
+  unless extended.contains later && (next.constants.find? later).isSome && next.contains second do
+    throwError "a saved environment lost a new declaration"
+  let retried ← merged.replayConsts before both (skipExisting := true)
+  unless (retried.constants.find? second).isSome && (Kernel.check retried {} (mkConst second)).isOk &&
+      replayLog.getState retried == #[7, 0, 1, 3, 3, 3, 3] do
+    throwError "replay did not extend the checked environment"
 
 initialize proofEntries : EnvExtension (Array Nat) ←
   registerEnvExtension (pure #[]) (asyncMode := .sync)
@@ -1289,12 +1329,22 @@ def replayLater := true
 theorem realizeWithExtension : True := by realize_helper; trivial
 run_meta checkReplay #[7, 0, 1]
 theorem replayWithoutEdits : True := by replay_helper; trivial
+theorem readReplay : True := by
+  run_tac do
+    let env := (← getEnv).setExporting false
+    let n := `replayOwner.direct
+    unless (env.constants.find? n).isSome && (Kernel.check env {} (mkConst n)).isOk &&
+        (← env.getLocalConstantInfos).any (·.name == n) do
+      throwError "the checked proof branch is missing a helper"
+    if env.containsOnBranch n || env.contains n then throwError "a nested helper became a direct declaration"
+  trivial
 run_meta do
   checkReplay #[7, 0, 1, 3, 3]
   let env ← getEnv
   unless (env.constants.find? `replayOwner.direct).isSome do throwError "missing checked helper"
   if (env.find? `replayOwner.direct).isSome || env.contains `replayOwner.direct then
     throwError "helper outside the proof prefix is visible"
+  checkReplayInputs
 
 run_meta modifyEnv fun e => proofEntries.modifyState e (·.push 1)
 theorem firstWrite : True := by
@@ -2463,6 +2513,17 @@ theorem readEquation : (by
   run_tac checkLookup
   trivial
 run_meta checkLookup
+
+run_meta do
+  let some _ ← Meta.getEqnsFor? `subject | failure
+
+theorem adoptedEquation : True := by
+  run_tac do
+    let env ← getEnv
+    let n := `subject.eq_1
+    unless env.containsOnBranch n && env.contains n && (env.find? n).isSome do
+      throwError "main-branch realization lost after command reset"
+  trivial
 
 meta def checkSplit (splitter : Name) (direct reserved : Bool) : MetaM Unit := do
   let env ← getEnv

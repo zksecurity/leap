@@ -234,6 +234,18 @@ impl ChildRows<'_> {
         })
     }
 
+    /// Materializing a branch reads the section once and shares the
+    /// decoding memo across all its declarations.
+    pub(crate) fn declarations<const CHECKED: bool>(&self, st: &Store) -> Result<Vec<(Const, Exported)>, String> {
+        let bytes = self.proof.bytes(self.children.range)?;
+        let section = ConstSection::parse(&bytes)?;
+        let mut memo = Default::default();
+        Ok(self.children.entries.iter().enumerate().map(|(i, entry)| {
+            let at = if CHECKED { entry.checked_row } else { i };
+            (section.decode_const(at, None, &mut SharedStoreSink { st }, &mut memo), entry.export)
+        }).collect())
+    }
+
     pub(crate) fn read(&self, st: &Store, i: usize) -> Result<(Const, Exported), String> {
         let bytes = self.proof.bytes(self.children.range)?;
         let section = ConstSection::parse(&bytes)?;

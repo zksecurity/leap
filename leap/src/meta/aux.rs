@@ -82,6 +82,22 @@ impl ProofBranches {
         owner.child(st, n, false).expect("published proof declarations")
     }
 
+    /// The checked kernel includes every child, including declarations
+    /// outside the owner's prefix. Only an explicit kernel read needs
+    /// to join these branches on a miss in the module index.
+    pub(crate) fn kernel_child(
+        &self, env: &crate::env::Env, st: &Store, n: Name, visible: impl Fn(Name) -> bool,
+    ) -> Option<&Const> {
+        for branch in &self.0 {
+            if visible(branch.name) && branch.installed(env)
+                && let Some(entry) = branch.child(st, n, false).expect("published proof declarations")
+            {
+                return Some(&entry.constant);
+            }
+        }
+        None
+    }
+
     pub(crate) fn may_realize(&self, hash: u64) -> bool {
         self.0.iter().any(|branch| branch.value.may_realize(hash))
     }

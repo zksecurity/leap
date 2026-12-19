@@ -2712,11 +2712,16 @@ private def emptyAsyncConsts : AsyncConsts := default
 /-- `aconsts`, a collection of constants of `Environment.asyncConstsMap` at one level, with the current module's constants
 `entries` it lacks, in their order: each with the constants added on the elaboration branch of its own it has (a theorem
 `elabAsync` elaborates), in the branch's order and itself among them, or with none. -/
-private def addAsyncConsts (aconsts : AsyncConsts) (entries : Array (ConstantInfo × Array ConstantInfo)) : AsyncConsts :=
+private def addAsyncConsts (aconsts : AsyncConsts)
+    (entries : Array (ConstantInfo × (Array ConstantInfo ⊕ AsyncConsts))) : AsyncConsts :=
   entries.foldl (init := aconsts) fun aconsts (info, branch) =>
     if (aconsts.find? info.name).isSome then aconsts
-    else aconsts.add <| asyncConst info <| branch.foldl (init := default) fun nested c =>
-      if (nested.find? c.name).isSome then nested else nested.add (asyncConst c default)
+    else
+      let nested := match branch with
+        | .inr pending => pending
+        | .inl decls => decls.foldl (init := default) fun nested c =>
+          if (nested.find? c.name).isSome then nested else nested.add (asyncConst c default)
+      aconsts.add (asyncConst info nested)
 where
   asyncConst (info : ConstantInfo) (nested : AsyncConsts) : AsyncConst :=
     { constInfo := .ofConstantInfo info, exts? := none, aconstsImpl := .pure <| .mk nested }

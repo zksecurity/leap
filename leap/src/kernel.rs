@@ -1786,6 +1786,9 @@ impl crate::meta::Meta {
     pub fn check_with_kernel(&mut self, e: Expr) -> crate::meta::R<Expr> {
         let (_, staged) = self.kernel_query_with_aux(&[e], Op::Check)?;
         let mut axioms = self.kernel.as_mut().expect("completed kernel query").checked_axioms(&mut self.st, &self.env);
+        // Inference reads the same checked branch as the query. A
+        // helper outside the theorem prefix has no elaborator binding.
+        axioms.extend(self.checked_proof_children().filter(|c| self.env.index_of(c.name).is_none()).cloned());
         axioms.extend(staged.into_iter().filter(|c| matches!(c.kind, Kind::Axiom)
             && matches!(self.aux.check(c.name), crate::meta::aux::Check::Staged(_))));
         self.infer_checked(e, &axioms)

@@ -1022,8 +1022,8 @@ type ExtraConsts = im::HashMap<u32, std::rc::Rc<ExtraConst>, rustc_hash::FxBuild
 
 struct Constants {
     bindings: Bindings,
-    /// Module names selected before this map left its original runtime.
-    saved: Option<std::rc::Rc<FxHashSet<Name>>>,
+    /// Module selection and temporary declarations retained across runtimes and replays.
+    saved: Option<std::rc::Rc<transfer::Selection>>,
     epoch_scope: usize,
     /// Unchecked `ConstantInfo`s inserted directly into this `SMap` (`SMap.insert` / `Kernel.Environment.add`,
     /// e.g. `lakeAdd` loading a cached `lakefile.olean`), kept lazily without materializing `map₁`.
@@ -1077,7 +1077,7 @@ fn constants_object(exts: &Exts, epoch_scope: usize, bindings: &Bindings) -> Obj
 }
 
 fn constants_object_with_extra(
-    exts: &Exts, epoch_scope: usize, bindings: &Bindings, extra: Option<ExtraConsts>, saved: Option<std::rc::Rc<FxHashSet<Name>>>,
+    exts: &Exts, epoch_scope: usize, bindings: &Bindings, extra: Option<ExtraConsts>, saved: Option<std::rc::Rc<transfer::Selection>>,
 ) -> Obj {
     let scope = epoch_scope >> 32;
     let constants = Constants {
@@ -3608,7 +3608,7 @@ pub(super) fn hidden<C: Core>(rt: &Rt<H<C>>, env: Env<'_>, n: Name) -> bool {
 
 #[inline]
 fn hidden_constant<C: Core>(rt: &Rt<H<C>>, consts: Ref<'_>, n: Name) -> bool {
-    rt.host.exts.hidden_at(consts, n) || transfer::excluded(rt, consts, n)
+    (rt.host.exts.hidden_at(consts, n) || transfer::excluded(rt, consts, n)) && constants_ref(consts).local_forms(n).is_none()
 }
 
 #[inline]
@@ -3632,13 +3632,30 @@ fn through_proof<C: Core>(e: &mut crate::elab::Elab<C>, owner: Name, n: Name, ex
         && e.nested_proof_name(owner, n, exporting)
 }
 
+/// The pending branches visible from a constants map. A view frozen
+/// before a theorem's header must not join its proof.
+fn open_proofs<C: Core>(rt: &Rt<H<C>>, consts: Ref<'_>) -> Vec<(Name, crate::env::proof::ProofValue)> {
+    let elab = rt.host.elab_ref();
+    let m = &elab.m;
+    let env = m.env();
+    env.proof_branches.names().filter_map(|owner| {
+        if m.is_hidden(owner) || hidden_constant(rt, consts, owner)
+            || realize::scope_of(constants_data(consts)) == 0 && elab.hidden_by_realization(owner)
+        {
+            return None;
+        }
+        let proof = env.proof_at(env.index_of(owner)?)?;
+        Some((owner, proof.clone()))
+    }).collect()
+}
+
 /// Installing a checked branch in the kernel does not add direct
 /// bindings to the caller's AsyncConsts. Realizations have their own
 /// lookup through `allRealizations` (`missing_realization`).
 fn shadowed_proof<C: Core>(e: &mut crate::elab::Elab<C>, n: Name, exporting: bool) -> bool {
     let owner = pending_owner(e, n).or_else(|| {
         let owner = e.proof_branches.owner(n)?;
-        (!e.async_realized.contains(&n) && !e.branch_realized.contains(&n)).then_some(owner)
+        (!e.async_realized.contains(&n) && !e.is_direct_realization(n)).then_some(owner)
     });
     owner.is_some_and(|owner| !through_proof(e, owner, n, exporting))
 }
@@ -4605,6 +4622,9 @@ fn retained_form<'a, C: Core>(rt: &'a Rt<H<C>>, consts: Ref<'a>, n: Name, public
     if let Some(ci) = map.extra.as_ref().and_then(|e| e.get(&n.0)) {
         return Some(ci.0.as_ref().map(|o| o.borrow()));
     }
+    if let Some(forms) = map.local_forms(n) {
+        return Some(forms[public as usize].as_ref().map(State::ref_handle));
+    }
     let exts = &rt.host.exts;
     let same = map.bindings.ptr_eq(&exts.added_at);
     let seen = realize::epoch(map.epoch_scope);
@@ -4633,6 +4653,7 @@ fn kernel_only_binding<C: Core>(rt: &Rt<H<C>>, consts: Ref<'_>, n: Name) -> bool
         return false;
     }
     let map = constants_ref(consts);
+    if map.local_forms(n).is_some() { return false; }
     let binding = map.bindings.get(&n.0).or_else(|| rt.host.exts.added_at.get(&n.0));
     binding.and_then(|b| b.seen_by(&rt.host.exts.epochs, realize::epoch(map.epoch_scope)))
         .and_then(|b| b.installation).is_some_and(|i| m.is_kernel_only(i as usize))
@@ -4832,7 +4853,7 @@ fn environment_entry_miss<C: Core>(
     // Keep the selected installation with the signature in a frozen view.
     // Val never joins a proof, even if an earlier Info lookup already did.
     let id = env.scope();
-    let key = (id != 0 && rt.host.exts.realizations.active() != id).then(|| (id, env.epoch(), public, n.0));
+    let key = (id != 0 && rt.host.exts.realizations.active() != id && constants_ref(consts).saved.is_none()).then(|| (id, env.epoch(), public, n.0));
     let found = match key.and_then(|k| rt.host.exts.realizations.lookup(k)) {
         Some(kept) => kept,
         None => {
@@ -5014,18 +5035,34 @@ fn module_constant_map_in<'a, C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'a>) -> R<
         let name = Name(n);
         (binding.module == module && indexed.insert(name)).then_some(name)
     }));
+    names.extend(constants.local().iter().filter_map(|&(n, _)| indexed.insert(n).then_some(n)));
     if let Some(extra) = &constants.extra {
         names.extend(extra.keys().filter_map(|&n| {
             let name = Name(n);
             indexed.insert(name).then_some(name)
         }));
     }
+    // Reading the kernel map joins every visible branch. Its keys also
+    // include children whose names do not extend their theorem's name.
+    let mut pending = Vec::new();
+    for (_, proof) in open_proofs(rt, consts) {
+        if let Some(rows) = proof.children().map_err(lean_rt::interp::Trap)? {
+            for (c, _) in rows.declarations::<true>(rt.elab().m.st_ref()).map_err(lean_rt::interp::Trap)? {
+                if indexed.insert(c.name) { pending.push(c); }
+            }
+        }
+    }
     let find = |rt: &Rt<H<C>>, n: &str| rt.find_str(n).unwrap_or_else(|| panic!("{n}"));
     let (beq, hashable) = (lean_rt::calls::name_inst_beq(rt)?, lean_rt::calls::inst_hashable_name(rt)?);
     let insert = find(rt, "Lean.PersistentHashMap.insert._redArg");
     let mut map = lean_rt::calls::phm_empty(rt, Erased, Erased, beq.borrow(), hashable.borrow())?.erase();
-    for n in names {
-        let Some(ci) = constant_at(rt, consts, n) else { continue };
+    for (n, child) in names.into_iter().map(|n| (n, None)).chain(pending.iter().map(|c| (c.name, Some(c)))) {
+        let ci = if let Some(c) = child {
+            State::from(encode_constant_info(&mut rt.host, c))
+        } else {
+            let Some(ci) = constant_at(rt, consts, n) else { continue };
+            ci
+        };
         let key = super::syntax::lean_name_owned(&mut rt.host, n).erase();
         map = helper_obj(rt, insert, [beq.clone(), hashable.clone(), map, key, ci.into_obj()])?;
     }
@@ -6063,10 +6100,18 @@ fn constants_find_active<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, key: Ref<'
 
 fn constant_at<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, n: Name) -> Option<State> {
     if let Some(ci) = retired_constant(rt, consts, n, false) { return ci; }
-    if hidden_constant(rt, consts, n) {
-        return None;
+    if !hidden_constant(rt, consts, n) && let Some(ci) = constant_info_in::<C, true>(&mut rt.host, n) {
+        return Some(ci);
     }
-    constant_info_in::<C, true>(&mut rt.host, n)
+    let elab = rt.host.elab_ref();
+    let m = &elab.m;
+    let env = m.env();
+    if env.proof_branches.is_empty() || env.index_of(n).is_some() { return None; }
+    let child = env.proof_branches.kernel_child(env, m.st_ref(), n, |owner| {
+        !m.is_hidden(owner) && !hidden_constant(rt, consts, owner)
+            && (realize::scope_of(constants_data(consts)) != 0 || !elab.hidden_by_realization(owner))
+    })?.clone();
+    Some(State::from(encode_constant_info(&mut rt.host, &child)))
 }
 // `SMap.find? (m) (k)` and `SMap.find?' (m) (k)`, each specialization, on the engine's constant map.
 fn smap_find<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
@@ -6211,8 +6256,9 @@ fn contains_in<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) -> R<u64
     let e = rt.host.elab_ref();
     // A realization adopted on this branch is a direct binding, even
     // when it was first made inside a different proof.
-    if !e.branch_realized.contains(&n)
-        && (pending_owner(e, n).is_some() || e.proof_branches.owner(n).is_some())
+    if (pending_owner(e, n).is_some() || e.proof_branches.owner(n).is_some())
+        && !e.is_direct_realization(n)
+        && retained_form(rt, env.constants(), n, env.exporting()).is_none()
     {
         return Ok(0);
     }
@@ -7304,7 +7350,15 @@ fn with_kernel_environment<C: Core, T>(
 ) -> R<T> {
     if !env.engine() { return query(rt); }
     realize::with_environment(rt, env, |rt| {
-        let view = hidden_constants(rt, env.epoch());
+        let mut view = hidden_constants(rt, env.epoch());
+        if constants_ref(env.constants()).saved.is_some() {
+            let e = rt.elab();
+            for n in e.m.module_constants(e.module, true) {
+                if transfer::excluded(rt, env.constants(), n) {
+                    std::sync::Arc::make_mut(&mut view).insert(n, None);
+                }
+            }
+        }
         let outer = rt.elab().m.replace_branch_view(view);
         let result = query(rt);
         super::leave_caller(rt, outer);
@@ -7318,15 +7372,36 @@ fn run_kernel_query<C: Core>(
     rt: &mut Rt<H<C>>, env: Env<'_>, lctx: Ref<'_, lean::LocalContext>,
     query: impl FnOnce(&mut Rt<H<C>>) -> R<Result<Obj, KernelRefusal>>,
 ) -> R<Obj> {
+    // The checked task can have rejected a replay whose asynchronous
+    // constants remain visible to the elaborator.
+    let original = env;
+    let checked;
+    let env = if env.full() && env.engine() {
+        checked = lean_rt::calls::task_get(rt, Erased, env.get().field(2).to_owned())?;
+        Env::of(checked.borrow())?
+    } else { env };
     let saved = rt.elab().m.lctx();
     let result = with_kernel_environment(rt, env, |rt| {
-        drop(rt.elab().m.take_kernel_report());
-        let ctx = super::state::to_ctx_typed(rt, lctx)?;
-        rt.elab().m.set_lctx(ctx);
-        match query(rt)? {
-            Ok(value) => Ok(Obj::ctor(1, [value], 0)),
-            Err(e) => kernel_refusal(rt, env, lctx, e),
-        }
+        let start = rt.elab().m.aux_len();
+        let result = (|| {
+            if env.engine() {
+                for (_, forms) in constants_ref(env.constants()).local() {
+                    let info = forms[0].as_ref().expect("private constant").ref_handle();
+                    let c = super::stock::constant(&mut rt.host, info.downcast().map_err(lean_rt::interp::Trap)?)
+                        .map_err(lean_rt::interp::Trap)?;
+                    rt.elab().m.add_aux(c, Exported::AsIs);
+                }
+            }
+            drop(rt.elab().m.take_kernel_report());
+            let ctx = super::state::to_ctx_typed(rt, lctx)?;
+            rt.elab().m.set_lctx(ctx);
+            match query(rt)? {
+                Ok(value) => Ok(Obj::ctor(1, [value], 0)),
+                Err(e) => kernel_refusal(rt, original, lctx, e),
+            }
+        })();
+        rt.elab().m.truncate_aux(start);
+        result
     });
     rt.elab().m.set_lctx(saved);
     result
@@ -7370,9 +7445,61 @@ fn kernel_check_in<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, lctx: Ref<'_, lean:
     })
 }
 
-// `replayConsts (dest oldEnv newEnv) (skipExisting) (world) : BaseIO Environment` (a `BaseIO` result, so not an
-// `EST.Out`): `dest` at a new constants epoch that sees what `newEnv` sees and `oldEnv` does not, as Aesop's proof
-// extraction carries the constants a rule application added (a realization among them) to the final environment.
+/// A transported environment has the receiver's epoch. Its source
+/// bindings, including declarations kept only by the snapshot, determine
+/// what was added between the two environments.
+fn replay_names<C: Core>(rt: &mut Rt<H<C>>, old: Env<'_>, new: Env<'_>) -> Vec<Name> {
+    let exts = &rt.host.exts;
+    let map = constants_ref(new.constants());
+    if map.saved.is_some() || constants_ref(old.constants()).saved.is_some() {
+        let seen: FxHashSet<_> = async_consts::async_entries(rt, old.constants(), false).into_iter().map(|(n, _)| n).collect();
+        return async_consts::async_entries(rt, new.constants(), false).into_iter()
+            .filter_map(|(n, _)| (!seen.contains(&n)).then_some(n)).collect();
+    }
+    if exts.sees_epoch(old.epoch(), new.epoch()) {
+        return Vec::new();
+    }
+    let mut names: Vec<_> = map.bindings.iter()
+        .filter(|&(&n, _)| hidden_constant(rt, old.constants(), Name(n)))
+        .filter_map(|(&n, b)| b.seen_by(&exts.epochs, new.epoch()).map(|b| (b.epoch, b.installation, Name(n)))).collect();
+    names.sort_unstable();
+    names.into_iter().map(|(_, _, n)| n).collect()
+}
+
+fn unsafe_replay(info: Ref<'_>) -> bool {
+    use lean::ConstantInfoView as V;
+    match info.downcast::<lean::ConstantInfo>().expect("a replayed ConstantInfo").view() {
+        V::AxiomInfo(c) => c.val().is_unsafe(),
+        V::DefnInfo(c) => c.val().safety() == 0,
+        V::ThmInfo(_) | V::QuotInfo(_) => false,
+        V::OpaqueInfo(c) => c.val().is_unsafe(),
+        V::InductInfo(c) => c.val().is_unsafe(),
+        V::CtorInfo(c) => c.val().is_unsafe(),
+        V::RecInfo(c) => c.val().is_unsafe(),
+    }
+}
+
+/// Add replayed bindings to a single constants map. The checked map
+/// and the direct declarations can have different baselines and can
+/// skip different names.
+fn replay_constant_map<C: Core>(
+    rt: &Rt<H<C>>, env: Env<'_>, epoch: usize, held: Vec<(Name, [Option<State>; 2])>,
+) -> Obj {
+    if held.is_empty() && env.epoch() == epoch { return env.constants().to_owned(); }
+    let map = constants_ref(env.constants());
+    let bindings = if env.epoch() == epoch { &map.bindings } else { &rt.host.exts.added_at.map };
+    let mut saved = map.saved.clone();
+    if !held.is_empty() {
+        let selection = std::rc::Rc::make_mut(saved.get_or_insert_with(Default::default));
+        for (name, forms) in held {
+            if map.local_forms(name).is_none() { selection.insert(name, forms); }
+        }
+    }
+    constants_object_with_extra(&rt.host.exts, realize::with_epoch_data(env, epoch), bindings, map.extra.clone(), saved)
+}
+
+// `replayConsts` adds direct bindings to the caller's AsyncConsts even
+// when a duplicate in the checked kernel causes the entire check to fail.
 lean_rt::prim! {
     fn replay_consts[C: Core](rt: H<C>, dest: Obj, old_env: Obj, new_env: Obj, skip_existing: u8, _w: Erased) -> Obj {
         let checked_env = Env::of(dest.borrow())?;
@@ -7380,51 +7507,71 @@ lean_rt::prim! {
         if !checked_env.engine() || !old.engine() || !new.engine() {
             return rt.fallback_fn((dest, old_env, new_env, skip_existing, _w));
         }
-        let exts = &rt.host.exts;
-        let (dest_epoch, old_epoch, new_epoch) = (checked_env.epoch(), old.epoch(), new.epoch());
-        let visible = exts.sees_epoch(dest_epoch, new_epoch);
-        let mut names = if exts.sees_epoch(old_epoch, new_epoch) {
-            Vec::new()
-        } else {
-            let bindings = &constants_ref(new.constants()).bindings;
-            let mut names: Vec<_> = bindings.iter()
-                .filter(|&(&n, _)| exts.hidden_at(old.constants(), Name(n)))
-                .filter_map(|(&n, b)| b.seen_by(&exts.epochs, new_epoch).map(|b| (b.epoch, b.installation, Name(n)))).collect();
-            names.sort_unstable();
-            names.into_iter().map(|(_, _, n)| n).collect()
-        };
+        let names = replay_names(rt, old, new);
         // The replay functions run before the kernel checks membership,
         // even if the destination already contains the declarations.
         let before = checked_exts_version(rt, old.get())?;
         let after = checked_exts_version(rt, new.get())?;
         let replay = Replay::capture(rt, before, after, &names)?;
         let checked = replay.replay(rt, dest.borrow())?;
-        // An existing name adds no async binding. Without skipExisting,
-        // rechecking a safe declaration of that name fails: replayKernel
-        // then returns the destination's original checked environment.
+        let kernel = lean_rt::calls::task_get(rt, Erased, dest.borrow().field(2).to_owned())?;
+        let kernel = Env::of(kernel.borrow())?;
+        let skip = skip_existing & 1 != 0;
         let mut rejected = false;
-        names.retain(|&n| {
-            if !visible && hidden_constant(rt, checked_env.constants(), n) { return true; }
-            if skip_existing & 1 == 0 && rt.host.elab_ref().m.find_kernel(n).is_some_and(|c| !c.unsafe_) {
+        let mut additions = Vec::new();
+        let mut retained = Vec::new();
+        let mut checked_retained = Vec::new();
+        let mut separate = !kernel.constants().same(checked_env.constants());
+        for n in names {
+            let private = retired_constant(rt, new.constants(), n, false);
+            let existing = (!skip || private.is_some()) && constant_at(rt, kernel.constants(), n).is_some();
+            if !skip && existing && constant_at(rt, new.constants(), n).is_some_and(|ci| !unsafe_replay(ci.ref_handle())) {
                 rejected = true;
             }
-            false
-        });
-        if names.is_empty() {
-            return Ok(if rejected { dest } else { with_checked_states(dest, &checked, rt.tasks.owner_id()) });
+            if let Some(private) = private {
+                let public = retired_constant(rt, new.constants(), n, true).flatten();
+                let forms = [private, public];
+                // A proof helper may already be checked without being
+                // a direct declaration. skipExisting applies separately
+                // to the direct map and the kernel.
+                if skip && existing { separate = true; }
+                else { checked_retained.push((n, forms.clone())); }
+                let e = rt.host.elab_ref();
+                let nested = (pending_owner(e, n).is_some() || e.proof_branches.owner(n).is_some())
+                    && !e.is_direct_realization(n);
+                if !skip || nested || async_consts::async_constant(rt, checked_env.constants(), n, false).is_none() {
+                    retained.push((n, forms));
+                }
+            } else if hidden_constant(rt, checked_env.constants(), n) {
+                additions.push(n);
+            }
         }
         let module = rt.elab().module;
-        let installations = installed(rt, names.iter().copied());
-        let epoch = rt.host.exts.enter_constants_epoch(module, dest_epoch, &installations);
+        let epoch = if additions.is_empty() { checked_env.epoch() } else {
+            let installations = installed(rt, additions.iter().copied());
+            rt.host.exts.enter_constants_epoch(module, checked_env.epoch(), &installations)
+        };
+        let consts = replay_constant_map(rt, checked_env, epoch, retained);
+        let mut merged = if consts.borrow().same(checked_env.constants()) {
+            dest.borrow().copy_ctor()
+        } else {
+            with_env_constants(&mut rt.host.exts, rt.tasks.owner_id(), dest.borrow(), consts)
+        };
         if rejected {
-            let mut merged = with_epoch(rt, checked_env, epoch);
             merged.set(2, dest.borrow().field(2).to_owned());
             return Ok(merged);
         }
+        let checked_consts = if separate {
+            let next = if additions.is_empty() { kernel.epoch() } else { epoch };
+            replay_constant_map(rt, kernel, next, checked_retained)
+        } else { merged.borrow().field(0).field(0).field(0).to_owned() };
+        let mut updated = replace_field(kernel.get(), 0, checked_consts);
+        updated.set(3, checked.into_obj());
+        merged.set(2, Obj::completed_task(updated, rt.tasks.owner_id()));
         // `replayKernel` runs each extension's `replay?` on the copied constants: the records of the realizations
         // among them are the result's (a map declaration extension's entries for those names, `congrKindsExt`'s
         // among them), at its epoch, which sees none of the layers holding them (`dest` does not see `new_env`).
-        let realized: Vec<Name> = names.into_iter()
+        let realized: Vec<Name> = additions.into_iter()
             .filter(|n| rt.elab().realized_by.get(n).is_some_and(|r| !r.records.is_empty())).collect();
         if !realized.is_empty() {
             let entered = super::layers::enter(rt);
@@ -7435,8 +7582,7 @@ lean_rt::prim! {
                 bind_record_layer_at(rt, layer, epoch);
             }
         }
-        let dest = with_epoch(rt, checked_env, epoch);
-        Ok(with_checked_states(dest, &checked, rt.tasks.owner_id()))
+        Ok(merged)
     }
 }
 

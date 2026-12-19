@@ -33,11 +33,41 @@ impl Sources {
     }
 }
 
+/// A transferred map selects the module declarations the sender could see.
+/// Temporary declarations have no stable index in a different runtime.
+/// Keep their private and exported forms in the order of the source branch.
+#[derive(Clone, Default)]
+pub(super) struct Selection {
+    source: Option<(usize, std::rc::Rc<FxHashSet<Name>>)>,
+    pub(super) local: Vec<(Name, [Option<State>; 2])>,
+}
+
+impl Selection {
+    pub(super) fn insert(&mut self, n: Name, forms: [Option<State>; 2]) {
+        self.local.push((n, forms));
+    }
+}
+
+impl Constants {
+    pub(super) fn local(&self) -> &[(Name, [Option<State>; 2])] {
+        self.saved.as_ref().map_or(&[], |s| s.local.as_slice())
+    }
+
+    pub(super) fn local_forms(&self, n: Name) -> Option<&[Option<State>; 2]> {
+        self.local().iter().find(|(k, _)| *k == n).map(|(_, forms)| forms)
+    }
+}
+
+pub(in crate::elab::lean_meta) struct LocalConstant {
+    name: SyntaxName,
+    forms: [Option<usize>; 2],
+}
+
 pub(in crate::elab::lean_meta) enum Part {
     Compound,
     /// Field 2 holds the result, without the sender's completed task.
     Environment,
-    Constants { names: Vec<SyntaxName>, extra: Vec<SyntaxName> },
+    Constants { names: Vec<SyntaxName>, local: Vec<LocalConstant>, extra: Vec<SyntaxName> },
     Extensions { keys: Vec<usize>, journal: Box<checked::Snapshot> },
     Modules,
     Header(SyntaxName),
@@ -47,6 +77,7 @@ pub(in crate::elab::lean_meta) enum Part {
     Server { module: SyntaxName, private: bool },
     Scoped { key: Arc<()>, view: Box<Part> },
     Async { public: bool },
+    Branch { proof: crate::env::proof::ProofValue, public: bool },
 }
 
 impl ExternalKind for Part {
@@ -89,7 +120,17 @@ pub(in crate::elab::lean_meta) fn packed(o: Ref<'_>) -> bool {
 /// theorem that owned them, even if it published them after the save.
 #[inline]
 pub(super) fn excluded<C: Core>(rt: &Rt<H<C>>, consts: Ref<'_>, n: Name) -> bool {
-    let Some(names) = &constants_ref(consts).saved else { return false };
+    let map = constants_ref(consts);
+    let Some((base, names)) = map.saved.as_ref().and_then(|s| s.source.as_ref()) else { return false };
+    // Only the prefix at import is restricted to the sender's names.
+    // The receiver can extend that environment with its own declarations.
+    let epoch = realize::epoch(map.epoch_scope);
+    if epoch != *base && let Some(head) = map.bindings.get(&n.0)
+        && let Some(added) = head.seen_by(&rt.host.exts.epochs, epoch)
+        && !rt.host.exts.sees_epoch(*base, added.epoch)
+    {
+        return false;
+    }
     let e = rt.host.elab_ref();
     !names.contains(&n) && !e.m.finds_imported(n)
         && e.proof_branches.owner(n).or_else(|| pending_owner(e, n))
@@ -107,10 +148,10 @@ pub(in crate::elab::lean_meta) fn capture<C: Core>(
             let map = constants_ref(o);
             scoped = map._scope.is_some();
             let module = rt.elab().module;
-            let names = rt.elab().m.module_constants(module, true);
+            let indexed = rt.elab().m.module_constants(module, true);
+            let visible: FxHashSet<_> = indexed.iter().copied().filter(|&n| !hidden_constant(rt, o, n)).collect();
             let table = &rt.host.elab_ref().m.st_ref().names;
-            let names = names.into_iter().filter(|&n| !hidden_constant(rt, o, n))
-                .map(|n| SyntaxName::capture(table, n)).collect();
+            let names = indexed.into_iter().filter(|n| visible.contains(n)).map(|n| SyntaxName::capture(table, n)).collect();
             let mut extra = Vec::new();
             if let Some(additions) = &map.extra {
                 for (&n, binding) in additions {
@@ -118,7 +159,31 @@ pub(in crate::elab::lean_meta) fn capture<C: Core>(
                     children.push(binding.0.clone().expect("live map insertion"));
                 }
             }
-            Part::Constants { names, extra }
+            // Declarations staged by a tactic may never reach the module
+            // index. Keep their two views with the snapshot, in addDecl order.
+            let mut pending = Vec::new();
+            let epoch = realize::epoch(map.epoch_scope);
+            for (&n, head) in &map.bindings {
+                let name = Name(n);
+                let Some(b) = head.seen_by(&rt.host.exts.epochs, epoch) else { continue };
+                if b.module != module || excluded(rt, o, name) || map.local_forms(name).is_some() { continue; }
+                if visible.contains(&name) && b.retired.get().is_none()
+                    && !rt.host.elab_ref().branch_decls.contains(&name) { continue; }
+                pending.push((b.epoch, b.installation, name));
+            }
+            pending.sort_unstable();
+            let mut local = Vec::new();
+            for n in map.local().iter().map(|(n, _)| *n).chain(pending.into_iter().map(|(_, _, n)| n)) {
+                let forms = [false, true].map(|public| async_consts::async_constant(rt, o, n, public));
+                if forms[0].is_none() { continue; }
+                let forms = forms.map(|value| value.map(|v| {
+                    let i = children.len();
+                    children.push(v.into_obj());
+                    i
+                }));
+                local.push(LocalConstant { name: SyntaxName::capture(&rt.host.elab_ref().m.st_ref().names, n), forms });
+            }
+            Part::Constants { names, local, extra }
         }
         K_EXTS => {
             let v = exts_version(o)?;
@@ -164,6 +229,7 @@ pub(in crate::elab::lean_meta) fn capture<C: Core>(
             module: SyntaxName::capture(&rt.host.elab_ref().m.st_ref().names, Name((data >> 1) as u32)),
             private: data & 1 != 0,
         },
+        K_ASYNC_CONSTS if let Some((proof, public)) = async_consts::branch_of(o) => Part::Branch { proof, public },
         K_ASYNC_CONSTS => {
             let (public, constants, base) = async_consts::parts(o);
             children.push(constants);
@@ -220,15 +286,22 @@ fn unpack<C: Core>(rt: &mut Rt<H<C>>, value: Ref<'_>) -> Obj {
                 }
                 shell.finish()
             }
-            Part::Constants { names, extra } => {
+            Part::Constants { names, local, extra } => {
+                let epoch = rt.host.exts.current_epoch;
                 let table = &mut rt.elab().m.st().names;
-                let saved = names.iter().map(|n| n.intern(table)).collect::<FxHashSet<_>>();
+                let names = names.iter().map(|n| n.intern(table)).collect();
+                let mut saved = Selection { source: Some((epoch, std::rc::Rc::new(names))), local: Vec::new() };
+                for c in local {
+                    let name = c.name.intern(table);
+                    let forms = c.forms.map(|slot| slot.map(|i| State::from(child(i))));
+                    saved.insert(name, forms);
+                }
                 let extra: Vec<_> = extra.iter().map(|n| n.intern(table)).collect();
                 let exts = &rt.host.exts;
                 let added = (!extra.is_empty()).then(|| extra.iter().enumerate().map(|(i, n)| {
                     (n.0, std::rc::Rc::new(ExtraConst(Some(child(i)), exts.retired_objects.clone())))
                 }).collect());
-                constants_object_with_extra(exts, exts.current_epoch, &exts.added_at, added, Some(std::rc::Rc::new(saved)))
+                constants_object_with_extra(exts, epoch, &exts.added_at, added, Some(std::rc::Rc::new(saved)))
             }
             Part::Extensions { keys, journal } => {
                 let states = keys.iter().enumerate().map(|(j, &i)| (i, State::from(child(j)))).collect();
@@ -262,6 +335,7 @@ fn unpack<C: Core>(rt: &mut Rt<H<C>>, value: Ref<'_>) -> Obj {
                 Obj::external_word(K_SERVER_EXTS, ((module.0 as usize) << 1) | usize::from(*private))
             }
             Part::Scoped { .. } => unreachable!("a single origin per view"),
+            Part::Branch { proof, public } => async_consts::branch(&mut rt.host.exts, proof.clone(), *public),
             Part::Async { public } => {
                 let base = (children.len() == 2).then(|| child(1));
                 async_consts::collection(&mut rt.host.exts, child(0), *public, base)

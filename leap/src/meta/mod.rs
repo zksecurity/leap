@@ -2548,10 +2548,24 @@ impl Meta {
             return None;
         }
         let Some((i, axiom)) = self.seen_form::<KERNEL>(n) else {
+            if KERNEL && let Some(c) = self.checked_proof_children().find(|c| c.name == n) {
+                return Some(Resolved::Aux(c));
+            }
             return self.proof_child(n).and_then(|entry| self.find_aux(entry)).map(Resolved::Aux);
         };
         self.note_find(n);
         Some(Resolved::Indexed { i, axiom })
+    }
+
+    /// The kernel has checked the visible prefix, including helpers
+    /// that cannot be found through the theorem's name. These declarations
+    /// stay with their header until the command thread installs them.
+    pub(crate) fn checked_proof_children(&self) -> impl Iterator<Item = &crate::env::Const> {
+        self.env.proof_branches.names().filter_map(|owner| {
+            let at = self.env.index_of(owner)?;
+            if self.is_hidden(owner) || self.branch_installation(owner) != Some(at as u32) { return None; }
+            self.env.checked_children(at)
+        }).flat_map(|branch| branch.declarations.iter())
     }
 
     #[inline]

@@ -17,6 +17,9 @@ pub const K_ASYNC_CONSTS: usize = 17;
 struct View {
     /// The constants object whose constants the collection has (owned).
     consts: Option<Obj>,
+    /// A theorem's nested collection can be traversed long after its
+    /// header. Skipping theorem sub-declarations never opens the body.
+    branch: Option<crate::env::proof::ProofValue>,
     public: bool,
     /// The collection Lean code made that the constants are added to (owned), if any.
     base: Option<Obj>,
@@ -70,8 +73,18 @@ pub(super) fn async_consts_map(exts: &mut Exts, consts: Ref<'_>, previous: Ref<'
 }
 
 pub(super) fn collection(exts: &mut Exts, consts: Obj, public: bool, base: Option<Obj>) -> Obj {
+    new_view(exts, Some(consts), None, public, base)
+}
+
+pub(super) fn branch(exts: &mut Exts, proof: crate::env::proof::ProofValue, public: bool) -> Obj {
+    new_view(exts, None, Some(proof), public, None)
+}
+
+fn new_view(
+    exts: &mut Exts, consts: Option<Obj>, branch: Option<crate::env::proof::ProofValue>, public: bool, base: Option<Obj>,
+) -> Obj {
     let view = View {
-        consts: Some(consts), public, base,
+        consts, branch, public, base,
         materialized: std::cell::Cell::new((0, 0)),
         cache: lean_rt::obj::Holder::default(),
         retired: exts.retired_objects.clone(),
@@ -79,6 +92,11 @@ pub(super) fn collection(exts: &mut Exts, consts: Obj, public: bool, base: Optio
     let o = Obj::<lean_rt::containers::External<View>>::new(view).erase();
     exts.async_views.push(State::of(o.borrow()));
     o
+}
+
+pub(super) fn branch_of(o: Ref<'_>) -> Option<(crate::env::proof::ProofValue, bool)> {
+    let view = view_of(o)?;
+    Some((view.branch.clone()?, view.public))
 }
 
 pub(super) fn parts(o: Ref<'_>) -> (bool, Obj, Option<Obj>) {
@@ -115,6 +133,33 @@ pub(super) fn reports_no_states(env: super::Env<'_>) -> bool {
 /// Field `i` of the collection view `o` (borrowed; the field is borrowed from it).
 pub(in crate::elab::lean_meta) fn view_field<'a, C: Core>(rt: &mut Rt<H<C>>, o: Ref<'a>, i: usize) -> R<Ref<'a>> {
     let view = view_of(o).expect("a view of `asyncConstsMap`");
+    if let Some(proof) = &view.branch {
+        let (_, addr) = view.materialized.get();
+        if let Some(value) = view.cache.get(addr) { return Ok(value.field(i)); }
+        let f = super::super::fun(rt, "_private.LeapMeta.0.Leap.emptyAsyncConsts");
+        let empty = helper_obj(rt, f, [])?;
+        let mut items = Vec::new();
+        if let Some(rows) = proof.children().map_err(lean_rt::interp::Trap)? {
+            let declarations = rows.declarations::<false>(rt.elab().m.st_ref()).map_err(lean_rt::interp::Trap)?;
+            for (mut c, export) in declarations {
+                if view.public {
+                    match export {
+                        Exported::Absent => continue,
+                        Exported::Axiom => c = c.exported_axiom(),
+                        Exported::AsIs => {}
+                    }
+                }
+                let info = encode_constant_info(&mut rt.host, &c);
+                let children = Obj::ctor(0, [Obj::array_of(std::iter::empty::<Obj>()).erase()], 0);
+                items.push(Obj::ctor(0, [info, children], 0));
+            }
+        }
+        let f = super::super::fun(rt, "_private.LeapMeta.0.Leap.addAsyncConsts");
+        let value = helper_obj(rt, f, [empty, Obj::array_of(items.into_iter()).erase()])?;
+        let kept = view.cache.keep(value);
+        view.materialized.set((0, kept.addr()));
+        return Ok(kept.field(i));
+    }
     let consts = view.consts.as_ref().expect("live view constants").borrow();
     let constants = constants_ref(consts);
     let (cell, cache) = if view.base.is_none() {
@@ -148,11 +193,15 @@ fn materialize<C: Core>(rt: &mut Rt<H<C>>, view: &View) -> R<Obj> {
         keys.push(EntryKey { constant, branch: branch.iter().map(|&b| key(rt, b)).collect() });
     }
     let module = rt.elab().module.0;
+    // A snapshot can retain a different value of a name with the
+    // same index, or one that never acquired an index.
+    let pending = open_proofs(rt, consts);
+    let share = view.base.is_none() && constants_ref(consts).saved.is_none() && pending.is_empty();
     let (from, done) = if let Some(base) = &view.base {
         (base.clone(), 0)
     } else {
         let cached = match &rt.host.exts.async_cache[level] {
-            Some(c) if c.module == module && keys.starts_with(&c.entries) => Some((c.value.clone(), c.entries.len())),
+            Some(c) if share && c.module == module && keys.starts_with(&c.entries) => Some((c.value.clone(), c.entries.len())),
             _ => None,
         };
         match cached {
@@ -166,15 +215,20 @@ fn materialize<C: Core>(rt: &mut Rt<H<C>>, view: &View) -> R<Obj> {
     let mut items = Vec::with_capacity(entries.len() - done);
     for (n, branch) in &entries[done..] {
         let info = async_constant(rt, consts, *n, view.public).expect("a constant of the collection").into_obj();
-        let branch: Vec<Obj> = branch.iter().map(|&b| {
-            async_constant(rt, consts, b, view.public).expect("a constant of the branch").into_obj()
-        }).collect();
-        items.push(Obj::ctor(0, [info, Obj::array_of(branch.into_iter()).erase()], 0));
+        let nested = if let Some((_, proof)) = pending.iter().find(|(owner, _)| owner == n) {
+            Obj::ctor(1, [self::branch(&mut rt.host.exts, proof.clone(), view.public)], 0)
+        } else {
+            let branch: Vec<Obj> = branch.iter().map(|&b| {
+                async_constant(rt, consts, b, view.public).expect("a constant of the branch").into_obj()
+            }).collect();
+            Obj::ctor(0, [Obj::array_of(branch.into_iter()).erase()], 0)
+        };
+        items.push(Obj::ctor(0, [info, nested], 0));
     }
     let items = Obj::array_of(items.into_iter()).erase();
     let f = super::super::fun(rt, "_private.LeapMeta.0.Leap.addAsyncConsts");
     let value = helper_obj(rt, f, [from, items])?;
-    if view.base.is_none() {
+    if share {
         rt.host.exts.async_cache[level] = Some(Cached { module, entries: keys, value: State::of(value.borrow()) });
     }
     Ok(value)
@@ -185,7 +239,7 @@ fn key<C: Core>(rt: &mut Rt<H<C>>, n: Name) -> (Name, Option<usize>) {
 }
 
 /// The constant `n` (borrowed) as an environment with constants `consts` at the given level sees it.
-fn async_constant<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, n: Name, public: bool) -> Option<State> {
+pub(super) fn async_constant<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, n: Name, public: bool) -> Option<State> {
     if kernel_only_binding(rt, consts, n) { return None; }
     if let Some(value) = retired_constant(rt, consts, n, public) { return value; }
     if hidden_constant(rt, consts, n) { return None; }
@@ -198,7 +252,7 @@ fn async_constant<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, n: Name, public: 
 /// in the order the module added them, each with its branch's constants, the theorem a branch elaborated where its
 /// branch began (Lean adds it with `addConstAsync` before elaborating its proof) and the branch's constants only with
 /// it.
-fn async_entries<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, public: bool) -> Vec<(Name, Vec<Name>)> {
+pub(super) fn async_entries<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, public: bool) -> Vec<(Name, Vec<Name>)> {
     let module = rt.elab().module;
     let mut names = rt.elab().m.module_constants(module, true);
     // Constants this snapshot of the command retains that the native index no longer has, in the order they were
@@ -221,7 +275,8 @@ fn async_entries<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, public: bool) -> V
     let mut out = Vec::new();
     let mut placed = FxHashSet::default();
     for n in names {
-        let top = theorem_of.get(&n).copied().unwrap_or(n);
+        if constants.local_forms(n).is_some() { continue; }
+        let top = theorem_of.get(&n).copied().filter(|_| !rt.host.elab_ref().is_direct_realization(n)).unwrap_or(n);
         if placed.contains(&top) || async_constant(rt, consts, top, public).is_none() { continue; }
         if top == n && !branches.contains_key(&n) {
             placed.insert(n);
@@ -237,6 +292,11 @@ fn async_entries<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, public: bool) -> V
             .filter(|&b| seen.insert(b) && async_constant(rt, consts, b, public).is_some())
             .collect();
         out.push((top, branch));
+    }
+    // Replayed bindings are direct, even when the kernel already
+    // contains a helper of the same name on another theorem's branch.
+    for (n, forms) in constants.local() {
+        if forms[public as usize].is_some() { out.push((*n, Vec::new())); }
     }
     out
 }

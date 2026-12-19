@@ -122,7 +122,7 @@ pub(super) fn constants_named<C: Core>(h: &mut H<C>, d: Ref<'_, lean::ModuleData
 }
 
 /// The native constant of `info`, checked to be a `ConstantInfo`.
-fn constant<C: Core>(h: &mut H<C>, info: Ref<lean::ConstantInfo>) -> Result<Const, String> {
+pub(super) fn constant<C: Core>(h: &mut H<C>, info: Ref<lean::ConstantInfo>) -> Result<Const, String> {
     use lean::ConstantInfoView as V;
     let cv = match info.view() {
         V::AxiomInfo(c) => c.val().to_constant_val(),
