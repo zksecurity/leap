@@ -807,10 +807,10 @@ fn constants_extra_overlay_is_persistent_and_retires_on_drop() {
     let (a1, a2) = (v1.borrow().addr(), v2.borrow().addr());
     let mut map1 = ExtraConsts::default();
     map1.insert(10, std::rc::Rc::new(ExtraConst(Some(v1), exts.retired_objects.clone())));
-    let c1 = State::from(constants_object_with_extra(&exts, 0, &exts.added_at, Some(map1.clone())));
+    let c1 = State::from(constants_object_with_extra(&exts, 0, &exts.added_at, Some(map1.clone()), None));
     let mut map2 = map1;
     map2.insert(20, std::rc::Rc::new(ExtraConst(Some(v2), exts.retired_objects.clone())));
-    let c2 = State::from(constants_object_with_extra(&exts, 0, &exts.added_at, Some(map2)));
+    let c2 = State::from(constants_object_with_extra(&exts, 0, &exts.added_at, Some(map2), None));
     assert_eq!(extra_constant(base.ref_handle(), Name(10)).map(|s| s.ref_handle().addr()), None);
     assert_eq!(extra_constant(c1.ref_handle(), Name(10)).map(|s| s.ref_handle().addr()), Some(a1));
     assert_eq!(extra_constant(c1.ref_handle(), Name(20)).map(|s| s.ref_handle().addr()), None);

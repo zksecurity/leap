@@ -1182,6 +1182,7 @@ fn proof_pool_preserves_checked_extension_updates() {
     let extension = r#"module
 public meta import Lean.Elab.Tactic.BuiltinTactic
 public meta import Lean.Elab.Command
+public meta import Lean.Elab.Tactic.Basic
 public import Lean.Environment
 public meta section
 open Lean
@@ -1193,6 +1194,36 @@ def checkEntries (expected here : Array Nat) : CoreM Unit := do
   let own := proofEntries.getState (asyncMode := .local) env
   unless checked == expected && own == here do
     throwError "expected {expected} and {here}, saw {checked} and {own}"
+
+initialize savedView : IO.Ref (Option Environment) ← IO.mkRef none
+initialize savedTask : IO.Ref (Option (Task Environment)) ← IO.mkRef none
+
+def checkView (env : Environment) : CoreM Unit := do
+  let checked := proofEntries.getState env
+  let own := proofEntries.getState (asyncMode := .local) env
+  unless checked == #[1, 2] && own == #[2] do
+    throwError "saved environment has {checked} and {own}"
+  unless env.contains `replaced && !env.contains `observeWorker do
+    throwError "wrong constants in the saved environment"
+
+def checkSaved : CoreM Unit := do
+  let some env ← savedView.get | throwError "missing environment"
+  let some task ← savedTask.get | throwError "missing task"
+  checkView env
+  checkView task.get
+
+elab "push_one" : tactic => do
+  modifyEnv fun e => proofEntries.modifyState e (·.push 1)
+elab "save_view" : tactic => do
+  modifyEnv fun e => proofEntries.modifyState e (·.push 2)
+  let env ← getEnv
+  savedView.set (some env)
+  savedTask.set (some (Task.pure env))
+  modifyEnv fun e => proofEntries.modifyState e (·.push 3)
+elab "check_view" : tactic => do checkSaved
+elab "await_view" : tactic => do
+  let some (.thmInfo _) := (← getEnv).setExporting false |>.find? `saveWorker | failure
+  checkSaved
 "#;
     let mut source = proof_pool_module("public meta import CompPoly.Bivariate.Bytes");
     source.push_str(r#"
@@ -1265,6 +1296,21 @@ theorem replaced : (by
   run_tac modifyEnv fun e => proofEntries.modifyState e (·.push 14)
   trivial
 run_meta checkEntries #[13, 14] #[13]
+
+run_meta modifyEnv fun e => proofEntries.setState e #[]
+theorem beforeSave : True := by push_one; trivial
+theorem saveHeader : (by save_view; check_view; exact True) := by check_view; trivial
+theorem observeSaved : True := by check_view; trivial
+run_meta checkSaved
+
+run_meta do
+  savedView.set none
+  savedTask.set none
+  modifyEnv fun e => proofEntries.setState e #[]
+theorem beforeWorker : True := by push_one; trivial
+theorem saveWorker : True := by save_view; trivial
+theorem observeWorker : True := by await_view; trivial
+run_meta checkSaved
 "#);
     let project = check_project(&[("CompPoly.Bivariate.Bytes", extension), ("CompPoly", &source)]);
     check_pool_output(&project, "CompPoly");

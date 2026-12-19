@@ -64,19 +64,26 @@ pub(super) struct EntryKey {
 pub(super) fn async_consts_map(exts: &mut Exts, consts: Ref<'_>, previous: Ref<'_>) -> Obj {
     let levels = [0usize, 1].map(|public| {
         let base = base_of(if previous.is_scalar() { previous } else { previous.field(public) }).map(Ref::to_owned);
-        let view = View {
-            consts: Some(consts.to_owned()),
-            public: public == 1,
-            base,
-            materialized: std::cell::Cell::new((0, 0)),
-            cache: lean_rt::obj::Holder::default(),
-            retired: exts.retired_objects.clone(),
-        };
-        let o = Obj::<lean_rt::containers::External<View>>::new(view).erase();
-        exts.async_views.push(State::of(o.borrow()));
-        o
+        collection(exts, consts.to_owned(), public == 1, base)
     });
     Obj::ctor(0, levels, 0)
+}
+
+pub(super) fn collection(exts: &mut Exts, consts: Obj, public: bool, base: Option<Obj>) -> Obj {
+    let view = View {
+        consts: Some(consts), public, base,
+        materialized: std::cell::Cell::new((0, 0)),
+        cache: lean_rt::obj::Holder::default(),
+        retired: exts.retired_objects.clone(),
+    };
+    let o = Obj::<lean_rt::containers::External<View>>::new(view).erase();
+    exts.async_views.push(State::of(o.borrow()));
+    o
+}
+
+pub(super) fn parts(o: Ref<'_>) -> (bool, Obj, Option<Obj>) {
+    let view = view_of(o).expect("a view of asyncConstsMap");
+    (view.public, view.consts.clone().expect("live constants"), view.base.clone())
 }
 
 /// The base a collection `level` (borrowed) of an environment's `asyncConstsMap` gives the collections that follow it
@@ -181,7 +188,7 @@ fn key<C: Core>(rt: &mut Rt<H<C>>, n: Name) -> (Name, Option<usize>) {
 fn async_constant<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, n: Name, public: bool) -> Option<State> {
     if kernel_only_binding(rt, consts, n) { return None; }
     if let Some(value) = retired_constant(rt, consts, n, public) { return value; }
-    if rt.host.exts.hidden_at(consts, n) { return None; }
+    if hidden_constant(rt, consts, n) { return None; }
     if !public { return constant_info(&mut rt.host, n); }
     if rt.elab().private_realizations.contains(&n) { return None; }
     public_constant(&mut rt.host, n)

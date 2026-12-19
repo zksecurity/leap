@@ -597,6 +597,10 @@ impl<C: Core> Host for MetaHost<C> {
         }
         env::retain_cell_value(rt, value, previous)
     }
+    #[inline]
+    fn acquire_shared_value(rt: &mut Rt<Self>, value: Obj) -> Obj {
+        env::transfer::receive(rt, value)
+    }
     fn check_global_constant(rt: &mut Rt<Self>, value: Ref<'_>) -> bool { env::check_global_constant(rt, value) }
     /// A runtime exception the override's native code swallowed ends it, as Lean's would have.
     #[inline(always)]

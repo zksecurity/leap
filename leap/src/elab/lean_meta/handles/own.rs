@@ -2,7 +2,7 @@
 //! variables become ordinary Lean constructors, preserving their Lean names after the native context is gone.
 #![forbid(unsafe_code)]
 use super::*;
-use super::super::env::State;
+use super::super::env::{State, transfer};
 use lean_rt::obj::{ObjId, Root};
 
 /// LIFO cycle-detection path for `Published::immutable`: a small linear slice for typical tree depths
@@ -117,6 +117,11 @@ impl Published {
     }
 
 
+    #[inline(always)]
+    fn visit_external(&self, o: Ref<'_>) -> bool {
+        extensions(o) || self.convert_handle(o) || self.shared && transfer::local(o)
+    }
+
     fn layer_for_lane(&mut self) {
         assert!(self.zygote_nodes.is_empty(), "a lane forked from a lane");
         self.zygote_nodes = std::mem::take(&mut self.nodes);
@@ -176,7 +181,7 @@ impl Published {
                 true
             }
             lean_rt::obj::GraphNode::Ref | lean_rt::obj::GraphNode::Thunk => field.ref_count() > 0,
-            lean_rt::obj::GraphNode::External => extensions(field) || self.convert_handle(field),
+            lean_rt::obj::GraphNode::External => self.visit_external(field),
             lean_rt::obj::GraphNode::Promise | lean_rt::obj::GraphNode::Task => true,
         };
         if !kind_needs { return false; }
@@ -223,7 +228,7 @@ impl Published {
                 return Some(state.completed && state.converted && state.stable);
             }
             lean_rt::obj::GraphNode::External => {
-                return Some(!(extensions(o) || self.convert_handle(o)));
+                return Some(!self.visit_external(o));
             }
         };
         let addr = o.addr();
@@ -315,7 +320,7 @@ impl Published {
                     continue;
                 }
                 lean_rt::obj::GraphNode::External => {
-                    if extensions(o) || self.convert_handle(o) {
+                    if self.visit_external(o) {
                         if let Some(top) = self.open.last_mut() { *top = false; } else { root_ok = false; }
                     }
                     continue;
@@ -390,7 +395,7 @@ impl Published {
                 return Some(state.completed && state.converted && state.stable);
             }
             lean_rt::obj::GraphNode::External => {
-                return Some(!(extensions(o) || self.convert_handle(o)));
+                return Some(!self.visit_external(o));
             }
         };
         let addr = o.addr();
@@ -498,7 +503,7 @@ impl Published {
                     }
                     continue;
                 }
-                lean_rt::obj::GraphNode::External if extensions(o) || self.convert_handle(o) => {
+                lean_rt::obj::GraphNode::External if self.visit_external(o) => {
                     if let Some(top) = self.open.last_mut() { *top = false; } else { root_ok = false; }
                     continue;
                 }
@@ -620,11 +625,11 @@ enum Shape {
     Plain,
     Native { kind: usize, tag: usize, data: u64, scalar: Option<u64> },
     Compound,
-    /// A cell, with whether it has a value and a function.
-    Cell { value: bool, fun: bool },
     Task { convert: bool },
     Promise,
     Extensions,
+    Environment,
+    Transfer(Box<transfer::Part>),
 }
 
 enum Children<'s> {
@@ -896,10 +901,16 @@ impl Objects {
         let holder = lean_rt::obj::Holder::default();
         let mut values: FxHashMap<usize, Out> = FxHashMap::default();
         let mut pending: Vec<(usize, Node)> = Vec::new();
+        // An environment can occur in a closure stored in a reference
+        // captured by that very closure. Cells keep their identity. Visit
+        // their contents as separate roots, once the paths leading to them
+        // have been rebuilt, then install the final values on success.
+        let mut cells = Vec::new();
+        let mut contents = Vec::new();
         let mut stack: smallvec::SmallVec<[(Ref<'_>, Ref<'_>); 64]> = smallvec::SmallVec::new();
         stack.push((root, previous));
         let result = (|| {
-            while let Some((first, second)) = stack.pop() {
+            while let Some((first, second)) = stack.pop().or_else(|| contents.pop()) {
                 if !first.is_scalar() {
                     let (o, prior) = (first, second);
                     let key = o.addr();
@@ -936,7 +947,20 @@ impl Objects {
                     let node_kind = o.graph_node();
                     let (shape, children) = match node_kind {
                         lean_rt::obj::GraphNode::Compound(fields) if !fields.is_empty() => {
-                            (Shape::Compound, Children::Slice(fields))
+                            // A checked kernel is also read directly by the host. A
+                            // published snapshot gets its own completed task, leaving
+                            // the sender's live kernel and its native fields untouched.
+                            if self.published.shared && fields.len() == 13 && o.tag() == 0
+                                && super::super::env::Env::of(o).is_ok_and(|env| env.engine())
+                                && !fields[2].is_scalar() && fields[2].tag() == lean_rt::obj::TASK
+                                && let Some(kernel) = fields[2].task_result()
+                            {
+                                let mut children = smallvec::SmallVec::from_slice(fields);
+                                children[2] = kernel;
+                                (Shape::Environment, Children::Owned(children))
+                            } else {
+                                (Shape::Compound, Children::Slice(fields))
+                            }
                         }
                         lean_rt::obj::GraphNode::External if self.published.convert_handle(o) => {
                             let (kind, id) = handle_id(o)?;
@@ -1002,13 +1026,16 @@ impl Objects {
                         }
                         lean_rt::obj::GraphNode::Ref | lean_rt::obj::GraphNode::Thunk => {
                             let (value, fun) = o.cell_contents().expect("an unshared cell");
-                            let shape = Shape::Cell { value: value.is_some(), fun: fun.is_some() };
-                            let mut owned = smallvec::SmallVec::new();
-                            owned.extend([value, fun].into_iter().flatten().map(|part| holder.keep(part)));
-                            // Mutable cells keep their identity, including cycles through environments and
-                            // promise maps. They and their ancestors are visited on every copy.
+                            let parts = [value, fun].map(|v| v.map(|v| holder.keep(v)));
+                            cells.push((o, parts));
+                            contents.extend(parts.into_iter().flatten().filter(|v| !v.is_scalar()).map(|v| (v, Ref::scalar(0))));
                             values.insert(key, Out::UnchangedUnstable);
-                            (shape, Children::Owned(owned))
+                            continue;
+                        }
+                        lean_rt::obj::GraphNode::External if self.published.shared && transfer::local(o) => {
+                            let (part, roots) = transfer::capture(rt, o)?;
+                            let roots = roots.into_iter().map(|root| holder.keep(root)).collect();
+                            (Shape::Transfer(Box::new(part)), Children::Owned(roots))
                         }
                         lean_rt::obj::GraphNode::External if extensions(o) => (Shape::Extensions, Children::Slice(&[])),
                         _ => (Shape::Plain, Children::Slice(&[])),
@@ -1029,7 +1056,7 @@ impl Objects {
                             lean_rt::obj::GraphNode::Leaf => continue,
                             lean_rt::obj::GraphNode::Compound(fs) if fs.is_empty() => continue,
                             lean_rt::obj::GraphNode::Ref | lean_rt::obj::GraphNode::Thunk if child.ref_count() <= 0 => continue,
-                            lean_rt::obj::GraphNode::External if !extensions(child) && !self.published.convert_handle(child) => continue,
+                            lean_rt::obj::GraphNode::External if !self.published.visit_external(child) => continue,
                             _ => {}
                         }
                         let crc = child.ref_count();
@@ -1053,7 +1080,7 @@ impl Objects {
                 // Mutable cells already have their identity in the value table.
                 let shell = if node.tracked {
                     match values.get_mut(&key).expect("a visited object") {
-                        out @ Out::Shell(_) if !matches!(node.shape, Shape::Cell { .. }) => match std::mem::replace(out, Out::Pending) {
+                        out @ Out::Shell(_) => match std::mem::replace(out, Out::Pending) {
                             Out::Shell(shell) => Some(shell),
                             _ => unreachable!(),
                         },
@@ -1062,7 +1089,7 @@ impl Objects {
                 } else {
                     None
                 };
-                let mut stable = !matches!(node.shape, Shape::Cell { .. } | Shape::Promise | Shape::Extensions);
+                let mut stable = !matches!(node.shape, Shape::Promise | Shape::Extensions | Shape::Environment | Shape::Transfer(_));
                 let mut unchanged = true;
                 let child_slice = node.children.as_slice();
                 if !values.is_empty() {
@@ -1112,17 +1139,28 @@ impl Objects {
                 }
                 let output = match node.shape {
                     Shape::Compound if unchanged && (stable || shell.is_none()) => o.to_owned(),
-                    Shape::Compound => {
+                    Shape::Compound | Shape::Environment => {
                         let mut shell = shell.unwrap_or_else(|| lean_rt::obj::Shell::of(o));
+                        let mut packed = false;
                         for (i, &child) in child_slice.iter().enumerate() {
                             let v = if !child.is_scalar() && child.addr() == key {
                                 shell.object()
                             } else {
                                 out_obj(child, &values)
                             };
+                            packed |= self.published.shared && transfer::packed(v.borrow());
                             shell.set(i, v);
                         }
-                        shell.finish()
+                        let value = shell.finish();
+                        if matches!(node.shape, Shape::Environment) {
+                            transfer::Part::Environment.pack(value)
+                        } else if packed {
+                            transfer::Part::Compound.pack(value)
+                        } else { value }
+                    }
+                    Shape::Transfer(part) => {
+                        let roots = Obj::array(child_slice.iter().map(|&c| out_obj(c, &values)));
+                        part.pack(roots)
                     }
                     Shape::Native { kind, tag, data, scalar } => {
                         use lean_rt::views as lean;
@@ -1154,13 +1192,6 @@ impl Objects {
                                 _ => unreachable!("unknown Level tag"),
                             }
                         }
-                    }
-                    Shape::Cell { value, fun } => {
-                        let mut idx = 0;
-                        let v = value.then(|| { let r = out_obj(child_slice[idx], &values); idx += 1; r });
-                        let f = fun.then(|| out_obj(child_slice[idx], &values));
-                        o.escape_cell(v, f);
-                        continue;
                     }
                     Shape::Task { convert } => {
                         let result = out_obj(child_slice[0], &values);
@@ -1204,6 +1235,10 @@ impl Objects {
                     self.stable.insert(key, (o.to_owned(), output.clone()));
                 }
                 values.insert(key, if stable { Out::DoneStable(output) } else { Out::DoneUnstable(output) });
+            }
+            for (cell, parts) in cells {
+                let [value, fun] = parts.map(|p| p.map(|child| out_obj(child, &values)));
+                cell.escape_cell(value, fun);
             }
             let out = match values.get(&root.addr()) {
                 Some(Out::DoneStable(v)) => (v.clone(), true),

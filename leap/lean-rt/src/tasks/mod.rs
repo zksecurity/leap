@@ -700,7 +700,8 @@ fn advance<H: Host>(rt: &mut Rt<H>, task: Ref<'_>, action: Action) -> R<()> {
     let argument = if kind & START != 0 {
         Obj::scalar(0)
     } else {
-        source.borrow().task_result_owned().expect("completed source task")
+        let input = source.borrow().task_result_owned().expect("completed source task");
+        H::acquire_shared_value(rt, input)
     };
     let result = if kind & FORWARD != 0 {
         argument
@@ -714,7 +715,8 @@ fn advance<H: Host>(rt: &mut Rt<H>, task: Ref<'_>, action: Action) -> R<()> {
         return complete(rt, task, result);
     }
     if let Some(res) = value(rt, result.borrow())? {
-        return complete(rt, task, res);
+        let local = H::acquire_shared_value(rt, res);
+        return complete(rt, task, local);
     }
     task.set_task_status(TaskStatus::Queued);
     let action = Action { kind: FORWARD | (kind & (SYNC | IO)), source: result, function: Obj::scalar(0), priority };
@@ -857,7 +859,7 @@ fn run_ready<H: Host>(rt: &mut Rt<H>) -> R<bool> {
 pub fn task_value<H: Host>(rt: &mut Rt<H>, task: Obj) -> R<Obj> {
     loop {
         if let Some(result) = value(rt, task.borrow())? {
-            return Ok(result);
+            return Ok(H::acquire_shared_value(rt, result));
         }
         if !rt.tasks.deferred.is_empty() && poll_deferred(rt, task.borrow().addr())? {
             continue;
@@ -910,6 +912,7 @@ fn submit<H: Host>(rt: &mut Rt<H>, kind: u8, source: Obj, f: Obj, priority: usiz
 fn map_or_bind<H: Host>(rt: &mut Rt<H>, kind: u8, source: Obj, f: Obj, prio: Obj, sync: u8) -> R<Obj> {
     if !rt.tasks.deferred.is_empty() { poll_deferred(rt, source.borrow().addr())?; }
     if sync != 0 && let Some(val) = value(rt, source.borrow())? {
+        let val = H::acquire_shared_value(rt, val);
         let result = if kind & IO == 0 {
             rt.apply_obj(f, [val])?
         } else {
@@ -979,7 +982,7 @@ fn wait_any<H: Host>(rt: &mut Rt<H>, tasks: Ref<'_>) -> R<Obj> {
         while !l.is_scalar() {
             if !rt.tasks.deferred.is_empty() { poll_deferred(rt, l.field(0).addr())?; }
             if let Some(v) = value(rt, l.field(0))? {
-                return Ok(v);
+                return Ok(H::acquire_shared_value(rt, v));
             }
             l = l.field(1);
         }

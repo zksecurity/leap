@@ -94,7 +94,13 @@ pub(crate) fn take_ref<H: Host>(rt: &mut Rt<H>, cell: Ref<'_>) -> Obj {
         // can already have completed a previous critical section.
         if let Some(mut old) = old { old.restore = None; }
     }
-    value
+    if shared { H::acquire_shared_value(rt, value) } else { value }
+}
+
+#[inline]
+pub(crate) fn read_ref<H: Host>(rt: &mut Rt<H>, cell: Ref<'_>) -> Obj {
+    let value = cell.read_ref_cell(false);
+    if cell.is_shared_cell() { H::acquire_shared_value(rt, value) } else { value }
 }
 
 /// Consume a value for storage in a cell that can outlive this native invocation.
@@ -125,7 +131,7 @@ crate::prim! {
 }
 crate::prim! {
     pub(crate) fn ref_get(rt, _s: Erased, _t: Erased, r: Ref, _w: Erased) -> Obj {
-        Ok(r.read_ref_cell(false))
+        Ok(read_ref(rt, r))
     }
 }
 crate::prim! {
@@ -156,7 +162,7 @@ pub fn swap_ref<H: Host>(rt: &mut Rt<H>, reference: Ref<'_>, value: Obj) -> R<Ob
     if reference.is_shared_cell() {
         let previous = reference.read_ref_cell(false);
         let value = H::retain_shared_value(rt, value.borrow(), previous.borrow().addr())?;
-        return Ok(reference.swap_shared_ref(value));
+        return Ok(H::acquire_shared_value(rt, reference.swap_shared_ref(value)));
     }
     let value = stored(rt, reference, value)?;
     Ok(reference.swap_local_ref(value))
@@ -202,16 +208,17 @@ pub fn thunk_force<H: Host>(rt: &mut Rt<H>, t: Ref<'_>) -> R<Obj> {
 #[cold]
 fn force_shared_thunk<H: Host>(rt: &mut Rt<H>, thunk: Ref<'_>) -> R<Obj> {
     loop {
-        if let Some(v) = thunk.thunk_value_owned() { return Ok(v); }
+        if let Some(v) = thunk.thunk_value_owned() { return Ok(H::acquire_shared_value(rt, v)); }
         let Some(function) = thunk.thunk_take_shared_closure() else {
             std::thread::yield_now();
             continue;
         };
         // The application consumes its reference to the closure. Keep one to restore on a runtime trap.
-        let result = rt.apply_obj::<Obj>(function.clone(), [Obj::scalar(0)])
+        let local = H::acquire_shared_value(rt, function.clone());
+        let result = rt.apply_obj::<Obj>(local, [Obj::scalar(0)])
             .and_then(|value| H::retain_shared_value(rt, value.borrow(), bx(0) as usize));
         match result {
-            Ok(value) => return Ok(thunk.thunk_publish_shared_value(value)),
+            Ok(value) => return Ok(H::acquire_shared_value(rt, thunk.thunk_publish_shared_value(value))),
             Err(error) => {
                 thunk.thunk_restore_shared_closure(function);
                 return Err(error);
