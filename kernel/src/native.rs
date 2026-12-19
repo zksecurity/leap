@@ -12,6 +12,7 @@
 //! what makes an operation native is that its schemas hold, whatever the constants are.
 use crate::{
     env::{Environment, Kind, NameKey},
+    limits::BitwiseProof,
     nbe::{Engine, Known},
     synthetic::Context,
     term::*,
@@ -411,6 +412,7 @@ struct Bits {
     add: Name,
     decide: Name,
     proof: Name,
+    proof_shape: BitwiseProof,
 }
 
 /// A decidable relation on `Nat`: `≤`, or `=`.
@@ -1822,7 +1824,10 @@ impl Verifier<'_> {
         let m2 = self.app2(b.div, m, two);
         let next = self.pair(b.x, n2, m2);
         let pc = self.c(b.proof);
-        let lemma = self.app(pc, &[n, h]);
+        let lemma = match b.proof_shape {
+            BitwiseProof::UnaryProof => self.app(pc, &[n, m, h]),
+            BitwiseProof::RecLemma => self.app(pc, &[n, h]),
+        };
         let call = self.app(r, &[next, lemma]);
         let on = self.odd(b, n);
         let om = self.odd(b, m);
@@ -1917,7 +1922,10 @@ impl Verifier<'_> {
         let n0 = self.eq_nat(x, n, zero);
         let nn0 = self.not(l, n0);
         let pc = self.c(b.proof);
-        let lemma = self.app(pc, &[n, h]);
+        let lemma = match b.proof_shape {
+            BitwiseProof::UnaryProof => self.app(pc, &[n, m, h]),
+            BitwiseProof::RecLemma => self.app(pc, &[n, h]),
+        };
         let n2 = self.app2(b.div, n, two);
         let m2 = self.app2(b.div, m, two);
         let next = self.pair(x, n2, m2);
@@ -1977,6 +1985,11 @@ impl Verifier<'_> {
         let (l, f, x) = self.fix_common(c)?;
         let bitwise = c.get("Nat.bitwise")?;
         let unary = c.get("Nat.bitwise._unary")?;
+        let proof_shape = self.en.config.rules.bitwise_proof;
+        let proof = match proof_shape {
+            BitwiseProof::UnaryProof => c.get("Nat.bitwise._unary._proof_1")?,
+            BitwiseProof::RecLemma => c.get("Nat.bitwise_rec_lemma")?,
+        };
         let b = Bits {
             l,
             f,
@@ -1985,7 +1998,8 @@ impl Verifier<'_> {
             div: c.get("Nat.div")?,
             add: c.get("Nat.add")?,
             decide: c.get("Decidable.decide")?,
-            proof: c.get("Nat.bitwise_rec_lemma")?,
+            proof,
+            proof_shape,
         };
         let (domain, functional) = fix_functional(&self.en.t, env, unary, true)?;
         let functional = self.en.t.node(Node::Lam(domain?, functional));

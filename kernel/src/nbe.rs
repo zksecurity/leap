@@ -1332,7 +1332,7 @@ pub(crate) struct Engine<'a> {
     scope: u32,
     unsafe_: bool,
     known: Known,
-    config: crate::limits::Config,
+    pub(crate) config: crate::limits::Config,
     /// The schema verdict for this engine's environment and terms.
     string_expansion_supported: Option<bool>,
     /// Conversion may compute Nat arithmetic on terms with variables
