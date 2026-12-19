@@ -1717,7 +1717,7 @@ impl<H: Host> Rt<H> {
         for (id, parts, value) in initialized.local_values {
             assert!((id as usize) < self.fns.len(), "compiler local constant fun_id {id} out of bounds");
             assert_eq!(
-                structural_name_parts(self.fns[id as usize].name),
+                structural_name_parts(self.fns[id as usize].name()),
                 parts,
                 "compiler local constant structural name differs at fun_id {id}"
             );
