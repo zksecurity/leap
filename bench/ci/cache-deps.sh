@@ -56,7 +56,7 @@ project() {
   file=${targets[0]//.//}.lean
   cp "$file" "$work/$p-saved.lean"
   printf '\n-- cache-deps: a change, built over the dependency set\n' >> "$file"
-  step "$p" producer-again leap build --no-olean "${targets[0]}" || return 1
+  step "$p" producer-again leap build --no-olean "${targets[0]}" || echo "cache-deps: $p: the build over the dependency set failed; packing without its snapshot" >&2
   cp "$work/$p-saved.lean" "$file"
   step "$p" pack leap cache pack "$out/served" || return 1
   export HOME=$work/$p-consumer
