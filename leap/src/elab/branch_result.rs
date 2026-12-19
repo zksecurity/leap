@@ -136,11 +136,62 @@ pub(super) struct BranchElaborated {
 /// Published constants and extension records that a worker applies in module order.
 pub(super) struct BranchModuleDelta {
     constants: Vec<u8>,
-    module_count: usize,
+    is_aux: Vec<bool>,
     exports: Vec<Exported>,
     records: Vec<(RecordLayer, serde_json::Value)>,
     native_lists: BranchNativeLists,
     recursion: serde_json::Value,
+}
+
+/// How much of the module a compiler worker has been sent ([`BranchModuleDelta::since`]).
+#[derive(Default)]
+pub(super) struct ModuleMark {
+    constants: usize,
+    module_records: usize,
+    command_records: usize,
+    matchers: usize,
+    aux_lemmas: usize,
+    eqn_owners: rustc_hash::FxHashSet<Name>,
+}
+
+impl ModuleMark {
+    /// What `e` has now.
+    pub(super) fn at(e: &Elab<crate::meta::Meta>) -> Self {
+        ModuleMark {
+            constants: e.m.env().len(),
+            module_records: e.module_records.len(),
+            command_records: e.effects.entries.visible_tagged().count(),
+            matchers: e.module_matchers.len(),
+            aux_lemmas: e.module_aux_lemmas.len(),
+            eqn_owners: e.eqn_thm_owner.keys().copied().collect(),
+        }
+    }
+
+    /// Serial position in `e.module_records` where records produced at this point belong.
+    pub(super) fn record_slot(e: &Elab<crate::meta::Meta>) -> usize {
+        e.module_records.len() + e.effects.entries.visible_tagged().count()
+    }
+
+    /// Account for `count` worker-produced records spliced into `e.module_records` at `slot`, so `since` does not
+    /// re-send them to the worker.
+    pub(super) fn note_worker_records(&mut self, slot: usize, count: usize) {
+        if count == 0 {
+            return;
+        }
+        if slot <= self.module_records {
+            self.module_records += count;
+        } else if slot <= self.module_records + self.command_records {
+            self.command_records += count;
+        }
+    }
+
+    pub(super) fn note_removed_record(&mut self, slot: usize) {
+        if slot < self.module_records {
+            self.module_records -= 1;
+        } else if slot < self.module_records + self.command_records {
+            self.command_records -= 1;
+        }
+    }
 }
 
 /// Module-local entries that Lean extension records do not reconstruct in the native elaborator.
@@ -184,8 +235,14 @@ impl BranchNativeLists {
     }
 
     fn install(self, e: &mut Elab<crate::meta::Meta>) {
-        use super::matcher::ModuleMatcherKind;
         assert!(e.module_matchers.is_empty() && e.module_aux_lemmas.is_empty(), "proof worker needs fresh module lists");
+        assert!(e.eqn_thm_owner.is_empty(), "proof worker needs fresh equation owners");
+        self.append(e);
+    }
+
+    /// Add these lists' entries after those `e` has.
+    fn append(self, e: &mut Elab<crate::meta::Meta>) {
+        use super::matcher::ModuleMatcherKind;
         let roots = self.terms.replay(&mut e.m.st);
         let mut names = roots.names.into_iter();
         let mut keys = roots.exprs.into_iter();
@@ -207,7 +264,6 @@ impl BranchNativeLists {
                 private, defeq,
             });
         }
-        assert!(e.eqn_thm_owner.is_empty(), "proof worker needs fresh equation owners");
         for _ in 0..self.eqn_owners {
             let theorem = names.next().expect("equation theorem name");
             let owner = names.next().expect("equation owner name");
@@ -242,23 +298,109 @@ impl BranchModuleDelta {
         delta
     }
 
+    /// Capture a compiler worker's module delta (`first` = whole module so far; `!first` = additions since `mark`),
+    /// using the authoritative `RECORDS` journal slice `records` (which includes `new_entries` and `aux_restore`
+    /// records logged before `publish_pending_entries` runs after `lean_meta_compile`).
+    pub(super) fn for_compile(
+        e: &Elab<crate::meta::Meta>,
+        first: bool,
+        mark: &mut ModuleMark,
+        records: &[(RecordLayer, Record)],
+    ) -> Self {
+        let m = &e.m;
+        let modules = m.modules.as_ref().expect("a compile job outside a module");
+        let current = modules.current.expect("a compile job outside a module");
+        let from_const = if first { m.env().imported_len() } else { mark.constants.max(m.env().imported_len()) };
+        let constants = modules.constants(current)
+            .filter(|&i| i >= from_const && i < m.env().len())
+            .filter_map(|i| {
+                let c = m.env().at(m.st_ref(), i);
+                (m.branch_installation(c.name) == Some(i as u32) && m.sees_name_in_view(c.name))
+                    .then(|| (c.clone(), modules.exported_form(current, i).expect("module constant export")))
+            })
+            .collect::<Vec<_>>();
+        let aux: Vec<_> = if first {
+            m.aux.entries().map(|(c, export)| (c.clone(), export)).collect()
+        } else {
+            Vec::new()
+        };
+        let mut delta = if first {
+            Self::capture_with_aux(&m.st, &constants, &aux, records,
+                &e.module_matchers, &e.module_aux_lemmas, &e.eqn_thm_owner)
+        } else {
+            let owners: im::HashMap<Name, Name> = e.eqn_thm_owner.iter().filter(|(t, _)| !mark.eqn_owners.contains(*t))
+                .map(|(&t, &o)| (t, o)).collect();
+            Self::capture_with_aux(&m.st, &constants, &aux, records,
+                &e.module_matchers[mark.matchers.min(e.module_matchers.len())..],
+                &e.module_aux_lemmas[mark.aux_lemmas.min(e.module_aux_lemmas.len())..], &owners)
+        };
+        delta.recursion = e.recursion_json(m.env().imported_len());
+        *mark = ModuleMark::at(e);
+        delta
+    }
+
+    /// Install module additions after those a compiler worker has (`since`).
+    pub(super) fn install_more(self, e: &mut Elab<crate::meta::Meta>) -> Result<(), String> {
+        let (constants, records, native_lists, recursion) = self.replay(&mut e.m.st)?;
+        for (constant, export) in constants {
+            if e.m.env().index_of(constant.name).is_some() && e.m.sees_name(constant.name) {
+                return Err(format!("compile worker already has constant {}", e.m.st_ref().names.display(constant.name)));
+            }
+            e.m.add_const(constant, export);
+        }
+        for (layer, record) in records {
+            let outer = e.m.enter_record_layer(layer);
+            match &record {
+                crate::record::Record::GrindEmatch { .. }
+                | crate::record::Record::Simproc { .. }
+                | crate::record::Record::Tag(crate::record::Tag::PartialFixpoint | crate::record::Tag::WfRec, _) => {
+                    e.m.add_held_entry(&record);
+                }
+                _ => e.m.add_entry(&record),
+            }
+            e.m.leave_record_layer(outer);
+            e.module_records.push(record);
+        }
+        native_lists.append(e);
+        e.restore_recursion(&recursion);
+        Ok(())
+    }
+
     /// Install the selected module additions in a worker opened on the same imported snapshot.
     pub(super) fn install(self, e: &mut Elab<crate::meta::Meta>) -> Result<(), String> {
         assert_eq!(e.m.env.len(), e.m.env.imported_len(), "proof worker needs a fresh module view");
+        self.install_module(e)
+    }
+
+    /// Install the selected module additions in an elaborator over the same imports, the build's imported modules
+    /// among them (a compiler worker's), whose current module has none of its own yet.
+    pub(super) fn install_module(mut self, e: &mut Elab<crate::meta::Meta>) -> Result<(), String> {
+        let modules = e.m.modules.as_ref().expect("a module's elaborator");
+        let current = modules.current.expect("the module entered");
+        assert!(modules.constants(current).next().is_none(), "the module's own constants are installed once");
         assert!(e.m.aux.is_empty() && e.module_records.is_empty(), "proof worker needs a fresh declaration view");
-        let module_count = self.module_count;
+        let is_aux = std::mem::take(&mut self.is_aux);
         let (constants, records, native_lists, recursion) = self.replay(&mut e.m.st)?;
-        for (i, (constant, export)) in constants.into_iter().enumerate() {
-            if i < module_count {
-                e.m.add_const(constant, export);
-            } else {
+        for ((constant, export), aux) in constants.into_iter().zip(is_aux) {
+            if aux {
                 e.m.aux.push(constant, export);
+            } else {
+                e.m.add_const(constant, export);
             }
         }
         // The worker starts at this environment. Its preceding layers cannot be selected by the proof, so their
         // visible records form its module baseline; the proof's own records take fresh layers after this point.
-        for (_, record) in records {
-            e.m.add_entry(&record);
+        for (layer, record) in records {
+            let outer = e.m.enter_record_layer(layer);
+            match &record {
+                crate::record::Record::GrindEmatch { .. }
+                | crate::record::Record::Simproc { .. }
+                | crate::record::Record::Tag(crate::record::Tag::PartialFixpoint | crate::record::Tag::WfRec, _) => {
+                    e.m.add_held_entry(&record);
+                }
+                _ => e.m.add_entry(&record),
+            }
+            e.m.leave_record_layer(outer);
             e.module_records.push(record);
         }
         native_lists.install(e);
@@ -283,14 +425,30 @@ impl BranchModuleDelta {
         aux_lemmas: &[super::AuxLemma],
         eqn_thm_owner: &im::HashMap<Name, Name>,
     ) -> Self {
-        let wire = crate::build::write::Writer::transport(
-            st,
-            &constants.iter().chain(aux).map(|(c, _)| c).collect::<Vec<_>>(),
-        );
+        let mut by_name: rustc_hash::FxHashMap<Name, (Exported, bool)> = rustc_hash::FxHashMap::default();
+        let mut refs: Vec<&crate::env::Const> = Vec::with_capacity(constants.len() + aux.len());
+        for (c, export) in constants {
+            if by_name.insert(c.name, (*export, false)).is_none() {
+                refs.push(c);
+            }
+        }
+        for (c, export) in aux {
+            if by_name.insert(c.name, (*export, true)).is_none() {
+                refs.push(c);
+            }
+        }
+        let (wire, ordered) = crate::build::write::Writer::transport_ordered(st, &refs);
+        let mut exports = Vec::with_capacity(ordered.len());
+        let mut is_aux = Vec::with_capacity(ordered.len());
+        for c in ordered {
+            let (export, aux_flag) = by_name[&c.name];
+            exports.push(export);
+            is_aux.push(aux_flag);
+        }
         Self {
             constants: wire,
-            module_count: constants.len(),
-            exports: constants.iter().chain(aux).map(|(_, export)| *export).collect(),
+            is_aux,
+            exports,
             records: records
                 .iter()
                 .map(|(layer, record)| (*layer, record.to_json(&st.names)))

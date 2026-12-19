@@ -50,6 +50,20 @@ impl Message {
     }
 }
 
+/// Format a message in the module's message list form (`line:column[-line:column]: severity[(name)]: text`).
+pub(crate) fn format_message_line(
+    severity: Severity,
+    line: usize,
+    column: usize,
+    end: Option<(usize, usize)>,
+    name: Option<&str>,
+    text: &str,
+) -> String {
+    let end = end.map_or(String::new(), |(l, c)| format!("-{l}:{c}"));
+    let name = name.map_or(String::new(), |n| format!("({n})"));
+    format!("{line}:{column}{end}: {}{name}: {text}", severity.label())
+}
+
 /// The module's message lines (`M.messages`), with the positions in them that the module's state refers to: where
 /// the kernel's refusals of the last batch go, and whether the last line is still open. Taking the lines ends both.
 #[derive(Default)]
@@ -73,12 +87,35 @@ pub(super) struct CommandOutput {
 
 impl ModuleMessages {
     /// Add `line`, continuing a line the module printed without ending it.
-    fn push(&mut self, line: String) {
+    pub(super) fn push(&mut self, line: String) {
         match self.lines.last_mut() {
             Some(last) if self.open => last.push_str(&line),
             _ => self.lines.push(line),
         }
         self.open = false;
+    }
+
+    /// Number of message lines recorded so far.
+    pub(crate) fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// Insert `lines` at `pos`, preserving any later lines and advancing `kernel_mark` when `pos <= kernel_mark`.
+    pub(crate) fn insert_at(&mut self, pos: usize, lines: Vec<String>) {
+        if lines.is_empty() {
+            return;
+        }
+        if pos >= self.lines.len() {
+            for line in lines {
+                self.push(line);
+            }
+            return;
+        }
+        let n = lines.len();
+        self.lines.splice(pos..pos, lines);
+        if self.kernel_mark >= pos {
+            self.kernel_mark += n;
+        }
     }
 
     /// Insert `lines` at the kernel mark, which moves past them.
@@ -536,9 +573,7 @@ impl<C: Core> Elab<C> {
     /// `SerialMessage.toString`'s parts; a silent message is not reported.
     fn module_lines(messages: &MessageLog) -> Vec<String> {
         messages.iter().filter(|m| !m.silent && !m.reported).map(|m| {
-            let end = m.end.map_or(String::new(), |(l, c)| format!("-{l}:{c}"));
-            let name = m.name.as_ref().map_or(String::new(), |n| format!("({n})"));
-            format!("{}:{}{end}: {}{name}: {}", m.line, m.column, m.severity.label(), m.text())
+            format_message_line(m.severity, m.line, m.column, m.end, m.name.as_deref(), m.text())
         }).collect()
     }
 

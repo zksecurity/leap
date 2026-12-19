@@ -481,7 +481,9 @@ fn install_prefetched_artifact_timed(
     let mut repacked_hash = None;
     // The kernel installs the module from its section, or re-checks its declarations over interface-identical
     // updated imports to produce a fresh kernel section when `needs_repack` is set.
-    if needs_repack {
+    if meta.kernel.is_none() {
+        // A compiler worker's store has no kernel: the command thread's checks the module's constants.
+    } else if needs_repack {
         if is_zygote && !meta.kernel_deferred.is_empty() {
             flush_deferred_kernel_in(meta, &cx.artifacts);
         }

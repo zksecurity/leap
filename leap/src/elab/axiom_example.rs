@@ -196,6 +196,7 @@ impl<C: Core> Elab<C> {
     /// Run a branch whose native and Lean environments are discarded at its end. A result that refers to branch
     /// terms or Lean objects must be transported into an owned packet before `f` returns.
     pub(super) fn with_discarded_environment<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let _compile_discarded = super::lean_meta::compile_enter_discarded(self)?;
         let entries = self.new_entries.len();
         let effects = std::mem::take(&mut self.effects);
         let realized = self.async_realized.clone();

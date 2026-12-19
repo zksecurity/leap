@@ -220,13 +220,13 @@ crate::prim! {
 // `IO`.
 crate::prim! {
     pub(crate) fn heartbeats(rt, _w: Erased) -> Obj {
-        Ok(Obj::<Nat>::of_u64(H::heartbeats(rt)).erase())
+        Ok(Obj::<Nat>::of_u64(H::io_get_num_heartbeats(rt)).erase())
     }
 }
 crate::prim! {
     pub(crate) fn set_heartbeats(rt, n: Obj, _w: Erased) -> Obj {
         let n = n.borrow();
-        H::set_heartbeats(rt, if n.is_scalar() { n.unbox() as u64 } else { u64::MAX });
+        H::io_set_num_heartbeats(rt, if n.is_scalar() { n.unbox() as u64 } else { u64::MAX });
         Ok(Obj::scalar(0))
     }
 }

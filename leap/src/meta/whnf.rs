@@ -2047,13 +2047,29 @@ impl Meta {
         lean_rt::obj::heartbeats()
     }
 
-    /// `IO.setNumHeartbeats`: replace the counter and advance the native work-unit bookmark past any work prior to
-    /// the reset so unflushed units cannot leak past it.
+    /// Replace the counter and advance the native work-unit bookmark past any work prior to the reset so unflushed
+    /// units cannot leak past it (internal fiber restore).
     pub fn set_heartbeats(&mut self, n: u64) {
         lean_rt::obj::set_heartbeats(n);
         self.hb.units = crate::units::cost();
         self.hb.remainder = 0;
     }
+
+    /// Explicit `IO.setNumHeartbeats` from Lean code: replaces the counter and records that a reset occurred so an
+    /// offloaded compile job propagates the reset back to the command thread.
+    pub fn io_set_heartbeats(&mut self, n: u64) {
+        self.hb.io_set_in_compile = true;
+        self.set_heartbeats(n);
+    }
+
+    #[cfg(test)]
+    pub fn hb_remainder(&self) -> u64 { self.hb.remainder }
+
+    #[cfg(test)]
+    pub fn set_hb_remainder_for_test(&mut self, r: u64) { self.hb.remainder = r; }
+
+    #[cfg(test)]
+    pub fn over_heartbeats_for_test(&mut self) -> bool { self.over_heartbeats() }
 
     /// Import work begins: work Lean's import does before any command runs, which leap does when a command first
     /// needs it. What it spends (the meta layer's allocations and native units) belongs
@@ -2074,8 +2090,56 @@ impl Meta {
     /// A command's budget starts (`Core.Context.initHeartbeats`, also `withCurrHeartbeats`).
     pub fn begin_heartbeats(&mut self) {
         self.hb.core_init = self.heartbeats();
+        self.hb.core_init_rem = self.hb.remainder;
+        self.hb.fork_init = None;
         self.hb.timeout = None;
     }
+
+    /// Start a forked theorem proof's own heartbeat budget while preserving the enclosing command's budget origin
+    /// (with its entry remainder) so prior-command commits during the proof rebase both accurately.
+    pub fn push_fork_heartbeats(&mut self) {
+        self.hb.fork_init = Some((self.hb.core_init, self.hb.core_init_rem));
+        self.hb.core_init = self.heartbeats();
+        self.hb.core_init_rem = self.hb.remainder;
+        self.hb.timeout = None;
+    }
+
+    /// Restore the enclosing command's heartbeat budget after a forked theorem proof, excluding what the proof spent.
+    pub fn pop_fork_heartbeats(&mut self) {
+        let Some((cmd_init, cmd_rem)) = self.hb.fork_init.take() else { return };
+        let now_milli = (self.heartbeats() as u128) * 1000 + (self.hb.remainder as u128);
+        let proof_milli = (self.hb.core_init as u128) * 1000 + (self.hb.core_init_rem as u128);
+        let spent_milli = now_milli.saturating_sub(proof_milli);
+        let next_milli = (cmd_init as u128) * 1000 + (cmd_rem as u128) + spent_milli;
+        self.hb.core_init = (next_milli / 1000) as u64;
+        self.hb.core_init_rem = (next_milli % 1000) as u64;
+    }
+
+    #[cfg(test)]
+    pub fn push_synth_budget_for_test(&mut self) {
+        let now = self.heartbeats();
+        let rem = self.hb.remainder;
+        let outer_synth = self.hb.synth_init.map(|s| (s, self.hb.synth_init_rem));
+        self.hb.saved_budgets.push((self.hb.core_init, self.hb.core_init_rem, outer_synth));
+        self.hb.core_init = now;
+        self.hb.core_init_rem = rem;
+        self.hb.synth_init = Some(now);
+        self.hb.synth_init_rem = rem;
+    }
+
+    #[cfg(test)]
+    pub fn pop_synth_budget_for_test(&mut self) {
+        let (core_init, core_init_rem, outer_synth) = self.hb.saved_budgets.pop().expect("saved test budget");
+        self.hb.core_init = core_init;
+        self.hb.core_init_rem = core_init_rem;
+        match outer_synth {
+            Some((s, sr)) => { self.hb.synth_init = Some(s); self.hb.synth_init_rem = sr; }
+            None => { self.hb.synth_init = None; self.hb.synth_init_rem = 0; }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn hb_synth_init_for_test(&self) -> Option<u64> { self.hb.synth_init }
 
     pub fn enter_task_heartbeats(&mut self) -> super::Heartbeats {
         self.heartbeats();
@@ -2087,6 +2151,120 @@ impl Meta {
         self.heartbeats();
         saved.units = crate::units::cost();
         self.hb = saved;
+    }
+
+    /// The running command's exact `(now, remainder, core_init, max)` heartbeat state for an offloaded compile.
+    pub fn compile_heartbeat_budget(&mut self) -> (u64, u64, u64, u64) {
+        let now = self.heartbeats();
+        let max = self.opts.max_heartbeats.saturating_mul(1000);
+        (now, self.hb.remainder, self.hb.core_init, max)
+    }
+
+    /// Enter a compiler worker job's heartbeat budget with the command thread's exact absolute counter `now`,
+    /// thousandths `remainder`, budget origin `core_init`, and `max` heartbeats. Returns `(now, remainder)` as the
+    /// baseline to diff against once the compile ends.
+    pub fn enter_compile_heartbeats(&mut self, now: u64, remainder: u64, core_init: u64, max: u64) -> (u64, u64) {
+        lean_rt::obj::set_heartbeats(now);
+        self.hb.units = crate::units::cost();
+        self.hb.remainder = remainder;
+        self.hb.io_set_in_compile = false;
+        crate::core::Core::replace_core_budget(self, (core_init, max));
+        self.hb.timeout = None;
+        (now, remainder)
+    }
+
+    /// Deterministic heartbeat outcome of a compiler worker job started at `base = (now, remainder)`.
+    pub fn leave_compile_heartbeats(&mut self, base: (u64, u64)) -> super::CompileHeartbeats {
+        let end = self.heartbeats();
+        let rem = self.hb.remainder;
+        if std::mem::take(&mut self.hb.io_set_in_compile) {
+            super::CompileHeartbeats::Reset { end, remainder: rem }
+        } else {
+            let start_milli = (base.0 as u128) * 1000 + (base.1 as u128);
+            let end_milli = (end as u128) * 1000 + (rem as u128);
+            let diff = end_milli.saturating_sub(start_milli);
+            super::CompileHeartbeats::Delta {
+                beats: (diff / 1000) as u64,
+                remainder: (diff % 1000) as u64,
+            }
+        }
+    }
+
+    /// Apply an accepted offloaded compile's heartbeat outcome onto the command thread without losing the thousandths
+    /// remainder, and propagate explicit `IO.setNumHeartbeats` resets from custom compiler passes. When the job
+    /// belonged to an earlier command (`!same_command`), preserve the current command's own spent budget.
+    pub fn charge_compile_heartbeats(
+        &mut self,
+        charge: super::CompileHeartbeats,
+        from: (u64, u64),
+        same_command: bool,
+    ) {
+        let cur_now = self.heartbeats();
+        let cur_rem = self.hb.remainder;
+        let rebase_delta = |init: &mut u64, init_rem: &mut u64, beats: u64, rem: u64| {
+            let total = *init_rem + rem;
+            *init = init.saturating_add(beats).saturating_add(total / 1000);
+            *init_rem = total % 1000;
+        };
+        let rebase_reset = |init: &mut u64, init_rem: &mut u64, from_milli: u128, end_milli: u128| {
+            let entry_milli = (*init as u128) * 1000 + (*init_rem as u128);
+            let since_from = entry_milli.saturating_sub(from_milli);
+            let next_entry = end_milli + since_from;
+            *init = (next_entry / 1000) as u64;
+            *init_rem = (next_entry % 1000) as u64;
+        };
+        match charge {
+            super::CompileHeartbeats::Delta { beats, remainder } => {
+                let total_rem = cur_rem + remainder;
+                let add_beats = beats.saturating_add(total_rem / 1000);
+                self.hb.remainder = total_rem % 1000;
+                if add_beats != 0 {
+                    lean_rt::obj::add_heartbeats(add_beats);
+                }
+                if !same_command && (beats != 0 || remainder != 0) {
+                    rebase_delta(&mut self.hb.core_init, &mut self.hb.core_init_rem, beats, remainder);
+                    if let Some(synth) = &mut self.hb.synth_init {
+                        rebase_delta(synth, &mut self.hb.synth_init_rem, beats, remainder);
+                    }
+                    for (ci, cir, sb) in &mut self.hb.saved_budgets {
+                        rebase_delta(ci, cir, beats, remainder);
+                        if let Some((si, sir)) = sb {
+                            rebase_delta(si, sir, beats, remainder);
+                        }
+                    }
+                    if let Some((fi, fir)) = &mut self.hb.fork_init {
+                        rebase_delta(fi, fir, beats, remainder);
+                    }
+                }
+            }
+            super::CompileHeartbeats::Reset { end, remainder } => {
+                let from_milli = (from.0 as u128) * 1000 + (from.1 as u128);
+                let cur_milli = (cur_now as u128) * 1000 + (cur_rem as u128);
+                let end_milli = (end as u128) * 1000 + (remainder as u128);
+                let cmd_since = cur_milli.saturating_sub(from_milli);
+                let next_milli = end_milli + cmd_since;
+                let next_now = (next_milli / 1000) as u64;
+                let next_rem = (next_milli % 1000) as u64;
+                lean_rt::obj::set_heartbeats(next_now);
+                self.hb.units = crate::units::cost();
+                self.hb.remainder = next_rem;
+                if !same_command {
+                    rebase_reset(&mut self.hb.core_init, &mut self.hb.core_init_rem, from_milli, end_milli);
+                    if let Some(synth) = &mut self.hb.synth_init {
+                        rebase_reset(synth, &mut self.hb.synth_init_rem, from_milli, end_milli);
+                    }
+                    for (ci, cir, sb) in &mut self.hb.saved_budgets {
+                        rebase_reset(ci, cir, from_milli, end_milli);
+                        if let Some((si, sir)) = sb {
+                            rebase_reset(si, sir, from_milli, end_milli);
+                        }
+                    }
+                    if let Some((fi, fir)) = &mut self.hb.fork_init {
+                        rebase_reset(fi, fir, from_milli, end_milli);
+                    }
+                }
+            }
+        }
     }
 
     /// A realization begins (`Lean.Environment.realizeValue` and `Lean.Meta.realizeConst`,

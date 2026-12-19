@@ -1,24 +1,24 @@
 //! A proof worker's Lean runtime, linked to the command thread's initialized imports.
 #![forbid(unsafe_code)]
-use super::{IMPORTS, Meta, MetaHost, env, lend};
+use super::{BuildConfig, Meta, MetaHost, env, lend};
 use crate::elab::Elab;
 use crate::meta::Meta as NativeMeta;
 use lean_rt::images::Images;
 use lean_rt::interp::{InitializedConstants, SharedImports, Trap};
 use rustc_hash::FxHashMap;
 
-pub(in crate::elab) struct ProofRuntime {
+pub(crate) struct ProofRuntime {
     path: String,
     images: Images,
     expected_extensions: FxHashMap<usize, String>,
     initialized: InitializedConstants,
     imports_directory: SharedImports<MetaHost<NativeMeta>>,
-    imports: Option<Vec<String>>,
+    config: BuildConfig,
 }
 
 impl ProofRuntime {
     /// Capture the immutable program and initialized import values while the command runtime is entered.
-    pub(in crate::elab) fn capture(e: &mut Elab<NativeMeta>) -> Result<Self, String> {
+    pub(crate) fn capture(e: &mut Elab<NativeMeta>) -> Result<Self, String> {
         let path = super::runtime_search_path().ok_or("no Lean runtime search path")?;
         let mut meta = Meta::<NativeMeta>::enter(e).ok_or("no Lean meta layer")?;
         let rt = &mut meta.rt;
@@ -29,13 +29,19 @@ impl ProofRuntime {
             expected_extensions,
             initialized: rt.initialized_constants(),
             imports_directory: rt.shared_imports(),
-            imports: IMPORTS.with(|imports| imports.borrow().clone()),
+            config: BuildConfig::capture(),
         })
     }
 
+    /// Number of functions (imported + pre-registered local build-module functions) whose `fun_id`s are verified
+    /// identical on the worker.
+    pub(crate) fn verified_fn_count(&self) -> usize {
+        self.initialized.verified_fn_count()
+    }
+
     /// Install one runtime on the proof thread before constructing its elaborator.
-    pub(in crate::elab) fn install(self) -> Result<lend::WorkerRuntimeLifetime, String> {
-        IMPORTS.with(|value| value.replace(self.imports));
+    pub(crate) fn install(self) -> Result<lend::WorkerRuntimeLifetime, String> {
+        self.config.install();
         let mut meta = Meta::<NativeMeta>::from_initialized_images(
             &self.path,
             self.images,
@@ -44,7 +50,13 @@ impl ProofRuntime {
         );
         let actual = env::extension_names(&mut meta.rt).map_err(|Trap(error)| error)?;
         if actual != self.expected_extensions {
-            return Err("proof runtime's extension indices differ".into());
+            let only = |a: &FxHashMap<usize, String>, b: &FxHashMap<usize, String>| {
+                let mut d: Vec<_> = a.iter().filter(|(k, v)| b.get(k) != Some(v)).map(|(k, v)| format!("{k}:{v}")).collect();
+                d.sort();
+                d.join(",")
+            };
+            return Err(format!("proof runtime's extension indices differ: command thread only [{}], worker only [{}]",
+                only(&self.expected_extensions, &actual), only(&actual, &self.expected_extensions)));
         }
         Ok(lend::install_worker_runtime(meta))
     }

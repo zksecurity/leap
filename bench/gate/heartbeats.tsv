@@ -8,6 +8,7 @@
 # reason: native work units at pinned measured path costs (units::PATH_COST; rules 2-4 of ideas/heartbeats.md) replace legacy engine charges (WHNF/DEFEQ/AC_LT/charge_recomputed) and add State/Eqv paths; IO.getNumHeartbeats, IO.setNumHeartbeats, fiber swap_context, and check_system_of synchronize host work units with the runtime counter and Rt::code restores heartbeats around lazy IR decoding so command counts are lane-independent (rules 5-6 of ideas/heartbeats.md)
 # reason: realizations (realizeConst, equation generation, and compiling realized definitions) run in their own heartbeat budget and restore the caller's counter on exit, matching stock Lean's Environment.realizeValue and Meta.realizeConst (rule 5 of ideas/heartbeats.md): enter_realization_heartbeats and leave_realization_heartbeats
 # reason: remove the Meta::uncounted_match interim exemption via visibility-gated trie pruning on shared InstTrie/SimpMatchTree, and charge previously uncounted native traversals, discrimination-tree cached key hits and visible trie walks, simp/dsimp loops, tactic steps, and omega elimination (rules 3, 4 and 6 of ideas/heartbeats.md)
+# reason: M2c owned-store compiler worker transfers measured compile heartbeats back to the originating command, synchronizes IO.getNumHeartbeats/IO.setNumHeartbeats hooks with pending compile work, and reads command heartbeats to activate the worker lazily on heavy compile modules (rules 1, 5 and 6 of ideas/heartbeats.md)
 leap/lean-native/src/emit.rs	alloc_ctor	native	58c1844ae1764170	1
 leap/lean-rt/src/externs.rs	table	read		1
 leap/lean-rt/src/externs.rs	table	set		1
@@ -16,11 +17,11 @@ leap/lean-rt/src/interp.rs	drop	set	self.0	1
 leap/lean-rt/src/interp.rs	heartbeats	read		1
 leap/lean-rt/src/interp.rs	initialized_constant	read		1
 leap/lean-rt/src/interp.rs	initialized_constant	set	beats	1
+leap/lean-rt/src/interp.rs	io_get_num_heartbeats	read	rt	1
+leap/lean-rt/src/interp.rs	io_set_num_heartbeats	set	rt, n	1
 leap/lean-rt/src/interp.rs	set_heartbeats	set	n	1
 leap/lean-rt/src/obj.rs	add_heartbeats	beats	n	1
 leap/lean-rt/src/obj.rs	count_object	add	1	1
-leap/lean-rt/src/prims/sys.rs	heartbeats	read	rt	1
-leap/lean-rt/src/prims/sys.rs	set_heartbeats	set	rt, if n.is_scalar() { n.unbox() as u64 } else { u64::MAX }	1
 leap/lean-rt/src/tasks/mod.rs	swap_context	read	rt	1
 leap/lean-rt/src/tasks/mod.rs	swap_context	set	rt, ctx.beats	1
 leap/lean-rt/src/tasks/mod.rs	with_task	read		1
@@ -28,12 +29,17 @@ leap/lean-rt/src/tasks/mod.rs	with_task	set	0	1
 leap/lean-rt/src/tasks/mod.rs	with_task	set	heartbeats	1
 leap/src/build/driver.rs	profile_command	read		1
 leap/src/core.rs	heartbeats	read	self	1
+leap/src/core.rs	io_set_heartbeats	set	n	1
 leap/src/core.rs	set_heartbeats	set	self, n	1
-leap/src/elab/decl.rs	add_on_branch	read		1
 leap/src/elab/lean_meta.rs	heartbeats	read		2
+leap/src/elab/lean_meta.rs	io_get_num_heartbeats	read	rt	1
+leap/src/elab/lean_meta.rs	io_set_num_heartbeats	set	n	1
+leap/src/elab/lean_meta.rs	lean_meta_compile_go	read		2
 leap/src/elab/lean_meta.rs	set_heartbeats	set	n	2
 leap/src/elab/lean_meta/boundary.rs	check_system_of	read		2
 leap/src/elab/lean_meta/boundary.rs	elab_command_of	read		1
+leap/src/elab/lean_meta/compile_job.rs	begin_module	read		1
+leap/src/elab/lean_meta/compile_job.rs	note_inline_compile	read		1
 leap/src/elab/lean_meta/handles.rs	kvmap	read		1
 leap/src/elab/lean_meta/handles.rs	kvmap	set	beats	1
 leap/src/elab/lean_meta/handles.rs	uncounted	read		1
@@ -86,6 +92,11 @@ leap/src/meta/synth.rs	tc_main_budgeted	read		1
 leap/src/meta/termcache.rs	key	unit	crate::units::Path::Traverse	1
 leap/src/meta/trace.rs	trace_action	read		1
 leap/src/meta/whnf.rs	begin_heartbeats	read		1
+leap/src/meta/whnf.rs	charge_compile_heartbeats	add	add_beats	1
+leap/src/meta/whnf.rs	charge_compile_heartbeats	read		1
+leap/src/meta/whnf.rs	charge_compile_heartbeats	set	next_now	1
+leap/src/meta/whnf.rs	compile_heartbeat_budget	read		1
+leap/src/meta/whnf.rs	enter_compile_heartbeats	set	now	1
 leap/src/meta/whnf.rs	enter_realization_heartbeats	read		1
 leap/src/meta/whnf.rs	enter_task_heartbeats	read		1
 leap/src/meta/whnf.rs	heartbeats	add	n / 1000	1
@@ -93,10 +104,15 @@ leap/src/meta/whnf.rs	heartbeats	read		1
 leap/src/meta/whnf.rs	import_work_begin	read		1
 leap/src/meta/whnf.rs	import_work_end	restore	mark.units	1
 leap/src/meta/whnf.rs	import_work_end	set	mark.beats	1
+leap/src/meta/whnf.rs	io_set_heartbeats	set	n	1
+leap/src/meta/whnf.rs	leave_compile_heartbeats	read		1
 leap/src/meta/whnf.rs	leave_realization_heartbeats	set	mark.beats	1
 leap/src/meta/whnf.rs	leave_task_heartbeats	read		1
 leap/src/meta/whnf.rs	over_heartbeats	read		1
 leap/src/meta/whnf.rs	over_synth_budget	read		1
+leap/src/meta/whnf.rs	pop_fork_heartbeats	read		1
+leap/src/meta/whnf.rs	push_fork_heartbeats	read		1
+leap/src/meta/whnf.rs	push_synth_budget_for_test	read		1
 leap/src/meta/whnf.rs	set_heartbeats	set	n	1
 leap/src/meta/whnf.rs	whnf_main	unit	crate::units::Path::Whnf	6
 leap/src/meta/whnf.rs	whnf_steps	unit	crate::units::Path::Whnf	3

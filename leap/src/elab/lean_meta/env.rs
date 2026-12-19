@@ -551,7 +551,7 @@ pub(in crate::elab) use lean_rt::obj::Root as State;
 
 /// Extension roots owned by the module environment. A realization retains the same
 /// persistent map. Replacing one entry leaves the other roots and all older views shared.
-type ExtensionStates = im::HashMap<usize, State, rustc_hash::FxBuildHasher>;
+pub(in crate::elab::lean_meta) type ExtensionStates = im::HashMap<usize, State, rustc_hash::FxBuildHasher>;
 
 /// Identity of the lazily built extension states visible in an environment: changes whenever any
 /// extension state is lazily materialized, updated by records or scopes, mutated in its version
@@ -589,6 +589,29 @@ impl Marks {
     /// The revision extension `i`'s state holds the module's records through.
     fn of(&self, i: usize) -> usize { self.behind.as_ref().and_then(|b| b.get(&i).copied()).unwrap_or(self.all) }
     fn is_behind(&self, i: usize) -> bool { self.behind.as_ref().is_some_and(|b| b.contains_key(&i)) }
+    fn shift_after(&mut self, from_id: usize, shift: usize) {
+        if self.all >= from_id && self.all != usize::MAX {
+            self.all += shift;
+        }
+        if let Some(behind) = &mut self.behind {
+            if behind.values().any(|&v| v >= from_id && v != usize::MAX) {
+                for v in std::rc::Rc::make_mut(behind).values_mut() {
+                    if *v >= from_id && *v != usize::MAX {
+                        *v += shift;
+                    }
+                }
+            }
+        }
+        self.earliest = self.behind.as_ref().map_or(self.all, |b| b.values().copied().fold(self.all, usize::min));
+    }
+    fn advance_for(&mut self, i: usize, min_rev: usize) {
+        if self.of(i) >= min_rev {
+            return;
+        }
+        let b = self.behind.get_or_insert_with(|| std::rc::Rc::new(FxHashMap::default()));
+        std::rc::Rc::make_mut(b).insert(i, min_rev);
+        self.earliest = self.behind.as_ref().map_or(self.all, |m| m.values().copied().fold(self.all, usize::min));
+    }
 }
 
 /// A version's marks, and the states it replaced, before it took the module's records through revision `through`.
@@ -1027,6 +1050,11 @@ pub struct Exts {
     version_scopes: Vec<usize>,
     /// The record-log revisions each version's states hold the module's records through (`sync_version`).
     version_records: Vec<Marks>,
+    /// For a child version `v` derived from a parent version that had already absorbed records via `sync_version`,
+    /// maps `ext_idx -> (pre_record_state, pre_record_mark)` so a later splice of an earlier worker record can
+    /// rebuild `v[ext_idx]` from `pre_record_state` in exact serial order without conflating inherited records with
+    /// post-creation rollback undos.
+    derived_bases: FxHashMap<usize, FxHashMap<usize, (State, usize)>>,
     /// Each extension's `PersistentEnvExtension` and name when its states take the module's records (`decoded`), by
     /// extension index.
     record_takers: FxHashMap<usize, Option<(State, std::rc::Rc<str>)>>,
@@ -1556,6 +1584,7 @@ impl Exts {
             self.versions[index - 1] = states;
             self.version_scopes[index - 1] = scope;
             self.version_records[index - 1] = records;
+            self.derived_bases.remove(&index);
             index
         } else {
             self.versions.push(states);
@@ -1564,6 +1593,43 @@ impl Exts {
             self.versions.len()
         };
         self.version_object(index)
+    }
+
+    /// Record inherited pre-record `(state, mark)` for `(child, i)` copied from `parent`, when `parent` had
+    /// previously synced records onto extension `i` (either directly via `version_undo` or transitively via
+    /// `derived_bases`).
+    fn inherit_derived_base_one(&mut self, child: usize, parent: usize, i: usize) {
+        if parent == 0 || (parent & (1 << 63)) != 0 || (self.derived_bases.is_empty() && self.version_undo.is_empty()) {
+            return;
+        }
+        if let Some(base) = self.derived_bases.get(&parent).and_then(|m| m.get(&i)).cloned() {
+            self.derived_bases.entry(child).or_default().insert(i, base);
+            return;
+        }
+        // Earliest undo for `(parent, i)` holds the state and mark before the first synced record on `parent`.
+        for u in &self.version_undo {
+            if u.version == parent
+                && let Some((_, orig_s)) = u.states.iter().find(|(j, _)| *j == i)
+            {
+                self.derived_bases.entry(child).or_default().insert(i, (orig_s.clone(), u.marks.of(i)));
+                return;
+            }
+        }
+    }
+
+    fn inherit_derived_bases(&mut self, child: usize, parent: usize, exclude: Option<usize>) {
+        if parent == 0 || (parent & (1 << 63)) != 0 || (self.derived_bases.is_empty() && self.version_undo.is_empty()) {
+            return;
+        }
+        let has_parent_bases = self.derived_bases.contains_key(&parent);
+        let has_parent_undos = self.version_undo.iter().any(|u| u.version == parent);
+        if !has_parent_bases && !has_parent_undos {
+            return;
+        }
+        let keys: Vec<usize> = self.versions[parent - 1].keys().copied().filter(|&i| exclude != Some(i)).collect();
+        for i in keys {
+            self.inherit_derived_base_one(child, parent, i);
+        }
     }
 
     /// Release state maps after the last environment referencing them dies, including nested environments.
@@ -1575,6 +1641,7 @@ impl Exts {
                 self.versions[version - 1] = self.empty_version.clone();
                 self.checked_views.remove(&version);
                 self.frozen_lsp_versions.remove(&version);
+                self.derived_bases.remove(&version);
                 self.version_undo.retain(|u| u.version != version);
                 self.free_versions.push(version);
             }
@@ -1659,6 +1726,7 @@ pub fn lsp_snapshot_environment<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<S
         applied: rt.host.exts.applied.clone(),
         scope_log: rt.host.exts.scope_log.len(),
         scope_seen: rt.host.exts.scope_seen.clone(),
+        shift_len: super::record_shift_len(),
     };
     let (caught_up, marks) = caught_up_pins(rt, &pinned)?;
     let extensions = rt.host.exts.push_marked_version(caught_up, 0, marks);
@@ -1910,6 +1978,7 @@ struct PinnedStates {
     applied: Shared<realize::Applied>,
     scope_log: usize,
     scope_seen: Shared<FxHashMap<usize, usize>>,
+    shift_len: usize,
 }
 
 struct DiagnosticEnvironment {
@@ -1924,7 +1993,7 @@ pub(super) fn capture_diagnostic_environment<C: Core>(rt: &mut Rt<H<C>>, module:
     let exts = &rt.host.exts;
     let base = (exts_version(Env::of(env.ref_handle()).map(|e| e.exts())?)? == 0 && !exts.base.is_empty())
         .then(|| PinnedStates { states: exts.base.clone(), applied: exts.applied.clone(), scope_log: exts.scope_log.len(),
-            scope_seen: exts.scope_seen.clone() });
+            scope_seen: exts.scope_seen.clone(), shift_len: super::record_shift_len() });
     Ok(DiagnosticEnvironmentInput { env, base })
 }
 
@@ -1959,7 +2028,10 @@ fn caught_up_pins<C: Core>(rt: &mut Rt<H<C>>, pinned: &PinnedStates) -> R<(Exten
     // The states that had not taken the module's latest records, through the last they had.
     let last = super::last_record(&module);
     let mut marks: FxHashMap<usize, usize> = pinned.applied.iter()
-        .filter(|&(i, &(_, taken))| taken < last && pinned.states.contains_key(i)).map(|(&i, &(_, taken))| (i, taken)).collect();
+        .filter_map(|(&i, &(_, taken))| {
+            let taken = super::shift_record_id_since(taken, pinned.shift_len);
+            (taken < last && pinned.states.contains_key(&i)).then_some((i, taken))
+        }).collect();
     for i in behind {
         let Some(from) = rt.host.exts.base.get(&i).cloned() else { continue };
         let exts = &rt.host.exts;
@@ -2849,17 +2921,23 @@ pub(super) fn completed_environment<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, e
     let cv0 = checked_exts_version(rt, env0)?;
     for version in [v, cv, cv0] { sync_version(rt, version)?; }
     let mut states = realize::version_states(rt, v);
-    let mut changed = false;
+    let mut from_cv = Vec::new();
     for (i, s) in realize::version_states(rt, cv) {
         if rt.host.exts.checked_extensions.contains(&i) && states.get(&i) != Some(&s)
             && realize::version_state(rt, cv0, i).as_ref() != Some(&s) {
             states.insert(i, s);
-            changed = true;
+            from_cv.push(i);
         }
     }
-    if !changed { return Ok(env.get().to_owned()); }
+    if from_cv.is_empty() { return Ok(env.get().to_owned()); }
     let scope = realize::extension_scope(rt, v);
     let exts = rt.host.exts.push_version(states, scope);
+    let child = exts_version(exts.borrow())?;
+    rt.host.exts.inherit_derived_bases(child, v, None);
+    for i in from_cv {
+        if let Some(m) = rt.host.exts.derived_bases.get_mut(&child) { m.remove(&i); }
+        rt.host.exts.inherit_derived_base_one(child, cv, i);
+    }
     let base = env.get().field(0);
     let kernel = replace_field(base.field(0), 3, exts);
     Ok(replace_field(env.get(), 0, replace_field(base, 0, kernel)))
@@ -3606,13 +3684,14 @@ pub struct ForwardedStart {
     scope_log: usize,
     scope_seen: Shared<FxHashMap<usize, usize>>,
     layered_bases: Shared<FxHashMap<usize, (State, usize, usize)>>,
+    shift_len: usize,
 }
 
 pub fn forwarded_start<C: Core>(rt: &Rt<H<C>>) -> ForwardedStart {
     let exts = &rt.host.exts;
     ForwardedStart { base: exts.base.clone(), applied: exts.applied.clone(), carried: exts.carried.clone(),
         scope_log: exts.scope_log.len(), scope_seen: exts.scope_seen.clone(),
-        layered_bases: exts.layered_bases.clone() }
+        layered_bases: exts.layered_bases.clone(), shift_len: super::record_shift_len() }
 }
 
 /// How many commands Lean code elaborated natively in the running Lean commands.
@@ -3629,7 +3708,15 @@ pub fn end_forwarded<C: Core>(rt: &mut Rt<H<C>>, mark: usize, env: Env<'_>) {
     let exts = &mut rt.host.exts;
     let ended: Vec<Forwarded> = exts.forwarded.drain(mark..).collect();
     if let Some(f) = ended.into_iter().find(|f| !exts.sees_epoch(seen, f.epoch)) {
-        let start = f.start;
+        let mut start = f.start;
+        for (from_id, shift) in super::record_shifts_since(start.shift_len) {
+            for (_, taken) in start.applied.values_mut() {
+                if *taken >= from_id { *taken += shift; }
+            }
+            for (_, taken, _) in start.layered_bases.values_mut() {
+                if *taken >= from_id { *taken += shift; }
+            }
+        }
         exts.base = start.base;
         exts.applied = start.applied;
         exts.carried = start.carried;
@@ -3639,6 +3726,7 @@ pub fn end_forwarded<C: Core>(rt: &mut Rt<H<C>>, mark: usize, env: Env<'_>) {
         exts.scope_seen = start.scope_seen;
         // A state saved before a layer the command's work took up has that work's scope changes and records.
         exts.layered_bases = start.layered_bases;
+        exts.pinned_catch_ups.clear();
         exts.envs.clear();
     }
 }
@@ -7251,6 +7339,7 @@ pub(super) fn built_state_snapshot<C: Core>(rt: &Rt<H<C>>, i: usize, env: Ref<'_
     if v != 0 && let Some(s) = realize::version_state(rt, v, i) {
         return Ok(Some(s.addr()));
     }
+    if super::compile_job::reading(i) { return Ok(None); }
     Ok(exts.base.get(&i).map(State::addr))
 }
 
@@ -7265,6 +7354,7 @@ pub(super) fn same_ext_states<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, stamp: &
         return Ok(false);
     }
     for &(i, expected) in watched {
+        super::compile_job::on_read(rt, i)?;
         if built_state_snapshot(rt, i, env)? != expected {
             return Ok(false);
         }
@@ -7308,6 +7398,7 @@ pub(super) fn built_persistent_state_view<C: Core>(rt: &mut Rt<H<C>>, ext: Ref, 
 fn built_state_active<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>) -> R<Option<State>> {
     let v = exts_version(env.exts())?;
     let i = ext_idx(ext);
+    super::compile_job::on_read(rt, i)?;
     if let Some(s) = realize::version_state(rt, v, i)
     {
         return Ok(Some(s));
@@ -7431,6 +7522,50 @@ fn add_record_entries<'r, C: Core>(rt: &mut Rt<H<C>>, p: &State, mut st: Obj, en
             }
         }
         let es = record_entries(rt, env, rec)?;
+        for e in entries_of(es.ref_handle(), ext_name_ref) {
+            st = rt.apply_obj(add.clone(), [st, e.to_owned()])?;
+        }
+    }
+    Ok(st)
+}
+
+/// Read-only staged variant of [`add_record_entries`] for [`prepare_spliced_records`]: never mutates
+/// `exts.record_entries`, and translates shifted non-spliced record IDs back to pre-shift keys when reading
+/// cached entries before `shift_applied_after` commits.
+fn add_record_entries_staged<'r, C: Core>(
+    rt: &mut Rt<H<C>>,
+    p: &State,
+    mut st: Obj,
+    env: Ref<'_>,
+    recs: impl IntoIterator<Item = &'r std::rc::Rc<super::Logged>>,
+    bucket_bit: u64,
+    spliced_set: &FxHashSet<u64>,
+    shifted: Option<(usize, usize)>,
+) -> R<Obj> {
+    let add = p.ref_handle().field(3).to_owned();
+    let ext_name_ref = p.ref_handle().field(1);
+    for rec in recs {
+        if (super::records::record_bucket_mask(&rec.record) & bucket_bit) == 0 {
+            continue;
+        }
+        let cached = if let Some(es) = rec.lean_entries.get() {
+            Some(es.clone())
+        } else if spliced_set.contains(&rec.id) {
+            None
+        } else {
+            let lookup_id = match shifted {
+                Some((old_ceil, shift)) if (rec.id as usize) >= old_ceil + shift => rec.id - shift as u64,
+                _ => rec.id,
+            };
+            rt.host.exts.record_entries.get(&lookup_id).cloned()
+        };
+        let es = match cached {
+            Some(es) => es,
+            None => {
+                let (es, _) = super::records::native(rt, env, &rec.record)?;
+                State::from(es.erase())
+            }
+        };
         for e in entries_of(es.ref_handle(), ext_name_ref) {
             st = rt.apply_obj(add.clone(), [st, e.to_owned()])?;
         }
@@ -7721,6 +7856,7 @@ fn state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, version: usize) -> R<State> {
 /// [`state`], with whether the version holds a state of its own for the extension (a frozen version holds all of its
 /// context's) rather than the module's.
 fn state_of<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, version: usize) -> R<(State, bool)> {
+    super::compile_job::on_read(rt, ext_idx(ext))?;
     let _meter = super::meters::enter(super::meters::Kind::ExtensionBuild);
     if !rt.host.exts.checked_views.is_empty() && let Some(&viewed) = rt.host.exts.checked_views.get(&version) {
         let i = ext_idx(ext);
@@ -8945,12 +9081,20 @@ pub fn carry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[usize]) -> R<()> 
             states.insert(*i, rt.host.exts.versions[v - 1][i].clone());
         }
         let scope = realize::extension_scope(rt, from);
-        rt.host.exts.forwarded_exts = Some(State::from(rt.host.exts.push_version(states, scope)));
+        let next = rt.host.exts.push_version(states, scope);
+        let child = exts_version(next.borrow())?;
+        rt.host.exts.inherit_derived_bases(child, from, None);
+        for &i in idxs {
+            if let Some(m) = rt.host.exts.derived_bases.get_mut(&child) { m.remove(&i); }
+            rt.host.exts.inherit_derived_base_one(child, v, i);
+        }
+        rt.host.exts.forwarded_exts = Some(State::from(next));
         rt.host.exts.envs.clear();
         return Ok(());
     }
     for &i in idxs {
         let s = rt.host.exts.versions[v - 1][&i].clone();
+        CARRIED.with(|c| if let Some(c) = c.borrow_mut().as_mut() { c.insert(i); });
         install_state(rt, i, s, "carry")?;
         // The carried state has already taken the journal through this version's mark.
         let through = rt.host.exts.version_records[v - 1].of(i);
@@ -10710,6 +10854,7 @@ fn single_module_server_entries<C: Core>(
 /// were merely read (never written via `carry` / records / version state) still count as unmodified.
 fn may_have_modified_ext_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, version: usize) -> R<bool> {
     let i = ext_idx(ext);
+    super::compile_job::on_read(rt, i)?;
     if !rt.host.exts.checked_views.is_empty()
         || !rt.host.exts.frozen_lsp_versions.is_empty()
         || pending_records(rt, i)
@@ -10819,23 +10964,33 @@ pub(crate) fn own_extension_version<C: Core>(rt: &mut Rt<H<C>>, objects: &mut su
 
 /// A new version of the states `exts` with extension `ext`'s state `s` (owned).
 fn set_version<C: Core>(rt: &mut Rt<H<C>>, exts: Ref<'_>, ext: Ref<'_>, s: Obj) -> R<Obj> {
+    super::compile_job::on_read(rt, ext_idx(ext))?;
     let mode = ext.field(2);
     if !mode.is_scalar() || mode.unbox() == 0 { rt.host.exts.checked_extensions.insert(ext_idx(ext)); }
     let v = exts_version(exts)?;
     sync_version(rt, v)?;
     let scope = realize::extension_scope(rt, v);
     let mut m = if v == 0 || v & (1 << 63) != 0 { ExtensionStates::default() } else { rt.host.exts.versions[v - 1].clone() };
-    m.insert(ext_idx(ext), State::from(s));
-    Ok(rt.host.exts.push_version(m, scope))
+    let replaced = ext_idx(ext);
+    m.insert(replaced, State::from(s));
+    let out = rt.host.exts.push_version(m, scope);
+    let child = exts_version(out.borrow())?;
+    rt.host.exts.inherit_derived_bases(child, v, Some(replaced));
+    Ok(out)
 }
 
 /// Set an owned extension array, reusing a unique version as Lean's `Array.set` does.
 fn set_owned_version<C: Core>(rt: &mut Rt<H<C>>, exts: Obj, ext: Ref<'_>, s: Obj) -> R<Obj> {
+    super::compile_job::on_read(rt, ext_idx(ext))?;
     let v = exts_version(exts.borrow())?;
     if v != 0 && v & (1 << 63) == 0 && exts.is_exclusive() {
+        let replaced = ext_idx(ext);
         let mode = ext.field(2);
-        if !mode.is_scalar() || mode.unbox() == 0 { rt.host.exts.checked_extensions.insert(ext_idx(ext)); }
-        rt.host.exts.versions[v - 1].insert(ext_idx(ext), State::from(s));
+        if !mode.is_scalar() || mode.unbox() == 0 { rt.host.exts.checked_extensions.insert(replaced); }
+        rt.host.exts.versions[v - 1].insert(replaced, State::from(s));
+        if let Some(m) = rt.host.exts.derived_bases.get_mut(&v) {
+            m.remove(&replaced);
+        }
         return Ok(exts);
     }
     set_version(rt, exts.borrow(), ext, s)
@@ -11061,6 +11216,8 @@ fn with_env_state_fast<C: Core, T>(
     f: impl FnOnce(Ref<'_>) -> T,
 ) -> Option<T> {
     let i = ext_idx(ext_base);
+    // A read that waits for the compiler worker's jobs takes the slow path.
+    if super::compile_job::reading(i) { return None; }
     {
         let exts = &rt.host.exts;
         while v != 0 && !exts.checked_views.is_empty() {
@@ -12022,6 +12179,7 @@ fn pext_idx_by_name<C: Core>(rt: &mut Rt<H<C>>, target: &str) -> R<Option<usize>
 }
 
 fn ordinary_ext_state<C: Core>(rt: &mut Rt<H<C>>, env_obj: Ref<'_>, idx: usize) -> R<Option<Option<State>>> {
+    super::compile_job::on_read(rt, idx)?;
     let env = Env::resolve(rt, env_obj)?;
     let exts = env.exts();
     if lean_states(exts) || (!rt.host.exts.retired.is_empty() && rt.host.exts.applied.contains_key(&idx)) {
@@ -12340,7 +12498,7 @@ pub(super) fn first_unregistered_stock_ext<C: Core>(
 }
 
 /// The names of the registered persistent extensions by extension index.
-pub(super) fn extension_names<C: Core>(rt: &mut Rt<H<C>>) -> R<FxHashMap<usize, String>> {
+pub(in crate::elab::lean_meta) fn extension_names<C: Core>(rt: &mut Rt<H<C>>) -> R<FxHashMap<usize, String>> {
     let r = lean_rt::calls::pexts_ref(rt)?;
     let exts = r.borrow().get_owned().erase();
     let exts = exts.borrow();
@@ -12351,7 +12509,7 @@ pub(super) fn extension_names<C: Core>(rt: &mut Rt<H<C>>) -> R<FxHashMap<usize, 
 }
 
 /// How many persistent extensions are registered (`persistentEnvExtensionsRef`).
-fn registered_extensions<C: Core>(rt: &mut Rt<H<C>>) -> R<usize> {
+pub(in crate::elab::lean_meta) fn registered_extensions<C: Core>(rt: &mut Rt<H<C>>) -> R<usize> {
     let r = lean_rt::calls::pexts_ref(rt)?;
     Ok(r.borrow().get_owned().erase().borrow().array_size())
 }
@@ -14233,4 +14391,935 @@ pub(super) fn handle_scalar<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>, k: usize) ->
         K_MODULE_DATA => Some(module_data_is_module(rt, o)),
         _ => None,
     }
+}
+
+/// The module's live extension states (`Exts::base`), by extension index: what a compile on another runtime changes
+/// ([`super::compile_job`]).
+/// Whether `rt` is currently inside a temporarily swapped-out environment view (an isolated realization scope or
+/// `LiveEnvironment::with`): `rt.host.exts` and `RECORDS` belong to that temporary view and will be swapped back
+/// on exit, so module compile commits must not write into them.
+pub(in crate::elab::lean_meta) fn in_swapped_env<C: Core>(rt: &Rt<H<C>>) -> bool {
+    rt.host.exts.realizations.active() != 0 || rt.host.swapped_env_depth > 0
+}
+
+pub(in crate::elab::lean_meta) fn live_states<C: Core>(rt: &Rt<H<C>>) -> ExtensionStates {
+    rt.host.exts.base.clone()
+}
+
+thread_local! {
+    /// While a compiler worker compiles: the extensions whose states Lean code's environments carried into the module's.
+    static CARRIED: std::cell::RefCell<Option<rustc_hash::FxHashSet<usize>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `f`, with the extensions whose states Lean code's environments carried into the module's meanwhile: those Lean
+/// code changed, apart from the records they take.
+pub(in crate::elab::lean_meta) fn carried_during<T>(f: impl FnOnce() -> T) -> (T, rustc_hash::FxHashSet<usize>) {
+    let outer = CARRIED.with(|c| c.borrow_mut().replace(Default::default()));
+    let r = f();
+    let carried = CARRIED.with(|c| std::mem::replace(&mut *c.borrow_mut(), outer)).unwrap_or_default();
+    (r, carried)
+}
+
+/// The live states with the module's records each takes caught up, as a proof signature captures them.
+pub(in crate::elab::lean_meta) fn caught_up_states<C: Core>(rt: &mut Rt<H<C>>) -> R<ExtensionStates> {
+    let carried: Vec<usize> = rt.host.exts.carried.iter().copied().collect();
+    for i in carried {
+        let Some(s) = rt.host.exts.base.get(&i).cloned() else { continue };
+        let s = if pending_records(rt, i) { catch_up(rt, i, s)? } else { s };
+        scope_catch_up(rt, i, s)?;
+    }
+    Ok(rt.host.exts.base.clone())
+}
+
+/// The persistent compiler output extensions registered in `rt`, plus the optional indices of `inlineAttrs` and
+/// `implementedByAttr` (which a compile job only modifies when it carries `inlines` or `impls` marks).
+pub(in crate::elab::lean_meta) fn compiler_extension_indices<C: Core>(rt: &mut Rt<H<C>>) -> R<(Vec<usize>, Vec<usize>, Option<usize>, Option<usize>, Option<usize>)> {
+    let names = extension_names(rt)?;
+    let mut output = Vec::new();
+    let mut inputs = Vec::new();
+    let mut inline_ext = None;
+    let mut impl_ext = None;
+    let mut extra_mod_use_ext = None;
+    for (i, n) in names {
+        let tail = n.rsplit_once(".0.").map_or(n.as_str(), |(_, t)| t);
+        if tail == "Lean.Compiler.inlineAttrs" || tail == "inline" {
+            inline_ext = Some(i);
+            inputs.push(i);
+        } else if tail == "Lean.implementedByAttr" || tail == "implemented_by" {
+            impl_ext = Some(i);
+            inputs.push(i);
+        } else if tail == "Lean.extraModUses" {
+            extra_mod_use_ext = Some(i);
+            output.push(i);
+            inputs.push(i);
+        } else if tail.starts_with("Lean.Compiler.LCNF.")
+            || tail.starts_with("Lean.IR.")
+            || matches!(
+                tail,
+                "Lean.noncomputableExt" | "noncomputable"
+                | "Lean.metaExt" | "meta"
+            )
+        {
+            output.push(i);
+            inputs.push(i);
+        } else if tail.starts_with("Lean.Compiler.")
+            || matches!(
+                tail,
+                "Lean.externAttr" | "extern" | "Lean.exportAttr" | "export"
+                | "Lean.initFn" | "init" | "builtin_init"
+                | "Lean.reducibleStatus"
+                | "Lean.auxRecExt" | "Lean.noConfusionExt" | "Lean.Meta.Match.Extension"
+                | "Lean.protectedExt" | "Lean.indirectModUseExt"
+            )
+            || tail.contains("specialize") || tail.contains("csimp") || tail.contains("neverExtract")
+            || tail.contains("never_extract") || tail.contains("extern") || tail.contains("export")
+        {
+            inputs.push(i);
+        }
+    }
+    Ok((output, inputs, inline_ext, impl_ext, extra_mod_use_ext))
+}
+
+/// The module's scope operations so far (`Exts::scope_log`).
+pub(in crate::elab::lean_meta) fn scope_log<C: Core>(rt: &Rt<H<C>>) -> Vec<ScopeOp> {
+    rt.host.exts.scope_log.as_slice().to_vec()
+}
+
+/// A live extension state prepared for atomic publication on the command thread.
+pub(in crate::elab::lean_meta) struct PreparedLiveState {
+    pub index: usize,
+    pub state: State,
+    taker: Option<State>,
+}
+
+/// Stage all fallible work needed to publish `input` as extension `index`'s live state without mutating `Exts`.
+pub(in crate::elab::lean_meta) fn prepare_live_state<C: Core>(rt: &mut Rt<H<C>>, index: usize, input: State) -> R<PreparedLiveState> {
+    let state = if rt.host.exts.base.get(&index).is_some_and(|s| *s == input) {
+        input
+    } else {
+        let prior = rt.host.exts.base.get(&index).cloned();
+        let previous = prior.as_ref().map_or(Ref::scalar(0), |s| s.ref_handle());
+        let state = super::meters::publication(index, "compile commit", || realize::updated_state(rt, input.ref_handle(), previous),
+            |r| r.as_ref().is_ok_and(|(o, _)| o.borrow().same(input.ref_handle())))?.0;
+        State::from(state)
+    };
+    let taker = record_taker(rt, index)?.map(|(p, _)| p);
+    Ok(PreparedLiveState { index, state, taker })
+}
+
+/// Infallibly publish a prepared live state into `Exts` (including `carried`, `scope_seen`, and `applied`).
+pub(in crate::elab::lean_meta) fn publish_live_state<C: Core>(
+    rt: &mut Rt<H<C>>,
+    prepared: &PreparedLiveState,
+    from_rev: usize,
+    from_scope_len: usize,
+) {
+    let i = prepared.index;
+    rt.host.exts.base.insert(i, prepared.state.clone());
+    rt.host.exts.carried.insert(i);
+    rt.host.exts.initial.remove(&i);
+    rt.host.exts.scope_seen.insert(i, from_scope_len);
+    if let Some(p) = &prepared.taker {
+        rt.host.exts.applied.insert(i, (p.clone(), from_rev));
+    }
+}
+
+/// Advance extension `index`'s applied record revision from `expected_rev` to `new_rev` when its own records are taken.
+pub(in crate::elab::lean_meta) fn advance_applied_if_at<C: Core>(rt: &mut Rt<H<C>>, index: usize, expected_rev: usize, new_rev: usize) {
+    if let Some((_, taken)) = rt.host.exts.applied.get_mut(&index) && *taken == expected_rev {
+        *taken = new_rev;
+    }
+}
+
+/// Drop cached module states (`base`/`applied`/`scope_seen`/`layered_bases`) for non-carried extensions matching
+/// `bucket_mask` whose applied watermark is at or past `first_spliced`, returning their prior `base` states.
+pub(in crate::elab::lean_meta) fn invalidate_base_behind_spliced<C: Core>(
+    rt: &mut Rt<H<C>>,
+    first_spliced: usize,
+    bucket_mask: u64,
+) -> FxHashMap<usize, State> {
+    let stale: Vec<usize> = rt.host.exts.applied.iter()
+        .filter(|(i, (_, taken))| *taken >= first_spliced && !rt.host.exts.carried.contains(i))
+        .map(|(&i, _)| i)
+        .collect();
+    let mut old_base: FxHashMap<usize, State> = FxHashMap::default();
+    for i in stale {
+        let bucket = match rt.host.exts.ext_record_buckets.get(&i).copied() {
+            Some(b) => b,
+            None => {
+                let p = rt.host.exts.applied[&i].0.clone();
+                ext_record_bucket_for(rt, i, p.ref_handle())
+            }
+        };
+        if (bucket_mask & (1u64 << bucket)) != 0 {
+            if let Some(prev) = rt.host.exts.base.remove(&i) {
+                old_base.insert(i, prev);
+            }
+            rt.host.exts.applied.remove(&i);
+            rt.host.exts.scope_seen.remove(&i);
+            rt.host.exts.layered_bases.remove(&i);
+        }
+    }
+    rt.host.exts.pinned_catch_ups.clear();
+    old_base
+}
+
+/// Return the record target bucket of extension `i` if it is a record-taking extension (`decoded`), else `None`.
+pub(in crate::elab::lean_meta) fn record_taker_bucket<C: Core>(rt: &mut Rt<H<C>>, i: usize) -> R<Option<u8>> {
+    let Some((p, _)) = record_taker(rt, i)? else { return Ok(None) };
+    Ok(Some(ext_record_bucket_for(rt, i, p.ref_handle())))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only failpoint: when set to `Some(k)` (1-based), `prepare_spliced_records` returns a `Trap` on the `k`-th
+    /// affected live version so tests can exercise a failure after the first version through the normal intake path.
+    static TEST_FAIL_SPLICED_VERSION: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(in crate::elab::lean_meta) fn set_test_fail_spliced_version(target: Option<usize>) {
+    TEST_FAIL_SPLICED_VERSION.set(target);
+}
+
+/// All live-version reconciliations staged by [`prepare_spliced_records`] before publication, ready to be committed
+/// infallibly by [`commit_spliced_records`].
+pub(in crate::elab::lean_meta) struct PreparedSplicedRecords {
+    first_spliced: usize,
+    bucket_mask: u64,
+    /// `(version, ext_idx, updated_state, new_min_mark)` to install in `exts.versions` and `exts.version_records`.
+    updates: Vec<(usize, usize, State, usize)>,
+    /// `(version, rewound_states, rewound_marks)` for each version whose `version_undo`s at `through >= first_spliced`
+    /// are rewound upon commit.
+    rewinds: Vec<(usize, Vec<(usize, State)>, Marks)>,
+    /// Versions whose `version_undo` entries with `through >= first_spliced` are dropped upon commit.
+    rewound_versions: FxHashSet<usize>,
+}
+
+/// Stage reconciliation of active live runtime `versions` for preview-spliced worker records `inserted` (with
+/// optional suffix renumbering `shifted` and full post-splice module log `all_recs`) **without mutating any field of
+/// `exts`**. Any trap surfaces cleanly to the caller with zero partial state mutation; on `Ok`, pass the returned
+/// [`PreparedSplicedRecords`] to [`commit_spliced_records`] during infallible publication.
+pub(in crate::elab::lean_meta) fn prepare_spliced_records<C: Core>(
+    rt: &mut Rt<H<C>>,
+    inserted: &[std::rc::Rc<super::Logged>],
+    shifted: Option<(usize, usize)>,
+    all_recs: &im::Vector<std::rc::Rc<super::Logged>>,
+    bucket_mask: u64,
+) -> R<PreparedSplicedRecords> {
+    let Some(first_u64) = inserted.iter().map(|r| r.id).min() else {
+        return Ok(PreparedSplicedRecords {
+            first_spliced: usize::MAX,
+            bucket_mask,
+            updates: Vec::new(),
+            rewinds: Vec::new(),
+            rewound_versions: FxHashSet::default(),
+        });
+    };
+    let last_spliced = inserted.iter().map(|r| r.id).max().unwrap_or(first_u64) as usize;
+    let first_spliced = first_u64 as usize;
+
+    let shift_id = |id: usize| -> usize {
+        match shifted {
+            Some((old_ceil, shift)) if id >= old_ceil && id != usize::MAX => id + shift,
+            _ => id,
+        }
+    };
+    let shift_marks = |m: &Marks| -> Marks {
+        let mut out = m.clone();
+        if let Some((old_ceil, shift)) = shifted {
+            out.shift_after(old_ceil, shift);
+        }
+        out
+    };
+
+    // Snapshot pre-invalidation `base` states read-only so Step 2b can tell whether a version cloned `base[i]` unmodified.
+    let stale_base: Vec<usize> = rt.host.exts.applied.iter()
+        .filter(|(i, (_, taken))| shift_id(*taken) >= first_spliced && !rt.host.exts.carried.contains(i))
+        .map(|(&i, _)| i)
+        .collect();
+    let mut old_base: FxHashMap<usize, State> = FxHashMap::default();
+    for i in stale_base {
+        let bucket = match rt.host.exts.ext_record_buckets.get(&i).copied() {
+            Some(b) => b,
+            None => {
+                let p = rt.host.exts.applied[&i].0.clone();
+                ext_record_bucket_for(rt, i, p.ref_handle())
+            }
+        };
+        if (bucket_mask & (1u64 << bucket)) != 0
+            && let Some(prev) = rt.host.exts.base.get(&i).cloned()
+        {
+            old_base.insert(i, prev);
+        }
+    }
+
+    let active_scope = rt.host.exts.realizations.active();
+    let candidate_versions: Vec<usize> = (1..=rt.host.exts.versions.len())
+        .filter(|&v| {
+            !rt.host.exts.versions[v - 1].is_empty()
+                && rt.host.exts.version_scopes[v - 1] == active_scope
+                && !rt.host.exts.frozen_lsp_versions.contains(&v)
+                && !rt.host.exts.checked_views.contains_key(&v)
+        })
+        .collect();
+    if candidate_versions.is_empty() {
+        return Ok(PreparedSplicedRecords {
+            first_spliced,
+            bucket_mask,
+            updates: Vec::new(),
+            rewinds: Vec::new(),
+            rewound_versions: FxHashSet::default(),
+        });
+    }
+
+    let spliced_set: FxHashSet<u64> = inserted.iter().map(|r| r.id).collect();
+    let mut env_root_cache: Option<State> = None;
+    let mut updates = Vec::new();
+    let mut rewinds = Vec::new();
+    let mut rewound_versions = FxHashSet::default();
+    let mut processed_versions = 0usize;
+
+    for v in candidate_versions {
+        let ext_indices: Vec<usize> = rt.host.exts.versions[v - 1].keys().copied().collect();
+        let mut affected = Vec::new();
+        for i in ext_indices {
+            if shift_id(rt.host.exts.version_records[v - 1].of(i)) < first_spliced {
+                continue;
+            }
+            let Some((p, _)) = record_taker(rt, i)? else { continue };
+            let bucket = ext_record_bucket_for(rt, i, p.ref_handle());
+            if (bucket_mask & (1u64 << bucket)) != 0 {
+                affected.push((i, p, bucket));
+            }
+        }
+        if affected.is_empty() {
+            continue;
+        }
+        processed_versions += 1;
+        #[cfg(test)]
+        if TEST_FAIL_SPLICED_VERSION.get() == Some(processed_versions) {
+            return Err(Trap(format!("injected splice reconciliation trap on version #{processed_versions} (v={v})")));
+        }
+
+        // Virtual Step 2a (read-only on `exts.version_undo`): compute post-rewind states and marks locally.
+        let mut v_marks = shift_marks(&rt.host.exts.version_records[v - 1]);
+        let mut rewound_overlay: FxHashMap<usize, State> = FxHashMap::default();
+        let mut had_rewind = false;
+        for u in rt.host.exts.version_undo.iter().rev() {
+            if u.version == v && shift_id(u.through) >= first_spliced {
+                for (i, st) in &u.states {
+                    rewound_overlay.insert(*i, st.clone());
+                }
+                v_marks = shift_marks(&u.marks);
+                had_rewind = true;
+            }
+        }
+        if had_rewind {
+            let states_vec: Vec<(usize, State)> = rewound_overlay.iter().map(|(&i, st)| (i, st.clone())).collect();
+            rewinds.push((v, states_vec, v_marks.clone()));
+            rewound_versions.insert(v);
+        }
+
+        // Virtual Step 2b (fallible Lean calls, ZERO mutations to `exts`): stage reconciled states.
+        for (i, p, bucket) in affected {
+            let mark = v_marks.of(i);
+            if mark < first_spliced {
+                continue;
+            }
+            let bucket_bit = 1u64 << bucket;
+            let env_root = match &env_root_cache {
+                Some(e) => e.clone(),
+                None => {
+                    let module = rt.elab().module;
+                    let e = environment(rt, module)?;
+                    env_root_cache = Some(e.clone());
+                    e
+                }
+            };
+            let current_s = rewound_overlay
+                .get(&i)
+                .cloned()
+                .unwrap_or_else(|| rt.host.exts.versions[v - 1][&i].clone());
+            let has_other_in_range = all_recs.iter().any(|r| {
+                let id = r.id as usize;
+                id >= first_spliced
+                    && id <= mark
+                    && !spliced_set.contains(&r.id)
+                    && (super::records::record_bucket_mask(&r.record) & bucket_bit) != 0
+            });
+            let derived_base = rt.host.exts.derived_bases
+                .get(&v)
+                .and_then(|m| m.get(&i))
+                .map(|(st, base_mark)| (st.clone(), shift_id(*base_mark)));
+            let updated = if has_other_in_range
+                && let Some((orig_s, orig_mark)) = derived_base
+                && orig_mark < first_spliced
+            {
+                // Derived version created after a later same-bucket record with its own version-local state:
+                // rebuild from the inherited pre-record state + all records in `(orig_mark, mark]` so worker
+                // records precede the inherited later record in exact serial order.
+                let range: Vec<_> = all_recs
+                    .iter()
+                    .filter(|r| {
+                        let id = r.id as usize;
+                        id > orig_mark && id <= mark
+                    })
+                    .cloned()
+                    .collect();
+                let st = add_record_entries_staged(
+                    rt,
+                    &p,
+                    orig_s.ref_handle().field(1).to_owned(),
+                    env_root.ref_handle(),
+                    &range,
+                    bucket_bit,
+                    &spliced_set,
+                    shifted,
+                )?;
+                realize::version_state_value(
+                    rt,
+                    v,
+                    Obj::ctor(0, [orig_s.ref_handle().field(0).to_owned(), st], 0),
+                )?
+            } else if has_other_in_range && old_base.get(&i).is_some_and(|ob| *ob == current_s) {
+                // Version directly cloned `base[i]` after a later record was already applied: rebuild cleanly from
+                // imported state + all records up to `mark` so worker records precede later ones in serial order.
+                let base_imported = import_state(rt, p.ref_handle().field(0))?;
+                let up_to: Vec<_> = all_recs.iter().filter(|r| (r.id as usize) <= mark).cloned().collect();
+                let st = add_record_entries_staged(
+                    rt,
+                    &p,
+                    base_imported.ref_handle().field(1).to_owned(),
+                    env_root.ref_handle(),
+                    &up_to,
+                    bucket_bit,
+                    &spliced_set,
+                    shifted,
+                )?;
+                realize::version_state_value(
+                    rt,
+                    v,
+                    Obj::ctor(0, [base_imported.ref_handle().field(0).to_owned(), st], 0),
+                )?
+            } else {
+                let st = add_record_entries_staged(
+                    rt,
+                    &p,
+                    current_s.ref_handle().field(1).to_owned(),
+                    env_root.ref_handle(),
+                    inserted.iter(),
+                    bucket_bit,
+                    &spliced_set,
+                    shifted,
+                )?;
+                realize::version_state_value(
+                    rt,
+                    v,
+                    Obj::ctor(0, [current_s.ref_handle().field(0).to_owned(), st], 0),
+                )?
+            };
+            updates.push((v, i, updated, mark.max(last_spliced)));
+        }
+    }
+
+    Ok(PreparedSplicedRecords {
+        first_spliced,
+        bucket_mask,
+        updates,
+        rewinds,
+        rewound_versions,
+    })
+}
+
+/// Infallibly commit a [`PreparedSplicedRecords`] produced by [`prepare_spliced_records`] (called after
+/// `splice_records_after` and optional `shift_applied_after`).
+pub(in crate::elab::lean_meta) fn commit_spliced_records<C: Core>(
+    rt: &mut Rt<H<C>>,
+    prep: PreparedSplicedRecords,
+) {
+    if prep.first_spliced == usize::MAX {
+        return;
+    }
+    let _ = invalidate_base_behind_spliced(rt, prep.first_spliced, prep.bucket_mask);
+    if !prep.rewound_versions.is_empty() {
+        let first = prep.first_spliced;
+        let rewound = &prep.rewound_versions;
+        rt.host.exts.version_undo.retain(|u| !(rewound.contains(&u.version) && u.through >= first));
+        for (v, states, marks) in prep.rewinds {
+            for (i, s) in states {
+                rt.host.exts.versions[v - 1].insert(i, s);
+            }
+            rt.host.exts.version_records[v - 1] = marks;
+        }
+    }
+    for (v, i, updated, min_mark) in prep.updates {
+        rt.host.exts.versions[v - 1].insert(i, updated);
+        rt.host.exts.version_records[v - 1].advance_for(i, min_mark);
+    }
+}
+
+/// Structural BLAKE3 digest of a persistent extension's live state and its ordered export entries
+/// (`[exported, server, private]`), with native `Expr`/`Level` handles normalized via [`BranchTerms`].
+/// Used to verify exact post-commit equality between the compiler worker and the command thread.
+pub(in crate::elab::lean_meta) fn extension_post_digest<C: Core>(rt: &mut Rt<H<C>>, index: usize) -> R<[u8; 32]> {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&(index as u64).to_le_bytes());
+    let live = rt.host.exts.base.get(&index).cloned();
+    match live {
+        None => { hasher.update(&[0u8]); }
+        Some(s) => {
+            hasher.update(&[1u8]);
+            hash_lean_obj(rt, s.ref_handle(), &mut hasher)?;
+        }
+    }
+    let module = rt.elab().module;
+    let env_root = environment(rt, module)?;
+    let r = lean_rt::calls::pexts_ref(rt)?;
+    let pexts = r.borrow().get_owned().erase();
+    let mut found = None;
+    {
+        let pexts_ref = pexts.borrow();
+        for k in 0..pexts_ref.array_size() {
+            let p = pexts_ref.array_get(k);
+            if ext_idx(p.field(0)) == index {
+                found = Some(p.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?.to_owned());
+                break;
+            }
+        }
+    }
+    if let Some(ext) = found {
+        hasher.update(&[2u8]);
+        let out = lean_rt::calls::export_entries_unsafe(rt, env_root.ref_handle().to_owned(), ext)?;
+        let out_ref = out.borrow();
+        for lvl in 0..3 {
+            hasher.update(&[lvl as u8]);
+            hash_lean_obj(rt, out_ref.field(lvl), &mut hasher)?;
+        }
+    } else {
+        hasher.update(&[3u8]);
+    }
+    Ok(*hasher.finalize().as_bytes())
+}
+
+fn hash_lean_obj<C: Core>(rt: &mut Rt<H<C>>, root: Ref<'_>, hasher: &mut blake3::Hasher) -> R<()> {
+    if root.is_scalar() {
+        hasher.update(&[0x01]);
+        hasher.update(&(root.unbox() as u64).to_le_bytes());
+        return Ok(());
+    }
+    let mut memo: FxHashMap<usize, [u8; 32]> = FxHashMap::default();
+    let mut visiting: Vec<(Ref<'_>, bool)> = vec![(root, false)];
+    while let Some((o, ready)) = visiting.pop() {
+        if o.is_scalar() || memo.contains_key(&o.addr()) {
+            continue;
+        }
+        if !ready {
+            visiting.push((o, true));
+            match o.object_kind() {
+                lean_rt::obj::ObjKind::Ctor(_)
+                | lean_rt::obj::ObjKind::Array
+                | lean_rt::obj::ObjKind::Closure => {
+                    for child in o.children().rev() {
+                        if !child.is_scalar() && !memo.contains_key(&child.addr()) {
+                            visiting.push((child, false));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        let mut sub = blake3::Hasher::new();
+        match o.object_kind() {
+            lean_rt::obj::ObjKind::Scalar => unreachable!(),
+            lean_rt::obj::ObjKind::Ctor(tag) => {
+                sub.update(&[0x10, tag]);
+                sub.update(&(o.num_objs() as u64).to_le_bytes());
+                let sc = o.scalars();
+                sub.update(&(sc.len() as u64).to_le_bytes());
+                sub.update(sc);
+                for child in o.children() {
+                    if child.is_scalar() {
+                        sub.update(&[0x01]);
+                        sub.update(&(child.unbox() as u64).to_le_bytes());
+                    } else {
+                        sub.update(&[0x02]);
+                        sub.update(memo.get(&child.addr()).expect("hashed child"));
+                    }
+                }
+            }
+            lean_rt::obj::ObjKind::Array => {
+                sub.update(&[0x11]);
+                sub.update(&(o.array_size() as u64).to_le_bytes());
+                for child in o.children() {
+                    if child.is_scalar() {
+                        sub.update(&[0x01]);
+                        sub.update(&(child.unbox() as u64).to_le_bytes());
+                    } else {
+                        sub.update(&[0x02]);
+                        sub.update(memo.get(&child.addr()).expect("hashed child"));
+                    }
+                }
+            }
+            lean_rt::obj::ObjKind::String => {
+                sub.update(&[0x12]);
+                let b = o.bytes();
+                sub.update(&(b.len() as u64).to_le_bytes());
+                sub.update(b);
+            }
+            lean_rt::obj::ObjKind::ScalarArray => {
+                sub.update(&[0x13]);
+                let (esz, b) = o.scalar_array();
+                sub.update(&(esz as u64).to_le_bytes());
+                sub.update(&(b.len() as u64).to_le_bytes());
+                sub.update(b);
+            }
+            lean_rt::obj::ObjKind::BigNum => {
+                sub.update(&[0x14]);
+                let s = o.big_number().map_or_else(String::new, |n| n.to_string());
+                sub.update(&(s.len() as u64).to_le_bytes());
+                sub.update(s.as_bytes());
+            }
+            lean_rt::obj::ObjKind::Closure => {
+                sub.update(&[0x15]);
+                let c = o.closure().expect("closure");
+                sub.update(&(c.fun_id() as u64).to_le_bytes());
+                sub.update(&(c.arity() as u64).to_le_bytes());
+                for child in o.children() {
+                    if child.is_scalar() {
+                        sub.update(&[0x01]);
+                        sub.update(&(child.unbox() as u64).to_le_bytes());
+                    } else {
+                        sub.update(&[0x02]);
+                        sub.update(memo.get(&child.addr()).expect("hashed child"));
+                    }
+                }
+            }
+            lean_rt::obj::ObjKind::External => {
+                sub.update(&[0x16]);
+                let handle_kind = o.external_word().map(|(k, _)| k & 0xff).unwrap_or(0);
+                sub.update(&(handle_kind as u64).to_le_bytes());
+                if handle_kind == super::handles::K_EXPR || handle_kind == super::handles::K_LEVEL {
+                    let (_, id) = super::handles::handle_id(o)?;
+                    let roots = if handle_kind == super::handles::K_LEVEL {
+                        crate::branch_terms::TermRoots { names: Vec::new(), levels: vec![crate::level::Level(id)], exprs: Vec::new() }
+                    } else {
+                        crate::branch_terms::TermRoots { names: Vec::new(), levels: Vec::new(), exprs: vec![crate::expr::Expr(id)] }
+                    };
+                    let packet = crate::branch_terms::BranchTerms::capture(rt.elab().m.st_ref(), &roots);
+                    let dbg = format!("{packet:?}");
+                    sub.update(&(dbg.len() as u64).to_le_bytes());
+                    sub.update(dbg.as_bytes());
+                } else {
+                    sub.update(&(o.addr() as u64).to_le_bytes());
+                }
+            }
+            other => {
+                sub.update(&[0x1f]);
+                let dbg = format!("{other:?}");
+                sub.update(dbg.as_bytes());
+            }
+        }
+        let digest = *sub.finalize().as_bytes();
+        memo.insert(o.addr(), digest);
+    }
+    if !root.is_scalar() {
+        hasher.update(&[0x02]);
+        hasher.update(memo.get(&root.addr()).expect("hashed root"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(in crate::elab::lean_meta) fn carried_snapshot<C: Core>(rt: &Rt<H<C>>) -> FxHashSet<usize> {
+    (*rt.host.exts.carried).clone()
+}
+
+/// Stage the fallible retention of a record's Lean entries before mutating any journal or live state.
+pub(in crate::elab::lean_meta) fn prepare_record_entries<C: Core>(
+    rt: &mut Rt<H<C>>,
+    entries: Obj<lean_rt::view::Array<Any>>,
+) -> R<State> {
+    Ok(State::from(realize::owned(rt, entries.borrow().erase())?))
+}
+
+/// Infallibly attach previously staged record entries to a logged journal entry.
+pub(in crate::elab::lean_meta) fn apply_prepared_record_entries(record: &super::Logged, lasting: State) {
+    assert!(record.lean_entries.set(lasting).is_ok(), "a journal entry owns one Lean payload");
+}
+
+/// Saved per-extension live state entries, used to roll back a tentative publish cleanly if post-commit
+/// verification fails.
+pub(in crate::elab::lean_meta) struct LiveStateRollback {
+    entries: Vec<(usize, Option<State>, bool, bool, Option<usize>, Option<(State, usize)>)>,
+}
+
+pub(in crate::elab::lean_meta) fn snapshot_live_states<C: Core>(rt: &Rt<H<C>>, indices: &[usize]) -> LiveStateRollback {
+    let entries = indices.iter().map(|&i| (
+        i,
+        rt.host.exts.base.get(&i).cloned(),
+        rt.host.exts.carried.contains(&i),
+        rt.host.exts.initial.contains(&i),
+        rt.host.exts.scope_seen.get(&i).copied(),
+        rt.host.exts.applied.get(&i).cloned(),
+    )).collect();
+    LiveStateRollback { entries }
+}
+
+pub(in crate::elab::lean_meta) fn restore_live_states<C: Core>(rt: &mut Rt<H<C>>, rb: LiveStateRollback) {
+    for (i, base, was_carried, was_initial, scope_seen, applied) in rb.entries {
+        match base {
+            Some(s) => { rt.host.exts.base.insert(i, s); }
+            None => { rt.host.exts.base.remove(&i); }
+        }
+        if was_carried {
+            rt.host.exts.carried.insert(i);
+        } else {
+            rt.host.exts.carried.remove(&i);
+        }
+        if was_initial {
+            rt.host.exts.initial.insert(i);
+        } else {
+            rt.host.exts.initial.remove(&i);
+        }
+        match scope_seen {
+            Some(n) => { rt.host.exts.scope_seen.insert(i, n); }
+            None => { rt.host.exts.scope_seen.remove(&i); }
+        }
+        match applied {
+            Some(a) => { rt.host.exts.applied.insert(i, a); }
+            None => { rt.host.exts.applied.remove(&i); }
+        }
+    }
+}
+
+/// All live extension states carried on `rt` (both persistent and non-persistent `EnvExtension`s modified by Lean
+/// code in this module), in deterministic index order.
+pub(in crate::elab::lean_meta) fn carried_states<C: Core>(rt: &Rt<H<C>>) -> Vec<(usize, State)> {
+    let mut out: Vec<(usize, State)> = rt.host.exts.carried.iter()
+        .filter_map(|&i| rt.host.exts.base.get(&i).map(|s| (i, s.clone())))
+        .collect();
+    out.sort_unstable_by_key(|(i, _)| *i);
+    out
+}
+
+/// Whether the current module or any of its imports registered a custom LCNF compiler pass (`@[cpass]` via
+/// `Lean.Compiler.LCNF.passManagerExt`).
+pub(in crate::elab::lean_meta) fn has_custom_compiler_passes<C: Core>(rt: &mut Rt<H<C>>) -> R<bool> {
+    const NAME: &str = "Lean.Compiler.LCNF.passManagerExt";
+    let names = extension_names(rt)?;
+    if let Some((&i, _)) = names.iter().find(|(_, n)| n.as_str() == NAME)
+        && rt.host.exts.carried.contains(&i)
+    {
+        return Ok(true);
+    }
+    if super::file_build() && has_project_entries(rt, NAME) {
+        return Ok(true);
+    }
+    if !image_entry_table(rt, NAME)?.present.is_empty() {
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Shift any `exts.applied` record revisions at or above `from_id` by `+shift` after `RECORDS` suffix renumbering.
+pub(in crate::elab::lean_meta) fn shift_applied_after<C: Core>(rt: &mut Rt<H<C>>, from_id: usize, shift: usize) {
+    let exts = &mut rt.host.exts;
+    for (_, taken) in exts.applied.values_mut() {
+        if *taken >= from_id {
+            *taken += shift;
+        }
+    }
+    for (_, taken, _) in exts.layered_bases.values_mut() {
+        if *taken >= from_id {
+            *taken += shift;
+        }
+    }
+    for marks in exts.version_records.iter_mut() {
+        marks.shift_after(from_id, shift);
+    }
+    for undo in exts.version_undo.iter_mut() {
+        undo.marks.shift_after(from_id, shift);
+        if undo.through >= from_id && undo.through != usize::MAX {
+            undo.through += shift;
+        }
+    }
+    for bases in exts.derived_bases.values_mut() {
+        for (_, base_mark) in bases.values_mut() {
+            if *base_mark >= from_id && *base_mark != usize::MAX {
+                *base_mark += shift;
+            }
+        }
+    }
+    for f in exts.forwarded.iter_mut() {
+        for (_, taken) in f.start.applied.values_mut() {
+            if *taken >= from_id {
+                *taken += shift;
+            }
+        }
+        for (_, taken, _) in f.start.layered_bases.values_mut() {
+            if *taken >= from_id {
+                *taken += shift;
+            }
+        }
+        f.start.shift_len = super::record_shift_len();
+    }
+    if !exts.record_entries.is_empty() {
+        let mut shifted_entries = FxHashMap::with_capacity_and_hasher(exts.record_entries.len(), Default::default());
+        for (id, st) in exts.record_entries.drain() {
+            let new_id = if id as usize >= from_id { id + shift as u64 } else { id };
+            shifted_entries.insert(new_id, st);
+        }
+        exts.record_entries = shifted_entries;
+    }
+    let mut retired_changed = false;
+    for r in exts.retired.iter_mut() {
+        if r.record.id as usize >= from_id {
+            r.record = std::rc::Rc::new(super::Logged {
+                id: r.record.id + shift as u64,
+                record: r.record.record.clone(),
+                layer: r.record.layer,
+                epoch: r.record.epoch,
+                lean_entries: r.record.lean_entries.clone(),
+            });
+            retired_changed = true;
+        }
+    }
+    if retired_changed {
+        exts.retired_revision += 1;
+        exts.retired_views.clear();
+    }
+    exts.pinned_catch_ups.clear();
+}
+
+/// Drop cached `pinned_catch_ups` after an environment checkpoint restore.
+pub(in crate::elab::lean_meta) fn clear_pinned_catch_ups(exts: &mut Exts) {
+    exts.pinned_catch_ups.clear();
+}
+
+/// Shift any `applied` / `layered_bases` record revisions at or above `from_id` inside a saved `Checkpoint` so live
+/// checkpoints stay aligned across `RECORDS` suffix renumbering.
+pub(in crate::elab::lean_meta) fn shift_checkpoint_applied(cp: &mut Checkpoint, from_id: usize, shift: usize) {
+    cp.0.shift_applied_after(from_id, shift);
+}
+
+#[cfg(test)]
+pub(in crate::elab::lean_meta) fn test_make_record_taking_version<C: Core>(rt: &mut Rt<H<C>>) -> R<(Obj, usize, usize, State)> {
+    // Pick `Lean.protectedExt` (`SimplePersistentEnvExtension Name NameSet`, taking `Tag::Protected` records)
+    // and pin it inside a live runtime version so `SimplePersistentEnvExtensionState.list` exposes exact order
+    // and multiplicity.
+    let ext_idx = (0..1024).find(|&i| {
+        matches!(record_taker(rt, i), Ok(Some((_, name))) if &*name == "Lean.protectedExt" || name.ends_with(".Lean.protectedExt"))
+    }).ok_or_else(|| Trap("Lean.protectedExt not found as a record taker".into()))?;
+    let (p, _) = record_taker(rt, ext_idx)?.expect("record taker");
+    let state = state(rt, p.ref_handle().field(0), 0)?;
+    let mut states = ExtensionStates::default();
+    states.insert(ext_idx, state.clone());
+    let scope = rt.host.exts.realizations.active();
+    let v_obj = rt.host.exts.push_version(states, scope);
+    let v = exts_version(v_obj.borrow())?;
+    Ok((v_obj, v, ext_idx, state))
+}
+
+#[cfg(test)]
+pub(in crate::elab::lean_meta) fn test_sync_version_and_state<C: Core>(rt: &mut Rt<H<C>>, v: usize, ext_idx: usize) -> R<(State, usize, Option<usize>)> {
+    sync_version(rt, v)?;
+    let st = rt.host.exts.versions[v - 1][&ext_idx].clone();
+    let earliest = rt.host.exts.version_records[v - 1].earliest;
+    let last_undo_through = rt.host.exts.version_undo.last().map(|u| u.through);
+    Ok((st, earliest, last_undo_through))
+}
+
+#[cfg(test)]
+pub(in crate::elab::lean_meta) fn test_version_state(exts: &Exts, v: usize, ext_idx: usize) -> State {
+    exts.versions[v - 1][&ext_idx].clone()
+}
+
+#[cfg(test)]
+pub(in crate::elab::lean_meta) fn test_module_ext_state<C: Core>(rt: &mut Rt<H<C>>, ext_idx: usize) -> R<State> {
+    let (p, _) = record_taker(rt, ext_idx)?.expect("record taker");
+    state(rt, p.ref_handle().field(0), 0)
+}
+
+/// Add a version-local `Name` entry directly to `Lean.protectedExt` (`ext_idx`) on a new live runtime version
+/// (without logging to `RECORDS`), producing a version whose state is distinct from `base[ext_idx]`.
+#[cfg(test)]
+pub(in crate::elab::lean_meta) fn test_make_local_protected_version<C: Core>(
+    rt: &mut Rt<H<C>>,
+    local_name: &str,
+) -> R<(Obj, usize, usize)> {
+    let ext_idx = (0..1024).find(|&i| {
+        matches!(record_taker(rt, i), Ok(Some((_, name))) if &*name == "Lean.protectedExt" || name.ends_with(".Lean.protectedExt"))
+    }).ok_or_else(|| Trap("Lean.protectedExt not found".into()))?;
+    let (p, _) = record_taker(rt, ext_idx)?.expect("record taker");
+    let base_s = state(rt, p.ref_handle().field(0), 0)?;
+    let add = p.ref_handle().field(3).to_owned();
+    let nm = Obj::<lean::Name>::of_str(local_name).erase();
+    let new_st = rt.apply_obj(add, [base_s.ref_handle().field(1).to_owned(), nm])?;
+    let new_state = State::from(Obj::ctor(0, [base_s.ref_handle().field(0).to_owned(), new_st], 0));
+    let mut states = ExtensionStates::default();
+    states.insert(ext_idx, new_state);
+    let scope = rt.host.exts.realizations.active();
+    let v_obj = rt.host.exts.push_version(states, scope);
+    let v = exts_version(v_obj.borrow())?;
+    Ok((v_obj, v, ext_idx))
+}
+
+/// Derive a child version from `parent_obj` via the real `set_version` path by setting a different extension
+/// (`Lean.namespacesExt`), so the child inherits `parent`'s `Lean.protectedExt` state at `record_revision()`
+/// with no child `VersionUndo` for inherited records.
+#[cfg(test)]
+pub(in crate::elab::lean_meta) fn test_derive_version_other_ext<C: Core>(
+    rt: &mut Rt<H<C>>,
+    parent_obj: Ref<'_>,
+) -> R<(Obj, usize)> {
+    let other_idx = (0..1024).find(|&i| {
+        matches!(record_taker(rt, i), Ok(Some((_, name))) if &*name == "Lean.namespacesExt" || name.ends_with(".Lean.namespacesExt"))
+    }).ok_or_else(|| Trap("Lean.namespacesExt not found".into()))?;
+    let (p_other, _) = record_taker(rt, other_idx)?.expect("namespacesExt");
+    let other_s = state(rt, p_other.ref_handle().field(0), 0)?;
+    let child_obj = set_version(rt, parent_obj, p_other.ref_handle().field(0), other_s.into_obj())?;
+    let child_v = exts_version(child_obj.borrow())?;
+    Ok((child_obj, child_v))
+}
+
+/// Encode a single `Record` into retained `Obj<Array<Any>>` entries for normal-intake failure tests.
+#[cfg(test)]
+pub(in crate::elab::lean_meta) fn test_encode_record_entries<C: Core>(
+    rt: &mut Rt<H<C>>,
+    rec: &crate::record::Record,
+) -> R<Obj> {
+    let module = rt.elab().module;
+    let env_root = environment(rt, module)?;
+    let (es, _) = super::records::native(rt, env_root.ref_handle(), rec)?;
+    Ok(es.erase())
+}
+
+#[cfg(test)]
+pub(in crate::elab::lean_meta) fn test_version_snapshot(
+    exts: &Exts,
+    v: usize,
+    ext_idx: usize,
+) -> (State, usize, usize) {
+    (
+        exts.versions[v - 1][&ext_idx].clone(),
+        exts.version_records[v - 1].of(ext_idx),
+        exts.version_undo.iter().filter(|u| u.version == v).count(),
+    )
+}
+
+/// Extract the exact ordered `List Name` of added entries from a `SimplePersistentEnvExtension` state
+/// (`PersistentEnvExtensionState.state.list`), exposing exact order and multiplicity for serial-oracle tests.
+#[cfg(test)]
+pub(in crate::elab::lean_meta) fn test_simple_ext_name_entries(st: &State) -> Vec<String> {
+    let mut out = Vec::new();
+    let simple_state = st.ref_handle().field(1);
+    let mut list = simple_state.field(0);
+    while !list.is_scalar() && list.tag() == 1 {
+        let head = list.field(0);
+        out.push(name_text(head));
+        list = list.field(1);
+    }
+    out
 }

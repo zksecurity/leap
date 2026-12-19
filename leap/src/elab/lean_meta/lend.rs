@@ -25,7 +25,7 @@ impl<C: Core> MutualLayer for Meta<C> {
 }
 
 /// Owns a worker thread's preinitialized meta layer until its elaborator has been dropped.
-pub(in crate::elab) struct WorkerRuntimeLifetime {
+pub(crate) struct WorkerRuntimeLifetime {
     _installed: lent::Installed<Meta<crate::meta::Meta>>,
 }
 

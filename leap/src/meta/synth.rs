@@ -1182,8 +1182,13 @@ impl Meta {
     /// its start, a runtime error inside it (a spent budget, the recursion limit) reported as Lean does.
     fn tc_main_budgeted(&mut self, ty: Expr) -> R<(Option<Cached>, RootSummary)> {
         let now = self.heartbeats();
-        let core_init = std::mem::replace(&mut self.hb.core_init, now);
-        let synth_init = self.hb.synth_init.replace(now);
+        let rem = self.hb.remainder;
+        let outer_synth = self.hb.synth_init.map(|s| (s, self.hb.synth_init_rem));
+        self.hb.saved_budgets.push((self.hb.core_init, self.hb.core_init_rem, outer_synth));
+        self.hb.core_init = now;
+        self.hb.core_init_rem = rem;
+        self.hb.synth_init = Some(now);
+        self.hb.synth_init_rem = rem;
         let timeout = self.hb.timeout.take();
         let r = self.tc_main(ty);
         // A runtime error (`tryCatchRuntimeEx`) is reported as Lean's `throwError`, an ordinary error: an enclosing
@@ -1205,8 +1210,13 @@ impl Meta {
             },
             r => r,
         };
+        let (core_init, core_init_rem, outer_synth) = self.hb.saved_budgets.pop().expect("saved tc budget");
         self.hb.core_init = core_init;
-        self.hb.synth_init = synth_init;
+        self.hb.core_init_rem = core_init_rem;
+        match outer_synth {
+            Some((s, sr)) => { self.hb.synth_init = Some(s); self.hb.synth_init_rem = sr; }
+            None => { self.hb.synth_init = None; self.hb.synth_init_rem = 0; }
+        }
         self.hb.timeout = self.hb.timeout.or(timeout);
         r
     }

@@ -168,6 +168,25 @@ pub(super) struct View {
     layered_bases: Shared<FxHashMap<usize, (State, usize, usize)>>,
 }
 
+impl View {
+    pub(super) fn shift_applied_after(&mut self, from_id: usize, shift: usize) {
+        if self.applied.values().any(|(_, taken)| *taken >= from_id) {
+            for (_, taken) in self.applied.values_mut() {
+                if *taken >= from_id {
+                    *taken += shift;
+                }
+            }
+        }
+        if self.layered_bases.values().any(|(_, taken, _)| *taken >= from_id) {
+            for (_, taken, _) in self.layered_bases.values_mut() {
+                if *taken >= from_id {
+                    *taken += shift;
+                }
+            }
+        }
+    }
+}
+
 impl Clone for View {
     fn clone(&self) -> Self {
         let out = Self {

@@ -2605,6 +2605,7 @@ lean_rt::prim! {
         let old_lctx = rt.elab().m.lctx();
         rt.elab().m.set_lctx(Ctx(0));
         let saved_view = rt.elab().m.enter_view(exporting);
+        let outer_budget = rt.elab().m.replace_core_budget(boundary::core_heartbeat_budget(core_ctx));
 
         let mut runner = ToLcnfRunner {
             c_ctx,
@@ -2644,6 +2645,8 @@ lean_rt::prim! {
             Ok(code)
         })();
 
+        rt.elab().m.replace_core_budget(outer_budget);
+        rt.elab().m.replace_core_budget(outer_budget);
         rt.elab().m.set_lctx(old_lctx);
         rt.elab().m.leave_view(saved_view);
 
@@ -2662,6 +2665,7 @@ lean_rt::prim! {
                 Ok(Obj::<EstOut<Any, Any, LcnfCode>>::error(err))
             }
             Err(ToLcnfErr::BailToLean) => {
+                let _ = crate::meta::take_pending();
                 let orig_c = runner.orig_c_st.take();
                 let orig_core = runner.orig_core_st.take();
                 drop(runner);
@@ -2808,6 +2812,7 @@ lean_rt::prim! {
         let old_lctx = rt.elab().m.lctx();
         rt.elab().m.set_lctx(Ctx(0));
         let saved_view = rt.elab().m.enter_view(exporting);
+        let outer_budget = rt.elab().m.replace_core_budget(boundary::core_heartbeat_budget(core_ctx));
 
         let mut fresh = 0;
         let prep: ToR<(Expr, Expr)> = (|| {
@@ -2821,11 +2826,14 @@ lean_rt::prim! {
         let (lcnf_ty, expanded) = match prep {
             Ok(x) => x,
             Err(ToLcnfErr::Trap(t)) => {
+                rt.elab().m.replace_core_budget(outer_budget);
                 rt.elab().m.set_lctx(old_lctx);
                 rt.elab().m.leave_view(saved_view);
                 return Err(t);
             }
             Err(_) => {
+                let _ = crate::meta::take_pending();
+                rt.elab().m.replace_core_budget(outer_budget);
                 rt.elab().m.set_lctx(old_lctx);
                 rt.elab().m.leave_view(saved_view);
                 drop(overlay);
@@ -2911,6 +2919,7 @@ lean_rt::prim! {
                 Ok(Obj::<EstOut<Any, Any, LcnfDecl>>::error(err))
             }
             Err(ToLcnfErr::BailToLean) => {
+                let _ = crate::meta::take_pending();
                 let orig_c = runner.orig_c_st.take();
                 let orig_core = runner.orig_core_st.take();
                 drop(runner);

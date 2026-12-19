@@ -798,7 +798,6 @@ pub struct Elab<C: Core> {
     pub(in crate::elab) proof_mod_uses: rustc_hash::FxHashMap<(Name, bool, bool), smallvec::SmallVec<[Name; 1]>>,
     /// The command's heartbeat budget's start while an asynchronous proof runs on a budget of its own, which the command
     /// does not count, as the proof's task counts its heartbeats on its own thread (`wrapAsyncAsSnapshot`).
-    pub(crate) command_heartbeats: Option<u64>,
     /// Inside an `example`, whose environment changes Lean discards (`withoutModifyingEnv`).
     /// The caller's `zetaDelta` of the arithmetic simprocs' atom comparisons (`simp_arith`), outside `simp`'s own.
     pub(super) arith_atom_zeta: Option<(bool, rustc_hash::FxHashSet<u32>)>,
@@ -1124,7 +1123,6 @@ impl<C: Core> Elab<C> {
             async_branch: false,
             async_proof: false,
             proof_mod_uses: Default::default(),
-            command_heartbeats: None,
             arith_atom_zeta: None,
             in_example: false,
             command_records: 0,

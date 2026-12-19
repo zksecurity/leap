@@ -2187,8 +2187,7 @@ impl<C: Core> Elab<C> {
             me.async_proof |= fork;
             // `wrapAsync`'s `withCurrHeartbeats`: the proof's own budget, until its pre-definitions are added.
             if fork {
-                me.command_heartbeats = Some(me.m.hb_core_init());
-                me.m.begin_heartbeats();
+                me.m.push_fork_heartbeats();
             }
             let r = me.with_reuse_context(&val, |me| me.with_deprecation_attrs(&modifiers.attrs, |me| {
                 me.elab_fun_value(kind, &val, unsafe_, header, ty)
@@ -2313,11 +2312,7 @@ impl<C: Core> Elab<C> {
             self.async_proof = true;
             let r = self.with_aux_name_base(decl_name, |me| me.with_aux_names_at(vec![1], idx, f));
             // The command's budget again, without what the proof spent.
-            if let Some(command) = self.command_heartbeats.take() {
-                let spent = self.m.heartbeats() - self.m.hb_core_init();
-                let max = self.m.opts().max_heartbeats.saturating_mul(1000);
-                self.m.replace_core_budget((command + spent, max));
-            }
+            self.m.pop_fork_heartbeats();
             self.async_proof = saved;
             if r.is_ok() {
                 self.branch_decls.insert(decl_name);
