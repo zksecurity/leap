@@ -6971,8 +6971,7 @@ impl<C: Core> Elab<C> {
         // attempt added and then rolled back is not).
         // A recursive clique and a proof's lifted definitions can be
         // compiled while they are still in the declaration overlay.
-        let visible = |n| self.m.sees_name_in_view(n)
-            || self.m.aux_constants().rev().any(|c| c.name == n);
+        let visible = |n| self.m.sees_name_in_view(n) || self.m.sees_staged_name(n);
         groups.retain(|group| group.names.iter().copied().all(visible));
         inlines.retain(|&(n, _, _)| visible(n));
         impls.retain(|&(n, i)| visible(n) && visible(i));

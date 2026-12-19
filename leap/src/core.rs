@@ -108,6 +108,8 @@ pub trait Core: 'static {
     fn branch_hides(&self, n: Name) -> bool;
     /// See `Meta::sees_name_in_view`.
     fn sees_name_in_view(&self, n: Name) -> bool;
+    /// See `Meta::sees_staged_name`.
+    fn sees_staged_name(&self, n: Name) -> bool;
     /// See `Meta::suspend_branch_view`.
     fn suspend_branch_view(&mut self) -> bool;
     /// See `Meta::suspend_branch_view`.
@@ -985,6 +987,9 @@ impl Core for Meta {
     }
     fn sees_name_in_view(&self, n: Name) -> bool {
         Meta::sees_name_in_view(self, n)
+    }
+    fn sees_staged_name(&self, n: Name) -> bool {
+        Meta::sees_staged_name(self, n)
     }
     fn suspend_branch_view(&mut self) -> bool {
         Meta::suspend_branch_view(self)

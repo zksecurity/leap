@@ -1238,6 +1238,23 @@ mod tests {
     }
 
     #[test]
+    fn staged_names_follow_the_caller_across_rollback() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let name = m.st.names.of("staged");
+        let decl = Const { name, lparams: vec![], ty: m.st.prop(), kind: Kind::Axiom, unsafe_: false };
+        m.aux.push(decl.clone(), Exported::Absent);
+        assert!(m.sees_staged_name(name));
+        let mut outer = m.replace_branch_view(std::sync::Arc::new([(name, None)].into_iter().collect()));
+        assert!(!m.sees_staged_name(name));
+        m.aux.push(decl, Exported::Absent);
+        assert!(m.sees_staged_name(name));
+        m.truncate_aux(1);
+        assert!(!m.sees_staged_name(name));
+        m.swap_branch_view(&mut outer);
+        assert!(m.sees_staged_name(name));
+    }
+
+    #[test]
     fn inductive_block_rejects_duplicate_names_before_kernel_transport() {
         let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
         let name = m.st.names.of("Duplicate");

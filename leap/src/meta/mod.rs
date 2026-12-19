@@ -2754,11 +2754,18 @@ impl Meta {
             self.hidden_added.extend_from_slice(rest);
         }
     }
+    fn aux_in_view(&self, n: Name) -> Option<&aux::Entry> {
+        if self.branch_hides(n) { self.branch_aux(n) } else { self.aux.entry(n) }
+    }
+    /// The compiler works without exporting. A private declaration staged
+    /// on the caller's branch is available before its module installation.
+    pub(crate) fn sees_staged_name(&self, n: Name) -> bool {
+        self.aux_in_view(n).is_some()
+    }
     /// The auxiliary declaration of the current declaration named `n`, without `find`'s bookkeeping; a later one
     /// supersedes an earlier (the axiom a recursive function is while its definition is made).
     pub fn aux_const(&self, n: Name) -> Option<&crate::env::Const> {
-        let entry = if self.branch_hides(n) { self.branch_aux(n) } else { self.aux.entry(n) };
-        entry?.get(self.exported_lookup)
+        self.aux_in_view(n)?.get(self.exported_lookup)
     }
     /// Whether `n` is the declaration being elaborated or an auxiliary its elaboration creates
     /// (an internal name under it, a matcher, an abstracted proof, an equation lemma, ...).
