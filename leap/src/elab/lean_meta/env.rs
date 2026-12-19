@@ -7971,12 +7971,16 @@ fn pending_records<C: Core>(rt: &mut Rt<H<C>>, i: usize) -> bool {
         let p = p.clone();
         ext_record_bucket_for(rt, i, p.ref_handle())
     };
+    super::last_record_for_bucket(record_module(rt), bucket) > taken
+}
+
+fn record_module<C: Core>(rt: &mut Rt<H<C>>) -> &str {
     let module = rt.elab().module;
     if rt.host.exts.record_module.as_ref().is_none_or(|(name, _)| *name != module) {
         let name = rt.elab().m.st_ref().names.display(module);
         rt.host.exts.record_module = Some((module, name));
     }
-    super::last_record_for_bucket(&rt.host.exts.record_module.as_ref().expect("current module").1, bucket) > taken
+    &rt.host.exts.record_module.as_ref().expect("current module").1
 }
 
 /// Cross the declaration-lifetime boundary when a state enters the module map.
@@ -11655,21 +11659,84 @@ fn extension_producers<C: Core>(
     proofs
 }
 
+/// The native log includes the helpers of completed proofs so that
+/// checked reads and exports see them. A local read sees only the
+/// current branch. A read on another proof starts with the main branch
+/// at its fork and includes that proof's own additions.
+fn declaration_state<C: Core>(
+    rt: &mut Rt<H<C>>, env: Env<'_>, ext: Ref<'_>, p: &State, selected: Option<(Name, bool)>,
+) -> R<Option<State>> {
+    let bucket = ext_record_bucket_for(rt, ext_idx(ext), p.ref_handle());
+    let bit = 1u64 << bucket;
+    if super::last_record_for_bucket(record_module(rt), bucket) == 0 && rt.host.exts.retired.is_empty() {
+        return Ok(None);
+    }
+    super::layers::select_for_read(rt, env).map_err(Trap)?;
+    let records = super::records_of(record_module(rt), 0);
+    let e = rt.host.elab_ref();
+    let index = e.m.env();
+    let branch = selected.and_then(|(n, body)| {
+        let owner = if body && e.proof_branches.members.contains_key(&n) {
+            n
+        } else {
+            e.proof_branches.owner(n).or_else(|| {
+                pending_owner(e, n).filter(|&owner| !hidden_binding(rt, env, owner) && e.m.find(n).is_some())
+            })?
+        };
+        if hidden_binding(rt, env, owner) { return None; }
+        Some((owner, index.index_of(owner)?))
+    });
+    let visible = |n: Name| {
+        if let Some(owner) = e.proof_branches.owner(n)
+            && !e.branch_realized.contains(&n)
+        {
+            return branch.is_some_and(|(b, _)| b == owner);
+        }
+        !hidden_binding(rt, env, n) && branch.is_none_or(|(_, fork)| index.index_of(n).is_none_or(|i| i < fork))
+    };
+    let retired = rt.host.exts.retired.iter()
+        .filter(|r| rt.host.exts.sees_epoch(env.epoch(), r.epoch)).map(|r| &r.record);
+    let mut kept = Vec::new();
+    let mut omitted = false;
+    for rec in records.iter().chain(retired) {
+        if super::records::record_bucket_mask(&rec.record) & bit == 0 { continue; }
+        if super::records::declaration(&rec.record).is_some_and(|n| !visible(n)) {
+            omitted = true;
+        } else {
+            kept.push(rec.clone());
+        }
+    }
+    if !omitted { return Ok(None); }
+    if !rt.host.exts.retired.is_empty() { kept.sort_by_key(|r| r.id); }
+    let initial = import_state(rt, ext)?;
+    let payload = add_record_entries(rt, p, initial.ref_handle().field(1).to_owned(), env.get(), &kept, Some(bit))?;
+    Ok(Some(State::from(replace_field(initial.ref_handle(), 1, payload))))
+}
+
 /// Select the state reported by a proof for Lean's declaration-keyed
 /// extensions. Nested synchronous declarations read the parent proof in
 /// both async modes. At the theorem itself only asyncEnv reads that proof.
 fn proof_extension_state<C: Core>(
     rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, mode: Ref<'_>, decl: Ref<'_>,
 ) -> R<Option<State>> {
-    if !rt.host.has_elab() || !env.engine() || mode.is_scalar() && mode.unbox() != 0 { return Ok(None); }
+    if !rt.host.has_elab() || !env.engine() { return Ok(None); }
     if let Some(v) = proof_doc_state(rt, ext, env, mode, decl)? { return Ok(Some(v)); }
-    if rt.host.elab_ref().m.env().proof_branches.is_empty() || mode.is_scalar() && ext.field(2).is_scalar() { return Ok(None); }
-    let selected = extension_decl(rt, mode, decl)?;
-    let proofs = realize::with_environment(rt, env, |rt| Ok(extension_producers(rt, env, selected)))?;
-    if proofs.is_empty() { return Ok(None); }
+    let local = mode.is_scalar() && mode.unbox() != 0;
+    let checked = mode.is_scalar() && !local;
+    let e = rt.host.elab_ref();
+    let pending = !local && !e.m.env().proof_branches.is_empty();
+    let project = !checked && !ext.field(2).is_scalar() &&
+        (!e.proof_branches.owners.is_empty() || !mode.is_scalar() && !e.proof_branches.members.is_empty());
+    if !project && (!pending || mode.is_scalar() && ext.field(2).is_scalar()) { return Ok(None); }
     let Some((descriptor, name)) = record_taker(rt, ext_idx(ext))? else { return Ok(None) };
+    let selected = extension_decl(rt, mode, decl)?;
+    let (proofs, mut state) = realize::with_environment(rt, env, |rt| {
+        let proofs = if pending { extension_producers(rt, env, selected) } else { Vec::new() };
+        let state = if project { declaration_state(rt, env, ext, &descriptor, selected)? } else { None };
+        Ok((proofs, state))
+    })?;
+    if proofs.is_empty() { return Ok(state); }
     let add = descriptor.ref_handle().field(3).to_owned();
-    let mut state = None;
     for proof in proofs {
         let records = proof.records(&mut rt.elab().m.st().names).map_err(Trap)?;
         let mut entries = records.iter().filter(|r| super::records::record_could_target(r, &name)).peekable();
@@ -12078,6 +12145,9 @@ lean_rt::prim! {
         if reported || unrecorded || lean_states(checked_env.exts()) {
             return rt.fallback_fn((inst, ext, env, async_mode, async_decl));
         }
+        if let Some(state) = proof_extension_state(rt, ext.field(0), checked_env, async_mode, async_decl.borrow())? {
+            return Ok(state.ref_handle().field(1).field(1).to_owned());
+        }
         simple_state_of(rt, ext, checked_env, async_mode)
     }
 }
@@ -12381,13 +12451,7 @@ fn local_decl_state_empty<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>
     let i = ext_idx(env_ext);
     if let Some((p, _)) = record_taker(rt, i)? {
         let bucket = ext_record_bucket_for(rt, i, p.ref_handle());
-        let module = rt.elab().module;
-        if rt.host.exts.record_module.as_ref().is_none_or(|(name, _)| *name != module) {
-            let name = rt.elab().m.st_ref().names.display(module);
-            rt.host.exts.record_module = Some((module, name));
-        }
-        let mod_name = &rt.host.exts.record_module.as_ref().expect("current module").1;
-        if super::last_record_for_bucket(mod_name, bucket) > 0 {
+        if super::last_record_for_bucket(record_module(rt), bucket) > 0 {
             return Ok(false);
         }
     }
@@ -12399,7 +12463,7 @@ fn local_find<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, name: Ref<
     if env.is_recording_deps() && env_ext_unrecorded_disallowed(ext.field(0), false) {
         return Ok(None);
     }
-    if async_mode.is_scalar() && async_mode.unbox() == 0
+    if async_mode.is_scalar() && !lean_states(env.exts())
         && let Some(state) = proof_extension_state(rt, ext.field(0), env, async_mode, name)?
     {
         return Ok(Some(name_tree_find(map(state.ref_handle().field(1)), name)
@@ -12420,7 +12484,7 @@ fn local_contains<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, name: 
     if env.is_recording_deps() && env_ext_unrecorded_disallowed(ext.field(0), false) {
         return Ok(None);
     }
-    if async_mode.is_scalar() && async_mode.unbox() == 0
+    if async_mode.is_scalar() && !lean_states(env.exts())
         && let Some(state) = proof_extension_state(rt, ext.field(0), env, async_mode, name)?
     {
         return Ok(Some(name_tree_find(set(state.ref_handle().field(1)), name).is_some() as u64));

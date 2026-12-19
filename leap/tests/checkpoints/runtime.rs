@@ -2002,6 +2002,10 @@ fn proof_pool_publishes_lifted_equation_info() {
     source.push_str(r#"
 open Lean
 
+def initial : Nat → Nat
+  | 0 => 0
+  | n + 1 => initial n + 1
+
 theorem structural (x : Nat) : True := by
   let _ := twice x
   trivial
@@ -2013,12 +2017,30 @@ where
     | 0 => 0
     | n + 1 => twice n + 1
 
+theorem sibling (x : Nat) : True := by
+  let _ := helper x
+  trivial
+where
+  helper : Nat → Nat
+    | 0 => 0
+    | n + 1 => helper n + 1
+
 theorem wellFounded (x : Nat) : True := by
   run_tac do
     let env ← getEnv
     for name in [`structural.twice, `structural.other] do
       unless Elab.Structural.eqnInfoExt.contains env (mkPrivateName env name) do
         throwError "missing structural equations for {name}"
+    let n := mkPrivateName env `structural.twice
+    let m := mkPrivateName env `sibling.helper
+    let ext := Elab.Structural.eqnInfoExt.toPersistentEnvExtension
+    let first := ext.getState env (asyncMode := .async .mainEnv) (asyncDecl := n)
+    let second := ext.getState env (asyncMode := .async .asyncEnv) (asyncDecl := `sibling)
+    let both := ext.getState env (asyncMode := .sync)
+    unless first.contains n && !first.contains m && !second.contains n && second.contains m
+        && both.contains n && both.contains m
+        && !Elab.Structural.eqnInfoExt.contains env n (asyncMode := .local) do
+      throwError "incorrect proof branch during elaboration"
   let _ := twice x
   trivial
 where
@@ -2045,12 +2067,33 @@ theorem readFixpoint : True := by
       throwError "missing partial fixpoint equations"
   trivial
 
+def following : Nat → Nat
+  | 0 => 0
+  | n + 1 => following n + 1
+
 run_cmd do
   let env ← getEnv
   unless Elab.Structural.eqnInfoExt.contains env (mkPrivateName env `structural.twice)
       && Elab.WF.eqnInfoExt.contains env (mkPrivateName env `wellFounded.twice)
       && Elab.PartialFixpoint.eqnInfoExt.contains env (mkPrivateName env `part.loop) do
     throwError "missing committed equations"
+  let n := mkPrivateName env `structural.twice
+  let m := mkPrivateName env `sibling.helper
+  let ext := Elab.Structural.eqnInfoExt.toPersistentEnvExtension
+  let here := ext.getState env (asyncMode := .local)
+  let parent := ext.getState env (asyncMode := .async .mainEnv) (asyncDecl := `sibling)
+  let first := ext.getState env (asyncMode := .async .asyncEnv) (asyncDecl := n)
+  let second := ext.getState env (asyncMode := .async .mainEnv) (asyncDecl := m)
+  let all := ext.getState env (asyncMode := .sync)
+  for state in [here, parent] do
+    unless state.contains `initial && state.contains `following &&
+        !state.contains n && !state.contains m do
+      throwError "a local read saw another proof's equations"
+  unless first.contains n && !first.contains m && !second.contains n && second.contains m
+      && first.contains `initial && !first.contains `following
+      && all.contains n && all.contains m && all.contains `following
+      && (Elab.Structural.eqnInfoExt.find? env m (asyncMode := .local)).isNone do
+    throwError "incorrect committed proof branch"
 "#);
     let project = check_project(&[("CompPoly", &source)]);
     check_pool_output(&project, "CompPoly");

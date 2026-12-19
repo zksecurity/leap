@@ -268,6 +268,20 @@ pub(super) fn record_bucket_mask(r: &Record) -> u64 {
     }
 }
 
+/// The declaration written by a declaration-keyed native entry. A
+/// theorem's auxiliary declarations belong to its own environment.
+pub(super) fn declaration(r: &Record) -> Option<Name> {
+    use Record::*;
+    match r {
+        Tag(_, n) | DeclRanges { name: n, .. } | StructuralRec { name: n, .. }
+        | Matcher { name: n, .. } | SparseCasesOn { name: n, .. } | FunIndInfo { name: n, .. }
+        | CongrKinds { name: n, .. } | NoConfusion { name: n, .. } | Structure { name: n, .. }
+        | Class { name: n, .. } | Projection { name: n, .. } | AuxParentProjection { name: n, .. }
+        | Reducibility { name: n, .. } => Some(*n),
+        _ => None,
+    }
+}
+
 /// Conservative filter: whether `native(rt, env, r)` can produce any `RecordEntry` targeting extension `ext`.
 /// Used by `env::catch_up`, `env::retired_view`, and `env::sync_version` to skip decoding unrelated native records.
 pub(super) fn record_could_target(r: &Record, ext: &str) -> bool {
