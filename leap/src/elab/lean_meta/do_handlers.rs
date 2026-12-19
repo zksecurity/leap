@@ -63,19 +63,11 @@ impl<C: Core> Elab<C> {
             let epoch0 = rt.host.exts.newest_epoch();
             let spec = frame::spec(rt, frame::FrameIn { lctx: ctx, roots, ref_stx: stx, command: false }).map_err(trap)?;
             let mark = rt.host.term_states.roots();
-            let touched0 = env::enter_touched_realizations(rt);
             let out = run(rt, spec.clone());
             boundary::end_term_state_roots(rt, mark);
             let env0 = env::State::of(spec.borrow().env().erase());
-            let out = match out {
-                Ok(out) => out,
-                Err(t) => {
-                    let keep_for_outer = rt.host.lean_commands > 0 || rt.host.core_state().is_some();
-                    let _ = env::reconcile_realizations(rt, touched0, env0.ref_handle(), keep_for_outer);
-                    return Err(trap(t));
-                }
-            };
-            let mut ran = frame::finish(rt, &env0, out, epoch0, touched0).map_err(trap)?;
+            let out = out.map_err(trap)?;
+            let mut ran = frame::finish(rt, &env0, out, epoch0).map_err(trap)?;
             let levels = frame::decode_levels(rt, ran.out.borrow().level_names());
             rt.elab().level_names = levels;
             register_pending(rt, ran.out.borrow().pending()).map_err(trap)?;

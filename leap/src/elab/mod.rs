@@ -821,13 +821,18 @@ pub struct Elab<C: Core> {
     /// The constants of `realized_by`: the module's, whichever Lean environment branch realized them, as Lean
     /// memoizes a realization for every branch.
     pub(in crate::elab) realized_consts: PersistentSet<Name>,
-    /// The module's constants with a realization context (`enableRealizationsForConst`), from where Lean's elaborators
-    /// and Lean code give them one, each with its place in the order they got one: only these, and imported constants,
-    /// have constants realized for them.
+    /// The module's constants with a native realization context (`enable_realizations`), each with its place in
+    /// the order they got one. Lean `enableRealizationsForConst` contexts live directly in
+    /// `Environment.localRealizationCtxMap` (field 6).
     pub(in crate::elab) realizations_enabled: PersistentMap<Name, usize>,
     pub(in crate::elab) next_realization_ordinal: usize,
     pub(in crate::elab) realization_env_len: PersistentMap<Name, usize>,
-    pub(in crate::elab) realizing_env_len: Vec<usize>,
+    /// Active `Meta.realizeConst` visibility bounds: `(start_env_len, snap_len)` where `start_env_len` is the
+    /// native env length at callback entry and `snap_len` is the owner's snapshot length at enable time.
+    pub(in crate::elab) realizing_env_len: Vec<(usize, Option<usize>)>,
+    /// Constants realized under a Lean `localRealizationCtxMap` context: kept held on rollback so their context's
+    /// memo can replay them, but never unhidden across distinct contexts in `hidden_constants`.
+    pub(in crate::elab) context_scoped_realizations: PersistentSet<Name>,
     /// The module's entries of the realizations its environment does not hold: made on a branch Lean code left, they
     /// stay memoized and return to the module when a request replays them into its environment.
     pub(in crate::elab) held_realizations: rustc_hash::FxHashMap<Name, HeldRealization>,
@@ -1198,6 +1203,7 @@ impl<C: Core> Elab<C> {
             next_realization_ordinal: 0,
             realization_env_len: Default::default(),
             realizing_env_len: Default::default(),
+            context_scoped_realizations: Default::default(),
             held_realizations: Default::default(),
             realized_for: Default::default(),
             realization_owners_generation: 0,
@@ -3268,9 +3274,8 @@ impl<C: Core> Elab<C> {
             replayed: self.replayed.len() }
     }
 
-    /// The realization keyed on `key` made what the module's lists gained since `start`, with the constants of the
-    /// memoized realizations its nested requests found: memoized for every later request, whichever branch makes it.
-    pub(in crate::elab) fn memoize_realization(&mut self, key: Name, start: RealizationStart) {
+    /// Collect the constants and records produced by a realization since `start`.
+    pub(in crate::elab) fn collect_realization(&self, start: RealizationStart) -> (std::rc::Rc<[Name]>, std::rc::Rc<[RealizationRecord]>) {
         let mut seen = rustc_hash::FxHashSet::default();
         let consts: std::rc::Rc<[Name]> = self.replayed.get(start.replayed..).unwrap_or_default().iter().copied()
             .chain(self.effects.consts.get(start.consts..).unwrap_or_default().iter().map(|c| c.name))
@@ -3281,6 +3286,13 @@ impl<C: Core> Elab<C> {
             .map(RealizationRecord::Installed)
             .chain(self.new_entries.visible_since(start.pending).cloned().map(RealizationRecord::Pending))
             .collect();
+        (consts, records)
+    }
+
+    /// The realization keyed on `key` made what the module's lists gained since `start`, with the constants of the
+    /// memoized realizations its nested requests found: memoized for every later request, whichever branch makes it.
+    pub(in crate::elab) fn memoize_realization(&mut self, key: Name, start: RealizationStart) {
+        let (consts, records) = self.collect_realization(start);
         self.realized_consts.extend(consts.iter().copied());
         self.realized_by.insert(key, Realization { consts, records });
     }
@@ -3361,6 +3373,7 @@ impl<C: Core> Elab<C> {
     pub(in crate::elab) fn forget_realizations(&mut self, left: &[Name]) {
         for n in left {
             self.realized_consts.remove(n);
+            self.context_scoped_realizations.remove(n);
             self.branch_realized.remove(n);
             self.async_realized.remove(n);
             self.held_realizations.remove(n);
@@ -3402,6 +3415,12 @@ impl<C: Core> Elab<C> {
     pub(in crate::elab) fn copy_realization_records(&mut self, n: Name) {
         let Some(realization) = self.realized_by.get(&n) else { return };
         for entry in realization.records.clone().iter() {
+            self.install_realization_record(entry);
+        }
+    }
+
+    pub(in crate::elab) fn install_realization_records(&mut self, records: &[RealizationRecord]) {
+        for entry in records {
             self.install_realization_record(entry);
         }
     }

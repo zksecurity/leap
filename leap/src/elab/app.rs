@@ -79,8 +79,11 @@ pub(crate) struct CommandElabSnapshot {
     equation_views: super::predef::EquationViews,
     realized_by: super::PersistentMap<Name, super::Realization>,
     realized_consts: super::PersistentSet<Name>,
+    context_scoped_realizations: super::PersistentSet<Name>,
     realizations_enabled: super::PersistentMap<Name, usize>,
+    next_realization_ordinal: usize,
     realization_env_len: super::PersistentMap<Name, usize>,
+    realization_snap: super::PersistentMap<Name, (usize, usize)>,
     held_realizations: rustc_hash::FxHashMap<Name, super::HeldRealization>,
     realized_for: rustc_hash::FxHashMap<Name, Vec<(Option<usize>, super::RealizationOwner)>>,
     realization_owners_generation: u64,
@@ -521,8 +524,11 @@ impl<C: Core> Elab<C> {
             equation_views: self.equation_views.clone(),
             realized_by: self.realized_by.clone(),
             realized_consts: self.realized_consts.clone(),
+            context_scoped_realizations: self.context_scoped_realizations.clone(),
             realizations_enabled: self.realizations_enabled.clone(),
+            next_realization_ordinal: self.next_realization_ordinal,
             realization_env_len: self.realization_env_len.clone(),
+            realization_snap: self.realization_snap.clone(),
             held_realizations: self.held_realizations.clone(),
             realized_for: self.realized_for.clone(),
             realization_owners_generation: self.realization_owners_generation,
@@ -565,8 +571,11 @@ impl<C: Core> Elab<C> {
         self.equation_views = s.equation_views.clone();
         self.realized_by = s.realized_by.clone();
         self.realized_consts = s.realized_consts.clone();
+        self.context_scoped_realizations = s.context_scoped_realizations.clone();
         self.realizations_enabled = s.realizations_enabled.clone();
+        self.next_realization_ordinal = s.next_realization_ordinal;
         self.realization_env_len = s.realization_env_len.clone();
+        self.realization_snap = s.realization_snap.clone();
         self.held_realizations = s.held_realizations.clone();
         self.realized_for = s.realized_for.clone();
         self.realization_owners_generation = s.realization_owners_generation.max(self.realization_owners_generation + 1);

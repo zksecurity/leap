@@ -18,15 +18,25 @@ impl<C: Core> Elab<C> {
     /// a realization, the environment is the one its owner's context holds, with the owner's own context added: an
     /// imported owner's, the environment after import, has no context of the module's constants; a module constant's,
     /// the one where it got its context, has the contexts of the constants that got theirs before it.
-    pub(super) fn can_realize_for(&self, owner: Name) -> bool {
+    pub(super) fn can_realize_for(&mut self, owner: Name) -> bool {
         if self.is_imported_const(owner) { return true; }
-        let Some(&at) = self.realizations_enabled.get(&owner) else { return false };
         if self.realization_barriers.iter().any(|block| block.contains(&owner)) { return false; }
-        match self.realizing.last() {
-            None => true,
-            Some(&running) => running == owner
-                || !self.is_imported_const(running) && self.realizations_enabled.get(&running).is_some_and(|&r| at <= r),
+        if self.realizing.last() == Some(&owner) { return true; }
+        if let Some(&at) = self.realizations_enabled.get(&owner) {
+            return match self.realizing.last() {
+                None => true,
+                Some(&running) => {
+                    if self.is_imported_const(running) {
+                        false
+                    } else if let Some(&r) = self.realizations_enabled.get(&running) {
+                        at <= r
+                    } else {
+                        super::lean_meta::native_realizes_in_active_scope(self, owner)
+                    }
+                }
+            };
         }
+        super::lean_meta::has_local_realization_context(self, owner)
     }
 
     /// Allocate a strictly increasing monotonic ordinal for a newly enabled realization context.
@@ -45,10 +55,9 @@ impl<C: Core> Elab<C> {
         self.realization_snap.entry(c).or_insert(snap);
     }
 
-    /// [`Self::enable_realizations`] for Lean code's `enableRealizationsForConst`, whose environment has `c` at
-    /// `status`: a status the code set is the engine's only once the code returns. Always allocates a fresh monotonic
-    /// ordinal so a fresh enable after a discarded `withoutModifyingEnv` enable orders after intervening enables.
-    pub(in crate::elab) fn enable_lean_realizations(&mut self, c: Name, status: crate::info::Red) -> usize {
+    /// Record the reducibility view for a Lean-enabled realization owner (`enableRealizationsForConst`)
+    /// without mutating native `realizations_enabled`; its realization context lives in `Environment.field(6)`.
+    pub(in crate::elab) fn record_lean_equation_view(&mut self, c: Name, status: crate::info::Red) {
         let red = &self.m.info().red;
         if red.get(&c).copied().unwrap_or(crate::info::Red::Semireducible) == status {
             self.equation_views.enable(c, red);
@@ -57,16 +66,6 @@ impl<C: Core> Elab<C> {
             red.insert(c, status);
             self.equation_views.enable(c, &red);
         }
-        let next = self.alloc_realization_ordinal();
-        self.realizations_enabled.insert(c, next);
-        if self.m.env().index_of(c).is_some() {
-            let env_len = self.m.env().len();
-            self.realization_env_len.insert(c, env_len);
-        }
-        self.save_realization_aux_lemma_cache(c);
-        let snap = (self.module_matchers.len(), self.module_aux_lemmas.len());
-        self.realization_snap.insert(c, snap);
-        next
     }
 
     /// Record that `c` has a realization context from now on, after those given before.
@@ -86,7 +85,7 @@ impl<C: Core> Elab<C> {
     /// hidden from the realization environment.
     pub(in crate::elab) fn hidden_by_realization(&self, n: Name) -> bool {
         let Some(&for_const) = self.realizing.last() else { return false };
-        let Some(&start_len) = self.realizing_env_len.last() else { return false };
+        let Some(&(start_len, snap_override)) = self.realizing_env_len.last() else { return false };
         if self.is_imported_const(n)
             || self.realized_consts.contains(&n)
             || self.branch_realized.contains(&n)
@@ -98,7 +97,9 @@ impl<C: Core> Elab<C> {
         if idx >= start_len {
             return false;
         }
-        let snap_len = if self.is_imported_const(for_const) {
+        let snap_len = if let Some(len) = snap_override {
+            len
+        } else if self.is_imported_const(for_const) {
             self.m.env().imported_len()
         } else if let Some(&len) = self.realization_env_len.get(&for_const) {
             len.max(self.m.env().index_of(for_const).map_or(0, |i| i + 1))
@@ -114,7 +115,7 @@ impl<C: Core> Elab<C> {
         self.m.module_of(n).is_some() || self.m.env().index_of(n).is_some_and(|i| i < self.m.env().imported_len())
     }
 
-    pub(super) fn check_realization_owner(&self, owner: Name, const_name: Option<Name>) -> R<()> {
+    pub(super) fn check_realization_owner(&mut self, owner: Name, const_name: Option<Name>) -> R<()> {
         if self.can_realize_for(owner) { return Ok(()); }
         let owner = self.m.st_ref().names.display(owner);
         match const_name {

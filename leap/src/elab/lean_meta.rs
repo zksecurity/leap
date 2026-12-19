@@ -289,8 +289,8 @@ pub struct MetaHost<C: Core> {
     /// The snapshot task of what each realization of the module logged, by the constant it realized, which a request
     /// replaying the memoized realization logs again (`realizeConst`'s `res.snap?`).
     realization_snapshots: FxHashMap<crate::name::Name, Obj>,
-    realizing_ctxs: Vec<Option<usize>>,
-    realization_memo_ctx: FxHashMap<crate::name::Name, usize>,
+    realizing_scopes: Vec<env::RealizingScope>,
+    realization_memos: FxHashMap<(env::MemoScope, crate::name::Name), env::ContextRealizationMemo>,
     eval_envs: Vec<env::State>,
     /// The environments of `eval_envs` the running task began with, held for it.
     eval_envs_held: Vec<Obj>,
@@ -867,12 +867,26 @@ pub(in crate::elab) fn environment_checkpoint<C: Core>() -> EnvironmentCheckpoin
 /// Go back to `saved`. Unless `native_changed` (the native constants or metadata went back to earlier ones),
 /// nothing happens when the records, the extension view and Lean's environment are still the saved ones, and the
 /// view keeps its derived lookups.
-/// Drop cached declaration-time realization contexts for declarations no longer present (e.g. after LSP rollback).
+/// Drop cached native realization snapshots for declarations no longer present (e.g. after LSP rollback).
 pub(in crate::elab) fn retain_declared_realizations<C: Core>(enabled: &super::PersistentMap<crate::name::Name, usize>) {
     if !Meta::<C>::loaded() { return; }
     if let Some(mut m) = Meta::<C>::enter_alone() {
         m.rt.host.exts.retain_declared_realizations(|n| enabled.contains_key(&crate::name::Name(n)));
     }
+}
+
+/// Whether `owner` has a Lean `localRealizationCtxMap` context in the currently active environment.
+pub(in crate::elab) fn has_local_realization_context<C: Core>(e: &mut Elab<C>, owner: crate::name::Name) -> bool {
+    if !Meta::<C>::loaded() { return false; }
+    let Some(mut meta) = Meta::enter(e) else { return false };
+    env::has_active_local_realization_context(&mut meta.rt, owner).unwrap_or(false)
+}
+
+/// Whether natively-enabled `owner` is visible inside the currently active Lean `Meta.realizeConst` scope.
+pub(in crate::elab) fn native_realizes_in_active_scope<C: Core>(e: &mut Elab<C>, owner: crate::name::Name) -> bool {
+    if !Meta::<C>::loaded() { return false; }
+    let Some(mut meta) = Meta::enter(e) else { return false };
+    env::native_realizes_in_active_scope(&meta.rt, owner)
 }
 
 pub(in crate::elab) fn restore_environment<C: Core>(saved: &EnvironmentCheckpoint, native_changed: bool) {
@@ -1061,6 +1075,9 @@ pub fn drop_records(module: &str) {
 /// entries `env0_root` had), and the states of the others, carried as the module's (`env::carry`).
 fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State, env1: Ref<'_>, harvest_parser: Option<(usize, usize)>) -> Result<Vec<LeanRecord>, String> {
     let checked = env::Env::of(env1).map_err(|lean_rt::interp::Trap(t)| t)?;
+    if checked.full() && !env0_root.ref_handle().field(6).same(checked.get().field(6)) {
+        rt.host.exts.set_local_realization_ctx_map(Some(env::State::of(checked.get().field(6))));
+    }
     let env1_held = env::State::of(env1);
     let tr = |Trap(t)| format!("meta layer: {t}");
     let changed = env::changed_extensions(rt, env0_root.ref_handle(), checked).map_err(tr)?;
@@ -2219,8 +2236,8 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         tasks: Vec::new(),
         const_inits: Vec::new(),
         realization_snapshots: FxHashMap::default(),
-        realizing_ctxs: Vec::new(),
-        realization_memo_ctx: FxHashMap::default(),
+        realizing_scopes: Vec::new(),
+        realization_memos: FxHashMap::default(),
         eval_envs: Vec::new(),
         eval_envs_held: Vec::new(),
         term_states: Default::default(),
@@ -2931,7 +2948,6 @@ impl<C: Core> Meta<C> {
         } else {
             (None, None, None, None)
         };
-        let touched0 = env::enter_touched_realizations(rt);
         rt.host.lean_commands += 1;
         let r = run(rt, spec);
         let snap1_raw = match &before {
@@ -2974,8 +2990,6 @@ impl<C: Core> Meta<C> {
                 rt.elab().restore_async_views(mark0);
             }
             env::end_forwarded(rt, forwarded0, env::Env::of(env).map_err(|lean_rt::interp::Trap(t)| t)?);
-            let keep_for_outer = rt.host.lean_commands > 0 || rt.host.core_state().is_some();
-            env::reconcile_realizations(rt, touched0, env, keep_for_outer).map_err(tr)?;
             if forget_unseen(rt, epoch0, env)? {
                 rt.elab().m.engine().xcache_keep_stored_by(xcache_stored0);
             }
@@ -3073,18 +3087,10 @@ impl<C: Core> Meta<C> {
         let elab_fn = closure(rt, f).map_err(tr)?;
         let env0 = env::State::of(spec.borrow().env());
         let roots = rt.host.term_states.roots();
-        let touched0 = env::enter_touched_realizations(rt);
         let r = lean_rt::calls::run_term(rt, spec, elab_fn, stx, expected, lean_rt::typed::Erased);
         boundary::end_term_state_roots(rt, roots);
-        let r = match r {
-            Ok(r) => r,
-            Err(Trap(t)) => {
-                let keep_for_outer = rt.host.lean_commands > 0 || rt.host.core_state().is_some();
-                let _ = env::reconcile_realizations(rt, touched0, env0.ref_handle(), keep_for_outer);
-                return Err(crate::meta::Ex::error(format!("meta layer: {t} (in {})", rt.trap_frames())));
-            }
-        };
-        let mut ran = frame::finish(rt, &env0, r, epoch0, touched0).map_err(tr)?;
+        let r = r.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t} (in {})", rt.trap_frames())))?;
+        let mut ran = frame::finish(rt, &env0, r, epoch0).map_err(tr)?;
         ran.check()?;
         let term = ran.value().erase();
         // The universe names after it, the oldest first.
@@ -3123,18 +3129,10 @@ impl<C: Core> Meta<C> {
         let env0 = env::State::of(spec.borrow().env());
         let roots = rt.host.term_states.roots();
         let recover = rt.elab().tactic_recover;
-        let touched0 = env::enter_touched_realizations(rt);
         let r = lean_rt::calls::run_tactic(rt, spec, tac, elaborator, stx, gl, recover, lean_rt::typed::Erased);
         boundary::end_term_state_roots(rt, roots);
-        let r = match r {
-            Ok(r) => r,
-            Err(Trap(t)) => {
-                let keep_for_outer = rt.host.lean_commands > 0 || rt.host.core_state().is_some();
-                let _ = env::reconcile_realizations(rt, touched0, env0.ref_handle(), keep_for_outer);
-                return Err(crate::meta::Ex::error(format!("meta layer: {t} (in {})", rt.trap_frames())));
-            }
-        };
-        let mut ran = frame::finish(rt, &env0, r, epoch0, touched0).map_err(tr)?;
+        let r = r.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t} (in {})", rt.trap_frames())))?;
+        let mut ran = frame::finish(rt, &env0, r, epoch0).map_err(tr)?;
         let gs = match ran.check() {
             Ok(()) => ran.value(),
             Err(ex) if ex.is_unsupported_syntax() => return Ok(None),
@@ -3696,8 +3694,17 @@ pub(super) fn forget_unseen_constants<C: Core>(rt: &mut Rt<MetaHost<C>>, epoch0:
     if !left.is_empty() {
         env::retract_bindings(rt, &left).map_err(|Trap(t)| t)?;
         rt.elab().forget_realizations(&left);
+        rt.host.realization_memos.retain(|&(scope, k), memo| {
+            !left.contains(&k)
+                && !memo.consts.iter().any(|(c, _)| left.contains(c))
+                && !matches!(scope, env::MemoScope::Native(owner) if dropped.gone.contains(&owner))
+        });
         dropped.held.retain(|n| !left.contains(n));
         dropped.gone.extend(left);
+    } else if !dropped.gone.is_empty() {
+        rt.host.realization_memos.retain(|&(scope, _), _| {
+            !matches!(scope, env::MemoScope::Native(owner) if dropped.gone.contains(&owner))
+        });
     }
     // The realizations the environment left are not the module's unless a request replays them into it.
     rt.elab().hold_realizations(&dropped.held);
@@ -4299,8 +4306,8 @@ pub(crate) fn restore_frontend_linters<C: Core>(e: &mut Elab<C>, saved: &Fronten
     rt.host.info_history = Default::default();
     rt.host.deprecated_args.clear();
     rt.host.realization_snapshots.clear();
-    rt.host.realizing_ctxs.clear();
-    rt.host.realization_memo_ctx.clear();
+    rt.host.realizing_scopes.clear();
+    rt.host.realization_memos.clear();
     rt.host.section_vars = None;
     rt.host.open_decls_cache = None;
     rt.host.outer_scopes.clear();
@@ -4358,8 +4365,8 @@ pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: 
     rt.host.info_history = Default::default();
     rt.host.deprecated_args.clear();
     rt.host.realization_snapshots.clear();
-    rt.host.realizing_ctxs.clear();
-    rt.host.realization_memo_ctx.clear();
+    rt.host.realizing_scopes.clear();
+    rt.host.realization_memos.clear();
     rt.host.info_lasting_exprs.clear();
     rt.host.info_elaborators_key = None;
     rt.host.info_elaborators.clear();
@@ -4416,8 +4423,8 @@ pub fn begin_stand_in_module<C: Core>(
     rt.host.info_history = Default::default();
     rt.host.deprecated_args.clear();
     rt.host.realization_snapshots.clear();
-    rt.host.realizing_ctxs.clear();
-    rt.host.realization_memo_ctx.clear();
+    rt.host.realizing_scopes.clear();
+    rt.host.realization_memos.clear();
     rt.host.info_lasting_exprs.clear();
     rt.host.info_elaborators_key = None;
     rt.host.info_elaborators.clear();

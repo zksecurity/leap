@@ -260,15 +260,13 @@ pub(super) fn give_macro_scope<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, lean_r
 /// (`exception`).
 pub(super) fn finish<C: Core, T>(
     rt: &mut Rt<H<C>>, env0: &super::env::State,
-    r: Obj<EstOut<Any, Any, FrameOut<T>>>, epoch0: usize, touched0: (usize, usize),
+    r: Obj<EstOut<Any, Any, FrameOut<T>>>, epoch0: usize,
 ) -> R<Ran<T>> {
     let out = match r.borrow().view() {
         EstOutView::Ok(v) => v.field0().to_owned(),
         EstOutView::Error(v) => {
             let error = v.field0().to_owned();
             drop(r);
-            let keep_for_outer = rt.host.lean_commands > 0 || rt.host.core_state().is_some();
-            super::env::reconcile_realizations(rt, touched0, env0.ref_handle(), keep_for_outer)?;
             let message = calls::io_error_to_string(rt, error)?;
             return lean_rt::interp::trap(format!("building frame runner failed: {}", message.borrow().as_str()));
         }
@@ -276,7 +274,7 @@ pub(super) fn finish<C: Core, T>(
     drop(r);
     let out_ref = out.borrow();
     super::advance_macro_scope(out_ref.next_macro_scope())?;
-    finish_environment(rt, env0, out_ref.env(), epoch0, touched0)?;
+    finish_environment(rt, env0, out_ref.env(), epoch0)?;
     state::sync(rt, out_ref.mctx())?;
     let levels = super::postponed::decode(rt, out_ref.postponed())?;
     rt.elab().m.replace_postponed_levels(levels);
@@ -294,12 +292,18 @@ pub(super) fn finish<C: Core, T>(
 }
 
 /// Publish the constants and extension entries a Lean frame's final environment retains.
-pub(super) fn finish_environment<C: Core>(rt: &mut Rt<H<C>>, env0: &super::env::State, env: Ref<'_>, epoch0: usize, touched0: (usize, usize)) -> R<()> {
-    super::env::frame_ended(rt, super::env::Env::of(env)?)?;
-    let keep_for_outer = rt.host.lean_commands > 0 || rt.host.core_state().is_some();
-    let retained = super::env::reconcile_realizations(rt, touched0, env, keep_for_outer)?;
-    if !retained.is_empty() && let Some(state) = rt.host.core_state() {
-        super::env::adopt_realization_contexts(rt, state.borrow(), &retained)?;
+pub(super) fn finish_environment<C: Core>(rt: &mut Rt<H<C>>, env0: &super::env::State, env: Ref<'_>, epoch0: usize) -> R<()> {
+    let checked = super::env::Env::of(env)?;
+    super::env::frame_ended(rt, checked)?;
+    if checked.full() && !env0.ref_handle().field(6).same(checked.get().field(6)) {
+        if let Some(state) = rt.host.core_state() {
+            let map = checked.get().field(6).to_owned();
+            super::env::update_state_environment(rt, state.borrow(), |_, own| {
+                super::env::replace_env_field(own, 6, map)
+            })?;
+        } else if super::file_build() && rt.host.realizing.is_empty() {
+            rt.host.exts.set_local_realization_ctx_map(Some(super::env::State::of(checked.get().field(6))));
+        }
     }
     // Drop constants removed by `withoutModifyingEnv` before a later kernel request can publish them.
     if rt.host.exts.newest_epoch() != epoch0 {

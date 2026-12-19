@@ -112,6 +112,13 @@ pub struct Environment {
     erased: Vec<Name>,
 }
 
+impl Environment {
+    /// The number of constants installed in the native environment when this realization snapshot was taken.
+    pub fn constants_len(&self) -> usize {
+        self.constants
+    }
+}
+
 /// The native environment at a backtracking point. Metadata and module tables share their persistent roots;
 /// metavariable assignments and local contexts have their own checkpoints.
 pub struct Checkpoint {

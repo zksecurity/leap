@@ -590,17 +590,9 @@ pub(super) fn run_frame<C: Core, T>(
         let ref_stx = syntax::to_lean_owned(&mut rt.host, reference);
         let epoch0 = rt.host.exts.newest_epoch();
         let spec = frame::current_scope_spec(rt, frame::FrameIn { lctx, roots, ref_stx, command: false })?;
+        let out = run(rt, spec.clone())?;
         let env0 = env::State::of(spec.borrow().env());
-        let touched0 = super::env::enter_touched_realizations(rt);
-        let out = match run(rt, spec.clone()) {
-            Ok(out) => out,
-            Err(t) => {
-                let keep_for_outer = rt.host.lean_commands > 0 || rt.host.core_state().is_some();
-                let _ = super::env::reconcile_realizations(rt, touched0, env0.ref_handle(), keep_for_outer);
-                return Err(t);
-            }
-        };
-        let mut ran = frame::finish(rt, &env0, out, epoch0, touched0)?;
+        let mut ran = frame::finish(rt, &env0, out, epoch0)?;
         Ok(ran.check().map(|()| ran.value().to_owned()))
     })();
     rt.elab().m.set_mctx_depth(depth);

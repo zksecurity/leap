@@ -26,10 +26,11 @@ pub(super) struct Scopes {
     imported: FxHashMap<u32, State>,
     /// The import roots programs' `importModules` made, by their imports ([`ImportKey`]): kept for the process.
     import_roots: FxHashMap<ImportKey, Rc<Context>>,
-    /// The realization contexts `enableRealizationsForConst` made for the module's constants when they were declared, by
-    /// constant, kept with their memo for the rest of the module: the environments the native elaborator gives Lean
-    /// code later do not carry them.
-    pub(super) declared: FxHashMap<u32, State>,
+    /// Lazily materialized frozen `RealizationContext`s for natively-enabled owners when Lean code invokes
+    /// `Environment.realizeValue` on them directly. Lean-enabled owners live solely in `Environment.field(6)`.
+    pub(super) native_contexts: FxHashMap<u32, State>,
+    /// Monotonic context identity assigned to every frozen `Context` (never reused when a slot ID is recycled).
+    next_context_uid: u64,
     pub(super) active: usize,
     invocation: usize,
     next_invocation: usize,
@@ -56,12 +57,17 @@ struct ContextBody {
     native: crate::meta::realize::Environment,
     records: super::super::Records,
     realizations_enabled: crate::elab::PersistentMap<Name, usize>,
+    next_realization_ordinal: usize,
+    realization_env_len: crate::elab::PersistentMap<Name, usize>,
+    realization_snap: crate::elab::PersistentMap<Name, (usize, usize)>,
     realization_barriers: Vec<Rc<Vec<Name>>>,
+    aux_lemmas_len: usize,
     view: View,
     epoch: usize,
 }
 
 struct Context {
+    uid: u64,
     module: Name,
     module_file: bool,
     body: std::cell::RefCell<Option<ContextBody>>,
@@ -166,7 +172,9 @@ pub(super) struct View {
     checked_env: Option<CheckedEnvironment>,
     record_layers: Shared<super::RecordLayers>,
     layered_bases: Shared<FxHashMap<usize, (State, usize, usize)>>,
-    realization_aux_lemmas: im::HashMap<Name, Option<State>>,
+    local_realization_ctx_map: Option<State>,
+    native_realization_aux_lemmas: im::HashMap<Name, State>,
+    native_realization_local_maps: im::HashMap<Name, State>,
 }
 
 impl Clone for View {
@@ -181,7 +189,9 @@ impl Clone for View {
             project: self.project.clone(), carried: self.carried.clone(), entries_layer: self.entries_layer,
             applied: self.applied.clone(), found: self.found.clone(), checked_env: self.checked_env.clone(),
             record_layers: self.record_layers.clone(), layered_bases: self.layered_bases.clone(),
-            realization_aux_lemmas: self.realization_aux_lemmas.clone(),
+            local_realization_ctx_map: self.local_realization_ctx_map.clone(),
+            native_realization_aux_lemmas: self.native_realization_aux_lemmas.clone(),
+            native_realization_local_maps: self.native_realization_local_maps.clone(),
         };
         out
     }
@@ -199,7 +209,8 @@ impl View {
         fields!(base, envs, current_epoch, frames_epoch, forwarded_prefix, forwarded_exts, added_at, consts, dependency_layer, layers_ready,
             main_module, order, scoped_dependency_layer, scoped_entries_layer, scope_log, scope_seen, initial,
             replay_local, record_module, visible, module_error, project, carried,
-            entries_layer, applied, found, checked_env, record_layers, layered_bases, realization_aux_lemmas);
+            entries_layer, applied, found, checked_env, record_layers, layered_bases,
+            local_realization_ctx_map, native_realization_aux_lemmas, native_realization_local_maps);
         super::super::set_log_epoch(exts.current_epoch);
     }
     /// The current view, its derived lookups left out: they start empty in an isolated realization or a
@@ -215,7 +226,9 @@ impl View {
             project: exts.project.clone(), carried: exts.carried.clone(), entries_layer: exts.entries_layer,
             applied: exts.applied.clone(), found: Default::default(), checked_env: None,
             record_layers: exts.record_layers.clone(), layered_bases: exts.layered_bases.clone(),
-            realization_aux_lemmas: exts.realization_aux_lemmas.clone(),
+            local_realization_ctx_map: exts.local_realization_ctx_map.clone(),
+            native_realization_aux_lemmas: exts.native_realization_aux_lemmas.clone(),
+            native_realization_local_maps: exts.native_realization_local_maps.clone(),
         }
     }
     /// Make this view's extension states the current ones and keep the current ones here: the extension states and
@@ -227,12 +240,17 @@ impl View {
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(std::mem::swap(&mut self.$f, &mut exts.$f);)* } }
         fields!(base, envs, forwarded_exts, dependency_layer, layers_ready, main_module, order, scoped_dependency_layer,
             scoped_entries_layer, scope_log, scope_seen, initial, replay_local, record_module, visible, module_error, project,
-            carried, entries_layer, applied, record_layers, layered_bases, realization_aux_lemmas);
+            carried, entries_layer, applied, record_layers, layered_bases,
+            local_realization_ctx_map, native_realization_aux_lemmas, native_realization_local_maps);
     }
     /// Whether the current extension states (`swap_extensions`) are this view's, captured and not changed since.
     pub(super) fn extensions_current(&self, exts: &Exts) -> bool {
         let same = |a: &Option<Shared<FxHashMap<usize, bool>>>, b: &Option<Shared<FxHashMap<usize, bool>>>| match (a, b) {
             (Some(a), Some(b)) => Shared::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        let same_state = |a: &Option<State>, b: &Option<State>| match (a, b) {
+            (Some(a), Some(b)) => a.ref_handle().same(b.ref_handle()),
             (a, b) => a.is_none() && b.is_none(),
         };
         self.base.ptr_eq(&exts.base) && self.forwarded_exts == exts.forwarded_exts
@@ -245,12 +263,18 @@ impl View {
             && Shared::ptr_eq(&self.project, &exts.project) && Shared::ptr_eq(&self.carried, &exts.carried)
             && self.entries_layer == exts.entries_layer && Shared::ptr_eq(&self.applied, &exts.applied)
             && Shared::ptr_eq(&self.record_layers, &exts.record_layers) && Shared::ptr_eq(&self.layered_bases, &exts.layered_bases)
-            && self.realization_aux_lemmas.ptr_eq(&exts.realization_aux_lemmas)
+            && same_state(&self.local_realization_ctx_map, &exts.local_realization_ctx_map)
+            && self.native_realization_aux_lemmas.ptr_eq(&exts.native_realization_aux_lemmas)
+            && self.native_realization_local_maps.ptr_eq(&exts.native_realization_local_maps)
     }
     /// Whether the current view is this one, captured and not changed since.
     pub(super) fn is_current(&self, exts: &Exts) -> bool {
         let same = |a: &Option<Shared<FxHashMap<usize, bool>>>, b: &Option<Shared<FxHashMap<usize, bool>>>| match (a, b) {
             (Some(a), Some(b)) => Shared::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        let same_state = |a: &Option<State>, b: &Option<State>| match (a, b) {
+            (Some(a), Some(b)) => a.ref_handle().same(b.ref_handle()),
             (a, b) => a.is_none() && b.is_none(),
         };
         self.base.ptr_eq(&exts.base) && self.current_epoch == exts.current_epoch && self.frames_epoch == exts.frames_epoch && self.forwarded_prefix == exts.forwarded_prefix && self.forwarded_exts == exts.forwarded_exts && self.added_at.ptr_eq(&exts.added_at)
@@ -263,7 +287,9 @@ impl View {
             && Shared::ptr_eq(&self.project, &exts.project) && Shared::ptr_eq(&self.carried, &exts.carried)
             && self.entries_layer == exts.entries_layer && Shared::ptr_eq(&self.applied, &exts.applied)
             && Shared::ptr_eq(&self.record_layers, &exts.record_layers) && Shared::ptr_eq(&self.layered_bases, &exts.layered_bases)
-            && self.realization_aux_lemmas.ptr_eq(&exts.realization_aux_lemmas)
+            && same_state(&self.local_realization_ctx_map, &exts.local_realization_ctx_map)
+            && self.native_realization_aux_lemmas.ptr_eq(&exts.native_realization_aux_lemmas)
+            && self.native_realization_local_maps.ptr_eq(&exts.native_realization_local_maps)
     }
 }
 
@@ -372,16 +398,16 @@ impl Scopes {
     pub(super) fn active(&self) -> usize { self.active }
     pub(super) fn finish_initializers(&mut self, module: Name) { self.imported.remove(&module.0); }
     pub(super) fn retain_declared(&mut self, mut keep: impl FnMut(u32) -> bool) {
-        self.declared.retain(|&n, _| keep(n));
+        self.native_contexts.retain(|&n, _| keep(n));
     }
     pub(super) fn end_module(&mut self) {
         self.objects.end_module();
-        self.declared.clear();
+        self.native_contexts.clear();
     }
     pub(super) fn forget_imported(&mut self) {
         self.objects.end_declaration();
         self.imported.clear();
-        self.declared.clear();
+        self.native_contexts.clear();
     }
     pub(super) fn collect(&mut self) -> bool {
         let mut collected = false;
@@ -642,6 +668,9 @@ fn freeze_context<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, imported: boo
         view.replay_local = Default::default();
         view.applied = Default::default();
         view.carried = Default::default();
+        view.local_realization_ctx_map = None;
+        view.native_realization_aux_lemmas.clear();
+        view.native_realization_local_maps.clear();
         // `ensure_import_layers` already skips non-image `main_module` entries in `order`, so removing
         // the current non-image main module from `order` leaves all four import layers identical.
         let layers_valid = view.layers_ready
@@ -655,39 +684,38 @@ fn freeze_context<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, imported: boo
             view.scoped_dependency_layer = 0;
             view.scoped_entries_layer = 0;
         }
+    } else if env.full() {
+        view.local_realization_ctx_map = Some(State::of(env.get().field(6)));
     }
     let epoch = env.epoch();
-    let mut realizations_enabled = if imported { crate::elab::PersistentMap::default() } else { rt.elab().realizations_enabled.clone() };
-    if !imported && env.full() {
-        let base = rt.host.exts.touched_realizations_base.min(rt.host.exts.touched_realizations.len());
-        if rt.host.exts.touched_realizations.len() > base {
-            let mut seen = FxHashSet::default();
-            let candidates: Vec<Name> = rt.host.exts.touched_realizations[base..]
-                .iter()
-                .filter(|e| seen.insert(e.name) && e.prev_enabled.is_none() && e.prev_declared.is_none())
-                .map(|e| e.name)
-                .collect();
-            for k in candidates {
-                if realizations_enabled.contains_key(&k) {
-                    let lean_k = super::super::syntax::lean_name_owned(&mut rt.host, k);
-                    if local_realization_context(rt, env.get(), lean_k.borrow().erase())?.is_none() {
-                        realizations_enabled.remove(&k);
-                    }
-                }
-            }
-        }
-    }
-    let realization_barriers = if imported { Vec::new() } else { rt.elab().realization_barriers.clone() };
-    let body = std::cell::RefCell::new(Some(ContextBody { native, records, realizations_enabled, realization_barriers, view, epoch }));
-    Ok(register_context(rt, |_slot| Context { module, module_file, body,
+    let (realizations_enabled, next_realization_ordinal, realization_env_len, realization_snap, realization_barriers, aux_lemmas_len) = if imported {
+        (Default::default(), 0, Default::default(), Default::default(), Vec::new(), 0)
+    } else {
+        let el = rt.elab();
+        (
+            el.realizations_enabled.clone(),
+            el.next_realization_ordinal,
+            el.realization_env_len.clone(),
+            el.realization_snap.clone(),
+            el.realization_barriers.clone(),
+            el.module_aux_lemmas.len(),
+        )
+    };
+    let body = std::cell::RefCell::new(Some(ContextBody {
+        native, records, realizations_enabled, next_realization_ordinal, realization_env_len, realization_snap,
+        realization_barriers, aux_lemmas_len, view, epoch,
+    }));
+    Ok(register_context(rt, |uid, _slot| Context { uid, module, module_file, body,
         template, extensions_loaded: true, built: Default::default(), query_view: Default::default(), const2modidx: Default::default(), cached_layers: std::cell::Cell::new(None), _slot }))
 }
 
 /// A new context in a free slot of the registry, which holds it weakly.
-fn register_context<C: Core>(rt: &mut Rt<H<C>>, context: impl FnOnce(ContextSlot) -> Context) -> Rc<Context> {
+fn register_context<C: Core>(rt: &mut Rt<H<C>>, context: impl FnOnce(u64, ContextSlot) -> Context) -> Rc<Context> {
     let scopes = &mut rt.host.exts.realizations;
+    scopes.next_context_uid = scopes.next_context_uid.checked_add(1).expect("realization context uids");
+    let uid = scopes.next_context_uid;
     let id = scopes.free_contexts.pop().unwrap_or(scopes.contexts.len() + 1);
-    let context = Rc::new(context(ContextSlot { id, expired: scopes.expired.clone() }));
+    let context = Rc::new(context(uid, ContextSlot { id, expired: scopes.expired.clone() }));
     if id <= scopes.contexts.len() {
         scopes.contexts[id - 1] = Rc::downgrade(&context);
     } else {
@@ -749,8 +777,15 @@ pub(super) fn import_root_environment<C: Core>(rt: &mut Rt<H<C>>, root: Name, na
     root_view.swap(&mut rt.host.exts);
     let epoch = rt.host.exts.current_epoch;
     let module_file = rt.elab().module_file;
-    let body = std::cell::RefCell::new(Some(ContextBody { native, records, realizations_enabled: crate::elab::PersistentMap::default(), realization_barriers: Vec::new(), view: root_view, epoch }));
-    let context = register_context(rt, |_slot| Context { module: root, module_file, body,
+    root_view.local_realization_ctx_map = None;
+    root_view.native_realization_aux_lemmas.clear();
+    root_view.native_realization_local_maps.clear();
+    let body = std::cell::RefCell::new(Some(ContextBody {
+        native, records, realizations_enabled: Default::default(), next_realization_ordinal: 0,
+        realization_env_len: Default::default(), realization_snap: Default::default(),
+        realization_barriers: Vec::new(), aux_lemmas_len: 0, view: root_view, epoch,
+    }));
+    let context = register_context(rt, |uid, _slot| Context { uid, module: root, module_file, body,
         template, extensions_loaded: load_exts, built: Default::default(), query_view: Default::default(), const2modidx: Default::default(), cached_layers: std::cell::Cell::new(None), _slot });
     let env = root_environment(rt, &context, opts)?;
     rt.host.exts.realizations.import_roots.insert(key.clone(), context.clone());
@@ -883,11 +918,21 @@ fn suspend_live_scope<C: Core>(rt: &mut Rt<H<C>>) -> Option<Rc<Context>> {
     view.record_layers = Default::default();
     view.layered_bases = Default::default();
     let records = super::super::RECORDS.with(|r| r.borrow().clone());
-    let realizations_enabled = rt.elab().realizations_enabled.clone();
-    let realization_barriers = rt.elab().realization_barriers.clone();
+    let (realizations_enabled, next_realization_ordinal, realization_env_len, realization_snap, realization_barriers, aux_lemmas_len) = {
+        let el = rt.elab();
+        (
+            el.realizations_enabled.clone(),
+            el.next_realization_ordinal,
+            el.realization_env_len.clone(),
+            el.realization_snap.clone(),
+            el.realization_barriers.clone(),
+            el.module_aux_lemmas.len(),
+        )
+    };
     let epoch = rt.host.exts.current_epoch;
     *ctx.body.borrow_mut() = Some(ContextBody {
-        native, records, realizations_enabled, realization_barriers, view, epoch,
+        native, records, realizations_enabled, next_realization_ordinal, realization_env_len, realization_snap,
+        realization_barriers, aux_lemmas_len, view, epoch,
     });
     Some(ctx)
 }
@@ -897,11 +942,14 @@ fn suspend_live_scope<C: Core>(rt: &mut Rt<H<C>>) -> Option<Rc<Context>> {
 fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl FnOnce(&mut Rt<H<C>>) -> R<T>) -> R<T> {
     let suspended = suspend_live_scope(rt);
     let ctx = rt.host.exts.realizations.context(id);
-    let (core, enabled, barriers, initial_view, initial_records) = {
+    let (core, enabled, next_ord, env_len, snap, barriers, initial_view, initial_records) = {
         let body = ctx.body();
         let core = rt.elab().m.fork_realization(&body.native);
         let initial_view = query.then(|| ctx.query_view.borrow_mut().take()).flatten().unwrap_or_else(|| body.view.clone());
-        (core, body.realizations_enabled.clone(), body.realization_barriers.clone(), initial_view, body.records.clone())
+        (
+            core, body.realizations_enabled.clone(), body.next_realization_ordinal, body.realization_env_len.clone(),
+            body.realization_snap.clone(), body.realization_barriers.clone(), initial_view, body.records.clone(),
+        )
     };
     // The fork shares the caller's term store and so its name table.
     let kinds = rt.elab().k.clone();
@@ -909,6 +957,9 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
     elab.module = ctx.module;
     elab.module_file = ctx.module_file;
     elab.realizations_enabled = enabled;
+    elab.next_realization_ordinal = next_ord;
+    elab.realization_env_len = env_len;
+    elab.realization_snap = snap;
     elab.realization_barriers = barriers;
     // The realization's work is a command of its own: the records logged from now on are its.
     elab.begin_command_records();
@@ -939,6 +990,7 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
         let command = std::mem::replace(&mut rt.host.command, false);
         let core_state = rt.host.replace_core_state(None);
         let realizing = std::mem::take(&mut rt.host.realizing);
+        let realizing_scopes = std::mem::take(&mut rt.host.realizing_scopes);
         let adds_native = rt.host.adds_native.take();
         let result = super::super::state::initial(rt, &[]).and_then(|initial| {
             drop(initial);
@@ -946,6 +998,7 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
         });
         super::super::messages::freeze(rt);
         rt.host.adds_native = adds_native;
+        rt.host.realizing_scopes = realizing_scopes;
         rt.host.realizing = realizing;
         rt.host.replace_core_state(core_state);
         rt.host.command = command;
@@ -996,16 +1049,22 @@ pub(in crate::elab::lean_meta) fn with_lint_scope<C: Core, T>(
     let id = super::Env::of(frozen_env)?.scope();
     let suspended = suspend_live_scope(rt);
     let ctx = rt.host.exts.realizations.context(id);
-    let (core, enabled, barriers, initial_view, initial_records) = {
+    let (core, enabled, next_ord, env_len, snap, barriers, initial_view, initial_records) = {
         let body = ctx.body();
         let core = rt.elab().m.fork_realization(&body.native);
-        (core, body.realizations_enabled.clone(), body.realization_barriers.clone(), body.view.clone(), body.records.clone())
+        (
+            core, body.realizations_enabled.clone(), body.next_realization_ordinal, body.realization_env_len.clone(),
+            body.realization_snap.clone(), body.realization_barriers.clone(), body.view.clone(), body.records.clone(),
+        )
     };
     let kinds = rt.elab().k.clone();
     let mut elab = crate::elab::Elab::with_kinds(core, kinds);
     elab.module = ctx.module;
     elab.module_file = ctx.module_file;
     elab.realizations_enabled = enabled;
+    elab.next_realization_ordinal = next_ord;
+    elab.realization_env_len = env_len;
+    elab.realization_snap = snap;
     elab.realization_barriers = barriers;
     elab.begin_command_records();
     setup(&mut elab, rt.elab());
@@ -1035,6 +1094,7 @@ pub(in crate::elab::lean_meta) fn with_lint_scope<C: Core, T>(
         let command = std::mem::replace(&mut rt.host.command, false);
         let core_state = rt.host.replace_core_state(None);
         let realizing = std::mem::take(&mut rt.host.realizing);
+        let realizing_scopes = std::mem::take(&mut rt.host.realizing_scopes);
         let adds_native = rt.host.adds_native.take();
         let result = super::super::state::initial(rt, &[]).map(|initial| {
             drop(initial);
@@ -1042,6 +1102,7 @@ pub(in crate::elab::lean_meta) fn with_lint_scope<C: Core, T>(
         });
         super::super::messages::freeze(rt);
         rt.host.adds_native = adds_native;
+        rt.host.realizing_scopes = realizing_scopes;
         rt.host.realizing = realizing;
         rt.host.replace_core_state(core_state);
         rt.host.command = command;
@@ -1161,7 +1222,8 @@ pub(super) fn run_in_command_scope<C: Core>(
     }
     let suspended = suspend_live_scope(rt);
     let src_ctx = rt.host.exts.realizations.context(src_id);
-    let run_ctx = register_context(rt, |_slot| Context {
+    let run_ctx = register_context(rt, |uid, _slot| Context {
+        uid,
         module: src_ctx.module,
         module_file: src_ctx.module_file,
         body: std::cell::RefCell::new(None),
@@ -1174,11 +1236,14 @@ pub(super) fn run_in_command_scope<C: Core>(
         _slot,
     });
     let run_id = run_ctx._slot.id;
-    let (core, enabled, barriers, initial_view, initial_records, retagged_env) = {
+    let (core, enabled, next_ord, env_len, snap, barriers, initial_view, initial_records, retagged_env) = {
         let body = src_ctx.body();
         let retagged = retag_environment(rt, env, src_id, run_id, &body.view.added_at)?;
         let core = rt.elab().m.fork_realization(&body.native);
-        (core, body.realizations_enabled.clone(), body.realization_barriers.clone(), body.view.clone(), body.records.clone(), retagged)
+        (
+            core, body.realizations_enabled.clone(), body.next_realization_ordinal, body.realization_env_len.clone(),
+            body.realization_snap.clone(), body.realization_barriers.clone(), body.view.clone(), body.records.clone(), retagged,
+        )
     };
     let command_state = replace_field(command_state.borrow(), 0, retagged_env);
     let kinds = rt.elab().k.clone();
@@ -1186,6 +1251,9 @@ pub(super) fn run_in_command_scope<C: Core>(
     elab.module = src_ctx.module;
     elab.module_file = src_ctx.module_file;
     elab.realizations_enabled = enabled;
+    elab.next_realization_ordinal = next_ord;
+    elab.realization_env_len = env_len;
+    elab.realization_snap = snap;
     elab.realization_barriers = barriers;
     elab.begin_command_records();
     let result = rt.with_replaced_elab(&mut elab, |rt| {
@@ -1200,7 +1268,7 @@ pub(super) fn run_in_command_scope<C: Core>(
         view.swap(&mut rt.host.exts);
         let records = super::super::RECORDS.with(|r| r.replace(initial_records));
         let active = std::mem::replace(&mut rt.host.exts.realizations.active, run_id);
-        let declared = std::mem::take(&mut rt.host.exts.realizations.declared);
+        let native_contexts = std::mem::take(&mut rt.host.exts.realizations.native_contexts);
         let scopes = &mut rt.host.exts.realizations;
         scopes.next_invocation = scopes.next_invocation.checked_add(1).expect("realization context identities");
         assert!(scopes.next_invocation < BOOTSTRAP_CONTEXT);
@@ -1215,6 +1283,8 @@ pub(super) fn run_in_command_scope<C: Core>(
         let command = std::mem::replace(&mut rt.host.command, false);
         let core_state = rt.host.replace_core_state(None);
         let realizing = std::mem::take(&mut rt.host.realizing);
+        let realizing_scopes = std::mem::take(&mut rt.host.realizing_scopes);
+        let realization_memos = std::mem::take(&mut rt.host.realization_memos);
         let adds_native = rt.host.adds_native.take();
         let result = super::super::state::initial(rt, &[]).and_then(|initial| {
             drop(initial);
@@ -1232,18 +1302,33 @@ pub(super) fn run_in_command_scope<C: Core>(
         final_view.record_layers = Default::default();
         final_view.layered_bases = Default::default();
         let final_records = super::super::RECORDS.with(|r| r.borrow().clone());
-        let final_enabled = rt.elab().realizations_enabled.clone();
-        let final_barriers = rt.elab().realization_barriers.clone();
+        let (final_enabled, final_next_ord, final_env_len, final_snap, final_barriers, final_aux_len) = {
+            let el = rt.elab();
+            (
+                el.realizations_enabled.clone(),
+                el.next_realization_ordinal,
+                el.realization_env_len.clone(),
+                el.realization_snap.clone(),
+                el.realization_barriers.clone(),
+                el.module_aux_lemmas.len(),
+            )
+        };
         let final_epoch = rt.host.exts.current_epoch;
         *run_ctx.body.borrow_mut() = Some(ContextBody {
             native: final_native,
             records: final_records,
             realizations_enabled: final_enabled,
+            next_realization_ordinal: final_next_ord,
+            realization_env_len: final_env_len,
+            realization_snap: final_snap,
             realization_barriers: final_barriers,
+            aux_lemmas_len: final_aux_len,
             view: final_view,
             epoch: final_epoch,
         });
         rt.host.adds_native = adds_native;
+        rt.host.realization_memos = realization_memos;
+        rt.host.realizing_scopes = realizing_scopes;
         rt.host.realizing = realizing;
         rt.host.replace_core_state(core_state);
         rt.host.command = command;
@@ -1253,7 +1338,7 @@ pub(super) fn run_in_command_scope<C: Core>(
         rt.host.sync = sync;
         rt.host.hs.swap_context(&mut names);
         names.end_declaration();
-        rt.host.exts.realizations.declared = declared;
+        rt.host.exts.realizations.native_contexts = native_contexts;
         rt.host.exts.realizations.active = active;
         rt.host.exts.realizations.invocation = invocation;
         super::super::RECORDS.with(|r| r.replace(records));
@@ -1328,27 +1413,55 @@ pub(super) fn add_to_saved<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, add:
     })
 }
 
-/// The realization ordinal recorded for `n` in frozen context `id`, if `n` was enabled in that context.
-pub(super) fn context_realization_ordinal<C: Core>(rt: &Rt<H<C>>, id: usize, n: Name) -> Option<usize> {
-    rt.host.exts.realizations.context(id).body().realizations_enabled.get(&n).copied()
+/// Stable, never-reused identity of frozen context `env` (or `0` if not frozen).
+pub(super) fn context_uid<C: Core>(rt: &Rt<H<C>>, env: super::Env<'_>) -> u64 {
+    let id = env.scope();
+    if id == 0 { 0 } else { rt.host.exts.realizations.context(id).uid }
 }
 
-/// Insert `(name, ctx)` into `env`'s `localRealizationCtxMap` (field 6), matching `enableRealizationsForConst`.
-pub(super) fn insert_local_realization_context<C: Core>(
+/// Native constant count captured when frozen context `id` was frozen.
+pub(super) fn context_constants_len<C: Core>(rt: &Rt<H<C>>, id: usize) -> usize {
+    rt.host.exts.realizations.context(id).body().native.constants_len()
+}
+
+/// Native `module_aux_lemmas.len()` captured when frozen context `id` was frozen.
+pub(super) fn context_aux_lemmas_len<C: Core>(rt: &Rt<H<C>>, id: usize) -> usize {
+    rt.host.exts.realizations.context(id).body().aux_lemmas_len
+}
+
+/// Frozen `localRealizationCtxMap` (`field(6)`) captured when context `id` was frozen.
+pub(super) fn context_local_realization_ctx_map<C: Core>(rt: &Rt<H<C>>, id: usize) -> Option<State> {
+    if id == 0 { None } else { rt.host.exts.realizations.context(id).body().view.local_realization_ctx_map.clone() }
+}
+
+/// Empty `Std.HashMap Name RealizationContext` (`Environment.localRealizationCtxMap`).
+pub(super) fn empty_local_ctx_map<C: Core>(rt: &mut Rt<H<C>>) -> R<Obj> {
+    let f = rt.host.fns.realization_helpers[1];
+    helper_obj(rt, f, [Obj::scalar(0)])
+}
+
+/// Insert `(name, ctx)` into `map` (`Environment.localRealizationCtxMap`), matching `Environment.lean:3041`.
+pub(super) fn insert_local_realization_context_map<C: Core>(
     rt: &mut Rt<H<C>>,
-    env: Ref<'_>,
+    map: Ref<'_>,
     name: Ref<'_>,
     ctx: Obj,
 ) -> R<Obj> {
-    let checked = super::Env::of(env)?;
-    if !checked.full() {
-        return Ok(env.to_owned());
-    }
     let f = rt.host.fns.realization_helpers[3];
-    let map = helper_obj(rt, f, [checked.get().field(6).to_owned(), name.to_owned(), ctx])?;
-    let mut copy = checked.get().copy_ctor();
-    copy.set(6, map);
-    Ok(copy)
+    helper_obj(rt, f, [map.to_owned(), name.to_owned(), ctx])
+}
+
+/// If `map` (`localRealizationCtxMap`) holds a realization context for `name`, return it.
+pub(super) fn local_realization_context_in_map<C: Core>(
+    rt: &mut Rt<H<C>>,
+    map: Ref<'_>,
+    name: Ref<'_>,
+) -> R<Option<Obj>> {
+    let out = context_lookup(rt, map, name)?;
+    if out.borrow().is_scalar() {
+        return Ok(None);
+    }
+    Ok(Some(out.borrow().field(0).to_owned()))
 }
 
 /// If `env`'s `localRealizationCtxMap` (field 6) holds a realization context for `name`, return it.
@@ -1361,11 +1474,23 @@ pub(super) fn local_realization_context<C: Core>(
     if !checked.full() {
         return Ok(None);
     }
-    let out = context_lookup(rt, checked.get().field(6), name)?;
-    if out.borrow().is_scalar() {
+    local_realization_context_in_map(rt, checked.get().field(6), name)
+}
+
+/// If `map` (`localRealizationCtxMap`) holds a realization context for `name`, return its frozen
+/// `auxLemmasExt` state (`Some(Some(state))` when present, `Some(None)` when empty).
+pub(super) fn local_realization_aux_lemma_state_in_map<C: Core>(
+    rt: &mut Rt<H<C>>,
+    map: Ref<'_>,
+    name: Ref<'_>,
+) -> R<Option<Option<State>>> {
+    let Some(ctx) = local_realization_context_in_map(rt, map, name)? else {
         return Ok(None);
-    }
-    Ok(Some(out.borrow().field(0).to_owned()))
+    };
+    let saved = ctx.borrow().field(0).to_owned();
+    drop(ctx);
+    let state = super::aux_lemma_state_in_env(rt, super::Env::of(saved.borrow())?)?;
+    Ok(Some(state))
 }
 
 /// If `env`'s `localRealizationCtxMap` (field 6) holds a realization context for `name`, return its frozen
@@ -1391,14 +1516,17 @@ fn context_lookup<C: Core>(rt: &mut Rt<H<C>>, map: Ref<'_>, name: Ref<'_>) -> R<
 }
 
 pub(super) fn initialize<C: Core>(rt: &mut Rt<H<C>>, module: Name, env: Ref<'_>) -> R<Obj> {
-    let f = rt.host.fns.realization_helpers[1];
-    let map = helper_obj(rt, f, [Obj::scalar(0)])?;
-    let env = replace_field(env, 6, map.clone());
-    // Imported contexts are shared by every branch of this module's environment.
+    let empty_map = empty_local_ctx_map(rt)?;
+    let local_map = rt.host.exts.local_realization_ctx_map.as_ref()
+        .map(|s| s.clone().into_obj())
+        .unwrap_or_else(|| empty_map.clone());
+    let env = replace_field(env, 6, local_map);
+    // Imported contexts are shared by every branch of this module's environment, always with an empty local map.
     let context = if let Some(ctx) = rt.host.exts.realizations.imported.get(&module.0) { ctx.clone() } else {
-        let saved = freeze(rt, super::Env::of(env.borrow())?, true)?;
+        let import_env = replace_field(env.borrow(), 6, empty_map.clone());
+        let saved = freeze(rt, super::Env::of(import_env.borrow())?, true)?;
         let opts = super::super::options::imported(rt)?.erase();
-        let ref_ = Obj::<lean_rt::view::StRef<Any>>::unattached(map).erase();
+        let ref_ = Obj::<lean_rt::view::StRef<Any>>::unattached(empty_map).erase();
         let ctx = State::from(Obj::ctor(0, [saved, opts, ref_], 0));
         rt.host.exts.realizations.imported.insert(module.0, ctx.clone());
         ctx
@@ -1406,38 +1534,86 @@ pub(super) fn initialize<C: Core>(rt: &mut Rt<H<C>>, module: Name, env: Ref<'_>)
     Ok(replace_field(env.borrow(), 5, some_obj(context.into_obj())))
 }
 
-/// Whether `n` was enabled only by Lean `enableRealizationsForConst` during the innermost active command/frame
-/// (not already enabled beforehand), so whether a given `Environment` enables it is decided solely by `env.field(6)`.
-pub(super) fn enabled_only_in_current_lean_frame<C: Core>(rt: &Rt<H<C>>, n: Name) -> bool {
-    let base = rt.host.exts.touched_realizations_base.min(rt.host.exts.touched_realizations.len());
-    if rt.host.exts.touched_realizations.len() <= base {
+/// Whether natively-enabled owner `n` is enabled inside the currently active realization scope.
+pub(super) fn native_realizes_in_active_scope<C: Core>(rt: &Rt<H<C>>, n: Name) -> bool {
+    if rt.host.elab_ref().realization_barriers.iter().any(|b| b.contains(&n)) {
         return false;
     }
-    rt.host.exts.touched_by_name
-        .get(&n)
-        .and_then(|entries| entries.iter().find(|&&(idx, _)| idx >= base))
-        .is_some_and(|&(_, only)| only)
+    match rt.host.realizing_scopes.last() {
+        None => rt.host.elab_ref().realizations_enabled.contains_key(&n),
+        Some(super::RealizingScope::Imported) => false,
+        Some(super::RealizingScope::Context(saved_id)) => {
+            *saved_id != 0
+                && rt.host.exts.realizations.context(*saved_id).body().realizations_enabled.contains_key(&n)
+        }
+        Some(super::RealizingScope::Native(running)) => {
+            let el = rt.host.elab_ref();
+            let Some(&at) = el.realizations_enabled.get(&n) else { return false };
+            *running == n || el.realizations_enabled.get(running).is_some_and(|&r| at <= r)
+        }
+    }
+}
+
+/// Whether natively-enabled owner `n` has realizations enabled in `env` (`Environment.lean:1032`).
+pub(super) fn native_realizes_in_env<C: Core>(rt: &Rt<H<C>>, env: super::Env<'_>, n: Name) -> bool {
+    if !env.engine() {
+        return false;
+    }
+    let id = env.scope();
+    if id != 0 && id != rt.host.exts.realizations.active {
+        let ctx = rt.host.exts.realizations.context(id);
+        let body = ctx.body();
+        if !body.realizations_enabled.contains_key(&n)
+            || body.realization_barriers.iter().any(|b| b.contains(&n))
+        {
+            return false;
+        }
+        return !body.view.added_at.get(&n.0)
+            .is_some_and(|b| b.seen_by(&rt.host.exts.epochs, env.epoch()).is_none());
+    }
+    native_realizes_in_active_scope(rt, n) && !super::hidden(rt, env, n)
 }
 
 lean_rt::prim! {
-    /// `areRealizationsEnabledForConst (env : @&) (c : @&)`.
+    /// `areRealizationsEnabledForConst (env : @&) (c : @&)` (`Environment.lean:1032`).
     pub(super) fn enabled[C: Core](rt: H<C>, env: Ref, name: Ref) -> u8 {
-        if with_environment(rt, super::Env::of(env)?, |rt| lean_module_idx(rt, name))?.is_some() { return Ok(1); }
-        if !context_lookup(rt, env.field(6), name)?.borrow().is_scalar() { return Ok(1); }
+        let env_checked = super::Env::of(env)?;
+        if with_environment(rt, env_checked, |rt| lean_module_idx(rt, name))?.is_some() { return Ok(1); }
+        if env_checked.full() && !context_lookup(rt, env.field(6), name)?.borrow().is_scalar() { return Ok(1); }
         let n = super::super::syntax::native_name_ref(&mut rt.host, name);
-        if enabled_only_in_current_lean_frame(rt, n) { return Ok(0); }
-        Ok(declared_realizes(rt, name) as u8)
+        Ok(native_realizes_in_env(rt, env_checked, n) as u8)
     }
 }
 
 lean_rt::prim! {
-    /// `realizationEnvContains (env) (forConst : @&) (c)`.
+    /// `realizationEnvContains (env) (forConst : @&) (c)` (`Environment.lean:1325`).
     pub(super) fn env_contains[C: Core](rt: H<C>, env: Obj, for_const: Ref, c: Obj) -> u8 {
-        let env = match with_declared_context(rt, env.borrow(), for_const)? {
-            Some(copy) => copy,
-            None => env,
-        };
-        rt.fallback_fn((env, for_const, c))
+        let env_checked = super::Env::of(env.borrow())?;
+        if with_environment(rt, env_checked, |rt| lean_module_idx(rt, for_const))?.is_some() {
+            return rt.fallback_fn((env, for_const, c));
+        }
+        if env_checked.full() && !context_lookup(rt, env.borrow().field(6), for_const)?.borrow().is_scalar() {
+            return rt.fallback_fn((env, for_const, c));
+        }
+        let for_n = super::super::syntax::native_name_ref(&mut rt.host, for_const);
+        if !native_realizes_in_env(rt, env_checked, for_n) {
+            return Ok(0);
+        }
+        let c_n = super::super::syntax::native_name_ref(&mut rt.host, c.borrow());
+        with_environment(rt, env_checked, |rt| {
+            let el = rt.host.elab_ref();
+            if el.is_imported_const(c_n) {
+                return Ok(1);
+            }
+            let Some(snap_len) = el.realization_env_len.get(&for_n).copied()
+                .map(|l| l.max(el.m.env().index_of(for_n).map_or(0, |i| i + 1)))
+            else {
+                return Ok(0);
+            };
+            let visible = el.m.env().index_of(c_n).is_some_and(|i| i < snap_len)
+                && !super::hidden(rt, env_checked, c_n);
+            Ok(visible as u8)
+        })
     }
 }
 
@@ -1456,7 +1632,8 @@ lean_rt::prim! {
     }
 }
 
-/// The rest of `enable`: the declaration-time context of the realizations `result` enabled for `name` in `env`.
+/// The rest of `enable`: pure functional update installing the frozen declaration-time context into
+/// `result.localRealizationCtxMap` (field 6), matching `Environment.lean:1013–1029`.
 fn enable_after<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>, result: Obj) -> R<Obj> {
     let after = result.borrow().field(6);
     if env.field(6).same(after) { return Ok(result); }
@@ -1465,41 +1642,15 @@ fn enable_after<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>, result:
     let status = super::super::boundary::reducibility_status_cached(rt, env, name.downcast::<lean::Name>().map_err(Trap)?)?;
     use crate::info::Red;
     let status = [Red::Reducible, Red::Semireducible, Red::Irreducible, Red::ImplicitReducible, Red::InstanceReducible][status as usize];
-    let prev = super::TouchedRealization {
-        name: n,
-        prev_declared: rt.host.exts.realizations.declared.get(&n.0).cloned(),
-        prev_aux: rt.host.exts.realization_aux_lemmas.get(&n).cloned(),
-        prev_enabled: rt.elab().realizations_enabled.get(&n).copied(),
-        prev_env_len: rt.elab().realization_env_len.get(&n).copied(),
-        prev_snap: rt.elab().realization_snap.get(&n).copied(),
-    };
     let env_checked = super::Env::of(env)?;
-    let in_active = env_checked.scope() == 0 || env_checked.scope() == rt.host.exts.realizations.active;
-    let ordinal = if in_active {
-        rt.elab().enable_lean_realizations(n, status)
-    } else {
-        rt.elab().alloc_realization_ordinal()
-    };
+    if env_checked.scope() == 0 || env_checked.scope() == rt.host.exts.realizations.active {
+        rt.elab().record_lean_equation_view(n, status);
+    }
     let saved = freeze(rt, env_checked, false)?;
-    if in_active {
-        let aux = super::aux_lemma_state_in_env(rt, super::Env::of(saved.borrow())?)?;
-        rt.host.exts.realization_aux_lemmas.insert(n, aux);
-    }
-    let saved_id = super::Env::of(saved.borrow())?.scope();
-    if saved_id != 0 {
-        let saved_ctx = rt.host.exts.realizations.context(saved_id);
-        let mut body = saved_ctx.body.borrow_mut();
-        if let Some(b) = body.as_mut() {
-            b.realizations_enabled.insert(n, ordinal);
-        }
-    }
     let mut context = out.borrow().field(0).copy_ctor();
     context.set(0, saved);
     drop(out);
-    rt.host.exts.realizations.declared.insert(n.0, State::from(context.clone()));
-    super::push_touched_realization(&mut rt.host.exts, prev);
-    let f = rt.host.fns.realization_helpers[3];
-    let map = helper_obj(rt, f, [after.to_owned(), name.to_owned(), context])?;
+    let map = insert_local_realization_context_map(rt, after, name, context)?;
     let mut copy = result.borrow().copy_ctor();
     copy.set(6, map);
     Ok(copy)
@@ -1536,24 +1687,33 @@ pub(super) fn modules_scope(map: Ref<'_>) -> usize {
     map.external::<Root>().expect("a module handle").get().id
 }
 
-/// Whether `enableRealizationsForConst` made a realization context for the module's constant `name`.
-fn declared_realizes<C: Core>(rt: &mut Rt<H<C>>, name: Ref<'_>) -> bool {
-    let n = super::super::syntax::native_name_ref(&mut rt.host, name);
-    rt.host.exts.realizations.declared.contains_key(&n.0)
-}
-
-/// `env` with the realization context `enableRealizationsForConst` made for the module's constant `name` when `env`'s
-/// context map lacks it, else none: the declaration's frozen environment and options, and its memo, which every later
-/// `realizeValue` for `name` shares.
-fn with_declared_context<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>) -> R<Option<Obj>> {
-    if with_environment(rt, super::Env::of(env)?, |rt| lean_module_idx(rt, name))?.is_some() { return Ok(None); }
+/// Materialize and cache a frozen `RealizationContext` for a natively-enabled owner `name` when Lean code invokes
+/// `Environment.realizeValue` on it directly. Returns `None` if `name` is imported, already in `env.field(6)`, or
+/// not natively enabled.
+fn with_native_context<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>) -> R<Option<Obj>> {
+    let env_checked = super::Env::of(env)?;
+    if with_environment(rt, env_checked, |rt| lean_module_idx(rt, name))?.is_some() { return Ok(None); }
     let map = env.field(6);
     if !context_lookup(rt, map, name)?.borrow().is_scalar() { return Ok(None); }
     let n = super::super::syntax::native_name_ref(&mut rt.host, name);
-    if enabled_only_in_current_lean_frame(rt, n) { return Ok(None); }
-    let Some(context) = rt.host.exts.realizations.declared.get(&n.0).cloned() else { return Ok(None) };
-    let f = rt.host.fns.realization_helpers[3];
-    let map = helper_obj(rt, f, [map.to_owned(), name.to_owned(), context.into_obj()])?;
+    if !native_realizes_in_env(rt, env_checked, n) { return Ok(None); }
+    let context = if let Some(ctx) = rt.host.exts.realizations.native_contexts.get(&n.0).cloned() {
+        ctx
+    } else {
+        let local_map = match rt.host.exts.native_realization_local_maps.get(&n).cloned() {
+            Some(s) => s.into_obj(),
+            None => empty_local_ctx_map(rt)?,
+        };
+        let env_for_freeze = replace_field(env, 6, local_map);
+        let saved = freeze(rt, super::Env::of(env_for_freeze.borrow())?, false)?;
+        let opts = super::super::options::caller(rt)?.erase();
+        let empty = empty_local_ctx_map(rt)?;
+        let ref_ = Obj::<lean_rt::view::StRef<Any>>::unattached(empty).erase();
+        let ctx = State::from(Obj::ctor(0, [saved, opts, ref_], 0));
+        rt.host.exts.realizations.native_contexts.insert(n.0, ctx.clone());
+        ctx
+    };
+    let map = insert_local_realization_context_map(rt, map, name, context.into_obj())?;
     let mut copy = env.copy_ctor();
     copy.set(6, map);
     Ok(Some(copy))
@@ -1577,8 +1737,8 @@ pub(super) fn value<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
     let mut args = a.to_vec();
     args[key_index] = key.borrow().word();
     args[action_index] = closure.borrow().word();
-    let declared = with_declared_context(rt, env, name)?;
-    if let Some(env) = &declared { args[n - 5] = env.borrow().word(); }
+    let native_env = with_native_context(rt, env, name)?;
+    if let Some(env) = &native_env { args[n - 5] = env.borrow().word(); }
     // Lean selects the declaration-time context, owns the promise map, and resets the heartbeat count.
     rt.fallback(&args)
 }

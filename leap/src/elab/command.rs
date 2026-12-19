@@ -903,6 +903,7 @@ impl<C: Core> Elab<C> {
         self.branch_only_realized.clear();
         self.realized_by.clear();
         self.realized_consts.clear();
+        self.context_scoped_realizations.clear();
         self.realizations_enabled.clear();
         self.next_realization_ordinal = 0;
         self.realization_env_len.clear();

@@ -303,6 +303,57 @@ run_cmd liftTermElabM do
       type := mkConst ``True
       value := mkConst ``True.intro
     }
+  -- Each distinct `enableRealizationsForConst` context keeps its own memo for the same realized
+  -- theorem name `K` (including distinct bodies) and replays its own installation without re-running.
+  let sameKeyRuns ← IO.mkRef (0 : Nat)
+  let (tyFirst, pfFirst) := mkEqNat 101
+  let (tySecond, pfSecond) := mkEqNat 102
+  setEnv firstEnv
+  realizeConst `localSwitchOwner `localSwitchOwner.aux_same_key do
+    sameKeyRuns.modify (· + 1)
+    addDecl <| .thmDecl {
+      name := `localSwitchOwner.aux_same_key
+      levelParams := []
+      type := tyFirst
+      value := pfFirst
+    }
+  let some ci1 := (← getEnv).find? `localSwitchOwner.aux_same_key
+    | throwError "expected aux_same_key in firstEnv"
+  unless ci1.type == tyFirst && (← sameKeyRuns.get) == 1 do
+    throwError "expected firstEnv aux_same_key type {tyFirst} and 1 run"
+  setEnv secondEnv
+  realizeConst `localSwitchOwner `localSwitchOwner.aux_same_key do
+    sameKeyRuns.modify (· + 1)
+    addDecl <| .thmDecl {
+      name := `localSwitchOwner.aux_same_key
+      levelParams := []
+      type := tySecond
+      value := pfSecond
+    }
+  let some ci2 := (← getEnv).find? `localSwitchOwner.aux_same_key
+    | throwError "expected aux_same_key in secondEnv"
+  unless ci2.type == tySecond && (← sameKeyRuns.get) == 2 do
+    throwError "expected secondEnv aux_same_key type {tySecond} and 2 runs"
+  -- Switch back to the original `firstEnv` (before `aux_same_key`): must replay `firstEnv`'s memo
+  -- without a third execution and install `tyFirst`, not `secondEnv`'s `tySecond`.
+  setEnv firstEnv
+  realizeConst `localSwitchOwner `localSwitchOwner.aux_same_key do
+    sameKeyRuns.modify (· + 1)
+    throwError "expected replay from firstEnv memo without running callback a third time"
+  let some ci1Replay := (← getEnv).find? `localSwitchOwner.aux_same_key
+    | throwError "expected replayed aux_same_key in firstEnv"
+  unless ci1Replay.type == tyFirst && (← sameKeyRuns.get) == 2 do
+    throwError "expected replayed firstEnv aux_same_key type {tyFirst} and 2 runs"
+  -- Switch back to the original `secondEnv` (before `aux_same_key`): must replay `secondEnv`'s memo.
+  setEnv secondEnv
+  realizeConst `localSwitchOwner `localSwitchOwner.aux_same_key do
+    sameKeyRuns.modify (· + 1)
+    throwError "expected replay from secondEnv memo without running callback a third time"
+  let some ci2Replay := (← getEnv).find? `localSwitchOwner.aux_same_key
+    | throwError "expected replayed aux_same_key in secondEnv"
+  unless ci2Replay.type == tySecond && (← sameKeyRuns.get) == 2 do
+    throwError "expected replayed secondEnv aux_same_key type {tySecond} and 2 runs"
+
   -- Retain `firstEnv` across the command boundary so the next command must see `seeded52`.
   setEnv firstEnv
 
@@ -383,6 +434,17 @@ run_cmd liftTermElabM do
       }
     addDecl <| .thmDecl {
       name := `orderA.aux_uses_b
+      levelParams := []
+      type := mkConst ``True
+      value := mkConst ``True.intro
+    }
+  realizeConst `orderB `orderB.aux_checks_visibility do
+    if (← getEnv).areRealizationsEnabledForConst `orderA then
+      throwError "expected orderA to be disabled inside orderB realization"
+    if (← getEnv).realizationEnvContains `orderA ``Nat then
+      throwError "expected realizationEnvContains orderA Nat to be false inside orderB realization"
+    addDecl <| .thmDecl {
+      name := `orderB.aux_checks_visibility
       levelParams := []
       type := mkConst ``True
       value := mkConst ``True.intro
