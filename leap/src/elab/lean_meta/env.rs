@@ -3370,14 +3370,12 @@ pub(super) fn adopt_realization_contexts<C: Core>(
     if contexts.is_empty() {
         return Ok(());
     }
-    update_state_environment(rt, state, |rt, env| {
-        let mut cur = env.to_owned();
-        for (n, ctx) in contexts {
-            let lean_name = super::syntax::lean_name_owned(&mut rt.host, *n);
-            cur = realize::insert_local_realization_context(rt, cur.borrow(), lean_name.borrow().erase(), ctx.clone())?;
-        }
-        Ok(cur)
-    })
+    let mut cur = state.with_value(rt, |st| st.env().to_owned());
+    for (n, ctx) in contexts {
+        let lean_name = super::syntax::lean_name_owned(&mut rt.host, *n);
+        cur = realize::insert_local_realization_context(rt, cur.borrow(), lean_name.borrow().erase(), ctx.clone())?;
+    }
+    update_state_environment(rt, state, |_, _| cur)
 }
 
 /// The Lean caller with the Core state reference `state` sees the constants the Lean code of the frames the native
@@ -3642,17 +3640,20 @@ pub fn forwarded_effects<C: Core>(rt: &mut Rt<H<C>>, before: ForwardedStart, nam
     }
     update_state_environment(rt, state, |rt, env| {
         let consts = constants_object(&rt.host.exts, realize::with_epoch_data(Env::lean(env), epoch), &rt.host.exts.added_at);
-        let mut updated = with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), env, |kernel| {
+        with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), env, |kernel| {
             let mut kernel = replace_field(kernel, 0, consts);
             kernel.set(3, states.into_obj());
             kernel
-        })?;
+        })
+    })?;
+    if !retained_contexts.is_empty() {
+        let mut cur = state.with_value(rt, |st| st.env().to_owned());
         for (n, ctx) in retained_contexts {
             let lean_name = super::syntax::lean_name_owned(&mut rt.host, n);
-            updated = realize::insert_local_realization_context(rt, updated.borrow(), lean_name.borrow().erase(), ctx)?;
+            cur = realize::insert_local_realization_context(rt, cur.borrow(), lean_name.borrow().erase(), ctx)?;
         }
-        Ok(updated)
-    })?;
+        update_state_environment(rt, state, |_, _| cur)?;
+    }
     rt.host.exts.forwarded.push(Forwarded { epoch, start: before });
     Ok(epoch)
 }
