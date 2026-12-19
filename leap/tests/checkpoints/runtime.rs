@@ -2194,6 +2194,31 @@ theorem later : True := by
 }
 
 #[test]
+fn proof_pool_exports_body_matchers_before_later_statement_matchers() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
+    source.push_str(r#"
+theorem bodyMatch (n : Nat) : True := by
+  match n with
+  | 0 => trivial
+  | _ => trivial
+
+theorem headerMatch (n : Nat) : (match n with | 0 => True | _ => True) := by
+  split <;> trivial
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+    let inline = project.0.join("inline");
+    let stderr = run_build(&project, &inline, "CompPoly", &[("LEAP_PROFILE_BUILD", "1".into())]);
+    assert_eq!(statuses(&inline, &stderr), ["CompPoly"], "{stderr}");
+    let entries = |out: &std::path::Path| {
+        let hash = leap_elab::artifact::of_hex(&artifacts(out)["CompPoly"]).unwrap();
+        let artifact = leap_elab::artifact::Artifact::open(&out.join("artifacts"), &hash).unwrap();
+        artifact.place(leap_elab::artifact::Section::Entries).unwrap().2
+    };
+    assert_eq!(entries(&inline), entries(&project.0.join("out")));
+}
+
+#[test]
 fn proof_pool_keeps_local_proof_info_with_the_enclosing_linter() {
     let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
     source.push_str(r#"

@@ -1490,6 +1490,7 @@ fn commit_one_proof(
             if let Some(docs) = pending.body.documentation()? { e.proof_docs.push(Arc::clone(docs)); }
             let default_limit = pending.check_limit;
             let records_before = e.module_records.len();
+            let log_before = lean_meta::record_revision();
 
             struct StagedConst {
                 c: Const,
@@ -1677,6 +1678,7 @@ fn commit_one_proof(
                 }
             }
 
+            e.proof_record_order.commit(pending.record_revision, log_before, lean_meta::record_revision());
             let end = e.module_records.len();
             if end != records_before {
                 let added = end - records_before;

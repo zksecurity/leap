@@ -1336,6 +1336,47 @@ fn records_of(module: &str, from: usize) -> im::Vector<std::rc::Rc<Logged>> {
     RECORDS.with(|r| r.borrow().get(module).filter(|v| from < v.entries.len()).map(|v| v.entries.skip(from)).unwrap_or_default())
 }
 
+/// The runtime journals records by revision so that saved environments
+/// can read a prefix. Exports instead replay each proof at its fork.
+#[derive(Default)]
+pub(super) struct ProofRecordOrder(Vec<ProofRecords>);
+
+struct ProofRecords {
+    fork: usize,
+    before: usize,
+    through: usize,
+}
+
+impl ProofRecordOrder {
+    pub(super) fn commit(&mut self, fork: usize, before: usize, through: usize) {
+        if fork < before && before < through {
+            self.0.push(ProofRecords { fork, before, through });
+        }
+    }
+
+    fn for_export(&self, mut log: im::Vector<std::rc::Rc<Logged>>) -> im::Vector<std::rc::Rc<Logged>> {
+        if self.0.is_empty() { return log; }
+        // Both forks and commits are in source order. The unconsumed log
+        // stays sorted by revision even when a layer has been rolled back.
+        fn split(log: &mut im::Vector<std::rc::Rc<Logged>>, id: usize) -> im::Vector<std::rc::Rc<Logged>> {
+            let at = log.binary_search_by(|l| (l.id as usize).cmp(&id)).map_or_else(|i| i, |i| i + 1);
+            log.split_off(at)
+        }
+        let mut out = im::Vector::new();
+        for proof in &self.0 {
+            let mut later = split(&mut log, proof.fork);
+            out.append(log);
+            let mut body = split(&mut later, proof.before);
+            let tail = split(&mut body, proof.through);
+            out.append(body);
+            later.append(tail);
+            log = later;
+        }
+        out.append(log);
+        out
+    }
+}
+
 /// The builtin entries of the `KeyedDeclsAttribute` constant `attr` (`[builtin_tactic]`, `[builtin_macro]`), which
 /// its `[builtin_init]` initializers put in its `tableRef`, an `SMap` (a `Std.HashMap` stage, then a
 /// `PersistentHashMap`) from syntax kind to a list of `AttributeEntry { key, declName; value }`: the syntax kind and
