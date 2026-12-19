@@ -2203,6 +2203,27 @@ mod kernel_query_tests {
     }
 
     #[test]
+    fn kernel_query_masks_a_checked_declaration_only_in_the_selected_view() {
+        let mut m = meta();
+        let c = identity(&mut m, "masked");
+        let term = m.st.cnst(c.name, &[]);
+        let kernel = m.kernel.as_mut().unwrap();
+        kernel.check(&m.st, &m.env, &[&c]).unwrap();
+        let mut query = |op, unbound: &[Name]| {
+            let q = Query { params: &[], aux: &[], unbound, terms: &[term], nlocals: 0, op };
+            let result = kernel.query(&mut m.st, &m.env, q);
+            (result, kernel.take_report())
+        };
+        // A saved environment can predate a declaration already in the checked prefix.
+        assert!(matches!(query(Op::Check, &[]), (Ok(Answer::Checked), None)));
+        let (Err(_), Some(refusal)) = query(Op::Check, &[c.name]) else { panic!("expected a kernel refusal") };
+        let report::Exception::UnknownConstant { name } = refusal.exception else { panic!("expected an unknown constant") };
+        assert!(matches!(&refusal.names[name as usize][..], [report::Part::Str(s)] if s == "masked"));
+        assert!(matches!(query(Op::Whnf, &[c.name]), (Ok(Answer::Whnf(e)), None) if e == term));
+        assert!(matches!(query(Op::Check, &[]), (Ok(Answer::Checked), None)));
+    }
+
+    #[test]
     fn kernel_query_checks_universe_parameters() {
         let mut m = meta();
         let name = m.st.names.of("declared");
