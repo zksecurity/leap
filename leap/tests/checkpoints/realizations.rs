@@ -511,7 +511,12 @@ fn exported_axioms_use_the_visible_realization() {
 /// with Lean's `auxLemmasExt` inside callbacks, and roll back cleanly under `withoutModifyingEnv`.
 #[test]
 fn aux_lemma_cache_persists_and_syncs_with_lean() {
-    let project = check_project(&[("CompPoly", include_str!("../fixtures/aux_lemma_cache_persistence.lean"))]);
-    let messages = std::fs::read_to_string(project.0.join("out/CompPoly.messages")).unwrap();
+    let project = check_project(&[
+        ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/aux_lemma_cache_persistence.lean")),
+        ("CompPoly", include_str!("../fixtures/aux_lemma_cache_persistence_importer.lean")),
+    ]);
+    let messages = std::fs::read_to_string(project.0.join("out/CompPoly.Bivariate.Bytes.messages")).unwrap();
     assert!(messages.contains("aux_lemma_cache_persistence ok"), "{messages}");
+    let importer_messages = std::fs::read_to_string(project.0.join("out/CompPoly.messages")).unwrap();
+    assert!(importer_messages.contains("aux_lemma_cache_persistence_importer ok"), "{importer_messages}");
 }

@@ -3687,7 +3687,10 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     if let Err(error) = e.reconcile_exported_records(&mut entries) {
         return Status::Failed { stage: "write", command: None, line: None, kind: None, reason: message(e, error) };
     }
-    let entries = module_records(e, entries, &own);
+    let entries = match module_records(e, entries, &own) {
+        Ok(entries) => entries,
+        Err(error) => return Status::Failed { stage: "write", command: None, line: None, kind: None, reason: message(e, error) },
+    };
     if let Some(k) = &mut cx.e.m.kernel {
         k.flush_absent(&cx.e.m.env);
     }
@@ -3721,7 +3724,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     }
     let i0 = crate::instr::raw();
     let names: Vec<crate::name::Name> = refs.iter().map(|c| c.name).collect();
-    let region = crate::elab::lean_meta::export_module_entries(&mut cx.e, &names);
+    let region = crate::elab::lean_meta::export_module_entries(&mut cx.e, &names, &entries);
     stages.write += crate::instr::raw() - i0;
     startup_phase("module export entries", &mut mod_phase);
     if !refs.is_empty() {
@@ -3770,7 +3773,7 @@ fn kernel_refusals(e: &mut crate::elab::Elab<crate::meta::Meta>, consts: &mut Ve
 /// exported with the theorem, by the module whose constant it is (`own`), as `congrKindsExt`, a
 /// `MapDeclarationExtension`, takes entries only for the module's own declarations.
 fn module_records(elab: &mut crate::elab::Elab<crate::meta::Meta>, records: Vec<crate::record::Record>,
-    own: &rustc_hash::FxHashSet<crate::name::Name>) -> Vec<crate::record::Record> {
+    own: &rustc_hash::FxHashSet<crate::name::Name>) -> crate::meta::R<Vec<crate::record::Record>> {
     use crate::record::{Record, Tag};
     let mut last_reducibility = rustc_hash::FxHashMap::default();
     let mut last_decl_range = rustc_hash::FxHashMap::default();
@@ -3781,6 +3784,7 @@ fn module_records(elab: &mut crate::elab::Elab<crate::meta::Meta>, records: Vec<
             _ => {}
         }
     }
+    let mut own_main_by_user: Option<rustc_hash::FxHashMap<crate::name::Name, crate::name::Name>> = None;
     let mut keyed_entries = rustc_hash::FxHashSet::default();
     let mut entries = Vec::with_capacity(records.len());
     for (i, mut rec) in records.into_iter().enumerate() {
@@ -3788,8 +3792,17 @@ fn module_records(elab: &mut crate::elab::Elab<crate::meta::Meta>, records: Vec<
             Record::Reducibility { name, status, scope: None }
                 if own.contains(name) && (last_reducibility[name] != i || status == "semireducible") => continue,
             Record::DeclRanges { name, .. } if last_decl_range[name] != i => continue,
-            Record::CongrKinds { name, .. } | Record::FunIndInfo { name, .. }
-                if !elab.exported_map_decl_contains(own, *name) => continue,
+            Record::CongrKinds { name, .. } | Record::FunIndInfo { name, .. } => {
+                if !own.contains(name) {
+                    continue;
+                }
+                if elab.is_async_only_realized(*name) {
+                    let by_user = own_main_by_user.get_or_insert_with(|| elab.build_own_main_user_index(own));
+                    if !elab.exported_async_map_decl_contains(by_user, *name)? {
+                        continue;
+                    }
+                }
+            }
             Record::Tag(Tag::Defeq | Tag::BackwardDefeq, name)
                 if !own.contains(name) => continue,
             Record::Structure { fields, .. } => {
@@ -3813,7 +3826,7 @@ fn module_records(elab: &mut crate::elab::Elab<crate::meta::Meta>, records: Vec<
             entries.push(rec);
         }
     }
-    entries
+    Ok(entries)
 }
 
 /// A single deferred command whose declarations are checking in the background kernel worker while

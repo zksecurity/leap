@@ -1096,7 +1096,28 @@ fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State
     let mut taken = Vec::new();
     let mut rest = Vec::new();
     for c in changed {
-        if record_extension(rt, &c.0).map_err(tr)? { taken.push(c) } else { rest.push(c) }
+        // Replaceable async map/tag extensions written via `.local` only (or where `.local` diverged from
+        // `.sync`) must not journal `.local`-only entries into `RECORDS` or `module_records`; their `.local`
+        // state is carried in `base` while any `.sync` change is taken from `checked_changed` below.
+        let keep_authoritative = matches!(
+            c.0.as_str(),
+            "Lean.Meta.congrKindsExt"
+                | "Lean.Meta.funIndInfoExt"
+                | "Lean.defeqAttr"
+                | "Lean.backwardDefeqAttr"
+        );
+        if keep_authoritative {
+            let (same_in_checked, checked_changed_i) = env::checked_state_info(rt, env0_root.ref_handle(), checked, c.2).map_err(tr)?;
+            if same_in_checked && checked_changed_i && record_extension(rt, &c.0).map_err(tr)? {
+                taken.push(c);
+            } else {
+                rest.push(c);
+            }
+        } else if record_extension(rt, &c.0).map_err(tr)? {
+            taken.push(c);
+        } else {
+            rest.push(c);
+        }
     }
     // An extension the Lean code changed keeps the state it made, the module's from now on (its importers take
     // the entries it exports), and so does one without a persistent part; except one whose module states take
@@ -1214,9 +1235,10 @@ fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State
     // So does a local simp attribute: its entries are the native elaborator's local ones of the current scope.
     overlay::take_up_local_simp(rt, env0_root.ref_handle(), env1_held.ref_handle()).map_err(tr)?;
     carried.extend(replayed.into_iter().map(|(_, idx)| idx));
-    env::carry(rt, checked, &carried).map_err(tr)?;
     let mut recs = out.as_ref().map_or_else(Vec::new, |a| lean_records(a, false));
-    if !checked_changed.is_empty() || !checked_plain.is_empty() {
+    // Compute checked-only diffs before `env::carry` updates `base` / `checked_base`, so `completed_checked_base`
+    // reads the pristine pre-command `env0` state.
+    let checked_out = if !checked_changed.is_empty() {
         let mut checked_taken = Vec::new();
         for c in &checked_changed {
             if record_extension(rt, &c.0).map_err(tr)? || KEPT_RECORDED_EXTENSIONS.contains(&c.0.as_str()) {
@@ -1226,9 +1248,18 @@ fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State
         if !checked_taken.is_empty() {
             let env0_completed = env::State::from(env::completed_checked_base(rt, env0_root.ref_handle()).map_err(tr)?);
             let env1_completed = env::completed_environment(rt, env0_root.ref_handle(), checked).map_err(tr)?;
-            let checked_out = new_records(rt, &env0_completed, env1_completed.borrow(), &checked_taken).map_err(tr)?;
+            Some(new_records(rt, &env0_completed, env1_completed.borrow(), &checked_taken).map_err(tr)?)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    env::carry(rt, checked, &carried).map_err(tr)?;
+    if !checked_changed.is_empty() || !checked_plain.is_empty() {
+        if let Some(checked_out) = &checked_out {
             let base_seen: rustc_hash::FxHashSet<&str> = recs.iter().map(|r| r.record.as_str()).collect();
-            let extra: Vec<LeanRecord> = lean_records(&checked_out, true)
+            let extra: Vec<LeanRecord> = lean_records(checked_out, true)
                 .into_iter()
                 .filter(|r| !base_seen.contains(r.record.as_str()))
                 .collect();
@@ -4752,13 +4783,17 @@ fn ir_summary(ir_root: Ref<'_>) -> (Vec<String>, Vec<String>) {
 /// per olean level (`Section::Entries`), and one with IR entries (`Section::Ir`); the engine's terms in them become
 /// Lean's own `Expr`s. The module's artifact holds both regions, and its importers map them from there
 /// ([`install_module_entries`]).
-pub fn export_module_entries<C: Core>(e: &mut Elab<C>, consts: &[crate::name::Name]) -> Result<Option<ExportedRegions>, String> {
+pub fn export_module_entries<C: Core>(
+    e: &mut Elab<C>,
+    consts: &[crate::name::Name],
+    reconciled_records: &[crate::record::Record],
+) -> Result<Option<ExportedRegions>, String> {
     let module = e.m.st_ref().names.display(e.module).to_string();
     let is_module = e.module_file;
     let Some(mut meta) = Meta::enter(e) else { return Ok(None); };
     assert!(file_build(), "module entries outside a file build");
     let rt = &mut meta.rt;
-    let (entries_raw, cold_raw, cold_entries_exts, ir_raw) = env::module_export(rt, is_module, consts).map_err(|Trap(t)| format!("meta layer: exporting entries: {t}"))?;
+    let (entries_raw, cold_raw, cold_entries_exts, ir_raw) = env::module_export(rt, is_module, consts, reconciled_records).map_err(|Trap(t)| format!("meta layer: exporting entries: {t}"))?;
     let entries_root = env::State::adopt(entries_raw);
     let cold_root = cold_raw.map(env::State::adopt);
     let ir_root = env::State::adopt(ir_raw);

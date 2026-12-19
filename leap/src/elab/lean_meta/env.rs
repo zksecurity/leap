@@ -1134,6 +1134,8 @@ pub struct Exts {
     /// True once any `Binding` with a retired sibling installation has been chained under an existing head in this
     /// module, so `has_retired_constant`/`retired_constant` still inspect `binding.retired` even when `ptr_eq` holds.
     has_retired_under_head: bool,
+    /// Re-entry guard while `environment_contains_miss` queries Lean's `isReservedName` predicates.
+    checking_reserved_name: bool,
     /// The import roots running programs' `importModules` made (`import_modules`), which number the next one's name.
     import_roots: usize,
     /// The evaluations that installed declarations of an environment of their own (`load_reachable`), which number the
@@ -6137,10 +6139,34 @@ fn environment_contains_miss<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref
         let n = super::syntax::native_name_ref(&mut rt.host, name);
         if !skip_realize {
             if contains_any_named(rt, env, name, n)? == 1 { return Ok(1); }
-            // `findAsyncConst?`'s `allRealizations`: a reserved name the module realized, on whichever branch and
-            // whatever the environment exports, keyed on it or made by the realization of another key.
-            let e = rt.elab();
-            return Ok((e.realization_of(n).is_some() && e.reserved_name(n).is_some()) as u64);
+            let visible_level = !env.exporting() || rt.elab().m.contains_public(n);
+            if visible_level {
+                // `findAsyncConst?`'s `findRec?`: an async-proof constant reachable under its enclosing
+                // main declaration's longest proper user-name prefix (`Environment.lean:497–505, 902–912`).
+                if rt.elab().async_realized.contains(&n)
+                    && !rt.elab().proof_branches.is_empty()
+                    && rt.elab().async_proof_branch_contains(n)
+                {
+                    return Ok(1);
+                }
+                // `findAsyncConst?`'s `allRealizations`: a reserved name the module realized, on whichever branch
+                // and whatever the environment exports, keyed on it or made by the realization of another key.
+                if rt.elab().realization_of(n).is_some() {
+                    if rt.elab().reserved_name(n).is_some() {
+                        return Ok(1);
+                    }
+                    if !rt.host.exts.checking_reserved_name {
+                        let lean_name = name.downcast::<lean::Name>().map_err(Trap)?.to_owned();
+                        rt.host.exts.checking_reserved_name = true;
+                        let reserved = lean_rt::calls::is_reserved_name(rt, env.get().to_owned(), lean_name);
+                        rt.host.exts.checking_reserved_name = false;
+                        if reserved? {
+                            return Ok(1);
+                        }
+                    }
+                }
+            }
+            return Ok(0);
         }
         contains_in_named(rt, env, name, n)
     })
@@ -9924,11 +9950,68 @@ pub(in crate::elab) fn may_have_verso_module_docs<C: Core>(rt: &mut Rt<H<C>>) ->
     Ok(false)
 }
 
+/// Whether `env1`'s `base` and `checked` agree on extension `i` (`same_in_checked`) and whether `env1.checked`
+/// differs from `env0.checked` on extension `i` (`checked_changed`).
+pub(super) fn checked_state_info<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, env1: Env<'_>, i: usize) -> R<(bool, bool)> {
+    let v1 = exts_version(env1.exts())?;
+    let cv1 = checked_exts_version(rt, env1.get())?;
+    let cv0 = checked_exts_version(rt, env0)?;
+    if v1 != 0 && v1 & (1 << 63) == 0 {
+        sync_version(rt, v1)?;
+    }
+    if cv1 != 0 && cv1 & (1 << 63) == 0 {
+        sync_version(rt, cv1)?;
+    }
+    if cv0 != 0 && cv0 & (1 << 63) == 0 {
+        sync_version(rt, cv0)?;
+    }
+    let at_base = |v: usize| {
+        if v == 0 || v & (1 << 63) != 0 {
+            rt.host.exts.base.get(&i).cloned()
+        } else {
+            realize::version_state(rt, v, i).or_else(|| rt.host.exts.base.get(&i).cloned())
+        }
+    };
+    let at_checked = |c: usize| {
+        if c == 0 || c & (1 << 63) != 0 {
+            rt.host.exts.checked_base.get(&i).or_else(|| rt.host.exts.base.get(&i)).cloned()
+        } else {
+            realize::version_state(rt, c, i)
+                .or_else(|| rt.host.exts.checked_base.get(&i).cloned())
+                .or_else(|| rt.host.exts.base.get(&i).cloned())
+        }
+    };
+    let sb1 = at_base(v1);
+    let sc1 = at_checked(cv1);
+    let sc0 = at_checked(cv0);
+    let same_in_checked = cv1 == v1 || sb1 == sc1;
+    let checked_changed = cv1 != cv0 && sc1 != sc0;
+    Ok((same_in_checked, checked_changed))
+}
+
+/// Whether registered `EnvExtension` `idx` uses `env.checked` for `.sync` reads and module export
+/// (`EnvExtension.AsyncMode.sync` = scalar 0, `AsyncMode.async _` = ctor tag 3; `Environment.lean:1431–1478, 2183–2188`).
+fn ext_uses_checked<C: Core>(rt: &mut Rt<H<C>>, idx: usize) -> R<bool> {
+    let Some(exts) = env_extensions_array(rt)? else {
+        return Ok(false);
+    };
+    let Some(ext) = exts.borrow().get(idx) else {
+        return Ok(false);
+    };
+    let mode = ext.async_mode();
+    Ok((mode.is_scalar() && mode.unbox() == 0)
+        || matches!(mode.object_kind(), lean_rt::obj::ObjKind::Ctor(3)))
+}
+
 /// Carry the changed states of extensions `idxs` into the enclosing Lean command or the module.
 pub fn carry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[usize]) -> R<()> {
     if idxs.is_empty() { return Ok(()); }
     let v = exts_version(env.exts())?;
     sync_version(rt, v)?;
+    let cv = checked_exts_version(rt, env.get())?;
+    if cv != 0 && cv & (1 << 63) == 0 {
+        sync_version(rt, cv)?;
+    }
     if let Some(exts) = rt.host.exts.forwarded_exts.clone() {
         // The enclosing Lean command selects which environment it keeps. Publishing to the
         // module here would let its saved environments read this branch through the base.
@@ -9942,10 +10025,21 @@ pub fn carry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[usize]) -> R<()> 
         let next = State::from(rt.host.exts.push_version(states, scope));
         let same_checked = rt.host.exts.forwarded_checked_exts.as_ref()
             .is_some_and(|c| c.ref_handle().same(exts.ref_handle()));
-        let cv = checked_exts_version(rt, env.get())?;
-        if same_checked {
+        let mut any_local_checked_ext = false;
+        for &i in idxs {
+            let s = &rt.host.exts.versions[v - 1][&i];
+            let same_in_checked = cv == v
+                || (cv != 0 && cv & (1 << 63) == 0 && realize::version_state(rt, cv, i).as_ref() == Some(s));
+            if !same_in_checked && ext_uses_checked(rt, i)? {
+                any_local_checked_ext = true;
+                break;
+            }
+        }
+        if same_checked && !any_local_checked_ext {
             rt.host.exts.forwarded_checked_exts = Some(next.clone());
-        } else if let Some(cexts) = rt.host.exts.forwarded_checked_exts.clone() {
+        } else if let Some(cexts) = rt.host.exts.forwarded_checked_exts.clone()
+            .or_else(|| any_local_checked_ext.then(|| exts.clone()))
+        {
             let cfrom = exts_version(cexts.ref_handle())?;
             sync_version(rt, cfrom)?;
             let mut cstates = realize::version_states(rt, cfrom);
@@ -9960,24 +10054,47 @@ pub fn carry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[usize]) -> R<()> 
             if copied {
                 let cscope = realize::extension_scope(rt, cfrom);
                 rt.host.exts.forwarded_checked_exts = Some(State::from(rt.host.exts.push_version(cstates, cscope)));
+            } else if rt.host.exts.forwarded_checked_exts.is_none() || same_checked {
+                // Forked from the shared `exts`: pin `forwarded_checked_exts` to the pre-write `exts`.
+                rt.host.exts.forwarded_checked_exts = Some(cexts);
             }
         }
         rt.host.exts.forwarded_exts = Some(next);
         rt.host.exts.envs.clear();
         return Ok(());
     }
-    let cv = checked_exts_version(rt, env.get())?;
-    let mut cleared_checked = false;
+    let mut changed_checked = false;
     for &i in idxs {
         let s = rt.host.exts.versions[v - 1][&i].clone();
         let same_in_checked = cv == v
             || (cv != 0 && cv & (1 << 63) == 0 && realize::version_state(rt, cv, i).as_ref() == Some(&s));
+        // Before overwriting `base[i]` with a `.local`-only state (`!same_in_checked`), preserve the prior
+        // shared checked state in `checked_base[i]` for `.sync`/`.async` extensions (`Environment.lean:1666–1669`).
+        if !same_in_checked && !rt.host.exts.checked_base.contains_key(&i) && ext_uses_checked(rt, i)? {
+            let (old_checked, c_through) = if let Some(bs) = rt.host.exts.base.get(&i).cloned() {
+                let taken = rt.host.exts.applied.get(&i).map_or(super::record_revision(), |&(_, t)| t);
+                (Some(bs), taken)
+            } else if let Some(ext) = env_extensions_array(rt)?
+                .and_then(|arr| arr.borrow().get(i).map(|e| State::of(e.erase())))
+            {
+                (Some(import_state(rt, ext.ref_handle())?), 0)
+            } else {
+                (None, super::record_revision())
+            };
+            if let Some(old_checked) = old_checked {
+                let lasting = State::from(realize::updated_state(rt, old_checked.ref_handle(), Ref::scalar(0))?.0);
+                rt.host.exts.checked_base.insert(i, lasting);
+                rt.host.exts.checked_base_records.insert(i, c_through);
+                rt.host.exts.checked_carried.insert(i);
+                changed_checked = true;
+            }
+        }
         let installed = install_state(rt, i, s, "carry")?;
         if (same_in_checked || rt.host.exts.checked_base.get(&i) == Some(&installed))
             && rt.host.exts.checked_base.remove(&i).is_some()
         {
             rt.host.exts.checked_base_records.remove(&i);
-            cleared_checked = true;
+            changed_checked = true;
         }
         // The carried state has already taken the journal through this version's mark.
         let through = rt.host.exts.version_records[v - 1].of(i);
@@ -9986,7 +10103,7 @@ pub fn carry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[usize]) -> R<()> 
         }
         rt.host.exts.carried.insert(i);
     }
-    if cleared_checked {
+    if changed_checked {
         rt.host.exts.envs.clear();
     }
     Ok(())
@@ -10143,7 +10260,12 @@ pub enum ScopeOp {
 /// A module outside the module system has one olean level (the private one), with `Lean.IR.declMapExt`
 /// separated into `Section::Ir`.
 /// `consts` are the module's constants, in the environment's order.
-pub fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts: &[Name]) -> R<(O, Option<O>, Vec<String>, O)> {
+pub fn module_export<C: Core>(
+    rt: &mut Rt<H<C>>,
+    is_module: bool,
+    consts: &[Name],
+    reconciled_records: &[crate::record::Record],
+) -> R<(O, Option<O>, Vec<String>, O)> {
     let module = rt.elab().module;
     let env_root = environment(rt, module)?;
     let env = env_root.ref_handle();
@@ -10159,6 +10281,35 @@ pub fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts: &[Name
     for rec in super::records_of(&current, 0) {
         let entries = record_entries(rt, env, &rec)?;
         let entries = entries.ref_handle();
+        for j in 0..entries.array_size() {
+            let pair = entries.array_get(j);
+            let name = name_text(pair.field(0));
+            by_extension.entry(name).or_default().push(State::of(pair.field(1)));
+        }
+    }
+    // Replace raw-log entries for the 4 replaceable map/tag extensions with the reconciled,
+    // filtered module records (`reconcile_exported_records` + `module_records`), which reflect
+    // the authoritative `.sync` state (including `setState` removals and checked-only additions).
+    for ext in [
+        "Lean.Meta.congrKindsExt",
+        "Lean.Meta.funIndInfoExt",
+        "Lean.defeqAttr",
+        "Lean.backwardDefeqAttr",
+    ] {
+        by_extension.remove(ext);
+    }
+    for rec in reconciled_records {
+        let is_reconciled = matches!(
+            rec,
+            crate::record::Record::CongrKinds { .. }
+                | crate::record::Record::FunIndInfo { .. }
+                | crate::record::Record::Tag(crate::record::Tag::Defeq | crate::record::Tag::BackwardDefeq, _)
+        );
+        if !is_reconciled {
+            continue;
+        }
+        let (entries, _) = super::records::native(rt, env, rec)?;
+        let entries = entries.borrow().erase();
         for j in 0..entries.array_size() {
             let pair = entries.array_get(j);
             let name = name_text(pair.field(0));

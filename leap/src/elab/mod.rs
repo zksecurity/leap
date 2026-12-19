@@ -3482,49 +3482,77 @@ impl<C: Core> Elab<C> {
         }
     }
 
-    /// Whether `n` is present in the module's final environment for `MapDeclarationExtension` export filtering
-    /// (`env.contains (skipRealize := false) n`, `EnvExtension.lean:148`, `Environment.lean:497–505, 902–912`):
-    /// an own main-branch declaration, an async-proof realization reachable via its enclosing theorem's nested
-    /// `asyncConsts` prefix (`findRec?`), or a name recognized by Lean's `isReservedName` predicates.
-    pub(crate) fn exported_map_decl_contains(&mut self, own: &rustc_hash::FxHashSet<Name>, n: Name) -> bool {
-        if !own.contains(&n) {
-            return false;
-        }
-        if !self.async_realized.contains(&n) || self.branch_realized.contains(&n) {
-            return true;
-        }
-        let target_user = self.private_to_user(n);
-        let mut best_depth = 0usize;
-        let mut best_match = false;
-        let own_main: Vec<Name> = own.iter().copied()
-            .filter(|t| !self.async_realized.contains(t) || self.branch_realized.contains(t))
-            .collect();
-        for top in own_main {
-            let top_user = self.private_to_user(top);
-            if top_user == target_user {
+    /// Whether `n` was realized only on an async proof branch (not on the main branch).
+    pub(crate) fn is_async_only_realized(&self, n: Name) -> bool {
+        self.async_realized.contains(&n) && !self.branch_realized.contains(&n)
+    }
+
+    /// Build a normalized user-name -> own-main-declaration index once per module for `exported_async_map_decl_contains`.
+    pub(crate) fn build_own_main_user_index(
+        &mut self,
+        own: &rustc_hash::FxHashSet<Name>,
+    ) -> rustc_hash::FxHashMap<Name, Name> {
+        let mut by_user = rustc_hash::FxHashMap::default();
+        for &top in own {
+            if self.async_realized.contains(&top) && !self.branch_realized.contains(&top) {
                 continue;
             }
-            let mut cur = self.m.st_ref().names.prefix(target_user);
-            let mut is_prefix = false;
-            while !cur.is_anon() {
-                if cur == top_user {
-                    is_prefix = true;
-                    break;
-                }
-                cur = self.m.st_ref().names.prefix(cur);
-            }
-            if is_prefix {
-                let depth = self.m.st_ref().names.parts(top_user).len();
-                if depth > best_depth {
-                    best_depth = depth;
-                    best_match = self.proof_branches.get(&top).is_some_and(|made| made.contains(&n));
-                }
-            }
+            let top_user = self.private_to_user(top);
+            by_user.entry(top_user)
+                .and_modify(|existing| {
+                    if !self.proof_branches.contains_key(existing) && self.proof_branches.contains_key(&top) {
+                        *existing = top;
+                    }
+                })
+                .or_insert(top);
         }
-        if best_match {
-            return true;
+        by_user
+    }
+
+    /// Whether an async-only realized declaration `n` is present in the module's final environment for
+    /// `MapDeclarationExtension` export filtering (`env.contains (skipRealize := false) n`,
+    /// `EnvExtension.lean:148`, `Environment.lean:497–505, 902–912`): reachable via its enclosing theorem's
+    /// longest proper user-name prefix (`findRec?`), or recognized by Lean's `isReservedName` predicates.
+    pub(crate) fn exported_async_map_decl_contains(
+        &mut self,
+        own_main_by_user: &rustc_hash::FxHashMap<Name, Name>,
+        n: Name,
+    ) -> crate::meta::R<bool> {
+        let target_user = self.private_to_user(n);
+        let mut cur = self.m.st_ref().names.prefix(target_user);
+        while !cur.is_anon() {
+            if let Some(&top) = own_main_by_user.get(&cur) {
+                if self.proof_branches.get(&top).is_some_and(|made| made.contains(&n)) {
+                    return Ok(true);
+                }
+                break;
+            }
+            cur = self.m.st_ref().names.prefix(cur);
         }
-        self.declaration_name_reserved(n).unwrap_or(false)
+        self.declaration_name_reserved(n)
+    }
+
+    /// Whether async-only realized declaration `n` is reachable through its enclosing main declaration's
+    /// `proof_branches` via longest proper user-name prefix (`Environment.lean:497–505`).
+    pub(in crate::elab) fn async_proof_branch_contains(&mut self, n: Name) -> bool {
+        let target_user = self.private_to_user(n);
+        let mut cur = self.m.st_ref().names.prefix(target_user);
+        while !cur.is_anon() {
+            let mut found_main = None;
+            let priv_cur = self.mk_private_name(cur);
+            for cand in [cur, priv_cur] {
+                if self.m.contains(cand) && (!self.async_realized.contains(&cand) || self.branch_realized.contains(&cand)) {
+                    if found_main.is_none() || self.proof_branches.contains_key(&cand) {
+                        found_main = Some(cand);
+                    }
+                }
+            }
+            if let Some(top) = found_main {
+                return self.proof_branches.get(&top).is_some_and(|made| made.contains(&n));
+            }
+            cur = self.m.st_ref().names.prefix(cur);
+        }
+        false
     }
 
     /// Realized constant `n` is on the caller's branch, and its held entries are the module's again until a command

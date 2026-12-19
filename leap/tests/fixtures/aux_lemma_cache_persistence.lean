@@ -1292,6 +1292,59 @@ run_cmd liftTermElabM do
   unless (congrKindsExt.find? (asyncMode := .sync) env ``replaceMapB).isSome do
     throwError "expected replaceMapB present in .sync after single-command replacement"
 
+-- 22c. A `.local`-only `setState` (both inside a forwarded `wrap_cmd` and directly) erasing
+--      `replaceMapB` and adding a local-only entry with no prior checked overlay must only
+--      update `.local`: `.sync` (and module export / importers) must keep `replaceMapB` and
+--      exclude the local-only entries.
+def replaceMapLocalFwd : Nat := 3
+def replaceMapLocalOnly : Nat := 4
+
+wrap_cmd run_cmd liftTermElabM do
+  let env0 ← getEnv
+  let st0 := congrKindsExt.toEnvExtension.getState (asyncMode := .local) env0
+  let stLocal := { st0 with state := (st0.state.erase ``replaceMapB).insert ``replaceMapLocalFwd #[.fixed] }
+  modifyEnv fun env => congrKindsExt.toEnvExtension.setState (asyncMode := .local) env stLocal
+
+run_cmd liftTermElabM do
+  let env ← getEnv
+  if (congrKindsExt.find? (asyncMode := .local) env ``replaceMapB).isSome then
+    throwError "expected replaceMapB absent in .local after forwarded .local setState"
+  unless (congrKindsExt.find? (asyncMode := .local) env ``replaceMapLocalFwd).isSome do
+    throwError "expected replaceMapLocalFwd present in .local after forwarded .local setState"
+  unless (congrKindsExt.find? (asyncMode := .sync) env ``replaceMapB).isSome do
+    throwError "expected replaceMapB still present in .sync after forwarded .local setState"
+  if (congrKindsExt.find? (asyncMode := .sync) env ``replaceMapLocalFwd).isSome then
+    throwError "expected replaceMapLocalFwd absent in .sync after forwarded .local setState"
+  -- Re-sync `.local` to `.sync` so the direct `.local` test below also starts from a shared base.
+  let syncSt := congrKindsExt.toEnvExtension.getState (asyncMode := .sync) env
+  modifyEnv fun env => congrKindsExt.toEnvExtension.setState (asyncMode := .local) env syncSt
+
+run_cmd liftTermElabM do
+  let env0 ← getEnv
+  let st0 := congrKindsExt.toEnvExtension.getState (asyncMode := .local) env0
+  let stLocal := { st0 with state := (st0.state.erase ``replaceMapB).insert ``replaceMapLocalOnly #[.fixed] }
+  modifyEnv fun env => congrKindsExt.toEnvExtension.setState (asyncMode := .local) env stLocal
+  let env1 ← getEnv
+  if (congrKindsExt.find? (asyncMode := .local) env1 ``replaceMapB).isSome then
+    throwError "expected replaceMapB absent in .local immediately after .local setState"
+  unless (congrKindsExt.find? (asyncMode := .local) env1 ``replaceMapLocalOnly).isSome do
+    throwError "expected replaceMapLocalOnly present in .local immediately after .local setState"
+  unless (congrKindsExt.find? (asyncMode := .sync) env1 ``replaceMapB).isSome do
+    throwError "expected replaceMapB still present in .sync immediately after .local setState"
+  if (congrKindsExt.find? (asyncMode := .sync) env1 ``replaceMapLocalOnly).isSome then
+    throwError "expected replaceMapLocalOnly absent in .sync immediately after .local setState"
+
+run_cmd liftTermElabM do
+  let env ← getEnv
+  if (congrKindsExt.find? (asyncMode := .local) env ``replaceMapB).isSome then
+    throwError "expected replaceMapB absent in .local in next command after .local setState"
+  unless (congrKindsExt.find? (asyncMode := .local) env ``replaceMapLocalOnly).isSome do
+    throwError "expected replaceMapLocalOnly present in .local in next command after .local setState"
+  unless (congrKindsExt.find? (asyncMode := .sync) env ``replaceMapB).isSome do
+    throwError "expected replaceMapB still present in .sync in next command after .local setState"
+  if (congrKindsExt.find? (asyncMode := .sync) env ``replaceMapLocalOnly).isSome then
+    throwError "expected replaceMapLocalOnly absent in .sync in next command after .local setState"
+
 -- 23. Callback that discards `X`, keeps `Y`, then reintroduces `X` with a distinct type must keep
 --     the final `X` and `Y` in order without reintroducing the discarded `X`.
 run_cmd liftTermElabM do
