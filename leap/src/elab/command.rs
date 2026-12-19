@@ -62,16 +62,21 @@ pub struct Entries {
 pub struct LayeredRecord {
     layer: RecordLayer,
     record: crate::record::Record,
+    checked_only: bool,
 }
 
 pub type TaggedEntries = Vec<LayeredRecord>;
 impl Entries {
     pub fn push(&mut self, r: crate::record::Record) {
-        self.push_at(self.layer, r);
+        self.push_at(self.layer, r, false);
     }
 
-    fn push_at(&mut self, layer: crate::record::RecordLayer, record: crate::record::Record) {
-        self.records.push(LayeredRecord { layer, record });
+    pub fn push_checked_only(&mut self, r: crate::record::Record) {
+        self.push_at(self.layer, r, true);
+    }
+
+    fn push_at(&mut self, layer: crate::record::RecordLayer, record: crate::record::Record, checked_only: bool) {
+        self.records.push(LayeredRecord { layer, record, checked_only });
         self.used |= layer == self.layer;
     }
 
@@ -102,6 +107,9 @@ impl Entries {
     pub fn iter(&self) -> impl Iterator<Item = &crate::record::Record> { self.visible_since(0) }
     pub fn visible_since(&self, n: usize) -> impl Iterator<Item = &crate::record::Record> {
         self.records.get(n..).unwrap_or_default().iter().filter(|r| self.hidden.sees(r.layer)).map(|r| &r.record)
+    }
+    pub fn visible_entries_since(&self, n: usize) -> impl Iterator<Item = (&crate::record::Record, bool)> {
+        self.records.get(n..).unwrap_or_default().iter().filter(|r| self.hidden.sees(r.layer)).map(|r| (&r.record, r.checked_only))
     }
     /// Records in the selected environment, with the layer that owns each one.
     pub(super) fn visible_tagged(&self) -> impl Iterator<Item = (RecordLayer, &crate::record::Record)> {
@@ -587,7 +595,7 @@ impl<C: Core> Elab<C> {
     pub(super) fn publish_entries(&mut self, entries: TaggedEntries) {
         for entry in entries {
             self.m.add_logged_entry(entry.layer, &entry.record);
-            self.effects.entries.push_at(entry.layer, entry.record);
+            self.effects.entries.push_at(entry.layer, entry.record, entry.checked_only);
         }
     }
 
@@ -3219,7 +3227,7 @@ impl<C: Core> Elab<C> {
     /// (`publish_pending_entries`).
     pub(super) fn pend_entry(&mut self, rec: crate::record::Record) {
         let layer = self.m.log_entry(&rec);
-        self.new_entries.push_at(layer, rec);
+        self.new_entries.push_at(layer, rec, false);
     }
 
     /// Note an auxiliary declaration's matcher, sparse casesOn or reducibility registration, made in place (`r` holds
@@ -3253,7 +3261,7 @@ impl<C: Core> Elab<C> {
         // The auxiliary metadata stays in the module and is serialized with its declarations.
         for entry in self.take_aux_registrations_since(from) {
             if let Some(rec) = self.aux_record(&entry.restore) {
-                self.new_entries.push_at(entry.layer, rec);
+                self.new_entries.push_at(entry.layer, rec, false);
             }
         }
     }

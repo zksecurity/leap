@@ -15,7 +15,7 @@ use std::rc::Rc;
 /// entries require a separate packet, so a signature containing either cannot use this packet.
 pub(super) struct BranchRealizationMemo {
     names: BranchTerms,
-    entries: Vec<(u32, Option<u32>, Vec<u32>, Vec<(bool, serde_json::Value)>)>,
+    entries: Vec<(u32, Option<u32>, Vec<u32>, Vec<(u8, serde_json::Value)>)>,
     realized: Vec<u32>,
     async_realized: Vec<u32>,
     branch_realized: Vec<u32>,
@@ -43,11 +43,12 @@ impl BranchRealizationMemo {
         };
         let entries = e.realized_by.iter().map(|(&key, realization)| {
             let records = realization.records.iter().map(|entry| {
-                let (installed, record) = match entry {
-                    super::RealizationRecord::Installed(record) => (true, record),
-                    super::RealizationRecord::Pending(record) => (false, record),
+                let (kind, record) = match entry {
+                    super::RealizationRecord::Pending(record) => (0u8, record),
+                    super::RealizationRecord::Installed(record) => (1u8, record),
+                    super::RealizationRecord::CheckedOnly(record) => (2u8, record),
                 };
-                (installed, record.to_json(&e.m.st.names))
+                (kind, record.to_json(&e.m.st.names))
             }).collect();
             (name(key), realization.owner.map(&mut name), realization.consts.iter().copied().map(&mut name).collect(), records)
         }).collect();
@@ -75,10 +76,11 @@ impl BranchRealizationMemo {
         let names = self.names.replay(&mut e.m.st).names;
         let at = |i: u32| names[i as usize];
         for (key, owner, consts, records) in self.entries {
-            let records = records.into_iter().map(|(installed, value)| {
-                Record::from_value(&mut e.m.st.names, &value).map(|record| {
-                    if installed { super::RealizationRecord::Installed(record) }
-                    else { super::RealizationRecord::Pending(record) }
+            let records = records.into_iter().map(|(kind, value)| {
+                Record::from_value(&mut e.m.st.names, &value).map(|record| match kind {
+                    1 => super::RealizationRecord::Installed(record),
+                    2 => super::RealizationRecord::CheckedOnly(record),
+                    _ => super::RealizationRecord::Pending(record),
                 })
             }).collect::<Result<Vec<_>, _>>()?;
             e.realized_by.insert(at(key), super::Realization {

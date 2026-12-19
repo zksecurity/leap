@@ -3247,6 +3247,7 @@ pub(in crate::elab) struct Realization {
 #[derive(Clone)]
 enum RealizationRecord {
     Installed(crate::record::Record),
+    CheckedOnly(crate::record::Record),
     Pending(crate::record::Record),
 }
 
@@ -3293,9 +3294,9 @@ impl<C: Core> Elab<C> {
             .chain(self.effects.consts.get(start.consts..).unwrap_or_default().iter().map(|c| c.name))
             .chain(self.aux_decls.get(start.aux_decls..).unwrap_or_default().iter().map(|d| d.name))
             .filter(|&n| seen.insert(n)).collect();
-        let records = self.effects.entries.visible_since(start.records).cloned()
-            .chain(self.aux_restore.iter().skip(start.aux_registrations).filter(|r| r.suspended.is_none()).filter_map(|r| self.aux_record(&r.restore)))
-            .map(RealizationRecord::Installed)
+        let records = self.effects.entries.visible_entries_since(start.records)
+            .map(|(r, checked_only)| if checked_only { RealizationRecord::CheckedOnly(r.clone()) } else { RealizationRecord::Installed(r.clone()) })
+            .chain(self.aux_restore.iter().skip(start.aux_registrations).filter(|r| r.suspended.is_none()).filter_map(|r| self.aux_record(&r.restore)).map(RealizationRecord::Installed))
             .chain(self.new_entries.visible_since(start.pending).cloned().map(RealizationRecord::Pending))
             .collect();
         (consts, records)
@@ -3435,7 +3436,7 @@ impl<C: Core> Elab<C> {
     pub(in crate::elab) fn replay_realization_records(&mut self, n: Name) {
         let Some(realization) = self.realized_by.get(&n) else { return };
         for entry in realization.records.clone().iter() {
-            let (RealizationRecord::Installed(r) | RealizationRecord::Pending(r)) = entry;
+            let (RealizationRecord::Installed(r) | RealizationRecord::CheckedOnly(r) | RealizationRecord::Pending(r)) = entry;
             if self.effects.entries.contains(r) || self.new_entries.contains(r) {
                 continue;
             }
@@ -3464,6 +3465,10 @@ impl<C: Core> Elab<C> {
                 self.m.add_entry(r);
                 self.effects.entries.push(r.clone());
             }
+            RealizationRecord::CheckedOnly(r) => {
+                self.m.add_held_entry(r);
+                self.effects.entries.push_checked_only(r.clone());
+            }
             RealizationRecord::Pending(r) => self.pend_entry(r.clone()),
         }
     }
@@ -3475,6 +3480,15 @@ impl<C: Core> Elab<C> {
         if held {
             self.replay_realization_records(n);
         }
+    }
+
+    /// Whether `n` is present in the module's final environment for `MapDeclarationExtension` /
+    /// `TagDeclarationExtension` export filtering (`env.contains (skipRealize := false) n`, `EnvExtension.lean:148`).
+    pub(crate) fn exported_decl_contains(&mut self, own: &rustc_hash::FxHashSet<Name>, n: Name) -> bool {
+        own.contains(&n)
+            && !(self.async_realized.contains(&n)
+                && !self.branch_realized.contains(&n)
+                && self.reserved_name(n).is_none())
     }
 
     /// Realized constant `n` is on the caller's branch, and its held entries are the module's again until a command

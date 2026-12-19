@@ -7761,7 +7761,7 @@ impl<C: Core> Elab<C> {
     pub(in crate::elab::lean_meta) fn take_checked_only_lean_record(&mut self, r: crate::record::Record) {
         self.m.add_held_entry(&r);
         if !self.in_example {
-            self.effects.entries.push(r);
+            self.effects.entries.push_checked_only(r);
         }
     }
 
@@ -8887,6 +8887,19 @@ impl<C: Core> Elab<C> {
             let out = lean_rt::calls::extra_mod_uses_in_sync(rt, env.into_obj())?;
             Ok(extra_mod_use_triples(rt, out.borrow()))
         }).map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))
+    }
+
+    /// Reconcile exported map/tag records (`congrKindsExt`, `funIndInfoExt`, `defeqAttr`, `backwardDefeqAttr`)
+    /// against the final `.sync` (`env.checked`) extension state when Lean commands replaced or cleared them,
+    /// matching Lean's `Environment.lean:2183–2188`.
+    pub(crate) fn reconcile_exported_records(&mut self, entries: &mut Vec<crate::record::Record>) -> R<()> {
+        if !file_build() {
+            return Ok(());
+        }
+        let Some(mut meta) = Meta::enter(self) else { return Ok(()) };
+        let res = env::reconcile_exported_records(&mut meta.rt, entries);
+        drop(meta);
+        res.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))
     }
 
     /// Lean's `recordIndirectModUse kind decl`: attribute `kind` the module gave `decl` of another module, recorded once.

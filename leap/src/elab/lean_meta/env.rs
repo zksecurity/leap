@@ -1345,6 +1345,10 @@ pub struct Exts {
     /// The extensions without records whose states commands of the current module changed: the state in `base` is
     /// the module's, whose entries the module exports at its end.
     carried: Shared<rustc_hash::FxHashSet<usize>>,
+    /// Extensions whose `checked` state was explicitly modified by Lean (`carry_checked`), so module export
+    /// reconciles their map/tag records against the final `.sync` state even if `checked_base` later converged
+    /// back to `base`.
+    checked_carried: Shared<rustc_hash::FxHashSet<usize>>,
     /// The commands Lean code elaborated natively in the running Lean commands, innermost last: the constants epoch
     /// each made and the module's extension states before it, which Lean code that goes back to an earlier
     /// environment goes back to.
@@ -3058,19 +3062,165 @@ pub(super) fn completed_checked_base<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>) 
     if cv == v || cv == 0 { return Ok(env0.to_owned()); }
     for version in [v, cv] { sync_version(rt, version)?; }
     let mut states = realize::version_states(rt, v);
+    let mut overwritten = rustc_hash::FxHashSet::default();
     let mut changed = false;
     for (i, s) in realize::version_states(rt, cv) {
         if states.get(&i) != Some(&s) {
             states.insert(i, s);
+            overwritten.insert(i);
             changed = true;
         }
     }
     if !changed { return Ok(env0.to_owned()); }
     let scope = realize::extension_scope(rt, v);
-    let exts = rt.host.exts.push_version(states, scope);
+    let exts = if v == 0 {
+        let now = super::record_revision();
+        let mut pinned = FxHashMap::default();
+        for (&i, &(_, taken)) in rt.host.exts.applied.iter() {
+            if !overwritten.contains(&i) && states.contains_key(&i) && taken < now {
+                pinned.insert(i, taken);
+            }
+        }
+        if pinned.is_empty() {
+            rt.host.exts.push_version(states, scope)
+        } else {
+            rt.host.exts.push_marked_version(states, scope, Marks::pinned(now, pinned))
+        }
+    } else {
+        rt.host.exts.push_version(states, scope)
+    };
     let base = env0.field(0);
     let kernel = replace_field(base.field(0), 3, exts);
     Ok(replace_field(env0, 0, replace_field(base, 0, kernel)))
+}
+
+/// Reconcile exported map/tag records (`congrKindsExt`, `funIndInfoExt`, `defeqAttr`, `backwardDefeqAttr`)
+/// against the module's final `.sync` (`env.checked`) extension states whenever Lean commands modified them,
+/// so entries cleared or overwritten via `setState` do not leak into module exports (`Environment.lean:2183–2188`).
+pub(super) fn reconcile_exported_records<C: Core>(
+    rt: &mut Rt<H<C>>,
+    entries: &mut Vec<crate::record::Record>,
+) -> R<()> {
+    use crate::record::{Record, Tag};
+    let mut candidates: Vec<usize> = rt.host.exts.carried.iter().copied()
+        .chain(rt.host.exts.checked_carried.iter().copied())
+        .collect();
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    candidates.sort_unstable();
+    candidates.dedup();
+    let mut active: Vec<(String, State, usize, State)> = Vec::new();
+    for i in candidates {
+        let Some(p) = persistent_ext(rt, i)? else { continue };
+        let name = name_text(p.ref_handle().field(1));
+        if matches!(
+            name.as_str(),
+            "Lean.Meta.congrKindsExt" | "Lean.Meta.funIndInfoExt" | "Lean.defeqAttr" | "Lean.backwardDefeqAttr"
+        ) {
+            active.push((name, State::of(p.ref_handle().field(1)), i, p));
+        }
+    }
+    if active.is_empty() {
+        return Ok(());
+    }
+    let module = rt.elab().module;
+    let final_env = environment(rt, module)?;
+    let env1 = completed_checked_base(rt, final_env.ref_handle())?;
+    let opts = super::options::header(rt)?.erase();
+    let ctx = Obj::ctor(0, [final_env.clone().into_obj(), opts], 0);
+    let mut empty_states = ExtensionStates::default();
+    for (name, _, i, p) in &active {
+        let empty_st = if let Some(cached) = rt.host.exts.empty_import_states.get(i) {
+            cached.clone()
+        } else {
+            let add = p.ref_handle().field(2).to_owned();
+            let empty = Persistent::empty_array().get().to_owned();
+            let out = rt.apply_obj(add, [empty, ctx.clone(), Obj::scalar(0)])?;
+            State::from(est_value_obj(rt, out, &format!("the empty state of {name}"))?)
+        };
+        let wrapped = State::from(Obj::ctor(0, [empty_array().to_owned(), empty_st.into_obj()], 0));
+        empty_states.insert(*i, wrapped);
+    }
+    let empty_exts = rt.host.exts.push_marked_version(empty_states, 0, Marks::through(usize::MAX));
+    let base = final_env.ref_handle().field(0);
+    let kernel = replace_field(base.field(0), 3, empty_exts);
+    let env0 = State::from(replace_field(final_env.ref_handle(), 0, replace_field(base, 0, kernel)));
+    let taken: Vec<(String, State, usize)> = active.iter().map(|(n, s, i, _)| (n.clone(), s.clone(), *i)).collect();
+    let out = super::new_records(rt, &env0, env1.borrow(), &taken)?;
+    let raw: Vec<String> = out.borrow().iter().map(|pair| pair.fst().as_str().to_owned()).collect();
+    drop(out);
+    let mut has_congr = false;
+    let mut has_fun_ind = false;
+    let mut has_defeq = false;
+    let mut has_bdefeq = false;
+    for (name, _, _, _) in &active {
+        match name.as_str() {
+            "Lean.Meta.congrKindsExt" => has_congr = true,
+            "Lean.Meta.funIndInfoExt" => has_fun_ind = true,
+            "Lean.defeqAttr" => has_defeq = true,
+            "Lean.backwardDefeqAttr" => has_bdefeq = true,
+            _ => {}
+        }
+    }
+    let mut final_congr: FxHashMap<Name, Record> = FxHashMap::default();
+    let mut final_fun_ind: FxHashMap<Name, Record> = FxHashMap::default();
+    let mut final_defeq: FxHashSet<Name> = FxHashSet::default();
+    let mut final_bdefeq: FxHashSet<Name> = FxHashSet::default();
+    let mut final_order: Vec<Record> = Vec::with_capacity(raw.len());
+    for json in raw {
+        let rec = Record::from_json(&mut rt.elab().m.st().names, &crate::json::J::parse(&json))
+            .map_err(|e| Trap(format!("export reconciliation metadata: {e}")))?;
+        match &rec {
+            Record::CongrKinds { name, .. } => { final_congr.insert(*name, rec.clone()); }
+            Record::FunIndInfo { name, .. } => { final_fun_ind.insert(*name, rec.clone()); }
+            Record::Tag(Tag::Defeq, name) => { final_defeq.insert(*name); }
+            Record::Tag(Tag::BackwardDefeq, name) => { final_bdefeq.insert(*name); }
+            _ => {}
+        }
+        final_order.push(rec);
+    }
+    let mut emitted_congr: FxHashSet<Name> = FxHashSet::default();
+    let mut emitted_fun_ind: FxHashSet<Name> = FxHashSet::default();
+    let mut emitted_defeq: FxHashSet<Name> = FxHashSet::default();
+    let mut emitted_bdefeq: FxHashSet<Name> = FxHashSet::default();
+    let mut reconciled = Vec::with_capacity(entries.len());
+    for rec in std::mem::take(entries) {
+        match &rec {
+            Record::CongrKinds { name, .. } if has_congr => {
+                if let Some(cur) = final_congr.get(name) && emitted_congr.insert(*name) {
+                    reconciled.push(cur.clone());
+                }
+            }
+            Record::FunIndInfo { name, .. } if has_fun_ind => {
+                if let Some(cur) = final_fun_ind.get(name) && emitted_fun_ind.insert(*name) {
+                    reconciled.push(cur.clone());
+                }
+            }
+            Record::Tag(Tag::Defeq, name) if has_defeq => {
+                if final_defeq.contains(name) && emitted_defeq.insert(*name) {
+                    reconciled.push(rec);
+                }
+            }
+            Record::Tag(Tag::BackwardDefeq, name) if has_bdefeq => {
+                if final_bdefeq.contains(name) && emitted_bdefeq.insert(*name) {
+                    reconciled.push(rec);
+                }
+            }
+            _ => reconciled.push(rec),
+        }
+    }
+    for rec in final_order {
+        match &rec {
+            Record::CongrKinds { name, .. } if has_congr && emitted_congr.insert(*name) => reconciled.push(rec),
+            Record::FunIndInfo { name, .. } if has_fun_ind && emitted_fun_ind.insert(*name) => reconciled.push(rec),
+            Record::Tag(Tag::Defeq, name) if has_defeq && emitted_defeq.insert(*name) => reconciled.push(rec),
+            Record::Tag(Tag::BackwardDefeq, name) if has_bdefeq && emitted_bdefeq.insert(*name) => reconciled.push(rec),
+            _ => {}
+        }
+    }
+    *entries = reconciled;
+    Ok(())
 }
 
 /// Carry completed synchronous and asynchronous extension changes across a native command boundary,
@@ -4141,6 +4291,7 @@ pub struct ForwardedStart {
     checked_base_records: Shared<FxHashMap<usize, usize>>,
     applied: Shared<realize::Applied>,
     carried: Shared<rustc_hash::FxHashSet<usize>>,
+    checked_carried: Shared<rustc_hash::FxHashSet<usize>>,
     scope_log: usize,
     scope_seen: Shared<FxHashMap<usize, usize>>,
     layered_bases: Shared<FxHashMap<usize, (State, usize, usize)>>,
@@ -4151,6 +4302,7 @@ pub fn forwarded_start<C: Core>(rt: &Rt<H<C>>) -> ForwardedStart {
     ForwardedStart { base: exts.base.clone(), checked_base: exts.checked_base.clone(),
         checked_base_records: exts.checked_base_records.clone(),
         applied: exts.applied.clone(), carried: exts.carried.clone(),
+        checked_carried: exts.checked_carried.clone(),
         scope_log: exts.scope_log.len(), scope_seen: exts.scope_seen.clone(),
         layered_bases: exts.layered_bases.clone() }
 }
@@ -4175,6 +4327,7 @@ pub fn end_forwarded<C: Core>(rt: &mut Rt<H<C>>, mark: usize, env: Env<'_>) {
         exts.checked_base_records = start.checked_base_records;
         exts.applied = start.applied;
         exts.carried = start.carried;
+        exts.checked_carried = start.checked_carried;
         if exts.scope_log.len() > start.scope_log {
             exts.scope_log.truncate(start.scope_log);
         }
@@ -9756,6 +9909,7 @@ fn forget_states<C: Core>(rt: &mut Rt<H<C>>) {
     rt.host.exts.discarded.clear();
     rt.host.exts.found.clear();
     rt.host.exts.carried.clear();
+    rt.host.exts.checked_carried.clear();
     rt.host.exts.pinned_catch_ups.clear();
     rt.host.exts.scope_log.clear();
     rt.host.exts.scope_seen.clear();
@@ -9886,6 +10040,7 @@ pub(super) fn carry_checked<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[us
     }
     let mut changed = false;
     for &i in idxs {
+        rt.host.exts.checked_carried.insert(i);
         let input = if cv != 0 {
             rt.host.exts.versions[cv - 1].get(&i).cloned()
         } else {

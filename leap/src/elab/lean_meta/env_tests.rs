@@ -915,6 +915,7 @@ fn retain_declared_realizations_preserves_aux_lemma_snapshot_sharing() {
     exts.native_realization_snapshots.insert(kept, std::rc::Rc::new(realize::NativeLeanSnapshot {
         base: exts.base.clone(),
         checked_base: exts.checked_base.clone(),
+        checked_base_records: exts.checked_base_records.clone(),
         local_realization_ctx_map: exts.local_realization_ctx_map.clone(),
         added_at_map: exts.added_at.map.clone(),
         added_at_log: exts.added_at.log.clone(),
@@ -926,6 +927,7 @@ fn retain_declared_realizations_preserves_aux_lemma_snapshot_sharing() {
     exts.native_realization_snapshots.insert(spec, std::rc::Rc::new(realize::NativeLeanSnapshot {
         base: exts.base.clone(),
         checked_base: exts.checked_base.clone(),
+        checked_base_records: exts.checked_base_records.clone(),
         local_realization_ctx_map: exts.local_realization_ctx_map.clone(),
         added_at_map: exts.added_at.map.clone(),
         added_at_log: exts.added_at.log.clone(),

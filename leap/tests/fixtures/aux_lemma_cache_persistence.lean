@@ -1251,7 +1251,7 @@ run_cmd liftTermElabM do
     }
 
 -- 22. Transitioning a diverged `checked` extension back to equal `base` via `setState (asyncMode := .sync)`
---     must clear the `checked` overlay immediately and across command boundaries.
+--     must clear the `checked` overlay immediately, across command boundaries, and in module export.
 run_cmd liftTermElabM do
   let env0 ← getEnv
   unless (congrKindsExt.find? (asyncMode := .sync) env0 `nativeEarly.aux_congr_ext).isSome do
@@ -1264,10 +1264,6 @@ run_cmd liftTermElabM do
 run_cmd liftTermElabM do
   if (congrKindsExt.find? (asyncMode := .sync) (← getEnv) `nativeEarly.aux_congr_ext).isSome then
     throwError "expected kA absent in .sync in the next command after setState"
-  -- Re-populate §17's entries so the module's final `congrKindsExt` export matches §17's records.
-  modifyEnv fun env =>
-    let env := congrKindsExt.insert env `nativeEarly.aux_congr_ext #[.fixed]
-    congrKindsExt.insert env `nativeEarly.aux_congr_ext_b #[.fixed]
 
 -- 23. Callback that discards `X`, keeps `Y`, then reintroduces `X` with a distinct type must keep
 --     the final `X` and `Y` in order without reintroducing the discarded `X`.
@@ -1309,3 +1305,56 @@ run_cmd liftTermElabM do
 
 example : 202 = 202 := nativeEarly.aux_reintro_x
 example : True := nativeEarly.aux_reintro_y
+
+-- 24. Non-command (`run_tac`) checked-only memo replay must preserve checked-only provenance and
+--     never leak `congrKindsExt` into `asyncMode := .local` immediately or in the next command.
+--     Declare `nativeForwardedOwner` beforehand so §25 can test its first materialization inside a
+--     forwarded command after this checked-only mutation.
+def nativeForwardedOwner : Nat := 1
+
+theorem checkedOnlyTacReplay : True := by
+  run_tac do
+    let pre ← getEnv
+    let kTac := `nativeEarly.aux_congr_tac
+    realizeConst ``nativeEarly kTac do
+      addDecl <| .thmDecl {
+        name := kTac
+        levelParams := []
+        type := mkConst ``True
+        value := mkConst ``True.intro
+      }
+      modifyEnv fun env => congrKindsExt.insert env kTac #[.fixed]
+    if (congrKindsExt.find? (asyncMode := .local) (← getEnv) kTac).isSome then
+      throwError "expected kTac absent in .local immediately after run_tac realizeConst"
+    unless (congrKindsExt.find? (asyncMode := .sync) (← getEnv) kTac).isSome do
+      throwError "expected kTac present in .sync immediately after run_tac realizeConst"
+    setEnv pre
+    realizeConst ``nativeEarly kTac do
+      throwError "expected kTac memo hit inside run_tac"
+    if (congrKindsExt.find? (asyncMode := .local) (← getEnv) kTac).isSome then
+      throwError "expected kTac absent in .local after run_tac memo replay"
+    unless (congrKindsExt.find? (asyncMode := .sync) (← getEnv) kTac).isSome do
+      throwError "expected kTac present in .sync after run_tac memo replay"
+  exact trivial
+
+run_cmd liftTermElabM do
+  let env ← getEnv
+  if (congrKindsExt.find? (asyncMode := .local) env `nativeEarly.aux_congr_tac).isSome then
+    throwError "expected kTac absent in .local in the next command after run_tac memo replay"
+  unless (congrKindsExt.find? (asyncMode := .sync) env `nativeEarly.aux_congr_tac).isSome do
+    throwError "expected kTac present in .sync in the next command after run_tac memo replay"
+
+-- 25. First native materialization inside a forwarded command (`wrap_cmd`) after a checked-only
+--     mutation must not inherit the later caller's `forwarded_checked_exts`.
+wrap_cmd run_cmd liftTermElabM do
+  unless (congrKindsExt.find? (asyncMode := .sync) (← getEnv) `nativeEarly.aux_congr_tac).isSome do
+    throwError "expected caller forwarded command to see kTac in .sync"
+  realizeConst ``nativeForwardedOwner `nativeForwardedOwner.aux_fwd_check do
+    if (congrKindsExt.find? (asyncMode := .sync) (← getEnv) `nativeEarly.aux_congr_tac).isSome then
+      throwError "expected earlier nativeForwardedOwner context not to see later kTac from forwarded_checked_exts"
+    addDecl <| .thmDecl {
+      name := `nativeForwardedOwner.aux_fwd_check
+      levelParams := []
+      type := mkConst ``True
+      value := mkConst ``True.intro
+    }

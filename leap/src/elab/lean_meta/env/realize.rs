@@ -77,6 +77,7 @@ struct ContextBody {
 pub(super) struct NativeLeanSnapshot {
     pub(super) base: ExtensionStates,
     pub(super) checked_base: ExtensionStates,
+    pub(super) checked_base_records: Shared<FxHashMap<usize, usize>>,
     pub(super) local_realization_ctx_map: Option<State>,
     pub(super) added_at_map: Bindings,
     pub(super) added_at_log: im::Vector<(usize, u32)>,
@@ -195,6 +196,7 @@ pub(super) struct View {
     module_error: Option<String>,
     project: crate::shared::Shared<Vec<(ModuleId, bool)>>,
     carried: Shared<rustc_hash::FxHashSet<usize>>,
+    checked_carried: Shared<rustc_hash::FxHashSet<usize>>,
     entries_layer: usize,
     applied: Shared<Applied>,
     found: super::Found,
@@ -214,7 +216,7 @@ impl Clone for View {
             scoped_entries_layer: self.scoped_entries_layer, scope_log: self.scope_log.clone(), scope_seen: self.scope_seen.clone(),
             initial: self.initial.clone(), replay_local: self.replay_local.clone(),
             record_module: self.record_module.clone(), visible: self.visible.clone(), module_error: self.module_error.clone(),
-            project: self.project.clone(), carried: self.carried.clone(), entries_layer: self.entries_layer,
+            project: self.project.clone(), carried: self.carried.clone(), checked_carried: self.checked_carried.clone(), entries_layer: self.entries_layer,
             applied: self.applied.clone(), found: self.found.clone(), checked_env: self.checked_env.clone(),
             record_layers: self.record_layers.clone(), layered_bases: self.layered_bases.clone(),
             local_realization_ctx_map: self.local_realization_ctx_map.clone(),
@@ -235,7 +237,7 @@ impl View {
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(std::mem::swap(&mut self.$f, &mut exts.$f);)* } }
         fields!(base, checked_base, checked_base_records, envs, current_epoch, frames_epoch, forwarded_prefix, forwarded_exts, forwarded_checked_exts, added_at, consts, dependency_layer, layers_ready,
             main_module, order, scoped_dependency_layer, scoped_entries_layer, scope_log, scope_seen, initial,
-            replay_local, record_module, visible, module_error, project, carried,
+            replay_local, record_module, visible, module_error, project, carried, checked_carried,
             entries_layer, applied, found, checked_env, record_layers, layered_bases,
             local_realization_ctx_map, native_realization_snapshots);
         super::super::set_log_epoch(exts.current_epoch);
@@ -250,7 +252,7 @@ impl View {
             scoped_entries_layer: exts.scoped_entries_layer, scope_log: exts.scope_log.clone(), scope_seen: exts.scope_seen.clone(),
             initial: exts.initial.clone(), replay_local: exts.replay_local.clone(),
             record_module: exts.record_module.clone(), visible: exts.visible.clone(), module_error: exts.module_error.clone(),
-            project: exts.project.clone(), carried: exts.carried.clone(), entries_layer: exts.entries_layer,
+            project: exts.project.clone(), carried: exts.carried.clone(), checked_carried: exts.checked_carried.clone(), entries_layer: exts.entries_layer,
             applied: exts.applied.clone(), found: Default::default(), checked_env: None,
             record_layers: exts.record_layers.clone(), layered_bases: exts.layered_bases.clone(),
             local_realization_ctx_map: exts.local_realization_ctx_map.clone(),
@@ -266,7 +268,7 @@ impl View {
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(std::mem::swap(&mut self.$f, &mut exts.$f);)* } }
         fields!(base, checked_base, checked_base_records, envs, forwarded_exts, forwarded_checked_exts, dependency_layer, layers_ready, main_module, order, scoped_dependency_layer,
             scoped_entries_layer, scope_log, scope_seen, initial, replay_local, record_module, visible, module_error, project,
-            carried, entries_layer, applied, record_layers, layered_bases,
+            carried, checked_carried, entries_layer, applied, record_layers, layered_bases,
             local_realization_ctx_map, native_realization_snapshots);
     }
     /// Whether the current extension states (`swap_extensions`) are this view's, captured and not changed since.
@@ -289,7 +291,7 @@ impl View {
             && Shared::ptr_eq(&self.scope_seen, &exts.scope_seen) && Shared::ptr_eq(&self.initial, &exts.initial)
             && Shared::ptr_eq(&self.replay_local, &exts.replay_local) && self.record_module == exts.record_module
             && same(&self.visible, &exts.visible) && self.module_error == exts.module_error
-            && Shared::ptr_eq(&self.project, &exts.project) && Shared::ptr_eq(&self.carried, &exts.carried)
+            && Shared::ptr_eq(&self.project, &exts.project) && Shared::ptr_eq(&self.carried, &exts.carried) && Shared::ptr_eq(&self.checked_carried, &exts.checked_carried)
             && self.entries_layer == exts.entries_layer && Shared::ptr_eq(&self.applied, &exts.applied)
             && Shared::ptr_eq(&self.record_layers, &exts.record_layers) && Shared::ptr_eq(&self.layered_bases, &exts.layered_bases)
             && same_state(&self.local_realization_ctx_map, &exts.local_realization_ctx_map)
@@ -315,7 +317,7 @@ impl View {
             && Shared::ptr_eq(&self.scope_seen, &exts.scope_seen) && Shared::ptr_eq(&self.initial, &exts.initial)
             && Shared::ptr_eq(&self.replay_local, &exts.replay_local) && self.record_module == exts.record_module
             && same(&self.visible, &exts.visible) && self.module_error == exts.module_error
-            && Shared::ptr_eq(&self.project, &exts.project) && Shared::ptr_eq(&self.carried, &exts.carried)
+            && Shared::ptr_eq(&self.project, &exts.project) && Shared::ptr_eq(&self.carried, &exts.carried) && Shared::ptr_eq(&self.checked_carried, &exts.checked_carried)
             && self.entries_layer == exts.entries_layer && Shared::ptr_eq(&self.applied, &exts.applied)
             && Shared::ptr_eq(&self.record_layers, &exts.record_layers) && Shared::ptr_eq(&self.layered_bases, &exts.layered_bases)
             && same_state(&self.local_realization_ctx_map, &exts.local_realization_ctx_map)
@@ -665,6 +667,7 @@ fn capture_env_view<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>) -> R<View> 
                 if let Some(state) = checked.get(&i) {
                     if view.base.get(&i) != Some(state) {
                         view.checked_base.insert(i, state.clone());
+                        view.checked_base_records.insert(i, super::super::record_revision());
                     } else {
                         view.checked_base.remove(&i);
                         view.checked_base_records.remove(&i);
@@ -698,6 +701,7 @@ pub(super) fn capture_native_lean_snapshot<C: Core>(rt: &mut Rt<H<C>>, env: Opti
         None => Ok(Rc::new(NativeLeanSnapshot {
             base: rt.host.exts.base.clone(),
             checked_base: rt.host.exts.checked_base.clone(),
+            checked_base_records: rt.host.exts.checked_base_records.clone(),
             local_realization_ctx_map: rt.host.exts.local_realization_ctx_map.clone(),
             added_at_map: rt.host.exts.added_at.map.clone(),
             added_at_log: rt.host.exts.added_at.log.clone(),
@@ -706,6 +710,7 @@ pub(super) fn capture_native_lean_snapshot<C: Core>(rt: &mut Rt<H<C>>, env: Opti
         Some(env_checked) => with_scope(rt, env_checked.scope(), |rt| {
             let mut base = rt.host.exts.base.clone();
             let mut checked_base = rt.host.exts.checked_base.clone();
+            let mut checked_base_records = rt.host.exts.checked_base_records.clone();
             let version = exts_version(env_checked.exts())?;
             sync_version(rt, version)?;
             if version > 0 && version & FROZEN == 0 {
@@ -718,6 +723,7 @@ pub(super) fn capture_native_lean_snapshot<C: Core>(rt: &mut Rt<H<C>>, env: Opti
             sync_version(rt, checked_version)?;
             if checked_version == version {
                 checked_base.clear();
+                checked_base_records.clear();
             } else if checked_version & FROZEN != 0 {
                 let checked = version_states(rt, checked_version);
                 if !checked.ptr_eq(&base) {
@@ -725,8 +731,10 @@ pub(super) fn capture_native_lean_snapshot<C: Core>(rt: &mut Rt<H<C>>, env: Opti
                         if let Some(state) = checked.get(&i) {
                             if base.get(&i) != Some(state) {
                                 checked_base.insert(i, state.clone());
+                                checked_base_records.insert(i, super::super::record_revision());
                             } else {
                                 checked_base.remove(&i);
+                                checked_base_records.remove(&i);
                             }
                         }
                     }
@@ -736,8 +744,11 @@ pub(super) fn capture_native_lean_snapshot<C: Core>(rt: &mut Rt<H<C>>, env: Opti
                     if rt.host.exts.checked_extensions.contains(&i) {
                         if base.get(&i) != Some(&state) {
                             capture_version_state(rt, &mut checked_base, i, state)?;
+                            let through = rt.host.exts.version_records[checked_version - 1].of(i);
+                            checked_base_records.insert(i, through);
                         } else {
                             checked_base.remove(&i);
+                            checked_base_records.remove(&i);
                         }
                     }
                 }
@@ -750,6 +761,7 @@ pub(super) fn capture_native_lean_snapshot<C: Core>(rt: &mut Rt<H<C>>, env: Opti
             Ok(Rc::new(NativeLeanSnapshot {
                 base,
                 checked_base,
+                checked_base_records,
                 local_realization_ctx_map,
                 added_at_map: rt.host.exts.added_at.map.clone(),
                 added_at_log: rt.host.exts.added_at.log.clone(),
@@ -806,10 +818,13 @@ fn freeze_context<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, imported: boo
         }
         records.remove(&current);
         view.base.clear();
+        view.checked_base.clear();
+        view.checked_base_records.clear();
         view.initial = Default::default();
         view.replay_local = Default::default();
         view.applied = Default::default();
         view.carried = Default::default();
+        view.checked_carried = Default::default();
         view.local_realization_ctx_map = None;
         view.native_realization_snapshots.clear();
         // `ensure_import_layers` already skips non-image `main_module` entries in `order`, so removing
@@ -888,6 +903,7 @@ pub(super) fn import_root_environment<C: Core>(rt: &mut Rt<H<C>>, root: Name, na
     let mut root_view = View::capture(&rt.host.exts);
     root_view.forwarded_prefix = None;
     root_view.forwarded_exts = None;
+    root_view.forwarded_checked_exts = None;
     root_view.record_layers = Default::default();
     root_view.layered_bases = Default::default();
     let (visible, project, missing) = view_modules(rt, view);
@@ -898,10 +914,13 @@ pub(super) fn import_root_environment<C: Core>(rt: &mut Rt<H<C>>, root: Name, na
     root_view.main_module = order.last().map(|&(m, _)| m);
     root_view.order = order.into();
     root_view.base.clear();
+    root_view.checked_base.clear();
+    root_view.checked_base_records.clear();
     root_view.initial = Default::default();
     root_view.replay_local = Default::default();
     root_view.applied = Default::default();
     root_view.carried = Default::default();
+    root_view.checked_carried = Default::default();
     root_view.scope_log = Default::default();
     root_view.scope_seen = Default::default();
     root_view.record_module = None;
@@ -1071,6 +1090,7 @@ fn suspend_live_scope<C: Core>(rt: &mut Rt<H<C>>) -> Option<Rc<Context>> {
     let mut view = View::capture(&rt.host.exts);
     view.forwarded_prefix = None;
     view.forwarded_exts = None;
+    view.forwarded_checked_exts = None;
     view.record_layers = Default::default();
     view.layered_bases = Default::default();
     let records = super::super::RECORDS.with(|r| r.borrow().clone());
@@ -1466,6 +1486,7 @@ pub(super) fn run_in_command_scope<C: Core>(
         let mut final_view = View::capture(&rt.host.exts);
         final_view.forwarded_prefix = None;
         final_view.forwarded_exts = None;
+        final_view.forwarded_checked_exts = None;
         final_view.record_layers = Default::default();
         final_view.layered_bases = Default::default();
         let final_records = super::super::RECORDS.with(|r| r.borrow().clone());
@@ -1906,18 +1927,21 @@ pub(super) fn materialize_native_context<C: Core>(rt: &mut Rt<H<C>>, env_checked
         let mut view = View::capture(&rt.host.exts);
         view.forwarded_prefix = None;
         view.forwarded_exts = None;
+        view.forwarded_checked_exts = None;
         view.record_layers = Default::default();
         view.layered_bases = Default::default();
         view.initial = Default::default();
         view.replay_local = Default::default();
         view.applied = Default::default();
         view.carried = Default::default();
+        view.checked_carried = Default::default();
         view.scope_log = Default::default();
         view.scope_seen = Default::default();
         let epoch = match lean_snap {
             Some(ls) => {
                 view.base = ls.base.clone();
                 view.checked_base = ls.checked_base.clone();
+                view.checked_base_records = ls.checked_base_records.clone();
                 view.local_realization_ctx_map = ls.local_realization_ctx_map.clone();
                 view.added_at = BoundConstants {
                     map: ls.added_at_map.clone(),
@@ -1930,6 +1954,7 @@ pub(super) fn materialize_native_context<C: Core>(rt: &mut Rt<H<C>>, env_checked
                 // Enabled before the meta layer loaded: no module-local Lean extension mutations existed yet.
                 view.base.clear();
                 view.checked_base.clear();
+                view.checked_base_records.clear();
                 view.local_realization_ctx_map = None;
                 view.native_realization_snapshots.clear();
                 view.added_at = Default::default();
