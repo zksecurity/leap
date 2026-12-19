@@ -106,7 +106,7 @@ fn main() {
 
     /// Check the export `first` then `rest` under `rules` on a checker thread, reporting as the library does: its
     /// verdict status.
-    fn check(threads: std::num::NonZeroUsize, rules: limits::Rules, first: Vec<u8>, rest: impl Read + Send + 'static) -> i32 {
+    fn check(threads: std::num::NonZeroUsize, rules: limits::Rules, size: Option<u64>, first: Vec<u8>, rest: impl Read + Send + 'static) -> i32 {
         if let Err(error) = limits::configure(rules) {
             eprintln!("{error}");
             std::process::exit(FAILURE);
@@ -116,11 +116,6 @@ fn main() {
             .stack_size(parse::STACK_BYTES)
             .spawn(move || {
                 let input = parse::Input::new(threads);
-                // The export's size, when standard input is a file.
-                let size = std::fs::metadata("/dev/stdin")
-                    .ok()
-                    .filter(|m| m.is_file())
-                    .map(|m| m.len());
                 let (r, count) = input.read_and_check(HostRead(std::io::Cursor::new(first).chain(rest)), size);
                 let status = verified_driver::status(r.as_ref().err());
                 match r {
@@ -235,6 +230,8 @@ fn main() {
         }),
         Err(_) => std::thread::available_parallelism().unwrap_or(std::num::NonZeroUsize::MIN),
     };
+    // The export's size, when standard input is a file.
+    let size = Some("/dev/stdin").and_then(|path| std::fs::metadata(path).ok().filter(|m| m.is_file()).map(|m| m.len()));
     let mut stdin = std::io::BufReader::with_capacity(1 << 16, std::io::stdin());
     let mut first = Vec::new();
     if let Err(error) = stdin.read_until(b'\n', &mut first) {
@@ -251,7 +248,7 @@ fn main() {
     };
     let status = match (child, selection) {
         (Some(rules), Selection::Absent) => {
-            let status = check(threads, rules, first, stdin);
+            let status = check(threads, rules, size, first, stdin);
             // A check that stops early leaves the rest of the export unread; the parent sends all of it, so read it to
             // the end rather than close the pipe under the parent's write.
             if let Err(error) = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()) {
@@ -270,7 +267,7 @@ fn main() {
         }
         (None, Selection::Version(version, rules)) => {
             eprintln!("kernel rules: Lean {} (meta.lean.version {version})", preset_name(rules));
-            check(threads, rules, first, stdin)
+            check(threads, rules, size, first, stdin)
         }
         (None, Selection::Absent) => {
             let mut export = first;
