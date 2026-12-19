@@ -625,7 +625,7 @@ const HEADER_BUILTIN_TOKENS: &[&str] = &[
     "⟩", "⟨", "⋯", "⦄", "⦃", "↦", "→", "←", "∀", "▸", "·", "λ",
     "mut", "mutual", "match", "match_expr", "macro", "macro_rules", "meta", "module",
     "monotonicity_by", "end", "ensure_expected_type%", "ensure_type_of%", "example", "export",
-    "extends", "elab", "elab_rules", "elabToSyntax%", "else", "continue", "contract_eposts%",
+    "extends", "elab", "elab_rules", "elabToSyntax%", "else", "continue",
     "coinductive", "coinductive_fixpoint", "clear%", "class", "catch", "idbg", "in",
     "inductive", "inductive_fixpoint", "instance", "infix", "infixr", "infixl",
     "inferInstanceAs", "initialize", "init_grind_norm", "init_quot", "include", "if", "import",
