@@ -1974,7 +1974,20 @@ fn deps_snapshot_with_hook(
     on_module_data: &mut dyn FnMut(&[(u32, crate::kernel::worker::WireName)], &[bool]),
 ) -> super::cache::Lease {
     let mut phase = crate::instr::raw();
-    let key = super::cache::dependency_set(&set.key());
+    let lossy_modules = set.lossy_modules();
+    let set_key = if lossy_modules.is_empty() {
+        set.key()
+    } else {
+        let mut h = blake3::Hasher::new();
+        h.update(&set.key());
+        h.update(b"\0lossy-modules\0");
+        for m in lossy_modules {
+            h.update(m.as_bytes());
+            h.update(b"\n");
+        }
+        *h.finalize().as_bytes()
+    };
+    let key = super::cache::dependency_set(&set_key);
     let mut lease = super::cache::Lease::try_acquire_bundled(&key)
         .unwrap_or_else(|| super::cache::Lease::acquire(source, &key));
     startup_phase("cache retention", &mut phase);
@@ -2244,6 +2257,10 @@ fn deps_snapshot_with_hook(
         }
         drop(base_lease_guard);
         std::fs::write(temp.join(SET_DATA), serde_json::to_vec(&set_data).expect("the set's module data")).expect("write the set's module data");
+        if !lossy_modules.is_empty() {
+            std::fs::write(temp.join(super::deps::LOSSY_MODULES), lossy_modules.join("\n") + "\n")
+                .expect("write the snapshot's lossy modules");
+        }
         startup_phase("cache snapshot write", &mut phase);
     }).expect("prepare dependency snapshot");
     let target = std::fs::canonicalize(&lease.path).expect("dependency cache path");
@@ -4166,6 +4183,7 @@ fn enter_stand_in(cx: &mut Cx, m: &str, start: usize) -> u32 {
 /// (`parse`) and the persistent extension entries of stock's `.olean` of it ([`install_stand_in`]).
 fn stand_in(cx: &mut Cx, m: &str, k: usize, stock: usize, visibility: &str, start: usize, parse: crate::parse::state::Module, stages: &mut Stages) -> Result<(), String> {
     let stand_in_mod = enter_stand_in(cx, m, start);
+    cx.e.m.modules.as_mut().expect("the build's modules").mark_lossy(stand_in_mod);
     let meta = &mut cx.e.m;
     let name = crate::meta::discr::parse_name(&mut meta.st.names, m);
     let modules = meta.modules.as_ref().expect("the build's modules");

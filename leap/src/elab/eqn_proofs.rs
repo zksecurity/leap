@@ -176,7 +176,11 @@ impl<C: Core> Elab<C> {
         } else if !self.m.adopt_const(&c, exported) && !self.m.adopt_stand_in_realization(&c, exported) {
             return err(format!("{} differs from the one another module realized", self.m.st_ref().names.display(name)));
         }
-        Ok(self.m.env_get(name).cloned().expect("a realized constant"))
+        let mut added = self.m.env_get(name).cloned().expect("a realized constant");
+        if let Some(exact_ty) = self.m.current_adopted_exact_ty(name) {
+            added.ty = exact_ty;
+        }
+        Ok(added)
     }
 
     /// Lean's `realizeConst` keyed on `n` realizes, rather than finding `n` on the branch, when `n` is missing or was
@@ -257,14 +261,14 @@ impl<C: Core> Elab<C> {
             if self.in_file
                 && self.module_file
                 && !self.m.st_ref().names.is_private(n)
-                && let Some(c) = self.m.env_get(n).cloned()
+                && let Some(c) = self.m.env_get(n)
                 && matches!(c.kind, Kind::Thm { .. })
             {
                 export = self.m.loaded_copy(n).and_then(|i| {
                     let modules = self.m.engine().modules.as_ref()?;
                     modules.exported_form(modules.current?, i)
                 });
-                self.m.adopt_const(&c, Exported::Axiom);
+                self.m.set_const_export(n, Exported::Axiom);
             }
         }
         if old != (self.branch_realized.contains(&n), self.async_realized.contains(&n)) {
@@ -282,8 +286,8 @@ impl<C: Core> Elab<C> {
             if !undo.asynchronous || self.async_realized.insert(n).is_some() { continue; }
             if !undo.branch { self.branch_realized.remove(&n); }
             if undo.proof_only { self.branch_only_realized.insert(n); }
-            if let Some(export) = undo.export && let Some(c) = self.m.env_get(n).cloned() {
-                self.m.adopt_const(&c, export);
+            if let Some(export) = undo.export {
+                self.m.set_const_export(n, export);
             }
         }
     }

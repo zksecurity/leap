@@ -963,7 +963,11 @@ fn run_pool_job(
                 let c = e.m.env.at(&e.m.st, i);
                 if let std::collections::hash_map::Entry::Vacant(slot) = by_name.entry(c.name) {
                     slot.insert(exp);
-                    cs.push(c.clone());
+                    let mut adopted = c.clone();
+                    if let Some(ty) = modules.adopted_exact_ty(current, i) {
+                        adopted.ty = ty;
+                    }
+                    cs.push(adopted);
                 }
             }
             let packet = if cs.is_empty() {

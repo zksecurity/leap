@@ -280,7 +280,7 @@ pub(super) struct BranchModuleWatermark {
     module_matchers: usize,
     module_aux_lemmas: usize,
     adoption_version: Option<crate::modules::AdoptionVersion>,
-    adoptions: rustc_hash::FxHashMap<usize, Exported>,
+    adoptions: rustc_hash::FxHashMap<usize, (Exported, Option<crate::expr::Expr>)>,
     seen_eqn_owners: rustc_hash::FxHashSet<Name>,
     seen_wf: rustc_hash::FxHashSet<Name>,
     seen_structural: rustc_hash::FxHashSet<Name>,
@@ -302,7 +302,7 @@ pub(super) struct BranchModuleWatermarkUpdate {
     module_matchers: usize,
     module_aux_lemmas: usize,
     adoption_version: crate::modules::AdoptionVersion,
-    adoptions: Vec<(usize, Exported)>,
+    adoptions: Vec<(usize, (Exported, Option<crate::expr::Expr>))>,
     new_eqn_owners: Vec<Name>,
     new_wf: Vec<Name>,
     new_structural: Vec<Name>,
@@ -737,7 +737,7 @@ enum BranchSimp {
 
 /// Strictly monotonic permanent module additions between two checkpoints.
 pub(super) struct BranchModuleStep {
-    adoptions: Vec<(usize, Exported)>,
+    adoptions: Vec<(usize, Exported, Option<u32>)>,
     constants: Option<crate::env::proof::PublishedDeclarations>,
     exports: Vec<(Exported, crate::kernel::worker::CheckLimit)>,
     records: Vec<u8>,
@@ -796,7 +796,8 @@ impl BranchModuleStep {
             Vec::new()
         } else {
             modules.adopted_by(current).into_iter()
-                .filter(|(i, exp)| wm.adoptions.get(i) != Some(exp))
+                .map(|(i, form)| (i, (form, modules.adopted_exact_ty(current, i))))
+                .filter(|(i, view)| wm.adoptions.get(i) != Some(view))
                 .collect()
         };
         let mut new_thms = Vec::new();
@@ -927,10 +928,20 @@ impl BranchModuleStep {
             .map(|i| views[i-1].equation_delta(&views[i], &mut add_name)).collect();
         let equation_names = (wm.equation_names..end.equation_names)
             .filter_map(|i| enabled[i].map(|(n, v)| (add_name(n), v))).collect();
+        // An adoption can refer to an imported slot but have an exact
+        // type created in the command's own expression arena.
+        let adopted = adoptions.iter().map(|&(i, (form, ty))| {
+            let root = ty.map(|ty| {
+                let j = eqn_roots.exprs.len() as u32;
+                eqn_roots.exprs.push(ty);
+                j
+            });
+            (i, form, root)
+        }).collect();
         let eqn_terms = BranchTerms::capture(&m.st, &eqn_roots);
         let update = BranchModuleWatermarkUpdate {
             adoption_version: modules.adoption_version(),
-            adoptions: adoptions.clone(),
+            adoptions,
             next_env_idx: env_len,
             module_records: end.records,
             proof_docs: end.docs,
@@ -949,7 +960,7 @@ impl BranchModuleStep {
             new_recursion: rec_now.clone(),
         };
         Ok((Self {
-            adoptions,
+            adoptions: adopted,
             constants,
             exports,
             records,
@@ -969,11 +980,16 @@ impl BranchModuleStep {
 
     pub(super) fn install_permanent(&self, e: &mut Elab<crate::meta::Meta>) -> Result<(), String> {
         e.proof_docs.extend(self.proof_docs.iter().cloned());
+        let has_entries = !self.equations.is_empty() || !self.simp.is_empty()
+            || !self.equation_names.is_empty() || !self.equation_views.is_empty();
+        let eq = (has_entries || self.adoptions.iter().any(|a| a.2.is_some()))
+            .then(|| permanent_roots(&self.eqn_terms, &mut e.m.st));
         if !self.adoptions.is_empty() {
             let modules = e.m.modules.as_mut().expect("proof worker module");
             let current = modules.current.expect("proof worker current module");
-            for &(i, export) in &self.adoptions {
-                modules.adopt_lazy(current, i, export);
+            for &(i, export, root) in &self.adoptions {
+                let exact = root.map(|j| eq.as_ref().expect("adoption roots").exprs[j as usize]);
+                modules.install_proof_adoption(current, i, export, exact);
                 e.m.env.point(i);
                 e.m.environment_generation += 1;
             }
@@ -981,9 +997,7 @@ impl BranchModuleStep {
         if let Some(constants) = &self.constants {
             constants.install(&mut e.m, &self.exports);
         }
-        if !self.equations.is_empty() || !self.simp.is_empty()
-            || !self.equation_names.is_empty() || !self.equation_views.is_empty() {
-            let eq = permanent_roots(&self.eqn_terms, &mut e.m.st);
+        if let Some(eq) = eq {
             let nm = |i: u32| eq.names[i as usize];
             for delta in &self.equation_views {
                 let views = &mut e.equation_views.views;
@@ -1330,6 +1344,50 @@ mod tests {
                 assert!(branches.members.is_empty() && branches.owners.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn worker_remaps_exact_types_of_adopted_reference_declarations() {
+        use crate::expr::E;
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let origin = m.st.names.of("Origin");
+        let here = m.st.names.of("Here");
+        let mut modules = Modules::empty();
+        let base = modules.add_module(origin, &[], true);
+        modules.mark_lossy(base);
+        modules.add_module(here, &[(base, true, false, false)], true);
+        m.modules = Some(modules);
+        let name = m.st.names.of("Origin.f.eq_1");
+        let x = m.st.names.of("x");
+        let prop = m.st.prop();
+        let var = m.st.bvar(0);
+        let ty = m.st.mk(E::Let(x, prop, prop, var, false));
+        let ty = m.st.persist(ty).unwrap();
+        m.enter_module(origin);
+        let decl = Const { name, lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false };
+        m.add_const(decl.clone(), Exported::Absent);
+        m.enter_module(here);
+        m.st.ex.rewind();
+        let mut worker = Elab::new(m.snapshot_for_proof_worker().install());
+        let mut owner = Elab::new(m);
+        let var = owner.m.st.bvar(0);
+        let ty = owner.m.st.mk(E::Let(x, prop, prop, var, true));
+        let ty = owner.m.st.persist(ty).unwrap();
+        assert!(owner.m.adopt_const(&Const { ty, ..decl }, Exported::AsIs));
+        let unrelated = worker.m.st.bvar(4);
+        worker.m.st.persist(unrelated).unwrap();
+        let (step, _) = BranchModuleStep::capture_incremental(&mut owner, &BranchModuleWatermark::default()).unwrap();
+        step.install_permanent(&mut worker).unwrap();
+        worker.m.st.ex.rewind();
+        let made = worker.m.current_adopted_exact_ty(name).unwrap();
+        assert_ne!(made, ty);
+        assert!(matches!(worker.m.st.ex.get(made), E::Let(_, _, _, _, true)));
+        assert!(worker.m.set_const_export(name, Exported::Axiom));
+        assert_eq!(worker.m.current_adopted_exact_ty(name), Some(made));
+        owner.m.st.ex.rewind();
+        let mut later = owner.m.snapshot_for_proof_worker().install();
+        assert_eq!(later.current_adopted_exact_ty(name), Some(ty));
+        assert!(later.set_const_export(name, Exported::Axiom));
     }
 
     #[test]
