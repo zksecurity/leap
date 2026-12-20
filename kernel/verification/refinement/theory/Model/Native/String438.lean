@@ -8,20 +8,26 @@ public import Metalean.Metatheory.Injectivity
 # Valid-Unicode `String` literals and UTF-8 projection soundness (Lean 4.38)
 
 Formalizes the semantic core for Lean 4.38 valid-Unicode `String` literals:
-- `String438PkgSem`: semantic 4.38 `String` package carrying `ByteArrayPkgSem`, exact `Sort 1`
-  sorts, installed 2-field `String` / `String.ofByteArray` coordinates (field 0 `ByteArray : Sort 1`,
-  field 1 `pField : Sort 0`), and stored `Inductive.IsStructure`.
-- `String438SchS` / `String438Sch` / `String438SchC`: all explicit individual typing and conversion
-  schemas (D1–D4, S1–S12, S4-ty, S6-ty1, S7a, S8a, S9a/b/c, S10-ty, S10a/b, S11, S12-else,
-  S12-then), requiring zero subterm inversion of arbitrary helper definitions.
-- Lemma 3 (`char_ofNat_valid_defeq`): for every Unicode scalar `c : Char`, reduces `Char.ofNat`
-  to `Char.ofNatAux c.toNat h_c` (using `Defeq.lam_inv`, `TypeEq.forallE_inj`, and `Defeq.beta`).
-- Lemma 4 (`utf8EncodeChar_defeq`): for every `c : Char`, reduces `String.utf8EncodeChar` to
+- `String438PkgSem`: environment-indexed typed ingredients for Lean 4.38 `String` carrying
+  `ByteArrayPkgSem`, exact `Sort 1` sorts, installed 2-field `String` / `String.ofByteArray`
+  coordinates (field 0 `ByteArray : Sort 1`, dependent field 1 `pField : Sort 0`), and stored
+  `Inductive.IsStructure`. Name readings and role/decor bridges are established separately at the
+  refinement layer.
+- `String438SchS` / `String438Sch` / `String438SchC`: explicit individual typing and conversion
+  schemas for `Bool.Reflects`, `Decidable.intro`, `Nat.decLe`, `String.0 (String.ofList l)`,
+  `List.flatMap`, `List.append`, `Nat.{add,div,mod}` congruence, `String.utf8EncodeChar`,
+  `ite` on `List.{0} UInt8`, `dite` on `Char`, `Or`/`And`/`instDecidableOr`/`instDecidableAnd`,
+  the opened `Char.ofNat` `else` branch, the `Char.ofNatAux` `then` lambda, and `Char.ofNat`
+  reduction, requiring no subterm inversion of arbitrary helper definitions.
+- `char_ofNat_valid_defeq`: for every Unicode scalar `c : Char`, reduces `Char.ofNat` to
+  `Char.ofNatAux c.toNat h_c` (deriving beta via `Defeq.lam_inv`, `TypeEq.forallE_inj`, and
+  `Defeq.beta`).
+- `utf8EncodeChar_defeq`: for every `c : Char`, reduces `String.utf8EncodeChar` to
   `litU8List (utf8Bytes c)`.
-- Theorem 5 (`litL_wkClosed_subst`, `litS_wkClosed_subst`, `litS_typed`,
-  `string438_proj0_genericProjOK`, `string438_proj1_genericProjOK`,
-  `string438_proj0_telescopeProjOK`, `string438_proj1_telescopeProjOK`, `string438_proj0_defeq`,
-  `string438_proj1_proofIrrel`, `string438_eta_defeq`):
+- `litL_wkClosed_subst`, `litS_wkClosed_subst`, `litS_typed`, `string438_proj0_genericProjOK`,
+  `string438_proj1_genericProjOK`, `string438_proj0_telescopeProjOK`,
+  `string438_proj1_telescopeProjOK`, `string438_proj0_defeq`, `string438_proj1_proofIrrel`,
+  `strMkApp_congr`, `string438_eta_defeq`, and `string438_eta_ctor_defeq`:
   `String.0 (litS s) ≡ litB s.toUTF8.data.toList : ByteArray`, stuck `String.1` proof irrelevance
   at `pField[litB s.toUTF8.data.toList / #0]`, and structure eta.
 -/
@@ -178,7 +184,7 @@ def u8ListExpr {n : Nat} : List (Expr ζ 0 n) → Expr ζ 0 n
   | [] => w S.B.nilU8
   | a :: as => ap₂ (w S.B.consU8) (.app (w S.B.u8OfNat) a) (u8ListExpr as)
 
-/-- The 3-nested-`ite` RHS of schema (S6) for `String.utf8EncodeChar (Char.ofNatAux n h)`. -/
+/-- The 3-nested-`ite` RHS of `String.utf8EncodeChar (Char.ofNatAux n h)`. -/
 def utf8IteRhs {n : Nat} (x : Expr ζ 0 n) : Expr ζ 0 n :=
   let div (k : Nat) := ap₂ (w S.divOp) x (S.B.P.L k)
   let mod (e : Expr ζ 0 n) (k : Nat) := ap₂ (w S.modOp) e (S.B.P.L k)
@@ -248,7 +254,7 @@ def litS (s : String) : Expr ζ 0 0 :=
 /-- Explicit closed typing and conversion schemas for Lean 4.38 valid-Unicode `String` literals,
 parameterized by `Sch : SchemaPred ζ`. Zero subterm inversion is assumed. -/
 structure String438SchS (Sch : SchemaPred ζ) : Prop where
-  -- (D1–D4) Bool.Reflects, Decidable.intro, and Nat.decLe
+  -- `Bool.Reflects`, `Decidable.intro`, and `Nat.decLe`
   reflectsCongr : Sch (tele2 prop S.Bl.B) prop
     (S.L.reflApp (v 1) (v 0)) (S.L.reflApp (v 1) (v 0))
   reflectsLit : ∀ val : Bool,
@@ -256,7 +262,7 @@ structure String438SchS (Sch : SchemaPred ζ) : Prop where
   introCongr : Sch (tele3 prop S.Bl.B (S.L.reflApp (v 1) (v 0))) (S.L.dec (v 0))
     (S.L.introApp (v 0) (v 1) (v 2)) (S.L.introApp (v 0) (v 1) (v 2))
   decLe : DecSchS Sch S.B.P S.L (fun a b => S.leApp a b) S.natDecLe S.bleOp
-  -- (S1–S5) String.0 (String.ofList l), List.flatMap, List.append
+  -- `String.0 (String.ofList l)`, `List.flatMap`, `List.append`
   strProj0 : Sch (tele1 S.ChL) S.B.BA
     (S.proj0N (.app (w S.stringOfList) (v 0)))
     (S.B.baOfList (.app (w S.flatMapCharU8) (v 0)))
@@ -272,7 +278,7 @@ structure String438SchS (Sch : SchemaPred ζ) : Prop where
   appendCons : Sch (tele3 S.B.U8 S.B.U8L S.B.U8L) S.B.U8L
     (ap₂ (w S.appendU8) (ap₂ (w S.B.consU8) (v 0) (v 1)) (v 2))
     (ap₂ (w S.B.consU8) (v 0) (ap₂ (w S.appendU8) (v 1) (v 2)))
-  -- (S6-ty1, S6-ty2, S6) String.utf8EncodeChar, Char.ofNatAux, and Nat binary op congruence
+  -- `Nat.{add,div,mod}` congruence and `String.utf8EncodeChar` typing/reduction on `Char.ofNatAux`
   addCongr : Sch (tele2 S.B.P.N S.B.P.N) S.B.P.N
     (ap₂ (w S.addOp) (v 0) (v 1)) (ap₂ (w S.addOp) (v 0) (v 1))
   divCongr : Sch (tele2 S.B.P.N S.B.P.N) S.B.P.N
@@ -284,20 +290,20 @@ structure String438SchS (Sch : SchemaPred ζ) : Prop where
   utf8Char : Sch (tele2 S.B.P.N (S.validProp (v 0))) S.B.U8L
     (.app (w S.utf8EncodeChar) (ap₂ (w S.charOfNatAux) (v 0) (v 1)))
     (S.utf8IteRhs (v 0))
-  -- (S7–S8) ite at List UInt8
+  -- `ite` at `List.{0} UInt8`
   iteCongr : Sch (tele4 prop (S.L.dec (v 0)) S.B.U8L S.B.U8L) S.B.U8L
     (S.iteApp (v 0) (v 1) (v 2) (v 3)) (S.iteApp (v 0) (v 1) (v 2) (v 3))
   iteLit : ∀ val : Bool,
     Sch (tele4 prop (S.L.reflApp (S.Bl.BL val) (v 0)) S.B.U8L S.B.U8L) S.B.U8L
       (S.iteApp (v 0) (S.L.introApp (v 0) (S.Bl.BL val) (v 1)) (v 2) (v 3))
       (if val then v 2 else v 3)
-  -- (S9) dite at Char
+  -- `dite` at `Char`
   diteCongr : Sch (tele4 prop (S.L.dec (v 0)) (arrow (v 0) S.Ch) (arrow (S.L.not (v 0)) S.Ch)) S.Ch
     (S.diteApp (v 0) (v 1) (v 2) (v 3)) (S.diteApp (v 0) (v 1) (v 2) (v 3))
   diteTrue : Sch (tele4 prop (S.L.reflApp (S.Bl.BL true) (v 0)) (arrow (v 0) S.Ch) (arrow (S.L.not (v 0)) S.Ch)) S.Ch
     (S.diteApp (v 0) (S.L.introApp (v 0) (S.Bl.BL true) (v 1)) (v 2) (v 3))
     (.app (v 2) (v 1))
-  -- (S10–S11) Or, And, instDecidableOr, instDecidableAnd
+  -- `Or`, `And`, `instDecidableOr`, `instDecidableAnd`
   orTy : Sch (tele2 prop prop) prop (S.orApp (v 0) (v 1)) (S.orApp (v 0) (v 1))
   andTy : Sch (tele2 prop prop) prop (S.andApp (v 0) (v 1)) (S.andApp (v 0) (v 1))
   decOrTy : Sch (tele4 prop prop (S.L.dec (v 0)) (S.L.dec (v 1))) (S.L.dec (S.orApp (v 0) (v 1)))
@@ -325,14 +331,14 @@ structure String438SchS (Sch : SchemaPred ζ) : Prop where
     (S.L.dec (S.andApp (v 0) (v 1)))
     (S.decAndApp (v 0) (v 1) (S.L.introApp (v 0) (S.Bl.BL true) (v 2)) (S.L.introApp (v 1) (S.Bl.BL true) (v 3)))
     (S.L.introApp (S.andApp (v 0) (v 1)) (S.Bl.BL true) (S.andIntroApp (v 0) (v 1) (v 2) (v 3)))
-  -- (S12-else, S12) Opened elseFn typing and Char.ofNat reduction
+  -- Opened `elseFn` typing, `Char.ofNat` reduction, and true-branch lambda typing
   elseFnTy : Sch (tele1 S.B.P.N) (arrow (S.L.not (S.validProp (v 0))) S.Ch) S.elseFn S.elseFn
   charOfNatEq : Sch (tele1 S.B.P.N) S.Ch
     (.app (w S.charOfNat) (v 0))
     (S.diteApp (S.validProp (v 0)) (S.validDec (v 0))
       (.lam (S.validProp (v 0)) (ap₂ (w S.charOfNatAux) (v 0) (v 1)))
       S.elseFn)
-  -- Explicit typing of the `fun h => Char.ofNatAux n h` true branch of S12
+  -- Explicit typing of the `fun h => Char.ofNatAux n h` true branch of `Char.ofNat`
   charOfNatThenTy : Sch (tele1 S.B.P.N) (arrow (S.validProp (v 0)) S.Ch)
     (.lam (S.validProp (v 0)) (ap₂ (w S.charOfNatAux) (v 0) (v 1)))
     (.lam (S.validProp (v 0)) (ap₂ (w S.charOfNatAux) (v 0) (v 1)))
@@ -519,7 +525,7 @@ theorem iteU8L_decLe_reduces (h : S.String438Sch)
     cases hdec : decide (a ≤ b) <;> simpa [hdec] using hlit
   exact c1.trans c2
 
-/-! ### Lemma 3: Scalar validity and `Char.ofNat` reduction -/
+/-! ### Scalar validity and `Char.ofNat` reduction -/
 
 theorem char_ofNat_valid_defeq (hE : EnvWF E) (h : S.String438Sch)
     (hBle : BoolEq S.B.P S.Bl S.bleOp (fun a b => decide (a ≤ b)))
@@ -670,7 +676,7 @@ theorem char_ofNat_valid_defeq (hE : EnvWF E) (h : S.String438Sch)
     exact ⟨S.orInrApp p1 q (S.andIntroApp q1 q2 r2 r3), hhc,
       hS12.trans (hdite1.trans (hdite2.trans hbeta))⟩
 
-/-! ### Lemma 4: Single-scalar UTF-8 encoding across all 4 RFC 3629 intervals -/
+/-! ### Single-scalar UTF-8 encoding across all 4 RFC 3629 intervals -/
 
 private theorem arith_mod_add_eq (h : S.String438Sch)
     (hAdd : NatEq S.B.P S.addOp Nat.add)
@@ -882,7 +888,7 @@ theorem utf8IteRhs_defeq (h : S.String438Sch)
         simpa [utf8Bytes, v, h1, h2, h3] using
           hite1_red.trans (hite2_red.trans (hite3_red.trans hval))
 
-/-- Lemma 4(1): `String.utf8EncodeChar (Char.ofNat (litN c.toNat)) ≡ litU8List (utf8Bytes c)`. -/
+/-- Single-scalar reduction: `String.utf8EncodeChar (Char.ofNat (litN c.toNat)) ≡ litU8List (utf8Bytes c)`. -/
 theorem utf8EncodeChar_defeq (hE : EnvWF E) (h : S.String438Sch)
     (hBle : BoolEq S.B.P S.Bl S.bleOp (fun a b => decide (a ≤ b)))
     (hAdd : NatEq S.B.P S.addOp Nat.add)
@@ -950,7 +956,7 @@ theorem flatMap_litL_defeq (hE : EnvWF E) (h : S.String438Sch)
     have happ := S.append_litU8List_defeq h (utf8Bytes c) (tl.flatMap utf8Bytes)
     exact hstep.trans (hcongr.trans happ)
 
-/-! ### Theorem 5: `GenericProjOK`/`TelescopeProjOK`, `String.0`, `String.1`, and eta -/
+/-! ### `GenericProjOK`/`TelescopeProjOK`, `String.0`, `String.1`, and eta -/
 
 /-- `GenericProjOK` for `String.0` at sort level `1` (`Type 0`). -/
 theorem string438_proj0_genericProjOK (hE : EnvWF E) {ℓ : Nat} :
@@ -1011,7 +1017,7 @@ theorem string438_proj1_telescopeProjOK (hE : EnvWF E) {ℓ : Nat}
     rw [hidx0]
     exact S.string438_proj0_genericProjOK hE (ℓ := ℓ)
 
-/-- Theorem 5(4): `String.0 (litS s) ≡ litB s.toUTF8.data.toList : ByteArray`. -/
+/-- Field-0 projection on `litS s`: `String.0 (litS s) ≡ litB s.toUTF8.data.toList : ByteArray`. -/
 theorem string438_proj0_defeq (hE : EnvWF E) (h : S.String438Sch)
     (hBle : BoolEq S.B.P S.Bl S.bleOp (fun a b => decide (a ≤ b)))
     (hAdd : NatEq S.B.P S.addOp Nat.add)
@@ -1099,7 +1105,7 @@ private theorem string_motive1_inst (maj : Expr ζ 0 0) :
       apply Fin.ext; have := i.isLt; dsimp [f1] at this ⊢; have := S.hparams; omega
     subst hi0; exact absurd hi hm
 
-/-- Theorem 5(5): `String.1 (litS s)` has type `pField[litB s.toUTF8.data.toList / #0]` and converts
+/-- Field-1 proof irrelevance: `String.1 (litS s)` has type `pField[litB s.toUTF8.data.toList / #0]` and converts
 with any proof `hProof` of that proposition by proof irrelevance. -/
 theorem string438_proj1_proofIrrel (hE : EnvWF E) (h : S.String438Sch)
     (hBle : BoolEq S.B.P S.Bl S.bleOp (fun a b => decide (a ≤ b)))
@@ -1226,7 +1232,7 @@ theorem strMkApp_congr {b₁ b₂ h₁ h₂ : Expr ζ 0 0}
     (S.hstruct.no_recursive S.s_str S.c_str).elim ht
   simpa [strMkApp, strTy, hti, fds₁, fds₂] using hcongr
 
-/-- Theorem 5(6): structure eta `litS s ≡ String.ofByteArray (litB s.toUTF8.data.toList) (String.1 (litS s)) : String`. -/
+/-- Structure eta: `litS s ≡ String.ofByteArray (litB s.toUTF8.data.toList) (String.1 (litS s)) : String`. -/
 theorem string438_eta_defeq (hE : EnvWF E) (h : S.String438Sch)
     (hBle : BoolEq S.B.P S.Bl S.bleOp (fun a b => decide (a ≤ b)))
     (hAdd : NatEq S.B.P S.addOp Nat.add)
@@ -1276,7 +1282,7 @@ theorem string438_eta_defeq (hE : EnvWF E) (h : S.String438Sch)
   rw [hreb_eq] at heta
   exact heta.trans (S.strMkApp_congr hf0_eq hf1_eq)
 
-/-- Corollary of Theorem 5(5)–(6): `litS s` converts with `String.ofByteArray b hProof` for any
+/-- Constructor-comparison eta: `litS s` converts with `String.ofByteArray b hProof` for any
 `b ≡ litB s.toUTF8.data.toList : ByteArray` and any well-typed proof `hProof : pField.inst b`. -/
 theorem string438_eta_ctor_defeq (hE : EnvWF E) (h : S.String438Sch)
     (hBle : BoolEq S.B.P S.Bl S.bleOp (fun a b => decide (a ≤ b)))
@@ -1300,4 +1306,3 @@ theorem string438_eta_ctor_defeq (hE : EnvWF E) (h : S.String438Sch)
 end String438PkgSem
 
 end Model.Native
-
