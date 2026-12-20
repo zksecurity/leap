@@ -10,12 +10,13 @@ public import Metalean.Typing.Structure
 Formalizes the semantic core for Lean 4.38 `ByteArray` literals and native operations:
 - Pure RFC 3629 byte encoder `utf8Bytes : Char → List UInt8` and its exact bridge to `String.toUTF8`
   via `String.utf8Encode_toList` (preserving byte length and embedded NULs).
-- `ByteArrayPkgSem`: semantic 12-name `ByteArray` package carrying exact `Sort 1` sorts,
-  `PUnit.block`, installed inductive/constructor coordinates, and stored `Inductive.IsStructure`.
-- `litU8List` and `litB`, their structural stability (Lemma 1), typing, `GenericProjOK`,
-  `TelescopeProjOK`, field-0 projection iota, and structure eta (Lemma 2).
-- Verified closed schemas and soundness theorems for `ByteArray.size` (Theorem 6) and
-  `ByteArray.getAsNat!` for arbitrary `i : Nat`, including out-of-range and `i ≥ 2^64` (Theorem 7).
+- `ByteArrayPkgSem`: E-indexed typed ingredients for `ByteArray` carrying Peano `Nat` heads,
+  closed `UInt8`/`List.{0} UInt8`/`Array.{0} UInt8` heads and typings, `PUnit.block`, installed
+  inductive/constructor coordinates at `Sort 1`, and stored `Inductive.IsStructure`.
+- `litU8List` and `litB`, their structural stability, typing, `GenericProjOK`, `TelescopeProjOK`,
+  field-0 projection iota, and structure eta.
+- Verified closed schemas and soundness theorems for `ByteArray.size` and `ByteArray.getAsNat!`
+  for arbitrary `i : Nat`, including out-of-range indices and `i ≥ 2^64`.
 -/
 
 @[expose] public section
@@ -69,12 +70,13 @@ theorem flatMap_utf8Bytes_length (s : String) :
   rw [Array.length_toList]
   exact String.size_toByteArray
 
-/-! ### Semantic 12-name `ByteArray` package (`ByteArrayPkgSem`) -/
+/-! ### Typed `ByteArray` ingredients (`ByteArrayPkgSem`) -/
 
-/-- Semantic 12-name canonical `ByteArray` package in a well-formed environment `E`.
-Carries the Peano `Nat` heads, closed `UInt8`/`List.{0} UInt8`/`Array.{0} UInt8` heads and typings,
+/-- Environment-indexed typed ingredients for `ByteArray` in a well-formed environment `E`.
+Carries Peano `Nat` heads, closed `UInt8`/`List.{0} UInt8`/`Array.{0} UInt8` heads and typings,
 `PUnit.block`, installed `ByteArray` / `ByteArray.mk` inductive coordinates at `Sort 1`, field 0
-at `Array.{0} UInt8 : Sort 1`, and the stored `Inductive.IsStructure` witness. -/
+at `Array.{0} UInt8 : Sort 1`, and the stored `Inductive.IsStructure` witness.
+Name readings and installed role/decor bridges are established separately at the refinement layer. -/
 structure ByteArrayPkgSem {ζ : Sigs} (E : Env ζ) where
   P : Peano E
   u8 : Expr ζ 0 0
@@ -177,7 +179,7 @@ def litU8List : List UInt8 → Expr ζ 0 0
 def litB (bs : List UInt8) : Expr ζ 0 0 :=
   B.baMkApp (.app B.arrMkU8 (B.litU8List bs))
 
-/-! ### Lemma 1: Structural stability of `litU8List` and `litB` -/
+/-! ### Structural stability of `litU8List` and `litB` -/
 
 theorem litU8List_wkClosed_subst {ℓ n m : Nat} (bs : List UInt8) (σ : Subst ζ ℓ n m) :
     ((B.litU8List bs).instL Fin.elim0).wkClosed.subst σ =
@@ -267,7 +269,7 @@ theorem succ_congr {a b : Expr ζ 0 0}
     E[(.nil : Ctx ζ 0 0 0)] ⊢ .app B.P.succ a ≡ .app B.P.succ b : B.P.nat :=
   app_arrow_congr B.natTy B.natTy B.succTy hab
 
-/-! ### Lemma 2: `ByteArray` literal typing, `GenericProjOK`, `TelescopeProjOK`, projection 0, eta -/
+/-! ### `ByteArray` literal typing, `GenericProjOK`, `TelescopeProjOK`, projection 0, and eta -/
 
 theorem litU8List_typed (bs : List UInt8) :
     E[(.nil : Ctx ζ 0 0 0)] ⊢ B.litU8List bs : B.listU8 := by
@@ -380,7 +382,7 @@ theorem byteArray_motive0_inst (maj : Expr ζ 0 0) :
   congr 1
   funext i; exact Fin.elim0 (i.cast (by simp [f0, B.hparams]))
 
-/-- Lemma 2(3): `ByteArray.0 (litB bs) ≡ Array.mk.{0} UInt8 (litU8List bs) : Array.{0} UInt8`. -/
+/-- Field-0 iota reduction: `ByteArray.0 (litB bs) ≡ Array.mk.{0} UInt8 (litU8List bs) : Array.{0} UInt8`. -/
 theorem byteArray_proj0_defeq (hE : EnvWF E) (bs : List UInt8) :
     E[(.nil : Ctx ζ 0 0 0)] ⊢ B.proj0 (B.litB bs) ≡ .app B.arrMkU8 (B.litU8List bs) : B.arrU8 := by
   have hgp := B.byteArray_genericProjOK hE (ℓ := 0)
@@ -390,7 +392,7 @@ theorem byteArray_proj0_defeq (hE : EnvWF E) (bs : List UInt8) :
   rw [B.byteArray_motive0_inst] at hiota
   exact hiota
 
-/-- Lemma 2(4): structure eta `litB bs ≡ ByteArray.mk (ByteArray.0 (litB bs)) : ByteArray`. -/
+/-- Structure eta on `litB bs`: `litB bs ≡ ByteArray.mk (ByteArray.0 (litB bs)) : ByteArray`. -/
 theorem byteArray_eta_defeq (hE : EnvWF E) (bs : List UInt8) :
     E[(.nil : Ctx ζ 0 0 0)] ⊢ B.litB bs ≡ B.baMkApp (B.proj0 (B.litB bs)) : B.baTy :=
   B.baMkApp_congr hE (B.byteArray_proj0_defeq hE bs).symm
@@ -420,9 +422,9 @@ theorem byteArray_etaStruct (hE : EnvWF E) {maj : Expr ζ 0 0}
   rw [hreb_eq] at heta
   exact heta.trans hcongr
 
-/-! ### Theorem 6: Verified native `ByteArray.size` (exact arity 1) -/
+/-! ### Verified native `ByteArray.size` (exact arity 1) -/
 
-/-- Closed schemas (B1)–(B2) for `ByteArray.size`, parameterized by `S`. -/
+/-- Closed nil/cons schemas for `ByteArray.size`, parameterized by `S`. -/
 structure ByteArraySizeSchS (S : SchemaPred ζ) (f : Expr ζ 0 0) : Prop where
   nil : S tele0 B.P.N (.app (w f) (B.baOfList (w B.nilU8))) B.P.Z
   cons : S (tele2 B.U8 B.U8L) B.P.N
@@ -442,7 +444,7 @@ theorem ByteArraySizeSchC.toInst (hE : EnvWF E) {f : Expr ζ 0 0}
     (h : B.ByteArraySizeSchC f) : B.ByteArraySizeSch f :=
   ByteArraySizeSchS.map B (inst_of_closed hE) h
 
-/-- Theorem 6: `f (litB bs) ≡ litN bs.length : Nat` for every byte list `bs`. -/
+/-- Soundness of native `ByteArray.size`: `f (litB bs) ≡ litN bs.length : Nat` for every byte list `bs`. -/
 theorem byteArray_size_eq {f : Expr ζ 0 0} (h : B.ByteArraySizeSch f) :
     ∀ bs : List UInt8, E[(.nil : Ctx ζ 0 0 0)] ⊢ .app f (B.litB bs) ≡ B.P.lit bs.length : B.P.nat
   | [] => by
@@ -455,9 +457,9 @@ theorem byteArray_size_eq {f : Expr ζ 0 0} (h : B.ByteArraySizeSch f) :
     have ih := byteArray_size_eq h tl
     exact hstep.trans (B.succ_congr ih)
 
-/-! ### Theorem 7: Verified native `ByteArray.getAsNat!` (exact arity 2) -/
+/-! ### Verified native `ByteArray.getAsNat!` (exact arity 2) -/
 
-/-- Closed schemas (G1)–(G3) for `ByteArray.getAsNat!`, parameterized by `S`. -/
+/-- Closed nil/consSucc/consZero schemas for `ByteArray.getAsNat!`, parameterized by `S`. -/
 structure ByteArrayGetSchS (S : SchemaPred ζ) (g modOp : Expr ζ 0 0) : Prop where
   nil : S (tele1 B.P.N) B.P.N
     (ap₂ (w g) (B.baOfList (w B.nilU8)) (v 0))
@@ -484,7 +486,8 @@ theorem ByteArrayGetSchC.toInst (hE : EnvWF E) {g modOp : Expr ζ 0 0}
     (h : B.ByteArrayGetSchC g modOp) : B.ByteArrayGetSch g modOp :=
   ByteArrayGetSchS.map B (inst_of_closed hE) h
 
-/-- Theorem 7: `g (litB bs) (litN i) ≡ litN (if i < bs.length then bs[i].toNat else 0) : Nat`
+/-- Soundness of native `ByteArray.getAsNat!`:
+`g (litB bs) (litN i) ≡ litN (if i < bs.length then bs[i].toNat else 0) : Nat`
 for every byte list `bs` and every natural index `i : Nat` (including out-of-range and `i ≥ 2^64`). -/
 theorem byteArray_getAsNat_eq {g modOp : Expr ζ 0 0}
     (h : B.ByteArrayGetSch g modOp)
