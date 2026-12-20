@@ -72,6 +72,39 @@ theorem fix_common {rows Δ} {self out : native.Verifier} {c : native.Closure} {
   vstartP Twin.Body.Kernel.native.Verifier.fix_common.eq_body
   vrunP
 
+/-- Only the proof in the unary definition takes the second operand. -/
+def bitwiseProofTakesM : limits.BitwiseProof → Bool
+  | .UnaryProof => true
+  | .RecLemma => false
+
+def bitwiseProofName (takesM : Bool) : Str :=
+  if takesM then toStr "Nat.bitwise._unary._proof_1" else toStr "Nat.bitwise_rec_lemma"
+
+/-- The lookup uses the shape read after `fix_common` and returns that shape with the handle.
+A missing lemma leaves the verifier unchanged and declines this operation. -/
+theorem bitwiseProofGet (v : native.Verifier) (c : native.Closure) (unary : U32)
+    {s : Sum (native.Verifier × U32 × limits.BitwiseProof × U32) (Option Unit × native.Verifier)}
+    (lookup : (match v.en.config.rules.bitwise_proof with
+      | .UnaryProof => do
+        let p ← native.Closure.get c (toStr "Nat.bitwise._unary._proof_1")
+        match p with
+        | some id => Result.ok (Sum.inl (v, unary, limits.BitwiseProof.UnaryProof, id))
+        | none => Result.ok (Sum.inr (none, v))
+      | .RecLemma => do
+        let p ← native.Closure.get c (toStr "Nat.bitwise_rec_lemma")
+        match p with
+        | some id => Result.ok (Sum.inl (v, unary, limits.BitwiseProof.RecLemma, id))
+        | none => Result.ok (Sum.inr (none, v))) = Result.ok s) :
+    s = .inr (none, v) ∨
+    (∃ id, native.Closure.get c (bitwiseProofName (bitwiseProofTakesM v.en.config.rules.bitwise_proof)) =
+        Result.ok (some id) ∧ s = .inl (v, unary, v.en.config.rules.bitwise_proof, id)) := by
+  cases hs : v.en.config.rules.bitwise_proof <;> rw [hs] at lookup
+  all_goals
+    obtain ⟨p, hp, hret⟩ := bind_eq_ok lookup
+    cases p with
+    | none => exact .inl (Result.ok_injective hret).symm
+    | some id => exact .inr ⟨id, hp, (Result.ok_injective hret).symm⟩
+
 theorem bitwise {rows Δ} {self out : native.Verifier} {op : Std.U32} {env1 : env.Environment} {c : native.Closure} {values : Array Bool 4#usize} {res : Option Unit} {o : Option InputId} {q rest : Cursor pureSignature}
     (hv : VS rows Δ self) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q := by assumption)
     (call : (Twin.Body.Kernel.native.Verifier.bitwise self op env1 c values).eval (Twin.Body.Kernel.native.Verifier.bitwise self op env1 c values).entry q = Result.ok ((res, out), rest))
@@ -92,11 +125,15 @@ theorem bitwise {rows Δ} {self out : native.Verifier} {op : Std.U32} {env1 : en
     have he0 := h_env1.lift g0
     obtain ⟨o1, _, call⟩ := body_bind_lift_ok call; cases o1 with | none => obtain ⟨h, _⟩ := body_lift_ok call; obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h); exact ⟨g0, fun hc => by cases hc⟩ | some v1 =>
     obtain ⟨o2, _, call⟩ := body_bind_lift_ok call; cases o2 with | none => obtain ⟨h, _⟩ := body_lift_ok call; obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h); exact ⟨g0, fun hc => by cases hc⟩ | some v2 =>
+    obtain ⟨s, pick, call⟩ := body_bind_lift_ok call
+    rcases bitwiseProofGet w0 c v2 pick with rfl | ⟨_, _, rfl⟩
+    · obtain ⟨h, _⟩ := body_lift_ok call
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      exact ⟨g0, fun hc => by cases hc⟩
     obtain ⟨o3, _, call⟩ := body_bind_lift_ok call; cases o3 with | none => obtain ⟨h, _⟩ := body_lift_ok call; obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h); exact ⟨g0, fun hc => by cases hc⟩ | some v3 =>
     obtain ⟨o4, _, call⟩ := body_bind_lift_ok call; cases o4 with | none => obtain ⟨h, _⟩ := body_lift_ok call; obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h); exact ⟨g0, fun hc => by cases hc⟩ | some v4 =>
     obtain ⟨o5, _, call⟩ := body_bind_lift_ok call; cases o5 with | none => obtain ⟨h, _⟩ := body_lift_ok call; obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h); exact ⟨g0, fun hc => by cases hc⟩ | some v5 =>
     obtain ⟨o6, _, call⟩ := body_bind_lift_ok call; cases o6 with | none => obtain ⟨h, _⟩ := body_lift_ok call; obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h); exact ⟨g0, fun hc => by cases hc⟩ | some v6 =>
-    obtain ⟨o7, _, call⟩ := body_bind_lift_ok call; cases o7 with | none => obtain ⟨h, _⟩ := body_lift_ok call; obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h); exact ⟨g0, fun hc => by cases hc⟩ | some v7 =>
     obtain ⟨o8, q8, h8, call⟩ := body_bind_ok call
     obtain ⟨_, cut8⟩ := body_prefix _ _ h8
     have legal8 := allReplies_suffix (cut8 ▸ legal0)
