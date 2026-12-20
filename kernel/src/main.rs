@@ -70,7 +70,8 @@ fn main() {
             std::process::exit(FAILURE)
         });
     let status = worker.join().unwrap_or(FAILURE);
-    // After the check's threads are joined: a host failure is not a verdict, whatever the check made of it.
+    // Once the commit thread is joined, the check's jobs have settled; the checking pool's threads are detached, not
+    // joined. A host failure is not a verdict, whatever the check made of it.
     if ingest::HOST_FAILURE.load(std::sync::atomic::Ordering::SeqCst) {
         eprintln!("the host failed while checking the export, so it has no verdict");
         std::process::exit(FAILURE);

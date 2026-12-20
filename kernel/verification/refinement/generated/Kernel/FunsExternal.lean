@@ -472,7 +472,7 @@ noncomputable def limits.CancelToken.poll (t : limits.CancelToken) : Result (Boo
 
 /-- [leap_kernel::limits::NEVER]
     Source: 'src/limits.rs', lines 85:0-85:50
-    `static NEVER: AtomicBool = AtomicBool::new(false)`: the one static flag, which no one sets. Its host cell is 1;
+    `static NEVER: AtomicBool = AtomicBool::new(false)`: the static cancellation flag, which no one sets. Its host cell is 1;
     cell 0 is the checkpoint counter's (`AtomicU64::new`). -/
 def limits.NEVER : Result (core.sync.atomic.Atomic Bool (core.sync.atomic.private.Align1 Std.U8)) :=
   ok ⟨1, false⟩
@@ -1603,8 +1603,10 @@ def flat.mapped.Mapped.read (m : flat.mapped.Mapped) : Result (Slice Std.U8) := 
 alignment, and an unaligned image is only refused. -/
 axiom flat.mapped.aligned : Slice Std.U8 → Result Bool
 
-/-- [leap_kernel::ingest::note_host_failure]: records a host failure for the command-line checker; the checker's
-    host replies with its unit result (`noteHostFailure`). -/
+/-- [leap_kernel::ingest::note_host_failure]: records a host failure for the command-line checker in `HOST_FAILURE`, a
+    dedicated flag; the host replies with its unit result (`noteHostFailure`). That the flag is set only here and read
+    only by the command-line checker, after its commit thread is joined, rests on source review: the extraction pins
+    this function's source and lists `HOST_FAILURE` as unused. -/
 axiom ingest.note_host_failure : Result Unit
 
 /-- [leap_kernel::ingest::HOST_FAILURE]: the marker `note_host_failure` sets; no statement root reaches it. -/

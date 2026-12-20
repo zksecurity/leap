@@ -166,6 +166,9 @@ def SiteEffect {p : Nat} (owner : Activation p) (tls : ThreadLocal p) (pos : Nat
       -- The bit read is the atomic read `Label.action` records.
       s.FlagLive (Flag.ofCell arg.1.cell) ∧ t = { s with draws := t.draws } ∧ preds = []
   | ⟨.mappedAligned, _, _, _⟩
+  -- `ingest::note_host_failure` sets `ingest::HOST_FAILURE`, a flag of its own that no modelled cell holds. That it is
+  -- set only there and read only by the command-line checker after its commit thread is joined rests on source review:
+  -- the extraction pins `note_host_failure`'s source and lists `HOST_FAILURE` as unused.
   | ⟨.noteHostFailure, _, _, _⟩
   | ⟨.arcStrongCount _, _, _, _⟩
   | ⟨.arcPtrEqImage, _, _, _⟩ =>

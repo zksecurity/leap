@@ -22,7 +22,7 @@ fn worker_panic_is_not_a_verdict() {
 }
 
 #[cfg(feature = "fault-injection")]
-#[path = "fixtures/mod.rs"]
+#[path = "fixtures/inputs.rs"]
 mod fixtures;
 
 /// Host failures that a test build injects (`fault-injection`): a failed read of the export, a reader thread that cannot

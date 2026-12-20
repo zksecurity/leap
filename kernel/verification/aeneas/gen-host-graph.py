@@ -799,7 +799,8 @@ def emit_instructions(bodies, sites):
         ("removeFile", "std.path.PathBuf", f"core.result.Result Unit {err}", f"p => std.fs.remove_file {pathbuf} p"),
         # The alignment of a caller's image backing (`flat::mapped::aligned`): equal bytes at two addresses can differ.
         ("mappedAligned", "Slice Std.U8", "Bool", "s => flat.mapped.aligned s"),
-        # A thread the checking pool cannot start (`ingest::note_host_failure`): the marker only the checker reads.
+        # A host failure during a check (`ingest::note_host_failure`): it sets `ingest::HOST_FAILURE`, a dedicated flag
+        # only the command-line checker reads, after its commit thread is joined; the reply is unit.
         ("noteHostFailure", "Unit", "Unit", "() => ingest.note_host_failure"),
     ):
         ctors.append("  | " + ctor)
