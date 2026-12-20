@@ -899,6 +899,16 @@ struct LaneProcess {
     trace_len: Option<u64>,
 }
 
+/// Allow one fewer new source lane per large working set. Ordinary lanes add tens of MiB
+/// beyond the zygote's resident pages. A lane adding 128 MiB can carry another lane's
+/// worth of private data. Leave at least three quarters of the slots and all narrow
+/// builds available, independently of the memory limit and other builds' fair shares.
+fn source_limit(cap: usize, fair: usize, parent: u64, residents: impl Iterator<Item = u64>) -> usize {
+    let reserve = (cap / 4).min(cap.saturating_sub(4));
+    let large = residents.filter(|&rss| rss.saturating_sub(parent) >= 128 << 20).take(reserve).count();
+    fair.min(cap - large)
+}
+
 /// Whether this process is a lane forked by [`fork_lanes`].
 pub(crate) fn in_lane() -> bool { IN_LANE.load(std::sync::atomic::Ordering::Relaxed) }
 
@@ -1169,6 +1179,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 pool_avail,
             );
             let fair_source_cap = MachineLanePool::fair_share(effective_slots, active_builds).min(admission.max_source_lanes);
+            let mut source_limit_batch = None;
             while let Some(&i) = idle.first() {
                 let now = std::time::Instant::now();
                 let running_forks: Vec<(std::time::Instant, bool)> = running.values().map(|p| (p.forked_at, p.is_olean)).collect();
@@ -1199,8 +1210,19 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 let heavy_full = running.len() >= 2 && inflight_bytes >= MAX_INFLIGHT_OLEAN_BYTES;
                 let running_source = running.values().filter(|p| !p.is_olean).count()
                     + leaving.values().filter(|p| !p.is_olean).count();
+                // Sample once per batch, only when we could fill a wide source build.
+                // Newly forked lanes in the batch still share the zygote's pages.
+                let source_cap = if fair_source_cap > 4 && running_source < fair_source_cap && !heavy_full {
+                    *source_limit_batch.get_or_insert_with(|| {
+                        let Some(parent) = super::memory::resident_anon(std::process::id()) else { return fair_source_cap };
+                        let lanes = running.iter()
+                            .filter(|(_, p)| !p.is_olean && p.forked_at < batch_now)
+                            .filter_map(|(&pid, _)| super::memory::resident_anon(pid as u32));
+                        source_limit(admission.max_source_lanes, fair_source_cap, parent, lanes)
+                    })
+                } else { fair_source_cap };
                 let mut acquired_slot: Option<PoolSlot> = None;
-                let source_slot_blocked = if running_source >= fair_source_cap || heavy_full {
+                let source_slot_blocked = if running_source >= source_cap || heavy_full {
                     running_source >= fair_source_cap && active_builds > 1
                 } else if running_source == 0 {
                     // Always allow at least one source lane per build, taking a pool slot if free so peers see it.
@@ -1210,7 +1232,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                     acquired_slot = lane_pool.try_acquire_slot(effective_slots);
                     acquired_slot.is_none()
                 };
-                let source_full = running_source >= fair_source_cap || heavy_full || source_slot_blocked;
+                let source_full = running_source >= source_cap || heavy_full || source_slot_blocked;
                 let claimed = if heavy_full {
                     zygote.claim_olean_within(i, SMALL_OLEAN_BYTES, |k| solo_retry_set.contains(&k))
                 } else if source_full {
@@ -1907,6 +1929,19 @@ mod tests {
         // Cores and module count still cap the lane count.
         assert_eq!(lanes::plan_count(4, 32 * gib, 100), 4);
         assert_eq!(lanes::plan_count(8, 32 * gib, 3), 3);
+    }
+
+    #[test]
+    fn source_pressure_counts_growth_and_preserves_narrow_and_shared_builds() {
+        let mib = 1u64 << 20;
+        let limit = |cap, fair, rss: &[u64]| source_limit(cap, fair, 512 * mib, rss.iter().map(|&r| r * mib));
+        assert_eq!(limit(8, 8, &[]), 8);
+        assert_eq!(limit(8, 8, &[480, 512, 639]), 8);
+        assert_eq!(limit(8, 8, &[640, 639]), 7);
+        assert_eq!(limit(8, 8, &[700, 800, 900]), 6);
+        assert_eq!(limit(8, 5, &[700, 800, 900]), 5);
+        assert_eq!(limit(4, 4, &[700, 800]), 4);
+        assert_eq!(limit(1, 1, &[700]), 1);
     }
 
     #[test]
