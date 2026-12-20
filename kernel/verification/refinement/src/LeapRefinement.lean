@@ -63,6 +63,7 @@ public import LeapRefinement.Reader.ExactNameStr
 public import LeapRefinement.Reader.NameStrQuotes
 public import LeapRefinement.Reader.NameStrNumbers
 public import LeapRefinement.Reader.Document
+public import LeapRefinement.Reader.NameStrDecode
 public import LeapRefinement.Reader.CliqueBounds
 public import LeapRefinement.Reader.SessionCore
 public import LeapRefinement.Reader.SessionDecl
