@@ -137,7 +137,6 @@ Kernel.Funs	abbrev	Kernel.core.iter.adapters.filter.Filter.Insts.CoreIterTraitsI
 Kernel.Funs	abbrev	Kernel.core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator	public
 Kernel.Funs	abbrev	Kernel.core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator	public
 Kernel.Funs	abbrev	Kernel.core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair	public
-Kernel.Funs	abbrev	Kernel.core.mem.drop.Insts.CoreOpsFunctionFnOnceTupleTTuple	public
 Kernel.Funs	abbrev	Kernel.core.num.Usize.checked_next_power_of_two.Insts.CoreOpsFunctionFnOnceTupleUsizeOptionUsize	public
 Kernel.Funs	abbrev	Kernel.core.num.error.TryFromIntError.Insts.CoreFmtDebug	public
 Kernel.Funs	abbrev	Kernel.core.num.niche_types.NonZeroUsizeInner.Insts.CoreCloneClone	public
@@ -4234,6 +4233,7 @@ Kernel.FunsExternal	axiom	core.str.error.Utf8Error.Insts.CoreFmtDebug.fmt	public
 Kernel.FunsExternal	axiom	core.sync.atomic.AtomicU64Align8U64.fetch_update	public
 Kernel.FunsExternal	axiom	flat.invalidDataError	public
 Kernel.FunsExternal	axiom	flat.mapped.aligned	public
+Kernel.FunsExternal	axiom	ingest.note_host_failure	public
 Kernel.FunsExternal	axiom	parse.artifact.io.blake3Digest	public
 Kernel.FunsExternal	axiom	snapshot.thaw.otherError	public
 Kernel.FunsExternal	axiom	std.fs.File.Insts.CoreIoSeekSeek.seek	public
@@ -4270,7 +4270,6 @@ Kernel.FunsExternal	def	core.cmp.Reverse.Insts.CoreCmpPartialOrdReverse.gt	publi
 Kernel.FunsExternal	def	core.cmp.Reverse.Insts.CoreCmpPartialOrdReverse.le	public
 Kernel.FunsExternal	def	core.cmp.Reverse.Insts.CoreCmpPartialOrdReverse.lt	public
 Kernel.FunsExternal	def	core.cmp.Reverse.Insts.CoreCmpPartialOrdReverse.partial_cmp	public
-Kernel.FunsExternal	def	core.mem.drop.Insts.CoreOpsFunctionFnOnceTupleTTuple.call_once	public
 Kernel.FunsExternal	def	core.mem.size_of_val	public
 Kernel.FunsExternal	def	core.mem.size_of_val.source	public
 Kernel.FunsExternal	def	core.result.Result.unwrap_err	public
@@ -9423,6 +9422,7 @@ LeapRefinement.Host.Instructions	constructor	Leap.Host.Generated.Site.mutexIntoI
 LeapRefinement.Host.Instructions	constructor	Leap.Host.Generated.Site.mutexLock	public
 LeapRefinement.Host.Instructions	constructor	Leap.Host.Generated.Site.mutexNew	public
 LeapRefinement.Host.Instructions	constructor	Leap.Host.Generated.Site.mutexUnlock	public
+LeapRefinement.Host.Instructions	constructor	Leap.Host.Generated.Site.noteHostFailure	public
 LeapRefinement.Host.Instructions	constructor	Leap.Host.Generated.Site.onceLockGetMut	public
 LeapRefinement.Host.Instructions	constructor	Leap.Host.Generated.Site.onceLockGetMutBack	public
 LeapRefinement.Host.Instructions	constructor	Leap.Host.Generated.Site.onceLockGetOrInit	public
