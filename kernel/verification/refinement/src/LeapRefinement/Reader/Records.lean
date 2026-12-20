@@ -13,12 +13,13 @@ Record-local refinement proofs for the extracted NDJSON record decoder
 
 ## Separation of Guarantees
 
-- `ObjectMembersWF` and `NonObjectWF` package the per-value structural document
-  invariants that `Kernel.json.Document.parse` establishes when scanning an
-  NDJSON line into `Document.items` and `Document.links`.
-- `ValueScannedString` packages the scanned-string invariant for a `json.Value`,
-  and `ValueNaturalDigits` packages the non-empty ASCII-digit slice invariant
-  established by `json::number` for non-negative integer tokens.
+- `ObjectMembersWF` and `NonObjectWF` package the assumed per-value structural
+  document invariants for values in `Document.items` and `Document.links`.
+- `ValueScannedString` packages the assumed scanned-string invariant for a
+  `json.Value`, and `ValueNaturalDigits` packages the assumed non-empty
+  ASCII-digit slice premise for natural-number tokens; establishing these
+  invariants from `Kernel.json.Document.parse` and `Kernel.json.number` is
+  outside this module.
 - Everything proved here is proved directly against the extracted `Kernel.Funs`
   bodies without opaque assumptions on `fast_line_other`, `fast_lines_block`, or
   `ingest.blocks`.
@@ -1819,9 +1820,10 @@ theorem parse_input_record_rejects_unhandled_other_no_clique (w64 : System.Platf
 single-key unhandled `Other` object, for arbitrary `self` (including `self.root = true`,
 `self.clique = none`, and `self.clique = some _`): whenever `record` returns `.ok (r, self')`,
 `r = .Err _` and `self' = self`. Concrete return existence is proved separately for
-`self.clique = none` (`parse_input_record_rejects_unhandled_other_no_clique`) and for
-`self.root = true`; with `self.root = false` and an open clique (`self.clique = some _`), the
-extracted body indexes `clique.all[clique.defs.len()]` and `env.names()[next]` and formats the
+`self.clique = none` (`parse_input_record_rejects_unhandled_other_no_clique`); when
+`self.root = true`, `record` returns the `ensure_reads` error before reaching the clique
+branch. With `self.root = false` and an open clique (`self.clique = some _`), the extracted
+body indexes `clique.all[clique.defs.len()]` and `env.names()[next]` and formats the
 diagnostic via `alloc.fmt.format`, so this theorem states partial correctness on `.ok` returns
 rather than total return existence. -/
 theorem parse_input_record_rejects_unhandled_other (w64 : System.Platform.numBits = 64)
@@ -1941,9 +1943,9 @@ theorem parse_metadata_rejects_non_meta_other (w64 : System.Platform.numBits = 6
 /-! ## Section 3: Record-Level Controls (Given Parse Success and Document Invariants)
 
 Each control below assumes `Kernel.json.Document.parse` succeeded with the stated
-`ObjectMembersWF` / `NonObjectWF` witness; raw-line scanning and line-number guards are proved
-at the document-parser and framing layers rather than here. Where an error branch calls
-`alloc.fmt.format` (or indexes an open clique in `parse.Input.record`), the conjunct states
+`ObjectMembersWF` / `NonObjectWF` witness; raw-line scanning and line-number guards are outside
+these statements (obligations of the document-parser and framing layers). Where an error branch
+calls `alloc.fmt.format` (or indexes an open clique in `parse.Input.record`), the conjunct states
 normal-return rejection (`∀ r, ... = .ok r → ∃ err, r = .Err err`); concrete `.ok (.Err _, _)`
 existence is stated wherever the path does not invoke `alloc.fmt.format` (including
 `parse.Input.record` at `self.clique = none`). -/
