@@ -452,16 +452,21 @@ fn ordered_entries_share_only_closed_empty_fields_and_preserve_reader_updates() 
     assert_eq!(local.borrow().ref_count(), 1);
 }
 
+fn local_constants(exts: &Exts, epoch: usize) -> Obj {
+    let imported = imported_consts_handle(exts, Persistent::empty_array().get());
+    constants_object_with_extra(exts, epoch, &exts.added_at, imported, None)
+}
+
 #[test]
 fn forwarding_an_installation_keeps_the_inner_snapshot_and_reuse_gets_a_new_binding() {
     let mut exts = Exts::default();
     let name = Name(42);
-    let root = State::from(constants_object(&exts, 0, &exts.added_at));
+    let root = State::from(local_constants(&exts, 0));
     let inner_epoch = exts.enter_constants_epoch(Name(2), 0, &[(name, None)]);
-    let inner = State::from(constants_object(&exts, inner_epoch, &exts.added_at));
+    let inner = State::from(local_constants(&exts, inner_epoch));
     let inner_binding = exts.added_at[&name.0].clone();
     let outer_epoch = exts.enter_constants_epoch(Name(2), 0, &[(name, None)]);
-    let outer = State::from(constants_object(&exts, outer_epoch, &exts.added_at));
+    let outer = State::from(local_constants(&exts, outer_epoch));
     let outer_binding = exts.added_at.remove(name.0).unwrap();
     assert!(std::rc::Rc::ptr_eq(&inner_binding.retired, &outer_binding.retired));
     let reused = exts.enter_constants_epoch(Name(2), 0, &[(name, None)]);
@@ -481,13 +486,13 @@ fn an_earlier_modules_branch_binding_is_not_hidden_from_the_next_module() {
     let main = exts.enter_constants_epoch(earlier, 0, &[]);
     let branch = exts.enter_constants_epoch(earlier, 0, &[(name, Some(7))]);
     let end = exts.enter_constants_epoch(earlier, main, &[]);
-    assert!(exts.hidden_at(constants_object(&exts, end, &exts.added_at).borrow(), name));
+    assert!(exts.hidden_at(local_constants(&exts, end).borrow(), name));
     assert!(exts.hidden_from(end).get(&name).is_some());
     exts.epochs.begin_module();
     let start = exts.enter_constants_epoch(next, end, &[]);
     let fork = exts.enter_constants_epoch(next, end, &[]);
     for epoch in [start, fork] {
-        assert!(!exts.hidden_at(constants_object(&exts, epoch, &exts.added_at).borrow(), name));
+        assert!(!exts.hidden_at(local_constants(&exts, epoch).borrow(), name));
         assert!(exts.hidden_from(epoch).get(&name).is_none());
     }
     assert!(!exts.sees_epoch(fork, start) && exts.sees_epoch(fork, branch));
@@ -498,13 +503,13 @@ fn discarding_realization_aliases_preserves_live_installations() {
     let mut exts = Exts::default();
     let module = Name(2);
     let (native, earlier, speculative) = (Name(10), Name(11), Name(12));
-    let root = State::from(constants_object(&exts, 0, &exts.added_at));
+    let root = State::from(local_constants(&exts, 0));
     let restored = root.ref_handle().external::<Constants>().unwrap().get();
     let prior = exts.enter_constants_epoch(module, 0, &[(earlier, None)]);
     let fork = exts.enter_constants_epoch_with_ownership(
         module, 0, [(native, false, None), (earlier, false, None), (speculative, true, None)],
     );
-    let branch = State::from(constants_object(&exts, fork, &exts.added_at));
+    let branch = State::from(local_constants(&exts, fork));
     assert!(!exts.hidden_at(branch.ref_handle(), native));
     assert!(exts.hidden_at(root.ref_handle(), native));
     assert!(exts.retract_binding(native.0, prior, restored).is_none());
@@ -532,7 +537,7 @@ fn retracting_unseen_bindings_matches_a_full_scan() {
     let module = Name(2);
     let mut exts = Exts::default();
     // The constants of the environment at each epoch, by epoch.
-    let mut envs = vec![State::from(constants_object(&exts, 0, &exts.added_at))];
+    let mut envs = vec![State::from(local_constants(&exts, 0))];
     for _ in 0..4000 {
         let last = exts.newest_epoch();
         let recent = |below: &mut dyn FnMut(usize) -> usize| match below(4) {
@@ -559,7 +564,7 @@ fn retracting_unseen_bindings_matches_a_full_scan() {
             let names: Vec<Name> = (0..1 + below(3)).map(|_| Name(10 + below(300) as u32)).collect();
             let names: Vec<(Name, Option<u32>)> = names.into_iter().map(|n| (n, None)).collect();
             let epoch = exts.enter_constants_epoch(module, parent, &names);
-            envs.push(State::from(constants_object(&exts, epoch, &exts.added_at)));
+            envs.push(State::from(local_constants(&exts, epoch)));
         }
     }
 }
@@ -722,6 +727,52 @@ fn scope_catch_up_keeps_delimiter_changes_in_enclosing_scopes() {
 }
 
 #[test]
+fn import_chains_index_only_nonconsecutive_edges() {
+    let mut layers = ImportLayers::default();
+    let mut parent = 0;
+    for i in 0..4096 {
+        let next = layers.extend(parent, ImportSource::Image(i, false));
+        assert_eq!(next, i + 1);
+        assert_eq!(layers.node(next).parent(), parent);
+        parent = next;
+    }
+    assert!(layers.planned.branches.is_empty());
+    layers.freeze();
+    for i in 0..4096 {
+        let private = ImportSource::Image(i, true);
+        let project = ImportSource::Entries(ModuleId(i as u32), true);
+        let branch = layers.extend(i, private);
+        let entries = layers.extend(i, project);
+        assert_eq!(layers.extend(i, ImportSource::Image(i, false)), i + 1);
+        assert_ne!(branch, entries);
+        assert_eq!(layers.node(branch).source(), private);
+        assert_eq!(layers.node(entries).source(), project);
+        assert!(!layers.is_project(branch));
+        assert!(layers.is_project(entries));
+    }
+    for i in (0..4096).rev() {
+        assert_eq!(layers.extend(i, ImportSource::Image(i, true)), 4097 + 2 * i);
+        assert_eq!(layers.extend(i, ImportSource::Entries(ModuleId(i as u32), true)), 4098 + 2 * i);
+    }
+}
+
+#[test]
+fn lane_import_nodes_follow_the_planned_layers() {
+    let mut lane = ImportEdges::default();
+    let base = 17;
+    let first = ImportNode::new(base, ImportSource::Image(1, true), false);
+    let branch = ImportNode::new(1, ImportSource::Image(1, true), false);
+    let tail = ImportNode::new(base + 2, ImportSource::Image(2, false), false);
+    for _ in 0..2 {
+        assert_eq!(lane.intern(base, first), base + 1);
+        assert_eq!(lane.intern(base, branch), base + 2);
+        assert_eq!(lane.intern(base, tail), base + 3);
+    }
+    assert_eq!(lane.branches.len(), 1);
+    assert_eq!(lane.nodes.len(), 3);
+}
+
+#[test]
 fn frozen_import_layers_keep_the_planned_graph_while_adding_lane_views() {
     let mut layers = ImportLayers::default();
     let dependency = layers.extend(0, ImportSource::Image(1, false));
@@ -733,8 +784,10 @@ fn frozen_import_layers_keep_the_planned_graph_while_adding_lane_views() {
     let project = layers.extend(dependency, ImportSource::Entries(ModuleId(3), false));
     let descendant = layers.extend(project, ImportSource::Image(4, false));
     assert_eq!(layers.extend(project, ImportSource::Image(4, false)), descendant);
-    assert_eq!(*layers.node(project), (dependency, ImportSource::Entries(ModuleId(3), false)));
-    assert_eq!(*layers.node(descendant), (project, ImportSource::Image(4, false)));
+    assert_eq!(layers.node(project).parent(), dependency);
+    assert_eq!(layers.node(project).source(), ImportSource::Entries(ModuleId(3), false));
+    assert_eq!(layers.node(descendant).parent(), project);
+    assert_eq!(layers.node(descendant).source(), ImportSource::Image(4, false));
     assert!(!layers.is_project(inherited));
     assert!(layers.is_project(project));
     assert!(layers.is_project(descendant));
@@ -753,16 +806,16 @@ fn stage_two_order_is_the_trie_fold() {
 #[test]
 fn constants_extra_overlay_is_persistent_and_retires_on_drop() {
     let exts = Exts::default();
-    let base = State::from(constants_object(&exts, 0, &exts.added_at));
+    let base = State::from(local_constants(&exts, 0));
     let v1 = Obj::ctor(0, [], 0);
     let v2 = Obj::ctor(1, [], 0);
     let (a1, a2) = (v1.borrow().addr(), v2.borrow().addr());
     let mut map1 = ExtraConsts::default();
     map1.insert(10, std::rc::Rc::new(ExtraConst(Some(v1), exts.retired_objects.clone())));
-    let c1 = State::from(constants_object_with_extra(&exts, 0, &exts.added_at, Some(map1.clone())));
+    let c1 = State::from(constants_object_with_extra(&exts, 0, &exts.added_at, constants_ref(base.ref_handle()).imported.clone(), Some(map1.clone())));
     let mut map2 = map1;
     map2.insert(20, std::rc::Rc::new(ExtraConst(Some(v2), exts.retired_objects.clone())));
-    let c2 = State::from(constants_object_with_extra(&exts, 0, &exts.added_at, Some(map2)));
+    let c2 = State::from(constants_object_with_extra(&exts, 0, &exts.added_at, constants_ref(base.ref_handle()).imported.clone(), Some(map2)));
     assert_eq!(extra_constant(base.ref_handle(), Name(10)).map(|s| s.ref_handle().addr()), None);
     assert_eq!(extra_constant(c1.ref_handle(), Name(10)).map(|s| s.ref_handle().addr()), Some(a1));
     assert_eq!(extra_constant(c1.ref_handle(), Name(20)).map(|s| s.ref_handle().addr()), None);
@@ -775,4 +828,150 @@ fn constants_extra_overlay_is_persistent_and_retires_on_drop() {
     assert_eq!(exts.retired_objects.borrow().iter().map(|o| o.ref_handle().addr()).collect::<Vec<_>>(), [a2, a1]);
     drop(base);
     drop(exts);
+}
+
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn contains_imported_fast_path_respects_exporting_extra_and_async_realized() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("meta image");
+        let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        let nat_id = elab.m.st().names.of("Nat");
+        let u1 = elab.m.st().lv.succ(crate::level::Level(0));
+        let nat_ty = elab.m.st().sort(u1);
+        elab.m.env.push(crate::env::Const {
+            name: nat_id,
+            lparams: Vec::new(),
+            ty: nat_ty,
+            kind: crate::env::Kind::Axiom,
+            unsafe_: false,
+        });
+        let dir = std::env::temp_dir().join(format!("leap-contains-fast-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("modules.txt"), "ImportedMod\nCurrentMod\n").unwrap();
+        std::fs::write(dir.join("imports.txt"), "\n0pa\n").unwrap();
+        let records = [1u32, 1u32].map(|n| crate::env::ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, n] });
+        std::fs::write(dir.join("modules.bin"), bytemuck::cast_slice(&records)).unwrap();
+        std::fs::write(dir.join("dups.bin"), []).unwrap();
+        std::fs::write(dir.join("visibility.jsonl"), "{\"module\":true}\n{\"module\":true}\n").unwrap();
+        elab.m.modules = Some(crate::modules::Modules::load(&dir, &mut elab.m.st.names, &elab.m.env));
+        elab.m.modules.as_mut().unwrap().reserve_constants(elab.m.env.len());
+        elab.module = elab.m.n("CurrentMod");
+        elab.module_file = true;
+        elab.m.enter_module(elab.module);
+        let local_id = elab.m.st().names.of("ContainsTest.localOnly");
+        elab.m.add_const(crate::env::Const {
+            name: local_id,
+            lparams: Vec::new(),
+            ty: nat_ty,
+            kind: crate::env::Kind::Axiom,
+            unsafe_: false,
+        }, crate::modules::Exported::AsIs);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            let module = rt.elab().module;
+            let env_root = environment(rt, module).unwrap();
+            let env_priv = env_root.ref_handle().to_owned();
+            let mut env_pub = env_priv.borrow().copy_ctor();
+            env_pub.set_scalar_field::<u8>(13, 0, 1);
+
+            let contains_id = super::super::fun(rt, "Lean.Environment.contains");
+            let contains_fn: lean_rt::typed::Fun<(Obj, Obj, u8), u8> = rt.typed_fn(contains_id);
+            let call_contains = |rt: &mut Rt<H<Native>>, env_obj: &Obj, nm: &Obj, skip: u8| -> u8 {
+                rt.call_fn(contains_fn, (env_obj.clone(), nm.clone(), skip)).unwrap()
+            };
+
+            let nat_name = Obj::<lean::Name>::of_str("Nat").erase();
+            let local_name = Obj::<lean::Name>::of_str("ContainsTest.localOnly").erase();
+            let missing_name = Obj::<lean::Name>::of_str("ContainsTest.missing").erase();
+
+            // Populate `found_imported` (non-exporting) and `found_imported_public` (exporting).
+            assert_eq!(call_contains(rt, &env_priv, &nat_name, 1), 1);
+            assert!(rt.host.exts.found_imported.contains(nat_name.borrow()));
+            assert_eq!(call_contains(rt, &env_pub, &nat_name, 1), 1);
+            assert!(rt.host.exts.found_imported_public.contains(nat_name.borrow()));
+            assert_eq!(call_contains(rt, &env_priv, &missing_name, 1), 0);
+
+            // Imported constants stay fast hits even when `async_realized` is non-empty and `skipRealize = true`.
+            rt.elab().async_realized.insert(local_id);
+            assert_eq!(call_contains(rt, &env_priv, &nat_name, 1), 1);
+            assert_eq!(call_contains(rt, &env_pub, &nat_name, 1), 1);
+            // Non-imported constant in `async_realized` (not in `branch_realized`) must return 0 when `skipRealize = true`.
+            assert_eq!(call_contains(rt, &env_priv, &local_name, 1), 0);
+            assert_eq!(call_contains(rt, &env_priv, &local_name, 0), 1);
+
+            // An environment with `extra` erasing `Nat` must bypass `found_imported` / `found_imported_public`.
+            let mut extra = ExtraConsts::default();
+            extra.insert(nat_id.0, std::rc::Rc::new(ExtraConst(None, rt.host.exts.retired_objects.clone())));
+            let imported = imported_projection(super::Env::of(env_priv.borrow()).unwrap());
+            let erased_consts = constants_object_with_extra(&rt.host.exts, 0, &rt.host.exts.added_at, imported, Some(extra));
+            let env_erased_priv = with_env_constants(&mut rt.host.exts, rt.tasks.owner_id(), env_priv.borrow(), erased_consts);
+            let mut env_erased_pub = env_erased_priv.borrow().copy_ctor();
+            env_erased_pub.set_scalar_field::<u8>(13, 0, 1);
+            assert_eq!(call_contains(rt, &env_erased_priv, &nat_name, 1), 0);
+            assert_eq!(call_contains(rt, &env_erased_pub, &nat_name, 1), 0);
+            // Original environments still hit cleanly.
+            assert_eq!(call_contains(rt, &env_priv, &nat_name, 1), 1);
+            assert_eq!(call_contains(rt, &env_pub, &nat_name, 1), 1);
+
+            // Real Lean `asyncConstsMap` (`has_lean_async(env) == true` via `Lean.Environment.addConstAsync`):
+            // imported hits stay fast, Lean-only async constants are found, misses stay false,
+            // repeated lookups against the same environment (hitting `checked_env` with `no_lean_async = false`)
+            // remain exact, and an `extra` overlay erasing `Nat` still returns 0 while keeping async hits.
+            let lean_async_name = Obj::<lean::Name>::of_str("ContainsTest.leanAsyncOnly").erase();
+            let add_async_id = super::super::fun(rt, "Lean.Environment.addConstAsync");
+            let add_async_fn: lean_rt::typed::Fun<(Obj, Obj, u8, Obj, u8, u8, lean_rt::typed::Erased), Obj> =
+                rt.typed_fn(add_async_id);
+            let async_io = rt.call_fn(
+                add_async_fn,
+                (env_priv.clone(), lean_async_name.clone(), 1, some_obj(Obj::scalar(1)), 1, 0, lean_rt::typed::Erased),
+            ).unwrap();
+            assert_eq!(async_io.borrow().obj_tag(), 0, "Lean.Environment.addConstAsync must succeed");
+            let env_async_priv = async_io.borrow().field(0).field(0).to_owned();
+            let mut env_async_pub = env_async_priv.borrow().copy_ctor();
+            env_async_pub.set_scalar_field::<u8>(13, 0, 1);
+            assert!(has_lean_async(super::Env::of(env_async_priv.borrow()).unwrap()),
+                "addConstAsync mainEnv must report has_lean_async == true");
+            assert!(has_lean_async(super::Env::of(env_async_pub.borrow()).unwrap()),
+                "exporting view of addConstAsync mainEnv must report has_lean_async == true");
+
+            for env_async in [&env_async_priv, &env_async_pub] {
+                // Repeat twice on the same environment so the second call uses `checked_env` (`no_lean_async == false`).
+                for _ in 0..2 {
+                    assert_eq!(call_contains(rt, env_async, &nat_name, 1), 1);
+                    assert_eq!(call_contains(rt, env_async, &lean_async_name, 1), 1);
+                    assert_eq!(call_contains(rt, env_async, &missing_name, 1), 0);
+                }
+            }
+
+            // `extra` overlay (from `constants_insert` / `Kernel.Environment.add`) on top of the Lean `asyncConstsMap`
+            // environment: `no_extra == false` and `no_lean_async == false`, so repeated lookups exercise both the
+            // overlay and Lean's `asyncConstsMap` fallback (Lean 4.37 `ConstMap.map₁` is an immutable `ImportedConsts`
+            // radix trie and cannot erase imported constants).
+            let extra_only_id = rt.elab().m.n("ContainsTest.extraOnly");
+            let extra_only_name = Obj::<lean::Name>::of_str("ContainsTest.extraOnly").erase();
+            let nat_ci = constant_info_in::<_, true>(&mut rt.host, nat_id).expect("Nat ConstantInfo").into_obj();
+            let mut extra_async = ExtraConsts::default();
+            extra_async.insert(extra_only_id.0, std::rc::Rc::new(ExtraConst(Some(nat_ci), rt.host.exts.retired_objects.clone())));
+            let imported_async = imported_projection(super::Env::of(env_async_priv.borrow()).unwrap());
+            let extra_async_consts = constants_object_with_extra(&rt.host.exts, 0, &rt.host.exts.added_at, imported_async, Some(extra_async));
+            let env_async_extra_priv = with_env_constants(
+                &mut rt.host.exts, rt.tasks.owner_id(), env_async_priv.borrow(), extra_async_consts,
+            );
+            let mut env_async_extra_pub = env_async_extra_priv.borrow().copy_ctor();
+            env_async_extra_pub.set_scalar_field::<u8>(13, 0, 1);
+            assert!(has_lean_async(super::Env::of(env_async_extra_priv.borrow()).unwrap()));
+            for env_extra in [&env_async_extra_priv, &env_async_extra_pub] {
+                for _ in 0..2 {
+                    assert_eq!(call_contains(rt, env_extra, &nat_name, 1), 1);
+                    assert_eq!(call_contains(rt, env_extra, &extra_only_name, 1), 1);
+                    assert_eq!(call_contains(rt, env_extra, &lean_async_name, 1), 1);
+                    assert_eq!(call_contains(rt, env_extra, &missing_name, 1), 0);
+                }
+            }
+        });
+    }).unwrap().join().unwrap();
 }

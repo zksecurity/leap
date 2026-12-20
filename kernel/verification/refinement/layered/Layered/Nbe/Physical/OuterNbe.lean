@@ -107,14 +107,9 @@ theorem Derives.with_context {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ
   | convStepR _ _ _ ih1 ih2 ih3 => intro c; exact .convStepR (ih1 c) (fun hd => ih2 hd c) (fun hd => ih3 hd c)
   | convWhnfL _ _ _ ih1 ih2 ih3 => intro c; exact .convWhnfL (ih1 c) (fun hd => ih2 hd c) (fun hd => ih3 hd c)
   | convWhnfR _ _ _ ih1 ih2 ih3 => intro c; exact .convWhnfR (ih1 c) (fun hd => ih2 hd c) (fun hd => ih3 hd c)
-  | convLam _ _ _ _ h5 h6 h7 h8 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 =>
+  | convLam _ _ _ _ h5 h6 h7 h8 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
     intro c; exact .convLam (ih1 c) (ih2 c) (fun hd => ih3 hd c) (fun hd => ih4 hd c) h5 h6 h7 h8
-      (ih5 c) (ih6 c) (ih7 c) (fun hd => ih8 hd c) (fun hd => ih9 hd c)
-  | convLamNested _ _ _ _ h5 h6 h7 h8 _ _ h11 h12 _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
-    intro c; exact .convLamNested (ih1 c) (ih2 c) (fun hd => ih3 hd c) (fun hd => ih4 hd c) h5 h6 h7 h8
-      (ih5 c) (ih6 c) h11 h12 (fun hd => ih7 hd c) (fun hd => ih8 hd c)
-  | bodiesTyped _ _ _ _ ih1 ih2 ih3 ih4 =>
-    intro c; exact .bodiesTyped (ih1 c) (ih2 c) (fun hd => ih3 hd c) (fun hd => ih4 hd c)
+      (ih5 c) (ih6 c) (fun hd => ih7 hd c) (fun hd => ih8 hd c)
   | convPi h1 h2 _ _ _ _ h7 h8 h9 h10 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
     intro c; exact .convPi h1 h2 (ih1 c) (ih2 c) (fun hd => ih3 hd c) (fun hd => ih4 hd c) h7 h8 h9 h10
       (ih5 c) (ih6 c) (fun hd => ih7 hd c) (fun hd => ih8 hd c)
@@ -477,7 +472,9 @@ theorem EnginePost.trans_withD {W : World} {G G1 G2 : Ghost} {Δ : Ctx}
     sameSynContext := h2.sameSynContext.trans h1.sameSynContext
     sameD := rfl
     sameNative := h2.sameNative.trans h1.sameNative
-    sameVerdictKnown := h2.sameVerdictKnown.trans h1.sameVerdictKnown }
+    sameVerdictKnown := h2.sameVerdictKnown.trans h1.sameVerdictKnown
+    effect := h1.effect.trans
+      ⟨h2.effect.idle, h2.effect.wasIdle, h2.effect.trial, h2.effect.active, h2.effect.fresh⟩ h1.ext h2.ext h2.ghost }
 
 theorem EnginePost.withD_self {W : World} {G G1 : Ghost} {Δ : Ctx} {en e1 : nbe.Engine}
     (h1 : EnginePost W G Δ en e1 G1) : EnginePost W G Δ en { e1 with d := en.d } G1 := by
@@ -1694,10 +1691,6 @@ theorem check_telescope_sound (W : World)
       rcases hscopeSpec with ⟨rfl, _, _⟩ | rfl
       · exact absurd rfl hne
       · exact hinv.frame.scope
-    have hrootLt : nbe.ROOT.val < U32.max := by
-      have hr0 : nbe.ROOT.val = 0 := by unfold nbe.ROOT; rfl
-      have hm : U32.max = 2 ^ 32 - 1 := by simp [U32.max, U32.numBits]
-      rw [hr0, hm]; omega
     dsimp only at hs
     obtain ⟨i1, hi1, hs⟩ := bind_eq_ok hs
     obtain ⟨og, hog, hs⟩ := bind_eq_ok hs
@@ -1717,9 +1710,8 @@ theorem check_telescope_sound (W : World)
           simp only [↓reduceIte] at hs1'
           obtain ⟨⟨r0, e1⟩, hsl, hs1'⟩ := bind_eq_ok hs1'
           cases Result.ok_injective hs1'
-          have hhas := table_get_has (pack_ne_empty hi1 hrootLt) hog
           obtain ⟨env0, e0, σ0, τ, hk, hrep0, htR, hscT, huT, hInfEv⟩ :=
-            hinv.cache.infer i1 (t, scope) hhas
+            hinv.lookupInfer hog
           obtain ⟨henvEq, heEq⟩ := pack_inj (hk.symm.trans (pack_val hi1))
           subst env0; subst e0
           have hσ0 : σ0 = CEnv.empty := Reads.functional hrep0 hroot
@@ -1777,9 +1769,9 @@ theorem check_telescope_sound (W : World)
             · exact absurd (UScalar.eq_of_val_eq ha) hinv.frame.scopeNeAny
           · have hne : scope ≠ nbe.ANY_SCOPE := fun hc => ha (by rw [hc]; rfl)
             rw [hscVal hne]; exact hinfE2
-        have hp3 := hp2.inv.setInfer ht' (pack_val hi3)
-          (hroot.mono (hp1.ext.trans hp2.ext)) hsR (fun _ _ => .sort)
-          (by rw [hGs]; exact fun _ _ => trivial) hInfEv
+        have hp3 := hp2.inv.insertInfer ht' ⟨nbe.ROOT, ty, CEnv.empty, .sort U, pack_val hi3,
+          hroot.mono (hp1.ext.trans hp2.ext), hsR, (fun _ _ => .sort),
+          (by rw [hGs]; exact fun _ _ => trivial), hInfEv⟩
         refine ⟨G2, hp1.trans (hp2.trans hp3), fun l' hl' => ?_, fun _ hf => by cases hf⟩
         cases hl'
         refine ⟨.sort U, U, (hp2.ext.trans hp3.ext).lvl hlR, ?_, fun _ _ _ => .whnfRefl⟩

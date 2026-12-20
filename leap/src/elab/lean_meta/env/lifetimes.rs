@@ -124,9 +124,15 @@ const WARMED_SOURCE_MAP_EXTENSIONS: &[&str] = &[
 ];
 
 pub(in crate::elab::lean_meta) const WARMED_SCOPED_EXTENSIONS: &[&str] = &[
-    // `Lean.Parser.parserExtension` is excluded in Lean 4.37+: `OLeanEntry.toEntry` is already O(1) lazy
-    // (`mkLazyImportedParser`), and its thunks capture `ImportM.Context.env` (which holds unconverted tasks and
-    // must not be pinned as persistent state across forks).
+    // `Lean.Parser.parserExtension` warms pure, environment-independent `ParserPrefix` summaries
+    // (tokens, kinds, category kinds, category snapshots, and pre-bucketed parser specs — zero thunks
+    // and zero captured `Environment`), which each module materializes with its real `ImportM.Context`.
+    "Lean.Parser.parserExtension",
+    // Summary-scoped extensions (`SimpModuleSummary` / `InstanceModuleSummary`) warm persistent
+    // zygote `SummaryDiscrPrefix`es, `foreign`/`rest` maps, and `scopedEntries` for incremental tail
+    // extension in forked lanes.
+    "Lean.Meta.simpExtension",
+    "Lean.Meta.instanceExtension",
     "Lean.Elab.macroAttribute",
     "Lean.Meta.Grind.grindExt",
     "Lean.Elab.Command.commandElabAttribute",
@@ -151,6 +157,9 @@ pub(in crate::elab::lean_meta) fn scoped_prefixes<C: Core>(rt: &mut Rt<H<C>>, e:
     // Only keyed declarations depend on constant evaluation. Stop before images whose decode
     // failed while initializers were pending.
     const PURE_DATA_SCOPED_EXTENSIONS: &[&str] = &[
+        "Lean.Parser.parserExtension",
+        "Lean.Meta.simpExtension",
+        "Lean.Meta.instanceExtension",
         "Lean.Meta.Grind.grindExt",
     ];
     let mut id_to_image: Vec<Option<usize>> = Vec::new();
@@ -258,13 +267,52 @@ pub(in crate::elab::lean_meta) fn warm_scoped_prefix<C: Core>(rt: &mut Rt<H<C>>,
     };
     let Some(p) = persistent_ext(rt, i)? else { return Ok(()) };
     let Some(descr) = scoped_descr(rt, i)? else { return Ok(()) };
-    if scoped_globals(rt, descr.ref_handle()).is_none() { return Ok(()); }
+    if scoped_globals(rt, descr.ref_handle()).is_none() {
+        if let Some((kind, summary_name, _initial, fns)) = summary_scoped_info(rt, descr.ref_handle())? {
+            let table = image_entry_table(rt, ext_name)?;
+            let summary_table = image_entry_table(rt, &summary_name)?;
+            let mut chain = Vec::new();
+            let mut cur = layer;
+            while cur != 0 {
+                let node = rt.host.exts.imports.node(cur);
+                let (parent, src) = (node.parent(), node.source());
+                if let ImportSource::Image(m, private) = src {
+                    chain.push((m, private));
+                }
+                cur = parent;
+            }
+            chain.reverse();
+            let mut summary_entries: Vec<Option<Ref<'static>>> = Vec::with_capacity(chain.len());
+            let mut ext_entries: Vec<Option<Ref<'static>>> = Vec::with_capacity(chain.len());
+            for (m, private) in chain {
+                let s = summary_table.get(m, private).map(Persistent::get);
+                summary_entries.push(s.and_then(|a| (a.array_size() > 0).then(|| a.array_get(0))));
+                let e = table.get(m, private).map(Persistent::get);
+                ext_entries.push(e.filter(|a| a.array_size() > 0));
+            }
+            import_work(rt, |rt| {
+                super::super::simp::trie::summary::warm_summary_prefix(
+                    rt,
+                    i,
+                    kind,
+                    descr.ref_handle(),
+                    fns,
+                    &summary_entries,
+                    &ext_entries,
+                )
+            })?;
+        }
+        return Ok(());
+    }
     ensure_import_layers(rt);
+    let table = image_entry_table(rt, ext_name)?;
+    if ext_name == "Lean.Parser.parserExtension" {
+        return warm_parser_prefix(rt, i, p.ref_handle(), descr.ref_handle(), layer, &table);
+    }
     let module = rt.elab().module;
     let env = environment(rt, module)?;
     let opts = super::super::options::header(rt)?;
     let ctx = State::from(Obj::ctor(0, [env.into_obj(), opts.erase()], 0));
-    let table = image_entry_table(rt, ext_name)?;
     let before: FxHashSet<usize> = rt.host.exts.scoped_imports.get(&i)
         .map(|im| im.states.keys().copied().collect())
         .unwrap_or_default();
@@ -295,6 +343,109 @@ pub(in crate::elab::lean_meta) fn warm_scoped_prefix<C: Core>(rt: &mut Rt<H<C>>,
     }
     if let Some(imports) = rt.host.exts.scoped_imports.get_mut(&i) {
         imports.published_layer = Some(layer);
+    }
+    Ok(())
+}
+
+/// Fold `Lean.Parser.parserExtension`'s pure, environment-independent prefix summary through `layer`
+/// once in the zygote, marking all its Lean objects persistent and certified pure so forked lanes
+/// materialize their module-specific lazy parser thunks directly from it with zero CoW.
+fn warm_parser_prefix<C: Core>(
+    rt: &mut Rt<H<C>>,
+    i: usize,
+    p: Ref<'_>,
+    descr: Ref<'_>,
+    target: usize,
+    table: &ImageEntryTable,
+) -> R<()> {
+    ensure_scoped_imports(rt, i, p, descr)?;
+    if rt.host.exts.parser_lazy_fns.is_none() {
+        return Ok(());
+    }
+    let key = {
+        let mut chain = Vec::new();
+        let mut layer = target;
+        while layer != 0 && rt.host.exts.cached_entry_key(i, layer).is_none() {
+            chain.push(layer);
+            layer = rt.host.exts.imports.node(layer).parent();
+        }
+        let mut key = if layer == 0 { 0 } else { rt.host.exts.cached_entry_key(i, layer).expect("cached parser prefix key") };
+        let empty = empty_array();
+        for layer in chain.into_iter().rev() {
+            let source = rt.host.exts.imports.node(layer).source();
+            let entries = match source {
+                ImportSource::Image(m, private) => table.get(m, private).map_or(empty, Persistent::get),
+                ImportSource::Entries(..) => unreachable!("zygote warming folds dependency images"),
+            };
+            if !entries.same(empty) && entries.array_size() > 0 {
+                key = rt.host.exts.entry_key(i, key, entries, false);
+            }
+            rt.host.exts.cache_entry_key(i, layer, key);
+            rt.host.exts.plan_project_key(i, layer, key, layer == target);
+        }
+        key
+    };
+    let mut pending = Vec::new();
+    let mut prefix = key;
+    {
+        let imports = &rt.host.exts.scoped_imports[&i];
+        while prefix != 0 && !imports.parser_prefixes.contains_key(&prefix) {
+            pending.push(prefix);
+            prefix = rt.host.exts.entry_source(prefix).0;
+        }
+    }
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let (mut builder, mut pure) = {
+        let (saved_prefix, initial_state, pure_closures) = {
+            let imports = &rt.host.exts.scoped_imports[&i];
+            if let Some(saved) = imports.parser_prefixes.get(&prefix) {
+                (Some(saved.clone()), None, imports.pure_closures)
+            } else {
+                let initial = imports.states[&0].global.ref_handle()
+                    .downcast::<lean::ParserExtensionState>().map_err(Trap)?.to_owned();
+                (None, Some(initial), imports.pure_closures)
+            }
+        };
+        if let Some(saved) = saved_prefix {
+            (super::super::parser_ext::ParserPrefixBuilder::from_prefix(&saved), saved.pure)
+        } else {
+            let initial = initial_state.expect("initial parser state");
+            let p = pure_closures && realize::is_certified(rt, initial.borrow().erase());
+            (super::super::parser_ext::ParserPrefixBuilder::from_initial(initial.borrow()), p)
+        }
+    };
+    let mut added_keys = Vec::new();
+    for next in pending.into_iter().rev() {
+        let (_, entries, depth) = rt.host.exts.entry_source(next);
+        if pure && !entries_certified(rt, entries) {
+            pure = false;
+        }
+        if !builder.push_entries(entries)? {
+            return Ok(());
+        }
+        if next == key || rt.host.exts.scoped_imports[&i].lifetime.checkpoint(next, depth) {
+            let snap = builder.snapshot(pure);
+            let mut roots = Vec::new();
+            snap.for_each_root(|r| {
+                r.lasting();
+                roots.push(State::of(r));
+            });
+            for o in roots {
+                drop(realize::imported_state(rt, o.ref_handle(), Ref::scalar(0))?);
+            }
+            rt.host.exts.scoped_imports.get_mut(&i).expect("scoped imports").parser_prefixes.insert(next, snap);
+            added_keys.push(next);
+        }
+    }
+    if let Some(last) = rt.host.exts.import_plan.last_reader(target) {
+        if let Some(imports) = rt.host.exts.scoped_imports.get_mut(&i) && imports.lifetime.planned {
+            for k in added_keys {
+                let entry = imports.lifetime.last.entry(k).or_default();
+                *entry = (*entry).max(last);
+            }
+        }
     }
     Ok(())
 }
@@ -747,6 +898,7 @@ impl Exts {
         for imports in self.scoped_imports.values_mut() {
             if !imports.lifetime.planned { continue; }
             imports.states.retain(|key, _| *key == 0 || imports.lifetime.last.get(key).is_some_and(|&last| last >= current));
+            imports.parser_prefixes.retain(|key, _| *key == 0 || imports.lifetime.last.get(key).is_some_and(|&last| last >= current));
             imports.finalized.retain(|key, _| imports.lifetime.finalized_last.get(key).is_some_and(|&last| last >= current));
         }
     }
@@ -861,10 +1013,10 @@ mod tests {
         plan.scoped_chain(&mut imports, [ImportSource::Image(0, false), ImportSource::Image(1, false)], 1);
         plan.scoped_chain(&mut imports, [ImportSource::Image(0, false), ImportSource::Image(2, false)], 2);
         plan.scoped_chain(&mut imports, [ImportSource::Image(0, true)], 3);
-        let shared = imports.edges[&(0, ImportSource::Image(0, false))];
-        let first = imports.edges[&(shared, ImportSource::Image(1, false))];
-        let second = imports.edges[&(shared, ImportSource::Image(2, false))];
-        let private = imports.edges[&(0, ImportSource::Image(0, true))];
+        let shared = imports.extend(0, ImportSource::Image(0, false));
+        let first = imports.extend(shared, ImportSource::Image(1, false));
+        let second = imports.extend(shared, ImportSource::Image(2, false));
+        let private = imports.extend(0, ImportSource::Image(0, true));
         assert_eq!((plan.last[&shared], plan.last[&first], plan.last[&second], plan.last[&private]), (2, 1, 2, 3));
         assert_eq!(plan.occurrences[&(0, false)], [(1, 0), (2, 0)]);
         assert_eq!(plan.occurrences[&(1, false)], [(1, 1)]);

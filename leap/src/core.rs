@@ -199,6 +199,10 @@ pub trait Core: 'static {
     fn repoint_const(&mut self, n: Name, kept: Option<u32>) -> Result<bool, String>;
     /// Take up `c`, realized by the current module, as an identical constant another module added (`Meta::adopt_const`).
     fn adopt_const(&mut self, c: &Const, export: crate::modules::Exported) -> bool;
+    /// Update the current module's export view for an already-loaded constant `n` without re-checking its type.
+    fn set_const_export(&mut self, n: Name, export: crate::modules::Exported) -> bool;
+    /// Exact lossless type recorded when the current lossless module adopted a lossy owner's constant `n`.
+    fn current_adopted_exact_ty(&self, n: Name) -> Option<Expr>;
     /// The declarations of `n`'s well-founded recursion clique, when an import defined `n` by it (Lean's
     /// `WF.eqnInfoExt`).
     fn wf_decl_names(&self, n: Name) -> Option<&[Name]>;
@@ -473,6 +477,13 @@ pub trait Core: 'static {
     fn num_lmvars(&self) -> usize;
     /// Revision of assignment presence, including delayed assignments and saved-state restores.
     fn assignment_revision(&self) -> u64;
+    fn delayed_wb_epoch(&self) -> u64;
+    fn has_delayed_writebacks(&self) -> bool;
+    fn is_delayed_written_back(&self, mid: u32) -> bool;
+    /// Unique identifier for the current trail state (invariant under path compression).
+    fn state_id(&self) -> u64;
+    /// Monotonic counter incremented whenever assignments or declarations are undone or overwritten.
+    fn undo_epoch(&self) -> u64;
     /// Metavariables assigned since `s` was saved, a superset of those assigned now and not then, when they are at
     /// most `limit` trail entries (`Meta::assigned_since`).
     fn assigned_since(&self, s: &Self::Saved, limit: usize) -> Option<Vec<u32>>;
@@ -529,8 +540,10 @@ pub trait Core: 'static {
     }
     fn save(&self) -> Self::Saved;
     fn restore(&mut self, s: Self::Saved);
-    /// Restore temporary metavariables while retaining tracked zeta-delta reductions.
-    fn restore_preserving_zeta(&mut self, s: Self::Saved);
+    /// Undo what happened since `p` (a `Point`), the metavariables made since included.
+    fn restore_point(&mut self, p: Self::Point);
+    /// Restore temporary metavariables to `p` while retaining tracked zeta-delta reductions.
+    fn restore_point_preserving_zeta(&mut self, p: Self::Point);
     /// `Meta::point`, `Meta::at_point`, `Meta::goto_point`, `Point::saved`.
     fn point(&mut self) -> Self::Point;
     fn at_point(&self, p: &Self::Point) -> bool;
@@ -574,6 +587,8 @@ pub trait Core: 'static {
     fn with_zeta_delta<T>(&mut self, on: bool, set: rustc_hash::FxHashSet<u32>, f: impl FnOnce(&mut Self) -> T) -> T;
     /// The current `zetaDelta` and `zetaDeltaSet`.
     fn zeta_delta_config(&self) -> (bool, rustc_hash::FxHashSet<u32>);
+    /// Current `zetaDelta` when no explicit `zetaDeltaSet`, custom `can_unfold`, or zeta tracking is active.
+    fn zeta_delta_cache_key(&self) -> Option<bool>;
     /// `with_zeta_delta` in two halves, for code outside `Core`; `None` when the configuration is already that.
     fn enter_zeta_delta(&mut self, on: bool, set: rustc_hash::FxHashSet<u32>) -> Option<crate::meta::ZetaSaved>;
     fn exit_zeta_delta(&mut self, saved: Option<crate::meta::ZetaSaved>);
@@ -641,6 +656,9 @@ pub trait Core: 'static {
     fn is_class(&mut self, ty: Expr) -> R<Option<Name>>;
     fn fun_info(&mut self, f: Expr, nargs: usize) -> R<FunInfo>;
     fn instantiate_mvars(&mut self, e: Expr) -> Expr;
+    fn instantiate_direct_pass1(&mut self, e: Expr) -> (Expr, bool);
+    fn prenorm_delayed_pending(&mut self, mid: u32) -> bool;
+    fn normalize_pending_assignment(&mut self, mid: u32, new_val: Expr) -> bool;
     fn instantiate_level(&mut self, l: Level) -> Level;
     fn normalize_level(&mut self, l: Level) -> Level;
     /// `Level.normLt u v` on the levels as they are, assigned metavariables included.
@@ -721,8 +739,8 @@ pub trait Core: 'static {
     fn dt_get_match<T: crate::meta::discr::TrieRead + ?Sized>(&mut self, trie: &T, e: Expr) -> R<Vec<u32>>;
     fn dt_get_match_with_extra<T: crate::meta::discr::MatchTree + ?Sized>(&mut self, trie: &T, e: Expr) -> R<Vec<(T::Value, u32)>>;
     fn dt_get_match_liberal<T: crate::meta::discr::MatchTree + ?Sized>(&mut self, trie: &T, e: Expr) -> R<Vec<(T::Value, u32)>>;
-    /// The discrimination tree path of a pattern.
-    fn dt_path(&mut self, e: Expr) -> R<Vec<crate::meta::discr::Key>>;
+    /// `DiscrTree.mkPath` for a pattern, with wildcard application arguments when `no_index_at_args`.
+    fn dt_path(&mut self, e: Expr, no_index_at_args: bool) -> R<Vec<crate::meta::discr::Key>>;
     /// Whether the current declaration sees entries module `m` added (see `Meta::visible_module`).
     fn visible_module(&self, m: u32) -> bool;
     /// Whether the current environment sees entries of the named module; without module filtering all entries
@@ -762,6 +780,8 @@ pub trait Core: 'static {
     fn namespace_exported(&mut self, n: Name) -> bool;
     /// The constants of module `module` in its private part, or in its exported one, in the environment's order.
     fn module_constants(&self, module: Name, private: bool) -> Vec<Name>;
+    /// The installed module directory backing imported `ModuleData`, independent of the current realization.
+    fn installed_modules(&self) -> Option<&crate::modules::Modules>;
     /// The names of module `module`'s constants as its `.olean` part of level `private` holds them, without decoding
     /// any constant ([`crate::modules::Modules::part_form`]).
     fn module_part_constant_names(&self, module: Name, private: bool) -> Vec<Name>;
@@ -1138,6 +1158,12 @@ impl Core for Meta {
     }
     fn adopt_const(&mut self, c: &Const, export: crate::modules::Exported) -> bool {
         Meta::adopt_const(self, c, export)
+    }
+    fn set_const_export(&mut self, n: Name, export: crate::modules::Exported) -> bool {
+        Meta::set_const_export(self, n, export)
+    }
+    fn current_adopted_exact_ty(&self, n: Name) -> Option<Expr> {
+        Meta::current_adopted_exact_ty(self, n)
     }
     fn wf_decl_names(&self, n: Name) -> Option<&[Name]> {
         self.wf_eqn_info(n).map(|i| i.decl_names.as_slice())
@@ -1742,6 +1768,21 @@ impl Core for Meta {
     fn assignment_revision(&self) -> u64 {
         Meta::assignment_revision(self)
     }
+    fn delayed_wb_epoch(&self) -> u64 {
+        Meta::delayed_wb_epoch(self)
+    }
+    fn has_delayed_writebacks(&self) -> bool {
+        Meta::has_delayed_writebacks(self)
+    }
+    fn is_delayed_written_back(&self, mid: u32) -> bool {
+        Meta::is_delayed_written_back(self, mid)
+    }
+    fn state_id(&self) -> u64 {
+        Meta::state_id(self)
+    }
+    fn undo_epoch(&self) -> u64 {
+        self.undo_epoch
+    }
     fn assigned_since(&self, s: &Saved, limit: usize) -> Option<Vec<u32>> {
         Meta::assigned_since(self, s, limit)
     }
@@ -1841,8 +1882,11 @@ impl Core for Meta {
     fn restore(&mut self, s: Saved) {
         Meta::restore(self, s)
     }
-    fn restore_preserving_zeta(&mut self, s: Saved) {
-        Meta::restore_preserving_zeta(self, s)
+    fn restore_point(&mut self, p: std::rc::Rc<crate::meta::Point>) {
+        Meta::restore_point(self, p)
+    }
+    fn restore_point_preserving_zeta(&mut self, p: std::rc::Rc<crate::meta::Point>) {
+        Meta::restore_point_preserving_zeta(self, p)
     }
     fn point(&mut self) -> std::rc::Rc<crate::meta::Point> {
         Meta::point(self)
@@ -1926,6 +1970,9 @@ impl Core for Meta {
     }
     fn zeta_delta_config(&self) -> (bool, rustc_hash::FxHashSet<u32>) {
         (self.zeta_delta, self.zeta_delta_set.clone())
+    }
+    fn zeta_delta_cache_key(&self) -> Option<bool> {
+        self.config_stashable().then_some(self.zeta_delta)
     }
     fn enter_zeta_delta(&mut self, on: bool, set: rustc_hash::FxHashSet<u32>) -> Option<crate::meta::ZetaSaved> {
         (self.zeta_delta != on || self.zeta_delta_set != set).then(|| Meta::enter_zeta_delta(self, on, set))
@@ -2121,6 +2168,15 @@ impl Core for Meta {
     fn instantiate_mvars(&mut self, e: Expr) -> Expr {
         Meta::instantiate_mvars(self, e)
     }
+    fn instantiate_direct_pass1(&mut self, e: Expr) -> (Expr, bool) {
+        Meta::instantiate_direct_pass1(self, e)
+    }
+    fn prenorm_delayed_pending(&mut self, mid: u32) -> bool {
+        Meta::prenorm_delayed_pending(self, mid)
+    }
+    fn normalize_pending_assignment(&mut self, mid: u32, new_val: Expr) -> bool {
+        Meta::normalize_pending_assignment(self, mid, new_val)
+    }
     fn instantiate_level(&mut self, l: Level) -> Level {
         Meta::instantiate_level(self, l)
     }
@@ -2277,19 +2333,20 @@ impl Core for Meta {
     fn visible_entry(&self, m: u32, n: Name) -> bool {
         Meta::visible_entry(self, m, n)
     }
+    fn installed_modules(&self) -> Option<&crate::modules::Modules> { Meta::installed_modules(self) }
     fn module_part_constant_names(&self, module: Name, private: bool) -> Vec<Name> {
-        let Some(modules) = self.modules.as_ref() else { return Vec::new() };
+        let Some(modules) = self.installed_modules() else { return Vec::new() };
         let Some(m) = modules.index(module) else { return Vec::new() };
-        let limit = self.env.len().min(self.environment_limit);
+        let limit = self.env.len();
         modules.held_constants(m)
             .filter(|&i| i < limit && modules.part_form(m, i, private).is_some())
             .map(|i| self.env.name_at(i))
             .collect()
     }
     fn module_part_forms(&self, module: Name, private: bool) -> Vec<(usize, bool)> {
-        let Some(modules) = self.modules.as_ref() else { return Vec::new() };
+        let Some(modules) = self.installed_modules() else { return Vec::new() };
         let Some(m) = modules.index(module) else { return Vec::new() };
-        let limit = self.env.len().min(self.environment_limit);
+        let limit = self.env.len();
         modules.held_constants(m)
             .filter(|&i| i < limit)
             .filter_map(|i| Some((i, modules.part_form(m, i, private)?)))
@@ -2402,7 +2459,7 @@ impl Core for Meta {
         }
         None
     }
-    fn dt_path(&mut self, e: Expr) -> R<Vec<crate::meta::discr::Key>> {
-        Meta::dt_path(self, e)
+    fn dt_path(&mut self, e: Expr, no_index_at_args: bool) -> R<Vec<crate::meta::discr::Key>> {
+        Meta::dt_path(self, e, no_index_at_args)
     }
 }

@@ -55,7 +55,7 @@ struct NativeOptions {
 struct ContextBody {
     native: crate::meta::realize::Environment,
     records: super::super::Records,
-    realizations_enabled: FxHashMap<Name, usize>,
+    realizations_enabled: crate::elab::PersistentMap<Name, usize>,
     realization_barriers: Vec<Rc<Vec<Name>>>,
     view: View,
     epoch: usize,
@@ -163,6 +163,8 @@ pub(super) struct View {
     entries_layer: usize,
     applied: Shared<Applied>,
     found: super::Found,
+    found_imported: super::Found,
+    found_imported_public: super::Found,
     checked_env: Option<CheckedEnvironment>,
     record_layers: Shared<super::RecordLayers>,
     layered_bases: Shared<FxHashMap<usize, (State, usize, usize)>>,
@@ -178,7 +180,9 @@ impl Clone for View {
             initial: self.initial.clone(), replay_local: self.replay_local.clone(),
             record_module: self.record_module.clone(), visible: self.visible.clone(), module_error: self.module_error.clone(),
             project: self.project.clone(), carried: self.carried.clone(), entries_layer: self.entries_layer,
-            applied: self.applied.clone(), found: self.found.clone(), checked_env: self.checked_env.clone(),
+            applied: self.applied.clone(), found: self.found.clone(),
+            found_imported: self.found_imported.clone(), found_imported_public: self.found_imported_public.clone(),
+            checked_env: self.checked_env.clone(),
             record_layers: self.record_layers.clone(), layered_bases: self.layered_bases.clone(),
         };
         out
@@ -197,7 +201,7 @@ impl View {
         fields!(base, envs, current_epoch, frames_epoch, forwarded_prefix, forwarded_exts, added_at, consts, dependency_layer, layers_ready,
             main_module, order, scoped_dependency_layer, scoped_entries_layer, scope_log, scope_seen, initial,
             replay_local, record_module, visible, module_error, project, carried,
-            entries_layer, applied, found, checked_env, record_layers, layered_bases);
+            entries_layer, applied, found, found_imported, found_imported_public, checked_env, record_layers, layered_bases);
         super::super::set_log_epoch(exts.current_epoch);
     }
     /// The current view, its derived lookups left out: they start empty in an isolated realization or a
@@ -211,7 +215,9 @@ impl View {
             initial: exts.initial.clone(), replay_local: exts.replay_local.clone(),
             record_module: exts.record_module.clone(), visible: exts.visible.clone(), module_error: exts.module_error.clone(),
             project: exts.project.clone(), carried: exts.carried.clone(), entries_layer: exts.entries_layer,
-            applied: exts.applied.clone(), found: Default::default(), checked_env: None,
+            applied: exts.applied.clone(), found: Default::default(),
+            found_imported: Default::default(), found_imported_public: Default::default(),
+            checked_env: None,
             record_layers: exts.record_layers.clone(), layered_bases: exts.layered_bases.clone(),
         }
     }
@@ -276,7 +282,7 @@ impl Exts {
 /// Convert the value written into a cell that outlives its invocation, replacing `previous`: as a changed extension
 /// state is, sharing the parts earlier writes already certified, so that a cell updated once per command (a module's
 /// list of commands, linter states) costs what changed, not what it holds.
-pub(in crate::elab::lean_meta) fn retain_cell_value<C: Core>(rt: &mut Rt<H<C>>, value: Ref<'_>, previous: usize) -> R<Obj> {
+pub(in crate::elab::lean_meta) fn retain_cell_value<C: Core>(rt: &mut Rt<H<C>>, target: usize, value: Ref<'_>, previous: usize) -> R<Obj> {
     if rt.host.exts.realizations.invocation == BOOTSTRAP_CONTEXT {
         // Before the elaborator attaches, values cannot contain its local handles. Any cells
         // reachable from them will have a different context from later elaboration calls.
@@ -284,7 +290,7 @@ pub(in crate::elab::lean_meta) fn retain_cell_value<C: Core>(rt: &mut Rt<H<C>>, 
         return Ok(value.to_owned());
     }
     let mut objects = std::mem::take(&mut rt.host.exts.realizations.objects);
-    let r = objects.copy_cell(rt, value, previous);
+    let r = objects.copy_cell(rt, target, value, previous);
     rt.host.exts.realizations.objects = objects;
     r
 }
@@ -340,20 +346,44 @@ pub(super) fn imported_state_checked<C: Core>(rt: &mut Rt<H<C>>, input: Ref<'_>,
     r
 }
 
+pub(super) fn imported_state_checked_escaped<C: Core>(rt: &mut Rt<H<C>>, input: Ref<'_>, previous: Ref<'_>) -> R<(Obj, bool, bool)> {
+    let mut objects = std::mem::take(&mut rt.host.exts.realizations.objects);
+    let r = objects.copy_import_checked_escaped(rt, input, previous);
+    rt.host.exts.realizations.objects = objects;
+    r
+}
+
 pub(in crate::elab::lean_meta) fn check_global_constant<C: Core>(rt: &mut Rt<H<C>>, value: Ref<'_>) -> bool {
     rt.host.exts.realizations.objects.is_immutable_graph(value, &mut rt.host.hs, &rt.host.im)
 }
 
-pub(super) fn is_certified<C: Core>(rt: &mut Rt<H<C>>, value: Ref<'_>) -> bool {
+pub(in crate::elab::lean_meta) fn is_certified<C: Core>(rt: &mut Rt<H<C>>, value: Ref<'_>) -> bool {
     rt.host.exts.realizations.objects.is_certified(value, &mut rt.host.hs, &rt.host.im)
 }
 
-pub(super) fn is_immutable_graph<C: Core>(rt: &mut Rt<H<C>>, value: Ref<'_>) -> bool {
+pub(in crate::elab::lean_meta) fn is_immutable_graph<C: Core>(rt: &mut Rt<H<C>>, value: Ref<'_>) -> bool {
     rt.host.exts.realizations.objects.is_immutable_graph(value, &mut rt.host.hs, &rt.host.im)
 }
 
-pub(super) fn certify_pure_root<C: Core>(rt: &mut Rt<H<C>>, root: Ref<'_>) {
+pub(in crate::elab::lean_meta) fn certify_pure_root<C: Core>(rt: &mut Rt<H<C>>, root: Ref<'_>) {
     rt.host.exts.realizations.objects.certify_pure_root(root, &mut rt.host.hs, &rt.host.im);
+}
+
+pub(in crate::elab::lean_meta) fn note_escaped_cell<C: Core>(rt: &mut Rt<H<C>>, addr: usize) {
+    rt.host.exts.realizations.objects.note_escaped_cell(addr);
+}
+
+pub(in crate::elab::lean_meta) fn certify_escaped<C: Core>(rt: &mut Rt<H<C>>, root: Ref<'_>) {
+    rt.host.exts.realizations.objects.certify_escaped(root, &mut rt.host.hs, &rt.host.im);
+}
+
+pub(in crate::elab::lean_meta) fn is_escaped<C: Core>(rt: &Rt<H<C>>, value: Ref<'_>) -> bool {
+    rt.host.exts.realizations.objects.is_escaped(value)
+}
+
+#[cfg(test)]
+pub(in crate::elab::lean_meta) fn end_module_for_test<C: Core>(rt: &mut Rt<H<C>>) {
+    rt.host.exts.realizations.objects.end_module();
 }
 
 pub(super) fn certify_imported_pair<C: Core>(rt: &mut Rt<H<C>>, entries: Ref<'_>, whole: Ref<'_>, payload_stable: bool) {
@@ -365,6 +395,9 @@ impl Scopes {
     pub(super) fn retained_contexts(&self) -> usize { self.contexts.iter().filter(|c| c.strong_count() > 0).count() }
     pub(super) fn end_declaration(&mut self) { self.objects.end_declaration(); }
     pub(super) fn active(&self) -> usize { self.active }
+    pub(super) fn is_import_root(&self, module: Name) -> bool {
+        self.import_roots.values().any(|c| c.module == module)
+    }
     pub(super) fn finish_initializers(&mut self, module: Name) { self.imported.remove(&module.0); }
     pub(super) fn retain_declared(&mut self, mut keep: impl FnMut(u32) -> bool) {
         self.declared.retain(|&n, _| keep(n));
@@ -450,7 +483,7 @@ pub(super) fn context_module<C: Core>(rt: &mut Rt<H<C>>, id: usize) -> Name {
 pub(super) fn in_import_root<C: Core>(rt: &Rt<H<C>>, id: usize) -> bool {
     if id == 0 { return false; }
     let module = rt.host.exts.realizations.context(id).module;
-    rt.host.exts.realizations.import_roots.values().any(|c| c.module == module)
+    rt.host.exts.realizations.is_import_root(module)
 }
 
 /// Whether the running context's extensions have their imported states ([`Context::extensions_loaded`]).
@@ -537,6 +570,13 @@ pub(super) fn freeze<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, imported: 
         let epoch = context.body().epoch;
         Ok(frozen_environment(rt, context._slot.id, env.get(), epoch))
     })
+}
+
+/// Freeze the current module's live environment into a realization context, returning the frozen
+/// `Environment` handle that retains the context until dropped.
+pub(in crate::elab::lean_meta) fn freeze_current<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Obj> {
+    let env = super::environment(rt, module)?;
+    freeze(rt, super::Env::of(env.ref_handle())?, false)
 }
 
 /// `freeze` of a kernel environment (borrowed), whose context rebuilds environments from `template`.
@@ -645,7 +685,7 @@ fn freeze_context<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, imported: boo
         }
     }
     let epoch = env.epoch();
-    let realizations_enabled = if imported { FxHashMap::default() } else { rt.elab().realizations_enabled.clone() };
+    let realizations_enabled = if imported { crate::elab::PersistentMap::default() } else { rt.elab().realizations_enabled.clone() };
     let realization_barriers = if imported { Vec::new() } else { rt.elab().realization_barriers.clone() };
     let body = std::cell::RefCell::new(Some(ContextBody { native, records, realizations_enabled, realization_barriers, view, epoch }));
     Ok(register_context(rt, |_slot| Context { module, module_file, body,
@@ -681,7 +721,7 @@ pub(super) fn import_root_environment<C: Core>(rt: &mut Rt<H<C>>, root: Name, na
     let mut header = header(rt, root)?.ref_handle().copy_ctor();
     header.set(0, Obj::scalar(0));
     header.set_scalar_field::<u32>(8, 0, trust_level);
-    let consts = constants_object(&rt.host.exts, rt.host.exts.current_epoch, &rt.host.exts.added_at);
+    let consts = constants_object(&rt.host.exts, rt.host.exts.current_epoch, &rt.host.exts.added_at, header.borrow());
     let exts = rt.host.exts.version_object(0);
     let fresh = State::from(new_environment(rt, consts, exts, header)?);
     let template = environment_template(fresh.ref_handle());
@@ -719,7 +759,7 @@ pub(super) fn import_root_environment<C: Core>(rt: &mut Rt<H<C>>, root: Name, na
     root_view.swap(&mut rt.host.exts);
     let epoch = rt.host.exts.current_epoch;
     let module_file = rt.elab().module_file;
-    let body = std::cell::RefCell::new(Some(ContextBody { native, records, realizations_enabled: FxHashMap::default(), realization_barriers: Vec::new(), view: root_view, epoch }));
+    let body = std::cell::RefCell::new(Some(ContextBody { native, records, realizations_enabled: crate::elab::PersistentMap::default(), realization_barriers: Vec::new(), view: root_view, epoch }));
     let context = register_context(rt, |_slot| Context { module: root, module_file, body,
         template, extensions_loaded: load_exts, built: Default::default(), query_view: Default::default(), const2modidx: Default::default(), cached_layers: std::cell::Cell::new(None), _slot });
     let env = root_environment(rt, &context, opts)?;
@@ -784,11 +824,11 @@ fn frozen_kernel<C: Core>(rt: &mut Rt<H<C>>, id: usize, kenv: Ref<'_>, epoch: us
     assert!(epoch <= EPOCH_MASK && id < 1 << 31);
     let mut kcopy = kenv.copy_ctor();
     let consts = if rt.host.exts.realizations.active == id {
-        constants_object(&rt.host.exts, id << SCOPE_BITS | epoch, &rt.host.exts.added_at)
+        constants_object(&rt.host.exts, id << SCOPE_BITS | epoch, &rt.host.exts.added_at, kenv.field(7))
     } else {
         let ctx = rt.host.exts.realizations.context(id);
         let body = ctx.body();
-        constants_object(&rt.host.exts, id << SCOPE_BITS | epoch, &body.view.added_at)
+        constants_object(&rt.host.exts, id << SCOPE_BITS | epoch, &body.view.added_at, kenv.field(7))
     };
     kcopy.set(0, consts);
     kcopy.set(2, rt.host.exts.realizations.modules(id, &rt.host.exts.retired_objects));
@@ -955,6 +995,89 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
     result
 }
 
+/// Run a deferred command's refusal logging and linters inside the frozen realization context of `frozen_env`,
+/// populating the forked `Elab` with the command's saved state via `setup` and restoring borrowed buffers via
+/// `teardown` on exit.
+pub(in crate::elab::lean_meta) fn with_lint_scope<C: Core, T>(
+    rt: &mut Rt<H<C>>,
+    frozen_env: Ref<'_>,
+    setup: impl FnOnce(&mut crate::elab::Elab<C>, &mut crate::elab::Elab<C>),
+    f: impl FnOnce(&mut crate::elab::Elab<C>) -> T,
+    teardown: impl FnOnce(&mut crate::elab::Elab<C>, &mut crate::elab::Elab<C>),
+) -> R<T> {
+    let id = super::Env::of(frozen_env)?.scope();
+    let suspended = suspend_live_scope(rt);
+    let ctx = rt.host.exts.realizations.context(id);
+    let (core, enabled, barriers, initial_view, initial_records) = {
+        let body = ctx.body();
+        let core = rt.elab().m.fork_realization(&body.native);
+        (core, body.realizations_enabled.clone(), body.realization_barriers.clone(), body.view.clone(), body.records.clone())
+    };
+    let kinds = rt.elab().k.clone();
+    let mut elab = crate::elab::Elab::with_kinds(core, kinds);
+    elab.module = ctx.module;
+    elab.module_file = ctx.module_file;
+    elab.realizations_enabled = enabled;
+    elab.realization_barriers = barriers;
+    elab.begin_command_records();
+    setup(&mut elab, rt.elab());
+    let result = rt.with_replaced_elab(&mut elab, |rt| {
+        let mut view = initial_view;
+        if !view.layers_ready && let Some([dep, ent, sdep, sent]) = ctx.cached_layers.get() {
+            view.dependency_layer = dep;
+            view.entries_layer = ent;
+            view.scoped_dependency_layer = sdep;
+            view.scoped_entries_layer = sent;
+            view.layers_ready = true;
+        }
+        view.swap(&mut rt.host.exts);
+        let records = super::super::RECORDS.with(|r| r.replace(initial_records));
+        let active = std::mem::replace(&mut rt.host.exts.realizations.active, id);
+        let scopes = &mut rt.host.exts.realizations;
+        scopes.next_invocation = scopes.next_invocation.checked_add(1).expect("realization context identities");
+        assert!(scopes.next_invocation < BOOTSTRAP_CONTEXT);
+        let invocation = std::mem::replace(&mut scopes.invocation, scopes.next_invocation);
+        let mut names = super::super::handles::Handles::default();
+        rt.host.hs.swap_context(&mut names);
+        let fns = rt.host.sync.f;
+        let (mvars, lmvars) = (rt.elab().m.num_mvars(), rt.elab().m.num_lmvars());
+        let sync = std::mem::replace(&mut rt.host.sync, super::super::state::Sync::for_isolated_scope(fns, mvars, lmvars));
+        let reducibility = std::mem::take(&mut rt.host.reducibility);
+        let grind = std::mem::take(&mut rt.host.grind_simprocs);
+        let command = std::mem::replace(&mut rt.host.command, false);
+        let core_state = rt.host.replace_core_state(None);
+        let realizing = std::mem::take(&mut rt.host.realizing);
+        let adds_native = rt.host.adds_native.take();
+        let result = super::super::state::initial(rt, &[]).map(|initial| {
+            drop(initial);
+            f(rt.elab())
+        });
+        super::super::messages::freeze(rt);
+        rt.host.adds_native = adds_native;
+        rt.host.realizing = realizing;
+        rt.host.replace_core_state(core_state);
+        rt.host.command = command;
+        rt.host.grind_simprocs = grind;
+        rt.host.reducibility = reducibility;
+        rt.host.sync.end_declaration();
+        rt.host.sync = sync;
+        rt.host.hs.swap_context(&mut names);
+        names.end_declaration();
+        rt.host.exts.realizations.active = active;
+        rt.host.exts.realizations.invocation = invocation;
+        super::super::RECORDS.with(|r| r.replace(records));
+        rt.host.exts.forget_terms();
+        rt.host.exts.base.clear();
+        rt.host.exts.applied = Default::default();
+        view.swap(&mut rt.host.exts);
+        result
+    });
+    teardown(&mut elab, rt.elab());
+    rt.elab().m.restore_realization(elab.m);
+    if let Some(ctx) = suspended { *ctx.body.borrow_mut() = None; }
+    result
+}
+
 /// Retag extension version object `exts` from realization scope `from_id` to `to_id`, copying a non-frozen
 /// version into a new version belonging to `to_id` so the caller's version stays untouched.
 fn retag_exts<C: Core>(rt: &mut Rt<H<C>>, exts: Ref<'_>, from_id: usize, to_id: usize) -> R<Obj> {
@@ -983,9 +1106,9 @@ fn retag_environment<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, from_id: usize, t
         retag_exts(rt, k_exts, from_id, to_id)?
     };
     let ep = epoch(constants_data(kenv0.field(0)));
-    let extra = constants_ref(kenv0.field(0)).extra.clone();
+    let constants = constants_ref(kenv0.field(0));
     let mut kcopy = kenv0.copy_ctor();
-    kcopy.set(0, constants_object_with_extra(&rt.host.exts, to_id << SCOPE_BITS | ep, bindings, extra));
+    kcopy.set(0, constants_object_with_extra(&rt.host.exts, to_id << SCOPE_BITS | ep, bindings, constants.imported.clone(), constants.extra.clone()));
     kcopy.set(2, rt.host.exts.realizations.modules(to_id, &rt.host.exts.retired_objects));
     kcopy.set(3, new_k_exts);
     kcopy.set(4, Obj::external_word(K_IR_EXTS, to_id));
@@ -1473,10 +1596,19 @@ mod tests {
         exts.consts.insert(2, (super::ConstVersion { kind: 2, ty: crate::expr::Expr(0), value: None }, State::from(Obj::scalar(12))));
         let found = Obj::<lean_rt::views::Name>::of_str("found");
         exts.found.insert(found.borrow().erase());
+        exts.found_imported.insert(found.borrow().erase());
+        exts.found_imported_public.insert(found.borrow().erase());
         let checked = State::from(Obj::string("checked environment"));
         let kernel = Obj::ctor(0, std::array::from_fn::<Obj, 8, _>(|_| Obj::scalar(0)), 1);
         let kernel = kernel.borrow().downcast::<lean_rt::views::KernelEnvironment>().unwrap().to_owned();
-        exts.checked_env = Some(CheckedEnvironment { object: checked.clone(), kernel: State::from(kernel.erase()), scope: 0, exporting: false });
+        exts.checked_env = Some(CheckedEnvironment {
+            object: checked.clone(),
+            kernel: State::from(kernel.erase()),
+            scope: 0,
+            exporting: false,
+            no_lean_async: true,
+            no_extra: true,
+        });
         let dependency = exts.intern_module("Dependency");
         exts.order = vec![(dependency, true)].into();
         let captured = View::capture(&mut exts);
@@ -1485,10 +1617,14 @@ mod tests {
         assert!(captured.envs.is_empty());
         assert!(captured.consts.is_empty());
         assert!(captured.found.is_empty());
+        assert!(captured.found_imported.is_empty());
+        assert!(captured.found_imported_public.is_empty());
         assert!(captured.checked_env.is_none());
         assert!(exts.envs[&1].ref_handle().same(Ref::scalar(11)));
         assert!(exts.consts[&2].1.ref_handle().same(Ref::scalar(12)));
         assert!(exts.found.contains(found.borrow().erase()));
+        assert!(exts.found_imported.contains(found.borrow().erase()));
+        assert!(exts.found_imported_public.contains(found.borrow().erase()));
         drop(found);
         assert!(exts.checked_env.as_ref().is_some_and(|s| s.object.ref_handle().same(checked.ref_handle())));
         assert_eq!(checked.ref_handle().ref_count(), 2);
@@ -1509,6 +1645,133 @@ mod tests {
         exts.forget_terms();
         assert!(exts.checked_env.is_none());
         assert_eq!(checked.ref_handle().ref_count(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires LEAP_LEAN_PATH and lake build RealizeTests"]
+    fn imported_constants_keep_their_own_module_indices() {
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            type Native = crate::meta::Meta;
+            super::super::super::set_imports(&["RealizeTests".into()]);
+            let mut layer = super::super::super::Meta::<Native>::load().expect("LEAP_LEAN_PATH");
+            let mut elab = crate::elab::Elab::new(Native::new(crate::env::Store::empty(), crate::env::Env::new(vec![]), crate::info::Info::default()));
+            layer.rt.with_test_elab(&mut elab, |rt| {
+                let header = header(rt, Name::ANON).unwrap();
+                let data = header.ref_handle().field(7);
+                let module = (1..data.array_size()).map(|i| data.array_get(i)).find(|m| m.field(1).array_size() > 0).unwrap();
+                let name = module.field(1).array_get(0).downcast::<lean::Name>().unwrap();
+                let other = Obj::array([module.to_owned()].into_iter());
+                let map = imported_consts_handle(&rt.host.exts, other.borrow());
+                assert!(map.ref_handle().same(imported_consts_handle(&rt.host.exts, other.borrow()).ref_handle()));
+                drop(other);
+                let caller = imported_consts_handle(&rt.host.exts, data);
+                assert!(!map.ref_handle().same(caller.ref_handle()));
+                let cache = Obj::none();
+                let old = rt.host.exts.imported_consts_cache.len();
+                let entry = imported_lookup::<_, true>(rt, map.ref_handle(), || cache.borrow(), name).unwrap();
+                let ImportedLookup::Lean(value) = entry else { panic!("expected the projected module's tree") };
+                assert!(value.borrow().field(0).field(0).same(module.field(2).array_get(0)));
+                let again = imported_lookup::<_, true>(rt, map.ref_handle(), || cache.borrow(), name).unwrap();
+                assert_eq!(again.index().unwrap(), Some(0));
+                let tree = handle_field(rt, map.ref_handle(), 1, K_IMPORTED_CONSTS).unwrap();
+                assert!(tree.same(handle_field(rt, map.ref_handle(), 1, K_IMPORTED_CONSTS).unwrap()));
+                let owned = map.ref_handle().external::<ImportedConstsHandle>().unwrap().get().materialized.get().unwrap().borrow();
+                let cache = owned.cache().get().unwrap().to_owned();
+                let entries = cache.borrow().external::<LookupCacheTable>().unwrap().get();
+                assert_eq!(entries.entries.borrow().len(), 1);
+                drop(map);
+                assert_eq!(cache.borrow().ref_count(), 1);
+                assert_eq!(rt.host.exts.imported_consts_cache.len(), old);
+
+                // A header made from the runtime images is independent of the installed
+                // directory, even when it is the active header.
+                rt.elab().m.modules = Some(crate::modules::Modules::empty());
+                rt.elab().module = Name::ANON;
+                let empty = Obj::none();
+                let found = imported_lookup::<_, false>(rt, caller.ref_handle(), || empty.borrow(), name).unwrap();
+                assert!(found.index().unwrap().is_some());
+            });
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires LEAP_LEAN_PATH and lake build RealizeTests"]
+    fn imported_build_parts_are_independent_of_the_realization_reading_them() {
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            type Native = crate::meta::Meta;
+            super::super::super::set_imports(&["RealizeTests".into()]);
+            let mut layer = super::super::super::Meta::<Native>::load().expect("LEAP_LEAN_PATH");
+            let mut elab = crate::elab::Elab::new(Native::new(crate::env::Store::empty(), crate::env::Env::new(vec![]), crate::info::Info::default()));
+            layer.rt.with_test_elab(&mut elab, |rt| {
+                use lean_rt::region::module_data::{CONSTANTS, CONST_NAMES, IMPORTS};
+                let dep = rt.elab().m.n("Projection.Dependency");
+                let consumer = rt.elab().m.n("Projection.Consumer");
+                let root = rt.elab().m.n("Projection.Root");
+                let n = rt.elab().m.n("Projection.proposition");
+                rt.elab().m.modules = Some(crate::modules::Modules::empty());
+                let before = rt.elab().m.realization_environment(false);
+                let d = rt.elab().m.modules.as_mut().unwrap().add_module(dep, &[], true);
+                rt.elab().m.enter_module(dep);
+                let prop = rt.elab().m.st.prop();
+                let one = rt.elab().m.st.lv.succ(crate::level::Level(0));
+                let ty = rt.elab().m.st.sort(one);
+                let kind = Kind::Def { value: prop, hints: Hints::Abbrev, all: crate::env::Block::Alone, partial: false };
+                rt.elab().m.add_const(Const { name: n, lparams: vec![], ty, kind, unsafe_: false }, Exported::Axiom);
+                rt.elab().m.modules.as_mut().unwrap().add_module(consumer, &[(d, true, false, false)], true);
+                rt.elab().m.enter_module(consumer);
+                rt.elab().module = consumer;
+                let id = rt.host.exts.intern_module("Projection.Dependency");
+                let public = build_module_data(rt, dep, id, Some(OLeanLevel::Exported)).unwrap();
+                let private = build_module_data(rt, dep, id, Some(OLeanLevel::Private)).unwrap();
+                let ir = build_module_data(rt, dep, id, None).unwrap();
+                let data = Obj::array([ir.clone().into_obj(), private.clone().into_obj()].into_iter());
+                let map = imported_consts_handle(&rt.host.exts, data.borrow());
+                let name = super::super::super::syntax::lean_name_owned(&mut rt.host, n);
+                let cache = Obj::none();
+                // For the exported part read just the names while the module is current.
+                assert_eq!(module_data_field(rt, public.ref_handle(), CONST_NAMES).unwrap().array_size(), 1);
+                let mut earlier = rt.elab().m.fork_realization(&before);
+                let mut nested = crate::elab::Elab::new(earlier.fork_realization(&before));
+                rt.with_replaced_elab(&mut nested, |rt| {
+                    assert!(rt.elab().m.modules.as_ref().unwrap().index(dep).is_none());
+                    assert!(rt.elab().m.env.index_of(n).is_none());
+                    assert_eq!(module_data_field(rt, public.ref_handle(), CONSTANTS).unwrap().array_get(0).obj_tag(), 0);
+                    assert_eq!(module_data_field(rt, private.ref_handle(), IMPORTS).unwrap().array_size(), 0);
+                    for i in [CONST_NAMES, CONSTANTS] {
+                        assert_eq!(module_data_field(rt, ir.ref_handle(), i).unwrap().array_size(), 0);
+                    }
+                    // Materializing the private tree reads both fields for the first time.
+                    let found = imported_lookup::<_, true>(rt, map.ref_handle(), || cache.borrow(), name.borrow()).unwrap();
+                    let ImportedLookup::Lean(value) = found else { panic!("foreign header") };
+                    assert_eq!(value.borrow().field(0).field(0).obj_tag(), 1);
+                    assert_eq!(value.borrow().field(0).field(1).unbox(), 1);
+                });
+                earlier.restore_realization(nested.m);
+                rt.elab().m.restore_realization(earlier);
+                assert_eq!(module_data_field(rt, private.ref_handle(), CONST_NAMES).unwrap().array_size(), 1);
+
+                let key = (vec![(dep, true, false, false)], OLeanLevel::Exported, 0, false);
+                let native = rt.elab().m.import_root(root, &key.0, true, false).ok().unwrap();
+                let opts = super::super::super::options::caller(rt).unwrap().erase();
+                let initial = import_root_environment(rt, root, native.environment, &[], &[], key.clone(), opts.borrow()).unwrap().ok().unwrap();
+                let old = super::Env::lean(initial.borrow()).kernel().field(7).field(7).to_owned();
+                drop(initial);
+                rt.host.exts.forget_module_headers();
+                let reused = reused_import_root(rt, &key, opts.borrow()).unwrap().unwrap();
+                let env = super::Env::lean(reused.borrow());
+                assert!(old.borrow().same(rt.host.exts.headers[&root.0].header.ref_handle().field(7)));
+                let projected = imported_projection(env);
+                with_scope(rt, env.scope(), |rt| {
+                    rt.elab().m.set_hidden_names(&[n]);
+                    let found = imported_lookup::<_, true>(rt, projected.ref_handle(), || cache.borrow(), name.borrow())?;
+                    let ImportedLookup::Native(Some(entry)) = found else { panic!("a reused import root's native declaration") };
+                    assert_eq!(entry.position, 0);
+                    assert!(entry.axiom);
+                    assert_eq!(indexed_constant_obj(&mut rt.host, entry.constant, entry.axiom).borrow().obj_tag(), 0);
+                    Ok(())
+                }).unwrap();
+            });
+        }).unwrap().join().unwrap();
     }
 
     #[test]
@@ -1629,6 +1892,8 @@ mod tests {
                 assert!(again.ref_handle().same(constant.ref_handle()));
                 drop(again);
                 let map = frozen.borrow().field(0).field(0).field(0);
+                // A DeclKeyedMap retains just the imported half of the frozen ConstMap.
+                let projected = handle_field(rt, map, 0, K_CONSTS).unwrap().to_owned();
                 let from_map = constants_find(rt, map, auxiliary).unwrap().unwrap();
                 assert_eq!(from_map.ref_handle().obj_tag(), 0);
                 assert_eq!(from_map.ref_handle().ref_count(), 1);
@@ -1688,6 +1953,12 @@ mod tests {
                 rt.host.exts.realizations.end_module();
                 rt.host.exts.end_declaration();
                 assert!(rt.host.exts.realizations.contexts[id - 1].upgrade().is_none());
+                let name = auxiliary.downcast::<lean::Name>().unwrap();
+                let cache = Obj::none();
+                let invocation = rt.host.exts.realizations.next_invocation;
+                let found = imported_lookup::<_, false>(rt, projected.borrow(), || cache.borrow(), name).unwrap();
+                assert_eq!(found.index().unwrap(), None);
+                assert_eq!(rt.host.exts.realizations.next_invocation, invocation);
                 rt.host.exts.realizations.forget_imported();
                 rt.host.exts.forget_terms();
                 let held = State::from(freeze(rt, super::Env::lean(env), false).unwrap());
@@ -1708,6 +1979,9 @@ mod tests {
                     assert!(Rc::ptr_eq(&held_context, &rt.host.exts.realizations.context(held_id)));
                 }
                 assert!(rt.host.exts.realizations.contexts.len() <= slots + 1);
+                let found = imported_lookup::<_, false>(rt, projected.borrow(), || cache.borrow(), name).unwrap();
+                assert_eq!(found.index().unwrap(), None);
+                drop(projected);
                 drop(held_context);
                 drop(held);
                 rt.host.exts.forget_terms();
