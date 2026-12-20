@@ -57,6 +57,7 @@ public import LeapRefinement.Reader.JsonObject
 public import LeapRefinement.Reader.Records
 public import LeapRefinement.Reader.JsonNumber
 public import LeapRefinement.Reader.LineScan
+public import LeapRefinement.Reader.ExactLine
 public import LeapRefinement.Reader.Document
 public import LeapRefinement.Host.Transfer.MapClone
 public import LeapRefinement.Host.Transfer.Exclusive
