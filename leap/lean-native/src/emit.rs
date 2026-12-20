@@ -1704,7 +1704,7 @@ impl Fun<'_> {
                 self.line(&format!("{c} = and i1 {e}, {inb}"));
                 c
             }
-            Form::RefGet | Form::RefTake => {
+            Form::RefGet => {
                 let rc = self.load_rc(&vs[2]);
                 let local = self.t();
                 self.line(&format!("{local} = icmp sgt i32 {rc}, 0"));
@@ -1733,8 +1733,11 @@ impl Fun<'_> {
                 self.line(&format!("{c} = and i1 {e}, {inb}"));
                 c
             }
-            Form::RefPut | Form::RefSwap => {
+            Form::RefTake | Form::RefPut | Form::RefSwap => {
                 // A cell of this thread with a context word, then that word against the host's current context.
+                // `RefTake` must share this guard with `RefPut`/`RefSwap` so mutating a cell from an outer
+                // context (or an escaped cell) falls back to `sys::ref_take`, recording ref-undo before
+                // emptying the cell and populating `rt.taken` for the paired `RefPut`.
                 let rc = self.load_rc(&vs[2]);
                 let local = self.t();
                 self.line(&format!("{local} = icmp sgt i32 {rc}, 0"));

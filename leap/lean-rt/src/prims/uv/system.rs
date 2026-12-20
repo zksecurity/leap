@@ -112,7 +112,12 @@ crate::prim! {
     pub(crate) fn chdir(rt, path: Ref, _w: Erased) -> Obj {
         let p = c_str!(path);
         let r = ffi::chdir(&p);
-        if r < 0 { crate::prims::io::fail(crate::prims::io::uv_error(r, -r, Some(path))) } else { unit() }
+        if r < 0 {
+            crate::prims::io::fail(crate::prims::io::uv_error(r, -r, Some(path)))
+        } else {
+            rt.note_non_undoable();
+            unit()
+        }
     }
 }
 crate::prim! {
@@ -188,14 +193,24 @@ crate::prim! {
     pub(crate) fn os_setenv(rt, name: Ref, value: Ref, _w: Erased) -> Obj {
         let (n, v) = (c_str!(name), c_str!(value));
         let r = ffi::setenv(&n, &v);
-        if r < 0 { uv_fail(r) } else { unit() }
+        if r < 0 {
+            uv_fail(r)
+        } else {
+            rt.note_non_undoable();
+            unit()
+        }
     }
 }
 crate::prim! {
     pub(crate) fn os_unsetenv(rt, name: Ref, _w: Erased) -> Obj {
         let n = c_str!(name);
         let r = ffi::unsetenv(&n);
-        if r < 0 { uv_fail(r) } else { unit() }
+        if r < 0 {
+            uv_fail(r)
+        } else {
+            rt.note_non_undoable();
+            unit()
+        }
     }
 }
 crate::prim! {
@@ -211,7 +226,11 @@ crate::prim! {
         let Ok(priority) = i32::try_from(priority as i64) else {
             return uv_fail(-libc::EINVAL);
         };
-        uv_status(ffi::setpriority(pid as libc::pid_t, priority))
+        let r = ffi::setpriority(pid as libc::pid_t, priority);
+        if r >= 0 {
+            rt.note_non_undoable();
+        }
+        uv_status(r)
     }
 }
 crate::prim! {

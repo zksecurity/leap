@@ -4884,7 +4884,28 @@ pub fn undo_prefix_refs<C: Core>(e: &mut Elab<C>) -> bool {
     let Some(saved) = meta.rt.host.prefix_refs.take() else { return true };
     let log = meta.rt.end_ref_undo();
     env::leave_cell_invocation(&mut meta.rt, saved);
+    let _ = meta.rt.io.take_streams();
     meta.rt.rollback_ref_undo(&log).is_ok() && !log.non_undoable
+}
+
+/// Process-level runtime state snapshotted before a module's commands and rechecked after the module finishes before
+/// an in-process chain builds the next module in the same process.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChainIsolationState {
+    loaded_native_modules: usize,
+    pending_inits: usize,
+    ran_build_inits: usize,
+    io: (bool, usize),
+}
+
+pub(crate) fn chain_isolation_state<C: Core>(e: &mut Elab<C>) -> Option<ChainIsolationState> {
+    let meta = Meta::enter(e)?;
+    Some(ChainIsolationState {
+        loaded_native_modules: meta.rt.loaded_modules_count(),
+        pending_inits: meta.rt.host.pending_inits.len(),
+        ran_build_inits: meta.rt.host.exts.ran_build_inits_len(),
+        io: meta.rt.io.isolation_snapshot(),
+    })
 }
 
 /// How the current module's elaboration depended on its `fileName`, clearing the tracker. Returns `None` if the meta

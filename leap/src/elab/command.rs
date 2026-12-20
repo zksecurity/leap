@@ -899,6 +899,10 @@ impl<C: Core> Elab<C> {
         self.module_matchers.clear();
         self.command_aux_name_idx = 1;
         self.module_aux_lemmas.clear();
+        self.app_builder_fresh = 0;
+        self.proof_branch_starts.clear();
+        self.deprecated_syntax = None;
+        self.refused_consts.clear();
         self.in_imported_realization = false;
         self.realization_local_consts.clear();
         self.realization_matcher_skip = (0, 0);

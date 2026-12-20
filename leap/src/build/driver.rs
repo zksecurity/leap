@@ -1019,7 +1019,9 @@ fn build_with(
     let top_out = out;
     let lane_out;
     let mut save_lane_learning = false;
-    let mut in_process_single = false;
+    let mut in_process_chain = false;
+    let mut in_process_total = 0usize;
+    let mut in_process_done = 0usize;
     let mut deferred_ws_restage: Option<super::checkpoint::DetachedWsKernelRestage> = None;
     let out: &Path = if let Some(lanes) = lanes.as_deref() {
         assert!(memory.is_none(), "the lanes' parent forks before starting a sampler");
@@ -1078,7 +1080,19 @@ fn build_with(
         } else if can_arm_ws_capture {
             zygote.arm_ws_kernel_capture(cache_source);
         }
-        if zygote.remaining_unpublished() > 1 {
+        let allow_in_process = !*startup_only
+            && matches!(inputs, super::Inputs::Plan { .. })
+            && !toolchain
+            && parser_bootstrap.is_none();
+        let allow_multi_chain = allow_in_process
+            && std::env::var_os("LEAP_NO_IN_PROCESS_CHAIN").is_none_or(|v| v.is_empty() || v == "0");
+        let min_multi_k = can_save_dep_kernel.then_some(layout.dep_end);
+        let in_process_modules = if allow_in_process {
+            zygote.prepare_chain_in_process(allow_multi_chain, min_multi_k)
+        } else {
+            None
+        };
+        if in_process_modules.is_none() && zygote.remaining_unpublished() > 1 {
             if zygote.is_remaining_chain() {
                 zygote.finish_before_fork();
             } else if zygote.should_defer_multi_lane_warm() {
@@ -1101,34 +1115,29 @@ fn build_with(
             std::mem::forget(cx);
             return Some(0);
         }
-        let single_k = if matches!(inputs, super::Inputs::Plan { .. })
-            && !toolchain
-            && parser_bootstrap.is_none()
-            && zygote.remaining_unpublished() == 1
-        {
-            zygote.prepare_single_in_process()
-        } else {
-            None
-        };
-        if let Some(only_k) = single_k {
-            if only_k >= layout.dep_end && can_save_dep_kernel {
+        if let Some(chain) = in_process_modules {
+            if chain[0] >= layout.dep_end && can_save_dep_kernel {
                 zygote.save_dependency_kernel_image(&set_hashes, dep_toolchain_len, cache_source, layout.dep_end);
             }
             deferred_ws_restage = zygote.start_and_detach_ws_kernel_restage();
             deferred_dep_write = zygote.take_pending_dep_write();
             _fallback_dep_lease = zygote.take_fallback_dep_lease();
             drop(zygote);
-            let only_name = layout.names[only_k].clone();
-            settings.retain(|k, _| k == &only_name);
+            let chain_names: FxHashSet<String> = chain.iter().map(|&k| layout.names[k].clone()).collect();
+            settings.retain(|k, _| chain_names.contains(k));
             settings.shrink_to_fit();
-            native_keys.retain(|k, _| k == &only_name);
+            native_keys.retain(|k, _| chain_names.contains(k));
             native_keys.shrink_to_fit();
             crate::elab::lean_meta::trim_dependency_images_after_load();
-            crate::elab::lean_meta::set_single_module_mode(&mut cx.e);
+            if chain.len() == 1 {
+                crate::elab::lean_meta::set_single_module_mode(&mut cx.e);
+            }
+            crate::elab::lean_meta::plan_imports(&cx.e, chain.iter().map(|&k| k as u32));
             cx.e.m.kernel_replayed.clear();
             cx.e.m.kernel_replayed.shrink_to_fit();
             crate::elab::return_freed_memory();
-            in_process_single = true;
+            in_process_chain = true;
+            in_process_total = chain.len();
             if crate::instr::enabled() {
                 let unit = serde_json::json!({"unit": "startup", "module": null, "stage": "startup", "instructions": shared.0,
                     "cycles": shared.1, "after": [], "resource": null});
@@ -1141,7 +1150,7 @@ fn build_with(
             output::create_dir_all(&lane_out);
             cx.out = lane_out.clone();
             let s = super::checkpoint::Stripe::lane(lanes.checkpoints.clone(), 0, lanes.count);
-            lane = Some(s.forked_batch(&layout, &[only_k], &held.present));
+            lane = Some(s.forked_batch(&layout, &chain, &held.present));
             stripe = Some(s);
             &lane_out
         } else {
@@ -1329,7 +1338,7 @@ fn build_with(
             }
         }
         if profiling { profile_module(m, true); }
-        if stripe.is_some() && built_module.is_none() && !recovery::in_lane() {
+        if stripe.is_some() && built_module.is_none() && !recovery::in_lane() && !in_process_chain {
             crate::elab::lean_meta::plan_imports(&cx.e, [k as u32]);
         }
         built_module = Some(m.clone());
@@ -1346,6 +1355,12 @@ fn build_with(
         // Whether the module came from the user's cache, and whether from stock's `.olean` of it.
         let mut from_cache = false;
         let mut from_olean_module = false;
+        let is_last_in_process = in_process_chain && in_process_done + 1 >= in_process_total;
+        let track_chain_isolation = in_process_chain && !is_last_in_process;
+        let mut chain_cwd_before: Option<std::path::PathBuf> = None;
+        let mut chain_env_before: Vec<(std::ffi::OsString, std::ffi::OsString)> = Vec::new();
+        let mut chain_iso_before: Option<crate::elab::lean_meta::ChainIsolationState> = None;
+        let mut chain_elaborated = false;
         let prior_fault = failure.and_then(|f| f.build.as_ref().or(f.stand_in.as_ref()));
         let cached_stand_in = cached.as_ref().filter(|r| r["standIn"] == true);
         let s = if let Some(j) = blocker {
@@ -1548,10 +1563,19 @@ fn build_with(
                 if cache.is_some() { crate::elab::lean_meta::record_file_reads(&mut cx.e); }
                 let drop_export_after_start = !recovery::in_lane()
                     && run_main.is_none()
-                    && (in_process_single || stripe.is_none() || lane.is_none())
+                    && ((in_process_chain && is_last_in_process) || stripe.is_none() || lane.is_none())
                     && sequential.len() == 0
                     && cx.reference.is_none();
-                let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, &mut stages, None);
+                if track_chain_isolation {
+                    chain_cwd_before = std::env::current_dir().ok();
+                    chain_env_before = std::env::vars_os().collect();
+                    if layout.module[k] {
+                        chain_iso_before = crate::elab::lean_meta::chain_isolation_state(&mut cx.e);
+                    }
+                }
+                chain_elaborated = true;
+                let iso_out = (track_chain_isolation && !layout.module[k]).then_some(&mut chain_iso_before);
+                let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, track_chain_isolation, iso_out, &mut stages, None);
                 let reads = if cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
                 let file_name = if cache.is_some() { crate::elab::lean_meta::take_file_name_verdict(&mut cx.e) } else { None };
                 cx.e.leave_local_simp_scope(0);
@@ -1723,7 +1747,7 @@ fn build_with(
                 }
             } else {
                 stripe.publish(k, &line);
-                if in_process_single {
+                if in_process_chain {
                     if let Ok(mut f) = std::fs::File::options().create(true).append(true).open(top_out.join("progress.jsonl")) {
                         let _ = std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes());
                     }
@@ -1731,6 +1755,66 @@ fn build_with(
             }
         }
         recovery.leave();
+        if in_process_chain {
+            in_process_done += 1;
+            if track_chain_isolation && chain_elaborated && held.present[k] {
+                let refs_ok = crate::elab::lean_meta::undo_prefix_refs(&mut cx.e);
+                let iso_after = crate::elab::lean_meta::chain_isolation_state(&mut cx.e);
+                let isolated = refs_ok
+                    && chain_iso_before.is_some()
+                    && iso_after == chain_iso_before
+                    && std::env::current_dir().ok() == chain_cwd_before
+                    && std::env::vars_os().eq(chain_env_before.iter().cloned());
+                if !isolated {
+                    status.flush().required("write", || out.join("status.jsonl"));
+                    drop(status);
+                    if let Some(restage) = deferred_ws_restage.take() {
+                        restage.finish(&mut cx.e.m.kernel, &cx.artifacts);
+                    }
+                    let unsettled = deferred_dep_write
+                        .take()
+                        .and_then(|dep_write| dep_write.finish_bounded(&mut cx.e.m.kernel));
+                    drop(cx.e.m.kernel.take());
+                    drop(unsettled);
+                    let existing_cp = chain_env_before.iter()
+                        .find(|(ek, _)| ek == "LEAP_BUILD_CHECKPOINTS")
+                        .map(|(_, ev)| std::path::PathBuf::from(ev));
+                    let (resume_cp, created_resume_dir) = if let Some(cp) = existing_cp {
+                        (cp, None)
+                    } else {
+                        let resume_root = top_out.join("resume");
+                        let _ = std::fs::remove_dir_all(&resume_root);
+                        output::create_dir_all(&resume_root);
+                        let moved = resume_root.join("checkpoints");
+                        std::fs::rename(top_out.join("lanes/checkpoints"), &moved)
+                            .required("move checkpoints for chain isolation fallback", || moved.clone());
+                        (moved, Some(resume_root))
+                    };
+                    let mut cmd = std::process::Command::new(std::env::current_exe().expect("this executable"));
+                    cmd.args(std::env::args_os().skip(1));
+                    if let Some(cwd) = &chain_cwd_before {
+                        cmd.current_dir(cwd);
+                    }
+                    cmd.env_clear();
+                    for (ek, ev) in &chain_env_before {
+                        cmd.env(ek, ev);
+                    }
+                    cmd.env("LEAP_BUILD_CHECKPOINTS", &resume_cp);
+                    cmd.env("LEAP_NO_IN_PROCESS_CHAIN", "1");
+                    let code = cmd.status()
+                        .unwrap_or_else(|e| panic!("spawn isolated continuation for {m}: {e}"))
+                        .code()
+                        .unwrap_or(1);
+                    if let Some(dir) = created_resume_dir {
+                        let _ = std::fs::remove_dir_all(dir);
+                    }
+                    std::mem::forget(cx);
+                    std::process::exit(code);
+                }
+            } else if track_chain_isolation && chain_elaborated {
+                let _ = crate::elab::lean_meta::undo_prefix_refs(&mut cx.e);
+            }
+        }
         lane_batch_done += 1;
         if lane_batch_len > 1 {
             if batch_has_more && from_olean_module {
@@ -1817,7 +1901,7 @@ fn build_with(
     }
     // A lane's process builds the one module its zygote claimed for it: the lane's next runs in a process forked afresh.
     if recovery::in_lane() { recovery::end_lane(recovery::NEXT_MODULE); }
-    if in_process_single { Some(0) } else { None }
+    if in_process_chain { Some(0) } else { None }
 }
 
 fn compare_ir(
@@ -3603,7 +3687,7 @@ pub(super) fn enter_module_lean_meta(cx: &Cx) {
 /// With `stop_after`, it stops after that top-level command and its linters, as [`Status::Probed`], its declarations
 /// not submitted to the kernel.
 #[allow(clippy::too_many_arguments)]
-fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usize, settings: Option<&str>, drop_export_after_start: bool, stages: &mut Stages, stop_after: Option<usize>) -> Status {
+fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usize, settings: Option<&str>, drop_export_after_start: bool, track_prefix_refs: bool, iso_after_begin: Option<&mut Option<crate::elab::lean_meta::ChainIsolationState>>, stages: &mut Stages, stop_after: Option<usize>) -> Status {
     use crate::parse::module::Frontend;
     use crate::parse::parsers::Src;
     let i0 = crate::instr::raw();
@@ -3662,7 +3746,10 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     if let Err(reason) = crate::elab::lean_meta::begin_module(e, &file.to_string_lossy(), &text, settings) {
         return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
     }
-    if stop_after.is_some() {
+    if let Some(slot) = iso_after_begin {
+        *slot = crate::elab::lean_meta::chain_isolation_state(e);
+    }
+    if stop_after.is_some() || track_prefix_refs {
         crate::elab::lean_meta::begin_prefix_refs(e);
     }
     if drop_export_after_start {
@@ -4409,7 +4496,7 @@ fn verify_prefix(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, star
     // holds; a command that asks the kernel for a check or query fails the verification.
     let kernel = cx.e.m.kernel.take();
     cx.e.m.kernel_missed = false;
-    let s = module(cx, file, m, k, stock, start, settings, false, stages, Some(last));
+    let s = module(cx, file, m, k, stock, start, settings, false, false, None, stages, Some(last));
     cx.e.m.kernel = kernel;
     let kernel_missed = std::mem::take(&mut cx.e.m.kernel_missed);
     let reads = crate::elab::lean_meta::take_file_reads(&mut cx.e);

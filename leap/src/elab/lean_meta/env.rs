@@ -1474,6 +1474,9 @@ impl Exts {
     #[inline]
     pub(super) fn in_lane_mode(&self) -> bool { self.lane_mode }
 
+    #[inline]
+    pub(super) fn ran_build_inits_len(&self) -> usize { self.ran_build_inits.len() }
+
     pub(super) fn set_single_module_mode(&mut self) { self.single_module_mode = true; }
 
     pub(super) fn mapped_build_regions(&self) -> &[lean_rt::region::Region] {

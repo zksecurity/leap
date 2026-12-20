@@ -1846,24 +1846,51 @@ impl<'a> Zygote<'a> {
         is_dependency_chain(&chain, &self.lane.imports)
     }
 
-    /// Prepare to execute the sole remaining unpublished module directly in-process without forking a lane or kernel.
-    /// Returns `Some(k)` if exactly one unpublished selected module remains and all of its project imports are installed.
-    pub(super) fn prepare_single_in_process(&mut self) -> Option<usize> {
-        if self.remaining_unpublished() != 1 || self.has_pending_exact_repack() {
+    /// Prepare to execute the remaining unpublished selected modules directly in-process without forking a lane or
+    /// kernel, when they form a single dependency chain (so at most one module can ever be ready at a time).
+    /// Returns `Some(chain)` in ascending build order if every published project import of `chain` is installed.
+    pub(super) fn prepare_chain_in_process(&mut self, allow_multi: bool, min_multi_k: Option<usize>) -> Option<Vec<usize>> {
+        let rem = self.remaining_unpublished();
+        if rem == 0 || (rem > 1 && !allow_multi) || self.has_pending_exact_repack() {
+            return None;
+        }
+        let initial: Vec<usize> = (self.layout.deps..self.layout.names.len())
+            .filter(|&k| self.lane.selected[k] && !self.lane.is_published(k))
+            .collect();
+        if initial.is_empty() || !is_dependency_chain(&initial, &self.lane.imports) {
+            return None;
+        }
+        if initial.len() > 1 && min_multi_k.is_some_and(|dep_end| initial[0] < dep_end) {
             return None;
         }
         self.emit_progress();
         self.install(&mut || false);
-        if self.remaining_unpublished() != 1 || self.has_pending_exact_repack() {
+        if self.has_pending_exact_repack() {
             return None;
         }
-        let only_k = (self.layout.deps..self.layout.names.len())
-            .find(|&k| self.lane.selected[k] && !self.lane.is_published(k))?;
-        if self.lane.imports[only_k].iter().any(|&j| j >= self.layout.deps && !self.held.present[j]) {
+        let chain: Vec<usize> = (self.layout.deps..self.layout.names.len())
+            .filter(|&k| self.lane.selected[k] && !self.lane.is_published(k))
+            .collect();
+        if chain.is_empty()
+            || (chain.len() > 1 && !allow_multi)
+            || !is_dependency_chain(&chain, &self.lane.imports)
+            || (chain.len() > 1 && min_multi_k.is_some_and(|dep_end| chain[0] < dep_end))
+        {
+            return None;
+        }
+        let mut in_chain = vec![false; self.layout.names.len()];
+        for &k in &chain {
+            in_chain[k] = true;
+        }
+        if chain.iter().any(|&k| {
+            self.lane.imports[k]
+                .iter()
+                .any(|&j| j >= self.layout.deps && !self.held.present[j] && !in_chain[j])
+        }) {
             return None;
         }
         self.flush_deferred_workspace_kernel();
-        Some(only_k)
+        Some(chain)
     }
 
     /// Collect the closed topological prefix of published workspace modules needed by at least one unpublished
