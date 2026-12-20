@@ -374,7 +374,7 @@ def Declared (E : Env ζ) (ρ : Roles E) (s : Signature) (val : Option (Term × 
     ∀ v unfolds, val = some (v, unfolds) →
       ∃ w, TypedReads E ρ s.params .nil v w A ∧ (unfolds = true → (E[.nil] ⊢ h ≡ w : A))
 
-def quotRole (η : Head ζ .quot) : QuotKind → RoleCoord (ζ := ζ)
+def quotRole {qr : QuotRule} (η : Head ζ (.quot qr)) : QuotKind → RoleCoord (ζ := ζ)
   | .type => .quotTy η | .ctor => .quotMk η | .lift => .quotLift η | .ind => .quotInd η
 
 /-- An inductive declaration is one inductive block of `E`: its types are the block's types in order,
@@ -404,7 +404,7 @@ def KindOK (E : Env ζ) (ρ : Roles E) : Decl → Prop
   | .axiom s _ => ∃ η, ρ.coord s.name = some (.const .axiom s.params.length η)
   | .definition s _ _ _ => ∃ η, ρ.coord s.name = some (.const .def s.params.length η)
   | .theorem s _ | .opaque s _ _ => ∃ η, ρ.coord s.name = some (.const .opaque s.params.length η)
-  | .quotient s k => ∃ η, ρ.coord s.name = some (quotRole η k)
+  | .quotient s k => ∃ (qr : QuotRule) (η : Head ζ (.quot qr)), ρ.coord s.name = some (quotRole η k)
   | .inductive np types => BlockOK E ρ np types
   | .mutualDefs .. => True
 
@@ -785,7 +785,7 @@ def RowMatchesEnv {ζ : Sigs} (E : Env ζ) (ρ : Roles E) (row : Row) (rc : Role
                   rhsExpr.wkClosed.apps (fun v => .var v) ≡
                     publicRuleSaturatedRedex E η ls l decor idx c' :
                   publicRuleRedexRet E η ls decor idx c')
-    | .quotient qk _ _ => ∃ η, rc = quotRole η qk
+    | .quotient qk _ _ => ∃ (qr : QuotRule) (η : Head ζ (.quot qr)), rc = quotRole η qk
 
 /-- What a normally returning query establishes at its own post-state `(E, ρ)` and handle interpretation `m`. -/
 def QueryAnswerHolds {ζ : Sigs} (E : Env ζ) (ρ : Roles E) (m : HandleInterp) (ev : Event) : Prop :=
