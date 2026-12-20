@@ -1899,26 +1899,12 @@ theorem indexMap_init_ok (h1 : (List.cons (ingest.Index.Small 0#u64, 0#u32) List
     have hlt : ¬ (0#usize < 0#usize) := by scalar_tac
     have hcast : UScalar.cast UScalarTy.Usize 0#u32 = 0#usize := cast_u32_to_usize_eq rfl
     have hempty : (alloc.vec.Vec.new U32).val.isEmpty = true := by rw [vec_new_val]; rfl
-    change (do
-      let s ← if 0#usize < Usize.wrapping_add 0#usize (Usize.ofNatCore (alloc.vec.Vec.new U32).val.length (by rw [vec_new_val]; simp)) then _
-        else if (0#usize : Usize) = Usize.wrapping_add 0#usize (Usize.ofNatCore (alloc.vec.Vec.new U32).val.length (by rw [vec_new_val]; simp)) then
-          do
-          let im ← if (alloc.vec.Vec.new U32).val.isEmpty = true then
-            if UScalar.cast UScalarTy.Usize 0#u32 = 0#usize then
-              Result.ok ({ identity := Usize.wrapping_add 0#usize 1#usize, dense := alloc.vec.Vec.new U32, sparse := emptyHashMap ingest.Index U32, undo := none } : parse.IndexMap)
-            else do
-              let v ← (alloc.vec.Vec.new U32).push 0#u32
-              Result.ok ({ identity := 0#usize, dense := v, sparse := emptyHashMap ingest.Index U32, undo := none } : parse.IndexMap)
-          else do
-            let v ← (alloc.vec.Vec.new U32).push 0#u32
-            Result.ok ({ identity := 0#usize, dense := v, sparse := emptyHashMap ingest.Index U32, undo := none } : parse.IndexMap)
-          Result.ok (@Sum.inr ingest.Index parse.IndexMap im)
-        else Result.ok (Sum.inl (ingest.Index.Small 0#u64))
-      match s with
-      | Sum.inl index1 => _
-      | Sum.inr im => Result.ok im) = Result.ok initIndexMap
-    rw [h00, ite_eq_right (fun h => absurd h hlt)]
-    simp only [↓reduceIte, hempty, hcast, h01, bind_ok]; rfl
+    have room : (0#usize != core.num.Usize.MAX) = true := by
+      rcases System.Platform.numBits_eq with hw | hw <;>
+        simp [core.num.Usize.MAX, Usize.max, Usize.numBits, hw]
+    dsimp only
+    rw [h00, ite_eq_right hlt, ite_eq_left rfl, ite_eq_left room]
+    simp only [Aeneas.Std.uncurry_apply_pair, hempty, hcast, h01, ↓reduceIte, bind_ok]
   change (do
     let result1 ← emptyIndexMap.insert (ingest.Index.Small 0#u64) 0#u32
     parse.IndexMap.Insts.CoreIterTraitsCollectFromIteratorPairIndexU32.from_iter_loop

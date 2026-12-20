@@ -4107,7 +4107,10 @@ private theorem indexMap_insert_next_identity_sd (w64 : System.Platform.numBits 
   rw [hlen_eq, Std.bind_ok]
   rw [ite_eq_right (show ¬ (usizeOfSd w64 k (by omega) < usizeOfSd w64 k (by omega)) by
     change ¬ (k < k); omega)]
-  rw [ite_eq_left rfl]
+  have room : (usizeOfSd w64 k (by omega) != core.num.Usize.MAX) = true := by
+    simp [usizeOfSd, core.num.Usize.MAX, usize_max_eq_sd w64]
+    omega
+  rw [ite_eq_left rfl, ite_eq_left room]
   have hrem : std.collections.hash.map.HashMap.remove Kernel.ingest.Index.Insts.CoreCmpEq
       Kernel.ingest.Index.Insts.CoreHashHash
       Kernel.rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher

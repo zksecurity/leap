@@ -1452,6 +1452,7 @@ private theorem indexMap_insert_bounded_sc (w64 : System.Platform.numBits = 64)
         · rw [ite_eq_right hlt] at hs
           by_cases heql : n1 = len
           · rw [ite_eq_left heql] at hs
+            split at hs <;> [skip; cases Result.ok_injective hs]
             obtain ⟨⟨old, hm1⟩, hrem, hs⟩ := bind_eq_ok hs
             have hsp1 : ∀ p ∈ hm1.contents.entries, p.2.val < bound :=
               fun p hp => him.2.2 p (hashMap_remove_mem_sc hrem hp)

@@ -1484,6 +1484,69 @@ mod tests {
     }
 
     #[test]
+    fn saturated_dense_index_uses_sparse_undo() {
+        // Model the length boundary without allocating a dense vector of that size.
+        let mut map = IndexMap { identity: usize::MAX - 1, ..IndexMap::default() };
+        let last = Index::Small(u64::MAX);
+        map.begin();
+        map.insert(Index::Small(u64::MAX - 1), 7);
+        assert_eq!(map.len(), usize::MAX);
+        assert_eq!(map.dense, [7]);
+        map.insert(last.clone(), 8);
+        assert_eq!(map.len(), usize::MAX);
+        assert_eq!(map.next(u64::MAX), None);
+        assert_eq!(map.get(&last), Some(8));
+        map.begin();
+        map.insert(last.clone(), 9);
+        assert_eq!(map.get(&last), Some(9));
+        map.rollback();
+        assert_eq!(map.get(&last), Some(8));
+        map.rollback();
+        assert_eq!(map.get(&last), None);
+        assert!(map.dense.is_empty() && map.sparse.is_empty());
+        assert_eq!(map.len(), usize::MAX - 1);
+    }
+
+    #[test]
+    fn saturated_compounds_fall_back_to_general_reader() {
+        for (line, expected) in [
+            (r#"{"app":{"arg":0,"fn":0},"ie":18446744073709551615}"#, Node::App(0, 0)),
+            (r#"{"forallE":{"binderInfo":"default","body":0,"name":0,"type":0},"ie":18446744073709551615}"#, Node::Pi(0, 0)),
+            (r#"{"ie":18446744073709551615,"lam":{"binderInfo":"default","body":0,"name":0,"type":0}}"#, Node::Lam(0, 0)),
+        ] {
+            let mut input = input_with(1);
+            let mut reader = Reader {
+                metadata_seen: true,
+                lines: 0,
+                doc: crate::json::Document::default(),
+                name_buf: String::new(),
+            };
+            input.consume_block(&mut reader, br#"{"ie":0,"sort":0}"#, true).unwrap();
+            input.exprs.identity = usize::MAX - 1;
+            let prior = r#"{"app":{"arg":0,"fn":0},"ie":18446744073709551614}"#;
+            let block = format!("{prior}\n{line}");
+            let (rest, done) =
+                input.fast_lines_block(block.as_bytes(), &mut reader.lines, true, &mut reader.name_buf);
+            assert!(!done);
+            assert_eq!(rest, line.as_bytes());
+            assert_eq!(reader.lines, 2);
+            assert_eq!(input.t.node_len(), 2);
+            assert_eq!(input.exprs.len(), usize::MAX);
+            assert_eq!(input.exprs.get(&Index::Small(u64::MAX)), None);
+            input.consume_block(&mut reader, rest, true).unwrap();
+            let e = input.exprs.get(&Index::Small(u64::MAX)).unwrap();
+            assert!(input.t.same_node(e, &expected));
+            assert_eq!(reader.lines, 3);
+            assert_eq!(input.exprs.len(), usize::MAX);
+            assert_eq!(input.exprs.next(u64::MAX), None);
+            assert_eq!(input.exprs.sparse.len(), 1);
+            let error = input.consume_block(&mut reader, rest, true).unwrap_err();
+            assert!(error.to_string().contains("duplicate expression index"));
+            assert_eq!(input.exprs.get(&Index::Small(u64::MAX)), Some(e));
+        }
+    }
+
+    #[test]
     fn index_map_identity_prefix_materialization_and_rollback() {
         let mut map = IndexMap::default();
         for i in 0..4u32 {
@@ -2557,11 +2620,24 @@ mod redeclaration_tests {
             99_999_998,
             999_999_998,
             99_999_999_999_998,
+            10_000_000_000_000_000_000,
             usize::MAX - 2,
         ] {
             let mut dc = DecimalCounter::new(start);
             for offset in 0..5 {
                 let Some(n) = start.checked_add(offset) else { break };
+                assert_eq!(dc.value, n);
+                if n == usize::MAX {
+                    for suffix in ["}", "}\nmore", ",\"lam\":"] {
+                        let text = format!("{n}{suffix}");
+                        let mut c = Exact::new(text.as_bytes());
+                        assert_eq!(dc.match_with_brace_eol(&mut c), None);
+                        assert_eq!(c.remaining(), text.as_bytes());
+                        assert_eq!(dc.match_digits(&mut c), None);
+                        assert_eq!(c.remaining(), text.as_bytes());
+                    }
+                    break;
+                }
                 let with_eol = format!("{n}}}\npadding_bytes_012345");
                 let mut c = Exact::new(with_eol.as_bytes());
                 assert_eq!(dc.match_with_brace_eol(&mut c), Some(true));
