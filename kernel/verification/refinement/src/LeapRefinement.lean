@@ -55,6 +55,7 @@ public import LeapRefinement.Reader.Hex
 public import LeapRefinement.Reader.JsonString
 public import LeapRefinement.Reader.JsonObject
 public import LeapRefinement.Reader.Records
+public import LeapRefinement.Reader.JsonNumber
 public import LeapRefinement.Host.Transfer.MapClone
 public import LeapRefinement.Host.Transfer.Exclusive
 public import LeapRefinement.Host.SiteCode
