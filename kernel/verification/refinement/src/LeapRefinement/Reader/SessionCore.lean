@@ -7,7 +7,6 @@ public import LeapRefinement.Reader.JsonObject
 public import LeapRefinement.Reader.Records
 public import LeapRefinement.Reader.JsonNumber
 public import LeapRefinement.Reader.Document
-public import LeapRefinement.Reader.CliqueBounds
 import all Aeneas.Std.Core.Core
 import all Init.Data.Nat.Power2.Basic
 
@@ -15,12 +14,13 @@ import all Init.Data.Nat.Power2.Basic
 # Whole-Session Core Invariant, Compact Name Interning, and CLI Initiation
 
 Establishes the compact-aware whole-session core invariant `SessionCoreWF` directly against the
-extracted `Kernel.Funs` bodies, removing the two restrictions that kept `Reader.CliqueBounds`
-outside one-shot CLI runs and inner `commit_inner` execution:
+extracted `Kernel.Funs` bodies, covering both compact-off and compact-on session states (including
+one-shot CLI runs and inner `commit_inner` execution):
 
-1. **Compact name interning (`OptionCompactNameInternWF`)**: replaces `compact_name_intern = none`
-   with separate slot-shape and value-bound predicates (`CompactNameInternSlotWF` for power-of-two
-   slot-table indexing, and `CompactNameInternValueBounded` for stored handle bounds), paired with
+1. **Compact name interning (`OptionCompactNameInternWF`)**: covers both `compact_name_intern =
+   none` and `compact_name_intern = some cni` via separate slot-shape and value-bound predicates
+   (`CompactNameInternSlotWF` for power-of-two slot-table indexing, and
+   `CompactNameInternValueBounded` for stored handle bounds), paired with
    `SessionArenaWF self.env.name_keys` and lockstep length
    `sessionArenaLen self.env.name_keys = sessionArenaLen self.env.names`.
 2. **Separated write logging (`env.written`)**: `SessionCoreWF` does not fix `self.env.written`;
@@ -34,8 +34,8 @@ outside one-shot CLI runs and inner `commit_inner` execution:
     across `env.CompactNameIntern.grow`, `env.CompactNameIntern.insert_raw`, and
     `env.CompactNameIntern.with_capacity`.
   - Per-step probe safety (`compact_name_intern_probe_step_safe`), separating slot-table indexing
-    (`i &&& (slots.len - 1) < slots.len`), `name_keys` arena lookup (`np1 - 1 < arenaLen name_keys`
-    via lockstep length with `names`), and `names` handle bounds (`np1 - 1 < arenaLen names`).
+    (`i &&& (slots.len - 1) < slots.len`), `name_keys` arena lookup (`np1 - 1 < sessionArenaLen name_keys`
+    via lockstep length with `names`), and `names` handle bounds (`np1 - 1 < sessionArenaLen names`).
     This establishes per-step probe safety and normal-return preservation without claiming
     probe-loop termination on arbitrary tables.
 - **Both real one-shot CLI compact-on initializations**:
@@ -52,7 +52,7 @@ outside one-shot CLI runs and inner `commit_inner` execution:
   - Normal-return preservation across `env.Environment.str_name_in`, `str_name`, `num_name_in`,
     `num_name`, and `env.Environment.name` under both `compact_name_intern = none` and
     `compact_name_intern = some cni` (covering probe hit, direct slot write, and
-    `insert_raw` / `grow`), preserving `arenaLen name_keys = arenaLen names` and leaving
+    `insert_raw` / `grow`), preserving `sessionArenaLen name_keys = sessionArenaLen names` and leaving
     `env.written` untouched.
   - Normal-return preservation across `env.Environment.new`, `parse.Input.new`, `new_root`,
     `name_record`, `level_record`, `expr_record`, `env.Environment.drop_intern_for_checking`,
@@ -77,6 +77,9 @@ outside one-shot CLI runs and inner `commit_inner` execution:
     witnesses a subsequent probe-hit lookup.
 
 ### Scope Outside This Module
+- Snapshot-backed inputs (`flat = some _` on `views.local` or `env.name_intern`):
+  `SessionMapValuesBounded` requires empty flat backing (`m.flat = none`), so inputs built over a
+  snapshot base are outside `SessionCoreWF`.
 - Declaration installation (`parse.Input.declaration`, `parse.Input.constant` including closed-clique
   creation, `inductive.add`, `quotient.add`, `parse.Input.record`, `parse.Input.check_kept_handles`,
   `commit_inner`, `commit`), transaction undo-stack rollback (`checkpoint`, `commit_checkpoint`,
@@ -576,8 +579,8 @@ theorem compact_name_intern_insert_raw_wf (w64 : System.Platform.numBits = 64)
     · exact Nat.lt_of_lt_of_le (hval1 p hmem hne) hble
 
 /-- Normal-return preservation of slot-table shape and handle bounds across
-`Kernel.env.CompactNameIntern.with_capacity`: produces a power-of-two slot table of length
-`≥ 256` with every occupied slot storing `np1 - 1 < 1` (the root handle `0`). -/
+`Kernel.env.CompactNameIntern.with_capacity`: produces a positive power-of-two slot table with
+every occupied slot storing `np1 - 1 < 1` (the root handle `0`). -/
 theorem compact_name_intern_with_capacity_wf (w64 : System.Platform.numBits = 64)
     {est : Std.Usize} {cni : Kernel.env.CompactNameIntern}
     (h : Kernel.env.CompactNameIntern.with_capacity est = .ok cni) :
@@ -1162,7 +1165,9 @@ private theorem map_entry_spec_sc {K : Type _}
       have ht' := Result.ok_injective ht; subst ht'
       exact ⟨hm.1 (k', val) hmem, hm⟩
 
-private theorem indexMap_get_bounded_sc (_w64 : System.Platform.numBits = 64)
+/-- Any handle retrieved by `Kernel.parse.IndexMap.get` from a `SessionIndexMapValuesBounded`
+table is strictly below `bound`. -/
+theorem session_index_map_get_bounded (_w64 : System.Platform.numBits = 64)
     {im : Kernel.parse.IndexMap} {idx : Kernel.ingest.Index} {bound : Nat} {v : Std.U32}
     (him : SessionIndexMapValuesBounded im bound)
     (hget : Kernel.parse.IndexMap.get im idx = .ok (some v)) :
@@ -1221,6 +1226,40 @@ private theorem indexMap_get_bounded_sc (_w64 : System.Platform.numBits = 64)
             have hv := Option.some.inj (Result.ok_injective hcop); subst hv
             obtain ⟨k, hmem⟩ := hashMap_get_mem_sc ho1
             exact him.2.2 (k, v0) hmem
+
+/-- `Kernel.parse.views.Input.visible_constant` maps handles `< bound` to handles `< bound`
+whenever `self.views.local` satisfies `SessionMapValuesBounded _ bound`. -/
+theorem session_views_visible_constant_bounded {self : Kernel.parse.Input} {bound : Nat}
+    (hvis : SessionMapValuesBounded self.views.local bound) {n m : Std.U32}
+    (hn : n.val < bound)
+    (hvc : Kernel.parse.views.Input.visible_constant self n = .ok m) :
+    m.val < bound := by
+  unfold Kernel.parse.views.Input.visible_constant at hvc
+  obtain ⟨len0, _, hvc⟩ := bind_eq_ok hvc
+  by_cases h0 : len0 = 0#usize
+  · rw [ite_eq_left h0] at hvc
+    have heq := Result.ok_injective hvc; subst heq; exact hn
+  · rw [ite_eq_right h0] at hvc
+    obtain ⟨o, ho, hvc⟩ := bind_eq_ok hvc
+    obtain ⟨o1, ho1, hvc⟩ := bind_eq_ok hvc
+    have heq := Result.ok_injective hvc; subst heq
+    unfold Kernel.storage.Map.get at ho
+    obtain ⟨oloc, holoc, ho⟩ := bind_eq_ok ho
+    cases oloc with
+    | none =>
+      rw [hvis.2] at ho
+      dsimp only [core.option.Option.is_none] at ho
+      simp only [Option.isNone_none, ↓reduceIte] at ho
+      have ho' := Result.ok_injective ho; subst ho'
+      unfold core.option.OptionShared0T.copied at ho1
+      have ho1' := Result.ok_injective ho1; subst ho1'
+      exact hn
+    | some v =>
+      have ho' := Result.ok_injective ho; subst ho'
+      simp only [core.option.OptionShared0T.copied] at ho1
+      have ho1' := Result.ok_injective ho1; subst ho1'
+      obtain ⟨k, hmem⟩ := hashMap_get_mem_sc holoc
+      exact hvis.1 (k, v) hmem
 
 private theorem indexMap_materialize_loop_bounded_sc {im : Kernel.parse.IndexMap}
     {bound : Nat} (hid : im.identity.val ≤ bound) :
@@ -1713,7 +1752,7 @@ theorem parse_input_new_root_session_wf (w64 : System.Platform.numBits = 64)
 
 /-- Normal-return preservation for `Kernel.env.Environment.enable_compact_name_intern` (the unsized
 one-shot CLI compact-interning entry): preserves `names`, `name_keys`, `written`, `name_intern`
-bounds, and `OptionCompactNameInternWF`; when invoked on a fresh environment (`arenaLen names = 1`,
+bounds, and `OptionCompactNameInternWF`; when invoked on a fresh environment (`sessionArenaLen names = 1`,
 empty `decls`, `compact_name_intern = none`), activates `compact_name_intern = some cni` with
 `CompactNameInternSlotWF cni` and `CompactNameInternValueBounded cni 1`. -/
 theorem env_enable_compact_name_intern_wf (w64 : System.Platform.numBits = 64)
@@ -2724,8 +2763,10 @@ private theorem env_name_loop_session_wf (w64 : System.Platform.numBits = 64)
     have heq := Result.ok_injective hstep; subst heq
     exact ⟨Nat.le_refl _, heqLen, hnames, hkeys, hni, hcni, rfl⟩
 
-/-- Normal-return preservation for `Kernel.env.Environment.name` across both compact-on and
-compact-off environments. -/
+/-- Normal-return preservation of the `SessionCoreWF` environment components and `env.written`
+for `Kernel.env.Environment.name` across both compact-on and compact-off environments.
+Preservation is kept distinct from a bound on the returned handle `n`: a direct `name_map` hit
+returns a handle outside `SessionCoreWF`, so bounding `n` requires separate `name_map` evidence. -/
 theorem env_name_session_wf (w64 : System.Platform.numBits = 64)
     {env env' : Kernel.env.Environment} {s : Str} {n : Std.U32}
     (hnames : SessionArenaWF Kernel.alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord env.names)
