@@ -338,11 +338,11 @@ const TCACHE_KEEP_BITS: u32 = 14;
 /// The bits of a new traversal cache, as large as most traversals need, so that it seldom grows; it grows twofold.
 const TCACHE_MIN_BITS: u32 = 10;
 
-/// A memo from a term and a caller-supplied key to a term, by linear probing. The key identifies the binder offset
+/// A memo from a term and a caller-supplied key to a term, by open addressing. The key identifies the binder offset
 /// during a traversal or the receiving context during free-variable translation. A generation invalidates old
 /// entries. The memo is exact: it keeps every entry of the current traversal, so that what a traversal visits, and
 /// the units it counts, depend on the term alone, not on term numbering or earlier traversals (ideas/heartbeats.md,
-/// rule 6). It grows when a key's probe runs past [`TCACHE_PROBE`] slots.
+/// rule 6). It grows when a key exhausts its probe sequence.
 pub struct TCache {
     slots: Box<[(u64, u32, u32)]>,
     shift: u32,
@@ -355,7 +355,7 @@ pub struct TCache {
 const TCACHE_PROBE_SMALL: usize = 8;
 /// The slots a key's probe may take once the cache reaches 1 MiB (`bits >= 16`), so large traversal caches
 /// fill to high load instead of ballooning on collision clusters.
-const TCACHE_PROBE_LARGE: usize = 32;
+const TCACHE_PROBE_LARGE: usize = 96;
 const TCACHE_LARGE_SHIFT: u32 = 64 - 16;
 
 impl TCache {
@@ -388,16 +388,22 @@ impl TCache {
         }
         self.get_after(i, key)
     }
-    /// [`TCache::get`] past a first slot that holds another key, within the probe's reach, where `put` places keys.
+    /// Small traversals probe adjacent slots. In a large table, use a second hash so a
+    /// cluster of neighboring keys need not force a resize. The odd stride is coprime
+    /// to the power-of-two capacity, so each probe visits a different slot.
     #[inline]
-    fn probe_limit(&self) -> usize {
-        if self.shift <= TCACHE_LARGE_SHIFT { TCACHE_PROBE_LARGE } else { TCACHE_PROBE_SMALL }
+    fn probes(&self, first: usize, key: u64) -> impl Iterator<Item = usize> + use<> {
+        let mask = self.slots.len() - 1;
+        let (limit, step) = if self.shift <= TCACHE_LARGE_SHIFT {
+            (TCACHE_PROBE_LARGE, (key ^ (key >> 32)) as usize | 1)
+        } else {
+            (TCACHE_PROBE_SMALL, 1)
+        };
+        (1..limit).map(move |j| first.wrapping_add(j.wrapping_mul(step)) & mask)
     }
     #[inline(never)]
-    fn get_after(&self, mut i: usize, key: u64) -> Option<Expr> {
-        let mask = self.slots.len() - 1;
-        for _ in 1..self.probe_limit() {
-            i = (i + 1) & mask;
+    fn get_after(&self, first: usize, key: u64) -> Option<Expr> {
+        for i in self.probes(first, key) {
             let (k, v, g) = self.slots[i];
             if g != self.generation {
                 return None;
@@ -422,10 +428,8 @@ impl TCache {
     /// [`TCache::put`] past a first slot that holds another key: the next free slot within the probe's reach, else
     /// the cache grows.
     #[inline(never)]
-    fn put_after(&mut self, mut i: usize, key: u64, v: u32) {
-        let mask = self.slots.len() - 1;
-        for _ in 1..self.probe_limit() {
-            i = (i + 1) & mask;
+    fn put_after(&mut self, first: usize, key: u64, v: u32) {
+        for i in self.probes(first, key) {
             let (k, _, g) = self.slots[i];
             if g != self.generation || k == key {
                 self.slots[i] = (key, v, self.generation);
@@ -3202,6 +3206,35 @@ mod structural_source_tests {
         assert_eq!(wf3.non_rec, wf_name);
         assert!(env3.wf_lazy.get(&a_name).unwrap().decoded.get().is_none(), "lane wf decode must not write inherited OnceLock");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn tcache_keeps_colliding_keys_and_updates_in_one_large_table() {
+        let mut cache = TCache::new();
+        cache.begin();
+        while cache.shift > TCACHE_LARGE_SHIFT { cache.grow(); }
+        let capacity = cache.slots.len();
+        let keys = (0..u32::MAX)
+            .map(|x| (Expr(x), x / 7))
+            .filter(|&(e, off)| cache.slot((e.0 as u64) | (off as u64) << 32) == 0)
+            .take(TCACHE_PROBE_LARGE * 2)
+            .collect::<Vec<_>>();
+        for &(e, off) in &keys {
+            cache.put(e, off, e);
+        }
+        for &(e, off) in &keys {
+            assert_eq!(cache.get(e, off), Some(e));
+            cache.put(e, off, Expr(off));
+        }
+        assert_eq!(cache.slots.len(), capacity);
+        cache.grow();
+        for &(e, off) in &keys {
+            assert_eq!(cache.get(e, off), Some(Expr(off)));
+        }
+        cache.begin();
+        for &(e, off) in &keys {
+            assert_eq!(cache.get(e, off), None);
+        }
     }
 
     #[test]
