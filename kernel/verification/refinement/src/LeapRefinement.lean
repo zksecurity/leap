@@ -64,6 +64,7 @@ public import LeapRefinement.Reader.NameStrQuotes
 public import LeapRefinement.Reader.NameStrNumbers
 public import LeapRefinement.Reader.Document
 public import LeapRefinement.Reader.NameStrDecode
+public import LeapRefinement.Reader.NameStrHit
 public import LeapRefinement.Host.Transfer.MapClone
 public import LeapRefinement.Host.Transfer.Exclusive
 public import LeapRefinement.Host.SiteCode
