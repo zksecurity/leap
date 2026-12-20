@@ -2014,6 +2014,8 @@ mod tests {
         assert!(restored.flat.as_ref().unwrap().lookup_info_idx(wrapper_alias).is_none());
         assert_eq!(restored.builtin.tokens.longest_match(b"!!x", 0), Some(1));
 
+        restored.g.prepare_info_parents();
+        restored.layer_for_lane();
         let target = restored.g.add(P::SymbolNoAntiquot("!!".into()));
         let upgraded = restored.g.upgrade_holes(&[helper_hole], target);
         assert!(upgraded.iter().any(|(p, f, t)| *p == wrapper_alias && *f == First::Tokens(vec!["!!".into()]) && t == &["!!".into()]));

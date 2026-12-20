@@ -2196,6 +2196,7 @@ impl<'a> Zygote<'a> {
         if unpublished.is_empty() {
             return;
         }
+        self.cx.ps.g.prepare_info_parents();
         let mut counts: rustc_hash::FxHashMap<Option<&str>, usize> = rustc_hash::FxHashMap::default();
         for &k in &unpublished {
             let s = settings.get(&self.layout.names[k as usize]).map(|raw| raw.get());

@@ -343,6 +343,45 @@ impl Kinds {
 /// `parsers-base-*.bin`.
 pub(super) const UNBOUND_LEAN_HANDLE: u32 = u32::MAX;
 
+/// Reverse edges for parser info, in ascending parent id order. Lanes inherit the compact
+/// index and copy only the lists affected by new or replaced combinators.
+#[derive(Default)]
+struct InfoParents {
+    offsets: Vec<u32>,
+    parents: Vec<Pid>,
+    changed: FxHashMap<Pid, smallvec::SmallVec<[Pid; 2]>>,
+}
+
+impl InfoParents {
+    fn original<'a>(offsets: &[u32], parents: &'a [Pid], child: Pid) -> &'a [Pid] {
+        let i = child as usize;
+        if i + 1 >= offsets.len() { return &[]; }
+        &parents[offsets[i] as usize..offsets[i + 1] as usize]
+    }
+
+    fn get(&self, child: Pid) -> &[Pid] {
+        match self.changed.get(&child) {
+            Some(ps) => ps,
+            None => Self::original(&self.offsets, &self.parents, child),
+        }
+    }
+
+    fn edit(&mut self, child: Pid) -> &mut smallvec::SmallVec<[Pid; 2]> {
+        self.changed.entry(child).or_insert_with(|| {
+            smallvec::SmallVec::from_slice(Self::original(&self.offsets, &self.parents, child))
+        })
+    }
+
+    fn insert(&mut self, parent: Pid, children: [Option<Pid>; 2]) {
+        for child in children.into_iter().flatten() {
+            let ps = self.edit(child);
+            if let Err(i) = ps.binary_search(&parent) {
+                ps.insert(i, parent);
+            }
+        }
+    }
+}
+
 /// The parsers: nodes, and their infos once computed.
 #[derive(Default)]
 pub struct Graph {
@@ -356,6 +395,7 @@ pub struct Graph {
     lean_bind_errors: FxHashMap<Pid, String>,
     infos: FxHashMap<Pid, Rc<PInfo>>,
     invalidated_infos: FxHashSet<Pid>,
+    info_parents: Option<InfoParents>,
     /// The Lean functions parsers take as arguments.
     pub(super) closures: Vec<V>,
     /// The parser of each declaration read.
@@ -400,6 +440,7 @@ impl Graph {
 
     pub(super) fn swap_flat(&mut self, flat: FlatParsers, live_lean_handles: FxHashMap<Pid, u32>) {
         self.flat = Some(flat);
+        self.info_parents = None;
         self.nodes = Vec::new();
         self.overrides.clear();
         self.overrides.shrink_to_fit();
@@ -723,16 +764,16 @@ impl Graph {
     }
 
     pub fn add(&mut self, p: P) -> Pid {
-        let base_len = self.base_node_len();
-        if self.lane_mode {
-            let id = (base_len + self.nodes.len() + self.lane_nodes.len()) as Pid;
-            self.lane_nodes.push(p);
-            id
-        } else {
-            let id = (base_len + self.nodes.len()) as Pid;
-            self.nodes.push(p);
-            id
+        let id = self.next_pid();
+        if let Some(index) = &mut self.info_parents {
+            index.insert(id, Self::info_children(PView::from_p(&p)));
         }
+        if self.lane_mode {
+            self.lane_nodes.push(p);
+        } else {
+            self.nodes.push(p);
+        }
+        id
     }
 
     pub fn add_closure(&mut self, v: V) -> u32 {
@@ -747,6 +788,14 @@ impl Graph {
     }
 
     pub fn set(&mut self, id: Pid, p: P) {
+        if self.info_parents.is_some() {
+            let old = Self::info_children(self.node_view(id));
+            let index = self.info_parents.as_mut().unwrap();
+            for child in old.into_iter().flatten() {
+                index.edit(child).retain(|parent| *parent != id);
+            }
+            index.insert(id, Self::info_children(PView::from_p(&p)));
+        }
         let idx = id as usize;
         let base_len = self.base_node_len();
         let zygote_len = base_len + self.nodes.len();
@@ -786,8 +835,8 @@ impl Graph {
         }
     }
 
-    fn info_children(&self, id: Pid) -> [Option<Pid>; 2] {
-        match self.node_view(id) {
+    fn info_children(node: PView<'_>) -> [Option<Pid>; 2] {
+        match node {
             PView::PpWrap(_, q)
             | PView::SepByIndent { inner: q, .. }
             | PView::LeadingNode { inner: q, .. }
@@ -827,6 +876,39 @@ impl Graph {
         }
     }
 
+    /// Build the reverse graph once before forking or on the first upgrade in a single process.
+    pub(crate) fn prepare_info_parents(&mut self) {
+        if self.info_parents.is_some() { return; }
+        let total = self.next_pid();
+        let mut index = InfoParents::default();
+        let mut offsets = vec![0u32; total as usize + 1];
+        let mut edges = Vec::with_capacity(total as usize);
+        for id in 0..total {
+            for child in Self::info_children(self.node_view(id)).into_iter().flatten() {
+                if child < total {
+                    offsets[child as usize] += 1;
+                    edges.push((child, id));
+                } else {
+                    // A forward reference can become reachable as the graph grows.
+                    index.insert(id, [Some(child), None]);
+                }
+            }
+        }
+        // Prefix sums become the start offsets as we fill each list backwards.
+        for i in 1..offsets.len() {
+            offsets[i] += offsets[i - 1];
+        }
+        let mut parents = vec![0; edges.len()];
+        for (child, id) in edges.into_iter().rev() {
+            let end = &mut offsets[child as usize];
+            *end -= 1;
+            parents[*end as usize] = id;
+        }
+        index.offsets = offsets;
+        index.parents = parents;
+        self.info_parents = Some(index);
+    }
+
     /// Replace every `P::Unsupported` placeholder in `holes` with `P::Alias(target)`, invalidate and recompute
     /// cached [`PInfo`] for every hole and transitive dependent node (including builtin wrappers registered only in
     /// `Category::decls` whose cached info was dropped by `retain_decl_infos`), and return `(pid, first, tokens)`
@@ -840,49 +922,23 @@ impl Graph {
         for &hole in holes {
             self.set(hole, P::Alias(target));
         }
-        // Build flat CSR reverse adjacency of info-propagating edges to find all transitive dependents.
-        let mut deg = vec![0u32; total];
-        for id in 0..total {
-            for child in self.info_children(id as Pid).into_iter().flatten() {
-                if (child as usize) < total {
-                    deg[child as usize] += 1;
-                }
-            }
-        }
-        let mut off = vec![0u32; total + 1];
-        for id in 0..total {
-            off[id + 1] = off[id] + deg[id];
-        }
-        let mut rev = vec![0u32; off[total] as usize];
-        let mut cursor = off[..total].to_vec();
-        for id in 0..total {
-            for child in self.info_children(id as Pid).into_iter().flatten() {
-                let c = child as usize;
-                if c < total {
-                    rev[cursor[c] as usize] = id as Pid;
-                    cursor[c] += 1;
-                }
-            }
-        }
-        let mut visited = vec![false; total];
-        let mut queue = std::collections::VecDeque::new();
-        for &hole in holes {
-            if (hole as usize) < total && !visited[hole as usize] {
-                visited[hole as usize] = true;
-                queue.push_back(hole);
-            }
-        }
+        self.prepare_info_parents();
+        let index = self.info_parents.as_ref().unwrap();
+        let mut visited = FxHashSet::default();
         let mut affected = Vec::new();
-        while let Some(cur) = queue.pop_front() {
-            affected.push(cur);
-            let start = off[cur as usize] as usize;
-            let end = off[cur as usize + 1] as usize;
-            for &parent in &rev[start..end] {
-                if !visited[parent as usize] {
-                    visited[parent as usize] = true;
-                    queue.push_back(parent);
+        for &hole in holes {
+            if (hole as usize) < total && visited.insert(hole) {
+                affected.push(hole);
+            }
+        }
+        let mut next = 0;
+        while next < affected.len() {
+            for &parent in index.get(affected[next]) {
+                if visited.insert(parent) {
+                    affected.push(parent);
                 }
             }
+            next += 1;
         }
         for &pid in &affected {
             self.invalidate_info(pid);
@@ -1244,6 +1300,35 @@ mod info_cache {
             assert_eq!(r_inner.first, inner.first);
             assert_eq!(r_inner.tokens, inner.tokens);
             assert_eq!(r_inner.kinds, inner.kinds);
+        }
+
+        #[test]
+        fn upgrades_follow_replaced_and_new_parents_in_breadth_first_order() {
+            let mut g = Graph::default();
+            let a = g.add(P::Unsupported(Name(1)));
+            let b = g.add(P::Unsupported(Name(2)));
+            let moved = g.add(P::AndThen(b, b));
+            let left = g.add(P::Alias(a));
+            let right = g.add(P::Alias(b));
+            let join = g.add(P::AndThen(left, right));
+            g.info(join);
+            g.prepare_info_parents();
+            let inherited = g.add(P::WithPosition(a));
+            g.layer_for_lane();
+            g.set(moved, P::Alias(a));
+            let late = g.add(P::Alias(a));
+            let twice = g.add(P::AndThen(late, late));
+            let first = g.add(P::SymbolNoAntiquot("first".into()));
+            let second = g.add(P::SymbolNoAntiquot("second".into()));
+            let upgraded = g.upgrade_holes(&[a, a], first);
+            assert_eq!(upgraded.iter().map(|u| u.0).collect::<Vec<_>>(),
+                [a, moved, left, inherited, late, join, twice]);
+            assert_eq!(g.info_cached(join).tokens.as_slice(), &[TokenStr::new("first")]);
+            g.set(late, P::Alias(b));
+            let upgraded = g.upgrade_holes(&[b], second);
+            assert_eq!(upgraded.iter().map(|u| u.0).collect::<Vec<_>>(), [b, right, late, join, twice]);
+            assert_eq!(g.info_cached(join).tokens.as_slice(), &[TokenStr::new("first"), TokenStr::new("second")]);
+            assert_eq!(g.info_cached(twice).tokens.as_slice(), &[TokenStr::new("second"), TokenStr::new("second")]);
         }
 
         #[test]
