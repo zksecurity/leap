@@ -23,3 +23,4 @@ public import SessionTheory.Inductive.Coherence
 public import SessionTheory.DExpr
 public import SessionTheory.DiscoverRun
 public import SessionTheory.Nested.Positions
+public import SessionTheory.Nested.RenameRun
