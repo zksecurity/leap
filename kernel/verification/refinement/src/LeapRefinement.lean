@@ -64,6 +64,8 @@ public import LeapRefinement.Reader.NameStrQuotes
 public import LeapRefinement.Reader.NameStrNumbers
 public import LeapRefinement.Reader.Document
 public import LeapRefinement.Reader.CliqueBounds
+public import LeapRefinement.Reader.IndexInsert
+public import LeapRefinement.Reader.IndexFresh
 public import LeapRefinement.Reader.SessionCore
 public import LeapRefinement.Reader.SessionDecl
 public import LeapRefinement.Host.Transfer.MapClone
