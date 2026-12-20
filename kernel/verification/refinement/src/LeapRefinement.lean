@@ -60,6 +60,8 @@ public import LeapRefinement.Reader.LineScan
 public import LeapRefinement.Reader.ExactLine
 public import LeapRefinement.Reader.ExactNatural
 public import LeapRefinement.Reader.ExactNameStr
+public import LeapRefinement.Reader.NameStrQuotes
+public import LeapRefinement.Reader.NameStrNumbers
 public import LeapRefinement.Reader.Document
 public import LeapRefinement.Host.Transfer.MapClone
 public import LeapRefinement.Host.Transfer.Exclusive
