@@ -490,10 +490,9 @@ impl Observed {
 
 impl Io {
     /// Snapshot of process-level I/O state that must match before a forked lane builds another module in the same
-    /// process: overridden standard streams, `exit_on_panic`, and un-reaped child processes.
-    pub fn isolation_snapshot(&self) -> ([usize; 3], bool, usize) {
-        let streams = std::array::from_fn(|i| self.streams[i].as_ref().map_or(0, |o| o.borrow().addr()));
-        (streams, self.exit_on_panic, self.children.len())
+    /// process: `exit_on_panic` and un-reaped child processes.
+    pub fn isolation_snapshot(&self) -> (bool, usize) {
+        (self.exit_on_panic, self.children.len())
     }
 
     /// Begin recording observations into a fresh [`Observed`], optionally freezing them once `IO.FS.rename`

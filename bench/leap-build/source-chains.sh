@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # End-to-end verification of in-lane source-chain batching and process-isolation guards in `leap build`:
-# - Multi-module source chains execute sequentially within a forked lane (`M/write` in `trace.jsonl`).
-# - Pre-existing `IO.Ref` mutations in an earlier module are rolled back before the next module in the chain.
+# - Multi-module source chains execute sequentially within the same forked lane process (identical PIDs).
+# - Pre-existing `IO.Ref` mutations in an earlier module are rolled back before the next module in the same lane.
 # - Non-undoable process mutations (`setCurrentDir`, `osSetenv`), local `[init]` attributes, and side-file reads
-#   (`include_str`) break out of the batch so downstream importers run in a fresh lane.
+#   (`include_str`) break out of the batch so downstream importers run in a fresh lane process (distinct PIDs).
 # - A mid-chain build error preserves the published prerequisite and succeeds cleanly once fixed.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -77,67 +77,77 @@ EOF
 
 printf 'hello-side\n' > "$proj/side.txt"
 
-# 1. Clean 4-module source chain: verifies in-lane chaining actually executes.
+# 1. Clean 4-module source chain: verifies in-lane chaining runs all 4 modules in one forked process.
 cat > "$proj/Chain/Pure1.lean" <<'EOF'
+#eval show IO Unit from do IO.println s!"PID={← IO.Process.getPID}"
 def Chain.pure1 : Nat := 10
 EOF
 cat > "$proj/Chain/Pure2.lean" <<'EOF'
 import Chain.Pure1
+#eval show IO Unit from do IO.println s!"PID={← IO.Process.getPID}"
 def Chain.pure2 : Nat := Chain.pure1 + 20
 EOF
 cat > "$proj/Chain/Pure3.lean" <<'EOF'
 import Chain.Pure2
+#eval show IO Unit from do IO.println s!"PID={← IO.Process.getPID}"
 def Chain.pure3 : Nat := Chain.pure2 + 30
 EOF
 cat > "$proj/Chain/Pure4.lean" <<'EOF'
 import Chain.Pure3
+#eval show IO Unit from do IO.println s!"PID={← IO.Process.getPID}"
 theorem Chain.pure4 : Chain.pure3 = 60 := rfl
 EOF
 
-# 2. Pre-existing IO.Ref mutation in RefMutA must be rolled back before RefCheckB.
+# 2. Pre-existing IO.Ref mutation in RefMutA must be rolled back before RefCheckB in the same lane.
 cat > "$proj/Chain/RefBase.lean" <<'EOF'
 initialize Chain.sharedRef : IO.Ref Nat ← IO.mkRef 0
 EOF
 cat > "$proj/Chain/RefMutA.lean" <<'EOF'
 import Chain.RefBase
 #eval show IO Unit from do
+  IO.println s!"PID={← IO.Process.getPID}"
   Chain.sharedRef.set 99
 def Chain.refMutA : Nat := 1
 EOF
 cat > "$proj/Chain/RefCheckB.lean" <<'EOF'
 import Chain.RefMutA
 #eval show IO Unit from do
+  IO.println s!"PID={← IO.Process.getPID}"
   let v ← Chain.sharedRef.get
   if v != 0 then
     throw <| IO.userError s!"leaked IO.Ref value {v}"
 def Chain.refCheckB : Nat := Chain.refMutA + 1
 EOF
 
-# 3. `IO.Process.setCurrentDir` in CwdA must break out of the batch so CwdB sees original cwd.
+# 3. `IO.Process.setCurrentDir` in CwdA must break out of the batch so CwdB sees original cwd in a fresh lane.
 cat > "$proj/Chain/CwdA.lean" <<'EOF'
 #eval show IO Unit from do
+  IO.println s!"PID={← IO.Process.getPID}"
   IO.Process.setCurrentDir "/tmp"
 def Chain.cwdA : Nat := 1
 EOF
 cat > "$proj/Chain/CwdB.lean" <<'EOF'
 import Chain.CwdA
 #eval show IO Unit from do
+  IO.println s!"PID={← IO.Process.getPID}"
   let cwd ← IO.currentDir
   if cwd.toString == "/tmp" then
     throw <| IO.userError s!"leaked cwd {cwd}"
 def Chain.cwdB : Nat := Chain.cwdA + 1
 EOF
 
-# 4. `Std.Internal.UV.System.osSetenv` in EnvA must break out of the batch so EnvB does not see the var.
+# 4. `Std.Internal.UV.System.osSetenv` in EnvA must break out of the batch so EnvB runs in a fresh lane.
 cat > "$proj/Chain/EnvA.lean" <<'EOF'
 import Std.Internal.UV.System
 #eval show IO Unit from do
+  IO.println s!"PID={← IO.Process.getPID}"
   Std.Internal.UV.System.osSetenv "LEAP_CHAIN_TEST_LEAK" "leaked"
 def Chain.envA : Nat := 1
 EOF
 cat > "$proj/Chain/EnvB.lean" <<'EOF'
 import Chain.EnvA
 #eval show IO Unit from do
+  IO.println s!"PID={← IO.Process.getPID}"
   if let some v ← IO.getEnv "LEAP_CHAIN_TEST_LEAK" then
     throw <| IO.userError s!"leaked env var {v}"
 def Chain.envB : Nat := Chain.envA + 1
@@ -145,12 +155,14 @@ EOF
 
 # 5. Local `[init]` in InitA must break out of the batch so InitB runs fresh and sees InitA's initializer.
 cat > "$proj/Chain/InitA.lean" <<'EOF'
+#eval show IO Unit from do IO.println s!"PID={← IO.Process.getPID}"
 initialize Chain.initVal : IO.Ref Nat ← IO.mkRef 77
 def Chain.initA : Nat := 1
 EOF
 cat > "$proj/Chain/InitB.lean" <<'EOF'
 import Chain.InitA
 #eval show IO Unit from do
+  IO.println s!"PID={← IO.Process.getPID}"
   let v ← Chain.initVal.get
   if v != 77 then
     throw <| IO.userError s!"missing init value {v}"
@@ -159,10 +171,12 @@ EOF
 
 # 6. Side-file read (`include_str`) in SideA must break out of the batch and preserve cache invalidation.
 cat > "$proj/Chain/SideA.lean" <<'EOF'
+#eval show IO Unit from do IO.println s!"PID={← IO.Process.getPID}"
 def Chain.sideText : String := include_str "../side.txt"
 EOF
 cat > "$proj/Chain/SideB.lean" <<'EOF'
 import Chain.SideA
+#eval show IO Unit from do IO.println s!"PID={← IO.Process.getPID}"
 theorem Chain.sideLen : Chain.sideText.length > 0 := by decide
 EOF
 
@@ -176,7 +190,7 @@ def Chain.errB : Nat := "not a nat"
 EOF
 
 python3 - "$leap" "$proj" <<'PY'
-import json, os, subprocess, sys
+import json, os, re, subprocess, sys
 
 leap, proj = sys.argv[1], sys.argv[2]
 
@@ -195,18 +209,11 @@ def run_build(*args, expect_ok=True):
         raise SystemExit(f"leap build {args} unexpectedly succeeded:\n{p.stdout}\n{p.stderr}")
     return p
 
-def trace_imports():
-    path = os.path.join(proj, ".lake/leap/build/trace.jsonl")
-    out = {}
-    with open(path) as f:
-        for line in f:
-            row = json.loads(line)
-            if row.get("kind") == "module":
-                out[row["module"]] = row.get("imports", [])
-    return out
-
-def status_rows():
+def status_rows(p=None):
     path = os.path.join(proj, ".lake/leap/build/status.jsonl")
+    if not os.path.exists(path):
+        extra = f"\nstdout:\n{p.stdout}\nstderr:\n{p.stderr}" if p is not None else ""
+        raise SystemExit(f"missing {path}{extra}")
     out = {}
     with open(path) as f:
         for line in f:
@@ -214,10 +221,16 @@ def status_rows():
             out[row["module"]] = row
     return out
 
+def module_pid(mod):
+    path = os.path.join(proj, ".lake/leap/build", f"{mod}.messages")
+    text = open(path).read()
+    m = re.search(r"PID=(\d+)", text)
+    assert m, f"missing PID= in {path}: {text!r}"
+    return int(m.group(1))
+
 # First build: ErrB fails while all isolation cases + Pure1..Pure4 succeed.
-run_build(expect_ok=False)
-st = status_rows()
-tr = trace_imports()
+p1 = run_build(expect_ok=False)
+st = status_rows(p1)
 
 for mod in [
     "Chain.Pure1", "Chain.Pure2", "Chain.Pure3", "Chain.Pure4",
@@ -231,18 +244,25 @@ for mod in [
     assert st[mod]["status"] == "built", f"{mod} expected built, got {st[mod]}"
 assert st["Chain.ErrB"]["status"] == "failed", f"Chain.ErrB expected failed, got {st['Chain.ErrB']}"
 
-# Pure chain must actually run in-lane (at least Pure2..Pure4 see their predecessor as /write).
-for mod, prev in [("Chain.Pure2", "Chain.Pure1"), ("Chain.Pure3", "Chain.Pure2"), ("Chain.Pure4", "Chain.Pure3")]:
-    assert f"{prev}/write" in tr[mod], f"expected in-lane chain {prev}/write in {mod}, got {tr[mod]}"
+# Pure chain must actually run in a single forked lane process.
+pure_pids = [module_pid(f"Chain.Pure{i}") for i in (1, 2, 3, 4)]
+assert len(set(pure_pids)) == 1, f"expected Chain.Pure1..4 in one lane process, got PIDs {pure_pids}"
 
-# Isolation-breaking modules must have broken out of their batch so their successor restored them from a fresh lane.
-for mod, prev in [
-    ("Chain.CwdB", "Chain.CwdA"),
-    ("Chain.EnvB", "Chain.EnvA"),
-    ("Chain.InitB", "Chain.InitA"),
-    ("Chain.SideB", "Chain.SideA"),
+# Pre-existing IO.Ref mutation must be rolled back within the same lane process.
+assert module_pid("Chain.RefMutA") == module_pid("Chain.RefCheckB"), (
+    f"expected Chain.RefMutA and Chain.RefCheckB in one lane process, got "
+    f"{module_pid('Chain.RefMutA')} vs {module_pid('Chain.RefCheckB')}"
+)
+
+# Isolation-breaking modules must have broken out of their batch so their successor ran in a fresh lane process.
+for a, b in [
+    ("Chain.CwdA", "Chain.CwdB"),
+    ("Chain.EnvA", "Chain.EnvB"),
+    ("Chain.InitA", "Chain.InitB"),
+    ("Chain.SideA", "Chain.SideB"),
 ]:
-    assert f"{prev}/restore" in tr[mod], f"expected fresh-lane break {prev}/restore in {mod}, got {tr[mod]}"
+    pa, pb = module_pid(a), module_pid(b)
+    assert pa != pb, f"expected fresh lane process for {b} after {a}, both ran in PID {pa}"
 
 # Fix ErrB: ErrA must come from cache and ErrB must build cleanly.
 with open(os.path.join(proj, "Chain/ErrB.lean"), "w") as f:

@@ -4881,6 +4881,7 @@ pub fn undo_prefix_refs<C: Core>(e: &mut Elab<C>) -> bool {
     let Some(saved) = meta.rt.host.prefix_refs.take() else { return true };
     let log = meta.rt.end_ref_undo();
     env::leave_cell_invocation(&mut meta.rt, saved);
+    let _ = meta.rt.io.take_streams();
     meta.rt.rollback_ref_undo(&log).is_ok() && !log.non_undoable
 }
 
@@ -4891,7 +4892,7 @@ pub(crate) struct LaneIsolationState {
     loaded_native_modules: usize,
     pending_inits: usize,
     ran_build_inits: usize,
-    io: ([usize; 3], bool, usize),
+    io: (bool, usize),
 }
 
 pub(crate) fn lane_isolation_state<C: Core>(e: &mut Elab<C>) -> Option<LaneIsolationState> {
@@ -5194,12 +5195,13 @@ pub fn stock_module<C: Core>(e: &mut Elab<C>, name: &str, files: &StockFiles, mo
     // Their entries are the images' objects, persistent: only the arrays made here go.
     let (entries_root, cold_root, ir_root) = (env::State::adopt(entries_root), cold_root.map(env::State::adopt), env::State::adopt(ir_root));
     let (ir_exts, ir_decls) = ir_summary(ir_root.ref_handle());
+    let has_init_attr = entries_have_init_attr(entries_root.ref_handle(), &cold_entries_exts, &ir_exts);
     let exported_entries_hash = exported_part_hash(rt, &format!("{name}#exported"), Some(entries_root.ref_handle()))?;
     let exported_cold_entries_hash = exported_part_hash(rt, &format!("{name}#cold-exported"), cold_root.as_ref().map(|r| r.ref_handle()))?;
     let entries = compact_entries(rt, name, entries_root.ref_handle())?;
     let cold_entries = cold_root.as_ref().map(|r| compact_entries(rt, &format!("{name}#cold"), r.ref_handle())).transpose()?;
     let ir = compact_entries(rt, &format!("{name}#ir"), ir_root.ref_handle())?;
-    Ok((stock, ExportedRegions { entries, cold_entries, cold_entries_exts, ir, ir_exts, ir_decls, exported_entries_hash, exported_cold_entries_hash }, StockImages { olean, parts: n, ir_view }, consumed))
+    Ok((stock, ExportedRegions { entries, cold_entries, cold_entries_exts, ir, ir_exts, ir_decls, exported_entries_hash, exported_cold_entries_hash, has_init_attr }, StockImages { olean, parts: n, ir_view }, consumed))
 }
 
 /// The `.olean` image of a module of stock's build, kept for the process as [`stock_module`]'s are: names and terms

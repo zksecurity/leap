@@ -1671,6 +1671,7 @@ fn build_with(
         if recovery.replaying() && !matches!(s, Status::Built { .. }) {
             recovery::remove_outputs(out, m).expect("remove incomplete module outputs");
         }
+        let built_from_source = matches!(s, Status::Built { .. }) && stood_in.is_none() && !from_cache && !from_olean_module;
         let line = match s {
             Status::Probed => json!({"module": m, "status": "probed"}),
             Status::Built { compared: Some(Compared { compatible, first_difference, ir_compatible, ir_difference }) } => {
@@ -1763,7 +1764,7 @@ fn build_with(
             }
         }
         recovery.leave();
-        if matches!(s, Status::Built { .. }) && stood_in.is_none() && !from_cache && !from_olean_module {
+        if built_from_source {
             built_in_lane.insert(k);
         }
         lane_batch_done += 1;
@@ -1780,10 +1781,7 @@ fn build_with(
                     .is_some_and(|(base, now)| now.saturating_sub(base) <= SOURCE_BATCH_ANON_CAP);
                 let can_continue = batch_has_more
                     && refs_clean
-                    && matches!(s, Status::Built { .. })
-                    && stood_in.is_none()
-                    && !from_cache
-                    && !from_olean_module
+                    && built_from_source
                     && cwd_before.is_some()
                     && std::env::current_dir().ok() == cwd_before
                     && !crate::elab::lean_meta::precompiled::is_precompiled(m)
