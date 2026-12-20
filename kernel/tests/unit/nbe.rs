@@ -2502,7 +2502,7 @@ mod tests {
             let term = t.app(start, initial_arg);
             t.freeze();
             let mut en = Engine::new(
-                crate::limits::Config::DEFAULT,
+                crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37),
                 t, None, &env, &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false,
             );
             let v = en.eval(ROOT, term).ok().unwrap();
@@ -2567,7 +2567,7 @@ mod tests {
             }).unwrap();
         }
         t.freeze();
-        let mut en = Engine::new(crate::limits::Config::DEFAULT, t, None, &env, &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false);
+        let mut en = Engine::new(crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37), t, None, &env, &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false);
         en.open_region();
         let dead = en.nat(BigUint::from(42u32));
         let start = en.eval(ROOT, chain[0].1).unwrap();
@@ -2594,7 +2594,7 @@ mod tests {
                 t.freeze();
                 let env = Environment::new();
                 let mut en = Engine::new(
-                    crate::limits::Config::DEFAULT,
+                    crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37),
                     t, None, &env, &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false,
                 );
                 let i = en.push_local(prop, None);
@@ -2678,7 +2678,7 @@ mod tests {
             }).unwrap();
         }
         t.freeze();
-        let mut en = Engine::new(crate::limits::Config::DEFAULT, t, None, &env, &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false);
+        let mut en = Engine::new(crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37), t, None, &env, &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false);
         let start = en.eval(ROOT, chain[0].1).unwrap();
         let expected = en.eval(ROOT, prop).unwrap();
         en.open_region();
@@ -2725,7 +2725,7 @@ mod tests {
             }
         }
         assert!(en.region.is_none());
-        let mut base = Engine::new(crate::limits::Config::DEFAULT, en.t, None, &env, &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false);
+        let mut base = Engine::new(crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37), en.t, None, &env, &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false);
         let start = base.eval(ROOT, chain[0].1).unwrap();
         let expected = base.eval(ROOT, prop).unwrap();
         base.probe = Some(256);
@@ -2746,7 +2746,7 @@ mod tests {
             let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
             input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
             let mut en = Engine::new(
-                crate::limits::Config::DEFAULT,
+                crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37),
                 std::mem::take(&mut input.t), None, &input.env, &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false,
             );
             let succ = en.named(input.env.name_map()["Nat.succ"], &[]);
@@ -2804,7 +2804,7 @@ mod tests {
         }
         t.freeze();
         let mut en = Engine::new(
-            crate::limits::Config::DEFAULT,
+            crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37),
             t,
             None,
             &env,
@@ -2884,7 +2884,7 @@ mod tests {
             })
             .unwrap();
             t.freeze();
-            let mut en = Engine::new(crate::limits::Config::DEFAULT, t, None, &env, &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false);
+            let mut en = Engine::new(crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37), t, None, &env, &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false);
             let ls = en.list(&[]);
             if primed {
                 en.constant(n, ls);
@@ -2935,7 +2935,7 @@ mod tests {
         .unwrap();
         t.freeze();
         let mut en = Engine::new(
-            crate::limits::Config::DEFAULT,
+            crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37),
             t, None, &env, &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false,
         );
         let ls = en.list(&[]);
@@ -2968,7 +2968,7 @@ mod tests {
         for protected in [false, true] {
             let env = Environment::new();
             let mut en = Engine::new(
-                crate::limits::Config::DEFAULT,
+                crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37),
                 Terms::new(), None, &env, &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false,
             );
             if !protected {
@@ -3014,7 +3014,7 @@ mod tests {
             }).unwrap();
             t.freeze();
             let mut en = Engine::new(
-                crate::limits::Config::DEFAULT,
+                crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37),
                 t, None, &env, &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false,
             );
             let levels = en.list(&[0]);
@@ -3076,7 +3076,7 @@ mod tests {
             }).unwrap();
             t.freeze();
             let mut en = Engine::new(
-                crate::limits::Config::DEFAULT,
+                crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37),
                 t, None, &env, &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false,
             );
             let levels = en.list(&[0]);
@@ -3123,7 +3123,7 @@ mod tests {
             .unwrap();
         }
         t.freeze();
-        let mut en = Engine::new(crate::limits::Config::DEFAULT, t, None, &env, &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false);
+        let mut en = Engine::new(crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37), t, None, &env, &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false);
         let levels = en.list(&[0]);
         en.open_region();
         let discarded = en.subst_root(first, levels).ok().unwrap();
@@ -3151,7 +3151,7 @@ mod tests {
     #[test]
     fn region_eligibility_is_fixed_when_installing_the_budget() {
         let env = Environment::new();
-        let mut en = Engine::new(crate::limits::Config::DEFAULT, Terms::new(), None, &env, &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false);
+        let mut en = Engine::new(crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37), Terms::new(), None, &env, &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false);
         assert_eq!(en.region_at, usize::MAX);
         en.start_attempt(crate::limits::Budget::unlimited());
         let trigger = en.s.vals.len() + region::REGION_TRIGGER;
@@ -3216,7 +3216,7 @@ mod tests {
         }
         t.freeze();
         let mut en = Engine::new(
-            crate::limits::Config::DEFAULT,
+            crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37),
             t,
             None,
             &env,
