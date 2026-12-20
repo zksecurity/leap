@@ -32,7 +32,7 @@ end Quot
 
 section TypeFormers
 
-variable {η : Head ζ .quot} {l : Level ℓ} {α r β f : Expr ζ ℓ n}
+variable {qr : QuotRule} {η : Head ζ (.quot qr)} {l : Level ℓ} {α r β f : Expr ζ ℓ n}
 
 theorem Quot.motiveType_isType :
     E[Γ] ⊢ α : .sort l →
@@ -52,7 +52,7 @@ theorem Quot.minorType_isType :
   have hvar : E[Γ.snoc α] ⊢ .var (Fin.last n) : α.wk := by
     have := Defeq.var (Γ := Γ.snoc α) (v := Fin.last n) (by rw [Ctx.get_last]; exact hαwk)
     rwa [Ctx.get_last] at this
-  have hquotwk : E[Γ.snoc α] ⊢ .quot η l α.wk r.wk : .sort l := .quotDF hαwk hrwk
+  have hquotwk : E[Γ.snoc α] ⊢ .quot η l α.wk r.wk : .sort (qr.level l) := .quotDF hαwk hrwk
   have hmk : E[Γ.snoc α] ⊢ Quot.minorQuotMk η l α r : .quot η l α.wk r.wk :=
     .quotMkDF hαwk hrwk hvar
   have hβwk : E[Γ.snoc α] ⊢ β.wk : .forallE (.quot η l α.wk r.wk) .prop := by

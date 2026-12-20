@@ -21,7 +21,7 @@ inductive Entry (ζ : Sigs) : Sig → Type
   | opaque {ℓ : Nat} (t : Expr ζ ℓ 0) : Entry ζ (.const .opaque ℓ)
   | def {ℓ : Nat} (t e : Expr ζ ℓ 0) : Entry ζ (.const .def ℓ)
   | inductive {ι : IndSig} (I : Inductive ζ ι) : Entry ζ (.inductive ι)
-  | quot (η : Head ζ (.inductive Eq.sig)) : Entry ζ .quot
+  | quot {qr : QuotRule} (η : Head ζ (.inductive Eq.sig)) : Entry ζ (.quot qr)
 
 variable {sig sig₁ sig₂ : Sig} {ζ ζ₁ ζ₂ ζ₃ : Sigs}
   {nlevels : Nat} {ι : IndSig} {kind : ConstKind}
@@ -37,7 +37,7 @@ def defValue : Entry ζ (.const .def nlevels) → Expr ζ nlevels 0
 def block : Entry ζ (.inductive ι) → Inductive ζ ι
   | .inductive I => I
 
-def eqHead : Entry ζ .quot → Head ζ (.inductive Eq.sig)
+def eqHead {qr : QuotRule} : Entry ζ (.quot qr) → Head ζ (.inductive Eq.sig)
   | .quot η => η
 
 @[simp] theorem block_map (entry : Entry ζ₁ (.inductive ι)) (pre : ζ₁ ⟶ ζ₂) :
@@ -59,7 +59,7 @@ def eqHead : Entry ζ .quot → Head ζ (.inductive Eq.sig)
   app ζ := ↾block
   naturality {_ _} pre := by ext (_ | _); rfl
 
-@[reducible] def eqHeadNatTrans : functor .quot ⟶ Head.functor (.inductive Eq.sig) where
+@[reducible] def eqHeadNatTrans {qr : QuotRule} : functor (.quot qr) ⟶ Head.functor (.inductive Eq.sig) where
   app ζ := ↾eqHead
   naturality {_ _} pre := by ext (_ | _); rfl
 

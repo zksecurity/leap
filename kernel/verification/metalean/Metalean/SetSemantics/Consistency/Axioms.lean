@@ -61,7 +61,7 @@ end
 
 section
 
-variable {ηeq : Head ζ (.inductive Eq.sig)} {ηquot : Head ζ .quot}
+variable {ηeq : Head ζ (.inductive Eq.sig)} {qr : QuotRule} {ηquot : Head ζ (.quot qr)}
 
 noncomputable def quotSoundValue (l : Level 0) : ZFSet.{u} :=
   [zf|fun (α : $(S_ (l.eval ![]))) (r : $(quotientRel α)) (a₁ a₂ : α) (_h : r a₁ a₂) => proof]
@@ -73,9 +73,9 @@ theorem quotSoundValue_mem {ε : Atom ζ 0 → ZFSet.{u}}
   have htype : ε[![]]⟦(quotSoundType ηeq ηquot){ls}⟧ =
       [zf|(α : $(S_ ((ls 0).eval ![]))) → (r : $(quotientRel α)) →
         (a₁ a₂ : α) → r a₁ a₂ →
-        $(ε <| .ind ηeq 0 (fun _ => ls 0)
-          ![quotientCarrier ((ls 0).eval ![]) α r, quotientMk ((ls 0).eval ![]) α r a₁]
-          ![quotientMk ((ls 0).eval ![]) α r a₂])] := by
+        $(ε <| .ind ηeq 0 (fun _ => qr.level (ls 0))
+          ![quotientCarrier ((qr.level (ls 0)).eval ![]) α r, quotientMk ((qr.level (ls 0)).eval ![]) α r a₁]
+          ![quotientMk ((qr.level (ls 0)).eval ![]) α r a₂])] := by
     simp only [quotSoundType, Quot.eqApp, Expr.inst_forallE, Expr.inst_ind, Expr.inst_var,
       Expr.inst_sort, Level.inst_param, Expr.denote]
     refine Aczel.pi_congr fun α hα => Aczel.pi_congr fun r hr => Aczel.pi_congr fun a₁ ha₁ =>
@@ -90,7 +90,7 @@ theorem quotSoundValue_mem {ε : Atom ζ 0 → ZFSet.{u}}
   have hrab := Aczel.app_mem hra hb
   rw [app_map hb] at hrab
   rw [quotientMk_eq_of_rel ha hb (eq_verum_of_mem hrab hwitness)]
-  exact heq.refl (quotientCarrier_mem_sort hα) (quotientMk_mem hb)
+  exact heq.refl (quotientCarrier_mem_sort (qr.carrier_mem hα)) (quotientMk_mem hb)
 
 theorem quotSound_valid (m : Env.Model.{u} E) (heq : (E.get ηeq).block = Eq.block)
     (ls : Fin 1 → Level 0) :

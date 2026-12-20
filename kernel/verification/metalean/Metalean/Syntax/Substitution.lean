@@ -1035,7 +1035,7 @@ theorem Inductive.indexType_eq_get_subst (s : Fin ι.nsorts)
         fun i => (recFds i).subst σ := by
   simp [iotaType]
 
-@[simp] theorem Quot.minorQuotMk_inst (η : Head ζ .quot) (l : Level ℓ) (α r a : Expr ζ ℓ m) :
+@[simp] theorem Quot.minorQuotMk_inst {qr : QuotRule} (η : Head ζ (.quot qr)) (l : Level ℓ) (α r a : Expr ζ ℓ m) :
     (minorQuotMk η l α r).inst a = .quotMk η l α r a := by
   simp [Expr.inst, Expr.wk_subst_extend]
 

@@ -112,7 +112,7 @@ theorem uniqTy_at {n : Nat} {Γ : Ctx (ζ₀.snoc (.inductive ι)) ℓ 0 n} (hΓ
     {e T₁ T₂ : Expr (ζ₀.snoc (.inductive ι)) ℓ n} (h₁ : (E₀.snoc (.inductive I))[Γ] ⊢[K] e : T₁)
     (h₂ : (E₀.snoc (.inductive I))[Γ] ⊢[K] e : T₂) :
     (E₀.snoc (.inductive I))[Γ] ⊢[K] T₁ ≡ T₂ typ := by
-  have hQ := stage_quotRegular hK
+  have hQ : K.QuotRegular := stage_quotRegular hK
   have hF := stage_formation hK
   have hHead := headOK_stage (ℓ := ℓ) hE₀ hI hK
   obtain ⟨u₁, hT₁⟩ := h₁.regular hQ

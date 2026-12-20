@@ -344,7 +344,7 @@ judgement Shape.IsCoherent (Γ₁ : CtxCat E ℓ) : Shape Γ₁ → Prop where
   IsCoherent Γ₁ (.quot code)
 
   IsCoherent Γ₁ value
-  ──────────────────── quotMk {η : Head ζ .quot} {name : Tm_ Γ₁} {value : Shape Γ₁}
+  ──────────────────── quotMk {η : QuotHead ζ} {name : Tm_ Γ₁} {value : Shape Γ₁}
   IsCoherent Γ₁ (.quotMk η name value)
 
 structure Graph.IsCoherent (Γ₁ : CtxCat E ℓ) (f : Graph Γ₁) : Prop where

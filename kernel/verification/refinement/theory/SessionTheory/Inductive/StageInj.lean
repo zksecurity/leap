@@ -49,7 +49,7 @@ theorem ind_inj_at {n : Nat} {Γ : Ctx (ζ₀.snoc (.inductive ι)) ℓ 0 n}
       .sort ((E₀.get η₀).block.level{ls₁})) :
     ls₁ = ls₂ ∧ ∀ p, (E₀.snoc (.inductive I))[Γ] ⊢[K] ps₁ p ≡ ps₂ p :
       ((E₀.snoc (.inductive I)).get (.there η₀)).block.paramType ls₁ ps₁ p := by
-  have hQ := stage_quotRegular hK
+  have hQ : K.QuotRegular := stage_quotRegular hK
   have hF := stage_formation hK
   have hHead := headOK_stage (ℓ := ℓ) hE₀ hI hK
   have hB := inductiveWF_stage hE₀ hI hK (.there η₀)

@@ -59,18 +59,18 @@ inductive FEntry where
   | opaque (nlevels : Nat) (ft : FExpr)
   | def (nlevels : Nat) (ft fv : FExpr)
   | inductive (ι : IndSig) (I : FInductive)
-  | quot (eqPos : Nat)
+  | quot (eqPos : Nat) (rule : QuotRule)
 
 def FEntry.sig : FEntry → Sig
   | .axiom nlevels _ => .const .axiom nlevels
   | .opaque nlevels _ => .const .opaque nlevels
   | .def nlevels _ _ => .const .def nlevels
   | .inductive ι _ => .inductive ι
-  | .quot _ => .quot
+  | .quot _ qr => .quot qr
 
 def FEntry.constType? : FEntry → Option (Nat × FExpr)
   | .axiom nlevels ft | .opaque nlevels ft | .def nlevels ft _ => some (nlevels, ft)
-  | .inductive _ _ | .quot _ => none
+  | .inductive _ _ | .quot _ _ => none
 
 abbrev FEnv := PArray FEntry
 
@@ -187,8 +187,8 @@ judgement FEntry.Denotes (E : Σ ζ, Env ζ) :
   Denotes E (.inductive ι fI) (.inductive I)
 
   E.1.lookup eqPos = some ⟨.inductive Eq.sig, η⟩
-  ──────────────────── quot {eqPos} {η : Head E.1 (.inductive Eq.sig)}
-  Denotes E (.quot eqPos) (.quot η)
+  ──────────────────── quot {eqPos} {qr : QuotRule} {η : Head E.1 (.inductive Eq.sig)}
+  Denotes E (.quot eqPos qr) (.quot η)
 
 @[transport] theorem FEntry.Denotes.map {source target : Σ ζ, Env ζ} (f : source ⟶ target)
     {fentry : FEntry} {entry : Entry source.1 fentry.sig}
@@ -284,16 +284,16 @@ theorem FEnv.Denotes.constType {F : FEnv} {E : Σ ζ, Env ζ} {pos : Nat} {fe : 
   | «inductive» => cases ht
   | quot => cases ht
 
-theorem FEnv.Denotes.quot {F : FEnv} {E : Σ ζ, Env ζ} {pos eqPos : Nat}
-    (hfe : F[pos]? = some (.quot eqPos)) :
+theorem FEnv.Denotes.quot {F : FEnv} {E : Σ ζ, Env ζ} {pos eqPos : Nat} {qr : QuotRule}
+    (hfe : F[pos]? = some (.quot eqPos qr)) :
     FEnv.Denotes F E.2 →
-    ∃ η : Head E.1 .quot, E.1.lookup pos = some ⟨.quot, η⟩ ∧
+    ∃ η : Head E.1 (.quot qr), E.1.lookup pos = some ⟨.quot qr, η⟩ ∧
       E.1.lookup eqPos = some ⟨.inductive Eq.sig, (E.2.get η).eqHead⟩ := by
   intro hE
   have ⟨η, hη, hden⟩ := hE.get hfe
   generalize hentry : E.2.get η = entry at hden
   have .quot hηeq := hden
-  have hentry' : E.2.get (sig := .quot) η = .quot _ := hentry
+  have hentry' : E.2.get (sig := .quot qr) η = .quot _ := hentry
   exact ⟨η, hη, by rw [hentry']; exact hηeq⟩
 
 section

@@ -37,7 +37,7 @@ judgement IsCode : Bool → Shape Γ₁ → Prop where
     {ctorTypes : Fin code.toIndHead.nctors → Shape Γ₁}
   IsCode r (.ind code ctorTypes)
 
-  code.level.rel = r
+  code.resultLevel.rel = r
   ──────────────────── quot {r : Bool} (code : QuotCode Γ₁)
   IsCode r (.quot code)
 

@@ -242,7 +242,7 @@ theorem roleCoord_entryIndex_const_here {ζ : Sigs} {ck : ConstKind} {nl : Nat} 
 /-- The entry index of a freshly pushed `.quotTy` head `.here` equals the previous signature length.
 Proof idea: unfold `RoleCoord.entryIndex` and `Head.position`. -/
 theorem roleCoord_entryIndex_quotTy_here {ζ : Sigs} :
-    (RoleCoord.quotTy (Head.here : Head (ζ.snoc .quot) .quot)).entryIndex = ζ.length := rfl
+    (RoleCoord.quotTy (Head.here : Head (ζ.snoc (.quot .legacy)) (.quot .legacy))).entryIndex = ζ.length := rfl
 
 /-- `ownLevels ℓ` has length `ℓ` and evaluates to `Level.param` at every index.
 Proof idea: `List.length_map`, `List.length_finRange`, and `List.getElem_map`. -/
@@ -627,11 +627,11 @@ theorem realizes_step_quot_type (P : Pred) {es : List Entry}
     change _ ∈ P.rows ++ rs
     rw [hrs]; simp
   have hdecl := declared_of_rowReadsT_no_val P' (P'.denotes.reads _ hrmem) rfl rfl rfl
-  exact realizes_snoc_general (d := .quotient sig .type) P (.quot (Model.quotEqHead P hP hrows))
+  exact realizes_snoc_general (d := .quotient sig .type) P (.quot (qr := .legacy) (Model.quotEqHead P hP hrows))
     (Roles.ofModel P'.ρ) (.quotTy .here) (fun _ => rfl)
     (EnvExtends.ofModel (Model.Roles.snocQuotTy_extends P.ρ _ sig.name hfresh)) rfl hfresh
     (fun d₀ hd₀ _ s₀ hs₀ => fresh_outside_of_inv hinv hfr d₀ hd₀ s₀ hs₀) P'.wf rfl rfl rfl hreal
-    hdecl ⟨.here, by simp [P', Roles.ofModel, Model.extendQuot, Model.Roles.snocQuotTy, quotRole]⟩
+    hdecl ⟨.legacy, .here, by simp [P', Roles.ofModel, Model.extendQuot, Model.Roles.snocQuotTy, quotRole]⟩
     (fun η => by cases η with | there η₀ => exact .inl ⟨η₀, rfl⟩)
 
 /-- `Realizes` across a role map `ρ'` on the same environment that binds exactly the fresh name
@@ -743,21 +743,21 @@ theorem realizes_step_quot_member (P : Pred) {es : List Entry}
       (fun _ => rfl) (EnvExtends.ofModel (Model.Roles.addCoord_extends P.ρ sig.name _ hfresh
         (Model.quotRoleFresh_ctor P hP hrows) (Model.quotSeedPriv_ctor P hP hrows))) hfresh
       hfreshAll rfl rfl rfl hreal hdecl
-      ⟨Model.quotFamHead P hP hrows (by decide), by simp [P', Roles.ofModel, Model.extendQuot,
+      ⟨.legacy, Model.quotFamHead P hP hrows (by decide), by simp [P', Roles.ofModel, Model.extendQuot,
         Model.Roles.addCoord, quotRole]⟩
   | lift =>
     exact realizes_addCoord_general (d := .quotient sig .lift) P (Roles.ofModel P'.ρ) _
       (fun _ => rfl) (EnvExtends.ofModel (Model.Roles.addCoord_extends P.ρ sig.name _ hfresh
         (Model.quotRoleFresh_lift P hP hrows) (Model.quotSeedPriv_lift P hP hrows))) hfresh
       hfreshAll rfl rfl rfl hreal hdecl
-      ⟨Model.quotFamHead P hP hrows (by decide), by simp [P', Roles.ofModel, Model.extendQuot,
+      ⟨.legacy, Model.quotFamHead P hP hrows (by decide), by simp [P', Roles.ofModel, Model.extendQuot,
         Model.Roles.addCoord, quotRole]⟩
   | ind =>
     exact realizes_addCoord_general (d := .quotient sig .ind) P (Roles.ofModel P'.ρ) _
       (fun _ => rfl) (EnvExtends.ofModel (Model.Roles.addCoord_extends P.ρ sig.name _ hfresh
         (Model.quotRoleFresh_ind P hP hrows) (Model.quotSeedPriv_ind P hP hrows))) hfresh
       hfreshAll rfl rfl rfl hreal hdecl
-      ⟨Model.quotFamHead P hP hrows (by decide), by simp [P', Roles.ofModel, Model.extendQuot,
+      ⟨.legacy, Model.quotFamHead P hP hrows (by decide), by simp [P', Roles.ofModel, Model.extendQuot,
         Model.Roles.addCoord, quotRole]⟩
 
 /-- Adding any quotient declaration via `extendPred` preserves `Realizes`.

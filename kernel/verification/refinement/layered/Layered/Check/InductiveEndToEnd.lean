@@ -84,7 +84,7 @@ private theorem listToFinFun_some_length {α : Type} {xs : List α} {n : Nat} {f
   · cases h
 
 /-- `quotHeadSpec` succeeds only at the fixed universe arity of each `KQuotKind`. -/
-private theorem quotHeadSpec_some_length {ζ : Sigs} {E : Env ζ} {η : Head ζ .quot}
+private theorem quotHeadSpec_some_length {ζ : Sigs} {E : Env ζ} {qr : QuotRule} {η : Head ζ (.quot qr)}
     {qk : KQuotKind} {ℓ : Nat} {ls : List (Level ℓ)} {H : HeadSpec ζ ℓ}
     (h : quotHeadSpec E η qk ls = some H) :
     ls.length = match qk with | .type => 1 | .mk => 1 | .lift => 2 | .ind => 1 := by

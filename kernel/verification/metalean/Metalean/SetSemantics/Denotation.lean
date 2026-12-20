@@ -43,11 +43,11 @@ inductive Atom (ζ : Sigs) (ℓ : Nat) : Type (u + 1) where
     (vms : ι.SortIdx → ZFSet.{u})
     (vmins : (t : ι.SortIdx) → Fin (ι.allNctors t) → ZFSet.{u})
     (vis : Fin (ι.allNindices s) → ZFSet.{u}) (vmaj : ZFSet.{u})
-  | quot (η : Head ζ .quot) (l : Level ℓ) (αv rv : ZFSet.{u})
-  | quotMk (η : Head ζ .quot) (l : Level ℓ) (αv rv av : ZFSet.{u})
-  | quotLift (η : Head ζ .quot) (l₁ l₂ : Level ℓ)
+  | quot {qr : QuotRule} (η : Head ζ (.quot qr)) (l : Level ℓ) (αv rv : ZFSet.{u})
+  | quotMk {qr : QuotRule} (η : Head ζ (.quot qr)) (l : Level ℓ) (αv rv av : ZFSet.{u})
+  | quotLift {qr : QuotRule} (η : Head ζ (.quot qr)) (l₁ l₂ : Level ℓ)
     (αv rv βv fv hv av : ZFSet.{u})
-  | quotInd (η : Head ζ .quot) (l : Level ℓ)
+  | quotInd {qr : QuotRule} (η : Head ζ (.quot qr)) (l : Level ℓ)
     (αv rv βv fv av : ZFSet.{u})
 
 variable {ζ ζ₁ ζ₂ ζ₃ : Sigs} {ℓ ℓ' : Nat} {ε : Atom ζ ℓ → ZFSet} {ν : Param ℓ → Nat}

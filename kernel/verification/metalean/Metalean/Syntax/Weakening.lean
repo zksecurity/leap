@@ -107,7 +107,7 @@ theorem wkFrom_subst (σ : Subst ζ ℓ (m + 1) n) (e : Expr ζ ℓ m) :
       .ind η s ls (fun i => (ps i).wkFrom cutPos)
         fun i => (is i).wkFrom cutPos := rfl
 
-@[simp] theorem wkFrom_quot (η : Head ζ .quot) (l : Level ℓ)
+@[simp] theorem wkFrom_quot {qr : QuotRule} (η : Head ζ (.quot qr)) (l : Level ℓ)
     (α r : Expr ζ ℓ n) :
     (Expr.quot η l α r).wkFrom cutPos =
       .quot η l (α.wkFrom cutPos) (r.wkFrom cutPos) := rfl

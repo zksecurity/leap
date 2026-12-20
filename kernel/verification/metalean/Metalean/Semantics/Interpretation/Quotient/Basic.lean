@@ -22,7 +22,7 @@ open CategoryTheory Presheaf
 
 section QuotElimination
 
-inductive QuotEvaluates (D : CodeAssignment E ℓ) (η : Head ζ .quot)
+inductive QuotEvaluates (D : CodeAssignment E ℓ) {qr : QuotRule} (η : Head ζ (.quot qr))
     (A F Q : RawValue Γ₁) : CoherentShape Γ₁ → Prop where
   | bottom {y : CoherentShape Γ₁} :
     y ≤ ⊥ →
@@ -35,7 +35,7 @@ inductive QuotEvaluates (D : CodeAssignment E ℓ) (η : Head ζ .quot)
 
 namespace QuotEvaluates
 
-variable {D : CodeAssignment E ℓ} {η : Head ζ .quot} {A A' F F' Q Q' : RawValue Γ₁}
+variable {D : CodeAssignment E ℓ} {qr : QuotRule} {η : Head ζ (.quot qr)} {A A' F F' Q Q' : RawValue Γ₁}
   {y z : CoherentShape Γ₁}
 
 theorem mono (hA : A ≤ A') (hF : F ≤ F') (hQ : Q ≤ Q')
@@ -95,7 +95,7 @@ theorem upper (hA : A.IsDirected) (hF : F.IsDirected) (hQ : Q.IsDirected)
 
 end QuotEvaluates
 
-@[simps app] noncomputable def rawQuotLift (D : CodeAssignment E ℓ) (η : Head ζ .quot)
+@[simps app] noncomputable def rawQuotLift (D : CodeAssignment E ℓ) {qr : QuotRule} (η : Head ζ (.quot qr))
     (A F Q : RawValue Γ₁) : RawValue Γ₁ where
   app σ := {
     carrier := {y | QuotEvaluates D η (A.pullback σ) (F.pullback σ) (Q.pullback σ) y}
@@ -106,12 +106,12 @@ end QuotEvaluates
     exact h'
   bottom σ := QuotEvaluates.bottom le_rfl
 
-@[simp] theorem mem_rawQuotLift (D : CodeAssignment E ℓ) (η : Head ζ .quot)
+@[simp] theorem mem_rawQuotLift (D : CodeAssignment E ℓ) {qr : QuotRule} (η : Head ζ (.quot qr))
     (A F Q : RawValue Γ₁) (σ : Γ₂ ⟶ Γ₁) (y : CoherentShape Γ₂) :
     (y ∈ (rawQuotLift D η A F Q).app σ) ↔
       QuotEvaluates D η (A.pullback σ) (F.pullback σ) (Q.pullback σ) y := Iff.rfl
 
-@[simp] theorem pullback_rawQuotLift (D : CodeAssignment E ℓ) (η : Head ζ .quot)
+@[simp] theorem pullback_rawQuotLift (D : CodeAssignment E ℓ) {qr : QuotRule} (η : Head ζ (.quot qr))
     (A F Q : RawValue Γ₁) (σ₁ : Γ₂ ⟶ Γ₁) :
     (rawQuotLift D η A F Q).pullback σ₁ =
       rawQuotLift D η (A.pullback σ₁) (F.pullback σ₁) (Q.pullback σ₁) := by
@@ -119,12 +119,12 @@ end QuotEvaluates
   change QuotEvaluates _ _ _ _ _ _ ↔ QuotEvaluates _ _ _ _ _ _
   simp
 
-theorem rawQuotLift_isDirected (D : CodeAssignment E ℓ) (η : Head ζ .quot)
+theorem rawQuotLift_isDirected (D : CodeAssignment E ℓ) {qr : QuotRule} (η : Head ζ (.quot qr))
     {A F Q : RawValue Γ₁} (hA : A.IsDirected) (hF : F.IsDirected) (hQ : Q.IsDirected) :
     (rawQuotLift D η A F Q).IsDirected :=
   fun σ _ _ hy hz => QuotEvaluates.upper (hA.pullback σ) (hF.pullback σ) (hQ.pullback σ) hy hz
 
-theorem rawQuotLift_quotMk (D : CodeAssignment E ℓ) (η : Head ζ .quot)
+theorem rawQuotLift_quotMk (D : CodeAssignment E ℓ) {qr : QuotRule} (η : Head ζ (.quot qr))
     (A F X : Domain Γ₁) (name : Tm_ Γ₁) :
     rawQuotLift D η A.val F.val (RawValue.quotMk η name X.val) =
       rawApplication F.val {name} (D.rawExtend A.val name X.val) := by
@@ -199,7 +199,7 @@ end ProofElimination
 
 section QuotFamily
 
-variable {η : Head ζ .quot} {u : Level ℓ} {α α' r r' : Expr ζ ℓ Γ₁.as.len}
+variable {qr : QuotRule} {η : Head ζ (.quot qr)} {u : Level ℓ} {α α' r r' : Expr ζ ℓ Γ₁.as.len}
 
 structure QuotTyping (Γ : CtxCat E ℓ) (u : Level ℓ) (α r : Expr ζ ℓ Γ.as.len) : Prop where
   carrier : E[Γ.as.ctx] ⊢ α : .sort u
@@ -219,7 +219,7 @@ theorem ofLift {v : Level ℓ} {β f h a t : Expr ζ ℓ Γ₁.as.len}
   have ⟨_, _, _, _, _, _, hα, hr, _⟩ := hlift.quotLift_prem
   ⟨hα.right, .defeqDF (Quot.relType_congr hα) hr.right⟩
 
-noncomputable def code (h : QuotTyping Γ₁ u α r) (η : Head ζ .quot) : QuotCode Γ₁ :=
+noncomputable def code (h : QuotTyping Γ₁ u α r) {qr : QuotRule} (η : Head ζ (.quot qr)) : QuotCode Γ₁ :=
   ⟨η, u, Tm.label Γ₁.as h.carrier, Tm.label Γ₁.as h.relation⟩
 
 theorem left (hα : E[Γ₁.as.ctx] ⊢ α ≡ α' : .sort u)
@@ -235,7 +235,7 @@ theorem subst (h : QuotTyping Γ₁ u α r) (σ : Γ₂.as ⟶ Γ₁.as) :
   carrier := h.carrier.substitution σ.typed
   relation := by simpa using h.relation.substitution σ.typed
 
-theorem code_map (h : QuotTyping Γ₁ u α r) (η : Head ζ .quot) (σ : Γ₂.as ⟶ Γ₁.as) :
+theorem code_map (h : QuotTyping Γ₁ u α r) {qr : QuotRule} (η : Head ζ (.quot qr)) (σ : Γ₂.as ⟶ Γ₁.as) :
     (h.code η).map ((Tm E ℓ).map (RawCtx.toCtx.map σ).op) = (h.subst σ).code η := by
   simp only [QuotCode.map]
   congr 1
@@ -243,7 +243,7 @@ theorem code_map (h : QuotTyping Γ₁ u α r) (η : Head ζ .quot) (σ : Γ₂.
 
 theorem code_congr (hα : E[Γ₁.as.ctx] ⊢ α ≡ α' : .sort u)
     (hr : E[Γ₁.as.ctx] ⊢ r ≡ r' : Quot.relType α)
-    (h : QuotTyping Γ₁ u α r) (h' : QuotTyping Γ₁ u α' r') (η : Head ζ .quot) :
+    (h : QuotTyping Γ₁ u α r) (h' : QuotTyping Γ₁ u α' r') {qr : QuotRule} (η : Head ζ (.quot qr)) :
     h.code η = h'.code η := by
   unfold code
   congr 1
@@ -264,7 +264,7 @@ noncomputable def quot (code : QuotCode Γ₁) : RawFamily Γ₁ :=
 
 theorem quot_isFinitary (code : QuotCode Γ₁) : (quot code).IsFinitary := constant_isFinitary _
 
-noncomputable def quotMk (η : Head ζ .quot) (name : Tm_ Γ₁)
+noncomputable def quotMk {qr : QuotRule} (η : Head ζ (.quot qr)) (name : Tm_ Γ₁)
     (F : RawFamily Γ₁) : RawFamily Γ₁ where
   app X σ := Preord.ofHom {
     toFun ρ := RawValue.quotMk η ((Tm E ℓ).map σ.unop.op name) (F.app X σ ρ)
@@ -276,14 +276,14 @@ noncomputable def quotMk (η : Head ζ .quot) (name : Tm_ Γ₁)
     · simp
     · exact (F.app_pullback σ₁ σ₂.unop ρ).symm
 
-theorem IsFinitary.quotMk (η : Head ζ .quot) (name : Tm_ Γ₁)
+theorem IsFinitary.quotMk {qr : QuotRule} (η : Head ζ (.quot qr)) (name : Tm_ Γ₁)
     {F : RawFamily Γ₁} (hF : F.IsFinitary) : (quotMk η name F).IsFinitary := by
   intro Γ₂ σ i ρ
   refine ΩLower.IsFinitary.of_eventually fun I y hy => ?_
   have ⟨x, hx, hy⟩ := hy
   exact (hF.eventually σ i ρ I hx).mono fun J hJ => ⟨x, hJ, hy⟩
 
-noncomputable def quotLift (D : CodeAssignment E ℓ) (η : Head ζ .quot)
+noncomputable def quotLift (D : CodeAssignment E ℓ) {qr : QuotRule} (η : Head ζ (.quot qr))
     (A F Q : RawFamily Γ₁) : RawFamily Γ₁ where
   app X σ := Preord.ofHom {
     toFun ρ := rawQuotLift D η (A.app X σ ρ) (F.app X σ ρ) (Q.app X σ ρ)
@@ -296,12 +296,12 @@ noncomputable def quotLift (D : CodeAssignment E ℓ) (η : Head ζ .quot)
     rw [pullback_rawQuotLift, A.app_pullback, F.app_pullback, Q.app_pullback]
     rfl
 
-@[simp] theorem quotLift_value (D : CodeAssignment E ℓ) (η : Head ζ .quot)
+@[simp] theorem quotLift_value (D : CodeAssignment E ℓ) {qr : QuotRule} (η : Head ζ (.quot qr))
     (A F Q : RawFamily Γ₁) (σ : Γ₂ ⟶ Γ₁) (ρ : RawValuation Γ₂) :
     (quotLift D η A F Q).app _ σ.op ρ =
       rawQuotLift D η (A.app _ σ.op ρ) (F.app _ σ.op ρ) (Q.app _ σ.op ρ) := rfl
 
-theorem IsFinitary.quotLift (D : CodeAssignment E ℓ) (η : Head ζ .quot)
+theorem IsFinitary.quotLift (D : CodeAssignment E ℓ) {qr : QuotRule} (η : Head ζ (.quot qr))
     {A F Q : RawFamily Γ₁} (hA : A.IsFinitary) (hF : F.IsFinitary) (hQ : Q.IsFinitary) :
     (quotLift D η A F Q).IsFinitary := by
   intro Γ₂ σ i ρ

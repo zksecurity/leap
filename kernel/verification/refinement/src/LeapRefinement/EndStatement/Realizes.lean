@@ -1292,21 +1292,21 @@ def StepDeclCore (fullInd : Bool) (h : HistoryCut) (ev : SubmittedRecord) (W₀ 
           NameKeyDenotes captured.preArenas.keys sig.«name» `Quot ∧
           ∃ (ηEq : Head W₀.ζ (.«inductive» Eq.sig)) (occEq : Occurrence)
             (A₀ : Expr W₀.ζ sig.params.val.length 0) (u : Level sig.params.val.length)
-            (Hspec : HeadSpec (W₀.ζ.snoc .quot) sig.params.val.length),
+            (Hspec : HeadSpec (W₀.ζ.snoc (.quot .legacy)) sig.params.val.length),
             B₀.support `Eq = some occEq ∧
             B₀.coord occEq = some (.ind ηEq ⟨0, by decide⟩) ∧
             (W₀.E.get ηEq).block = Eq.block ∧
             -- Read submitted `sig.ty` in predecessor `W₀`:
             TypedRead W₀.E .all B₀ captured.preArenas.nodes captured.preArenas.levels
               sig.params.val hnodup .nil (fun _ => none) sig.ty A₀ (.sort u) ∧
-            quotHeadSpec (W₀.E.snoc (.quot ηEq)) .here kq
+            quotHeadSpec (W₀.E.snoc (.quot (qr := .legacy) ηEq)) .here kq
               ((List.finRange sig.params.val.length).map Level.param) = some Hspec ∧
-            let A : Expr (W₀.ζ.snoc .quot) sig.params.val.length 0 :=
-              A₀.map (Env.Prefix.step (E₁ := W₀.E) (entry := .quot ηEq) .refl).sigs
-            ∃ (hζ : W₁.ζ = W₀.ζ.snoc .quot),
-              HEq W₁.E (W₀.E.snoc (.quot ηEq)) ∧
-              (W₀.E.snoc (.quot ηEq))[.nil] ⊢ A ≡ Hspec.type typ ∧
-              (W₀.E.snoc (.quot ηEq))[.nil] ⊢ A : .sort u ∧
+            let A : Expr (W₀.ζ.snoc (.quot .legacy)) sig.params.val.length 0 :=
+              A₀.map (Env.Prefix.step (E₁ := W₀.E) (entry := .quot (qr := .legacy) ηEq) .refl).sigs
+            ∃ (hζ : W₁.ζ = W₀.ζ.snoc (.quot .legacy)),
+              HEq W₁.E (W₀.E.snoc (.quot (qr := .legacy) ηEq)) ∧
+              (W₀.E.snoc (.quot (qr := .legacy) ηEq))[.nil] ⊢ A ≡ Hspec.type typ ∧
+              (W₀.E.snoc (.quot (qr := .legacy) ηEq))[.nil] ⊢ A : .sort u ∧
               ∃ (ext : W₀.E.as ⟶ W₁.E.as),
                 BindingsExtend W₀ W₁ ext
                   ([({ epoch, eventIdx := captured.eventIdx, rowInBlock := 0 },
@@ -1319,7 +1319,7 @@ def StepDeclCore (fullInd : Bool) (h : HistoryCut) (ev : SubmittedRecord) (W₀ 
             | .Induction => `Quot.ind
             | .«Type» => `Quot
           NameKeyDenotes captured.preArenas.keys sig.«name» expectedName ∧
-          ∃ (ηQuot : Head W₀.ζ .quot) (occTy : Occurrence)
+          ∃ (ηQuot : Head W₀.ζ (.quot .legacy)) (occTy : Occurrence)
             (A : Expr W₀.ζ sig.params.val.length 0) (u : Level sig.params.val.length)
             (Hspec : HeadSpec W₀.ζ sig.params.val.length),
             B₀.support `Quot = some occTy ∧
@@ -1504,7 +1504,7 @@ def CatalogueEq (D : Diagram) (h : HistoryCut) (hh : D.inDom h) : Prop :=
         (∀ (s : Fin ι.nsorts) (c : Fin (ι.nctors s)),
           ∃ o, (W.atScope sc).coord o = some (.ctor η s c)) ∧
         (∀ s : ι.SortIdx, ∃ o, (W.atScope sc).coord o = some (.recr η s))
-    | .quot, η =>
+    | .quot _, η =>
       ∃ o, (W.atScope sc).coord o = some (.quotTy η))
 
 /-- Bidirectional axiom ledger `AxiomLedger D h hh`:

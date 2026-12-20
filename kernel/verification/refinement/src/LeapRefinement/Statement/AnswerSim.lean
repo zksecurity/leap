@@ -543,9 +543,9 @@ theorem rowMatchesE_of_pred {es : List Entry} (h : Inv ⟨es, List.nil, false⟩
     simp only [List.mem_singleton] at hre
     subst hre
     obtain ⟨hnd, A, hh, u, hty, -, hhead, hhty, -⟩ := hreal.declared _ hdmem hsd sig (hsig sig rfl)
-    obtain ⟨η, hk⟩ := hreal.kinds _ hdmem hsd
+    obtain ⟨qr, η, hk⟩ := hreal.kinds _ hdmem hsd
     obtain rfl := Option.some.inj (hrc.symm.trans hk)
-    exact ⟨rfl, rfl, hnd, A, hh, u, hty, hhead, hhty, η, rfl⟩
+    exact ⟨rfl, rfl, hnd, A, hh, u, hty, hhead, hhty, qr, η, rfl⟩
   | «inductive» np types =>
     obtain ⟨hnd, A, hh, u, hty, -, hhead, hhty, -⟩ :=
       declared_of_rowReadsT_no_val P (sig := ⟨row.name, row.params, row.type⟩) hrowsT rfl rfl rfl

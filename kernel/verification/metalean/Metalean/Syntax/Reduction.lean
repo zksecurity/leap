@@ -24,8 +24,8 @@ inductive Frame (ζ : Sigs) (ℓ n : Nat) where
     (ps : Fin ι.nparams → Expr ζ ℓ n) (ms : ι.SortIdx → Expr ζ ℓ n)
     (mins : (s : ι.SortIdx) → Fin (ι.allNctors s) → Expr ζ ℓ n)
     (is : Fin (ι.allNindices s) → Expr ζ ℓ n)
-  | quotLift (η : Head ζ .quot) (l₁ l₂ : Level ℓ) (α r β f h : Expr ζ ℓ n)
-  | quotInd (η : Head ζ .quot) (l : Level ℓ) (α r β f : Expr ζ ℓ n)
+  | quotLift {qr : QuotRule} (η : Head ζ (.quot qr)) (l₁ l₂ : Level ℓ) (α r β f h : Expr ζ ℓ n)
+  | quotInd {qr : QuotRule} (η : Head ζ (.quot qr)) (l : Level ℓ) (α r β f : Expr ζ ℓ n)
 
 def Frame.plug {ℓ n : Nat} (e : Expr ζ ℓ n) : Frame ζ ℓ n → Expr ζ ℓ n
   | .app a => .app e a
@@ -95,11 +95,11 @@ judgement WHRed (E : Env ζ) {ℓ : Nat} :
       (fun f => fds (f.cast (((E.get η).block.auxSorts a).ctorArity_eq c).1.symm))
       (fun f => recFds (f.cast (((E.get η).block.auxSorts a).ctorArity_eq c).2.symm))
 
-  ──────────────────── quotIota {n : Nat} {η : Head ζ .quot}
+  ──────────────────── quotIota {n : Nat} {qr : QuotRule} {η : Head ζ (.quot qr)}
     {l₁ l₁' l₂ : Level ℓ} {α α' r r' β f h a : Expr ζ ℓ n}
   E ⊢ .quotLift η l₁ l₂ α r β f h (.quotMk η l₁' α' r' a) ⤳ f.app a
 
-  ──────────────────── quotIndIota {n : Nat} {η : Head ζ .quot}
+  ──────────────────── quotIndIota {n : Nat} {qr : QuotRule} {η : Head ζ (.quot qr)}
     {l l' : Level ℓ} {α α' r r' β f a : Expr ζ ℓ n}
   E ⊢ .quotInd η l α r β f (.quotMk η l' α' r' a) ⤳ f.app a
 

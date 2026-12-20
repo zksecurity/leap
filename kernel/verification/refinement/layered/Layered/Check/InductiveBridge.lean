@@ -8463,9 +8463,9 @@ theorem rowReadsAsC_new_def {ζ₀ : Sigs} {E₀ : Env ζ₀}
   · intro _ hk; rw [hKind] at hk; cases hk
 
 /-- `RowReadsAsC` for any newly admitted quotient primitive (`Quot`, `Quot.mk`, `Quot.lift`,
-`Quot.ind`) at head `η : Head L₁.ζ .quot`, using `quotHeadSpec_wf` + `HeadSpec.term_hasType`. -/
+`Quot.ind`) at head `η : Head L₁.ζ (.quot .legacy)`, using `quotHeadSpec_wf` + `HeadSpec.term_hasType`. -/
 theorem rowReadsAsC_new_quot {L₁ : LogicalWorld} {d : DeclInfo} {hnd : d.params.Nodup}
-    {occ : Occurrence} {q : String} {η : Head L₁.ζ .quot} {rc : RoleCoord (ζ := L₁.ζ)}
+    {occ : Occurrence} {q : String} {η : Head L₁.ζ (.quot .legacy)} {rc : RoleCoord (ζ := L₁.ζ)}
     {ty₀ : Expr L₁.ζ d.params.length 0} {u : Level d.params.length}
     (hKind : d.kind = .Quot q)
     (hco : L₁.B.coord occ = some rc)

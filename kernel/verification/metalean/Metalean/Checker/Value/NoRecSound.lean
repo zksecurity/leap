@@ -830,7 +830,7 @@ private theorem kQuotCompatTypeExpr_instSubst_denotes {ζ : Sigs} {E : Env ζ} {
   exact hsub ▸ h1
 
 private theorem kQuotMotiveTypeExpr_instSubst_denotes {ζ : Sigs} {E : Env ζ} {ℓ n qPos : Nat}
-    {η : Head ζ .quot} (hlu : ζ.lookup qPos = some ⟨.quot, η⟩)
+    {qr : QuotRule} {η : Head ζ (.quot qr)} (hlu : ζ.lookup qPos = some ⟨.quot qr, η⟩)
     {fl : FLevel} {rl : RawLevel ℓ} {α r : KExpr} {α' r' : Expr ζ ℓ n}
     (hrl : FLevel.Denotes fl rl) (hdα : KExpr.Denotes E ℓ n α α') (hdr : KExpr.Denotes E ℓ n r r') :
     KExpr.Denotes E ℓ n ((kQuotMotiveTypeExpr qPos).instSubst #[fl] #[α, r] 0)
@@ -850,7 +850,7 @@ private theorem kQuotMotiveTypeExpr_instSubst_denotes {ζ : Sigs} {E : Env ζ} {
   exact hsub ▸ h1
 
 private theorem kQuotMinorTypeExpr_instSubst_denotes {ζ : Sigs} {E : Env ζ} {ℓ n qPos : Nat}
-    {η : Head ζ .quot} (hlu : ζ.lookup qPos = some ⟨.quot, η⟩)
+    {qr : QuotRule} {η : Head ζ (.quot qr)} (hlu : ζ.lookup qPos = some ⟨.quot qr, η⟩)
     {fl : FLevel} {rl : RawLevel ℓ} {α r β : KExpr} {α' r' β' : Expr ζ ℓ n}
     (hrl : FLevel.Denotes fl rl) (hdα : KExpr.Denotes E ℓ n α α')
     (hdr : KExpr.Denotes E ℓ n r r') (hdβ : KExpr.Denotes E ℓ n β β') :
@@ -1668,11 +1668,11 @@ private theorem noRecConvType_step {ζ₀ : Sigs} {ι : IndSig} {kE₀ : KEnv} {
             | some ent =>
               rw [hke] at h
               cases ent with
-              | quot eqPos =>
+              | quot eqPos qr =>
                 simp only [Bool.and_eq_true] at h
                 obtain ⟨⟨_, hcα⟩, hcr⟩ := h
-                cases hdw₁ with | @quot _ _ _ _ rl₁' _ _ α₁' r₁' hlu₁ hl₁ hα₁ hr₁ =>
-                cases hdw₂ with | @quot _ _ _ _ rl₂' _ _ α₂' r₂' hlu₂ hl₂ hα₂ hr₂ =>
+                cases hdw₁ with | @quot _ _ _ _ _ rl₁' _ _ α₁' r₁' hlu₁ hl₁ hα₁ hr₁ =>
+                cases hdw₂ with | @quot _ _ _ _ _ rl₂' _ _ α₂' r₂' hlu₂ hl₂ hα₂ hr₂ =>
                 have hpair := Option.some.inj (hlu₁.symm.trans hlu₂)
                 cases hpair
                 have hl' := kLevelEq_sound hlEq hl₁ hl₂
@@ -1688,7 +1688,7 @@ private theorem noRecConvType_step {ζ₀ : Sigs} {ι : IndSig} {kE₀ : KEnv} {
                 obtain ⟨r₁'₂, r₂'₂, hdr₁₂, hdr₂₂, hconvr⟩ := ih.convAt hΓ hctx hrelDen hcr
                 have hr1eq := hdr₁₂.unique_of_noProj (noRecConvAt_noProj hcr).1 hr₁; subst r₁'₂
                 have hr2eq := hdr₂₂.unique_of_noProj (noRecConvAt_noProj hcr).2.1 hr₂; subst r₂'₂
-                have hq : DefeqNoRec E₀ I Γ (.quot (.there ηq) ⟦rl₁'⟧ α₁' r₁') (.quot (.there ηq) ⟦rl₁'⟧ α₂' r₂') (.sort ⟦rl₁'⟧) :=
+                have hq : DefeqNoRec E₀ I Γ (.quot (.there ηq) ⟦rl₁'⟧ α₁' r₁') (.quot (.there ηq) ⟦rl₁'⟧ α₂' r₂') (.sort (qr.level ⟦rl₁'⟧)) :=
                   .quotDF hconvα hconvr trivial
                 rw [← hl'] at hdef₂
                 exact ⟨t₁', t₂', hdt₁, hdt₂,
@@ -4551,7 +4551,7 @@ private theorem noRecInferWhnf_quotLift {ζ₀ : Sigs} {ι : IndSig} {kE₀ : KE
   | some ent =>
     rw [hke] at h
     cases ent with
-    | quot eqPos =>
+    | quot eqPos _ =>
       simp only at h
       obtain ⟨hv, h⟩ := guard_bind_some h
       simp only [Bool.and_eq_true] at hv
@@ -4618,7 +4618,7 @@ private theorem noRecInferWhnf_quotLift {ζ₀ : Sigs} {ι : IndSig} {kE₀ : KE
           simp only [Bool.and_eq_true, beq_iff_eq] at hcond
           obtain ⟨⟨⟨⟨⟨hposEq, hflEq⟩, hαEq⟩, hrEq⟩, hca₀⟩, hcapp⟩ := hcond
           subst pos'; subst α'₂; subst r'₂
-          cases hdwa with | @quotMk _ _ _ _ _ _ _ _ α_m r_m a₀' hlu_m hfl_m hdα_m hdr_m hda₀ =>
+          cases hdwa with | @quotMk _ _ _ _ _ _ _ _ _ α_m r_m a₀' hlu_m hfl_m hdα_m hdr_m hda₀ =>
           have hpairM := Option.some.inj (hluq'.symm.trans hlu_m)
           cases hpairM
           have hflEq' := kLevelEq_sound hflEq hfl_m hrl₁
@@ -4895,7 +4895,7 @@ private theorem noRecInferWhnf_step {ζ₀ : Sigs} {ι : IndSig} {kE₀ : KEnv} 
     | some ent =>
       rw [hke] at h
       cases ent with
-      | quot _ =>
+      | quot _ qr =>
         simp only at h
         obtain ⟨hflVal, h⟩ := guard_bind_some h
         obtain ⟨hcα, h⟩ := guard_bind_some h
@@ -4909,9 +4909,12 @@ private theorem noRecInferWhnf_step {ζ₀ : Sigs} {ι : IndSig} {kE₀ : KEnv} 
         have hrelDen : KExpr.Denotes E' ℓ n (kQuotRelTypeExpr.instSubst #[fl] #[α] 0) (Quot.relType α') :=
           kQuotRelTypeExpr_instSubst_denotes hrl hdα
         obtain ⟨r', hdr, htyr⟩ := ih.check hΓ hctx hrelDen hcr
-        exact ⟨.quot (.there ηq) ⟦rl⟧ α' r', .quot (.there ηq) ⟦rl⟧ α' r', .sort ⟦rl⟧, .succ ⟦rl⟧,
-          .quot hluq' hrl hdα hdr, .quot hluq' hrl hdα hdr, .sort hrl,
-          .quotDF htyα htyr trivial, .sortDF⟩
+        refine ⟨.quot (.there ηq) ⟦rl⟧ α' r', .quot (.there ηq) ⟦rl⟧ α' r',
+          .sort (qr.level ⟦rl⟧), .succ (qr.level ⟦rl⟧),
+          .quot hluq' hrl hdα hdr, .quot hluq' hrl hdα hdr, ?_, .quotDF htyα htyr trivial, .sortDF⟩
+        cases qr with
+        | legacy => exact .sort hrl
+        | raised => exact .sort (.max (.succ .zero) hrl)
       | _ => cases h
   | quotMk pos fl α r a =>
     let E' := E₀.snoc (.inductive I)
@@ -4927,7 +4930,7 @@ private theorem noRecInferWhnf_step {ζ₀ : Sigs} {ι : IndSig} {kE₀ : KEnv} 
     | some ent =>
       rw [hke] at h
       cases ent with
-      | quot _ =>
+      | quot _ qr =>
         simp only at h
         obtain ⟨hflVal, h⟩ := guard_bind_some h
         obtain ⟨hcα, h⟩ := guard_bind_some h
@@ -4944,7 +4947,7 @@ private theorem noRecInferWhnf_step {ζ₀ : Sigs} {ι : IndSig} {kE₀ : KEnv} 
         obtain ⟨r', hdr, htyr⟩ := ih.check hΓ hctx hrelDen hcr
         obtain ⟨a', hda, htya⟩ := ih.check hΓ hctx hdα hca
         exact ⟨.quotMk (.there ηq) ⟦rl⟧ α' r' a', .quotMk (.there ηq) ⟦rl⟧ α' r' a',
-          .quot (.there ηq) ⟦rl⟧ α' r', ⟦rl⟧,
+          .quot (.there ηq) ⟦rl⟧ α' r', qr.level ⟦rl⟧,
           .quotMk hluq' hrl hdα hdr hda, .quotMk hluq' hrl hdα hdr hda, .quot hluq' hrl hdα hdr,
           .quotMkDF htyα htyr htya trivial, .quotDF htyα htyr trivial⟩
       | _ => cases h
@@ -4964,7 +4967,7 @@ private theorem noRecInferWhnf_step {ζ₀ : Sigs} {ι : IndSig} {kE₀ : KEnv} 
     | some ent =>
       rw [hke] at h
       cases ent with
-      | quot _ =>
+      | quot _ _ =>
         simp only at h
         obtain ⟨hflVal, h⟩ := guard_bind_some h
         obtain ⟨hcα, h⟩ := guard_bind_some h

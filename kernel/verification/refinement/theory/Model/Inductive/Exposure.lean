@@ -1373,7 +1373,7 @@ private theorem listToFinFun_some_length {α : Type} {xs : List α} {n : Nat} {f
   · cases h
 
 /-- `quotHeadSpec` succeeds only at the fixed universe arity of each `KQuotKind`. -/
-private theorem quotHeadSpec_some_length {ζ : Sigs} {E : Env ζ} {η : Head ζ .quot}
+private theorem quotHeadSpec_some_length {ζ : Sigs} {E : Env ζ} {qr : QuotRule} {η : Head ζ (.quot qr)}
     {qk : KQuotKind} {ℓ : Nat} {ls : List (Level ℓ)} {H : HeadSpec ζ ℓ}
     (h : quotHeadSpec E η qk ls = some H) :
     ls.length = match qk with | .type => 1 | .mk => 1 | .lift => 2 | .ind => 1 := by
@@ -2106,10 +2106,10 @@ theorem defAuxCoord_inj (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : Blo
       · rename_i ι1 η1 s1 ι2 η2 s2
         rcases RoleCoord.recr.inj heq with ⟨rfl, hhd, hs⟩
         rw [head_map_inj_exp _ (eq_of_heq hhd), eq_of_heq hs]
-      · rename_i η1 η2; rw [head_map_inj_exp _ (RoleCoord.quotTy.inj heq)]
-      · rename_i η1 η2; rw [head_map_inj_exp _ (RoleCoord.quotMk.inj heq)]
-      · rename_i η1 η2; rw [head_map_inj_exp _ (RoleCoord.quotLift.inj heq)]
-      · rename_i η1 η2; rw [head_map_inj_exp _ (RoleCoord.quotInd.inj heq)]
+      · obtain ⟨rfl, hhd⟩ := RoleCoord.quotTy.inj heq; rw [head_map_inj_exp _ (eq_of_heq hhd)]
+      · obtain ⟨rfl, hhd⟩ := RoleCoord.quotMk.inj heq; rw [head_map_inj_exp _ (eq_of_heq hhd)]
+      · obtain ⟨rfl, hhd⟩ := RoleCoord.quotLift.inj heq; rw [head_map_inj_exp _ (eq_of_heq hhd)]
+      · obtain ⟨rfl, hhd⟩ := RoleCoord.quotInd.inj heq; rw [head_map_inj_exp _ (eq_of_heq hhd)]
     subst hrcEq
     exact (pubAxRoles P bev.fe bev.primNames_nodup bev.names_fresh).coordInj _ _ _ hrc₁ hrc₂
   · rename_i a₂
@@ -2363,14 +2363,14 @@ private theorem unfoldDefAux.recr {ι : IndSig}
         (fun i => unfoldDefAux P b syn bev (is i))
         (unfoldDefAux P b syn bev maj) := rfl
 
-private theorem unfoldDefAux.quot (η : Head (defAuxSigs P b syn) .quot) (l : Level ℓ)
+private theorem unfoldDefAux.quot {qr : QuotRule} (η : Head (defAuxSigs P b syn) (.quot qr)) (l : Level ℓ)
       (α r : Expr (defAuxSigs P b syn) ℓ n) :
     unfoldDefAux P b syn bev (ℓ' := ℓ) (n := n) (.quot η l α r) =
       let η₀ := match classifyDefAuxHead syn.registry.length η with
         | .inl η₀ => η₀ | .inr ⟨_, h⟩ => nomatch h
       .quot η₀ l (unfoldDefAux P b syn bev α) (unfoldDefAux P b syn bev r) := rfl
 
-private theorem unfoldDefAux.quotMk (η : Head (defAuxSigs P b syn) .quot) (l : Level ℓ)
+private theorem unfoldDefAux.quotMk {qr : QuotRule} (η : Head (defAuxSigs P b syn) (.quot qr)) (l : Level ℓ)
       (α r a : Expr (defAuxSigs P b syn) ℓ n) :
     unfoldDefAux P b syn bev (ℓ' := ℓ) (n := n) (.quotMk η l α r a) =
       let η₀ := match classifyDefAuxHead syn.registry.length η with
@@ -2378,7 +2378,7 @@ private theorem unfoldDefAux.quotMk (η : Head (defAuxSigs P b syn) .quot) (l : 
       .quotMk η₀ l (unfoldDefAux P b syn bev α) (unfoldDefAux P b syn bev r)
         (unfoldDefAux P b syn bev a) := rfl
 
-private theorem unfoldDefAux.quotLift (η : Head (defAuxSigs P b syn) .quot) (l₁ l₂ : Level ℓ)
+private theorem unfoldDefAux.quotLift {qr : QuotRule} (η : Head (defAuxSigs P b syn) (.quot qr)) (l₁ l₂ : Level ℓ)
       (α r β f h a : Expr (defAuxSigs P b syn) ℓ n) :
     unfoldDefAux P b syn bev (ℓ' := ℓ) (n := n) (.quotLift η l₁ l₂ α r β f h a) =
       let η₀ := match classifyDefAuxHead syn.registry.length η with
@@ -2387,7 +2387,7 @@ private theorem unfoldDefAux.quotLift (η : Head (defAuxSigs P b syn) .quot) (l�
         (unfoldDefAux P b syn bev β) (unfoldDefAux P b syn bev f)
         (unfoldDefAux P b syn bev h) (unfoldDefAux P b syn bev a) := rfl
 
-private theorem unfoldDefAux.quotInd (η : Head (defAuxSigs P b syn) .quot) (l : Level ℓ)
+private theorem unfoldDefAux.quotInd {qr : QuotRule} (η : Head (defAuxSigs P b syn) (.quot qr)) (l : Level ℓ)
       (α r β f a : Expr (defAuxSigs P b syn) ℓ n) :
     unfoldDefAux P b syn bev (ℓ' := ℓ) (n := n) (.quotInd η l α r β f a) =
       let η₀ := match classifyDefAuxHead syn.registry.length η with
@@ -2940,7 +2940,7 @@ private theorem unfoldDefAux_quotRelType {P : Pred} {b : BlockDecl} {syn : Block
 
 private theorem unfoldDefAux_quotCompatType {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
     {bev : BlockEv P b syn}
-    (η₀ : Head (famAxSigs P.ζ syn.universes.length b.types.length) .quot)
+    {qr : QuotRule} (η₀ : Head (famAxSigs P.ζ syn.universes.length b.types.length) (.quot qr))
     {ℓ n : Nat} (l₂ : Level ℓ)
     (α r β f : Expr (defAuxSigs P b syn) ℓ n) :
     unfoldDefAux P b syn bev (Quot.compatType ((defAuxEnv P b syn bev).get
