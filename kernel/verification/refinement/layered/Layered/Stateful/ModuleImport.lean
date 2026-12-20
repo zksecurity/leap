@@ -5266,7 +5266,7 @@ private theorem recheckRowsPacked {read : Result limits.Limits} {s s' : parse.In
       cases Result.ok_injective call
       exact frame.2
 
-private theorem splitBlockDecoding {cfg : limits.Config} {br : parse.artifact.decls.BlockReader} {s s' : parse.Input}
+private theorem splitBlockDecoding {cfg : BlockReads} {br : parse.artifact.decls.BlockReader} {s s' : parse.Input}
     {grp : parse.artifact.decls.Group} {size start : Usize} {rd' : parse.artifact.wire.Reader}
     {res : BlockVerdict} :
     ∀ index reader declarations,
@@ -5405,13 +5405,13 @@ private def BlockQuotientFrame (input : parse.Input) (before : U32 → Option en
       ∀ d ∈ declarations, PackedDeclOK checked d
   | .inr (status, checked, _) => status ≠ .Ok () ∧ ArenasExtend input checked ∧ RepPacked checked before
 
-private theorem finishBlockPacked {cfg : limits.Config} {br : parse.artifact.decls.BlockReader}
+private theorem finishBlockPacked {cfg : BlockReads} {br : parse.artifact.decls.BlockReader}
     {input output : parse.Input} {before : U32 → Option env.Decl} {grp : parse.artifact.decls.Group}
     {reader tail : parse.artifact.wire.Reader} {size start : Usize}
     {declarations : alloc.vec.Vec env.Decl} {res : BlockVerdict}
     (hp : RepPacked input before) (wellFormed : ∀ d ∈ declarations.val, PackedDeclOK input d)
     (quotients : ∀ row display status checked,
-      row ∈ declarations.val → quotientReplayedAt cfg input row display = Result.ok (status, checked) →
+      row ∈ declarations.val → quotientReplayedAt cfg.1 input row display = Result.ok (status, checked) →
       ArenasExtend input checked ∧ RepPacked checked before ∧
         ∀ d ∈ declarations.val, PackedDeclOK checked d)
     (call : readBlockLoop0At cfg br br.block input reader grp size start declarations size =
@@ -5583,7 +5583,7 @@ private theorem blockReadPayloadFacts {br : parse.artifact.decls.BlockReader}
     exact ⟨pair.2.name, pair.2, located, installed pair.2 (List.mem_of_getElem? atRow),
       (tables.row located reads decode).mono grows⟩
 
-private theorem readBlockPackedFromFrames {cfg : limits.Config} {br : parse.artifact.decls.BlockReader}
+private theorem readBlockPackedFromFrames {cfg : BlockReads} {br : parse.artifact.decls.BlockReader}
     {s s' : parse.Input} {rows : U32 → Option env.Decl}
     {rd rd' : parse.artifact.wire.Reader} {grp : parse.artifact.decls.Group}
     {size start : Usize}
@@ -5605,7 +5605,7 @@ private theorem readBlockPackedFromFrames {cfg : limits.Config} {br : parse.arti
         h.val < arenaLen s.t.u.levels))
     (quotients : ∀ row display status checked,
       PackedDeclOK s row →
-      quotientReplayedAt cfg s row display = Result.ok (status, checked) →
+      quotientReplayedAt cfg.1 s row display = Result.ok (status, checked) →
       ArenasExtend s checked ∧ RepPacked checked rows ∧
         ∀ d, PackedDeclOK s d → PackedDeclOK checked d)
     (hcall : readBlockAt cfg br s rd grp size start =
@@ -9286,7 +9286,7 @@ tables (`hbounds`), consumes `size.val` `ModuleWire.readPayload` records from `r
 `validate_inductive_links` on `Group.Inductive`, and `quotient::check_replayed` on `Group.Single`
 `.Quot`, installs those `size.val` rows into `rows'` (leaving existing rows unchanged), and
 registers them in `s'.views`. -/
-theorem import_read_block_sim {cfg : limits.Config} {br : parse.artifact.decls.BlockReader}
+theorem import_read_block_sim {cfg : BlockReads} {br : parse.artifact.decls.BlockReader}
     {s s' : parse.Input} {rows : U32 → Option env.Decl}
     {rd rd' : parse.artifact.wire.Reader} {grp : parse.artifact.decls.Group}
     {size start : Usize}
@@ -9386,7 +9386,7 @@ private theorem readMany_length {α : Type} {f : ModuleWire.Field α} {n : Nat}
         simp only [head, rest, Option.bind_some, Option.some.injEq, Prod.mk.injEq] at read
         rw [← read.1, List.length_cons, ih rest]
 
-private theorem readBlocksPacked {cfgAt : Std.Usize → limits.Config} {arows : parse.artifact.arena.Rows}
+private theorem readBlocksPacked {cfgAt : Std.Usize → BlockReads} {arows : parse.artifact.arena.Rows}
     {imports : Slice parse.artifact.InstalledRows} {dir : parse.artifact.decls.Directory}
     {needs : Slice parse.artifact.arena.Needs}
     (aligned : dir.groups.val.length = dir.sizes.val.length) :
@@ -9512,7 +9512,7 @@ private theorem readBlocksPacked {cfgAt : Std.Usize → limits.Config} {arows : 
     · intro _ _ _ _ _ _ _ _ _ _ empty
       omega
 
-private theorem readBlocksPackedAtStart {cfgAt : Std.Usize → limits.Config} {s s' : parse.Input} {rows : U32 → Option env.Decl}
+private theorem readBlocksPackedAtStart {cfgAt : Std.Usize → BlockReads} {s s' : parse.Input} {rows : U32 → Option env.Decl}
     {rd rd' : parse.artifact.wire.Reader} {imported : Slice parse.artifact.InstalledRows}
     {arows : parse.artifact.arena.Rows} {dir : parse.artifact.decls.Directory}
     {needs : Slice parse.artifact.arena.Needs}
@@ -9591,7 +9591,7 @@ in-bounds handle tables (`hbounds`) and directory group/size alignment (`hdirLen
 `import_read_block_sim` over every block in `dir`, preserving `RepPacked` on both `Ok` and `Err`,
 and on `Ok` consuming all `(dir.sizes.val.map (·.val)).sum` `ModuleWire.readPayload` records from
 `rd` and installing every declaration of `arows.declarations` with its decoded `DenotesRow`. -/
-theorem import_read_blocks_sim {cfgAt : Std.Usize → limits.Config} {s s' : parse.Input} {rows : U32 → Option env.Decl}
+theorem import_read_blocks_sim {cfgAt : Std.Usize → BlockReads} {s s' : parse.Input} {rows : U32 → Option env.Decl}
     {rd rd' : parse.artifact.wire.Reader} {imported : Slice parse.artifact.InstalledRows}
     {arows : parse.artifact.arena.Rows} {dir : parse.artifact.decls.Directory}
     {needs : Slice parse.artifact.arena.Needs}
@@ -10309,7 +10309,7 @@ private theorem payloadRowRefsBound {rows : parse.artifact.arena.Rows}
     · exact payloadKindRefsBound declRef termsRefs read.2.2.2.2.1 kind _ kindRefs
   · exact payloadIdentityRefsBound declRef termsRefs read.2.2.2.2.2 identity _ identityRefs
 
-private theorem replayPayloadFields {cfgAt : Std.Usize → limits.Config} {imports : Slice parse.artifact.InstalledRows}
+private theorem replayPayloadFields {cfgAt : Std.Usize → BlockReads} {imports : Slice parse.artifact.InstalledRows}
     {needs : Slice parse.artifact.arena.Needs} {rows : parse.artifact.arena.Rows}
     {directory : parse.artifact.decls.Directory} {index block input reader decoded output tail}
     (trace : PayloadBlocksRead cfgAt imports needs rows directory index block input reader decoded output tail)
@@ -10487,7 +10487,7 @@ private theorem declarationReadQuotientGroup {block input group start index read
     · exact (replayed_quotient_row_shape read kind).1
     · exact ih earlier
 
-private theorem replaySingletonQuotient {cfg : limits.Config} {imports : Slice parse.artifact.InstalledRows} {needs : Slice parse.artifact.arena.Needs}
+private theorem replaySingletonQuotient {cfg : BlockReads} {imports : Slice parse.artifact.InstalledRows} {needs : Slice parse.artifact.arena.Needs}
     {arows : parse.artifact.arena.Rows} {directory : parse.artifact.decls.Directory}
     {ordinal : U32} {index size : Usize} {input endInput : parse.Input}
     {reader after endReader : parse.artifact.wire.Reader} {group : parse.artifact.decls.Group}
@@ -10507,7 +10507,7 @@ private theorem replaySingletonQuotient {cfg : limits.Config} {imports : Slice p
     {row : env.Decl} {tag : String} (member : row ∈ decoded) (kind : row.kind = .Quot tag) :
     ∃ display checked,
       decoded = [row] ∧ directory.display.val[index.val]? = some display ∧
-      quotientReplayedAt cfg input row display = .ok (.Ok (), checked) := by
+      quotientReplayedAt cfg.1 input row display = .ok (.Ok (), checked) := by
   have singleGroup := declarationReadQuotientGroup read member kind
   subst group
   have singleSize : size = 1#usize := UScalar.eq_of_val_eq
@@ -10788,7 +10788,7 @@ private def ReplayQuotientEvidence (s : parse.Input) (rows : U32 → Option env.
       (q ≠ .type → ∃ key former, key ∈ arows.declarations.val ∧ rows key = some former ∧
         former.kind = .Quot "type")
 
-private theorem replayBlockPublicationPacked {cfg : limits.Config} {s s' : parse.Input} {rows : U32 → Option env.Decl}
+private theorem replayBlockPublicationPacked {cfg : BlockReads} {s s' : parse.Input} {rows : U32 → Option env.Decl}
     {arows : parse.artifact.arena.Rows} {imports : Slice parse.artifact.InstalledRows}
     {needs : Slice parse.artifact.arena.Needs} {dir : parse.artifact.decls.Directory}
     (hp : RepPacked s rows) (bounds : BlockHandleBounds s arows imports)
@@ -10807,7 +10807,7 @@ private theorem replayBlockPublicationPacked {cfg : limits.Config} {s s' : parse
       exact ⟨grow, phys, fun d mem => (ready d mem).mono hp phys grow⟩) call
   rwa [members] at frame
 
-private theorem auditReplayQuotients {cfgAt : Std.Usize → limits.Config} {arows : parse.artifact.arena.Rows}
+private theorem auditReplayQuotients {cfgAt : Std.Usize → BlockReads} {arows : parse.artifact.arena.Rows}
     {dir : parse.artifact.decls.Directory} {imports : Slice parse.artifact.InstalledRows}
     {needs : Slice parse.artifact.arena.Needs} {original : U32 → Option env.Decl}
     (groups : ∀ (b sz : Usize), dir.groups.val[b.val]? = some .Single →
@@ -11035,7 +11035,7 @@ private theorem replayQuotNameFixed (q : Model.QuotKind) : Model.quotName q ∈ 
 
 /-- Successful replay supplies the installed wire rows and the evidence used to pack their
 artifact tables at publication. -/
-theorem import_replay_sim_with_tables {cfgAt : Std.Usize → limits.Config} {s s' : parse.Input} {k₀ k : Model.KM} {g : RepGhost} {ctr : Nat}
+theorem import_replay_sim_with_tables {cfgAt : Std.Usize → BlockReads} {s s' : parse.Input} {k₀ k : Model.KM} {g : RepGhost} {ctr : Nat}
     {rd : parse.artifact.wire.Reader} {rawMod : parse.artifact.Module} {M : Model.ModuleArg}
     {prov : parse.artifact.manifest.Provenance}
     {arows : parse.artifact.arena.Rows}
@@ -13070,7 +13070,7 @@ theorem mutual_definitions_packed_frame {read : Result limits.Limits} {s s' : pa
   · rw [← isRow, newId q mem]
     trivial
 
-private theorem finishBlockRollback {cfg : limits.Config} {br : parse.artifact.decls.BlockReader}
+private theorem finishBlockRollback {cfg : BlockReads} {br : parse.artifact.decls.BlockReader}
     {input output : parse.Input} {before : U32 → Option env.Decl} {grp : parse.artifact.decls.Group}
     {reader tail : parse.artifact.wire.Reader} {size start : Usize}
     {declarations : alloc.vec.Vec env.Decl} {res : BlockVerdict}
@@ -13213,11 +13213,11 @@ private theorem finishBlockRollback {cfg : limits.Config} {br : parse.artifact.d
 
 
 
-private theorem replayReadBlocksFromBlock {cfgAt : Std.Usize → limits.Config} {arows : parse.artifact.arena.Rows}
+private theorem replayReadBlocksFromBlock {cfgAt : Std.Usize → BlockReads} {arows : parse.artifact.arena.Rows}
     {imports : Slice parse.artifact.InstalledRows} {dir : parse.artifact.decls.Directory}
     {needs : Slice parse.artifact.arena.Needs} {k : Model.KM} {g : RepGhost} {ctr : Nat}
     (aligned : dir.groups.val.length = dir.sizes.val.length)
-    (block : ∀ {cfg : limits.Config} {s s' : parse.Input} {group : parse.artifact.decls.Group} {size index : Usize} {ord : U32}
+    (block : ∀ {cfg : BlockReads} {s s' : parse.Input} {group : parse.artifact.decls.Group} {size index : Usize} {ord : U32}
         {r r' : parse.artifact.wire.Reader} {res : BlockVerdict} {rows},
       RepPacked s rows → RepMarksM s k g ctr → RepCachesFailed s → BlockHandleBounds s arows imports →
       readBlockAt cfg ⟨imports, arows, needs, dir, ord⟩ s r group size index =
@@ -13277,7 +13277,7 @@ private theorem replayReadBlocksFromBlock {cfgAt : Std.Usize → limits.Config} 
     exact ⟨.refl _, rfl, rfl, rfl, rows, hp, { marks with model := { marks.model with } }, caches, .refl _⟩
 
 
-private theorem replayOneBlockRollback {cfg : limits.Config} {br : parse.artifact.decls.BlockReader}
+private theorem replayOneBlockRollback {cfg : BlockReads} {br : parse.artifact.decls.BlockReader}
     {s s' : parse.Input} {k : Model.KM} {g : RepGhost} {ctr : Nat}
     {rd tail : parse.artifact.wire.Reader} {group : parse.artifact.decls.Group} {size index : Usize}
     {status : BlockVerdict} {rows : U32 → Option env.Decl}
@@ -13292,7 +13292,7 @@ private theorem replayOneBlockRollback {cfg : limits.Config} {br : parse.artifac
   have wellFormed := packedDecodedBlock packed.terms.phys bounds trace
   exact finishBlockRollback packed marks caches active (by rwa [members]) finalize
 
-private theorem replayBlocksRollback {cfgAt : Std.Usize → limits.Config} {imports : Slice parse.artifact.InstalledRows}
+private theorem replayBlocksRollback {cfgAt : Std.Usize → BlockReads} {imports : Slice parse.artifact.InstalledRows}
     {arows : parse.artifact.arena.Rows} {dir : parse.artifact.decls.Directory}
     {needs : Slice parse.artifact.arena.Needs} {k : Model.KM} {g : RepGhost} {ctr : Nat}
     {input output : parse.Input} {rd tail : parse.artifact.wire.Reader} {status : BlockVerdict}
@@ -13585,7 +13585,7 @@ private theorem replay_physical_frame {s out : parse.Input} {k : Model.KM} {g : 
         imports.val = refs.val.map (fun entry => (alloc.sync.Arc.deref entry).rows) →
           ImportedNameBounds s imports.deref ∧ ImportedDeclBounds s imports.deref ∧
             ImportedUniversesOK s.t.u.levels imports.deref)
-    (blocks : ∀ {cfgAt : Std.Usize → limits.Config} {input output : parse.Input}
+    (blocks : ∀ {cfgAt : Std.Usize → BlockReads} {input output : parse.Input}
         {imports : Slice parse.artifact.InstalledRows} {r tail : parse.artifact.wire.Reader} {arows : parse.artifact.arena.Rows}
         {dir : parse.artifact.decls.Directory} {needs : Slice parse.artifact.arena.Needs}
         {status : BlockVerdict},
@@ -13774,7 +13774,7 @@ theorem import_replay_prefix_view_frame
   rw [views, directoryViews, tableViews]
 
 
-private theorem replay_success_physical_frame {cfgAt : Std.Usize → limits.Config} {s out : parse.Input} {k : Model.KM} {g : RepGhost} {ctr : Nat}
+private theorem replay_success_physical_frame {cfgAt : Std.Usize → BlockReads} {s out : parse.Input} {k : Model.KM} {g : RepGhost} {ctr : Nat}
     {reader : parse.artifact.wire.Reader} {rawMod : parse.artifact.Module}
     {prov : parse.artifact.manifest.Provenance} {rows : parse.artifact.arena.Rows}
     {addresses : alloc.vec.Vec (Array U8 32#usize × U32)}
@@ -13785,7 +13785,7 @@ private theorem replay_success_physical_frame {cfgAt : Std.Usize → limits.Conf
         imports.val = refs.val.map (fun entry => (alloc.sync.Arc.deref entry).rows) →
           ImportedNameBounds s imports.deref ∧ ImportedDeclBounds s imports.deref ∧
             ImportedUniversesOK s.t.u.levels imports.deref)
-    (blocks : ∀ {cfgAt : Std.Usize → limits.Config} {input output : parse.Input}
+    (blocks : ∀ {cfgAt : Std.Usize → BlockReads} {input output : parse.Input}
         {imports : Slice parse.artifact.InstalledRows} {r tail : parse.artifact.wire.Reader} {arows : parse.artifact.arena.Rows}
         {dir : parse.artifact.decls.Directory} {needs : Slice parse.artifact.arena.Needs}
         {status : BlockVerdict},
@@ -13811,7 +13811,7 @@ premise): on `.Err`, preserves `ArenasExtend`, the open checkpoint transaction, 
 native-module registry (`native_modules`, `native_indices`), physical `RepPacked`, saved
 checkpoint marks (`RepMarksM`), and `RepCachesFailed`, without requiring full `RepM` on
 uncertified partially installed rows. -/
-theorem import_replay_err_frame {cfgAt : Std.Usize → limits.Config} {s s' : parse.Input} {k₀ k : Model.KM} {g : RepGhost} {ctr : Nat}
+theorem import_replay_err_frame {cfgAt : Std.Usize → BlockReads} {s s' : parse.Input} {k₀ k : Model.KM} {g : RepGhost} {ctr : Nat}
     {rd : parse.artifact.wire.Reader} {rawMod : parse.artifact.Module} {M : Model.ModuleArg}
     {prov : parse.artifact.manifest.Provenance}
     {err : error_ast.Error error.Diagnostic}
@@ -13838,7 +13838,7 @@ theorem import_replay_err_frame {cfgAt : Std.Usize → limits.Config} {s s' : pa
 
 /-- An accepting replay leaves the owned checkpoints available for rollback,
 including when closing the inner checkpoint refuses after replay. -/
-theorem import_replay_success_frame {cfgAt : Std.Usize → limits.Config} {s s' : parse.Input} {k₀ k : Model.KM} {g : RepGhost} {ctr : Nat}
+theorem import_replay_success_frame {cfgAt : Std.Usize → BlockReads} {s s' : parse.Input} {k₀ k : Model.KM} {g : RepGhost} {ctr : Nat}
     {rd : parse.artifact.wire.Reader} {rawMod : parse.artifact.Module} {M : Model.ModuleArg}
     {prov : parse.artifact.manifest.Provenance} {arows : parse.artifact.arena.Rows}
     {addresses : alloc.vec.Vec (Array U8 32#usize × U32)}
@@ -13941,7 +13941,7 @@ private theorem replay_post_block_input
         · replace run := (body_dite_neg nat).symm.trans run
           exact (Prod.mk.inj (Result.ok_injective (body_lift_ok run).1)).2.symm
 
-private theorem replay_prefix_refusal_or_block_continuation {cfgAt : Std.Usize → limits.Config} {owner : Option InputId}
+private theorem replay_prefix_refusal_or_block_continuation {cfgAt : Std.Usize → BlockReads} {owner : Option InputId}
     {input : parse.Input} {reader : parse.artifact.wire.Reader}
     {arg : parse.artifact.Module} {prov : parse.artifact.manifest.Provenance}
     {k : Model.KM} {g : RepGhost} {ctr : Nat} (rep : RepM input k g ctr)
@@ -14183,6 +14183,20 @@ private theorem replay_block_split_step_head {γ α β : Type} {x : γ → Resul
   rcases head with ⟨c, source, post⟩ | refusal
   · rcases tail post with ⟨run, q⟩ | refusal
     · exact .inl ⟨c, Layered.Check.bind_ok_of source run, q⟩
+    · exact .inr refusal
+  · exact .inr refusal
+
+/-- A split whose head reads only the mutual definitions' read of the block's reads, and whose tail reads only the
+quotient configuration. -/
+private theorem replay_block_split_step_read_ex {α β : Type} {x : BlockReads → Result α}
+    {f : BlockReads → α → Result β} {a : α} {b : β} {P : α → Prop} {Q R : Prop}
+    (frame : ∀ (c : BlockReads) (read : Result limits.Limits), f (c.1, read) = f c)
+    (head : (∃ read, ∀ cfg, x (cfg, read) = .ok a ∧ P a) ∨ R)
+    (tail : P a → (∃ c : BlockReads, f c a = .ok b ∧ Q) ∨ R) :
+    (∃ c : BlockReads, Aeneas.Std.bind (x c) (f c) = .ok b ∧ Q) ∨ R := by
+  rcases head with ⟨read, source⟩ | refusal
+  · rcases tail (source ⟨0#u64, ⟨false, .UnaryProof⟩⟩).2 with ⟨c, run, done⟩ | refusal
+    · exact .inl ⟨(c.1, read), by rw [frame]; exact Layered.Check.bind_ok_of (source c.1).1 run, done⟩
     · exact .inr refusal
   · exact .inr refusal
 
@@ -14618,7 +14632,7 @@ private theorem replay_block_loop_run {owner : Option InputId}
     | Err error =>
       have returned := (MBody.evalWith_lift_ok run).1
       cases Result.ok_injective returned
-      exact .inl ⟨(⟨0#u64, ⟨false, .UnaryProof⟩⟩ : limits.Config), rfl, views⟩
+      exact .inl ⟨((⟨0#u64, ⟨false, .UnaryProof⟩⟩, limits.Limits.declaring) : BlockReads), rfl, views⟩
     | Ok row =>
       obtain ⟨nextDecls, pushed, run⟩ := bind_lift_ok run
       obtain ⟨_, advance, run⟩ := bind_lift_ok run
@@ -14637,36 +14651,40 @@ private theorem replay_block_loop_run {owner : Option InputId}
     obtain ⟨isPartialGroup, selectPartial, run⟩ := bind_lift_ok run
     refine replay_block_split_bind_ex selectPartial ?_
     obtain ⟨partialStep, afterPartial, partialRun, run⟩ := MBody.evalWith_bind_ok run
-    refine replay_block_split_step_ex (a := partialStep) (P := fun step =>
-      ∀ output, step = Sum.inr output → ReplayBlockViews output) ?_ ?_
-    · apply Or.inl
-      by_cases isPartial : isPartialGroup = true
-      · rw [ite_eq_left isPartial]
-        replace partialRun := (evalWith_dite_pos isPartial).symm.trans partialRun
+    refine replay_block_split_step_read_ex (a := partialStep) (P := fun step =>
+      ∀ output, step = Sum.inr output → ReplayBlockViews output) (fun _ _ => rfl) ?_ ?_
+    · by_cases isPartial : isPartialGroup = true
+      · replace partialRun := (evalWith_dite_pos isPartial).symm.trans partialRun
         obtain ⟨enabled, enabledAt, partialRun⟩ := bind_lift_ok partialRun
-        apply And.imp (fun h => Layered.Check.bind_ok_of enabledAt h) id
         by_cases doRecheck : enabled = true
-        · rw [ite_eq_left doRecheck]
-          replace partialRun := (evalWith_dite_pos doRecheck).symm.trans partialRun
-          iterate 3
-            obtain ⟨_, read, partialRun⟩ := bind_lift_ok partialRun
-            apply And.imp (fun h => Layered.Check.bind_ok_of read h) id
+        · replace partialRun := (evalWith_dite_pos doRecheck).symm.trans partialRun
+          obtain ⟨_, read₁, partialRun⟩ := bind_lift_ok partialRun
+          obtain ⟨_, read₂, partialRun⟩ := bind_lift_ok partialRun
+          obtain ⟨_, read₃, partialRun⟩ := bind_lift_ok partialRun
           obtain ⟨_, started, partialRun⟩ := bind_lift_ok partialRun
           obtain ⟨mapped, mappedAt, partialRun⟩ := bind_lift_ok partialRun
           obtain ⟨defs, collected, partialRun⟩ := bind_lift_ok partialRun
-          apply And.imp (fun h => Layered.Check.bind_ok_of started (Layered.Check.bind_ok_of mappedAt
-            (Layered.Check.bind_ok_of collected h))) id
           have readAt : mapped.iter = decls := by
             cases Result.ok_injective mappedAt
             exact (Result.ok_injective started).symm
           have members := (recheckedColumns wellFormed (partial_definitions_in_order readAt collected)).2
           obtain ⟨⟨status, checked⟩, _, recheck, partialRun⟩ := bind_body_ok partialRun
-          have defsAt := mutual_definitions_packed_src packed.keys.keys.tables.1 packed.keys.keys.tables.2.1
+          obtain ⟨mutualRead, defsAt⟩ := mutual_definitions_packed_src packed.keys.keys.tables.1
+            packed.keys.keys.tables.2.1
             packed.terms.phys.store.terms.store packed.terms.phys.levels.mem
             (fun fm hf => (packed.nameMapFlat.flatOK fm hf).1)
             (fun fm hf => (packed.declsFlat.flatOK fm hf).1)
             (fun _ _ => views.closures)
             (fun d mem => ⟨d.2, (members d mem).2⟩) legal recheck
+          refine .inl ⟨mutualRead, fun _ => ?_⟩
+          rw [ite_eq_left isPartial]
+          apply And.imp (fun h => Layered.Check.bind_ok_of enabledAt h) id
+          rw [ite_eq_left doRecheck]
+          apply And.imp (fun h => Layered.Check.bind_ok_of read₁ h) id
+          apply And.imp (fun h => Layered.Check.bind_ok_of read₂ h) id
+          apply And.imp (fun h => Layered.Check.bind_ok_of read₃ h) id
+          apply And.imp (fun h => Layered.Check.bind_ok_of started (Layered.Check.bind_ok_of mappedAt
+            (Layered.Check.bind_ok_of collected h))) id
           apply And.imp (fun h => Layered.Check.bind_ok_of defsAt h) id
           have frame := recheckRowsPacked packed (fun d h => (members d h).1)
             (fun d h => (members d h).2) defsAt
@@ -14693,11 +14711,15 @@ private theorem replay_block_loop_run {owner : Option InputId}
             cases Result.ok_injective returned
             exact ⟨Layered.Check.bind_ok_of iterator (Layered.Check.bind_ok_of enumerate (Layered.Check.bind_ok_of registered rfl)),
               fun _ equal => by cases equal; exact kept⟩
-        · rw [ite_eq_right doRecheck]
+        · refine .inl ⟨limits.Limits.declaring, fun _ => ?_⟩
+          rw [ite_eq_left isPartial]
+          apply And.imp (fun h => Layered.Check.bind_ok_of enabledAt h) id
+          rw [ite_eq_right doRecheck]
           have returned := (MBody.evalWith_lift_ok ((evalWith_dite_neg doRecheck).symm.trans partialRun)).1
           cases Result.ok_injective returned
           exact ⟨rfl, fun _ impossible => nomatch impossible⟩
-      · rw [ite_eq_right isPartial]
+      · refine .inl ⟨limits.Limits.declaring, fun _ => ?_⟩
+        rw [ite_eq_right isPartial]
         have returned := (MBody.evalWith_lift_ok ((evalWith_dite_neg isPartial).symm.trans partialRun)).1
         cases Result.ok_injective returned
         exact ⟨rfl, fun _ impossible => nomatch impossible⟩
@@ -14706,7 +14728,7 @@ private theorem replay_block_loop_run {owner : Option InputId}
       | inr stopped =>
         have returned := (MBody.evalWith_lift_ok run).1
         cases Result.ok_injective returned
-        exact .inl ⟨(⟨0#u64, ⟨false, .UnaryProof⟩⟩ : limits.Config), rfl, partialViews _ rfl⟩
+        exact .inl ⟨((⟨0#u64, ⟨false, .UnaryProof⟩⟩, limits.Limits.declaring) : BlockReads), rfl, partialViews _ rfl⟩
       | inl proceed =>
         cases proceed
         obtain ⟨_, pre⟩ := member_prefix prefixOf _ _ partialRun
@@ -14753,7 +14775,7 @@ private theorem replay_block_loop_run {owner : Option InputId}
           cases linkStep with
           | inr stopped =>
             cases Result.ok_injective (MBody.evalWith_lift_ok run).1
-            exact .inl ⟨(⟨0#u64, ⟨false, .UnaryProof⟩⟩ : limits.Config), rfl, linkedViews _ rfl⟩
+            exact .inl ⟨((⟨0#u64, ⟨false, .UnaryProof⟩⟩, limits.Limits.declaring) : BlockReads), rfl, linkedViews _ rfl⟩
           | inl proceed =>
             cases proceed
             obtain ⟨_, split⟩ := member_prefix prefixOf _ _ linkRun
@@ -14773,7 +14795,7 @@ private theorem replay_block_loop_run {owner : Option InputId}
                 · cases Result.ok_injective bootstrapAt
                 · obtain ⟨_, _, bootstrapAt⟩ := bind_eq_ok bootstrapAt
                   cases Result.ok_injective bootstrapAt
-                  exact .inl ⟨(⟨0#u64, ⟨false, .UnaryProof⟩⟩ : limits.Config), rfl, views⟩
+                  exact .inl ⟨((⟨0#u64, ⟨false, .UnaryProof⟩⟩, limits.Limits.declaring) : BlockReads), rfl, views⟩
               · rw [ite_eq_right isBootstrap] at bootstrapAt
                 cases Result.ok_injective bootstrapAt
             | inl proceed =>
@@ -14814,17 +14836,17 @@ private theorem replay_block_loop_run {owner : Option InputId}
                       have nextViews : next.views = s.views := congrArg (·.views) frame.shape
                       cases Result.ok_injective (MBody.evalWith_lift_ok memberRun).1
                       cases Result.ok_injective returned
-                      refine Or.inl ⟨cfgQ, ?_, frame.packed, views.congr nextViews, fun row mem =>
+                      refine Or.inl ⟨(cfgQ, limits.Limits.declaring), ?_, frame.packed, views.congr nextViews, fun row mem =>
                         (wellFormed row mem).mono packed frame.packed frame.growth⟩
                       rw [rowAt, bind_ok, displayAt, bind_ok, source, bind_ok]
                       simp only [Aeneas.Std.uncurry_apply_pair, bind_ok]
                   · simp only [ite_eq_right isQuot]
                     cases Result.ok_injective (MBody.evalWith_lift_ok ((evalWith_dite_neg isQuot).symm.trans memberRun)).1
                     cases Result.ok_injective returned
-                    exact .inl ⟨(⟨0#u64, ⟨false, .UnaryProof⟩⟩ : limits.Config), by simp only [bind_ok], packed, views, wellFormed⟩
+                    exact .inl ⟨((⟨0#u64, ⟨false, .UnaryProof⟩⟩, limits.Limits.declaring) : BlockReads), by simp only [bind_ok], packed, views, wellFormed⟩
                 · simp only [ite_eq_right isSingle]
                   cases Result.ok_injective (MBody.evalWith_lift_ok ((evalWith_dite_neg isSingle).symm.trans checkedRun)).1
-                  exact .inl ⟨(⟨0#u64, ⟨false, .UnaryProof⟩⟩ : limits.Config), rfl, packed, views, wellFormed⟩
+                  exact .inl ⟨((⟨0#u64, ⟨false, .UnaryProof⟩⟩, limits.Limits.declaring) : BlockReads), rfl, packed, views, wellFormed⟩
               · intro final
                 obtain ⟨_, split⟩ := member_prefix prefixOf _ _ checkedRun
                 have legal := allReplies_suffix (split ▸ legal)
@@ -14883,7 +14905,7 @@ private def ReplayBlocksViews (out : ReplayBlockResult) : Prop :=
   out.1 = .Ok () → ∃ rows, RepPacked out.2.1 rows ∧ ImportAccess.ReplayViewBacking out.2.1
 
 /-- The configurations the quotient checks of blocks `ord` onwards read, by block. -/
-private def BlocksFrom (g : Std.Usize → limits.Config) (ord : Std.Usize) (P : (Std.Usize → limits.Config) → Prop) :
+private def BlocksFrom (g : Std.Usize → BlockReads) (ord : Std.Usize) (P : (Std.Usize → BlockReads) → Prop) :
     Prop :=
   ∀ cfgAt, (∀ b : Std.Usize, ord.val ≤ b.val → cfgAt b = g b) → P cfgAt
 
@@ -14923,7 +14945,7 @@ private theorem replay_blocks_loop_src {owner : Option InputId}
     cases status with
     | Err _ =>
       cases Result.ok_injective (MBody.evalWith_lift_ok run).1
-      exact ⟨fun _ => (⟨0#u64, ⟨false, .UnaryProof⟩⟩ : limits.Config), fun cfgAt _ => ⟨by
+      exact ⟨fun _ => ((⟨0#u64, ⟨false, .UnaryProof⟩⟩, limits.Limits.declaring) : BlockReads), fun cfgAt _ => ⟨by
         rw [readBlocksLoopAt.eq_1]
         simp only [ite_eq_left more, groupAt, sizeAt, followingAt, blockAt, bind_ok], fun impossible => nomatch impossible⟩⟩
     | Ok number =>
@@ -14964,7 +14986,7 @@ private theorem replay_blocks_loop_src {owner : Option InputId}
         · exact (refused rfl).elim
   · have returned := (MBody.evalWith_lift_ok ((evalWith_dite_neg more).symm.trans run)).1
     cases Result.ok_injective returned
-    exact ⟨fun _ => (⟨0#u64, ⟨false, .UnaryProof⟩⟩ : limits.Config), fun cfgAt _ => ⟨by rw [readBlocksLoopAt.eq_1]; simp only [ite_eq_right more],
+    exact ⟨fun _ => ((⟨0#u64, ⟨false, .UnaryProof⟩⟩, limits.Limits.declaring) : BlockReads), fun cfgAt _ => ⟨by rw [readBlocksLoopAt.eq_1]; simp only [ite_eq_right more],
       fun _ => ⟨rows, packed, views⟩⟩⟩
 
 private theorem replay_read_blocks_src {owner : Option InputId}
@@ -15283,7 +15305,7 @@ open Leap.Host.Occurrence (Body)
 open Layered.Check.ModuleCodec
 
 /-- A returning replay refusal leaves the actual failed input available for both checkpoint rollbacks. -/
-theorem import_replay_failed_block_frame_run {cfgAt : Std.Usize → limits.Config}
+theorem import_replay_failed_block_frame_run {cfgAt : Std.Usize → BlockReads}
     {opened failed : parse.Input} {arg : parse.artifact.Module}
     {reader : parse.artifact.wire.Reader} {tag : parse.artifact.manifest.Provenance}
     {error : error_ast.Error error.Diagnostic}

@@ -21549,14 +21549,103 @@ theorem repM_active_route_total {s : parse.Input} {k : Model.KM} {g : RepGhost}
       obtain ⟨words, lookup, _⟩ := bind_eq_ok self
       exact ⟨words, lookup⟩
 
-private theorem flagged_install_success {s s' : parse.Input}
+/-- `declareInnerReply` with its single-declaration installs calling `declarationWith read`. -/
+noncomputable def declareInnerReplyWith (read : Result limits.Limits) (reply : env.Environment → DeclMapReply)
+    (self : parse.Input) (declaration1 : declaration.Declaration) :
+    Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+      parse.Input) := do
+  let r ← declaration.identical.Input.identical_redeclaration self declaration1
+  match r with
+  | core.result.Result.Ok val =>
+    if val
+    then Result.ok (core.result.Result.Ok (), self)
+    else
+      match declaration1 with
+      | declaration.Declaration.Axiom signature unsafe_ =>
+        let r1 ←
+          declaration.Signature.into_decl signature self env.Kind.Axiom unsafe_
+            false
+        match r1 with
+        | core.result.Result.Ok val1 =>
+          declarationWith read self val1 none false
+        | core.result.Result.Err e => Result.ok (core.result.Result.Err e, self)
+      | declaration.Declaration.Definition signature value hints safety =>
+        let r1 ← declaration.Input.valid_expr self value
+        match r1 with
+        | core.result.Result.Ok _ =>
+          let b ←
+            match safety with
+            | declaration.Safety.Unsafe => Result.ok true
+            | _ => Result.ok false
+          let b1 ←
+            match safety with
+            | declaration.Safety.Partial => Result.ok true
+            | _ => Result.ok false
+          let r2 ←
+            declaration.Signature.into_decl signature self (env.Kind.Definition
+              value hints) b b1
+          match r2 with
+          | core.result.Result.Ok val1 =>
+            declarationWith read self val1 (some value) false
+          | core.result.Result.Err e => Result.ok (core.result.Result.Err e, self)
+        | core.result.Result.Err _ => Result.ok (r1, self)
+      | declaration.Declaration.Theorem signature value =>
+        let r1 ← declaration.Input.valid_expr self value
+        match r1 with
+        | core.result.Result.Ok _ =>
+          let r2 ←
+            declaration.Signature.into_decl signature self env.Kind.Opaque
+              false false
+          match r2 with
+          | core.result.Result.Ok val1 =>
+            parse.Input.typed_theorem self val1 value
+          | core.result.Result.Err e => Result.ok (core.result.Result.Err e, self)
+        | core.result.Result.Err _ => Result.ok (r1, self)
+      | declaration.Declaration.Opaque signature value unsafe_ =>
+        let r1 ← declaration.Input.valid_expr self value
+        match r1 with
+        | core.result.Result.Ok _ =>
+          let r2 ←
+            declaration.Signature.into_decl signature self env.Kind.Opaque
+              unsafe_ false
+          match r2 with
+          | core.result.Result.Ok val1 =>
+            declarationWith read self val1 (some value) false
+          | core.result.Result.Err e => Result.ok (core.result.Result.Err e, self)
+        | core.result.Result.Err _ => Result.ok (r1, self)
+      | declaration.Declaration.Inductive block =>
+        let (result, self1) ← addTypedReply reply self block
+        parse.Input.finish_package self1 result
+      | declaration.Declaration.Quotient signature kind =>
+        let kind1 ← declaration.QuotientKind.as_str kind
+        let s ←
+          core.convert.IntoFrom.into
+            alloc.string.String.Insts.CoreConvertFromShared0Str kind1
+        let r1 ←
+          declaration.Signature.into_decl signature self (env.Kind.Quot s)
+            false false
+        match r1 with
+        | core.result.Result.Ok val1 =>
+          let (result, self1) ← quotient.declare self val1 kind1
+          parse.Input.finish_package self1 result
+        | core.result.Result.Err e => Result.ok (core.result.Result.Err e, self)
+      | declaration.Declaration.MutualDefinitions defs safety =>
+        declaration.Input.mutual_definition_block self defs safety
+  | core.result.Result.Err e => Result.ok (core.result.Result.Err e, self)
+
+theorem declare_inner_reply_eq_with (reply : env.Environment → DeclMapReply) (self : parse.Input)
+    (declaration1 : declaration.Declaration) :
+    declareInnerReply reply self declaration1 = declareInnerReplyWith limits.Limits.declaring reply self declaration1 :=
+  rfl
+
+private theorem flagged_install_success {read : Result limits.Limits} {s s' : parse.Input}
     {d : env.Decl} {val : Option U32} {isThm : Bool}
     (names : NameTablesOK s.env)
     (mode : s.recording_deps = false) (literals : LiteralAdmission s)
     (flagged : d.unsafe_ = true ∨ d.«partial» = true)
     (identity : d.identity = none)
     (opaqueValue : d.kind = .Opaque → ∃ v, val = some v)
-    (call : parse.Input.install s d val isThm false = .ok (.Ok (), s')) :
+    (call : installWith read s d val isThm false = .ok (.Ok (), s')) :
     let row := immediateRow d val isThm
     parse.Input.check_closed s d.name d.ty = .ok (.Ok ()) ∧
     (∀ v, val = some v → parse.Input.check_closed s d.name v = .ok (.Ok ())) ∧
@@ -21604,7 +21693,7 @@ private theorem flagged_install_success {s s' : parse.Input}
     exact ⟨ins, rules, ctx, (builtins_validate_flagged_terms isFlagged checked).1 ▸ checked⟩
   have flag : (if d.unsafe_ = true then .ok true else .ok d.«partial» : Result Bool) = .ok true := by
     rcases flagged with h | h <;> simp [h]
-  unfold parse.Input.install at call
+  unfold installWith at call
   rw [flag] at call
   simp only [lift, bind_ok, ↓reduceIte, Bool.false_eq_true] at call
   peel call as ⟨reject, hreject⟩
@@ -21710,27 +21799,27 @@ private theorem flagged_install_success {s s' : parse.Input}
   exact ⟨checked, out, good.1, good.2, semantic, insert, by rw [result]⟩
 
 /-- The immediate single-row constructors use the same validated lowering and name list. -/
-private theorem flagged_declaration_inner_success {reply : env.Environment → DeclMapReply}
+private theorem flagged_declaration_inner_success {read : Result limits.Limits} {reply : env.Environment → DeclMapReply}
     {s out : parse.Input} {raw : declaration.Declaration} {names types : alloc.vec.Vec U32}
     (arenas : DenotationArenasOK s) (flagged : FlaggedSingle raw)
     (fresh : declaration.identical.Input.identical_redeclaration s raw = .ok (.Ok false))
     (named : declaration.Declaration.names raw = .ok (names, types))
-    (call : declareInnerReply reply s raw = .ok (.Ok (), out)) :
+    (call : declareInnerReplyWith read reply s raw = .ok (.Ok (), out)) :
     ∃ (d : Model.Decl) (row : env.Decl) (val : Option U32),
       DenotesDeclaration s raw d ∧ DenotesInstallInput s row val false d ∧ Model.Immediate d ∧
       names.val = [row.name] ∧ types.val = [] ∧
-      parse.Input.install s row val false false = .ok (.Ok (), out) := by
+      installWith read s row val false false = .ok (.Ok (), out) := by
   have lower {sig : declaration.Signature} {kind : env.Kind} {u p : Bool}
       {val : Option U32}
       (call : (do
         let r ← sig.into_decl s kind u p
         match r with
-        | .Ok row => parse.Input.declaration s row val false
+        | .Ok row => declarationWith read s row val false
         | .Err e => .ok (.Err e, s)) = .ok (.Ok (), out)) :
       ∃ (msig : Model.Signature) (row : env.Decl),
         DenotesDeclSig s sig msig ∧ DenotesSig s row msig ∧ row.params.val.Nodup ∧
         row.kind = kind ∧ row.unsafe_ = u ∧ row.«partial» = p ∧ row.identity = none ∧
-        row.name = sig.name ∧ parse.Input.install s row val false false = .ok (.Ok (), out) := by
+        row.name = sig.name ∧ installWith read s row val false false = .ok (.Ok (), out) := by
     obtain ⟨result, lowered, call⟩ := bind_eq_ok call
     cases result with
     | Err _ => cases (Prod.mk.inj (Result.ok_injective call)).1
@@ -21747,7 +21836,7 @@ private theorem flagged_declaration_inner_success {reply : env.Environment → D
     obtain ⟨ns, pushed, call⟩ := bind_eq_ok call
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective call)
     exact ⟨by rw [Leap.Refinement.Models.vec_push_val pushed]; rfl, rfl⟩
-  unfold declareInnerReply at call
+  unfold declareInnerReplyWith at call
   simp only [fresh, bind_ok, Bool.false_eq_true, ↓reduceIte] at call
   cases raw
   case' Axiom sig unsafeFlag => cases unsafeFlag
@@ -23837,7 +23926,7 @@ theorem register_checked_block {s before out : parse.Input}
       identity.of_arenasExtend growthBefore,
       by simpa [k', Model.KM.toK] using prefixSafe⟩⟩
 
-theorem flagged_declaration_inner_success_repM {blake3 : List UInt8 → Model.Digest}
+theorem flagged_declaration_inner_success_repM {read : Result limits.Limits} {blake3 : List UInt8 → Model.Digest}
     {reply : env.Environment → DeclMapReply} {s before out : parse.Input}
     {k : Model.KM} {g : RepGhost} {ctr : Nat} {raw : declaration.Declaration}
     {names types : alloc.vec.Vec U32}
@@ -23848,7 +23937,7 @@ theorem flagged_declaration_inner_success_repM {blake3 : List UInt8 → Model.Di
     (hroot : s.root = true → (∀ key ∈ names.val, g.rows key = none) →
       declaration.Input.root_declaration s (alloc.vec.Vec.deref names) true = .ok (.Ok ()))
     (hscreen : ∀ key ∈ names.val, parse.views.Input.screen_copy_name s key = .ok (.Ok ()))
-    (inner : declareInnerReply reply s raw = .ok (.Ok (), before))
+    (inner : declareInnerReplyWith read reply s raw = .ok (.Ok (), before))
     (hregActive : before.views.current.isSome → (∀ key ∈ names.val, g.rows key = none) →
       (∀ rows', RepPacked before rows' → before.views = s.views →
         parse.views.Input.register_installed before (alloc.vec.Vec.deref names) (alloc.vec.Vec.deref types) = .ok out))

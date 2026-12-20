@@ -157,7 +157,7 @@ structure ReplayBinds (before after : parse.Input) (reader : parse.artifact.wire
     (arg : parse.artifact.Module) (tag : parse.artifact.manifest.Provenance)
     (rows : parse.artifact.arena.Rows) (addresses : alloc.vec.Vec (Array U8 32#usize × U32)) where
   /-- The configurations the replay's quotient checks read, by block. -/
-  cfgAt : Std.Usize → limits.Config
+  cfgAt : Std.Usize → BlockReads
   refs : alloc.vec.Vec (alloc.sync.Arc parse.artifact.Installed)
   imported : alloc.vec.Vec parse.artifact.InstalledRows
   initialRows : parse.artifact.arena.Rows
@@ -193,7 +193,7 @@ structure ReplayBinds (before after : parse.Input) (reader : parse.artifact.wire
   memberAddresses : addresses = directory.addresses
 
 /-- A successful replay reads each grammar phase at the cursor returned by the preceding phase. -/
-theorem replay_binds {cfgAt : Std.Usize → limits.Config} {before after : parse.Input} {reader : parse.artifact.wire.Reader}
+theorem replay_binds {cfgAt : Std.Usize → BlockReads} {before after : parse.Input} {reader : parse.artifact.wire.Reader}
     {arg : parse.artifact.Module} {tag : parse.artifact.manifest.Provenance}
     {rows : parse.artifact.arena.Rows} {addresses : alloc.vec.Vec (Array U8 32#usize × U32)}
     (h : replayAt cfgAt before reader arg tag = Result.ok (.Ok (rows, addresses), after)) :
@@ -302,7 +302,7 @@ def ReplayTablePrefix (imported : Slice parse.artifact.InstalledRows)
 
 /-- A failed replay either leaves the input untouched while reading the manifest
 references or returns the writes already performed by the reader pipeline. -/
-theorem replay_error_binds {cfgAt : Std.Usize → limits.Config} {before after : parse.Input} {reader : parse.artifact.wire.Reader}
+theorem replay_error_binds {cfgAt : Std.Usize → BlockReads} {before after : parse.Input} {reader : parse.artifact.wire.Reader}
     {arg : parse.artifact.Module} {tag : parse.artifact.manifest.Provenance}
     {error : error_ast.Error error.Diagnostic}
     (call : replayAt cfgAt before reader arg tag = .ok (.Err error, after)) :

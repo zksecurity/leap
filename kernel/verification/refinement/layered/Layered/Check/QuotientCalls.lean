@@ -507,10 +507,470 @@ noncomputable def quotientReplayedAt
       _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, input)
   | _ => _root_.Aeneas.Std.Result.fail .panic
 
-/-- `BlockReader::read_block`'s loop at the configuration `cfg` the `Limits::declaring()` read of the block's
-quotient check returns. -/
+/-! ### Mutual definitions at a result of their `Limits::declaring` read
+
+`parse.Input.mutual_definitions` reads `Limits::declaring` for the rules it validates the members under. The copies
+below are the generated bodies of `mutual_definitions`, `mutual_definition_block_loop` and
+`mutual_definition_block` with that read's result `read` as a parameter; `parse.Input.mutual_definitions` is
+`mutualDefinitionsWith limits.Limits.declaring`. -/
+
+/-- `parse.Input.mutual_definitions` with `read` the result of its `Limits::declaring` read. -/
+noncomputable def mutualDefinitionsWith (read : Result limits.Limits)
+  (self : parse.Input) (decls : alloc.vec.Vec (env.Decl × Std.U32)) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    parse.Input)
+  := do
+  let s := alloc.vec.Vec.deref decls
+  let i ← core.slice.Slice.iter s
+  let m ←
+    core.iter.traits.iterator.Iterator.map.default
+      (core.iter.traits.iterator.IteratorSliceIter (env.Decl × Std.U32))
+      parse.Input.mutual_definitions.closure.Insts.CoreOpsFunctionFnMutTupleShared0PairDeclU32U32
+      i ()
+  let names ←
+    core.iter.traits.iterator.Iterator.collect.default
+      (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
+      (core.iter.traits.iterator.IteratorSliceIter (env.Decl × Std.U32))
+      parse.Input.mutual_definitions.closure.Insts.CoreOpsFunctionFnMutTupleShared0PairDeclU32U32)
+      (core.iter.traits.collect.FromIteratorVec Std.U32) m
+  let s1 := alloc.vec.Vec.deref names
+  let b ← parse.has_duplicates s1
+  if b
+  then
+    let s2 := alloc.vec.Vec.deref names
+    let e ← error.duplicate_mutual self.env s2
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+  else
+    let s2 := alloc.vec.Vec.deref decls
+    let i1 ← core.slice.Slice.iter s2
+    let m1 ←
+      core.iter.traits.iterator.Iterator.map.default
+        (core.iter.traits.iterator.IteratorSliceIter (env.Decl × Std.U32))
+        parse.Input.mutual_definitions.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0PairDeclU32PairU32Usize
+        i1 ()
+    let scope ←
+      core.iter.traits.iterator.Iterator.collect.default
+        (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
+        (core.iter.traits.iterator.IteratorSliceIter (env.Decl × Std.U32))
+        parse.Input.mutual_definitions.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0PairDeclU32PairU32Usize)
+        (core.iter.traits.collect.FromIteratorVec (Std.U32 × Std.Usize)) m1
+    let l ← read
+    let iter ←
+      SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter
+        alloc.alloc.Global decls
+    let s3 : _root_.Sum ((core.result.Result Unit (error_ast.Error
+      error.Diagnostic)) × parse.Input) parse.Input ←
+      parse.Input.mutual_definitions_loop0 self decls names scope
+        l.config.rules iter
+    match s3 with
+    | Sum.inl p => _root_.Aeneas.Std.Result.ok p
+    | Sum.inr self1 =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), self1)
+
+/-- `declaration.Input.mutual_definition_block_loop` calling `mutualDefinitionsWith read`. -/
+noncomputable def mutualDefinitionBlockLoopWith (read : Result limits.Limits)
+  (iter : alloc.vec.into_iter.IntoIter declaration.MutualDefinition)
+  (self : parse.Input) (safety : declaration.Safety) (unsafe_ : Bool)
+  («partial» : Bool) (decls : alloc.vec.Vec (env.Decl × Std.U32)) :
+  Result (_root_.Sum ((core.result.Result Unit (error_ast.Error
+    error.Diagnostic)) × parse.Input) (core.result.Result Unit (error_ast.Error
+    error.Diagnostic)))
+  := do
+  let (o, iter1) ← alloc.vec.into_iter.IteratorIntoIter.next iter
+  match o with
+  | none =>
+    let (r, self1) ← mutualDefinitionsWith read self decls
+    _root_.Aeneas.Std.Result.ok (Sum.inl (r, self1))
+  | some «def» =>
+    let r ← declaration.Input.valid_expr self «def».value
+    let s : _root_.Sum (core.result.Result Unit (error_ast.Error
+      error.Diagnostic)) _ ←
+      match r with
+      | core.result.Result.Ok _ =>
+        do
+        let r1 ←
+          declaration.Signature.into_decl «def».signature self
+            (env.Kind.Definition «def».value «def».hints) unsafe_ «partial»
+        match r1 with
+        | core.result.Result.Ok val =>
+          let decls1 ← alloc.vec.Vec.push decls (val, «def».value)
+          _root_.Aeneas.Std.Result.ok (Sum.inr (self, safety, unsafe_,
+            «partial», decls1, iter1))
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err e))
+      | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (Sum.inl r)
+    match s with
+    | Sum.inl r1 => _root_.Aeneas.Std.Result.ok (Sum.inr r1)
+    | Sum.inr t =>
+      let (i, s1, b, b1, v, ii) := t
+      mutualDefinitionBlockLoopWith read ii i s1 b b1 v
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- `declaration.Input.mutual_definition_block` calling `mutualDefinitionBlockLoopWith read`. -/
+noncomputable def mutualDefinitionBlockWith (read : Result limits.Limits)
+  (self : parse.Input) (defs : alloc.vec.Vec declaration.MutualDefinition)
+  (safety : declaration.Safety) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    parse.Input)
+  := do
+  let b ← alloc.vec.Vec.is_empty alloc.alloc.Global defs
+  if b
+  then
+    let e ←
+      core.convert.IntoFrom.into
+        error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
+        "invalid empty mutual definition")
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+  else
+    let s : _root_.Sum (declaration.Safety × _ × _) ((core.result.Result Unit
+      (error_ast.Error error.Diagnostic)) × _) ←
+      match safety with
+      | declaration.Safety.Safe =>
+        do
+        let e ←
+          core.convert.IntoFrom.into
+            error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
+            "invalid mutual definition, declaration is not tagged as unsafe/partial")
+        _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e, self))
+      | declaration.Safety.Unsafe =>
+        _root_.Aeneas.Std.Result.ok (Sum.inl (declaration.Safety.Unsafe, true,
+          false))
+      | declaration.Safety.Partial =>
+        _root_.Aeneas.Std.Result.ok (Sum.inl (declaration.Safety.Partial,
+          false, true))
+    match s with
+    | Sum.inl t =>
+      let (safety1, unsafe_, «partial») := t
+      let i := alloc.vec.Vec.len defs
+      let decls := alloc.vec.Vec.with_capacity (env.Decl × Std.U32) i
+      let iter ← alloc.vec.IntoIteratorVec.into_iter defs
+      let s1 : _root_.Sum ((core.result.Result Unit (error_ast.Error
+        error.Diagnostic)) × parse.Input) (core.result.Result Unit
+        (error_ast.Error error.Diagnostic)) ←
+        mutualDefinitionBlockLoopWith read iter self safety1
+          unsafe_ «partial» decls
+      match s1 with
+      | Sum.inl p => _root_.Aeneas.Std.Result.ok p
+      | Sum.inr r => _root_.Aeneas.Std.Result.ok (r, self)
+    | Sum.inr p => _root_.Aeneas.Std.Result.ok p
+
+theorem mutual_definitions_eq_with (self : parse.Input) (decls : alloc.vec.Vec (env.Decl × U32)) :
+    parse.Input.mutual_definitions self decls = mutualDefinitionsWith limits.Limits.declaring self decls := rfl
+
+/-! ### Single-declaration installs at a result of their `Limits::declaring` read
+
+`parse.Input.install` reads `Limits::declaring` for the rules it validates the signature under and the limits it
+queues a deferred check with. The copies below are the generated bodies of `install` and `declaration` with that
+read's result `read` as a parameter; `parse.Input.install` is `installWith limits.Limits.declaring`. -/
+
+/-- `parse.Input.install` with `read` the result of its `Limits::declaring` read. -/
+noncomputable def installWith (read : Result limits.Limits)
+  (self : parse.Input) (d : env.Decl) (value : Option Std.U32)
+  («theorem» : Bool) (fingerprinted : Bool) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    parse.Input)
+  := do
+  let r ← parse.views.Input.reject_copy_name self d.name
+  match r with
+  | core.result.Result.Ok _ =>
+    let b ← env.Environment.has_root self.env d.name (toStr "_nested")
+    if b
+    then
+      let a ← env.Environment.impl.names self.env
+      let i ← lift (UScalar.cast .Usize d.name)
+      let args ←
+        verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+          alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord a i
+      let a1 ←
+        core.fmt.rt.Argument.new_display (alloc.sync.Arc.Insts.CoreFmtDisplay
+          alloc.alloc.Global Str.Insts.CoreFmtDisplay) args
+      let a2 ←
+        core.fmt.Arguments.new
+          (Array.make 65#usize [
+            21#u8, 105#u8, 110#u8, 118#u8, 97#u8, 108#u8, 105#u8, 100#u8,
+            32#u8, 100#u8, 101#u8, 99#u8, 108#u8, 97#u8, 114#u8, 97#u8, 116#u8,
+            105#u8, 111#u8, 110#u8, 32#u8, 39#u8, 192#u8, 40#u8, 39#u8, 44#u8,
+            32#u8, 105#u8, 116#u8, 32#u8, 117#u8, 115#u8, 101#u8, 115#u8,
+            32#u8, 116#u8, 104#u8, 101#u8, 32#u8, 114#u8, 101#u8, 115#u8,
+            101#u8, 114#u8, 118#u8, 101#u8, 100#u8, 32#u8, 112#u8, 114#u8,
+            101#u8, 102#u8, 105#u8, 120#u8, 32#u8, 39#u8, 95#u8, 110#u8,
+            101#u8, 115#u8, 116#u8, 101#u8, 100#u8, 39#u8, 0#u8
+            ]) (Array.make 1#usize [ a1 ])
+      let s ← alloc.fmt.format a2
+      let s1 ← core.hint.must_use s
+      let e ←
+        core.convert.IntoFrom.into
+          error_ast.ErrorDiagnostic.Insts.CoreConvertFromString s1
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+    else
+      let b1 ← env.Environment.taken self.env d.name
+      if b1
+      then
+        let a ← env.Environment.impl.names self.env
+        let i ← lift (UScalar.cast .Usize d.name)
+        let args ←
+          verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+            alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord a i
+        let a1 ←
+          core.fmt.rt.Argument.new_display (alloc.sync.Arc.Insts.CoreFmtDisplay
+            alloc.alloc.Global Str.Insts.CoreFmtDisplay) args
+        let a2 ←
+          core.fmt.Arguments.new
+            (Array.make 25#usize [
+              22#u8, 100#u8, 117#u8, 112#u8, 108#u8, 105#u8, 99#u8, 97#u8,
+              116#u8, 101#u8, 32#u8, 100#u8, 101#u8, 99#u8, 108#u8, 97#u8,
+              114#u8, 97#u8, 116#u8, 105#u8, 111#u8, 110#u8, 32#u8, 192#u8,
+              0#u8
+              ]) (Array.make 1#usize [ a1 ])
+        let s ← alloc.fmt.format a2
+        let s1 ← core.hint.must_use s
+        let e ←
+          error.ErrorDiagnostic.structured (core.convert.IntoFrom
+            (core.convert.FromSame String))
+            (error.KernelException.AlreadyDeclared d.name) s1
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+      else
+        let r1 ← parse.Input.check_closed self d.name d.ty
+        match r1 with
+        | core.result.Result.Ok _ =>
+          let s : _root_.Sum (Option Std.U32) _ ←
+            match value with
+            | none => _root_.Aeneas.Std.Result.ok (Sum.inl none)
+            | some value1 =>
+              do
+              let r2 ← parse.Input.check_closed self d.name value1
+              match r2 with
+              | core.result.Result.Ok _ =>
+                _root_.Aeneas.Std.Result.ok (Sum.inl value)
+              | core.result.Result.Err _ =>
+                _root_.Aeneas.Std.Result.ok (Sum.inr (r2, self))
+          match s with
+          | Sum.inl value1 =>
+            let uninterpreted ←
+              if d.unsafe_
+              then _root_.Aeneas.Std.Result.ok true
+              else _root_.Aeneas.Std.Result.ok d.partial
+            let s1 : _root_.Sum (_ × _ × (Option Std.U32)) _ ←
+              if uninterpreted
+              then
+                do
+                let s2 := alloc.vec.Vec.deref d.params
+                let s3 ←
+                  lift (Array.to_slice (Std.Array.empty (Std.U32 × Std.Usize)))
+                let (r2, self1) ←
+                  parse.Input.check_uninterpreted_expr self d.ty s2 s3 (!
+                    d.unsafe_)
+                let r3 ←
+                  core.result.Result.map_err
+                    parse.Input.install.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
+                    r2 (self1, d.name, d.ty)
+                match r3 with
+                | core.result.Result.Ok _ =>
+                  match value1 with
+                  | none =>
+                    _root_.Aeneas.Std.Result.ok (Sum.inl (self1, d.kind, none))
+                  | some value2 =>
+                    let i := alloc.vec.Vec.len d.params
+                    let (k, b2) ←
+                      match d.kind with
+                      | env.Kind.Axiom =>
+                        _root_.Aeneas.Std.Result.ok (env.Kind.Axiom, false)
+                      | env.Kind.Definition _ _ =>
+                        _root_.Aeneas.Std.Result.ok (d.kind, true)
+                      | env.Kind.Opaque =>
+                        _root_.Aeneas.Std.Result.ok (env.Kind.Opaque, false)
+                      | _ => _root_.Aeneas.Std.Result.ok (d.kind, false)
+                    let scope ←
+                      if b2
+                      then
+                        _root_.Aeneas.Std.Result.ok (Array.to_slice
+                          (Array.make 1#usize [ (d.name, i) ]))
+                      else
+                        _root_.Aeneas.Std.Result.ok (Array.to_slice
+                          (Std.Array.empty (Std.U32 × Std.Usize)))
+                    let s4 := alloc.vec.Vec.deref d.params
+                    let (r4, self2) ←
+                      parse.Input.check_uninterpreted_expr self1 value2 s4
+                        scope (! d.unsafe_)
+                    let r5 ←
+                      core.result.Result.map_err
+                        parse.Input.install.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
+                        r4 (self2, d.name, value2)
+                    match r5 with
+                    | core.result.Result.Ok _ =>
+                      _root_.Aeneas.Std.Result.ok (Sum.inl (self2, k, value1))
+                    | core.result.Result.Err _ =>
+                      _root_.Aeneas.Std.Result.ok (Sum.inr (r5, self2))
+                | core.result.Result.Err _ =>
+                  _root_.Aeneas.Std.Result.ok (Sum.inr (r3, self1))
+              else
+                do
+                let (r2, self1) ← parse.Input.check_dependencies self d.ty
+                match r2 with
+                | core.result.Result.Ok _ =>
+                  let s2 := alloc.vec.Vec.deref d.params
+                  let (r3, self2) ←
+                    parse.Input.check_universe_scope self1 d.ty s2 d.name
+                  match r3 with
+                  | core.result.Result.Ok _ =>
+                    match value1 with
+                    | none =>
+                      _root_.Aeneas.Std.Result.ok (Sum.inl (self2, d.kind,
+                        none))
+                    | some value2 =>
+                      let (r4, self3) ←
+                        parse.Input.check_dependencies self2 value2
+                      match r4 with
+                      | core.result.Result.Ok _ =>
+                        let (k, b2) ←
+                          match d.kind with
+                          | env.Kind.Axiom =>
+                            _root_.Aeneas.Std.Result.ok (env.Kind.Axiom, false)
+                          | env.Kind.Definition _ _ =>
+                            _root_.Aeneas.Std.Result.ok (d.kind, true)
+                          | env.Kind.Opaque =>
+                            _root_.Aeneas.Std.Result.ok (env.Kind.Opaque,
+                              false)
+                          | _ => _root_.Aeneas.Std.Result.ok (d.kind, false)
+                        if b2
+                        then
+                          let s3 := alloc.vec.Vec.deref d.params
+                          let (r5, self4) ←
+                            parse.Input.check_universe_scope self3 value2 s3
+                              d.name
+                          match r5 with
+                          | core.result.Result.Ok _ =>
+                            _root_.Aeneas.Std.Result.ok (Sum.inl (self4, k,
+                              value1))
+                          | core.result.Result.Err _ =>
+                            _root_.Aeneas.Std.Result.ok (Sum.inr (r5, self4))
+                        else
+                          _root_.Aeneas.Std.Result.ok (Sum.inl (self3, k,
+                            value1))
+                      | core.result.Result.Err _ =>
+                        _root_.Aeneas.Std.Result.ok (Sum.inr (r4, self3))
+                  | core.result.Result.Err _ =>
+                    _root_.Aeneas.Std.Result.ok (Sum.inr (r3, self2))
+                | core.result.Result.Err _ =>
+                  _root_.Aeneas.Std.Result.ok (Sum.inr (r2, self1))
+            match s1 with
+            | Sum.inl t =>
+              let (self1, k, value2) := t
+              let b2 ←
+                match k with
+                | env.Kind.Opaque => _root_.Aeneas.Std.Result.ok true
+                | _ => _root_.Aeneas.Std.Result.ok false
+              let s2 : _root_.Sum (_ × (Option (alloc.sync.Arc env.Identity)))
+                _ ←
+                if b2
+                then
+                  let b3 := core.option.Option.is_none d.identity
+                  if b3
+                  then
+                    do
+                    let value3 ←
+                      core.option.Option.expect value2 (toStr "opaque body")
+                    let s3 : _root_.Sum (_ × env.Identity) ((core.result.Result
+                      Unit (error_ast.Error error.Diagnostic)) × _) ←
+                      if fingerprinted
+                      then
+                        do
+                        let (r2, self2) ←
+                          declaration.identical.fingerprint_of self1 value3
+                        match r2 with
+                        | core.result.Result.Ok val =>
+                          _root_.Aeneas.Std.Result.ok (Sum.inl (self2,
+                            env.Identity.Theorem val))
+                        | core.result.Result.Err e =>
+                          _root_.Aeneas.Std.Result.ok (Sum.inr
+                            (core.result.Result.Err e, self2))
+                      else
+                        _root_.Aeneas.Std.Result.ok (Sum.inl (self1,
+                          env.Identity.Body value3 «theorem»))
+                    match s3 with
+                    | Sum.inl p =>
+                      let (self2, i) := p
+                      let a ← lift (alloc.sync.Arc.new i)
+                      _root_.Aeneas.Std.Result.ok (Sum.inl (self2, some a))
+                    | Sum.inr p => _root_.Aeneas.Std.Result.ok (Sum.inr p)
+                  else
+                    _root_.Aeneas.Std.Result.ok (Sum.inl (self1, d.identity))
+                else _root_.Aeneas.Std.Result.ok (Sum.inl (self1, d.identity))
+              match s2 with
+              | Sum.inl p =>
+                let (self2, o) := p
+                let context ← parse.views.Input.context self2
+                let limits1 ← read
+                let c ← lift (alloc.sync.Arc.deref context)
+                let (r2, t1) ←
+                  parse.validate_signature limits1.config.rules self2.t
+                    self2.env c { d with kind := k, identity := o }
+                match r2 with
+                | core.result.Result.Ok _ =>
+                  if uninterpreted
+                  then
+                    let (r3, self3) ←
+                      parse.Input.insert_decl { self2 with t := t1 }
+                        { d with kind := k, identity := o }
+                    match r3 with
+                    | core.result.Result.Ok _ =>
+                      let i ← lift (Std.Usize.wrapping_add self3.count 1#usize)
+                      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+                        { self3 with count := i })
+                    | core.result.Result.Err _ =>
+                      _root_.Aeneas.Std.Result.ok (r3, self3)
+                  else
+                    let d1 ←
+                      lift (alloc.sync.Arc.new
+                        { d with kind := k, identity := o })
+                    let a ← lift (alloc.sync.Arc.clone d1)
+                    let (r3, self3) ←
+                      parse.Input.insert_decl_arc { self2 with t := t1 } a
+                    match r3 with
+                    | core.result.Result.Ok _ =>
+                      let v ←
+                        alloc.vec.Vec.push self3.jobs
+                          ({
+                             decl := d1,
+                             value := value2,
+                             «theorem»,
+                             limits := limits1,
+                             context
+                           } : parse.Job)
+                      let i ← lift (Std.Usize.wrapping_add self3.count 1#usize)
+                      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+                        { self3 with count := i, jobs := v })
+                    | core.result.Result.Err _ =>
+                      _root_.Aeneas.Std.Result.ok (r3, self3)
+                | core.result.Result.Err _ =>
+                  _root_.Aeneas.Std.Result.ok (r2, { self2 with t := t1 })
+              | Sum.inr p => _root_.Aeneas.Std.Result.ok p
+            | Sum.inr p => _root_.Aeneas.Std.Result.ok p
+          | Sum.inr p => _root_.Aeneas.Std.Result.ok p
+        | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r1, self)
+  | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self)
+
+/-- `parse.Input.declaration` calling `installWith read`. -/
+noncomputable def declarationWith (read : Result limits.Limits)
+  (self : parse.Input) (d : env.Decl) (value : Option Std.U32)
+  («theorem» : Bool) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    parse.Input)
+  := do
+  installWith read self d value «theorem» false
+
+theorem install_eq_with (self : parse.Input) (d : env.Decl) (value : Option U32) («theorem» fingerprinted : Bool) :
+    parse.Input.install self d value «theorem» fingerprinted =
+      installWith limits.Limits.declaring self d value «theorem» fingerprinted := rfl
+
+/-- The results of a block's `Limits::declaring()` reads during replay: the configuration of its quotient check's read
+and the result of its mutual definitions' read. -/
+abbrev BlockReads : Type := limits.Config × Result limits.Limits
+
+/-- `BlockReader::read_block`'s loop at the results `cfg` of the block's `Limits::declaring()` reads: `cfg.1` is the
+configuration of its quotient check's read, `cfg.2` the result of its mutual definitions' read. -/
 noncomputable def readBlockLoop0At
-  (cfg : limits.Config) (self : parse.artifact.decls.BlockReader) (i : Std.U32) (input : parse.Input)
+  (cfg : BlockReads) (self : parse.artifact.decls.BlockReader) (i : Std.U32) (input : parse.Input)
   (reader : parse.artifact.wire.Reader) (group : parse.artifact.decls.Group)
   (size : Std.Usize) (start : Std.Usize)
   (declarations : alloc.vec.Vec env.Decl) (i1 : Std.Usize) :
@@ -569,7 +1029,7 @@ noncomputable def readBlockLoop0At
               parse.artifact.decls.BlockReader.read_block.closure_1.Insts.CoreOpsFunctionFnMutTupleDeclPairDeclU32)
               (core.iter.traits.collect.FromIteratorVec (env.Decl × Std.U32))
               m1
-          let (r, input1) ← parse.Input.mutual_definitions input definitions
+          let (r, input1) ← mutualDefinitionsWith cfg.2 input definitions
           match r with
           | core.result.Result.Ok _ =>
             let ii1 ← alloc.vec.IntoIteratorVec.into_iter names
@@ -685,7 +1145,7 @@ noncomputable def readBlockLoop0At
                   let i2 ←
                     alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
                       Std.U32) self.directory.display start
-                  let (r, input1) ← quotientReplayedAt cfg input d1 i2
+                  let (r, input1) ← quotientReplayedAt cfg.1 input d1 i2
                   match r with
                   | core.result.Result.Ok _ =>
                     _root_.Aeneas.Std.Result.ok (Sum.inl (self.directory,
@@ -746,9 +1206,9 @@ noncomputable def readBlockLoop0At
     | Sum.inr t => _root_.Aeneas.Std.Result.ok t
 partial_fixpoint monotonicity by kernel_monotonicity
 
-/-- `BlockReader::read_block` at the configuration `cfg` of its quotient check's read. -/
+/-- `BlockReader::read_block` at the results `cfg` of its `Limits::declaring()` reads. -/
 noncomputable def readBlockAt
-  (cfg : limits.Config) (self : parse.artifact.decls.BlockReader) (input : parse.Input)
+  (cfg : BlockReads) (self : parse.artifact.decls.BlockReader) (input : parse.Input)
   (reader : parse.artifact.wire.Reader) (group : parse.artifact.decls.Group)
   (size : Std.Usize) (start : Std.Usize) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -757,9 +1217,9 @@ noncomputable def readBlockAt
   readBlockLoop0At cfg self self.block input
     reader group size start (alloc.vec.Vec.new env.Decl) 0#usize
 
-/-- `read_blocks`'s loop, the quotient check of block `block` at the configuration `cfgAt block`. -/
+/-- `read_blocks`'s loop, the `Limits::declaring()` reads of block `block` at the results `cfgAt block`. -/
 noncomputable def readBlocksLoopAt
-  (cfgAt : Std.Usize → limits.Config) (imported : Slice parse.artifact.InstalledRows)
+  (cfgAt : Std.Usize → BlockReads) (imported : Slice parse.artifact.InstalledRows)
   (needs : Slice parse.artifact.arena.Needs) (input : parse.Input)
   (reader : parse.artifact.wire.Reader) (rows : parse.artifact.arena.Rows)
   (directory : parse.artifact.decls.Directory) (index : Std.Usize)
@@ -797,9 +1257,9 @@ noncomputable def readBlocksLoopAt
   else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), input, reader)
 partial_fixpoint monotonicity by kernel_monotonicity
 
-/-- `read_blocks` with the configurations `cfgAt` of its blocks' quotient checks. -/
+/-- `read_blocks` with the results `cfgAt` of its blocks' `Limits::declaring()` reads. -/
 noncomputable def readBlocksAt
-  (cfgAt : Std.Usize → limits.Config) (input : parse.Input) (reader : parse.artifact.wire.Reader)
+  (cfgAt : Std.Usize → BlockReads) (input : parse.Input) (reader : parse.artifact.wire.Reader)
   (imported : Slice parse.artifact.InstalledRows)
   (rows : parse.artifact.arena.Rows)
   (directory : parse.artifact.decls.Directory)
@@ -810,9 +1270,9 @@ noncomputable def readBlocksAt
   readBlocksLoopAt cfgAt imported needs input reader rows
     directory 0#usize 0#usize
 
-/-- `artifact::replay` with the configurations `cfgAt` of the quotient checks of its blocks. -/
+/-- `artifact::replay` with the results `cfgAt` of its blocks' `Limits::declaring()` reads. -/
 noncomputable def replayAt
-  (cfgAt : Std.Usize → limits.Config) (input : parse.Input) (reader : parse.artifact.wire.Reader)
+  (cfgAt : Std.Usize → BlockReads) (input : parse.Input) (reader : parse.artifact.wire.Reader)
   (module : parse.artifact.Module)
   (provenance : parse.artifact.manifest.Provenance) :
   Result ((core.result.Result (parse.artifact.arena.Rows × (alloc.vec.Vec

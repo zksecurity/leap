@@ -300,10 +300,10 @@ private theorem mutual_check_rows {rules : limits.Rules} {decls : alloc.vec.Vec 
         exact ⟨outRows, views.trans sameViews, terms.trans sameTerms, work.trans sameWork,
           names.trans (congrArg envNameFields sameEnv), sameEnv ▸ countGrowth⟩
 
-private theorem mutual_definitions_rows {input output : parse.Input} {defs : alloc.vec.Vec (env.Decl × U32)}
+private theorem mutual_definitions_rows {read : Result limits.Limits} {input output : parse.Input} {defs : alloc.vec.Vec (env.Decl × U32)}
     {prior : U32 → Option env.Decl} (before : EnvRows input.env prior)
     (definitions : ∀ pair ∈ defs.val, ∃ hints, pair.1.kind = .Definition pair.2 hints)
-    (call : parse.Input.mutual_definitions input defs = Result.ok (.Ok (), output)) :
+    (call : mutualDefinitionsWith read input defs = Result.ok (.Ok (), output)) :
     EnvRows output.env (installedByKey (defs.val.map Prod.fst).reverse prior) ∧ output.views = input.views ∧ output.t = input.t ∧
       replayControlFields output = replayControlFields input ∧ envNameFields output.env = envNameFields input.env ∧
       DeclCountGrowth input.env output.env defs.val.length := by
@@ -317,7 +317,7 @@ private theorem mutual_definitions_rows {input output : parse.Input} {defs : all
       cases Result.ok_injective iterAt
       simp [sliceRest, alloc.vec.Vec.val]
     exact definitions pair (initial ▸ found)
-  unfold parse.Input.mutual_definitions at call
+  unfold mutualDefinitionsWith at call
   unwind call
   all_goals first
     | (cases Result.ok_injective call; exact mutual_check_rows _ _ _ _ _ (by assumption) (.inr rfl) before
@@ -328,12 +328,12 @@ private theorem mutual_definitions_rows {input output : parse.Input} {defs : all
 
 /-- At the recheck branch's actual mask, the installed declaration map uses the same
 decoded rows as the ordinary insertion branch. Later restoration uses the checkpoint's saved rows. -/
-theorem rechecked_registration_rows {input checked output : parse.Input}
+theorem rechecked_registration_rows {read : Result limits.Limits} {input checked output : parse.Input}
     {declarations : alloc.vec.Vec env.Decl} {defs : alloc.vec.Vec (env.Decl × U32)}
     {prior : U32 → Option env.Decl}
     (before : EnvRows input.env prior)
     (operands : List.Forall₂ RecheckedDefinition declarations.val defs.val)
-    (check : parse.Input.mutual_definitions input defs = Result.ok (.Ok (), checked))
+    (check : mutualDefinitionsWith read input defs = Result.ok (.Ok (), checked))
     (published : output.env = checked.env) :
     EnvRows output.env (installedByKey declarations.val.reverse prior) ∧
     checked.views = input.views ∧ checked.t = input.t ∧ replayControlFields checked = replayControlFields input ∧
@@ -390,7 +390,7 @@ theorem BlockPublication.preserves_terms {input output : parse.Input}
 
 /-- The payload reader publishes blocks in directory order, retaining the
 same mask across the complete sequence. -/
-theorem PayloadBlocksRead.rows_frame {cfgAt : Std.Usize → limits.Config} {imports needs rows directory index block input reader
+theorem PayloadBlocksRead.rows_frame {cfgAt : Std.Usize → BlockReads} {imports needs rows directory index block input reader
     declarations output tail} (trace : PayloadBlocksRead cfgAt imports needs rows directory index block
       input reader declarations output tail) {prior : U32 → Option env.Decl}
     (before : EnvRows input.env prior) (distinct : (declarations.flatten.map (·.name)).Nodup) :

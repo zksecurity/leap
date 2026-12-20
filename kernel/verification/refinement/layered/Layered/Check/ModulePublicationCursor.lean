@@ -341,11 +341,11 @@ theorem partial_definitions_in_order {declarations : alloc.vec.Vec env.Decl}
 /-- The selected publication path, viewed at the actual checker and insertion calls. -/
 inductive BlockPublication (input output : parse.Input) (group : Group)
     (declarations : alloc.vec.Vec env.Decl) (reader tail : Reader) (start : Usize) : Prop
-  | rechecked {defs : alloc.vec.Vec (env.Decl × U32)} {checked : parse.Input}
+  | rechecked {read : Result limits.Limits} {defs : alloc.vec.Vec (env.Decl × U32)} {checked : parse.Input}
       (partialGroup : group = .Partial)
       (mask : parse.views.Input.has_partial_axioms input = Result.ok true)
       (operands : List.Forall₂ RecheckedDefinition declarations.val defs.val)
-      (check : parse.Input.mutual_definitions input defs = Result.ok (.Ok (), checked))
+      (check : mutualDefinitionsWith read input defs = Result.ok (.Ok (), checked))
       (post : output.env = checked.env)
       (saved : moduleViewFields output.views = moduleViewFields checked.views)
       (owners : OwnerRegistrations (declarations.val.map env.Decl.name) checked.views output.views)
@@ -508,15 +508,15 @@ private theorem insert_registration_directory_indices
           omega
 
 -- Invert the nested results for partial groups, inductives and singleton quotient checks.
-private theorem block_publication_calls_with_registration {cfg : limits.Config} {block : BlockReader} {number : U32}
+private theorem block_publication_calls_with_registration {cfg : BlockReads} {block : BlockReader} {number : U32}
     {input output : parse.Input} {group : Group} {size start : Usize} {declarations : alloc.vec.Vec env.Decl}
     {reader tail : Reader}
     (call : readBlockLoop0At cfg block number input reader group size start declarations size =
       Result.ok (.Ok (), output, tail)) :
     tail = reader ∧ BlockPublication input output group declarations reader tail start ∧
       (start.val + declarations.val.length ≤ Usize.max →
-        (∀ {defs checked}, List.Forall₂ RecheckedDefinition declarations.val defs.val →
-          parse.Input.mutual_definitions input defs = .ok (.Ok (), checked) →
+        (∀ {read defs checked}, List.Forall₂ RecheckedDefinition declarations.val defs.val →
+          mutualDefinitionsWith read input defs = .ok (.Ok (), checked) →
           output.env = checked.env → checked.views = input.views) →
         ∃ writes, writes.map (fun (_, key, _) => key) = declarations.val.map env.Decl.name ∧
           ArtifactRegistrationTrace block.directory writes input.views output.views ∧
@@ -699,7 +699,7 @@ private theorem block_publication_calls_with_registration {cfg : limits.Config} 
               exact (rejects output tail (congrArg Sum.inr (Result.ok_injective call))).elim
 
 /-- The selected publication path at the checker and insertion calls. -/
-theorem block_publication_calls {cfg : limits.Config} {block : BlockReader} {number : U32}
+theorem block_publication_calls {cfg : BlockReads} {block : BlockReader} {number : U32}
     {input output : parse.Input} {group : Group} {size start : Usize} {declarations : alloc.vec.Vec env.Decl}
     {reader tail : Reader}
     (call : readBlockLoop0At cfg block number input reader group size start declarations size =
@@ -709,13 +709,13 @@ theorem block_publication_calls {cfg : limits.Config} {block : BlockReader} {num
   exact ⟨same, publication⟩
 
 /-- Successful publication registers each row using the display from its wire slot. -/
-theorem block_publication_registration_trace {cfg : limits.Config} {block : BlockReader} {number : U32}
+theorem block_publication_registration_trace {cfg : BlockReads} {block : BlockReader} {number : U32}
     {input output : parse.Input} {group : Group} {size start : Usize} {declarations : alloc.vec.Vec env.Decl}
     {reader tail : Reader} (bounds : start.val + declarations.val.length ≤ Usize.max)
     (call : readBlockLoop0At cfg block number input reader group size start declarations size =
       Result.ok (.Ok (), output, tail))
-    (checkedViews : ∀ {defs checked}, List.Forall₂ RecheckedDefinition declarations.val defs.val →
-      parse.Input.mutual_definitions input defs = .ok (.Ok (), checked) →
+    (checkedViews : ∀ {read defs checked}, List.Forall₂ RecheckedDefinition declarations.val defs.val →
+      mutualDefinitionsWith read input defs = .ok (.Ok (), checked) →
       output.env = checked.env → checked.views = input.views) :
     ∃ writes, writes.map (fun (_, key, _) => key) = declarations.val.map env.Decl.name ∧
       ArtifactRegistrationTrace block.directory writes input.views output.views ∧
@@ -723,7 +723,7 @@ theorem block_publication_registration_trace {cfg : limits.Config} {block : Bloc
         i.val = start.val + j :=
   (block_publication_calls_with_registration call).2.2 bounds checkedViews
 
-theorem block_publication_cursor {cfg : limits.Config} {block : BlockReader} {number : U32}
+theorem block_publication_cursor {cfg : BlockReads} {block : BlockReader} {number : U32}
     {input output : parse.Input} {group : Group} {size start : Usize} {declarations : alloc.vec.Vec env.Decl}
     {reader tail : Reader}
     (call : readBlockLoop0At cfg block number input reader group size start declarations size =

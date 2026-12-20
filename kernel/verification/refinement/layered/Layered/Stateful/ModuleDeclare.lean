@@ -1465,7 +1465,7 @@ private theorem mutual_definitions_validation {read : Result limits.Limits} {bas
     (rs.val.map fun q => q.1.name).Nodup ∧
     ∀ q ∈ rs.val, rows q.1.name = none ∧ q.1.name ≠ 0#u32 ∧ MutualMemberChecked base q := by
   rcases mutual_scan_start terms keys flaggedRows call with ⟨_, impossible, _⟩ |
-    ⟨_, _, mid, iter, outcome, unique, checked, frame, members, insert, final⟩
+    ⟨_, _, _, mid, iter, outcome, unique, checked, frame, members, insert, final⟩
   · cases impossible
   · rcases outcome with ⟨ready⟩ | ⟨⟨res, refused⟩⟩
     · have vacant := mutual_insert_members_vacant _ _ _ rows (frame.fields.env.symm ▸ table) insert
@@ -1548,7 +1548,7 @@ private theorem mutual_definitions_model_rows {read : Result limits.Limits} {s o
     obtain ⟨⟨_, _, den, _, _, _, _, nodup⟩, checked⟩ := paired
     obtain ⟨vacant, named, _⟩ := valid q inBuilt
     have fresh := fresh_name_from_vacant rep.views rep.packed.keys.keys rep.packed.envRows inv den.name named vacant
-    obtain ⟨ctx, checkedBuiltin⟩ := checked.2.2
+    obtain ⟨_, ctx, checkedBuiltin⟩ := checked.2.2
     have reserved := flagged_model_reserved (before := Model.allRows k.toK.entries)
       rep.packed.keys.keys.tables den.name (flagged q inBuilt) checkedBuiltin
     have params := (List.rel_nodup bi den.params).mp nodup
@@ -1815,7 +1815,7 @@ private theorem mutual_declaration_inner_success {read : Result limits.Limits} {
     rw [List.forall₂_map_right_iff]
     apply ready.imp
     intro q v related
-    obtain ⟨⟨_, _, den, kind, unsafeEq, partialEq, _, _⟩, ty, value, ctx, validated⟩ := related
+    obtain ⟨⟨_, _, den, kind, unsafeEq, partialEq, _, _⟩, ty, value, _, ctx, validated⟩ := related
     have ordinary : plainKind q.1.kind := by rw [kind]; trivial
     have valueClosed (val : U32) (hints : env.Hints) (eq : q.1.kind = .Definition val hints) : ValueClosed s.t val := by
       rw [kind] at eq
@@ -1881,7 +1881,7 @@ private theorem mutual_declaration_inner_success {read : Result limits.Limits} {
       le_rfl rep.packed.bounded.names
       (fun key mem => by obtain ⟨q, found, rfl⟩ := List.mem_map.mp mem; exact (members q found).1.names.1)
     rcases mutual_scan_start arenas.terms arenas.keys.tables flagged inserted with ⟨_, impossible, _⟩ |
-      ⟨names0, scope, mid, iter, outcome, _, _, frame, atMembers, insertion, returned⟩
+      ⟨names0, scope, _, mid, iter, outcome, _, _, frame, atMembers, insertion, returned⟩
     · cases impossible
     · rcases outcome with ⟨ready⟩ | ⟨⟨res, refused⟩⟩
       · have same := congrArg Prod.snd returned
@@ -9388,7 +9388,8 @@ private theorem flagged_value_phase {s sUnTy : parse.Input} {row : env.Decl} {va
 /-- Replay a flagged (`unsafe_ = true ∨ partial = true`, `fp = false`) single-constant
 `Twin.Body.Kernel.parse.Input.install` under `RepM`:
 - every refusal exit leaves `SPOnly s₁ s`;
-- every accepting exit reproduces the source call `parse.Input.install s row val isThm false = .ok (.Ok (), s₁)`. -/
+- every accepting exit reproduces the source call `installWith read s row val isThm false = .ok (.Ok (), s₁)` at the
+  result `read` of its `Limits::declaring` read. -/
 private theorem install_flagged_packed_run {s s₁ : parse.Input}
     {k : Model.KM} {g : RepGhost} {ctr : Nat}
     {row : env.Decl} {val : Option U32} {isThm : Bool}
@@ -9401,7 +9402,7 @@ private theorem install_flagged_packed_run {s s₁ : parse.Input}
     (hrun : (Twin.Body.Kernel.parse.Input.install s row val isThm false).eval
       (Twin.Body.Kernel.parse.Input.install s row val isThm false).entry q = .ok ((answer, s₁), rest)) :
     (∀ err, answer = .Err err → SPOnly s₁ s) ∧
-    (answer = .Ok () → parse.Input.install s row val isThm false = .ok (.Ok (), s₁)) := by
+    (answer = .Ok () → ∃ read, installWith read s row val isThm false = .ok (.Ok (), s₁)) := by
   have hp := hrep.packed
   have hwf := hp.terms.phys.store.terms.store
   have hlev := hp.terms.phys.levels.mem
@@ -9424,7 +9425,7 @@ private theorem install_flagged_packed_run {s s₁ : parse.Input}
   have hRefSP : ∀ {a : parse.Input} {e : error_ast.Error error.Diagnostic},
       SPOnly a s → answer = .Err e → s₁ = a →
       (∀ err, answer = .Err err → SPOnly s₁ s) ∧
-      (answer = .Ok () → parse.Input.install s row val isThm false = .ok (.Ok (), s₁)) := by
+      (answer = .Ok () → ∃ read, installWith read s row val isThm false = .ok (.Ok (), s₁)) := by
     intro a e hsp hans hs1
     refine ⟨fun _ _ => hs1 ▸ hsp, fun h => by rw [hans] at h; cases h⟩
   rw [Twin.Body.Kernel.parse.Input.install.eq_body] at hrun
@@ -9596,15 +9597,18 @@ private theorem install_flagged_packed_run {s s₁ : parse.Input}
                   simpa [parse.views.Input.context, alloc.sync.Arc.clone, lift, bind_ok] using
                     (Result.ok_injective hcapRun).symm
                 subst hcapEq
+                obtain ⟨lim, _, hlimRun, hrun⟩ := body_bind_ok hrun
+                obtain ⟨_, hpreLim⟩ := body_prefix _ _ hlimRun
+                have hqLim := allReplies_suffix (hpreLim ▸ hq7)
                 obtain ⟨ctx, hctxRun, hrun⟩ := body_bind_lift_ok hrun
                 have hctxEq : ctx = a.context := (Result.ok_injective hctxRun).symm
                 subst hctxEq
                 obtain ⟨⟨vVal, tVal⟩, mid8, hvalRun, hrun⟩ := body_bind_ok hrun
                 obtain ⟨spA, hspAEq⟩ := hspA
-                have hvalSrc : parse.validate_signature a.t a.env a.context { row with identity := id' } =
+                have hvalSrc : parse.validate_signature lim.config.rules a.t a.env a.context { row with identity := id' } =
                     .ok (vVal, tVal) :=
                   Leap.Host.Transfer.parse.validate_signature_noncomputing_src (.inl hflag)
-                    (by rw [hspAEq]; exact hnm) hq7 hvalRun
+                    (by rw [hspAEq]; exact hnm) hqLim hvalRun
                 have htValEq : tVal = a.t := by
                   unfold parse.validate_signature at hvalSrc
                   obtain ⟨cp, hcp, hvalSrc⟩ := bind_eq_ok hvalSrc
@@ -9631,7 +9635,7 @@ private theorem install_flagged_packed_run {s s₁ : parse.Input}
                   cases uVal
                   dsimp only at hrun
                   obtain ⟨_, hpre8⟩ := body_prefix _ _ hvalRun
-                  have hq8 := allReplies_suffix (hpre8 ▸ hq7)
+                  have hq8 := allReplies_suffix (hpre8 ▸ hqLim)
                   replace hrun := (body_dite_pos (show (true : Bool) = true from rfl)).symm.trans hrun
                   obtain ⟨⟨rIns, sIns⟩, _, hinsRun, hrun⟩ := body_bind_ok hrun
                   have hprepEq : ({ a with t := tVal } : parse.Input) = a := by rw [htValEq]
@@ -9654,8 +9658,9 @@ private theorem install_flagged_packed_run {s s₁ : parse.Input}
                     have hfin := (body_lift_ok hrun).1
                     obtain ⟨cnt, hcnt, hfin⟩ := bind_eq_ok hfin
                     obtain ⟨hans, hs1⟩ := Prod.mk.inj (Result.ok_injective hfin)
-                    refine ⟨(fun _ h => by rw [← hans] at h; cases h), fun _ => ?_⟩
-                    rw [parse.Input.install.eq_def, hscrSrc, bind_ok, hrootSrc, bind_ok]
+                    refine ⟨(fun _ h => by rw [← hans] at h; cases h), fun _ => ⟨.ok lim, ?_⟩⟩
+                    unfold installWith
+                    rw [hscrSrc, bind_ok, hrootSrc, bind_ok]
                     simp only [Bool.false_eq_true, ↓reduceIte, htakenSrc, bind_ok, htyClSrc]
                     refine bind_ok_of (a := Sum.inl val) ?_ ?_
                     · cases val with
@@ -9696,7 +9701,7 @@ private theorem declare_flagged_inner_run {s s₁ : parse.Input}
     (hq : AllReplies (LegalReply pureClosures o) q₁)
     (hinner : bodyAt (Twin.Body.Kernel.declaration.Input.declare_inner s raw) q₁ = .ok (answer, s₁)) :
     (∀ err, answer = .Err err → SPOnly s₁ s) ∧
-    (answer = .Ok () → declareInnerReply deviceReply s raw = .ok (.Ok (), s₁)) := by
+    (answer = .Ok () → ∃ read, declareInnerReplyWith read deviceReply s raw = .ok (.Ok (), s₁)) := by
   have hp := hrep.packed
   have hwf := hp.terms.phys.store.terms.store
   have hnm := hp.keys.keys.tables.1
@@ -9723,10 +9728,10 @@ private theorem declare_flagged_inner_run {s s₁ : parse.Input}
             (fun d => Twin.Body.Kernel.parse.Input.declaration s d val false)
             (fun e => Body.lift (.ok (.Err e, s)))).entry qL = .ok ((answer, s₁), restL) →
       (∀ err, answer = .Err err → SPOnly s₁ s) ∧
-      (answer = .Ok () → (do
+      (answer = .Ok () → ∃ read, (do
         let r1 ← sig.into_decl s kind u p
         match r1 with
-        | .Ok d => parse.Input.declaration s d val false
+        | .Ok d => declarationWith read s d val false
         | .Err e => Result.ok (.Err e, s)) = .ok (.Ok (), s₁)) := by
     intro sig kind u p val qL restL hup hqL hL
     obtain ⟨r1, mid1, hlowRun, hL⟩ := body_bind_ok hL
@@ -9744,8 +9749,10 @@ private theorem declare_flagged_inner_run {s s₁ : parse.Input}
       rw [Twin.Body.Kernel.parse.Input.declaration.eq_body] at hL
       obtain ⟨herr, hok⟩ := install_flagged_packed_run hrep (by rwa [huEq, hpEq]) hidNone hqInst hL
       refine ⟨herr, fun hans => ?_⟩
+      obtain ⟨read, installed⟩ := hok hans
+      refine ⟨read, ?_⟩
       rw [hlowSrc]
-      exact (bind_ok ..).trans (hok hans)
+      exact (bind_ok ..).trans installed
   cases raw with
   | Axiom sig u =>
     cases u with
@@ -9753,8 +9760,10 @@ private theorem declare_flagged_inner_run {s s₁ : parse.Input}
     | true =>
       obtain ⟨herr, hok⟩ := hLower (.inl rfl) hqMid run
       refine ⟨herr, fun hans => ?_⟩
-      unfold declareInnerReply; rw [hid, bind_ok]; simp only [Bool.false_eq_true, ↓reduceIte]
-      exact hok hans
+      obtain ⟨read, lowered⟩ := hok hans
+      refine ⟨read, ?_⟩
+      unfold declareInnerReplyWith; rw [hid, bind_ok]; simp only [Bool.false_eq_true, ↓reduceIte]
+      exact lowered
   | Definition sig val hints sf =>
     cases sf with
     | Safe => cases hflag
@@ -9775,8 +9784,10 @@ private theorem declare_flagged_inner_run {s s₁ : parse.Input}
         obtain ⟨_, hpreV⟩ := body_prefix _ _ hvRun
         obtain ⟨herr, hok⟩ := hLower (.inl rfl) (allReplies_suffix (hpreV ▸ hqMid)) run
         refine ⟨herr, fun hans => ?_⟩
-        unfold declareInnerReply; rw [hid, bind_ok]; simp only [Bool.false_eq_true, ↓reduceIte, hvSrc, bind_ok]
-        exact hok hans
+        obtain ⟨read, lowered⟩ := hok hans
+        refine ⟨read, ?_⟩
+        unfold declareInnerReplyWith; rw [hid, bind_ok]; simp only [Bool.false_eq_true, ↓reduceIte, hvSrc, bind_ok]
+        exact lowered
     | Partial =>
       obtain ⟨vChk, midV, hvRun, run⟩ := body_bind_ok run
       have hvSrc := Leap.Host.Transfer.declaration.Input.valid_expr_src hwf hqMid hvRun
@@ -9794,8 +9805,10 @@ private theorem declare_flagged_inner_run {s s₁ : parse.Input}
         obtain ⟨_, hpreV⟩ := body_prefix _ _ hvRun
         obtain ⟨herr, hok⟩ := hLower (.inr rfl) (allReplies_suffix (hpreV ▸ hqMid)) run
         refine ⟨herr, fun hans => ?_⟩
-        unfold declareInnerReply; rw [hid, bind_ok]; simp only [Bool.false_eq_true, ↓reduceIte, hvSrc, bind_ok]
-        exact hok hans
+        obtain ⟨read, lowered⟩ := hok hans
+        refine ⟨read, ?_⟩
+        unfold declareInnerReplyWith; rw [hid, bind_ok]; simp only [Bool.false_eq_true, ↓reduceIte, hvSrc, bind_ok]
+        exact lowered
   | Opaque sig val u =>
     cases u with
     | false => cases hflag
@@ -9811,8 +9824,10 @@ private theorem declare_flagged_inner_run {s s₁ : parse.Input}
         obtain ⟨_, hpreV⟩ := body_prefix _ _ hvRun
         obtain ⟨herr, hok⟩ := hLower (.inl rfl) (allReplies_suffix (hpreV ▸ hqMid)) run
         refine ⟨herr, fun hans => ?_⟩
-        unfold declareInnerReply; rw [hid, bind_ok]; simp only [Bool.false_eq_true, ↓reduceIte, hvSrc, bind_ok]
-        exact hok hans
+        obtain ⟨read, lowered⟩ := hok hans
+        refine ⟨read, ?_⟩
+        unfold declareInnerReplyWith; rw [hid, bind_ok]; simp only [Bool.false_eq_true, ↓reduceIte, hvSrc, bind_ok]
+        exact lowered
   | Theorem _ _ | Inductive _ | Quotient _ _ | MutualDefinitions _ _ => cases hflag
 
 /-! ### Unflagged single-constant generated declaration arms (`Axiom false`, `Definition Safe`,
@@ -11244,7 +11259,7 @@ private theorem unflagged_check_phase {s : parse.Input} {row : env.Decl} {val : 
 /-- Replay `Twin.Body.Kernel.parse.Input.install` for an unflagged single declaration
 (`row.unsafe_ = false ∧ row.partial = false`) under `RepM`, returning either `RepMFailed` on
 refusal or the full validated/inserted/queued package on acceptance. -/
-private theorem install_unflagged_packed_run {rules : limits.Rules} {s s₁ : parse.Input}
+private theorem install_unflagged_packed_run {s s₁ : parse.Input}
     {k : Model.KM} {g : RepGhost} {ctr : Nat}
     {row : env.Decl} {val : Option U32} {isThm fp : Bool} {d : Model.Decl}
     {o : Option InputId} {q : Cursor pureSignature} {rest : Cursor pureSignature}
@@ -11275,7 +11290,7 @@ private theorem install_unflagged_packed_run {rules : limits.Rules} {s s₁ : pa
           (Model.TermHasNatTree tm → ∀ nm ∈ Model.natLitNames,
             ∃ h rawD, DenotesName s h nm ∧ g.rows h = some rawD ∧ s.views.visible h = .ok true)) ∧
         OpaqueIdentityOK row.kind val isThm fp oId ∧
-        builtins.validate rules b.t b.env b.context { row with identity := oId } = .ok (.Ok (), t₁) ∧
+        builtins.validate lim.config.rules b.t b.env b.context { row with identity := oId } = .ok (.Ok (), t₁) ∧
         prep.insert_decl_arc (alloc.sync.Arc.new { row with identity := oId }) = .ok (.Ok (), inserted) ∧
         s₁.jobs.val = inserted.jobs.val ++
           [⟨alloc.sync.Arc.new { row with identity := oId }, val, isThm, lim, prep.context⟩] ∧
@@ -11307,7 +11322,7 @@ private theorem install_unflagged_packed_run {rules : limits.Rules} {s s₁ : pa
           (Model.TermHasNatTree tm → ∀ nm ∈ Model.natLitNames,
             ∃ h rawD, DenotesName s h nm ∧ g.rows h = some rawD ∧ s.views.visible h = .ok true)) ∧
         OpaqueIdentityOK row.kind val isThm fp oId ∧
-        builtins.validate b.t b.env b.context { row with identity := oId } = .ok (.Ok (), t₁) ∧
+        builtins.validate lim.config.rules b.t b.env b.context { row with identity := oId } = .ok (.Ok (), t₁) ∧
         prep.insert_decl_arc (alloc.sync.Arc.new { row with identity := oId }) = .ok (.Ok (), inserted) ∧
         s₁.jobs.val = inserted.jobs.val ++
           [⟨alloc.sync.Arc.new { row with identity := oId }, val, isThm, lim, prep.context⟩] ∧
@@ -11476,11 +11491,14 @@ private theorem install_unflagged_packed_run {rules : limits.Rules} {s s₁ : pa
                   simpa [parse.views.Input.context, alloc.sync.Arc.clone, lift, bind_ok] using
                     (Result.ok_injective hcapRun).symm
                 subst hcapEq
+                obtain ⟨lim, _, hlimRun, hrun⟩ := body_bind_ok hrun
+                obtain ⟨_, hpreLim⟩ := body_prefix _ _ hlimRun
+                have hqLim := allReplies_suffix (hpreLim ▸ hq7)
                 obtain ⟨ctx, hctxRun, hrun⟩ := body_bind_lift_ok hrun
                 have hctxEq : ctx = b.context := (Result.ok_injective hctxRun).symm
                 subst hctxEq
                 obtain ⟨⟨vVal, tVal⟩, _, hvalRun, hrun⟩ := body_bind_ok hrun
-                have hvalSrc : parse.validate_signature b.t b.env b.context { row with identity := oId } =
+                have hvalSrc : parse.validate_signature lim.config.rules b.t b.env b.context { row with identity := oId } =
                     .ok (vVal, tVal) :=
                   Leap.Host.Transfer.parse.validate_signature_flat_src
                     hrepB.packed.keys.keys.tables.1
@@ -11488,7 +11506,7 @@ private theorem install_unflagged_packed_run {rules : limits.Rules} {s s₁ : pa
                     (fun fm hf => (hrepB.packed.declsFlat.flatOK fm hf).1)
                     hrepB.packed.terms.phys
                     (fun fm hf => (hrepB.packed.levelMapFlat.flatOK fm hf).1)
-                    hq7 hvalRun
+                    hqLim hvalRun
                 obtain ⟨hgrowT, hrepPrep, hvalOk⟩ := validate_signature_repM_frame hrepB hvalSrc
                 let prep : parse.Input := { b with t := tVal }
                 have hgrowPrep : ArenasExtend s prep := hgrowB.trans hgrowT
@@ -11501,7 +11519,7 @@ private theorem install_unflagged_packed_run {rules : limits.Rules} {s s₁ : pa
                   obtain ⟨t₁, hbv⟩ := hvalOk rfl
                   dsimp only at hrun
                   obtain ⟨_, hpre8⟩ := body_prefix _ _ hvalRun
-                  have hq8 := allReplies_suffix (hpre8 ▸ hq7)
+                  have hq8 := allReplies_suffix (hpre8 ▸ hqLim)
                   replace hrun := (body_dite_neg Bool.false_ne_true).symm.trans hrun
                   obtain ⟨arc, harcLift, hrun⟩ := body_bind_lift_ok hrun
                   have harcEq : arc = alloc.sync.Arc.new { row with identity := oId } :=
@@ -11528,7 +11546,6 @@ private theorem install_unflagged_packed_run {rules : limits.Rules} {s s₁ : pa
                     exact hRefRep hgrowPrep hrepPrep hans.symm (hs1.symm.trans hinsEq)
                   | Ok uIns =>
                     cases uIns
-                    obtain ⟨lim, _, _, hrun⟩ := body_bind_ok hrun
                     have hfin := (body_lift_ok hrun).1
                     obtain ⟨jobs', happend, hfin⟩ := bind_eq_ok hfin
                     obtain ⟨cnt, _, hfin⟩ := bind_eq_ok hfin
@@ -11893,10 +11910,11 @@ theorem declare_noninductive_repM_runP {blake3 : List UInt8 → Model.Digest}
       subst hrEq
       have hs'Eq2 : s' = s₂ := by simpa only [failOn] using hs'Eq
       rw [hs'Eq2]
+      obtain ⟨_, inner⟩ := hokSrc rfl
       obtain ⟨k', g', d, hmarksEq, hden, hstep, hgrow, hquot', hroute, hrep'⟩ :=
         flagged_declaration_inner_success_repM (blake3 := blake3) hrep hinv hquot hflagged hid hnames
           (fun hr hallF => by simpa only [htaken.mpr hallF, Bool.not_false] using hroot hr)
-          hscreen (hokSrc rfl)
+          hscreen inner
           (fun hcur hallF rows' hpk hvw =>
             hregOk rfl (htaken.mpr hallF) hcur (RegisterBacking.of_repM_unchanged hrep hpk hvw))
           (fun hnone => hregSkip (.inr (.inr hnone)))

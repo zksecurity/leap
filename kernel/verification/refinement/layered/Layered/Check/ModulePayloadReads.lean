@@ -26,7 +26,7 @@ inductive DeclarationReads
 
 -- Use the same extracted function at the decode boundary to retain all of its
 -- group-specific checks, including successful mutual reconsideration.
-private theorem block_payload_loop {cfg : limits.Config} {block : parse.artifact.decls.BlockReader} {input : parse.Input}
+private theorem block_payload_loop {cfg : BlockReads} {block : parse.artifact.decls.BlockReader} {input : parse.Input}
     {group : parse.artifact.decls.Group} {size start : Usize} {out : parse.Input}
     {tail : parse.artifact.wire.Reader} :
     ∀ index reader declarations,
@@ -68,7 +68,7 @@ private theorem block_payload_loop {cfg : limits.Config} {block : parse.artifact
 
 /-- Successful replay reads a complete block before publishing any member from
 that block. The following phase receives the ordered list returned by those reads. -/
-theorem read_block_payloads {cfg : limits.Config} {block : parse.artifact.decls.BlockReader}
+theorem read_block_payloads {cfg : BlockReads} {block : parse.artifact.decls.BlockReader}
     {input output : parse.Input} {group : parse.artifact.decls.Group} {size start : Usize}
     {reader tail : parse.artifact.wire.Reader}
     (call : readBlockAt cfg block input reader group size start = Result.ok (.Ok (), output, tail)) :
@@ -85,7 +85,7 @@ theorem read_block_payloads {cfg : limits.Config} {block : parse.artifact.decls.
 
 /-- Per-block declaration traces at the exact input and output of each
 successful publication in the receiver. -/
-inductive PayloadBlocksRead (cfgAt : Std.Usize → limits.Config) (imports : Slice parse.artifact.InstalledRows)
+inductive PayloadBlocksRead (cfgAt : Std.Usize → BlockReads) (imports : Slice parse.artifact.InstalledRows)
     (needs : Slice parse.artifact.arena.Needs) (rows : parse.artifact.arena.Rows)
     (directory : parse.artifact.decls.Directory) :
     Usize → Usize → parse.Input → parse.artifact.wire.Reader → List (List env.Decl) →
@@ -112,7 +112,7 @@ inductive PayloadBlocksRead (cfgAt : Std.Usize → limits.Config) (imports : Sli
         (block.wrapping_add 1#usize) next middle rest out tail) :
     PayloadBlocksRead cfgAt imports needs rows directory index block input reader (decoded :: rest) out tail
 
-private theorem read_payload_blocks_loop {cfgAt : Std.Usize → limits.Config}
+private theorem read_payload_blocks_loop {cfgAt : Std.Usize → BlockReads}
     (imports : Slice parse.artifact.InstalledRows) (needs : Slice parse.artifact.arena.Needs)
     (rows : parse.artifact.arena.Rows) (directory : parse.artifact.decls.Directory)
     (out : parse.Input) (tail : parse.artifact.wire.Reader) :
@@ -155,7 +155,7 @@ private theorem read_payload_blocks_loop {cfgAt : Std.Usize → limits.Config}
 
 /-- An accepted section supplies the ordered payload reads and the exact
 publication call for every directory block. -/
-theorem read_blocks_payloads {cfgAt : Std.Usize → limits.Config} {imports : Slice parse.artifact.InstalledRows} {needs : Slice parse.artifact.arena.Needs}
+theorem read_blocks_payloads {cfgAt : Std.Usize → BlockReads} {imports : Slice parse.artifact.InstalledRows} {needs : Slice parse.artifact.arena.Needs}
     {rows : parse.artifact.arena.Rows} {directory : parse.artifact.decls.Directory}
     {input output : parse.Input} {reader tail : parse.artifact.wire.Reader}
     (call : readBlocksAt cfgAt input reader imports rows directory needs =
@@ -214,7 +214,7 @@ private theorem DeclarationReads.partial_definitions {block input group start in
       exact shape partialFlag
     · exact ih row earlier partialFlag
 
-theorem PayloadBlocksRead.partial_definitions {cfgAt : Std.Usize → limits.Config} {imports needs rows directory index block input reader decoded output tail}
+theorem PayloadBlocksRead.partial_definitions {cfgAt : Std.Usize → BlockReads} {imports needs rows directory index block input reader decoded output tail}
     (trace : PayloadBlocksRead cfgAt imports needs rows directory index block input reader decoded output tail) :
     ∀ row ∈ decoded.flatten, row.«partial» = true → ∃ value hints, row.kind = .Definition value hints := by
   induction trace with
@@ -225,7 +225,7 @@ theorem PayloadBlocksRead.partial_definitions {cfgAt : Std.Usize → limits.Conf
     · exact read.partial_definitions row head partialFlag
     · exact ih row rest partialFlag
 
-theorem PayloadBlocksRead.key_at {cfgAt : Std.Usize → limits.Config} {imports needs rows directory index block input reader decoded output tail}
+theorem PayloadBlocksRead.key_at {cfgAt : Std.Usize → BlockReads} {imports needs rows directory index block input reader decoded output tail}
     (trace : PayloadBlocksRead cfgAt imports needs rows directory index block input reader decoded output tail)
     {i : Nat} {row : env.Decl} (atRow : decoded.flatten[i]? = some row)
     (bound : index.val + i < Usize.max) :
@@ -246,7 +246,7 @@ theorem PayloadBlocksRead.key_at {cfgAt : Std.Usize → limits.Config} {imports 
       have flat : (index.wrapping_add size).val + (i - decoded.length) = index.val + i := by omega
       rwa [flat] at nextKey
 
-private theorem PayloadBlocksRead.sizes {cfgAt : Std.Usize → limits.Config} {imports needs rows directory index block input reader decoded output tail}
+private theorem PayloadBlocksRead.sizes {cfgAt : Std.Usize → BlockReads} {imports needs rows directory index block input reader decoded output tail}
     (trace : PayloadBlocksRead cfgAt imports needs rows directory index block input reader decoded output tail)
     (len : decoded.length = directory.groups.val.length - block.val)
     (sizes : directory.sizes.val.length = directory.groups.val.length) :
@@ -373,7 +373,7 @@ private theorem forall₂_append_of {α β : Type} {R : α → β → Prop} {a�
   | nil => exact h₂
   | cons h _ ih => exact .cons h ih
 
-theorem PayloadBlocksRead.decoded {cfgAt : Std.Usize → limits.Config} {imports needs rows directory index block input reader declarations output tail}
+theorem PayloadBlocksRead.decoded {cfgAt : Std.Usize → BlockReads} {imports needs rows directory index block input reader declarations output tail}
     (trace : PayloadBlocksRead cfgAt imports needs rows directory index block input reader declarations output tail) :
     ∃ (records : List (PayloadRec × env.Decl)),
       records.map Prod.snd = declarations.flatten ∧

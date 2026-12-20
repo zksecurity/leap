@@ -159,7 +159,7 @@ private theorem quotient_sort_preserves_store {stage checked : check.Checker} {t
 
 /-- Each publication reads its types in the predecessor's store. A quotient
 uses the actual checker and sort call before its declaration is installed. -/
-theorem PayloadBlocksRead.preserves_store {cfgAt : Std.Usize → limits.Config} {imports needs rows directory index block input reader
+theorem PayloadBlocksRead.preserves_store {cfgAt : Std.Usize → BlockReads} {imports needs rows directory index block input reader
     declarations output tail} (trace : PayloadBlocksRead cfgAt imports needs rows directory index block
       input reader declarations output tail) {prior : U32 → Option env.Decl}
     (table : EnvRows input.env prior) (entry : ImportTermsOK input.t)

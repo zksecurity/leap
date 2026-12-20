@@ -472,10 +472,10 @@ private theorem mutual_definitions_loop0_compact {rules : limits.Rules} (decls :
       | inr p => dsimp only at hrec ⊢; exact hrec.trans (congrArg env.Environment.compact_name_intern he)
     | inr p => cases Result.ok_injective h; exact hsEq
 
-private theorem mutual_definitions_compact {a b : parse.Input} {defs : alloc.vec.Vec (env.Decl × U32)}
-    (h : parse.Input.mutual_definitions a defs = Result.ok (.Ok (), b)) :
+private theorem mutual_definitions_compact {read : Result limits.Limits} {a b : parse.Input} {defs : alloc.vec.Vec (env.Decl × U32)}
+    (h : mutualDefinitionsWith read a defs = Result.ok (.Ok (), b)) :
     b.env.compact_name_intern = a.env.compact_name_intern := by
-  unfold parse.Input.mutual_definitions at h
+  unfold mutualDefinitionsWith at h
   iterate 4 obtain ⟨_, -, h⟩ := bind_eq_ok h
   split at h
   · obtain ⟨_, -, h⟩ := bind_eq_ok h
@@ -514,7 +514,7 @@ private theorem BlockPublication.name_fields {input output : parse.Input}
 
 /-- Publication retains the decoder's name interning, including the
 optional quotient constructor spelling. -/
-theorem PayloadBlocksRead.preserves_name_keys {cfgAt : Std.Usize → limits.Config} {imports needs rows directory index block input reader
+theorem PayloadBlocksRead.preserves_name_keys {cfgAt : Std.Usize → BlockReads} {imports needs rows directory index block input reader
     declarations output tail} (trace : PayloadBlocksRead cfgAt imports needs rows directory index block
       input reader declarations output tail) {prior : U32 → Option env.Decl}
     (table : EnvRows input.env prior) (keys : NameKeysOK input.env)

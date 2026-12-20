@@ -1988,7 +1988,7 @@ private theorem singleton_insert {dir : parse.artifact.decls.Directory}
 -- The single-member specialization eliminates the other generated group branches.
 /-- Replay reads the member once, validates a quotient with the directory display slot
 and inserts and registers that same row. -/
-theorem single_block_calls {cfg : limits.Config} {block : parse.artifact.decls.BlockReader} {before after : parse.Input}
+theorem single_block_calls {cfg : BlockReads} {block : parse.artifact.decls.BlockReader} {before after : parse.Input}
     {reader tail : parse.artifact.wire.Reader} {start : Usize}
     (call : readBlockAt cfg block before reader .Single 1#usize start = Result.ok (.Ok (), after, tail)) :
     ∃ row checked count inserted display,
@@ -1996,7 +1996,7 @@ theorem single_block_calls {cfg : limits.Config} {block : parse.artifact.decls.B
       alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice U32) block.directory.display start = Result.ok display ∧
       (∀ tag, row.kind = .Quot tag →
         row.unsafe_ = false ∧ row.«partial» = false ∧ row.identity = none ∧
-        quotientReplayedAt cfg before row display = Result.ok (.Ok (), checked)) ∧
+        quotientReplayedAt cfg.1 before row display = Result.ok (.Ok (), checked)) ∧
       parse.Input.insert_decl { checked with count } row = Result.ok (core.result.Result.Ok (), inserted) ∧
       parse.views.Input.register_artifact_declaration inserted
         row.name display = Result.ok after := by
@@ -2042,7 +2042,7 @@ theorem single_block_calls {cfg : limits.Config} {block : parse.artifact.decls.B
     have ready : ∃ checked, stage = .inl (block.directory, checked) ∧
         ∀ tag, row.kind = .Quot tag → ∃ display,
           alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice U32) block.directory.display start = Result.ok display ∧
-          quotientReplayedAt cfg before row display = Result.ok (.Ok (), checked) := by
+          quotientReplayedAt cfg.1 before row display = Result.ok (.Ok (), checked) := by
       cases round : row.kind <;> rw [round] at tested <;> cases Result.ok_injective tested
       all_goals try (solve | exact ⟨before, (Result.ok_injective checkedAt).symm, by simp⟩)
       simp only [↓reduceIte, firstAt, bind_ok] at checkedAt
