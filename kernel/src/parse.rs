@@ -89,7 +89,7 @@ impl IndexMap {
                 self.dense[off] = value;
                 return;
             }
-            if n == len {
+            if n == len && len != usize::MAX {
                 let old = self.sparse.remove(&index);
                 if let Some(undo) = &mut self.undo {
                     if old.is_some() { undo.sparse.push((index, old)); }
@@ -623,6 +623,10 @@ fn carry_ascii_pair(lo: u64, hi: u64, len: u8) -> (u64, u64) {
 #[cold]
 #[inline(never)]
 fn match_digits_cold(value: usize, rest: &[u8]) -> Option<&[u8]> {
+    // A dense append must leave room for the next counter value.
+    if value == usize::MAX {
+        return None;
+    }
     let mut buf = [0u8; 20];
     let mut v = value;
     let mut pos = 20;
