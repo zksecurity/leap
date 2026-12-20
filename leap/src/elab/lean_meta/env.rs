@@ -1473,6 +1473,9 @@ impl Exts {
     #[inline]
     pub(super) fn in_lane_mode(&self) -> bool { self.lane_mode }
 
+    #[inline]
+    pub(super) fn ran_build_inits_len(&self) -> usize { self.ran_build_inits.len() }
+
     pub(super) fn set_single_module_mode(&mut self) { self.single_module_mode = true; }
 
     pub(super) fn mapped_build_regions(&self) -> &[lean_rt::region::Region] {
@@ -10240,9 +10243,11 @@ fn install_pending_cold<C: Core>(
 
 /// Install a build module's deferred `Section::Entries`, `Section::ColdEntries`, and `Section::Ir` descriptors
 /// without mapping any of them in the zygote; each section is mapped lazily in the first lane that reads it.
+#[allow(clippy::too_many_arguments)]
 pub fn install_pending_module_entries<C: Core>(
     rt: &mut Rt<H<C>>, module: &str, pending_entries: PendingModuleEntries, content: [u8; 32],
     pending_cold: Option<PendingModuleColdEntries>, has_cold_split: bool, pending_ir: Option<PendingModuleIr>,
+    has_regular_init: bool,
 ) {
     let id = rt.host.exts.intern_module(module);
     rt.host.exts.entries_revision += 1;
@@ -10252,7 +10257,7 @@ pub fn install_pending_module_entries<C: Core>(
     forget_record_entries(rt);
     rt.host.exts.module_entries.remove_own(&id);
     rt.host.exts.pending_module_entries.insert(id, pending_entries);
-    rt.host.exts.build_has_regular_init.insert(id, true);
+    rt.host.exts.build_has_regular_init.insert(id, has_regular_init);
     install_pending_cold(rt, id, pending_cold, has_cold_split);
     if let Some(pending) = pending_ir {
         install_pending_ir(rt, id, pending);

@@ -489,6 +489,13 @@ impl Observed {
 }
 
 impl Io {
+    /// Snapshot of process-level I/O state that must match before a forked lane builds another module in the same
+    /// process: overridden standard streams, `exit_on_panic`, and un-reaped child processes.
+    pub fn isolation_snapshot(&self) -> ([usize; 3], bool, usize) {
+        let streams = std::array::from_fn(|i| self.streams[i].as_ref().map_or(0, |o| o.borrow().addr()));
+        (streams, self.exit_on_panic, self.children.len())
+    }
+
     /// Begin recording observations into a fresh [`Observed`], optionally freezing them once `IO.FS.rename`
     /// atomically publishes `until`.
     pub fn start_observing(&mut self, until: Option<std::path::PathBuf>) {
@@ -1869,7 +1876,11 @@ crate::prim! {
     pub(crate) fn set_current_dir(rt, path: Ref, _w: Erased) -> Obj {
         let (p, _) = fs_path!(rt, path);
         observe(rt, |o| o.cwd = true);
-        io_status(std::env::set_current_dir(&p), Some(path))
+        let res = std::env::set_current_dir(&p);
+        if res.is_ok() {
+            rt.note_non_undoable();
+        }
+        io_status(res, Some(path))
     }
 }
 crate::prim! {

@@ -115,6 +115,12 @@ fn kib(text: &str, key: &str) -> Option<u64> {
     text.lines().find_map(|l| l.strip_prefix(key)?.split_whitespace().next()?.parse::<u64>().ok()).map(|kib| kib * 1024)
 }
 
+/// The calling process's current resident anonymous memory (`RssAnon`) in bytes, without walking page tables.
+pub(super) fn self_rss_anon() -> Option<u64> {
+    let status = fs::read_to_string("/proc/self/status").ok()?;
+    kib(&status, "RssAnon:")
+}
+
 /// Whether the sample walks process `c`'s `smaps_rollup`. A module's sampler (`module`), which needs each process's
 /// private memory, walks a process it never walked and one whose anonymous memory has grown by [`WALK_GROWTH`] (or a
 /// quarter of its private memory) since its last walk; a tree's sampler, which needs only each process's share of

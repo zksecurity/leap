@@ -1249,14 +1249,32 @@ fn build_with(
     let mut sequential = if stripe.is_some() && lane.is_some() { Vec::new() } else { order.clone() }.into_iter();
     // The module this process built last: a lane's process leaves what it learned under its name.
     let mut built_module: Option<String> = None;
-    let lane_batch_len = if recovery::in_lane() {
-        std::env::var("LEAP_BUILD_MODULES").ok().map_or(1, |s| s.split(',').filter(|x| !x.is_empty()).count().max(1))
+    let lane_batch_modules: Vec<usize> = if recovery::in_lane() {
+        std::env::var("LEAP_BUILD_MODULES").ok()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.split(',').filter(|x| !x.is_empty()).map(|x| x.parse().expect("a module index")).collect())
+            .unwrap_or_default()
     } else {
-        1
+        Vec::new()
     };
+    let lane_batch_len = lane_batch_modules.len().max(1);
+    let is_olean_batch = recovery::in_lane()
+        && lane_batch_len > 1
+        && lane_batch_modules.first().is_some_and(|&first| layout.oleans.get(first).is_some_and(Option::is_some));
+    let anon_at_fork = (recovery::in_lane() && lane_batch_len > 1 && !is_olean_batch)
+        .then(super::memory::self_rss_anon)
+        .flatten();
+    let mut built_in_lane = rustc_hash::FxHashSet::default();
     let mut lane_batch_done = 0usize;
     while let Some(k) = match (&stripe, &mut lane) { (Some(stripe), Some(lane)) => lane.next(stripe), _ => sequential.next() } {
         let batch_has_more = lane_batch_len > 1 && lane_batch_done + 1 < lane_batch_len;
+        let track_refs = recovery::in_lane() && batch_has_more && !is_olean_batch;
+        let cwd_before = track_refs.then(|| std::env::current_dir().ok()).flatten();
+        let mut isolation_after_begin: Option<crate::elab::lean_meta::LaneIsolationState> = None;
+        let mut isolation_clean = false;
+        let mut refs_clean = false;
+        let mut exported_has_init = true;
+        let mut module_reads_empty = true;
         let m = &layout.names[k];
         let project_imports = || layout.imports[k].iter().map(|&(j, _)| j).filter(|&j| j >= layout.deps);
         let blocker = project_imports().find(|&j| !held.present[j]);
@@ -1518,7 +1536,7 @@ fn build_with(
                             reason: "no up-to-date stock .olean (from-source build disabled)".into(),
                         },
                     }
-                } else if lane_batch_len > 1 && lane_batch_done > 0 {
+                } else if lane_batch_len > 1 && lane_batch_done > 0 && is_olean_batch {
                     break;
                 } else {
                 recovery.enter(m, Phase::Build);
@@ -1530,9 +1548,32 @@ fn build_with(
                     && (in_process_single || stripe.is_none() || lane.is_none())
                     && sequential.len() == 0
                     && cx.reference.is_none();
-                let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, &mut stages, None);
+                let terminal = (recovery::in_lane() && !batch_has_more) || drop_export_after_start;
+                let s = module(
+                    &mut cx,
+                    &layout.files[k],
+                    m,
+                    k,
+                    layout.stock[k],
+                    start,
+                    settings.as_deref().map(|raw| raw.get()),
+                    drop_export_after_start,
+                    terminal,
+                    track_refs,
+                    track_refs.then_some(&mut isolation_after_begin),
+                    track_refs.then_some(&mut exported_has_init),
+                    &mut stages,
+                    None,
+                );
                 let reads = if cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
+                module_reads_empty = reads.as_ref().is_none_or(|r| r.is_empty());
                 let file_name = if cache.is_some() { crate::elab::lean_meta::take_file_name_verdict(&mut cx.e) } else { None };
+                if track_refs {
+                    refs_clean = crate::elab::lean_meta::undo_prefix_refs(&mut cx.e);
+                    isolation_clean = isolation_after_begin.is_some_and(|before| {
+                        crate::elab::lean_meta::lane_isolation_state(&mut cx.e) == Some(before)
+                    });
+                }
                 cx.e.leave_local_simp_scope(0);
                 // The module's messages (`M.messages`, `line:column: severity: text`), as Lean's build prints them.
                 let msgs = cx.e.take_module_messages();
@@ -1612,7 +1653,7 @@ fn build_with(
         if let Some(reference) = &mut cx.reference { reference.visibility.remove(&layout.stock[k]); }
         // Completed module outputs and extension entries own their persistent terms. Discard the final
         // command's scratch state before retaining the module or starting its successor.
-        if !(recovery::in_lane() && memory.is_none()) {
+        if !(recovery::in_lane() && !batch_has_more && memory.is_none()) {
             let meta0 = meta_instructions();
             let workers0 = (crate::instr::background(), crate::instr::tools());
             let i0 = crate::instr::raw();
@@ -1620,6 +1661,9 @@ fn build_with(
             // The module's discarded terms: their pages, reused by each declaration of the module, go back at its end.
             cx.e.m.st.ex.release_unused_pages();
             cx.e.m.st.ex.release_file_pages();
+            if recovery::in_lane() && batch_has_more {
+                lean_rt::obj::release_unused_small_objects();
+            }
             // Module exports own their live allocations; return the completed command's free pages.
             crate::elab::return_freed_memory();
             stages.elaborated(i0, meta0, workers0);
@@ -1690,7 +1734,11 @@ fn build_with(
         std::io::Write::write_all(&mut status, format!("{line}\n").as_bytes()).expect("write status");
         status.flush().expect("flush status");
         let imports: Vec<String> = project_imports().map(|j| {
-            let restored = installed.get(j).copied().unwrap_or_else(|| held.present[j]);
+            let restored = if built_in_lane.contains(&j) {
+                false
+            } else {
+                installed.get(j).copied().unwrap_or_else(|| held.present[j])
+            };
             format!("{}/{}", layout.names[j], if restored { "restore" } else { "write" })
         }).collect();
         let (main_start, kernel_cpu_start) = cpu_start;
@@ -1715,12 +1763,39 @@ fn build_with(
             }
         }
         recovery.leave();
+        if matches!(s, Status::Built { .. }) && stood_in.is_none() && !from_cache && !from_olean_module {
+            built_in_lane.insert(k);
+        }
         lane_batch_done += 1;
         if lane_batch_len > 1 {
-            if batch_has_more && from_olean_module {
-                recovery.record_committed(out);
+            if is_olean_batch {
+                if batch_has_more && from_olean_module {
+                    recovery.record_committed(out);
+                } else {
+                    break;
+                }
             } else {
-                break;
+                const SOURCE_BATCH_ANON_CAP: u64 = 48 << 20;
+                let rss_within_cap = anon_at_fork.zip(super::memory::self_rss_anon())
+                    .is_some_and(|(base, now)| now.saturating_sub(base) <= SOURCE_BATCH_ANON_CAP);
+                let can_continue = batch_has_more
+                    && refs_clean
+                    && matches!(s, Status::Built { .. })
+                    && stood_in.is_none()
+                    && !from_cache
+                    && !from_olean_module
+                    && cwd_before.is_some()
+                    && std::env::current_dir().ok() == cwd_before
+                    && !crate::elab::lean_meta::precompiled::is_precompiled(m)
+                    && !exported_has_init
+                    && isolation_clean
+                    && module_reads_empty
+                    && rss_within_cap;
+                if can_continue {
+                    recovery.record_committed(out);
+                } else {
+                    break;
+                }
             }
         }
         if profiling { profile_module(m, false); }
@@ -3509,7 +3584,22 @@ pub(super) fn enter_module_lean_meta(cx: &Cx) {
 /// With `stop_after`, it stops after that top-level command and its linters, as [`Status::Probed`], its declarations
 /// not submitted to the kernel.
 #[allow(clippy::too_many_arguments)]
-fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usize, settings: Option<&str>, drop_export_after_start: bool, stages: &mut Stages, stop_after: Option<usize>) -> Status {
+fn module(
+    cx: &mut Cx,
+    file: &Path,
+    m: &str,
+    k: usize,
+    stock: usize,
+    start: usize,
+    settings: Option<&str>,
+    drop_export_after_start: bool,
+    terminal: bool,
+    track_refs: bool,
+    isolation_after_begin: Option<&mut Option<crate::elab::lean_meta::LaneIsolationState>>,
+    exported_has_init: Option<&mut bool>,
+    stages: &mut Stages,
+    stop_after: Option<usize>,
+) -> Status {
     use crate::parse::module::Frontend;
     use crate::parse::parsers::Src;
     let i0 = crate::instr::raw();
@@ -3568,8 +3658,11 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     if let Err(reason) = crate::elab::lean_meta::begin_module(e, &file.to_string_lossy(), &text, settings) {
         return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
     }
-    if stop_after.is_some() {
+    if stop_after.is_some() || track_refs {
         crate::elab::lean_meta::begin_prefix_refs(e);
+    }
+    if let Some(slot) = isolation_after_begin {
+        *slot = crate::elab::lean_meta::lane_isolation_state(e);
     }
     if drop_export_after_start {
         e.m.info.clear_views();
@@ -4101,8 +4194,11 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         Ok(region) => region,
         Err(reason) => return Status::Failed { stage: "write", command: None, line: None, kind: None, reason },
     };
+    if let Some(slot) = exported_has_init {
+        *slot = region.as_ref().is_none_or(|r| r.has_init_attr);
+    }
     let parser = crate::parse::state::Module { imports, entries: parser_entries };
-    let s = finish(cx, m, k, stock, start, &refs, &entries, &parser, region, drop_export_after_start, stages);
+    let s = finish(cx, m, k, stock, start, &refs, &entries, &parser, region, terminal, stages);
     startup_phase("module finish", &mut mod_phase);
     if !drop_export_after_start && !matches!(s, Status::Incompatible { .. }) {
         cx.export.add(m.to_string(), parser);
@@ -4359,7 +4455,7 @@ fn verify_prefix(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, star
     // holds; a command that asks the kernel for a check or query fails the verification.
     let kernel = cx.e.m.kernel.take();
     cx.e.m.kernel_missed = false;
-    let s = module(cx, file, m, k, stock, start, settings, false, stages, Some(last));
+    let s = module(cx, file, m, k, stock, start, settings, false, false, false, None, None, stages, Some(last));
     cx.e.m.kernel = kernel;
     let kernel_missed = std::mem::take(&mut cx.e.m.kernel_missed);
     let reads = crate::elab::lean_meta::take_file_reads(&mut cx.e);
@@ -5599,11 +5695,12 @@ fn write_artifact(cx: &mut Cx, m: &str, k: usize, start: usize, consts: &[&crate
         visibility: visibility.clone(), renames, recursion: cx.e.recursion_json(start), partial_axioms, entries_immutable, ir_immutable, ir_exts: ir_exts.clone(), ir_decls: ir_decls.clone(), cold_entries_immutable, cold_entries_exts: cold_entries_exts.clone(), self_digests: None };
     // A terminal single-module build or forked lane without a stock comparison exits immediately; skip
     // re-opening the artifact, installing its entries, and updating root-kernel sources that die with the process.
-    let terminal_lane = (recovery::in_lane() || terminal_single) && cx.reference.is_none();
+    let terminal_lane = terminal_single && cx.reference.is_none();
     let precompiled = crate::elab::lean_meta::precompiled::is_precompiled(m);
+    let has_init_attr = regions.as_ref().map(|r| r.has_init_attr);
     let artifact = store_artifact_opt(cx, k, crate::artifact::Origin::Built, consts, records, module, data, regions.as_ref(), kernel, !terminal_lane || precompiled)?;
     if let Some(artifact) = artifact && regions.is_some() {
-        crate::elab::lean_meta::install_module_entries(&mut cx.e, m, &artifact, entries_immutable, cold_entries_immutable, cold_entries_exts, ir_immutable, ir_exts, ir_decls)?;
+        crate::elab::lean_meta::install_module_entries(&mut cx.e, m, &artifact, entries_immutable, cold_entries_immutable, cold_entries_exts, ir_immutable, ir_exts, ir_decls, has_init_attr)?;
         if recovery::in_lane() && precompiled {
             crate::elab::lean_meta::warm_precompiled_module(&mut cx.e, m);
         }

@@ -1603,6 +1603,15 @@ impl<H: Host> Rt<H> {
         }
     }
 
+    /// Record a non-undoable process-level mutation (such as `chdir`, `setenv`, `unsetenv`, or `setpriority`)
+    /// inside the active undo scope.
+    #[inline(always)]
+    pub(crate) fn note_non_undoable(&mut self) {
+        if self.ref_undo_active {
+            self.ref_undo.get_or_insert_with(RefUndoLog::default).non_undoable = true;
+        }
+    }
+
     /// Restore every pre-existing `ST.Ref` recorded in `log` to its pre-scope value.
     pub fn rollback_ref_undo(&mut self, log: &RefUndoLog) -> R<()> {
         self.without_ref_undo(|rt| {

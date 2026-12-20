@@ -4884,6 +4884,26 @@ pub fn undo_prefix_refs<C: Core>(e: &mut Elab<C>) -> bool {
     meta.rt.rollback_ref_undo(&log).is_ok() && !log.non_undoable
 }
 
+/// Process-level runtime state snapshotted right after a module's `begin_module` initializers and rechecked after the
+/// module finishes before a forked lane reuses the process for the next module in a source chain.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LaneIsolationState {
+    loaded_native_modules: usize,
+    pending_inits: usize,
+    ran_build_inits: usize,
+    io: ([usize; 3], bool, usize),
+}
+
+pub(crate) fn lane_isolation_state<C: Core>(e: &mut Elab<C>) -> Option<LaneIsolationState> {
+    let meta = Meta::enter(e)?;
+    Some(LaneIsolationState {
+        loaded_native_modules: meta.rt.loaded_modules_count(),
+        pending_inits: meta.rt.host.pending_inits.len(),
+        ran_build_inits: meta.rt.host.exts.ran_build_inits_len(),
+        io: meta.rt.io.isolation_snapshot(),
+    })
+}
+
 /// How the current module's elaboration depended on its `fileName`, clearing the tracker. Returns `None` if the meta
 /// runtime is unavailable so callers fail closed rather than assuming portability.
 pub fn take_file_name_verdict<C: Core>(e: &mut Elab<C>) -> Option<FileNameVerdict> {
@@ -4922,6 +4942,9 @@ pub struct ExportedRegions {
     pub exported_entries_hash: [u8; 32],
     /// Canonical BLAKE3 hash of the exported (`.olean`, level 0) slice of `cold_entries`.
     pub exported_cold_entries_hash: [u8; 32],
+    /// Whether any exported entry part, cold entry list, or IR entry list contains `Lean.regularInitAttr` or
+    /// `Lean.builtinInitAttr`.
+    pub has_init_attr: bool,
 }
 
 /// Stock `.olean` emits this extension in exported entries while Leap resolves `Lean.getOriginalConstKind?` natively
@@ -4993,6 +5016,27 @@ fn ir_summary(ir_root: Ref<'_>) -> (Vec<String>, Vec<String>) {
     (exts, decls)
 }
 
+fn entries_have_init_attr(entries_root: Ref<'_>, cold_entries_exts: &[String], ir_exts: &[String]) -> bool {
+    let is_init = |name: &str| matches!(name, "Lean.regularInitAttr" | "Lean.builtinInitAttr");
+    if cold_entries_exts.iter().any(|e| is_init(e)) || ir_exts.iter().any(|e| is_init(e)) {
+        return true;
+    }
+    for part_idx in 0..3 {
+        let part = entries_root.field(part_idx);
+        for k in 0..part.array_size() {
+            let pair = part.array_get(k);
+            if pair.field(1).array_size() == 0 {
+                continue;
+            }
+            let name = lean_rt::name::to_string(pair.field(0).downcast().expect("extension name"));
+            if is_init(&name) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// What the current module of a file build exports to the persistent extensions without records (the entries
 /// `.olean` stores, `env::module_export`), as two compacted regions of Lean objects: one with `ModuleData.entries`
 /// per olean level (`Section::Entries`), and one with IR entries (`Section::Ir`); the engine's terms in them become
@@ -5009,12 +5053,13 @@ pub fn export_module_entries<C: Core>(e: &mut Elab<C>, consts: &[crate::name::Na
     let cold_root = cold_raw.map(env::State::adopt);
     let ir_root = env::State::adopt(ir_raw);
     let (ir_exts, ir_decls) = ir_summary(ir_root.ref_handle());
+    let has_init_attr = entries_have_init_attr(entries_root.ref_handle(), &cold_entries_exts, &ir_exts);
     let exported_entries_hash = exported_part_hash(rt, &format!("{module}#exported"), Some(entries_root.ref_handle()))?;
     let exported_cold_entries_hash = exported_part_hash(rt, &format!("{module}#cold-exported"), cold_root.as_ref().map(|r| r.ref_handle()))?;
     let entries = compact_entries(rt, &module, entries_root.ref_handle())?;
     let cold_entries = cold_root.as_ref().map(|r| compact_entries(rt, &format!("{module}#cold"), r.ref_handle())).transpose()?;
     let ir = compact_entries(rt, &format!("{module}#ir"), ir_root.ref_handle())?;
-    Ok(Some(ExportedRegions { entries, cold_entries, cold_entries_exts, ir, ir_exts, ir_decls, exported_entries_hash, exported_cold_entries_hash }))
+    Ok(Some(ExportedRegions { entries, cold_entries, cold_entries_exts, ir, ir_exts, ir_decls, exported_entries_hash, exported_cold_entries_hash, has_init_attr }))
 }
 
 /// What stock's build of `module` exports to the persistent extensions without records (`env::stand_in_export`),
@@ -5028,12 +5073,13 @@ pub fn export_stand_in_entries<C: Core>(e: &mut Elab<C>, module: &str) -> Result
     let cold_root = cold_raw.map(env::State::adopt);
     let ir_root = env::State::adopt(ir_raw);
     let (ir_exts, ir_decls) = ir_summary(ir_root.ref_handle());
+    let has_init_attr = entries_have_init_attr(entries_root.ref_handle(), &cold_entries_exts, &ir_exts);
     let exported_entries_hash = exported_part_hash(rt, &format!("{module}#exported"), Some(entries_root.ref_handle()))?;
     let exported_cold_entries_hash = exported_part_hash(rt, &format!("{module}#cold-exported"), cold_root.as_ref().map(|r| r.ref_handle()))?;
     let entries = compact_entries(rt, module, entries_root.ref_handle())?;
     let cold_entries = cold_root.as_ref().map(|r| compact_entries(rt, &format!("{module}#cold"), r.ref_handle())).transpose()?;
     let ir = compact_entries(rt, &format!("{module}#ir"), ir_root.ref_handle())?;
-    Ok(Some(ExportedRegions { entries, cold_entries, cold_entries_exts, ir, ir_exts, ir_decls, exported_entries_hash, exported_cold_entries_hash }))
+    Ok(Some(ExportedRegions { entries, cold_entries, cold_entries_exts, ir, ir_exts, ir_decls, exported_entries_hash, exported_cold_entries_hash, has_init_attr }))
 }
 
 /// The files of a module of stock's build, each with the hash its build's trace recorded: its `.olean` parts (exported,
@@ -5356,6 +5402,7 @@ pub(crate) fn install_module_entries<C: Core>(
     entries_immutable: Option<bool>, cold_entries_immutable: Option<bool>,
     cold_entries_exts: Option<Vec<String>>, ir_immutable: Option<bool>,
     ir_exts: Option<Vec<String>>, ir_decls: Option<Vec<String>>,
+    has_regular_init: Option<bool>,
 ) -> Result<(), String> {
     let Some(mut meta) = Meta::enter(e) else { return Ok(()); };
     let has_cold_split = cold_entries_exts.is_some() || artifact.has_section(crate::artifact::Section::ColdEntries);
@@ -5384,7 +5431,10 @@ pub(crate) fn install_module_entries<C: Core>(
             hash: entries_hash,
             immutable: entries_immutable,
         };
-        env::install_pending_module_entries(&mut meta.rt, module, pending_entries, content, pending_cold, has_cold_split, pending_ir);
+        env::install_pending_module_entries(
+            &mut meta.rt, module, pending_entries, content, pending_cold, has_cold_split, pending_ir,
+            has_regular_init.unwrap_or(true),
+        );
         return Ok(());
     }
     let (region, _) = map_region(module, crate::artifact::Section::Entries, &artifact.path, &artifact.file, artifact.directory())?;

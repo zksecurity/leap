@@ -462,7 +462,7 @@ fn install_prefetched_artifact_timed(
         crate::elab::lean_meta::install_module_entries(
             &mut cx.e, module, &artifact, output.entries_immutable,
             output.cold_entries_immutable, output.cold_entries_exts.take(),
-            output.ir_immutable, output.ir_exts.take(), output.ir_decls.take(),
+            output.ir_immutable, output.ir_exts.take(), output.ir_decls.take(), None,
         ).expect("read module entries");
     }
     if let (Some(t), Some(t0)) = (timings.as_deref_mut(), t_step0) {
@@ -671,7 +671,7 @@ fn install_prefetched_artifact_timed(
             crate::elab::lean_meta::install_module_entries(
                 &mut cx.e, module, &new_artifact, output.entries_immutable,
                 output.cold_entries_immutable, output.cold_entries_exts.take(),
-                output.ir_immutable, output.ir_exts.take(), output.ir_decls.take(),
+                output.ir_immutable, output.ir_exts.take(), output.ir_decls.take(), None,
             ).expect("read repacked module entries");
         }
         final_hash = new_hash;
@@ -739,7 +739,7 @@ fn install_prefetched_artifact_timed(
             crate::elab::lean_meta::install_module_entries(
                 &mut cx.e, module, &artifact, output.entries_immutable,
                 output.cold_entries_immutable, output.cold_entries_exts.take(),
-                output.ir_immutable, output.ir_exts.take(), output.ir_decls.take(),
+                output.ir_immutable, output.ir_exts.take(), output.ir_decls.take(), None,
             ).expect("read module entries");
         }
     }
@@ -965,7 +965,7 @@ fn finish_elaborator_restore(
     crate::elab::lean_meta::install_module_entries(
         &mut cx.e, module, &artifact, output.entries_immutable,
         output.cold_entries_immutable, output.cold_entries_exts.take(),
-        output.ir_immutable, output.ir_exts.take(), output.ir_decls.take(),
+        output.ir_immutable, output.ir_exts.take(), output.ir_decls.take(), None,
     ).expect("read module entries");
     let meta = &mut cx.e.m;
     let index = meta.modules.as_ref().expect("the build's modules").current.expect("the module entered");
@@ -1198,6 +1198,7 @@ pub(super) struct Zygote<'a> {
     /// they learned, and whether it took the whole learned directory yet.
     lane_modules: Vec<Vec<usize>>,
     olean_sizes: Vec<u64>,
+    source_sizes: Vec<u64>,
     ended: Vec<usize>,
     absorbed_directory: bool,
     /// The modules the user's cache lacks, counted, and the lane's changes and that count at the last install.
@@ -1663,6 +1664,13 @@ impl<'a> Zygote<'a> {
             learned: Default::default(), persisted_learned: Default::default(), learned_since_ir_release: 0, cache,
             uncached: vec![false; n], unrecorded, module_keys, canon_ws, source_paths, published: vec![None; n], parser_reports: Default::default(), lane_modules: vec![Vec::new(); lanes.count],
             olean_sizes: layout.oleans.iter().map(|o| o.as_ref().and_then(|p| fs::metadata(p).ok()).map_or(0, |m| m.len())).collect(),
+            source_sizes: layout.files.iter().enumerate().map(|(k, p)| {
+                if layout.sourceless.get(k).copied().unwrap_or(false) {
+                    u64::MAX
+                } else {
+                    fs::metadata(p).map_or(u64::MAX, |m| m.len())
+                }
+            }).collect(),
             ended: Vec::new(), absorbed_directory: false, uncached_count: 0, install_stamp: (u64::MAX, 0), progress, reported: vec![false; n], needs_verify,
             cached_from_user: vec![false; n], published_rows: vec![None; n], info_dirty: true,
             pending_kernel_restage: None, pending_dep_write: None, pending_simp_restage: None, pending_inst_restage: None,
@@ -4687,9 +4695,11 @@ impl<'a> Zygote<'a> {
 
     /// Lane `lane`'s process ended: what it learned about its last built module, [`Zygote::absorb`] takes.
     pub(super) fn lane_ended(&mut self, lane: usize) {
-        if let Some(&k) = self.lane_modules[lane].iter().rev().find(|&&k| self.lane.is_published(k))
-            .or_else(|| self.lane_modules[lane].last())
-        {
+        self.lane.drain(&self.stripe);
+        let chosen = self.lane_modules[lane].iter().rev().copied()
+            .find(|&k| self.lane.is_published(k) || self.stripe.published(k))
+            .or_else(|| self.lane_modules[lane].last().copied());
+        if let Some(k) = chosen {
             self.ended.push(k);
         }
     }
@@ -4752,6 +4762,16 @@ impl<'a> Zygote<'a> {
     /// Precomputed size in bytes of module `k`'s stock `.olean` file on disk, or 0 if unavailable.
     pub(super) fn olean_size(&self, k: usize) -> u64 {
         self.olean_sizes.get(k).copied().unwrap_or(0)
+    }
+
+    /// Precomputed size in bytes of module `k`'s `.lean` source file on disk, or `u64::MAX` if unavailable.
+    pub(super) fn source_size(&self, k: usize) -> u64 {
+        self.source_sizes.get(k).copied().unwrap_or(u64::MAX)
+    }
+
+    /// Whether every project import of module `k` has already been published and settled in the zygote.
+    pub(super) fn imports_settled(&self, k: usize) -> bool {
+        self.lane.imports[k].iter().all(|&j| self.lane.is_published(j) && self.settled[j])
     }
 
     /// Claim for lane `lane` a ready `.olean` module whose `.olean` file size is at most `max_bytes`.
@@ -4919,6 +4939,72 @@ impl<'a> Zygote<'a> {
         }
     }
 
+    /// Extend a lane's newly claimed source module along a chain of its direct importers whose other imports are
+    /// already settled (or already in the batch), staying within `max_count`, `max_item_bytes`, and `max_total_bytes`
+    /// so short source chains amortize `fork()` / `exit()` / kernel-connect overhead without starving sibling
+    /// importers or bloating lane memory.
+    pub(super) fn extend_source_chain_batch(
+        &mut self,
+        lane: usize,
+        max_count: usize,
+        max_item_bytes: u64,
+        max_total_bytes: u64,
+        skip: impl Fn(usize) -> bool,
+    ) {
+        if max_count <= 1 || self.lane_modules[lane].len() != 1 {
+            return;
+        }
+        let first = self.lane_modules[lane][0];
+        if self.has_olean(first)
+            || skip(first)
+            || crate::elab::lean_meta::precompiled::is_precompiled(&self.layout.names[first])
+        {
+            return;
+        }
+        let first_bytes = self.source_size(first);
+        if first_bytes > max_item_bytes || first_bytes >= max_total_bytes {
+            return;
+        }
+        let mut total_bytes = first_bytes;
+        let mut cur = first;
+        let phase_split = self.defer_workspace_kernel().then_some(self.layout.dep_end);
+        while self.lane_modules[lane].len() < max_count {
+            let cap = max_item_bytes.min(max_total_bytes.saturating_sub(total_bytes));
+            if cap == 0 {
+                break;
+            }
+            let Some(next) = select_source_chain_next(
+                cur,
+                first,
+                &self.lane_modules[lane],
+                &self.lane.importers,
+                &self.lane.imports,
+                &self.lane.selected,
+                &self.lane.local,
+                &self.lane.priority,
+                &self.source_sizes,
+                cap,
+                phase_split,
+                |k| self.lane.is_published(k),
+                |k| self.lane.is_claimed(k),
+                |k| self.settled[k],
+                |k| {
+                    skip(k)
+                        || self.has_olean(k)
+                        || crate::elab::lean_meta::precompiled::is_precompiled(&self.layout.names[k])
+                },
+            ) else {
+                break;
+            };
+            self.lane.claimed[next] = true;
+            if self.stripe.claim_for(next, lane) {
+                total_bytes = total_bytes.saturating_add(self.source_sizes[next]);
+                self.lane_modules[lane].push(next);
+                cur = next;
+            }
+        }
+    }
+
     /// How many selected unpublished unclaimed modules currently have all imports settled and are not skipped.
     pub(super) fn ready_count(&self, skip: impl Fn(usize) -> bool) -> usize {
         (self.layout.deps..self.layout.names.len())
@@ -4937,10 +5023,18 @@ impl<'a> Zygote<'a> {
         // Each checker owns a separate term store. On short source files the batches
         // are small, so budget one store per 32 KiB of input, up to the idle cores.
         // Converting an olean checks whole batches independently of its source size.
-        let threads = if threads > 1 && let &[k] = self.lane_modules[lane].as_slice()
-            && !self.has_olean(k) && let Ok(file) = fs::metadata(&self.layout.files[k])
+        let threads = if threads > 1 && !self.lane_modules[lane].is_empty()
+            && self.lane_modules[lane].iter().all(|&k| !self.has_olean(k))
         {
-            threads.min(file.len().div_ceil(32 << 10).max(1) as usize)
+            let max_bytes = self.lane_modules[lane].iter()
+                .map(|&k| self.source_size(k))
+                .max()
+                .unwrap_or(0);
+            if max_bytes < u64::MAX {
+                threads.min(max_bytes.div_ceil(32 << 10).max(1) as usize)
+            } else {
+                threads
+            }
         } else {
             threads
         };
@@ -5276,6 +5370,47 @@ pub(super) fn available_memory() -> u64 {
 /// it ends for good, which makes the next lane the first).
 fn admits(index: usize, available: u64, gone: &[bool], building: &std::collections::BTreeSet<usize>) -> bool {
     available >= ADMISSION_MARGIN || building.is_empty() && (0..gone.len()).find(|&i| !gone[i]) == Some(index)
+}
+
+/// Select the highest-priority eligible direct importer of `cur` to append to an in-lane source chain batch `batch`.
+/// Every import of the candidate must already be published and settled in the zygote, or already present in `batch`.
+#[allow(clippy::too_many_arguments)]
+fn select_source_chain_next(
+    cur: usize,
+    first: usize,
+    batch: &[usize],
+    importers: &[Vec<usize>],
+    imports: &[Vec<usize>],
+    selected: &[bool],
+    local: &[bool],
+    priority: &[u64],
+    source_sizes: &[u64],
+    cap: u64,
+    phase_split: Option<usize>,
+    is_published: impl Fn(usize) -> bool,
+    is_claimed: impl Fn(usize) -> bool,
+    is_settled: impl Fn(usize) -> bool,
+    skip: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let mut best: Option<usize> = None;
+    for &cand in &importers[cur] {
+        if !selected[cand] || local[cand] || is_published(cand) || is_claimed(cand) || skip(cand) {
+            continue;
+        }
+        if let Some(split) = phase_split && (cand < split) != (first < split) {
+            continue;
+        }
+        if source_sizes.get(cand).copied().unwrap_or(u64::MAX) > cap {
+            continue;
+        }
+        if !imports[cand].iter().all(|&j| (is_published(j) && is_settled(j)) || batch.contains(&j)) {
+            continue;
+        }
+        if best.is_none_or(|b| priority[cand] > priority[b]) {
+            best = Some(cand);
+        }
+    }
+    best
 }
 
 /// One lane's share of a build with others: it claims the ready module with the longest remaining import path, then
@@ -7689,6 +7824,80 @@ mod tests {
         fs::write(child.join("memory.high"), format!("{}\n", 24 * gib)).unwrap();
         assert_eq!(cgroup_limit_in(child.clone(), &root, 64 * gib), 24 * gib);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn select_source_chain_next_respects_priority_imports_caps_and_phase_split() {
+        // DAG:
+        //   0 (settled)
+        //   1 (first, in batch)
+        //   2 imports [1]          (eligible, prio 10, size 4 KiB)
+        //   3 imports [0, 1]       (eligible, prio 50, size 8 KiB)
+        //   4 imports [1, 5]       (ineligible: 5 unsettled, prio 100, size 2 KiB)
+        //   5 (unpublished/unsettled)
+        //   6 imports [1]          (ineligible: size 40 KiB > cap 32 KiB, prio 200)
+        //   7 imports [1, 3]       (workspace module across phase_split=7, prio 300)
+        //   8 imports [1, 3]       (same phase as first when phase_split=None, prio 80)
+        let n = 9;
+        let imports = vec![
+            vec![],
+            vec![],
+            vec![1],
+            vec![0, 1],
+            vec![1, 5],
+            vec![],
+            vec![1],
+            vec![1, 3],
+            vec![1, 3],
+        ];
+        let importers = vec![
+            vec![3],
+            vec![2, 3, 4, 6, 7, 8],
+            vec![],
+            vec![7, 8],
+            vec![],
+            vec![4],
+            vec![],
+            vec![],
+            vec![],
+        ];
+        let selected = vec![true; n];
+        let local = vec![false; n];
+        let priority = vec![1, 2, 10, 50, 100, 1, 200, 300, 80];
+        let sizes = vec![1024, 1024, 4096, 8192, 2048, 1024, 40960, 1024, 1024];
+        let published = |k: usize| k == 0;
+        let settled = |k: usize| k == 0;
+        let claimed = |k: usize| k == 1;
+
+        // From cur=1 with batch=[1], 4 is blocked by unsettled 5, 6 exceeds 32 KiB cap, 7 & 8 need 3 (not in batch yet).
+        // Between 2 (prio 10) and 3 (prio 50), 3 wins.
+        let next = select_source_chain_next(
+            1, 1, &[1], &importers, &imports, &selected, &local, &priority, &sizes, 32 << 10, Some(7),
+            published, claimed, settled, |_| false,
+        );
+        assert_eq!(next, Some(3));
+
+        // Now batch=[1, 3], cur=3: 7 (prio 300) is blocked by phase_split=Some(7) because first=1 < 7 <= 7.
+        // 8 is also >= 7, so both are blocked across the dep/workspace phase boundary!
+        let cross_phase = select_source_chain_next(
+            3, 1, &[1, 3], &importers, &imports, &selected, &local, &priority, &sizes, 32 << 10, Some(7),
+            published, |k| k == 1 || k == 3, settled, |_| false,
+        );
+        assert_eq!(cross_phase, None);
+
+        // Without phase_split, 7 (prio 300) beats 8 (prio 80) because both 1 and 3 are in batch.
+        let same_phase = select_source_chain_next(
+            3, 1, &[1, 3], &importers, &imports, &selected, &local, &priority, &sizes, 32 << 10, None,
+            published, |k| k == 1 || k == 3, settled, |_| false,
+        );
+        assert_eq!(same_phase, Some(7));
+
+        // Skipping 7 falls back to 8.
+        let skipped = select_source_chain_next(
+            3, 1, &[1, 3], &importers, &imports, &selected, &local, &priority, &sizes, 32 << 10, None,
+            published, |k| k == 1 || k == 3, settled, |k| k == 7,
+        );
+        assert_eq!(skipped, Some(8));
     }
 }
 

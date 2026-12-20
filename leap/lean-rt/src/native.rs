@@ -960,7 +960,7 @@ impl<H: Host> Rt<H> {
 
     /// Number of native modules loaded so far in this process, snapshotted at [`Rt::begin_learning`]
     /// so post-fork `dlopen`s never export uninherited descriptor addresses to the parent.
-    pub(crate) fn loaded_modules_count(&self) -> usize {
+    pub fn loaded_modules_count(&self) -> usize {
         self.native.as_ref().map_or(0, |st| st.modules.len())
     }
 

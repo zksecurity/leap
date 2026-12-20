@@ -1190,6 +1190,9 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 const SMALL_OLEAN_BYTES: u64 = 4 << 20;
                 const BATCH_ITEM_CAP: u64 = 1 << 20;
                 const BATCH_TOTAL_CAP: u64 = 3 << 20;
+                const SOURCE_BATCH_MAX_COUNT: usize = 8;
+                const SOURCE_BATCH_ITEM_CAP: u64 = 64 << 10;
+                const SOURCE_BATCH_TOTAL_CAP: u64 = 128 << 10;
                 // While a retired kernel worker still drains lingering sessions after a restage, keep new forks within
                 // `max_source_lanes` (8 on 16c) so two workers never carry 12+12 concurrent sessions simultaneously.
                 if zygote.has_retired_kernel() && running.len() + leaving.len() >= admission.max_source_lanes {
@@ -1245,10 +1248,22 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                             |k| solo_retry_set.contains(&k) || failures.get(&lanes.names[k]).is_some(),
                         );
                     }
+                } else if !is_olean && failures.get(&lanes.names[mod_k]).is_none() && !solo_retry_set.contains(&mod_k) {
+                    zygote.extend_source_chain_batch(
+                        i,
+                        SOURCE_BATCH_MAX_COUNT,
+                        SOURCE_BATCH_ITEM_CAP,
+                        SOURCE_BATCH_TOTAL_CAP,
+                        |k| solo_retry_set.contains(&k) || failures.get(&lanes.names[k]).is_some(),
+                    );
                 }
                 let batch_modules = zygote.modules_of(i).to_vec();
                 let batch_bytes: u64 = batch_modules.iter().map(|&mk| zygote.olean_size(mk)).sum();
-                let ready_after_batch = ready_after.saturating_sub(batch_modules.len().saturating_sub(1));
+                let ready_after_batch = if is_olean {
+                    ready_after.saturating_sub(batch_modules.len().saturating_sub(1))
+                } else {
+                    ready_after
+                };
                 // Keep wide phases at 1 checking thread per session so `kernel-worker` stays lean (~16-24 threads),
                 // and scale up to 4-8 threads only in narrow/tail phases (`demand <= 4`) or on very large `.olean`s.
                 let demand = running.len().saturating_add(1).saturating_add(ready_after_batch);
@@ -1474,6 +1489,17 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                     if !zygote.is_published(k) {
                         rollback_lane_attempt(&lanes.root.join(i.to_string()), out, &lanes.names[k], status_len, trace_len)
                             .expect("rollback partial lane attempt");
+                    }
+                    // When a later module in a source-chain batch faults after an earlier module in the same batch
+                    // published, the zygote may not have installed that earlier module yet: release the claim so the
+                    // main loop settles the prerequisite before replaying `k` in a fresh lane.
+                    if !zygote.imports_settled(k) {
+                        for f in ["active.json", "panic.txt", "committed.pos"] {
+                            remove_if_present(&works[i].join(f)).expect("clear a lane's position");
+                        }
+                        let _ = zygote.unclaim_all(i);
+                        idle.insert(i);
+                        continue;
                     }
                     let cur_len = crate::elab::lean_meta::externs_reached_len();
                     let externs_stale = lane_externs_len[i] != cur_len;
