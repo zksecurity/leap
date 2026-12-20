@@ -15,4 +15,5 @@ public import Model.Native
 public import Model.Module
 public import Model.Restrict
 public import Model.Inductive.NestedRank
+public import Model.Inductive.NestedPrune
 public import Model.ProfileTransport
