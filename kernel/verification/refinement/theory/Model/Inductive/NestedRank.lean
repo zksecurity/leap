@@ -175,7 +175,8 @@ theorem checkedHead_at {rs : List Row} (lay : BlockLayoutPos P.rows b syn rs)
   exact ite_eq_left (And.intro hs (hf t))
 
 /-- The selected peeled head has an installing slot, or the edge has the
-checked strict decrease. No inversion of the family map is involved. -/
+checked strict decrease from the family root. The specialized member
+selects the domain and can belong to a different group from the root. -/
 theorem decrease_or_slot
     {reg ts : Copies} {cat : Catalogue SessionHead Name} (v : Valid cat reg)
     (he : ts.map Leap.SessionTheory.Nested.Entry.erase = syn.registry)
@@ -183,16 +184,16 @@ theorem decrease_or_slot
     {fam : Fin b.types.length ⊕ Fin syn.registry.length → Fin reg.length}
     (hf : ∀ t, targetKey (primNamesFn b) (templateAt he) syn.universes ls ds t =
       some reg[fam t].key)
-    {rank : Fin reg.length → Nat} {source dom : DExpr SessionHead}
+    {rank : Fin reg.length → Nat} {rootRank : Nat} {source dom : DExpr SessionHead}
     (check : ∀ j : Fin reg.length, Model.DExpr.MentionsOutsidePeeledHead
       (checkedHead b reg (targetKey (primNamesFn b) (templateAt he) syn.universes ls ds)
         (syn.exits (Fin.natAdd b.types.length a) (c.cast (bev.dims_aux_ctors a))
           (written bev a c p)) source dom) (.priv j.val) dom →
-      rank j < rank (fam (.inr a)))
+      rank j < rootRank)
     (j : Fin reg.length) (hm : dom.Mentions (fun hd => hd = .priv j.val) (fun _ _ => False)) :
     let cs := (blockSig P b syn bev).auxCtors a c
     let g := written bev a c p
-    rank j < rank (fam (.inr a)) ∨
+    rank j < rootRank ∨
       (Model.DExpr.peeledHead dom = some (.priv j.val) ∧
         ∃ f : Fin cs.nIhs, f.val = ((installingCtor bev a c).recBefore g.val).length ∧
           cs.ihFieldPos f = p ∧ Model.DExpr.peeledHead source = some (sourceHead b (cs.ihTarget f)) ∧
