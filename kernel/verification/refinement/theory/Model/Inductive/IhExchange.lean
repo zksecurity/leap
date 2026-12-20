@@ -160,7 +160,7 @@ theorem reads_unique_defeq_subst_at
       ((E₀.snoc (.inductive I))[Γ] ⊢[K] e₁.subst σ₁ : T) →
       ((E₀.snoc (.inductive I))[Γ] ⊢[K] e₂.subst σ₂ : T₂) →
       (E₀.snoc (.inductive I))[Γ] ⊢[K] e₁.subst σ₁ ≡ e₂.subst σ₂ : T := by
-  have hQ := stage_quotRegular (ζ₀ := ζ₀) (ι := ι) hK
+  have hQ : K.QuotRegular := stage_quotRegular (ζ₀ := ζ₀) (ι := ι) hK
   intro t
   induction t with
   | bound i =>

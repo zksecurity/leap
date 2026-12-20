@@ -28,7 +28,7 @@ include hK
 theorem stage_allow_there {sig : Sig} (η₀ : Head ζ₀ sig) (k : HeadRuleKind) : K.allow (.there η₀) k := by
   rcases hK with rfl | rfl | rfl <;> trivial
 
-theorem stage_allow_quot (η : Head (ζ₀.snoc (.inductive ι)) .quot) (k : HeadRuleKind) : K.allow η k := by
+theorem stage_allow_quot {qr : QuotRule} (η : Head (ζ₀.snoc (.inductive ι)) (.quot qr)) (k : HeadRuleKind) : K.allow η k := by
   cases η with
   | there η₀ => exact stage_allow_there hK η₀ k
 
@@ -78,7 +78,7 @@ theorem subst_congr_or_eq_at {m n : Nat} {Γ : Ctx (ζ₀.snoc (.inductive ι)) 
     (hσ : ∀ v : Var m, σ₁ v = σ₂ v ∨ ∃ T : Expr (ζ₀.snoc (.inductive ι)) ℓ n, E₁[Γ] ⊢[K] σ₁ v ≡ σ₂ v : T)
     (ht : E₁[Γ] ⊢[K] e.subst σ₁ : A) :
     E₁[Γ] ⊢[K] e.subst σ₁ ≡ e.subst σ₂ : A := by
-  have hQ := stage_quotRegular hK
+  have hQ : K.QuotRegular := stage_quotRegular hK
   induction e generalizing n Γ A with
   | var v =>
     rcases hσ v with heq | ⟨T, h⟩

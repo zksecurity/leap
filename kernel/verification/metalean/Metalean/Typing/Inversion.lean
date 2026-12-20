@@ -15,7 +15,7 @@ namespace Metalean.DefeqR
 
 variable {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ} {ℓ n : Nat} {Γ : Ctx ζ ℓ 0 n}
   {e t t₁ α r β f a α₂ r₂ β₂ f₂ h₂ a₂ : Expr ζ ℓ n}
-  {e' t' : Expr ζ ℓ (n + 1)} {η : Head ζ .quot} {l l₁ l₂ u : Level ℓ}
+  {e' t' : Expr ζ ℓ (n + 1)} {qr : QuotRule} {η : Head ζ (.quot qr)} {l l₁ l₂ u : Level ℓ}
 
 local macro "rigid " h:Lean.Parser.Tactic.elimTarget : tactic => `(tactic|
   rcases $h with hside | hside <;>
@@ -306,11 +306,11 @@ end Inductive
 
 theorem quot_inv :
     E[Γ] ⊢[K] .quot η l α r : t →
-    E[Γ] ⊢[K] t ≡ .sort l typ := by
+    E[Γ] ⊢[K] t ≡ .sort (qr.level l) typ := by
   suffices hgen : ∀ {n : Nat} {Γ : Ctx ζ ℓ 0 n} {e₁ e₂ t α r : Expr ζ ℓ n},
       e₁ = .quot η l α r ∨ e₂ = .quot η l α r →
       E[Γ] ⊢[K] e₁ ≡ e₂ : t →
-      E[Γ] ⊢[K] t ≡ .sort l typ from
+      E[Γ] ⊢[K] t ≡ .sort (qr.level l) typ from
     hgen (Or.inl rfl)
   intro n Γ e₁ e₂ t α r he h
   induction h with
@@ -622,7 +622,7 @@ theorem lam_inv :
 
 section QuotTyped
 
-variable {t : Expr ζ ℓ n} {η : Head ζ .quot} {l l₁ l₂ : Level ℓ} {α r β f h a : Expr ζ ℓ n}
+variable {t : Expr ζ ℓ n} {qr : QuotRule} {η : Head ζ (.quot qr)} {l l₁ l₂ : Level ℓ} {α r β f h a : Expr ζ ℓ n}
 
 theorem quotMk_typed (hQ : K.QuotAll := by exact HeadRuleSet.all_quotAll) :
     E[Γ] ⊢[K] .quotMk η l α r a : t →
@@ -675,7 +675,7 @@ namespace Metalean.Defeq
 
 variable {ζ : Sigs} {E : Env ζ} {ℓ n : Nat} {Γ : Ctx ζ ℓ 0 n}
   {e t t₁ α r β f a α₂ r₂ β₂ f₂ h₂ a₂ : Expr ζ ℓ n}
-  {e' t' : Expr ζ ℓ (n + 1)} {η : Head ζ .quot} {l l₁ l₂ u : Level ℓ}
+  {e' t' : Expr ζ ℓ (n + 1)} {qr : QuotRule} {η : Head ζ (.quot qr)} {l l₁ l₂ u : Level ℓ}
 
 theorem var_inv {v : Var n} :
     E[Γ] ⊢ .var v : t →
@@ -784,7 +784,7 @@ end Inductive
 
 theorem quot_inv :
     E[Γ] ⊢ .quot η l α r : t →
-    E[Γ] ⊢ t ≡ .sort l typ :=
+    E[Γ] ⊢ t ≡ .sort (qr.level l) typ :=
   fun h => DefeqR.quot_inv h
 
 theorem quotInd_prem :
@@ -869,7 +869,7 @@ theorem lam_inv :
 
 section QuotTyped
 
-variable {t : Expr ζ ℓ n} {η : Head ζ .quot} {l l₁ l₂ : Level ℓ} {α r β f h a : Expr ζ ℓ n}
+variable {t : Expr ζ ℓ n} {qr : QuotRule} {η : Head ζ (.quot qr)} {l l₁ l₂ : Level ℓ} {α r β f h a : Expr ζ ℓ n}
 
 theorem quotMk_typed :
     E[Γ] ⊢ .quotMk η l α r a : t →

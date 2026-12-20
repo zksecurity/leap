@@ -56,14 +56,14 @@ def noRec {ζ₀ : Sigs} {ι : IndSig} : HeadRuleSet (ζ₀.snoc (.inductive ι)
 
 /-- A head-rule set is quotient-regular if `quotMkDF` implies `quotDF` at every quotient head. -/
 def QuotRegular {ζ : Sigs} (K : HeadRuleSet ζ) : Prop :=
-  ∀ (η : Head ζ .quot), K.allow η .quotMkDF → K.allow η .quotDF
+  ∀ {qr : QuotRule} (η : Head ζ (.quot qr)), K.allow η .quotMkDF → K.allow η .quotDF
 
 theorem all_quotRegular {ζ : Sigs} : (all (ζ := ζ)).QuotRegular :=
   fun _ _ => trivial
 
 theorem noRec_quotRegular {ζ₀ : Sigs} {ι : IndSig} :
     (noRec (ζ₀ := ζ₀) (ι := ι)).QuotRegular := by
-  intro η _
+  intro _ η _
   cases η with
   | there _ => trivial
 
@@ -286,13 +286,13 @@ inductive DefeqR (E : Env ζ) (K : HeadRuleSet ζ) {ℓ : Nat} :
       (E.get η).block.auxIotaRhs η ls u ps ms mins a c fds recFds :
         E.auxIotaType η ls ps ms a c fds recFds
 
-  | quotDF {n} {Γ : Ctx ζ ℓ 0 n} {η : Head ζ .quot} {l α₁ α₂ r₁ r₂} :
+  | quotDF {n} {Γ : Ctx ζ ℓ 0 n} {qr : QuotRule} {η : Head ζ (.quot qr)} {l α₁ α₂ r₁ r₂} :
     E[Γ] ⊢[K] α₁ ≡ α₂ : .sort l →
     E[Γ] ⊢[K] r₁ ≡ r₂ : Quot.relType α₁ →
     (hK : K.allow η .quotDF := by trivial) →
-    E[Γ] ⊢[K] .quot η l α₁ r₁ ≡ .quot η l α₂ r₂ : .sort l
+    E[Γ] ⊢[K] .quot η l α₁ r₁ ≡ .quot η l α₂ r₂ : .sort (qr.level l)
 
-  | quotMkDF {n} {Γ : Ctx ζ ℓ 0 n} {η : Head ζ .quot}
+  | quotMkDF {n} {Γ : Ctx ζ ℓ 0 n} {qr : QuotRule} {η : Head ζ (.quot qr)}
       {l α₁ α₂ r₁ r₂ a₁ a₂} :
     E[Γ] ⊢[K] α₁ ≡ α₂ : .sort l →
     E[Γ] ⊢[K] r₁ ≡ r₂ : Quot.relType α₁ →
@@ -300,7 +300,7 @@ inductive DefeqR (E : Env ζ) (K : HeadRuleSet ζ) {ℓ : Nat} :
     (hK : K.allow η .quotMkDF := by trivial) →
     E[Γ] ⊢[K] .quotMk η l α₁ r₁ a₁ ≡ .quotMk η l α₂ r₂ a₂ : .quot η l α₁ r₁
 
-  | quotLiftDF {n} {Γ : Ctx ζ ℓ 0 n} {η : Head ζ .quot}
+  | quotLiftDF {n} {Γ : Ctx ζ ℓ 0 n} {qr : QuotRule} {η : Head ζ (.quot qr)}
       {l₁ l₂ α₁ α₂ r₁ r₂ β₁ β₂ f₁ f₂ h₁ h₂ a₁ a₂} :
     E[Γ] ⊢[K] α₁ ≡ α₂ : .sort l₁ →
     E[Γ] ⊢[K] r₁ ≡ r₂ : Quot.relType α₁ →
@@ -312,7 +312,7 @@ inductive DefeqR (E : Env ζ) (K : HeadRuleSet ζ) {ℓ : Nat} :
     E[Γ] ⊢[K] .quotLift η l₁ l₂ α₁ r₁ β₁ f₁ h₁ a₁ ≡
       .quotLift η l₁ l₂ α₂ r₂ β₂ f₂ h₂ a₂ : β₁
 
-  | quotIndDF {n} {Γ : Ctx ζ ℓ 0 n} {η : Head ζ .quot}
+  | quotIndDF {n} {Γ : Ctx ζ ℓ 0 n} {qr : QuotRule} {η : Head ζ (.quot qr)}
       {l α₁ α₂ r₁ r₂ β₁ β₂ f₁ f₂ a₁ a₂} :
     E[Γ] ⊢[K] α₁ ≡ α₂ : .sort l →
     E[Γ] ⊢[K] r₁ ≡ r₂ : Quot.relType α₁ →
@@ -323,7 +323,7 @@ inductive DefeqR (E : Env ζ) (K : HeadRuleSet ζ) {ℓ : Nat} :
     (hK : K.allow η .quotIndDF := by trivial) →
     E[Γ] ⊢[K] .quotInd η l α₁ r₁ β₁ f₁ a₁ ≡ .quotInd η l α₂ r₂ β₂ f₂ a₂ : .app β₁ a₁
 
-  | quotIota {n} {Γ : Ctx ζ ℓ 0 n} {η : Head ζ .quot}
+  | quotIota {n} {Γ : Ctx ζ ℓ 0 n} {qr : QuotRule} {η : Head ζ (.quot qr)}
       {l₁ l₂ α r β f h a} :
     E[Γ] ⊢[K] α : .sort l₁ →
     E[Γ] ⊢[K] r : Quot.relType α →
@@ -615,16 +615,16 @@ theorem auxIota {ι} {η : Head ζ (.inductive ι)} {a : Fin ι.nnested} {c : Fi
       (E.get η).block.auxIotaRhs η ls u ps ms mins a c fds recFds :
         E.auxIotaType η ls ps ms a c fds recFds :=
   DefeqR.auxIota hal hps hms hmins hf hr ht hl hra trivial
-theorem quotDF {η : Head ζ .quot} {l α₁ α₂ r₁ r₂}
+theorem quotDF {qr : QuotRule} {η : Head ζ (.quot qr)} {l α₁ α₂ r₁ r₂}
     (hα : E[Γ] ⊢ α₁ ≡ α₂ : .sort l) (hr : E[Γ] ⊢ r₁ ≡ r₂ : Quot.relType α₁) :
-    E[Γ] ⊢ .quot η l α₁ r₁ ≡ .quot η l α₂ r₂ : .sort l :=
+    E[Γ] ⊢ .quot η l α₁ r₁ ≡ .quot η l α₂ r₂ : .sort (qr.level l) :=
   DefeqR.quotDF hα hr trivial
-theorem quotMkDF {η : Head ζ .quot} {l α₁ α₂ r₁ r₂ a₁ a₂}
+theorem quotMkDF {qr : QuotRule} {η : Head ζ (.quot qr)} {l α₁ α₂ r₁ r₂ a₁ a₂}
     (hα : E[Γ] ⊢ α₁ ≡ α₂ : .sort l) (hr : E[Γ] ⊢ r₁ ≡ r₂ : Quot.relType α₁)
     (ha : E[Γ] ⊢ a₁ ≡ a₂ : α₁) :
     E[Γ] ⊢ .quotMk η l α₁ r₁ a₁ ≡ .quotMk η l α₂ r₂ a₂ : .quot η l α₁ r₁ :=
   DefeqR.quotMkDF hα hr ha trivial
-theorem quotLiftDF {η : Head ζ .quot} {l₁ l₂ α₁ α₂ r₁ r₂ β₁ β₂ f₁ f₂ h₁ h₂ a₁ a₂}
+theorem quotLiftDF {qr : QuotRule} {η : Head ζ (.quot qr)} {l₁ l₂ α₁ α₂ r₁ r₂ β₁ β₂ f₁ f₂ h₁ h₂ a₁ a₂}
     (hα : E[Γ] ⊢ α₁ ≡ α₂ : .sort l₁) (hr : E[Γ] ⊢ r₁ ≡ r₂ : Quot.relType α₁)
     (hβ : E[Γ] ⊢ β₁ ≡ β₂ : .sort l₂) (hf : E[Γ] ⊢ f₁ ≡ f₂ : .forallE α₁ β₁.wk)
     (hh : E[Γ] ⊢ h₁ ≡ h₂ : Quot.compatType (E.get η).eqHead l₂ α₁ r₁ β₁ f₁)
@@ -632,7 +632,7 @@ theorem quotLiftDF {η : Head ζ .quot} {l₁ l₂ α₁ α₂ r₁ r₂ β₁ �
     E[Γ] ⊢ .quotLift η l₁ l₂ α₁ r₁ β₁ f₁ h₁ a₁ ≡
       .quotLift η l₁ l₂ α₂ r₂ β₂ f₂ h₂ a₂ : β₁ :=
   DefeqR.quotLiftDF hα hr hβ hf hh ha trivial
-theorem quotIndDF {η : Head ζ .quot} {l α₁ α₂ r₁ r₂ β₁ β₂ f₁ f₂ a₁ a₂}
+theorem quotIndDF {qr : QuotRule} {η : Head ζ (.quot qr)} {l α₁ α₂ r₁ r₂ β₁ β₂ f₁ f₂ a₁ a₂}
     (hα : E[Γ] ⊢ α₁ ≡ α₂ : .sort l) (hr : E[Γ] ⊢ r₁ ≡ r₂ : Quot.relType α₁)
     (hβ : E[Γ] ⊢ β₁ ≡ β₂ : Quot.motiveType η l α₁ r₁)
     (hf : E[Γ] ⊢ f₁ ≡ f₂ : Quot.minorType η l α₁ r₁ β₁)
@@ -640,7 +640,7 @@ theorem quotIndDF {η : Head ζ .quot} {l α₁ α₂ r₁ r₂ β₁ β₂ f₁
     (hres : E[Γ] ⊢ .app β₁ a₁ ≡ .app β₂ a₂ : .prop) :
     E[Γ] ⊢ .quotInd η l α₁ r₁ β₁ f₁ a₁ ≡ .quotInd η l α₂ r₂ β₂ f₂ a₂ : .app β₁ a₁ :=
   DefeqR.quotIndDF hα hr hβ hf ha hres trivial
-theorem quotIota {η : Head ζ .quot} {l₁ l₂ α r β f h a}
+theorem quotIota {qr : QuotRule} {η : Head ζ (.quot qr)} {l₁ l₂ α r β f h a}
     (hα : E[Γ] ⊢ α : .sort l₁) (hr : E[Γ] ⊢ r : Quot.relType α)
     (hβ : E[Γ] ⊢ β : .sort l₂) (hf : E[Γ] ⊢ f : .forallE α β.wk)
     (hh : E[Γ] ⊢ h : Quot.compatType (E.get η).eqHead l₂ α r β f)
@@ -846,7 +846,7 @@ namespace HeadRuleSet
 
 /-- A head-rule set allows every rule at every quotient head. -/
 def QuotAll {ζ : Sigs} (K : HeadRuleSet ζ) : Prop :=
-  ∀ (η : Head ζ .quot) (k : HeadRuleKind), K.allow η k
+  ∀ {qr : QuotRule} (η : Head ζ (.quot qr)) (k : HeadRuleKind), K.allow η k
 
 theorem all_quotAll {ζ : Sigs} : (all (ζ := ζ)).QuotAll :=
   fun _ _ => trivial

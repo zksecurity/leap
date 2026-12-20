@@ -35,12 +35,12 @@ section QuotTypeSig
 
 variable {ζ : Sigs} {ℓ : Nat}
 
-/-- The calculus type of `Quot`, `Π α : Sort u, (α → α → Prop) → Sort u`. -/
-abbrev quotTypeA (pu : Level ℓ) : Expr ζ ℓ 0 :=
-  .forallE (.sort pu) (.forallE (Quot.relType (.var ⟨0, by omega⟩)) (.sort pu))
+/-- The calculus type of `Quot`, `Π α : Sort u, (α → α → Prop) → Sort (qr.level u)`. -/
+abbrev quotTypeA (qr : QuotRule) (pu : Level ℓ) : Expr ζ ℓ 0 :=
+  .forallE (.sort pu) (.forallE (Quot.relType (.var ⟨0, by omega⟩)) (.sort (qr.level pu)))
 
-theorem quotTypeA_typed {E : Env ζ} (pu : Level ℓ) :
-    E[.nil] ⊢ quotTypeA (ζ := ζ) pu : .sort (.imax (.succ pu) (.imax (.imax pu (.imax pu .one)) (.succ pu))) := by
+theorem quotTypeA_typed {E : Env ζ} (qr : QuotRule) (pu : Level ℓ) :
+    E[.nil] ⊢ quotTypeA (ζ := ζ) qr pu : .sort (.imax (.succ pu) (.imax (.imax pu (.imax pu .one)) (.succ (qr.level pu)))) := by
   have h0 : E[(#t[.sort pu] : Ctx ζ ℓ 0 1)] ⊢ ok :=
     (Tele.Forall.nil : E[.nil] ⊢ ok).snoc ⟨_, .sortDF⟩
   have hvar0 : E[(#t[.sort pu] : Ctx ζ ℓ 0 1)] ⊢ .var ⟨0, by omega⟩ : .sort pu :=
@@ -56,13 +56,13 @@ section QuotMember
 variable {ζ : Sigs} {ℓ : Nat}
 
 /-- The head specification of `Quot` at level `pu`. -/
-abbrev quotTySpec (η : Head ζ .quot) (pu : Level ℓ) : HeadSpec ζ ℓ where
+abbrev quotTySpec {qr : QuotRule} (η : Head ζ (.quot qr)) (pu : Level ℓ) : HeadSpec ζ ℓ where
   arity := 2
   tele := #t[.sort pu, Quot.relType (.var ⟨0, by omega⟩)]
   body := .quot η pu (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩)
-  ret := .sort pu
+  ret := .sort (qr.level pu)
 
-theorem quotHeadSpec_type (E : Env ζ) (η : Head ζ .quot) (pu : Level ℓ) :
+theorem quotHeadSpec_type (E : Env ζ) {qr : QuotRule} (η : Head ζ (.quot qr)) (pu : Level ℓ) :
     quotHeadSpec E η .type ([pu]) = some (quotTySpec η pu) := rfl
 
 theorem apps_two {n : Nat} (f : Expr ζ ℓ n) (xs : Fin 2 → Expr ζ ℓ n) :
@@ -70,7 +70,7 @@ theorem apps_two {n : Nat} (f : Expr ζ ℓ n) (xs : Fin 2 → Expr ζ ℓ n) :
   rw [Expr.apps_last, Expr.apps_last, Expr.apps_zero]; rfl
 
 /-- The calculus reading of `Quot.mk`'s canonical signature. -/
-abbrev quotMkA (η : Head ζ .quot) (pu : Level ℓ) : Expr ζ ℓ 0 :=
+abbrev quotMkA {qr : QuotRule} (η : Head ζ (.quot qr)) (pu : Level ℓ) : Expr ζ ℓ 0 :=
   .forallE (.sort pu) (.forallE (Quot.relType (.var ⟨0, by omega⟩)) (.forallE (.var ⟨0, by omega⟩)
     (.app (.app (quotTySpec η pu).term.wkClosed (.var ⟨0, by omega⟩)) (.var ⟨1, by omega⟩))))
 
@@ -87,7 +87,7 @@ theorem ctx_alpha_rel_ok {E : Env ζ} (pu : Level ℓ) :
   (ctx_alpha_ok pu).snoc ⟨_, Quot.relType_congr (var0_alpha pu)⟩
 
 /-- Q4 for `Quot.mk`. -/
-theorem quotMk_converts {E : Env ζ} (hE : EnvWF E) (η : Head ζ .quot) (pu : Level ℓ) :
+theorem quotMk_converts {E : Env ζ} (hE : EnvWF E) {qr : QuotRule} (η : Head ζ (.quot qr)) (pu : Level ℓ) :
     ∃ Hs, quotHeadSpec E η .mk ([pu]) = some Hs ∧ E[.nil] ⊢ quotMkA η pu ≡ Hs.type typ := by
   refine ⟨_, rfl, ?_⟩
   let Γ2 : Ctx ζ ℓ 0 2 := #t[.sort pu, Quot.relType (.var ⟨0, by omega⟩)]
@@ -103,7 +103,7 @@ theorem quotMk_converts {E : Env ζ} (hE : EnvWF E) (η : Head ζ .quot) (pu : L
   rw [apps_two] at hQ
   have hQ' : E[Γ2.snoc (.var ⟨0, by omega⟩)] ⊢
       .app (.app (quotTySpec η pu).term.wkClosed (.var ⟨0, by omega⟩)) (.var ⟨1, by omega⟩) ≡
-      .quot η pu (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) : .sort pu := by
+      .quot η pu (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) : .sort (qr.level pu) := by
     simpa [Subst.wk] using hQ
   have hrel : E[(#t[.sort pu] : Ctx ζ ℓ 0 1)] ⊢ Quot.relType (.var ⟨0, by omega⟩) :
       .sort (.imax pu (.imax pu .one)) := Quot.relType_congr (var0_alpha pu)
@@ -127,13 +127,13 @@ theorem pi_conv {E : Env ζ} {n : Nat} {Γ : Ctx ζ ℓ 0 n} {A₁ A₂ : Expr �
   exact (TypeEq.forallE_cod hA hB).trans (TypeEq.forallE_dom hD hv)
 
 /-- The head specification of `Quot.mk` at level `pu`. -/
-abbrev quotMkSpec (η : Head ζ .quot) (pu : Level ℓ) : HeadSpec ζ ℓ where
+abbrev quotMkSpec {qr : QuotRule} (η : Head ζ (.quot qr)) (pu : Level ℓ) : HeadSpec ζ ℓ where
   arity := 3
   tele := #t[.sort pu, Quot.relType (.var ⟨0, by omega⟩), .var ⟨0, by omega⟩]
   body := .quotMk η pu (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) (.var ⟨2, by omega⟩)
   ret := .quot η pu (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩)
 
-theorem quotHeadSpec_mk (E : Env ζ) (η : Head ζ .quot) (pu : Level ℓ) :
+theorem quotHeadSpec_mk (E : Env ζ) {qr : QuotRule} (η : Head ζ (.quot qr)) (pu : Level ℓ) :
     quotHeadSpec E η .mk ([pu]) = some (quotMkSpec η pu) := rfl
 
 theorem apps_three {n : Nat} (f : Expr ζ ℓ n) (xs : Fin 3 → Expr ζ ℓ n) :
@@ -141,11 +141,11 @@ theorem apps_three {n : Nat} (f : Expr ζ ℓ n) (xs : Fin 3 → Expr ζ ℓ n) 
   rw [Expr.apps_last, Expr.apps_last, Expr.apps_last, Expr.apps_zero]; rfl
 
 /-- `Q° · var 0 · var 1` at depth `n ≥ 2`. -/
-abbrev qApp (η : Head ζ .quot) (pu : Level ℓ) (n : Nat) (h : 2 ≤ n) : Expr ζ ℓ n :=
+abbrev qApp {qr : QuotRule} (η : Head ζ (.quot qr)) (pu : Level ℓ) (n : Nat) (h : 2 ≤ n) : Expr ζ ℓ n :=
   .app (.app (quotTySpec η pu).term.wkClosed (.var ⟨0, by omega⟩)) (.var ⟨1, by omega⟩)
 
 /-- The calculus reading of `Quot.ind`'s canonical signature. -/
-abbrev quotIndA (η : Head ζ .quot) (pu : Level ℓ) : Expr ζ ℓ 0 :=
+abbrev quotIndA {qr : QuotRule} (η : Head ζ (.quot qr)) (pu : Level ℓ) : Expr ζ ℓ 0 :=
   .forallE (.sort pu) (.forallE (Quot.relType (.var ⟨0, by omega⟩))
     (.forallE (.forallE (qApp η pu 2 (by omega)) (.sort .zero))
       (.forallE (.forallE (.var ⟨0, by omega⟩) (.app (.var ⟨2, by omega⟩)
@@ -155,10 +155,10 @@ abbrev quotIndA (η : Head ζ .quot) (pu : Level ℓ) : Expr ζ ℓ 0 :=
 
 /-- In any context whose first two entries are `Sort u` and `α → α → Prop`, `Q° · var 0 · var 1`
 converts to `Quot α r`. -/
-theorem qApp_conv {E : Env ζ} (hE : EnvWF E) (η : Head ζ .quot) (pu : Level ℓ) {n : Nat}
+theorem qApp_conv {E : Env ζ} (hE : EnvWF E) {qr : QuotRule} (η : Head ζ (.quot qr)) (pu : Level ℓ) {n : Nat}
     {Γ : Ctx ζ ℓ 0 n} (h : 2 ≤ n) (hΓ : E[Γ] ⊢ ok)
     (hxs : E[Γ] ⊢ (fun v : Fin 2 => (.var ⟨v.val, by omega⟩ : Expr ζ ℓ n)) ⊣ (quotTySpec η pu).tele) :
-    E[Γ] ⊢ qApp η pu n h ≡ .quot η pu (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) : .sort pu := by
+    E[Γ] ⊢ qApp η pu n h ≡ .quot η pu (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) : .sort (qr.level pu) := by
   obtain ⟨hTele, hBody⟩ := quotHeadSpec_wf hE (quotHeadSpec_type E η pu)
   have hQ := saturate hE hΓ (quotTySpec η pu) hTele hBody hxs
   rw [apps_two] at hQ
@@ -172,7 +172,7 @@ variable {ζ : Sigs} {ℓ : Nat}
 
 /-- The parameter variables `α, r` of a context starting `Sort u, α → α → Prop` are well-typed
 arguments for `Quot`'s telescope. -/
-theorem tyArgs_typed {E : Env ζ} (η : Head ζ .quot) (pu : Level ℓ) {n : Nat} {Γ : Ctx ζ ℓ 0 n}
+theorem tyArgs_typed {E : Env ζ} {qr : QuotRule} (η : Head ζ (.quot qr)) (pu : Level ℓ) {n : Nat} {Γ : Ctx ζ ℓ 0 n}
     (h : 2 ≤ n) (hΓ : E[Γ] ⊢ ok) (h0 : Γ.get ⟨0, by omega⟩ = .sort pu)
     (h1 : Γ.get ⟨1, by omega⟩ = Quot.relType (.var ⟨0, by omega⟩)) :
     E[Γ] ⊢ (fun v : Fin 2 => (.var ⟨v.val, by omega⟩ : Expr ζ ℓ n)) ⊣ (quotTySpec η pu).tele := by
@@ -197,7 +197,7 @@ variable {ζ : Sigs} {ℓ : Nat}
 
 /-- `α, r, a` of a context whose entry `k` has type `α` are well-typed arguments for
 `Quot.mk`'s telescope. -/
-theorem mkArgs_typed {E : Env ζ} (η : Head ζ .quot) (pu : Level ℓ) {n : Nat} {Γ : Ctx ζ ℓ 0 n}
+theorem mkArgs_typed {E : Env ζ} {qr : QuotRule} (η : Head ζ (.quot qr)) (pu : Level ℓ) {n : Nat} {Γ : Ctx ζ ℓ 0 n}
     (k : Fin n) (h : 2 ≤ n) (hΓ : E[Γ] ⊢ ok) (h0 : Γ.get ⟨0, by omega⟩ = .sort pu)
     (h1 : Γ.get ⟨1, by omega⟩ = Quot.relType (.var ⟨0, by omega⟩))
     (hk : Γ.get k = .var ⟨0, by omega⟩) :
@@ -224,7 +224,7 @@ section QuotIndConv3
 
 variable {ζ : Sigs} {ℓ : Nat}
 
-theorem quotHeadSpec_ind (E : Env ζ) (η : Head ζ .quot) (pu : Level ℓ) :
+theorem quotHeadSpec_ind (E : Env ζ) {qr : QuotRule} (η : Head ζ (.quot qr)) (pu : Level ℓ) :
     ∃ Hs, quotHeadSpec E η .ind ([pu]) = some Hs ∧ Hs.type =
       .forallE (.sort pu) (.forallE (Quot.relType (.var ⟨0, by omega⟩))
         (.forallE (Quot.motiveType η pu (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩))
@@ -234,7 +234,7 @@ theorem quotHeadSpec_ind (E : Env ζ) (η : Head ζ .quot) (pu : Level ℓ) :
   ⟨_, rfl, rfl⟩
 
 /-- Q4 for `Quot.ind`. -/
-theorem quotInd_converts {E : Env ζ} (hE : EnvWF E) (η : Head ζ .quot) (pu : Level ℓ) :
+theorem quotInd_converts {E : Env ζ} (hE : EnvWF E) {qr : QuotRule} (η : Head ζ (.quot qr)) (pu : Level ℓ) :
     ∃ Hs, quotHeadSpec E η .ind ([pu]) = some Hs ∧ E[.nil] ⊢ quotIndA η pu ≡ Hs.type typ := by
   obtain ⟨Hs, hHs, hty⟩ := quotHeadSpec_ind E η pu
   refine ⟨Hs, hHs, ?_⟩
@@ -247,7 +247,7 @@ theorem quotInd_converts {E : Env ζ} (hE : EnvWF E) (η : Head ζ .quot) (pu : 
       (.var ⟨3, by omega⟩)))
   have hΓ2 : E[Γ2] ⊢ ok := ctx_alpha_rel_ok pu
   have hq2 := qApp_conv hE η pu (le_refl 2) hΓ2 (tyArgs_typed η pu (le_refl 2) hΓ2 rfl rfl)
-  have hT3 : E[Γ2] ⊢ T3 : .sort (.imax pu (.succ .zero)) :=
+  have hT3 : E[Γ2] ⊢ T3 : .sort (.imax (qr.level pu) (.succ .zero)) :=
     .forallEDF hq2.left .sortDF .sortDF
   have hΓ3 : E[Γ2.snoc T3] ⊢ ok := hΓ2.snoc ⟨_, hT3⟩
   have hv03 : E[Γ2.snoc T3] ⊢ (.var ⟨0, by omega⟩ : Expr ζ ℓ 3) : .sort pu := by
@@ -299,7 +299,7 @@ theorem quotInd_converts {E : Env ζ} (hE : EnvWF E) (η : Head ζ .quot) (pu : 
     have h := hΓ5.var ⟨2, by omega⟩; rw [hg52] at h; exact h
   have ha5 : E[Γ5] ⊢ (.var ⟨4, by omega⟩ : Expr ζ ℓ 5) : qApp η pu 5 (by omega) :=
     hΓ5.var ⟨4, by omega⟩
-  have hq5 : E[Γ5] ⊢ qApp η pu 5 (by omega) : .sort pu := by
+  have hq5 : E[Γ5] ⊢ qApp η pu 5 (by omega) : .sort (qr.level pu) := by
     have hg50 : Γ5.get ⟨0, by omega⟩ = .sort pu := rfl
     have hg51 : Γ5.get ⟨1, by omega⟩ = Quot.relType (.var ⟨0, by omega⟩) := by
       simp [Γ5, Γ4, Γ2, Ctx.get, Expr.wk, Quot.relType]
@@ -326,7 +326,7 @@ abbrev eqHeadT (E : Env ζ) (ηEq : Head ζ (.inductive Eq.sig)) : Expr ζ 2 0 :
     (fun i : Fin 1 => ([Level.param ⟨1, by omega⟩] : List (Level 2))[i.val]'(by simp))).term
 
 /-- The calculus reading of `Quot.lift`'s canonical signature. -/
-abbrev quotLiftA (E : Env ζ) (η : Head ζ .quot) (ηEq : Head ζ (.inductive Eq.sig)) : Expr ζ 2 0 :=
+abbrev quotLiftA (E : Env ζ) {qr : QuotRule} (η : Head ζ (.quot qr)) (ηEq : Head ζ (.inductive Eq.sig)) : Expr ζ 2 0 :=
   .forallE (.sort (.param ⟨0, by omega⟩)) (.forallE (Quot.relType (.var ⟨0, by omega⟩))
     (.forallE (.sort (.param ⟨1, by omega⟩)) (.forallE (.forallE (.var ⟨0, by omega⟩) (.var ⟨2, by omega⟩))
       (.forallE (.forallE (.var ⟨0, by omega⟩) (.forallE (.var ⟨0, by omega⟩)
@@ -343,7 +343,7 @@ section QuotLiftConv
 variable {ζ : Sigs}
 
 /-- The head specification of `Quot.lift` at levels `pu, pv`. -/
-theorem quotHeadSpec_lift (E : Env ζ) (η : Head ζ .quot) (pu pv : Level 2) :
+theorem quotHeadSpec_lift (E : Env ζ) {qr : QuotRule} (η : Head ζ (.quot qr)) (pu pv : Level 2) :
     ∃ Hs, quotHeadSpec E η .lift ([pu, pv]) = some Hs ∧ Hs.type =
       .forallE (.sort pu) (.forallE (Quot.relType (.var ⟨0, by omega⟩))
         (.forallE (.sort pv) (.forallE (.forallE (.var ⟨0, by omega⟩) (.var ⟨2, by omega⟩))
@@ -471,7 +471,7 @@ private theorem quotLift_compat_conv {E : Env ζ} (hE : EnvWF E)
       (pi_conv hrab (IsType.typeEq ⟨_, hrab⟩) (TypeEq.ofDefEq hEq7)))
 
 /-- Q4 for `Quot.lift`. -/
-theorem quotLift_converts {E : Env ζ} (hE : EnvWF E) (η : Head ζ .quot)
+theorem quotLift_converts {E : Env ζ} (hE : EnvWF E) {qr : QuotRule} (η : Head ζ (.quot qr))
     (ηEq : Head ζ (.inductive Eq.sig)) (hblk : (E.get ηEq).block = Eq.block)
     (heq : (E.get η).eqHead = ηEq) :
     ∃ Hs, quotHeadSpec E η .lift ([.param ⟨0, by omega⟩, .param ⟨1, by omega⟩]) = some Hs ∧

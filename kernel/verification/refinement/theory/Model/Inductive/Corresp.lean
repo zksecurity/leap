@@ -965,8 +965,8 @@ theorem blockOf_bound (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : Block
       obtain ⟨n, hn⟩ := hb₀
       exact ⟨n, by simpa [RoleCoord.map, Env.Prefix.sigs, Head.map] using hext.coord_mono n (.const kind nl η₀) hn⟩
     | quot =>
-      obtain ⟨n, hn⟩ := hb₀
-      exact ⟨n, by simpa [RoleCoord.map, Env.Prefix.sigs, Head.map] using hext.coord_mono n (.quotTy η₀) hn⟩
+      obtain ⟨hrule, n, hn⟩ := hb₀
+      exact ⟨hrule, n, by simpa [RoleCoord.map, Env.Prefix.sigs, Head.map] using hext.coord_mono n (.quotTy η₀) hn⟩
     | «inductive» ι' =>
       have hpos : (Head.there η₀ : Head (P.ζ.snoc (.inductive (blockSig P b syn bev))) (.inductive ι')).position =
           η₀.position := rfl
@@ -1034,7 +1034,7 @@ theorem blockOf_ctorKind (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : Bl
 
 theorem blockOf_quotName (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs) :
-    ∀ r ∈ P.rows ++ rs, ∀ (η : Head (P.ζ.snoc (.inductive (blockSig P b syn bev))) .quot),
+    ∀ r ∈ P.rows ++ rs, ∀ (η : Head (P.ζ.snoc (.inductive (blockSig P b syn bev))) (.quot .legacy)),
       ((blockRoles P b syn bev).coord r.name = some (.quotTy η) → ∃ eqName, r.kind = .quotient .type r.name eqName) ∧
       ((blockRoles P b syn bev).coord r.name = some (.quotMk η) →
         ∃ fam eqName, r.kind = .quotient .ctor fam eqName ∧ (blockRoles P b syn bev).coord fam = some (.quotTy η)) ∧
@@ -1059,27 +1059,23 @@ theorem blockOf_quotName (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : Bl
       · intro hco
         simp only [blockRoles, Roles.snocInd, hnone, Option.orElse, Option.map_eq_some_iff] at hco
         obtain ⟨rc₀, hrc₀, hmap⟩ := hco
-        cases rc₀ <;> simp [RoleCoord.map, Head.map] at hmap
-        subst hmap; exact hq.1 hrc₀
+        cases rc₀ <;> simp only [RoleCoord.map, Head.map] at hmap <;> cases hmap; exact hq.1 hrc₀
       · intro hco
         simp only [blockRoles, Roles.snocInd, hnone, Option.orElse, Option.map_eq_some_iff] at hco
         obtain ⟨rc₀, hrc₀, hmap⟩ := hco
-        cases rc₀ <;> simp [RoleCoord.map, Head.map] at hmap
-        subst hmap
+        cases rc₀ <;> simp only [RoleCoord.map, Head.map] at hmap <;> cases hmap
         obtain ⟨fam, eqN, hk, hfam⟩ := hq.2.1 hrc₀
         exact ⟨fam, eqN, hk, by simpa [RoleCoord.map, Env.Prefix.sigs, Head.map] using hext.coord_mono fam _ hfam⟩
       · intro hco
         simp only [blockRoles, Roles.snocInd, hnone, Option.orElse, Option.map_eq_some_iff] at hco
         obtain ⟨rc₀, hrc₀, hmap⟩ := hco
-        cases rc₀ <;> simp [RoleCoord.map, Head.map] at hmap
-        subst hmap
+        cases rc₀ <;> simp only [RoleCoord.map, Head.map] at hmap <;> cases hmap
         obtain ⟨fam, eqN, hk, hfam⟩ := hq.2.2.1 hrc₀
         exact ⟨fam, eqN, hk, by simpa [RoleCoord.map, Env.Prefix.sigs, Head.map] using hext.coord_mono fam _ hfam⟩
       · intro hco
         simp only [blockRoles, Roles.snocInd, hnone, Option.orElse, Option.map_eq_some_iff] at hco
         obtain ⟨rc₀, hrc₀, hmap⟩ := hco
-        cases rc₀ <;> simp [RoleCoord.map, Head.map] at hmap
-        subst hmap
+        cases rc₀ <;> simp only [RoleCoord.map, Head.map] at hmap <;> cases hmap
         obtain ⟨fam, eqN, hk, hfam⟩ := hq.2.2.2 hrc₀
         exact ⟨fam, eqN, hk, by simpa [RoleCoord.map, Env.Prefix.sigs, Head.map] using hext.coord_mono fam _ hfam⟩
     · have hmemNames : r.name ∈ blockRowNames b syn := by
@@ -1141,7 +1137,7 @@ theorem blockOf_quotOne (P : Pred) {b : BlockDecl} {syn : BlockSyn b} {rs : List
 theorem blockOf_quotEq (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs) :
     ∀ r ∈ P.rows ++ rs, ∀ fam eqName
-      (ηQ : Head (P.ζ.snoc (.inductive (blockSig P b syn bev))) .quot),
+      (ηQ : Head (P.ζ.snoc (.inductive (blockSig P b syn bev))) (.quot .legacy)),
       r.kind = .quotient .type fam eqName →
       (blockRoles P b syn bev).coord r.name = some (.quotTy ηQ) →
       (blockRoles P b syn bev).coord eqName =
@@ -1159,12 +1155,11 @@ theorem blockOf_quotEq (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : Bloc
           rw [hfr] at hrc₀; cases hrc₀
       simp only [blockRoles, Roles.snocInd, hnone, Option.orElse, Option.map_eq_some_iff] at hcoQ
       obtain ⟨rcQ₀, hrcQ₀, hmapQ⟩ := hcoQ
-      cases rcQ₀ <;> simp [RoleCoord.map, Head.map] at hmapQ
-      subst hmapQ
+      obtain rfl := roleCoord_map_step_inj (rc₂ := .quotTy ηQ₀) hmapQ
       have hcoEq₀ := P.denotes.quotEq r hrOld fam eqName _ hk hrcQ₀
       have hcoEq₁ := (blockRoles_extends P b syn bev).coord_mono eqName _ hcoEq₀
       simp only [Env.get]
-      cases hget : P.E.get _ with
+      cases hget : P.E.get ηQ₀ with
       | quot η' =>
         simp only [hget, Metalean.Entry.eqHead] at hcoEq₁
         simpa [RoleCoord.map, Env.Prefix.sigs, Metalean.Entry.map, Metalean.Entry.eqHead, Head.map] using hcoEq₁

@@ -61,17 +61,17 @@ inductive NoSelfRecr {ζ₀ : Sigs} {ι : IndSig} {ℓ : Nat} :
       (∀ p, NoSelfRecr (ps p)) → (∀ t, NoSelfRecr (ms t)) →
       (∀ t c, NoSelfRecr (mins t c)) → (∀ i, NoSelfRecr (is i)) → NoSelfRecr maj →
       NoSelfRecr (.recr (.there η) s ls l ps ms mins is maj)
-  | quot {n : Nat} (η : Head (ζ₀.snoc (.inductive ι)) .quot) (l : Level ℓ)
+  | quot {n : Nat} {qr : QuotRule} (η : Head (ζ₀.snoc (.inductive ι)) (.quot qr)) (l : Level ℓ)
       {α r : Expr (ζ₀.snoc (.inductive ι)) ℓ n} :
       NoSelfRecr α → NoSelfRecr r → NoSelfRecr (.quot η l α r)
-  | quotMk {n : Nat} (η : Head (ζ₀.snoc (.inductive ι)) .quot) (l : Level ℓ)
+  | quotMk {n : Nat} {qr : QuotRule} (η : Head (ζ₀.snoc (.inductive ι)) (.quot qr)) (l : Level ℓ)
       {α r a : Expr (ζ₀.snoc (.inductive ι)) ℓ n} :
       NoSelfRecr α → NoSelfRecr r → NoSelfRecr a → NoSelfRecr (.quotMk η l α r a)
-  | quotLift {n : Nat} (η : Head (ζ₀.snoc (.inductive ι)) .quot) (l₁ l₂ : Level ℓ)
+  | quotLift {n : Nat} {qr : QuotRule} (η : Head (ζ₀.snoc (.inductive ι)) (.quot qr)) (l₁ l₂ : Level ℓ)
       {α r β f h a : Expr (ζ₀.snoc (.inductive ι)) ℓ n} :
       NoSelfRecr α → NoSelfRecr r → NoSelfRecr β → NoSelfRecr f → NoSelfRecr h → NoSelfRecr a →
       NoSelfRecr (.quotLift η l₁ l₂ α r β f h a)
-  | quotInd {n : Nat} (η : Head (ζ₀.snoc (.inductive ι)) .quot) (l : Level ℓ)
+  | quotInd {n : Nat} {qr : QuotRule} (η : Head (ζ₀.snoc (.inductive ι)) (.quot qr)) (l : Level ℓ)
       {α r β f a : Expr (ζ₀.snoc (.inductive ι)) ℓ n} :
       NoSelfRecr α → NoSelfRecr r → NoSelfRecr β → NoSelfRecr f → NoSelfRecr a →
       NoSelfRecr (.quotInd η l α r β f a)
@@ -638,6 +638,40 @@ private theorem proj_there_reach_field {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : I
     simpa [γ_ext] using hrec_reach nr le_rfl
   exact Reachable.append (Reachable.mono hrec_f fun _ h => h ▸ hord_f)
 
+theorem fin_init_append {a k : Nat} (γ : Slots.{u} a) (vals : Slots.{u} (k + 1)) :
+    Fin.init (Fin.append (m := a) (n := k + 1) γ vals) = Fin.append γ (Fin.init vals) := by
+  funext i
+  cases i using Fin.addCases with
+  | left j =>
+    simp only [Fin.init, Fin.append_left]
+    rw [show (j.castAdd k).castSucc = j.castAdd (k + 1) from Fin.ext rfl, Fin.append_left]
+  | right j =>
+    simp only [Fin.init, Fin.append_right]
+    rw [show (Fin.natAdd a j).castSucc = Fin.natAdd a j.castSucc from Fin.ext rfl, Fin.append_right]
+
+theorem reachable_ofTypes {ζ : Sigs} {a k : Nat} {ε : Atom ζ 0 → ZFSet.{u}}
+    {types : Fin k → Expr ζ 0 a} {γ : Slots.{u} a} {vals : Slots.{u} k}
+    (hvals : ∀ f : Fin k, vals f ∈ ε[γ]⟦types f⟧) :
+    Reachable (· = γ) (Ctx.denote ε ![] (Ctx.ofTypes types)) (Fin.append γ vals) := by
+  induction k with
+  | zero =>
+    refine .nil ?_
+    funext i; exact Fin.append_left _ _ i
+  | succ k ih =>
+    have hprev := ih (types := fun f => types f.castSucc) (vals := Fin.init vals)
+      (fun f => hvals f.castSucc)
+    have hinit := fin_init_append γ vals
+    refine .snoc (hinit ▸ hprev) ?_
+    have hlast : Fin.append γ vals (Fin.last (a + k)) = vals (Fin.last k) := by
+      simpa [Fin.natAdd_last] using Fin.append_right γ vals (Fin.last k)
+    rw [hlast, hinit]
+    change vals (Fin.last k) ∈ ε[Fin.append γ (Fin.init vals)]⟦(types (Fin.last k)).wkN k⟧
+    rw [Expr.denote_wkN]
+    have hbase : (fun v : Fin a => Fin.append γ (Fin.init vals) (v.castAdd k)) = γ :=
+      funext fun v => Fin.append_left γ (Fin.init vals) v
+    rw [hbase]
+    exact hvals (Fin.last k)
+
 include hE₀ in
 private theorem proj_there_denote_eq_field
     {ε : Atom (ζ₀.snoc (.inductive ι)) 0 → ZFSet.{u}}
@@ -1084,30 +1118,7 @@ private theorem proj_there_denote_eq_field
   have hreach_ih : Reachable (· = γ_ext)
       (Ctx.denote ε ![] ((I₀'.ctors s₀ c₀).ihTele (.there η₀) ls' (ps{ls}) (ms{ls})))
       (Fin.append γ_ext ihs) := by
-    have hofTypes : ∀ {k : Nat} (tys : Fin k → Expr (ζ₀.snoc (.inductive ι)) 0 (n + nf + nr))
-        (vs : Slots.{u} k),
-        (∀ i : Fin k, vs i ∈ ε[γ_ext]⟦tys i⟧) →
-        Reachable (· = γ_ext) (Ctx.denote ε ![] (Ctx.ofTypes tys)) (Fin.append γ_ext vs) := by
-      intro k
-      induction k with
-      | zero =>
-        intro tys vs _
-        have : vs = ![] := Subsingleton.elim _ _
-        subst this
-        exact .nil (by funext x; simp)
-      | succ k ih =>
-        intro tys vs hvs
-        rw [NestedZero.append_snoc_init]
-        change Reachable (· = γ_ext) ((Ctx.denote ε ![] (Ctx.ofTypes fun i => tys i.castSucc)).snoc _) _
-        rw [NestedZero.reachable_snoc_iff]
-        refine ⟨ih (fun prev => tys prev.castSucc) (Fin.init vs) (fun prev => hvs prev.castSucc), ?_⟩
-        change vs (Fin.last k) ∈ ε[Fin.append γ_ext (Fin.init vs)]⟦(tys (Fin.last k)).wkN k⟧
-        rw [Expr.denote_wkN]
-        have hcast : (fun v : Fin (n + nf + nr) => Fin.append γ_ext (Fin.init vs) (v.castAdd k)) = γ_ext := by
-          funext v; simp
-        rw [hcast]
-        exact hvs (Fin.last k)
-    exact hofTypes _ ihs fun r => by rw [hih_den_eq r]; exact hih_mem r
+    exact reachable_ofTypes fun r => by rw [hih_den_eq r]; exact hih_mem r
   let γ_case : Slots.{u} (n + nf + nr + nr) := Fin.append γ_ext ihs
   have hreach_case : Reachable (· = γ)
       (Ctx.denote ε ![] (I₀'.caseTele (.there η₀) ls' (ps{ls}) (ms{ls}) s₀ c₀)) γ_case := by
@@ -1822,17 +1833,6 @@ theorem ctx_instSelf_liftSelf_step {ζ₀ : Sigs} {sig₀ : Sig} {ℓ a b : Nat}
   | snoc Δ t ih =>
     exact congrArg₂ Tele.snoc ih (Expr.instSelf_liftSelf_step t)
 
-theorem fin_init_append {a k : Nat} (γ : Slots.{u} a) (vals : Slots.{u} (k + 1)) :
-    Fin.init (Fin.append (m := a) (n := k + 1) γ vals) = Fin.append γ (Fin.init vals) := by
-  funext i
-  cases i using Fin.addCases with
-  | left j =>
-    simp only [Fin.init, Fin.append_left]
-    rw [show (j.castAdd k).castSucc = j.castAdd (k + 1) from Fin.ext rfl, Fin.append_left]
-  | right j =>
-    simp only [Fin.init, Fin.append_right]
-    rw [show (Fin.natAdd a j).castSucc = Fin.natAdd a j.castSucc from Fin.ext rfl, Fin.append_right]
-
 theorem fin_append_eq_snoc {a k : Nat} (γ : Slots.{u} a) (vals : Slots.{u} (k + 1)) :
     Fin.append (m := a) (n := k + 1) γ vals = Fin.snoc (Fin.append γ (Fin.init vals)) (vals (Fin.last k)) := by
   funext i
@@ -1841,29 +1841,6 @@ theorem fin_append_eq_snoc {a k : Nat} (γ : Slots.{u} a) (vals : Slots.{u} (k +
     rw [Fin.snoc_last, show Fin.last (a.add k) = Fin.natAdd a (Fin.last k) from Fin.ext rfl, Fin.append_right]
   | cast i =>
     rw [Fin.snoc_castSucc, ← fin_init_append γ vals, Fin.init]
-
-theorem reachable_ofTypes {ζ : Sigs} {a k : Nat} {ε : Atom ζ 0 → ZFSet.{u}}
-    {types : Fin k → Expr ζ 0 a} {γ : Slots.{u} a} {vals : Slots.{u} k}
-    (hvals : ∀ f : Fin k, vals f ∈ ε[γ]⟦types f⟧) :
-    Reachable (· = γ) (Ctx.denote ε ![] (Ctx.ofTypes types)) (Fin.append γ vals) := by
-  induction k with
-  | zero =>
-    refine .nil ?_
-    funext i; exact Fin.append_left _ _ i
-  | succ k ih =>
-    have hprev := ih (types := fun f => types f.castSucc) (vals := Fin.init vals)
-      (fun f => hvals f.castSucc)
-    have hinit := fin_init_append γ vals
-    refine .snoc (hinit ▸ hprev) ?_
-    have hlast : Fin.append γ vals (Fin.last (a + k)) = vals (Fin.last k) := by
-      simpa [Fin.natAdd_last] using Fin.append_right γ vals (Fin.last k)
-    rw [hlast, hinit]
-    change vals (Fin.last k) ∈ ε[Fin.append γ (Fin.init vals)]⟦(types (Fin.last k)).wkN k⟧
-    rw [Expr.denote_wkN]
-    have hbase : (fun v : Fin a => Fin.append γ (Fin.init vals) (v.castAdd k)) = γ :=
-      funext fun v => Fin.append_left γ (Fin.init vals) v
-    rw [hbase]
-    exact hvals (Fin.last k)
 
 theorem reachable_substN_ctx {ζ : Sigs} {a n k : Nat} {ε : Atom ζ 0 → ZFSet.{u}}
     {Δ : Ctx ζ 0 a (a + k)} {σ : Subst ζ 0 a n} {γ : Slots.{u} n} {δ : Slots.{u} a}

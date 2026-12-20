@@ -231,7 +231,7 @@ theorem KEntry.Denotes.map {ζ₁ ζ₂ : Sigs} {E₁ : Env ζ₁} {E₂ : Env �
     have hb : (E₂.get (η.map pre.sigs)).block = (E₁.get η).block.map pre.sigs := by
       rw [hget]; cases E₁.get η; rfl
     exact .inductive (Env.lookup_map pre hlu) (hb ▸ hden.map pre)
-  | @quot eqPos η hlu heq =>
+  | @quot eqPos _ η hlu heq =>
     have hget := Env.get_map pre η
     have heq' : (E₂.get (η.map pre.sigs)).eqHead = (E₁.get η).eqHead.map pre.sigs := by
       rw [hget]; cases E₁.get η; rfl
@@ -382,7 +382,7 @@ theorem KExpr.noSelfCtorRecr_sound {ζ : Sigs} {ι : IndSig} {E : Env (ζ.snoc (
       cases η with
       | here => exact absurd rfl (lookup_ne_here hlu hns rfl)
       | there η' => exact finish _ (.recr (hpull hlu) hs hls hdls hdl)
-    | @quot pos η kind fls rls H' hlu hls hdls hq =>
+    | @quot pos _ η kind fls rls H' hlu hls hdls hq =>
       cases η with
       | there η' =>
         cases hq₀ : quotHeadSpec E₀ η' kind (rls.map Quotient.mk') with
@@ -924,18 +924,18 @@ theorem DefeqNoRec.of_header_eq {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig}
         DefeqR.delta (E := E₀.snoc (.inductive I₂))
           (by simpa only [snoc_get_there_eq (I₁ := I₁) (I₂ := I₂) η'] using iht)
           (by simpa only [snoc_get_there_eq (I₁ := I₁) (I₂ := I₂) η'] using ihv) hK
-  | @quotDF _ _ η _ _ _ _ _ _ _ hK ihα ihr =>
+  | @quotDF _ _ _ η _ _ _ _ _ _ _ hK ihα ihr =>
     cases η with | there η' => exact .quotDF ihα ihr hK
-  | @quotMkDF _ _ η _ _ _ _ _ _ _ _ _ _ hK ihα ihr iha =>
+  | @quotMkDF _ _ _ η _ _ _ _ _ _ _ _ _ _ hK ihα ihr iha =>
     cases η with | there η' => exact .quotMkDF ihα ihr iha hK
-  | @quotLiftDF _ _ η _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hK ihα ihr ihβ ihf ihh iha =>
+  | @quotLiftDF _ _ _ η _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hK ihα ihr ihβ ihf ihh iha =>
     cases η with
     | there η' =>
       exact DefeqR.quotLiftDF (E := E₀.snoc (.inductive I₂)) ihα ihr ihβ ihf
         (by simpa only [snoc_get_there_eq (I₁ := I₁) (I₂ := I₂) η'] using ihh) iha hK
-  | @quotIndDF _ _ η _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hK ihα ihr ihβ ihf iha ihres =>
+  | @quotIndDF _ _ _ η _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hK ihα ihr ihβ ihf iha ihres =>
     cases η with | there η' => exact .quotIndDF ihα ihr ihβ ihf iha ihres hK
-  | @quotIota _ _ η _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hK ihα ihr ihβ ihf ihh iha ihl ihra =>
+  | @quotIota _ _ _ η _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hK ihα ihr ihβ ihf ihh iha ihl ihra =>
     cases η with
     | there η' =>
       exact DefeqR.quotIota (E := E₀.snoc (.inductive I₂)) ihα ihr ihβ ihf
@@ -1397,15 +1397,15 @@ def noRecInferWhnf (kE₀ : KEnv) (kI : KInductive) (ℓ : Nat) :
       | _ => none
     | .quot pos fl α r =>
       match kE₀[pos]? with
-      | some (.quot _) => do
+      | some (.quot _ qr) => do
         guard (checkLevelValid ℓ fl)
         guard (noRecCheck kE₀ kI ℓ fuel ctx α (.sort fl))
         guard (noRecCheck kE₀ kI ℓ fuel ctx r (kQuotRelTypeExpr.instSubst #[fl] #[α] 0))
-        pure (.quot pos fl α r, .sort fl)
+        pure (.quot pos fl α r, .sort (fl.quotLevel qr))
       | _ => none
     | .quotMk pos fl α r a =>
       match kE₀[pos]? with
-      | some (.quot _) => do
+      | some (.quot _ _) => do
         guard (checkLevelValid ℓ fl)
         guard (noRecCheck kE₀ kI ℓ fuel ctx α (.sort fl))
         guard (noRecCheck kE₀ kI ℓ fuel ctx r (kQuotRelTypeExpr.instSubst #[fl] #[α] 0))
@@ -1414,7 +1414,7 @@ def noRecInferWhnf (kE₀ : KEnv) (kI : KInductive) (ℓ : Nat) :
       | _ => none
     | .quotLift pos fl₁ fl₂ α r β f h a =>
       match kE₀[pos]? with
-      | some (.quot eqPos) => do
+      | some (.quot eqPos _) => do
         guard (checkLevelValid ℓ fl₁ && checkLevelValid ℓ fl₂)
         guard (noRecCheck kE₀ kI ℓ fuel ctx α (.sort fl₁))
         guard (noRecCheck kE₀ kI ℓ fuel ctx r (kQuotRelTypeExpr.instSubst #[fl₁] #[α] 0))
@@ -1437,7 +1437,7 @@ def noRecInferWhnf (kE₀ : KEnv) (kI : KInductive) (ℓ : Nat) :
       | _ => none
     | .quotInd pos fl α r β f a =>
       match kE₀[pos]? with
-      | some (.quot _) => do
+      | some (.quot _ _) => do
         guard (checkLevelValid ℓ fl)
         guard (noRecCheck kE₀ kI ℓ fuel ctx α (.sort fl))
         guard (noRecCheck kE₀ kI ℓ fuel ctx r (kQuotRelTypeExpr.instSubst #[fl] #[α] 0))
@@ -1638,7 +1638,7 @@ def noRecConvType (kE₀ : KEnv) (kI : KInductive) (ℓ : Nat) :
         | .quot p₁ l₁ α₁ r₁, .quot p₂ l₂ α₂ r₂ =>
           if p₁ == p₂ && kLevelEq ℓ l₁ l₂ then
             match kE₀[p₁]? with
-            | some (.quot _) =>
+            | some (.quot _ _) =>
               checkLevelValid ℓ l₁ &&
               noRecConvAt kE₀ kI ℓ fuel ctx α₁ α₂ (.sort l₁) &&
               noRecConvAt kE₀ kI ℓ fuel ctx r₁ r₂ (kQuotRelTypeExpr.instSubst #[l₁] #[α₁] 0)

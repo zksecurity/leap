@@ -1092,14 +1092,14 @@ theorem recrHeadSpec_wf {ι : IndSig} {η : Head ζ (.inductive ι)}
   recrHeadSpec_wfR (hE.inductiveWF η) trivial trivial hallow
 
 /-- Head specification for any of the four quotient primitives (`Quot`, `Quot.mk`, `Quot.lift`, `Quot.ind`). -/
-def quotHeadSpec (E : Env ζ) (η : Head ζ .quot) :
+def quotHeadSpec (E : Env ζ) {qr : QuotRule} (η : Head ζ (.quot qr)) :
     (kind : KQuotKind) → (ls : List (Level ℓ)) → Option (HeadSpec ζ ℓ)
   | .type, [u] =>
     some {
       arity := 2
       tele := #t[.sort u, Quot.relType (.var ⟨0, by omega⟩)]
       body := .quot η u (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩)
-      ret := .sort u
+      ret := .sort (qr.level u)
     }
   | .mk, [u] =>
     some {
@@ -1140,7 +1140,7 @@ def quotHeadSpec (E : Env ζ) (η : Head ζ .quot) :
     }
   | _, _ => none
 
-private theorem quotHeadSpec_wf_ind {η : Head ζ .quot} (u : Level ℓ)
+private theorem quotHeadSpec_wf_ind {qr : QuotRule} {η : Head ζ (.quot qr)} (u : Level ℓ)
     (hT1 : E[(#t[.sort u, Quot.relType (.var ⟨0, by omega⟩)] : Ctx ζ ℓ 0 2)] ⊢ ok) :
     let Γ₁ : Ctx ζ ℓ 0 2 := #t[.sort u, Quot.relType (.var ⟨0, by omega⟩)]
     let Γ₂ : Ctx ζ ℓ 0 3 := Γ₁.snoc (Quot.motiveType η u (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩))
@@ -1163,7 +1163,7 @@ private theorem quotHeadSpec_wf_ind {η : Head ζ .quot} (u : Level ℓ)
   have hT3 : E[Γ₃] ⊢ ok := hT2.snoc (Quot.minorType_isType hα2 hr2 hβ2)
   have hα3 : E[Γ₃] ⊢ .var ⟨0, by omega⟩ : .sort u := by exact hT3.var ⟨0, by omega⟩
   have hr3 : E[Γ₃] ⊢ .var ⟨1, by omega⟩ : Quot.relType (.var ⟨0, by omega⟩) := by exact hT3.var ⟨1, by omega⟩
-  have hT4 : E[Γ₄] ⊢ ok := hT3.snoc ⟨u, Defeq.quotDF hα3 hr3⟩
+  have hT4 : E[Γ₄] ⊢ ok := hT3.snoc ⟨qr.level u, Defeq.quotDF hα3 hr3⟩
   have hα4 : E[Γ₄] ⊢ .var ⟨0, by omega⟩ : .sort u := by exact hT4.var ⟨0, by omega⟩
   have hr4 : E[Γ₄] ⊢ .var ⟨1, by omega⟩ : Quot.relType (.var ⟨0, by omega⟩) := by exact hT4.var ⟨1, by omega⟩
   have hβ4 : E[Γ₄] ⊢ .var ⟨2, by omega⟩ : Quot.motiveType η u (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) := by
@@ -1176,7 +1176,7 @@ private theorem quotHeadSpec_wf_ind {η : Head ζ .quot} (u : Level ℓ)
     Defeq.appDF (t' := .prop) (Defeq.quotDF hα4 hr4) .sortDF hβ4 ha4 .sortDF
   exact ⟨hT4, Defeq.quotIndDF hα4 hr4 hβ4 hf4 ha4 hres4⟩
 
-theorem quotHeadSpec_wf {η : Head ζ .quot} {kind : KQuotKind} {ls : List (Level ℓ)}
+theorem quotHeadSpec_wf {qr : QuotRule} {η : Head ζ (.quot qr)} {kind : KQuotKind} {ls : List (Level ℓ)}
     {H : HeadSpec ζ ℓ} (hE : EnvWF E) (hH : quotHeadSpec E η kind ls = some H) :
     E[H.tele] ⊢ ok ∧ E[H.tele] ⊢ H.body : H.ret := by
   have h0 (u : Level ℓ) : E[(#t[.sort u] : Ctx ζ ℓ 0 1)] ⊢ ok :=
@@ -1252,7 +1252,7 @@ theorem quotHeadSpec_wf {η : Head ζ .quot} {kind : KQuotKind} {ls : List (Leve
             exact hT4.var ⟨0, by omega⟩
           have hr4 : E[Γ₄] ⊢ Expr.var ⟨1, by omega⟩ : Quot.relType (.var ⟨0, by omega⟩) := by
             exact hT4.var ⟨1, by omega⟩
-          have hT5 : E[Γ₅] ⊢ ok := hT4.snoc ⟨u, Defeq.quotDF hα4 hr4⟩
+          have hT5 : E[Γ₅] ⊢ ok := hT4.snoc ⟨qr.level u, Defeq.quotDF hα4 hr4⟩
           have hvecEq : (fun a : Fin 2 => Expr.rename ((Ren.wkFrom 5).comp (Ren.wkFrom 4))
               (![(Expr.var 2 : Expr ζ ℓ 7), (Expr.var 3).app (.var 4)] a)) =
               ![(Expr.var 2 : Expr ζ ℓ 9), (Expr.var 3).app (.var 6)] := by
@@ -1377,9 +1377,9 @@ inductive KHead.Denotes {ζ : Sigs} (E : Env ζ) (ℓ : Nat) : KHead → HeadSpe
       (∀ j : Fin ι.nlevels, FLevel.Denotes (fls[j.val]'(hls.symm ▸ j.isLt)) (rls j)) →
       FLevel.Denotes fl rl →
       KHead.Denotes E ℓ (.recr pos sNat fls fl) (recrHeadSpec E η s (fun j => ⟦rls j⟧) ⟦rl⟧)
-  | quot {pos : Nat} {η : Head ζ .quot} {kind : KQuotKind}
+  | quot {pos : Nat} {qr : QuotRule} {η : Head ζ (.quot qr)} {kind : KQuotKind}
       {fls : Array FLevel} {rls : List (RawLevel ℓ)} {H : HeadSpec ζ ℓ} :
-      ζ.lookup pos = some ⟨.quot, η⟩ →
+      ζ.lookup pos = some ⟨.quot qr, η⟩ →
       (hls : fls.size = rls.length) →
       (∀ (j : Nat) (hj : j < rls.length), FLevel.Denotes (fls[j]'(hls.symm ▸ hj)) (rls[j]'hj)) →
       quotHeadSpec E η kind (rls.map Quotient.mk') = some H →
@@ -1406,8 +1406,8 @@ theorem KHead.Denotes.unique {ζ : Sigs} {E : Env ζ} {ℓ : Nat} {h : KHead}
     have hleq : rls₁ = rls₂ := funext fun j => (hdls₁ j).unique (hdls₂ j)
     have hle : rl₁ = rl₂ := hdl₁.unique hdl₂
     subst hleq hle; rfl
-  | @quot _ η₁ _ _ rls₁ _ hlu₁ hls₁ hdls₁ hH₁ =>
-    cases h₂ with | @quot _ η₂ _ _ rls₂ _ hlu₂ hls₂ hdls₂ hH₂ =>
+  | @quot _ _ η₁ _ _ rls₁ _ hlu₁ hls₁ hdls₁ hH₁ =>
+    cases h₂ with | @quot _ _ η₂ _ _ rls₂ _ hlu₂ hls₂ hdls₂ hH₂ =>
     cases Option.some.inj (hlu₁.symm.trans hlu₂)
     have hrls : rls₁ = rls₂ := List.ext_get (hls₁.symm.trans hls₂) fun j h₁' h₂' =>
       (hdls₁ j h₁').unique (hdls₂ j h₂')
@@ -1490,9 +1490,9 @@ theorem KHead.levelEq_sound {ζ : Sigs} {E : Env ζ} {ℓ : Nat}
       have hle : (⟦rl₁⟧ : Level ℓ) = ⟦rl₂⟧ := hlvl hlEq hdl₁ hdl₂
       rw [hleq, hle]
     | ind | ctor | quot => simp [KHead.levelEq] at heq
-  | @quot _ η₁ kind₁ fls₁ rls₁ _ hlu₁ hls₁ hdls₁ hH₁ =>
+  | @quot _ _ η₁ kind₁ fls₁ rls₁ _ hlu₁ hls₁ hdls₁ hH₁ =>
     cases hd₂ with
-    | @quot _ η₂ kind₂ fls₂ rls₂ _ hlu₂ hls₂ hdls₂ hH₂ =>
+    | @quot _ _ η₂ kind₂ fls₂ rls₂ _ hlu₂ hls₂ hdls₂ hH₂ =>
       simp only [KHead.levelEq, Bool.and_eq_true, beq_iff_eq, List.all_eq_true, List.mem_range] at heq
       obtain ⟨⟨⟨rfl, rfl⟩, hsz⟩, hall⟩ := heq
       cases Option.some.inj (hlu₁.symm.trans hlu₂)
@@ -1606,7 +1606,7 @@ theorem KHead.Denotes.instL {ζ : Sigs} {E : Env ζ} {ℓ₁ ℓ₂ : Nat}
     exact .recr hlu hs (by simpa using hls₀)
       (fun j => by simp only [Array.getElem_map]; exact (hdls₀ j).inst hfls hdfls)
       (hdl₀.inst hfls hdfls)
-  | @quot pos η kind fls₀ rls₀ H hlu hls₀ hdls₀ hH =>
+  | @quot pos qr η kind fls₀ rls₀ H hlu hls₀ hdls₀ hH =>
     refine .quot (rls := rls₀.map (·{rls})) hlu (by simp [hls₀]) (fun j hj => by
       simp only [Array.getElem_map, List.getElem_map]
       exact (hdls₀ j (by simpa using hj)).inst hfls hdfls) ?_
@@ -1620,7 +1620,11 @@ theorem KHead.Denotes.instL {ζ : Sigs} {E : Env ζ} {ℓ₁ ℓ₂ : Nat}
         | nil =>
           simp only [List.map, quotHeadSpec, Option.some.injEq] at hH ⊢
           subst hH
-          dsimp only [HeadSpec.instL, InstLevel.inst, Ctx.instL, Tele.map, Quot.relType, Expr.instL, Expr.wk, Expr.wkFrom, Expr.rename, Expr.prop]; simp only [hzero, hmk]
+          dsimp only [HeadSpec.instL, InstLevel.inst, Ctx.instL, Tele.map, Quot.relType, Expr.instL, Expr.wk, Expr.wkFrom, Expr.rename, Expr.prop]
+          have hq : Level.inst (fun j => (⟦rls j⟧ : Level ℓ₂)) (qr.level (Quotient.mk' u)) =
+              qr.level (Quotient.mk' (RawLevel.inst rls u)) :=
+            (qr.inst_level _ _).trans (congrArg qr.level (hmk u))
+          simp only [hzero, hmk, hq]
     | mk =>
       cases rls₀ with
       | nil => cases hH
@@ -1695,7 +1699,7 @@ theorem KHead.Denotes.map {ζ₁ ζ₂ : Sigs} {E₁ : Env ζ₁} {E₂ : Env ζ
       dsimp only [IndSig.recrBody, Expr.map]; simp only [Inductive.motiveResult_map]; dsimp only [Expr.map]
     rw [hspec]
     exact .recr (Env.lookup_map pre hlu) hs hls₀ hdls₀ hdl₀
-  | @quot pos η kind fls₀ rls₀ H hlu hls₀ hdls₀ hH =>
+  | @quot pos _ η kind fls₀ rls₀ H hlu hls₀ hdls₀ hH =>
     refine .quot (Env.lookup_map pre hlu) hls₀ hdls₀ ?_
     cases kind with
     | type =>

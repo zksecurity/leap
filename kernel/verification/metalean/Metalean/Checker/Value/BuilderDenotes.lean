@@ -309,7 +309,7 @@ theorem KEnv.Denotes.getConst {ζ : Sigs} {kE : KEnv} {E : Env ζ}
     | «def» nl t v ht' =>
       cases h; cases hent with | «def» hlu ht _ => exact ⟨.def, _, hlu, ht⟩
     | «inductive» _ => cases h
-    | quot _ => cases h
+    | quot _ _ => cases h
 
 theorem KEnv.Denotes.getDef {ζ : Sigs} {kE : KEnv} {E : Env ζ}
     (hkE : KEnv.Denotes kE E) {pos nlevels height : Nat} {ty val : KExpr}
@@ -371,9 +371,9 @@ theorem KEnv.Denotes.getInd_of_lookup {ζ : Sigs} {kE : KEnv} {E : Env ζ}
 
 theorem KEnv.Denotes.getQuot {ζ : Sigs} {kE : KEnv} {E : Env ζ}
     (hkE : KEnv.Denotes kE E) {pos eqPos : Nat}
-    (h : kE[pos]? = some (.quot eqPos)) :
-    ∃ (η : Head ζ .quot),
-      ζ.lookup pos = some ⟨.quot, η⟩ ∧
+    {qr : QuotRule} (h : kE[pos]? = some (.quot eqPos qr)) :
+    ∃ (η : Head ζ (.quot qr)),
+      ζ.lookup pos = some ⟨.quot qr, η⟩ ∧
       ζ.lookup eqPos = some ⟨.inductive Eq.sig, (E.get η).eqHead⟩ := by
   have hlt : pos < kE.size := by
     by_contra hge; rw [Array.getElem?_eq_none (by omega)] at h; cases h

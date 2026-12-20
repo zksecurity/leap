@@ -1474,10 +1474,10 @@ private theorem ctorHead_sat_inv {ζ : Sigs} {E : Env ζ} {ℓ n p s c : Nat}
 
 /-- Invert a saturated `.head (.quot p .mk fls)` neutral value (arity 3) via `splitHeadArgs_rep`. -/
 private theorem quotMkHead_sat_inv {ζ : Sigs} {E : Env ζ} {ℓ n p : Nat}
-    {Γ : Ctx ζ ℓ 0 n} {η : Head ζ .quot}
+    {Γ : Ctx ζ ℓ 0 n} {qr : QuotRule} {η : Head ζ (.quot qr)}
     {fls : Array FLevel} {spMk : List Val} {e : Expr ζ ℓ n}
     (hE : EnvWF E) (hΓ : E[Γ] ⊢ ok)
-    (hlu : ζ.lookup p = some ⟨.quot, η⟩)
+    (hlu : ζ.lookup p = some ⟨.quot qr, η⟩)
     (hv : Val.Rep E Γ (.neutral (.head (.quot p .mk fls)) spMk) e)
     (hspLen : spMk.length = 3) :
     ∃ (rl : RawLevel ℓ) (α' r' a' : Expr ζ ℓ n),
@@ -1485,7 +1485,7 @@ private theorem quotMkHead_sat_inv {ζ : Sigs} {E : Env ζ} {ℓ n p : Nat}
       ∀ T, E[Γ] ⊢ e : T → E[Γ] ⊢ e ≡ .quotMk η ⟦rl⟧ α' r' a' : T := by
   cases hv with | @neutral _ _ _ sp' hhd hlen hsp =>
   cases hhd with | @head _ H hkh =>
-  cases hkh with | @quot _ η' _ _ rls _ hlu' hls hdls hH =>
+  cases hkh with | @quot _ _ η' _ _ rls _ hlu' hls hdls hH =>
   cases Option.some.inj (hlu.symm.trans hlu')
   cases rls with
   | nil => simp [quotHeadSpec] at hH
@@ -4681,13 +4681,13 @@ private theorem whnf_step_const {ζ : Sigs} {kE : KEnv} {ka : KAccel} {E : Env �
 
 private theorem whnf_step_quot_lift {ζ : Sigs} {kE : KEnv} {ka : KAccel} {E : Env ζ} {ℓ fuel : Nat}
     {unfoldDelta : Bool} {vctx : VCtx} {Γ : Ctx ζ ℓ 0 vctx.size}
-    {pos : Nat} {η : Head ζ .quot}
+    {pos : Nat} {qr : QuotRule} {η : Head ζ (.quot qr)}
     {fls : Array FLevel} {rls : List (RawLevel ℓ)} {H : HeadSpec ζ ℓ}
     {vsp : List Val} {sp' : List (Expr ζ ℓ vctx.size)} {w₀ : Val}
     {T0 : Expr ζ ℓ vctx.size} {st s' : Store}
     (hE : EnvWF E) (ih : FuelSound kE ka E ℓ fuel)
     (hst : StoreInv E ℓ st) (hΓ : E[Γ] ⊢ ok) (hctx : VCtxRep E Γ vctx)
-    (hlu : ζ.lookup pos = some ⟨.quot, η⟩)
+    (hlu : ζ.lookup pos = some ⟨.quot qr, η⟩)
     (hls : fls.size = rls.length)
     (hdls : ∀ (i : Nat) (h : i < rls.length), FLevel.Denotes (fls[i]'(hls.symm ▸ h)) (rls[i]'h))
     (hH : quotHeadSpec E η .lift (rls.map Quotient.mk') = some H)
@@ -4793,13 +4793,13 @@ private theorem whnf_step_quot_lift {ζ : Sigs} {kE : KEnv} {ka : KAccel} {E : E
 
 private theorem whnf_step_quot_ind {ζ : Sigs} {kE : KEnv} {ka : KAccel} {E : Env ζ} {ℓ fuel : Nat}
     {unfoldDelta : Bool} {vctx : VCtx} {Γ : Ctx ζ ℓ 0 vctx.size}
-    {pos : Nat} {η : Head ζ .quot}
+    {pos : Nat} {qr : QuotRule} {η : Head ζ (.quot qr)}
     {fls : Array FLevel} {rls : List (RawLevel ℓ)} {H : HeadSpec ζ ℓ}
     {vsp : List Val} {sp' : List (Expr ζ ℓ vctx.size)} {w₀ : Val}
     {T0 : Expr ζ ℓ vctx.size} {st s' : Store}
     (hE : EnvWF E) (ih : FuelSound kE ka E ℓ fuel)
     (hst : StoreInv E ℓ st) (hΓ : E[Γ] ⊢ ok) (hctx : VCtxRep E Γ vctx)
-    (hlu : ζ.lookup pos = some ⟨.quot, η⟩)
+    (hlu : ζ.lookup pos = some ⟨.quot qr, η⟩)
     (hls : fls.size = rls.length)
     (hdls : ∀ (i : Nat) (h : i < rls.length), FLevel.Denotes (fls[i]'(hls.symm ▸ h)) (rls[i]'h))
     (hH : quotHeadSpec E η .ind (rls.map Quotient.mk') = some H)
@@ -5438,7 +5438,7 @@ private theorem whnf_step {ζ : Sigs} {kE : KEnv} {ka : KAccel} {E : Env ζ} {�
         cases hkh with
         | ind _ _ _ _ | ctor _ _ _ _ _ =>
           obtain ⟨rfl, _⟩ := storeM_pure_eq_some hw; exact ⟨_, hvRep, fun _ h => h⟩
-        | @quot pos η kind fls rls H hlu hls hdls hH =>
+        | @quot pos _ η kind fls rls H hlu hls hdls hH =>
           cases kind with
           | type | mk =>
             dsimp only at hw; obtain ⟨rfl, _⟩ := storeM_pure_eq_some hw; exact ⟨_, hvRep, fun _ h => h⟩
@@ -6700,7 +6700,7 @@ private theorem getDefInfo_unfold_sound {ζ : Sigs} {kE : KEnv} {ka : KAccel} {E
       | some entry =>
         rw [hget] at hinfo
         cases entry with
-        | «axiom» _ _ | «theorem» _ _ | «opaque» _ _ | «inductive» _ | quot _ => cases hinfo
+        | «axiom» _ _ | «theorem» _ _ | «opaque» _ _ | «inductive» _ | quot _ _ => cases hinfo
         | «def» nlevels ty' val' height' =>
           simp only [Option.some.injEq, Prod.mk.injEq] at hinfo
           obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := hinfo
@@ -9325,13 +9325,13 @@ private theorem instSubst_defeq_quotLift {ζ : Sigs} {E : Env ζ} {ℓ ℓ₀ m 
     {fls : Array FLevel} {rls : Fin ℓ₀ → RawLevel ℓ}
     {subs : Array KExpr} {σ₀ : Subst ζ ℓ m k} {Γ₀ : Ctx ζ ℓ 0 k} {Γ : Ctx ζ ℓ 0 n}
     {fl₁' fl₂' : FLevel} {fα fr fβ ff fh fa : KExpr}
-    {η : Head ζ .quot} {rl₁ rl₂ : RawLevel ℓ₀}
+    {qr : QuotRule} {η : Head ζ (.quot qr)} {rl₁ rl₂ : RawLevel ℓ₀}
     {α₀ r₀ β₀ f₀ h₀ a₀ : Expr ζ ℓ₀ (m + c)}
     {e₁ : Expr ζ ℓ (k + c)} {ρ₁ ρ₂ : Subst ζ ℓ (k + c) n} {T : Expr ζ ℓ n}
     (hfls : fls.size = ℓ₀)
     (hdfls : ∀ j : Fin ℓ₀, FLevel.Denotes (fls[j.val]'(hfls.symm ▸ j.isLt)) (rls j))
     (hnoProj : (KExpr.quotLift pos fl₁' fl₂' fα fr fβ ff fh fa).noProj = true)
-    (hlu : ζ.lookup pos = some ⟨.quot, η⟩)
+    (hlu : ζ.lookup pos = some ⟨.quot qr, η⟩)
     (hl₁ : FLevel.Denotes fl₁' rl₁) (hl₂ : FLevel.Denotes fl₂' rl₂)
     (hα : KExpr.Denotes E ℓ₀ (m + c) fα α₀) (hr : KExpr.Denotes E ℓ₀ (m + c) fr r₀)
     (hβ : KExpr.Denotes E ℓ₀ (m + c) fβ β₀) (hf : KExpr.Denotes E ℓ₀ (m + c) ff f₀)
@@ -9349,7 +9349,7 @@ private theorem instSubst_defeq_quotLift {ζ : Sigs} {E : Env ζ} {ℓ ℓ₀ m 
     (ih : InstSubstIH (E := E) fls rls subs σ₀ Γ₀ (sizeOf (KExpr.quotLift pos fl₁' fl₂' fα fr fβ ff fh fa))) :
     E[Γ] ⊢ e₁.subst ρ₁ ≡ (((Expr.quotLift η ⟦rl₁⟧ ⟦rl₂⟧ α₀ r₀ β₀ f₀ h₀ a₀).instL fun j => ⟦rls j⟧).subst (σ₀.liftN c)).subst ρ₂ : T := by
   rw [KExpr.instSubst] at he₁
-  cases he₁ with | @quotLift _ _ _ _ _ rl₁' rl₂' _ _ _ _ _ _ _ _ _ _ _ _ hlu₁ hl₁' hl₂' hα₁ hr₁ hβ₁ hf₁ hh₁ ha₁ =>
+  cases he₁ with | @quotLift _ _ _ _ _ _ rl₁' rl₂' _ _ _ _ _ _ _ _ _ _ _ _ hlu₁ hl₁' hl₂' hα₁ hr₁ hβ₁ hf₁ hh₁ ha₁ =>
   cases Option.some.inj (hlu.symm.trans hlu₁)
   simp only [KExpr.noProj, Bool.and_eq_true] at hnoProj
   have hlEq₁ : (⟦rl₁'⟧ : Level ℓ) = Level.inst (fun i => (⟦rls i⟧ : Level ℓ)) ⟦rl₁⟧ := by
@@ -9379,13 +9379,13 @@ private theorem instSubst_defeq_quotInd {ζ : Sigs} {E : Env ζ} {ℓ ℓ₀ m k
     {fls : Array FLevel} {rls : Fin ℓ₀ → RawLevel ℓ}
     {subs : Array KExpr} {σ₀ : Subst ζ ℓ m k} {Γ₀ : Ctx ζ ℓ 0 k} {Γ : Ctx ζ ℓ 0 n}
     {fl' : FLevel} {fα fr fβ ff fa : KExpr}
-    {η : Head ζ .quot} {rl : RawLevel ℓ₀}
+    {qr : QuotRule} {η : Head ζ (.quot qr)} {rl : RawLevel ℓ₀}
     {α₀ r₀ β₀ f₀ a₀ : Expr ζ ℓ₀ (m + c)}
     {e₁ : Expr ζ ℓ (k + c)} {ρ₁ ρ₂ : Subst ζ ℓ (k + c) n} {T : Expr ζ ℓ n}
     (hfls : fls.size = ℓ₀)
     (hdfls : ∀ j : Fin ℓ₀, FLevel.Denotes (fls[j.val]'(hfls.symm ▸ j.isLt)) (rls j))
     (hnoProj : (KExpr.quotInd pos fl' fα fr fβ ff fa).noProj = true)
-    (hlu : ζ.lookup pos = some ⟨.quot, η⟩)
+    (hlu : ζ.lookup pos = some ⟨.quot qr, η⟩)
     (hl : FLevel.Denotes fl' rl)
     (hα : KExpr.Denotes E ℓ₀ (m + c) fα α₀) (hr : KExpr.Denotes E ℓ₀ (m + c) fr r₀)
     (hβ : KExpr.Denotes E ℓ₀ (m + c) fβ β₀) (hf : KExpr.Denotes E ℓ₀ (m + c) ff f₀)
@@ -9403,7 +9403,7 @@ private theorem instSubst_defeq_quotInd {ζ : Sigs} {E : Env ζ} {ℓ ℓ₀ m k
     (ih : InstSubstIH (E := E) fls rls subs σ₀ Γ₀ (sizeOf (KExpr.quotInd pos fl' fα fr fβ ff fa))) :
     E[Γ] ⊢ e₁.subst ρ₁ ≡ (((Expr.quotInd η ⟦rl⟧ α₀ r₀ β₀ f₀ a₀).instL fun j => ⟦rls j⟧).subst (σ₀.liftN c)).subst ρ₂ : T := by
   rw [KExpr.instSubst] at he₁
-  cases he₁ with | @quotInd _ _ _ _ rl₁ _ _ _ _ _ _ _ _ _ _ hlu₁ hl₁ hα₁ hr₁ hβ₁ hf₁ ha₁ =>
+  cases he₁ with | @quotInd _ _ _ _ _ rl₁ _ _ _ _ _ _ _ _ _ _ hlu₁ hl₁ hα₁ hr₁ hβ₁ hf₁ ha₁ =>
   cases Option.some.inj (hlu.symm.trans hlu₁)
   simp only [KExpr.noProj, Bool.and_eq_true] at hnoProj
   have hlEq : (⟦rl₁⟧ : Level ℓ) = Level.inst (fun i => (⟦rls i⟧ : Level ℓ)) ⟦rl⟧ := by
@@ -9742,14 +9742,14 @@ private theorem instSubst_defeq_const {ζ : Sigs} {E : Env ζ} {ℓ ℓ₀ m k n
   rwa [← hfn]
 
 private theorem instSubst_defeq_quot {ζ : Sigs} {E : Env ζ} {ℓ ℓ₀ m k n c pos : Nat}
-    {η : Head ζ .quot} {fls : Array FLevel} {rls : Fin ℓ₀ → RawLevel ℓ} {rl : RawLevel ℓ₀}
+    {qr : QuotRule} {η : Head ζ (.quot qr)} {fls : Array FLevel} {rls : Fin ℓ₀ → RawLevel ℓ} {rl : RawLevel ℓ₀}
     {subs : Array KExpr} {σ₀ : Subst ζ ℓ m k} {Γ₀ : Ctx ζ ℓ 0 k} {Γ : Ctx ζ ℓ 0 n}
     {fl' : FLevel} {fα fr : KExpr} {α₀ r₀ : Expr ζ ℓ₀ (m + c)}
     {e₁ : Expr ζ ℓ (k + c)} {ρ₁ ρ₂ : Subst ζ ℓ (k + c) n} {T : Expr ζ ℓ n}
     (hfls : fls.size = ℓ₀)
     (hdfls : ∀ j : Fin ℓ₀, FLevel.Denotes (fls[j.val]'(hfls.symm ▸ j.isLt)) (rls j))
     (hnoProj : (KExpr.quot pos fl' fα fr).noProj = true)
-    (hlu : ζ.lookup pos = some ⟨.quot, η⟩)
+    (hlu : ζ.lookup pos = some ⟨.quot qr, η⟩)
     (hl : FLevel.Denotes fl' rl)
     (hα : KExpr.Denotes E ℓ₀ (m + c) fα α₀) (hr : KExpr.Denotes E ℓ₀ (m + c) fr r₀)
     (hσ₀Ty : ∀ i : Fin m, (Expr.quot η ⟦rl⟧ α₀ r₀).mentions (Ren.wkN c i) = true → ∃ U, E[Γ₀] ⊢ σ₀ i : U)
@@ -9765,7 +9765,7 @@ private theorem instSubst_defeq_quot {ζ : Sigs} {E : Env ζ} {ℓ ℓ₀ m k n 
     (ih : InstSubstIH (E := E) fls rls subs σ₀ Γ₀ (sizeOf (KExpr.quot pos fl' fα fr))) :
     E[Γ] ⊢ e₁.subst ρ₁ ≡ (((Expr.quot η ⟦rl⟧ α₀ r₀).instL fun j => ⟦rls j⟧).subst (σ₀.liftN c)).subst ρ₂ : T := by
   rw [KExpr.instSubst] at he₁
-  cases he₁ with | @quot _ _ _ _ rl₁ _ _ _ _ hlu₁ hl₁ hα₁ hr₁ =>
+  cases he₁ with | @quot _ _ _ _ _ rl₁ _ _ _ _ hlu₁ hl₁ hα₁ hr₁ =>
   cases Option.some.inj (hlu.symm.trans hlu₁)
   simp only [KExpr.noProj, Bool.and_eq_true] at hnoProj
   have hlEq : (⟦rl₁⟧ : Level ℓ) = Level.inst (fun i => (⟦rls i⟧ : Level ℓ)) ⟦rl⟧ := by
@@ -9780,14 +9780,14 @@ private theorem instSubst_defeq_quot {ζ : Sigs} {E : Env ζ} {ℓ ℓ₀ m k n 
   exact ht₁.quot_inv.symm.conv (.quotDF hα' hr')
 
 private theorem instSubst_defeq_quotMk {ζ : Sigs} {E : Env ζ} {ℓ ℓ₀ m k n c pos : Nat}
-    {η : Head ζ .quot} {fls : Array FLevel} {rls : Fin ℓ₀ → RawLevel ℓ} {rl : RawLevel ℓ₀}
+    {qr : QuotRule} {η : Head ζ (.quot qr)} {fls : Array FLevel} {rls : Fin ℓ₀ → RawLevel ℓ} {rl : RawLevel ℓ₀}
     {subs : Array KExpr} {σ₀ : Subst ζ ℓ m k} {Γ₀ : Ctx ζ ℓ 0 k} {Γ : Ctx ζ ℓ 0 n}
     {fl' : FLevel} {fα fr fa : KExpr} {α₀ r₀ a₀ : Expr ζ ℓ₀ (m + c)}
     {e₁ : Expr ζ ℓ (k + c)} {ρ₁ ρ₂ : Subst ζ ℓ (k + c) n} {T : Expr ζ ℓ n}
     (hfls : fls.size = ℓ₀)
     (hdfls : ∀ j : Fin ℓ₀, FLevel.Denotes (fls[j.val]'(hfls.symm ▸ j.isLt)) (rls j))
     (hnoProj : (KExpr.quotMk pos fl' fα fr fa).noProj = true)
-    (hlu : ζ.lookup pos = some ⟨.quot, η⟩)
+    (hlu : ζ.lookup pos = some ⟨.quot qr, η⟩)
     (hl : FLevel.Denotes fl' rl)
     (hα : KExpr.Denotes E ℓ₀ (m + c) fα α₀) (hr : KExpr.Denotes E ℓ₀ (m + c) fr r₀)
     (ha : KExpr.Denotes E ℓ₀ (m + c) fa a₀)
@@ -9804,7 +9804,7 @@ private theorem instSubst_defeq_quotMk {ζ : Sigs} {E : Env ζ} {ℓ ℓ₀ m k 
     (ih : InstSubstIH (E := E) fls rls subs σ₀ Γ₀ (sizeOf (KExpr.quotMk pos fl' fα fr fa))) :
     E[Γ] ⊢ e₁.subst ρ₁ ≡ (((Expr.quotMk η ⟦rl⟧ α₀ r₀ a₀).instL fun j => ⟦rls j⟧).subst (σ₀.liftN c)).subst ρ₂ : T := by
   rw [KExpr.instSubst] at he₁
-  cases he₁ with | @quotMk _ _ _ _ rl₁ _ _ _ _ _ _ hlu₁ hl₁ hα₁ hr₁ ha₁ =>
+  cases he₁ with | @quotMk _ _ _ _ _ rl₁ _ _ _ _ _ _ hlu₁ hl₁ hα₁ hr₁ ha₁ =>
   cases Option.some.inj (hlu.symm.trans hlu₁)
   simp only [KExpr.noProj, Bool.and_eq_true] at hnoProj
   have hlEq : (⟦rl₁⟧ : Level ℓ) = Level.inst (fun i => (⟦rls i⟧ : Level ℓ)) ⟦rl⟧ := by

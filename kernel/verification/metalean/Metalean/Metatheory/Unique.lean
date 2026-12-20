@@ -74,9 +74,9 @@ end
 
 section
 
-variable {η : Head ζ .quot} {l l₁ l₂ : Level ℓ} {α r β f h a : Expr ζ ℓ n}
+variable {qr : QuotRule} {η : Head ζ (.quot qr)} {l l₁ l₂ : Level ℓ} {α r β f h a : Expr ζ ℓ n}
 
-theorem quot : E[Γ] ⊢ .quot η l α r !: .sort l :=
+theorem quot : E[Γ] ⊢ .quot η l α r !: .sort (qr.level l) :=
   fun hc => hc.quot_inv.symm
 
 theorem quotMk : E[Γ] ⊢ .quotMk η l α r a !: .quot η l α r :=

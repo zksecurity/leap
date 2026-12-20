@@ -204,13 +204,17 @@ namespace Eq
 
 end Eq
 
+/-- The quotient formation rule is fixed when the family enters the signature. -/
+inductive QuotRule where
+  | legacy
+  | raised
+deriving DecidableEq
+
 /-- This is the "shape" of any constant-like head -/
 inductive Sig where
   | const (kind : ConstKind) (nlevels : Nat)
   | inductive (ι : IndSig)
-  /-- No information carried here because we already know what
-  the quotient constants look like and thus how to index into them -/
-  | quot
+  | quot (rule : QuotRule)
 deriving DecidableEq
 
 /-- Snoc list of signature shapes -/
@@ -263,6 +267,12 @@ inductive Head : Sigs → Sig → Type
     Head (.snoc ζ sig) sig
   | there {ζ : Sigs} {sig sig₁ : Sig} :
     Head ζ sig → Head (.snoc ζ sig₁) sig
+deriving DecidableEq
+
+/-- Quotient heads at possibly different rules can be compared in this type. -/
+structure QuotHead (ζ : Sigs) where
+  {rule : QuotRule}
+  head : Head ζ (.quot rule)
 deriving DecidableEq
 
 namespace Head

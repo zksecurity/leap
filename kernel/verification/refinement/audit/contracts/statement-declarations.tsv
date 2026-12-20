@@ -8983,6 +8983,7 @@ Metalean.Level.Quot.Basic	def	Metalean.Level.imax	public
 Metalean.Level.Quot.Basic	def	Metalean.Level.inst	public
 Metalean.Level.Quot.Basic	def	Metalean.Level.instRaw	public
 Metalean.Level.Quot.Basic	def	Metalean.Level.max	public
+Metalean.Level.Quot.Basic	def	Metalean.Level.one	public
 Metalean.Level.Quot.Basic	def	Metalean.Level.param	public
 Metalean.Level.Quot.Basic	def	Metalean.Level.succ	public
 Metalean.Level.Quot.Basic	def	Metalean.Level.zero	public
@@ -9209,6 +9210,7 @@ Metalean.Syntax.Expr	def	Metalean.Expr.wk	public
 Metalean.Syntax.Expr	def	Metalean.Expr.wkClosed	public
 Metalean.Syntax.Expr	def	Metalean.Expr.wkFrom	public
 Metalean.Syntax.Expr	def	Metalean.Expr.wkN	public
+Metalean.Syntax.Expr	def	Metalean.QuotRule.level	public
 Metalean.Syntax.Expr	def	Metalean.Subst.extend	public
 Metalean.Syntax.Expr	def	Metalean.Subst.id	public
 Metalean.Syntax.Expr	def	Metalean.Subst.lift	public
@@ -9382,6 +9384,8 @@ Metalean.Syntax.Sig	constructor	Metalean.IndSig.RecrBinder.major	public
 Metalean.Syntax.Sig	constructor	Metalean.IndSig.RecrBinder.motive	public
 Metalean.Syntax.Sig	constructor	Metalean.IndSig.RecrBinder.param	public
 Metalean.Syntax.Sig	constructor	Metalean.IndSig.mk	public
+Metalean.Syntax.Sig	constructor	Metalean.QuotRule.legacy	public
+Metalean.Syntax.Sig	constructor	Metalean.QuotRule.raised	public
 Metalean.Syntax.Sig	constructor	Metalean.Sig.const	public
 Metalean.Syntax.Sig	constructor	Metalean.Sig.inductive	public
 Metalean.Syntax.Sig	constructor	Metalean.Sig.quot	public
@@ -9426,6 +9430,7 @@ Metalean.Syntax.Sig	inductive	Metalean.Head	public
 Metalean.Syntax.Sig	inductive	Metalean.HeadRen	public
 Metalean.Syntax.Sig	inductive	Metalean.IndSig	public
 Metalean.Syntax.Sig	inductive	Metalean.IndSig.RecrBinder	public
+Metalean.Syntax.Sig	inductive	Metalean.QuotRule	public
 Metalean.Syntax.Sig	inductive	Metalean.Sig	public
 Metalean.Syntax.Sig	inductive	Metalean.Sigs	public
 Metalean.Syntax.Sig	inductive	Metalean.Sigs.Prefix	public

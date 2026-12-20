@@ -28,7 +28,7 @@ partial def inferType {n : Nat} (Γ : Ctx ζ ℓ 0 n) : Expr ζ ℓ n → Except
   | .ctor η s c ls ps fds _ =>
     pure (.ind η s ls ps fun i => ((E.get η).block.ctors s c).targetIndex ls ps fds i)
   | .recr _ s _ _ _ ms _ is maj => pure (Inductive.motiveResult (ms s) is maj)
-  | .quot _ l _ _ => pure (.sort l)
+  | .quot (qr := qr) _ l _ _ => pure (.sort (qr.level l))
   | .quotMk η l α r _ => pure (.quot η l α r)
   | .quotLift _ _ _ _ _ β _ _ _ => pure β
   | .quotInd _ _ _ _ β _ e => pure (.app β e)

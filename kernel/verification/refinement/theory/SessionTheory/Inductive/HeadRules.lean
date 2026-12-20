@@ -56,7 +56,7 @@ theorem noRec_le_stageC : (HeadRuleSet.noRec (ζ₀ := ζ₀) (ι := ι)).Le sta
   | there _ => trivial
 
 theorem stageC_quotRegular : (stageCRules (ζ₀ := ζ₀) (ι := ι)).QuotRegular := by
-  intro η _
+  intro _ η _
   cases η with
   | there _ => trivial
 

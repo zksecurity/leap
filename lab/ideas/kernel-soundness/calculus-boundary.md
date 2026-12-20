@@ -6,7 +6,7 @@
 
 ## Sketch
 
-Keep saturated logical heads and recursor-defined field projections in the calculus. Both the Lean value evaluator and its Rust refinement keep their ordinary constant spines, compact literals and primitive projection operation. The one rule adjustment beyond nested inductives is the eligibility predicate and sibling-sort motive construction for structure η.
+Keep saturated logical heads and recursor-defined field projections in the calculus. Both the Lean value evaluator and its Rust refinement keep their ordinary constant spines, compact literals and primitive projection operation. The calculus also accounts for structure η eligibility, sibling-sort motives and the formation universe of each quotient head.
 
 Replacing `sort_unique` by block-wide `no_recursive` alongside declaration-level field projectability (`projectable`) covers records in `Sort u` and non-recursive mutual blocks (`all.len() > 1`, populating sibling-sort motives by `T → T` and identity minors without modifying `Defeq.etaStruct`'s premises) while ensuring every structural projection is legal after any universe substitution.
 
@@ -341,6 +341,8 @@ Expose only verified source names in the partial map to target heads. A later ch
 The kernel-to-derivation proof must identify Eq and each component’s canonical signature, arity and dependency visibility. Rust’s reserved-name checks also verify the single-member Eq package and the Eq constructor’s owner and field count.
 
 Splitting the logical entry would instead change signature lookup, formation, both environment models and their prefix lemmas. The partial map keeps that work at the boundary in both evaluators. See Lean `src/kernel/quot.cpp`, leap `kernel/src/{builtins,declaration,quotient}.rs`, metalean `Syntax/Env.lean`, `Typing/Env/Defs.lean`.
+
+The quotient head fixes the formation rule for the whole family. For `α : Sort u`, the legacy rule places `Quot r` in `Sort u` and the raised rule places it in `Sort (max 1 u)`. Both rules keep the carrier at `u`. At `u = 0` the raised quotient belongs to `Type`, so proof irrelevance for representatives cannot identify two arbitrary quotient variables. Metalean models both rules. The checker installs only legacy heads. The `StandardAxioms` premise recognizes only the legacy type of `Quot.sound`.
 ### Metadata and evaluation hints
 
 Erase metadata wrappers with their typing/equality witness. Binder annotations and user binder names have no logical effect. Rust aliases `MData` to its inner expression on import. Preserve ordinary applications of `eagerReduce`. Recognizing that constant can also change evaluation strategy. Justify every successful shortcut used in conversion.
@@ -355,10 +357,14 @@ The general selector induction, its kernel simulation, the revised η soundness 
 
 ## Core syntax changes beyond the nested-inductive extension
 
-### 1. Structure η eligibility is the sole additional core change
+### 1. Structure η eligibility and sibling-sort motives
 
 Alongside `no_nested : ι.nnested = 0` and declaration-level `IsStructure.projectable`, replace `sort_unique` by block-wide `no_recursive` (`∀ s' c', IsEmpty (Fin (ι.ctors s' c').nrecFields)`) and populate sibling-sort motives (`other ≠ s`) in `IsStructure.projection` by constant `T → T` with constant identity minors.
 
 Implement decidability, head-map, field-specific elimination/relevance lemmas, and `sortKey_injective`/`recGraph_iota_of_empty` set-model soundness together, update the structural checker and use this witness in (M9). `Defeq.etaStruct` keeps its existing constructor, premises, and recursor-defined `rebuildTerm`.
 
 This change adds no constructor to `Expr`, `Sig`, `Env`, `Defeq`, `Frame` or `WHRed`. The nested extension itself still widens the existing `.recr`, its frame, signatures and rule data for auxiliary views. The executable kernels retain primitive projections.
+
+### 2. Quotient formation
+
+`Sig.quot` carries a `QuotRule`. The type, constructor, lift and induction operations refer to the same indexed head, so a head map preserves the rule. In `DefeqR.quotDF` the carrier has level `u` and the result has level `qr.level u`. Inversion recovers the carrier level from the quotient expression itself, since `max 1 u` does not distinguish zero from one.

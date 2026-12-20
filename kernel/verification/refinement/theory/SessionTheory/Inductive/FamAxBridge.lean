@@ -334,7 +334,7 @@ def substFamAxM {ζ₀ : Sigs} {ι : IndSig} {E₀ : Env ζ₀} {I : Inductive �
 
 @[local simp] private theorem substFamAxM_quot {ζ₀ : Sigs} {ι : IndSig} {E₀ : Env ζ₀}
     {I : Inductive ζ₀ ι} {k ℓ n : Nat} (M : FamMap E₀ I k)
-    (η : Head (famAxSigs ζ₀ ι.nlevels k) .quot) (l : Level ℓ)
+    {qr : QuotRule} (η : Head (famAxSigs ζ₀ ι.nlevels k) (.quot qr)) (l : Level ℓ)
     (α r : Expr (famAxSigs ζ₀ ι.nlevels k) ℓ n) :
     substFamAxM M (.quot η l α r : Expr (famAxSigs ζ₀ ι.nlevels k) ℓ n) =
       .quot (.there (unstepFamAxHead (by intro h; cases h) η).1) l
@@ -342,7 +342,7 @@ def substFamAxM {ζ₀ : Sigs} {ι : IndSig} {E₀ : Env ζ₀} {I : Inductive �
 
 @[local simp] private theorem substFamAxM_quotMk {ζ₀ : Sigs} {ι : IndSig} {E₀ : Env ζ₀}
     {I : Inductive ζ₀ ι} {k ℓ n : Nat} (M : FamMap E₀ I k)
-    (η : Head (famAxSigs ζ₀ ι.nlevels k) .quot) (l : Level ℓ)
+    {qr : QuotRule} (η : Head (famAxSigs ζ₀ ι.nlevels k) (.quot qr)) (l : Level ℓ)
     (α r a : Expr (famAxSigs ζ₀ ι.nlevels k) ℓ n) :
     substFamAxM M (.quotMk η l α r a : Expr (famAxSigs ζ₀ ι.nlevels k) ℓ n) =
       .quotMk (.there (unstepFamAxHead (by intro h; cases h) η).1) l
@@ -350,7 +350,7 @@ def substFamAxM {ζ₀ : Sigs} {ι : IndSig} {E₀ : Env ζ₀} {I : Inductive �
 
 @[local simp] private theorem substFamAxM_quotLift {ζ₀ : Sigs} {ι : IndSig} {E₀ : Env ζ₀}
     {I : Inductive ζ₀ ι} {k ℓ n : Nat} (M : FamMap E₀ I k)
-    (η : Head (famAxSigs ζ₀ ι.nlevels k) .quot) (l₁ l₂ : Level ℓ)
+    {qr : QuotRule} (η : Head (famAxSigs ζ₀ ι.nlevels k) (.quot qr)) (l₁ l₂ : Level ℓ)
     (α r β f h a : Expr (famAxSigs ζ₀ ι.nlevels k) ℓ n) :
     substFamAxM M (.quotLift η l₁ l₂ α r β f h a : Expr (famAxSigs ζ₀ ι.nlevels k) ℓ n) =
       .quotLift (.there (unstepFamAxHead (by intro h; cases h) η).1) l₁ l₂
@@ -358,7 +358,7 @@ def substFamAxM {ζ₀ : Sigs} {ι : IndSig} {E₀ : Env ζ₀} {I : Inductive �
 
 @[local simp] private theorem substFamAxM_quotInd {ζ₀ : Sigs} {ι : IndSig} {E₀ : Env ζ₀}
     {I : Inductive ζ₀ ι} {k ℓ n : Nat} (M : FamMap E₀ I k)
-    (η : Head (famAxSigs ζ₀ ι.nlevels k) .quot) (l : Level ℓ)
+    {qr : QuotRule} (η : Head (famAxSigs ζ₀ ι.nlevels k) (.quot qr)) (l : Level ℓ)
     (α r β f a : Expr (famAxSigs ζ₀ ι.nlevels k) ℓ n) :
     substFamAxM M (.quotInd η l α r β f a : Expr (famAxSigs ζ₀ ι.nlevels k) ℓ n) =
       .quotInd (.there (unstepFamAxHead (by intro h; cases h) η).1) l
@@ -1000,7 +1000,7 @@ private theorem substFamAxM_quotRelType {ζ₀ : Sigs} {ι : IndSig} {E₀ : Env
   simp [Quot.relType, substFamAxM_sort, substFamAxM_forallE]
 
 private theorem substFamAxM_quotCompatType {ζ₀ : Sigs} {ι : IndSig} {E₀ : Env ζ₀} {I : Inductive ζ₀ ι} {kf : Nat} (M : FamMap E₀ I kf)
-    (η₀ : Head ζ₀ .quot) {ℓ n : Nat} (l₂ : Level ℓ)
+    {qr : QuotRule} (η₀ : Head ζ₀ (.quot qr)) {ℓ n : Nat} (l₂ : Level ℓ)
     (α r β f : Expr (famAxSigs ζ₀ ι.nlevels kf) ℓ n) :
     substFamAxM M (Quot.compatType ((M.env).get
         (η₀.map (famAxPrefix ζ₀ ι.nlevels kf))).eqHead l₂ α r β f) =
@@ -2170,22 +2170,22 @@ theorem famAxTarget_to_noRec {ζ₀ : Sigs} {ι : IndSig} {E₀ : Env ζ₀} {I 
     rw [htyEq] at iht ihv ⊢
     rw [hvEq] at ihv ⊢
     exact DefeqR.delta iht ihv trivial
-  | @quotDF n Γ η l α₁ α₂ r₁ r₂ _ _ _ ihα ihr =>
+  | @quotDF n Γ _ η l α₁ α₂ r₁ r₂ _ _ _ ihα ihr =>
     obtain ⟨η₀, rfl⟩ := unstepFamAxHead (by intro h; cases h) η
     simp only [substFamAxM_sort, substFamAxM_quot, unstepFamAxHead_base]
     exact DefeqR.quotDF ihα (substFamAxM_quotRelType T.toFamMap α₁ ▸ ihr) trivial
-  | @quotMkDF n Γ η l α₁ α₂ r₁ r₂ a₁ a₂ _ _ _ _ ihα ihr iha =>
+  | @quotMkDF n Γ _ η l α₁ α₂ r₁ r₂ a₁ a₂ _ _ _ _ ihα ihr iha =>
     obtain ⟨η₀, rfl⟩ := unstepFamAxHead (by intro h; cases h) η
     simp only [substFamAxM_quot, substFamAxM_quotMk,
       unstepFamAxHead_base]
     exact DefeqR.quotMkDF ihα (substFamAxM_quotRelType T.toFamMap α₁ ▸ ihr) iha trivial
-  | @quotLiftDF n Γ η l₁ l₂ α₁ α₂ r₁ r₂ β₁ β₂ f₁ f₂ h₁ h₂ a₁ a₂ _ _ _ _ _ _ _
+  | @quotLiftDF n Γ _ η l₁ l₂ α₁ α₂ r₁ r₂ β₁ β₂ f₁ f₂ h₁ h₂ a₁ a₂ _ _ _ _ _ _ _
       ihα ihr ihβ ihf ihh iha =>
     obtain ⟨η₀, rfl⟩ := unstepFamAxHead (by intro h; cases h) η
     simp only [substFamAxM_quot, substFamAxM_quotLift, substFamAxM_forallE, unstepFamAxHead_base, substFamAxM_wk] at ihf iha ⊢
     exact DefeqR.quotLiftDF ihα (substFamAxM_quotRelType T.toFamMap α₁ ▸ ihr) ihβ ihf
       (substFamAxM_quotCompatType T.toFamMap η₀ l₂ α₁ r₁ β₁ f₁ ▸ ihh) iha trivial
-  | @quotIndDF n Γ η l α₁ α₂ r₁ r₂ β₁ β₂ f₁ f₂ a₁ a₂ _ _ _ _ _ _ _
+  | @quotIndDF n Γ _ η l α₁ α₂ r₁ r₂ β₁ β₂ f₁ f₂ a₁ a₂ _ _ _ _ _ _ _
       ihα ihr ihβ ihf iha ihres =>
     obtain ⟨η₀, rfl⟩ := unstepFamAxHead (by intro h; cases h) η
     have hmot : substFamAxM T.toFamMap (Quot.motiveType (η₀.map (famAxPrefix ζ₀ ι.nlevels kf)) l α₁ r₁) =
@@ -2198,7 +2198,7 @@ theorem famAxTarget_to_noRec {ζ₀ : Sigs} {ι : IndSig} {E₀ : Env ζ₀} {I 
     simp only [substFamAxM_sort, substFamAxM_quot, substFamAxM_quotInd, substFamAxM_app, unstepFamAxHead_base] at iha ihres ⊢
     exact DefeqR.quotIndDF ihα (substFamAxM_quotRelType T.toFamMap α₁ ▸ ihr) (hmot ▸ ihβ) (hmin ▸ ihf)
       iha ihres trivial
-  | @quotIota n Γ η l₁ l₂ α r β f h a _ _ _ _ _ _ _ _ _
+  | @quotIota n Γ _ η l₁ l₂ α r β f h a _ _ _ _ _ _ _ _ _
       ihα ihr ihβ ihf ihh iha ihl ihra =>
     obtain ⟨η₀, rfl⟩ := unstepFamAxHead (by intro h; cases h) η
     simp only [substFamAxM_quotMk,
