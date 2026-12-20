@@ -34,22 +34,9 @@ theorem Tree.Within.read {t : Tree Hd} (h : t.Within D) {x : Hd} (hx : t.Occurs 
   case proj ih => exact ih h.2 hx
   case mdata ih => exact ih h hx
 
-/-- Renaming on the erased side has no metadata or binder label to update. -/
-def renameErased (f : Hd → Hd) : DExpr Hd → DExpr Hd
-  | .bound i => .bound i
-  | .sort u => .sort u
-  | .const h us => .const (f h) us
-  | .app t a => .app (renameErased f t) (renameErased f a)
-  | .lam t b => .lam (renameErased f t) (renameErased f b)
-  | .pi t b => .pi (renameErased f t) (renameErased f b)
-  | .letE t v b => .letE (renameErased f t) (renameErased f v) (renameErased f b)
-  | .proj o i s => .proj (f o) i (renameErased f s)
-  | .natLit n => .natLit n
-  | .strLit s => .strLit s
-
 theorem Tree.erase_rename (f : Hd → Hd) (t : Tree Hd) :
-    (t.rename f).erase = renameErased f t.erase := by
-  induction t <;> simp only [rename, erase, renameErased, *]
+    (t.rename f).erase = DExpr.mapHead f t.erase := by
+  induction t <;> simp only [rename, erase, DExpr.mapHead, *]
 
 theorem Tree.fixed_mentions {f : SessionHead → SessionHead} {a b : SessionHead → Prop}
     (nat : ∀ n ∈ natLiteralNames, f (.name n) = .name n)
