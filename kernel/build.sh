@@ -3,9 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 # Profile-guided build for this machine's processor: an instrumented checker
 # checks the Lean prelude, and the profile it records steers the optimized
-# build. The prelude export records the proof pin's Lean version, 4.36.0, which
-# selects the kernel rules it is checked with. Needs rustup's llvm-tools or a
-# matching llvm-profdata on PATH.
+# build. Needs rustup's llvm-tools or a matching llvm-profdata on PATH.
 host=$(rustc -vV | sed -n 's/^host: //p')
 profdata="$(rustc --print sysroot)/lib/rustlib/$host/bin/llvm-profdata"
 if [ ! -x "$profdata" ]; then

@@ -29,22 +29,11 @@ def _dump(obj: dict) -> str:
     return json.dumps(obj, separators=(",", ":"))
 
 
-# The Lean release whose kernel rules the hand-built exports exercise. None of them tests a rule that differs
-# between the releases `leap-kernel` has rule sets for (`limits::Rules`).
-SYNTHETIC_LEAN = "4.37.0"
-
-
-def synthetic_meta(generator: str) -> dict:
-    """The metadata record of an export that `generator` builds by hand instead of Lean exporting it: the generator
-    is the exporter, and `lean.version` is the release whose kernel rules the export exercises."""
-    return {"meta": {"exporter": {"name": generator}, "format": {"version": "3.1.0"}, "lean": {"version": SYNTHETIC_LEAN}}}
-
-
 class Ndjson:
     """Minimal lean4export 3.1.0 NDJSON builder (fresh or extending an export)."""
 
     def __init__(self) -> None:
-        self.lines: list[str] = [_dump(synthetic_meta("kernel/tests/fixtures/small.py"))]
+        self.lines: list[str] = [_dump({"meta": {"format": {"version": "3.1.0"}}})]
         self.names: dict[str, int] = {"": 0}
         self.next_in = 1
         self.next_il = 1

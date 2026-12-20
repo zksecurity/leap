@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # kernel-arena/run.sh OUT: leap-kernel on the Lean Kernel Arena's Mathlib test on this machine, as the arena builds and
-# runs it: this checkout's kernel/ built by kernel/build.sh, KERNEL_THREADS=4, the export on standard input, whose
-# meta.lean.version (4.36.0) selects the kernel rules. The export is export.sh's, kept in ~/.cache/kernel-arena and made again when it is missing or its sha256 is not the arena's
+# runs it: this checkout's kernel/ built by kernel/build.sh, KERNEL_THREADS=4, the export on standard input. The export
+# is export.sh's, kept in ~/.cache/kernel-arena and made again when it is missing or its sha256 is not the arena's
 # (mathlib.ndjson.sha256). Writes OUT/result.json: leap-kernel's revision, exit status, user instructions of the whole
 # process (perf stat -e instructions:u), wall time, peak resident set and this machine's processor, and when it does
 # not accept, the start of its output (which names the first declaration it rejects or declines); and

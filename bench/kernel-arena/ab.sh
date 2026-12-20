@@ -85,8 +85,6 @@ build_pgo() {
     RUSTFLAGS="-Ctarget-cpu=native -Cprofile-generate=$profile" cargo build --release --locked --target-dir "$target/pgo-generate"
     # Drop build-script profiles written during cargo build so only the kernel's training run enters merged.profdata.
     rm -f "$profile"/*.profraw
-    # The export records Lean 4.36.0, which selects the kernel rules of a checker that selects them; both checkers
-    # take the export on standard input and no arguments.
     elan run --install "$(cat verification/refinement/lean-toolchain)" leanexport Init.Prelude > "$pwork/init-prelude.ndjson"
     KERNEL_THREADS=1 "$target/pgo-generate/release/leap-kernel" < "$pwork/init-prelude.ndjson" >/dev/null
     "$profdata" merge -o "$pwork/merged.profdata" "$profile"

@@ -44,25 +44,10 @@ def generate(root: Path):
 
 
 def cli(tests: Path):
-    """The `leap-kernel` exports whose verdict depends on the kernel rules (`cli.rs`): `PartialEta.lean` from Lean 4.37
-    as exported, without its `meta.lean`, and without it followed by a theorem every rule set rejects."""
-    import json
-
-    from small import Ndjson
-
+    """The `leap-kernel` export whose verdict depends on the kernel rules (`cli.rs`): `PartialEta.lean` from Lean 4.37."""
     out = tests / "cli"
     out.mkdir()
-    exported = export(KERNEL / "tests" / "cli" / "PartialEta.lean", ["etaConv"])
-    (out / "partial-eta.ndjson").write_bytes(exported)
-    b = Ndjson.from_bytes(exported)
-    meta = json.loads(b.lines[0])
-    del meta["meta"]["lean"]
-    b.lines[0] = json.dumps(meta, separators=(",", ":"))
-    (out / "partial-eta-unversioned.ndjson").write_bytes(b.to_bytes())
-    theorem = next(json.loads(line)["thm"] for line in b.lines if '"thm"' in line)
-    intro = b.expr(const={"name": b.name("True.intro"), "us": []})
-    b.emit({"thm": {**theorem, "name": b.name("etaConvMistyped"), "all": [b.name("etaConvMistyped")], "value": intro}})
-    (out / "partial-eta-then-mistyped-unversioned.ndjson").write_bytes(b.to_bytes())
+    (out / "partial-eta.ndjson").write_bytes(export(KERNEL / "tests" / "cli" / "PartialEta.lean", ["etaConv"]))
 
 
 def cache():
