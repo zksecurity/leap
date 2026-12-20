@@ -569,15 +569,6 @@ def Shared0T.Insts.CoreMarkerCopy (T : Type _) : core.marker.Copy T := {
   cloneInst := Shared0T.Insts.CoreCloneClone T
 }
 
-/-- Trait implementation: [core::mem::{impl core::ops::function::FnOnce<(T,), ()> for core::mem::drop<T>}]
-    Source: '/rustc/library/core/src/mem/mod.rs', lines 1045:0-1047:24
-    Name pattern: [core::ops::function::FnOnce<@, (@T), ()>] -/
-@[reducible, rust_trait_impl "core::ops::function::FnOnce<@, (@T), ()>"]
-def core.mem.drop.Insts.CoreOpsFunctionFnOnceTupleTTuple (T : Type _) :
-  core.ops.function.FnOnce Unit T Unit := {
-  call_once := core.mem.drop.Insts.CoreOpsFunctionFnOnceTupleTTuple.call_once
-}
-
 /-- Trait implementation: [core::num::error::{impl core::fmt::Debug for core::num::error::TryFromIntError}]
     Source: '/rustc/library/core/src/num/error.rs', lines 8:9-8:14
     Name pattern: [core::fmt::Debug<core::num::error::TryFromIntError>] -/
@@ -103752,7 +103743,7 @@ def parse.Input.pooled_store
 def parse.STACK_BYTES : Result Std.Usize := 1#usize <<< 30#i32
 
 /-- [leap_kernel::parse::checkers::spawn::{impl core::ops::function::FnOnce<(), ()> for leap_kernel::parse::checkers::spawn::{closure#1}<T0>}::call_once]:
-    Source: 'src/parse/checkers.rs', lines 167:80-167:102 -/
+    Source: 'src/parse/checkers.rs', lines 171:73-171:95 -/
 def
   parse.checkers.spawn.closure_1.Insts.CoreOpsFunctionFnOnceTupleTuple.call_once
   {T0 : Type _} (coreopsfunctionFnOnceT0TupleCheckersTupleInst :
@@ -103764,7 +103755,7 @@ def
   coreopsfunctionFnOnceT0TupleCheckersTupleInst.call_once t c1
 
 /-- Trait implementation: [leap_kernel::parse::checkers::spawn::{impl core::ops::function::FnOnce<(), ()> for leap_kernel::parse::checkers::spawn::{closure#1}<T0>}]
-    Source: 'src/parse/checkers.rs', lines 167:80-167:102 -/
+    Source: 'src/parse/checkers.rs', lines 171:73-171:95 -/
 @[reducible]
 def parse.checkers.spawn.closure_1.Insts.CoreOpsFunctionFnOnceTupleTuple {T0 :
   Type _} (coreopsfunctionFnOnceT0TupleCheckersTupleInst :
@@ -103821,7 +103812,7 @@ def parse.checkers.Checkers.pool
     _root_.Aeneas.Std.Result.ok (alloc.sync.Arc.deref pool)
 
 /-- [leap_kernel::parse::checkers::spawn]:
-    Source: 'src/parse/checkers.rs', lines 163:0-168:1 -/
+    Source: 'src/parse/checkers.rs', lines 163:0-178:1 -/
 def parse.checkers.spawn
   {T0 : Type _} (coreopsfunctionFnOnceT0TupleCheckersTupleInst :
   core.ops.function.FnOnce T0 parse.checkers.Checkers Unit)
@@ -103836,16 +103827,20 @@ def parse.checkers.spawn
     core.option.Option.unwrap_or_else
       (parse.checkers.spawn.closure.Insts.CoreOpsFunctionFnOnceTupleString
       coreopsfunctionFnOnceT0TupleCheckersTupleInst) o ()
+  let stack ← parse.STACK_BYTES
   let b ← std.thread.builder.Builder.new
   let b1 ← std.thread.builder.Builder.name b «name»
-  let i ← parse.STACK_BYTES
-  let b2 ← std.thread.builder.Builder.stack_size b1 i
+  let b2 ← std.thread.builder.Builder.stack_size b1 stack
   let r ←
     std.thread.builder.Builder.spawn
       (parse.checkers.spawn.closure_1.Insts.CoreOpsFunctionFnOnceTupleTuple
       coreopsfunctionFnOnceT0TupleCheckersTupleInst) b2 (body, checkers)
-  core.result.Result.map (core.mem.drop.Insts.CoreOpsFunctionFnOnceTupleTTuple
-    (std.thread.join_handle.JoinHandle Unit)) r ()
+  match r with
+  | core.result.Result.Ok _ =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok ())
+  | core.result.Result.Err error1 =>
+    ingest.note_host_failure
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err error1)
 
 /-- [leap_kernel::verified_arena::{leap_kernel::verified_arena::Arena<T>}::shared_base]:
     Source: 'src/verified_arena.rs', lines 34:4-37:5 -/
@@ -117927,7 +117922,7 @@ def ingest.Exact.end_of_line
 def ingest.BLOCK_BYTES : Result Std.Usize := 4#usize <<< 20#i32
 
 /-- [leap_kernel::ingest::read_blocks::{impl core::ops::function::FnOnce<(core::io::error::Error,), alloc::string::String> for leap_kernel::ingest::read_blocks::{closure}<T0>}::call_once]:
-    Source: 'src/ingest.rs', lines 435:21-435:38 -/
+    Source: 'src/ingest.rs', lines 454:21-454:38 -/
 def
   ingest.read_blocks.closure.Insts.CoreOpsFunctionFnOnceTupleErrorString.call_once
   {T0 : Type _} (_ : alloc.io.read.Read T0) (_ : ingest.read_blocks.closure T0)
@@ -117938,7 +117933,7 @@ def
     core.io.error.Error.Insts.CoreFmtDisplay tupled_args
 
 /-- Trait implementation: [leap_kernel::ingest::read_blocks::{impl core::ops::function::FnOnce<(core::io::error::Error,), alloc::string::String> for leap_kernel::ingest::read_blocks::{closure}<T0>}]
-    Source: 'src/ingest.rs', lines 435:21-435:38 -/
+    Source: 'src/ingest.rs', lines 454:21-454:38 -/
 @[reducible]
 def ingest.read_blocks.closure.Insts.CoreOpsFunctionFnOnceTupleErrorString {T0
   : Type _} (allocioreadReadInst : alloc.io.read.Read T0) :
@@ -117950,7 +117945,7 @@ def ingest.read_blocks.closure.Insts.CoreOpsFunctionFnOnceTupleErrorString {T0
 }
 
 /-- [leap_kernel::ingest::read_blocks]: loop 0:
-    Source: 'src/ingest.rs', lines 430:8-435:41 -/
+    Source: 'src/ingest.rs', lines 449:8-454:41 -/
 @[rust_loop]
 def ingest.read_blocks_loop
   {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0) (input : T0)
@@ -118062,7 +118057,7 @@ def ingest.read_blocks_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::ingest::read_blocks]:
-    Source: 'src/ingest.rs', lines 422:0-464:1 -/
+    Source: 'src/ingest.rs', lines 441:0-483:1 -/
 @[reducible]
 def ingest.read_blocks
   {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0) (input : T0)

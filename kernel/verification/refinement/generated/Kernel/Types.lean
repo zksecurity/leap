@@ -4043,7 +4043,7 @@ def parse.ns_lex_order.closure_1 := Unit
 def parse.ns_lex_order.closure := verified_arena.Arena (alloc.sync.Arc Str)
 
 /-- [leap_kernel::parse::checkers::spawn::{closure#1}]
-    Source: 'src/parse/checkers.rs', lines 167:80-167:102 -/
+    Source: 'src/parse/checkers.rs', lines 171:73-171:95 -/
 def parse.checkers.spawn.closure_1 (T0 : Type _) :=
   T0 × parse.checkers.Checkers
 
@@ -4544,7 +4544,7 @@ def parse.Input.read_inner.closure (_ : Type _) :=
   Std.U64 × parse.Input × json.Document × Bool × Bool × String
 
 /-- [leap_kernel::ingest::read_blocks::{closure}]
-    Source: 'src/ingest.rs', lines 435:21-435:38 -/
+    Source: 'src/ingest.rs', lines 454:21-454:38 -/
 @[reducible]
 def ingest.read_blocks.closure (_ : Type _) := Unit
 

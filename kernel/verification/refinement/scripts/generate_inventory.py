@@ -201,6 +201,10 @@ def classify_axiom(kind: str, name: str, defined_in: str, reachable_m3: bool) ->
     if name == "flat.mapped.aligned":
         return ("H", "host-mapped-backing")
 
+    # The host-failure marker the command-line checker reads (the `noteHostFailure` site).
+    if name == "ingest.note_host_failure":
+        return ("H", "host-failure-marker")
+
     # M4 flat-image branches (behind `flat = some _`; open until proved dead).
     if name.startswith("flat."):
         return ("O", "unproved-flat-m4-only")
