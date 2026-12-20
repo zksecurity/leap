@@ -68,6 +68,7 @@ public import LeapRefinement.Reader.NameStrHit
 public import LeapRefinement.Reader.CliqueBounds
 public import LeapRefinement.Reader.SessionCore
 public import LeapRefinement.Reader.SessionDecl
+public import LeapRefinement.Reader.SessionInductive
 public import LeapRefinement.Host.Transfer.MapClone
 public import LeapRefinement.Host.Transfer.Exclusive
 public import LeapRefinement.Host.SiteCode
