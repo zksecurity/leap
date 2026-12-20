@@ -871,7 +871,7 @@ fn contains_imported_fast_path_respects_exporting_extra_and_async_realized() {
             let env_root = environment(rt, module).unwrap();
             let env_priv = env_root.ref_handle().to_owned();
             let mut env_pub = env_priv.borrow().copy_ctor();
-            env_pub.set_scalar_field::<u8>(13, 0, 1);
+            env_pub.set_scalar_field::<u8>(8, 0, 1);
 
             let contains_id = super::super::fun(rt, "Lean.Environment.contains");
             let contains_fn: lean_rt::typed::Fun<(Obj, Obj, u8), u8> = rt.typed_fn(contains_id);
@@ -904,7 +904,7 @@ fn contains_imported_fast_path_respects_exporting_extra_and_async_realized() {
             let erased_consts = constants_object_with_extra(&rt.host.exts, 0, &rt.host.exts.added_at, Some(extra));
             let env_erased_priv = with_env_constants(&mut rt.host.exts, rt.tasks.owner_id(), env_priv.borrow(), erased_consts);
             let mut env_erased_pub = env_erased_priv.borrow().copy_ctor();
-            env_erased_pub.set_scalar_field::<u8>(13, 0, 1);
+            env_erased_pub.set_scalar_field::<u8>(8, 0, 1);
             assert_eq!(call_contains(rt, &env_erased_priv, &nat_name, 1), 0);
             assert_eq!(call_contains(rt, &env_erased_pub, &nat_name, 1), 0);
             // Original environments still hit cleanly.
@@ -926,7 +926,7 @@ fn contains_imported_fast_path_respects_exporting_extra_and_async_realized() {
             assert_eq!(async_io.borrow().obj_tag(), 0, "Lean.Environment.addConstAsync must succeed");
             let env_async_priv = async_io.borrow().field(0).field(0).to_owned();
             let mut env_async_pub = env_async_priv.borrow().copy_ctor();
-            env_async_pub.set_scalar_field::<u8>(13, 0, 1);
+            env_async_pub.set_scalar_field::<u8>(8, 0, 1);
             assert!(has_lean_async(super::Env::of(env_async_priv.borrow()).unwrap()),
                 "addConstAsync mainEnv must report has_lean_async == true");
             assert!(has_lean_async(super::Env::of(env_async_pub.borrow()).unwrap()),
@@ -949,7 +949,7 @@ fn contains_imported_fast_path_respects_exporting_extra_and_async_realized() {
                 &mut rt.host.exts, rt.tasks.owner_id(), env_async_priv.borrow(), erased_async_consts,
             );
             let mut env_async_erased_pub = env_async_erased_priv.borrow().copy_ctor();
-            env_async_erased_pub.set_scalar_field::<u8>(13, 0, 1);
+            env_async_erased_pub.set_scalar_field::<u8>(8, 0, 1);
             assert!(has_lean_async(super::Env::of(env_async_erased_priv.borrow()).unwrap()));
             for env_erased in [&env_async_erased_priv, &env_async_erased_pub] {
                 for _ in 0..2 {
