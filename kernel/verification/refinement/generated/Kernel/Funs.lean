@@ -7670,7 +7670,7 @@ def error.ErrorDiagnostic.import
     _root_.Aeneas.Std.Result.ok (self1, i.target)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch::{closure#1}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 2566:24-2569:9 -/
+    Source: 'src/parse.rs', lines 2615:24-2618:9 -/
 def
   parse.Input.settle_batch.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : parse.Input.settle_batch.closure_1)
@@ -8095,7 +8095,7 @@ def parse.views.Input.check_dependency_visibility
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::is_root]:
-    Source: 'src/parse.rs', lines 646:4-648:5 -/
+    Source: 'src/parse.rs', lines 660:4-662:5 -/
 def parse.Input.is_root (self : parse.Input) : Result Bool := do
   _root_.Aeneas.Std.Result.ok self.root
 
@@ -28015,7 +28015,7 @@ def nbe.region.Engine.region_should_checkpoint
     else _root_.Aeneas.Std.Result.ok false
 
 /-- [leap_kernel::parse::STORE_BYTES]
-    Source: 'src/parse.rs', lines 2875:0-2875:48 -/
+    Source: 'src/parse.rs', lines 2924:0-2924:48 -/
 @[global_simps, irreducible]
 def parse.STORE_BYTES : Result Std.Usize := 216#usize <<< 20#i32
 
@@ -51234,7 +51234,7 @@ def env.Environment.insert_arc
     | Sum.inr p => _root_.Aeneas.Std.Result.ok p
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::insert_decl_arc]:
-    Source: 'src/parse.rs', lines 2825:4-2832:5 -/
+    Source: 'src/parse.rs', lines 2874:4-2881:5 -/
 def parse.Input.insert_decl_arc
   (self : parse.Input) (d : alloc.sync.Arc env.Decl) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -51257,7 +51257,7 @@ def parse.Input.insert_decl_arc
     _root_.Aeneas.Std.Result.ok (r, { self with env := e })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::insert_decl]:
-    Source: 'src/parse.rs', lines 2821:4-2823:5 -/
+    Source: 'src/parse.rs', lines 2870:4-2872:5 -/
 def parse.Input.insert_decl
   (self : parse.Input) (d : env.Decl) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -51285,7 +51285,7 @@ def scope_backend.Storage.has_free_at
   scope_backend.PackedNode.has_free pn
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_closed]:
-    Source: 'src/parse.rs', lines 2130:4-2141:5 -/
+    Source: 'src/parse.rs', lines 2179:4-2190:5 -/
 def parse.Input.check_closed
   (self : parse.Input) («name» : Std.U32) (root : Std.U32) :
   Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
@@ -54390,7 +54390,7 @@ impl_def term.TermsCheckpoint.Insts.CoreCmpPartialEqTermsCheckpoint :
 }
 
 /-- [leap_kernel::parse::validate_signature]:
-    Source: 'src/parse.rs', lines 3696:0-3703:1 -/
+    Source: 'src/parse.rs', lines 3745:0-3752:1 -/
 def parse.validate_signature
   (t : term.Terms) (env1 : env.Environment) (context : synthetic.Context)
   (decl : env.Decl) :
@@ -54477,7 +54477,7 @@ def node_memo.NodeMemo.replace
     _root_.Aeneas.Std.Result.ok (t1, { nm with pages := v1 })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::mark_dependency]:
-    Source: 'src/parse.rs', lines 2452:4-2456:5 -/
+    Source: 'src/parse.rs', lines 2501:4-2505:5 -/
 def parse.Input.mark_dependency
   (self : parse.Input) (e : Std.U32) : Result (Bool × parse.Input) := do
   let i ← lift (UScalar.cast .Usize e)
@@ -54497,7 +54497,7 @@ def parse.Input.mark_dependency
     else _root_.Aeneas.Std.Result.ok (old, { self with dependencies := nm })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{impl core::ops::function::Fn<(&'_1 str,), core::option::Option<u32>> for leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{closure}<'_0>}::call]:
-    Source: 'src/parse.rs', lines 2482:48-2482:74 -/
+    Source: 'src/parse.rs', lines 2531:48-2531:74 -/
 def
   parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32.call
   (c : parse.Input.string_literal_support.closure) (tupled_args : Str) :
@@ -54506,7 +54506,7 @@ def
   parse.views.Input.spelling c tupled_args
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{impl core::ops::function::FnMut<(&'_1 str,), core::option::Option<u32>> for leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{closure}<'_0>}::call_mut]:
-    Source: 'src/parse.rs', lines 2482:48-2482:74 -/
+    Source: 'src/parse.rs', lines 2531:48-2531:74 -/
 def
   parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnMutTupleShared1StrOptionU32.call_mut
   (state : parse.Input.string_literal_support.closure) (args : Str) :
@@ -54518,7 +54518,7 @@ def
   _root_.Aeneas.Std.Result.ok (o, state)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{impl core::ops::function::FnOnce<(&'_1 str,), core::option::Option<u32>> for leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{closure}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 2482:48-2482:74 -/
+    Source: 'src/parse.rs', lines 2531:48-2531:74 -/
 def
   parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnOnceTupleShared1StrOptionU32.call_once
   (c : parse.Input.string_literal_support.closure) (s : Str) :
@@ -54530,7 +54530,7 @@ def
   _root_.Aeneas.Std.Result.ok o
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{impl core::ops::function::FnOnce<(&'_1 str,), core::option::Option<u32>> for leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 2482:48-2482:74 -/
+    Source: 'src/parse.rs', lines 2531:48-2531:74 -/
 @[reducible]
 def
   parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnOnceTupleShared1StrOptionU32
@@ -54541,7 +54541,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{impl core::ops::function::FnMut<(&'_1 str,), core::option::Option<u32>> for leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 2482:48-2482:74 -/
+    Source: 'src/parse.rs', lines 2531:48-2531:74 -/
 @[reducible]
 def
   parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnMutTupleShared1StrOptionU32
@@ -54554,7 +54554,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{impl core::ops::function::Fn<(&'_1 str,), core::option::Option<u32>> for leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 2482:48-2482:74 -/
+    Source: 'src/parse.rs', lines 2531:48-2531:74 -/
 @[reducible]
 def
   parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32
@@ -54577,7 +54577,7 @@ def term.STRING_LITERAL_NAMES : Array Str 10#usize :=
     ]
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::literal_dependencies::{impl core::ops::function::FnOnce<(), alloc::string::String> for leap_kernel::parse::{leap_kernel::parse::Input}::literal_dependencies::{closure}<'_0, '_1, '_2>}::call_once]:
-    Source: 'src/parse.rs', lines 2467:67-2467:112 -/
+    Source: 'src/parse.rs', lines 2516:67-2516:112 -/
 def
   parse.Input.literal_dependencies.closure.Insts.CoreOpsFunctionFnOnceTupleString.call_once
   (c : parse.Input.literal_dependencies.closure) (_ : Unit) :
@@ -54598,7 +54598,7 @@ def
   core.hint.must_use s
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::literal_dependencies::{impl core::ops::function::FnOnce<(), alloc::string::String> for leap_kernel::parse::{leap_kernel::parse::Input}::literal_dependencies::{closure}<'_0, '_1, '_2>}]
-    Source: 'src/parse.rs', lines 2467:67-2467:112 -/
+    Source: 'src/parse.rs', lines 2516:67-2516:112 -/
 @[reducible]
 def
   parse.Input.literal_dependencies.closure.Insts.CoreOpsFunctionFnOnceTupleString
@@ -54621,7 +54621,7 @@ def parse.views.Input.get_dependency
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::literal_dependencies]: loop 0:
-    Source: 'src/parse.rs', lines 2465:20-2473:5 -/
+    Source: 'src/parse.rs', lines 2514:20-2522:5 -/
 @[rust_loop]
 def parse.Input.literal_dependencies_loop
   (iter : core.slice.iter.Iter Str) (self : parse.Input) :
@@ -54664,7 +54664,7 @@ def parse.Input.literal_dependencies_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::literal_dependencies]:
-    Source: 'src/parse.rs', lines 2464:4-2473:5 -/
+    Source: 'src/parse.rs', lines 2513:4-2522:5 -/
 def parse.Input.literal_dependencies
   (self : parse.Input) (names : Slice Str) :
   Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
@@ -54683,7 +54683,7 @@ def nbe.canonical_string_package
   nbe.string_schema.supported t env1 known
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support]:
-    Source: 'src/parse.rs', lines 2477:4-2488:5 -/
+    Source: 'src/parse.rs', lines 2526:4-2537:5 -/
 def parse.Input.string_literal_support
   (self : parse.Input) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -54720,7 +54720,7 @@ def term.NAT_LITERAL_NAMES : Array Str 3#usize :=
   Array.make 3#usize [ toStr "Nat", toStr "Nat.zero", toStr "Nat.succ" ]
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_dependencies_loop]: loop 0:
-    Source: 'src/parse.rs', lines 2406:8-2451:5 -/
+    Source: 'src/parse.rs', lines 2455:8-2500:5 -/
 @[rust_loop]
 def parse.Input.check_dependencies_loop_loop
   (todo : alloc.vec.Vec Std.U32) (self : parse.Input) :
@@ -54911,7 +54911,7 @@ def parse.Input.check_dependencies_loop_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_dependencies_loop]:
-    Source: 'src/parse.rs', lines 2405:4-2451:5 -/
+    Source: 'src/parse.rs', lines 2454:4-2500:5 -/
 @[reducible]
 def parse.Input.check_dependencies_loop
   (self : parse.Input) (todo : alloc.vec.Vec Std.U32) :
@@ -54921,7 +54921,7 @@ def parse.Input.check_dependencies_loop
   parse.Input.check_dependencies_loop_loop todo self
 
 /-- [leap_kernel::parse::{leap_kernel::parse::StreamMemo}::grow_deps_ok]:
-    Source: 'src/parse.rs', lines 294:4-296:5 -/
+    Source: 'src/parse.rs', lines 293:4-295:5 -/
 def parse.StreamMemo.grow_deps_ok
   (self : parse.StreamMemo) (word : Std.Usize) : Result parse.StreamMemo := do
   let i ← lift (Std.Usize.wrapping_add word 1#usize)
@@ -54933,7 +54933,7 @@ def parse.StreamMemo.grow_deps_ok
   _root_.Aeneas.Std.Result.ok { self with deps_ok := v }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::StreamMemo}::test_and_set_deps_ok]:
-    Source: 'src/parse.rs', lines 307:4-318:5 -/
+    Source: 'src/parse.rs', lines 306:4-317:5 -/
 def parse.StreamMemo.test_and_set_deps_ok
   (self : parse.StreamMemo) (e : Std.U32) :
   Result (Bool × parse.StreamMemo)
@@ -54965,7 +54965,7 @@ def parse.StreamMemo.test_and_set_deps_ok
     _root_.Aeneas.Std.Result.ok (i2 != 0#u64, { self with deps_ok := v })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_dependencies_monotonic_loop]: loop 0:
-    Source: 'src/parse.rs', lines 2365:8-2403:5 -/
+    Source: 'src/parse.rs', lines 2414:8-2452:5 -/
 @[rust_loop]
 def parse.Input.check_dependencies_monotonic_loop_loop
   (todo : alloc.vec.Vec Std.U32) (self : parse.Input) :
@@ -55081,7 +55081,7 @@ def parse.Input.check_dependencies_monotonic_loop_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_dependencies_monotonic_loop]:
-    Source: 'src/parse.rs', lines 2364:4-2403:5 -/
+    Source: 'src/parse.rs', lines 2413:4-2452:5 -/
 @[reducible]
 def parse.Input.check_dependencies_monotonic_loop
   (self : parse.Input) (todo : alloc.vec.Vec Std.U32) :
@@ -55091,7 +55091,7 @@ def parse.Input.check_dependencies_monotonic_loop
   parse.Input.check_dependencies_monotonic_loop_loop todo self
 
 /-- [leap_kernel::parse::{leap_kernel::parse::StreamMemo}::set_deps_ok]:
-    Source: 'src/parse.rs', lines 298:4-305:5 -/
+    Source: 'src/parse.rs', lines 297:4-304:5 -/
 def parse.StreamMemo.set_deps_ok
   (self : parse.StreamMemo) (e : Std.U32) : Result parse.StreamMemo := do
   let idx ← lift (UScalar.cast .Usize e)
@@ -55119,7 +55119,7 @@ def parse.StreamMemo.set_deps_ok
     _root_.Aeneas.Std.Result.ok { self with deps_ok := v }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_dependencies_monotonic]:
-    Source: 'src/parse.rs', lines 2351:4-2362:5 -/
+    Source: 'src/parse.rs', lines 2400:4-2411:5 -/
 def parse.Input.check_dependencies_monotonic
   (self : parse.Input) (root : Std.U32) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -55148,7 +55148,7 @@ def parse.Input.check_dependencies_monotonic
   else _root_.Aeneas.Std.Result.ok (res, { self1 with dep_todo := todo3 })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::StreamMemo}::deps_ok::{impl core::ops::function::FnOnce<(&'_0 u64,), bool> for leap_kernel::parse::{leap_kernel::parse::StreamMemo}::deps_ok::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/parse.rs', lines 290:25-290:61 -/
+    Source: 'src/parse.rs', lines 289:25-289:61 -/
 def
   parse.StreamMemo.deps_ok.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U64Bool.call_once
   (c : parse.StreamMemo.deps_ok.closure) (tupled_args : Std.U64) :
@@ -55160,7 +55160,7 @@ def
   _root_.Aeneas.Std.Result.ok (i2 != 0#u64)
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::StreamMemo}::deps_ok::{impl core::ops::function::FnOnce<(&'_0 u64,), bool> for leap_kernel::parse::{leap_kernel::parse::StreamMemo}::deps_ok::{closure}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 290:25-290:61 -/
+    Source: 'src/parse.rs', lines 289:25-289:61 -/
 @[reducible]
 def
   parse.StreamMemo.deps_ok.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U64Bool
@@ -55170,7 +55170,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::StreamMemo}::deps_ok]:
-    Source: 'src/parse.rs', lines 286:4-291:5 -/
+    Source: 'src/parse.rs', lines 285:4-290:5 -/
 def parse.StreamMemo.impl.deps_ok
   (self : parse.StreamMemo) (e : Std.U32) : Result Bool := do
   let idx ← lift (UScalar.cast .Usize e)
@@ -55194,7 +55194,7 @@ def node_memo.NodeMemo.cover
   else _root_.Aeneas.Std.Result.ok self
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_dependencies]:
-    Source: 'src/parse.rs', lines 2327:4-2346:5 -/
+    Source: 'src/parse.rs', lines 2376:4-2395:5 -/
 def parse.Input.check_dependencies
   (self : parse.Input) (e : Std.U32) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -55227,7 +55227,7 @@ def parse.Input.check_dependencies
       _root_.Aeneas.Std.Result.ok (result, { self2 with dep_todo := todo3 })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_uninterpreted_expr::{impl core::ops::function::FnMut<(&'_2 &'_0 (u32, usize),), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_uninterpreted_expr::{closure}<'_0, '_1>}::call_mut]:
-    Source: 'src/parse.rs', lines 2182:56-2182:75 -/
+    Source: 'src/parse.rs', lines 2231:56-2231:75 -/
 def
   parse.Input.check_uninterpreted_expr.closure.Insts.CoreOpsFunctionFnMutTupleShared2Shared0PairU32UsizeBool.call_mut
   (c : parse.Input.check_uninterpreted_expr.closure)
@@ -55238,7 +55238,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide (n = c), c)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_uninterpreted_expr::{impl core::ops::function::FnOnce<(&'_2 &'_0 (u32, usize),), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_uninterpreted_expr::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/parse.rs', lines 2182:56-2182:75 -/
+    Source: 'src/parse.rs', lines 2231:56-2231:75 -/
 def
   parse.Input.check_uninterpreted_expr.closure.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0PairU32UsizeBool.call_once
   (c : parse.Input.check_uninterpreted_expr.closure)
@@ -55251,7 +55251,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::check_uninterpreted_expr::{impl core::ops::function::FnOnce<(&'_2 &'_0 (u32, usize),), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_uninterpreted_expr::{closure}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 2182:56-2182:75 -/
+    Source: 'src/parse.rs', lines 2231:56-2231:75 -/
 @[reducible]
 def
   parse.Input.check_uninterpreted_expr.closure.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0PairU32UsizeBool
@@ -55262,7 +55262,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::check_uninterpreted_expr::{impl core::ops::function::FnMut<(&'_2 &'_0 (u32, usize),), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_uninterpreted_expr::{closure}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 2182:56-2182:75 -/
+    Source: 'src/parse.rs', lines 2231:56-2231:75 -/
 @[reducible]
 def
   parse.Input.check_uninterpreted_expr.closure.Insts.CoreOpsFunctionFnMutTupleShared2Shared0PairU32UsizeBool
@@ -55275,7 +55275,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_uninterpreted_expr]: loop 1:
-    Source: 'src/parse.rs', lines 2204:20-2208:21 -/
+    Source: 'src/parse.rs', lines 2253:20-2257:21 -/
 @[rust_loop]
 def parse.Input.check_uninterpreted_expr_loop0_loop0
   (params : Slice Std.U32) (iter : core.slice.iter.Iter Std.U32)
@@ -55307,7 +55307,7 @@ def parse.Input.check_uninterpreted_expr_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_uninterpreted_expr]: loop 0:
-    Source: 'src/parse.rs', lines 2168:8-2241:5 -/
+    Source: 'src/parse.rs', lines 2217:8-2290:5 -/
 @[rust_loop]
 def parse.Input.check_uninterpreted_expr_loop0
   (params : Slice Std.U32) (scope : Slice (Std.U32 × Std.Usize))
@@ -55632,7 +55632,7 @@ def parse.Input.check_uninterpreted_expr_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_uninterpreted_expr]:
-    Source: 'src/parse.rs', lines 2155:4-2241:5 -/
+    Source: 'src/parse.rs', lines 2204:4-2290:5 -/
 def parse.Input.check_uninterpreted_expr
   (self : parse.Input) (root : Std.U32) (params : Slice Std.U32)
   (scope : Slice (Std.U32 × Std.Usize)) (rejects_unsafe : Bool) :
@@ -55666,7 +55666,7 @@ def parse.Input.check_uninterpreted_expr
     | Sum.inr p => _root_.Aeneas.Std.Result.ok p
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::declaration_scope_error]:
-    Source: 'src/parse.rs', lines 2143:4-2147:5 -/
+    Source: 'src/parse.rs', lines 2192:4-2196:5 -/
 def parse.Input.declaration_scope_error
   (self : parse.Input) (error1 : error_ast.Error error.Diagnostic)
   («name» : Std.U32) (expr : Std.U32) :
@@ -55689,7 +55689,7 @@ def scope_backend.Storage.unfrozen_view
   _root_.Aeneas.Std.Result.ok { storage := self, packed := s, extra := s1 }
 
 /-- [leap_kernel::parse::level_param_bit_in]:
-    Source: 'src/parse.rs', lines 2950:0-2961:1 -/
+    Source: 'src/parse.rs', lines 2999:0-3010:1 -/
 def parse.level_param_bit_in
   (ids : std.collections.hash.map.HashMap Std.U32 Std.U8
   rustc_hash.FxBuildHasher alloc.alloc.Global) («name» : Std.U32) :
@@ -55720,7 +55720,7 @@ def parse.level_param_bit_in
     _root_.Aeneas.Std.Result.ok (some i, ids)
 
 /-- [leap_kernel::parse::LEVEL_MASK_OVERFLOW]
-    Source: 'src/parse.rs', lines 2906:0-2906:47 -/
+    Source: 'src/parse.rs', lines 2955:0-2955:47 -/
 @[global_simps, irreducible]
 def parse.LEVEL_MASK_OVERFLOW : Result Std.U128 := 1#u128 <<< 127#i32
 
@@ -55747,7 +55747,7 @@ def node_memo.NodeMemo.get
       alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice T) page i2
 
 /-- [leap_kernel::parse::level_mask_of]: loop 0:
-    Source: 'src/parse.rs', lines 2971:4-3003:5 -/
+    Source: 'src/parse.rs', lines 3020:4-3052:5 -/
 @[rust_loop]
 def parse.level_mask_of_loop
   (levels : verified_arena.Arena level_ast.Univ)
@@ -55863,7 +55863,7 @@ def parse.level_mask_of_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::level_mask_of]:
-    Source: 'src/parse.rs', lines 2965:0-3005:1 -/
+    Source: 'src/parse.rs', lines 3014:0-3054:1 -/
 def parse.level_mask_of
   (levels : verified_arena.Arena level_ast.Univ)
   (masks : node_memo.NodeMemo (Option Std.U128))
@@ -55900,7 +55900,7 @@ def parse.level_mask_of
   | some mask => _root_.Aeneas.Std.Result.ok (mask, masks1, ids)
 
 /-- [leap_kernel::parse::check_level_masks]: loop 0:
-    Source: 'src/parse.rs', lines 2934:4-2946:1 -/
+    Source: 'src/parse.rs', lines 2983:4-2995:1 -/
 @[rust_loop]
 def parse.check_level_masks_loop
   (us : Slice Std.U32) (levels : verified_arena.Arena level_ast.Univ)
@@ -55935,7 +55935,7 @@ def parse.check_level_masks_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::check_level_masks]:
-    Source: 'src/parse.rs', lines 2929:0-2946:1 -/
+    Source: 'src/parse.rs', lines 2978:0-2995:1 -/
 def parse.check_level_masks
   (us : Slice Std.U32) (levels : verified_arena.Arena level_ast.Univ)
   (masks : node_memo.NodeMemo (Option Std.U128))
@@ -55950,7 +55950,7 @@ def parse.check_level_masks
   _root_.Aeneas.Std.Result.ok ((b, b1, i), masks1, ids1)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::params_within_fast::{impl core::ops::function::FnOnce<(&'_4 [u32],), (bool, bool, u128)> for leap_kernel::parse::{leap_kernel::parse::Input}::params_within_fast::{closure#1}<'_0, '_1, '_2, '_3>}::call_once]:
-    Source: 'src/parse.rs', lines 2077:104-2079:25 -/
+    Source: 'src/parse.rs', lines 2126:104-2128:25 -/
 def
   parse.Input.params_within_fast.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared4SliceU32TupleBoolBoolU128.call_once
   (c : parse.Input.params_within_fast.closure_1) (tupled_args : Slice Std.U32)
@@ -56043,7 +56043,7 @@ def
   _root_.Aeneas.Std.Result.ok (t, (a, hm1, nm, i), (a, hm, nm1, i))
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::params_within_fast::{impl core::ops::function::FnOnce<(&'_4 [u32],), (bool, bool, u128)> for leap_kernel::parse::{leap_kernel::parse::Input}::params_within_fast::{closure}<'_0, '_1, '_2, '_3>}::call_once]:
-    Source: 'src/parse.rs', lines 1958:112-1960:33 -/
+    Source: 'src/parse.rs', lines 2007:112-2009:33 -/
 def
   parse.Input.params_within_fast.closure.Insts.CoreOpsFunctionFnOnceTupleShared4SliceU32TupleBoolBoolU128.call_once
   (c : parse.Input.params_within_fast.closure) (tupled_args : Slice Std.U32) :
@@ -56181,7 +56181,7 @@ def scope_backend.StorageView.view_node
   scope_backend.StorageView.decode_view self pn
 
 /-- [leap_kernel::parse::intern_param_mask]:
-    Source: 'src/parse.rs', lines 2909:0-2925:1 -/
+    Source: 'src/parse.rs', lines 2958:0-2974:1 -/
 def parse.intern_param_mask
   (table1 : alloc.vec.Vec Std.U128)
   (ids : std.collections.hash.map.HashMap Std.U128 Std.U16
@@ -56215,7 +56215,7 @@ def parse.intern_param_mask
   | some id => _root_.Aeneas.Std.Result.ok (id, table1, ids)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::level_param_bit]:
-    Source: 'src/parse.rs', lines 1843:4-1845:5 -/
+    Source: 'src/parse.rs', lines 1892:4-1894:5 -/
 def parse.Input.level_param_bit
   (self : parse.Input) («name» : Std.U32) :
   Result ((Option Std.U128) × parse.Input)
@@ -56446,7 +56446,7 @@ def inductive.params_within
   inductive.params_within_loop ps ret t seen
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::params_within_fast]: loop 2:
-    Source: 'src/parse.rs', lines 1906:24-1912:21 -/
+    Source: 'src/parse.rs', lines 1955:24-1961:21 -/
 @[rust_loop]
 def parse.Input.params_within_fast_loop0_loop0_loop0
   (t : term.Terms) (e : env.Environment) (im : parse.IndexMap)
@@ -56848,7 +56848,7 @@ def parse.Input.params_within_fast_loop0_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::params_within_fast]: loop 1:
-    Source: 'src/parse.rs', lines 1904:12-2018:13 -/
+    Source: 'src/parse.rs', lines 1953:12-2067:13 -/
 @[rust_loop]
 def parse.Input.params_within_fast_loop0_loop0
   (t : term.Terms) (e : env.Environment) (im : parse.IndexMap)
@@ -56932,7 +56932,7 @@ def parse.Input.params_within_fast_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::params_within_fast]: loop 3:
-    Source: 'src/parse.rs', lines 2028:8-2117:9 -/
+    Source: 'src/parse.rs', lines 2077:8-2166:9 -/
 @[rust_loop]
 def parse.Input.params_within_fast_loop0_loop1
   (i : parse.Input) (root : Std.U32) (decl_mask : Std.U128) (mask_id : Std.U16)
@@ -57266,7 +57266,7 @@ def parse.Input.params_within_fast_loop0_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::params_within_fast]: loop 0:
-    Source: 'src/parse.rs', lines 1852:8-2126:5 -/
+    Source: 'src/parse.rs', lines 1901:8-2175:5 -/
 @[rust_loop]
 def parse.Input.params_within_fast_loop0
   (params : Slice Std.U32) (self : parse.Input) (root : Std.U32)
@@ -57537,7 +57537,7 @@ def parse.Input.params_within_fast_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::params_within_fast]:
-    Source: 'src/parse.rs', lines 1847:4-2126:5 -/
+    Source: 'src/parse.rs', lines 1896:4-2175:5 -/
 def parse.Input.params_within_fast
   (self : parse.Input) (root : Std.U32) (params : Slice Std.U32) :
   Result (Bool × parse.Input)
@@ -57557,7 +57557,7 @@ def parse.Input.params_within_fast
   else _root_.Aeneas.Std.Result.ok (true, self)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_universe_scope]:
-    Source: 'src/parse.rs', lines 1833:4-1841:5 -/
+    Source: 'src/parse.rs', lines 1882:4-1890:5 -/
 def parse.Input.check_universe_scope
   (self : parse.Input) (root : Std.U32) (params : Slice Std.U32)
   («name» : Std.U32) :
@@ -57583,7 +57583,7 @@ def parse.Input.check_universe_scope
   else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), self)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::install::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::install::{closure#1}<'_0, '_1, '_2>}::call_once]:
-    Source: 'src/parse.rs', lines 1766:95-1766:153 -/
+    Source: 'src/parse.rs', lines 1815:95-1815:153 -/
 def
   parse.Input.install.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : parse.Input.install.closure_1)
@@ -57594,7 +57594,7 @@ def
   parse.Input.declaration_scope_error i tupled_args i1 i2
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::install::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::install::{closure#1}<'_0, '_1, '_2>}]
-    Source: 'src/parse.rs', lines 1766:95-1766:153 -/
+    Source: 'src/parse.rs', lines 1815:95-1815:153 -/
 @[reducible]
 def
   parse.Input.install.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -57605,7 +57605,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::install::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::install::{closure}<'_0, '_1, '_2>}::call_once]:
-    Source: 'src/parse.rs', lines 1758:88-1758:145 -/
+    Source: 'src/parse.rs', lines 1807:88-1807:145 -/
 def
   parse.Input.install.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : parse.Input.install.closure)
@@ -57616,7 +57616,7 @@ def
   parse.Input.declaration_scope_error i tupled_args i1 i2
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::install::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::install::{closure}<'_0, '_1, '_2>}]
-    Source: 'src/parse.rs', lines 1758:88-1758:145 -/
+    Source: 'src/parse.rs', lines 1807:88-1807:145 -/
 @[reducible]
 def
   parse.Input.install.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -58952,7 +58952,7 @@ def declaration.identical.fingerprint_of
   _root_.Aeneas.Std.Result.ok (r, { input with fingerprints := f2 })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::install]:
-    Source: 'src/parse.rs', lines 1732:4-1799:5 -/
+    Source: 'src/parse.rs', lines 1781:4-1848:5 -/
 def parse.Input.install
   (self : parse.Input) (d : env.Decl) (value : Option Std.U32)
   («theorem» : Bool) (fingerprinted : Bool) :
@@ -59240,7 +59240,7 @@ def parse.Input.install
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::typed_theorem]:
-    Source: 'src/parse.rs', lines 1729:4-1731:5 -/
+    Source: 'src/parse.rs', lines 1778:4-1780:5 -/
 def parse.Input.typed_theorem
   (self : parse.Input) (d : env.Decl) (value : Std.U32) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -59249,7 +59249,7 @@ def parse.Input.typed_theorem
   parse.Input.install self d (some value) true true
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::declaration]:
-    Source: 'src/parse.rs', lines 1724:4-1726:5 -/
+    Source: 'src/parse.rs', lines 1773:4-1775:5 -/
 def parse.Input.declaration
   (self : parse.Input) (d : env.Decl) (value : Option Std.U32)
   («theorem» : Bool) :
@@ -59259,7 +59259,7 @@ def parse.Input.declaration
   parse.Input.install self d value «theorem» false
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::finish_package]:
-    Source: 'src/parse.rs', lines 1603:4-1607:5 -/
+    Source: 'src/parse.rs', lines 1652:4-1656:5 -/
 def parse.Input.finish_package
   (self : parse.Input)
   (result : core.result.Result Unit (error_ast.Error error.Diagnostic)) :
@@ -59283,7 +59283,7 @@ def nbe.Store.into_verdicts
   _root_.Aeneas.Std.Result.ok (self.verdict_known, self.native)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::return_package_verdicts]:
-    Source: 'src/parse.rs', lines 2683:4-2685:5 -/
+    Source: 'src/parse.rs', lines 2732:4-2734:5 -/
 def parse.Input.return_package_verdicts
   (self : parse.Input) (store : nbe.Store) : Result parse.Input := do
   let p ← nbe.Store.into_verdicts store
@@ -59362,7 +59362,7 @@ def nbe.Store.Insts.CoreDefaultDefault : core.default.Default nbe.Store := {
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::stage_store]: loop 0:
-    Source: 'src/parse.rs', lines 2662:12-2664:13 -/
+    Source: 'src/parse.rs', lines 2711:12-2713:13 -/
 @[rust_loop]
 def parse.Input.stage_store_loop
   (iter : std.collections.hash.map.Iter Std.U32 Bool) (store : nbe.Store) :
@@ -59389,7 +59389,7 @@ def parse.Input.stage_store_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::stage_store]:
-    Source: 'src/parse.rs', lines 2659:4-2667:5 -/
+    Source: 'src/parse.rs', lines 2708:4-2716:5 -/
 def parse.Input.stage_store
   (self : parse.Input) (checks : nbe.Store) (context : synthetic.Context) :
   Result (nbe.Store × nbe.Store)
@@ -59439,7 +59439,7 @@ def native.Op.spelling (self : native.Op) : Result Str := do
     _root_.Aeneas.Std.Result.ok (toStr "Nat.shiftRight")
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::visible_operations]: loop 0:
-    Source: 'src/parse.rs', lines 2647:8-2652:9 -/
+    Source: 'src/parse.rs', lines 2696:8-2701:9 -/
 @[rust_loop]
 def parse.Input.visible_operations_loop
   (self : parse.Input) (operations : alloc.vec.Vec Std.U32) (i : Std.Usize) :
@@ -59462,7 +59462,7 @@ def parse.Input.visible_operations_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::visible_operations]:
-    Source: 'src/parse.rs', lines 2644:4-2654:5 -/
+    Source: 'src/parse.rs', lines 2693:4-2703:5 -/
 @[reducible]
 def parse.Input.visible_operations
   (self : parse.Input) : Result (alloc.vec.Vec Std.U32) := do
@@ -64300,7 +64300,7 @@ def native.record
   native.record_loop operations t env1 context verdicts 0#usize
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::take_package_store]:
-    Source: 'src/parse.rs', lines 2670:4-2681:5 -/
+    Source: 'src/parse.rs', lines 2719:4-2730:5 -/
 def parse.Input.take_package_store
   (self : parse.Input) : Result (nbe.Store × parse.Input) := do
   let context ← parse.views.Input.context self
@@ -73496,7 +73496,7 @@ def
   _root_.Aeneas.Std.Result.ok (r, (c1, s5, n, s1, s2, v, v1), tupled_args1)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::guarded::<_, (bool, bool, u32, alloc::vec::Vec<u32>, alloc::vec::Vec<leap_kernel::env::Decl>), leap_kernel::inductive::generate_nested::{closure#1}<_, _, _, _, _, _, _>>]:
-    Source: 'src/parse.rs', lines 2850:4-2855:5 -/
+    Source: 'src/parse.rs', lines 2899:4-2904:5 -/
 def parse.Input.guarded0TupleBoolBoolU32VecU32VecDeclgenerate_nestedclosure_1
   (self : parse.Input) (f : inductive.generate_nested.closure_1) :
   Result ((core.result.Result (Bool × Bool × Std.U32 × (alloc.vec.Vec Std.U32)
@@ -73798,7 +73798,7 @@ def env.Environment.save_decls
       { self with decls := a, saved_decls_undo := i })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::with_saved_decls::<_, (bool, bool, u32, alloc::vec::Vec<u32>, alloc::vec::Vec<leap_kernel::env::Decl>), leap_kernel::inductive::generate_nested::{closure#1}<_, _, _, _, _, _, _>>]:
-    Source: 'src/parse.rs', lines 2836:4-2847:5 -/
+    Source: 'src/parse.rs', lines 2885:4-2896:5 -/
 def
   parse.Input.with_saved_decls0TupleBoolBoolU32VecU32VecDeclgenerate_nestedclosure_1
   (self : parse.Input) (f : inductive.generate_nested.closure_1) :
@@ -82472,7 +82472,7 @@ def inductive.reserve_names
           _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_string_literals]: loop 0:
-    Source: 'src/parse.rs', lines 2496:8-2518:5 -/
+    Source: 'src/parse.rs', lines 2545:8-2567:5 -/
 @[rust_loop]
 def parse.Input.check_string_literals_loop
   (ret : alloc.vec.Vec Std.U32) (i : parse.Input)
@@ -82537,7 +82537,7 @@ def parse.Input.check_string_literals_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_string_literals]:
-    Source: 'src/parse.rs', lines 2490:4-2518:5 -/
+    Source: 'src/parse.rs', lines 2539:4-2567:5 -/
 def parse.Input.check_string_literals
   (self : parse.Input) (root : Std.U32) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -83724,7 +83724,7 @@ def inductive.block_header
       { names, np := i1.params, ps, levels }, { input with t })
 
 /-- [leap_kernel::parse::has_duplicates]: loop 1:
-    Source: 'src/parse.rs', lines 190:12-197:9 -/
+    Source: 'src/parse.rs', lines 189:12-196:9 -/
 @[rust_loop]
 def parse.has_duplicates_loop0_loop0
   (names : Slice Std.U32) (i : Std.Usize) (n : Std.U32) (j : Std.Usize)
@@ -83744,7 +83744,7 @@ def parse.has_duplicates_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::has_duplicates]: loop 0:
-    Source: 'src/parse.rs', lines 187:8-198:20 -/
+    Source: 'src/parse.rs', lines 186:8-197:20 -/
 @[rust_loop]
 def parse.has_duplicates_loop0
   (names : Slice Std.U32) (i : Std.Usize) : Result Bool := do
@@ -83770,7 +83770,7 @@ def parse.has_duplicates_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::has_duplicates]: loop 2:
-    Source: 'src/parse.rs', lines 201:4-207:1 -/
+    Source: 'src/parse.rs', lines 200:4-206:1 -/
 @[rust_loop]
 def parse.has_duplicates_loop1
   (iter : core.slice.iter.Iter Std.U32)
@@ -83792,7 +83792,7 @@ def parse.has_duplicates_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::has_duplicates]:
-    Source: 'src/parse.rs', lines 181:0-207:1 -/
+    Source: 'src/parse.rs', lines 180:0-206:1 -/
 def parse.has_duplicates (names : Slice Std.U32) : Result Bool := do
   let i := Slice.len names
   if i <= 1#usize
@@ -84226,7 +84226,7 @@ def inductive.add_typed
     inductive.Ind) (alloc.vec.Vec.new inductive.Ctor)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure#3}<'_0, '_1, '_2>}::call_once]:
-    Source: 'src/parse.rs', lines 1820:89-1820:148 -/
+    Source: 'src/parse.rs', lines 1869:89-1869:148 -/
 def
   parse.Input.mutual_definitions.closure_3.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : parse.Input.mutual_definitions.closure_3)
@@ -84237,7 +84237,7 @@ def
   parse.Input.declaration_scope_error i tupled_args d.name i1
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure#3}<'_0, '_1, '_2>}]
-    Source: 'src/parse.rs', lines 1820:89-1820:148 -/
+    Source: 'src/parse.rs', lines 1869:89-1869:148 -/
 @[reducible]
 def
   parse.Input.mutual_definitions.closure_3.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -84248,7 +84248,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure#2}<'_0, '_1>}::call_once]:
-    Source: 'src/parse.rs', lines 1819:84-1819:141 -/
+    Source: 'src/parse.rs', lines 1868:84-1868:141 -/
 def
   parse.Input.mutual_definitions.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : parse.Input.mutual_definitions.closure_2)
@@ -84259,7 +84259,7 @@ def
   parse.Input.declaration_scope_error i tupled_args d.name d.ty
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure#2}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 1819:84-1819:141 -/
+    Source: 'src/parse.rs', lines 1868:84-1868:141 -/
 @[reducible]
 def
   parse.Input.mutual_definitions.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -84270,7 +84270,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{impl core::ops::function::FnMut<(&'_0 (leap_kernel::env::Decl, u32),), (u32, usize)> for leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure#1}<'_0>}::call_mut]:
-    Source: 'src/parse.rs', lines 1809:29-1809:62 -/
+    Source: 'src/parse.rs', lines 1858:29-1858:62 -/
 def
   parse.Input.mutual_definitions.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0PairDeclU32PairU32Usize.call_mut
   (_ : parse.Input.mutual_definitions.closure_1)
@@ -84282,7 +84282,7 @@ def
   _root_.Aeneas.Std.Result.ok ((d.name, i), ())
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{impl core::ops::function::FnOnce<(&'_0 (leap_kernel::env::Decl, u32),), (u32, usize)> for leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure#1}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 1809:29-1809:62 -/
+    Source: 'src/parse.rs', lines 1858:29-1858:62 -/
 def
   parse.Input.mutual_definitions.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0PairDeclU32PairU32Usize.call_once
   (_ : parse.Input.mutual_definitions.closure_1) (p : (env.Decl × Std.U32)) :
@@ -84294,7 +84294,7 @@ def
   _root_.Aeneas.Std.Result.ok p1
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{impl core::ops::function::FnOnce<(&'_0 (leap_kernel::env::Decl, u32),), (u32, usize)> for leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure#1}<'_0>}]
-    Source: 'src/parse.rs', lines 1809:29-1809:62 -/
+    Source: 'src/parse.rs', lines 1858:29-1858:62 -/
 @[reducible]
 def
   parse.Input.mutual_definitions.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0PairDeclU32PairU32Usize
@@ -84305,7 +84305,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{impl core::ops::function::FnMut<(&'_0 (leap_kernel::env::Decl, u32),), (u32, usize)> for leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure#1}<'_0>}]
-    Source: 'src/parse.rs', lines 1809:29-1809:62 -/
+    Source: 'src/parse.rs', lines 1858:29-1858:62 -/
 @[reducible]
 def
   parse.Input.mutual_definitions.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0PairDeclU32PairU32Usize
@@ -84318,7 +84318,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{impl core::ops::function::FnMut<(&'_0 (leap_kernel::env::Decl, u32),), u32> for leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure}<'_0>}::call_mut]:
-    Source: 'src/parse.rs', lines 1804:48-1804:63 -/
+    Source: 'src/parse.rs', lines 1853:48-1853:63 -/
 def
   parse.Input.mutual_definitions.closure.Insts.CoreOpsFunctionFnMutTupleShared0PairDeclU32U32.call_mut
   (_ : parse.Input.mutual_definitions.closure)
@@ -84329,7 +84329,7 @@ def
   _root_.Aeneas.Std.Result.ok (d.name, ())
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{impl core::ops::function::FnOnce<(&'_0 (leap_kernel::env::Decl, u32),), u32> for leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 1804:48-1804:63 -/
+    Source: 'src/parse.rs', lines 1853:48-1853:63 -/
 def
   parse.Input.mutual_definitions.closure.Insts.CoreOpsFunctionFnOnceTupleShared0PairDeclU32U32.call_once
   (_ : parse.Input.mutual_definitions.closure) (p : (env.Decl × Std.U32)) :
@@ -84341,7 +84341,7 @@ def
   _root_.Aeneas.Std.Result.ok i
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{impl core::ops::function::FnOnce<(&'_0 (leap_kernel::env::Decl, u32),), u32> for leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 1804:48-1804:63 -/
+    Source: 'src/parse.rs', lines 1853:48-1853:63 -/
 @[reducible]
 def
   parse.Input.mutual_definitions.closure.Insts.CoreOpsFunctionFnOnceTupleShared0PairDeclU32U32
@@ -84352,7 +84352,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{impl core::ops::function::FnMut<(&'_0 (leap_kernel::env::Decl, u32),), u32> for leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 1804:48-1804:63 -/
+    Source: 'src/parse.rs', lines 1853:48-1853:63 -/
 @[reducible]
 def
   parse.Input.mutual_definitions.closure.Insts.CoreOpsFunctionFnMutTupleShared0PairDeclU32U32
@@ -84428,7 +84428,7 @@ def error.duplicate_mutual
   error.duplicate_mutual_loop names iter env1
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions]: loop 1:
-    Source: 'src/parse.rs', lines 1824:8-1827:9 -/
+    Source: 'src/parse.rs', lines 1873:8-1876:9 -/
 @[rust_loop]
 def parse.Input.mutual_definitions_loop0_loop0
   (iter : alloc.vec.into_iter.IntoIter (env.Decl × Std.U32))
@@ -84453,7 +84453,7 @@ def parse.Input.mutual_definitions_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions]: loop 0:
-    Source: 'src/parse.rs', lines 1810:8-1829:5 -/
+    Source: 'src/parse.rs', lines 1859:8-1878:5 -/
 @[rust_loop]
 def parse.Input.mutual_definitions_loop0
   (self : parse.Input) (decls : alloc.vec.Vec (env.Decl × Std.U32))
@@ -84575,7 +84575,7 @@ def parse.Input.mutual_definitions_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions]:
-    Source: 'src/parse.rs', lines 1803:4-1829:5 -/
+    Source: 'src/parse.rs', lines 1852:4-1878:5 -/
 def parse.Input.mutual_definitions
   (self : parse.Input) (decls : alloc.vec.Vec (env.Decl × Std.U32)) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -98382,7 +98382,7 @@ def parse.artifact.io.Blake3.Insts.Leap_kernelParseArtifactSectionHasher :
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::ensure_publishes]:
-    Source: 'src/parse.rs', lines 677:4-682:5 -/
+    Source: 'src/parse.rs', lines 691:4-696:5 -/
 def parse.Input.ensure_publishes
   (self : parse.Input) :
   Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
@@ -98762,7 +98762,7 @@ def term.Terms.freeze (self : term.Terms) : Result term.Terms := do
   _root_.Aeneas.Std.Result.ok { self with scope := s, u }
 
 /-- [leap_kernel::ingest::{impl core::cmp::PartialEq<leap_kernel::ingest::Index> for leap_kernel::ingest::Index}::eq]:
-    Source: 'src/ingest.rs', lines 14:29-14:38
+    Source: 'src/ingest.rs', lines 12:29-12:38
     Visibility: public -/
 def ingest.Index.Insts.CoreCmpPartialEqIndex.eq
   (self : ingest.Index) (other : ingest.Index) : Result Bool := do
@@ -98785,7 +98785,7 @@ def ingest.Index.Insts.CoreCmpPartialEqIndex.eq
   else _root_.Aeneas.Std.Result.ok false
 
 /-- Trait implementation: [leap_kernel::ingest::{impl core::cmp::PartialEq<leap_kernel::ingest::Index> for leap_kernel::ingest::Index}]
-    Source: 'src/ingest.rs', lines 14:29-14:38 -/
+    Source: 'src/ingest.rs', lines 12:29-12:38 -/
 @[reducible]
 impl_def ingest.Index.Insts.CoreCmpPartialEqIndex : core.cmp.PartialEq
   ingest.Index ingest.Index := {
@@ -98795,14 +98795,14 @@ impl_def ingest.Index.Insts.CoreCmpPartialEqIndex : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [leap_kernel::ingest::{impl core::cmp::Eq for leap_kernel::ingest::Index}]
-    Source: 'src/ingest.rs', lines 14:40-14:42 -/
+    Source: 'src/ingest.rs', lines 12:40-12:42 -/
 @[reducible]
 def ingest.Index.Insts.CoreCmpEq : core.cmp.Eq ingest.Index := {
   partialEqInst := ingest.Index.Insts.CoreCmpPartialEqIndex
 }
 
 /-- [leap_kernel::ingest::{impl core::hash::Hash for leap_kernel::ingest::Index}::hash]:
-    Source: 'src/ingest.rs', lines 14:23-14:27
+    Source: 'src/ingest.rs', lines 12:23-12:27
     Visibility: public -/
 def ingest.Index.Insts.CoreHashHash.hash
   {__H : Type _} (corehashHasherInst : core.hash.Hasher __H)
@@ -98820,7 +98820,7 @@ def ingest.Index.Insts.CoreHashHash.hash
       state1
 
 /-- Trait implementation: [leap_kernel::ingest::{impl core::hash::Hash for leap_kernel::ingest::Index}]
-    Source: 'src/ingest.rs', lines 14:23-14:27 -/
+    Source: 'src/ingest.rs', lines 12:23-12:27 -/
 @[reducible]
 def ingest.Index.Insts.CoreHashHash : core.hash.Hash ingest.Index := {
   hash := fun {H : Type} (corehashHasherInst : core.hash.Hasher H) =>
@@ -98828,7 +98828,7 @@ def ingest.Index.Insts.CoreHashHash : core.hash.Hash ingest.Index := {
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::IndexMap}::rollback]: loop 0:
-    Source: 'src/parse.rs', lines 130:8-133:9 -/
+    Source: 'src/parse.rs', lines 129:8-132:9 -/
 @[rust_loop]
 def parse.IndexMap.rollback_loop0
   (i : Std.Usize) (v : alloc.vec.Vec Std.U32) (iu : parse.IndexUndo)
@@ -98851,7 +98851,7 @@ def parse.IndexMap.rollback_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::IndexMap}::rollback]: loop 1:
-    Source: 'src/parse.rs', lines 140:8-146:9 -/
+    Source: 'src/parse.rs', lines 139:8-145:9 -/
 @[rust_loop]
 def parse.IndexMap.rollback_loop1
   (hm : std.collections.hash.map.HashMap ingest.Index Std.U32
@@ -98885,7 +98885,7 @@ def parse.IndexMap.rollback_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::IndexMap}::rollback]:
-    Source: 'src/parse.rs', lines 125:4-152:5 -/
+    Source: 'src/parse.rs', lines 124:4-151:5 -/
 def parse.IndexMap.rollback
   (self : parse.IndexMap) : Result parse.IndexMap := do
   let (o, as_mut_back) ← core.option.Option.as_mut self.undo
@@ -100589,12 +100589,12 @@ def parse.artifact.Input.artifact_commit_imports
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::STORE_BASE_BYTES]
-    Source: 'src/parse.rs', lines 2878:0-2878:40 -/
+    Source: 'src/parse.rs', lines 2927:0-2927:40 -/
 @[global_simps, irreducible]
 def parse.STORE_BASE_BYTES : Result Std.Usize := 4#usize <<< 20#i32
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::guarded]:
-    Source: 'src/parse.rs', lines 2850:4-2855:5 -/
+    Source: 'src/parse.rs', lines 2899:4-2904:5 -/
 def parse.Input.guarded
   {T : Type _} {T1 : Type _}
   (coreopsfunctionFnOnceT1TupleMut0InputResultTErrorDiagnosticInst :
@@ -100637,7 +100637,7 @@ def scope_backend.Storage.base_view
   _root_.Aeneas.Std.Result.ok { storage := self, packed := s, extra := s1 }
 
 /-- [leap_kernel::parse::kahn_lifo_from_offsets]: loop 0:
-    Source: 'src/parse.rs', lines 3210:4-3214:5 -/
+    Source: 'src/parse.rs', lines 3259:4-3263:5 -/
 @[rust_loop]
 def parse.kahn_lifo_from_offsets_loop0
   (iter : alloc.vec.into_iter.IntoIter (Std.U32 × Std.U32))
@@ -100667,7 +100667,7 @@ def parse.kahn_lifo_from_offsets_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::kahn_lifo_from_offsets]: loop 1:
-    Source: 'src/parse.rs', lines 3219:4-3223:5 -/
+    Source: 'src/parse.rs', lines 3268:4-3272:5 -/
 @[rust_loop]
 def parse.kahn_lifo_from_offsets_loop1
   (iter : core.iter.adapters.rev.Rev (core.ops.range.Range Std.Usize))
@@ -100693,7 +100693,7 @@ def parse.kahn_lifo_from_offsets_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::kahn_lifo_from_offsets]: loop 3:
-    Source: 'src/parse.rs', lines 3229:8-3235:9 -/
+    Source: 'src/parse.rs', lines 3278:8-3284:9 -/
 @[rust_loop]
 def parse.kahn_lifo_from_offsets_loop2_loop0
   (iter : core.iter.adapters.rev.Rev (core.slice.iter.Iter Std.U32))
@@ -100723,7 +100723,7 @@ def parse.kahn_lifo_from_offsets_loop2_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::kahn_lifo_from_offsets]: loop 2:
-    Source: 'src/parse.rs', lines 3225:4-3236:5 -/
+    Source: 'src/parse.rs', lines 3274:4-3285:5 -/
 @[rust_loop]
 def parse.kahn_lifo_from_offsets_loop2
   (stack : alloc.vec.Vec Std.U32) (in_deg : alloc.vec.Vec Std.U32)
@@ -100761,7 +100761,7 @@ def parse.kahn_lifo_from_offsets_loop2
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::kahn_lifo_from_offsets]:
-    Source: 'src/parse.rs', lines 3201:0-3239:1 -/
+    Source: 'src/parse.rs', lines 3250:0-3288:1 -/
 def parse.kahn_lifo_from_offsets
   (n : Std.Usize) (edges : alloc.vec.Vec (Std.U32 × Std.U32))
   (in_deg : alloc.vec.Vec Std.U32) (offsets : alloc.vec.Vec Std.Usize) :
@@ -100797,7 +100797,7 @@ def parse.kahn_lifo_from_offsets
     _root_.Aeneas.Std.Result.fail panic
 
 /-- [leap_kernel::parse::kahn_lifo_order]: loop 0:
-    Source: 'src/parse.rs', lines 3194:4-3196:5 -/
+    Source: 'src/parse.rs', lines 3243:4-3245:5 -/
 @[rust_loop]
 def parse.kahn_lifo_order_loop
   (iter : core.ops.range.Range Std.Usize) (out_deg : alloc.vec.Vec Std.U32)
@@ -100826,7 +100826,7 @@ def parse.kahn_lifo_order_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::kahn_lifo_order]:
-    Source: 'src/parse.rs', lines 3187:0-3199:1 -/
+    Source: 'src/parse.rs', lines 3236:0-3248:1 -/
 def parse.kahn_lifo_order
   (n : Std.Usize) (edges : alloc.vec.Vec (Std.U32 × Std.U32))
   (in_deg : alloc.vec.Vec Std.U32) (out_deg : alloc.vec.Vec Std.U32) :
@@ -100840,7 +100840,7 @@ def parse.kahn_lifo_order
   parse.kahn_lifo_from_offsets n edges in_deg offsets1
 
 /-- [leap_kernel::parse::CHECKED_UNOWNED]
-    Source: 'src/parse.rs', lines 262:0-262:42 -/
+    Source: 'src/parse.rs', lines 261:0-261:42 -/
 @[global_simps, irreducible]
 def parse.CHECKED_UNOWNED : Result Std.U32 := core.num.U32.MAX - 2#u32
 
@@ -100853,7 +100853,7 @@ def node_memo.NodeMemo.Insts.CoreDefaultDefault.default
     { len := 0#usize, pages := (alloc.vec.Vec.new (Option (alloc.vec.Vec T))) }
 
 /-- [leap_kernel::parse::reorder_jobs]: loop 0:
-    Source: 'src/parse.rs', lines 3087:4-3089:5 -/
+    Source: 'src/parse.rs', lines 3136:4-3138:5 -/
 @[rust_loop]
 def parse.reorder_jobs_loop0
   (iter : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter
@@ -100881,7 +100881,7 @@ def parse.reorder_jobs_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::reorder_jobs]: loop 2:
-    Source: 'src/parse.rs', lines 3107:8-3177:9 -/
+    Source: 'src/parse.rs', lines 3156:8-3226:9 -/
 @[rust_loop]
 def parse.reorder_jobs_loop1_loop0
   (todo : alloc.vec.Vec Std.U32) (t : term.Terms) (n : Std.Usize)
@@ -101205,7 +101205,7 @@ def parse.reorder_jobs_loop1_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::reorder_jobs]: loop 1:
-    Source: 'src/parse.rs', lines 3100:4-3178:5 -/
+    Source: 'src/parse.rs', lines 3149:4-3227:5 -/
 @[rust_loop]
 def parse.reorder_jobs_loop1
   (iter : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter
@@ -101248,7 +101248,7 @@ def parse.reorder_jobs_loop1
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::reorder_jobs]:
-    Source: 'src/parse.rs', lines 3083:0-3185:1 -/
+    Source: 'src/parse.rs', lines 3132:0-3234:1 -/
 def parse.reorder_jobs
   (jobs : Slice parse.Job) (t : term.Terms) :
   Result (alloc.vec.Vec Std.Usize)
@@ -101293,7 +101293,7 @@ def parse.reorder_jobs
   parse.kahn_lifo_order n edges1 in_deg1 out_deg1
 
 /-- [leap_kernel::parse::ns_lex_order::{impl core::ops::function::FnMut<((u64, &'_0 str, usize),), usize> for leap_kernel::parse::ns_lex_order::{closure#1}<'_0>}::call_mut]:
-    Source: 'src/parse.rs', lines 3075:26-3075:39 -/
+    Source: 'src/parse.rs', lines 3124:26-3124:39 -/
 def
   parse.ns_lex_order.closure_1.Insts.CoreOpsFunctionFnMutTupleTupleU64Shared0StrUsizeUsize.call_mut
   (_ : parse.ns_lex_order.closure_1)
@@ -101304,7 +101304,7 @@ def
   _root_.Aeneas.Std.Result.ok (i, ())
 
 /-- [leap_kernel::parse::ns_lex_order::{impl core::ops::function::FnOnce<((u64, &'_0 str, usize),), usize> for leap_kernel::parse::ns_lex_order::{closure#1}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 3075:26-3075:39 -/
+    Source: 'src/parse.rs', lines 3124:26-3124:39 -/
 def
   parse.ns_lex_order.closure_1.Insts.CoreOpsFunctionFnOnceTupleTupleU64Shared0StrUsizeUsize.call_once
   (_ : parse.ns_lex_order.closure_1) (t : (Std.U64 × Str × Std.Usize)) :
@@ -101316,7 +101316,7 @@ def
   _root_.Aeneas.Std.Result.ok i
 
 /-- Trait implementation: [leap_kernel::parse::ns_lex_order::{impl core::ops::function::FnOnce<((u64, &'_0 str, usize),), usize> for leap_kernel::parse::ns_lex_order::{closure#1}<'_0>}]
-    Source: 'src/parse.rs', lines 3075:26-3075:39 -/
+    Source: 'src/parse.rs', lines 3124:26-3124:39 -/
 @[reducible]
 def
   parse.ns_lex_order.closure_1.Insts.CoreOpsFunctionFnOnceTupleTupleU64Shared0StrUsizeUsize
@@ -101327,7 +101327,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::ns_lex_order::{impl core::ops::function::FnMut<((u64, &'_0 str, usize),), usize> for leap_kernel::parse::ns_lex_order::{closure#1}<'_0>}]
-    Source: 'src/parse.rs', lines 3075:26-3075:39 -/
+    Source: 'src/parse.rs', lines 3124:26-3124:39 -/
 @[reducible]
 def
   parse.ns_lex_order.closure_1.Insts.CoreOpsFunctionFnMutTupleTupleU64Shared0StrUsizeUsize
@@ -101340,7 +101340,7 @@ def
 }
 
 /-- [leap_kernel::parse::ns_key_end]: loop 0:
-    Source: 'src/parse.rs', lines 3043:4-3050:1 -/
+    Source: 'src/parse.rs', lines 3092:4-3099:1 -/
 @[rust_loop]
 def parse.ns_key_end_loop
   (bytes : Slice Std.U8) (start : Std.Usize) (j : Std.Usize) :
@@ -101357,14 +101357,14 @@ def parse.ns_key_end_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::ns_key_end]:
-    Source: 'src/parse.rs', lines 3041:0-3050:1 -/
+    Source: 'src/parse.rs', lines 3090:0-3099:1 -/
 def parse.ns_key_end
   (bytes : Slice Std.U8) (start : Std.Usize) : Result Std.Usize := do
   let j := Slice.len bytes
   parse.ns_key_end_loop bytes start j
 
 /-- [leap_kernel::parse::ns_key_start::PRIVATE]
-    Source: 'src/parse.rs', lines 3025:4-3025:40 -/
+    Source: 'src/parse.rs', lines 3074:4-3074:40 -/
 @[global_simps, irreducible]
 def parse.ns_key_start.PRIVATE : Slice Std.U8 :=
   Array.to_slice
@@ -101373,7 +101373,7 @@ def parse.ns_key_start.PRIVATE : Slice Std.U8 :=
       ])
 
 /-- [leap_kernel::parse::bytes_start_with]: loop 0:
-    Source: 'src/parse.rs', lines 3013:4-3020:1 -/
+    Source: 'src/parse.rs', lines 3062:4-3069:1 -/
 @[rust_loop]
 def parse.bytes_start_with_loop
   (bytes : Slice Std.U8) («prefix» : Slice Std.U8) (i : Std.Usize) :
@@ -101393,7 +101393,7 @@ def parse.bytes_start_with_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::bytes_start_with]:
-    Source: 'src/parse.rs', lines 3008:0-3020:1 -/
+    Source: 'src/parse.rs', lines 3057:0-3069:1 -/
 def parse.bytes_start_with
   (bytes : Slice Std.U8) («prefix» : Slice Std.U8) : Result Bool := do
   let i := Slice.len bytes
@@ -101408,7 +101408,7 @@ def parse.bytes_start_with
     | Sum.inr _ => _root_.Aeneas.Std.Result.ok true
 
 /-- [leap_kernel::parse::ns_key_start]: loop 0:
-    Source: 'src/parse.rs', lines 3030:4-3037:1 -/
+    Source: 'src/parse.rs', lines 3079:4-3086:1 -/
 @[rust_loop]
 def parse.ns_key_start_loop
   (bytes : Slice Std.U8) (i : Std.Usize) :
@@ -101450,7 +101450,7 @@ def parse.ns_key_start_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::ns_key_start]:
-    Source: 'src/parse.rs', lines 3024:0-3037:1 -/
+    Source: 'src/parse.rs', lines 3073:0-3086:1 -/
 def parse.ns_key_start (bytes : Slice Std.U8) : Result Std.Usize := do
   let b ← parse.bytes_start_with bytes parse.ns_key_start.PRIVATE
   if b
@@ -101464,7 +101464,7 @@ def parse.ns_key_start (bytes : Slice Std.U8) : Result Std.Usize := do
   else _root_.Aeneas.Std.Result.ok 0#usize
 
 /-- [leap_kernel::parse::ns_key]:
-    Source: 'src/parse.rs', lines 3057:0-3062:1 -/
+    Source: 'src/parse.rs', lines 3106:0-3111:1 -/
 def parse.ns_key (s : Str) : Result Str := do
   let bytes ← core.str.Str.as_bytes s
   let start ← parse.ns_key_start bytes
@@ -101474,7 +101474,7 @@ def parse.ns_key (s : Str) : Result Str := do
     { start, «end» }
 
 /-- [leap_kernel::parse::ns_lex_order::{impl core::ops::function::FnMut<((usize, &'_0 leap_kernel::parse::Job),), (u64, &'_1 str, usize)> for leap_kernel::parse::ns_lex_order::{closure}<'_0, '_1, '_2>}::call_mut]:
-    Source: 'src/parse.rs', lines 3072:13-3072:99 -/
+    Source: 'src/parse.rs', lines 3121:13-3121:99 -/
 def
   parse.ns_lex_order.closure.Insts.CoreOpsFunctionFnMutTuplePairUsizeShared0JobTupleU64Shared1StrUsize.call_mut
   (c : parse.ns_lex_order.closure) (tupled_args : (Std.Usize × parse.Job)) :
@@ -101492,7 +101492,7 @@ def
   _root_.Aeneas.Std.Result.ok ((c1.generation, s1, i), c)
 
 /-- [leap_kernel::parse::ns_lex_order::{impl core::ops::function::FnOnce<((usize, &'_0 leap_kernel::parse::Job),), (u64, &'_1 str, usize)> for leap_kernel::parse::ns_lex_order::{closure}<'_0, '_1, '_2>}::call_once]:
-    Source: 'src/parse.rs', lines 3072:13-3072:99 -/
+    Source: 'src/parse.rs', lines 3121:13-3121:99 -/
 def
   parse.ns_lex_order.closure.Insts.CoreOpsFunctionFnOnceTuplePairUsizeShared0JobTupleU64Shared1StrUsize.call_once
   (c : parse.ns_lex_order.closure) (p : (Std.Usize × parse.Job)) :
@@ -101504,7 +101504,7 @@ def
   _root_.Aeneas.Std.Result.ok (i, s, i1)
 
 /-- Trait implementation: [leap_kernel::parse::ns_lex_order::{impl core::ops::function::FnOnce<((usize, &'_0 leap_kernel::parse::Job),), (u64, &'_1 str, usize)> for leap_kernel::parse::ns_lex_order::{closure}<'_0, '_1, '_2>}]
-    Source: 'src/parse.rs', lines 3072:13-3072:99 -/
+    Source: 'src/parse.rs', lines 3121:13-3121:99 -/
 @[reducible]
 def
   parse.ns_lex_order.closure.Insts.CoreOpsFunctionFnOnceTuplePairUsizeShared0JobTupleU64Shared1StrUsize
@@ -101515,7 +101515,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::ns_lex_order::{impl core::ops::function::FnMut<((usize, &'_0 leap_kernel::parse::Job),), (u64, &'_1 str, usize)> for leap_kernel::parse::ns_lex_order::{closure}<'_0, '_1, '_2>}]
-    Source: 'src/parse.rs', lines 3072:13-3072:99 -/
+    Source: 'src/parse.rs', lines 3121:13-3121:99 -/
 @[reducible]
 def
   parse.ns_lex_order.closure.Insts.CoreOpsFunctionFnMutTuplePairUsizeShared0JobTupleU64Shared1StrUsize
@@ -101528,7 +101528,7 @@ def
 }
 
 /-- [leap_kernel::parse::ns_lex_order]:
-    Source: 'src/parse.rs', lines 3067:0-3076:1 -/
+    Source: 'src/parse.rs', lines 3116:0-3125:1 -/
 def parse.ns_lex_order
   (jobs : Slice parse.Job) (env1 : env.Environment) :
   Result (alloc.vec.Vec Std.Usize)
@@ -101570,7 +101570,7 @@ def parse.ns_lex_order
     (core.iter.traits.collect.FromIteratorVec Std.Usize) m1
 
 /-- [leap_kernel::parse::REORDER_MIN_JOBS]
-    Source: 'src/parse.rs', lines 2882:0-2882:36 -/
+    Source: 'src/parse.rs', lines 2931:0-2931:36 -/
 @[global_simps, irreducible]
 def parse.REORDER_MIN_JOBS : Std.Usize := 256#usize
 
@@ -101604,7 +101604,7 @@ def env.Environment.retire_snapshot
     }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::release_batch]:
-    Source: 'src/parse.rs', lines 2815:4-2819:5 -/
+    Source: 'src/parse.rs', lines 2864:4-2868:5 -/
 def parse.Input.release_batch
   (self : parse.Input) (batch : parse.Batch) : Result parse.Input := do
   core.mem.drop batch.env
@@ -101876,7 +101876,7 @@ def term.Terms.fork_leased
     { self with scope := s, u := u1 })
 
 /-- [leap_kernel::parse::settle_worker_outcome]:
-    Source: 'src/parse.rs', lines 3323:0-3330:1 -/
+    Source: 'src/parse.rs', lines 3372:0-3379:1 -/
 def parse.settle_worker_outcome
   (received : Option ((core.result.Result Unit (Std.Usize × (error_ast.Error
   error.Diagnostic))) × nbe.Store × Bool × Bool × (alloc.vec.Vec (Std.Usize ×
@@ -101912,7 +101912,7 @@ def parse.checkers.Handle.wait
   std.sync.mpsc.Receiver.recv r1
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::join_abandoned]: loop 0:
-    Source: 'src/parse.rs', lines 2859:8-2868:9 -/
+    Source: 'src/parse.rs', lines 2908:8-2917:9 -/
 @[rust_loop]
 def parse.Input.join_abandoned_loop
   (iter : alloc.vec.into_iter.IntoIter parse.Dispatched) (self : parse.Input) :
@@ -101950,7 +101950,7 @@ def parse.Input.join_abandoned_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::join_abandoned]:
-    Source: 'src/parse.rs', lines 2858:4-2869:5 -/
+    Source: 'src/parse.rs', lines 2907:4-2918:5 -/
 def parse.Input.join_abandoned
   (self : parse.Input) (dispatched : alloc.vec.Vec parse.Dispatched) :
   Result parse.Input
@@ -101959,7 +101959,7 @@ def parse.Input.join_abandoned
   parse.Input.join_abandoned_loop iter self
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::pooled_store]:
-    Source: 'src/parse.rs', lines 2616:4-2621:5 -/
+    Source: 'src/parse.rs', lines 2665:4-2670:5 -/
 def parse.Input.pooled_store
   (self : parse.Input) : Result (nbe.Store × parse.Input) := do
   let (o, v) ← alloc.vec.Vec.pop alloc.alloc.Global self.stores
@@ -101976,7 +101976,7 @@ def parse.Input.pooled_store
     _root_.Aeneas.Std.Result.ok (store, { self with stores := v })
 
 /-- [leap_kernel::parse::STACK_BYTES]
-    Source: 'src/parse.rs', lines 2873:0-2873:46 -/
+    Source: 'src/parse.rs', lines 2922:0-2922:46 -/
 @[global_simps, irreducible]
 def parse.STACK_BYTES : Result Std.Usize := 1#usize <<< 30#i32
 
@@ -102418,7 +102418,7 @@ def check.check_declaration
   _root_.Aeneas.Std.Result.ok (t1, store1, r1)
 
 /-- [leap_kernel::parse::check_job]:
-    Source: 'src/parse.rs', lines 3678:0-3693:1 -/
+    Source: 'src/parse.rs', lines 3727:0-3742:1 -/
 def parse.check_job
   (t : term.Terms) (env1 : env.Environment) (store : nbe.Store)
   (job : parse.Job) :
@@ -102432,11 +102432,11 @@ def parse.check_job
   check.check_declaration t env1 c1 store1 d job.value job.theorem job.limits
 
 /-- [leap_kernel::parse::DECAY_STREAK]
-    Source: 'src/parse.rs', lines 2880:0-2880:28 -/
+    Source: 'src/parse.rs', lines 2929:0-2929:28 -/
 @[global_simps, irreducible] def parse.DECAY_STREAK : Std.U32 := 4#u32
 
 /-- [leap_kernel::parse::{leap_kernel::parse::CheckingBudget}::decide]:
-    Source: 'src/parse.rs', lines 3284:4-3308:5 -/
+    Source: 'src/parse.rs', lines 3333:4-3357:5 -/
 def parse.CheckingBudget.decide
   (self : parse.CheckingBudget) (live_before : Std.Usize)
   (live_size : Std.Usize) (cap_size : Std.Usize) :
@@ -103142,7 +103142,7 @@ def error.ErrorDiagnostic.context
   _root_.Aeneas.Std.Result.ok (diagnostic_mut_back { d with contexts := v })
 
 /-- [leap_kernel::parse::check_one]:
-    Source: 'src/parse.rs', lines 3591:0-3625:1 -/
+    Source: 'src/parse.rs', lines 3640:0-3674:1 -/
 def parse.check_one
   (t : term.Terms) (env1 : env.Environment) (store : nbe.Store)
   (job : parse.Job) (base : term.TermsCheckpoint)
@@ -103196,7 +103196,7 @@ def parse.check_one
     _root_.Aeneas.Std.Result.ok ((t1, s, core.result.Result.Err e1), budget1)
 
 /-- [leap_kernel::parse::cover]:
-    Source: 'src/parse.rs', lines 3251:0-3256:1 -/
+    Source: 'src/parse.rs', lines 3300:0-3305:1 -/
 def parse.cover
   (covered : alloc.vec.Vec (Std.Usize × Std.Usize)) (position : Std.Usize) :
   Result (alloc.vec.Vec (Std.Usize × Std.Usize))
@@ -103223,7 +103223,7 @@ def parse.cover
       alloc.vec.Vec.push covered1 (position, i1)
 
 /-- [leap_kernel::parse::check_positions]: loop 0:
-    Source: 'src/parse.rs', lines 3576:4-3587:1 -/
+    Source: 'src/parse.rs', lines 3625:4-3636:1 -/
 @[rust_loop]
 def parse.check_positions_loop
   (jobs : Slice parse.Job) (order : Slice Std.Usize) (t : term.Terms)
@@ -103255,7 +103255,7 @@ def parse.check_positions_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::check_positions]:
-    Source: 'src/parse.rs', lines 3564:0-3587:1 -/
+    Source: 'src/parse.rs', lines 3613:0-3636:1 -/
 def parse.check_positions
   (t : term.Terms) (env1 : env.Environment) (store : nbe.Store)
   (jobs : Slice parse.Job) (order : Slice Std.Usize)
@@ -103273,7 +103273,7 @@ def parse.check_positions
   _root_.Aeneas.Std.Result.ok ((t1, s, r), covered1, budget1)
 
 /-- [leap_kernel::parse::worker_loop]: loop 0:
-    Source: 'src/parse.rs', lines 3451:14-3460:1 -/
+    Source: 'src/parse.rs', lines 3500:14-3509:1 -/
 @[rust_loop]
 def parse.worker_loop_loop
   {T0 : Type _} (RangesInst : parse.Ranges T0) (jobs : Slice parse.Job)
@@ -103307,7 +103307,7 @@ def parse.worker_loop_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::worker_loop]:
-    Source: 'src/parse.rs', lines 3440:0-3460:1 -/
+    Source: 'src/parse.rs', lines 3489:0-3509:1 -/
 def parse.worker_loop
   {T0 : Type _} (RangesInst : parse.Ranges T0) (terms : term.Terms)
   (env1 : env.Environment) (store : nbe.Store) (jobs : Slice parse.Job)
@@ -103324,7 +103324,7 @@ def parse.worker_loop
   _root_.Aeneas.Std.Result.ok ((t, s, r), ranges1, progress1, covered1)
 
 /-- [leap_kernel::parse::worker_run]:
-    Source: 'src/parse.rs', lines 3486:0-3503:1 -/
+    Source: 'src/parse.rs', lines 3535:0-3552:1 -/
 def parse.worker_run
   {R : Type _} (RangesInst : parse.Ranges R) (state : parse.WorkerState R)
   (progress : parse.Progress) :
@@ -103339,7 +103339,7 @@ def parse.worker_run
   _root_.Aeneas.Std.Result.ok ((r, store, covered), progress1)
 
 /-- [leap_kernel::parse::{impl core::ops::function::FnOnce<(leap_kernel::parse::WorkerState<'_0, R>, &'_1 mut leap_kernel::parse::Progress), (core::result::Result<(), (usize, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>)>, leap_kernel::nbe::Store, alloc::vec::Vec<(usize, usize)>)> for for<'_0_1, '_1_1> leap_kernel::parse::worker_run<'_0_1, '_1_1, R>[TraitClause0]}::call_once]:
-    Source: 'src/parse.rs', lines 3486:0-3503:1 -/
+    Source: 'src/parse.rs', lines 3535:0-3552:1 -/
 def
   parse.worker_run.Insts.CoreOpsFunctionFnOncePairWorkerStateMut1ProgressTupleResultTuplePairUsizeErrorDiagnosticStoreVecPairUsizeUsize.call_once
   {R : Type _} (RangesInst : parse.Ranges R) (_ : Unit)
@@ -103352,7 +103352,7 @@ def
   parse.worker_run RangesInst ws p
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::ops::function::FnOnce<(leap_kernel::parse::WorkerState<'_0, R>, &'_1 mut leap_kernel::parse::Progress), (core::result::Result<(), (usize, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>)>, leap_kernel::nbe::Store, alloc::vec::Vec<(usize, usize)>)> for for<'_0_1, '_1_1> leap_kernel::parse::worker_run<'_0_1, '_1_1, R>[TraitClause0]}]
-    Source: 'src/parse.rs', lines 3486:0-3503:1 -/
+    Source: 'src/parse.rs', lines 3535:0-3552:1 -/
 @[reducible]
 def
   parse.worker_run.Insts.CoreOpsFunctionFnOncePairWorkerStateMut1ProgressTupleResultTuplePairUsizeErrorDiagnosticStoreVecPairUsizeUsize
@@ -103366,7 +103366,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::CheckingBudget}::new]:
-    Source: 'src/parse.rs', lines 3274:4-3282:5 -/
+    Source: 'src/parse.rs', lines 3323:4-3331:5 -/
 def parse.CheckingBudget.new
   (base : Std.Usize) (max : Std.Usize) : Result parse.CheckingBudget := do
   let i ← lift (core.cmp.impls.OrdUsize.max max base)
@@ -103380,7 +103380,7 @@ def parse.CheckingBudget.new
     }
 
 /-- [leap_kernel::parse::worker_entry]:
-    Source: 'src/parse.rs', lines 3541:0-3560:1 -/
+    Source: 'src/parse.rs', lines 3590:0-3609:1 -/
 def parse.worker_entry
   {T0 : Type _} (RangesInst : parse.Ranges T0) (terms : term.Terms)
   (env1 : env.Environment) (store : nbe.Store) (jobs : Slice parse.Job)
@@ -103413,7 +103413,7 @@ def parse.worker_entry
       Std.Usize)), false)
 
 /-- [leap_kernel::parse::remaining]:
-    Source: 'src/parse.rs', lines 3431:0-3436:1 -/
+    Source: 'src/parse.rs', lines 3480:0-3485:1 -/
 def parse.remaining
   (queues : Slice (std.sync.poison.mutex.Mutex (Std.Usize × Std.Usize)))
   (idx : Std.Usize) :
@@ -103434,7 +103434,7 @@ def parse.remaining
   _root_.Aeneas.Std.Result.ok rem
 
 /-- [leap_kernel::parse::fullest]:
-    Source: 'src/parse.rs', lines 3411:0-3428:1 -/
+    Source: 'src/parse.rs', lines 3460:0-3477:1 -/
 def parse.fullest
   (queues : Slice (std.sync.poison.mutex.Mutex (Std.Usize × Std.Usize)))
   (worker_id : Std.Usize) (idx : Std.Usize) (best_idx : Std.Usize)
@@ -103461,15 +103461,15 @@ def parse.fullest
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::STEAL_MAX]
-    Source: 'src/parse.rs', lines 2885:0-2885:29 -/
+    Source: 'src/parse.rs', lines 2934:0-2934:29 -/
 @[global_simps, irreducible] def parse.STEAL_MAX : Std.Usize := 512#usize
 
 /-- [leap_kernel::parse::LOCAL_CHUNK]
-    Source: 'src/parse.rs', lines 2884:0-2884:30 -/
+    Source: 'src/parse.rs', lines 2933:0-2933:30 -/
 @[global_simps, irreducible] def parse.LOCAL_CHUNK : Std.Usize := 64#usize
 
 /-- [leap_kernel::parse::claim_range]:
-    Source: 'src/parse.rs', lines 3377:0-3407:1 -/
+    Source: 'src/parse.rs', lines 3426:0-3456:1 -/
 def parse.claim_range
   (queues : Slice (std.sync.poison.mutex.Mutex (Std.Usize × Std.Usize)))
   (worker_id : Std.Usize) :
@@ -103539,7 +103539,7 @@ def parse.claim_range
         _root_.Aeneas.Std.Result.ok (some (i9, e))
 
 /-- [leap_kernel::parse::{impl leap_kernel::parse::Ranges for leap_kernel::parse::Shared<'_0>}::next_range]:
-    Source: 'src/parse.rs', lines 3368:4-3370:5 -/
+    Source: 'src/parse.rs', lines 3417:4-3419:5 -/
 def parse.Shared.Insts.Leap_kernelParseRanges.next_range
   (self : parse.Shared) :
   Result ((Option (Std.Usize × Std.Usize)) × parse.Shared)
@@ -103548,14 +103548,14 @@ def parse.Shared.Insts.Leap_kernelParseRanges.next_range
   _root_.Aeneas.Std.Result.ok (o, self)
 
 /-- Trait implementation: [leap_kernel::parse::{impl leap_kernel::parse::Ranges for leap_kernel::parse::Shared<'_0>}]
-    Source: 'src/parse.rs', lines 3367:0-3371:1 -/
+    Source: 'src/parse.rs', lines 3416:0-3420:1 -/
 @[reducible]
 def parse.Shared.Insts.Leap_kernelParseRanges : parse.Ranges parse.Shared := {
   next_range := parse.Shared.Insts.Leap_kernelParseRanges.next_range
 }
 
 /-- [leap_kernel::parse::{impl leap_kernel::parse::Ranges for leap_kernel::parse::Cursor}::next_range]:
-    Source: 'src/parse.rs', lines 3351:4-3358:5 -/
+    Source: 'src/parse.rs', lines 3400:4-3407:5 -/
 def parse.Cursor.Insts.Leap_kernelParseRanges.next_range
   (self : parse.Cursor) :
   Result ((Option (Std.Usize × Std.Usize)) × parse.Cursor)
@@ -103570,14 +103570,14 @@ def parse.Cursor.Insts.Leap_kernelParseRanges.next_range
       { self with next := i2 })
 
 /-- Trait implementation: [leap_kernel::parse::{impl leap_kernel::parse::Ranges for leap_kernel::parse::Cursor}]
-    Source: 'src/parse.rs', lines 3350:0-3359:1 -/
+    Source: 'src/parse.rs', lines 3399:0-3408:1 -/
 @[reducible]
 def parse.Cursor.Insts.Leap_kernelParseRanges : parse.Ranges parse.Cursor := {
   next_range := parse.Cursor.Insts.Leap_kernelParseRanges.next_range
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Work}::run]:
-    Source: 'src/parse.rs', lines 3528:4-3536:5 -/
+    Source: 'src/parse.rs', lines 3577:4-3585:5 -/
 def parse.Work.run
   (self : parse.Work) :
   Result (((core.result.Result Unit (Std.Usize × (error_ast.Error
@@ -103800,7 +103800,7 @@ def parse.checkers.Checkers.run
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch]: loop 0:
-    Source: 'src/parse.rs', lines 2796:25-2812:5 -/
+    Source: 'src/parse.rs', lines 2845:25-2861:5 -/
 @[rust_loop]
 def parse.Input.dispatch_loop
   {T0 : Type _} (coreopsfunctionFnMutT0TupleUsizeTermsStoreWorkInst :
@@ -103839,7 +103839,7 @@ def parse.Input.dispatch_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch]:
-    Source: 'src/parse.rs', lines 2790:4-2812:5 -/
+    Source: 'src/parse.rs', lines 2839:4-2861:5 -/
 def parse.Input.dispatch
   {T0 : Type _} (coreopsfunctionFnMutT0TupleUsizeTermsStoreWorkInst :
   core.ops.function.FnMut T0 (Std.Usize × term.Terms × nbe.Store) parse.Work)
@@ -103852,7 +103852,7 @@ def parse.Input.dispatch
     { start := 0#usize, «end» := workers } self work dispatched
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnMut<(usize, leap_kernel::term::Terms, leap_kernel::nbe::Store), leap_kernel::parse::Work> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure#3}<'_0, '_1, '_2, '_3, '_4, '_5>}::call_mut]:
-    Source: 'src/parse.rs', lines 2773:35-2776:13 -/
+    Source: 'src/parse.rs', lines 2822:35-2825:13 -/
 def
   parse.Input.dispatch_batch.closure_3.Insts.CoreOpsFunctionFnMutTupleUsizeTermsStoreWork.call_mut
   (c : parse.Input.dispatch_batch.closure_3)
@@ -103877,7 +103877,7 @@ def
      }, c)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnOnce<(usize, leap_kernel::term::Terms, leap_kernel::nbe::Store), leap_kernel::parse::Work> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure#3}<'_0, '_1, '_2, '_3, '_4, '_5>}::call_once]:
-    Source: 'src/parse.rs', lines 2773:35-2776:13 -/
+    Source: 'src/parse.rs', lines 2822:35-2825:13 -/
 def
   parse.Input.dispatch_batch.closure_3.Insts.CoreOpsFunctionFnOnceTupleUsizeTermsStoreWork.call_once
   (c : parse.Input.dispatch_batch.closure_3)
@@ -103890,7 +103890,7 @@ def
   _root_.Aeneas.Std.Result.ok w
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnOnce<(usize, leap_kernel::term::Terms, leap_kernel::nbe::Store), leap_kernel::parse::Work> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure#3}<'_0, '_1, '_2, '_3, '_4, '_5>}]
-    Source: 'src/parse.rs', lines 2773:35-2776:13 -/
+    Source: 'src/parse.rs', lines 2822:35-2825:13 -/
 @[reducible]
 def
   parse.Input.dispatch_batch.closure_3.Insts.CoreOpsFunctionFnOnceTupleUsizeTermsStoreWork
@@ -103901,7 +103901,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnMut<(usize, leap_kernel::term::Terms, leap_kernel::nbe::Store), leap_kernel::parse::Work> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure#3}<'_0, '_1, '_2, '_3, '_4, '_5>}]
-    Source: 'src/parse.rs', lines 2773:35-2776:13 -/
+    Source: 'src/parse.rs', lines 2822:35-2825:13 -/
 @[reducible]
 def
   parse.Input.dispatch_batch.closure_3.Insts.CoreOpsFunctionFnMutTupleUsizeTermsStoreWork
@@ -103914,7 +103914,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnMut<(usize,), std::sync::poison::mutex::Mutex<(usize, usize)>> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure#2}<'_0, '_1>}::call_mut]:
-    Source: 'src/parse.rs', lines 2766:25-2770:21 -/
+    Source: 'src/parse.rs', lines 2815:25-2819:21 -/
 def
   parse.Input.dispatch_batch.closure_2.Insts.CoreOpsFunctionFnMutTupleUsizeMutexPairUsizeUsize.call_mut
   (c : parse.Input.dispatch_batch.closure_2) (tupled_args : Std.Usize) :
@@ -103931,7 +103931,7 @@ def
   _root_.Aeneas.Std.Result.ok (m, c)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnOnce<(usize,), std::sync::poison::mutex::Mutex<(usize, usize)>> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure#2}<'_0, '_1>}::call_once]:
-    Source: 'src/parse.rs', lines 2766:25-2770:21 -/
+    Source: 'src/parse.rs', lines 2815:25-2819:21 -/
 def
   parse.Input.dispatch_batch.closure_2.Insts.CoreOpsFunctionFnOnceTupleUsizeMutexPairUsizeUsize.call_once
   (c : parse.Input.dispatch_batch.closure_2) (i : Std.Usize) :
@@ -103943,7 +103943,7 @@ def
   _root_.Aeneas.Std.Result.ok m
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnOnce<(usize,), std::sync::poison::mutex::Mutex<(usize, usize)>> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure#2}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 2766:25-2770:21 -/
+    Source: 'src/parse.rs', lines 2815:25-2819:21 -/
 @[reducible]
 def
   parse.Input.dispatch_batch.closure_2.Insts.CoreOpsFunctionFnOnceTupleUsizeMutexPairUsizeUsize
@@ -103954,7 +103954,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnMut<(usize,), std::sync::poison::mutex::Mutex<(usize, usize)>> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure#2}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 2766:25-2770:21 -/
+    Source: 'src/parse.rs', lines 2815:25-2819:21 -/
 @[reducible]
 def
   parse.Input.dispatch_batch.closure_2.Insts.CoreOpsFunctionFnMutTupleUsizeMutexPairUsizeUsize
@@ -103967,7 +103967,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnMut<(usize, leap_kernel::term::Terms, leap_kernel::nbe::Store), leap_kernel::parse::Work> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure#1}<'_0, '_1, '_2, '_3, '_4>}::call_mut]:
-    Source: 'src/parse.rs', lines 2755:29-2758:13 -/
+    Source: 'src/parse.rs', lines 2804:29-2807:13 -/
 def
   parse.Input.dispatch_batch.closure_1.Insts.CoreOpsFunctionFnMutTupleUsizeTermsStoreWork.call_mut
   (c : parse.Input.dispatch_batch.closure_1)
@@ -103991,7 +103991,7 @@ def
      }, c)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnOnce<(usize, leap_kernel::term::Terms, leap_kernel::nbe::Store), leap_kernel::parse::Work> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure#1}<'_0, '_1, '_2, '_3, '_4>}::call_once]:
-    Source: 'src/parse.rs', lines 2755:29-2758:13 -/
+    Source: 'src/parse.rs', lines 2804:29-2807:13 -/
 def
   parse.Input.dispatch_batch.closure_1.Insts.CoreOpsFunctionFnOnceTupleUsizeTermsStoreWork.call_once
   (c : parse.Input.dispatch_batch.closure_1)
@@ -104004,7 +104004,7 @@ def
   _root_.Aeneas.Std.Result.ok w
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnOnce<(usize, leap_kernel::term::Terms, leap_kernel::nbe::Store), leap_kernel::parse::Work> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure#1}<'_0, '_1, '_2, '_3, '_4>}]
-    Source: 'src/parse.rs', lines 2755:29-2758:13 -/
+    Source: 'src/parse.rs', lines 2804:29-2807:13 -/
 @[reducible]
 def
   parse.Input.dispatch_batch.closure_1.Insts.CoreOpsFunctionFnOnceTupleUsizeTermsStoreWork
@@ -104015,7 +104015,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnMut<(usize, leap_kernel::term::Terms, leap_kernel::nbe::Store), leap_kernel::parse::Work> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure#1}<'_0, '_1, '_2, '_3, '_4>}]
-    Source: 'src/parse.rs', lines 2755:29-2758:13 -/
+    Source: 'src/parse.rs', lines 2804:29-2807:13 -/
 @[reducible]
 def
   parse.Input.dispatch_batch.closure_1.Insts.CoreOpsFunctionFnMutTupleUsizeTermsStoreWork
@@ -104028,7 +104028,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnMut<(&'_1 usize,), u64> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure}<'_0>}::call_mut]:
-    Source: 'src/parse.rs', lines 2733:34-2733:65 -/
+    Source: 'src/parse.rs', lines 2782:34-2782:65 -/
 def
   parse.Input.dispatch_batch.closure.Insts.CoreOpsFunctionFnMutTupleShared1UsizeU64.call_mut
   (c : parse.Input.dispatch_batch.closure) (tupled_args : Std.Usize) :
@@ -104042,7 +104042,7 @@ def
   _root_.Aeneas.Std.Result.ok (c1.generation, c)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnOnce<(&'_1 usize,), u64> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 2733:34-2733:65 -/
+    Source: 'src/parse.rs', lines 2782:34-2782:65 -/
 def
   parse.Input.dispatch_batch.closure.Insts.CoreOpsFunctionFnOnceTupleShared1UsizeU64.call_once
   (c : parse.Input.dispatch_batch.closure) (i : Std.Usize) :
@@ -104054,7 +104054,7 @@ def
   _root_.Aeneas.Std.Result.ok i1
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnOnce<(&'_1 usize,), u64> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 2733:34-2733:65 -/
+    Source: 'src/parse.rs', lines 2782:34-2782:65 -/
 @[reducible]
 def
   parse.Input.dispatch_batch.closure.Insts.CoreOpsFunctionFnOnceTupleShared1UsizeU64
@@ -104065,7 +104065,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{impl core::ops::function::FnMut<(&'_1 usize,), u64> for leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 2733:34-2733:65 -/
+    Source: 'src/parse.rs', lines 2782:34-2782:65 -/
 @[reducible]
 def
   parse.Input.dispatch_batch.closure.Insts.CoreOpsFunctionFnMutTupleShared1UsizeU64
@@ -104078,7 +104078,7 @@ def
 }
 
 /-- [leap_kernel::parse::{impl core::default::Default for leap_kernel::parse::StreamMemo}::default]:
-    Source: 'src/parse.rs', lines 266:9-266:16
+    Source: 'src/parse.rs', lines 265:9-265:16
     Visibility: public -/
 def parse.StreamMemo.Insts.CoreDefaultDefault.default
   : Result parse.StreamMemo := do
@@ -104311,7 +104311,7 @@ def env.Environment.snapshot_for_checking
     })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch]:
-    Source: 'src/parse.rs', lines 2718:4-2786:5 -/
+    Source: 'src/parse.rs', lines 2767:4-2835:5 -/
 def parse.Input.dispatch_batch
   (self : parse.Input) (p : (Std.Usize × Std.Usize)) (use_ns_lex : Bool) :
   Result ((core.result.Result ((alloc.vec.Vec parse.Dispatched) × parse.Batch)
@@ -104431,7 +104431,7 @@ def parse.Input.dispatch_batch
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e2, self2)
 
 /-- [leap_kernel::parse::covered_indices]: loop 1:
-    Source: 'src/parse.rs', lines 3631:4-3644:5 -/
+    Source: 'src/parse.rs', lines 3680:4-3693:5 -/
 @[rust_loop]
 def parse.covered_indices_loop0_loop0
   (iter : core.slice.iter.Iter Std.Usize) (seen : Slice Bool)
@@ -104472,7 +104472,7 @@ def parse.covered_indices_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::covered_indices]: loop 0:
-    Source: 'src/parse.rs', lines 3631:4-3646:1 -/
+    Source: 'src/parse.rs', lines 3680:4-3695:1 -/
 @[rust_loop]
 def parse.covered_indices_loop0
   (order : Slice Std.Usize)
@@ -104510,7 +104510,7 @@ def parse.covered_indices_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::covered_indices]:
-    Source: 'src/parse.rs', lines 3629:0-3646:1 -/
+    Source: 'src/parse.rs', lines 3678:0-3695:1 -/
 def parse.covered_indices
   (order : Slice Std.Usize) (covered : Slice (Std.Usize × Std.Usize))
   (seen : Slice Bool) :
@@ -104522,7 +104522,7 @@ def parse.covered_indices
   parse.covered_indices_loop0 order iter seen 0#usize
 
 /-- [leap_kernel::parse::keep_earliest::{impl core::ops::function::FnOnce<(&'_0 (usize, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>),), bool> for leap_kernel::parse::keep_earliest::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/parse.rs', lines 3334:32-3334:61 -/
+    Source: 'src/parse.rs', lines 3383:32-3383:61 -/
 def
   parse.keep_earliest.closure.Insts.CoreOpsFunctionFnOnceTupleShared0PairUsizeErrorDiagnosticBool.call_once
   (c : parse.keep_earliest.closure)
@@ -104533,7 +104533,7 @@ def
   _root_.Aeneas.Std.Result.ok (Decidable.decide (c < best))
 
 /-- Trait implementation: [leap_kernel::parse::keep_earliest::{impl core::ops::function::FnOnce<(&'_0 (usize, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>),), bool> for leap_kernel::parse::keep_earliest::{closure}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 3334:32-3334:61 -/
+    Source: 'src/parse.rs', lines 3383:32-3383:61 -/
 @[reducible]
 def
   parse.keep_earliest.closure.Insts.CoreOpsFunctionFnOnceTupleShared0PairUsizeErrorDiagnosticBool
@@ -104544,7 +104544,7 @@ def
 }
 
 /-- [leap_kernel::parse::keep_earliest]:
-    Source: 'src/parse.rs', lines 3333:0-3337:1 -/
+    Source: 'src/parse.rs', lines 3382:0-3386:1 -/
 def parse.keep_earliest
   (slot : Option (Std.Usize × (error_ast.Error error.Diagnostic)))
   (failure : (Std.Usize × (error_ast.Error error.Diagnostic))) :
@@ -104561,7 +104561,7 @@ def parse.keep_earliest
   else _root_.Aeneas.Std.Result.ok slot
 
 /-- [leap_kernel::parse::recheck_run]: loop 0:
-    Source: 'src/parse.rs', lines 3662:4-3676:1 -/
+    Source: 'src/parse.rs', lines 3711:4-3725:1 -/
 @[rust_loop]
 def parse.recheck_run_loop
   (state : parse.RecheckState) (t : term.Terms) (s : nbe.Store)
@@ -104602,7 +104602,7 @@ def parse.recheck_run_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::recheck_run]:
-    Source: 'src/parse.rs', lines 3660:0-3676:1 -/
+    Source: 'src/parse.rs', lines 3709:0-3725:1 -/
 def parse.recheck_run
   (state : parse.RecheckState) (progress : parse.Progress) :
   Result (((Option (Std.Usize × (error_ast.Error error.Diagnostic))) ×
@@ -104614,7 +104614,7 @@ def parse.recheck_run
   _root_.Aeneas.Std.Result.ok ((o, s), progress1)
 
 /-- [leap_kernel::parse::{impl core::ops::function::FnOnce<(leap_kernel::parse::RecheckState<'_0>, &'_1 mut leap_kernel::parse::Progress), (core::option::Option<(usize, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>)>, leap_kernel::nbe::Store)> for for<'_0_1, '_1_1> leap_kernel::parse::recheck_run<'_0_1, '_1_1>}::call_once]:
-    Source: 'src/parse.rs', lines 3660:0-3676:1 -/
+    Source: 'src/parse.rs', lines 3709:0-3725:1 -/
 def
   parse.recheck_run.Insts.CoreOpsFunctionFnOncePairRecheckStateMut1ProgressPairOptionPairUsizeErrorDiagnosticStore.call_once
   (_ : Unit) (args : (parse.RecheckState × parse.Progress)) :
@@ -104625,7 +104625,7 @@ def
   parse.recheck_run rs p
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::ops::function::FnOnce<(leap_kernel::parse::RecheckState<'_0>, &'_1 mut leap_kernel::parse::Progress), (core::option::Option<(usize, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>)>, leap_kernel::nbe::Store)> for for<'_0_1, '_1_1> leap_kernel::parse::recheck_run<'_0_1, '_1_1>}]
-    Source: 'src/parse.rs', lines 3660:0-3676:1 -/
+    Source: 'src/parse.rs', lines 3709:0-3725:1 -/
 @[reducible]
 def
   parse.recheck_run.Insts.CoreOpsFunctionFnOncePairRecheckStateMut1ProgressPairOptionPairUsizeErrorDiagnosticStore
@@ -104637,7 +104637,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::recheck::{impl core::ops::function::FnOnce<((usize, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>),), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::recheck::{closure}}::call_once]:
-    Source: 'src/parse.rs', lines 2585:26-2585:40 -/
+    Source: 'src/parse.rs', lines 2634:26-2634:40 -/
 def
   parse.Input.recheck.closure.Insts.CoreOpsFunctionFnOnceTuplePairUsizeErrorDiagnosticErrorDiagnostic.call_once
   (_ : parse.Input.recheck.closure)
@@ -104648,7 +104648,7 @@ def
   _root_.Aeneas.Std.Result.ok err
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::recheck::{impl core::ops::function::FnOnce<((usize, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>),), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::recheck::{closure}}]
-    Source: 'src/parse.rs', lines 2585:26-2585:40 -/
+    Source: 'src/parse.rs', lines 2634:26-2634:40 -/
 @[reducible]
 def
   parse.Input.recheck.closure.Insts.CoreOpsFunctionFnOnceTuplePairUsizeErrorDiagnosticErrorDiagnostic
@@ -104659,7 +104659,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::recheck]:
-    Source: 'src/parse.rs', lines 2573:4-2593:5 -/
+    Source: 'src/parse.rs', lines 2622:4-2642:5 -/
 def parse.Input.recheck
   (self : parse.Input) (batch : parse.Batch) (seen : Slice Bool)
   (before : Std.Usize) :
@@ -104708,7 +104708,7 @@ def parse.Input.recheck
       })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch::{impl core::ops::function::FnMut<(&'_0 bool,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch::{closure}<'_0>}::call_mut]:
-    Source: 'src/parse.rs', lines 2550:80-2550:86 -/
+    Source: 'src/parse.rs', lines 2599:80-2599:86 -/
 def
   parse.Input.settle_batch.closure.Insts.CoreOpsFunctionFnMutTupleShared0BoolBool.call_mut
   (_ : parse.Input.settle_batch.closure) (tupled_args : Bool) :
@@ -104717,7 +104717,7 @@ def
   _root_.Aeneas.Std.Result.ok (tupled_args, ())
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch::{impl core::ops::function::FnOnce<(&'_0 bool,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch::{closure}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 2550:80-2550:86 -/
+    Source: 'src/parse.rs', lines 2599:80-2599:86 -/
 def
   parse.Input.settle_batch.closure.Insts.CoreOpsFunctionFnOnceTupleShared0BoolBool.call_once
   (_ : parse.Input.settle_batch.closure) (b : Bool) : Result Bool := do
@@ -104727,7 +104727,7 @@ def
   _root_.Aeneas.Std.Result.ok b1
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch::{impl core::ops::function::FnOnce<(&'_0 bool,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 2550:80-2550:86 -/
+    Source: 'src/parse.rs', lines 2599:80-2599:86 -/
 @[reducible]
 def
   parse.Input.settle_batch.closure.Insts.CoreOpsFunctionFnOnceTupleShared0BoolBool
@@ -104737,7 +104737,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch::{impl core::ops::function::FnMut<(&'_0 bool,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 2550:80-2550:86 -/
+    Source: 'src/parse.rs', lines 2599:80-2599:86 -/
 @[reducible]
 def
   parse.Input.settle_batch.closure.Insts.CoreOpsFunctionFnMutTupleShared0BoolBool
@@ -104749,7 +104749,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch]: loop 0:
-    Source: 'src/parse.rs', lines 2530:8-2546:9 -/
+    Source: 'src/parse.rs', lines 2579:8-2595:9 -/
 @[rust_loop]
 def parse.Input.settle_batch_loop
   (iter : alloc.vec.into_iter.IntoIter parse.Dispatched) (self : parse.Input)
@@ -104819,7 +104819,7 @@ def parse.Input.settle_batch_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch]:
-    Source: 'src/parse.rs', lines 2522:4-2570:5 -/
+    Source: 'src/parse.rs', lines 2571:4-2619:5 -/
 def parse.Input.settle_batch
   (self : parse.Input) (dispatched : alloc.vec.Vec parse.Dispatched)
   (batch : parse.Batch) :
@@ -104919,7 +104919,7 @@ def parse.Input.settle_batch
     _root_.Aeneas.Std.Result.ok (r, { self2 with t := c })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_queued_with_order::{impl core::ops::function::FnOnce<(&'_2 mut leap_kernel::parse::Input,), core::result::Result<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::parse::{leap_kernel::parse::Input}::check_queued_with_order::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/parse.rs', lines 2712:21-2715:9 -/
+    Source: 'src/parse.rs', lines 2761:21-2764:9 -/
 def
   parse.Input.check_queued_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleMut2InputResultTupleErrorDiagnostic.call_once
   (c : parse.Input.check_queued_with_order.closure) (tupled_args : parse.Input)
@@ -104937,7 +104937,7 @@ def
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, tupled_args1)
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::check_queued_with_order::{impl core::ops::function::FnOnce<(&'_2 mut leap_kernel::parse::Input,), core::result::Result<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::parse::{leap_kernel::parse::Input}::check_queued_with_order::{closure}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 2712:21-2715:9 -/
+    Source: 'src/parse.rs', lines 2761:21-2764:9 -/
 @[reducible]
 def
   parse.Input.check_queued_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleMut2InputResultTupleErrorDiagnostic
@@ -104949,7 +104949,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_queued_with_order]:
-    Source: 'src/parse.rs', lines 2708:4-2716:5 -/
+    Source: 'src/parse.rs', lines 2757:4-2765:5 -/
 def parse.Input.check_queued_with_order
   (self : parse.Input) (store_budget : (Std.Usize × Std.Usize))
   (use_ns_lex : Bool) :
@@ -104965,7 +104965,7 @@ def parse.Input.check_queued_with_order
       self (store_budget, use_ns_lex)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::clique_complete]:
-    Source: 'src/parse.rs', lines 2699:4-2707:5 -/
+    Source: 'src/parse.rs', lines 2748:4-2756:5 -/
 def parse.Input.clique_complete
   (self : parse.Input) :
   Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
@@ -105003,7 +105003,7 @@ def parse.Input.clique_complete
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::flush_with_order::{impl core::ops::function::FnOnce<((),), core::result::Result<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::parse::{leap_kernel::parse::Input}::flush_with_order::{closure}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 2695:104-2695:131 -/
+    Source: 'src/parse.rs', lines 2744:104-2744:131 -/
 def
   parse.Input.flush_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
   (c : parse.Input.flush_with_order.closure) (_ : Unit) :
@@ -105012,7 +105012,7 @@ def
   parse.Input.clique_complete c
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::flush_with_order::{impl core::ops::function::FnOnce<((),), core::result::Result<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::parse::{leap_kernel::parse::Input}::flush_with_order::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 2695:104-2695:131 -/
+    Source: 'src/parse.rs', lines 2744:104-2744:131 -/
 @[reducible]
 def
   parse.Input.flush_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic
@@ -105038,7 +105038,7 @@ def parse.transaction.Input.transaction_result
   else _root_.Aeneas.Std.Result.ok (result, self)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::flush_with_order]:
-    Source: 'src/parse.rs', lines 2693:4-2697:5 -/
+    Source: 'src/parse.rs', lines 2742:4-2746:5 -/
 def parse.Input.flush_with_order
   (self : parse.Input) (use_ns_lex : Bool) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
@@ -105059,7 +105059,7 @@ def parse.Input.flush_with_order
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::flush]:
-    Source: 'src/parse.rs', lines 2690:4-2692:5
+    Source: 'src/parse.rs', lines 2739:4-2741:5
     Visibility: public -/
 def parse.Input.flush
   (self : parse.Input) :
@@ -105069,7 +105069,7 @@ def parse.Input.flush
   parse.Input.flush_with_order self false
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::clear_dependencies]:
-    Source: 'src/parse.rs', lines 2458:4-2463:5 -/
+    Source: 'src/parse.rs', lines 2507:4-2512:5 -/
 def parse.Input.clear_dependencies
   (self : parse.Input) : Result parse.Input := do
   let nm ←
@@ -105087,7 +105087,7 @@ def parse.Input.clear_dependencies
     }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::in_root_view::{impl core::ops::function::FnOnce<(u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::in_root_view::{closure}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 651:35-651:64 -/
+    Source: 'src/parse.rs', lines 665:35-665:64 -/
 def
   parse.Input.in_root_view.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
   (c : parse.Input.in_root_view.closure) (tupled_args : Std.U32) :
@@ -105096,7 +105096,7 @@ def
   parse.views.Input.current_module_is c tupled_args
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::in_root_view::{impl core::ops::function::FnOnce<(u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::in_root_view::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 651:35-651:64 -/
+    Source: 'src/parse.rs', lines 665:35-665:64 -/
 @[reducible]
 def parse.Input.in_root_view.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool :
   core.ops.function.FnOnce parse.Input.in_root_view.closure Std.U32 Bool := {
@@ -105105,14 +105105,14 @@ def parse.Input.in_root_view.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool :
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::in_root_view]:
-    Source: 'src/parse.rs', lines 650:4-652:5 -/
+    Source: 'src/parse.rs', lines 664:4-666:5 -/
 def parse.Input.in_root_view (self : parse.Input) : Result Bool := do
   core.option.Option.is_some_and
     parse.Input.in_root_view.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool
     self.root_view self
 
 /-- [leap_kernel::parse::{leap_kernel::parse::IndexMap}::commit]:
-    Source: 'src/parse.rs', lines 117:4-124:5 -/
+    Source: 'src/parse.rs', lines 116:4-123:5 -/
 def parse.IndexMap.commit (self : parse.IndexMap) : Result parse.IndexMap := do
   let (o, as_mut_back) ← core.option.Option.as_mut self.undo
   let (undo, expect_back) ←
@@ -106579,13 +106579,13 @@ def parse.views.Input.enter_module_view
       | Sum.inr p => _root_.Aeneas.Std.Result.ok p
 
 /-- [leap_kernel::parse::{leap_kernel::parse::IndexMap}::len]:
-    Source: 'src/parse.rs', lines 32:4-34:5 -/
+    Source: 'src/parse.rs', lines 31:4-33:5 -/
 def parse.IndexMap.len (self : parse.IndexMap) : Result Std.Usize := do
   let i := alloc.vec.Vec.len self.dense
   _root_.Aeneas.Std.Result.ok (Std.Usize.wrapping_add self.identity i)
 
 /-- [leap_kernel::parse::{impl core::default::Default for leap_kernel::parse::IndexUndo}::default]:
-    Source: 'src/parse.rs', lines 23:9-23:16
+    Source: 'src/parse.rs', lines 22:9-22:16
     Visibility: public -/
 def parse.IndexUndo.Insts.CoreDefaultDefault.default
   : Result parse.IndexUndo := do
@@ -106605,7 +106605,7 @@ def parse.IndexUndo.Insts.CoreDefaultDefault.default
     }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::IndexMap}::begin]:
-    Source: 'src/parse.rs', lines 108:4-116:5 -/
+    Source: 'src/parse.rs', lines 107:4-115:5 -/
 def parse.IndexMap.begin (self : parse.IndexMap) : Result parse.IndexMap := do
   let len ← parse.IndexMap.len self
   match self.undo with
@@ -112258,7 +112258,7 @@ def json.Value.len (self : json.Value) : Result Std.Usize := do
   | _ => _root_.Aeneas.Std.Result.ok 0#usize
 
 /-- [leap_kernel::ingest::exactly::{impl core::ops::function::FnMut<(&'_0 &'_1 str,), bool> for leap_kernel::ingest::exactly::{closure}<'_0, '_1, '_2, '_3>}::call_mut]:
-    Source: 'src/ingest.rs', lines 71:48-71:70 -/
+    Source: 'src/ingest.rs', lines 69:48-69:70 -/
 def
   ingest.exactly.closure.Insts.CoreOpsFunctionFnMutTupleShared0Shared1StrBool.call_mut
   (c : ingest.exactly.closure) (tupled_args : Str) :
@@ -112269,7 +112269,7 @@ def
   _root_.Aeneas.Std.Result.ok (b, c)
 
 /-- [leap_kernel::ingest::exactly::{impl core::ops::function::FnOnce<(&'_0 &'_1 str,), bool> for leap_kernel::ingest::exactly::{closure}<'_0, '_1, '_2, '_3>}::call_once]:
-    Source: 'src/ingest.rs', lines 71:48-71:70 -/
+    Source: 'src/ingest.rs', lines 69:48-69:70 -/
 def
   ingest.exactly.closure.Insts.CoreOpsFunctionFnOnceTupleShared0Shared1StrBool.call_once
   (c : ingest.exactly.closure) (s : Str) : Result Bool := do
@@ -112279,7 +112279,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::ingest::exactly::{impl core::ops::function::FnOnce<(&'_0 &'_1 str,), bool> for leap_kernel::ingest::exactly::{closure}<'_0, '_1, '_2, '_3>}]
-    Source: 'src/ingest.rs', lines 71:48-71:70 -/
+    Source: 'src/ingest.rs', lines 69:48-69:70 -/
 @[reducible]
 def
   ingest.exactly.closure.Insts.CoreOpsFunctionFnOnceTupleShared0Shared1StrBool
@@ -112289,7 +112289,7 @@ def
 }
 
 /-- Trait implementation: [leap_kernel::ingest::exactly::{impl core::ops::function::FnMut<(&'_0 &'_1 str,), bool> for leap_kernel::ingest::exactly::{closure}<'_0, '_1, '_2, '_3>}]
-    Source: 'src/ingest.rs', lines 71:48-71:70 -/
+    Source: 'src/ingest.rs', lines 69:48-69:70 -/
 @[reducible]
 def ingest.exactly.closure.Insts.CoreOpsFunctionFnMutTupleShared0Shared1StrBool
   : core.ops.function.FnMut ingest.exactly.closure Str Bool := {
@@ -112300,7 +112300,7 @@ def ingest.exactly.closure.Insts.CoreOpsFunctionFnMutTupleShared0Shared1StrBool
 }
 
 /-- [leap_kernel::ingest::exactly]:
-    Source: 'src/ingest.rs', lines 70:0-75:1 -/
+    Source: 'src/ingest.rs', lines 68:0-73:1 -/
 def ingest.exactly
   (v : json.Value) (keys : Slice Str) :
   Result (core.result.Result json.Value (error_ast.Error error.Diagnostic))
@@ -112410,7 +112410,7 @@ impl_def json.Elements.Insts.CoreIterTraitsIteratorIteratorValue :
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::base_decl::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), &'_0 str> for leap_kernel::parse::{leap_kernel::parse::Input}::base_decl::{closure}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 833:43-833:65 -/
+    Source: 'src/parse.rs', lines 847:43-847:65 -/
 def
   parse.Input.base_decl.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticShared0Str.call_once
   (_ : parse.Input.base_decl.closure) (_ : error_ast.Error error.Diagnostic) :
@@ -112419,7 +112419,7 @@ def
   _root_.Aeneas.Std.Result.ok (toStr "invalid isUnsafe")
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::base_decl::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), &'_0 str> for leap_kernel::parse::{leap_kernel::parse::Input}::base_decl::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 833:43-833:65 -/
+    Source: 'src/parse.rs', lines 847:43-847:65 -/
 @[reducible]
 def
   parse.Input.base_decl.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticShared0Str
@@ -112430,7 +112430,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::name::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::name::{closure}}::call_once]:
-    Source: 'src/parse.rs', lines 799:24-799:54 -/
+    Source: 'src/parse.rs', lines 813:24-813:54 -/
 def
   parse.Input.name.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once
   (_ : parse.Input.name.closure) (_ : Unit) :
@@ -112441,7 +112441,7 @@ def
     "unknown name index")
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::name::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::name::{closure}}]
-    Source: 'src/parse.rs', lines 799:24-799:54 -/
+    Source: 'src/parse.rs', lines 813:24-813:54 -/
 @[reducible]
 def parse.Input.name.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic :
   core.ops.function.FnOnce parse.Input.name.closure Unit (error_ast.Error
@@ -112451,7 +112451,7 @@ def parse.Input.name.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic :
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::IndexMap}::get]:
-    Source: 'src/parse.rs', lines 50:4-62:5 -/
+    Source: 'src/parse.rs', lines 49:4-61:5 -/
 def parse.IndexMap.get
   (self : parse.IndexMap) (index : ingest.Index) :
   Result (Option Std.U32)
@@ -112620,7 +112620,7 @@ def json.Value.as_natural
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::ingest::index]:
-    Source: 'src/ingest.rs', lines 58:0-63:1 -/
+    Source: 'src/ingest.rs', lines 56:0-61:1 -/
 def ingest.index
   (v : json.Value) :
   Result (core.result.Result ingest.Index (error_ast.Error error.Diagnostic))
@@ -112638,7 +112638,7 @@ def ingest.index
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::name]:
-    Source: 'src/parse.rs', lines 796:4-800:5 -/
+    Source: 'src/parse.rs', lines 810:4-814:5 -/
 def parse.Input.name
   (self : parse.Input) (v : json.Value) :
   Result (core.result.Result Std.U32 (error_ast.Error error.Diagnostic))
@@ -112654,7 +112654,7 @@ def parse.Input.name
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::names]: loop 0:
-    Source: 'src/parse.rs', lines 820:8-822:9 -/
+    Source: 'src/parse.rs', lines 834:8-836:9 -/
 @[rust_loop]
 def parse.Input.impl.names_loop
   (iter : json.Elements) (self : parse.Input) (names : alloc.vec.Vec Std.U32) :
@@ -112677,7 +112677,7 @@ def parse.Input.impl.names_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::names]:
-    Source: 'src/parse.rs', lines 818:4-824:5 -/
+    Source: 'src/parse.rs', lines 832:4-838:5 -/
 def parse.Input.impl.names
   (self : parse.Input) (v : json.Value) :
   Result (core.result.Result (alloc.vec.Vec Std.U32) (error_ast.Error
@@ -112699,7 +112699,7 @@ def parse.Input.impl.names
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::expr::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::expr::{closure}}::call_once]:
-    Source: 'src/parse.rs', lines 816:24-816:60 -/
+    Source: 'src/parse.rs', lines 830:24-830:60 -/
 def
   parse.Input.expr.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once
   (_ : parse.Input.expr.closure) (_ : Unit) :
@@ -112710,7 +112710,7 @@ def
     "unknown expression index")
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::expr::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::expr::{closure}}]
-    Source: 'src/parse.rs', lines 816:24-816:60 -/
+    Source: 'src/parse.rs', lines 830:24-830:60 -/
 @[reducible]
 def parse.Input.expr.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic :
   core.ops.function.FnOnce parse.Input.expr.closure Unit (error_ast.Error
@@ -112720,7 +112720,7 @@ def parse.Input.expr.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic :
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::expr]:
-    Source: 'src/parse.rs', lines 813:4-817:5 -/
+    Source: 'src/parse.rs', lines 827:4-831:5 -/
 def parse.Input.expr
   (self : parse.Input) (v : json.Value) :
   Result (core.result.Result Std.U32 (error_ast.Error error.Diagnostic))
@@ -112736,7 +112736,7 @@ def parse.Input.expr
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::constant_name]:
-    Source: 'src/parse.rs', lines 801:4-803:5 -/
+    Source: 'src/parse.rs', lines 815:4-817:5 -/
 def parse.Input.constant_name
   (self : parse.Input) (v : json.Value) :
   Result (core.result.Result Std.U32 (error_ast.Error error.Diagnostic))
@@ -112765,7 +112765,7 @@ def json.Value.as_bool
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::base_decl]:
-    Source: 'src/parse.rs', lines 825:4-845:5 -/
+    Source: 'src/parse.rs', lines 839:4-859:5 -/
 def parse.Input.base_decl
   (self : parse.Input) (v : json.Value) (kind : env.Kind) :
   Result (core.result.Result env.Decl (error_ast.Error error.Diagnostic))
@@ -112844,7 +112844,7 @@ def parse.Input.base_decl
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::constant_names]: loop 0:
-    Source: 'src/parse.rs', lines 807:8-810:9 -/
+    Source: 'src/parse.rs', lines 821:8-824:9 -/
 @[rust_loop]
 def parse.Input.constant_names_loop
   (self : parse.Input) (names : alloc.vec.Vec Std.U32) (i : Std.Usize) :
@@ -112867,7 +112867,7 @@ def parse.Input.constant_names_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::constant_names]:
-    Source: 'src/parse.rs', lines 804:4-812:5 -/
+    Source: 'src/parse.rs', lines 818:4-826:5 -/
 def parse.Input.constant_names
   (self : parse.Input) (v : json.Value) :
   Result (core.result.Result (alloc.vec.Vec Std.U32) (error_ast.Error
@@ -112881,7 +112881,7 @@ def parse.Input.constant_names
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok r
 
 /-- [leap_kernel::parse::flag::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::flag::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/parse.rs', lines 426:17-426:59 -/
+    Source: 'src/parse.rs', lines 425:17-425:59 -/
 def
   parse.flag.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
   (c : parse.flag.closure) (_ : error_ast.Error error.Diagnostic) :
@@ -112903,7 +112903,7 @@ def
     error_ast.ErrorDiagnostic.Insts.CoreConvertFromString s1
 
 /-- Trait implementation: [leap_kernel::parse::flag::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::flag::{closure}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 426:17-426:59 -/
+    Source: 'src/parse.rs', lines 425:17-425:59 -/
 @[reducible]
 def
   parse.flag.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -112914,7 +112914,7 @@ def
 }
 
 /-- [leap_kernel::parse::flag]:
-    Source: 'src/parse.rs', lines 423:0-427:1 -/
+    Source: 'src/parse.rs', lines 422:0-426:1 -/
 def parse.flag
   (v : json.Value) (k : Str) :
   Result (core.result.Result Bool (error_ast.Error error.Diagnostic))
@@ -112930,7 +112930,7 @@ def parse.flag
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::uint::{impl core::ops::function::FnOnce<(core::num::error::TryFromIntError,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::uint::{closure#2}}::call_once]:
-    Source: 'src/parse.rs', lines 421:17-421:47 -/
+    Source: 'src/parse.rs', lines 420:17-420:47 -/
 def
   parse.uint.closure_2.Insts.CoreOpsFunctionFnOnceTupleTryFromIntErrorErrorDiagnostic.call_once
   (_ : parse.uint.closure_2) (_ : core.num.error.TryFromIntError) :
@@ -112941,7 +112941,7 @@ def
     "integer too large")
 
 /-- Trait implementation: [leap_kernel::parse::uint::{impl core::ops::function::FnOnce<(core::num::error::TryFromIntError,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::uint::{closure#2}}]
-    Source: 'src/parse.rs', lines 421:17-421:47 -/
+    Source: 'src/parse.rs', lines 420:17-420:47 -/
 @[reducible]
 def
   parse.uint.closure_2.Insts.CoreOpsFunctionFnOnceTupleTryFromIntErrorErrorDiagnostic
@@ -112952,13 +112952,13 @@ def
 }
 
 /-- [leap_kernel::parse::uint::{impl core::ops::function::FnOnce<(u32,), usize> for leap_kernel::parse::uint::{closure#1}}::call_once]:
-    Source: 'src/parse.rs', lines 420:13-420:27 -/
+    Source: 'src/parse.rs', lines 419:13-419:27 -/
 def parse.uint.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Usize.call_once
   (_ : parse.uint.closure_1) (tupled_args : Std.U32) : Result Std.Usize := do
   _root_.Aeneas.Std.Result.ok (UScalar.cast .Usize tupled_args)
 
 /-- Trait implementation: [leap_kernel::parse::uint::{impl core::ops::function::FnOnce<(u32,), usize> for leap_kernel::parse::uint::{closure#1}}]
-    Source: 'src/parse.rs', lines 420:13-420:27 -/
+    Source: 'src/parse.rs', lines 419:13-419:27 -/
 @[reducible]
 def parse.uint.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Usize :
   core.ops.function.FnOnce parse.uint.closure_1 Std.U32 Std.Usize := {
@@ -112967,7 +112967,7 @@ def parse.uint.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Usize :
 }
 
 /-- [leap_kernel::parse::uint::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), &'_0 str> for leap_kernel::parse::uint::{closure}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 418:17-418:51 -/
+    Source: 'src/parse.rs', lines 417:17-417:51 -/
 def
   parse.uint.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticShared0Str.call_once
   (_ : parse.uint.closure) (_ : error_ast.Error error.Diagnostic) :
@@ -112976,7 +112976,7 @@ def
   _root_.Aeneas.Std.Result.ok (toStr "expected nonnegative integer")
 
 /-- Trait implementation: [leap_kernel::parse::uint::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), &'_0 str> for leap_kernel::parse::uint::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 418:17-418:51 -/
+    Source: 'src/parse.rs', lines 417:17-417:51 -/
 @[reducible]
 def
   parse.uint.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticShared0Str
@@ -113025,7 +113025,7 @@ def json.Value.as_u64
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::uint]:
-    Source: 'src/parse.rs', lines 414:0-422:1 -/
+    Source: 'src/parse.rs', lines 413:0-421:1 -/
 def parse.uint
   (v : json.Value) (k : Str) :
   Result (core.result.Result Std.Usize (error_ast.Error error.Diagnostic))
@@ -113784,7 +113784,7 @@ def inductive.Fields.Insts.CoreMarkerCopy : core.marker.Copy inductive.Fields
 }
 
 /-- [leap_kernel::ingest::{impl core::clone::Clone for leap_kernel::ingest::Index}::clone]:
-    Source: 'src/ingest.rs', lines 14:9-14:14
+    Source: 'src/ingest.rs', lines 12:9-12:14
     Visibility: public -/
 def ingest.Index.Insts.CoreCloneClone.clone
   (self : ingest.Index) : Result ingest.Index := do
@@ -113797,14 +113797,14 @@ def ingest.Index.Insts.CoreCloneClone.clone
     _root_.Aeneas.Std.Result.ok (ingest.Index.Big bu)
 
 /-- Trait implementation: [leap_kernel::ingest::{impl core::clone::Clone for leap_kernel::ingest::Index}]
-    Source: 'src/ingest.rs', lines 14:9-14:14 -/
+    Source: 'src/ingest.rs', lines 12:9-12:14 -/
 @[reducible]
 def ingest.Index.Insts.CoreCloneClone : core.clone.Clone ingest.Index := {
   clone := ingest.Index.Insts.CoreCloneClone.clone
 }
 
 /-- [leap_kernel::ingest::{impl core::fmt::Debug for leap_kernel::ingest::Index}::fmt]:
-    Source: 'src/ingest.rs', lines 14:16-14:21
+    Source: 'src/ingest.rs', lines 12:16-12:21
     Visibility: public -/
 def ingest.Index.Insts.CoreFmtDebug.fmt
   (self : ingest.Index) (f : core.fmt.Formatter) :
@@ -113821,21 +113821,21 @@ def ingest.Index.Insts.CoreFmtDebug.fmt
     core.fmt.Formatter.debug_tuple_field1_finish f (toStr "Big") __self_01
 
 /-- Trait implementation: [leap_kernel::ingest::{impl core::fmt::Debug for leap_kernel::ingest::Index}]
-    Source: 'src/ingest.rs', lines 14:16-14:21 -/
+    Source: 'src/ingest.rs', lines 12:16-12:21 -/
 @[reducible]
 def ingest.Index.Insts.CoreFmtDebug : core.fmt.Debug ingest.Index := {
   fmt := ingest.Index.Insts.CoreFmtDebug.fmt
 }
 
 /-- Trait implementation: [leap_kernel::ingest::{impl core::marker::StructuralPartialEq for leap_kernel::ingest::Index}]
-    Source: 'src/ingest.rs', lines 14:29-14:38 -/
+    Source: 'src/ingest.rs', lines 12:29-12:38 -/
 @[reducible]
 def ingest.Index.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq ingest.Index := {
 }
 
 /-- [leap_kernel::ingest::index_field]:
-    Source: 'src/ingest.rs', lines 65:0-67:1 -/
+    Source: 'src/ingest.rs', lines 63:0-65:1 -/
 def ingest.index_field
   (v : json.Value) (key : Str) :
   Result (core.result.Result ingest.Index (error_ast.Error error.Diagnostic))
@@ -113847,7 +113847,7 @@ def ingest.index_field
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::ingest::pair]:
-    Source: 'src/ingest.rs', lines 77:0-83:1 -/
+    Source: 'src/ingest.rs', lines 75:0-81:1 -/
 def ingest.pair
   (v : json.Value) :
   Result (core.result.Result (ingest.Index × ingest.Index) (error_ast.Error
@@ -114905,7 +114905,7 @@ def json.Document.parse
       _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1)
 
 /-- [leap_kernel::ingest::expression::{impl core::ops::function::FnOnce<(num_bigint::ParseBigIntError,), &'_0 str> for leap_kernel::ingest::expression::{closure#4}<'_0>}::call_once]:
-    Source: 'src/ingest.rs', lines 201:42-201:67 -/
+    Source: 'src/ingest.rs', lines 199:42-199:67 -/
 def
   ingest.expression.closure_4.Insts.CoreOpsFunctionFnOnceTupleParseBigIntErrorShared0Str.call_once
   (_ : ingest.expression.closure_4) (_ : num_bigint.ParseBigIntError) :
@@ -114914,7 +114914,7 @@ def
   _root_.Aeneas.Std.Result.ok (toStr "invalid Nat literal")
 
 /-- Trait implementation: [leap_kernel::ingest::expression::{impl core::ops::function::FnOnce<(num_bigint::ParseBigIntError,), &'_0 str> for leap_kernel::ingest::expression::{closure#4}<'_0>}]
-    Source: 'src/ingest.rs', lines 201:42-201:67 -/
+    Source: 'src/ingest.rs', lines 199:42-199:67 -/
 @[reducible]
 def
   ingest.expression.closure_4.Insts.CoreOpsFunctionFnOnceTupleParseBigIntErrorShared0Str
@@ -114925,7 +114925,7 @@ def
 }
 
 /-- [leap_kernel::ingest::expression::{impl core::ops::function::FnMut<(u8,), bool> for leap_kernel::ingest::expression::{closure#3}}::call_mut]:
-    Source: 'src/ingest.rs', lines 198:42-198:64 -/
+    Source: 'src/ingest.rs', lines 196:42-196:64 -/
 def ingest.expression.closure_3.Insts.CoreOpsFunctionFnMutTupleU8Bool.call_mut
   (c : ingest.expression.closure_3) (tupled_args : Std.U8) :
   Result (Bool × ingest.expression.closure_3)
@@ -114934,7 +114934,7 @@ def ingest.expression.closure_3.Insts.CoreOpsFunctionFnMutTupleU8Bool.call_mut
   _root_.Aeneas.Std.Result.ok (b, c)
 
 /-- [leap_kernel::ingest::expression::{impl core::ops::function::FnOnce<(u8,), bool> for leap_kernel::ingest::expression::{closure#3}}::call_once]:
-    Source: 'src/ingest.rs', lines 198:42-198:64 -/
+    Source: 'src/ingest.rs', lines 196:42-196:64 -/
 def
   ingest.expression.closure_3.Insts.CoreOpsFunctionFnOnceTupleU8Bool.call_once
   (c : ingest.expression.closure_3) (i : Std.U8) : Result Bool := do
@@ -114944,7 +114944,7 @@ def
   _root_.Aeneas.Std.Result.ok b
 
 /-- Trait implementation: [leap_kernel::ingest::expression::{impl core::ops::function::FnOnce<(u8,), bool> for leap_kernel::ingest::expression::{closure#3}}]
-    Source: 'src/ingest.rs', lines 198:42-198:64 -/
+    Source: 'src/ingest.rs', lines 196:42-196:64 -/
 @[reducible]
 def ingest.expression.closure_3.Insts.CoreOpsFunctionFnOnceTupleU8Bool :
   core.ops.function.FnOnce ingest.expression.closure_3 Std.U8 Bool := {
@@ -114953,7 +114953,7 @@ def ingest.expression.closure_3.Insts.CoreOpsFunctionFnOnceTupleU8Bool :
 }
 
 /-- Trait implementation: [leap_kernel::ingest::expression::{impl core::ops::function::FnMut<(u8,), bool> for leap_kernel::ingest::expression::{closure#3}}]
-    Source: 'src/ingest.rs', lines 198:42-198:64 -/
+    Source: 'src/ingest.rs', lines 196:42-196:64 -/
 @[reducible]
 def ingest.expression.closure_3.Insts.CoreOpsFunctionFnMutTupleU8Bool :
   core.ops.function.FnMut ingest.expression.closure_3 Std.U8 Bool := {
@@ -114964,7 +114964,7 @@ def ingest.expression.closure_3.Insts.CoreOpsFunctionFnMutTupleU8Bool :
 }
 
 /-- [leap_kernel::ingest::expression::{impl core::ops::function::FnOnce<(core::num::error::TryFromIntError,), &'_0 str> for leap_kernel::ingest::expression::{closure#2}<'_0>}::call_once]:
-    Source: 'src/ingest.rs', lines 194:21-194:59 -/
+    Source: 'src/ingest.rs', lines 192:21-192:59 -/
 def
   ingest.expression.closure_2.Insts.CoreOpsFunctionFnOnceTupleTryFromIntErrorShared0Str.call_once
   (_ : ingest.expression.closure_2) (_ : core.num.error.TryFromIntError) :
@@ -114973,7 +114973,7 @@ def
   _root_.Aeneas.Std.Result.ok (toStr "projection index exceeds 32 bits")
 
 /-- Trait implementation: [leap_kernel::ingest::expression::{impl core::ops::function::FnOnce<(core::num::error::TryFromIntError,), &'_0 str> for leap_kernel::ingest::expression::{closure#2}<'_0>}]
-    Source: 'src/ingest.rs', lines 194:21-194:59 -/
+    Source: 'src/ingest.rs', lines 192:21-192:59 -/
 @[reducible]
 def
   ingest.expression.closure_2.Insts.CoreOpsFunctionFnOnceTupleTryFromIntErrorShared0Str
@@ -114984,7 +114984,7 @@ def
 }
 
 /-- [leap_kernel::ingest::expression::{impl core::ops::function::FnOnce<(core::num::error::TryFromIntError,), &'_0 str> for leap_kernel::ingest::expression::{closure#1}<'_0>}::call_once]:
-    Source: 'src/ingest.rs', lines 165:60-165:90 -/
+    Source: 'src/ingest.rs', lines 163:60-163:90 -/
 def
   ingest.expression.closure_1.Insts.CoreOpsFunctionFnOnceTupleTryFromIntErrorShared0Str.call_once
   (_ : ingest.expression.closure_1) (_ : core.num.error.TryFromIntError) :
@@ -114993,7 +114993,7 @@ def
   _root_.Aeneas.Std.Result.ok (toStr "bound variable too large")
 
 /-- Trait implementation: [leap_kernel::ingest::expression::{impl core::ops::function::FnOnce<(core::num::error::TryFromIntError,), &'_0 str> for leap_kernel::ingest::expression::{closure#1}<'_0>}]
-    Source: 'src/ingest.rs', lines 165:60-165:90 -/
+    Source: 'src/ingest.rs', lines 163:60-163:90 -/
 @[reducible]
 def
   ingest.expression.closure_1.Insts.CoreOpsFunctionFnOnceTupleTryFromIntErrorShared0Str
@@ -115004,7 +115004,7 @@ def
 }
 
 /-- [leap_kernel::ingest::expression::{impl core::ops::function::Fn<(leap_kernel::json::Value<'_0>, bool), core::result::Result<leap_kernel::ingest::ExprRecord, leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::ingest::expression::{closure}}::call]:
-    Source: 'src/ingest.rs', lines 148:17-163:5 -/
+    Source: 'src/ingest.rs', lines 146:17-161:5 -/
 def
   ingest.expression.closure.Insts.CoreOpsFunctionFnPairValueBoolResultExprRecordErrorDiagnostic.call
   (_ : ingest.expression.closure) (tupled_args : (json.Value × Bool)) :
@@ -115082,7 +115082,7 @@ def
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::ingest::expression]: loop 0:
-    Source: 'src/ingest.rs', lines 168:11-209:5 -/
+    Source: 'src/ingest.rs', lines 166:11-207:5 -/
 @[rust_loop]
 def ingest.expression_loop
   (iter : json.Elements) (v : json.Value) (us : alloc.vec.Vec ingest.Index) :
@@ -115116,7 +115116,7 @@ def ingest.expression_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::ingest::expression]:
-    Source: 'src/ingest.rs', lines 147:0-210:1 -/
+    Source: 'src/ingest.rs', lines 145:0-208:1 -/
 def ingest.expression
   (v : json.Value) :
   Result (core.result.Result ingest.ExprRecord (error_ast.Error
@@ -115433,7 +115433,7 @@ def ingest.expression
       _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::ingest::decode::{impl core::ops::function::Fn<(&'_3 str,), core::option::Option<leap_kernel::json::Value<'_0>>> for leap_kernel::ingest::decode::{closure}<'_0, '_1, '_2>}::call]:
-    Source: 'src/ingest.rs', lines 90:14-90:32 -/
+    Source: 'src/ingest.rs', lines 88:14-88:32 -/
 def
   ingest.decode.closure.Insts.CoreOpsFunctionFnTupleShared3StrOptionValue.call
   (c : ingest.decode.closure) (tupled_args : Str) :
@@ -115442,7 +115442,7 @@ def
   json.Value.get c tupled_args
 
 /-- [leap_kernel::ingest::decode]:
-    Source: 'src/ingest.rs', lines 88:0-145:1 -/
+    Source: 'src/ingest.rs', lines 86:0-143:1 -/
 def ingest.decode
   (doc : json.Document) (line : Str) :
   Result ((core.result.Result ingest.Record (error_ast.Error error.Diagnostic))
@@ -115686,17 +115686,17 @@ def ingest.decode
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, doc1)
 
 /-- [leap_kernel::ingest::{leap_kernel::ingest::Exact<'a>}::new]:
-    Source: 'src/ingest.rs', lines 221:4-223:5 -/
+    Source: 'src/ingest.rs', lines 219:4-221:5 -/
 def ingest.Exact.new (rest : Slice Std.U8) : Result ingest.Exact := do
   _root_.Aeneas.Std.Result.ok { rest }
 
 /-- [leap_kernel::ingest::{leap_kernel::ingest::Exact<'a>}::remaining]:
-    Source: 'src/ingest.rs', lines 225:4-227:5 -/
+    Source: 'src/ingest.rs', lines 223:4-225:5 -/
 def ingest.Exact.remaining (self : ingest.Exact) : Result (Slice Std.U8) := do
   _root_.Aeneas.Std.Result.ok self.rest
 
 /-- [leap_kernel::ingest::{leap_kernel::ingest::Exact<'a>}::literal]:
-    Source: 'src/ingest.rs', lines 229:4-232:5 -/
+    Source: 'src/ingest.rs', lines 227:4-230:5 -/
 def ingest.Exact.literal
   (self : ingest.Exact) (s : Slice Std.U8) :
   Result ((Option Unit) × ingest.Exact)
@@ -115709,7 +115709,7 @@ def ingest.Exact.literal
   | none => _root_.Aeneas.Std.Result.ok (none, self)
 
 /-- [leap_kernel::ingest::{leap_kernel::ingest::Exact<'a>}::advance]:
-    Source: 'src/ingest.rs', lines 234:4-236:5 -/
+    Source: 'src/ingest.rs', lines 232:4-234:5 -/
 def ingest.Exact.advance
   (self : ingest.Exact) (n : Std.Usize) : Result ingest.Exact := do
   let s ←
@@ -115719,7 +115719,7 @@ def ingest.Exact.advance
   _root_.Aeneas.Std.Result.ok { rest := s }
 
 /-- [leap_kernel::ingest::digits_value_8]:
-    Source: 'src/ingest.rs', lines 373:0-378:1 -/
+    Source: 'src/ingest.rs', lines 375:0-380:1 -/
 def ingest.digits_value_8 (w : Std.U64) : Result Std.U64 := do
   let i ← lift (core.num.U64.wrapping_mul w 10#u64)
   let i1 ← lift (Std.UScalar.wrapping_shr_IScalar w 8#i32)
@@ -115737,7 +115737,7 @@ def ingest.digits_value_8 (w : Std.U64) : Result Std.U64 := do
   _root_.Aeneas.Std.Result.ok (Std.UScalar.wrapping_shr_IScalar i9 32#i32)
 
 /-- [leap_kernel::ingest::digits_value]:
-    Source: 'src/ingest.rs', lines 384:0-386:1 -/
+    Source: 'src/ingest.rs', lines 386:0-388:1 -/
 def ingest.digits_value (w : Std.U64) (run : Std.Usize) : Result Std.U64 := do
   let i ← lift (Std.Usize.wrapping_mul 8#usize run)
   let i1 ← lift (Std.Usize.wrapping_sub 64#usize i)
@@ -115745,7 +115745,7 @@ def ingest.digits_value (w : Std.U64) (run : Std.Usize) : Result Std.U64 := do
   ingest.digits_value_8 i2
 
 /-- [leap_kernel::ingest::digit_run]:
-    Source: 'src/ingest.rs', lines 366:0-369:1 -/
+    Source: 'src/ingest.rs', lines 368:0-371:1 -/
 def ingest.digit_run (w : Std.U64) : Result Std.Usize := do
   let i ← lift (core.num.U64.wrapping_add w 8536140394893047414#u64)
   let i1 ← lift (i ||| w)
@@ -115755,12 +115755,12 @@ def ingest.digit_run (w : Std.U64) : Result Std.Usize := do
   _root_.Aeneas.Std.Result.ok (UScalar.cast .Usize i3)
 
 /-- [leap_kernel::ingest::ZEROS]
-    Source: 'src/ingest.rs', lines 360:0-360:41 -/
+    Source: 'src/ingest.rs', lines 362:0-362:41 -/
 @[global_simps, irreducible]
 def ingest.ZEROS : Std.U64 := 3472328296227680304#u64
 
 /-- [leap_kernel::ingest::bytewise_natural]: loop 0:
-    Source: 'src/ingest.rs', lines 348:14-348:31 -/
+    Source: 'src/ingest.rs', lines 350:14-350:31 -/
 @[rust_loop]
 def ingest.bytewise_natural_loop
   (n : Std.U64) (len : Std.Usize)
@@ -115791,7 +115791,7 @@ def ingest.bytewise_natural_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::ingest::bytewise_natural]:
-    Source: 'src/ingest.rs', lines 346:0-358:1 -/
+    Source: 'src/ingest.rs', lines 348:0-360:1 -/
 def ingest.bytewise_natural
   (s : Slice Std.U8) : Result (Option (Std.U64 × Std.Usize)) := do
   let i ← core.slice.Slice.iter s
@@ -115806,7 +115806,7 @@ def ingest.bytewise_natural
   core.bool.Bool.then_some b (n, len)
 
 /-- [leap_kernel::ingest::natural_cold]:
-    Source: 'src/ingest.rs', lines 335:0-341:1 -/
+    Source: 'src/ingest.rs', lines 337:0-343:1 -/
 def ingest.natural_cold
   (s : Slice Std.U8) : Result (Option (Std.U64 × (Slice Std.U8))) := do
   let o ← ingest.bytewise_natural s
@@ -115833,7 +115833,7 @@ def ingest.natural_cold
   | none => _root_.Aeneas.Std.Result.ok none
 
 /-- [leap_kernel::ingest::{leap_kernel::ingest::Exact<'a>}::natural]:
-    Source: 'src/ingest.rs', lines 239:4-268:5 -/
+    Source: 'src/ingest.rs', lines 237:4-266:5 -/
 def ingest.Exact.natural
   (self : ingest.Exact) : Result ((Option Std.U64) × ingest.Exact) := do
   let o ←
@@ -115912,7 +115912,7 @@ def ingest.Exact.natural
   | Sum.inr p => _root_.Aeneas.Std.Result.ok p
 
 /-- [leap_kernel::ingest::plain_end]: loop 0:
-    Source: 'src/ingest.rs', lines 321:4-329:1 -/
+    Source: 'src/ingest.rs', lines 323:4-331:1 -/
 @[rust_loop]
 def ingest.plain_end_loop
   (bytes : Slice Std.U8) («at» : Std.Usize) : Result (Option Std.Usize) := do
@@ -115941,14 +115941,14 @@ def ingest.plain_end_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::ingest::plain_end]:
-    Source: 'src/ingest.rs', lines 320:0-329:1 -/
+    Source: 'src/ingest.rs', lines 322:0-331:1 -/
 @[reducible]
 def ingest.plain_end
   (bytes : Slice Std.U8) («at» : Std.Usize) : Result (Option Std.Usize) := do
   ingest.plain_end_loop bytes «at»
 
 /-- [leap_kernel::ingest::{leap_kernel::ingest::Exact<'a>}::plain_string]:
-    Source: 'src/ingest.rs', lines 270:4-276:5 -/
+    Source: 'src/ingest.rs', lines 268:4-274:5 -/
 def ingest.Exact.plain_string
   (self : ingest.Exact) : Result ((Option Str) × ingest.Exact) := do
   let s ← lift (Array.to_slice (Array.make 1#usize [ 34#u8 ]))
@@ -115977,7 +115977,7 @@ def ingest.Exact.plain_string
   | none => _root_.Aeneas.Std.Result.ok (none, self1)
 
 /-- [leap_kernel::ingest::{leap_kernel::ingest::Exact<'a>}::peek]:
-    Source: 'src/ingest.rs', lines 278:4-280:5 -/
+    Source: 'src/ingest.rs', lines 276:4-278:5 -/
 def ingest.Exact.peek
   (self : ingest.Exact) (offset : Std.Usize) : Result (Option Std.U8) := do
   let o ←
@@ -115986,7 +115986,7 @@ def ingest.Exact.peek
   core.option.OptionShared0T.copied core.marker.CopyU8 o
 
 /-- [leap_kernel::ingest::{leap_kernel::ingest::Exact<'a>}::binder_info]:
-    Source: 'src/ingest.rs', lines 282:4-293:5 -/
+    Source: 'src/ingest.rs', lines 280:4-291:5 -/
 def ingest.Exact.binder_info
   (self : ingest.Exact) : Result ((Option Unit) × ingest.Exact) := do
   let o ← ingest.Exact.peek self 1#usize
@@ -116035,7 +116035,7 @@ def ingest.Exact.binder_info
   | none => _root_.Aeneas.Std.Result.ok (none, self)
 
 /-- [leap_kernel::ingest::{leap_kernel::ingest::Exact<'a>}::line_end]:
-    Source: 'src/ingest.rs', lines 297:4-302:5 -/
+    Source: 'src/ingest.rs', lines 295:4-303:5 -/
 def ingest.Exact.line_end
   (self : ingest.Exact) (start_len : Std.Usize) :
   Result (Option Std.Usize)
@@ -116044,184 +116044,40 @@ def ingest.Exact.line_end
   match o with
   | none =>
     let i := Slice.len self.rest
-    let i1 ← lift (Std.Usize.wrapping_sub start_len i)
-    _root_.Aeneas.Std.Result.ok (some i1)
+    let len ← lift (Std.Usize.wrapping_sub start_len i)
+    let i1 ← lift (UScalar.cast .Usize core.num.U32.MAX)
+    core.bool.Bool.then_some (Decidable.decide (len < i1)) len
   | some i =>
     match i with
     | 10#uscalar =>
       let i1 := Slice.len self.rest
-      let i2 ← lift (Std.Usize.wrapping_sub start_len i1)
-      _root_.Aeneas.Std.Result.ok (some i2)
+      let len ← lift (Std.Usize.wrapping_sub start_len i1)
+      let i2 ← lift (UScalar.cast .Usize core.num.U32.MAX)
+      core.bool.Bool.then_some (Decidable.decide (len < i2)) len
     | _ => _root_.Aeneas.Std.Result.ok none
 
 /-- [leap_kernel::ingest::{leap_kernel::ingest::Exact<'a>}::end_of_line]:
-    Source: 'src/ingest.rs', lines 305:4-314:5 -/
+    Source: 'src/ingest.rs', lines 306:4-316:5 -/
 def ingest.Exact.end_of_line
-  (self : ingest.Exact) : Result ((Option Bool) × ingest.Exact) := do
-  let o ← core.slice.Slice.first self.rest
+  (self : ingest.Exact) (start_len : Std.Usize) :
+  Result ((Option Bool) × ingest.Exact)
+  := do
+  let o ← ingest.Exact.line_end self start_len
   match o with
-  | none => _root_.Aeneas.Std.Result.ok (some false, self)
-  | some i =>
-    match i with
-    | 10#uscalar =>
-      let s ←
-        core.slice.index.Slice.index
-          (core.slice.index.SliceIndexRangeFromUsizeSlice Std.U8) self.rest
-          { start := 1#usize }
-      _root_.Aeneas.Std.Result.ok (some true, { rest := s })
-    | _ => _root_.Aeneas.Std.Result.ok (none, self)
-
-/-- [leap_kernel::ingest::BLOCK_BYTES]
-    Source: 'src/ingest.rs', lines 388:0-388:35 -/
-@[global_simps, irreducible]
-def ingest.BLOCK_BYTES : Result Std.Usize := 4#usize <<< 20#i32
-
-/-- [leap_kernel::ingest::read_blocks::{impl core::ops::function::FnOnce<(core::io::error::Error,), alloc::string::String> for leap_kernel::ingest::read_blocks::{closure}<T0>}::call_once]:
-    Source: 'src/ingest.rs', lines 435:21-435:38 -/
-def
-  ingest.read_blocks.closure.Insts.CoreOpsFunctionFnOnceTupleErrorString.call_once
-  {T0 : Type _} (_ : alloc.io.read.Read T0) (_ : ingest.read_blocks.closure T0)
-  (tupled_args : core.io.error.Error) :
-  Result String
-  := do
-  alloc.string.ToString.Blanket.to_string
-    core.io.error.Error.Insts.CoreFmtDisplay tupled_args
-
-/-- Trait implementation: [leap_kernel::ingest::read_blocks::{impl core::ops::function::FnOnce<(core::io::error::Error,), alloc::string::String> for leap_kernel::ingest::read_blocks::{closure}<T0>}]
-    Source: 'src/ingest.rs', lines 435:21-435:38 -/
-@[reducible]
-def ingest.read_blocks.closure.Insts.CoreOpsFunctionFnOnceTupleErrorString {T0
-  : Type _} (allocioreadReadInst : alloc.io.read.Read T0) :
-  core.ops.function.FnOnce (ingest.read_blocks.closure T0) core.io.error.Error
-  String := {
-  call_once :=
-    ingest.read_blocks.closure.Insts.CoreOpsFunctionFnOnceTupleErrorString.call_once
-    allocioreadReadInst
-}
-
-/-- [leap_kernel::ingest::read_blocks]: loop 0:
-    Source: 'src/ingest.rs', lines 430:8-435:41 -/
-@[rust_loop]
-def ingest.read_blocks_loop
-  {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0) (input : T0)
-  (blocks : std.sync.mpsc.SyncSender (alloc.vec.Vec Std.U8))
-  (spent : std.sync.mpsc.Receiver (alloc.vec.Vec Std.U8))
-  (block : alloc.vec.Vec Std.U8) (filled : Std.Usize) :
-  Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
-  := do
-  let i := alloc.vec.Vec.len block
-  let block1 ←
-    if i = filled
-    then
-      do
-      let i1 ← ingest.BLOCK_BYTES
-      let i2 ← lift (Std.Usize.wrapping_add filled i1)
-      alloc.vec.Vec.resize core.clone.CloneU8 block i2 0#u8
-    else _root_.Aeneas.Std.Result.ok block
-  let (s, index_mut_back) ←
-    alloc.vec.Vec.index_mut (core.slice.index.SliceIndexRangeFromUsizeSlice
-      Std.U8) block1 { start := filled }
-  let (r, input1, s1) ← allocioreadReadInst.read' input s
-  let r1 ←
-    core.result.Result.map_err
-      (ingest.read_blocks.closure.Insts.CoreOpsFunctionFnOnceTupleErrorString
-      allocioreadReadInst) r ()
-  let s2 : _root_.Sum (core.result.Result Unit (error_ast.Error
-    error.Diagnostic)) _ ←
-    match r1 with
-    | core.result.Result.Ok val =>
-      if val = 0#usize
-      then
-        do
-        let block2 := index_mut_back s1
-        let block3 ← alloc.vec.Vec.truncate alloc.alloc.Global block2 filled
-        let b ← alloc.vec.Vec.is_empty alloc.alloc.Global block3
-        if b
-        then _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Ok ()))
-        else
-          let _ ← std.sync.mpsc.SyncSender.send blocks block3
-          _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Ok ()))
-      else
-        do
-        let filled1 ← lift (Std.Usize.wrapping_add filled val)
-        let i1 ← ingest.BLOCK_BYTES
-        let s3 : _root_.Sum _ (core.result.Result Unit (error_ast.Error
-          error.Diagnostic)) ←
-          if filled1 >= i1
-          then
-            do
-            let block2 := index_mut_back s1
-            let s4 ←
-              alloc.vec.Vec.index (core.slice.index.SliceIndexRangeUsizeSlice
-                Std.U8) block2 { start := filled, «end» := filled1 }
-            let o ← memchr.memchr'.memrchr 10#u8 s4
-            match o with
-            | none =>
-              _root_.Aeneas.Std.Result.ok (Sum.inl (input1, block2, filled1))
-            | some last =>
-              let i2 ← lift (Std.Usize.wrapping_add filled last)
-              let cut ← lift (Std.Usize.wrapping_add i2 1#usize)
-              let r2 ← std.sync.mpsc.Receiver.try_recv spent
-              let next ←
-                core.result.Result.unwrap_or_default
-                  (alloc.vec.Vec.Insts.CoreDefaultDefault Std.U8) r2
-              let carry ← lift (Std.Usize.wrapping_sub filled1 cut)
-              let i3 := alloc.vec.Vec.len next
-              let next1 ←
-                if i3 < carry
-                then alloc.vec.Vec.resize core.clone.CloneU8 next carry 0#u8
-                else _root_.Aeneas.Std.Result.ok next
-              let (s5, index_mut_back1) ←
-                alloc.vec.Vec.index_mut
-                  (core.slice.index.SliceIndexRangeToUsizeSlice Std.U8) next1
-                  { «end» := carry }
-              let s6 ←
-                alloc.vec.Vec.index (core.slice.index.SliceIndexRangeUsizeSlice
-                  Std.U8) block2 { start := cut, «end» := filled1 }
-              let s7 ←
-                core.slice.Slice.copy_from_slice core.marker.CopyU8 s5 s6
-              let block3 ← alloc.vec.Vec.truncate alloc.alloc.Global block2 cut
-              let next2 := index_mut_back1 s7
-              let (v, block4) := core.mem.replace block3 next2
-              let r3 ← std.sync.mpsc.SyncSender.send blocks v
-              let b ← core.result.Result.is_err r3
-              if b
-              then
-                _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Ok
-                  ()))
-              else
-                _root_.Aeneas.Std.Result.ok (Sum.inl (input1, block4, carry))
-          else
-            let block2 := index_mut_back s1
-            _root_.Aeneas.Std.Result.ok (Sum.inl (input1, block2, filled1))
-        match s3 with
-        | Sum.inl t =>
-          let (input2, block2, filled2) := t
-          _root_.Aeneas.Std.Result.ok (Sum.inr (input2, blocks, spent, block2,
-            filled2))
-        | Sum.inr r2 => _root_.Aeneas.Std.Result.ok (Sum.inl r2)
-    | core.result.Result.Err e =>
-      do
-      let e1 ← error_ast.ErrorDiagnostic.Insts.CoreConvertFromString.«from» e
-      _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err e1))
-  match s2 with
-  | Sum.inl r2 => _root_.Aeneas.Std.Result.ok r2
-  | Sum.inr t =>
-    let (t1, ss, r2, v, i1) := t
-    ingest.read_blocks_loop allocioreadReadInst t1 ss r2 v i1
-partial_fixpoint monotonicity by kernel_monotonicity
-
-/-- [leap_kernel::ingest::read_blocks]:
-    Source: 'src/ingest.rs', lines 422:0-464:1 -/
-@[reducible]
-def ingest.read_blocks
-  {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0) (input : T0)
-  (blocks : std.sync.mpsc.SyncSender (alloc.vec.Vec Std.U8))
-  (spent : std.sync.mpsc.Receiver (alloc.vec.Vec Std.U8)) :
-  Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
-  := do
-  ingest.read_blocks_loop allocioreadReadInst input blocks spent
-    (alloc.vec.Vec.new Std.U8) 0#usize
+  | some _ =>
+    let o1 ← core.slice.Slice.first self.rest
+    match o1 with
+    | none => _root_.Aeneas.Std.Result.ok (some false, self)
+    | some i =>
+      match i with
+      | 10#uscalar =>
+        let s ←
+          core.slice.index.Slice.index
+            (core.slice.index.SliceIndexRangeFromUsizeSlice Std.U8) self.rest
+            { start := 1#usize }
+        _root_.Aeneas.Std.Result.ok (some true, { rest := s })
+      | _ => _root_.Aeneas.Std.Result.ok (none, self)
+  | none => _root_.Aeneas.Std.Result.ok (none, self)
 
 /-- [leap_kernel::json::{impl core::clone::Clone for leap_kernel::json::Item}::clone]:
     Source: 'src/json.rs', lines 15:9-15:14
@@ -116632,11 +116488,11 @@ def limits.Limits.none : Result limits.Limits := do
     }
 
 /-- [leap_kernel::GLOBAL]
-    Source: 'src/main.rs', lines 3:0-3:55 -/
+    Source: 'src/main.rs', lines 4:0-4:55 -/
 @[global_simps, irreducible] def GLOBAL : mimalloc.MiMalloc := ()
 
 /-- [leap_kernel::_::__rust_alloc]:
-    Source: 'src/main.rs', lines 3:0-3:55; this code is generated from a macro invocation at: 'src/main.rs', lines 2:0-2:19 -/
+    Source: 'src/main.rs', lines 4:0-4:55; this code is generated from a macro invocation at: 'src/main.rs', lines 3:0-3:19 -/
 def _._rust_alloc
   (size : Std.Usize) (align : core.mem.alignment.Alignment) :
   Result (MutRawPtr Std.U8)
@@ -116645,7 +116501,7 @@ def _._rust_alloc
   mimalloc.MiMalloc.Insts.CoreAllocGlobalGlobalAlloc.alloc GLOBAL l
 
 /-- [leap_kernel::_::__rust_dealloc]:
-    Source: 'src/main.rs', lines 3:0-3:55; this code is generated from a macro invocation at: 'src/main.rs', lines 2:0-2:19 -/
+    Source: 'src/main.rs', lines 4:0-4:55; this code is generated from a macro invocation at: 'src/main.rs', lines 3:0-3:19 -/
 def _._rust_dealloc
   (ptr : MutRawPtr Std.U8) (size : Std.Usize)
   (align : core.mem.alignment.Alignment) :
@@ -116655,7 +116511,7 @@ def _._rust_dealloc
   mimalloc.MiMalloc.Insts.CoreAllocGlobalGlobalAlloc.dealloc GLOBAL ptr l
 
 /-- [leap_kernel::_::__rust_realloc]:
-    Source: 'src/main.rs', lines 3:0-3:55; this code is generated from a macro invocation at: 'src/main.rs', lines 2:0-2:19 -/
+    Source: 'src/main.rs', lines 4:0-4:55; this code is generated from a macro invocation at: 'src/main.rs', lines 3:0-3:19 -/
 def _._rust_realloc
   (ptr : MutRawPtr Std.U8) (size : Std.Usize)
   (align : core.mem.alignment.Alignment) (new_size : Std.Usize) :
@@ -116666,7 +116522,7 @@ def _._rust_realloc
     new_size
 
 /-- [leap_kernel::_::__rust_alloc_zeroed]:
-    Source: 'src/main.rs', lines 3:0-3:55; this code is generated from a macro invocation at: 'src/main.rs', lines 2:0-2:19 -/
+    Source: 'src/main.rs', lines 4:0-4:55; this code is generated from a macro invocation at: 'src/main.rs', lines 3:0-3:19 -/
 def _._rust_alloc_zeroed
   (size : Std.Usize) (align : core.mem.alignment.Alignment) :
   Result (MutRawPtr Std.U8)
@@ -116675,7 +116531,7 @@ def _._rust_alloc_zeroed
   mimalloc.MiMalloc.Insts.CoreAllocGlobalGlobalAlloc.alloc_zeroed GLOBAL l
 
 /-- [leap_kernel::_]
-    Source: 'src/main.rs', lines 3:0-3:55; this code is generated from a macro invocation at: 'src/main.rs', lines 2:0-2:19 -/
+    Source: 'src/main.rs', lines 4:0-4:55; this code is generated from a macro invocation at: 'src/main.rs', lines 3:0-3:19 -/
 @[global_simps, irreducible] def «_» : Unit := ()
 
 /-- [leap_kernel::native::{impl core::clone::Clone for leap_kernel::native::Op}::clone]:
@@ -118118,12 +117974,12 @@ def parse.query.Query.Insts.CoreMarkerCopy : core.marker.Copy parse.query.Query
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::live_known]:
-    Source: 'src/parse.rs', lines 2640:4-2642:5 -/
+    Source: 'src/parse.rs', lines 2689:4-2691:5 -/
 def parse.Input.live_known (self : parse.Input) : Result nbe.Known := do
   nbe.Known.new self.env synthetic.Context.LIVE
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::pooled_verdicts]: loop 1:
-    Source: 'src/parse.rs', lines 2631:16-2633:17 -/
+    Source: 'src/parse.rs', lines 2680:16-2682:17 -/
 @[rust_loop]
 def parse.Input.pooled_verdicts_loop0_loop0
   (iter : std.collections.hash.map.Iter Std.U32 Bool) (i : parse.Input)
@@ -118151,7 +118007,7 @@ def parse.Input.pooled_verdicts_loop0_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::pooled_verdicts]: loop 0:
-    Source: 'src/parse.rs', lines 2629:8-2636:9 -/
+    Source: 'src/parse.rs', lines 2678:8-2685:9 -/
 @[rust_loop]
 def parse.Input.pooled_verdicts_loop0
   (i : parse.Input) (known : nbe.Known)
@@ -118187,7 +118043,7 @@ def parse.Input.pooled_verdicts_loop0
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::pooled_verdicts]:
-    Source: 'src/parse.rs', lines 2623:4-2638:5 -/
+    Source: 'src/parse.rs', lines 2672:4-2687:5 -/
 def parse.Input.pooled_verdicts
   (self : parse.Input) (known : nbe.Known) :
   Result (std.collections.hash.map.HashMap Std.U32 Bool
@@ -119387,7 +119243,7 @@ def parse.views.Input.check_quotient_members
   parse.views.Input.check_quotient_members_loop iter self
 
 /-- [leap_kernel::parse::{impl core::default::Default for leap_kernel::parse::IndexMap}::default]:
-    Source: 'src/parse.rs', lines 16:9-16:16
+    Source: 'src/parse.rs', lines 15:9-15:16
     Visibility: public -/
 def parse.IndexMap.Insts.CoreDefaultDefault.default
   : Result parse.IndexMap := do
@@ -119405,7 +119261,7 @@ def parse.IndexMap.Insts.CoreDefaultDefault.default
     }
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::default::Default for leap_kernel::parse::IndexMap}]
-    Source: 'src/parse.rs', lines 16:9-16:16 -/
+    Source: 'src/parse.rs', lines 15:9-15:16 -/
 @[reducible]
 def parse.IndexMap.Insts.CoreDefaultDefault : core.default.Default
   parse.IndexMap := {
@@ -119413,7 +119269,7 @@ def parse.IndexMap.Insts.CoreDefaultDefault : core.default.Default
 }
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::default::Default for leap_kernel::parse::IndexUndo}]
-    Source: 'src/parse.rs', lines 23:9-23:16 -/
+    Source: 'src/parse.rs', lines 22:9-22:16 -/
 @[reducible]
 def parse.IndexUndo.Insts.CoreDefaultDefault : core.default.Default
   parse.IndexUndo := {
@@ -119421,7 +119277,7 @@ def parse.IndexUndo.Insts.CoreDefaultDefault : core.default.Default
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::IndexMap}::materialize_identity]: loop 0:
-    Source: 'src/parse.rs', lines 42:8-45:9 -/
+    Source: 'src/parse.rs', lines 41:8-44:9 -/
 @[rust_loop]
 def parse.IndexMap.materialize_identity_loop
   (im : parse.IndexMap) (dense : alloc.vec.Vec Std.U32) (i : Std.Usize) :
@@ -119437,7 +119293,7 @@ def parse.IndexMap.materialize_identity_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::IndexMap}::materialize_identity]:
-    Source: 'src/parse.rs', lines 36:4-49:5 -/
+    Source: 'src/parse.rs', lines 35:4-48:5 -/
 def parse.IndexMap.materialize_identity
   (self : parse.IndexMap) : Result parse.IndexMap := do
   if self.identity = 0#usize
@@ -119453,14 +119309,14 @@ def parse.IndexMap.materialize_identity
       { self with identity := 0#usize, dense := dense2 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::IndexMap}::contains_key]:
-    Source: 'src/parse.rs', lines 63:4-65:5 -/
+    Source: 'src/parse.rs', lines 62:4-64:5 -/
 def parse.IndexMap.contains_key
   (self : parse.IndexMap) (index : ingest.Index) : Result Bool := do
   let o ← parse.IndexMap.get self index
   _root_.Aeneas.Std.Result.ok (core.option.Option.is_some o)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::IndexMap}::push_fresh]:
-    Source: 'src/parse.rs', lines 67:4-73:5 -/
+    Source: 'src/parse.rs', lines 66:4-72:5 -/
 def parse.IndexMap.push_fresh
   (self : parse.IndexMap) (value : Std.U32) : Result parse.IndexMap := do
   let b ← alloc.vec.Vec.is_empty alloc.alloc.Global self.dense
@@ -119479,7 +119335,7 @@ def parse.IndexMap.push_fresh
     _root_.Aeneas.Std.Result.ok { self with dense := v }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::IndexMap}::insert::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::parse::IndexUndo,), leap_kernel::ingest::Index> for leap_kernel::parse::{leap_kernel::parse::IndexMap}::insert::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/parse.rs', lines 102:46-102:63 -/
+    Source: 'src/parse.rs', lines 101:46-101:63 -/
 def
   parse.IndexMap.insert.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndexUndoIndex.call_once
   (c : parse.IndexMap.insert.closure) (_ : parse.IndexUndo) :
@@ -119488,7 +119344,7 @@ def
   ingest.Index.Insts.CoreCloneClone.clone c
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::IndexMap}::insert::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::parse::IndexUndo,), leap_kernel::ingest::Index> for leap_kernel::parse::{leap_kernel::parse::IndexMap}::insert::{closure}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 102:46-102:63 -/
+    Source: 'src/parse.rs', lines 101:46-101:63 -/
 @[reducible]
 def
   parse.IndexMap.insert.closure.Insts.CoreOpsFunctionFnOnceTupleShared0IndexUndoIndex
@@ -119499,7 +119355,7 @@ def
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::IndexMap}::insert]:
-    Source: 'src/parse.rs', lines 74:4-107:5 -/
+    Source: 'src/parse.rs', lines 73:4-106:5 -/
 def parse.IndexMap.insert
   (self : parse.IndexMap) (index : ingest.Index) (value : Std.U32) :
   Result parse.IndexMap
@@ -119621,7 +119477,7 @@ def parse.IndexMap.insert
   | Sum.inr im => _root_.Aeneas.Std.Result.ok im
 
 /-- [leap_kernel::parse::{leap_kernel::parse::IndexMap}::next]:
-    Source: 'src/parse.rs', lines 157:4-164:5 -/
+    Source: 'src/parse.rs', lines 156:4-163:5 -/
 def parse.IndexMap.next
   (self : parse.IndexMap) (n : Std.U64) : Result (Option Std.U32) := do
   let r ← Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from n
@@ -119642,7 +119498,7 @@ def parse.IndexMap.next
   | none => _root_.Aeneas.Std.Result.ok none
 
 /-- [leap_kernel::parse::{leap_kernel::parse::IndexMap}::fresh]:
-    Source: 'src/parse.rs', lines 168:4-170:5 -/
+    Source: 'src/parse.rs', lines 167:4-169:5 -/
 def parse.IndexMap.fresh
   (self : parse.IndexMap) (n : Std.U64) : Result (Option Unit) := do
   let b ← std.collections.hash.map.HashMap.is_empty self.sparse
@@ -119658,7 +119514,7 @@ def parse.IndexMap.fresh
   else core.bool.Bool.then_some false ()
 
 /-- [leap_kernel::parse::{impl core::iter::traits::collect::FromIterator<(leap_kernel::ingest::Index, u32)> for leap_kernel::parse::IndexMap}::from_iter]: loop 0:
-    Source: 'src/parse.rs', lines 175:8-177:9
+    Source: 'src/parse.rs', lines 174:8-176:9
     Visibility: public -/
 @[rust_loop]
 def
@@ -119683,7 +119539,7 @@ def
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{impl core::iter::traits::collect::FromIterator<(leap_kernel::ingest::Index, u32)> for leap_kernel::parse::IndexMap}::from_iter]:
-    Source: 'src/parse.rs', lines 173:4-179:5
+    Source: 'src/parse.rs', lines 172:4-178:5
     Visibility: public -/
 def
   parse.IndexMap.Insts.CoreIterTraitsCollectFromIteratorPairIndexU32.from_iter
@@ -119702,7 +119558,7 @@ def
     result
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::iter::traits::collect::FromIterator<(leap_kernel::ingest::Index, u32)> for leap_kernel::parse::IndexMap}]
-    Source: 'src/parse.rs', lines 172:0-180:1 -/
+    Source: 'src/parse.rs', lines 171:0-179:1 -/
 @[reducible]
 def parse.IndexMap.Insts.CoreIterTraitsCollectFromIteratorPairIndexU32 :
   core.iter.traits.collect.FromIterator parse.IndexMap (ingest.Index × Std.U32)
@@ -119716,7 +119572,7 @@ def parse.IndexMap.Insts.CoreIterTraitsCollectFromIteratorPairIndexU32 :
 }
 
 /-- [leap_kernel::parse::metadata]:
-    Source: 'src/parse.rs', lines 210:0-230:1 -/
+    Source: 'src/parse.rs', lines 209:0-229:1 -/
 def parse.metadata
   (record : ingest.Record) :
   Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
@@ -119813,35 +119669,35 @@ def parse.metadata
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e)
 
 /-- [leap_kernel::parse::{impl core::clone::Clone for leap_kernel::parse::Constant}::clone]:
-    Source: 'src/parse.rs', lines 237:9-237:14
+    Source: 'src/parse.rs', lines 236:9-236:14
     Visibility: public -/
 def parse.Constant.Insts.CoreCloneClone.clone
   (self : parse.Constant) : Result parse.Constant := do
   _root_.Aeneas.Std.Result.ok self
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::clone::Clone for leap_kernel::parse::Constant}]
-    Source: 'src/parse.rs', lines 237:9-237:14 -/
+    Source: 'src/parse.rs', lines 236:9-236:14 -/
 @[reducible]
 def parse.Constant.Insts.CoreCloneClone : core.clone.Clone parse.Constant := {
   clone := parse.Constant.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::marker::Copy for leap_kernel::parse::Constant}]
-    Source: 'src/parse.rs', lines 237:16-237:20 -/
+    Source: 'src/parse.rs', lines 236:16-236:20 -/
 @[reducible]
 def parse.Constant.Insts.CoreMarkerCopy : core.marker.Copy parse.Constant := {
   cloneInst := parse.Constant.Insts.CoreCloneClone
 }
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::marker::StructuralPartialEq for leap_kernel::parse::Constant}]
-    Source: 'src/parse.rs', lines 237:22-237:31 -/
+    Source: 'src/parse.rs', lines 236:22-236:31 -/
 @[reducible]
 def parse.Constant.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq parse.Constant := {
 }
 
 /-- [leap_kernel::parse::{impl core::cmp::PartialEq<leap_kernel::parse::Constant> for leap_kernel::parse::Constant}::eq]:
-    Source: 'src/parse.rs', lines 237:22-237:31
+    Source: 'src/parse.rs', lines 236:22-236:31
     Visibility: public -/
 def parse.Constant.Insts.CoreCmpPartialEqConstant.eq
   (self : parse.Constant) (other : parse.Constant) : Result Bool := do
@@ -119850,7 +119706,7 @@ def parse.Constant.Insts.CoreCmpPartialEqConstant.eq
   _root_.Aeneas.Std.Result.ok (Decidable.decide (self1 = other1))
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::cmp::PartialEq<leap_kernel::parse::Constant> for leap_kernel::parse::Constant}]
-    Source: 'src/parse.rs', lines 237:22-237:31 -/
+    Source: 'src/parse.rs', lines 236:22-236:31 -/
 @[reducible]
 impl_def parse.Constant.Insts.CoreCmpPartialEqConstant : core.cmp.PartialEq
   parse.Constant parse.Constant := {
@@ -119860,14 +119716,14 @@ impl_def parse.Constant.Insts.CoreCmpPartialEqConstant : core.cmp.PartialEq
 }
 
 /-- [leap_kernel::parse::{impl core::clone::Clone for leap_kernel::parse::ModuleIdentity<'a>}::clone]:
-    Source: 'src/parse.rs', lines 246:9-246:14
+    Source: 'src/parse.rs', lines 245:9-245:14
     Visibility: public -/
 def parse.ModuleIdentity.Insts.CoreCloneClone.clone
   (self : parse.ModuleIdentity) : Result parse.ModuleIdentity := do
   _root_.Aeneas.Std.Result.ok self
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::clone::Clone for leap_kernel::parse::ModuleIdentity<'a>}]
-    Source: 'src/parse.rs', lines 246:9-246:14 -/
+    Source: 'src/parse.rs', lines 245:9-245:14 -/
 @[reducible]
 def parse.ModuleIdentity.Insts.CoreCloneClone : core.clone.Clone
   parse.ModuleIdentity := {
@@ -119875,7 +119731,7 @@ def parse.ModuleIdentity.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::marker::Copy for leap_kernel::parse::ModuleIdentity<'a>}]
-    Source: 'src/parse.rs', lines 246:16-246:20 -/
+    Source: 'src/parse.rs', lines 245:16-245:20 -/
 @[reducible]
 def parse.ModuleIdentity.Insts.CoreMarkerCopy : core.marker.Copy
   parse.ModuleIdentity := {
@@ -119883,7 +119739,7 @@ def parse.ModuleIdentity.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [leap_kernel::parse::{impl core::cmp::PartialEq<leap_kernel::parse::ModuleIdentity<'a>> for leap_kernel::parse::ModuleIdentity<'a>}::eq]:
-    Source: 'src/parse.rs', lines 246:26-246:35
+    Source: 'src/parse.rs', lines 245:26-245:35
     Visibility: public -/
 def parse.ModuleIdentity.Insts.CoreCmpPartialEqModuleIdentity.eq
   (self : parse.ModuleIdentity) (other : parse.ModuleIdentity) :
@@ -119907,7 +119763,7 @@ def parse.ModuleIdentity.Insts.CoreCmpPartialEqModuleIdentity.eq
   else _root_.Aeneas.Std.Result.ok false
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::cmp::PartialEq<leap_kernel::parse::ModuleIdentity<'a>> for leap_kernel::parse::ModuleIdentity<'a>}]
-    Source: 'src/parse.rs', lines 246:26-246:35 -/
+    Source: 'src/parse.rs', lines 245:26-245:35 -/
 @[reducible]
 impl_def parse.ModuleIdentity.Insts.CoreCmpPartialEqModuleIdentity :
   core.cmp.PartialEq parse.ModuleIdentity parse.ModuleIdentity := {
@@ -119917,7 +119773,7 @@ impl_def parse.ModuleIdentity.Insts.CoreCmpPartialEqModuleIdentity :
 }
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::cmp::Eq for leap_kernel::parse::ModuleIdentity<'a>}]
-    Source: 'src/parse.rs', lines 246:22-246:24 -/
+    Source: 'src/parse.rs', lines 245:22-245:24 -/
 @[reducible]
 def parse.ModuleIdentity.Insts.CoreCmpEq : core.cmp.Eq parse.ModuleIdentity
   := {
@@ -119925,21 +119781,21 @@ def parse.ModuleIdentity.Insts.CoreCmpEq : core.cmp.Eq parse.ModuleIdentity
 }
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::marker::StructuralPartialEq for leap_kernel::parse::ModuleIdentity<'a>}]
-    Source: 'src/parse.rs', lines 246:26-246:35 -/
+    Source: 'src/parse.rs', lines 245:26-245:35 -/
 @[reducible]
 def parse.ModuleIdentity.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq parse.ModuleIdentity := {
 }
 
 /-- [leap_kernel::parse::{impl core::clone::Clone for leap_kernel::parse::DeclarationIdentity<'a>}::clone]:
-    Source: 'src/parse.rs', lines 254:9-254:14
+    Source: 'src/parse.rs', lines 253:9-253:14
     Visibility: public -/
 def parse.DeclarationIdentity.Insts.CoreCloneClone.clone
   (self : parse.DeclarationIdentity) : Result parse.DeclarationIdentity := do
   _root_.Aeneas.Std.Result.ok self
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::clone::Clone for leap_kernel::parse::DeclarationIdentity<'a>}]
-    Source: 'src/parse.rs', lines 254:9-254:14 -/
+    Source: 'src/parse.rs', lines 253:9-253:14 -/
 @[reducible]
 def parse.DeclarationIdentity.Insts.CoreCloneClone : core.clone.Clone
   parse.DeclarationIdentity := {
@@ -119947,7 +119803,7 @@ def parse.DeclarationIdentity.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::marker::Copy for leap_kernel::parse::DeclarationIdentity<'a>}]
-    Source: 'src/parse.rs', lines 254:16-254:20 -/
+    Source: 'src/parse.rs', lines 253:16-253:20 -/
 @[reducible]
 def parse.DeclarationIdentity.Insts.CoreMarkerCopy : core.marker.Copy
   parse.DeclarationIdentity := {
@@ -119955,7 +119811,7 @@ def parse.DeclarationIdentity.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [leap_kernel::parse::{impl core::cmp::PartialEq<leap_kernel::parse::DeclarationIdentity<'a>> for leap_kernel::parse::DeclarationIdentity<'a>}::eq]:
-    Source: 'src/parse.rs', lines 254:26-254:35
+    Source: 'src/parse.rs', lines 253:26-253:35
     Visibility: public -/
 def parse.DeclarationIdentity.Insts.CoreCmpPartialEqDeclarationIdentity.eq
   (self : parse.DeclarationIdentity) (other : parse.DeclarationIdentity) :
@@ -119968,7 +119824,7 @@ def parse.DeclarationIdentity.Insts.CoreCmpPartialEqDeclarationIdentity.eq
   else _root_.Aeneas.Std.Result.ok false
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::cmp::PartialEq<leap_kernel::parse::DeclarationIdentity<'a>> for leap_kernel::parse::DeclarationIdentity<'a>}]
-    Source: 'src/parse.rs', lines 254:26-254:35 -/
+    Source: 'src/parse.rs', lines 253:26-253:35 -/
 @[reducible]
 impl_def parse.DeclarationIdentity.Insts.CoreCmpPartialEqDeclarationIdentity :
   core.cmp.PartialEq parse.DeclarationIdentity parse.DeclarationIdentity := {
@@ -119978,7 +119834,7 @@ impl_def parse.DeclarationIdentity.Insts.CoreCmpPartialEqDeclarationIdentity :
 }
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::cmp::Eq for leap_kernel::parse::DeclarationIdentity<'a>}]
-    Source: 'src/parse.rs', lines 254:22-254:24 -/
+    Source: 'src/parse.rs', lines 253:22-253:24 -/
 @[reducible]
 def parse.DeclarationIdentity.Insts.CoreCmpEq : core.cmp.Eq
   parse.DeclarationIdentity := {
@@ -119987,14 +119843,14 @@ def parse.DeclarationIdentity.Insts.CoreCmpEq : core.cmp.Eq
 }
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::marker::StructuralPartialEq for leap_kernel::parse::DeclarationIdentity<'a>}]
-    Source: 'src/parse.rs', lines 254:26-254:35 -/
+    Source: 'src/parse.rs', lines 253:26-253:35 -/
 @[reducible]
 def parse.DeclarationIdentity.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq parse.DeclarationIdentity := {
 }
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::default::Default for leap_kernel::parse::StreamMemo}]
-    Source: 'src/parse.rs', lines 266:9-266:16 -/
+    Source: 'src/parse.rs', lines 265:9-265:16 -/
 @[reducible]
 def parse.StreamMemo.Insts.CoreDefaultDefault : core.default.Default
   parse.StreamMemo := {
@@ -120002,7 +119858,7 @@ def parse.StreamMemo.Insts.CoreDefaultDefault : core.default.Default
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::StreamMemo}::propagate_pair]:
-    Source: 'src/parse.rs', lines 320:4-335:5 -/
+    Source: 'src/parse.rs', lines 319:4-334:5 -/
 def parse.StreamMemo.propagate_pair
   (self : parse.StreamMemo) (e : Std.U32) (a : Std.U32) (b : Std.U32) :
   Result parse.StreamMemo
@@ -120046,15 +119902,43 @@ def parse.StreamMemo.propagate_pair
     let v := as_mut_slice_back slice
     _root_.Aeneas.Std.Result.ok { self1 with deps_ok := v }
 
+/-- [leap_kernel::parse::line_len]: loop 0:
+    Source: 'src/parse.rs', lines 436:10-436:25 -/
+@[rust_loop]
+def parse.line_len_loop
+  (bytes : Slice Std.U8) (i : Std.Usize) : Result Std.Usize := do
+  let i1 := Slice.len bytes
+  let s ←
+    if i < i1
+    then
+      do
+      let i2 ← Slice.index_usize bytes i
+      if i2 != 10#u8
+      then
+        let i3 ← lift (Std.Usize.wrapping_add i 1#usize)
+        _root_.Aeneas.Std.Result.ok (Sum.inr i3)
+      else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+    else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+  match s with
+  | Sum.inl _ => _root_.Aeneas.Std.Result.ok i
+  | Sum.inr i2 => parse.line_len_loop bytes i2
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::parse::line_len]:
+    Source: 'src/parse.rs', lines 434:0-440:1 -/
+@[reducible]
+def parse.line_len (bytes : Slice Std.U8) : Result Std.Usize := do
+  parse.line_len_loop bytes 0#usize
+
 /-- [leap_kernel::parse::{impl core::clone::Clone for leap_kernel::parse::DecimalCounter}::clone]:
-    Source: 'src/parse.rs', lines 445:9-445:14
+    Source: 'src/parse.rs', lines 459:9-459:14
     Visibility: public -/
 def parse.DecimalCounter.Insts.CoreCloneClone.clone
   (self : parse.DecimalCounter) : Result parse.DecimalCounter := do
   _root_.Aeneas.Std.Result.ok self
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::clone::Clone for leap_kernel::parse::DecimalCounter}]
-    Source: 'src/parse.rs', lines 445:9-445:14 -/
+    Source: 'src/parse.rs', lines 459:9-459:14 -/
 @[reducible]
 def parse.DecimalCounter.Insts.CoreCloneClone : core.clone.Clone
   parse.DecimalCounter := {
@@ -120062,7 +119946,7 @@ def parse.DecimalCounter.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::marker::Copy for leap_kernel::parse::DecimalCounter}]
-    Source: 'src/parse.rs', lines 445:16-445:20 -/
+    Source: 'src/parse.rs', lines 459:16-459:20 -/
 @[reducible]
 def parse.DecimalCounter.Insts.CoreMarkerCopy : core.marker.Copy
   parse.DecimalCounter := {
@@ -120070,7 +119954,7 @@ def parse.DecimalCounter.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::DecimalCounter}::encode]: loop 0:
-    Source: 'src/parse.rs', lines 478:12-482:13 -/
+    Source: 'src/parse.rs', lines 492:12-496:13 -/
 @[rust_loop]
 def parse.DecimalCounter.encode_loop
   (n : Std.Usize) (tmp : Array Std.U8 20#usize) (v : Std.Usize)
@@ -120090,7 +119974,7 @@ def parse.DecimalCounter.encode_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::DecimalCounter}::encode]:
-    Source: 'src/parse.rs', lines 470:4-524:5 -/
+    Source: 'src/parse.rs', lines 484:4-538:5 -/
 def parse.DecimalCounter.encode
   (n : Std.Usize) : Result parse.DecimalCounter := do
   let tmp := Array.repeat 20#usize 0#u8
@@ -120179,13 +120063,13 @@ def parse.DecimalCounter.encode
       }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::DecimalCounter}::new]:
-    Source: 'src/parse.rs', lines 465:4-467:5 -/
+    Source: 'src/parse.rs', lines 479:4-481:5 -/
 def parse.DecimalCounter.new
   (n : Std.Usize) : Result parse.DecimalCounter := do
   parse.DecimalCounter.encode n
 
 /-- [leap_kernel::parse::match_digits_cold]: loop 0:
-    Source: 'src/parse.rs', lines 619:8-623:9 -/
+    Source: 'src/parse.rs', lines 633:8-637:9 -/
 @[rust_loop]
 def parse.match_digits_cold_loop
   (buf : Array Std.U8 20#usize) (v : Std.Usize) (pos : Std.Usize) :
@@ -120204,7 +120088,7 @@ def parse.match_digits_cold_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::match_digits_cold]:
-    Source: 'src/parse.rs', lines 611:0-626:1 -/
+    Source: 'src/parse.rs', lines 625:0-640:1 -/
 def parse.match_digits_cold
   (value : Std.Usize) (rest : Slice Std.U8) :
   Result (Option (Slice Std.U8))
@@ -120229,7 +120113,7 @@ def parse.match_digits_cold
       core.cmp.PartialEqU8 rest s
 
 /-- [leap_kernel::parse::match_with_brace_eol_cold]:
-    Source: 'src/parse.rs', lines 630:0-638:1 -/
+    Source: 'src/parse.rs', lines 644:0-652:1 -/
 def parse.match_with_brace_eol_cold
   (value : Std.Usize) (rest : Slice Std.U8) :
   Result (Option ((Slice Std.U8) × Bool))
@@ -120258,7 +120142,7 @@ def parse.match_with_brace_eol_cold
   | none => _root_.Aeneas.Std.Result.ok none
 
 /-- [leap_kernel::parse::{leap_kernel::parse::DecimalCounter}::match_with_brace_eol]:
-    Source: 'src/parse.rs', lines 527:4-541:5 -/
+    Source: 'src/parse.rs', lines 541:4-555:5 -/
 def parse.DecimalCounter.match_with_brace_eol
   (self : parse.DecimalCounter) (c : ingest.Exact) :
   Result ((Option Bool) × ingest.Exact)
@@ -120314,7 +120198,7 @@ def parse.DecimalCounter.match_with_brace_eol
   | Sum.inr p => _root_.Aeneas.Std.Result.ok p
 
 /-- [leap_kernel::parse::{leap_kernel::parse::DecimalCounter}::match_digits]:
-    Source: 'src/parse.rs', lines 544:4-560:5 -/
+    Source: 'src/parse.rs', lines 558:4-574:5 -/
 def parse.DecimalCounter.match_digits
   (self : parse.DecimalCounter) (c : ingest.Exact) :
   Result ((Option Unit) × ingest.Exact)
@@ -120375,7 +120259,7 @@ def parse.DecimalCounter.match_digits
   | Sum.inr p => _root_.Aeneas.Std.Result.ok p
 
 /-- [leap_kernel::parse::carry_ascii_pair]: loop 0:
-    Source: 'src/parse.rs', lines 593:4-606:5 -/
+    Source: 'src/parse.rs', lines 607:4-620:5 -/
 @[rust_loop]
 def parse.carry_ascii_pair_loop
   (buf : Array Std.U8 16#usize) (i : Std.Usize) :
@@ -120415,7 +120299,7 @@ def parse.carry_ascii_pair_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::carry_ascii_pair]:
-    Source: 'src/parse.rs', lines 587:0-607:1 -/
+    Source: 'src/parse.rs', lines 601:0-621:1 -/
 def parse.carry_ascii_pair
   (lo : Std.U64) (hi : Std.U64) (len : Std.U8) :
   Result (Std.U64 × Std.U64)
@@ -120443,7 +120327,7 @@ def parse.carry_ascii_pair
   parse.carry_ascii_pair_loop buf2 i1
 
 /-- [leap_kernel::parse::{leap_kernel::parse::DecimalCounter}::bump]:
-    Source: 'src/parse.rs', lines 562:4-580:5 -/
+    Source: 'src/parse.rs', lines 576:4-594:5 -/
 def parse.DecimalCounter.bump
   (self : parse.DecimalCounter) : Result parse.DecimalCounter := do
   let i ← lift (Std.Usize.wrapping_add self.value 1#usize)
@@ -120489,7 +120373,7 @@ def parse.DecimalCounter.bump
   | Sum.inr dc => _root_.Aeneas.Std.Result.ok dc
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::new]:
-    Source: 'src/parse.rs', lines 701:4-739:5
+    Source: 'src/parse.rs', lines 715:4-753:5
     Visibility: public -/
 def parse.Input.new
   (threads : core.num.nonzero.NonZero Std.Usize
@@ -120575,12 +120459,12 @@ def parse.Input.new
     }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::into_root]:
-    Source: 'src/parse.rs', lines 664:4-667:5 -/
+    Source: 'src/parse.rs', lines 678:4-681:5 -/
 def parse.Input.into_root (self : parse.Input) : Result parse.Input := do
   _root_.Aeneas.Std.Result.ok { self with root := true }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::new_root]:
-    Source: 'src/parse.rs', lines 642:4-644:5
+    Source: 'src/parse.rs', lines 656:4-658:5
     Visibility: public -/
 def parse.Input.new_root
   (threads : core.num.nonzero.NonZero Std.Usize
@@ -120591,7 +120475,7 @@ def parse.Input.new_root
   parse.Input.into_root i
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::freeze_views]:
-    Source: 'src/parse.rs', lines 654:4-657:5 -/
+    Source: 'src/parse.rs', lines 668:4-671:5 -/
 def parse.Input.freeze_views
   (self : parse.Input) : Result (parse.FrozenViews × parse.Input) := do
   let mv ← parse.views.ModuleViews.seal self.views
@@ -120599,20 +120483,20 @@ def parse.Input.freeze_views
   _root_.Aeneas.Std.Result.ok (mv1, { self with views := mv })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::thaw_views]:
-    Source: 'src/parse.rs', lines 659:4-661:5 -/
+    Source: 'src/parse.rs', lines 673:4-675:5 -/
 def parse.Input.thaw_views
   (self : parse.Input) (frozen : parse.FrozenViews) : Result parse.Input := do
   let mv ← parse.views.ModuleViews.share frozen
   _root_.Aeneas.Std.Result.ok { self with views := mv }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::{impl core::ops::function::FnOnce<(leap_kernel::parse::Input,), leap_kernel::parse::Input> for leap_kernel::parse::{leap_kernel::parse::Input}::into_root}::call_once]:
-    Source: 'src/parse.rs', lines 664:4-667:5 -/
+    Source: 'src/parse.rs', lines 678:4-681:5 -/
 def parse.Input.into_root.Insts.CoreOpsFunctionFnOnceTupleInputInput.call_once
   (_ : Unit) (args : parse.Input) : Result parse.Input := do
   parse.Input.into_root args
 
 /-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::{impl core::ops::function::FnOnce<(leap_kernel::parse::Input,), leap_kernel::parse::Input> for leap_kernel::parse::{leap_kernel::parse::Input}::into_root}]
-    Source: 'src/parse.rs', lines 664:4-667:5 -/
+    Source: 'src/parse.rs', lines 678:4-681:5 -/
 @[reducible]
 def parse.Input.into_root.Insts.CoreOpsFunctionFnOnceTupleInputInput :
   core.ops.function.FnOnce Unit parse.Input parse.Input := {
@@ -120621,7 +120505,7 @@ def parse.Input.into_root.Insts.CoreOpsFunctionFnOnceTupleInputInput :
 }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::ensure_reads]:
-    Source: 'src/parse.rs', lines 670:4-675:5 -/
+    Source: 'src/parse.rs', lines 684:4-689:5 -/
 def parse.Input.ensure_reads
   (self : parse.Input) :
   Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
@@ -120636,7 +120520,7 @@ def parse.Input.ensure_reads
   else _root_.Aeneas.Std.Result.ok (core.result.Result.Ok ())
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::ensure_quiescent]:
-    Source: 'src/parse.rs', lines 685:4-696:5 -/
+    Source: 'src/parse.rs', lines 699:4-710:5 -/
 def parse.Input.ensure_quiescent
   (self : parse.Input) :
   Result (core.result.Result Unit core.io.error.Error)
@@ -120684,7 +120568,7 @@ def parse.Input.ensure_quiescent
     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e1)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::bind_checkers]:
-    Source: 'src/parse.rs', lines 698:4-700:5
+    Source: 'src/parse.rs', lines 712:4-714:5
     Visibility: public -/
 def parse.Input.bind_checkers
   (self : parse.Input) (checkers : parse.checkers.Checkers) :
@@ -120693,7 +120577,7 @@ def parse.Input.bind_checkers
   _root_.Aeneas.Std.Result.ok { self with checkers }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::get_decl]:
-    Source: 'src/parse.rs', lines 741:4-743:5
+    Source: 'src/parse.rs', lines 755:4-757:5
     Visibility: public -/
 def parse.Input.get_decl
   (self : parse.Input) («name» : Std.U32) :
@@ -120702,14 +120586,14 @@ def parse.Input.get_decl
   env.Environment.get self.env «name»
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::name_key]:
-    Source: 'src/parse.rs', lines 745:4-747:5
+    Source: 'src/parse.rs', lines 759:4-761:5
     Visibility: public -/
 def parse.Input.name_key
   (self : parse.Input) («name» : Std.U32) : Result env.NameKey := do
   env.Environment.name_key self.env «name»
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::name_text]:
-    Source: 'src/parse.rs', lines 749:4-751:5
+    Source: 'src/parse.rs', lines 763:4-765:5
     Visibility: public -/
 def parse.Input.name_text
   (self : parse.Input) («name» : Std.U32) : Result Str := do
@@ -120721,14 +120605,14 @@ def parse.Input.name_text
   _root_.Aeneas.Std.Result.ok (alloc.sync.Arc.deref a1)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::name_count]:
-    Source: 'src/parse.rs', lines 753:4-755:5
+    Source: 'src/parse.rs', lines 767:4-769:5
     Visibility: public -/
 def parse.Input.name_count (self : parse.Input) : Result Std.Usize := do
   let a ← env.Environment.impl.names self.env
   verified_arena.Arena.len a
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::get_level]:
-    Source: 'src/parse.rs', lines 757:4-759:5
+    Source: 'src/parse.rs', lines 771:4-773:5
     Visibility: public -/
 def parse.Input.get_level
   (self : parse.Input) (level : Std.U32) : Result level_ast.Univ := do
@@ -120737,7 +120621,7 @@ def parse.Input.get_level
     level_ast.Univ.Insts.Leap_kernelStoragePageRecord self.t.u.levels i
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::get_node]:
-    Source: 'src/parse.rs', lines 761:4-763:5
+    Source: 'src/parse.rs', lines 775:4-777:5
     Visibility: public -/
 def parse.Input.get_node
   (self : parse.Input) (expr : Std.U32) : Result expr_ast.Node := do
@@ -120745,7 +120629,7 @@ def parse.Input.get_node
   scope_backend.Storage.unpack s expr
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::term_counts]:
-    Source: 'src/parse.rs', lines 766:4-768:5
+    Source: 'src/parse.rs', lines 780:4-782:5
     Visibility: public -/
 def parse.Input.term_counts
   (self : parse.Input) : Result (Std.Usize × Std.Usize) := do
@@ -120755,13 +120639,13 @@ def parse.Input.term_counts
   _root_.Aeneas.Std.Result.ok (i, i1)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::count]:
-    Source: 'src/parse.rs', lines 771:4-773:5
+    Source: 'src/parse.rs', lines 785:4-787:5
     Visibility: public -/
 def parse.Input.impl.count (self : parse.Input) : Result Std.Usize := do
   _root_.Aeneas.Std.Result.ok self.count
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::str_name]:
-    Source: 'src/parse.rs', lines 775:4-777:5
+    Source: 'src/parse.rs', lines 789:4-791:5
     Visibility: public -/
 def parse.Input.str_name
   (self : parse.Input) («prefix» : Std.U32) (part : Str) :
@@ -120771,7 +120655,7 @@ def parse.Input.str_name
   _root_.Aeneas.Std.Result.ok (i, { self with env := e })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::num_name]:
-    Source: 'src/parse.rs', lines 779:4-781:5
+    Source: 'src/parse.rs', lines 793:4-795:5
     Visibility: public -/
 def parse.Input.num_name
   (self : parse.Input) («prefix» : Std.U32) (part : num_bigint.biguint.BigUint)
@@ -120782,7 +120666,7 @@ def parse.Input.num_name
   _root_.Aeneas.Std.Result.ok (i, { self with env := e })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::level]:
-    Source: 'src/parse.rs', lines 783:4-788:5
+    Source: 'src/parse.rs', lines 797:4-802:5
     Visibility: public -/
 def parse.Input.level
   (self : parse.Input) (level : level_ast.Univ) :
@@ -120803,7 +120687,7 @@ def parse.Input.level
     _root_.Aeneas.Std.Result.ok (i, { self with t })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::node]:
-    Source: 'src/parse.rs', lines 790:4-795:5
+    Source: 'src/parse.rs', lines 804:4-809:5
     Visibility: public -/
 def parse.Input.node
   (self : parse.Input) (node : expr_ast.Node) :
@@ -120828,22 +120712,6 @@ def parse.Input.node
     let (i2, t) ← term.Terms.node self.t node1
     _root_.Aeneas.Std.Result.ok (i2, { self with t })
   | Sum.inr p => _root_.Aeneas.Std.Result.ok p
-
-/-- [leap_kernel::scope_backend::{leap_kernel::scope_backend::Storage}::reserve]:
-    Source: 'src/scope_backend.rs', lines 1823:4-1825:5 -/
-def scope_backend.Storage.reserve
-  (self : scope_backend.Storage) (n : Std.Usize) :
-  Result scope_backend.Storage
-  := do
-  let a ← verified_arena.Arena.reserve self.packed n
-  _root_.Aeneas.Std.Result.ok { self with packed := a }
-
-/-- [leap_kernel::term::{leap_kernel::term::Terms}::reserve]:
-    Source: 'src/term.rs', lines 219:4-221:5 -/
-def term.Terms.reserve
-  (self : term.Terms) (n : Std.Usize) : Result term.Terms := do
-  let s ← scope_backend.Storage.reserve self.scope n
-  _root_.Aeneas.Std.Result.ok { self with scope := s }
 
 /-- [leap_kernel::scope_backend::{leap_kernel::scope_backend::Storage}::allocation_counts]:
     Source: 'src/scope_backend.rs', lines 1113:4-1122:5 -/
@@ -120892,7 +120760,7 @@ def term.Terms.clear_hints (self : term.Terms) : Result term.Terms := do
     { self with scope := { self.scope with hints := th } }
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::release_ingest_tables]:
-    Source: 'src/parse.rs', lines 863:4-876:5 -/
+    Source: 'src/parse.rs', lines 877:4-890:5 -/
 def parse.Input.release_ingest_tables
   (self : parse.Input) : Result parse.Input := do
   let im ← parse.IndexMap.Insts.CoreDefaultDefault.default
@@ -120929,282 +120797,159 @@ def parse.Input.release_ingest_tables
         expr_param_ok := nm2
     }
 
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::read_inner]:
-    Source: 'src/parse.rs', lines 877:4-1010:5 -/
-def parse.Input.read_inner
-  {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0)
-  (self : parse.Input) (input : T0) (size : Option Std.U64)
-  (drop_ingest : Bool) :
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::finish_read]:
+    Source: 'src/parse.rs', lines 1002:4-1062:5 -/
+def parse.Input.finish_read
+  (self : parse.Input)
+  (read_result : core.result.Result Unit (error_ast.Error error.Diagnostic))
+  (metadata_seen : Bool) (drop_ingest : Bool) (prev_import_hints : Bool)
+  (monotonic_deps : Bool) :
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
     parse.Input)
   := do
-  let r ← parse.Input.ensure_reads self
-  match r with
+  match read_result with
   | core.result.Result.Ok _ =>
-    let self1 ←
-      match size with
-      | none =>
-        if drop_ingest
+    if metadata_seen
+    then
+      let o ←
+        std.env.var_os (Shared0T.Insts.CoreConvertAsRef
+          Str.Insts.CoreConvertAsRefOsStr) (toStr "KERNEL_INDEX_STATS")
+      let b := core.option.Option.is_some o
+      let (t, im, im1, im2) ←
+        if b
         then
           do
-          let b := core.option.Option.is_none self.transaction
-          let e ←
-            if b
-            then env.Environment.enable_compact_name_intern self.env 256#usize
-            else _root_.Aeneas.Std.Result.ok self.env
-          _root_.Aeneas.Std.Result.ok { self with env := e }
-        else _root_.Aeneas.Std.Result.ok self
-      | some size1 =>
-        do
-        let i ← size1 / 54#u64
-        let r1 ← Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from i
-        let nodes ← lift (core.result.Result.unwrap_or r1 core.num.Usize.MAX)
-        let t ← term.Terms.reserve self.t nodes
-        let e ←
-          env.Environment.reserve_for_export self.env nodes (! drop_ingest)
-        _root_.Aeneas.Std.Result.ok { self with t, env := e }
-    let doc ← json.Document.Insts.CoreDefaultDefault.default
-    let name_buf ← alloc.string.String.with_capacity 128#usize
-    let (prev_import_hints, b) :=
-      core.mem.replace self1.import_hints (! drop_ingest)
-    let monotonic_deps ←
+          let i ← parse.IndexMap.len self.names
+          let i1 ← std.collections.hash.map.HashMap.len self.names.sparse
+          let i2 ← parse.IndexMap.len self.levels
+          let i3 ← std.collections.hash.map.HashMap.len self.levels.sparse
+          let i4 ← parse.IndexMap.len self.exprs
+          let i5 ← std.collections.hash.map.HashMap.len self.exprs.sparse
+          let a ← core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
+          let a1 ←
+            core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i1
+          let a2 ←
+            core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i2
+          let a3 ←
+            core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i3
+          let a4 ←
+            core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i4
+          let a5 ←
+            core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i5
+          let a6 ←
+            core.fmt.Arguments.new
+              (Array.make 91#usize [
+                44#u8, 101#u8, 120#u8, 112#u8, 111#u8, 114#u8, 116#u8, 32#u8,
+                105#u8, 110#u8, 100#u8, 101#u8, 120#u8, 32#u8, 99#u8, 111#u8,
+                117#u8, 110#u8, 116#u8, 115#u8, 32#u8, 40#u8, 100#u8, 101#u8,
+                110#u8, 115#u8, 101#u8, 32#u8, 47#u8, 32#u8, 115#u8, 112#u8,
+                97#u8, 114#u8, 115#u8, 101#u8, 41#u8, 58#u8, 32#u8, 110#u8,
+                97#u8, 109#u8, 101#u8, 115#u8, 32#u8, 192#u8, 3#u8, 32#u8,
+                47#u8, 32#u8, 192#u8, 9#u8, 44#u8, 32#u8, 108#u8, 101#u8,
+                118#u8, 101#u8, 108#u8, 115#u8, 32#u8, 192#u8, 3#u8, 32#u8,
+                47#u8, 32#u8, 192#u8, 14#u8, 44#u8, 32#u8, 101#u8, 120#u8,
+                112#u8, 114#u8, 101#u8, 115#u8, 115#u8, 105#u8, 111#u8, 110#u8,
+                115#u8, 32#u8, 192#u8, 3#u8, 32#u8, 47#u8, 32#u8, 192#u8, 1#u8,
+                10#u8, 0#u8
+                ]) (Array.make 6#usize [ a, a1, a2, a3, a4, a5 ])
+          std.io.stdio._eprint a6
+          let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref self.t
+          let (packed_alloc, side_alloc) ←
+            scope_backend.Storage.allocation_counts s
+          let s1 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref self.t
+          let i6 ← scope_backend.Storage.node_len s1
+          let i7 ← verified_arena.Arena.len self.t.u.levels
+          let a7 ← env.Environment.impl.names self.env
+          let i8 ← verified_arena.Arena.len a7
+          let m ← env.Environment.impl.decls self.env
+          let i9 ←
+            storage.Map.impl.len U32.Insts.CoreHashHash core.cmp.EqU32
+              U32.Insts.Leap_kernelStorageStableHash m
+          let i10 ← core.mem.size_of scope_backend.PackedNode
+          let a8 ←
+            core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i6
+          let a9 ←
+            core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i7
+          let a10 ←
+            core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i8
+          let a11 ←
+            core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i9
+          let a12 ←
+            core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i10
+          let a13 ←
+            core.fmt.Arguments.new
+              (Array.make 84#usize [
+                24#u8, 105#u8, 110#u8, 116#u8, 101#u8, 114#u8, 110#u8, 101#u8,
+                100#u8, 32#u8, 111#u8, 98#u8, 106#u8, 101#u8, 99#u8, 116#u8,
+                115#u8, 58#u8, 32#u8, 110#u8, 111#u8, 100#u8, 101#u8, 115#u8,
+                32#u8, 192#u8, 9#u8, 44#u8, 32#u8, 108#u8, 101#u8, 118#u8,
+                101#u8, 108#u8, 115#u8, 32#u8, 192#u8, 8#u8, 44#u8, 32#u8,
+                110#u8, 97#u8, 109#u8, 101#u8, 115#u8, 32#u8, 192#u8, 15#u8,
+                44#u8, 32#u8, 100#u8, 101#u8, 99#u8, 108#u8, 97#u8, 114#u8,
+                97#u8, 116#u8, 105#u8, 111#u8, 110#u8, 115#u8, 32#u8, 192#u8,
+                15#u8, 59#u8, 32#u8, 112#u8, 97#u8, 99#u8, 107#u8, 101#u8,
+                100#u8, 32#u8, 98#u8, 121#u8, 116#u8, 101#u8, 115#u8, 32#u8,
+                192#u8, 1#u8, 10#u8, 0#u8
+                ]) (Array.make 5#usize [ a8, a9, a10, a11, a12 ])
+          std.io.stdio._eprint a13
+          let s2 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref self.t
+          let t1 ←
+            verified_interner.Interner.allocation_counts U32.Insts.CoreHashHash
+              core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
+              s2.hints.heads
+          let s3 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref self.t
+          let t2 ←
+            verified_interner.Interner.allocation_counts U32.Insts.CoreHashHash
+              core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
+              s3.hints.previous
+          let a14 ←
+            core.fmt.rt.Argument.new_debug (Pair.Insts.CoreFmtDebug
+              core.fmt.DebugUsize core.fmt.DebugUsize) packed_alloc
+          let a15 ←
+            core.fmt.rt.Argument.new_debug (Pair.Insts.CoreFmtDebug
+              core.fmt.DebugUsize core.fmt.DebugUsize) side_alloc
+          let a16 ←
+            core.fmt.rt.Argument.new_debug (TupleWVUT.Insts.CoreFmtDebug
+              core.fmt.DebugUsize core.fmt.DebugUsize core.fmt.DebugUsize
+              core.fmt.DebugUsize) t1
+          let a17 ←
+            core.fmt.rt.Argument.new_debug (TupleWVUT.Insts.CoreFmtDebug
+              core.fmt.DebugUsize core.fmt.DebugUsize core.fmt.DebugUsize
+              core.fmt.DebugUsize) t2
+          let a18 ←
+            core.fmt.Arguments.new
+              (Array.make 134#usize [
+                42#u8, 97#u8, 114#u8, 101#u8, 110#u8, 97#u8, 32#u8, 99#u8,
+                97#u8, 112#u8, 97#u8, 99#u8, 105#u8, 116#u8, 105#u8, 101#u8,
+                115#u8, 32#u8, 40#u8, 98#u8, 97#u8, 115#u8, 101#u8, 32#u8,
+                47#u8, 32#u8, 112#u8, 114#u8, 105#u8, 118#u8, 97#u8, 116#u8,
+                101#u8, 41#u8, 58#u8, 32#u8, 112#u8, 97#u8, 99#u8, 107#u8,
+                101#u8, 100#u8, 32#u8, 192#u8, 7#u8, 44#u8, 32#u8, 115#u8,
+                105#u8, 100#u8, 101#u8, 32#u8, 192#u8, 71#u8, 59#u8, 32#u8,
+                109#u8, 117#u8, 116#u8, 97#u8, 98#u8, 108#u8, 101#u8, 32#u8,
+                104#u8, 105#u8, 110#u8, 116#u8, 32#u8, 104#u8, 101#u8, 97#u8,
+                100#u8, 115#u8, 32#u8, 47#u8, 32#u8, 99#u8, 111#u8, 108#u8,
+                108#u8, 105#u8, 115#u8, 105#u8, 111#u8, 110#u8, 32#u8, 108#u8,
+                105#u8, 110#u8, 107#u8, 115#u8, 32#u8, 40#u8, 98#u8, 97#u8,
+                115#u8, 101#u8, 32#u8, 108#u8, 101#u8, 110#u8, 47#u8, 99#u8,
+                97#u8, 112#u8, 44#u8, 32#u8, 112#u8, 114#u8, 105#u8, 118#u8,
+                97#u8, 116#u8, 101#u8, 32#u8, 108#u8, 101#u8, 110#u8, 47#u8,
+                99#u8, 97#u8, 112#u8, 41#u8, 32#u8, 192#u8, 3#u8, 32#u8, 47#u8,
+                32#u8, 192#u8, 1#u8, 10#u8, 0#u8
+                ]) (Array.make 4#usize [ a14, a15, a16, a17 ])
+          std.io.stdio._eprint a18
+          _root_.Aeneas.Std.Result.ok (self.t, self.names, self.levels,
+            self.exprs)
+        else
+          _root_.Aeneas.Std.Result.ok (self.t, self.names, self.levels,
+            self.exprs)
+      let nm ← node_memo.NodeMemo.Insts.CoreDefaultDefault.default Std.U16
       if drop_ingest
       then
-        let b1 := core.option.Option.is_none self1.transaction
-        if b1
-        then
-          do
-          let b2 ← alloc.vec.Vec.is_empty alloc.alloc.Global self1.jobs
-          if b2
-          then
-            let b3 ←
-              node_memo.NodeMemo.is_empty core.marker.CopyBool
-                Bool.Insts.CoreDefaultDefault self1.dependencies
-            if b3
-            then
-              let m ← env.Environment.impl.decls self1.env
-              let b4 ←
-                storage.Map.is_local_only U32.Insts.CoreHashHash core.cmp.EqU32
-                  U32.Insts.Leap_kernelStorageStableHash m
-              if b4
-              then
-                if self1.root
-                then _root_.Aeneas.Std.Result.ok false
-                else parse.views.ModuleViews.is_empty self1.views
-              else _root_.Aeneas.Std.Result.ok false
-            else _root_.Aeneas.Std.Result.ok false
-          else _root_.Aeneas.Std.Result.ok false
-        else _root_.Aeneas.Std.Result.ok false
-      else _root_.Aeneas.Std.Result.ok false
-    let sm ←
-      if monotonic_deps
-      then
-        match size with
-        | none => _root_.Aeneas.Std.Result.ok self1.stream_memo
-        | some size1 =>
-          do
-          let i ← size1 / 54#u64
-          let r1 ← Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from i
-          let nodes ← lift (core.result.Result.unwrap_or r1 0#usize)
-          let i1 ← nodes / 64#usize
-          let i2 ← lift (Std.Usize.wrapping_add i1 1#usize)
-          let v ←
-            alloc.vec.Vec.reserve alloc.alloc.Global self1.stream_memo.deps_ok
-              i2
-          let v1 ←
-            alloc.vec.Vec.reserve alloc.alloc.Global self1.stream_memo.param_ok
-              nodes
-          _root_.Aeneas.Std.Result.ok ({ param_ok := v1, deps_ok := v } :
-            parse.StreamMemo)
-      else _root_.Aeneas.Std.Result.ok self1.stream_memo
-    let (read_result, c, c1, _, _) ←
-      ingest.blocksT0read_innerclosure allocioreadReadInst allocioreadReadInst
-        input (0#u64,
-        {
-          self1
-            with
-            recording_deps := monotonic_deps,
-            import_hints := b,
-            stream_memo := sm
-        }, doc, ! drop_ingest, ! drop_ingest, name_buf)
-    let (_, self2, _, _, _, _) := c1
-    match read_result with
-    | core.result.Result.Ok _ =>
-      let (lines, _, _, _, _, _) := c
-      if lines = 0#u64
-      then
-        let e ←
-          core.convert.IntoFrom.into
-            error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
-            "missing metadata")
-        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e,
-          {
-            self2
-              with
-              recording_deps := false, import_hints := prev_import_hints
-          })
-      else
-        let o ←
-          std.env.var_os (Shared0T.Insts.CoreConvertAsRef
-            Str.Insts.CoreConvertAsRefOsStr) (toStr "KERNEL_INDEX_STATS")
-        let b1 := core.option.Option.is_some o
-        let (t, im, im1, im2) ←
-          if b1
-          then
-            do
-            let i ← parse.IndexMap.len self2.names
-            let i1 ← std.collections.hash.map.HashMap.len self2.names.sparse
-            let i2 ← parse.IndexMap.len self2.levels
-            let i3 ← std.collections.hash.map.HashMap.len self2.levels.sparse
-            let i4 ← parse.IndexMap.len self2.exprs
-            let i5 ← std.collections.hash.map.HashMap.len self2.exprs.sparse
-            let a ←
-              core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i
-            let a1 ←
-              core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i1
-            let a2 ←
-              core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i2
-            let a3 ←
-              core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i3
-            let a4 ←
-              core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i4
-            let a5 ←
-              core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i5
-            let a6 ←
-              core.fmt.Arguments.new
-                (Array.make 91#usize [
-                  44#u8, 101#u8, 120#u8, 112#u8, 111#u8, 114#u8, 116#u8, 32#u8,
-                  105#u8, 110#u8, 100#u8, 101#u8, 120#u8, 32#u8, 99#u8, 111#u8,
-                  117#u8, 110#u8, 116#u8, 115#u8, 32#u8, 40#u8, 100#u8, 101#u8,
-                  110#u8, 115#u8, 101#u8, 32#u8, 47#u8, 32#u8, 115#u8, 112#u8,
-                  97#u8, 114#u8, 115#u8, 101#u8, 41#u8, 58#u8, 32#u8, 110#u8,
-                  97#u8, 109#u8, 101#u8, 115#u8, 32#u8, 192#u8, 3#u8, 32#u8,
-                  47#u8, 32#u8, 192#u8, 9#u8, 44#u8, 32#u8, 108#u8, 101#u8,
-                  118#u8, 101#u8, 108#u8, 115#u8, 32#u8, 192#u8, 3#u8, 32#u8,
-                  47#u8, 32#u8, 192#u8, 14#u8, 44#u8, 32#u8, 101#u8, 120#u8,
-                  112#u8, 114#u8, 101#u8, 115#u8, 115#u8, 105#u8, 111#u8,
-                  110#u8, 115#u8, 32#u8, 192#u8, 3#u8, 32#u8, 47#u8, 32#u8,
-                  192#u8, 1#u8, 10#u8, 0#u8
-                  ]) (Array.make 6#usize [ a, a1, a2, a3, a4, a5 ])
-            std.io.stdio._eprint a6
-            let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref self2.t
-            let (packed_alloc, side_alloc) ←
-              scope_backend.Storage.allocation_counts s
-            let s1 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref self2.t
-            let i6 ← scope_backend.Storage.node_len s1
-            let i7 ← verified_arena.Arena.len self2.t.u.levels
-            let a7 ← env.Environment.impl.names self2.env
-            let i8 ← verified_arena.Arena.len a7
-            let m ← env.Environment.impl.decls self2.env
-            let i9 ←
-              storage.Map.impl.len U32.Insts.CoreHashHash core.cmp.EqU32
-                U32.Insts.Leap_kernelStorageStableHash m
-            let i10 ← core.mem.size_of scope_backend.PackedNode
-            let a8 ←
-              core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i6
-            let a9 ←
-              core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i7
-            let a10 ←
-              core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i8
-            let a11 ←
-              core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i9
-            let a12 ←
-              core.fmt.rt.Argument.new_display Usize.Insts.CoreFmtDisplay i10
-            let a13 ←
-              core.fmt.Arguments.new
-                (Array.make 84#usize [
-                  24#u8, 105#u8, 110#u8, 116#u8, 101#u8, 114#u8, 110#u8,
-                  101#u8, 100#u8, 32#u8, 111#u8, 98#u8, 106#u8, 101#u8, 99#u8,
-                  116#u8, 115#u8, 58#u8, 32#u8, 110#u8, 111#u8, 100#u8, 101#u8,
-                  115#u8, 32#u8, 192#u8, 9#u8, 44#u8, 32#u8, 108#u8, 101#u8,
-                  118#u8, 101#u8, 108#u8, 115#u8, 32#u8, 192#u8, 8#u8, 44#u8,
-                  32#u8, 110#u8, 97#u8, 109#u8, 101#u8, 115#u8, 32#u8, 192#u8,
-                  15#u8, 44#u8, 32#u8, 100#u8, 101#u8, 99#u8, 108#u8, 97#u8,
-                  114#u8, 97#u8, 116#u8, 105#u8, 111#u8, 110#u8, 115#u8, 32#u8,
-                  192#u8, 15#u8, 59#u8, 32#u8, 112#u8, 97#u8, 99#u8, 107#u8,
-                  101#u8, 100#u8, 32#u8, 98#u8, 121#u8, 116#u8, 101#u8, 115#u8,
-                  32#u8, 192#u8, 1#u8, 10#u8, 0#u8
-                  ]) (Array.make 5#usize [ a8, a9, a10, a11, a12 ])
-            std.io.stdio._eprint a13
-            let s2 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref self2.t
-            let t1 ←
-              verified_interner.Interner.allocation_counts
-                U32.Insts.CoreHashHash core.cmp.EqU32
-                U32.Insts.Leap_kernelStorageStableHash s2.hints.heads
-            let s3 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref self2.t
-            let t2 ←
-              verified_interner.Interner.allocation_counts
-                U32.Insts.CoreHashHash core.cmp.EqU32
-                U32.Insts.Leap_kernelStorageStableHash s3.hints.previous
-            let a14 ←
-              core.fmt.rt.Argument.new_debug (Pair.Insts.CoreFmtDebug
-                core.fmt.DebugUsize core.fmt.DebugUsize) packed_alloc
-            let a15 ←
-              core.fmt.rt.Argument.new_debug (Pair.Insts.CoreFmtDebug
-                core.fmt.DebugUsize core.fmt.DebugUsize) side_alloc
-            let a16 ←
-              core.fmt.rt.Argument.new_debug (TupleWVUT.Insts.CoreFmtDebug
-                core.fmt.DebugUsize core.fmt.DebugUsize core.fmt.DebugUsize
-                core.fmt.DebugUsize) t1
-            let a17 ←
-              core.fmt.rt.Argument.new_debug (TupleWVUT.Insts.CoreFmtDebug
-                core.fmt.DebugUsize core.fmt.DebugUsize core.fmt.DebugUsize
-                core.fmt.DebugUsize) t2
-            let a18 ←
-              core.fmt.Arguments.new
-                (Array.make 134#usize [
-                  42#u8, 97#u8, 114#u8, 101#u8, 110#u8, 97#u8, 32#u8, 99#u8,
-                  97#u8, 112#u8, 97#u8, 99#u8, 105#u8, 116#u8, 105#u8, 101#u8,
-                  115#u8, 32#u8, 40#u8, 98#u8, 97#u8, 115#u8, 101#u8, 32#u8,
-                  47#u8, 32#u8, 112#u8, 114#u8, 105#u8, 118#u8, 97#u8, 116#u8,
-                  101#u8, 41#u8, 58#u8, 32#u8, 112#u8, 97#u8, 99#u8, 107#u8,
-                  101#u8, 100#u8, 32#u8, 192#u8, 7#u8, 44#u8, 32#u8, 115#u8,
-                  105#u8, 100#u8, 101#u8, 32#u8, 192#u8, 71#u8, 59#u8, 32#u8,
-                  109#u8, 117#u8, 116#u8, 97#u8, 98#u8, 108#u8, 101#u8, 32#u8,
-                  104#u8, 105#u8, 110#u8, 116#u8, 32#u8, 104#u8, 101#u8, 97#u8,
-                  100#u8, 115#u8, 32#u8, 47#u8, 32#u8, 99#u8, 111#u8, 108#u8,
-                  108#u8, 105#u8, 115#u8, 105#u8, 111#u8, 110#u8, 32#u8,
-                  108#u8, 105#u8, 110#u8, 107#u8, 115#u8, 32#u8, 40#u8, 98#u8,
-                  97#u8, 115#u8, 101#u8, 32#u8, 108#u8, 101#u8, 110#u8, 47#u8,
-                  99#u8, 97#u8, 112#u8, 44#u8, 32#u8, 112#u8, 114#u8, 105#u8,
-                  118#u8, 97#u8, 116#u8, 101#u8, 32#u8, 108#u8, 101#u8, 110#u8,
-                  47#u8, 99#u8, 97#u8, 112#u8, 41#u8, 32#u8, 192#u8, 3#u8,
-                  32#u8, 47#u8, 32#u8, 192#u8, 1#u8, 10#u8, 0#u8
-                  ]) (Array.make 4#usize [ a14, a15, a16, a17 ])
-            std.io.stdio._eprint a18
-            _root_.Aeneas.Std.Result.ok (self2.t, self2.names, self2.levels,
-              self2.exprs)
-          else
-            _root_.Aeneas.Std.Result.ok (self2.t, self2.names, self2.levels,
-              self2.exprs)
-        let nm ← node_memo.NodeMemo.Insts.CoreDefaultDefault.default Std.U16
-        if drop_ingest
-        then
-          let self3 ←
-            parse.Input.release_ingest_tables
-              {
-                self2
-                  with
-                  t,
-                  names := im,
-                  levels := im1,
-                  exprs := im2,
-                  recording_deps := false,
-                  import_hints := prev_import_hints,
-                  stream_memo :=
-                    {
-                      param_ok := (alloc.vec.Vec.new Std.U16),
-                      deps_ok := (alloc.vec.Vec.new Std.U64)
-                    },
-                  dep_todo := (alloc.vec.Vec.new Std.U32),
-                  expr_param_ok := nm,
-                  param_todo := (alloc.vec.Vec.new Std.U32)
-              }
-          parse.Input.flush_with_order self3 monotonic_deps
-        else
-          parse.Input.flush_with_order
+        let self1 ←
+          parse.Input.release_ingest_tables
             {
-              self2
+              self
                 with
                 t,
                 names := im,
@@ -121220,83 +120965,81 @@ def parse.Input.read_inner
                 dep_todo := (alloc.vec.Vec.new Std.U32),
                 expr_param_ok := nm,
                 param_todo := (alloc.vec.Vec.new Std.U32)
-            } monotonic_deps
-    | core.result.Result.Err _ =>
-      let sm1 ← parse.StreamMemo.Insts.CoreDefaultDefault.default
-      let b1 ← alloc.vec.Vec.is_empty alloc.alloc.Global self2.jobs
-      if b1
-      then
-        _root_.Aeneas.Std.Result.ok (read_result,
+            }
+        parse.Input.flush_with_order self1 monotonic_deps
+      else
+        parse.Input.flush_with_order
           {
-            self2
+            self
               with
+              t,
+              names := im,
+              levels := im1,
+              exprs := im2,
               recording_deps := false,
               import_hints := prev_import_hints,
-              stream_memo := sm1
-          })
-      else
-        let self3 ←
-          if drop_ingest
-          then
-            parse.Input.release_ingest_tables
-              {
-                self2
-                  with
-                  recording_deps := false,
-                  import_hints := prev_import_hints,
-                  stream_memo := sm1
-              }
-          else
-            _root_.Aeneas.Std.Result.ok
-              {
-                self2
-                  with
-                  recording_deps := false,
-                  import_hints := prev_import_hints,
-                  stream_memo := sm1
-              }
-        let i ← parse.STORE_BASE_BYTES
-        let i1 ← parse.STORE_BYTES
-        let (r1, self4) ←
-          parse.Input.check_queued_with_order self3 (i, i1) monotonic_deps
-        match r1 with
-        | core.result.Result.Ok _ =>
-          _root_.Aeneas.Std.Result.ok (read_result, self4)
-        | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r1, self4)
-  | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self)
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::read]:
-    Source: 'src/parse.rs', lines 849:4-853:5 -/
-def parse.Input.read
-  {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0)
-  (self : parse.Input) (input : T0) (size : Option Std.U64) :
-  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
-    parse.Input)
-  := do
-  let r ← parse.transaction.Input.transaction_ready self
-  match r with
-  | core.result.Result.Ok _ =>
-    let (result, self1) ←
-      parse.Input.read_inner allocioreadReadInst self input size false
-    parse.transaction.Input.transaction_result self1 result
-  | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self)
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::read_and_check]:
-    Source: 'src/parse.rs', lines 858:4-862:5 -/
-def parse.Input.read_and_check
-  {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0)
-  (self : parse.Input) (input : T0) (size : Option Std.U64) :
-  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
-    Std.Usize)
-  := do
-  let b := core.option.Option.is_none self.transaction
-  massert b
-  let (result, self1) ←
-    parse.Input.read_inner allocioreadReadInst self input size true
-  _root_.Aeneas.Std.Result.ok (result, self1.count)
+              stream_memo :=
+                {
+                  param_ok := (alloc.vec.Vec.new Std.U16),
+                  deps_ok := (alloc.vec.Vec.new Std.U64)
+                },
+              dep_todo := (alloc.vec.Vec.new Std.U32),
+              expr_param_ok := nm,
+              param_todo := (alloc.vec.Vec.new Std.U32)
+          } monotonic_deps
+    else
+      let e ←
+        core.convert.IntoFrom.into
+          error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
+          "missing metadata")
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e,
+        { self with recording_deps := false, import_hints := prev_import_hints
+        })
+  | core.result.Result.Err _ =>
+    let sm ← parse.StreamMemo.Insts.CoreDefaultDefault.default
+    let b ← alloc.vec.Vec.is_empty alloc.alloc.Global self.jobs
+    if b
+    then
+      _root_.Aeneas.Std.Result.ok (read_result,
+        {
+          self
+            with
+            recording_deps := false,
+            import_hints := prev_import_hints,
+            stream_memo := sm
+        })
+    else
+      let self1 ←
+        if drop_ingest
+        then
+          parse.Input.release_ingest_tables
+            {
+              self
+                with
+                recording_deps := false,
+                import_hints := prev_import_hints,
+                stream_memo := sm
+            }
+        else
+          _root_.Aeneas.Std.Result.ok
+            {
+              self
+                with
+                recording_deps := false,
+                import_hints := prev_import_hints,
+                stream_memo := sm
+            }
+      let i ← parse.STORE_BASE_BYTES
+      let i1 ← parse.STORE_BYTES
+      let (r, self2) ←
+        parse.Input.check_queued_with_order self1 (i, i1) monotonic_deps
+      match r with
+      | core.result.Result.Ok _ =>
+        _root_.Aeneas.Std.Result.ok (read_result, self2)
+      | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self2)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::name_list]: loop 0:
-    Source: 'src/parse.rs', lines 2318:8-2324:9 -/
+    Source: 'src/parse.rs', lines 2367:8-2373:9 -/
 @[rust_loop]
 def parse.Input.name_list_loop
   (c : ingest.Exact) (self : parse.Input) (names : alloc.vec.Vec Std.U32) :
@@ -121325,7 +121068,7 @@ def parse.Input.name_list_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::name_list]:
-    Source: 'src/parse.rs', lines 2313:4-2325:5 -/
+    Source: 'src/parse.rs', lines 2362:4-2374:5 -/
 def parse.Input.name_list
   (self : parse.Input) (c : ingest.Exact) :
   Result ((Option (alloc.vec.Vec Std.U32)) × ingest.Exact)
@@ -121338,7 +121081,7 @@ def parse.Input.name_list
   else parse.Input.name_list_loop c1 self (alloc.vec.Vec.new Std.U32)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::skip_name_list]: loop 0:
-    Source: 'src/parse.rs', lines 2305:12-2305:42 -/
+    Source: 'src/parse.rs', lines 2354:12-2354:42 -/
 @[rust_loop]
 def parse.Input.skip_name_list_loop
   (self : parse.Input) (c : ingest.Exact) (a : Array Std.U8 1#usize) :
@@ -121377,7 +121120,7 @@ def parse.Input.skip_name_list_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::skip_name_list]:
-    Source: 'src/parse.rs', lines 2300:4-2311:5 -/
+    Source: 'src/parse.rs', lines 2349:4-2360:5 -/
 def parse.Input.skip_name_list
   (self : parse.Input) (c : ingest.Exact) :
   Result ((Option Unit) × ingest.Exact)
@@ -121396,7 +121139,7 @@ def parse.Input.skip_name_list
     | Sum.inr p => _root_.Aeneas.Std.Result.ok p
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::fast_declaration]:
-    Source: 'src/parse.rs', lines 2246:4-2298:5 -/
+    Source: 'src/parse.rs', lines 2295:4-2347:5 -/
 def parse.Input.fast_declaration
   (self : parse.Input) (rest : Slice Std.U8) :
   Result (Option (env.Decl × Std.U32 × Bool × Std.Usize))
@@ -121651,1001 +121394,6 @@ def parse.Input.fast_declaration
     | none => _root_.Aeneas.Std.Result.ok none
   | Sum.inr o1 => _root_.Aeneas.Std.Result.ok o1
 
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnMut<(&'_0 u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#2}<'_0, '_1>}::call_mut]:
-    Source: 'src/parse.rs', lines 1597:86-1597:112 -/
-def
-  parse.Input.check_kept_handles.closure_2.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
-  (c : parse.Input.check_kept_handles.closure_2) (tupled_args : Std.U32) :
-  Result (Bool × parse.Input.check_kept_handles.closure_2)
-  := do
-  let i ← lift (UScalar.cast .Usize tupled_args)
-  _root_.Aeneas.Std.Result.ok (Decidable.decide (i < c), c)
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnOnce<(&'_0 u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#2}<'_0, '_1>}::call_once]:
-    Source: 'src/parse.rs', lines 1597:86-1597:112 -/
-def
-  parse.Input.check_kept_handles.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool.call_once
-  (c : parse.Input.check_kept_handles.closure_2) (i : Std.U32) :
-  Result Bool
-  := do
-  let (b, _) ←
-    parse.Input.check_kept_handles.closure_2.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
-      c i
-  _root_.Aeneas.Std.Result.ok b
-
-/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnOnce<(&'_0 u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#2}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 1597:86-1597:112 -/
-@[reducible]
-def
-  parse.Input.check_kept_handles.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool
-  : core.ops.function.FnOnce parse.Input.check_kept_handles.closure_2 Std.U32
-  Bool := {
-  call_once :=
-    parse.Input.check_kept_handles.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool.call_once
-}
-
-/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnMut<(&'_0 u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#2}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 1597:86-1597:112 -/
-@[reducible]
-def
-  parse.Input.check_kept_handles.closure_2.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool
-  : core.ops.function.FnMut parse.Input.check_kept_handles.closure_2 Std.U32
-  Bool := {
-  FnOnceInst :=
-    parse.Input.check_kept_handles.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool
-  call_mut :=
-    parse.Input.check_kept_handles.closure_2.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
-}
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnMut<(&'_0 u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#1}<'_0, '_1>}::call_mut]:
-    Source: 'src/parse.rs', lines 1597:33-1597:58 -/
-def
-  parse.Input.check_kept_handles.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
-  (c : parse.Input.check_kept_handles.closure_1) (tupled_args : Std.U32) :
-  Result (Bool × parse.Input.check_kept_handles.closure_1)
-  := do
-  let i ← lift (UScalar.cast .Usize tupled_args)
-  _root_.Aeneas.Std.Result.ok (Decidable.decide (i < c), c)
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnOnce<(&'_0 u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#1}<'_0, '_1>}::call_once]:
-    Source: 'src/parse.rs', lines 1597:33-1597:58 -/
-def
-  parse.Input.check_kept_handles.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool.call_once
-  (c : parse.Input.check_kept_handles.closure_1) (i : Std.U32) :
-  Result Bool
-  := do
-  let (b, _) ←
-    parse.Input.check_kept_handles.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
-      c i
-  _root_.Aeneas.Std.Result.ok b
-
-/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnOnce<(&'_0 u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#1}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 1597:33-1597:58 -/
-@[reducible]
-def
-  parse.Input.check_kept_handles.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool
-  : core.ops.function.FnOnce parse.Input.check_kept_handles.closure_1 Std.U32
-  Bool := {
-  call_once :=
-    parse.Input.check_kept_handles.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool.call_once
-}
-
-/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnMut<(&'_0 u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#1}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 1597:33-1597:58 -/
-@[reducible]
-def
-  parse.Input.check_kept_handles.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool
-  : core.ops.function.FnMut parse.Input.check_kept_handles.closure_1 Std.U32
-  Bool := {
-  FnOnceInst :=
-    parse.Input.check_kept_handles.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool
-  call_mut :=
-    parse.Input.check_kept_handles.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
-}
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnMut<(&'_0 leap_kernel::env::Rule,), u32> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure}<'_0>}::call_mut]:
-    Source: 'src/parse.rs', lines 1589:78-1589:87 -/
-def
-  parse.Input.check_kept_handles.closure.Insts.CoreOpsFunctionFnMutTupleShared0RuleU32.call_mut
-  (_ : parse.Input.check_kept_handles.closure) (tupled_args : env.Rule) :
-  Result (Std.U32 × parse.Input.check_kept_handles.closure)
-  := do
-  _root_.Aeneas.Std.Result.ok (tupled_args.rhs, ())
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::env::Rule,), u32> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 1589:78-1589:87 -/
-def
-  parse.Input.check_kept_handles.closure.Insts.CoreOpsFunctionFnOnceTupleShared0RuleU32.call_once
-  (_ : parse.Input.check_kept_handles.closure) (r : env.Rule) :
-  Result Std.U32
-  := do
-  let (i, _) ←
-    parse.Input.check_kept_handles.closure.Insts.CoreOpsFunctionFnMutTupleShared0RuleU32.call_mut
-      () r
-  _root_.Aeneas.Std.Result.ok i
-
-/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::env::Rule,), u32> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 1589:78-1589:87 -/
-@[reducible]
-def
-  parse.Input.check_kept_handles.closure.Insts.CoreOpsFunctionFnOnceTupleShared0RuleU32
-  : core.ops.function.FnOnce parse.Input.check_kept_handles.closure env.Rule
-  Std.U32 := {
-  call_once :=
-    parse.Input.check_kept_handles.closure.Insts.CoreOpsFunctionFnOnceTupleShared0RuleU32.call_once
-}
-
-/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnMut<(&'_0 leap_kernel::env::Rule,), u32> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 1589:78-1589:87 -/
-@[reducible]
-def
-  parse.Input.check_kept_handles.closure.Insts.CoreOpsFunctionFnMutTupleShared0RuleU32
-  : core.ops.function.FnMut parse.Input.check_kept_handles.closure env.Rule
-  Std.U32 := {
-  FnOnceInst :=
-    parse.Input.check_kept_handles.closure.Insts.CoreOpsFunctionFnOnceTupleShared0RuleU32
-  call_mut :=
-    parse.Input.check_kept_handles.closure.Insts.CoreOpsFunctionFnMutTupleShared0RuleU32.call_mut
-}
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles]: loop 0:
-    Source: 'src/parse.rs', lines 1583:8-1602:5 -/
-@[rust_loop]
-def parse.Input.check_kept_handles_loop
-  (iter : core.slice.iter.Iter Std.U32) (i : parse.Input) (nodes : Std.Usize)
-  (levels : Std.Usize) :
-  Result Unit
-  := do
-  let (o, iter1) ← core.slice.iter.IteratorSliceIter.next iter
-  match o with
-  | none => _root_.Aeneas.Std.Result.ok ()
-  | some n =>
-    let r ← env.Environment.get i.env n
-    match r with
-    | core.result.Result.Ok d =>
-      let y ←
-        lift (Std.Array.to_slice (Array.make 1#usize [ d.ty ] : Array Std.U32
-          1#usize))
-      let ret := alloc.slice.Slice.into_vec y
-      let (exprs, kept_levels) ←
-        match d.kind with
-        | env.Kind.Definition value _ =>
-          do
-          let ret1 ← alloc.vec.Vec.push ret value
-          _root_.Aeneas.Std.Result.ok (ret1, alloc.vec.Vec.new Std.U32)
-        | env.Kind.Inductive _ _ _ _ _ _ _ result index =>
-          do
-          let kept_levels1 ←
-            alloc.vec.Vec.Insts.CoreIterTraitsCollectExtend.extend
-              alloc.alloc.Global
-              (Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter Std.U32
-              2#usize) (alloc.vec.Vec.new Std.U32)
-              (Array.make 2#usize [ result, index ])
-          _root_.Aeneas.Std.Result.ok (ret, kept_levels1)
-        | env.Kind.Recursor _ _ _ _ rules _ _ =>
-          do
-          let s := alloc.vec.Vec.deref rules
-          let i1 ← core.slice.Slice.iter s
-          let m ←
-            core.iter.traits.iterator.Iterator.map.default
-              (core.iter.traits.iterator.IteratorSliceIter env.Rule)
-              parse.Input.check_kept_handles.closure.Insts.CoreOpsFunctionFnMutTupleShared0RuleU32
-              i1 ()
-          let ret1 ←
-            alloc.vec.Vec.Insts.CoreIterTraitsCollectExtend.extend
-              alloc.alloc.Global (core.iter.traits.collect.IntoIterator.Blanket
-              (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
-              (core.iter.traits.iterator.IteratorSliceIter env.Rule)
-              parse.Input.check_kept_handles.closure.Insts.CoreOpsFunctionFnMutTupleShared0RuleU32))
-              ret m
-          _root_.Aeneas.Std.Result.ok (ret1, alloc.vec.Vec.new Std.U32)
-        | _ => _root_.Aeneas.Std.Result.ok (ret, alloc.vec.Vec.new Std.U32)
-      let o1 ←
-        core.option.Option.as_deref (core.ops.deref.DerefArc env.Identity)
-          d.identity
-      let exprs1 ←
-        match o1 with
-        | none => _root_.Aeneas.Std.Result.ok exprs
-        | some i1 =>
-          match i1 with
-          | env.Identity.Body value _ => alloc.vec.Vec.push exprs value
-          | _ => _root_.Aeneas.Std.Result.ok exprs
-      let s := alloc.vec.Vec.deref exprs1
-      let i1 ← core.slice.Slice.iter s
-      let (b, _) ←
-        core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.all
-          parse.Input.check_kept_handles.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool
-          i1 nodes
-      if b
-      then
-        let s1 := alloc.vec.Vec.deref kept_levels
-        let i2 ← core.slice.Slice.iter s1
-        let (b1, _) ←
-          core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.all
-            parse.Input.check_kept_handles.closure_2.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool
-            i2 levels
-        if b1
-        then parse.Input.check_kept_handles_loop iter1 i nodes levels
-        else
-          let a ← env.Environment.impl.names i.env
-          let i3 ← lift (UScalar.cast .Usize n)
-          let args ←
-            verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-              alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord a i3
-          let a1 ←
-            core.fmt.rt.Argument.new_display
-              (alloc.sync.Arc.Insts.CoreFmtDisplay alloc.alloc.Global
-              Str.Insts.CoreFmtDisplay) args
-          let _ ←
-            core.fmt.Arguments.new
-              (Array.make 66#usize [
-                11#u8, 116#u8, 104#u8, 101#u8, 32#u8, 114#u8, 111#u8, 119#u8,
-                32#u8, 111#u8, 102#u8, 32#u8, 192#u8, 51#u8, 32#u8, 104#u8,
-                111#u8, 108#u8, 100#u8, 115#u8, 32#u8, 97#u8, 32#u8, 116#u8,
-                101#u8, 114#u8, 109#u8, 32#u8, 111#u8, 114#u8, 32#u8, 108#u8,
-                101#u8, 118#u8, 101#u8, 108#u8, 32#u8, 105#u8, 116#u8, 115#u8,
-                32#u8, 114#u8, 101#u8, 99#u8, 111#u8, 114#u8, 100#u8, 39#u8,
-                115#u8, 32#u8, 114#u8, 101#u8, 119#u8, 105#u8, 110#u8, 100#u8,
-                32#u8, 100#u8, 105#u8, 115#u8, 99#u8, 97#u8, 114#u8, 100#u8,
-                115#u8, 0#u8
-                ]) (Array.make 1#usize [ a1 ])
-          _root_.Aeneas.Std.Result.fail panic
-      else
-        let a ← env.Environment.impl.names i.env
-        let i2 ← lift (UScalar.cast .Usize n)
-        let args ←
-          verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-            alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord a i2
-        let a1 ←
-          core.fmt.rt.Argument.new_display (alloc.sync.Arc.Insts.CoreFmtDisplay
-            alloc.alloc.Global Str.Insts.CoreFmtDisplay) args
-        let _ ←
-          core.fmt.Arguments.new
-            (Array.make 66#usize [
-              11#u8, 116#u8, 104#u8, 101#u8, 32#u8, 114#u8, 111#u8, 119#u8,
-              32#u8, 111#u8, 102#u8, 32#u8, 192#u8, 51#u8, 32#u8, 104#u8,
-              111#u8, 108#u8, 100#u8, 115#u8, 32#u8, 97#u8, 32#u8, 116#u8,
-              101#u8, 114#u8, 109#u8, 32#u8, 111#u8, 114#u8, 32#u8, 108#u8,
-              101#u8, 118#u8, 101#u8, 108#u8, 32#u8, 105#u8, 116#u8, 115#u8,
-              32#u8, 114#u8, 101#u8, 99#u8, 111#u8, 114#u8, 100#u8, 39#u8,
-              115#u8, 32#u8, 114#u8, 101#u8, 119#u8, 105#u8, 110#u8, 100#u8,
-              32#u8, 100#u8, 105#u8, 115#u8, 99#u8, 97#u8, 114#u8, 100#u8,
-              115#u8, 0#u8
-              ]) (Array.make 1#usize [ a1 ])
-        _root_.Aeneas.Std.Result.fail panic
-    | core.result.Result.Err _ =>
-      parse.Input.check_kept_handles_loop iter1 i nodes levels
-partial_fixpoint monotonicity by kernel_monotonicity
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles]:
-    Source: 'src/parse.rs', lines 1581:4-1602:5 -/
-def parse.Input.check_kept_handles
-  (self : parse.Input) (written : Slice Std.U32) (nodes : Std.Usize) :
-  Result Unit
-  := do
-  let levels ← verified_arena.Arena.len self.t.u.levels
-  let iter ←
-    SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter
-      written
-  parse.Input.check_kept_handles_loop iter self nodes levels
-
-/-- [leap_kernel::quotient::add]:
-    Source: 'src/quotient.rs', lines 9:0-15:1 -/
-def quotient.add
-  (input : parse.Input) (v : json.Value) :
-  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
-    parse.Input)
-  := do
-  let s ←
-    lift (Array.to_slice
-      (Array.make 4#usize [
-        toStr "name", toStr "levelParams", toStr "type", toStr "kind"
-        ]))
-  let r ← ingest.exactly v s
-  match r with
-  | core.result.Result.Ok _ =>
-    let r1 ← json.Value.field v (toStr "kind")
-    match r1 with
-    | core.result.Result.Ok v1 =>
-      let r2 ← json.Value.as_str v1
-      match r2 with
-      | core.result.Result.Ok val =>
-        let kind ←
-          alloc.borrow.Cow.Insts.CoreOpsDerefDeref.deref
-            Str.Insts.AllocBorrowToOwnedString val
-        let s1 ←
-          core.convert.IntoFrom.into
-            alloc.string.String.Insts.CoreConvertFromShared0Str kind
-        let r3 ← parse.Input.base_decl input v (env.Kind.Quot s1)
-        match r3 with
-        | core.result.Result.Ok val1 => quotient.declare input val1 kind
-        | core.result.Result.Err e =>
-          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, input)
-      | core.result.Result.Err e =>
-        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, input)
-    | core.result.Result.Err e =>
-      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, input)
-  | core.result.Result.Err e =>
-    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, input)
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::clique_member::{impl core::ops::function::FnOnce<(), leap_kernel::parse::Clique> for leap_kernel::parse::{leap_kernel::parse::Input}::clique_member::{closure}<'_0, '_1>}::call_once]:
-    Source: 'src/parse.rs', lines 1682:59-1686:9 -/
-def
-  parse.Input.clique_member.closure.Insts.CoreOpsFunctionFnOnceTupleClique.call_once
-  (c : parse.Input.clique_member.closure) (_ : Unit) :
-  Result parse.Clique
-  := do
-  let (v, s) := c
-  let i := alloc.vec.Vec.len v
-  let v1 := alloc.vec.Vec.with_capacity declaration.MutualDefinition i
-  let v2 ← alloc.vec.CloneVec.clone core.clone.CloneU32 v
-  _root_.Aeneas.Std.Result.ok { all := v2, safety := s, defs := v1 }
-
-/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::clique_member::{impl core::ops::function::FnOnce<(), leap_kernel::parse::Clique> for leap_kernel::parse::{leap_kernel::parse::Input}::clique_member::{closure}<'_0, '_1>}]
-    Source: 'src/parse.rs', lines 1682:59-1686:9 -/
-@[reducible]
-def parse.Input.clique_member.closure.Insts.CoreOpsFunctionFnOnceTupleClique :
-  core.ops.function.FnOnce parse.Input.clique_member.closure Unit parse.Clique
-  := {
-  call_once :=
-    parse.Input.clique_member.closure.Insts.CoreOpsFunctionFnOnceTupleClique.call_once
-}
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::clique_member]:
-    Source: 'src/parse.rs', lines 1681:4-1720:5 -/
-def parse.Input.clique_member
-  (self : parse.Input) (d : env.Decl) (all : alloc.vec.Vec Std.U32)
-  (safety : declaration.Safety) :
-  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
-    parse.Input)
-  := do
-  let (o, o1) := core.option.Option.take self.clique
-  let clique ←
-    core.option.Option.unwrap_or_else
-      parse.Input.clique_member.closure.Insts.CoreOpsFunctionFnOnceTupleClique
-      o (all, safety)
-  let i := alloc.vec.Vec.len clique.defs
-  let next ←
-    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32)
-      clique.all i
-  let b ←
-    alloc.vec.partial_eq.PartialEqVec.ne core.cmp.PartialEqU32 all clique.all
-  if b
-  then
-    let a ← env.Environment.impl.names self.env
-    let i1 ← lift (UScalar.cast .Usize d.name)
-    let args ←
-      verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-        alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord a i1
-    let a1 ←
-      core.fmt.rt.Argument.new_display (alloc.sync.Arc.Insts.CoreFmtDisplay
-        alloc.alloc.Global Str.Insts.CoreFmtDisplay) args
-    let a2 ←
-      core.fmt.Arguments.new
-        (Array.make 86#usize [
-          39#u8, 105#u8, 110#u8, 99#u8, 111#u8, 110#u8, 115#u8, 105#u8, 115#u8,
-          116#u8, 101#u8, 110#u8, 116#u8, 32#u8, 109#u8, 117#u8, 116#u8,
-          117#u8, 97#u8, 108#u8, 32#u8, 100#u8, 101#u8, 102#u8, 105#u8, 110#u8,
-          105#u8, 116#u8, 105#u8, 111#u8, 110#u8, 32#u8, 98#u8, 108#u8, 111#u8,
-          99#u8, 107#u8, 58#u8, 32#u8, 39#u8, 192#u8, 43#u8, 39#u8, 32#u8,
-          104#u8, 97#u8, 115#u8, 32#u8, 97#u8, 32#u8, 100#u8, 105#u8, 102#u8,
-          102#u8, 101#u8, 114#u8, 101#u8, 110#u8, 116#u8, 32#u8, 39#u8, 97#u8,
-          108#u8, 108#u8, 39#u8, 32#u8, 108#u8, 105#u8, 115#u8, 116#u8, 32#u8,
-          116#u8, 104#u8, 97#u8, 110#u8, 32#u8, 105#u8, 116#u8, 115#u8, 32#u8,
-          98#u8, 108#u8, 111#u8, 99#u8, 107#u8, 0#u8
-          ]) (Array.make 1#usize [ a1 ])
-    let s ← alloc.fmt.format a2
-    let s1 ← core.hint.must_use s
-    let e ←
-      core.convert.IntoFrom.into
-        error_ast.ErrorDiagnostic.Insts.CoreConvertFromString s1
-    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e,
-      { self with clique := o1 })
-  else
-    if d.name != next
-    then
-      let a ← env.Environment.impl.names self.env
-      let i1 ← lift (UScalar.cast .Usize d.name)
-      let a1 ←
-        verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-          alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord a i1
-      let a2 ← env.Environment.impl.names self.env
-      let i2 ← lift (UScalar.cast .Usize next)
-      let a3 ←
-        verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-          alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord a2 i2
-      let a4 ←
-        core.fmt.rt.Argument.new_display (alloc.sync.Arc.Insts.CoreFmtDisplay
-          alloc.alloc.Global Str.Insts.CoreFmtDisplay) a1
-      let a5 ←
-        core.fmt.rt.Argument.new_display (alloc.sync.Arc.Insts.CoreFmtDisplay
-          alloc.alloc.Global Str.Insts.CoreFmtDisplay) a3
-      let a6 ←
-        core.fmt.Arguments.new
-          (Array.make 59#usize [
-            26#u8, 109#u8, 117#u8, 116#u8, 117#u8, 97#u8, 108#u8, 32#u8,
-            100#u8, 101#u8, 102#u8, 105#u8, 110#u8, 105#u8, 116#u8, 105#u8,
-            111#u8, 110#u8, 32#u8, 114#u8, 101#u8, 99#u8, 111#u8, 114#u8,
-            100#u8, 32#u8, 39#u8, 192#u8, 26#u8, 39#u8, 32#u8, 111#u8, 117#u8,
-            116#u8, 32#u8, 111#u8, 102#u8, 32#u8, 111#u8, 114#u8, 100#u8,
-            101#u8, 114#u8, 58#u8, 32#u8, 101#u8, 120#u8, 112#u8, 101#u8,
-            99#u8, 116#u8, 101#u8, 100#u8, 32#u8, 39#u8, 192#u8, 1#u8, 39#u8,
-            0#u8
-            ]) (Array.make 2#usize [ a4, a5 ])
-      let s ← alloc.fmt.format a6
-      let s1 ← core.hint.must_use s
-      let e ←
-        core.convert.IntoFrom.into
-          error_ast.ErrorDiagnostic.Insts.CoreConvertFromString s1
-      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e,
-        { self with clique := o1 })
-    else
-      let s ←
-        match safety with
-        | declaration.Safety.Safe => _root_.Aeneas.Std.Result.ok (Sum.inl o1)
-        | declaration.Safety.Unsafe =>
-          match clique.safety with
-          | declaration.Safety.Unsafe =>
-            _root_.Aeneas.Std.Result.ok (Sum.inr (o1, true))
-          | _ => _root_.Aeneas.Std.Result.ok (Sum.inl o1)
-        | declaration.Safety.Partial =>
-          match clique.safety with
-          | declaration.Safety.Partial =>
-            _root_.Aeneas.Std.Result.ok (Sum.inr (o1, true))
-          | _ => _root_.Aeneas.Std.Result.ok (Sum.inl o1)
-      let (o2, same) ←
-        match s with
-        | Sum.inl o3 => _root_.Aeneas.Std.Result.ok (o3, false)
-        | Sum.inr p => _root_.Aeneas.Std.Result.ok p
-      if same
-      then
-        match d.kind with
-        | env.Kind.Definition value hints =>
-          let v ←
-            alloc.vec.Vec.push clique.defs
-              ({
-                 signature :=
-                   { «name» := d.name, params := d.params, ty := d.ty },
-                 value,
-                 hints
-               } : declaration.MutualDefinition)
-          let i1 := alloc.vec.Vec.len v
-          let i2 := alloc.vec.Vec.len clique.all
-          if i1 < i2
-          then
-            _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
-              { self with clique := (some { clique with defs := v }) })
-          else
-            declaration.Input.mutual_definition_block
-              { self with clique := o2 } v clique.safety
-        | _ => _root_.Aeneas.Std.Result.fail panic
-      else
-        let e ←
-          core.convert.IntoFrom.into
-            error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
-            "invalid mutual definition, declarations must have the same safety annotation")
-        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e,
-          { self with clique := o2 })
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::constant::{impl core::ops::function::FnOnce<(core::num::error::TryFromIntError,), &'_0 str> for leap_kernel::parse::{leap_kernel::parse::Input}::constant::{closure}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 1644:37-1644:68 -/
-def
-  parse.Input.constant.closure.Insts.CoreOpsFunctionFnOnceTupleTryFromIntErrorShared0Str.call_once
-  (_ : parse.Input.constant.closure) (_ : core.num.error.TryFromIntError) :
-  Result Str
-  := do
-  _root_.Aeneas.Std.Result.ok (toStr "definition height too big")
-
-/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::constant::{impl core::ops::function::FnOnce<(core::num::error::TryFromIntError,), &'_0 str> for leap_kernel::parse::{leap_kernel::parse::Input}::constant::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 1644:37-1644:68 -/
-@[reducible]
-def
-  parse.Input.constant.closure.Insts.CoreOpsFunctionFnOnceTupleTryFromIntErrorShared0Str
-  : core.ops.function.FnOnce parse.Input.constant.closure
-  core.num.error.TryFromIntError Str := {
-  call_once :=
-    parse.Input.constant.closure.Insts.CoreOpsFunctionFnOnceTupleTryFromIntErrorShared0Str.call_once
-}
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::constant]:
-    Source: 'src/parse.rs', lines 1610:4-1676:5 -/
-def parse.Input.constant
-  (self : parse.Input) (v : json.Value) (c : parse.Constant) :
-  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
-    parse.Input)
-  := do
-  let s : _root_.Sum parse.Constant ((core.result.Result Unit (error_ast.Error
-    error.Diagnostic)) × _) ←
-    match c with
-    | parse.Constant.Axiom =>
-      do
-      let s1 ←
-        lift (Array.to_slice
-          (Array.make 4#usize [
-            toStr "name", toStr "levelParams", toStr "type", toStr "isUnsafe"
-            ]))
-      let r ← ingest.exactly v s1
-      match r with
-      | core.result.Result.Ok _ =>
-        _root_.Aeneas.Std.Result.ok (Sum.inl parse.Constant.Axiom)
-      | core.result.Result.Err e =>
-        _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e, self))
-    | parse.Constant.Definition =>
-      do
-      let s1 ←
-        lift (Array.to_slice
-          (Array.make 7#usize [
-            toStr "name", toStr "levelParams", toStr "type", toStr "value",
-            toStr "hints", toStr "safety", toStr "all"
-            ]))
-      let r ← ingest.exactly v s1
-      match r with
-      | core.result.Result.Ok _ =>
-        _root_.Aeneas.Std.Result.ok (Sum.inl parse.Constant.Definition)
-      | core.result.Result.Err e =>
-        _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e, self))
-    | parse.Constant.Opaque =>
-      do
-      let s1 ←
-        lift (Array.to_slice
-          (Array.make 6#usize [
-            toStr "name", toStr "levelParams", toStr "type", toStr "value",
-            toStr "isUnsafe", toStr "all"
-            ]))
-      let r ← ingest.exactly v s1
-      match r with
-      | core.result.Result.Ok _ =>
-        _root_.Aeneas.Std.Result.ok (Sum.inl parse.Constant.Opaque)
-      | core.result.Result.Err e =>
-        _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e, self))
-    | parse.Constant.Theorem =>
-      do
-      let s1 ←
-        lift (Array.to_slice
-          (Array.make 5#usize [
-            toStr "name", toStr "levelParams", toStr "type", toStr "value",
-            toStr "all"
-            ]))
-      let r ← ingest.exactly v s1
-      match r with
-      | core.result.Result.Ok _ =>
-        _root_.Aeneas.Std.Result.ok (Sum.inl parse.Constant.Theorem)
-      | core.result.Result.Err e =>
-        _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e, self))
-  match s with
-  | Sum.inl c1 =>
-    let s1 : _root_.Sum (parse.Constant × env.Kind) ((core.result.Result Unit
-      (error_ast.Error error.Diagnostic)) × parse.Input) ←
-      match c1 with
-      | parse.Constant.Axiom =>
-        _root_.Aeneas.Std.Result.ok (Sum.inl (parse.Constant.Axiom,
-          env.Kind.Axiom))
-      | parse.Constant.Definition =>
-        do
-        let r ← json.Value.field v (toStr "value")
-        match r with
-        | core.result.Result.Ok v1 =>
-          let r1 ← parse.Input.expr self v1
-          match r1 with
-          | core.result.Result.Ok val =>
-            let r2 ← json.Value.field v (toStr "hints")
-            match r2 with
-            | core.result.Result.Ok v2 =>
-              let r3 ← json.Value.as_str v2
-              let hint ← core.result.Result.ok r3
-              let o ←
-                core.option.Option.as_deref
-                  (alloc.borrow.Cow.Insts.CoreOpsDerefDeref
-                  Str.Insts.AllocBorrowToOwnedString) hint
-              let b ←
-                core.option.Option.Insts.CoreCmpPartialEqOption.eq
-                  (core.cmp.PartialEqShared Str.Insts.CoreCmpPartialEqStr) o
-                  (some (toStr "abbrev"))
-              if b
-              then
-                _root_.Aeneas.Std.Result.ok (Sum.inl
-                  (parse.Constant.Definition, env.Kind.Definition val
-                  env.Hints.Abbrev))
-              else
-                let o1 ←
-                  core.option.Option.as_deref
-                    (alloc.borrow.Cow.Insts.CoreOpsDerefDeref
-                    Str.Insts.AllocBorrowToOwnedString) hint
-                let b1 ←
-                  core.option.Option.Insts.CoreCmpPartialEqOption.eq
-                    (core.cmp.PartialEqShared Str.Insts.CoreCmpPartialEqStr) o1
-                    (some (toStr "opaque"))
-                let s2 : _root_.Sum env.Hints ((core.result.Result Unit
-                  (error_ast.Error error.Diagnostic)) × _) ←
-                  if b1
-                  then _root_.Aeneas.Std.Result.ok (Sum.inl env.Hints.Opaque)
-                  else
-                    do
-                    let s3 ←
-                      lift (Array.to_slice
-                        (Array.make 1#usize [ toStr "regular" ]))
-                    let r4 ← ingest.exactly v2 s3
-                    match r4 with
-                    | core.result.Result.Ok _ =>
-                      let r5 ← parse.uint v2 (toStr "regular")
-                      match r5 with
-                      | core.result.Result.Ok val1 =>
-                        let r6 ←
-                          core.convert.num.ptr_try_from_impls.TryFromU32Usize.try_from
-                            val1
-                        let r7 ←
-                          core.result.Result.map_err
-                            parse.Input.constant.closure.Insts.CoreOpsFunctionFnOnceTupleTryFromIntErrorShared0Str
-                            r6 ()
-                        match r7 with
-                        | core.result.Result.Ok val2 =>
-                          _root_.Aeneas.Std.Result.ok (Sum.inl
-                            (env.Hints.Regular val2))
-                        | core.result.Result.Err e =>
-                          let e1 ←
-                            error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str.«from»
-                              e
-                          _root_.Aeneas.Std.Result.ok (Sum.inr
-                            (core.result.Result.Err e1, self))
-                      | core.result.Result.Err e =>
-                        _root_.Aeneas.Std.Result.ok (Sum.inr
-                          (core.result.Result.Err e, self))
-                    | core.result.Result.Err e =>
-                      _root_.Aeneas.Std.Result.ok (Sum.inr
-                        (core.result.Result.Err e, self))
-                match s2 with
-                | Sum.inl hints =>
-                  _root_.Aeneas.Std.Result.ok (Sum.inl
-                    (parse.Constant.Definition, env.Kind.Definition val hints))
-                | Sum.inr p => _root_.Aeneas.Std.Result.ok (Sum.inr p)
-            | core.result.Result.Err e =>
-              _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e,
-                self))
-          | core.result.Result.Err e =>
-            _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e,
-              self))
-        | core.result.Result.Err e =>
-          _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e,
-            self))
-      | parse.Constant.Opaque =>
-        _root_.Aeneas.Std.Result.ok (Sum.inl (parse.Constant.Opaque,
-          env.Kind.Opaque))
-      | parse.Constant.Theorem =>
-        _root_.Aeneas.Std.Result.ok (Sum.inl (parse.Constant.Theorem,
-          env.Kind.Opaque))
-    match s1 with
-    | Sum.inl p =>
-      let (c2, kind) := p
-      let b ←
-        match c2 with
-        | parse.Constant.Definition => _root_.Aeneas.Std.Result.ok false
-        | parse.Constant.Theorem => _root_.Aeneas.Std.Result.ok false
-        | _ => _root_.Aeneas.Std.Result.ok true
-      let s2 : _root_.Sum _ ((core.result.Result Unit (error_ast.Error
-        error.Diagnostic)) × _) ←
-        if b
-        then
-          do
-          let r ← parse.flag v (toStr "isUnsafe")
-          match r with
-          | core.result.Result.Ok _ => _root_.Aeneas.Std.Result.ok (Sum.inl ())
-          | core.result.Result.Err e =>
-            _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e,
-              self))
-        else _root_.Aeneas.Std.Result.ok (Sum.inl ())
-      match s2 with
-      | Sum.inl _ =>
-        let b1 ←
-          parse.Constant.Insts.CoreCmpPartialEqConstant.eq c2
-            parse.Constant.Axiom
-        let s3 : _root_.Sum (alloc.vec.Vec Std.U32) ((core.result.Result Unit
-          (error_ast.Error error.Diagnostic)) × _) ←
-          if b1
-          then
-            _root_.Aeneas.Std.Result.ok (Sum.inl (alloc.vec.Vec.new Std.U32))
-          else
-            do
-            let r ← json.Value.field v (toStr "all")
-            match r with
-            | core.result.Result.Ok v1 =>
-              let r1 ← parse.Input.constant_names self v1
-              match r1 with
-              | core.result.Result.Ok val =>
-                _root_.Aeneas.Std.Result.ok (Sum.inl val)
-              | core.result.Result.Err e =>
-                _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e,
-                  self))
-            | core.result.Result.Err e =>
-              _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e,
-                self))
-        match s3 with
-        | Sum.inl all =>
-          let r ← parse.Input.base_decl self v kind
-          match r with
-          | core.result.Result.Ok val =>
-            let b2 ←
-              parse.Constant.Insts.CoreCmpPartialEqConstant.eq c2
-                parse.Constant.Definition
-            let s4 : _root_.Sum _ ((core.result.Result Unit (error_ast.Error
-              error.Diagnostic)) × parse.Input) ←
-              if b2
-              then
-                do
-                let r1 ← json.Value.field v (toStr "safety")
-                match r1 with
-                | core.result.Result.Ok v1 =>
-                  let r2 ← json.Value.as_str v1
-                  match r2 with
-                  | core.result.Result.Ok val1 =>
-                    let s5 ←
-                      alloc.borrow.Cow.Insts.CoreOpsDerefDeref.deref
-                        Str.Insts.AllocBorrowToOwnedString val1
-                    let b3 ← Str.Insts.CoreCmpPartialEqStr.eq s5 (toStr "safe")
-                    let s6 : _root_.Sum declaration.Safety ((core.result.Result
-                      Unit (error_ast.Error error.Diagnostic)) × _) ←
-                      if b3
-                      then
-                        _root_.Aeneas.Std.Result.ok (Sum.inl
-                          declaration.Safety.Safe)
-                      else
-                        do
-                        let b4 ←
-                          Str.Insts.CoreCmpPartialEqStr.eq s5 (toStr "unsafe")
-                        if b4
-                        then
-                          _root_.Aeneas.Std.Result.ok (Sum.inl
-                            declaration.Safety.Unsafe)
-                        else
-                          let b5 ←
-                            Str.Insts.CoreCmpPartialEqStr.eq s5 (toStr
-                              "partial")
-                          if b5
-                          then
-                            _root_.Aeneas.Std.Result.ok (Sum.inl
-                              declaration.Safety.Partial)
-                          else
-                            let e ←
-                              core.convert.IntoFrom.into
-                                error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str
-                                (toStr "unknown definition safety")
-                            _root_.Aeneas.Std.Result.ok (Sum.inr
-                              (core.result.Result.Err e, self))
-                    match s6 with
-                    | Sum.inl safety =>
-                      let b4 := core.option.Option.is_some self.clique
-                      if b4
-                      then
-                        let (r3, self1) ←
-                          parse.Input.clique_member self val all safety
-                        _root_.Aeneas.Std.Result.ok (Sum.inr (r3, self1))
-                      else
-                        let b5 ←
-                          match safety with
-                          | declaration.Safety.Safe =>
-                            _root_.Aeneas.Std.Result.ok true
-                          | _ => _root_.Aeneas.Std.Result.ok false
-                        let s7 ←
-                          if b5
-                          then _root_.Aeneas.Std.Result.ok (Sum.inl ())
-                          else
-                            let i := alloc.vec.Vec.len all
-                            if i > 1#usize
-                            then
-                              do
-                              let (r3, self1) ←
-                                parse.Input.clique_member self val all safety
-                              _root_.Aeneas.Std.Result.ok (Sum.inr (r3, self1))
-                            else _root_.Aeneas.Std.Result.ok (Sum.inl ())
-                        match s7 with
-                        | Sum.inl _ =>
-                          let b6 ←
-                            match safety with
-                            | declaration.Safety.Unsafe =>
-                              _root_.Aeneas.Std.Result.ok true
-                            | _ => _root_.Aeneas.Std.Result.ok false
-                          match safety with
-                          | declaration.Safety.Partial =>
-                            _root_.Aeneas.Std.Result.ok (Sum.inl (self,
-                              { val with unsafe_ := b6, «partial» := true }))
-                          | _ =>
-                            _root_.Aeneas.Std.Result.ok (Sum.inl (self,
-                              { val with unsafe_ := b6, «partial» := false }))
-                        | Sum.inr p1 =>
-                          _root_.Aeneas.Std.Result.ok (Sum.inr p1)
-                    | Sum.inr p1 => _root_.Aeneas.Std.Result.ok (Sum.inr p1)
-                  | core.result.Result.Err e =>
-                    _root_.Aeneas.Std.Result.ok (Sum.inr
-                      (core.result.Result.Err e, self))
-                | core.result.Result.Err e =>
-                  _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err
-                    e, self))
-              else _root_.Aeneas.Std.Result.ok (Sum.inl (self, val))
-            match s4 with
-            | Sum.inl p1 =>
-              let (self1, d) := p1
-              let b3 ←
-                parse.Constant.Insts.CoreCmpPartialEqConstant.eq c2
-                  parse.Constant.Axiom
-              if b3
-              then
-                let b4 ←
-                  parse.Constant.Insts.CoreCmpPartialEqConstant.eq c2
-                    parse.Constant.Theorem
-                parse.Input.declaration self1 d none b4
-              else
-                let r1 ← json.Value.field v (toStr "value")
-                match r1 with
-                | core.result.Result.Ok v1 =>
-                  let r2 ← parse.Input.expr self1 v1
-                  match r2 with
-                  | core.result.Result.Ok val1 =>
-                    let b4 ←
-                      parse.Constant.Insts.CoreCmpPartialEqConstant.eq c2
-                        parse.Constant.Theorem
-                    parse.Input.declaration self1 d (some val1) b4
-                  | core.result.Result.Err e =>
-                    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e,
-                      self1)
-                | core.result.Result.Err e =>
-                  _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1)
-            | Sum.inr p1 => _root_.Aeneas.Std.Result.ok p1
-          | core.result.Result.Err e =>
-            _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
-        | Sum.inr p1 => _root_.Aeneas.Std.Result.ok p1
-      | Sum.inr p1 => _root_.Aeneas.Std.Result.ok p1
-    | Sum.inr p => _root_.Aeneas.Std.Result.ok p
-  | Sum.inr p => _root_.Aeneas.Std.Result.ok p
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::record]: loop 0:
-    Source: 'src/parse.rs', lines 1562:8-1571:9 -/
-@[rust_loop]
-def parse.Input.record_loop
-  (v : json.Value)
-  (iter : core.array.iter.IntoIter (Str × parse.Constant) 4#usize)
-  (i : parse.Input) (d : json.Document) (i1 : Std.U32) :
-  Result (_root_.Sum parse.Input ((core.result.Result Unit (error_ast.Error
-    error.Diagnostic)) × parse.Input))
-  := do
-  let (o, iter1) ←
-    core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.next iter
-  match o with
-  | none => _root_.Aeneas.Std.Result.ok (Sum.inl i)
-  | some p =>
-    let (key, c) := p
-    let o1 ← json.Value.get { v with doc := d, index := i1 } key
-    match o1 with
-    | none => parse.Input.record_loop v iter1 i d i1
-    | some v1 =>
-      let (r, self) ← parse.Input.constant i v1 c
-      _root_.Aeneas.Std.Result.ok (Sum.inr (r, self))
-partial_fixpoint monotonicity by kernel_monotonicity
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::record]:
-    Source: 'src/parse.rs', lines 1540:4-1573:5 -/
-def parse.Input.record
-  (self : parse.Input) (v : json.Value) :
-  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
-    parse.Input)
-  := do
-  let r ← parse.Input.ensure_reads self
-  match r with
-  | core.result.Result.Ok _ =>
-    let b ← json.Value.is_object v
-    if b
-    then
-      let i ← json.Value.len v
-      if i != 1#usize
-      then
-        let e ←
-          core.convert.IntoFrom.into
-            error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
-            "record must contain exactly one constructor")
-        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
-      else
-        let s : _root_.Sum (Option parse.Clique) ((core.result.Result Unit
-          (error_ast.Error error.Diagnostic)) × _) ←
-          match self.clique with
-          | none => _root_.Aeneas.Std.Result.ok (Sum.inl none)
-          | some clique =>
-            do
-            let o ← json.Value.get v (toStr "def")
-            let b1 := core.option.Option.is_none o
-            if b1
-            then
-              let i1 := alloc.vec.Vec.len clique.defs
-              let next ←
-                alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
-                  Std.U32) clique.all i1
-              let a ← env.Environment.impl.names self.env
-              let i2 ← lift (UScalar.cast .Usize next)
-              let args ←
-                verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-                  alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord a i2
-              let a1 ←
-                core.fmt.rt.Argument.new_display
-                  (alloc.sync.Arc.Insts.CoreFmtDisplay alloc.alloc.Global
-                  Str.Insts.CoreFmtDisplay) args
-              let a2 ←
-                core.fmt.Arguments.new
-                  (Array.make 49#usize [
-                    44#u8, 109#u8, 117#u8, 116#u8, 117#u8, 97#u8, 108#u8,
-                    32#u8, 100#u8, 101#u8, 102#u8, 105#u8, 110#u8, 105#u8,
-                    116#u8, 105#u8, 111#u8, 110#u8, 32#u8, 98#u8, 108#u8,
-                    111#u8, 99#u8, 107#u8, 32#u8, 105#u8, 110#u8, 116#u8,
-                    101#u8, 114#u8, 114#u8, 117#u8, 112#u8, 116#u8, 101#u8,
-                    100#u8, 32#u8, 98#u8, 101#u8, 102#u8, 111#u8, 114#u8,
-                    101#u8, 32#u8, 39#u8, 192#u8, 1#u8, 39#u8, 0#u8
-                    ]) (Array.make 1#usize [ a1 ])
-              let s1 ← alloc.fmt.format a2
-              let s2 ← core.hint.must_use s1
-              let e ←
-                core.convert.IntoFrom.into
-                  error_ast.ErrorDiagnostic.Insts.CoreConvertFromString s2
-              _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e,
-                self))
-            else _root_.Aeneas.Std.Result.ok (Sum.inl self.clique)
-        match s with
-        | Sum.inl o =>
-          let o1 ← json.Value.get v (toStr "inductive")
-          match o1 with
-          | none =>
-            let o2 ← json.Value.get v (toStr "quot")
-            match o2 with
-            | none =>
-              let iter ←
-                Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter
-                  (Array.make 4#usize [
-                    (toStr "axiom", parse.Constant.Axiom), (toStr "def",
-                    parse.Constant.Definition), (toStr "opaque",
-                    parse.Constant.Opaque), (toStr "thm",
-                    parse.Constant.Theorem)
-                    ])
-              let s1 : _root_.Sum parse.Input ((core.result.Result Unit
-                (error_ast.Error error.Diagnostic)) × parse.Input) ←
-                parse.Input.record_loop v iter { self with clique := o } 
-                  v.doc v.index
-              match s1 with
-              | Sum.inl i1 =>
-                let e ←
-                  core.convert.IntoFrom.into
-                    error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str
-                    (toStr "unknown record")
-                _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, i1)
-              | Sum.inr p => _root_.Aeneas.Std.Result.ok p
-            | some v1 =>
-              let (result, self1) ← quotient.add { self with clique := o } v1
-              parse.Input.finish_package self1 result
-          | some v1 =>
-            let (result, self1) ← inductive.add { self with clique := o } v1
-            parse.Input.finish_package self1 result
-        | Sum.inr p => _root_.Aeneas.Std.Result.ok p
-    else
-      let e ←
-        core.convert.IntoFrom.into
-          error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
-          "export record must be an object")
-      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
-  | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self)
-
-/-- [leap_kernel::expr_ast::universe_args::{impl core::convert::From<alloc::vec::Vec<u32>> for leap_kernel::expr_ast::universe_args::UniverseArgs}::from]:
-    Source: 'src/universe_args.rs', lines 84:4-86:5
-    Visibility: public -/
-def expr_ast.universe_args.UniverseArgs.Insts.CoreConvertFromVecU32.from
-  (values : alloc.vec.Vec Std.U32) :
-  Result expr_ast.universe_args.UniverseArgs
-  := do
-  expr_ast.universe_args.UniverseArgs.new values
-
-/-- Trait implementation: [leap_kernel::expr_ast::universe_args::{impl core::convert::From<alloc::vec::Vec<u32>> for leap_kernel::expr_ast::universe_args::UniverseArgs}]
-    Source: 'src/universe_args.rs', lines 83:0-87:1 -/
-@[reducible]
-def expr_ast.universe_args.UniverseArgs.Insts.CoreConvertFromVecU32 :
-  core.convert.From expr_ast.universe_args.UniverseArgs (alloc.vec.Vec Std.U32)
-  := {
-  «from» :=
-    expr_ast.universe_args.UniverseArgs.Insts.CoreConvertFromVecU32.from
-}
-
 /-- [leap_kernel::scope_backend::{leap_kernel::scope_backend::Storage}::import]:
     Source: 'src/scope_backend.rs', lines 2475:4-2486:5 -/
 def scope_backend.Storage.import
@@ -122671,6 +121419,219 @@ def scope_backend.Storage.import
     else scope_backend.Storage.node self node leaf false
   else _root_.Aeneas.Std.Result.ok (none, self)
 
+/-- [leap_kernel::scope_backend::{leap_kernel::scope_backend::Storage}::import_const]: loop 1:
+    Source: 'src/scope_backend.rs', lines 2531:12-2534:13 -/
+@[rust_loop]
+def scope_backend.Storage.import_const_loop0_loop0
+  (us : Slice Std.U32) (s : scope_backend.Storage) («name» : Std.U32)
+  (levels : verified_arena.Arena level_ast.Univ) (use_hints : Bool)
+  (levels_len : Std.Usize) (poly : Bool) (i : Std.Usize) (val : Std.U32)
+  (val1 : Std.U32) (off : Std.Usize) (val2 : Std.Usize) (val3 : Std.U32)
+  (j : Std.Usize) (i1 : Std.U32) :
+  Result scope_backend.Storage
+  := do
+  let i2 := Slice.len us
+  if j < i2
+  then
+    let i3 ← Slice.index_usize us j
+    let a ← verified_arena.Arena.push s.level_args i3
+    let j1 ← lift (Std.Usize.wrapping_add j 1#usize)
+    scope_backend.Storage.import_const_loop0_loop0 us
+      { s with level_args := a } «name» levels use_hints levels_len poly i val
+      val1 off val2 val3 j1 i1
+  else _root_.Aeneas.Std.Result.ok s
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::scope_backend::{leap_kernel::scope_backend::Storage}::import_const]: loop 0:
+    Source: 'src/scope_backend.rs', lines 2506:8-2547:5 -/
+@[rust_loop]
+def scope_backend.Storage.import_const_loop0
+  (us : Slice Std.U32) (self : scope_backend.Storage) («name» : Std.U32)
+  (levels : verified_arena.Arena level_ast.Univ) (use_hints : Bool)
+  (levels_len : Std.Usize) (poly : Bool) (i : Std.Usize) :
+  Result (_root_.Sum ((Option Std.U32) × scope_backend.Storage) (Std.U32 ×
+    scope_backend.Storage))
+  := do
+  let i1 := Slice.len us
+  let s : _root_.Sum ((Option Std.U32) × _) _ ←
+    if i < i1
+    then
+      do
+      let l ← Slice.index_usize us i
+      let i2 ← lift (UScalar.cast .Usize l)
+      if i2 >= levels_len
+      then _root_.Aeneas.Std.Result.ok (Sum.inl (none, self))
+      else
+        let poly1 ←
+          if poly
+          then _root_.Aeneas.Std.Result.ok poly
+          else
+            do
+            let s1 ← lift (Array.to_slice (Std.Array.empty Std.U32))
+            let b ← verified_level_scope.allowed levels l s1
+            if b
+            then _root_.Aeneas.Std.Result.ok poly
+            else _root_.Aeneas.Std.Result.ok true
+        let i3 ← lift (Std.Usize.wrapping_add i 1#usize)
+        _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl (self, «name», levels,
+          use_hints, levels_len, poly1, i3)))
+    else
+      do
+      let i2 ← verified_arena.Arena.len self.packed
+      let o ← scope_backend.next_index i2
+      let s1 : _root_.Sum (Option Std.U32) _ ←
+        match o with
+        | some val =>
+          do
+          let b ← core.slice.Slice.is_empty us
+          let s2 : _root_.Sum ((verified_arena.Arena Std.U32) × Std.U32)
+            (Option Std.U32) ←
+            if b
+            then _root_.Aeneas.Std.Result.ok (Sum.inl (self.level_args, 0#u32))
+            else
+              do
+              let i3 := Slice.len us
+              let s3 ←
+                if i3 = 1#usize
+                then
+                  do
+                  let i4 ← Slice.index_usize us 0#usize
+                  let i5 ← scope_backend.WIDE_BIT
+                  if i4 < i5
+                  then
+                    let i6 ← Slice.index_usize us 0#usize
+                    let i7 ← scope_backend.WIDE_BIT
+                    let b1 ← lift (i7 ||| i6)
+                    _root_.Aeneas.Std.Result.ok (Sum.inr (self.level_args, b1))
+                  else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+                else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+              let s4 : _root_.Sum _ (Option Std.U32) ←
+                match s3 with
+                | Sum.inl _ =>
+                  do
+                  let i4 := Slice.len us
+                  let r ←
+                    core.convert.num.ptr_try_from_impls.TryFromU32Usize.try_from
+                      i4
+                  let o1 ← core.result.Result.ok r
+                  match o1 with
+                  | some val1 =>
+                    let off ← verified_arena.Arena.len self.level_args
+                    let o2 ← lift (Usize.checked_add off 1#usize)
+                    let s5 : _root_.Sum (Option Std.U32) _ ←
+                      match o2 with
+                      | some val2 =>
+                        do
+                        let i5 := Slice.len us
+                        let o3 ← lift (Usize.checked_add val2 i5)
+                        match o3 with
+                        | some val3 =>
+                          let i6 ← scope_backend.WIDE_BIT
+                          let i7 ← lift (UScalar.cast .Usize i6)
+                          let i8 ← lift (Std.Usize.wrapping_sub i7 1#usize)
+                          if val3 > i8
+                          then _root_.Aeneas.Std.Result.ok (Sum.inl none)
+                          else
+                            let i9 ← lift (Std.Usize.wrapping_add off 1#usize)
+                            let r1 ←
+                              core.convert.num.ptr_try_from_impls.TryFromU32Usize.try_from
+                                i9
+                            let o4 ← core.result.Result.ok r1
+                            match o4 with
+                            | some val4 =>
+                              let i10 := Slice.len us
+                              let i11 ← lift (UScalar.cast .U32 i10)
+                              let a ←
+                                verified_arena.Arena.push self.level_args i11
+                              let s6 ←
+                                scope_backend.Storage.import_const_loop0_loop0
+                                  us { self with level_args := a } «name»
+                                  levels use_hints levels_len poly i val val1
+                                  off val3 val4 0#usize i6
+                              _root_.Aeneas.Std.Result.ok (Sum.inr
+                                (s6.level_args, val4))
+                            | none =>
+                              _root_.Aeneas.Std.Result.ok (Sum.inl none)
+                        | none => _root_.Aeneas.Std.Result.ok (Sum.inl none)
+                      | none => _root_.Aeneas.Std.Result.ok (Sum.inl none)
+                    match s5 with
+                    | Sum.inl o3 => _root_.Aeneas.Std.Result.ok (Sum.inr o3)
+                    | Sum.inr p => _root_.Aeneas.Std.Result.ok (Sum.inl p)
+                  | none => _root_.Aeneas.Std.Result.ok (Sum.inr none)
+                | Sum.inr p => _root_.Aeneas.Std.Result.ok (Sum.inl p)
+              match s4 with
+              | Sum.inl _ => _root_.Aeneas.Std.Result.ok s4
+              | Sum.inr _ => _root_.Aeneas.Std.Result.ok s4
+          match s2 with
+          | Sum.inl p =>
+            let (a, b1) := p
+            let flags ← scope_backend.PackedNode.pack_flags poly 0#u32
+            let a1 ←
+              verified_arena.Arena.push self.packed
+                ({
+                   a := «name»,
+                   b := b1,
+                   u := 0#u32,
+                   kind := scope_backend.PackedKind.Const,
+                   flags,
+                   rng := 0#u16
+                 } : scope_backend.PackedNode)
+            _root_.Aeneas.Std.Result.ok (Sum.inr (val,
+              { self with packed := a1, level_args := a }))
+          | Sum.inr o1 => _root_.Aeneas.Std.Result.ok (Sum.inl o1)
+        | none => _root_.Aeneas.Std.Result.ok (Sum.inl none)
+      match s1 with
+      | Sum.inl o1 => _root_.Aeneas.Std.Result.ok (Sum.inl (o1, self))
+      | Sum.inr p => _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr p))
+  match s with
+  | Sum.inl p => _root_.Aeneas.Std.Result.ok (Sum.inl p)
+  | Sum.inr s1 =>
+    match s1 with
+    | Sum.inl t =>
+      let (s2, i2, a, b, i3, b1, i4) := t
+      scope_backend.Storage.import_const_loop0 us s2 i2 a b i3 b1 i4
+    | Sum.inr p => _root_.Aeneas.Std.Result.ok (Sum.inr p)
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::scope_backend::{leap_kernel::scope_backend::Storage}::import_const]:
+    Source: 'src/scope_backend.rs', lines 2489:4-2547:5 -/
+def scope_backend.Storage.import_const
+  (self : scope_backend.Storage) («name» : Std.U32) (us : Slice Std.U32)
+  (levels : verified_arena.Arena level_ast.Univ) (use_hints : Bool) :
+  Result ((Option Std.U32) × scope_backend.Storage)
+  := do
+  if use_hints
+  then
+    let v ← alloc.slice.Slice.to_vec core.clone.CloneU32 us
+    let ua ← expr_ast.universe_args.UniverseArgs.new v
+    scope_backend.Storage.import self (expr_ast.Node.Const «name» ua) levels
+      true
+  else
+    let levels_len ← verified_arena.Arena.len levels
+    let s : _root_.Sum ((Option Std.U32) × scope_backend.Storage) (Std.U32 ×
+      scope_backend.Storage) ←
+      scope_backend.Storage.import_const_loop0 us self «name» levels use_hints
+        levels_len false 0#usize
+    match s with
+    | Sum.inl p => _root_.Aeneas.Std.Result.ok p
+    | Sum.inr p => let (i, s1) := p
+                   _root_.Aeneas.Std.Result.ok (some i, s1)
+
+/-- [leap_kernel::term::{leap_kernel::term::Terms}::import_const_with_hints]:
+    Source: 'src/term.rs', lines 201:4-205:5 -/
+def term.Terms.import_const_with_hints
+  (self : term.Terms) («name» : Std.U32) (us : Slice Std.U32)
+  (use_hints : Bool) :
+  Result (Std.U32 × term.Terms)
+  := do
+  let (o, s) ←
+    scope_backend.Storage.import_const self.scope «name» us self.u.levels
+      use_hints
+  let i ←
+    core.option.Option.expect o (toStr
+      "expression import exhausted its representation or used an invalid child")
+  _root_.Aeneas.Std.Result.ok (i, { self with scope := s })
+
 /-- [leap_kernel::term::{leap_kernel::term::Terms}::import_node_with_hints]:
     Source: 'src/term.rs', lines 196:4-200:5 -/
 def term.Terms.import_node_with_hints
@@ -122684,881 +121645,1236 @@ def term.Terms.import_node_with_hints
       "expression import exhausted its representation or used an invalid child")
   _root_.Aeneas.Std.Result.ok (i, { self with scope := s })
 
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::expr_index::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::expr_index::{closure}}::call_once]:
-    Source: 'src/parse.rs', lines 1444:24-1444:60 -/
-def
-  parse.Input.expr_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once
-  (_ : parse.Input.expr_index.closure) (_ : Unit) :
-  Result (error_ast.Error error.Diagnostic)
-  := do
-  core.convert.IntoFrom.into
-    error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
-    "unknown expression index")
-
-/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::expr_index::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::expr_index::{closure}}]
-    Source: 'src/parse.rs', lines 1444:24-1444:60 -/
-@[reducible]
-def
-  parse.Input.expr_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic
-  : core.ops.function.FnOnce parse.Input.expr_index.closure Unit
-  (error_ast.Error error.Diagnostic) := {
-  call_once :=
-    parse.Input.expr_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once
-}
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::expr_index]:
-    Source: 'src/parse.rs', lines 1441:4-1445:5 -/
-def parse.Input.expr_index
-  (self : parse.Input) (i : ingest.Index) :
-  Result (core.result.Result Std.U32 (error_ast.Error error.Diagnostic))
-  := do
-  let o ← parse.IndexMap.get self.exprs i
-  core.option.Option.ok_or_else
-    parse.Input.expr_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic
-    o ()
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::level_index::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::level_index::{closure}}::call_once]:
-    Source: 'src/parse.rs', lines 1439:24-1439:58 -/
-def
-  parse.Input.level_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once
-  (_ : parse.Input.level_index.closure) (_ : Unit) :
-  Result (error_ast.Error error.Diagnostic)
-  := do
-  core.convert.IntoFrom.into
-    error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
-    "unknown universe index")
-
-/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::level_index::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::level_index::{closure}}]
-    Source: 'src/parse.rs', lines 1439:24-1439:58 -/
-@[reducible]
-def
-  parse.Input.level_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic
-  : core.ops.function.FnOnce parse.Input.level_index.closure Unit
-  (error_ast.Error error.Diagnostic) := {
-  call_once :=
-    parse.Input.level_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once
-}
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::level_index]:
-    Source: 'src/parse.rs', lines 1436:4-1440:5 -/
-def parse.Input.level_index
-  (self : parse.Input) (i : ingest.Index) :
-  Result (core.result.Result Std.U32 (error_ast.Error error.Diagnostic))
-  := do
-  let o ← parse.IndexMap.get self.levels i
-  core.option.Option.ok_or_else
-    parse.Input.level_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic
-    o ()
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::name_index::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::name_index::{closure}}::call_once]:
-    Source: 'src/parse.rs', lines 1434:24-1434:54 -/
-def
-  parse.Input.name_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once
-  (_ : parse.Input.name_index.closure) (_ : Unit) :
-  Result (error_ast.Error error.Diagnostic)
-  := do
-  core.convert.IntoFrom.into
-    error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
-    "unknown name index")
-
-/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::name_index::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::name_index::{closure}}]
-    Source: 'src/parse.rs', lines 1434:24-1434:54 -/
-@[reducible]
-def
-  parse.Input.name_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic
-  : core.ops.function.FnOnce parse.Input.name_index.closure Unit
-  (error_ast.Error error.Diagnostic) := {
-  call_once :=
-    parse.Input.name_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once
-}
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::name_index]:
-    Source: 'src/parse.rs', lines 1431:4-1435:5 -/
-def parse.Input.name_index
-  (self : parse.Input) (i : ingest.Index) :
-  Result (core.result.Result Std.U32 (error_ast.Error error.Diagnostic))
-  := do
-  let o ← parse.IndexMap.get self.names i
-  core.option.Option.ok_or_else
-    parse.Input.name_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic
-    o ()
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::expr_record]: loop 0:
-    Source: 'src/parse.rs', lines 1498:16-1502:13 -/
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::fast_line_other]: loop 0:
+    Source: 'src/parse.rs', lines 1357:16-1376:17 -/
 @[rust_loop]
-def parse.Input.expr_record_loop
-  (iter : core.slice.iter.Iter ingest.Index) (i : parse.Input)
-  (levels : alloc.vec.Vec Std.U32) :
-  Result (_root_.Sum (parse.Input × (alloc.vec.Vec Std.U32))
-    ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
-    parse.Input))
+def parse.Input.fast_line_other_loop
+  (i : parse.Input) (use_hints : Bool) (name_buf : String) (c : ingest.Exact)
+  (val : Std.U8) (val1 : Std.U32) (stack : Array Std.U32 8#usize)
+  (count : Std.Usize) (heap : Option (alloc.vec.Vec Std.U32))
+  (a : Array Std.U8 17#usize) (a1 : Array Std.U8 7#usize)
+  (a2 : Array Std.U8 1#usize) (s : Slice Std.U8) (s1 : Slice Std.U8)
+  (s2 : Slice Std.U8) (s3 : Slice Std.U8) :
+  Result (_root_.Sum ((Option ((Slice Std.U8) × Bool)) × parse.Input)
+    (ingest.Exact × (Array Std.U32 8#usize) × Std.Usize × (Option
+    (alloc.vec.Vec Std.U32))))
   := do
-  let (o, iter1) ← core.slice.iter.IteratorSliceIter.next iter
-  match o with
-  | none => _root_.Aeneas.Std.Result.ok (Sum.inl (i, levels))
-  | some l =>
-    let r ← parse.Input.level_index i l
-    match r with
-    | core.result.Result.Ok val =>
-      let levels1 ← alloc.vec.Vec.push levels val
-      parse.Input.expr_record_loop iter1 i levels1
-    | core.result.Result.Err e =>
-      _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e, i))
-partial_fixpoint monotonicity by kernel_monotonicity
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::expr_record]:
-    Source: 'src/parse.rs', lines 1488:4-1536:5 -/
-def parse.Input.expr_record
-  (self : parse.Input) (id : ingest.Index) (expr : ingest.ExprRecord) :
-  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
-    parse.Input)
-  := do
-  let b ← parse.IndexMap.contains_key self.exprs id
-  if b
-  then
-    let e ←
-      core.convert.IntoFrom.into
-        error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
-        "duplicate expression index")
-    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
-  else
-    match expr with
-    | ingest.ExprRecord.BVar i =>
-      let (e, t) ←
-        term.Terms.import_node_with_hints self.t (expr_ast.Node.Bound i)
-          self.import_hints
-      let im ← parse.IndexMap.insert self.exprs id e
-      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
-        { self with t, exprs := im })
-    | ingest.ExprRecord.Sort l =>
-      let r ← parse.Input.level_index self l
-      match r with
-      | core.result.Result.Ok val =>
-        let (e, t) ←
-          term.Terms.import_node_with_hints self.t (expr_ast.Node.Sort val)
-            self.import_hints
-        let im ← parse.IndexMap.insert self.exprs id e
-        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
-          { self with t, exprs := im })
-      | core.result.Result.Err e =>
-        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
-    | ingest.ExprRecord.Const n us =>
-      let r ← parse.Input.name_index self n
-      match r with
-      | core.result.Result.Ok val =>
-        let n1 ← parse.views.Input.visible_constant self val
-        let i := Slice.len us
-        let levels := alloc.vec.Vec.with_capacity Std.U32 i
-        let iter ←
-          SharedABoxSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter
-            alloc.alloc.Global us
-        let s : _root_.Sum (parse.Input × (alloc.vec.Vec Std.U32))
-          ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
-          parse.Input) ←
-          parse.Input.expr_record_loop iter self levels
-        match s with
-        | Sum.inl p =>
-          let (i1, levels1) := p
-          let ua ←
-            core.convert.IntoFrom.into
-              expr_ast.universe_args.UniverseArgs.Insts.CoreConvertFromVecU32
-              levels1
-          let (e, t) ←
-            term.Terms.import_node_with_hints i1.t (expr_ast.Node.Const n1 ua)
-              i1.import_hints
-          let im ← parse.IndexMap.insert i1.exprs id e
-          _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
-            { i1 with t, exprs := im })
-        | Sum.inr p => _root_.Aeneas.Std.Result.ok p
-      | core.result.Result.Err e =>
-        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
-    | ingest.ExprRecord.App f a =>
-      let r ← parse.Input.expr_index self f
-      match r with
-      | core.result.Result.Ok val =>
-        let r1 ← parse.Input.expr_index self a
-        match r1 with
-        | core.result.Result.Ok val1 =>
-          let (e, t) ←
-            term.Terms.import_node_with_hints self.t (expr_ast.Node.App val
-              val1) self.import_hints
-          let im ← parse.IndexMap.insert self.exprs id e
-          _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
-            { self with t, exprs := im })
-        | core.result.Result.Err e =>
-          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
-      | core.result.Result.Err e =>
-        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
-    | ingest.ExprRecord.Binder «name» lambda d b1 =>
-      let r ← parse.Input.name_index self «name»
-      match r with
-      | core.result.Result.Ok _ =>
-        let r1 ← parse.Input.expr_index self d
-        match r1 with
-        | core.result.Result.Ok val =>
-          let r2 ← parse.Input.expr_index self b1
-          match r2 with
-          | core.result.Result.Ok val1 =>
-            if lambda
-            then
-              let (e, t) ←
-                term.Terms.import_node_with_hints self.t (expr_ast.Node.Lam val
-                  val1) self.import_hints
-              let im ← parse.IndexMap.insert self.exprs id e
-              _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
-                { self with t, exprs := im })
-            else
-              let (e, t) ←
-                term.Terms.import_node_with_hints self.t (expr_ast.Node.Pi val
-                  val1) self.import_hints
-              let im ← parse.IndexMap.insert self.exprs id e
-              _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
-                { self with t, exprs := im })
-          | core.result.Result.Err e =>
-            _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
-        | core.result.Result.Err e =>
-          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
-      | core.result.Result.Err e =>
-        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
-    | ingest.ExprRecord.Let «name» t v b1 =>
-      let r ← parse.Input.name_index self «name»
-      match r with
-      | core.result.Result.Ok _ =>
-        let r1 ← parse.Input.expr_index self t
-        match r1 with
-        | core.result.Result.Ok val =>
-          let r2 ← parse.Input.expr_index self v
-          match r2 with
-          | core.result.Result.Ok val1 =>
-            let r3 ← parse.Input.expr_index self b1
-            match r3 with
-            | core.result.Result.Ok val2 =>
-              let (e, t1) ←
-                term.Terms.import_node_with_hints self.t (expr_ast.Node.Let val
-                  val1 val2) self.import_hints
-              let im ← parse.IndexMap.insert self.exprs id e
-              _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
-                { self with t := t1, exprs := im })
-            | core.result.Result.Err e =>
-              _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
-          | core.result.Result.Err e =>
-            _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
-        | core.result.Result.Err e =>
-          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
-      | core.result.Result.Err e =>
-        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
-    | ingest.ExprRecord.Proj n i e =>
-      let r ← parse.Input.name_index self n
-      match r with
-      | core.result.Result.Ok val =>
-        let n1 ← parse.views.Input.visible_constant self val
-        let r1 ← parse.Input.expr_index self e
-        match r1 with
-        | core.result.Result.Ok val1 =>
-          let (e1, t) ←
-            term.Terms.import_node_with_hints self.t (expr_ast.Node.Proj n1 i
-              val1) self.import_hints
-          let im ← parse.IndexMap.insert self.exprs id e1
-          _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
-            { self with t, exprs := im })
-        | core.result.Result.Err e1 =>
-          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e1, self)
-      | core.result.Result.Err e1 =>
-        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e1, self)
-    | ingest.ExprRecord.Nat n =>
-      let a ← lift (alloc.sync.Arc.new n)
-      let (e, t) ←
-        term.Terms.import_node_with_hints self.t (expr_ast.Node.Nat a)
-          self.import_hints
-      let im ← parse.IndexMap.insert self.exprs id e
-      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
-        { self with t, exprs := im })
-    | ingest.ExprRecord.Str s =>
-      let s1 ←
-        core.convert.IntoFrom.into
-          alloc.string.String.Insts.CoreConvertFromBoxStr s
-      let a ← lift (alloc.sync.Arc.new s1)
-      let (e, t) ←
-        term.Terms.import_node_with_hints self.t (expr_ast.Node.Str a)
-          self.import_hints
-      let im ← parse.IndexMap.insert self.exprs id e
-      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
-        { self with t, exprs := im })
-    | ingest.ExprRecord.MData e =>
-      let r ← parse.Input.expr_index self e
-      match r with
-      | core.result.Result.Ok val =>
-        let im ← parse.IndexMap.insert self.exprs id val
-        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
-          { self with exprs := im })
-      | core.result.Result.Err e1 =>
-        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e1, self)
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::level_record]:
-    Source: 'src/parse.rs', lines 1461:4-1487:5 -/
-def parse.Input.level_record
-  (self : parse.Input) (id : ingest.Index) (level : ingest.LevelRecord) :
-  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
-    parse.Input)
-  := do
-  let b ← parse.IndexMap.contains_key self.levels id
-  if b
-  then
-    let e ←
-      core.convert.IntoFrom.into
-        error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
-        "duplicate universe index")
-    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
-  else
-    match level with
-    | ingest.LevelRecord.Succ a =>
-      let r ← parse.Input.level_index self a
-      match r with
-      | core.result.Result.Ok val =>
-        let (l, t) ← term.Terms.succ self.t val
-        let im ← parse.IndexMap.insert self.levels id l
-        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
-          { self with t, levels := im })
-      | core.result.Result.Err e =>
-        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
-    | ingest.LevelRecord.Param a =>
-      let r ← parse.Input.name_index self a
-      match r with
-      | core.result.Result.Ok val =>
-        let (l, t) ← term.Terms.level self.t (level_ast.Univ.Param val)
-        let im ← parse.IndexMap.insert self.levels id l
-        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
-          { self with t, levels := im })
-      | core.result.Result.Err e =>
-        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
-    | ingest.LevelRecord.Max a b1 =>
-      let r ← parse.Input.level_index self a
-      match r with
-      | core.result.Result.Ok val =>
-        let r1 ← parse.Input.level_index self b1
-        match r1 with
-        | core.result.Result.Ok val1 =>
-          let (l, t) ← term.Terms.level self.t (level_ast.Univ.Max val val1)
-          let im ← parse.IndexMap.insert self.levels id l
-          _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
-            { self with t, levels := im })
-        | core.result.Result.Err e =>
-          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
-      | core.result.Result.Err e =>
-        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
-    | ingest.LevelRecord.IMax a b1 =>
-      let r ← parse.Input.level_index self a
-      match r with
-      | core.result.Result.Ok val =>
-        let r1 ← parse.Input.level_index self b1
-        match r1 with
-        | core.result.Result.Ok val1 =>
-          let (l, t) ← term.Terms.level self.t (level_ast.Univ.IMax val val1)
-          let im ← parse.IndexMap.insert self.levels id l
-          _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
-            { self with t, levels := im })
-        | core.result.Result.Err e =>
-          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
-      | core.result.Result.Err e =>
-        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::name_record]:
-    Source: 'src/parse.rs', lines 1446:4-1460:5 -/
-def parse.Input.name_record
-  (self : parse.Input) (id : ingest.Index) («prefix» : ingest.Index)
-  (part : ingest.NamePart) :
-  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
-    parse.Input)
-  := do
-  let b ← parse.IndexMap.contains_key self.names id
-  if b
-  then
-    let e ←
-      core.convert.IntoFrom.into
-        error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
-        "duplicate name index")
-    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
-  else
-    let r ← parse.Input.name_index self «prefix»
-    match r with
-    | core.result.Result.Ok val =>
-      match part with
-      | ingest.NamePart.Str part1 =>
-        let self1 ← parse.views.Input.read_name_part self part1
-        let (n, e) ← env.Environment.str_name self1.env val part1
-        let im ← parse.IndexMap.insert self1.names id n
-        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
-          { self1 with env := e, names := im })
-      | ingest.NamePart.Num i =>
-        let (n, e) ← env.Environment.num_name self.env val i
-        let im ← parse.IndexMap.insert self.names id n
-        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
-          { self with env := e, names := im })
-    | core.result.Result.Err e =>
-      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::commit_term]:
-    Source: 'src/parse.rs', lines 1049:4-1057:5 -/
-def parse.Input.commit_term
-  (self : parse.Input) (record : ingest.Record) :
-  Result ((core.result.Result (Option json.Value) (error_ast.Error
-    error.Diagnostic)) × parse.Input)
-  := do
-  match record with
-  | ingest.Record.Name id «prefix» part =>
-    let (r, self1) ← parse.Input.name_record self id «prefix» part
-    match r with
-    | core.result.Result.Ok _ =>
-      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok none, self1)
-    | core.result.Result.Err e =>
-      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1)
-  | ingest.Record.Level id level =>
-    let (r, self1) ← parse.Input.level_record self id level
-    match r with
-    | core.result.Result.Ok _ =>
-      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok none, self1)
-    | core.result.Result.Err e =>
-      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1)
-  | ingest.Record.Expr id expr =>
-    let (r, self1) ← parse.Input.expr_record self id expr
-    match r with
-    | core.result.Result.Ok _ =>
-      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok none, self1)
-    | core.result.Result.Err e =>
-      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1)
-  | ingest.Record.Other v =>
-    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (some v), self)
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::commit_inner]:
-    Source: 'src/parse.rs', lines 1033:4-1046:5 -/
-def parse.Input.commit_inner
-  (self : parse.Input) (record : ingest.Record) :
-  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
-    parse.Input)
-  := do
-  let (r, self1) ← parse.Input.commit_term self record
-  match r with
-  | core.result.Result.Ok val =>
-    match val with
-    | none => _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), self1)
-    | some v =>
-      let cp ← term.Terms.checkpoint self1.t
-      let e ← env.Environment.log_writes self1.env
-      let (r1, self2) ← parse.Input.record { self1 with env := e } v
-      let (written, e1) ← env.Environment.take_writes self2.env
-      match r1 with
-      | core.result.Result.Ok _ =>
-        let t ← term.Terms.rewind_nodes self2.t cp.storage
-        let s := alloc.vec.Vec.deref written
-        parse.Input.check_kept_handles { self2 with t, env := e1 } s
-          cp.storage.packed
-        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
-          { self2 with t, env := e1 })
-      | core.result.Result.Err _ =>
-        _root_.Aeneas.Std.Result.ok (r1, { self2 with env := e1 })
-  | core.result.Result.Err e =>
-    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1)
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::commit]:
-    Source: 'src/parse.rs', lines 1028:4-1032:5 -/
-def parse.Input.commit
-  (self : parse.Input) (record : ingest.Record) :
-  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
-    parse.Input)
-  := do
-  let r ← parse.transaction.Input.transaction_ready self
-  match r with
-  | core.result.Result.Ok _ =>
-    let (result, self1) ← parse.Input.commit_inner self record
-    parse.transaction.Input.transaction_result self1 result
-  | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self)
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::general_line::{impl core::ops::function::FnOnce<(core::str::error::Utf8Error,), &'_0 str> for leap_kernel::parse::{leap_kernel::parse::Input}::general_line::{closure}<'_0>}::call_once]:
-    Source: 'src/parse.rs', lines 1019:53-1019:83 -/
-def
-  parse.Input.general_line.closure.Insts.CoreOpsFunctionFnOnceTupleUtf8ErrorShared0Str.call_once
-  (_ : parse.Input.general_line.closure) (_ : core.str.error.Utf8Error) :
-  Result Str
-  := do
-  _root_.Aeneas.Std.Result.ok (toStr "input is not valid UTF-8")
-
-/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::general_line::{impl core::ops::function::FnOnce<(core::str::error::Utf8Error,), &'_0 str> for leap_kernel::parse::{leap_kernel::parse::Input}::general_line::{closure}<'_0>}]
-    Source: 'src/parse.rs', lines 1019:53-1019:83 -/
-@[reducible]
-def
-  parse.Input.general_line.closure.Insts.CoreOpsFunctionFnOnceTupleUtf8ErrorShared0Str
-  : core.ops.function.FnOnce parse.Input.general_line.closure
-  core.str.error.Utf8Error Str := {
-  call_once :=
-    parse.Input.general_line.closure.Insts.CoreOpsFunctionFnOnceTupleUtf8ErrorShared0Str.call_once
-}
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::general_line]:
-    Source: 'src/parse.rs', lines 1013:4-1026:5 -/
-def parse.Input.general_line
-  (self : parse.Input) (doc : json.Document) (first : Bool)
-  (line : Slice Std.U8) :
-  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
-    parse.Input × json.Document)
-  := do
-  let r ← core.str.converts.from_utf8 line
-  let r1 ←
-    core.result.Result.map_err
-      parse.Input.general_line.closure.Insts.CoreOpsFunctionFnOnceTupleUtf8ErrorShared0Str
-      r ()
-  match r1 with
-  | core.result.Result.Ok val =>
-    let (r2, doc1) ← ingest.decode doc val
-    match r2 with
-    | core.result.Result.Ok val1 =>
-      if first
-      then
-        let r3 ← parse.metadata val1
-        _root_.Aeneas.Std.Result.ok (r3, self, doc1)
-      else
-        let (r3, self1) ← parse.Input.commit self val1
-        _root_.Aeneas.Std.Result.ok (r3, self1, doc1)
-    | core.result.Result.Err e =>
-      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, doc1)
-  | core.result.Result.Err e =>
-    let e1 ← error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str.«from» e
-    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e1, self, doc)
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}::{closure#2}<'_0, T0>}::call_once]:
-    Source: 'src/parse.rs', lines 951:29-951:70 -/
-def
-  parse.Input.read_inner.closure.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
-  {T0 : Type _} (_ : alloc.io.read.Read T0)
-  (c : parse.Input.read_inner.closure.closure_2 T0)
-  (tupled_args : error_ast.Error error.Diagnostic) :
-  Result (error_ast.Error error.Diagnostic)
-  := do
-  let a ← core.fmt.rt.Argument.new_display U64.Insts.CoreFmtDisplay c
-  let a1 ←
-    core.fmt.Arguments.new
-      (Array.make 8#usize [
-        5#u8, 108#u8, 105#u8, 110#u8, 101#u8, 32#u8, 192#u8, 0#u8
-        ]) (Array.make 1#usize [ a ])
-  let s ← alloc.fmt.format a1
-  let s1 ← core.hint.must_use s
-  let s2 ← alloc.string.String.Insts.CoreOpsDerefDerefStr.deref s1
-  error.ErrorDiagnostic.context tupled_args s2
-
-/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}::{closure#2}<'_0, T0>}]
-    Source: 'src/parse.rs', lines 951:29-951:70 -/
-@[reducible]
-def
-  parse.Input.read_inner.closure.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
-  {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0) :
-  core.ops.function.FnOnce (parse.Input.read_inner.closure.closure_2 T0)
-  (error_ast.Error error.Diagnostic) (error_ast.Error error.Diagnostic) := {
-  call_once :=
-    parse.Input.read_inner.closure.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
-    allocioreadReadInst
-}
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}::{closure#1}<'_0, T0>}::call_once]:
-    Source: 'src/parse.rs', lines 941:37-941:78 -/
-def
-  parse.Input.read_inner.closure.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
-  {T0 : Type _} (_ : alloc.io.read.Read T0)
-  (c : parse.Input.read_inner.closure.closure_1 T0)
-  (tupled_args : error_ast.Error error.Diagnostic) :
-  Result (error_ast.Error error.Diagnostic)
-  := do
-  let a ← core.fmt.rt.Argument.new_display U64.Insts.CoreFmtDisplay c
-  let a1 ←
-    core.fmt.Arguments.new
-      (Array.make 8#usize [
-        5#u8, 108#u8, 105#u8, 110#u8, 101#u8, 32#u8, 192#u8, 0#u8
-        ]) (Array.make 1#usize [ a ])
-  let s ← alloc.fmt.format a1
-  let s1 ← core.hint.must_use s
-  let s2 ← alloc.string.String.Insts.CoreOpsDerefDerefStr.deref s1
-  error.ErrorDiagnostic.context tupled_args s2
-
-/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}::{closure#1}<'_0, T0>}]
-    Source: 'src/parse.rs', lines 941:37-941:78 -/
-@[reducible]
-def
-  parse.Input.read_inner.closure.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
-  {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0) :
-  core.ops.function.FnOnce (parse.Input.read_inner.closure.closure_1 T0)
-  (error_ast.Error error.Diagnostic) (error_ast.Error error.Diagnostic) := {
-  call_once :=
-    parse.Input.read_inner.closure.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
-    allocioreadReadInst
-}
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}::{closure}<T0>}::call_once]:
-    Source: 'src/parse.rs', lines 925:29-925:52 -/
-def
-  parse.Input.read_inner.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
-  {T0 : Type _} (_ : alloc.io.read.Read T0)
-  (_ : parse.Input.read_inner.closure.closure' T0)
-  (tupled_args : error_ast.Error error.Diagnostic) :
-  Result (error_ast.Error error.Diagnostic)
-  := do
-  error.ErrorDiagnostic.context tupled_args (toStr "line 1")
-
-/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}::{closure}<T0>}]
-    Source: 'src/parse.rs', lines 925:29-925:52 -/
-@[reducible]
-def
-  parse.Input.read_inner.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
-  {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0) :
-  core.ops.function.FnOnce (parse.Input.read_inner.closure.closure' T0)
-  (error_ast.Error error.Diagnostic) (error_ast.Error error.Diagnostic) := {
-  call_once :=
-    parse.Input.read_inner.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
-    allocioreadReadInst
-}
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{impl core::ops::function::FnMut<(&'_6 [u8],), core::result::Result<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}<'_0, '_1, '_2, '_3, '_4, '_5, T0>}::call_mut]: loop 0:
-    Source: 'src/parse.rs', lines 932:16-948:17 -/
-@[rust_loop]
-def
-  parse.Input.read_inner.closure.Insts.CoreOpsFunctionFnMutTupleShared6SliceU8ResultTupleErrorDiagnostic.call_mut_loop
-  {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0) (i : Std.U64)
-  (i1 : parse.Input) (d : json.Document) (b : Bool) (b1 : Bool) (s : String)
-  (rest : Slice Std.U8) (rest1 : Slice Std.U8) :
-  Result (_root_.Sum (Std.U64 × parse.Input × json.Document × String × (Slice
-    Std.U8)) ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
-    Std.U64 × parse.Input × json.Document × String))
-  := do
-  let (b2, i2, rest2, i3, s1) ← parse.Input.fast_lines_block i1 rest i b b1 s
-  if b2
-  then _root_.Aeneas.Std.Result.ok (Sum.inl (i3, i2, d, s1, rest2))
-  else
-    let line_no ← lift (Std.U64.wrapping_add i3 1#u64)
-    let b3 := core.option.Option.is_none i2.clique
-    let s2 ←
-      if b3
-      then
-        do
-        let o ← parse.Input.fast_declaration i2 rest2
-        match o with
-        | none => _root_.Aeneas.Std.Result.ok (Sum.inl (s1, rest2))
-        | some t =>
-          let (d1, value, «theorem», len) := t
-          let (r, i4) ← parse.Input.declaration i2 d1 (some value) «theorem»
-          let r1 ←
-            core.result.Result.map_err
-              (parse.Input.read_inner.closure.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
-              allocioreadReadInst) r line_no
-          let s3 : _root_.Sum ((core.result.Result Unit (error_ast.Error
-            error.Diagnostic)) × _ × _) _ ←
-            match r1 with
-            | core.result.Result.Ok _ =>
-              let i5 := Slice.len rest2
-              if len >= i5
+  let (o, c1) ← ingest.Exact.natural c
+  let s4 : _root_.Sum ((Option ((Slice Std.U8) × Bool)) × _) _ ←
+    match o with
+    | some val2 =>
+      do
+      let o1 ← parse.IndexMap.next i.levels val2
+      match o1 with
+      | some val3 =>
+        let (c2, stack1, count1, heap1) ←
+          match heap with
+          | none =>
+            do
+            let s5 ← lift (Array.to_slice stack)
+            let i1 := Slice.len s5
+            let (stack2, count2, heap2) ←
+              if count < i1
               then
-                _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Ok (),
-                  i4, s1))
+                do
+                let a3 ← Array.update stack count val3
+                let count3 ← lift (Std.Usize.wrapping_add count 1#usize)
+                _root_.Aeneas.Std.Result.ok (a3, count3, none)
               else
                 do
-                let i6 ← lift (Std.Usize.wrapping_add len 1#usize)
-                let rest3 ←
-                  core.slice.index.Slice.index
-                    (core.slice.index.SliceIndexRangeFromUsizeSlice Std.U8)
-                    rest2 { start := i6 }
-                _root_.Aeneas.Std.Result.ok (Sum.inr (line_no, i4, d, b, b1,
-                  s1, rest3, rest1))
-            | core.result.Result.Err _ =>
-              _root_.Aeneas.Std.Result.ok (Sum.inl (r1, i4, s1))
-          match s3 with
-          | Sum.inl t1 =>
-            let (r2, i5, s4) := t1
-            _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr (r2, i5, d, s4)))
-          | Sum.inr t1 => _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl t1))
-      else _root_.Aeneas.Std.Result.ok (Sum.inl (s1, rest2))
-    let s3 ←
-      match s2 with
-      | Sum.inl p =>
-        do
-        let (s4, rest3) := p
-        let o ← memchr.memchr'.memchr'' 10#u8 rest3
-        let i4 := Slice.len rest3
-        let len ← lift (core.option.Option.unwrap_or o i4)
-        let s5 ←
-          core.slice.index.Slice.index
-            (core.slice.index.SliceIndexRangeToUsizeSlice Std.U8) rest3
-            { «end» := len }
-        let (r, i5, d1) ← parse.Input.general_line i2 d false s5
-        let r1 ←
-          core.result.Result.map_err
-            (parse.Input.read_inner.closure.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
-            allocioreadReadInst) r line_no
-        let s6 : _root_.Sum ((core.result.Result Unit (error_ast.Error
-          error.Diagnostic)) × _ × _) _ ←
-          match r1 with
-          | core.result.Result.Ok _ =>
-            let i6 := Slice.len rest3
-            if len >= i6
-            then
-              _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Ok (),
-                i5, d1))
-            else
-              do
-              let i7 ← lift (Std.Usize.wrapping_add len 1#usize)
-              let rest4 ←
-                core.slice.index.Slice.index
-                  (core.slice.index.SliceIndexRangeFromUsizeSlice Std.U8) rest3
-                  { start := i7 }
-              _root_.Aeneas.Std.Result.ok (Sum.inr (line_no, i5, d1, b, b1, s4,
-                rest4, rest1))
-          | core.result.Result.Err _ =>
-            _root_.Aeneas.Std.Result.ok (Sum.inl (r1, i5, d1))
-        match s6 with
-        | Sum.inl t =>
-          let (r2, i6, d2) := t
-          _root_.Aeneas.Std.Result.ok (Sum.inl (r2, i6, d2, s4))
-        | Sum.inr t => _root_.Aeneas.Std.Result.ok (Sum.inr t)
-      | Sum.inr s4 =>
-        match s4 with
-        | Sum.inl t => _root_.Aeneas.Std.Result.ok (Sum.inr t)
-        | Sum.inr t => _root_.Aeneas.Std.Result.ok (Sum.inl t)
-    match s3 with
+                let v := alloc.vec.Vec.with_capacity Std.U32 16#usize
+                let s6 ← lift (Array.to_slice stack)
+                let v1 ←
+                  alloc.vec.Vec.extend_from_slice core.clone.CloneU32 v s6
+                let v2 ← alloc.vec.Vec.push v1 val3
+                _root_.Aeneas.Std.Result.ok (stack, count, some v2)
+            _root_.Aeneas.Std.Result.ok (c1, stack2, count2, heap2)
+          | some v =>
+            do
+            let v1 ← alloc.vec.Vec.push v val3
+            _root_.Aeneas.Std.Result.ok (c1, stack, count, some v1)
+        let s5 ← lift (Array.to_slice (Array.make 1#usize [ 93#u8 ]))
+        let (o2, c3) ← ingest.Exact.literal c2 s5
+        let b := core.option.Option.is_some o2
+        if b
+        then
+          _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr (c3, stack1, count1,
+            heap1)))
+        else
+          let s6 ← lift (Array.to_slice (Array.make 1#usize [ 44#u8 ]))
+          let (o3, c4) ← ingest.Exact.literal c3 s6
+          match o3 with
+          | some _ =>
+            _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl (i, use_hints,
+              name_buf, c4, val, val1, stack1, count1, heap1, a, a1, a2, s, s1,
+              s2, s3)))
+          | none => _root_.Aeneas.Std.Result.ok (Sum.inl (none, c4))
+      | none => _root_.Aeneas.Std.Result.ok (Sum.inl (none, c1))
+    | none => _root_.Aeneas.Std.Result.ok (Sum.inl (none, c1))
+  match s4 with
+  | Sum.inl p => let (o1, _) := p
+                 _root_.Aeneas.Std.Result.ok (Sum.inl (o1, i))
+  | Sum.inr s5 =>
+    match s5 with
     | Sum.inl t =>
-      let (r, i4, d1, s4) := t
-      _root_.Aeneas.Std.Result.ok (Sum.inr (r, line_no, i4, d1, s4))
-    | Sum.inr t =>
-      let (i4, i5, d1, b4, b5, s4, s5, s6) := t
-      parse.Input.read_inner.closure.Insts.CoreOpsFunctionFnMutTupleShared6SliceU8ResultTupleErrorDiagnostic.call_mut_loop
-        allocioreadReadInst i4 i5 d1 b4 b5 s4 s5 s6
+      let (i1, b, s6, e, i2, i3, a3, i4, o1, a4, a5, a6, s7, s8, s9, s10) := t
+      parse.Input.fast_line_other_loop i1 b s6 e i2 i3 a3 i4 o1 a4 a5 a6 s7 s8
+        s9 s10
+    | Sum.inr t => _root_.Aeneas.Std.Result.ok (Sum.inr t)
 partial_fixpoint monotonicity by kernel_monotonicity
 
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{impl core::ops::function::FnMut<(&'_6 [u8],), core::result::Result<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>>> for leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}<'_0, '_1, '_2, '_3, '_4, '_5, T0>}::call_mut]:
-    Source: 'src/parse.rs', lines 919:55-957:9 -/
-def
-  parse.Input.read_inner.closure.Insts.CoreOpsFunctionFnMutTupleShared6SliceU8ResultTupleErrorDiagnostic.call_mut
-  {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0)
-  (c : parse.Input.read_inner.closure T0) (tupled_args : Slice Std.U8) :
-  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
-    (parse.Input.read_inner.closure T0) × (parse.Input.read_inner.closure T0 →
-    parse.Input.read_inner.closure T0) × (parse.Input.read_inner.closure T0 →
-    parse.Input.read_inner.closure T0) × (parse.Input.read_inner.closure T0 →
-    parse.Input.read_inner.closure T0) × (parse.Input.read_inner.closure T0 →
-    parse.Input.read_inner.closure T0))
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::fast_line_other]:
+    Source: 'src/parse.rs', lines 1262:4-1466:5 -/
+def parse.Input.fast_line_other
+  (self : parse.Input) (rest : Slice Std.U8) (use_hints : Bool)
+  (name_buf : String) :
+  Result ((Option ((Slice Std.U8) × Bool)) × parse.Input × String)
   := do
-  let (i, i1, d, b, b1, s) := c
-  let s1 : _root_.Sum _ ((core.result.Result Unit (error_ast.Error
-    error.Diagnostic)) × (parse.Input.read_inner.closure T0) × _ × _ × _ × _) ←
-    if i = 0#u64
-    then
-      do
-      let o ← memchr.memchr'.memchr'' 10#u8 tupled_args
-      let i2 := Slice.len tupled_args
-      let len ← lift (core.option.Option.unwrap_or o i2)
-      let s2 ←
-        core.slice.index.Slice.index
-          (core.slice.index.SliceIndexRangeToUsizeSlice Std.U8) tupled_args
-          { «end» := len }
-      let (r, i3, d1) ← parse.Input.general_line i1 d true s2
-      let r1 ←
-        core.result.Result.map_err
-          (parse.Input.read_inner.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
-          allocioreadReadInst) r ()
-      match r1 with
-      | core.result.Result.Ok _ =>
-        let i4 := Slice.len tupled_args
-        if len >= i4
+  let c ← ingest.Exact.new rest
+  let o ←
+    core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.U8) rest
+      2#usize
+  match o with
+  | some val =>
+    match val with
+    | 105#uscalar =>
+      let o1 ←
+        core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.U8)
+          rest 3#usize
+      let b ←
+        core.option.Option.Insts.CoreCmpPartialEqOption.eq
+          (core.cmp.PartialEqShared core.cmp.PartialEqU8) o1 (some 101#u8)
+      if b
+      then
+        let s ←
+          lift (Array.to_slice
+            (Array.make 6#usize [
+              123#u8, 34#u8, 105#u8, 101#u8, 34#u8, 58#u8
+              ]))
+        let (o2, c1) ← ingest.Exact.literal c s
+        match o2 with
+        | some _ =>
+          let (o3, c2) ← ingest.Exact.natural c1
+          match o3 with
+          | some val1 =>
+            let o4 ← ingest.Exact.peek c2 2#usize
+            match o4 with
+            | some val2 =>
+              match val2 with
+              | 108#uscalar =>
+                let s1 ←
+                  lift (Array.to_slice
+                    (Array.make 16#usize [
+                      44#u8, 34#u8, 108#u8, 101#u8, 116#u8, 69#u8, 34#u8,
+                      58#u8, 123#u8, 34#u8, 98#u8, 111#u8, 100#u8, 121#u8,
+                      34#u8, 58#u8
+                      ]))
+                let (o5, c3) ← ingest.Exact.literal c2 s1
+                match o5 with
+                | some _ =>
+                  let (o6, c4) ← ingest.Exact.natural c3
+                  match o6 with
+                  | some val3 =>
+                    let o7 ← parse.IndexMap.next self.exprs val3
+                    match o7 with
+                    | some val4 =>
+                      let s2 ←
+                        lift (Array.to_slice
+                          (Array.make 8#usize [
+                            44#u8, 34#u8, 110#u8, 97#u8, 109#u8, 101#u8, 34#u8,
+                            58#u8
+                            ]))
+                      let (o8, c5) ← ingest.Exact.literal c4 s2
+                      match o8 with
+                      | some _ =>
+                        let (o9, c6) ← ingest.Exact.natural c5
+                        match o9 with
+                        | some val5 =>
+                          let o10 ← parse.IndexMap.next self.names val5
+                          match o10 with
+                          | some _ =>
+                            let s3 ←
+                              lift (Array.to_slice
+                                (Array.make 10#usize [
+                                  44#u8, 34#u8, 110#u8, 111#u8, 110#u8, 100#u8,
+                                  101#u8, 112#u8, 34#u8, 58#u8
+                                  ]))
+                            let (o11, c7) ← ingest.Exact.literal c6 s3
+                            match o11 with
+                            | some _ =>
+                              let s4 ←
+                                lift (Array.to_slice
+                                  (Array.make 5#usize [
+                                    102#u8, 97#u8, 108#u8, 115#u8, 101#u8
+                                    ]))
+                              let (o12, c8) ← ingest.Exact.literal c7 s4
+                              let b1 := core.option.Option.is_none o12
+                              let s5 : _root_.Sum _ ((Option ((Slice Std.U8) ×
+                                Bool)) × _ × _) ←
+                                if b1
+                                then
+                                  do
+                                  let s6 ←
+                                    lift (Array.to_slice
+                                      (Array.make 4#usize [
+                                        116#u8, 114#u8, 117#u8, 101#u8
+                                        ]))
+                                  let (o13, c9) ← ingest.Exact.literal c8 s6
+                                  match o13 with
+                                  | some _ =>
+                                    _root_.Aeneas.Std.Result.ok (Sum.inl c9)
+                                  | none =>
+                                    _root_.Aeneas.Std.Result.ok (Sum.inr (none,
+                                      self, name_buf))
+                                else _root_.Aeneas.Std.Result.ok (Sum.inl c8)
+                              match s5 with
+                              | Sum.inl c9 =>
+                                let s6 ←
+                                  lift (Array.to_slice
+                                    (Array.make 8#usize [
+                                      44#u8, 34#u8, 116#u8, 121#u8, 112#u8,
+                                      101#u8, 34#u8, 58#u8
+                                      ]))
+                                let (o13, c10) ← ingest.Exact.literal c9 s6
+                                match o13 with
+                                | some _ =>
+                                  let (o14, c11) ← ingest.Exact.natural c10
+                                  match o14 with
+                                  | some val6 =>
+                                    let o15 ←
+                                      parse.IndexMap.next self.exprs val6
+                                    match o15 with
+                                    | some val7 =>
+                                      let s7 ←
+                                        lift (Array.to_slice
+                                          (Array.make 9#usize [
+                                            44#u8, 34#u8, 118#u8, 97#u8,
+                                            108#u8, 117#u8, 101#u8, 34#u8,
+                                            58#u8
+                                            ]))
+                                      let (o16, c12) ←
+                                        ingest.Exact.literal c11 s7
+                                      match o16 with
+                                      | some _ =>
+                                        let (o17, c13) ←
+                                          ingest.Exact.natural c12
+                                        match o17 with
+                                        | some val8 =>
+                                          let o18 ←
+                                            parse.IndexMap.next self.exprs val8
+                                          match o18 with
+                                          | some val9 =>
+                                            let s8 ←
+                                              lift (Array.to_slice
+                                                (Array.make 2#usize [
+                                                  125#u8, 125#u8
+                                                  ]))
+                                            let (o19, c14) ←
+                                              ingest.Exact.literal c13 s8
+                                            match o19 with
+                                            | some _ =>
+                                              let i := Slice.len rest
+                                              let (o20, c15) ←
+                                                ingest.Exact.end_of_line c14 i
+                                              match o20 with
+                                              | some val10 =>
+                                                let o21 ←
+                                                  parse.IndexMap.fresh
+                                                    self.exprs val1
+                                                match o21 with
+                                                | some _ =>
+                                                  let (e, t) ←
+                                                    term.Terms.import_node_with_hints
+                                                      self.t (expr_ast.Node.Let
+                                                      val7 val9 val4) use_hints
+                                                  if self.recording_deps
+                                                  then
+                                                    let b2 ←
+                                                      parse.StreamMemo.impl.deps_ok
+                                                        self.stream_memo val7
+                                                    if b2
+                                                    then
+                                                      let b3 ←
+                                                        parse.StreamMemo.impl.deps_ok
+                                                          self.stream_memo val9
+                                                      if b3
+                                                      then
+                                                        let b4 ←
+                                                          parse.StreamMemo.impl.deps_ok
+                                                            self.stream_memo
+                                                            val4
+                                                        if b4
+                                                        then
+                                                          let sm ←
+                                                            parse.StreamMemo.set_deps_ok
+                                                              self.stream_memo
+                                                              e
+                                                          let im ←
+                                                            parse.IndexMap.push_fresh
+                                                              self.exprs e
+                                                          let s9 ←
+                                                            ingest.Exact.remaining
+                                                              c15
+                                                          _root_.Aeneas.Std.Result.ok
+                                                            (some (s9, val10),
+                                                            {
+                                                              self
+                                                                with
+                                                                t,
+                                                                exprs := im,
+                                                                stream_memo :=
+                                                                  sm
+                                                            }, name_buf)
+                                                        else
+                                                          let im ←
+                                                            parse.IndexMap.push_fresh
+                                                              self.exprs e
+                                                          let s9 ←
+                                                            ingest.Exact.remaining
+                                                              c15
+                                                          _root_.Aeneas.Std.Result.ok
+                                                            (some (s9, val10),
+                                                            {
+                                                              self
+                                                                with
+                                                                t, exprs := im
+                                                            }, name_buf)
+                                                      else
+                                                        let im ←
+                                                          parse.IndexMap.push_fresh
+                                                            self.exprs e
+                                                        let s9 ←
+                                                          ingest.Exact.remaining
+                                                            c15
+                                                        _root_.Aeneas.Std.Result.ok
+                                                          (some (s9, val10),
+                                                          {
+                                                            self
+                                                              with
+                                                              t, exprs := im
+                                                          }, name_buf)
+                                                    else
+                                                      let im ←
+                                                        parse.IndexMap.push_fresh
+                                                          self.exprs e
+                                                      let s9 ←
+                                                        ingest.Exact.remaining
+                                                          c15
+                                                      _root_.Aeneas.Std.Result.ok
+                                                        (some (s9, val10),
+                                                        {
+                                                          self
+                                                            with
+                                                            t, exprs := im
+                                                        }, name_buf)
+                                                  else
+                                                    let im ←
+                                                      parse.IndexMap.push_fresh
+                                                        self.exprs e
+                                                    let s9 ←
+                                                      ingest.Exact.remaining
+                                                        c15
+                                                    _root_.Aeneas.Std.Result.ok
+                                                      (some (s9, val10),
+                                                      {
+                                                        self
+                                                          with
+                                                          t, exprs := im
+                                                      }, name_buf)
+                                                | none =>
+                                                  _root_.Aeneas.Std.Result.ok
+                                                    (none, self, name_buf)
+                                              | none =>
+                                                _root_.Aeneas.Std.Result.ok
+                                                  (none, self, name_buf)
+                                            | none =>
+                                              _root_.Aeneas.Std.Result.ok
+                                                (none, self, name_buf)
+                                          | none =>
+                                            _root_.Aeneas.Std.Result.ok (none,
+                                              self, name_buf)
+                                        | none =>
+                                          _root_.Aeneas.Std.Result.ok (none,
+                                            self, name_buf)
+                                      | none =>
+                                        _root_.Aeneas.Std.Result.ok (none,
+                                          self, name_buf)
+                                    | none =>
+                                      _root_.Aeneas.Std.Result.ok (none, self,
+                                        name_buf)
+                                  | none =>
+                                    _root_.Aeneas.Std.Result.ok (none, self,
+                                      name_buf)
+                                | none =>
+                                  _root_.Aeneas.Std.Result.ok (none, self,
+                                    name_buf)
+                              | Sum.inr t => _root_.Aeneas.Std.Result.ok t
+                            | none =>
+                              _root_.Aeneas.Std.Result.ok (none, self,
+                                name_buf)
+                          | none =>
+                            _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                        | none =>
+                          _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                      | none =>
+                        _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                    | none =>
+                      _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                  | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+              | 112#uscalar =>
+                let s1 ←
+                  lift (Array.to_slice
+                    (Array.make 15#usize [
+                      44#u8, 34#u8, 112#u8, 114#u8, 111#u8, 106#u8, 34#u8,
+                      58#u8, 123#u8, 34#u8, 105#u8, 100#u8, 120#u8, 34#u8,
+                      58#u8
+                      ]))
+                let (o5, c3) ← ingest.Exact.literal c2 s1
+                match o5 with
+                | some _ =>
+                  let (o6, c4) ← ingest.Exact.natural c3
+                  match o6 with
+                  | some val3 =>
+                    let r ←
+                      U32.Insts.CoreConvertTryFromU64TryFromIntError.try_from
+                        val3
+                    let o7 ← core.result.Result.ok r
+                    match o7 with
+                    | some val4 =>
+                      let s2 ←
+                        lift (Array.to_slice
+                          (Array.make 10#usize [
+                            44#u8, 34#u8, 115#u8, 116#u8, 114#u8, 117#u8,
+                            99#u8, 116#u8, 34#u8, 58#u8
+                            ]))
+                      let (o8, c5) ← ingest.Exact.literal c4 s2
+                      match o8 with
+                      | some _ =>
+                        let (o9, c6) ← ingest.Exact.natural c5
+                        match o9 with
+                        | some val5 =>
+                          let o10 ← parse.IndexMap.next self.exprs val5
+                          match o10 with
+                          | some val6 =>
+                            let s3 ←
+                              lift (Array.to_slice
+                                (Array.make 12#usize [
+                                  44#u8, 34#u8, 116#u8, 121#u8, 112#u8, 101#u8,
+                                  78#u8, 97#u8, 109#u8, 101#u8, 34#u8, 58#u8
+                                  ]))
+                            let (o11, c7) ← ingest.Exact.literal c6 s3
+                            match o11 with
+                            | some _ =>
+                              let (o12, c8) ← ingest.Exact.natural c7
+                              match o12 with
+                              | some val7 =>
+                                let o13 ← parse.IndexMap.next self.names val7
+                                match o13 with
+                                | some val8 =>
+                                  let s4 ←
+                                    lift (Array.to_slice
+                                      (Array.make 2#usize [ 125#u8, 125#u8 ]))
+                                  let (o14, c9) ← ingest.Exact.literal c8 s4
+                                  match o14 with
+                                  | some _ =>
+                                    let i := Slice.len rest
+                                    let (o15, c10) ←
+                                      ingest.Exact.end_of_line c9 i
+                                    match o15 with
+                                    | some val9 =>
+                                      let o16 ←
+                                        parse.IndexMap.fresh self.exprs val1
+                                      match o16 with
+                                      | some _ =>
+                                        let n ←
+                                          parse.views.Input.visible_constant
+                                            self val8
+                                        let (e, t) ←
+                                          term.Terms.import_node_with_hints
+                                            self.t (expr_ast.Node.Proj n val4
+                                            val6) use_hints
+                                        if self.recording_deps
+                                        then
+                                          let b1 ←
+                                            env.Environment.contains_decl
+                                              self.env n
+                                          if b1
+                                          then
+                                            let b2 ←
+                                              parse.StreamMemo.impl.deps_ok
+                                                self.stream_memo val6
+                                            if b2
+                                            then
+                                              let sm ←
+                                                parse.StreamMemo.set_deps_ok
+                                                  self.stream_memo e
+                                              let im ←
+                                                parse.IndexMap.push_fresh
+                                                  self.exprs e
+                                              let s5 ←
+                                                ingest.Exact.remaining c10
+                                              _root_.Aeneas.Std.Result.ok (some
+                                                (s5, val9),
+                                                {
+                                                  self
+                                                    with
+                                                    t,
+                                                    exprs := im,
+                                                    stream_memo := sm
+                                                }, name_buf)
+                                            else
+                                              let im ←
+                                                parse.IndexMap.push_fresh
+                                                  self.exprs e
+                                              let s5 ←
+                                                ingest.Exact.remaining c10
+                                              _root_.Aeneas.Std.Result.ok (some
+                                                (s5, val9),
+                                                { self with t, exprs := im },
+                                                name_buf)
+                                          else
+                                            let im ←
+                                              parse.IndexMap.push_fresh
+                                                self.exprs e
+                                            let s5 ← ingest.Exact.remaining c10
+                                            _root_.Aeneas.Std.Result.ok (some
+                                              (s5, val9),
+                                              { self with t, exprs := im },
+                                              name_buf)
+                                        else
+                                          let im ←
+                                            parse.IndexMap.push_fresh
+                                              self.exprs e
+                                          let s5 ← ingest.Exact.remaining c10
+                                          _root_.Aeneas.Std.Result.ok (some
+                                            (s5, val9),
+                                            { self with t, exprs := im },
+                                            name_buf)
+                                      | none =>
+                                        _root_.Aeneas.Std.Result.ok (none,
+                                          self, name_buf)
+                                    | none =>
+                                      _root_.Aeneas.Std.Result.ok (none, self,
+                                        name_buf)
+                                  | none =>
+                                    _root_.Aeneas.Std.Result.ok (none, self,
+                                      name_buf)
+                                | none =>
+                                  _root_.Aeneas.Std.Result.ok (none, self,
+                                    name_buf)
+                              | none =>
+                                _root_.Aeneas.Std.Result.ok (none, self,
+                                  name_buf)
+                            | none =>
+                              _root_.Aeneas.Std.Result.ok (none, self,
+                                name_buf)
+                          | none =>
+                            _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                        | none =>
+                          _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                      | none =>
+                        _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                    | none =>
+                      _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                  | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+              | 115#uscalar =>
+                let o5 ← ingest.Exact.peek c2 3#usize
+                let b1 ←
+                  core.option.Option.Insts.CoreCmpPartialEqOption.eq
+                    core.cmp.PartialEqU8 o5 (some 111#u8)
+                if b1
+                then
+                  let s1 ←
+                    lift (Array.to_slice
+                      (Array.make 8#usize [
+                        44#u8, 34#u8, 115#u8, 111#u8, 114#u8, 116#u8, 34#u8,
+                        58#u8
+                        ]))
+                  let (o6, c3) ← ingest.Exact.literal c2 s1
+                  match o6 with
+                  | some _ =>
+                    let (o7, c4) ← ingest.Exact.natural c3
+                    match o7 with
+                    | some val3 =>
+                      let o8 ← parse.IndexMap.next self.levels val3
+                      match o8 with
+                      | some val4 =>
+                        let s2 ←
+                          lift (Array.to_slice (Array.make 1#usize [ 125#u8 ]))
+                        let (o9, c5) ← ingest.Exact.literal c4 s2
+                        match o9 with
+                        | some _ =>
+                          let i := Slice.len rest
+                          let (o10, c6) ← ingest.Exact.end_of_line c5 i
+                          match o10 with
+                          | some val5 =>
+                            let o11 ← parse.IndexMap.fresh self.exprs val1
+                            match o11 with
+                            | some _ =>
+                              let (e, t) ←
+                                term.Terms.import_node_with_hints self.t
+                                  (expr_ast.Node.Sort val4) use_hints
+                              if self.recording_deps
+                              then
+                                let sm ←
+                                  parse.StreamMemo.set_deps_ok self.stream_memo
+                                    e
+                                let im ← parse.IndexMap.push_fresh self.exprs e
+                                let s3 ← ingest.Exact.remaining c6
+                                _root_.Aeneas.Std.Result.ok (some (s3, val5),
+                                  { self with t, exprs := im, stream_memo := sm
+                                  }, name_buf)
+                              else
+                                let im ← parse.IndexMap.push_fresh self.exprs e
+                                let s3 ← ingest.Exact.remaining c6
+                                _root_.Aeneas.Std.Result.ok (some (s3, val5),
+                                  { self with t, exprs := im }, name_buf)
+                            | none =>
+                              _root_.Aeneas.Std.Result.ok (none, self,
+                                name_buf)
+                          | none =>
+                            _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                        | none =>
+                          _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                      | none =>
+                        _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                    | none =>
+                      _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                  | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                else _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+              | _ => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+            | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+          | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+        | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+      else
+        let o2 ←
+          core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.U8)
+            rest 3#usize
+        let b1 ←
+          core.option.Option.Insts.CoreCmpPartialEqOption.eq
+            (core.cmp.PartialEqShared core.cmp.PartialEqU8) o2 (some 108#u8)
+        if b1
         then
-          let back :=
-            fun (c1 : parse.Input.read_inner.closure T0) =>
-              let (i5, _, _, _, _, _) := c1
-              (i5, i1, d, b, b1, s)
-          let back1 :=
-            fun (c1 : parse.Input.read_inner.closure T0) =>
-              let (_, i5, _, _, _, _) := c1
-              (i, i5, d, b, b1, s)
-          let back2 :=
-            fun (c1 : parse.Input.read_inner.closure T0) =>
-              let (_, _, d2, _, _, _) := c1
-              (i, i1, d2, b, b1, s)
-          let back3 :=
-            fun (c1 : parse.Input.read_inner.closure T0) =>
-              let (_, _, _, _, _, s3) := c1
-              (i, i1, d, b, b1, s3)
-          _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Ok (),
-            (1#u64, i3, d1, b, b1, s), back, back1, back2, back3))
+          let s ←
+            lift (Array.to_slice
+              (Array.make 6#usize [
+                123#u8, 34#u8, 105#u8, 108#u8, 34#u8, 58#u8
+                ]))
+          let (o3, c1) ← ingest.Exact.literal c s
+          match o3 with
+          | some _ =>
+            let (o4, c2) ← ingest.Exact.natural c1
+            match o4 with
+            | some val1 =>
+              let o5 ← ingest.Exact.peek c2 2#usize
+              match o5 with
+              | some val2 =>
+                match val2 with
+                | 115#uscalar =>
+                  let s1 ←
+                    lift (Array.to_slice
+                      (Array.make 8#usize [
+                        44#u8, 34#u8, 115#u8, 117#u8, 99#u8, 99#u8, 34#u8,
+                        58#u8
+                        ]))
+                  let (o6, c3) ← ingest.Exact.literal c2 s1
+                  match o6 with
+                  | some _ =>
+                    let (o7, c4) ← ingest.Exact.natural c3
+                    match o7 with
+                    | some val3 =>
+                      let o8 ← parse.IndexMap.next self.levels val3
+                      match o8 with
+                      | some val4 =>
+                        let s2 ←
+                          lift (Array.to_slice (Array.make 1#usize [ 125#u8 ]))
+                        let (o9, c5) ← ingest.Exact.literal c4 s2
+                        match o9 with
+                        | some _ =>
+                          let i := Slice.len rest
+                          let (o10, c6) ← ingest.Exact.end_of_line c5 i
+                          match o10 with
+                          | some val5 =>
+                            let o11 ← parse.IndexMap.fresh self.levels val1
+                            match o11 with
+                            | some _ =>
+                              let (l, t) ← term.Terms.succ self.t val4
+                              let im ← parse.IndexMap.push_fresh self.levels l
+                              let s3 ← ingest.Exact.remaining c6
+                              _root_.Aeneas.Std.Result.ok (some (s3, val5),
+                                { self with t, levels := im }, name_buf)
+                            | none =>
+                              _root_.Aeneas.Std.Result.ok (none, self,
+                                name_buf)
+                          | none =>
+                            _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                        | none =>
+                          _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                      | none =>
+                        _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                    | none =>
+                      _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                  | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                | 112#uscalar =>
+                  let s1 ←
+                    lift (Array.to_slice
+                      (Array.make 9#usize [
+                        44#u8, 34#u8, 112#u8, 97#u8, 114#u8, 97#u8, 109#u8,
+                        34#u8, 58#u8
+                        ]))
+                  let (o6, c3) ← ingest.Exact.literal c2 s1
+                  match o6 with
+                  | some _ =>
+                    let (o7, c4) ← ingest.Exact.natural c3
+                    match o7 with
+                    | some val3 =>
+                      let o8 ← parse.IndexMap.next self.names val3
+                      match o8 with
+                      | some val4 =>
+                        let s2 ←
+                          lift (Array.to_slice (Array.make 1#usize [ 125#u8 ]))
+                        let (o9, c5) ← ingest.Exact.literal c4 s2
+                        match o9 with
+                        | some _ =>
+                          let i := Slice.len rest
+                          let (o10, c6) ← ingest.Exact.end_of_line c5 i
+                          match o10 with
+                          | some val5 =>
+                            let o11 ← parse.IndexMap.fresh self.levels val1
+                            match o11 with
+                            | some _ =>
+                              let (l, t) ←
+                                term.Terms.level self.t (level_ast.Univ.Param
+                                  val4)
+                              let im ← parse.IndexMap.push_fresh self.levels l
+                              let s3 ← ingest.Exact.remaining c6
+                              _root_.Aeneas.Std.Result.ok (some (s3, val5),
+                                { self with t, levels := im }, name_buf)
+                            | none =>
+                              _root_.Aeneas.Std.Result.ok (none, self,
+                                name_buf)
+                          | none =>
+                            _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                        | none =>
+                          _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                      | none =>
+                        _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                    | none =>
+                      _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                  | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                | 109#uscalar =>
+                  let s1 ←
+                    lift (Array.to_slice
+                      (Array.make 8#usize [
+                        44#u8, 34#u8, 109#u8, 97#u8, 120#u8, 34#u8, 58#u8,
+                        91#u8
+                        ]))
+                  let (o6, c3) ← ingest.Exact.literal c2 s1
+                  match o6 with
+                  | some _ =>
+                    let (o7, c4) ← ingest.Exact.natural c3
+                    match o7 with
+                    | some val3 =>
+                      let o8 ← parse.IndexMap.next self.levels val3
+                      match o8 with
+                      | some val4 =>
+                        let s2 ←
+                          lift (Array.to_slice (Array.make 1#usize [ 44#u8 ]))
+                        let (o9, c5) ← ingest.Exact.literal c4 s2
+                        match o9 with
+                        | some _ =>
+                          let (o10, c6) ← ingest.Exact.natural c5
+                          match o10 with
+                          | some val5 =>
+                            let o11 ← parse.IndexMap.next self.levels val5
+                            match o11 with
+                            | some val6 =>
+                              let s3 ←
+                                lift (Array.to_slice
+                                  (Array.make 2#usize [ 93#u8, 125#u8 ]))
+                              let (o12, c7) ← ingest.Exact.literal c6 s3
+                              match o12 with
+                              | some _ =>
+                                let i := Slice.len rest
+                                let (o13, c8) ← ingest.Exact.end_of_line c7 i
+                                match o13 with
+                                | some val7 =>
+                                  let o14 ←
+                                    parse.IndexMap.fresh self.levels val1
+                                  match o14 with
+                                  | some _ =>
+                                    let (l, t) ←
+                                      term.Terms.level self.t
+                                        (level_ast.Univ.Max val4 val6)
+                                    let im ←
+                                      parse.IndexMap.push_fresh self.levels l
+                                    let s4 ← ingest.Exact.remaining c8
+                                    _root_.Aeneas.Std.Result.ok (some (s4,
+                                      val7), { self with t, levels := im },
+                                      name_buf)
+                                  | none =>
+                                    _root_.Aeneas.Std.Result.ok (none, self,
+                                      name_buf)
+                                | none =>
+                                  _root_.Aeneas.Std.Result.ok (none, self,
+                                    name_buf)
+                              | none =>
+                                _root_.Aeneas.Std.Result.ok (none, self,
+                                  name_buf)
+                            | none =>
+                              _root_.Aeneas.Std.Result.ok (none, self,
+                                name_buf)
+                          | none =>
+                            _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                        | none =>
+                          _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                      | none =>
+                        _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                    | none =>
+                      _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                  | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                | 105#uscalar =>
+                  let s1 ←
+                    lift (Array.to_slice
+                      (Array.make 9#usize [
+                        44#u8, 34#u8, 105#u8, 109#u8, 97#u8, 120#u8, 34#u8,
+                        58#u8, 91#u8
+                        ]))
+                  let (o6, c3) ← ingest.Exact.literal c2 s1
+                  match o6 with
+                  | some _ =>
+                    let (o7, c4) ← ingest.Exact.natural c3
+                    match o7 with
+                    | some val3 =>
+                      let o8 ← parse.IndexMap.next self.levels val3
+                      match o8 with
+                      | some val4 =>
+                        let s2 ←
+                          lift (Array.to_slice (Array.make 1#usize [ 44#u8 ]))
+                        let (o9, c5) ← ingest.Exact.literal c4 s2
+                        match o9 with
+                        | some _ =>
+                          let (o10, c6) ← ingest.Exact.natural c5
+                          match o10 with
+                          | some val5 =>
+                            let o11 ← parse.IndexMap.next self.levels val5
+                            match o11 with
+                            | some val6 =>
+                              let s3 ←
+                                lift (Array.to_slice
+                                  (Array.make 2#usize [ 93#u8, 125#u8 ]))
+                              let (o12, c7) ← ingest.Exact.literal c6 s3
+                              match o12 with
+                              | some _ =>
+                                let i := Slice.len rest
+                                let (o13, c8) ← ingest.Exact.end_of_line c7 i
+                                match o13 with
+                                | some val7 =>
+                                  let o14 ←
+                                    parse.IndexMap.fresh self.levels val1
+                                  match o14 with
+                                  | some _ =>
+                                    let (l, t) ←
+                                      term.Terms.level self.t
+                                        (level_ast.Univ.IMax val4 val6)
+                                    let im ←
+                                      parse.IndexMap.push_fresh self.levels l
+                                    let s4 ← ingest.Exact.remaining c8
+                                    _root_.Aeneas.Std.Result.ok (some (s4,
+                                      val7), { self with t, levels := im },
+                                      name_buf)
+                                  | none =>
+                                    _root_.Aeneas.Std.Result.ok (none, self,
+                                      name_buf)
+                                | none =>
+                                  _root_.Aeneas.Std.Result.ok (none, self,
+                                    name_buf)
+                              | none =>
+                                _root_.Aeneas.Std.Result.ok (none, self,
+                                  name_buf)
+                            | none =>
+                              _root_.Aeneas.Std.Result.ok (none, self,
+                                name_buf)
+                          | none =>
+                            _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                        | none =>
+                          _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                      | none =>
+                        _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                    | none =>
+                      _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                  | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                | _ => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+              | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+            | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+          | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
         else
-          let i5 ← lift (Std.Usize.wrapping_add len 1#usize)
-          let rest ←
-            core.slice.index.Slice.index
-              (core.slice.index.SliceIndexRangeFromUsizeSlice Std.U8)
-              tupled_args { start := i5 }
-          _root_.Aeneas.Std.Result.ok (Sum.inl (1#u64, i3, d1, b, b1, rest))
-      | core.result.Result.Err _ =>
-        let back :=
-          fun (c1 : parse.Input.read_inner.closure T0) =>
-            let (i4, _, _, _, _, _) := c1
-            (i4, i1, d, b, b1, s)
-        let back1 :=
-          fun (c1 : parse.Input.read_inner.closure T0) =>
-            let (_, i4, _, _, _, _) := c1
-            (i, i4, d, b, b1, s)
-        let back2 :=
-          fun (c1 : parse.Input.read_inner.closure T0) =>
-            let (_, _, d2, _, _, _) := c1
-            (i, i1, d2, b, b1, s)
-        let back3 :=
-          fun (c1 : parse.Input.read_inner.closure T0) =>
-            let (_, _, _, _, _, s3) := c1
-            (i, i1, d, b, b1, s3)
-        _root_.Aeneas.Std.Result.ok (Sum.inr (r1, (1#u64, i3, d1, b, b1, s),
-          back, back1, back2, back3))
-    else _root_.Aeneas.Std.Result.ok (Sum.inl (i, i1, d, b, b1, tupled_args))
-  match s1 with
-  | Sum.inl t =>
-    let (i2, i3, d1, b2, b3, rest) := t
-    let s2 : _root_.Sum (Std.U64 × parse.Input × json.Document × String ×
-      (Slice Std.U8)) ((core.result.Result Unit (error_ast.Error
-      error.Diagnostic)) × Std.U64 × parse.Input × json.Document × String) ←
-      parse.Input.read_inner.closure.Insts.CoreOpsFunctionFnMutTupleShared6SliceU8ResultTupleErrorDiagnostic.call_mut_loop
-        allocioreadReadInst i2 i3 d1 b2 b3 s rest rest
-    match s2 with
-    | Sum.inl t1 =>
-      let (i4, i5, d2, s3, _) := t1
-      let back :=
-        fun (c1 : parse.Input.read_inner.closure T0) =>
-          let (i6, _, _, _, _, _) := c1
-          (i6, i1, d, b, b1, s)
-      let back1 :=
-        fun (c1 : parse.Input.read_inner.closure T0) =>
-          let (_, i6, _, _, _, _) := c1
-          (i, i6, d, b, b1, s)
-      let back2 :=
-        fun (c1 : parse.Input.read_inner.closure T0) =>
-          let (_, _, d3, _, _, _) := c1
-          (i, i1, d3, b, b1, s)
-      let back3 :=
-        fun (c1 : parse.Input.read_inner.closure T0) =>
-          let (_, _, _, _, _, s4) := c1
-          (i, i1, d, b, b1, s4)
-      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), (i4, i5, d2, b2,
-        b3, s3), back, back1, back2, back3)
-    | Sum.inr t1 =>
-      let (r, i4, i5, d2, s3) := t1
-      let back :=
-        fun (c1 : parse.Input.read_inner.closure T0) =>
-          let (i6, _, _, _, _, _) := c1
-          (i6, i1, d, b, b1, s)
-      let back1 :=
-        fun (c1 : parse.Input.read_inner.closure T0) =>
-          let (_, i6, _, _, _, _) := c1
-          (i, i6, d, b, b1, s)
-      let back2 :=
-        fun (c1 : parse.Input.read_inner.closure T0) =>
-          let (_, _, d3, _, _, _) := c1
-          (i, i1, d3, b, b1, s)
-      let back3 :=
-        fun (c1 : parse.Input.read_inner.closure T0) =>
-          let (_, _, _, _, _, s4) := c1
-          (i, i1, d, b, b1, s4)
-      _root_.Aeneas.Std.Result.ok (r, (i4, i5, d2, b2, b3, s3), back, back1,
-        back2, back3)
-  | Sum.inr t => _root_.Aeneas.Std.Result.ok t
+          let o3 ←
+            core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice Std.U8)
+              rest 3#usize
+          let b2 ←
+            core.option.Option.Insts.CoreCmpPartialEqOption.eq
+              (core.cmp.PartialEqShared core.cmp.PartialEqU8) o3 (some 110#u8)
+          if b2
+          then
+            let s ←
+              lift (Array.to_slice
+                (Array.make 6#usize [
+                  123#u8, 34#u8, 105#u8, 110#u8, 34#u8, 58#u8
+                  ]))
+            let (o4, c1) ← ingest.Exact.literal c s
+            match o4 with
+            | some _ =>
+              let (o5, c2) ← ingest.Exact.natural c1
+              match o5 with
+              | some val1 =>
+                let s1 ←
+                  lift (Array.to_slice
+                    (Array.make 14#usize [
+                      44#u8, 34#u8, 115#u8, 116#u8, 114#u8, 34#u8, 58#u8,
+                      123#u8, 34#u8, 112#u8, 114#u8, 101#u8, 34#u8, 58#u8
+                      ]))
+                let (o6, c3) ← ingest.Exact.literal c2 s1
+                let b3 := core.option.Option.is_some o6
+                if b3
+                then
+                  let (o7, c4) ← ingest.Exact.natural c3
+                  match o7 with
+                  | some val2 =>
+                    let o8 ← parse.IndexMap.next self.names val2
+                    match o8 with
+                    | some val3 =>
+                      let s2 ←
+                        lift (Array.to_slice
+                          (Array.make 7#usize [
+                            44#u8, 34#u8, 115#u8, 116#u8, 114#u8, 34#u8, 58#u8
+                            ]))
+                      let (o9, c5) ← ingest.Exact.literal c4 s2
+                      match o9 with
+                      | some _ =>
+                        let (o10, c6) ← ingest.Exact.plain_string c5
+                        match o10 with
+                        | some val4 =>
+                          let s3 ←
+                            lift (Array.to_slice
+                              (Array.make 2#usize [ 125#u8, 125#u8 ]))
+                          let (o11, c7) ← ingest.Exact.literal c6 s3
+                          match o11 with
+                          | some _ =>
+                            let i := Slice.len rest
+                            let (o12, c8) ← ingest.Exact.end_of_line c7 i
+                            match o12 with
+                            | some val5 =>
+                              let o13 ← parse.IndexMap.fresh self.names val1
+                              match o13 with
+                              | some _ =>
+                                let self1 ←
+                                  parse.views.Input.read_name_part self val4
+                                let (n, e, name_buf1) ←
+                                  env.Environment.str_name_in self1.env val3
+                                    val4 name_buf use_hints
+                                let im ←
+                                  parse.IndexMap.push_fresh self1.names n
+                                let s4 ← ingest.Exact.remaining c8
+                                _root_.Aeneas.Std.Result.ok (some (s4, val5),
+                                  { self1 with env := e, names := im },
+                                  name_buf1)
+                              | none =>
+                                _root_.Aeneas.Std.Result.ok (none, self,
+                                  name_buf)
+                            | none =>
+                              _root_.Aeneas.Std.Result.ok (none, self,
+                                name_buf)
+                          | none =>
+                            _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                        | none =>
+                          _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                      | none =>
+                        _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                    | none =>
+                      _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                  | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                else
+                  let s2 ←
+                    lift (Array.to_slice
+                      (Array.make 12#usize [
+                        44#u8, 34#u8, 110#u8, 117#u8, 109#u8, 34#u8, 58#u8,
+                        123#u8, 34#u8, 105#u8, 34#u8, 58#u8
+                        ]))
+                  let (o7, c4) ← ingest.Exact.literal c3 s2
+                  match o7 with
+                  | some _ =>
+                    let (o8, c5) ← ingest.Exact.natural c4
+                    match o8 with
+                    | some val2 =>
+                      let s3 ←
+                        lift (Array.to_slice
+                          (Array.make 7#usize [
+                            44#u8, 34#u8, 112#u8, 114#u8, 101#u8, 34#u8, 58#u8
+                            ]))
+                      let (o9, c6) ← ingest.Exact.literal c5 s3
+                      match o9 with
+                      | some _ =>
+                        let (o10, c7) ← ingest.Exact.natural c6
+                        match o10 with
+                        | some val3 =>
+                          let o11 ← parse.IndexMap.next self.names val3
+                          match o11 with
+                          | some val4 =>
+                            let s4 ←
+                              lift (Array.to_slice
+                                (Array.make 2#usize [ 125#u8, 125#u8 ]))
+                            let (o12, c8) ← ingest.Exact.literal c7 s4
+                            match o12 with
+                            | some _ =>
+                              let i := Slice.len rest
+                              let (o13, c9) ← ingest.Exact.end_of_line c8 i
+                              match o13 with
+                              | some val5 =>
+                                let o14 ← parse.IndexMap.fresh self.names val1
+                                match o14 with
+                                | some _ =>
+                                  let bu ←
+                                    num_bigint.biguint.BigUint.Insts.CoreConvertFromU64.from
+                                      val2
+                                  let (n, e, name_buf1) ←
+                                    env.Environment.num_name_in self.env val4
+                                      bu name_buf use_hints
+                                  let im ←
+                                    parse.IndexMap.push_fresh self.names n
+                                  let s5 ← ingest.Exact.remaining c9
+                                  _root_.Aeneas.Std.Result.ok (some (s5, val5),
+                                    { self with env := e, names := im },
+                                    name_buf1)
+                                | none =>
+                                  _root_.Aeneas.Std.Result.ok (none, self,
+                                    name_buf)
+                              | none =>
+                                _root_.Aeneas.Std.Result.ok (none, self,
+                                  name_buf)
+                            | none =>
+                              _root_.Aeneas.Std.Result.ok (none, self,
+                                name_buf)
+                          | none =>
+                            _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                        | none =>
+                          _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                      | none =>
+                        _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                    | none =>
+                      _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                  | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+              | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+            | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+          else _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+    | 98#uscalar =>
+      let s ←
+        lift (Array.to_slice
+          (Array.make 8#usize [
+            123#u8, 34#u8, 98#u8, 118#u8, 97#u8, 114#u8, 34#u8, 58#u8
+            ]))
+      let (o1, c1) ← ingest.Exact.literal c s
+      match o1 with
+      | some _ =>
+        let (o2, c2) ← ingest.Exact.natural c1
+        match o2 with
+        | some val1 =>
+          let r ← U32.Insts.CoreConvertTryFromU64TryFromIntError.try_from val1
+          let o3 ← core.result.Result.ok r
+          match o3 with
+          | some val2 =>
+            let s1 ←
+              lift (Array.to_slice
+                (Array.make 6#usize [
+                  44#u8, 34#u8, 105#u8, 101#u8, 34#u8, 58#u8
+                  ]))
+            let (o4, c3) ← ingest.Exact.literal c2 s1
+            match o4 with
+            | some _ =>
+              let (o5, c4) ← ingest.Exact.natural c3
+              match o5 with
+              | some val3 =>
+                let s2 ← lift (Array.to_slice (Array.make 1#usize [ 125#u8 ]))
+                let (o6, c5) ← ingest.Exact.literal c4 s2
+                match o6 with
+                | some _ =>
+                  let i := Slice.len rest
+                  let (o7, c6) ← ingest.Exact.end_of_line c5 i
+                  match o7 with
+                  | some val4 =>
+                    let o8 ← parse.IndexMap.fresh self.exprs val3
+                    match o8 with
+                    | some _ =>
+                      let (e, t) ←
+                        term.Terms.import_node_with_hints self.t
+                          (expr_ast.Node.Bound val2) use_hints
+                      if self.recording_deps
+                      then
+                        let sm ←
+                          parse.StreamMemo.set_deps_ok self.stream_memo e
+                        let im ← parse.IndexMap.push_fresh self.exprs e
+                        let s3 ← ingest.Exact.remaining c6
+                        _root_.Aeneas.Std.Result.ok (some (s3, val4),
+                          { self with t, exprs := im, stream_memo := sm },
+                          name_buf)
+                      else
+                        let im ← parse.IndexMap.push_fresh self.exprs e
+                        let s3 ← ingest.Exact.remaining c6
+                        _root_.Aeneas.Std.Result.ok (some (s3, val4),
+                          { self with t, exprs := im }, name_buf)
+                    | none =>
+                      _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                  | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+              | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+            | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+          | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+        | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+      | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+    | 99#uscalar =>
+      let s ←
+        lift (Array.to_slice
+          (Array.make 17#usize [
+            123#u8, 34#u8, 99#u8, 111#u8, 110#u8, 115#u8, 116#u8, 34#u8, 58#u8,
+            123#u8, 34#u8, 110#u8, 97#u8, 109#u8, 101#u8, 34#u8, 58#u8
+            ]))
+      let (o1, c1) ← ingest.Exact.literal c s
+      match o1 with
+      | some _ =>
+        let (o2, c2) ← ingest.Exact.natural c1
+        match o2 with
+        | some val1 =>
+          let o3 ← parse.IndexMap.next self.names val1
+          match o3 with
+          | some val2 =>
+            let s1 ←
+              lift (Array.to_slice
+                (Array.make 7#usize [
+                  44#u8, 34#u8, 117#u8, 115#u8, 34#u8, 58#u8, 91#u8
+                  ]))
+            let (o4, c3) ← ingest.Exact.literal c2 s1
+            match o4 with
+            | some _ =>
+              let stack := Array.repeat 8#usize 0#u32
+              let s2 ← lift (Array.to_slice (Array.make 1#usize [ 93#u8 ]))
+              let (o5, c4) ← ingest.Exact.literal c3 s2
+              let b := core.option.Option.is_none o5
+              let s3 : _root_.Sum (ingest.Exact × (Array Std.U32 8#usize) ×
+                Std.Usize × (Option (alloc.vec.Vec Std.U32))) _ ←
+                if b
+                then
+                  do
+                  let s4 : _root_.Sum ((Option ((Slice Std.U8) × Bool)) ×
+                    parse.Input) (ingest.Exact × (Array Std.U32 8#usize) ×
+                    Std.Usize × (Option (alloc.vec.Vec Std.U32))) ←
+                    parse.Input.fast_line_other_loop self use_hints name_buf c4
+                      val val2 stack 0#usize none
+                      (Array.make 17#usize [
+                        123#u8, 34#u8, 99#u8, 111#u8, 110#u8, 115#u8, 116#u8,
+                        34#u8, 58#u8, 123#u8, 34#u8, 110#u8, 97#u8, 109#u8,
+                        101#u8, 34#u8, 58#u8
+                        ])
+                      (Array.make 7#usize [
+                        44#u8, 34#u8, 117#u8, 115#u8, 34#u8, 58#u8, 91#u8
+                        ]) (Array.make 1#usize [ 93#u8 ]) c.rest c1.rest
+                      c2.rest c3.rest
+                  match s4 with
+                  | Sum.inl p =>
+                    let (o6, i) := p
+                    _root_.Aeneas.Std.Result.ok (Sum.inr (o6, i, name_buf))
+                  | Sum.inr t => _root_.Aeneas.Std.Result.ok (Sum.inl t)
+                else
+                  _root_.Aeneas.Std.Result.ok (Sum.inl (c4, stack, 0#usize,
+                    none))
+              match s3 with
+              | Sum.inl t =>
+                let (c5, stack1, count, heap) := t
+                let s4 ←
+                  lift (Array.to_slice
+                    (Array.make 7#usize [
+                      125#u8, 44#u8, 34#u8, 105#u8, 101#u8, 34#u8, 58#u8
+                      ]))
+                let (o6, c6) ← ingest.Exact.literal c5 s4
+                match o6 with
+                | some _ =>
+                  let (o7, c7) ← ingest.Exact.natural c6
+                  match o7 with
+                  | some val3 =>
+                    let s5 ←
+                      lift (Array.to_slice (Array.make 1#usize [ 125#u8 ]))
+                    let (o8, c8) ← ingest.Exact.literal c7 s5
+                    match o8 with
+                    | some _ =>
+                      let i := Slice.len rest
+                      let (o9, c9) ← ingest.Exact.end_of_line c8 i
+                      match o9 with
+                      | some val4 =>
+                        let o10 ← parse.IndexMap.fresh self.exprs val3
+                        match o10 with
+                        | some _ =>
+                          let n ← parse.views.Input.visible_constant self val2
+                          let (t1, e) ←
+                            match heap with
+                            | none =>
+                              do
+                              let s6 ←
+                                core.array.Array.index
+                                  (core.ops.index.IndexSlice
+                                  (core.slice.index.SliceIndexRangeToUsizeSlice
+                                  Std.U32)) stack1 { «end» := count }
+                              let (e1, t2) ←
+                                term.Terms.import_const_with_hints self.t n s6
+                                  use_hints
+                              _root_.Aeneas.Std.Result.ok (t2, e1)
+                            | some v =>
+                              do
+                              let s6 := alloc.vec.Vec.deref v
+                              let (e1, t2) ←
+                                term.Terms.import_const_with_hints self.t n s6
+                                  use_hints
+                              _root_.Aeneas.Std.Result.ok (t2, e1)
+                          if self.recording_deps
+                          then
+                            let b1 ← env.Environment.contains_decl self.env n
+                            if b1
+                            then
+                              let sm ←
+                                parse.StreamMemo.set_deps_ok self.stream_memo e
+                              let im ← parse.IndexMap.push_fresh self.exprs e
+                              let s6 ← ingest.Exact.remaining c9
+                              _root_.Aeneas.Std.Result.ok (some (s6, val4),
+                                {
+                                  self
+                                    with
+                                    t := t1, exprs := im, stream_memo := sm
+                                }, name_buf)
+                            else
+                              let im ← parse.IndexMap.push_fresh self.exprs e
+                              let s6 ← ingest.Exact.remaining c9
+                              _root_.Aeneas.Std.Result.ok (some (s6, val4),
+                                { self with t := t1, exprs := im }, name_buf)
+                          else
+                            let im ← parse.IndexMap.push_fresh self.exprs e
+                            let s6 ← ingest.Exact.remaining c9
+                            _root_.Aeneas.Std.Result.ok (some (s6, val4),
+                              { self with t := t1, exprs := im }, name_buf)
+                        | none =>
+                          _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                      | none =>
+                        _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                    | none =>
+                      _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                  | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+                | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+              | Sum.inr t => _root_.Aeneas.Std.Result.ok t
+            | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+          | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+        | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+      | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+    | _ => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
+  | none => _root_.Aeneas.Std.Result.ok (none, self, name_buf)
 
 /-- [leap_kernel::scope_backend::{leap_kernel::scope_backend::Storage}::import_compound_slow]:
     Source: 'src/scope_backend.rs', lines 1755:4-1820:5 -/
@@ -124023,7 +123339,7 @@ def term.Terms.import_app
   _root_.Aeneas.Std.Result.ok (i, { self with scope := s })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::binder_fields]:
-    Source: 'src/parse.rs', lines 1421:4-1430:5 -/
+    Source: 'src/parse.rs', lines 1470:4-1479:5 -/
 def parse.Input.binder_fields
   (self : parse.Input) (c : ingest.Exact) :
   Result ((Option (Std.U32 × Std.U32)) × ingest.Exact)
@@ -124088,25 +123404,27 @@ def parse.Input.binder_fields
   | none => _root_.Aeneas.Std.Result.ok (none, c1)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::fast_compound]:
-    Source: 'src/parse.rs', lines 1132:4-1206:5 -/
+    Source: 'src/parse.rs', lines 1182:4-1257:5 -/
 def parse.Input.fast_compound
   (self : parse.Input) (c : ingest.Exact) (next_ie : parse.DecimalCounter)
   (recording_deps : Bool) :
   Result (parse.FastStep × parse.Input × ingest.Exact)
   := do
+  let s ← ingest.Exact.remaining c
+  let start_len := Slice.len s
   let o ← ingest.Exact.peek c 2#usize
   match o with
   | none => _root_.Aeneas.Std.Result.ok (parse.FastStep.TryOther, self, c)
   | some i =>
     match i with
     | 97#uscalar =>
-      let s ←
+      let s1 ←
         lift (Array.to_slice
           (Array.make 14#usize [
             123#u8, 34#u8, 97#u8, 112#u8, 112#u8, 34#u8, 58#u8, 123#u8, 34#u8,
             97#u8, 114#u8, 103#u8, 34#u8, 58#u8
             ]))
-      let (o1, c1) ← ingest.Exact.literal c s
+      let (o1, c1) ← ingest.Exact.literal c s1
       let b := core.option.Option.is_none o1
       if b
       then _root_.Aeneas.Std.Result.ok (parse.FastStep.Reject, self, c1)
@@ -124115,12 +123433,12 @@ def parse.Input.fast_compound
         match o2 with
         | none => _root_.Aeneas.Std.Result.ok (parse.FastStep.Reject, self, c2)
         | some raw_a =>
-          let s1 ←
+          let s2 ←
             lift (Array.to_slice
               (Array.make 6#usize [
                 44#u8, 34#u8, 102#u8, 110#u8, 34#u8, 58#u8
                 ]))
-          let (o3, c3) ← ingest.Exact.literal c2 s1
+          let (o3, c3) ← ingest.Exact.literal c2 s2
           let b1 := core.option.Option.is_none o3
           if b1
           then _root_.Aeneas.Std.Result.ok (parse.FastStep.Reject, self, c3)
@@ -124130,12 +123448,12 @@ def parse.Input.fast_compound
             | none =>
               _root_.Aeneas.Std.Result.ok (parse.FastStep.Reject, self, c4)
             | some raw_f =>
-              let s2 ←
+              let s3 ←
                 lift (Array.to_slice
                   (Array.make 7#usize [
                     125#u8, 44#u8, 34#u8, 105#u8, 101#u8, 34#u8, 58#u8
                     ]))
-              let (o5, c5) ← ingest.Exact.literal c4 s2
+              let (o5, c5) ← ingest.Exact.literal c4 s3
               let b2 := core.option.Option.is_none o5
               if b2
               then
@@ -124174,14 +123492,14 @@ def parse.Input.fast_compound
                         _root_.Aeneas.Std.Result.ok (parse.FastStep.Committed
                           more, { self with t, exprs := im }, c6)
     | 102#uscalar =>
-      let s ←
+      let s1 ←
         lift (Array.to_slice
           (Array.make 25#usize [
             123#u8, 34#u8, 102#u8, 111#u8, 114#u8, 97#u8, 108#u8, 108#u8,
             69#u8, 34#u8, 58#u8, 123#u8, 34#u8, 98#u8, 105#u8, 110#u8, 100#u8,
             101#u8, 114#u8, 73#u8, 110#u8, 102#u8, 111#u8, 34#u8, 58#u8
             ]))
-      let (o1, c1) ← ingest.Exact.literal c s
+      let (o1, c1) ← ingest.Exact.literal c s1
       let b := core.option.Option.is_none o1
       if b
       then _root_.Aeneas.Std.Result.ok (parse.FastStep.Reject, self, c1)
@@ -124197,12 +123515,12 @@ def parse.Input.fast_compound
             _root_.Aeneas.Std.Result.ok (parse.FastStep.Reject, self, c3)
           | some p =>
             let (d, b2) := p
-            let s1 ←
+            let s2 ←
               lift (Array.to_slice
                 (Array.make 6#usize [
                   44#u8, 34#u8, 105#u8, 101#u8, 34#u8, 58#u8
                   ]))
-            let (o4, c4) ← ingest.Exact.literal c3 s1
+            let (o4, c4) ← ingest.Exact.literal c3 s2
             let b3 := core.option.Option.is_none o4
             if b3
             then _root_.Aeneas.Std.Result.ok (parse.FastStep.Reject, self, c4)
@@ -124232,12 +123550,12 @@ def parse.Input.fast_compound
           o1 (some 101#u8)
       if b
       then
-        let s ←
+        let s1 ←
           lift (Array.to_slice
             (Array.make 6#usize [
               123#u8, 34#u8, 105#u8, 101#u8, 34#u8, 58#u8
               ]))
-        let (o2, c1) ← ingest.Exact.literal c s
+        let (o2, c1) ← ingest.Exact.literal c s1
         let b1 := core.option.Option.is_none o2
         if b1
         then _root_.Aeneas.Std.Result.ok (parse.FastStep.TryOther, self, c1)
@@ -124265,14 +123583,14 @@ def parse.Input.fast_compound
               then
                 _root_.Aeneas.Std.Result.ok (parse.FastStep.TryOther, self, c2)
               else
-                let s1 ←
+                let s2 ←
                   lift (Array.to_slice
                     (Array.make 21#usize [
                       44#u8, 34#u8, 108#u8, 97#u8, 109#u8, 34#u8, 58#u8,
                       123#u8, 34#u8, 98#u8, 105#u8, 110#u8, 100#u8, 101#u8,
                       114#u8, 73#u8, 110#u8, 102#u8, 111#u8, 34#u8, 58#u8
                       ]))
-                let (o6, c3) ← ingest.Exact.literal c2 s1
+                let (o6, c3) ← ingest.Exact.literal c2 s2
                 let b5 := core.option.Option.is_none o6
                 if b5
                 then
@@ -124292,16 +123610,16 @@ def parse.Input.fast_compound
                         c5)
                     | some p =>
                       let (d, b7) := p
-                      let s2 ←
+                      let s3 ←
                         lift (Array.to_slice (Array.make 1#usize [ 125#u8 ]))
-                      let (o9, c6) ← ingest.Exact.literal c5 s2
+                      let (o9, c6) ← ingest.Exact.literal c5 s3
                       let b8 := core.option.Option.is_none o9
                       if b8
                       then
                         _root_.Aeneas.Std.Result.ok (parse.FastStep.Reject,
                           self, c6)
                       else
-                        let (o10, c7) ← ingest.Exact.end_of_line c6
+                        let (o10, c7) ← ingest.Exact.end_of_line c6 start_len
                         match o10 with
                         | none =>
                           _root_.Aeneas.Std.Result.ok (parse.FastStep.Reject,
@@ -124326,8 +123644,2134 @@ def parse.Input.fast_compound
       else _root_.Aeneas.Std.Result.ok (parse.FastStep.TryOther, self, c)
     | _ => _root_.Aeneas.Std.Result.ok (parse.FastStep.TryOther, self, c)
 
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::fast_record]:
+    Source: 'src/parse.rs', lines 1151:4-1177:5 -/
+def parse.Input.fast_record
+  (self : parse.Input) (bytes : Slice Std.U8) (next_ie : parse.DecimalCounter)
+  (exprs_dense : Bool) (recording_deps : Bool) (use_hints : Bool)
+  (name_buf : String) :
+  Result ((Option ((Slice Std.U8) × Bool)) × parse.Input × parse.DecimalCounter
+    × String)
+  := do
+  let s : _root_.Sum _ ((Option ((Slice Std.U8) × Bool)) × _ × _ × _) ←
+    if exprs_dense
+    then
+      do
+      let cursor ← ingest.Exact.new bytes
+      let (fs, self1, cursor1) ←
+        parse.Input.fast_compound self cursor next_ie recording_deps
+      match fs with
+      | parse.FastStep.Committed more =>
+        let next_ie1 ← parse.DecimalCounter.bump next_ie
+        let s1 ← ingest.Exact.remaining cursor1
+        _root_.Aeneas.Std.Result.ok (Sum.inr (some (s1, more), self1, next_ie1,
+          name_buf))
+      | parse.FastStep.TryOther => _root_.Aeneas.Std.Result.ok (Sum.inl self1)
+      | parse.FastStep.Reject =>
+        _root_.Aeneas.Std.Result.ok (Sum.inr (none, self1, next_ie, name_buf))
+    else _root_.Aeneas.Std.Result.ok (Sum.inl self)
+  match s with
+  | Sum.inl self1 =>
+    let prev_len ← parse.IndexMap.len self1.exprs
+    let (o, self2, name_buf1) ←
+      parse.Input.fast_line_other self1 bytes use_hints name_buf
+    match o with
+    | some _ =>
+      let i ← parse.IndexMap.len self2.exprs
+      if i != prev_len
+      then
+        let next_ie1 ← parse.DecimalCounter.bump next_ie
+        _root_.Aeneas.Std.Result.ok (o, self2, next_ie1, name_buf1)
+      else _root_.Aeneas.Std.Result.ok (o, self2, next_ie, name_buf1)
+    | none => _root_.Aeneas.Std.Result.ok (none, self2, next_ie, name_buf1)
+  | Sum.inr t => _root_.Aeneas.Std.Result.ok t
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::fast_lines_block]: loop 0:
+    Source: 'src/parse.rs', lines 1135:16-1139:14 -/
+@[rust_loop]
+def parse.Input.fast_lines_block_loop
+  (self : parse.Input) (line_no : Std.U64) (use_hints : Bool)
+  (name_buf : String) (lines : Std.U64) (exprs_dense : Bool)
+  (recording_deps : Bool) (next_ie : parse.DecimalCounter)
+  (bytes : Slice Std.U8) :
+  Result (parse.Input × String × Std.U64 × (Slice Std.U8) × Bool)
+  := do
+  let (o, self1, next_ie1, name_buf1) ←
+    parse.Input.fast_record self bytes next_ie exprs_dense recording_deps
+      use_hints name_buf
+  let s ←
+    match o with
+    | none =>
+      _root_.Aeneas.Std.Result.ok (Sum.inl (self1, name_buf1, lines, bytes,
+        false))
+    | some p =>
+      do
+      let (next, more) := p
+      let lines1 ← lift (core.num.U64.wrapping_add lines 1#u64)
+      if more
+      then
+        _root_.Aeneas.Std.Result.ok (Sum.inr (self1, line_no, use_hints,
+          name_buf1, lines1, exprs_dense, recording_deps, next_ie1, next))
+      else
+        _root_.Aeneas.Std.Result.ok (Sum.inl (self1, name_buf1, lines1, next,
+          true))
+  match s with
+  | Sum.inl t => _root_.Aeneas.Std.Result.ok t
+  | Sum.inr t =>
+    let (i, i1, b, s1, i2, b1, b2, dc, s2) := t
+    parse.Input.fast_lines_block_loop i i1 b s1 i2 b1 b2 dc s2
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::fast_lines_block]:
+    Source: 'src/parse.rs', lines 1115:4-1148:5 -/
+def parse.Input.fast_lines_block
+  (self : parse.Input) (block : Slice Std.U8) (line_no : Std.U64)
+  (use_hints : Bool) (name_buf : String) :
+  Result (((Slice Std.U8) × Bool) × parse.Input × Std.U64 × String)
+  := do
+  let exprs_dense ← std.collections.hash.map.HashMap.is_empty self.exprs.sparse
+  let i ← parse.IndexMap.len self.exprs
+  let next_ie ← parse.DecimalCounter.new i
+  let sm ←
+    if self.recording_deps
+    then
+      do
+      let i1 := Slice.len block
+      let i2 ← i1 / 16#usize
+      let max_new ← lift (Std.Usize.wrapping_add i2 1#usize)
+      let s ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref self.t
+      let i3 ← scope_backend.Storage.node_len s
+      let i4 ← lift (Std.Usize.wrapping_add i3 max_new)
+      let need_word ← lift (Std.UScalar.wrapping_shr_IScalar i4 6#i32)
+      let i5 := alloc.vec.Vec.len self.stream_memo.deps_ok
+      if need_word >= i5
+      then parse.StreamMemo.grow_deps_ok self.stream_memo need_word
+      else _root_.Aeneas.Std.Result.ok self.stream_memo
+    else _root_.Aeneas.Std.Result.ok self.stream_memo
+  let (self1, name_buf1, lines, bytes, done1) ←
+    parse.Input.fast_lines_block_loop { self with stream_memo := sm } line_no
+      use_hints name_buf line_no exprs_dense self.recording_deps next_ie block
+  _root_.Aeneas.Std.Result.ok ((bytes, done1), self1, lines, name_buf1)
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnMut<(&'_0 u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#2}<'_0, '_1>}::call_mut]:
+    Source: 'src/parse.rs', lines 1646:86-1646:112 -/
+def
+  parse.Input.check_kept_handles.closure_2.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
+  (c : parse.Input.check_kept_handles.closure_2) (tupled_args : Std.U32) :
+  Result (Bool × parse.Input.check_kept_handles.closure_2)
+  := do
+  let i ← lift (UScalar.cast .Usize tupled_args)
+  _root_.Aeneas.Std.Result.ok (Decidable.decide (i < c), c)
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnOnce<(&'_0 u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#2}<'_0, '_1>}::call_once]:
+    Source: 'src/parse.rs', lines 1646:86-1646:112 -/
+def
+  parse.Input.check_kept_handles.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool.call_once
+  (c : parse.Input.check_kept_handles.closure_2) (i : Std.U32) :
+  Result Bool
+  := do
+  let (b, _) ←
+    parse.Input.check_kept_handles.closure_2.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
+      c i
+  _root_.Aeneas.Std.Result.ok b
+
+/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnOnce<(&'_0 u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#2}<'_0, '_1>}]
+    Source: 'src/parse.rs', lines 1646:86-1646:112 -/
+@[reducible]
+def
+  parse.Input.check_kept_handles.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool
+  : core.ops.function.FnOnce parse.Input.check_kept_handles.closure_2 Std.U32
+  Bool := {
+  call_once :=
+    parse.Input.check_kept_handles.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool.call_once
+}
+
+/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnMut<(&'_0 u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#2}<'_0, '_1>}]
+    Source: 'src/parse.rs', lines 1646:86-1646:112 -/
+@[reducible]
+def
+  parse.Input.check_kept_handles.closure_2.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool
+  : core.ops.function.FnMut parse.Input.check_kept_handles.closure_2 Std.U32
+  Bool := {
+  FnOnceInst :=
+    parse.Input.check_kept_handles.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool
+  call_mut :=
+    parse.Input.check_kept_handles.closure_2.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
+}
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnMut<(&'_0 u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#1}<'_0, '_1>}::call_mut]:
+    Source: 'src/parse.rs', lines 1646:33-1646:58 -/
+def
+  parse.Input.check_kept_handles.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
+  (c : parse.Input.check_kept_handles.closure_1) (tupled_args : Std.U32) :
+  Result (Bool × parse.Input.check_kept_handles.closure_1)
+  := do
+  let i ← lift (UScalar.cast .Usize tupled_args)
+  _root_.Aeneas.Std.Result.ok (Decidable.decide (i < c), c)
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnOnce<(&'_0 u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#1}<'_0, '_1>}::call_once]:
+    Source: 'src/parse.rs', lines 1646:33-1646:58 -/
+def
+  parse.Input.check_kept_handles.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool.call_once
+  (c : parse.Input.check_kept_handles.closure_1) (i : Std.U32) :
+  Result Bool
+  := do
+  let (b, _) ←
+    parse.Input.check_kept_handles.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
+      c i
+  _root_.Aeneas.Std.Result.ok b
+
+/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnOnce<(&'_0 u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#1}<'_0, '_1>}]
+    Source: 'src/parse.rs', lines 1646:33-1646:58 -/
+@[reducible]
+def
+  parse.Input.check_kept_handles.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool
+  : core.ops.function.FnOnce parse.Input.check_kept_handles.closure_1 Std.U32
+  Bool := {
+  call_once :=
+    parse.Input.check_kept_handles.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool.call_once
+}
+
+/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnMut<(&'_0 u32,), bool> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#1}<'_0, '_1>}]
+    Source: 'src/parse.rs', lines 1646:33-1646:58 -/
+@[reducible]
+def
+  parse.Input.check_kept_handles.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool
+  : core.ops.function.FnMut parse.Input.check_kept_handles.closure_1 Std.U32
+  Bool := {
+  FnOnceInst :=
+    parse.Input.check_kept_handles.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool
+  call_mut :=
+    parse.Input.check_kept_handles.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
+}
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnMut<(&'_0 leap_kernel::env::Rule,), u32> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure}<'_0>}::call_mut]:
+    Source: 'src/parse.rs', lines 1638:78-1638:87 -/
+def
+  parse.Input.check_kept_handles.closure.Insts.CoreOpsFunctionFnMutTupleShared0RuleU32.call_mut
+  (_ : parse.Input.check_kept_handles.closure) (tupled_args : env.Rule) :
+  Result (Std.U32 × parse.Input.check_kept_handles.closure)
+  := do
+  _root_.Aeneas.Std.Result.ok (tupled_args.rhs, ())
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::env::Rule,), u32> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure}<'_0>}::call_once]:
+    Source: 'src/parse.rs', lines 1638:78-1638:87 -/
+def
+  parse.Input.check_kept_handles.closure.Insts.CoreOpsFunctionFnOnceTupleShared0RuleU32.call_once
+  (_ : parse.Input.check_kept_handles.closure) (r : env.Rule) :
+  Result Std.U32
+  := do
+  let (i, _) ←
+    parse.Input.check_kept_handles.closure.Insts.CoreOpsFunctionFnMutTupleShared0RuleU32.call_mut
+      () r
+  _root_.Aeneas.Std.Result.ok i
+
+/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::env::Rule,), u32> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure}<'_0>}]
+    Source: 'src/parse.rs', lines 1638:78-1638:87 -/
+@[reducible]
+def
+  parse.Input.check_kept_handles.closure.Insts.CoreOpsFunctionFnOnceTupleShared0RuleU32
+  : core.ops.function.FnOnce parse.Input.check_kept_handles.closure env.Rule
+  Std.U32 := {
+  call_once :=
+    parse.Input.check_kept_handles.closure.Insts.CoreOpsFunctionFnOnceTupleShared0RuleU32.call_once
+}
+
+/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{impl core::ops::function::FnMut<(&'_0 leap_kernel::env::Rule,), u32> for leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure}<'_0>}]
+    Source: 'src/parse.rs', lines 1638:78-1638:87 -/
+@[reducible]
+def
+  parse.Input.check_kept_handles.closure.Insts.CoreOpsFunctionFnMutTupleShared0RuleU32
+  : core.ops.function.FnMut parse.Input.check_kept_handles.closure env.Rule
+  Std.U32 := {
+  FnOnceInst :=
+    parse.Input.check_kept_handles.closure.Insts.CoreOpsFunctionFnOnceTupleShared0RuleU32
+  call_mut :=
+    parse.Input.check_kept_handles.closure.Insts.CoreOpsFunctionFnMutTupleShared0RuleU32.call_mut
+}
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles]: loop 0:
+    Source: 'src/parse.rs', lines 1632:8-1651:5 -/
+@[rust_loop]
+def parse.Input.check_kept_handles_loop
+  (iter : core.slice.iter.Iter Std.U32) (i : parse.Input) (nodes : Std.Usize)
+  (levels : Std.Usize) :
+  Result Unit
+  := do
+  let (o, iter1) ← core.slice.iter.IteratorSliceIter.next iter
+  match o with
+  | none => _root_.Aeneas.Std.Result.ok ()
+  | some n =>
+    let r ← env.Environment.get i.env n
+    match r with
+    | core.result.Result.Ok d =>
+      let y ←
+        lift (Std.Array.to_slice (Array.make 1#usize [ d.ty ] : Array Std.U32
+          1#usize))
+      let ret := alloc.slice.Slice.into_vec y
+      let (exprs, kept_levels) ←
+        match d.kind with
+        | env.Kind.Definition value _ =>
+          do
+          let ret1 ← alloc.vec.Vec.push ret value
+          _root_.Aeneas.Std.Result.ok (ret1, alloc.vec.Vec.new Std.U32)
+        | env.Kind.Inductive _ _ _ _ _ _ _ result index =>
+          do
+          let kept_levels1 ←
+            alloc.vec.Vec.Insts.CoreIterTraitsCollectExtend.extend
+              alloc.alloc.Global
+              (Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter Std.U32
+              2#usize) (alloc.vec.Vec.new Std.U32)
+              (Array.make 2#usize [ result, index ])
+          _root_.Aeneas.Std.Result.ok (ret, kept_levels1)
+        | env.Kind.Recursor _ _ _ _ rules _ _ =>
+          do
+          let s := alloc.vec.Vec.deref rules
+          let i1 ← core.slice.Slice.iter s
+          let m ←
+            core.iter.traits.iterator.Iterator.map.default
+              (core.iter.traits.iterator.IteratorSliceIter env.Rule)
+              parse.Input.check_kept_handles.closure.Insts.CoreOpsFunctionFnMutTupleShared0RuleU32
+              i1 ()
+          let ret1 ←
+            alloc.vec.Vec.Insts.CoreIterTraitsCollectExtend.extend
+              alloc.alloc.Global (core.iter.traits.collect.IntoIterator.Blanket
+              (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
+              (core.iter.traits.iterator.IteratorSliceIter env.Rule)
+              parse.Input.check_kept_handles.closure.Insts.CoreOpsFunctionFnMutTupleShared0RuleU32))
+              ret m
+          _root_.Aeneas.Std.Result.ok (ret1, alloc.vec.Vec.new Std.U32)
+        | _ => _root_.Aeneas.Std.Result.ok (ret, alloc.vec.Vec.new Std.U32)
+      let o1 ←
+        core.option.Option.as_deref (core.ops.deref.DerefArc env.Identity)
+          d.identity
+      let exprs1 ←
+        match o1 with
+        | none => _root_.Aeneas.Std.Result.ok exprs
+        | some i1 =>
+          match i1 with
+          | env.Identity.Body value _ => alloc.vec.Vec.push exprs value
+          | _ => _root_.Aeneas.Std.Result.ok exprs
+      let s := alloc.vec.Vec.deref exprs1
+      let i1 ← core.slice.Slice.iter s
+      let (b, _) ←
+        core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.all
+          parse.Input.check_kept_handles.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool
+          i1 nodes
+      if b
+      then
+        let s1 := alloc.vec.Vec.deref kept_levels
+        let i2 ← core.slice.Slice.iter s1
+        let (b1, _) ←
+          core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.all
+            parse.Input.check_kept_handles.closure_2.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool
+            i2 levels
+        if b1
+        then parse.Input.check_kept_handles_loop iter1 i nodes levels
+        else
+          let a ← env.Environment.impl.names i.env
+          let i3 ← lift (UScalar.cast .Usize n)
+          let args ←
+            verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+              alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord a i3
+          let a1 ←
+            core.fmt.rt.Argument.new_display
+              (alloc.sync.Arc.Insts.CoreFmtDisplay alloc.alloc.Global
+              Str.Insts.CoreFmtDisplay) args
+          let _ ←
+            core.fmt.Arguments.new
+              (Array.make 66#usize [
+                11#u8, 116#u8, 104#u8, 101#u8, 32#u8, 114#u8, 111#u8, 119#u8,
+                32#u8, 111#u8, 102#u8, 32#u8, 192#u8, 51#u8, 32#u8, 104#u8,
+                111#u8, 108#u8, 100#u8, 115#u8, 32#u8, 97#u8, 32#u8, 116#u8,
+                101#u8, 114#u8, 109#u8, 32#u8, 111#u8, 114#u8, 32#u8, 108#u8,
+                101#u8, 118#u8, 101#u8, 108#u8, 32#u8, 105#u8, 116#u8, 115#u8,
+                32#u8, 114#u8, 101#u8, 99#u8, 111#u8, 114#u8, 100#u8, 39#u8,
+                115#u8, 32#u8, 114#u8, 101#u8, 119#u8, 105#u8, 110#u8, 100#u8,
+                32#u8, 100#u8, 105#u8, 115#u8, 99#u8, 97#u8, 114#u8, 100#u8,
+                115#u8, 0#u8
+                ]) (Array.make 1#usize [ a1 ])
+          _root_.Aeneas.Std.Result.fail panic
+      else
+        let a ← env.Environment.impl.names i.env
+        let i2 ← lift (UScalar.cast .Usize n)
+        let args ←
+          verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+            alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord a i2
+        let a1 ←
+          core.fmt.rt.Argument.new_display (alloc.sync.Arc.Insts.CoreFmtDisplay
+            alloc.alloc.Global Str.Insts.CoreFmtDisplay) args
+        let _ ←
+          core.fmt.Arguments.new
+            (Array.make 66#usize [
+              11#u8, 116#u8, 104#u8, 101#u8, 32#u8, 114#u8, 111#u8, 119#u8,
+              32#u8, 111#u8, 102#u8, 32#u8, 192#u8, 51#u8, 32#u8, 104#u8,
+              111#u8, 108#u8, 100#u8, 115#u8, 32#u8, 97#u8, 32#u8, 116#u8,
+              101#u8, 114#u8, 109#u8, 32#u8, 111#u8, 114#u8, 32#u8, 108#u8,
+              101#u8, 118#u8, 101#u8, 108#u8, 32#u8, 105#u8, 116#u8, 115#u8,
+              32#u8, 114#u8, 101#u8, 99#u8, 111#u8, 114#u8, 100#u8, 39#u8,
+              115#u8, 32#u8, 114#u8, 101#u8, 119#u8, 105#u8, 110#u8, 100#u8,
+              32#u8, 100#u8, 105#u8, 115#u8, 99#u8, 97#u8, 114#u8, 100#u8,
+              115#u8, 0#u8
+              ]) (Array.make 1#usize [ a1 ])
+        _root_.Aeneas.Std.Result.fail panic
+    | core.result.Result.Err _ =>
+      parse.Input.check_kept_handles_loop iter1 i nodes levels
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles]:
+    Source: 'src/parse.rs', lines 1630:4-1651:5 -/
+def parse.Input.check_kept_handles
+  (self : parse.Input) (written : Slice Std.U32) (nodes : Std.Usize) :
+  Result Unit
+  := do
+  let levels ← verified_arena.Arena.len self.t.u.levels
+  let iter ←
+    SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter
+      written
+  parse.Input.check_kept_handles_loop iter self nodes levels
+
+/-- [leap_kernel::quotient::add]:
+    Source: 'src/quotient.rs', lines 9:0-15:1 -/
+def quotient.add
+  (input : parse.Input) (v : json.Value) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    parse.Input)
+  := do
+  let s ←
+    lift (Array.to_slice
+      (Array.make 4#usize [
+        toStr "name", toStr "levelParams", toStr "type", toStr "kind"
+        ]))
+  let r ← ingest.exactly v s
+  match r with
+  | core.result.Result.Ok _ =>
+    let r1 ← json.Value.field v (toStr "kind")
+    match r1 with
+    | core.result.Result.Ok v1 =>
+      let r2 ← json.Value.as_str v1
+      match r2 with
+      | core.result.Result.Ok val =>
+        let kind ←
+          alloc.borrow.Cow.Insts.CoreOpsDerefDeref.deref
+            Str.Insts.AllocBorrowToOwnedString val
+        let s1 ←
+          core.convert.IntoFrom.into
+            alloc.string.String.Insts.CoreConvertFromShared0Str kind
+        let r3 ← parse.Input.base_decl input v (env.Kind.Quot s1)
+        match r3 with
+        | core.result.Result.Ok val1 => quotient.declare input val1 kind
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, input)
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, input)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, input)
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, input)
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::clique_member::{impl core::ops::function::FnOnce<(), leap_kernel::parse::Clique> for leap_kernel::parse::{leap_kernel::parse::Input}::clique_member::{closure}<'_0, '_1>}::call_once]:
+    Source: 'src/parse.rs', lines 1731:59-1735:9 -/
+def
+  parse.Input.clique_member.closure.Insts.CoreOpsFunctionFnOnceTupleClique.call_once
+  (c : parse.Input.clique_member.closure) (_ : Unit) :
+  Result parse.Clique
+  := do
+  let (v, s) := c
+  let i := alloc.vec.Vec.len v
+  let v1 := alloc.vec.Vec.with_capacity declaration.MutualDefinition i
+  let v2 ← alloc.vec.CloneVec.clone core.clone.CloneU32 v
+  _root_.Aeneas.Std.Result.ok { all := v2, safety := s, defs := v1 }
+
+/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::clique_member::{impl core::ops::function::FnOnce<(), leap_kernel::parse::Clique> for leap_kernel::parse::{leap_kernel::parse::Input}::clique_member::{closure}<'_0, '_1>}]
+    Source: 'src/parse.rs', lines 1731:59-1735:9 -/
+@[reducible]
+def parse.Input.clique_member.closure.Insts.CoreOpsFunctionFnOnceTupleClique :
+  core.ops.function.FnOnce parse.Input.clique_member.closure Unit parse.Clique
+  := {
+  call_once :=
+    parse.Input.clique_member.closure.Insts.CoreOpsFunctionFnOnceTupleClique.call_once
+}
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::clique_member]:
+    Source: 'src/parse.rs', lines 1730:4-1769:5 -/
+def parse.Input.clique_member
+  (self : parse.Input) (d : env.Decl) (all : alloc.vec.Vec Std.U32)
+  (safety : declaration.Safety) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    parse.Input)
+  := do
+  let (o, o1) := core.option.Option.take self.clique
+  let clique ←
+    core.option.Option.unwrap_or_else
+      parse.Input.clique_member.closure.Insts.CoreOpsFunctionFnOnceTupleClique
+      o (all, safety)
+  let i := alloc.vec.Vec.len clique.defs
+  let next ←
+    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32)
+      clique.all i
+  let b ←
+    alloc.vec.partial_eq.PartialEqVec.ne core.cmp.PartialEqU32 all clique.all
+  if b
+  then
+    let a ← env.Environment.impl.names self.env
+    let i1 ← lift (UScalar.cast .Usize d.name)
+    let args ←
+      verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+        alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord a i1
+    let a1 ←
+      core.fmt.rt.Argument.new_display (alloc.sync.Arc.Insts.CoreFmtDisplay
+        alloc.alloc.Global Str.Insts.CoreFmtDisplay) args
+    let a2 ←
+      core.fmt.Arguments.new
+        (Array.make 86#usize [
+          39#u8, 105#u8, 110#u8, 99#u8, 111#u8, 110#u8, 115#u8, 105#u8, 115#u8,
+          116#u8, 101#u8, 110#u8, 116#u8, 32#u8, 109#u8, 117#u8, 116#u8,
+          117#u8, 97#u8, 108#u8, 32#u8, 100#u8, 101#u8, 102#u8, 105#u8, 110#u8,
+          105#u8, 116#u8, 105#u8, 111#u8, 110#u8, 32#u8, 98#u8, 108#u8, 111#u8,
+          99#u8, 107#u8, 58#u8, 32#u8, 39#u8, 192#u8, 43#u8, 39#u8, 32#u8,
+          104#u8, 97#u8, 115#u8, 32#u8, 97#u8, 32#u8, 100#u8, 105#u8, 102#u8,
+          102#u8, 101#u8, 114#u8, 101#u8, 110#u8, 116#u8, 32#u8, 39#u8, 97#u8,
+          108#u8, 108#u8, 39#u8, 32#u8, 108#u8, 105#u8, 115#u8, 116#u8, 32#u8,
+          116#u8, 104#u8, 97#u8, 110#u8, 32#u8, 105#u8, 116#u8, 115#u8, 32#u8,
+          98#u8, 108#u8, 111#u8, 99#u8, 107#u8, 0#u8
+          ]) (Array.make 1#usize [ a1 ])
+    let s ← alloc.fmt.format a2
+    let s1 ← core.hint.must_use s
+    let e ←
+      core.convert.IntoFrom.into
+        error_ast.ErrorDiagnostic.Insts.CoreConvertFromString s1
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e,
+      { self with clique := o1 })
+  else
+    if d.name != next
+    then
+      let a ← env.Environment.impl.names self.env
+      let i1 ← lift (UScalar.cast .Usize d.name)
+      let a1 ←
+        verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+          alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord a i1
+      let a2 ← env.Environment.impl.names self.env
+      let i2 ← lift (UScalar.cast .Usize next)
+      let a3 ←
+        verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+          alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord a2 i2
+      let a4 ←
+        core.fmt.rt.Argument.new_display (alloc.sync.Arc.Insts.CoreFmtDisplay
+          alloc.alloc.Global Str.Insts.CoreFmtDisplay) a1
+      let a5 ←
+        core.fmt.rt.Argument.new_display (alloc.sync.Arc.Insts.CoreFmtDisplay
+          alloc.alloc.Global Str.Insts.CoreFmtDisplay) a3
+      let a6 ←
+        core.fmt.Arguments.new
+          (Array.make 59#usize [
+            26#u8, 109#u8, 117#u8, 116#u8, 117#u8, 97#u8, 108#u8, 32#u8,
+            100#u8, 101#u8, 102#u8, 105#u8, 110#u8, 105#u8, 116#u8, 105#u8,
+            111#u8, 110#u8, 32#u8, 114#u8, 101#u8, 99#u8, 111#u8, 114#u8,
+            100#u8, 32#u8, 39#u8, 192#u8, 26#u8, 39#u8, 32#u8, 111#u8, 117#u8,
+            116#u8, 32#u8, 111#u8, 102#u8, 32#u8, 111#u8, 114#u8, 100#u8,
+            101#u8, 114#u8, 58#u8, 32#u8, 101#u8, 120#u8, 112#u8, 101#u8,
+            99#u8, 116#u8, 101#u8, 100#u8, 32#u8, 39#u8, 192#u8, 1#u8, 39#u8,
+            0#u8
+            ]) (Array.make 2#usize [ a4, a5 ])
+      let s ← alloc.fmt.format a6
+      let s1 ← core.hint.must_use s
+      let e ←
+        core.convert.IntoFrom.into
+          error_ast.ErrorDiagnostic.Insts.CoreConvertFromString s1
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e,
+        { self with clique := o1 })
+    else
+      let s ←
+        match safety with
+        | declaration.Safety.Safe => _root_.Aeneas.Std.Result.ok (Sum.inl o1)
+        | declaration.Safety.Unsafe =>
+          match clique.safety with
+          | declaration.Safety.Unsafe =>
+            _root_.Aeneas.Std.Result.ok (Sum.inr (o1, true))
+          | _ => _root_.Aeneas.Std.Result.ok (Sum.inl o1)
+        | declaration.Safety.Partial =>
+          match clique.safety with
+          | declaration.Safety.Partial =>
+            _root_.Aeneas.Std.Result.ok (Sum.inr (o1, true))
+          | _ => _root_.Aeneas.Std.Result.ok (Sum.inl o1)
+      let (o2, same) ←
+        match s with
+        | Sum.inl o3 => _root_.Aeneas.Std.Result.ok (o3, false)
+        | Sum.inr p => _root_.Aeneas.Std.Result.ok p
+      if same
+      then
+        match d.kind with
+        | env.Kind.Definition value hints =>
+          let v ←
+            alloc.vec.Vec.push clique.defs
+              ({
+                 signature :=
+                   { «name» := d.name, params := d.params, ty := d.ty },
+                 value,
+                 hints
+               } : declaration.MutualDefinition)
+          let i1 := alloc.vec.Vec.len v
+          let i2 := alloc.vec.Vec.len clique.all
+          if i1 < i2
+          then
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+              { self with clique := (some { clique with defs := v }) })
+          else
+            declaration.Input.mutual_definition_block
+              { self with clique := o2 } v clique.safety
+        | _ => _root_.Aeneas.Std.Result.fail panic
+      else
+        let e ←
+          core.convert.IntoFrom.into
+            error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
+            "invalid mutual definition, declarations must have the same safety annotation")
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e,
+          { self with clique := o2 })
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::constant::{impl core::ops::function::FnOnce<(core::num::error::TryFromIntError,), &'_0 str> for leap_kernel::parse::{leap_kernel::parse::Input}::constant::{closure}<'_0>}::call_once]:
+    Source: 'src/parse.rs', lines 1693:37-1693:68 -/
+def
+  parse.Input.constant.closure.Insts.CoreOpsFunctionFnOnceTupleTryFromIntErrorShared0Str.call_once
+  (_ : parse.Input.constant.closure) (_ : core.num.error.TryFromIntError) :
+  Result Str
+  := do
+  _root_.Aeneas.Std.Result.ok (toStr "definition height too big")
+
+/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::constant::{impl core::ops::function::FnOnce<(core::num::error::TryFromIntError,), &'_0 str> for leap_kernel::parse::{leap_kernel::parse::Input}::constant::{closure}<'_0>}]
+    Source: 'src/parse.rs', lines 1693:37-1693:68 -/
+@[reducible]
+def
+  parse.Input.constant.closure.Insts.CoreOpsFunctionFnOnceTupleTryFromIntErrorShared0Str
+  : core.ops.function.FnOnce parse.Input.constant.closure
+  core.num.error.TryFromIntError Str := {
+  call_once :=
+    parse.Input.constant.closure.Insts.CoreOpsFunctionFnOnceTupleTryFromIntErrorShared0Str.call_once
+}
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::constant]:
+    Source: 'src/parse.rs', lines 1659:4-1725:5 -/
+def parse.Input.constant
+  (self : parse.Input) (v : json.Value) (c : parse.Constant) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    parse.Input)
+  := do
+  let s : _root_.Sum parse.Constant ((core.result.Result Unit (error_ast.Error
+    error.Diagnostic)) × _) ←
+    match c with
+    | parse.Constant.Axiom =>
+      do
+      let s1 ←
+        lift (Array.to_slice
+          (Array.make 4#usize [
+            toStr "name", toStr "levelParams", toStr "type", toStr "isUnsafe"
+            ]))
+      let r ← ingest.exactly v s1
+      match r with
+      | core.result.Result.Ok _ =>
+        _root_.Aeneas.Std.Result.ok (Sum.inl parse.Constant.Axiom)
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e, self))
+    | parse.Constant.Definition =>
+      do
+      let s1 ←
+        lift (Array.to_slice
+          (Array.make 7#usize [
+            toStr "name", toStr "levelParams", toStr "type", toStr "value",
+            toStr "hints", toStr "safety", toStr "all"
+            ]))
+      let r ← ingest.exactly v s1
+      match r with
+      | core.result.Result.Ok _ =>
+        _root_.Aeneas.Std.Result.ok (Sum.inl parse.Constant.Definition)
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e, self))
+    | parse.Constant.Opaque =>
+      do
+      let s1 ←
+        lift (Array.to_slice
+          (Array.make 6#usize [
+            toStr "name", toStr "levelParams", toStr "type", toStr "value",
+            toStr "isUnsafe", toStr "all"
+            ]))
+      let r ← ingest.exactly v s1
+      match r with
+      | core.result.Result.Ok _ =>
+        _root_.Aeneas.Std.Result.ok (Sum.inl parse.Constant.Opaque)
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e, self))
+    | parse.Constant.Theorem =>
+      do
+      let s1 ←
+        lift (Array.to_slice
+          (Array.make 5#usize [
+            toStr "name", toStr "levelParams", toStr "type", toStr "value",
+            toStr "all"
+            ]))
+      let r ← ingest.exactly v s1
+      match r with
+      | core.result.Result.Ok _ =>
+        _root_.Aeneas.Std.Result.ok (Sum.inl parse.Constant.Theorem)
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e, self))
+  match s with
+  | Sum.inl c1 =>
+    let s1 : _root_.Sum (parse.Constant × env.Kind) ((core.result.Result Unit
+      (error_ast.Error error.Diagnostic)) × parse.Input) ←
+      match c1 with
+      | parse.Constant.Axiom =>
+        _root_.Aeneas.Std.Result.ok (Sum.inl (parse.Constant.Axiom,
+          env.Kind.Axiom))
+      | parse.Constant.Definition =>
+        do
+        let r ← json.Value.field v (toStr "value")
+        match r with
+        | core.result.Result.Ok v1 =>
+          let r1 ← parse.Input.expr self v1
+          match r1 with
+          | core.result.Result.Ok val =>
+            let r2 ← json.Value.field v (toStr "hints")
+            match r2 with
+            | core.result.Result.Ok v2 =>
+              let r3 ← json.Value.as_str v2
+              let hint ← core.result.Result.ok r3
+              let o ←
+                core.option.Option.as_deref
+                  (alloc.borrow.Cow.Insts.CoreOpsDerefDeref
+                  Str.Insts.AllocBorrowToOwnedString) hint
+              let b ←
+                core.option.Option.Insts.CoreCmpPartialEqOption.eq
+                  (core.cmp.PartialEqShared Str.Insts.CoreCmpPartialEqStr) o
+                  (some (toStr "abbrev"))
+              if b
+              then
+                _root_.Aeneas.Std.Result.ok (Sum.inl
+                  (parse.Constant.Definition, env.Kind.Definition val
+                  env.Hints.Abbrev))
+              else
+                let o1 ←
+                  core.option.Option.as_deref
+                    (alloc.borrow.Cow.Insts.CoreOpsDerefDeref
+                    Str.Insts.AllocBorrowToOwnedString) hint
+                let b1 ←
+                  core.option.Option.Insts.CoreCmpPartialEqOption.eq
+                    (core.cmp.PartialEqShared Str.Insts.CoreCmpPartialEqStr) o1
+                    (some (toStr "opaque"))
+                let s2 : _root_.Sum env.Hints ((core.result.Result Unit
+                  (error_ast.Error error.Diagnostic)) × _) ←
+                  if b1
+                  then _root_.Aeneas.Std.Result.ok (Sum.inl env.Hints.Opaque)
+                  else
+                    do
+                    let s3 ←
+                      lift (Array.to_slice
+                        (Array.make 1#usize [ toStr "regular" ]))
+                    let r4 ← ingest.exactly v2 s3
+                    match r4 with
+                    | core.result.Result.Ok _ =>
+                      let r5 ← parse.uint v2 (toStr "regular")
+                      match r5 with
+                      | core.result.Result.Ok val1 =>
+                        let r6 ←
+                          core.convert.num.ptr_try_from_impls.TryFromU32Usize.try_from
+                            val1
+                        let r7 ←
+                          core.result.Result.map_err
+                            parse.Input.constant.closure.Insts.CoreOpsFunctionFnOnceTupleTryFromIntErrorShared0Str
+                            r6 ()
+                        match r7 with
+                        | core.result.Result.Ok val2 =>
+                          _root_.Aeneas.Std.Result.ok (Sum.inl
+                            (env.Hints.Regular val2))
+                        | core.result.Result.Err e =>
+                          let e1 ←
+                            error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str.«from»
+                              e
+                          _root_.Aeneas.Std.Result.ok (Sum.inr
+                            (core.result.Result.Err e1, self))
+                      | core.result.Result.Err e =>
+                        _root_.Aeneas.Std.Result.ok (Sum.inr
+                          (core.result.Result.Err e, self))
+                    | core.result.Result.Err e =>
+                      _root_.Aeneas.Std.Result.ok (Sum.inr
+                        (core.result.Result.Err e, self))
+                match s2 with
+                | Sum.inl hints =>
+                  _root_.Aeneas.Std.Result.ok (Sum.inl
+                    (parse.Constant.Definition, env.Kind.Definition val hints))
+                | Sum.inr p => _root_.Aeneas.Std.Result.ok (Sum.inr p)
+            | core.result.Result.Err e =>
+              _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e,
+                self))
+          | core.result.Result.Err e =>
+            _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e,
+              self))
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e,
+            self))
+      | parse.Constant.Opaque =>
+        _root_.Aeneas.Std.Result.ok (Sum.inl (parse.Constant.Opaque,
+          env.Kind.Opaque))
+      | parse.Constant.Theorem =>
+        _root_.Aeneas.Std.Result.ok (Sum.inl (parse.Constant.Theorem,
+          env.Kind.Opaque))
+    match s1 with
+    | Sum.inl p =>
+      let (c2, kind) := p
+      let b ←
+        match c2 with
+        | parse.Constant.Definition => _root_.Aeneas.Std.Result.ok false
+        | parse.Constant.Theorem => _root_.Aeneas.Std.Result.ok false
+        | _ => _root_.Aeneas.Std.Result.ok true
+      let s2 : _root_.Sum _ ((core.result.Result Unit (error_ast.Error
+        error.Diagnostic)) × _) ←
+        if b
+        then
+          do
+          let r ← parse.flag v (toStr "isUnsafe")
+          match r with
+          | core.result.Result.Ok _ => _root_.Aeneas.Std.Result.ok (Sum.inl ())
+          | core.result.Result.Err e =>
+            _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e,
+              self))
+        else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+      match s2 with
+      | Sum.inl _ =>
+        let b1 ←
+          parse.Constant.Insts.CoreCmpPartialEqConstant.eq c2
+            parse.Constant.Axiom
+        let s3 : _root_.Sum (alloc.vec.Vec Std.U32) ((core.result.Result Unit
+          (error_ast.Error error.Diagnostic)) × _) ←
+          if b1
+          then
+            _root_.Aeneas.Std.Result.ok (Sum.inl (alloc.vec.Vec.new Std.U32))
+          else
+            do
+            let r ← json.Value.field v (toStr "all")
+            match r with
+            | core.result.Result.Ok v1 =>
+              let r1 ← parse.Input.constant_names self v1
+              match r1 with
+              | core.result.Result.Ok val =>
+                _root_.Aeneas.Std.Result.ok (Sum.inl val)
+              | core.result.Result.Err e =>
+                _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e,
+                  self))
+            | core.result.Result.Err e =>
+              _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e,
+                self))
+        match s3 with
+        | Sum.inl all =>
+          let r ← parse.Input.base_decl self v kind
+          match r with
+          | core.result.Result.Ok val =>
+            let b2 ←
+              parse.Constant.Insts.CoreCmpPartialEqConstant.eq c2
+                parse.Constant.Definition
+            let s4 : _root_.Sum _ ((core.result.Result Unit (error_ast.Error
+              error.Diagnostic)) × parse.Input) ←
+              if b2
+              then
+                do
+                let r1 ← json.Value.field v (toStr "safety")
+                match r1 with
+                | core.result.Result.Ok v1 =>
+                  let r2 ← json.Value.as_str v1
+                  match r2 with
+                  | core.result.Result.Ok val1 =>
+                    let s5 ←
+                      alloc.borrow.Cow.Insts.CoreOpsDerefDeref.deref
+                        Str.Insts.AllocBorrowToOwnedString val1
+                    let b3 ← Str.Insts.CoreCmpPartialEqStr.eq s5 (toStr "safe")
+                    let s6 : _root_.Sum declaration.Safety ((core.result.Result
+                      Unit (error_ast.Error error.Diagnostic)) × _) ←
+                      if b3
+                      then
+                        _root_.Aeneas.Std.Result.ok (Sum.inl
+                          declaration.Safety.Safe)
+                      else
+                        do
+                        let b4 ←
+                          Str.Insts.CoreCmpPartialEqStr.eq s5 (toStr "unsafe")
+                        if b4
+                        then
+                          _root_.Aeneas.Std.Result.ok (Sum.inl
+                            declaration.Safety.Unsafe)
+                        else
+                          let b5 ←
+                            Str.Insts.CoreCmpPartialEqStr.eq s5 (toStr
+                              "partial")
+                          if b5
+                          then
+                            _root_.Aeneas.Std.Result.ok (Sum.inl
+                              declaration.Safety.Partial)
+                          else
+                            let e ←
+                              core.convert.IntoFrom.into
+                                error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str
+                                (toStr "unknown definition safety")
+                            _root_.Aeneas.Std.Result.ok (Sum.inr
+                              (core.result.Result.Err e, self))
+                    match s6 with
+                    | Sum.inl safety =>
+                      let b4 := core.option.Option.is_some self.clique
+                      if b4
+                      then
+                        let (r3, self1) ←
+                          parse.Input.clique_member self val all safety
+                        _root_.Aeneas.Std.Result.ok (Sum.inr (r3, self1))
+                      else
+                        let b5 ←
+                          match safety with
+                          | declaration.Safety.Safe =>
+                            _root_.Aeneas.Std.Result.ok true
+                          | _ => _root_.Aeneas.Std.Result.ok false
+                        let s7 ←
+                          if b5
+                          then _root_.Aeneas.Std.Result.ok (Sum.inl ())
+                          else
+                            let i := alloc.vec.Vec.len all
+                            if i > 1#usize
+                            then
+                              do
+                              let (r3, self1) ←
+                                parse.Input.clique_member self val all safety
+                              _root_.Aeneas.Std.Result.ok (Sum.inr (r3, self1))
+                            else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+                        match s7 with
+                        | Sum.inl _ =>
+                          let b6 ←
+                            match safety with
+                            | declaration.Safety.Unsafe =>
+                              _root_.Aeneas.Std.Result.ok true
+                            | _ => _root_.Aeneas.Std.Result.ok false
+                          match safety with
+                          | declaration.Safety.Partial =>
+                            _root_.Aeneas.Std.Result.ok (Sum.inl (self,
+                              { val with unsafe_ := b6, «partial» := true }))
+                          | _ =>
+                            _root_.Aeneas.Std.Result.ok (Sum.inl (self,
+                              { val with unsafe_ := b6, «partial» := false }))
+                        | Sum.inr p1 =>
+                          _root_.Aeneas.Std.Result.ok (Sum.inr p1)
+                    | Sum.inr p1 => _root_.Aeneas.Std.Result.ok (Sum.inr p1)
+                  | core.result.Result.Err e =>
+                    _root_.Aeneas.Std.Result.ok (Sum.inr
+                      (core.result.Result.Err e, self))
+                | core.result.Result.Err e =>
+                  _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err
+                    e, self))
+              else _root_.Aeneas.Std.Result.ok (Sum.inl (self, val))
+            match s4 with
+            | Sum.inl p1 =>
+              let (self1, d) := p1
+              let b3 ←
+                parse.Constant.Insts.CoreCmpPartialEqConstant.eq c2
+                  parse.Constant.Axiom
+              if b3
+              then
+                let b4 ←
+                  parse.Constant.Insts.CoreCmpPartialEqConstant.eq c2
+                    parse.Constant.Theorem
+                parse.Input.declaration self1 d none b4
+              else
+                let r1 ← json.Value.field v (toStr "value")
+                match r1 with
+                | core.result.Result.Ok v1 =>
+                  let r2 ← parse.Input.expr self1 v1
+                  match r2 with
+                  | core.result.Result.Ok val1 =>
+                    let b4 ←
+                      parse.Constant.Insts.CoreCmpPartialEqConstant.eq c2
+                        parse.Constant.Theorem
+                    parse.Input.declaration self1 d (some val1) b4
+                  | core.result.Result.Err e =>
+                    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e,
+                      self1)
+                | core.result.Result.Err e =>
+                  _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1)
+            | Sum.inr p1 => _root_.Aeneas.Std.Result.ok p1
+          | core.result.Result.Err e =>
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+        | Sum.inr p1 => _root_.Aeneas.Std.Result.ok p1
+      | Sum.inr p1 => _root_.Aeneas.Std.Result.ok p1
+    | Sum.inr p => _root_.Aeneas.Std.Result.ok p
+  | Sum.inr p => _root_.Aeneas.Std.Result.ok p
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::record]: loop 0:
+    Source: 'src/parse.rs', lines 1611:8-1620:9 -/
+@[rust_loop]
+def parse.Input.record_loop
+  (v : json.Value)
+  (iter : core.array.iter.IntoIter (Str × parse.Constant) 4#usize)
+  (i : parse.Input) (d : json.Document) (i1 : Std.U32) :
+  Result (_root_.Sum parse.Input ((core.result.Result Unit (error_ast.Error
+    error.Diagnostic)) × parse.Input))
+  := do
+  let (o, iter1) ←
+    core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.next iter
+  match o with
+  | none => _root_.Aeneas.Std.Result.ok (Sum.inl i)
+  | some p =>
+    let (key, c) := p
+    let o1 ← json.Value.get { v with doc := d, index := i1 } key
+    match o1 with
+    | none => parse.Input.record_loop v iter1 i d i1
+    | some v1 =>
+      let (r, self) ← parse.Input.constant i v1 c
+      _root_.Aeneas.Std.Result.ok (Sum.inr (r, self))
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::record]:
+    Source: 'src/parse.rs', lines 1589:4-1622:5 -/
+def parse.Input.record
+  (self : parse.Input) (v : json.Value) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    parse.Input)
+  := do
+  let r ← parse.Input.ensure_reads self
+  match r with
+  | core.result.Result.Ok _ =>
+    let b ← json.Value.is_object v
+    if b
+    then
+      let i ← json.Value.len v
+      if i != 1#usize
+      then
+        let e ←
+          core.convert.IntoFrom.into
+            error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
+            "record must contain exactly one constructor")
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+      else
+        let s : _root_.Sum (Option parse.Clique) ((core.result.Result Unit
+          (error_ast.Error error.Diagnostic)) × _) ←
+          match self.clique with
+          | none => _root_.Aeneas.Std.Result.ok (Sum.inl none)
+          | some clique =>
+            do
+            let o ← json.Value.get v (toStr "def")
+            let b1 := core.option.Option.is_none o
+            if b1
+            then
+              let i1 := alloc.vec.Vec.len clique.defs
+              let next ←
+                alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+                  Std.U32) clique.all i1
+              let a ← env.Environment.impl.names self.env
+              let i2 ← lift (UScalar.cast .Usize next)
+              let args ←
+                verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+                  alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord a i2
+              let a1 ←
+                core.fmt.rt.Argument.new_display
+                  (alloc.sync.Arc.Insts.CoreFmtDisplay alloc.alloc.Global
+                  Str.Insts.CoreFmtDisplay) args
+              let a2 ←
+                core.fmt.Arguments.new
+                  (Array.make 49#usize [
+                    44#u8, 109#u8, 117#u8, 116#u8, 117#u8, 97#u8, 108#u8,
+                    32#u8, 100#u8, 101#u8, 102#u8, 105#u8, 110#u8, 105#u8,
+                    116#u8, 105#u8, 111#u8, 110#u8, 32#u8, 98#u8, 108#u8,
+                    111#u8, 99#u8, 107#u8, 32#u8, 105#u8, 110#u8, 116#u8,
+                    101#u8, 114#u8, 114#u8, 117#u8, 112#u8, 116#u8, 101#u8,
+                    100#u8, 32#u8, 98#u8, 101#u8, 102#u8, 111#u8, 114#u8,
+                    101#u8, 32#u8, 39#u8, 192#u8, 1#u8, 39#u8, 0#u8
+                    ]) (Array.make 1#usize [ a1 ])
+              let s1 ← alloc.fmt.format a2
+              let s2 ← core.hint.must_use s1
+              let e ←
+                core.convert.IntoFrom.into
+                  error_ast.ErrorDiagnostic.Insts.CoreConvertFromString s2
+              _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e,
+                self))
+            else _root_.Aeneas.Std.Result.ok (Sum.inl self.clique)
+        match s with
+        | Sum.inl o =>
+          let o1 ← json.Value.get v (toStr "inductive")
+          match o1 with
+          | none =>
+            let o2 ← json.Value.get v (toStr "quot")
+            match o2 with
+            | none =>
+              let iter ←
+                Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter
+                  (Array.make 4#usize [
+                    (toStr "axiom", parse.Constant.Axiom), (toStr "def",
+                    parse.Constant.Definition), (toStr "opaque",
+                    parse.Constant.Opaque), (toStr "thm",
+                    parse.Constant.Theorem)
+                    ])
+              let s1 : _root_.Sum parse.Input ((core.result.Result Unit
+                (error_ast.Error error.Diagnostic)) × parse.Input) ←
+                parse.Input.record_loop v iter { self with clique := o } 
+                  v.doc v.index
+              match s1 with
+              | Sum.inl i1 =>
+                let e ←
+                  core.convert.IntoFrom.into
+                    error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str
+                    (toStr "unknown record")
+                _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, i1)
+              | Sum.inr p => _root_.Aeneas.Std.Result.ok p
+            | some v1 =>
+              let (result, self1) ← quotient.add { self with clique := o } v1
+              parse.Input.finish_package self1 result
+          | some v1 =>
+            let (result, self1) ← inductive.add { self with clique := o } v1
+            parse.Input.finish_package self1 result
+        | Sum.inr p => _root_.Aeneas.Std.Result.ok p
+    else
+      let e ←
+        core.convert.IntoFrom.into
+          error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
+          "export record must be an object")
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+  | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self)
+
+/-- [leap_kernel::expr_ast::universe_args::{impl core::convert::From<alloc::vec::Vec<u32>> for leap_kernel::expr_ast::universe_args::UniverseArgs}::from]:
+    Source: 'src/universe_args.rs', lines 84:4-86:5
+    Visibility: public -/
+def expr_ast.universe_args.UniverseArgs.Insts.CoreConvertFromVecU32.from
+  (values : alloc.vec.Vec Std.U32) :
+  Result expr_ast.universe_args.UniverseArgs
+  := do
+  expr_ast.universe_args.UniverseArgs.new values
+
+/-- Trait implementation: [leap_kernel::expr_ast::universe_args::{impl core::convert::From<alloc::vec::Vec<u32>> for leap_kernel::expr_ast::universe_args::UniverseArgs}]
+    Source: 'src/universe_args.rs', lines 83:0-87:1 -/
+@[reducible]
+def expr_ast.universe_args.UniverseArgs.Insts.CoreConvertFromVecU32 :
+  core.convert.From expr_ast.universe_args.UniverseArgs (alloc.vec.Vec Std.U32)
+  := {
+  «from» :=
+    expr_ast.universe_args.UniverseArgs.Insts.CoreConvertFromVecU32.from
+}
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::expr_index::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::expr_index::{closure}}::call_once]:
+    Source: 'src/parse.rs', lines 1493:24-1493:60 -/
+def
+  parse.Input.expr_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once
+  (_ : parse.Input.expr_index.closure) (_ : Unit) :
+  Result (error_ast.Error error.Diagnostic)
+  := do
+  core.convert.IntoFrom.into
+    error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
+    "unknown expression index")
+
+/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::expr_index::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::expr_index::{closure}}]
+    Source: 'src/parse.rs', lines 1493:24-1493:60 -/
+@[reducible]
+def
+  parse.Input.expr_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic
+  : core.ops.function.FnOnce parse.Input.expr_index.closure Unit
+  (error_ast.Error error.Diagnostic) := {
+  call_once :=
+    parse.Input.expr_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once
+}
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::expr_index]:
+    Source: 'src/parse.rs', lines 1490:4-1494:5 -/
+def parse.Input.expr_index
+  (self : parse.Input) (i : ingest.Index) :
+  Result (core.result.Result Std.U32 (error_ast.Error error.Diagnostic))
+  := do
+  let o ← parse.IndexMap.get self.exprs i
+  core.option.Option.ok_or_else
+    parse.Input.expr_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic
+    o ()
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::level_index::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::level_index::{closure}}::call_once]:
+    Source: 'src/parse.rs', lines 1488:24-1488:58 -/
+def
+  parse.Input.level_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once
+  (_ : parse.Input.level_index.closure) (_ : Unit) :
+  Result (error_ast.Error error.Diagnostic)
+  := do
+  core.convert.IntoFrom.into
+    error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
+    "unknown universe index")
+
+/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::level_index::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::level_index::{closure}}]
+    Source: 'src/parse.rs', lines 1488:24-1488:58 -/
+@[reducible]
+def
+  parse.Input.level_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic
+  : core.ops.function.FnOnce parse.Input.level_index.closure Unit
+  (error_ast.Error error.Diagnostic) := {
+  call_once :=
+    parse.Input.level_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once
+}
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::level_index]:
+    Source: 'src/parse.rs', lines 1485:4-1489:5 -/
+def parse.Input.level_index
+  (self : parse.Input) (i : ingest.Index) :
+  Result (core.result.Result Std.U32 (error_ast.Error error.Diagnostic))
+  := do
+  let o ← parse.IndexMap.get self.levels i
+  core.option.Option.ok_or_else
+    parse.Input.level_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic
+    o ()
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::name_index::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::name_index::{closure}}::call_once]:
+    Source: 'src/parse.rs', lines 1483:24-1483:54 -/
+def
+  parse.Input.name_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once
+  (_ : parse.Input.name_index.closure) (_ : Unit) :
+  Result (error_ast.Error error.Diagnostic)
+  := do
+  core.convert.IntoFrom.into
+    error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
+    "unknown name index")
+
+/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::name_index::{impl core::ops::function::FnOnce<(), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::name_index::{closure}}]
+    Source: 'src/parse.rs', lines 1483:24-1483:54 -/
+@[reducible]
+def
+  parse.Input.name_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic
+  : core.ops.function.FnOnce parse.Input.name_index.closure Unit
+  (error_ast.Error error.Diagnostic) := {
+  call_once :=
+    parse.Input.name_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once
+}
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::name_index]:
+    Source: 'src/parse.rs', lines 1480:4-1484:5 -/
+def parse.Input.name_index
+  (self : parse.Input) (i : ingest.Index) :
+  Result (core.result.Result Std.U32 (error_ast.Error error.Diagnostic))
+  := do
+  let o ← parse.IndexMap.get self.names i
+  core.option.Option.ok_or_else
+    parse.Input.name_index.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic
+    o ()
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::expr_record]: loop 0:
+    Source: 'src/parse.rs', lines 1547:16-1551:13 -/
+@[rust_loop]
+def parse.Input.expr_record_loop
+  (iter : core.slice.iter.Iter ingest.Index) (i : parse.Input)
+  (levels : alloc.vec.Vec Std.U32) :
+  Result (_root_.Sum (parse.Input × (alloc.vec.Vec Std.U32))
+    ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    parse.Input))
+  := do
+  let (o, iter1) ← core.slice.iter.IteratorSliceIter.next iter
+  match o with
+  | none => _root_.Aeneas.Std.Result.ok (Sum.inl (i, levels))
+  | some l =>
+    let r ← parse.Input.level_index i l
+    match r with
+    | core.result.Result.Ok val =>
+      let levels1 ← alloc.vec.Vec.push levels val
+      parse.Input.expr_record_loop iter1 i levels1
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e, i))
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::expr_record]:
+    Source: 'src/parse.rs', lines 1537:4-1585:5 -/
+def parse.Input.expr_record
+  (self : parse.Input) (id : ingest.Index) (expr : ingest.ExprRecord) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    parse.Input)
+  := do
+  let b ← parse.IndexMap.contains_key self.exprs id
+  if b
+  then
+    let e ←
+      core.convert.IntoFrom.into
+        error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
+        "duplicate expression index")
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+  else
+    match expr with
+    | ingest.ExprRecord.BVar i =>
+      let (e, t) ←
+        term.Terms.import_node_with_hints self.t (expr_ast.Node.Bound i)
+          self.import_hints
+      let im ← parse.IndexMap.insert self.exprs id e
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+        { self with t, exprs := im })
+    | ingest.ExprRecord.Sort l =>
+      let r ← parse.Input.level_index self l
+      match r with
+      | core.result.Result.Ok val =>
+        let (e, t) ←
+          term.Terms.import_node_with_hints self.t (expr_ast.Node.Sort val)
+            self.import_hints
+        let im ← parse.IndexMap.insert self.exprs id e
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+          { self with t, exprs := im })
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+    | ingest.ExprRecord.Const n us =>
+      let r ← parse.Input.name_index self n
+      match r with
+      | core.result.Result.Ok val =>
+        let n1 ← parse.views.Input.visible_constant self val
+        let i := Slice.len us
+        let levels := alloc.vec.Vec.with_capacity Std.U32 i
+        let iter ←
+          SharedABoxSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter
+            alloc.alloc.Global us
+        let s : _root_.Sum (parse.Input × (alloc.vec.Vec Std.U32))
+          ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+          parse.Input) ←
+          parse.Input.expr_record_loop iter self levels
+        match s with
+        | Sum.inl p =>
+          let (i1, levels1) := p
+          let ua ←
+            core.convert.IntoFrom.into
+              expr_ast.universe_args.UniverseArgs.Insts.CoreConvertFromVecU32
+              levels1
+          let (e, t) ←
+            term.Terms.import_node_with_hints i1.t (expr_ast.Node.Const n1 ua)
+              i1.import_hints
+          let im ← parse.IndexMap.insert i1.exprs id e
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+            { i1 with t, exprs := im })
+        | Sum.inr p => _root_.Aeneas.Std.Result.ok p
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+    | ingest.ExprRecord.App f a =>
+      let r ← parse.Input.expr_index self f
+      match r with
+      | core.result.Result.Ok val =>
+        let r1 ← parse.Input.expr_index self a
+        match r1 with
+        | core.result.Result.Ok val1 =>
+          let (e, t) ←
+            term.Terms.import_node_with_hints self.t (expr_ast.Node.App val
+              val1) self.import_hints
+          let im ← parse.IndexMap.insert self.exprs id e
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+            { self with t, exprs := im })
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+    | ingest.ExprRecord.Binder «name» lambda d b1 =>
+      let r ← parse.Input.name_index self «name»
+      match r with
+      | core.result.Result.Ok _ =>
+        let r1 ← parse.Input.expr_index self d
+        match r1 with
+        | core.result.Result.Ok val =>
+          let r2 ← parse.Input.expr_index self b1
+          match r2 with
+          | core.result.Result.Ok val1 =>
+            if lambda
+            then
+              let (e, t) ←
+                term.Terms.import_node_with_hints self.t (expr_ast.Node.Lam val
+                  val1) self.import_hints
+              let im ← parse.IndexMap.insert self.exprs id e
+              _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+                { self with t, exprs := im })
+            else
+              let (e, t) ←
+                term.Terms.import_node_with_hints self.t (expr_ast.Node.Pi val
+                  val1) self.import_hints
+              let im ← parse.IndexMap.insert self.exprs id e
+              _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+                { self with t, exprs := im })
+          | core.result.Result.Err e =>
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+    | ingest.ExprRecord.Let «name» t v b1 =>
+      let r ← parse.Input.name_index self «name»
+      match r with
+      | core.result.Result.Ok _ =>
+        let r1 ← parse.Input.expr_index self t
+        match r1 with
+        | core.result.Result.Ok val =>
+          let r2 ← parse.Input.expr_index self v
+          match r2 with
+          | core.result.Result.Ok val1 =>
+            let r3 ← parse.Input.expr_index self b1
+            match r3 with
+            | core.result.Result.Ok val2 =>
+              let (e, t1) ←
+                term.Terms.import_node_with_hints self.t (expr_ast.Node.Let val
+                  val1 val2) self.import_hints
+              let im ← parse.IndexMap.insert self.exprs id e
+              _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+                { self with t := t1, exprs := im })
+            | core.result.Result.Err e =>
+              _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+          | core.result.Result.Err e =>
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+    | ingest.ExprRecord.Proj n i e =>
+      let r ← parse.Input.name_index self n
+      match r with
+      | core.result.Result.Ok val =>
+        let n1 ← parse.views.Input.visible_constant self val
+        let r1 ← parse.Input.expr_index self e
+        match r1 with
+        | core.result.Result.Ok val1 =>
+          let (e1, t) ←
+            term.Terms.import_node_with_hints self.t (expr_ast.Node.Proj n1 i
+              val1) self.import_hints
+          let im ← parse.IndexMap.insert self.exprs id e1
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+            { self with t, exprs := im })
+        | core.result.Result.Err e1 =>
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e1, self)
+      | core.result.Result.Err e1 =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e1, self)
+    | ingest.ExprRecord.Nat n =>
+      let a ← lift (alloc.sync.Arc.new n)
+      let (e, t) ←
+        term.Terms.import_node_with_hints self.t (expr_ast.Node.Nat a)
+          self.import_hints
+      let im ← parse.IndexMap.insert self.exprs id e
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+        { self with t, exprs := im })
+    | ingest.ExprRecord.Str s =>
+      let s1 ←
+        core.convert.IntoFrom.into
+          alloc.string.String.Insts.CoreConvertFromBoxStr s
+      let a ← lift (alloc.sync.Arc.new s1)
+      let (e, t) ←
+        term.Terms.import_node_with_hints self.t (expr_ast.Node.Str a)
+          self.import_hints
+      let im ← parse.IndexMap.insert self.exprs id e
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+        { self with t, exprs := im })
+    | ingest.ExprRecord.MData e =>
+      let r ← parse.Input.expr_index self e
+      match r with
+      | core.result.Result.Ok val =>
+        let im ← parse.IndexMap.insert self.exprs id val
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+          { self with exprs := im })
+      | core.result.Result.Err e1 =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e1, self)
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::level_record]:
+    Source: 'src/parse.rs', lines 1510:4-1536:5 -/
+def parse.Input.level_record
+  (self : parse.Input) (id : ingest.Index) (level : ingest.LevelRecord) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    parse.Input)
+  := do
+  let b ← parse.IndexMap.contains_key self.levels id
+  if b
+  then
+    let e ←
+      core.convert.IntoFrom.into
+        error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
+        "duplicate universe index")
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+  else
+    match level with
+    | ingest.LevelRecord.Succ a =>
+      let r ← parse.Input.level_index self a
+      match r with
+      | core.result.Result.Ok val =>
+        let (l, t) ← term.Terms.succ self.t val
+        let im ← parse.IndexMap.insert self.levels id l
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+          { self with t, levels := im })
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+    | ingest.LevelRecord.Param a =>
+      let r ← parse.Input.name_index self a
+      match r with
+      | core.result.Result.Ok val =>
+        let (l, t) ← term.Terms.level self.t (level_ast.Univ.Param val)
+        let im ← parse.IndexMap.insert self.levels id l
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+          { self with t, levels := im })
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+    | ingest.LevelRecord.Max a b1 =>
+      let r ← parse.Input.level_index self a
+      match r with
+      | core.result.Result.Ok val =>
+        let r1 ← parse.Input.level_index self b1
+        match r1 with
+        | core.result.Result.Ok val1 =>
+          let (l, t) ← term.Terms.level self.t (level_ast.Univ.Max val val1)
+          let im ← parse.IndexMap.insert self.levels id l
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+            { self with t, levels := im })
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+    | ingest.LevelRecord.IMax a b1 =>
+      let r ← parse.Input.level_index self a
+      match r with
+      | core.result.Result.Ok val =>
+        let r1 ← parse.Input.level_index self b1
+        match r1 with
+        | core.result.Result.Ok val1 =>
+          let (l, t) ← term.Terms.level self.t (level_ast.Univ.IMax val val1)
+          let im ← parse.IndexMap.insert self.levels id l
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+            { self with t, levels := im })
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+      | core.result.Result.Err e =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::name_record]:
+    Source: 'src/parse.rs', lines 1495:4-1509:5 -/
+def parse.Input.name_record
+  (self : parse.Input) (id : ingest.Index) («prefix» : ingest.Index)
+  (part : ingest.NamePart) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    parse.Input)
+  := do
+  let b ← parse.IndexMap.contains_key self.names id
+  if b
+  then
+    let e ←
+      core.convert.IntoFrom.into
+        error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
+        "duplicate name index")
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+  else
+    let r ← parse.Input.name_index self «prefix»
+    match r with
+    | core.result.Result.Ok val =>
+      match part with
+      | ingest.NamePart.Str part1 =>
+        let self1 ← parse.views.Input.read_name_part self part1
+        let (n, e) ← env.Environment.str_name self1.env val part1
+        let im ← parse.IndexMap.insert self1.names id n
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+          { self1 with env := e, names := im })
+      | ingest.NamePart.Num i =>
+        let (n, e) ← env.Environment.num_name self.env val i
+        let im ← parse.IndexMap.insert self.names id n
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+          { self with env := e, names := im })
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::commit_term]:
+    Source: 'src/parse.rs', lines 1101:4-1109:5 -/
+def parse.Input.commit_term
+  (self : parse.Input) (record : ingest.Record) :
+  Result ((core.result.Result (Option json.Value) (error_ast.Error
+    error.Diagnostic)) × parse.Input)
+  := do
+  match record with
+  | ingest.Record.Name id «prefix» part =>
+    let (r, self1) ← parse.Input.name_record self id «prefix» part
+    match r with
+    | core.result.Result.Ok _ =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok none, self1)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1)
+  | ingest.Record.Level id level =>
+    let (r, self1) ← parse.Input.level_record self id level
+    match r with
+    | core.result.Result.Ok _ =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok none, self1)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1)
+  | ingest.Record.Expr id expr =>
+    let (r, self1) ← parse.Input.expr_record self id expr
+    match r with
+    | core.result.Result.Ok _ =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok none, self1)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1)
+  | ingest.Record.Other v =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (some v), self)
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::commit_inner]:
+    Source: 'src/parse.rs', lines 1085:4-1098:5 -/
+def parse.Input.commit_inner
+  (self : parse.Input) (record : ingest.Record) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    parse.Input)
+  := do
+  let (r, self1) ← parse.Input.commit_term self record
+  match r with
+  | core.result.Result.Ok val =>
+    match val with
+    | none => _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), self1)
+    | some v =>
+      let cp ← term.Terms.checkpoint self1.t
+      let e ← env.Environment.log_writes self1.env
+      let (r1, self2) ← parse.Input.record { self1 with env := e } v
+      let (written, e1) ← env.Environment.take_writes self2.env
+      match r1 with
+      | core.result.Result.Ok _ =>
+        let t ← term.Terms.rewind_nodes self2.t cp.storage
+        let s := alloc.vec.Vec.deref written
+        parse.Input.check_kept_handles { self2 with t, env := e1 } s
+          cp.storage.packed
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (),
+          { self2 with t, env := e1 })
+      | core.result.Result.Err _ =>
+        _root_.Aeneas.Std.Result.ok (r1, { self2 with env := e1 })
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1)
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::commit]:
+    Source: 'src/parse.rs', lines 1080:4-1084:5 -/
+def parse.Input.commit
+  (self : parse.Input) (record : ingest.Record) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    parse.Input)
+  := do
+  let r ← parse.transaction.Input.transaction_ready self
+  match r with
+  | core.result.Result.Ok _ =>
+    let (result, self1) ← parse.Input.commit_inner self record
+    parse.transaction.Input.transaction_result self1 result
+  | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self)
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::general_line::{impl core::ops::function::FnOnce<(core::str::error::Utf8Error,), &'_0 str> for leap_kernel::parse::{leap_kernel::parse::Input}::general_line::{closure}<'_0>}::call_once]:
+    Source: 'src/parse.rs', lines 1071:53-1071:83 -/
+def
+  parse.Input.general_line.closure.Insts.CoreOpsFunctionFnOnceTupleUtf8ErrorShared0Str.call_once
+  (_ : parse.Input.general_line.closure) (_ : core.str.error.Utf8Error) :
+  Result Str
+  := do
+  _root_.Aeneas.Std.Result.ok (toStr "input is not valid UTF-8")
+
+/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::general_line::{impl core::ops::function::FnOnce<(core::str::error::Utf8Error,), &'_0 str> for leap_kernel::parse::{leap_kernel::parse::Input}::general_line::{closure}<'_0>}]
+    Source: 'src/parse.rs', lines 1071:53-1071:83 -/
+@[reducible]
+def
+  parse.Input.general_line.closure.Insts.CoreOpsFunctionFnOnceTupleUtf8ErrorShared0Str
+  : core.ops.function.FnOnce parse.Input.general_line.closure
+  core.str.error.Utf8Error Str := {
+  call_once :=
+    parse.Input.general_line.closure.Insts.CoreOpsFunctionFnOnceTupleUtf8ErrorShared0Str.call_once
+}
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::general_line]:
+    Source: 'src/parse.rs', lines 1065:4-1078:5 -/
+def parse.Input.general_line
+  (self : parse.Input) (doc : json.Document) (first : Bool)
+  (line : Slice Std.U8) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    parse.Input × json.Document)
+  := do
+  let r ← core.str.converts.from_utf8 line
+  let r1 ←
+    core.result.Result.map_err
+      parse.Input.general_line.closure.Insts.CoreOpsFunctionFnOnceTupleUtf8ErrorShared0Str
+      r ()
+  match r1 with
+  | core.result.Result.Ok val =>
+    let (r2, doc1) ← ingest.decode doc val
+    match r2 with
+    | core.result.Result.Ok val1 =>
+      if first
+      then
+        let r3 ← parse.metadata val1
+        _root_.Aeneas.Std.Result.ok (r3, self, doc1)
+      else
+        let (r3, self1) ← parse.Input.commit self val1
+        _root_.Aeneas.Std.Result.ok (r3, self1, doc1)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self, doc1)
+  | core.result.Result.Err e =>
+    let e1 ← error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str.«from» e
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e1, self, doc)
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::consume_block::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::consume_block::{closure#2}<'_0>}::call_once]:
+    Source: 'src/parse.rs', lines 995:25-995:66 -/
+def
+  parse.Input.consume_block.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+  (c : parse.Input.consume_block.closure_2)
+  (tupled_args : error_ast.Error error.Diagnostic) :
+  Result (error_ast.Error error.Diagnostic)
+  := do
+  let a ← core.fmt.rt.Argument.new_display U64.Insts.CoreFmtDisplay c
+  let a1 ←
+    core.fmt.Arguments.new
+      (Array.make 8#usize [
+        5#u8, 108#u8, 105#u8, 110#u8, 101#u8, 32#u8, 192#u8, 0#u8
+        ]) (Array.make 1#usize [ a ])
+  let s ← alloc.fmt.format a1
+  let s1 ← core.hint.must_use s
+  let s2 ← alloc.string.String.Insts.CoreOpsDerefDerefStr.deref s1
+  error.ErrorDiagnostic.context tupled_args s2
+
+/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::consume_block::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::consume_block::{closure#2}<'_0>}]
+    Source: 'src/parse.rs', lines 995:25-995:66 -/
+@[reducible]
+def
+  parse.Input.consume_block.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
+  : core.ops.function.FnOnce parse.Input.consume_block.closure_2
+  (error_ast.Error error.Diagnostic) (error_ast.Error error.Diagnostic) := {
+  call_once :=
+    parse.Input.consume_block.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+}
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::consume_block::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::consume_block::{closure#1}<'_0>}::call_once]:
+    Source: 'src/parse.rs', lines 985:33-985:74 -/
+def
+  parse.Input.consume_block.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+  (c : parse.Input.consume_block.closure_1)
+  (tupled_args : error_ast.Error error.Diagnostic) :
+  Result (error_ast.Error error.Diagnostic)
+  := do
+  let a ← core.fmt.rt.Argument.new_display U64.Insts.CoreFmtDisplay c
+  let a1 ←
+    core.fmt.Arguments.new
+      (Array.make 8#usize [
+        5#u8, 108#u8, 105#u8, 110#u8, 101#u8, 32#u8, 192#u8, 0#u8
+        ]) (Array.make 1#usize [ a ])
+  let s ← alloc.fmt.format a1
+  let s1 ← core.hint.must_use s
+  let s2 ← alloc.string.String.Insts.CoreOpsDerefDerefStr.deref s1
+  error.ErrorDiagnostic.context tupled_args s2
+
+/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::consume_block::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::consume_block::{closure#1}<'_0>}]
+    Source: 'src/parse.rs', lines 985:33-985:74 -/
+@[reducible]
+def
+  parse.Input.consume_block.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
+  : core.ops.function.FnOnce parse.Input.consume_block.closure_1
+  (error_ast.Error error.Diagnostic) (error_ast.Error error.Diagnostic) := {
+  call_once :=
+    parse.Input.consume_block.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+}
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::consume_block::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::consume_block::{closure}}::call_once]:
+    Source: 'src/parse.rs', lines 965:25-965:48 -/
+def
+  parse.Input.consume_block.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+  (_ : parse.Input.consume_block.closure)
+  (tupled_args : error_ast.Error error.Diagnostic) :
+  Result (error_ast.Error error.Diagnostic)
+  := do
+  error.ErrorDiagnostic.context tupled_args (toStr "line 1")
+
+/-- Trait implementation: [leap_kernel::parse::{leap_kernel::parse::Input}::consume_block::{impl core::ops::function::FnOnce<(leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>,), leap_kernel::error_ast::Error<leap_kernel::error::Diagnostic>> for leap_kernel::parse::{leap_kernel::parse::Input}::consume_block::{closure}}]
+    Source: 'src/parse.rs', lines 965:25-965:48 -/
+@[reducible]
+def
+  parse.Input.consume_block.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
+  : core.ops.function.FnOnce parse.Input.consume_block.closure (error_ast.Error
+  error.Diagnostic) (error_ast.Error error.Diagnostic) := {
+  call_once :=
+    parse.Input.consume_block.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+}
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::consume_block]: loop 0:
+    Source: 'src/parse.rs', lines 974:17-977:13 -/
+@[rust_loop]
+def parse.Input.consume_block_loop
+  (self : parse.Input) (r : parse.Reader) (use_hints : Bool)
+  (rest : Slice Std.U8) (o : Option Std.U8) (rest1 : Slice Std.U8)
+  (rest2 : Slice Std.U8) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    parse.Input × parse.Reader)
+  := do
+  let ((remaining, done1), self1, i, s) ←
+    parse.Input.fast_lines_block self rest r.lines use_hints r.name_buf
+  let s1 : _root_.Sum ((core.result.Result Unit (error_ast.Error
+    error.Diagnostic)) × _ × _ × _ × _) _ ←
+    if done1
+    then
+      _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Ok (), self1, i,
+        r.doc, s))
+    else
+      do
+      let line_no ← lift (core.num.U64.wrapping_add i 1#u64)
+      let b := core.option.Option.is_none self1.clique
+      let s2 ←
+        if b
+        then
+          do
+          let o1 ← parse.Input.fast_declaration self1 remaining
+          match o1 with
+          | none => _root_.Aeneas.Std.Result.ok (Sum.inl s)
+          | some t =>
+            let (d, value, «theorem», len) := t
+            let (r1, self2) ←
+              parse.Input.declaration self1 d (some value) «theorem»
+            let r2 ←
+              core.result.Result.map_err
+                parse.Input.consume_block.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
+                r1 line_no
+            let s3 : _root_.Sum ((core.result.Result Unit (error_ast.Error
+              error.Diagnostic)) × _ × _) _ ←
+              match r2 with
+              | core.result.Result.Ok _ =>
+                let i1 := Slice.len remaining
+                if len = i1
+                then
+                  _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Ok
+                    (), self2, s))
+                else
+                  do
+                  let i2 ← lift (Std.Usize.wrapping_add len 1#usize)
+                  let rest3 ←
+                    core.slice.index.Slice.index
+                      (core.slice.index.SliceIndexRangeFromUsizeSlice Std.U8)
+                      remaining { start := i2 }
+                  _root_.Aeneas.Std.Result.ok (Sum.inr (self2,
+                    { r with lines := line_no, name_buf := s }, use_hints,
+                    rest3, o, rest1, rest2))
+              | core.result.Result.Err _ =>
+                _root_.Aeneas.Std.Result.ok (Sum.inl (r2, self2, s))
+            match s3 with
+            | Sum.inl t1 =>
+              let (r3, self3, s4) := t1
+              _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr (r3, self3, 
+                r.doc, s4)))
+            | Sum.inr t1 => _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl t1))
+        else _root_.Aeneas.Std.Result.ok (Sum.inl s)
+      let s3 ←
+        match s2 with
+        | Sum.inl s4 =>
+          do
+          let len ← parse.line_len remaining
+          let s5 ←
+            core.slice.index.Slice.index
+              (core.slice.index.SliceIndexRangeToUsizeSlice Std.U8) remaining
+              { «end» := len }
+          let (r1, self2, d) ← parse.Input.general_line self1 r.doc false s5
+          let r2 ←
+            core.result.Result.map_err
+              parse.Input.consume_block.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
+              r1 line_no
+          let s6 : _root_.Sum ((core.result.Result Unit (error_ast.Error
+            error.Diagnostic)) × _ × _) _ ←
+            match r2 with
+            | core.result.Result.Ok _ =>
+              let i1 := Slice.len remaining
+              if len = i1
+              then
+                _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Ok (),
+                  self2, d))
+              else
+                do
+                let i2 ← lift (Std.Usize.wrapping_add len 1#usize)
+                let rest3 ←
+                  core.slice.index.Slice.index
+                    (core.slice.index.SliceIndexRangeFromUsizeSlice Std.U8)
+                    remaining { start := i2 }
+                _root_.Aeneas.Std.Result.ok (Sum.inr (self2,
+                  { r with lines := line_no, doc := d, name_buf := s4 },
+                  use_hints, rest3, o, rest1, rest2))
+            | core.result.Result.Err _ =>
+              _root_.Aeneas.Std.Result.ok (Sum.inl (r2, self2, d))
+          match s6 with
+          | Sum.inl t =>
+            let (r3, self3, d1) := t
+            _root_.Aeneas.Std.Result.ok (Sum.inl (r3, self3, d1, s4))
+          | Sum.inr t => _root_.Aeneas.Std.Result.ok (Sum.inr t)
+        | Sum.inr s4 =>
+          match s4 with
+          | Sum.inl t => _root_.Aeneas.Std.Result.ok (Sum.inr t)
+          | Sum.inr t => _root_.Aeneas.Std.Result.ok (Sum.inl t)
+      match s3 with
+      | Sum.inl t =>
+        let (r1, self2, d, s4) := t
+        _root_.Aeneas.Std.Result.ok (Sum.inl (r1, self2, line_no, d, s4))
+      | Sum.inr t => _root_.Aeneas.Std.Result.ok (Sum.inr t)
+  match s1 with
+  | Sum.inl t =>
+    let (r1, self2, i1, d, s2) := t
+    _root_.Aeneas.Std.Result.ok (r1, self2,
+      { r with lines := i1, doc := d, name_buf := s2 })
+  | Sum.inr t =>
+    let (i1, r1, b, s2, o1, s3, s4) := t
+    parse.Input.consume_block_loop i1 r1 b s2 o1 s3 s4
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::consume_block]:
+    Source: 'src/parse.rs', lines 954:4-1001:5 -/
+def parse.Input.consume_block
+  (self : parse.Input) (reader : parse.Reader) (bytes : Slice Std.U8)
+  (use_hints : Bool) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    parse.Input × parse.Reader)
+  := do
+  let o ← core.slice.Slice.last bytes
+  let b ←
+    core.option.Option.Insts.CoreCmpPartialEqOption.eq
+      (core.cmp.PartialEqShared core.cmp.PartialEqU8) o (some 10#u8)
+  let rest ←
+    if b
+    then
+      do
+      let i := Slice.len bytes
+      let i1 ← lift (Std.Usize.wrapping_sub i 1#usize)
+      core.slice.index.Slice.index
+        (core.slice.index.SliceIndexRangeToUsizeSlice Std.U8) bytes
+        { «end» := i1 }
+    else _root_.Aeneas.Std.Result.ok bytes
+  let s : _root_.Sum _ ((core.result.Result Unit (error_ast.Error
+    error.Diagnostic)) × _ × _) ←
+    if reader.metadata_seen
+    then _root_.Aeneas.Std.Result.ok (Sum.inl (self, reader, rest))
+    else
+      do
+      let len ← parse.line_len rest
+      let s1 ←
+        core.slice.index.Slice.index
+          (core.slice.index.SliceIndexRangeToUsizeSlice Std.U8) rest
+          { «end» := len }
+      let (r, self1, d) ← parse.Input.general_line self reader.doc true s1
+      let r1 ←
+        core.result.Result.map_err
+          parse.Input.consume_block.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
+          r ()
+      match r1 with
+      | core.result.Result.Ok _ =>
+        let i := Slice.len rest
+        if len = i
+        then
+          _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Ok (),
+            self1,
+            { reader with metadata_seen := true, lines := 1#u64, doc := d }))
+        else
+          let i1 ← lift (Std.Usize.wrapping_add len 1#usize)
+          let rest1 ←
+            core.slice.index.Slice.index
+              (core.slice.index.SliceIndexRangeFromUsizeSlice Std.U8) rest
+              { start := i1 }
+          _root_.Aeneas.Std.Result.ok (Sum.inl (self1,
+            { reader with metadata_seen := true, lines := 1#u64, doc := d },
+            rest1))
+      | core.result.Result.Err _ =>
+        _root_.Aeneas.Std.Result.ok (Sum.inr (r1, self1,
+          { reader with doc := d }))
+  match s with
+  | Sum.inl t =>
+    let (self1, r, rest1) := t
+    parse.Input.consume_block_loop self1 r use_hints rest1 (some 10#u8) rest
+      rest1
+  | Sum.inr t => _root_.Aeneas.Std.Result.ok t
+
+/-- [leap_kernel::scope_backend::{leap_kernel::scope_backend::Storage}::reserve]:
+    Source: 'src/scope_backend.rs', lines 1823:4-1825:5 -/
+def scope_backend.Storage.reserve
+  (self : scope_backend.Storage) (n : Std.Usize) :
+  Result scope_backend.Storage
+  := do
+  let a ← verified_arena.Arena.reserve self.packed n
+  _root_.Aeneas.Std.Result.ok { self with packed := a }
+
+/-- [leap_kernel::term::{leap_kernel::term::Terms}::reserve]:
+    Source: 'src/term.rs', lines 219:4-221:5 -/
+def term.Terms.reserve
+  (self : term.Terms) (n : Std.Usize) : Result term.Terms := do
+  let s ← scope_backend.Storage.reserve self.scope n
+  _root_.Aeneas.Std.Result.ok { self with scope := s }
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::begin_read]:
+    Source: 'src/parse.rs', lines 914:4-953:5 -/
+def parse.Input.begin_read
+  (self : parse.Input) (size : Option Std.U64) (drop_ingest : Bool) :
+  Result ((core.result.Result (Bool × Bool) (error_ast.Error error.Diagnostic))
+    × parse.Input)
+  := do
+  let r ← parse.Input.ensure_reads self
+  match r with
+  | core.result.Result.Ok _ =>
+    let self1 ←
+      match size with
+      | none =>
+        if drop_ingest
+        then
+          do
+          let b := core.option.Option.is_none self.transaction
+          let e ←
+            if b
+            then env.Environment.enable_compact_name_intern self.env 256#usize
+            else _root_.Aeneas.Std.Result.ok self.env
+          _root_.Aeneas.Std.Result.ok { self with env := e }
+        else _root_.Aeneas.Std.Result.ok self
+      | some size1 =>
+        do
+        let i ← size1 / 54#u64
+        let r1 ← Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from i
+        let nodes ← lift (core.result.Result.unwrap_or r1 core.num.Usize.MAX)
+        let t ← term.Terms.reserve self.t nodes
+        let e ←
+          env.Environment.reserve_for_export self.env nodes (! drop_ingest)
+        _root_.Aeneas.Std.Result.ok { self with t, env := e }
+    let (prev_import_hints, b) :=
+      core.mem.replace self1.import_hints (! drop_ingest)
+    let monotonic_deps ←
+      if drop_ingest
+      then
+        let b1 := core.option.Option.is_none self1.transaction
+        if b1
+        then
+          do
+          let b2 ← alloc.vec.Vec.is_empty alloc.alloc.Global self1.jobs
+          if b2
+          then
+            let b3 ←
+              node_memo.NodeMemo.is_empty core.marker.CopyBool
+                Bool.Insts.CoreDefaultDefault self1.dependencies
+            if b3
+            then
+              let m ← env.Environment.impl.decls self1.env
+              let b4 ←
+                storage.Map.is_local_only U32.Insts.CoreHashHash core.cmp.EqU32
+                  U32.Insts.Leap_kernelStorageStableHash m
+              if b4
+              then
+                if self1.root
+                then _root_.Aeneas.Std.Result.ok false
+                else parse.views.ModuleViews.is_empty self1.views
+              else _root_.Aeneas.Std.Result.ok false
+            else _root_.Aeneas.Std.Result.ok false
+          else _root_.Aeneas.Std.Result.ok false
+        else _root_.Aeneas.Std.Result.ok false
+      else _root_.Aeneas.Std.Result.ok false
+    if monotonic_deps
+    then
+      match size with
+      | none =>
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (prev_import_hints,
+          monotonic_deps),
+          { self1 with recording_deps := monotonic_deps, import_hints := b })
+      | some size1 =>
+        let i ← size1 / 54#u64
+        let r1 ← Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from i
+        let nodes ← lift (core.result.Result.unwrap_or r1 0#usize)
+        let i1 ← nodes / 64#usize
+        let i2 ← lift (Std.Usize.wrapping_add i1 1#usize)
+        let v ←
+          alloc.vec.Vec.reserve alloc.alloc.Global self1.stream_memo.deps_ok i2
+        let v1 ←
+          alloc.vec.Vec.reserve alloc.alloc.Global self1.stream_memo.param_ok
+            nodes
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (prev_import_hints,
+          monotonic_deps),
+          {
+            self1
+              with
+              recording_deps := monotonic_deps,
+              import_hints := b,
+              stream_memo := { param_ok := v1, deps_ok := v }
+          })
+    else
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (prev_import_hints,
+        monotonic_deps),
+        { self1 with recording_deps := monotonic_deps, import_hints := b })
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::read_inner]: loop 0:
+    Source: 'src/parse.rs', lines 901:12-909:57 -/
+@[rust_loop]
+def parse.Input.read_inner_loop
+  {T0 : Type _} (ingestSourceInst : ingest.Source T0) (self : parse.Input)
+  (input : T0) (size : Option Std.U64) (drop_ingest : Bool)
+  (prev_import_hints : Bool) (monotonic_deps : Bool) (reader : parse.Reader)
+  (spent : alloc.vec.Vec Std.U8) :
+  Result (parse.Input × parse.Reader × (core.result.Result Unit
+    (error_ast.Error error.Diagnostic)))
+  := do
+  let (r, input1) ← ingestSourceInst.next input spent
+  let s : _root_.Sum (_ × _ × (core.result.Result Unit (error_ast.Error
+    error.Diagnostic))) _ ←
+    match r with
+    | core.result.Result.Ok o =>
+      match o with
+      | none =>
+        _root_.Aeneas.Std.Result.ok (Sum.inl (self, reader,
+          core.result.Result.Ok ()))
+      | some block =>
+        do
+        let s1 := alloc.vec.Vec.deref block
+        let (r1, self1, reader1) ←
+          parse.Input.consume_block self reader s1 (! drop_ingest)
+        match r1 with
+        | core.result.Result.Ok _ =>
+          _root_.Aeneas.Std.Result.ok (Sum.inr (self1, input1, size,
+            drop_ingest, prev_import_hints, monotonic_deps, reader1, block))
+        | core.result.Result.Err _ =>
+          _root_.Aeneas.Std.Result.ok (Sum.inl (self1, reader1, r1))
+    | core.result.Result.Err message =>
+      do
+      let e ←
+        core.convert.IntoFrom.into
+          error_ast.ErrorDiagnostic.Insts.CoreConvertFromString message
+      _root_.Aeneas.Std.Result.ok (Sum.inl (self, reader,
+        core.result.Result.Err e))
+  match s with
+  | Sum.inl t => _root_.Aeneas.Std.Result.ok t
+  | Sum.inr t =>
+    let (i, t1, o, b, b1, b2, r1, v) := t
+    parse.Input.read_inner_loop ingestSourceInst i t1 o b b1 b2 r1 v
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::read_inner]:
+    Source: 'src/parse.rs', lines 891:4-913:5 -/
+def parse.Input.read_inner
+  {T0 : Type _} (ingestSourceInst : ingest.Source T0) (self : parse.Input)
+  (input : T0) (size : Option Std.U64) (drop_ingest : Bool) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    parse.Input)
+  := do
+  let (r, self1) ← parse.Input.begin_read self size drop_ingest
+  match r with
+  | core.result.Result.Ok val =>
+    let (prev_import_hints, monotonic_deps) := val
+    let d ← json.Document.Insts.CoreDefaultDefault.default
+    let s ← alloc.string.String.with_capacity 128#usize
+    let (self2, reader, result) ←
+      parse.Input.read_inner_loop ingestSourceInst self1 input size drop_ingest
+        prev_import_hints monotonic_deps
+        { metadata_seen := false, lines := 0#u64, doc := d, name_buf := s }
+        (alloc.vec.Vec.new Std.U8)
+    parse.Input.finish_read self2 result reader.metadata_seen drop_ingest
+      prev_import_hints monotonic_deps
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1)
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::read]:
+    Source: 'src/parse.rs', lines 863:4-867:5 -/
+def parse.Input.read
+  {T0 : Type _} (ingestSourceInst : ingest.Source T0) (self : parse.Input)
+  (input : T0) (size : Option Std.U64) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    parse.Input)
+  := do
+  let r ← parse.transaction.Input.transaction_ready self
+  match r with
+  | core.result.Result.Ok _ =>
+    let (result, self1) ←
+      parse.Input.read_inner ingestSourceInst self input size false
+    parse.transaction.Input.transaction_result self1 result
+  | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self)
+
+/-- [leap_kernel::parse::{leap_kernel::parse::Input}::read_and_check]:
+    Source: 'src/parse.rs', lines 872:4-876:5 -/
+def parse.Input.read_and_check
+  {T0 : Type _} (ingestSourceInst : ingest.Source T0) (self : parse.Input)
+  (input : T0) (size : Option Std.U64) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    Std.Usize)
+  := do
+  let b := core.option.Option.is_none self.transaction
+  massert b
+  let (result, self1) ←
+    parse.Input.read_inner ingestSourceInst self input size true
+  _root_.Aeneas.Std.Result.ok (result, self1.count)
+
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::take_large_checking_release]:
-    Source: 'src/parse.rs', lines 2596:4-2598:5
+    Source: 'src/parse.rs', lines 2645:4-2647:5
     Visibility: public -/
 def parse.Input.take_large_checking_release
   (self : parse.Input) : Result (Bool × parse.Input) := do
@@ -124336,7 +125780,7 @@ def parse.Input.take_large_checking_release
   _root_.Aeneas.Std.Result.ok (b, { self with large_checking_release := b1 })
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::release_checking_memory]: loop 0:
-    Source: 'src/parse.rs', lines 2608:8-2611:9
+    Source: 'src/parse.rs', lines 2657:8-2660:9
     Visibility: public -/
 @[rust_loop]
 def parse.Input.release_checking_memory_loop
@@ -124355,7 +125799,7 @@ def parse.Input.release_checking_memory_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::release_checking_memory]:
-    Source: 'src/parse.rs', lines 2602:4-2614:5
+    Source: 'src/parse.rs', lines 2651:4-2663:5
     Visibility: public -/
 def parse.Input.release_checking_memory
   (self : parse.Input) :
@@ -124380,7 +125824,7 @@ def parse.Input.release_checking_memory
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::with_saved_decls]:
-    Source: 'src/parse.rs', lines 2836:4-2847:5 -/
+    Source: 'src/parse.rs', lines 2885:4-2896:5 -/
 def parse.Input.with_saved_decls
   {T : Type _} {T1 : Type _}
   (coreopsfunctionFnOnceT1TupleMut0InputResultTErrorDiagnosticInst :
@@ -124406,14 +125850,14 @@ def parse.Input.with_saved_decls
     _root_.Aeneas.Std.Result.ok (r, { self1 with env := e1 })
 
 /-- [leap_kernel::parse::{impl core::clone::Clone for leap_kernel::parse::StoreAction}::clone]:
-    Source: 'src/parse.rs', lines 3258:9-3258:14
+    Source: 'src/parse.rs', lines 3307:9-3307:14
     Visibility: public -/
 def parse.StoreAction.Insts.CoreCloneClone.clone
   (self : parse.StoreAction) : Result parse.StoreAction := do
   _root_.Aeneas.Std.Result.ok self
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::clone::Clone for leap_kernel::parse::StoreAction}]
-    Source: 'src/parse.rs', lines 3258:9-3258:14 -/
+    Source: 'src/parse.rs', lines 3307:9-3307:14 -/
 @[reducible]
 def parse.StoreAction.Insts.CoreCloneClone : core.clone.Clone parse.StoreAction
   := {
@@ -124421,7 +125865,7 @@ def parse.StoreAction.Insts.CoreCloneClone : core.clone.Clone parse.StoreAction
 }
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::marker::Copy for leap_kernel::parse::StoreAction}]
-    Source: 'src/parse.rs', lines 3258:16-3258:20 -/
+    Source: 'src/parse.rs', lines 3307:16-3307:20 -/
 @[reducible]
 def parse.StoreAction.Insts.CoreMarkerCopy : core.marker.Copy parse.StoreAction
   := {
@@ -124429,14 +125873,14 @@ def parse.StoreAction.Insts.CoreMarkerCopy : core.marker.Copy parse.StoreAction
 }
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::marker::StructuralPartialEq for leap_kernel::parse::StoreAction}]
-    Source: 'src/parse.rs', lines 3258:22-3258:31 -/
+    Source: 'src/parse.rs', lines 3307:22-3307:31 -/
 @[reducible]
 def parse.StoreAction.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq parse.StoreAction := {
 }
 
 /-- [leap_kernel::parse::{impl core::cmp::PartialEq<leap_kernel::parse::StoreAction> for leap_kernel::parse::StoreAction}::eq]:
-    Source: 'src/parse.rs', lines 3258:22-3258:31
+    Source: 'src/parse.rs', lines 3307:22-3307:31
     Visibility: public -/
 def parse.StoreAction.Insts.CoreCmpPartialEqStoreAction.eq
   (self : parse.StoreAction) (other : parse.StoreAction) : Result Bool := do
@@ -124445,7 +125889,7 @@ def parse.StoreAction.Insts.CoreCmpPartialEqStoreAction.eq
   _root_.Aeneas.Std.Result.ok (Decidable.decide (self1 = other1))
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::cmp::PartialEq<leap_kernel::parse::StoreAction> for leap_kernel::parse::StoreAction}]
-    Source: 'src/parse.rs', lines 3258:22-3258:31 -/
+    Source: 'src/parse.rs', lines 3307:22-3307:31 -/
 @[reducible]
 impl_def parse.StoreAction.Insts.CoreCmpPartialEqStoreAction :
   core.cmp.PartialEq parse.StoreAction parse.StoreAction := {
@@ -124455,14 +125899,14 @@ impl_def parse.StoreAction.Insts.CoreCmpPartialEqStoreAction :
 }
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::cmp::Eq for leap_kernel::parse::StoreAction}]
-    Source: 'src/parse.rs', lines 3258:33-3258:35 -/
+    Source: 'src/parse.rs', lines 3307:33-3307:35 -/
 @[reducible]
 def parse.StoreAction.Insts.CoreCmpEq : core.cmp.Eq parse.StoreAction := {
   partialEqInst := parse.StoreAction.Insts.CoreCmpPartialEqStoreAction
 }
 
 /-- [leap_kernel::parse::{impl core::fmt::Debug for leap_kernel::parse::StoreAction}::fmt]:
-    Source: 'src/parse.rs', lines 3258:37-3258:42
+    Source: 'src/parse.rs', lines 3307:37-3307:42
     Visibility: public -/
 def parse.StoreAction.Insts.CoreFmtDebug.fmt
   (self : parse.StoreAction) (f : core.fmt.Formatter) :
@@ -124475,12 +125919,223 @@ def parse.StoreAction.Insts.CoreFmtDebug.fmt
     core.fmt.Formatter.write_str f (toStr "Release")
 
 /-- Trait implementation: [leap_kernel::parse::{impl core::fmt::Debug for leap_kernel::parse::StoreAction}]
-    Source: 'src/parse.rs', lines 3258:37-3258:42 -/
+    Source: 'src/parse.rs', lines 3307:37-3307:42 -/
 @[reducible]
 def parse.StoreAction.Insts.CoreFmtDebug : core.fmt.Debug parse.StoreAction
   := {
   fmt := parse.StoreAction.Insts.CoreFmtDebug.fmt
 }
+
+/-- [leap_kernel::prefetch::BLOCK_BYTES]
+    Source: 'src/prefetch.rs', lines 6:0-6:46 -/
+@[global_simps, irreducible]
+def prefetch.BLOCK_BYTES : Result Std.Usize := 4#usize <<< 20#i32
+
+/-- Trait implementation: [leap_kernel::prefetch::{impl leap_kernel::ingest::Source for leap_kernel::prefetch::Prefetch}]
+    Source: 'src/prefetch.rs', lines 13:0-20:1 -/
+@[reducible]
+def prefetch.Prefetch.Insts.Leap_kernelIngestSource : ingest.Source
+  prefetch.Prefetch := {
+  next := prefetch.Prefetch.Insts.Leap_kernelIngestSource.next
+}
+
+/-- [leap_kernel::prefetch::channel]:
+    Source: 'src/prefetch.rs', lines 27:0-31:1 -/
+def prefetch.channel : Result (prefetch.Prefetch × prefetch.Producer) := do
+  let (send, blocks) ←
+    std.sync.mpsc.sync_channel (core.result.Result (Option (alloc.vec.Vec
+      Std.U8)) String) 2#usize
+  let (recycle, spent) ← std.sync.mpsc.channel (alloc.vec.Vec Std.U8)
+  _root_.Aeneas.Std.Result.ok ({ blocks, recycle }, { send, spent })
+
+/-- [leap_kernel::prefetch::read_blocks::{impl core::ops::function::FnOnce<(core::io::error::Error,), alloc::string::String> for leap_kernel::prefetch::read_blocks::{closure}<T0>}::call_once]:
+    Source: 'src/prefetch.rs', lines 56:21-56:38 -/
+def
+  prefetch.read_blocks.closure.Insts.CoreOpsFunctionFnOnceTupleErrorString.call_once
+  {T0 : Type _} (_ : alloc.io.read.Read T0)
+  (_ : prefetch.read_blocks.closure T0) (tupled_args : core.io.error.Error) :
+  Result String
+  := do
+  alloc.string.ToString.Blanket.to_string
+    core.io.error.Error.Insts.CoreFmtDisplay tupled_args
+
+/-- Trait implementation: [leap_kernel::prefetch::read_blocks::{impl core::ops::function::FnOnce<(core::io::error::Error,), alloc::string::String> for leap_kernel::prefetch::read_blocks::{closure}<T0>}]
+    Source: 'src/prefetch.rs', lines 56:21-56:38 -/
+@[reducible]
+def prefetch.read_blocks.closure.Insts.CoreOpsFunctionFnOnceTupleErrorString
+  {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0) :
+  core.ops.function.FnOnce (prefetch.read_blocks.closure T0)
+  core.io.error.Error String := {
+  call_once :=
+    prefetch.read_blocks.closure.Insts.CoreOpsFunctionFnOnceTupleErrorString.call_once
+    allocioreadReadInst
+}
+
+/-- [leap_kernel::prefetch::read_blocks]: loop 0:
+    Source: 'src/prefetch.rs', lines 51:8-56:41 -/
+@[rust_loop]
+def prefetch.read_blocks_loop
+  {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0)
+  (blocks : std.sync.mpsc.SyncSender (core.result.Result (Option (alloc.vec.Vec
+  Std.U8)) String)) (input : T0)
+  (spent : std.sync.mpsc.Receiver (alloc.vec.Vec Std.U8))
+  (block : alloc.vec.Vec Std.U8) (filled : Std.Usize) :
+  Result (core.result.Result Unit String)
+  := do
+  let i := alloc.vec.Vec.len block
+  let block1 ←
+    if i = filled
+    then
+      do
+      let i1 ← prefetch.BLOCK_BYTES
+      let i2 ← lift (Std.Usize.wrapping_add filled i1)
+      alloc.vec.Vec.resize core.clone.CloneU8 block i2 0#u8
+    else _root_.Aeneas.Std.Result.ok block
+  let (s, index_mut_back) ←
+    alloc.vec.Vec.index_mut (core.slice.index.SliceIndexRangeFromUsizeSlice
+      Std.U8) block1 { start := filled }
+  let (r, input1, s1) ← allocioreadReadInst.read' input s
+  let r1 ←
+    core.result.Result.map_err
+      (prefetch.read_blocks.closure.Insts.CoreOpsFunctionFnOnceTupleErrorString
+      allocioreadReadInst) r ()
+  let s2 : _root_.Sum (core.result.Result Unit String) _ ←
+    match r1 with
+    | core.result.Result.Ok val =>
+      if val = 0#usize
+      then
+        do
+        let block2 := index_mut_back s1
+        let block3 ← alloc.vec.Vec.truncate alloc.alloc.Global block2 filled
+        let b ← alloc.vec.Vec.is_empty alloc.alloc.Global block3
+        if b
+        then _root_.Aeneas.Std.Result.ok ()
+        else
+          do
+          let _ ←
+            std.sync.mpsc.SyncSender.send blocks (core.result.Result.Ok (some
+              block3))
+          _root_.Aeneas.Std.Result.ok ()
+        _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Ok ()))
+      else
+        do
+        let filled1 ← lift (Std.Usize.wrapping_add filled val)
+        let i1 ← prefetch.BLOCK_BYTES
+        let s3 : _root_.Sum _ (core.result.Result Unit String) ←
+          if filled1 >= i1
+          then
+            do
+            let block2 := index_mut_back s1
+            let s4 ←
+              alloc.vec.Vec.index (core.slice.index.SliceIndexRangeUsizeSlice
+                Std.U8) block2 { start := filled, «end» := filled1 }
+            let o ← memchr.memchr'.memrchr 10#u8 s4
+            match o with
+            | none =>
+              _root_.Aeneas.Std.Result.ok (Sum.inl (input1, block2, filled1))
+            | some last =>
+              let i2 ← lift (Std.Usize.wrapping_add filled last)
+              let cut ← lift (Std.Usize.wrapping_add i2 1#usize)
+              let r2 ← std.sync.mpsc.Receiver.try_recv spent
+              let next ←
+                core.result.Result.unwrap_or_default
+                  (alloc.vec.Vec.Insts.CoreDefaultDefault Std.U8) r2
+              let carry ← lift (Std.Usize.wrapping_sub filled1 cut)
+              let i3 := alloc.vec.Vec.len next
+              let next1 ←
+                if i3 < carry
+                then alloc.vec.Vec.resize core.clone.CloneU8 next carry 0#u8
+                else _root_.Aeneas.Std.Result.ok next
+              let (s5, index_mut_back1) ←
+                alloc.vec.Vec.index_mut
+                  (core.slice.index.SliceIndexRangeToUsizeSlice Std.U8) next1
+                  { «end» := carry }
+              let s6 ←
+                alloc.vec.Vec.index (core.slice.index.SliceIndexRangeUsizeSlice
+                  Std.U8) block2 { start := cut, «end» := filled1 }
+              let s7 ←
+                core.slice.Slice.copy_from_slice core.marker.CopyU8 s5 s6
+              let block3 ← alloc.vec.Vec.truncate alloc.alloc.Global block2 cut
+              let next2 := index_mut_back1 s7
+              let (v, block4) := core.mem.replace block3 next2
+              let r3 ←
+                std.sync.mpsc.SyncSender.send blocks (core.result.Result.Ok
+                  (some v))
+              let b ← core.result.Result.is_err r3
+              if b
+              then
+                _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Ok
+                  ()))
+              else
+                _root_.Aeneas.Std.Result.ok (Sum.inl (input1, block4, carry))
+          else
+            let block2 := index_mut_back s1
+            _root_.Aeneas.Std.Result.ok (Sum.inl (input1, block2, filled1))
+        match s3 with
+        | Sum.inl t =>
+          let (input2, block2, filled2) := t
+          _root_.Aeneas.Std.Result.ok (Sum.inr (input2, spent, block2,
+            filled2))
+        | Sum.inr r2 => _root_.Aeneas.Std.Result.ok (Sum.inl r2)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err e))
+  match s2 with
+  | Sum.inl r2 => _root_.Aeneas.Std.Result.ok r2
+  | Sum.inr t =>
+    let (t1, r2, v, i1) := t
+    prefetch.read_blocks_loop allocioreadReadInst blocks t1 r2 v i1
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::prefetch::read_blocks]:
+    Source: 'src/prefetch.rs', lines 43:0-85:1 -/
+@[reducible]
+def prefetch.read_blocks
+  {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0) (input : T0)
+  (blocks : std.sync.mpsc.SyncSender (core.result.Result (Option (alloc.vec.Vec
+  Std.U8)) String)) (spent : std.sync.mpsc.Receiver (alloc.vec.Vec Std.U8)) :
+  Result (core.result.Result Unit String)
+  := do
+  prefetch.read_blocks_loop allocioreadReadInst blocks input spent
+    (alloc.vec.Vec.new Std.U8) 0#usize
+
+/-- [leap_kernel::prefetch::{leap_kernel::prefetch::Producer}::run::{impl core::ops::function::FnOnce<((),), core::option::Option<alloc::vec::Vec<u8>>> for leap_kernel::prefetch::{leap_kernel::prefetch::Producer}::run::{closure}<T0>}::call_once]:
+    Source: 'src/prefetch.rs', lines 37:42-37:51 -/
+def
+  prefetch.Producer.run.closure.Insts.CoreOpsFunctionFnOnceTupleTupleOptionVecU8.call_once
+  {T0 : Type _} (_ : alloc.io.read.Read T0)
+  (_ : prefetch.Producer.run.closure T0) (_ : Unit) :
+  Result (Option (alloc.vec.Vec Std.U8))
+  := do
+  _root_.Aeneas.Std.Result.ok none
+
+/-- Trait implementation: [leap_kernel::prefetch::{leap_kernel::prefetch::Producer}::run::{impl core::ops::function::FnOnce<((),), core::option::Option<alloc::vec::Vec<u8>>> for leap_kernel::prefetch::{leap_kernel::prefetch::Producer}::run::{closure}<T0>}]
+    Source: 'src/prefetch.rs', lines 37:42-37:51 -/
+@[reducible]
+def
+  prefetch.Producer.run.closure.Insts.CoreOpsFunctionFnOnceTupleTupleOptionVecU8
+  {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0) :
+  core.ops.function.FnOnce (prefetch.Producer.run.closure T0) Unit (Option
+  (alloc.vec.Vec Std.U8)) := {
+  call_once :=
+    prefetch.Producer.run.closure.Insts.CoreOpsFunctionFnOnceTupleTupleOptionVecU8.call_once
+    allocioreadReadInst
+}
+
+/-- [leap_kernel::prefetch::{leap_kernel::prefetch::Producer}::run]:
+    Source: 'src/prefetch.rs', lines 35:4-38:5 -/
+def prefetch.Producer.run
+  {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0)
+  (self : prefetch.Producer) (input : T0) :
+  Result Unit
+  := do
+  let result ←
+    prefetch.read_blocks allocioreadReadInst input self.send self.spent
+  let r ←
+    core.result.Result.map
+      (prefetch.Producer.run.closure.Insts.CoreOpsFunctionFnOnceTupleTupleOptionVecU8
+      allocioreadReadInst) result ()
+  let _ ← std.sync.mpsc.SyncSender.send self.send r
+  _root_.Aeneas.Std.Result.ok ()
 
 /-- [leap_kernel::scope_backend::{impl core::clone::Clone for leap_kernel::scope_backend::KeySupport}::clone]:
     Source: 'src/scope_backend.rs', lines 47:9-47:14
@@ -126362,204 +128017,6 @@ def scope_backend.Storage.unpack_uncached
     let a ← storage.producer.EntryRef.as_ref er1
     let a1 ← lift (alloc.sync.Arc.clone a)
     _root_.Aeneas.Std.Result.ok (expr_ast.Node.Str a1)
-
-/-- [leap_kernel::scope_backend::{leap_kernel::scope_backend::Storage}::import_const]: loop 1:
-    Source: 'src/scope_backend.rs', lines 2531:12-2534:13 -/
-@[rust_loop]
-def scope_backend.Storage.import_const_loop0_loop0
-  (us : Slice Std.U32) (s : scope_backend.Storage) («name» : Std.U32)
-  (levels : verified_arena.Arena level_ast.Univ) (use_hints : Bool)
-  (levels_len : Std.Usize) (poly : Bool) (i : Std.Usize) (val : Std.U32)
-  (val1 : Std.U32) (off : Std.Usize) (val2 : Std.Usize) (val3 : Std.U32)
-  (j : Std.Usize) (i1 : Std.U32) :
-  Result scope_backend.Storage
-  := do
-  let i2 := Slice.len us
-  if j < i2
-  then
-    let i3 ← Slice.index_usize us j
-    let a ← verified_arena.Arena.push s.level_args i3
-    let j1 ← lift (Std.Usize.wrapping_add j 1#usize)
-    scope_backend.Storage.import_const_loop0_loop0 us
-      { s with level_args := a } «name» levels use_hints levels_len poly i val
-      val1 off val2 val3 j1 i1
-  else _root_.Aeneas.Std.Result.ok s
-partial_fixpoint monotonicity by kernel_monotonicity
-
-/-- [leap_kernel::scope_backend::{leap_kernel::scope_backend::Storage}::import_const]: loop 0:
-    Source: 'src/scope_backend.rs', lines 2506:8-2547:5 -/
-@[rust_loop]
-def scope_backend.Storage.import_const_loop0
-  (us : Slice Std.U32) (self : scope_backend.Storage) («name» : Std.U32)
-  (levels : verified_arena.Arena level_ast.Univ) (use_hints : Bool)
-  (levels_len : Std.Usize) (poly : Bool) (i : Std.Usize) :
-  Result (_root_.Sum ((Option Std.U32) × scope_backend.Storage) (Std.U32 ×
-    scope_backend.Storage))
-  := do
-  let i1 := Slice.len us
-  let s : _root_.Sum ((Option Std.U32) × _) _ ←
-    if i < i1
-    then
-      do
-      let l ← Slice.index_usize us i
-      let i2 ← lift (UScalar.cast .Usize l)
-      if i2 >= levels_len
-      then _root_.Aeneas.Std.Result.ok (Sum.inl (none, self))
-      else
-        let poly1 ←
-          if poly
-          then _root_.Aeneas.Std.Result.ok poly
-          else
-            do
-            let s1 ← lift (Array.to_slice (Std.Array.empty Std.U32))
-            let b ← verified_level_scope.allowed levels l s1
-            if b
-            then _root_.Aeneas.Std.Result.ok poly
-            else _root_.Aeneas.Std.Result.ok true
-        let i3 ← lift (Std.Usize.wrapping_add i 1#usize)
-        _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inl (self, «name», levels,
-          use_hints, levels_len, poly1, i3)))
-    else
-      do
-      let i2 ← verified_arena.Arena.len self.packed
-      let o ← scope_backend.next_index i2
-      let s1 : _root_.Sum (Option Std.U32) _ ←
-        match o with
-        | some val =>
-          do
-          let b ← core.slice.Slice.is_empty us
-          let s2 : _root_.Sum ((verified_arena.Arena Std.U32) × Std.U32)
-            (Option Std.U32) ←
-            if b
-            then _root_.Aeneas.Std.Result.ok (Sum.inl (self.level_args, 0#u32))
-            else
-              do
-              let i3 := Slice.len us
-              let s3 ←
-                if i3 = 1#usize
-                then
-                  do
-                  let i4 ← Slice.index_usize us 0#usize
-                  let i5 ← scope_backend.WIDE_BIT
-                  if i4 < i5
-                  then
-                    let i6 ← Slice.index_usize us 0#usize
-                    let i7 ← scope_backend.WIDE_BIT
-                    let b1 ← lift (i7 ||| i6)
-                    _root_.Aeneas.Std.Result.ok (Sum.inr (self.level_args, b1))
-                  else _root_.Aeneas.Std.Result.ok (Sum.inl ())
-                else _root_.Aeneas.Std.Result.ok (Sum.inl ())
-              let s4 : _root_.Sum _ (Option Std.U32) ←
-                match s3 with
-                | Sum.inl _ =>
-                  do
-                  let i4 := Slice.len us
-                  let r ←
-                    core.convert.num.ptr_try_from_impls.TryFromU32Usize.try_from
-                      i4
-                  let o1 ← core.result.Result.ok r
-                  match o1 with
-                  | some val1 =>
-                    let off ← verified_arena.Arena.len self.level_args
-                    let o2 ← lift (Usize.checked_add off 1#usize)
-                    let s5 : _root_.Sum (Option Std.U32) _ ←
-                      match o2 with
-                      | some val2 =>
-                        do
-                        let i5 := Slice.len us
-                        let o3 ← lift (Usize.checked_add val2 i5)
-                        match o3 with
-                        | some val3 =>
-                          let i6 ← scope_backend.WIDE_BIT
-                          let i7 ← lift (UScalar.cast .Usize i6)
-                          let i8 ← lift (Std.Usize.wrapping_sub i7 1#usize)
-                          if val3 > i8
-                          then _root_.Aeneas.Std.Result.ok (Sum.inl none)
-                          else
-                            let i9 ← lift (Std.Usize.wrapping_add off 1#usize)
-                            let r1 ←
-                              core.convert.num.ptr_try_from_impls.TryFromU32Usize.try_from
-                                i9
-                            let o4 ← core.result.Result.ok r1
-                            match o4 with
-                            | some val4 =>
-                              let i10 := Slice.len us
-                              let i11 ← lift (UScalar.cast .U32 i10)
-                              let a ←
-                                verified_arena.Arena.push self.level_args i11
-                              let s6 ←
-                                scope_backend.Storage.import_const_loop0_loop0
-                                  us { self with level_args := a } «name»
-                                  levels use_hints levels_len poly i val val1
-                                  off val3 val4 0#usize i6
-                              _root_.Aeneas.Std.Result.ok (Sum.inr
-                                (s6.level_args, val4))
-                            | none =>
-                              _root_.Aeneas.Std.Result.ok (Sum.inl none)
-                        | none => _root_.Aeneas.Std.Result.ok (Sum.inl none)
-                      | none => _root_.Aeneas.Std.Result.ok (Sum.inl none)
-                    match s5 with
-                    | Sum.inl o3 => _root_.Aeneas.Std.Result.ok (Sum.inr o3)
-                    | Sum.inr p => _root_.Aeneas.Std.Result.ok (Sum.inl p)
-                  | none => _root_.Aeneas.Std.Result.ok (Sum.inr none)
-                | Sum.inr p => _root_.Aeneas.Std.Result.ok (Sum.inl p)
-              match s4 with
-              | Sum.inl _ => _root_.Aeneas.Std.Result.ok s4
-              | Sum.inr _ => _root_.Aeneas.Std.Result.ok s4
-          match s2 with
-          | Sum.inl p =>
-            let (a, b1) := p
-            let flags ← scope_backend.PackedNode.pack_flags poly 0#u32
-            let a1 ←
-              verified_arena.Arena.push self.packed
-                ({
-                   a := «name»,
-                   b := b1,
-                   u := 0#u32,
-                   kind := scope_backend.PackedKind.Const,
-                   flags,
-                   rng := 0#u16
-                 } : scope_backend.PackedNode)
-            _root_.Aeneas.Std.Result.ok (Sum.inr (val,
-              { self with packed := a1, level_args := a }))
-          | Sum.inr o1 => _root_.Aeneas.Std.Result.ok (Sum.inl o1)
-        | none => _root_.Aeneas.Std.Result.ok (Sum.inl none)
-      match s1 with
-      | Sum.inl o1 => _root_.Aeneas.Std.Result.ok (Sum.inl (o1, self))
-      | Sum.inr p => _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr p))
-  match s with
-  | Sum.inl p => _root_.Aeneas.Std.Result.ok (Sum.inl p)
-  | Sum.inr s1 =>
-    match s1 with
-    | Sum.inl t =>
-      let (s2, i2, a, b, i3, b1, i4) := t
-      scope_backend.Storage.import_const_loop0 us s2 i2 a b i3 b1 i4
-    | Sum.inr p => _root_.Aeneas.Std.Result.ok (Sum.inr p)
-partial_fixpoint monotonicity by kernel_monotonicity
-
-/-- [leap_kernel::scope_backend::{leap_kernel::scope_backend::Storage}::import_const]:
-    Source: 'src/scope_backend.rs', lines 2489:4-2547:5 -/
-def scope_backend.Storage.import_const
-  (self : scope_backend.Storage) («name» : Std.U32) (us : Slice Std.U32)
-  (levels : verified_arena.Arena level_ast.Univ) (use_hints : Bool) :
-  Result ((Option Std.U32) × scope_backend.Storage)
-  := do
-  if use_hints
-  then
-    let v ← alloc.slice.Slice.to_vec core.clone.CloneU32 us
-    let ua ← expr_ast.universe_args.UniverseArgs.new v
-    scope_backend.Storage.import self (expr_ast.Node.Const «name» ua) levels
-      true
-  else
-    let levels_len ← verified_arena.Arena.len levels
-    let s : _root_.Sum ((Option Std.U32) × scope_backend.Storage) (Std.U32 ×
-      scope_backend.Storage) ←
-      scope_backend.Storage.import_const_loop0 us self «name» levels use_hints
-        levels_len false 0#usize
-    match s with
-    | Sum.inl p => _root_.Aeneas.Std.Result.ok p
-    | Sum.inr p => let (i, s1) := p
-                   _root_.Aeneas.Std.Result.ok (some i, s1)
 
 /-- [leap_kernel::verified_arena::{leap_kernel::verified_arena::Arena<T>}::fork]:
     Source: 'src/verified_arena.rs', lines 158:4-161:5
@@ -131798,21 +133255,6 @@ def term.Terms.fork (self : term.Terms) : Result term.Terms := do
       instance_params := (alloc.vec.Vec.new Std.U32),
       instance_levels := (alloc.vec.Vec.new Std.U32)
     }
-
-/-- [leap_kernel::term::{leap_kernel::term::Terms}::import_const_with_hints]:
-    Source: 'src/term.rs', lines 201:4-205:5 -/
-def term.Terms.import_const_with_hints
-  (self : term.Terms) («name» : Std.U32) (us : Slice Std.U32)
-  (use_hints : Bool) :
-  Result (Std.U32 × term.Terms)
-  := do
-  let (o, s) ←
-    scope_backend.Storage.import_const self.scope «name» us self.u.levels
-      use_hints
-  let i ←
-    core.option.Option.expect o (toStr
-      "expression import exhausted its representation or used an invalid child")
-  _root_.Aeneas.Std.Result.ok (i, { self with scope := s })
 
 /-- Trait implementation: [leap_kernel::term::{impl core::default::Default for leap_kernel::term::Universes}]
     Source: 'src/term.rs', lines 417:0-426:1 -/

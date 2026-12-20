@@ -20,9 +20,8 @@ Record-local refinement proofs for the extracted NDJSON record decoder
   ASCII-digit slice premise for natural-number tokens; establishing these
   invariants from `Kernel.json.Document.parse` and `Kernel.json.number` is
   outside this module.
-- Everything proved here is proved directly against the extracted `Kernel.Funs`
-  bodies without opaque assumptions on `fast_line_other`, `fast_lines_block`, or
-  `ingest.blocks`.
+- The proofs use the extracted `Kernel.Funs` bodies directly. They concern
+  individual records and are independent of block transport and framing.
 -/
 
 @[expose] public section

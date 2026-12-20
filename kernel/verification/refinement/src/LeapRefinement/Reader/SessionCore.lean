@@ -39,10 +39,10 @@ one-shot CLI runs and inner `commit_inner` execution):
     This establishes per-step probe safety and normal-return preservation without claiming
     probe-loop termination on arbitrary tables.
 - **Both real one-shot CLI compact-on initializations**:
-  - Unsized CLI path (`parse.Input.read_inner` with `size = none`, `drop_ingest = true`,
+  - Unsized CLI path (`parse.Input.begin_read` with `size = none`, `drop_ingest = true`,
     `transaction = none`): `env.Environment.enable_compact_name_intern` preserves `SessionCoreWF`,
     leaves `written` unchanged, and activates `compact_name_intern = some cni` on fresh inputs.
-  - Sized CLI path (`parse.Input.read_inner` with `size = some _`, `drop_ingest = true`):
+  - Sized CLI path (`parse.Input.begin_read` with `size = some _`, `drop_ingest = true`):
     `term.Terms.reserve` and `env.Environment.reserve_for_export` preserve `SessionCoreWF`, leave
     `written` unchanged, and activate `compact_name_intern = some cni` when `track_all_displays =
     false` on fresh inputs (concrete existence on the sized path carries an explicit
@@ -83,8 +83,8 @@ one-shot CLI runs and inner `commit_inner` execution):
 - Declaration installation (`parse.Input.declaration`, `parse.Input.constant` including closed-clique
   creation, `inductive.add`, `quotient.add`, `parse.Input.record`, `parse.Input.check_kept_handles`,
   `commit_inner`, `commit`), transaction undo-stack rollback (`checkpoint`, `commit_checkpoint`,
-  `rollback`), `parse.views` copy/refresh transitions, `flush`, and the threaded/opaque read-loop
-  handoff (`ingest.blocksT0read_innerclosure`, `parse.Input.fast_lines_block`,
+  `rollback`), `parse.views` copy/refresh transitions, `flush`, and the block loop and fast paths
+  (`parse.Input.read_inner`, `parse.Input.consume_block`, `parse.Input.fast_lines_block` and
   `parse.Input.fast_line_other`) are outside this module.
 -/
 
@@ -1924,7 +1924,7 @@ theorem env_reserve_for_export_wf (w64 : System.Platform.numBits = 64)
         exact ⟨hn1, hk1, hw1, hni1, hcni1, fun _ hlen1 hloc hfl hnone => hact hlen1 hloc hfl hnone⟩
 
 /-- Lift of the unsized one-shot CLI compact-interning initialization step from
-`Kernel.parse.Input.read_inner` (`size = none`, `drop_ingest = true`, `self.transaction = none`)
+`Kernel.parse.Input.begin_read` (`size = none`, `drop_ingest = true`, `self.transaction = none`)
 to `SessionCoreWF`. -/
 theorem parse_input_cli_init_unsized_wf (w64 : System.Platform.numBits = 64)
     {self : Kernel.parse.Input} {e' : Kernel.env.Environment} {names_est : Std.Usize}
@@ -1947,7 +1947,7 @@ theorem parse_input_cli_init_unsized_wf (w64 : System.Platform.numBits = 64)
   · exact hni'
   · exact hcni'
 
-/-- Lift of the sized one-shot CLI initialization step from `Kernel.parse.Input.read_inner`
+/-- Lift of the sized one-shot CLI initialization step from `Kernel.parse.Input.begin_read`
 (`size = some _`: `term.Terms.reserve` followed by `env.Environment.reserve_for_export`) to
 `SessionCoreWF`. -/
 theorem parse_input_cli_init_sized_wf (w64 : System.Platform.numBits = 64)
@@ -3798,7 +3798,7 @@ private theorem compact_nonempty_str_name_insert_and_hit (w64 : System.Platform.
       by rw [hcslots2, List.length_set, hcslots, List.length_set, List.length_replicate],
       hlen_n2, hlen_k2, hn2, hk2, hni2, hcni2_wf, hwr2⟩
 
-/-- Concrete compact-on witness for the **unsized** one-shot CLI path (`parse.Input.read_inner`
+/-- Concrete compact-on witness for the **unsized** one-shot CLI path (`parse.Input.begin_read`
 with `size = none`, `drop_ingest = true`, `self.transaction = none`):
 starting from any fresh `Kernel.parse.Input.new threads = .ok s0` and any explicit
 `CompactNameIntern.hash_str` success witness `hhash` (parametric in the returned hash value `h`,
@@ -3891,7 +3891,7 @@ theorem control_cli_unsized_compact_init_and_nonempty_name_insert
     by rw [hcslots1, List.length_set, List.length_replicate, h512v],
     hwf1, hins, hhit, hcni2_eq, hclen2, hlen_n2, hlen_k2, hwf2, hdisp⟩
 
-/-- Concrete compact-on witness for the **sized** one-shot CLI path (`parse.Input.read_inner`
+/-- Concrete compact-on witness for the **sized** one-shot CLI path (`parse.Input.begin_read`
 with `size = some _`, `drop_ingest = true`, calling `reserve_for_export self.env nodes false`):
 starting from any fresh `Kernel.parse.Input.new threads = .ok s0` and `nodes = 100#usize`
 (`names_est = 64#usize`, `decls_est = 64#usize`), under an explicit `core.mem.size_of` layout-bound
