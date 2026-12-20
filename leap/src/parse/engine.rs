@@ -349,6 +349,7 @@ pub(super) const UNBOUND_LEAN_HANDLE: u32 = u32::MAX;
 struct InfoParents {
     offsets: Vec<u32>,
     parents: Vec<Pid>,
+    inherited: FxHashMap<Pid, smallvec::SmallVec<[Pid; 2]>>,
     changed: FxHashMap<Pid, smallvec::SmallVec<[Pid; 2]>>,
 }
 
@@ -360,7 +361,7 @@ impl InfoParents {
     }
 
     fn get(&self, child: Pid) -> &[Pid] {
-        match self.changed.get(&child) {
+        match self.changed.get(&child).or_else(|| self.inherited.get(&child)) {
             Some(ps) => ps,
             None => Self::original(&self.offsets, &self.parents, child),
         }
@@ -368,7 +369,8 @@ impl InfoParents {
 
     fn edit(&mut self, child: Pid) -> &mut smallvec::SmallVec<[Pid; 2]> {
         self.changed.entry(child).or_insert_with(|| {
-            smallvec::SmallVec::from_slice(Self::original(&self.offsets, &self.parents, child))
+            self.inherited.get(&child).cloned().unwrap_or_else(||
+                smallvec::SmallVec::from_slice(Self::original(&self.offsets, &self.parents, child)))
         })
     }
 
@@ -523,6 +525,9 @@ impl Graph {
     }
 
     pub fn layer_for_lane(&mut self) {
+        if !self.lane_mode && let Some(index) = &mut self.info_parents {
+            index.inherited = std::mem::take(&mut index.changed);
+        }
         self.lane_mode = true;
     }
 
@@ -871,7 +876,7 @@ impl Graph {
             | PView::OrElse(a, b)
             | PView::WithAntiquot(a, b, _)
             | PView::IfVerso(a, b, _)
-            | PView::SepByNoAntiquot { p: a, sep: b, .. } => [Some(a), Some(b)],
+            | PView::SepByNoAntiquot { p: a, sep: b, .. } => [Some(a), (b != a).then_some(b)],
             _ => [None, None],
         }
     }
@@ -883,8 +888,9 @@ impl Graph {
         let mut index = InfoParents::default();
         let mut offsets = vec![0u32; total as usize + 1];
         let mut edges = Vec::with_capacity(total as usize);
+        let mapped = self.flat_nodes();
         for id in 0..total {
-            for child in Self::info_children(self.node_view(id)).into_iter().flatten() {
+            for child in Self::info_children(self.lookup(id, mapped)).into_iter().flatten() {
                 if child < total {
                     offsets[child as usize] += 1;
                     edges.push((child, id));
@@ -1313,11 +1319,16 @@ mod info_cache {
             let join = g.add(P::AndThen(left, right));
             g.info(join);
             g.prepare_info_parents();
+            assert_eq!(g.info_parents.as_ref().unwrap().get(b), &[moved, right]);
             let inherited = g.add(P::WithPosition(a));
             g.layer_for_lane();
             g.set(moved, P::Alias(a));
             let late = g.add(P::Alias(a));
             let twice = g.add(P::AndThen(late, late));
+            let index = g.info_parents.as_ref().unwrap();
+            assert_eq!(index.inherited[&a].as_slice(), &[left, inherited]);
+            assert_eq!(index.get(a), &[moved, left, inherited, late]);
+            assert_eq!(index.get(late), &[twice]);
             let first = g.add(P::SymbolNoAntiquot("first".into()));
             let second = g.add(P::SymbolNoAntiquot("second".into()));
             let upgraded = g.upgrade_holes(&[a, a], first);

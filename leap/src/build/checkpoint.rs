@@ -2196,7 +2196,6 @@ impl<'a> Zygote<'a> {
         if unpublished.is_empty() {
             return;
         }
-        self.cx.ps.g.prepare_info_parents();
         let mut counts: rustc_hash::FxHashMap<Option<&str>, usize> = rustc_hash::FxHashMap::default();
         for &k in &unpublished {
             let s = settings.get(&self.layout.names[k as usize]).map(|raw| raw.get());
@@ -2234,6 +2233,7 @@ impl<'a> Zygote<'a> {
             crate::elab::lean_meta::on_zygote_restore(&self.cx.e, "", true);
             self.cx.e.m.root_kernels.close();
         }
+        self.cx.ps.g.prepare_info_parents();
         if self.pending_inst_restage.is_none() {
             self.restage_inst_sync();
         }
