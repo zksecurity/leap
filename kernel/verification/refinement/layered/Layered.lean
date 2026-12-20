@@ -257,13 +257,6 @@ import Layered.Stateful.EvalPollSimInductive
 import Layered.Stateful.EvalPollSimArbitrary
 import Layered.Stateful.DagWitnessEval
 import Layered.Stateful.DagNonVacuous
-import Layered.Stateful.ProfileHistory
-import Layered.Stateful.ProfileFreeze
-import Layered.Stateful.ProfileProvenance
-import Layered.Stateful.ProfileReturns
-import Layered.Stateful.ProfilePreservation
-import Layered.Stateful.ProfileDefined
-import Layered.Stateful.SessionProfileReturns
 
 /-!
 # Layered Verification Root Target
