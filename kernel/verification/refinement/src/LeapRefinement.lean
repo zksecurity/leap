@@ -58,6 +58,7 @@ public import LeapRefinement.Reader.Records
 public import LeapRefinement.Reader.JsonNumber
 public import LeapRefinement.Reader.Document
 public import LeapRefinement.Reader.CliqueBounds
+public import LeapRefinement.Reader.SessionCore
 public import LeapRefinement.Host.Transfer.MapClone
 public import LeapRefinement.Host.Transfer.Exclusive
 public import LeapRefinement.Host.SiteCode
