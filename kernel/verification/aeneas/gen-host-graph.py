@@ -60,6 +60,7 @@ REFUSED = {
     "core.sync.atomic.AtomicBoolAlign1U8.load",
     "std.thread.local.LocalKeyCell.get",
     "flat.mapped.aligned",
+    "ingest.note_host_failure",
     "std.panic.catch_unwind",
     "std.process.id",
     "alloc.io.buffered.bufwriter.BufWriter.with_capacity",
@@ -798,6 +799,8 @@ def emit_instructions(bodies, sites):
         ("removeFile", "std.path.PathBuf", f"core.result.Result Unit {err}", f"p => std.fs.remove_file {pathbuf} p"),
         # The alignment of a caller's image backing (`flat::mapped::aligned`): equal bytes at two addresses can differ.
         ("mappedAligned", "Slice Std.U8", "Bool", "s => flat.mapped.aligned s"),
+        # A thread the checking pool cannot start (`ingest::note_host_failure`): the marker only the checker reads.
+        ("noteHostFailure", "Unit", "Unit", "() => ingest.note_host_failure"),
     ):
         ctors.append("  | " + ctor)
         args.append(f"  | .{ctor} => {arg}")

@@ -8,6 +8,8 @@ description = "Lean 4 kernel checker for lean4export streams, part of leap, a fa
 
 [features]
 diagnostic = []
+# Lets cli.rs inject host failures (LEAP_KERNEL_FAULT) into a test build; shipped builds leave it off.
+fault-injection = []
 
 [lints.rust]
 unsafe_code = "forbid"
