@@ -76,6 +76,7 @@ public import LeapRefinement.Reader.SessionInductive
 public import LeapRefinement.Reader.SessionLifecycle
 public import LeapRefinement.Reader.IndexRollback
 public import LeapRefinement.Reader.SessionIndexRollback
+public import LeapRefinement.Reader.SessionFastBlock
 public import LeapRefinement.Host.Transfer.MapClone
 public import LeapRefinement.Host.Transfer.Exclusive
 public import LeapRefinement.Host.SiteCode
