@@ -952,23 +952,23 @@ mod tests {
             lean_rt::typed::Value::Obj(outer.clone()),
             lean_rt::typed::Value::Obj(Obj::scalar(99)),
         ]).unwrap();
-        assert_eq!(old_outer.borrow().scalar(), Some(10));
-        assert_eq!(outer.borrow().read_ref_cell(false).borrow().scalar(), Some(99));
+        assert_eq!(old_outer.borrow().unbox(), 10);
+        assert_eq!(outer.borrow().read_ref_cell(false).borrow().unbox(), 99);
 
         let old_inner = rt.call_values(f_replace, vec![
             lean_rt::typed::Value::Obj(inner.clone()),
             lean_rt::typed::Value::Obj(Obj::scalar(77)),
         ]).unwrap();
-        assert_eq!(old_inner.borrow().scalar(), Some(20));
-        assert_eq!(inner.borrow().read_ref_cell(false).borrow().scalar(), Some(77));
+        assert_eq!(old_inner.borrow().unbox(), 20);
+        assert_eq!(inner.borrow().read_ref_cell(false).borrow().unbox(), 77);
 
         let log = rt.end_ref_undo();
         assert!(!log.non_undoable, "native RefTake on outer-context cell must record undo before emptying it");
         assert!(log.originals.contains_key(&outer.borrow().addr()));
         assert!(!log.originals.contains_key(&inner.borrow().addr()));
         rt.rollback_ref_undo(&log).unwrap();
-        assert_eq!(outer.borrow().read_ref_cell(false).borrow().scalar(), Some(10));
-        assert_eq!(inner.borrow().read_ref_cell(false).borrow().scalar(), Some(77));
+        assert_eq!(outer.borrow().read_ref_cell(false).borrow().unbox(), 10);
+        assert_eq!(inner.borrow().read_ref_cell(false).borrow().unbox(), 77);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
