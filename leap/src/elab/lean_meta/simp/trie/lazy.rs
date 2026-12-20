@@ -19,7 +19,9 @@ use lean_rt::interp::{R, Rt};
 use lean_rt::obj::{Any, Obj, Ref};
 use lean_rt::view::Array;
 use lean_rt::views::{self as lean, DiscrKey, DiscrTrie};
+use smallvec::SmallVec;
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::rc::Rc;
 
 /// External objects standing for a lazy subtree of a simp theorem trie's root.
@@ -53,8 +55,49 @@ type Lazy<'a, V> = Ref<'a, External<LazyTrie<V>>>;
 /// Entries to insert under one root key, in fold order, shared by the objects standing for its prefixes; with the
 /// subtrees built so far, by the number of entries they hold.
 struct Pending<T> {
-    entries: Vec<Entry<T>>,
+    prefix: Option<(Rc<RefCell<Pending<T>>>, usize)>,
+    tail: Vec<Entry<T>>,
     built: Vec<(usize, Ref<'static, DiscrTrie<T>>)>,
+}
+
+impl<T> Pending<T> {
+    fn prefix_len(&self) -> usize {
+        self.prefix.as_ref().map_or(0, |(_, len)| *len)
+    }
+
+    /// Append in place at the tip. A shorter version branches at its own length, sharing
+    /// the first `len` entries even if the original list grows again.
+    fn append(list: &mut Rc<RefCell<Self>>, len: usize, entry: Entry<T>) {
+        let mut p = list.borrow_mut();
+        if p.prefix_len() + p.tail.len() == len {
+            p.tail.push(entry);
+            return;
+        }
+        let built = p.built.iter().filter(|(n, _)| *n <= len).copied().collect();
+        drop(p);
+        *list = Rc::new(RefCell::new(Self { prefix: Some((list.clone(), len)), tail: vec![entry], built }));
+    }
+
+    /// Snapshot just the contributing ranges, newest first. Entries never change once
+    /// appended. Borrow a tail only to read a pair, so the fold can reenter the runtime.
+    fn entries(list: Rc<RefCell<Self>>, range: Range<usize>) -> impl Iterator<Item = Entry<T>> {
+        let mut parts = SmallVec::<[(Rc<RefCell<Self>>, Range<usize>); 3]>::new();
+        let mut end = range.end;
+        let mut current = list;
+        while end > range.start {
+            let p = current.borrow();
+            let offset = p.prefix_len();
+            if end > offset {
+                parts.push((current.clone(), range.start.saturating_sub(offset)..end - offset));
+                end = offset;
+            }
+            if end <= range.start { break; }
+            let prev = p.prefix.as_ref().expect("pending prefix").0.clone();
+            drop(p);
+            current = prev;
+        }
+        parts.into_iter().rev().flat_map(|(part, indices)| indices.map(move |i| part.borrow().tail[i]))
+    }
 }
 
 /// A lazy subtree: the first `len` entries of `pending` inserted into `base`.
@@ -124,17 +167,7 @@ pub(super) fn try_append_open<V: LazyValue>(
     let Some(l) = child.external::<LazyTrie<V>>() else { return false };
     let t = l.get();
     if !t.open.get() { return false; }
-    let entry = (persist_ref(keys), persist_ref(value));
-    let len = t.len.get();
-    let mut pending_ref = t.pending.borrow_mut();
-    if pending_ref.borrow().entries.len() == len {
-        pending_ref.borrow_mut().entries.push(entry);
-    } else {
-        let next = continued(&pending_ref, len);
-        next.borrow_mut().entries.push(entry);
-        *pending_ref = next;
-    }
-    t.len.set(len + 1);
+    t.append((persist_ref(keys), persist_ref(value)));
     true
 }
 
@@ -169,25 +202,17 @@ pub(super) fn defer<C: Core, V: LazyValue>(rt: &mut Rt<H<C>>, child: Option<Obj<
             let t = l.get();
             let len = t.len.get();
             if t.open.get() && open {
-                let mut pending_ref = t.pending.borrow_mut();
-                if pending_ref.borrow().entries.len() == len {
-                    pending_ref.borrow_mut().entries.push(entry);
-                } else {
-                    let next = continued(&pending_ref, len);
-                    next.borrow_mut().entries.push(entry);
-                    *pending_ref = next;
-                }
-                t.len.set(len + 1);
+                t.append(entry);
                 t.eager.set(eager);
                 None
             } else {
-                let pending = continued(&t.pending.borrow(), len);
-                pending.borrow_mut().entries.push(entry);
+                let mut pending = t.pending.borrow().clone();
+                Pending::append(&mut pending, len, entry);
                 Some(LazyTrie { base: t.base, pending: RefCell::new(pending), len: Cell::new(len + 1), open: Cell::new(open), built: Cell::new(None), eager: Cell::new(eager) })
             }
         }
         None => {
-            let pending = Rc::new(RefCell::new(Pending { entries: vec![entry], built: Vec::new() }));
+            let pending = Rc::new(RefCell::new(Pending { prefix: None, tail: vec![entry], built: Vec::new() }));
             let base = child.as_ref().map(|c| c.clone().persist());
             Some(LazyTrie { base, pending: RefCell::new(pending), len: Cell::new(1), open: Cell::new(open), built: Cell::new(None), eager: Cell::new(eager) })
         }
@@ -207,21 +232,7 @@ pub(super) fn defer<C: Core, V: LazyValue>(rt: &mut Rt<H<C>>, child: Option<Obj<
 pub(super) fn append_open<V: LazyValue>(l: Lazy<'_, V>, keys: Ref<Array<DiscrKey>>, value: Ref<V::Lean>) {
     let t = l.get();
     debug_assert!(t.open.get());
-    let entry = (keys.to_owned().persist(), value.to_owned().persist());
-    let len = t.len.get();
-    {
-        let rc = t.pending.borrow();
-        let mut p = rc.borrow_mut();
-        if p.entries.len() == len {
-            p.entries.push(entry);
-            t.len.set(len + 1);
-            return;
-        }
-    }
-    let pending = continued(&t.pending.borrow(), len);
-    pending.borrow_mut().entries.push(entry);
-    *t.pending.borrow_mut() = pending;
-    t.len.set(len + 1);
+    t.append((keys.to_owned().persist(), value.to_owned().persist()));
 }
 
 #[inline]
@@ -234,14 +245,13 @@ pub(super) fn checking<C: Core>(rt: &mut Rt<H<C>>) -> bool {
     *rt.host.exts.lazy_tries.check.get_or_insert_with(|| std::env::var("LEAP_SIMP_VIEW").is_ok_and(|v| v == "check"))
 }
 
-/// The entry list to append to for an object of `len` entries: its own when nothing else appended past it, else a
-/// copy of its prefix.
-fn continued<T>(pending: &Rc<RefCell<Pending<T>>>, len: usize) -> Rc<RefCell<Pending<T>>> {
-    if pending.borrow().entries.len() == len { return pending.clone(); }
-    let p = pending.borrow();
-    let entries = p.entries[..len].to_vec();
-    let built = p.built.iter().filter(|(n, _)| *n <= len).copied().collect();
-    Rc::new(RefCell::new(Pending { entries, built }))
+impl<V: LazyValue> LazyTrie<V> {
+    #[inline]
+    fn append(&self, entry: Entry<V::Lean>) {
+        let len = self.len.get();
+        Pending::append(&mut self.pending.borrow_mut(), len, entry);
+        self.len.set(len + 1);
+    }
 }
 
 /// The fold's state is kept: the objects it made stand for what they hold now.
@@ -303,11 +313,11 @@ fn force<C: Core, V: LazyValue>(rt: &mut Rt<H<C>>, l: Lazy<'_, V>) -> R<Ref<'sta
         Some(&(n, b)) => (n, Some(b)),
         None => (0, t.base),
     };
-    let entries: Vec<Entry<V::Lean>> = pending.borrow().entries[from..len].to_vec();
+    let entries = Pending::entries(pending.clone(), from..len);
     let folding = std::mem::replace(&mut rt.host.exts.lazy_tries.folding, false);
     let built = super::super::super::env::import_work(rt, |rt| -> R<Obj<DiscrTrie<V::Lean>>> {
         let mut node = start.map(|b| b.to_owned());
-        for &(keys, value) in &entries {
+        for (keys, value) in entries {
             node = Some(match node {
                 None => create::<C, V>(rt, keys, value, 1),
                 Some(n) => insert::<C, V>(rt, keys, value, 1, n)?,
@@ -403,8 +413,9 @@ pub(in crate::elab::lean_meta) fn field<'a, C: Core>(rt: &mut Rt<H<C>>, o: Ref<'
 /// the other stands for (with the same base).
 struct Continuation<V: LazyValue> {
     base: Option<Ref<'static, DiscrTrie<V::Lean>>>,
-    entries: Vec<Entry<V::Lean>>,
+    pending: Rc<RefCell<Pending<V::Lean>>>,
     old_len: usize,
+    len: usize,
 }
 
 /// How lazy subtree `new` continues `old`: `old` a lazy subtree of a prefix of its entries over its base, its base
@@ -412,7 +423,6 @@ struct Continuation<V: LazyValue> {
 fn continuation<V: LazyValue>(old: Option<Ref<DiscrTrie<V::Lean>>>, new: Ref<DiscrTrie<V::Lean>>) -> Option<Continuation<V>> {
     let n = new.external::<LazyTrie<V>>()?.get();
     let pending = n.pending.borrow().clone();
-    let p = pending.borrow();
     let new_len = n.len.get();
     let same_base = |b: Option<Ref<'static, DiscrTrie<V::Lean>>>| match (b, n.base) {
         (None, None) => true,
@@ -431,8 +441,12 @@ fn continuation<V: LazyValue>(old: Option<Ref<DiscrTrie<V::Lean>>>, new: Ref<Dis
                 if !same_base(o.base) || len > new_len { return None; }
                 let op = o.pending.borrow().clone();
                 if !Rc::ptr_eq(&op, &pending) {
-                    let q = op.borrow();
-                    if !q.entries[..len].iter().zip(&p.entries[..len]).all(|(a, b)| a.0.same(b.0) && a.1.same(b.1)) { return None; }
+                    let shared = pending.borrow().prefix.as_ref().is_some_and(|(prev, n)| *n >= len && Rc::ptr_eq(prev, &op));
+                    if !shared && !Pending::entries(op, 0..len).zip(Pending::entries(pending.clone(), 0..len))
+                        .all(|(a, b)| a.0.same(b.0) && a.1.same(b.1))
+                    {
+                        return None;
+                    }
                 }
                 len
             }
@@ -440,7 +454,7 @@ fn continuation<V: LazyValue>(old: Option<Ref<DiscrTrie<V::Lean>>>, new: Ref<Dis
             None => return None,
         },
     };
-    Some(Continuation { base: n.base, entries: p.entries[..new_len].to_vec(), old_len })
+    Some(Continuation { base: n.base, pending, old_len, len: new_len })
 }
 
 /// A theorem's key path below the root key.
@@ -478,13 +492,17 @@ fn descend<T: 'static>(mut t: Ref<'static, DiscrTrie<T>>, path: &[Ref<DiscrKey>]
 
 /// The values of the node at `path` of the subtree `entries` make over `base`, as insertion leaves them: each entry
 /// whose keys below the root are `path` replaces the first equal value or is appended.
-fn node_values<C: Core, V: LazyValue>(rt: &mut Rt<H<C>>, base: Option<Ref<'static, DiscrTrie<V::Lean>>>, entries: &[Entry<V::Lean>], at: &[Ref<DiscrKey>]) -> R<Vec<Ref<'static, V::Lean>>> {
+fn node_values<C: Core, V: LazyValue>(rt: &mut Rt<H<C>>, base: Option<Ref<'static, DiscrTrie<V::Lean>>>, entries: impl Iterator<Item = Entry<V::Lean>>, at: &[Ref<DiscrKey>]) -> R<Vec<Ref<'static, V::Lean>>> {
     let mut vs: Vec<Ref<'static, V::Lean>> = base.and_then(|b| descend(b, at)).and_then(|n| n.try_concrete()).map(|n| match n {
         lean_rt::containers::ConcreteDiscrTrie::Node { vs, .. } => vs.iter().collect(),
         lean_rt::containers::ConcreteDiscrTrie::Chain { .. } => Vec::new(),
     }).unwrap_or_default();
-    for &(keys, value) in entries {
-        if !same_path(&path(keys), at) { continue; }
+    for (keys, value) in entries {
+        if keys.len().saturating_sub(1) != at.len()
+            || !keys.iter().skip(1).zip(at).all(|(a, b)| super::map::same_key(a, *b))
+        {
+            continue;
+        }
         let mut found = None;
         for (j, &old) in vs.iter().enumerate() {
             if <V as super::Value>::eq(rt, value, old)? { found = Some(j); break; }
@@ -503,14 +521,14 @@ pub(in crate::elab::lean_meta) fn instance_leaf_changes_lazy<C: Core>(
 ) -> R<Option<Vec<(Vec<Ref<'static, DiscrKey>>, Vec<Ref<'static, lean::MetaInstanceEntry>>)>>> {
     let Some(c) = continuation::<InstanceEntry>(old, new) else { return Ok(None) };
     let mut paths: Vec<Vec<Ref<'static, DiscrKey>>> = Vec::new();
-    for &(keys, _) in &c.entries[c.old_len..] {
+    for (keys, _) in Pending::entries(c.pending.clone(), c.old_len..c.len) {
         let p = path(keys);
         if !paths.iter().any(|q| same_path(q, &p)) { paths.push(p); }
     }
     paths.sort_by(|a, b| path_order(a, b));
     let mut out = Vec::with_capacity(paths.len());
     for p in paths {
-        let after = node_values::<C, InstanceEntry>(rt, c.base, &c.entries, &p)?;
+        let after = node_values::<C, InstanceEntry>(rt, c.base, Pending::entries(c.pending.clone(), 0..c.len), &p)?;
         out.push((p, after));
     }
     Ok(Some(out))
@@ -522,15 +540,15 @@ pub(in crate::elab::lean_meta) fn instance_leaf_changes_lazy<C: Core>(
 pub(in crate::elab::lean_meta) fn added_by<C: Core>(rt: &mut Rt<H<C>>, old: Option<Ref<SimpTrie>>, new: Ref<SimpTrie>) -> R<Option<Vec<Ref<'static, lean::MetaSimpTheorem>>>> {
     let Some(c) = continuation::<SimpTheorem>(old, new) else { return Ok(None) };
     let mut paths: Vec<Vec<Ref<'static, DiscrKey>>> = Vec::new();
-    for &(keys, _) in &c.entries[c.old_len..] {
+    for (keys, _) in Pending::entries(c.pending.clone(), c.old_len..c.len) {
         let p = path(keys);
         if !paths.iter().any(|q| same_path(q, &p)) { paths.push(p); }
     }
     paths.sort_by(|a, b| path_order(a, b));
     let mut out = Vec::new();
     for p in &paths {
-        let before = node_values::<C, SimpTheorem>(rt, c.base, &c.entries[..c.old_len], p)?;
-        let after = node_values::<C, SimpTheorem>(rt, c.base, &c.entries, p)?;
+        let before = node_values::<C, SimpTheorem>(rt, c.base, Pending::entries(c.pending.clone(), 0..c.old_len), p)?;
+        let after = node_values::<C, SimpTheorem>(rt, c.base, Pending::entries(c.pending.clone(), 0..c.len), p)?;
         out.extend(after.into_iter().filter(|v| !before.iter().any(|w| w.same(*v))));
     }
     Ok(Some(out))
@@ -546,7 +564,7 @@ pub(in crate::elab::lean_meta) fn check_mode<C: Core>(rt: &mut Rt<H<C>>) -> bool
 fn origins_added<C: Core>(rt: &mut Rt<H<C>>, old: Ref<SimpTrie>, new: Ref<SimpTrie>, names: Ref<lean::PersistentHashMap<lean::SimpOrigin, Any>>) -> R<Option<Vec<Ref<'static, lean::MetaSimpTheorem>>>> {
     let Some(c) = continuation::<SimpTheorem>(Some(old), new) else { return Ok(None) };
     let mut nodes: Vec<Vec<Ref<'static, DiscrKey>>> = Vec::new();
-    for &(keys, _) in &c.entries[c.old_len..] {
+    for (keys, _) in Pending::entries(c.pending.clone(), c.old_len..c.len) {
         let p = path(keys);
         for k in 0..=p.len() {
             if !nodes.iter().any(|q| same_path(q, &p[..k])) { nodes.push(p[..k].to_vec()); }
@@ -555,7 +573,7 @@ fn origins_added<C: Core>(rt: &mut Rt<H<C>>, old: Ref<SimpTrie>, new: Ref<SimpTr
     nodes.sort_by(|a, b| path_order(a, b));
     let mut out = Vec::new();
     for p in &nodes {
-        let vs = node_values::<C, SimpTheorem>(rt, c.base, &c.entries, p)?;
+        let vs = node_values::<C, SimpTheorem>(rt, c.base, Pending::entries(c.pending.clone(), 0..c.len), p)?;
         out.extend(vs.into_iter().filter(|v| !super::map::origin_in(names, v.origin())));
     }
     Ok(Some(out))
@@ -669,4 +687,48 @@ lean_rt::prim! {
 
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(simp_trie_added::<C>());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lean_rt::view::Nat;
+
+    fn entry(n: usize) -> Entry<Nat> {
+        (Obj::<Array<DiscrKey>>::array_of(std::iter::empty()).persist(), Obj::<Nat>::small(n).persist())
+    }
+
+    #[test]
+    fn branches_read_only_their_inherited_prefix_and_tail() {
+        let mut root = Rc::new(RefCell::new(Pending {
+            prefix: None, tail: (1..=4).map(entry).collect(), built: Vec::new(),
+        }));
+        let mut branch = root.clone();
+        Pending::append(&mut branch, 3, entry(5));
+        Pending::append(&mut branch, 4, entry(6));
+        let mut nested = branch.clone();
+        Pending::append(&mut nested, 4, entry(7));
+        let mut shorter = nested.clone();
+        Pending::append(&mut shorter, 2, entry(8));
+        let mut snapshot = Pending::entries(branch.clone(), 0..5);
+        assert_eq!(snapshot.next().unwrap().1.small(), Some(1));
+        Pending::append(&mut root, 4, entry(9));
+        Pending::append(&mut branch, 5, entry(10));
+        assert_eq!(snapshot.map(|(_, n)| n.small().unwrap()).collect::<Vec<_>>(), [2, 3, 5, 6]);
+
+        assert_eq!(branch.borrow().tail.len(), 3);
+        for (version, expected) in [
+            (root, vec![1, 2, 3, 4, 9]),
+            (branch, vec![1, 2, 3, 5, 6, 10]),
+            (nested, vec![1, 2, 3, 5, 7]),
+            (shorter, vec![1, 2, 8]),
+        ] {
+            for start in 0..=expected.len() {
+                for end in start..=expected.len() {
+                    let actual: Vec<_> = Pending::entries(version.clone(), start..end).map(|(_, n)| n.small().unwrap()).collect();
+                    assert_eq!(actual, expected[start..end]);
+                }
+            }
+        }
+    }
 }
