@@ -47,12 +47,12 @@ theorem RootMarked.literals {b : parse.Input} {r : U32} (hlit : LiteralAdmission
 
 /-- `install_inductive_metadata` and `validate_all` (`inductive.rs:795-797`): every name of `used` with a row has
 its type and its rules' right-hand sides marked or quiet leaves, and every mark stays. -/
-theorem block_tail_marks {inX input5 out : parse.Input}
+theorem block_tail_marks {rules : limits.Rules} {inX input5 out : parse.Input}
     {inds : alloc.vec.Vec inductive.Ind} {recursive reflexive : Bool} {nested : Usize} {res : U32}
     {ils : alloc.vec.Vec U32} {used : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
     (hinst : inductive.install_inductive_metadata inX (alloc.vec.Vec.deref inds) recursive reflexive nested res
       (alloc.vec.Vec.deref ils) = Result.ok input5)
-    (hval : inductive.validate_all input5 used = Result.ok (.Ok (), out)) {R : U32 → Option env.Decl}
+    (hval : inductive.validate_all input5 rules used = Result.ok (.Ok (), out)) {R : U32 → Option env.Decl}
     (hokR : StoreOK inX.t.u.levels inX.t.scope) (hlwR : LevelArenaWF inX.t.u.levels) (hinstR : InstOK inX.t)
     (hER : EnvOK inX.t inX.env inX.context R) (hres' : res.val < arenaLen inX.t.u.levels)
     (hfsR : ∀ i ∈ inds.val, DeclFacts inX.t inX.env i.d) (hdc4 : DepClosed inX) :
@@ -152,7 +152,7 @@ theorem foldl_update_cases {α : Type} (key : α → U32) (val : α → env.Decl
 /-- The tail of `check_block` (`install_inductive_metadata`, `validate_all`) keeps the declarations closed: the earlier
 rows grow with the store; a member's metadata row and every row the block adds is walked by `validate_all`, so its
 constants are declared and its literals spelled through the marks, and its metadata names rows of the block. -/
-theorem block_tail_declsClosed {input out4 input5 out : parse.Input}
+theorem block_tail_declsClosed {rules : limits.Rules} {input out4 input5 out : parse.Input}
     {ctx : synthetic.Context} {rows R : U32 → Option env.Decl}
     {inds : alloc.vec.Vec inductive.Ind} {ctors : alloc.vec.Vec inductive.Ctor} {decls : alloc.vec.Vec env.Decl}
     {recursive reflexive : Bool} {nested : Usize} {res : U32} {ils : alloc.vec.Vec U32}
@@ -160,7 +160,7 @@ theorem block_tail_declsClosed {input out4 input5 out : parse.Input}
     (hdc : DeclsClosed input.t input.env) (henv : EnvOK input.t input.env ctx rows)
     (hinst : inductive.install_inductive_metadata out4 (alloc.vec.Vec.deref inds) recursive reflexive nested res
       (alloc.vec.Vec.deref ils) = Result.ok input5)
-    (hval : inductive.validate_all input5 used = Result.ok (.Ok (), out))
+    (hval : inductive.validate_all input5 rules used = Result.ok (.Ok (), out))
     (hused : ∀ n, n ∈ blockNames inds.val ctors.val ([]) ∨ n ∈ decls.val.map (·.name) → SetMem used n)
     (hokR : StoreOK out4.t.u.levels out4.t.scope) (hlwR : LevelArenaWF out4.t.u.levels) (hinstR : InstOK out4.t)
     (hER : EnvOK out4.t out4.env out4.context R) (hres : res.val < arenaLen out4.t.u.levels)

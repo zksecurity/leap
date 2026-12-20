@@ -356,10 +356,10 @@ private theorem read_block_loop0_loop1_compact (d : parse.artifact.decls.Directo
           (Layered.Check.insert_decl_compact hins))
       | inr _ => trivial
 
-private theorem mutual_definitions_loop0_loop0_compact (names : alloc.vec.Vec U32)
+private theorem mutual_definitions_loop0_loop0_compact {rules : limits.Rules} (names : alloc.vec.Vec U32)
     (scope : alloc.vec.Vec (U32 × Usize)) :
     ∀ iter inp out,
-      parse.Input.mutual_definitions_loop0_loop0 iter inp names scope = Result.ok out →
+      parse.Input.mutual_definitions_loop0_loop0 iter inp names scope rules = Result.ok out →
       match out with
       | .inl p => p.env.compact_name_intern = inp.env.compact_name_intern
       | .inr p => p.2.env.compact_name_intern = inp.env.compact_name_intern := by
@@ -383,10 +383,10 @@ private theorem mutual_definitions_loop0_loop0_compact (names : alloc.vec.Vec U3
       | inl q => dsimp only at hrec; exact hrec.trans (Layered.Check.insert_decl_compact hins)
       | inr q => dsimp only at hrec; exact hrec.trans (Layered.Check.insert_decl_compact hins)
 
-private theorem mutual_definitions_loop0_compact (decls : alloc.vec.Vec (env.Decl × U32))
+private theorem mutual_definitions_loop0_compact {rules : limits.Rules} (decls : alloc.vec.Vec (env.Decl × U32))
     (names : alloc.vec.Vec U32) (scope : alloc.vec.Vec (U32 × Usize)) :
     ∀ inp iter out,
-      parse.Input.mutual_definitions_loop0 inp decls names scope iter = Result.ok out →
+      parse.Input.mutual_definitions_loop0 inp decls names scope rules iter = Result.ok out →
       match out with
       | .inl p => p.1 = .Ok () → p.2.env.compact_name_intern = inp.env.compact_name_intern
       | .inr p => p.env.compact_name_intern = inp.env.compact_name_intern := by
@@ -396,7 +396,8 @@ private theorem mutual_definitions_loop0_compact (decls : alloc.vec.Vec (env.Dec
   obtain ⟨s, hs, h⟩ := bind_eq_ok h
   have hsEq : match s with
       | .inl p => p.1 = .Ok () → p.2.env.compact_name_intern = inp.env.compact_name_intern
-      | .inr (.inl t) => t.1.env = inp.env ∧ t.2.1 = decls ∧ t.2.2.1 = names ∧ t.2.2.2.1 = scope
+      | .inr (.inl t) => t.1.env = inp.env ∧ t.2.1 = decls ∧ t.2.2.1 = names ∧ t.2.2.2.1 = scope ∧
+          t.2.2.2.2.1 = rules
       | .inr (.inr p) => p.env.compact_name_intern = inp.env.compact_name_intern := by
     cases o with
     | none =>
@@ -411,7 +412,8 @@ private theorem mutual_definitions_loop0_compact (decls : alloc.vec.Vec (env.Dec
       obtain ⟨s1, hs1, hs⟩ := bind_eq_ok hs
       have hs1Eq : match s1 with
           | .inl q => q.1 = .Ok () → q.2.env.compact_name_intern = inp.env.compact_name_intern
-          | .inr t => t.1.env = inp.env ∧ t.2.1 = decls ∧ t.2.2.1 = names ∧ t.2.2.2.1 = scope := by
+          | .inr t => t.1.env = inp.env ∧ t.2.1 = decls ∧ t.2.2.1 = names ∧ t.2.2.2.1 = scope ∧
+              t.2.2.2.2.1 = rules := by
         cases r with
         | Err _ =>
           cases Result.ok_injective hs1
@@ -451,7 +453,7 @@ private theorem mutual_definitions_loop0_compact (decls : alloc.vec.Vec (env.Dec
                     | Err _ => cases Result.ok_injective hs1; intro hbad; cases hbad
                     | Ok _ =>
                       cases Result.ok_injective hs1
-                      exact ⟨he2.trans he1, rfl, rfl, rfl⟩
+                      exact ⟨he2.trans he1, rfl, rfl, rfl, rfl⟩
       cases s1 with
       | inl q => cases Result.ok_injective hs; exact hs1Eq
       | inr t => cases Result.ok_injective hs; exact hs1Eq
@@ -460,10 +462,10 @@ private theorem mutual_definitions_loop0_compact (decls : alloc.vec.Vec (env.Dec
   | inr body =>
     cases body with
     | inl t =>
-      obtain ⟨t1, t2, t3, t4, t5⟩ := t
-      obtain ⟨he, ht2, ht3, ht4⟩ := hsEq
-      dsimp only at ht2 ht3 ht4 h
-      rw [ht2, ht3, ht4] at h
+      obtain ⟨t1, t2, t3, t4, t5, t6⟩ := t
+      obtain ⟨he, ht2, ht3, ht4, ht5⟩ := hsEq
+      dsimp only at ht2 ht3 ht4 ht5 h
+      rw [ht2, ht3, ht4, ht5] at h
       have hrec := ih _ _ _ h
       cases out with
       | inl p => dsimp only at hrec ⊢; intro hok; exact (hrec hok).trans (congrArg env.Environment.compact_name_intern he)
@@ -478,7 +480,7 @@ private theorem mutual_definitions_compact {a b : parse.Input} {defs : alloc.vec
   split at h
   · obtain ⟨_, -, h⟩ := bind_eq_ok h
     cases (Prod.mk.inj (Result.ok_injective h)).1
-  · iterate 4 obtain ⟨_, -, h⟩ := bind_eq_ok h
+  · iterate 5 obtain ⟨_, -, h⟩ := bind_eq_ok h
     obtain ⟨s3, hs3, h⟩ := bind_eq_ok h
     have hloop := mutual_definitions_loop0_compact defs _ _ _ _ _ hs3
     cases s3 with

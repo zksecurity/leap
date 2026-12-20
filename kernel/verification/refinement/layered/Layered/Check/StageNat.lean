@@ -36,11 +36,11 @@ theorem nameGet_display {ev : env.Environment} (hnt : NameTablesOK ev) {sp : Lea
   exact spelling_of_mapped hnt hsp (display_denotes hnt hpl hne hz hb) hz hz'
 
 /-- No family of a block that passes validation displays a reserved constructor name. -/
-theorem family_text_not_ctor {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context} {d : env.Decl}
+theorem family_text_not_ctor {rules : limits.Rules} {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context} {d : env.Decl}
     {nm : alloc.sync.Arc Str}
     (hname : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index Leap.EndStatement.ArenaRecord.record ev.names (UScalar.cast .Usize d.name) =
       Result.ok nm)
-    (h : builtins.validate t ev ctx d = Result.ok (.Ok (), t'))
+    (h : builtins.validate rules t ev ctx d = Result.ok (.Ok (), t'))
     (hk : ∃ p i c r1 r2 r3 a r4 r5, d.kind = .Inductive p i c r1 r2 r3 a r4 r5) : nm ∉ reservedCtorTexts := by
   intro hmem
   obtain ⟨p, i, c, r1, r2, r3, a, r4, r5, hk⟩ := hk
@@ -86,10 +86,10 @@ theorem nat_ctor_slots_empty {ev : env.Environment} {rows3 : U32 → Option env.
 
 /-- A family of an accepted block that displays `Nat` has the reserved shape: no parameters and no indices, and
 its constructors display `Nat.zero` and `Nat.succ`. -/
-theorem nat_family_shape {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context} {d : env.Decl}
+theorem nat_family_shape {rules : limits.Rules} {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context} {d : env.Decl}
     (hname : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index Leap.EndStatement.ArenaRecord.record ev.names (UScalar.cast .Usize d.name) =
       Result.ok (toStr "Nat"))
-    (h : builtins.validate t ev ctx d = Result.ok (.Ok (), t')) :
+    (h : builtins.validate rules t ev ctx d = Result.ok (.Ok (), t')) :
     ∃ ctors r1 r2 r3 all r4 r5, d.kind = .Inductive 0#usize 0#usize ctors r1 r2 r3 all r4 r5 ∧
       ∃ z s, (alloc.vec.Vec.deref ctors).val = [z, s] ∧
         verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index Leap.EndStatement.ArenaRecord.record ev.names (UScalar.cast .Usize z) =

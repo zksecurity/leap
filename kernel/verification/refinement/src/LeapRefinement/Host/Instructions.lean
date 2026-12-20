@@ -85,6 +85,7 @@ inductive Site where
   | bufIntoInner
   | removeFile
   | mappedAligned
+  | noteHostFailure
   | channelNew (k : MessageKind)
   | send (k : MessageKind)
   | recv (k : MessageKind)
@@ -127,6 +128,7 @@ def Arg : Site → Type
   | .bufIntoInner => (alloc.io.buffered.bufwriter.BufWriter std.fs.File)
   | .removeFile => std.path.PathBuf
   | .mappedAligned => Slice Std.U8
+  | .noteHostFailure => Unit
   | .channelNew _ => Unit
   | .send k => std.sync.mpsc.Sender k.Msg × k.Msg
   | .recv k => std.sync.mpsc.Receiver k.Msg
@@ -169,6 +171,7 @@ def Reply : Site → Type
   | .bufIntoInner => core.result.Result std.fs.File (alloc.io.buffered.IntoInnerError (alloc.io.buffered.bufwriter.BufWriter std.fs.File))
   | .removeFile => core.result.Result Unit core.io.error.Error
   | .mappedAligned => Bool
+  | .noteHostFailure => Unit
   | .channelNew k => std.sync.mpsc.Sender k.Msg × std.sync.mpsc.Receiver k.Msg
   | .send k => core.result.Result Unit (std.sync.mpsc.SendError k.Msg)
   | .recv k => core.result.Result k.Msg std.sync.mpsc.RecvError
@@ -213,6 +216,7 @@ def sourceCall : (k : signature.Site) → signature.Arg k → Result (signature.
   | .bufIntoInner, w => alloc.io.buffered.bufwriter.BufWriter.into_inner std.fs.File.Insts.CoreIoWriteWrite w
   | .removeFile, p => std.fs.remove_file (Shared0T.Insts.CoreConvertAsRef std.path.PathBuf.Insts.CoreConvertAsRefPath) p
   | .mappedAligned, s => flat.mapped.aligned s
+  | .noteHostFailure, () => ingest.note_host_failure
   | .channelNew k, () => std.sync.mpsc.channel k.Msg
   | .send k, (s, v) => std.sync.mpsc.Sender.send (T := k.Msg) s v
   | .recv _, r => std.sync.mpsc.Receiver.recv r

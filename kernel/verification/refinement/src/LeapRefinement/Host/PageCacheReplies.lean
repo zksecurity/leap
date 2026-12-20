@@ -427,6 +427,7 @@ theorem ReplyPageOK.mono {t₁ t₂ : PageTags} (hle : t₁.Le t₂) :
   | ⟨.atomicUpdate, _, _, _⟩, _ => trivial
   | ⟨.atomicBoolLoad, _, _, _⟩, _ => trivial
   | ⟨.mappedAligned, _, _, _⟩, _ => trivial
+  | ⟨.noteHostFailure, _, _, _⟩, _ => trivial
   | ⟨.arcStrongCount _, _, _, _⟩, _ => trivial
   | ⟨.arcPtrEqImage, _, _, _⟩, _ => trivial
   | ⟨.vecCapacity _, _, _, _⟩, _ => trivial
@@ -1218,6 +1219,7 @@ theorem SavedEntryOK.mono {A : ABI} {p : Nat} {ops : PublicOps A p}
   | .site .atomicUpdate _, _ => trivial
   | .site .atomicBoolLoad _, _ => trivial
   | .site .mappedAligned _, _ => trivial
+  | .site .noteHostFailure _, _ => trivial
   | .site (.arcStrongCount _) _, _ => trivial
   | .site .arcPtrEqImage _, _ => trivial
   | .site (.exclusive _) _, _ => trivial
@@ -2722,7 +2724,7 @@ private theorem step_returnSite_sameTags {A : ABI} {p : Nat} {code : CodeTable A
   | localKeyGet | atomicBoolLoad | vecCapacity _ | hintTailCapacity | cacheCapacity =>
     obtain ⟨_, ht, _⟩ := heff
     exact ⟨inv.cells.of_eq (t := t.cells) (by rw [ht]) (by rw [ht]) (by rw [ht]), trivial⟩
-  | atomicUpdate | mappedAligned | arcStrongCount _ | arcPtrEqImage | storeSize | decodedBytes _ =>
+  | atomicUpdate | mappedAligned | noteHostFailure | arcStrongCount _ | arcPtrEqImage | storeSize | decodedBytes _ =>
     obtain ⟨ht, _⟩ := heff
     exact ⟨inv.cells.of_eq (t := t.cells) (by rw [ht]) (by rw [ht]) (by rw [ht]), trivial⟩
   | processId | fileOpen | fileSyncAll | fsRename | removeFile | bufNew | bufWriteAll | bufFlush

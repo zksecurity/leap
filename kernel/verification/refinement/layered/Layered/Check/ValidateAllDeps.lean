@@ -222,11 +222,11 @@ private theorem check_dependencies_memo {a b : parse.Input} {root : U32}
 
 /-- `validate_all`'s walk over a recursor's rules (`inductive.rs:828-832`): every rule right-hand side
 names only declared constants, and the dependency table stays closed. -/
-theorem validate_rules_deps {n0 : U32} {iter1 : std.collections.hash.set.IntoIter U32 alloc.alloc.Global}
-    {n1 : U32} {decl : alloc.sync.Arc env.Decl} {i i1 i2 i3 : Usize} {rules : alloc.vec.Vec env.Rule} {b : Bool}
+theorem validate_rules_deps {rules : limits.Rules} {n0 : U32} {iter1 : std.collections.hash.set.IntoIter U32 alloc.alloc.Global}
+    {n1 : U32} {decl : alloc.sync.Arc env.Decl} {i i1 i2 i3 : Usize} {rules1 : alloc.vec.Vec env.Rule} {b : Bool}
     {i4 i5 : U32} {v : alloc.vec.Vec U32} {i6 : U32} {b1 b2 : Bool} {o : Option (alloc.sync.Arc env.Identity)} :
     ∀ (iter : core.slice.iter.Iter env.Rule) (input : parse.Input) res,
-      inductive.validate_all_loop0_loop0 iter input n0 iter1 n1 decl i i1 i2 i3 rules b i4 i5 v i6 b1 b2 o =
+      inductive.validate_all_loop0_loop0 iter input rules n0 iter1 n1 decl i i1 i2 i3 rules1 b i4 i5 v i6 b1 b2 o =
         Result.ok res → ∀ inp', res = Sum.inl inp' → TermStoreWF input.t.scope → TermCellsDecode input.t.scope →
         DepClosed input →
         DepClosed inp' ∧ inp'.t = input.t ∧ inp'.env = input.env ∧ inp'.views = input.views ∧
@@ -351,9 +351,9 @@ theorem ConstReach.mono {a b : scope_backend.Storage} (hx : TermArenasExtend a b
 
 /-- `inductive::validate_all`'s loop (`inductive.rs:820-836`): the type of every name it revisits, and every
 rule right-hand side of a recursor among them, names only constants declared in the input it starts from. -/
-theorem validate_all_loop_deps {rows : U32 → Option env.Decl} :
+theorem validate_all_loop_deps {rules : limits.Rules} {rows : U32 → Option env.Decl} :
     ∀ (it : std.collections.hash.set.IntoIter U32 alloc.alloc.Global) (inp : parse.Input) res,
-      inductive.validate_all_loop0 it inp = Result.ok res → res.1 = .Ok () →
+      inductive.validate_all_loop0 it inp rules = Result.ok res → res.1 = .Ok () →
       EnvRows inp.env rows → StoreOK inp.t.u.levels inp.t.scope → LevelArenaWF inp.t.u.levels → InstOK inp.t →
       DepClosed inp →
       (res.2.recording_deps = inp.recording_deps ∧ (inp.recording_deps = false → res.2.stream_memo = inp.stream_memo)) ∧
@@ -461,7 +461,7 @@ theorem validate_all_loop_deps {rows : U32 → Option env.Decl} :
     | Ok _ =>
     dsimp only at h
     obtain ⟨hok3, hlw3, hinst3, hxN3, -⟩ :=
-      builtinsValidateFrame _ _ _ _ _ _ hval (by rw [ht2]; exact hsok) (by rw [ht2]; exact hlw) (by rw [ht2]; exact hinst)
+      builtinsValidateFrame _ _ _ _ _ _ _ hval (by rw [ht2]; exact hsok) (by rw [ht2]; exact hlw) (by rw [ht2]; exact hinst)
     have hdc3 : DepClosed { input2 with t := t2 } :=
       DepClosed.grow hdc2 hxN3 (fun n hn => (declared_congr rfl rfl).mpr hn) rfl rfl rfl
     obtain ⟨⟨hrR, hdgR⟩, hdcR, hmkR, hrest⟩ :=
@@ -490,9 +490,9 @@ theorem validate_all_loop_deps {rows : U32 → Option env.Decl} :
 
 /-- `inductive::validate_all` (`inductive.rs:820-836`): the type of every name of `used`, and every rule
 right-hand side of a recursor among them, names only constants declared in the input it starts from. -/
-theorem validate_all_deps {inp inp' : parse.Input} {rows : U32 → Option env.Decl}
+theorem validate_all_deps {rules : limits.Rules} {inp inp' : parse.Input} {rows : U32 → Option env.Decl}
     {used : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
-    (h : inductive.validate_all inp used = Result.ok (.Ok (), inp')) (hrows : EnvRows inp.env rows)
+    (h : inductive.validate_all inp rules used = Result.ok (.Ok (), inp')) (hrows : EnvRows inp.env rows)
     (hok : StoreOK inp.t.u.levels inp.t.scope) (hlw : LevelArenaWF inp.t.u.levels) (hinst : InstOK inp.t)
     (hdc : DepClosed inp) :
     ∀ n, SetMem used n → ∀ d, rows n = some d →
@@ -511,9 +511,9 @@ theorem validate_all_deps {inp inp' : parse.Input} {rows : U32 → Option env.De
 
 /-- `inductive::validate_all` (`inductive.rs:820-836`) keeps the dependency table in use closed, the recording mode,
 and outside it the dependency graph. -/
-theorem validate_all_frame {inp inp' : parse.Input} {rows : U32 → Option env.Decl}
+theorem validate_all_frame {rules : limits.Rules} {inp inp' : parse.Input} {rows : U32 → Option env.Decl}
     {used : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
-    (h : inductive.validate_all inp used = Result.ok (.Ok (), inp')) (hrows : EnvRows inp.env rows)
+    (h : inductive.validate_all inp rules used = Result.ok (.Ok (), inp')) (hrows : EnvRows inp.env rows)
     (hok : StoreOK inp.t.u.levels inp.t.scope) (hlw : LevelArenaWF inp.t.u.levels) (hinst : InstOK inp.t)
     (hdc : DepClosed inp) :
     DepClosed inp' ∧ inp'.recording_deps = inp.recording_deps ∧

@@ -180,15 +180,15 @@ namespace Layered.Check
 
 /-- The verifier engine state built by `Twin.Body.Kernel.nbe.Engine.without_native`,
 keeping the actual runtime budget. -/
-theorem verifier_state_newP {t : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
+theorem verifier_state_newP {rules : limits.Rules} {t : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {kn : nbe.Known} {hb : U64} {depth : U32} {en : nbe.Engine} {rows : U32 → Option env.Decl}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (store : StoreOK t.u.levels t.scope) (levels : LevelArenaWF t.u.levels)
     (inst : InstOK t) (envOK : EnvOK t ev ctx rows) (known : nbe.Known.new ev ctx = Result.ok kn)
     (resolutions : KnownResolutions ev ctx kn)
     (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : (Twin.Body.Kernel.nbe.Engine.without_native t ev ctx hb depth).eval
-      (Twin.Body.Kernel.nbe.Engine.without_native t ev ctx hb depth).entry q = Result.ok (en, rest)) :
+    (run : (Twin.Body.Kernel.nbe.Engine.without_native rules t ev ctx hb depth).eval
+      (Twin.Body.Kernel.nbe.Engine.without_native rules t ev ctx hb depth).entry q = Result.ok (en, rest)) :
     ∃ G Δ, VerifierState rows G Δ en ∧ Δ.params = [] ∧ Δ.unsafe_ = false ∧ Δ.partial_ = false ∧
       Δ.depth = 0 ∧ Δ.context = 0 ∧ en.t = t ∧ en.env = ev ∧ en.context = ctx ∧ en.known = kn := by
   have source := engine_without_native_normalized_src envOK.nameMapFlat legal run
@@ -199,7 +199,7 @@ theorem verifier_state_newP {t : term.Terms} {ev : env.Environment} {ctx : synth
 
 /-- A returning terminal verifier check (`VerifyTailAny`, either verdict) preserves the entry
 term store's cells, level values, packing, and free bounds after rewind. -/
-theorem verifier_op_step_frameP {t out : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
+theorem verifier_op_step_frameP {rules : limits.Rules} {t out : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {rows : U32 → Option env.Decl} {kn : nbe.Known} {n : U32} {op : native.Op}
     {closure : native.Closure} {verdict : Option Unit}
     {owner : Option InputId} {q rest : Cursor pureSignature}
@@ -207,7 +207,7 @@ theorem verifier_op_step_frameP {t out : term.Terms} {ev : env.Environment} {ctx
     (envOK : EnvOK t ev ctx rows) (known : nbe.Known.new ev ctx = .ok kn)
     (resolved : KnownResolutions ev ctx kn)
     (legal : AllReplies (LegalReply pureClosures owner) q)
-    (tail : VerifyTailAny t ev ctx n op closure verdict out q rest) :
+    (tail : VerifyTailAny rules t ev ctx n op closure verdict out q rest) :
     StoreOK out.u.levels out.scope ∧ LevelArenaWF out.u.levels ∧ InstOK out ∧
       TermArenasEq out.scope t.scope ∧ arenaVals out.u.levels = arenaVals t.u.levels ∧
       PackingKeep t out ∧ out.scope.free_bounds = t.scope.free_bounds := by

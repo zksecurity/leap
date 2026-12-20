@@ -29,19 +29,19 @@ private theorem inv_without_native {W : World} {G : Ghost} {Δ : Ctx} {en : nbe.
         exact hinv.world.knownDecl k what n e1 hc he1 }
   reframe hinv using [] with [hw]
 
-theorem verifier_engine_inv {t : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
+theorem verifier_engine_inv {rules : limits.Rules} {t : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {kn : nbe.Known} {hb : U64} {depth : U32} {en₀ : nbe.Engine} {rows : U32 → Option env.Decl}
     (store : StoreOK t.u.levels t.scope) (levels : LevelArenaWF t.u.levels) (_inst : InstOK t)
     (envOK : EnvOK t ev ctx rows) (known : nbe.Known.new ev ctx = Result.ok kn)
     (resolutions : KnownResolutions ev ctx kn)
-    (call : nbe.Engine.without_native t ev ctx hb depth = Result.ok en₀) :
+    (call : nbe.Engine.without_native rules t ev ctx hb depth = Result.ok en₀) :
     ∃ G Δ, Inv (natFree (engineWorld en₀)) G Δ en₀ ∧ Δ.params = [] ∧
       Δ.unsafe_ = false ∧ Δ.partial_ = false ∧ Δ.locals = (fun _ => none) ∧
       StoreInv (natFree (engineWorld en₀)) G en₀.s ev ∧ FrameCurrent Δ G.locals ∧
       Δ.depth = 0 ∧ Δ.context = 0 ∧ Δ.scope = en₀.scope.val ∧ en₀.d = 0#u32 := by
   unfold nbe.Engine.without_native at call
-  obtain ⟨s, hdef, call⟩ := bind_eq_ok call
   obtain ⟨_, -, call⟩ := bind_eq_ok call
+  obtain ⟨s, hdef, call⟩ := bind_eq_ok call
   obtain ⟨en1, hnew, call⟩ := bind_eq_ok call
   obtain ⟨b, -, call⟩ := bind_eq_ok call
   cases Result.ok_injective call

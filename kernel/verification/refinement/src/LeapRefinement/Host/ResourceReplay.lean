@@ -138,16 +138,15 @@ def DeclaringReply {p : Nat} (tls : ThreadLocal p)
     Flag.ofCell l.cancel.flag.cell = some tls.limits.cancel
 
 open Aeneas.Std Kernel in
-/-- The scoped fields of `DECLARING`'s initializer, `Limits { config, ..Limits::none() }`, are a lane's initial scoped
-limits (`ThreadEvents.createLane_declaring`): heartbeats, depth and cancellation start as in `Limits::none()`, and the
-process `Config` overlays the default `config`, which `DeclaringReply` leaves free. `ScopedLimits.withLimits` follows
-`limits::with_limits`, which maps 0 heartbeats to `u64::MAX` and keeps `config`. -/
-theorem limitsNone_declaringReply {p : Nat} {tls : ThreadLocal p} {l : limits.Limits}
-    (hinit : tls.limits = ScopedLimits.initial p) (h : limits.Limits.none = .ok l) :
+/-- The scoped fields of `DECLARING`'s initializer, `Limits::none(config)`, are a lane's initial scoped limits
+(`ThreadEvents.createLane_declaring`): heartbeats, depth and cancellation start as in `Limits::none`, under the process
+`Config`, which `DeclaringReply` leaves free. `ScopedLimits.withLimits` follows `limits::with_limits`, which maps 0
+heartbeats to `u64::MAX` and keeps `config`. -/
+theorem limitsNone_declaringReply {p : Nat} {tls : ThreadLocal p} {cfg : limits.Config} {l : limits.Limits}
+    (hinit : tls.limits = ScopedLimits.initial p) (h : limits.Limits.none cfg = .ok l) :
     DeclaringReply tls ⟨0⟩ l := by
   unfold limits.Limits.none limits.CancelToken.never limits.NEVER at h
   simp only [bind_ok] at h
-  obtain ⟨_, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
   obtain rfl := Result.ok_injective h
   unfold DeclaringReply
   rw [hinit]
@@ -166,6 +165,7 @@ def SiteEffect {p : Nat} (owner : Activation p) (tls : ThreadLocal p) (pos : Nat
       -- The bit read is the atomic read `Label.action` records.
       s.FlagLive (Flag.ofCell arg.1.cell) ∧ t = { s with draws := t.draws } ∧ preds = []
   | ⟨.mappedAligned, _, _, _⟩
+  | ⟨.noteHostFailure, _, _, _⟩
   | ⟨.arcStrongCount _, _, _, _⟩
   | ⟨.arcPtrEqImage, _, _, _⟩ =>
       t = { s with draws := t.draws } ∧ preds = []

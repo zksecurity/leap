@@ -876,11 +876,11 @@ theorem builtins_expected_type_priv_ext {t₀ : term.Terms} {ck ck' : check.Chec
 #decompose builtins.validate ValC.split
   afterLets (branch 0 (branch 1 (branch 1 (branch 1 (full))))) => ValC.someShape
 
-private theorem builtins_validate_someShape_priv_ext {t t' : term.Terms} {ev : env.Environment}
+private theorem builtins_validate_someShape_priv_ext {rules : limits.Rules} {t t' : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {d : env.Decl} {nm : Str} {p : Usize × builtins.Shape}
     (hok : StoreOK t.u.levels t.scope) (hlw : LevelArenaWF t.u.levels) (hinst : InstOK t)
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
-    (h : ValC.someShape t ev ctx d nm p = Result.ok (r, t')) :
+    (h : ValC.someShape rules t ev ctx d nm p = Result.ok (r, t')) :
     TermsPrivExt t t' := by
   have hBase := TermsPrivExt.of_base hok hlw hinst
   unfold ValC.someShape at h
@@ -957,13 +957,13 @@ private theorem builtins_validate_someShape_priv_ext {t t' : term.Terms} {ev : e
         exact terms_level_priv_ext hBase hlv
       · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective ht1)
         exact hBase
+    obtain ⟨_, -, h⟩ := bind_eq_ok h
     obtain ⟨⟨t2, _⟩, htake, h⟩ := bind_eq_ok h
     unfold core.mem.take at htake
     obtain ⟨_, _, htake⟩ := bind_eq_ok htake
     obtain ⟨rfl, _⟩ := Prod.mk.inj (Result.ok_injective htake)
     obtain ⟨s2, _, h⟩ := bind_eq_ok h
     obtain ⟨v, _, h⟩ := bind_eq_ok h
-    obtain ⟨_, -, h⟩ := bind_eq_ok h
     obtain ⟨ck, hck, h⟩ := bind_eq_ok h
     obtain ⟨⟨r, ck1⟩, hsig, h⟩ := bind_eq_ok h
     obtain ⟨⟨t3, _⟩, hparts, h⟩ := bind_eq_ok h
@@ -1000,11 +1000,11 @@ private theorem builtins_validate_someShape_priv_ext {t t' : term.Terms} {ev : e
 /-- `builtins.validate` preserves `TermsPrivExt t t'` on every return, for ALL
 declarations (including prelude reserved axioms `propext`, `Classical.choice`, `Quot.sound`,
 `Lean.trustCompiler`, and reserved inductives/constructors). -/
-theorem builtins_validate_priv_ext {t t' : term.Terms} {ev : env.Environment}
+theorem builtins_validate_priv_ext {rules : limits.Rules} {t t' : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {d : env.Decl}
     (hok : StoreOK t.u.levels t.scope) (hlw : LevelArenaWF t.u.levels) (hinst : InstOK t)
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
-    (h : builtins.validate t ev ctx d = Result.ok (r, t')) :
+    (h : builtins.validate rules t ev ctx d = Result.ok (r, t')) :
     TermsPrivExt t t' := by
   have hBase := TermsPrivExt.of_base hok hlw hinst
   rw [ValC.split] at h

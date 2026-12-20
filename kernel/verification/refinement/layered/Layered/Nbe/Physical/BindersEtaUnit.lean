@@ -2010,6 +2010,21 @@ theorem conv_structure_eta_step {W : World} {fs : Proof.Core.Functions}
                 · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
                   exact ⟨G, EnginePost.refl hinv, fun hc => by cases hc⟩
                 · rename_i hgt
+                  -- The rules guard (`partial_struct_eta`): split on this read of the engine's rules. Its refusal is
+                  -- `false`, which needs no derivation; otherwise the check continues with the engine unchanged.
+                  obtain ⟨s, hs, h⟩ := bind_eq_ok h
+                  have hsCases : s = .inl en.config ∨ s = .inr (.Ok false, en) := by
+                    split at hs
+                    · split at hs
+                      · exact .inl (Result.ok_injective hs).symm
+                      · exact .inr (Result.ok_injective hs).symm
+                    · exact .inl (Result.ok_injective hs).symm
+                  rcases hsCases with rfl | rfl
+                  swap
+                  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+                    exact ⟨G, EnginePost.refl hinv, fun hc => by cases hc⟩
+                  dsimp only at h
+                  rw [show ({ en with config := en.config } : nbe.Engine) = en from rfl] at h
                   obtain ⟨cus, yargs, rfl⟩ : ∃ cus yargs, ay = .neutral (.const c cus .Constructor) yargs := by
                     cases hyR with
                     | neutral hsv hhd _ =>
@@ -4616,6 +4631,20 @@ theorem conv_structure_eta_stepP {W : World} {cl : PureClosures} {own : Option I
                 · replace h := (evalWith_dite_pos hgt).symm.trans h
                   exact comparison_false_post (EnginePost.refl hinv) (MBody.evalWith_lift_ok h).1
                 · replace h := (evalWith_dite_neg hgt).symm.trans h
+                  -- The rules guard (`partial_struct_eta`), as in `conv_structure_eta_step`.
+                  obtain ⟨s, qs, hsB, h⟩ := MBody.evalWith_bind_ok h
+                  obtain ⟨hs, hq⟩ := MBody.evalWith_lift_ok hsB
+                  subst qs
+                  have hsCase : s = .inl en.config ∨ s = .inr (.Ok false, en) := by
+                    split at hs
+                    · split at hs
+                      · exact .inl (Result.ok_injective hs).symm
+                      · exact .inr (Result.ok_injective hs).symm
+                    · exact .inl (Result.ok_injective hs).symm
+                  rcases hsCase with rfl | rfl
+                  swap
+                  · exact comparison_false_post (EnginePost.refl hinv) (MBody.evalWith_lift_ok h).1
+                  rw [show ({ en with config := en.config } : nbe.Engine) = en from rfl] at h
                   obtain ⟨cus, yargs, rfl⟩ : ∃ cus yargs, ay = .neutral (.const c cus .Constructor) yargs := by
                     cases hyR with
                     | neutral hsv hhd _ =>

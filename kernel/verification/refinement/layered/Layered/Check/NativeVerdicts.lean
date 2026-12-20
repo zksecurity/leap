@@ -47,7 +47,7 @@ theorem NativeRecordPost.trans {t mid out ev ctx rows before after}
     last.bounds.trans first.bounds, last.verdicts⟩
 
 /-- The verifier's actual rewind preserves the entry cells and the verdicts created by its dependency subruns. -/
-theorem native_verify_frameP {t out : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
+theorem native_verify_frameP {rules : limits.Rules} {t out : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {rows : U32 → Option env.Decl} {kn : nbe.Known} {vs after : NativeVerdicts} {n : U32} {accepted : Bool}
     {owner : Option InputId} {q rest : Cursor pureSignature}
     (store : StoreOK t.u.levels t.scope) (levels : LevelArenaWF t.u.levels) (inst : InstOK t)
@@ -56,7 +56,7 @@ theorem native_verify_frameP {t out : term.Terms} {ev : env.Environment} {ctx : 
     (known : nbe.Known.new ev ctx = .ok kn) (resolved : KnownResolutions ev ctx kn)
     (closed : DeclsClosed t ev) (prior : VerdictsOK t ev ctx vs)
     (legal : AllReplies (LegalReply pureClosures owner) q)
-    (run : let body := Twin.Body.Kernel.native.verify t ev ctx vs n
+    (run : let body := Twin.Body.Kernel.native.verify rules t ev ctx vs n
       body.eval body.entry q = .ok ((accepted, out, after), rest)) :
     NativeRecordPost t out ev ctx rows after := by
   let Pre (u : term.Terms) (v : NativeVerdicts) : Prop :=
@@ -94,7 +94,7 @@ theorem native_verify_frameP {t out : term.Terms} {ev : env.Environment} {ctx : 
     ⟨store, levels, inst, env, closed, prior⟩ legal run
 
 /-- A cached authorization reuses its receipt, and a successful miss records its generated verifier subrun. -/
-theorem authorized_verdictsP {t out : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
+theorem authorized_verdictsP {rules : limits.Rules} {t out : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {rows : U32 → Option env.Decl} {kn : nbe.Known} {vs after : NativeVerdicts} {n : U32} {accepted : Bool}
     {owner : Option InputId} {q rest : Cursor pureSignature}
     (store : StoreOK t.u.levels t.scope) (levels : LevelArenaWF t.u.levels) (inst : InstOK t)
@@ -103,7 +103,7 @@ theorem authorized_verdictsP {t out : term.Terms} {ev : env.Environment} {ctx : 
     (known : nbe.Known.new ev ctx = .ok kn) (resolved : KnownResolutions ev ctx kn)
     (closed : DeclsClosed t ev) (prior : VerdictsOK t ev ctx vs)
     (legal : AllReplies (LegalReply pureClosures owner) q)
-    (run : let body := Twin.Body.Kernel.native.authorized t ev ctx vs n
+    (run : let body := Twin.Body.Kernel.native.authorized rules t ev ctx vs n
       body.eval body.entry q = .ok ((accepted, out, after), rest)) :
     NativeRecordPost t out ev ctx rows after ∧ (accepted = true → NativeMatch out ev ctx n) := by
   rcases nativeAuthorized_callsP run with ⟨found, rfl, rfl, _⟩ | ⟨_, next, previous, verified, insert⟩
@@ -120,7 +120,7 @@ theorem authorized_verdictsP {t out : term.Terms} {ev : env.Environment} {ctx : 
     · exact post.verdicts _ old
 
 /-- The generated recording loop preserves the entry cells and supplies provenance for its entire output map. -/
-theorem record_frame_verdictsP {t out : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
+theorem record_frame_verdictsP {rules : limits.Rules} {t out : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {rows : U32 → Option env.Decl} {kn : nbe.Known} {vs after : NativeVerdicts} {ops : Slice U32}
     {owner : Option InputId} {q rest : Cursor pureSignature}
     (store : StoreOK t.u.levels t.scope) (levels : LevelArenaWF t.u.levels) (inst : InstOK t)
@@ -129,7 +129,7 @@ theorem record_frame_verdictsP {t out : term.Terms} {ev : env.Environment} {ctx 
     (known : nbe.Known.new ev ctx = .ok kn) (resolved : KnownResolutions ev ctx kn)
     (closed : DeclsClosed t ev) (prior : VerdictsOK t ev ctx vs)
     (legal : AllReplies (LegalReply pureClosures owner) q)
-    (run : let body := Twin.Body.Kernel.native.record t ev ctx vs ops
+    (run : let body := Twin.Body.Kernel.native.record rules t ev ctx vs ops
       body.eval body.entry q = .ok ((out, after), rest)) :
     NativeRecordPost t out ev ctx rows after := by
   refine nativeRecord_frameP (P := fun next verdicts => NativeRecordPost t next ev ctx rows verdicts)

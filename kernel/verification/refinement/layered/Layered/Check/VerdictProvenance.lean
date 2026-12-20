@@ -19,34 +19,35 @@ abbrev NativeVerdicts :=
   std.collections.hash.map.HashMap U32 Bool rustc_hash.FxBuildHasher alloc.alloc.Global
 
 /-- The replies consumed by a positive run of the generated native verifier. -/
-structure NativeVerifierRun (t : term.Terms) (ev : env.Environment) (ctx : synthetic.Context)
+structure NativeVerifierRun (rules : limits.Rules) (t : term.Terms) (ev : env.Environment)
+    (ctx : synthetic.Context)
     (vs : NativeVerdicts) (n : U32) (out : term.Terms) (after : NativeVerdicts)
     (owner : Option InputId) (used : Cursor pureSignature) : Prop where
   legal : AllReplies (LegalReply pureClosures owner) used
-  returns : let body := Twin.Body.Kernel.native.verify t ev ctx vs n
+  returns : let body := Twin.Body.Kernel.native.verify rules t ev ctx vs n
     body.eval body.entry used = .ok ((true, out, after), [])
 
-theorem NativeVerifierRun.of_run {t out : term.Terms} {ev : env.Environment}
-    {ctx : synthetic.Context} {vs after : NativeVerdicts} {n : U32}
+theorem NativeVerifierRun.of_run {rules : limits.Rules} {t out : term.Terms}
+    {ev : env.Environment} {ctx : synthetic.Context} {vs after : NativeVerdicts} {n : U32}
     {owner : Option InputId} {q rest : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureClosures owner) q)
-    (run : let body := Twin.Body.Kernel.native.verify t ev ctx vs n
+    (run : let body := Twin.Body.Kernel.native.verify rules t ev ctx vs n
       body.eval body.entry q = .ok ((true, out, after), rest)) :
-    ∃ used, q = used ++ rest ∧ NativeVerifierRun t ev ctx vs n out after owner used := by
+    ∃ used, q = used ++ rest ∧ NativeVerifierRun rules t ev ctx vs n out after owner used := by
   dsimp only at run
   obtain ⟨used, rfl⟩ := body_prefix _ _ run
   exact ⟨used, rfl, ⟨fun reply hit => legal reply (List.mem_append_left _ hit), body_truncate _ run⟩⟩
 
 /-- A successful verifier run and the transports from its origin to the current state. -/
 inductive NativeMatch : term.Terms → env.Environment → synthetic.Context → U32 → Prop
-  | run {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
+  | run {rules : limits.Rules} {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
       {rows : U32 → Option env.Decl} {k : nbe.Known} {vs vs' : NativeVerdicts} {n : U32}
       {owner : Option InputId} {used : Cursor pureSignature} :
       StoreOK t.u.levels t.scope → LevelArenaWF t.u.levels → InstOK t → EnvOK t ev ctx rows →
       FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord ev.name_keys.base →
       nbe.Known.new ev ctx = Result.ok k → KnownResolutions ev ctx k → DeclsClosed t ev →
       (∀ m, (m, true) ∈ vs.contents.entries → NativeMatch t ev ctx m) →
-      NativeVerifierRun t ev ctx vs n t' vs' owner used → NativeMatch t ev ctx n
+      NativeVerifierRun rules t ev ctx vs n t' vs' owner used → NativeMatch t ev ctx n
   | grow {ts tt : term.Terms} {evs evt : env.Environment} {ctxs ctxt : synthetic.Context} {n : U32} :
       TermArenasExtend ts.scope tt.scope → ArenaExtends ts.u.levels tt.u.levels →
       IndexExtends evs.name_keys evt.name_keys → IndexExtends evs.names evt.names →

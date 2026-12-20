@@ -816,9 +816,9 @@ theorem StoreInvAt.recursor_names {ctx : synthetic.Context} {rows : U32 → Opti
 /-- `builtins::validate` (`builtins.rs:68-137`) grows the term store, keeping its invariants: it checks a
 reserved declaration's signature on a fresh checker over the terms. -/
 def BuiltinsValidateFrame : Prop :=
-  ∀ (t t' : term.Terms) (ev : env.Environment) (ctx : synthetic.Context) (d : env.Decl)
+  ∀ (rules : limits.Rules) (t t' : term.Terms) (ev : env.Environment) (ctx : synthetic.Context) (d : env.Decl)
     (r : core.result.Result Unit (error_ast.Error error.Diagnostic)),
-    builtins.validate t ev ctx d = Result.ok (r, t') →
+    builtins.validate rules t ev ctx d = Result.ok (r, t') →
     StoreOK t.u.levels t.scope → LevelArenaWF t.u.levels → InstOK t →
     StoreOK t'.u.levels t'.scope ∧ LevelArenaWF t'.u.levels ∧ InstOK t' ∧
       TermArenasExtend t.scope t'.scope ∧ ArenaExtends t.u.levels t'.u.levels

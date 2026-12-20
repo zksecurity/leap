@@ -26,7 +26,7 @@ private theorem siteEffect_mutexNext_le {p : Nat} {owner : Activation p} {tls : 
   | localKeyGet | atomicBoolLoad | exclusive _ | vecCapacity _ | hintTailCapacity | cacheCapacity
   | onceLockNew _ _ | onceLockGetOrInit _ _ | channelNew _ =>
     exact Nat.le_of_eq (congrArg (fun c : CellState p => c.stdMutexes.nextId) heff.2.1).symm
-  | atomicUpdate | mappedAligned | storeSize | decodedBytes _
+  | atomicUpdate | mappedAligned | noteHostFailure | storeSize | decodedBytes _
   | arcStrongCount _ | arcPtrEqImage
   | catchWorker_parse_worker_entry_0 | catchWorker_parse_worker_entry_1
   | catchWorker_parse_Input_recheck_0 =>

@@ -489,14 +489,14 @@ theorem reserved_shape_axiom_name {a1 : Str} {arity : Usize}
 /-- On any `Definition`, `Opaque`, or non-reserved `Axiom` declaration (i.e., whenever
 `builtins.reserved_shape` does not return `Shape.Axiom`, or `d.kind` is `Definition`/`Opaque`),
 `builtins.validate` leaves the term store `t` identically unchanged (`t' = t`). -/
-private theorem builtins_validate_plain_eq {t t' : term.Terms} {ev : env.Environment}
+private theorem builtins_validate_plain_eq {rules : limits.Rules} {t t' : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {d : env.Decl}
     (hKindOrName : (∃ v h, d.kind = .Definition v h) ∨ d.kind = .Opaque ∨
       (d.kind = .Axiom ∧ ∀ s, verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index Leap.EndStatement.ArenaRecord.record ev.names
         (UScalar.cast .Usize d.name) = Result.ok s →
         s ≠ toStr "propext" ∧ s ≠ toStr "Classical.choice" ∧
         s ≠ toStr "Quot.sound" ∧ s ≠ toStr "Lean.trustCompiler"))
-    (h : builtins.validate t ev ctx d = Result.ok (.Ok (), t')) :
+    (h : builtins.validate rules t ev ctx d = Result.ok (.Ok (), t')) :
     t' = t := by
   unfold builtins.validate at h
   simp only [env.Environment.impl.names, lift, bind_ok] at h
@@ -677,9 +677,9 @@ private theorem builtins_validate_plain_eq {t t' : term.Terms} {ev : env.Environ
                   · exact (hn4 rfl).elim
 
 /-- A validated definition preserves the term store. -/
-theorem builtins_validate_definition_eq {t t' : term.Terms} {ev : env.Environment}
+theorem builtins_validate_definition_eq {rules : limits.Rules} {t t' : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {d : env.Decl} {value : U32} {hints : env.Hints}
-    (definition : d.kind = .Definition value hints) (call : builtins.validate t ev ctx d = Result.ok (.Ok (), t')) :
+    (definition : d.kind = .Definition value hints) (call : builtins.validate rules t ev ctx d = Result.ok (.Ok (), t')) :
     t' = t :=
   builtins_validate_plain_eq (.inl ⟨_, _, definition⟩) call
 

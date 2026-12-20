@@ -179,9 +179,9 @@ private theorem rechecked_definitions {rows : List env.Decl} {defs : List (env.D
     · rwa [eq]
     · exact ih.2 _ earlier
 
-private theorem mutual_insert_rows {names : alloc.vec.Vec U32} {scope : alloc.vec.Vec (U32 × Usize)} :
+private theorem mutual_insert_rows {rules : limits.Rules} {names : alloc.vec.Vec U32} {scope : alloc.vec.Vec (U32 × Usize)} :
     ∀ iter input output prior,
-      parse.Input.mutual_definitions_loop0_loop0 iter input names scope = Result.ok (.inl output) →
+      parse.Input.mutual_definitions_loop0_loop0 iter input names scope rules = Result.ok (.inl output) →
       EnvRows input.env prior →
       EnvRows output.env (installedByKey (iter.val.map Prod.fst).reverse prior) ∧ output.views = input.views ∧ output.t = input.t ∧
       replayControlFields output = replayControlFields input ∧ envNameFields output.env = envNameFields input.env ∧
@@ -210,10 +210,10 @@ private theorem mutual_insert_rows {names : alloc.vec.Vec U32} {scope : alloc.ve
       rw [List.length_cons, Nat.add_comm _ 1]
       exact (DeclCountGrowth.insert rows fresh (insert_decl_env inserted)).trans countGrowth
 
-private theorem mutual_check_rows {decls : alloc.vec.Vec (env.Decl × U32)}
+private theorem mutual_check_rows {rules : limits.Rules} {decls : alloc.vec.Vec (env.Decl × U32)}
     {names : alloc.vec.Vec U32} {scope : alloc.vec.Vec (U32 × Usize)} :
     ∀ input iter output prior result,
-      parse.Input.mutual_definitions_loop0 input decls names scope iter = Result.ok result →
+      parse.Input.mutual_definitions_loop0 input decls names scope rules iter = Result.ok result →
       (result = .inr output ∨ result = .inl (.Ok (), output)) →
       EnvRows input.env prior →
       (∀ pair ∈ sliceRest iter, ∃ hints, pair.1.kind = .Definition pair.2 hints) →
@@ -276,14 +276,15 @@ private theorem mutual_check_rows {decls : alloc.vec.Vec (env.Decl × U32)}
         unwind checked
         all_goals cases Result.ok_injective checked
       | inl state =>
-        obtain ⟨next, nextDecls, nextNames, nextScope, nextIter⟩ := state
+        obtain ⟨next, nextDecls, nextNames, nextScope, nextRules, nextIter⟩ := state
         have same : next.env = input.env ∧ next.views = input.views ∧ next.t = input.t ∧
-            replayControlFields next = replayControlFields input ∧ nextDecls = decls ∧ nextNames = names ∧ nextScope = scope ∧ nextIter = rest := by
+            replayControlFields next = replayControlFields input ∧ nextDecls = decls ∧ nextNames = names ∧
+            nextScope = scope ∧ nextRules = rules ∧ nextIter = rest := by
           unwind checked using [check_uninterpreted_expr_sp]
           all_goals (cases Result.ok_injective checked)
           have frame : SPOnly _ input := SPOnly.trans (by assumption) (by assumption)
           obtain ⟨_, nextAt⟩ := frame
-          refine ⟨?_, ?_, ?_, ?_, rfl, rfl, rfl, rfl⟩
+          refine ⟨?_, ?_, ?_, ?_, rfl, rfl, rfl, rfl, rfl⟩
           · simpa only [] using congrArg parse.Input.env nextAt
           · simpa only [] using congrArg parse.Input.views nextAt
           · have termFrame := congrArg parse.Input.t nextAt
@@ -292,9 +293,9 @@ private theorem mutual_check_rows {decls : alloc.vec.Vec (env.Decl × U32)}
             rw [← termFrame]
             exact builtins_validate_definition_eq defKind (by assumption)
           · simpa only [] using congrArg replayControlFields nextAt
-        obtain ⟨sameEnv, sameViews, sameTerms, sameWork, declsEq, namesEq, scopeEq, iterEq⟩ := same
+        obtain ⟨sameEnv, sameViews, sameTerms, sameWork, declsEq, namesEq, scopeEq, rulesEq, iterEq⟩ := same
         have nextRows : EnvRows next.env prior := sameEnv.symm ▸ rows
-        simp only [declsEq, namesEq, scopeEq, iterEq] at call
+        simp only [declsEq, namesEq, scopeEq, rulesEq, iterEq] at call
         obtain ⟨outRows, views, terms, work, names, countGrowth⟩ := ih _ _ _ _ _ call success nextRows restDefs
         exact ⟨outRows, views.trans sameViews, terms.trans sameTerms, work.trans sameWork,
           names.trans (congrArg envNameFields sameEnv), sameEnv ▸ countGrowth⟩

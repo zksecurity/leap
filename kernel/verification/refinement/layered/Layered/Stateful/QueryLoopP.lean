@@ -2285,7 +2285,7 @@ theorem query_answer_soundP
 /-- Live-context counterpart of `workerAuthorized_stepP`: `Twin.Body.Kernel.native.authorized`
 at `synthetic.Context.LIVE` preserves term-store physics, prefix, backing, map-flat, packing,
 environment, decl-closedness, verdict-holder, store invariant, and exact cells. -/
-theorem queryAuthorized_stepP
+theorem queryAuthorized_stepP {rules : limits.Rules}
     {t terms : term.Terms} {ev : env.Environment} {kn : nbe.Known}
     {rows : U32 → Option env.Decl} {s : nbe.Store} {G : Ghost}
     {op : U32} {settledDecls : Bool} {native' : NativeVerdicts}
@@ -2299,7 +2299,7 @@ theorem queryAuthorized_stepP
     (key : s.verdict_known = kn)
     (storeInv : StoreInv (staticWorld t ev synthetic.Context.LIVE kn) G s ev)
     (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : let body := Twin.Body.Kernel.native.authorized t ev synthetic.Context.LIVE s.native op
+    (run : let body := Twin.Body.Kernel.native.authorized rules t ev synthetic.Context.LIVE s.native op
       body.eval body.entry q = .ok ((settledDecls, terms, native'), rest)) :
     TermsPhysOK terms ∧ TermsPrefix t terms ∧
       TermsBackingKept t terms ∧ Layered.Session.MapKeep t terms ∧

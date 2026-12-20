@@ -81,12 +81,12 @@ def ShapeKind (ev : env.Environment) (d : env.Decl) : builtins.Shape → Prop
 
 /-- `builtins::validate` (`builtins.rs:88-120`): an accepted declaration with a reserved shape has the
 shape's kind; an inductive is its own single-member family with the reserved constructor names. -/
-theorem validate_shape_kind {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
+theorem validate_shape_kind {rules : limits.Rules} {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {d : env.Decl} {nm : alloc.sync.Arc Str} {a : Usize} {sh : builtins.Shape}
     (hname : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index Leap.EndStatement.ArenaRecord.record ev.names
       (UScalar.cast .Usize d.name) = Result.ok nm)
     (hs : builtins.reserved_shape nm = Result.ok (some (a, sh)))
-    (h : builtins.validate t ev ctx d = Result.ok (.Ok (), t')) : ShapeKind ev d sh := by
+    (h : builtins.validate rules t ev ctx d = Result.ok (.Ok (), t')) : ShapeKind ev d sh := by
 
   have hname' : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord
       ev.names (UScalar.cast .Usize d.name) = Result.ok nm := hname

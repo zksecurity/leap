@@ -18,14 +18,14 @@ open Leap.Refinement.Terms Leap.Host.Accessors Layered.Check Layered.Stateful
 private abbrev ValidationResult := core.result.Result Unit (error_ast.Error error.Diagnostic) × term.Terms
 
 /-- Replay validation when flags or the row kind skip the expected-type check. -/
-theorem builtins.validate_plain_src {ev : env.Environment} {t : term.Terms} {ctx : synthetic.Context} {d : env.Decl}
+theorem builtins.validate_plain_src {rules : limits.Rules} {ev : env.Environment} {t : term.Terms} {ctx : synthetic.Context} {d : env.Decl}
     {o : Option InputId} {q rest : Cursor pureSignature} {out : ValidationResult}
     (plain : (d.unsafe_ = true ∨ d.partial = true) ∨
       (∃ value hints, d.kind = .Definition value hints) ∨ d.kind = .Opaque)
     (wf : ArenaWF ev.names) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.builtins.validate t ev ctx d).eval
-      (Twin.Body.Kernel.builtins.validate t ev ctx d).entry q = Result.ok (out, rest)) :
-    builtins.validate t ev ctx d = Result.ok out := by
+    (run : (Twin.Body.Kernel.builtins.validate rules t ev ctx d).eval
+      (Twin.Body.Kernel.builtins.validate rules t ev ctx d).entry q = Result.ok (out, rest)) :
+    builtins.validate rules t ev ctx d = Result.ok out := by
   rw [Twin.Body.Kernel.builtins.validate.eq_body] at run
   rw [builtins.validate.eq_def]
   obtain ⟨names, getNames, run⟩ := body_bind_lift_ok run
@@ -85,11 +85,11 @@ theorem builtins.validate_plain_src {ev : env.Environment} {t : term.Terms} {ctx
         cases Result.ok_injective impossible
 
 /-- Non-computing validation preserves the terms on every returned verdict. -/
-theorem builtins.validate_plain_terms {ev : env.Environment}
+theorem builtins.validate_plain_terms {rules : limits.Rules} {ev : env.Environment}
     {t : term.Terms} {ctx : synthetic.Context} {d : env.Decl} {out : ValidationResult}
     (plain : (d.unsafe_ = true ∨ d.partial = true) ∨
       (∃ value hints, d.kind = .Definition value hints) ∨ d.kind = .Opaque)
-    (call : builtins.validate t ev ctx d = Result.ok out) :
+    (call : builtins.validate rules t ev ctx d = Result.ok out) :
     out.2 = t := by
   rw [builtins.validate.eq_def] at call
   obtain ⟨_, _, call⟩ := bind_eq_ok call
@@ -147,15 +147,15 @@ theorem builtins.validate_plain_terms {ev : env.Environment}
         exact terms
 
 /-- Replay signature validation when the declaration kind or flags skip the expected-type check. -/
-theorem parse.validate_signature_noncomputing_src
+theorem parse.validate_signature_noncomputing_src {rules : limits.Rules}
     {ev : env.Environment} {t : term.Terms} {ctx : synthetic.Context} {d : env.Decl}
     {o : Option InputId} {q rest : Cursor pureSignature} {out : ValidationResult}
     (plain : (d.unsafe_ = true ∨ d.partial = true) ∨
       (∃ value hints, d.kind = .Definition value hints) ∨ d.kind = .Opaque)
     (wf : ArenaWF ev.names) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.parse.validate_signature t ev ctx d).eval
-      (Twin.Body.Kernel.parse.validate_signature t ev ctx d).entry q = Result.ok (out, rest)) :
-    parse.validate_signature t ev ctx d = Result.ok out := by
+    (run : (Twin.Body.Kernel.parse.validate_signature rules t ev ctx d).eval
+      (Twin.Body.Kernel.parse.validate_signature rules t ev ctx d).entry q = Result.ok (out, rest)) :
+    parse.validate_signature rules t ev ctx d = Result.ok out := by
   rw [Twin.Body.Kernel.parse.validate_signature.eq_body] at run
   rw [parse.validate_signature.eq_def]
   obtain ⟨cp, checkpoint, run⟩ := body_bind_lift_ok run
@@ -182,15 +182,15 @@ theorem parse.validate_signature_noncomputing_src
   exact (body_lift_ok run).1
 
 /-- Replay the signature check and restoration for an installable constant row. -/
-theorem parse.validate_signature_constant_src {s : parse.Input} {row : env.Decl} {ctx : synthetic.Context}
+theorem parse.validate_signature_constant_src {rules : limits.Rules} {s : parse.Input} {row : env.Decl} {ctx : synthetic.Context}
     {out : ValidationResult} {k : Model.K} {g : Layered.Sim.RepGhost} {ctr : Nat}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (hrep : Rep s k g ctr)
     (kind : row.kind = .Axiom ∨ (∃ value hints, row.kind = .Definition value hints) ∨ row.kind = .Opaque)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.parse.validate_signature s.t s.env ctx row).eval
-      (Twin.Body.Kernel.parse.validate_signature s.t s.env ctx row).entry q = Result.ok (out, rest)) :
-    parse.validate_signature s.t s.env ctx row = Result.ok out := by
+    (run : (Twin.Body.Kernel.parse.validate_signature rules s.t s.env ctx row).eval
+      (Twin.Body.Kernel.parse.validate_signature rules s.t s.env ctx row).entry q = Result.ok (out, rest)) :
+    parse.validate_signature rules s.t s.env ctx row = Result.ok out := by
   have phys := hrep.2.2.1.core
   rcases kind with axiomKind | plain
   · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, names, _, decls⟩ := phys.unpacked
@@ -207,7 +207,7 @@ theorem parse.validate_signature_constant_src {s : parse.Input} {row : env.Decl}
   · exact parse.validate_signature_noncomputing_src (.inr plain) phys.keys.tables.1 legal run
 
 /-- Replay the signature check and restoration for any row over a packed/flat-backed store. -/
-theorem parse.validate_signature_flat_src {t : term.Terms} {ev : env.Environment}
+theorem parse.validate_signature_flat_src {rules : limits.Rules} {t : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {row : env.Decl} {out : ValidationResult}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (names : ArenaWF ev.names) (nameMap : Layered.Stateful.EvalPollSim.NameMapFlatOK ev)
@@ -215,9 +215,9 @@ theorem parse.validate_signature_flat_src {t : term.Terms} {ev : env.Environment
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (terms : TermsPhysOK t) (levelMap : Layered.Nbe.LevelMapFlatOK t.u)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.parse.validate_signature t ev ctx row).eval
-      (Twin.Body.Kernel.parse.validate_signature t ev ctx row).entry q = Result.ok (out, rest)) :
-    parse.validate_signature t ev ctx row = Result.ok out := by
+    (run : (Twin.Body.Kernel.parse.validate_signature rules t ev ctx row).eval
+      (Twin.Body.Kernel.parse.validate_signature rules t ev ctx row).entry q = Result.ok (out, rest)) :
+    parse.validate_signature rules t ev ctx row = Result.ok out := by
   refine parse.validate_signature_of_src
     (builtins.validate_flat_src names nameMap declMap terms.store.terms.store terms.levels levelMap)
     ?_ legal run
@@ -230,14 +230,14 @@ theorem parse.validate_signature_flat_src {t : term.Terms} {ev : env.Environment
   exact term.Terms.rewind_src grow.1.terms.store levels' legal₁ rewind
 
 /-- The reserved block-row check preserves the neutral term backing on both returned verdicts. -/
-theorem builtins.validate_inductive_core_frameP {s : parse.Input} {rows : U32 → Option env.Decl}
+theorem builtins.validate_inductive_core_frameP {rules : limits.Rules} {s : parse.Input} {rows : U32 → Option env.Decl}
     {ctx : synthetic.Context} {row : env.Decl} {out : ValidationResult}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (core : RepStoreCore s rows)
     (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : (Twin.Body.Kernel.builtins.validate s.t s.env ctx row).eval
-      (Twin.Body.Kernel.builtins.validate s.t s.env ctx row).entry q = Result.ok (out, rest)) :
-    builtins.validate s.t s.env ctx row = Result.ok out ∧ TermsPrivExt s.t out.2 ∧
+    (run : (Twin.Body.Kernel.builtins.validate rules s.t s.env ctx row).eval
+      (Twin.Body.Kernel.builtins.validate rules s.t s.env ctx row).entry q = Result.ok (out, rest)) :
+    builtins.validate rules s.t s.env ctx row = Result.ok out ∧ TermsPrivExt s.t out.2 ∧
       Layered.Stateful.TermsBackingKept s.t out.2 := by
   have source := builtins.validate_flat_src core.keys.tables.1 core.nameMap core.declMap
     core.terms.store.terms.store core.terms.levels core.levelMap legal run

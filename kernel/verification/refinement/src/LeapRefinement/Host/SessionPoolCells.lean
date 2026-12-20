@@ -1160,7 +1160,7 @@ private theorem siteEffect_classify {p : Nat} {owner : Activation p} {tls : Thre
   | localKeyGet | atomicBoolLoad | exclusive _ | vecCapacity _ | hintTailCapacity | cacheCapacity
   | onceLockNew _ _ | onceLockGetOrInit _ _ =>
     exact .inr (.inr (.inr (.inr (.inr (by rw [heff.2.1])))))
-  | atomicUpdate | mappedAligned | storeSize | decodedBytes _
+  | atomicUpdate | mappedAligned | noteHostFailure | storeSize | decodedBytes _
   | arcStrongCount _ | arcPtrEqImage
   | catchWorker_parse_worker_entry_0 | catchWorker_parse_worker_entry_1
   | catchWorker_parse_Input_recheck_0 =>

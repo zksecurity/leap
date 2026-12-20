@@ -137,11 +137,11 @@ derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.fuel_recursion
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.modulo
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.op
 
-private theorem verifyTailAny_backingP {t out : term.Terms} {ev : env.Environment}
+private theorem verifyTailAny_backingP {rules : limits.Rules} {t out : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {n : U32} {op : native.Op} {closure : native.Closure}
     {verdict : Option Unit} {owner : Option InputId} {q rest : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureClosures owner) q)
-    (tail : VerifyTailAny t ev ctx n op closure verdict out q rest) :
+    (tail : VerifyTailAny rules t ev ctx n op closure verdict out q rest) :
     Layered.Stateful.TermsBackingKept t out ∧ Layered.Session.MapKeep t out := by
   obtain ⟨_, _, _, _, mark, _, hb, en, one, built, boolean, checked, rewindTerms,
     afterKnown, beforeEngine, afterEngine, afterOne, afterBool, afterOp,
@@ -152,7 +152,7 @@ private theorem verifyTailAny_backingP {t out : term.Terms} {ev : env.Environmen
   have legal2 := allReplies_suffix (cut1 ▸ legal1)
   have hEn : Fits.fits (termsBackingKey t) en :=
     Leap.Host.Twin.Body.Kernel.nbe.Engine.without_native.backing_body_frame
-      owner (termsBackingKey t) t ev ctx hb native.DEPTH beforeEngine afterEngine en
+      owner (termsBackingKey t) rules t ev ctx hb native.DEPTH beforeEngine afterEngine en
       legal2 henRun (TermsFit.self t)
   obtain ⟨_, cut2⟩ := body_prefix _ _ henRun
   have legal3 := allReplies_suffix (cut2 ▸ legal2)
@@ -185,11 +185,11 @@ namespace Layered.Stateful
 
 /-- Every returning generated `native.verify` run on a legal cursor preserves term-store backing
 and the level map's flat base, without any zero-lease or well-formedness premise. -/
-theorem native_verify_backingP {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
+theorem native_verify_backingP {rules : limits.Rules} {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {vs vs' : NativeVerdicts} {n : U32} {accepted : Bool}
     {owner : Option InputId} {q rest : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureClosures owner) q)
-    (run : let body := Leap.Host.Twin.Body.Kernel.native.verify t ev ctx vs n
+    (run : let body := Leap.Host.Twin.Body.Kernel.native.verify rules t ev ctx vs n
       body.eval body.entry q = .ok ((accepted, t', vs'), rest)) :
     Layered.Stateful.TermsBackingKept t t' ∧ Layered.Session.MapKeep t t' :=
   native_verify_indP
@@ -204,11 +204,11 @@ theorem native_verify_backingP {t t' : term.Terms} {ev : env.Environment} {ctx :
 
 /-- Every returning generated `native.authorized` run on a legal cursor preserves term-store backing
 and the level map's flat base, without any zero-lease or well-formedness premise. -/
-theorem native_authorized_backingP {t t' : term.Terms} {ev : env.Environment}
+theorem native_authorized_backingP {rules : limits.Rules} {t t' : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {vs vs' : NativeVerdicts} {n : U32} {accepted : Bool}
     {owner : Option InputId} {q rest : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureClosures owner) q)
-    (run : let body := Leap.Host.Twin.Body.Kernel.native.authorized t ev ctx vs n
+    (run : let body := Leap.Host.Twin.Body.Kernel.native.authorized rules t ev ctx vs n
       body.eval body.entry q = .ok ((accepted, t', vs'), rest)) :
     Layered.Stateful.TermsBackingKept t t' ∧ Layered.Session.MapKeep t t' :=
   native_authorized_indP

@@ -16888,10 +16888,10 @@ section
 
 open Aeneas.Std.Result Leap.Refinement.Fixpoint
 
-private theorem builtins_validate_flagged_terms {t out : term.Terms}
+private theorem builtins_validate_flagged_terms {rules : limits.Rules} {t out : term.Terms}
     {ev : env.Environment} {ctx : synthetic.Context} {row : env.Decl} {verdict}
     (flagged : row.unsafe_ = true ∨ row.«partial» = true)
-    (call : builtins.validate t ev ctx row = .ok (verdict, out)) :
+    (call : builtins.validate rules t ev ctx row = .ok (verdict, out)) :
     out = t ∧ (verdict = .Ok () →
       ∃ text, arenaCell ev.names row.name.val = some text ∧ builtins.reserved_shape text = .ok none) := by
   unfold builtins.validate at call
@@ -16928,10 +16928,10 @@ private theorem builtins_validate_flagged_terms {t out : term.Terms}
         have atName := arenaCell_of_index indexed
         simpa only [Layered.Terms.cast_usize_val] using atName
 
-private theorem validate_signature_flagged_terms {t out : term.Terms}
+private theorem validate_signature_flagged_terms {rules : limits.Rules} {t out : term.Terms}
     {ev : env.Environment} {ctx : synthetic.Context} {row : env.Decl} {verdict}
     (flagged : row.unsafe_ = true ∨ row.«partial» = true)
-    (call : parse.validate_signature t ev ctx row = .ok (verdict, out)) : out = t := by
+    (call : parse.validate_signature rules t ev ctx row = .ok (verdict, out)) : out = t := by
   obtain ⟨base, checked, mark, baseCall, validate, markCall, finish⟩ := validate_signature_calls call
   cases (builtins_validate_flagged_terms flagged validate).1
   rcases finish with ⟨_, same⟩ | ⟨distinct, _⟩
@@ -21563,7 +21563,7 @@ private theorem flagged_install_success {s s' : parse.Input}
     RootOK s d.name d.ty ∧
     (∀ v, val = some v → RootOK s d.name v) ∧
     ∃ checked out, SPOnly checked s ∧ RepStep s checked ∧
-      (∃ ctx, builtins.validate checked.t checked.env ctx row = .ok (.Ok (), checked.t)) ∧
+      (∃ rules : limits.Rules, ∃ ctx, builtins.validate rules checked.t checked.env ctx row = .ok (.Ok (), checked.t)) ∧
       parse.Input.insert_decl checked row = .ok (.Ok (), out) ∧
       s' = { out with count := s'.count } := by
   dsimp only
@@ -21591,16 +21591,17 @@ private theorem flagged_install_success {s s' : parse.Input}
     rcases reaches n (terms.symm ▸ reach) with declared | ⟨p, mem, named⟩
     · exact .inl ((declared_congr (inp := s) (inp' := a) views env).mp declared)
     · exact .inr (named.symm.trans (scopeNames p mem))
-  have noTermGrowth {a out : parse.Input} {row : env.Decl} {ctx : synthetic.Context} {terms : term.Terms}
+  have noTermGrowth {rules : limits.Rules} {a out : parse.Input} {row : env.Decl} {ctx : synthetic.Context}
+      {terms : term.Terms}
       (isFlagged : row.unsafe_ = true ∨ row.«partial» = true)
-      (valid : parse.validate_signature a.t a.env ctx row = .ok (.Ok (), terms))
+      (valid : parse.validate_signature rules a.t a.env ctx row = .ok (.Ok (), terms))
       (ins : parse.Input.insert_decl { a with t := terms } row = .ok (.Ok (), out)) :
       parse.Input.insert_decl a row = .ok (.Ok (), out) ∧
-        ∃ ctx, builtins.validate a.t a.env ctx row = .ok (.Ok (), a.t) := by
+        ∃ rules : limits.Rules, ∃ ctx, builtins.validate rules a.t a.env ctx row = .ok (.Ok (), a.t) := by
     have kept := validate_signature_flagged_terms isFlagged valid
     subst terms
     obtain ⟨_, terms, _, _, checked, _, _⟩ := validate_signature_calls valid
-    exact ⟨ins, ctx, (builtins_validate_flagged_terms isFlagged checked).1 ▸ checked⟩
+    exact ⟨ins, rules, ctx, (builtins_validate_flagged_terms isFlagged checked).1 ▸ checked⟩
   have flag : (if d.unsafe_ = true then .ok true else .ok d.«partial» : Result Bool) = .ok true := by
     rcases flagged with h | h <;> simp [h]
   unfold parse.Input.install at call
@@ -21695,6 +21696,7 @@ private theorem flagged_install_success {s s' : parse.Input}
     simp [immediateRow, kd]
   rw [stageEq] at call
   obtain ⟨ctx, _, call⟩ := bind_eq_ok call
+  obtain ⟨_, _, call⟩ := bind_eq_ok call
   obtain ⟨⟨vr, ts⟩, validRun, call⟩ := bind_eq_ok call
   cases vr
   case Err => cases (Prod.mk.inj (Result.ok_injective call)).1
@@ -23884,8 +23886,8 @@ theorem flagged_declaration_inner_success_repM {blake3 : List UInt8 → Model.Di
   have counted' : before = { inserted with count := before.count } := counted
   have constructionView : before.views = s.views := by
     rw [counted', (insert_decl_frame put).1, checkedShape]
-  obtain ⟨context, checkedValid⟩ := validated
-  have validAt : builtins.validate s.t s.env context rawRow = .ok (.Ok (), s.t) := by
+  obtain ⟨rules, context, checkedValid⟩ := validated
+  have validAt : builtins.validate rules s.t s.env context rawRow = .ok (.Ok (), s.t) := by
     rw [checkedShape] at checkedValid
     exact checkedValid
   have safe (text : Str) (named : arenaCell s.env.names rawRow.name.val = some text)
@@ -32799,7 +32801,7 @@ theorem import_read_child_sim {rd rd' : parse.artifact.wire.Reader}
 /-- Freeze helper F1a (`native.record`): calls `native.authorized` for each visible native
 operation, preserving `TermsPhysOK`, `TermNamesIn`, `TermsCellsEq` (covering packed nodes,
 metadata, and levels via rewind), the materialized free-bound arena, and `HolderOK`. -/
-theorem native_record_phys_frameP {rows : U32 → Option env.Decl}
+theorem native_record_phys_frameP {rules : limits.Rules} {rows : U32 → Option env.Decl}
     {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {vs vs' : NativeVerdicts} {ops : Slice U32}
     {owner : Option InputId} {q rest : Cursor pureSignature}
@@ -32810,7 +32812,7 @@ theorem native_record_phys_frameP {rows : U32 → Option env.Decl}
     (hres : KnownResolutions ev ctx ctx.known) (hclosed : DeclsClosed t ev)
     (hhold : HolderOK t ev ctx.known vs)
     (legal : AllReplies (LegalReply pureClosures owner) q)
-    (run : let body := Leap.Host.Twin.Body.Kernel.native.record t ev ctx vs ops
+    (run : let body := Leap.Host.Twin.Body.Kernel.native.record rules t ev ctx vs ops
       body.eval body.entry q = .ok ((t', vs'), rest)) :
     TermsPhysOK t' ∧ TermNamesIn t' ev.names ∧
     TermsCellsEq t' t ∧ HolderOK t' ev ctx.known vs' ∧
@@ -32833,10 +32835,10 @@ theorem native_record_phys_frameP {rows : U32 → Option env.Decl}
     exact cells.symm ▸ read
 
 /-- The generated native record run retains the lease and backing fields of the input term store. -/
-theorem native_record_backingP {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
+theorem native_record_backingP {rules : limits.Rules} {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {vs vs' : NativeVerdicts} {ops : Slice U32} {owner : Option InputId} {q rest : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureClosures owner) q)
-    (run : let body := Leap.Host.Twin.Body.Kernel.native.record t ev ctx vs ops
+    (run : let body := Leap.Host.Twin.Body.Kernel.native.record rules t ev ctx vs ops
       body.eval body.entry q = .ok ((t', vs'), rest)) :
     TermsBackingKept t t' := by
   refine nativeRecord_frameP (P := fun next _ => TermsBackingKept t next)
@@ -33656,7 +33658,7 @@ private structure FreezeRecordFrame (s : parse.Input) (t : term.Terms) (known : 
   bounds : t.scope.free_bounds = s.t.scope.free_bounds
   holder : HolderOK s.t s.env known verdicts
 
-private theorem freezeRecordReadyP {s : parse.Input} {t : term.Terms} {k : Model.KM}
+private theorem freezeRecordReadyP {rules : limits.Rules} {s : parse.Input} {t : term.Terms} {k : Model.KM}
     {g : RepGhost} {ctr : Nat} {ctx : synthetic.Context} {known : nbe.Known}
     {before after : NativeVerdicts} {ops : Slice U32}
     {owner : Option InputId} {q rest : Cursor pureSignature}
@@ -33664,7 +33666,7 @@ private theorem freezeRecordReadyP {s : parse.Input} {t : term.Terms} {k : Model
     (capture : parse.views.Input.context s = .ok ctx) (key : synthetic.Context.impl.known ctx = .ok known)
     (pool : parse.Input.pooled_verdicts s known = .ok before)
     (legal : AllReplies (LegalReply pureClosures owner) q)
-    (record : let b := Leap.Host.Twin.Body.Kernel.native.record s.t s.env ctx before ops
+    (record : let b := Leap.Host.Twin.Body.Kernel.native.record rules s.t s.env ctx before ops
       b.eval b.entry q = .ok ((t, after), rest)) :
     FreezeRecordFrame s t known after := by
   have ctxEq := input_context_eq capture
@@ -36073,7 +36075,7 @@ private inductive FreezeSealsRun (s : parse.Input) (t : term.Terms) (known : nbe
 private abbrev FreezeRecordRun (s : parse.Input) (owner : Option InputId) (result : FreezeResult)
     (rest : Cursor pureSignature) : Prop :=
   ∃ (captured : alloc.sync.Arc synthetic.Context) (known : nbe.Known) (initial : NativeVerdicts)
-    (ops : Slice U32) (out : term.Terms) (after : NativeVerdicts)
+    (ops : Slice U32) (lim : limits.Limits) (out : term.Terms) (after : NativeVerdicts)
     (q afterRecord : Cursor pureSignature),
     parse.Input.ensure_quiescent s = .ok (.Ok ()) ∧
     parse.views.Input.in_module s = .ok false ∧
@@ -36081,7 +36083,7 @@ private abbrev FreezeRecordRun (s : parse.Input) (owner : Option InputId) (resul
     synthetic.Context.impl.known captured.deref = .ok known ∧
     s.pooled_verdicts known = .ok initial ∧
     AllReplies (LegalReply pureClosures owner) q ∧
-    FreezeCall (Leap.Host.Twin.Body.Kernel.native.record s.t s.env captured.deref initial ops)
+    FreezeCall (Leap.Host.Twin.Body.Kernel.native.record lim.config.rules s.t s.env captured.deref initial ops)
       q (out, after) afterRecord ∧
     AllReplies (LegalReply pureClosures owner) afterRecord ∧
     FreezeSealsRun s out known after afterRecord rest result
@@ -36144,12 +36146,14 @@ private theorem freezeWithin_record_run {s : parse.Input} {budget : Usize} {r : 
     obtain ⟨pool, pooled, run⟩ := body_bind_lift_ok run
     obtain ⟨operations, afterOps, visible, run⟩ := body_bind_ok run
     obtain ⟨_, cut⟩ := body_prefix _ _ visible
+    obtain ⟨lim, afterLim, limRead, run⟩ := body_bind_ok run
+    obtain ⟨_, limCut⟩ := body_prefix _ _ limRead
     obtain ⟨_, deref, run⟩ := body_bind_lift_ok run
     obtain rfl := Result.ok_injective deref
     obtain ⟨⟨out, after⟩, afterRecord, record, run⟩ := body_bind_ok run
-    have recordLegal := allReplies_suffix (cut ▸ legal)
+    have recordLegal := allReplies_suffix (limCut ▸ allReplies_suffix (cut ▸ legal))
     obtain ⟨_, recordCut⟩ := body_prefix _ _ record
-    refine .inr ⟨captured, known, pool, operations.deref, out, after, afterOps, afterRecord,
+    refine .inr ⟨captured, known, pool, operations.deref, lim, out, after, afterLim, afterRecord,
       quiet, inactive, ctxRun, foundKnown, pooled, recordLegal, record,
       allReplies_suffix (recordCut ▸ recordLegal), ?_⟩
     obtain ⟨⟨storage, scope⟩, afterScope, sealScope, run⟩ := body_bind_ok run
@@ -38720,7 +38724,7 @@ theorem freeze_within_sim {s : parse.Input} {k : Model.KM} {g : RepGhost} {ctr :
     · intro refusal returned same
       cases same
       exact ⟨hrep, ArenasExtend.refl _, ArenasExtend.refl _⟩
-  · obtain ⟨ctx, known, before, ops, t, recorded, _, _, checked, moduleRead, capture, key, pool,
+  · obtain ⟨ctx, known, before, ops, _, t, recorded, _, _, checked, moduleRead, capture, key, pool,
       recordLegal, record, sealsLegal, seals⟩ := recordRun
     obtain ⟨root, jobs, tx, _, clear⟩ := ensureQuiescentFields checked
     have inactive : s.views.current = none := by

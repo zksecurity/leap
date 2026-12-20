@@ -1190,7 +1190,7 @@ private theorem declCertificate_to_derivesCert {W : Layered.Nbe.World} {G G' : G
 
 /-- Native authorization during a worker's retry step preserves all term-store, backing, map,
 environment, verdict-holder, and store invariants across `Twin.Body.Kernel.native.authorized`. -/
-private theorem workerAuthorized_stepP
+private theorem workerAuthorized_stepP {rules : limits.Rules}
     {t terms : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {rows : U32 → Option env.Decl} {s : nbe.Store} {G : Ghost}
     {op : U32} {settledDecls : Bool} {native' : NativeVerdicts}
@@ -1203,7 +1203,7 @@ private theorem workerAuthorized_stepP
     (key : s.verdict_known = ctx.known)
     (storeInv : StoreInv (staticWorld t ev ctx ctx.known) G s ev)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let body := Twin.Body.Kernel.native.authorized t ev ctx s.native op
+    (run : let body := Twin.Body.Kernel.native.authorized rules t ev ctx s.native op
       body.eval body.entry q = .ok ((settledDecls, terms, native'), rest)) :
     TermsPhysOK terms ∧ TermsPrefix t terms ∧
       Layered.Stateful.TermsBackingKept t terms ∧ Layered.Session.MapKeep t terms ∧

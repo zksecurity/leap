@@ -215,11 +215,11 @@ theorem RootMarked.mono {a b : parse.Input} {r : U32} (h : RootMarked a r) (hm :
 
 /-- `validate_all`'s walk over a recursor's rules (`inductive.rs:988-992`): every rule right-hand side ends marked
 or a quiet leaf, and every mark stays. -/
-theorem validate_rules_marks {n0 : U32} {iter1 : std.collections.hash.set.IntoIter U32 alloc.alloc.Global}
-    {n1 : U32} {decl : alloc.sync.Arc env.Decl} {i i1 i2 i3 : Usize} {rules : alloc.vec.Vec env.Rule} {b : Bool}
+theorem validate_rules_marks {rules : limits.Rules} {n0 : U32} {iter1 : std.collections.hash.set.IntoIter U32 alloc.alloc.Global}
+    {n1 : U32} {decl : alloc.sync.Arc env.Decl} {i i1 i2 i3 : Usize} {rules1 : alloc.vec.Vec env.Rule} {b : Bool}
     {i4 i5 : U32} {v : alloc.vec.Vec U32} {i6 : U32} {b1 b2 : Bool} {o : Option (alloc.sync.Arc env.Identity)} :
     ∀ (iter : core.slice.iter.Iter env.Rule) (input : parse.Input) res,
-      inductive.validate_all_loop0_loop0 iter input n0 iter1 n1 decl i i1 i2 i3 rules b i4 i5 v i6 b1 b2 o =
+      inductive.validate_all_loop0_loop0 iter input rules n0 iter1 n1 decl i i1 i2 i3 rules1 b i4 i5 v i6 b1 b2 o =
         Result.ok res → ∀ inp', res = Sum.inl inp' → TermStoreWF input.t.scope → TermCellsDecode input.t.scope →
         DepClosed input →
         DepClosed inp' ∧ inp'.t = input.t ∧ inp'.env = input.env ∧ inp'.views = input.views ∧
@@ -258,9 +258,9 @@ theorem validate_rules_marks {n0 : U32} {iter1 : std.collections.hash.set.IntoIt
       · exact hall r hr
 /-- `inductive::validate_all`'s loop (`inductive.rs:981-1000`): the type of every name it revisits, and every rule
 right-hand side of a recursor among them, ends marked or a quiet leaf. -/
-theorem validate_all_loop_marks {rows : U32 → Option env.Decl} :
+theorem validate_all_loop_marks {rules : limits.Rules} {rows : U32 → Option env.Decl} :
     ∀ (it : std.collections.hash.set.IntoIter U32 alloc.alloc.Global) (inp : parse.Input) res,
-      inductive.validate_all_loop0 it inp = Result.ok res → res.1 = .Ok () →
+      inductive.validate_all_loop0 it inp rules = Result.ok res → res.1 = .Ok () →
       EnvRows inp.env rows → StoreOK inp.t.u.levels inp.t.scope → LevelArenaWF inp.t.u.levels → InstOK inp.t →
       DepClosed inp →
       (∀ u, DepMarked inp u → DepMarked res.2 u) ∧ TermArenasExtend inp.t.scope res.2.t.scope ∧
@@ -355,7 +355,7 @@ theorem validate_all_loop_marks {rows : U32 → Option env.Decl} :
     | Ok _ =>
     dsimp only at h
     obtain ⟨hok3, hlw3, hinst3, hxN3, -⟩ :=
-      builtinsValidateFrame _ _ _ _ _ _ hval (by rw [ht2]; exact hsok) (by rw [ht2]; exact hlw) (by rw [ht2]; exact hinst)
+      builtinsValidateFrame _ _ _ _ _ _ _ hval (by rw [ht2]; exact hsok) (by rw [ht2]; exact hlw) (by rw [ht2]; exact hinst)
     have hsok2 : StoreOK input2.t.u.levels input2.t.scope := by rw [ht2]; exact hsok
     have hdc3 : DepClosed { input2 with t := t2 } :=
       DepClosed.grow hdc2 hxN3 (fun n hn => (declared_congr rfl rfl).mpr hn) rfl rfl rfl
@@ -379,9 +379,9 @@ theorem validate_all_loop_marks {rows : U32 → Option env.Decl} :
 
 /-- `inductive::validate_all` (`inductive.rs:981-1000`): the type of every name of `used`, and every rule right-hand
 side of a recursor among them, ends marked or a quiet leaf, and every mark stays. -/
-theorem validate_all_marks {inp inp' : parse.Input} {rows : U32 → Option env.Decl}
+theorem validate_all_marks {rules : limits.Rules} {inp inp' : parse.Input} {rows : U32 → Option env.Decl}
     {used : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
-    (h : inductive.validate_all inp used = Result.ok (.Ok (), inp')) (hrows : EnvRows inp.env rows)
+    (h : inductive.validate_all inp rules used = Result.ok (.Ok (), inp')) (hrows : EnvRows inp.env rows)
     (hok : StoreOK inp.t.u.levels inp.t.scope) (hlw : LevelArenaWF inp.t.u.levels) (hinst : InstOK inp.t)
     (hdc : DepClosed inp) :
     (∀ u, DepMarked inp u → DepMarked inp' u) ∧ TermArenasExtend inp.t.scope inp'.t.scope ∧

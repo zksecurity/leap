@@ -90,17 +90,17 @@ structure VerifierState (rows : U32 → Option env.Decl) (G : Ghost) (Δ : Ctx) 
   noLocals : en.locals.val = []
 
 /-- The checker used by the verifier starts over the recorded store, in a closed checking frame. -/
-theorem verifier_state_new {t : term.Terms} {ev : env.Environment} {ctx : synthetic.Context} {kn hb depth en}
+theorem verifier_state_new {rules : limits.Rules} {t : term.Terms} {ev : env.Environment} {ctx : synthetic.Context} {kn hb depth en}
     {rows : U32 → Option env.Decl} (store : StoreOK t.u.levels t.scope) (levels : LevelArenaWF t.u.levels)
     (inst : InstOK t) (envOK : EnvOK t ev ctx rows) (known : nbe.Known.new ev ctx = Result.ok kn)
-    (resolutions : KnownResolutions ev ctx kn) (call : nbe.Engine.without_native t ev ctx hb depth = Result.ok en) :
+    (resolutions : KnownResolutions ev ctx kn) (call : nbe.Engine.without_native rules t ev ctx hb depth = Result.ok en) :
     ∃ G Δ, VerifierState rows G Δ en ∧ Δ.params = [] ∧ Δ.unsafe_ = false ∧ Δ.partial_ = false ∧
       Δ.depth = 0 ∧ Δ.context = 0 ∧ en.t = t ∧ en.env = ev ∧ en.context = ctx ∧ en.known = kn := by
   obtain ⟨G, Δ, inv, hp, hu, hpa, -, -, -, hdep, hctx0, -, -⟩ :=
     verifier_engine_inv store levels inst envOK known resolutions call
   unfold nbe.Engine.without_native at call
-  obtain ⟨s, -, call⟩ := bind_eq_ok call
   obtain ⟨_, -, call⟩ := bind_eq_ok call
+  obtain ⟨s, -, call⟩ := bind_eq_ok call
   obtain ⟨en1, hnew, call⟩ := bind_eq_ok call
   obtain ⟨b, -, call⟩ := bind_eq_ok call
   cases Result.ok_injective call

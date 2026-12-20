@@ -81,24 +81,24 @@ private theorem verifierBudget_eq (hb : U64) : limits.Budget.fixed hb = .ok (ver
   unfold limits.Budget.fixed limits.CancelToken.never limits.NEVER verifierBudget sourceBudget
   simp only [bind_ok]
 
-theorem engine_without_native_normalized_src {t : term.Terms} {ev : env.Environment}
+theorem engine_without_native_normalized_src {rules : limits.Rules} {t : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {hb : U64} {depth : U32} {en : nbe.Engine}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (flat : ∀ fm, (alloc.sync.Arc.deref ev.name_map).flat = some fm →
       FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : let b := Twin.Body.Kernel.nbe.Engine.without_native t ev ctx hb depth
+    (run : let b := Twin.Body.Kernel.nbe.Engine.without_native rules t ev ctx hb depth
       b.eval b.entry q = .ok (en, rest)) :
-    nbe.Engine.without_native t ev ctx hb depth =
+    nbe.Engine.without_native rules t ev ctx hb depth =
       .ok {en with budget := verifierBudget hb} := by
   dsimp only at run
   rw [Twin.Body.Kernel.nbe.Engine.without_native.eq_body] at run
+  obtain ⟨_, cfgAt, run⟩ := body_bind_lift_ok run
   obtain ⟨store, _, defaultRun, run⟩ := body_bind_ok run
   have defaultCall := Leap.Host.Transfer.nbe.Store.Insts.CoreDefaultDefault.default_src legal defaultRun
   have fresh := (store_default_spec defaultCall).1.empty.last_scope_id
   obtain ⟨_, cut⟩ := body_prefix _ _ defaultRun
   have legal := allReplies_suffix (cut ▸ legal)
-  obtain ⟨_, cfgAt, run⟩ := body_bind_lift_ok run
   obtain ⟨_, _, engineRun, run⟩ := body_bind_ok run
   have source := (engine_new_fresh_budget_normalizedP fresh flat legal engineRun).1
   obtain ⟨_, _, _, run⟩ := body_bind_ok run
@@ -107,14 +107,14 @@ theorem engine_without_native_normalized_src {t : term.Terms} {ev : env.Environm
   simp only [defaultCall, cfgAt, source, verifierBudget_eq, bind_ok]
 
 /-- The verifier engine's invariant holds with the actual budget returned by its generated initialization. -/
-theorem verifier_engine_invP {t : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
+theorem verifier_engine_invP {rules : limits.Rules} {t : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {kn : nbe.Known} {hb : U64} {depth : U32} {en : nbe.Engine} {rows : U32 → Option env.Decl}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (store : StoreOK t.u.levels t.scope) (levels : LevelArenaWF t.u.levels) (inst : InstOK t)
     (envOK : EnvOK t ev ctx rows) (known : nbe.Known.new ev ctx = Result.ok kn)
     (resolutions : KnownResolutions ev ctx kn)
     (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : let b := Twin.Body.Kernel.nbe.Engine.without_native t ev ctx hb depth
+    (run : let b := Twin.Body.Kernel.nbe.Engine.without_native rules t ev ctx hb depth
       b.eval b.entry q = .ok (en, rest)) :
     ∃ G Δ, Inv (natFree (engineWorld en)) G Δ en ∧ Δ.params = [] ∧
       Δ.unsafe_ = false ∧ Δ.partial_ = false ∧ Δ.locals = (fun _ => none) ∧

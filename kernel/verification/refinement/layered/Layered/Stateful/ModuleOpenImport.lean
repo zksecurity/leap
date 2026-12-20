@@ -3248,7 +3248,7 @@ theorem import_module_artifact_sim
         have rollbackInput : failed.transaction = opened.transaction ∧ failed.views.«local».flat = none ∧
             ∃ rows, RepPacked failed rows ∧ RepMarksM failed kOpen { gOpen with rows } ctrOpen ∧
               RepCachesFailed failed := by
-          rcases import_replay_failed_block_frame_run (cfgAt := fun _ => (⟨0#u64, ()⟩ : limits.Config)) openInv openRep
+          rcases import_replay_failed_block_frame_run (cfgAt := fun _ => (⟨0#u64, ⟨false, .UnaryProof⟩⟩ : limits.Config)) openInv openRep
               (SimpleReplies.allLegal replayLegal) replayRun.truncate with ⟨source, localFlat⟩ | frame
           · obtain ⟨_, transaction, _, _, rows, packed, marks, caches⟩ :=
               import_replay_err_frame openRep openInv source

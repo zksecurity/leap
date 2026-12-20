@@ -49,9 +49,9 @@ theorem input_install_safe_calls
       let d1 : env.Decl := { d with kind := d.kind, identity := idOpt }
       InputInstallCoreEq self2 inp ∧
       parse.views.Input.context self2 = Result.ok ctx3 ∧
-      parse.validate_signature self2.t self2.env ctx3 d1 = Result.ok (.Ok (), t1) ∧
-      parse.Input.insert_decl_arc { self2 with t := t1 } d1 = Result.ok (.Ok (), self3) ∧
       limits.Limits.declaring = Result.ok lim ∧
+      parse.validate_signature lim.config.rules self2.t self2.env ctx3 d1 = Result.ok (.Ok (), t1) ∧
+      parse.Input.insert_decl_arc { self2 with t := t1 } d1 = Result.ok (.Ok (), self3) ∧
       alloc.vec.Vec.push self3.jobs ⟨d1, value, thm, lim, ctx3⟩ = Result.ok vJobs ∧
       inp' = { self3 with count := inp'.count, jobs := vJobs } := by
   unfold parse.Input.install at h
@@ -192,6 +192,7 @@ theorem input_install_safe_calls
                 simp only [Bool.false_eq_true, ↓reduceIte, lift, bind_ok,
                   alloc.sync.Arc.deref, alloc.sync.Arc.new, alloc.sync.Arc.clone] at hAfter1
                 obtain ⟨ctx3, hctx3, hAfter1⟩ := bind_eq_ok hAfter1
+                obtain ⟨lim, hlim, hAfter1⟩ := bind_eq_ok hAfter1
                 obtain ⟨⟨r2, t1⟩, hvalidate, hAfter1⟩ := bind_eq_ok hAfter1
                 cases r2 with
                 | Err _ => cases (Prod.mk.inj (Result.ok_injective hAfter1)).1
@@ -202,11 +203,10 @@ theorem input_install_safe_calls
                   | Err _ => cases (Prod.mk.inj (Result.ok_injective hAfter1)).1
                   | Ok u3 =>
                     cases u3
-                    obtain ⟨lim, hlim, hAfter1⟩ := bind_eq_ok hAfter1
                     obtain ⟨vJobs, hvJobs, hAfter1⟩ := bind_eq_ok hAfter1
                     obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective hAfter1)
                     exact ⟨hTyClosed, hValClosed, self2, ctx3, t1, self3, idOpt, lim, vJobs,
-                      hCore20, hctx3, hvalidate, hins, hlim, hvJobs, rfl⟩
+                      hCore20, hctx3, hlim, hvalidate, hins, hvJobs, rfl⟩
 
 /-- The dependency tables of two inputs agree. -/
 def DepKeep (a b : parse.Input) : Prop :=
@@ -331,13 +331,13 @@ local elab "chain_gen_frame" : tactic => liftMetaTactic1 fun goal => goal.withCo
   goal.assign h
   pure none
 
-private theorem validate_all_rules_outer_eq (n0 : U32)
+private theorem validate_all_rules_outer_eq (rules : limits.Rules) (n0 : U32)
     (iter1 : std.collections.hash.set.IntoIter U32 alloc.alloc.Global)
     (name1 : U32) (decl : alloc.sync.Arc env.Decl) (i i1 i2 i3 : Usize)
-    (rules : alloc.vec.Vec env.Rule) (b : Bool) (i4 i5 : U32) (v : alloc.vec.Vec U32) (i6 : U32)
+    (rules1 : alloc.vec.Vec env.Rule) (b : Bool) (i4 i5 : U32) (v : alloc.vec.Vec U32) (i6 : U32)
     (b1 b2 : Bool) (o : Option (alloc.sync.Arc env.Identity)) :
     ∀ iter (input : parse.Input) s,
-      inductive.validate_all_loop0_loop0 iter input n0 iter1 name1 decl i i1 i2 i3 rules b i4 i5 v i6 b1 b2 o
+      inductive.validate_all_loop0_loop0 iter input rules n0 iter1 name1 decl i i1 i2 i3 rules1 b i4 i5 v i6 b1 b2 o
         = Result.ok s → InputOuterEq (litOut s) input := by
   partial_induct inductive.validate_all_loop0_loop0
   intro loop ih iter input s h
@@ -346,26 +346,26 @@ private theorem validate_all_rules_outer_eq (n0 : U32)
     | (cases Result.ok_injective h; clear_steps; simp_all only [litOut, InputInstallCoreEq, InputOuterEq, and_self])
     | (have h1 := ih _ _ _ h; clear_steps; simp_all only [litOut, InputInstallCoreEq, InputOuterEq, and_self])
 
-theorem validate_all_outer_eq {inp inp' : parse.Input}
+theorem validate_all_outer_eq {rules : limits.Rules} {inp inp' : parse.Input}
     {used : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
-    (h : inductive.validate_all inp used = Result.ok (r, inp')) :
+    (h : inductive.validate_all inp rules used = Result.ok (r, inp')) :
     InputOuterEq inp' inp := by
   have validateRules' {n0 : U32}
       {iter1 : std.collections.hash.set.IntoIter U32 alloc.alloc.Global}
       {name1 : U32} {decl : alloc.sync.Arc env.Decl} {i i1 i2 i3 : Usize}
-      {rules : alloc.vec.Vec env.Rule} {b : Bool} {i4 i5 : U32} {v : alloc.vec.Vec U32} {i6 : U32}
+      {rules1 : alloc.vec.Vec env.Rule} {b : Bool} {i4 i5 : U32} {v : alloc.vec.Vec U32} {i6 : U32}
       {b1 b2 : Bool} {o : Option (alloc.sync.Arc env.Identity)}
       {iter : core.slice.iter.Iter env.Rule} {input : parse.Input}
       {s : _root_.Sum parse.Input (core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input)}
-      (h : inductive.validate_all_loop0_loop0 iter input n0 iter1 name1 decl i i1 i2 i3 rules b i4 i5 v i6 b1 b2 o
-          = Result.ok s) :
+      (h : inductive.validate_all_loop0_loop0 iter input rules n0 iter1 name1 decl i i1 i2 i3 rules1 b i4 i5 v i6 b1 b2
+          o = Result.ok s) :
       InputOuterEq (litOut s) input :=
-    validate_all_rules_outer_eq n0 iter1 name1 decl i i1 i2 i3 rules b i4 i5 v i6 b1 b2 o iter input s h
+    validate_all_rules_outer_eq rules n0 iter1 name1 decl i i1 i2 i3 rules1 b i4 i5 v i6 b1 b2 o iter input s h
 
   have validate : ∀ (iter : std.collections.hash.set.IntoIter U32 alloc.alloc.Global)
       (input : parse.Input) (res : core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input),
-      inductive.validate_all_loop0 iter input = Result.ok res → InputOuterEq res.2 input := by
+      inductive.validate_all_loop0 iter input rules = Result.ok res → InputOuterEq res.2 input := by
     partial_induct inductive.validate_all_loop0
     intro loop ih iter input res run
     unwind run using [check_dependencies_install_core, validateRules']

@@ -52,12 +52,12 @@ private theorem lowered_mutual_members {s : parse.Input}
   obtain ⟨_, _, denoted⟩ := List.Forall₂.mem_left denoted.params found
   exact nameBound denoted
 
-private theorem mutual_declaration_inner_refusal
+private theorem mutual_declaration_inner_refusal {read : Result limits.Limits}
     {s before : parse.Input} {k : Model.KM} {g : RepGhost} {ctr : Nat}
     {defs : alloc.vec.Vec declaration.MutualDefinition} {safety : declaration.Safety}
     {err : error_ast.Error error.Diagnostic}
     (rep : RepM s k g ctr)
-    (inner : declaration.Input.mutual_definition_block s defs safety = .ok (.Err err, before)) :
+    (inner : mutualDefinitionBlockWith read s defs safety = .ok (.Err err, before)) :
     ∃ g', g'.marks = g.marks ∧ ArenasExtend s before ∧
       RepMFailed { before with transaction_failed := true } { k with failed := true } g' ctr := by
   let arenas : DenotationArenasOK s :=
@@ -178,10 +178,10 @@ private theorem validation_branch {α : Type} {p : Prop} [Decidable p] {l r : Re
   · exact .inl h
   · exact .inr h
 
-private theorem builtins_validate_quotient_terms {t out : term.Terms}
+private theorem builtins_validate_quotient_terms {rules : limits.Rules} {t out : term.Terms}
     {ev : env.Environment} {d : env.Decl} {kind : String} {res : DeclareVerdict}
     (kindEq : d.kind = .Quot kind)
-    (call : builtins.validate t ev synthetic.Context.LIVE d = .ok (res, out)) : out = t := by
+    (call : builtins.validate rules t ev synthetic.Context.LIVE d = .ok (res, out)) : out = t := by
   unfold builtins.validate at call
   simp only [env.Environment.impl.names, lift, alloc.sync.Arc.as_ref, bind_ok] at call
   obtain ⟨_, _, call⟩ := bind_eq_ok call
@@ -468,7 +468,7 @@ set_option hygiene false in
 configuration. -/
 local macro "quotient_refused_ex " t:term : tactic => `(tactic| (
   have returned := (body_lift_ok run).1
-  refine ⟨fun _ => ⟨(⟨0#u64, ()⟩ : limits.Config), returned⟩, fun _ _ => ?_⟩
+  refine ⟨fun _ => ⟨(⟨0#u64, ⟨false, .UnaryProof⟩⟩ : limits.Config), returned⟩, fun _ _ => ?_⟩
   first
     | obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective returned)
     | (obtain ⟨_, _, returned⟩ := bind_eq_ok returned
@@ -1412,11 +1412,11 @@ private theorem quotient_type_nonroot_inner_success {blake3 : List UInt8 → Mod
     exact route (viewsEq.symm ▸ activeView) viewsKeep display dest (namedEq.mono grows) beforeRoute present
       (viewsEq.symm ▸ visible)
 
-private theorem mutual_insert_members_vacant {names : alloc.vec.Vec U32}
+private theorem mutual_insert_members_vacant {rules : limits.Rules} {names : alloc.vec.Vec U32}
     {scope : alloc.vec.Vec (U32 × Usize)} :
     ∀ iter input result (rows : U32 → Option env.Decl),
       EnvRows input.env rows →
-      parse.Input.mutual_definitions_loop0_loop0 iter input names scope = .ok result →
+      parse.Input.mutual_definitions_loop0_loop0 iter input names scope rules = .ok result →
       match result with
       | .inl _ => ∀ pair ∈ iter.val, rows pair.1.name = none ∧ pair.1.name ≠ 0#u32
       | .inr _ => True := by
@@ -1457,11 +1457,11 @@ private theorem mutual_insert_members_vacant {names : alloc.vec.Vec U32}
           cases empty
         · rwa [Function.update_of_ne hit] at empty
 
-private theorem mutual_definitions_validation {base out : parse.Input} {rs : alloc.vec.Vec (env.Decl × U32)}
+private theorem mutual_definitions_validation {read : Result limits.Limits} {base out : parse.Input} {rs : alloc.vec.Vec (env.Decl × U32)}
     {rows : U32 → Option env.Decl} (table : EnvRows base.env rows)
     (terms : TermsPhysOK base.t) (keys : NameTablesOK base.env)
     (flaggedRows : ∀ q ∈ rs.val, q.1.unsafe_ = true ∨ q.1.«partial» = true)
-    (call : parse.Input.mutual_definitions base rs = .ok (.Ok (), out)) :
+    (call : mutualDefinitionsWith read base rs = .ok (.Ok (), out)) :
     (rs.val.map fun q => q.1.name).Nodup ∧
     ∀ q ∈ rs.val, rows q.1.name = none ∧ q.1.name ≠ 0#u32 ∧ MutualMemberChecked base q := by
   rcases mutual_scan_start terms keys flaggedRows call with ⟨_, impossible, _⟩ |
@@ -1503,7 +1503,7 @@ private theorem fresh_name_from_vacant {s : parse.Input} {k : Model.KM}
     obtain ⟨recRow, recMem, recName⟩ := Model.rowsOf_former_recRows (inv.base.rows i e index) row kind generated
     exact missing (List.mem_map.mpr ⟨recRow, List.mem_flatMap.mpr ⟨e, inEntries, recMem⟩, recName⟩)
 
-private theorem mutual_definitions_model_rows {s out : parse.Input}
+private theorem mutual_definitions_model_rows {read : Result limits.Limits} {s out : parse.Input}
     {k : Model.KM} {g : RepGhost} {ctr : Nat}
     {defs : List declaration.MutualDefinition} {built : alloc.vec.Vec (env.Decl × U32)}
     {values : List Model.MutualDef} {u p : Bool} {sf : Model.Safety}
@@ -1513,7 +1513,7 @@ private theorem mutual_definitions_model_rows {s out : parse.Input}
     (nonempty : defs ≠ [])
     (len : built.val.length = values.length)
     (lowered : List.Forall₂ (fun d q => MutualRow s u p d q.1 q.2) defs (built.val.zip values))
-    (installed : s.mutual_definitions built = .ok (.Ok (), out)) :
+    (installed : mutualDefinitionsWith read s built = .ok (.Ok (), out)) :
     ∃ model : List Model.Row, List.Forall₂ (DenotesMutualDef s) defs values ∧
       List.Forall₂ (fun q r => DenotesRow s q.1 r) built.val model ∧
       Model.RowsOf k.toK.entries (.mutualDefs values sf) model := by
@@ -1610,9 +1610,9 @@ private theorem mutual_declare_view_ok {s : parse.Input} {k : Model.KM} {g : Rep
     rw [noSafe mem] at safe
     cases safe
 
-private theorem mutual_insert_decl_count {names : alloc.vec.Vec U32} {scope : alloc.vec.Vec (U32 × Usize)} :
+private theorem mutual_insert_decl_count {rules : limits.Rules} {names : alloc.vec.Vec U32} {scope : alloc.vec.Vec (U32 × Usize)} :
     ∀ iter inp answer,
-      parse.Input.mutual_definitions_loop0_loop0 iter inp names scope = .ok answer →
+      parse.Input.mutual_definitions_loop0_loop0 iter inp names scope rules = .ok answer →
       ∀ rows, EnvRows inp.env rows →
       ∀ size, mapLen inp.env.decls = .ok size →
       size.val + iter.val.length ≤ Usize.max →
@@ -1716,7 +1716,7 @@ private theorem screen_copy_members {s : parse.Input} {names : Slice U32}
       cases mem
   simpa only [show (0#usize).val = 0 from rfl, List.drop_zero] using loop _ call
 
-private theorem mutual_declaration_inner_success {blake3 : List UInt8 → Model.Digest}
+private theorem mutual_declaration_inner_success {read : Result limits.Limits} {blake3 : List UInt8 → Model.Digest}
     {s before out : parse.Input} {k : Model.KM} {g : RepGhost} {ctr : Nat}
     {raw : alloc.vec.Vec declaration.MutualDefinition} {safety : declaration.Safety}
     {names types : alloc.vec.Vec U32}
@@ -1725,7 +1725,7 @@ private theorem mutual_declaration_inner_success {blake3 : List UInt8 → Model.
     (hroot : s.root = true → (∀ key ∈ names.val, g.rows key = none) →
       declaration.Input.root_declaration s (alloc.vec.Vec.deref names) true = .ok (.Ok ()))
     (hscreen : ∀ key ∈ names.val, parse.views.Input.screen_copy_name s key = .ok (.Ok ()))
-    (inner : declaration.Input.mutual_definition_block s raw safety = .ok (.Ok (), before))
+    (inner : mutualDefinitionBlockWith read s raw safety = .ok (.Ok (), before))
     (hregActive : before.views.current.isSome → (∀ key ∈ names.val, g.rows key = none) →
       (∀ rows', RepPacked before rows' → before.views = s.views →
         parse.views.Input.register_installed before (alloc.vec.Vec.deref names) (alloc.vec.Vec.deref types) = .ok out))
@@ -10296,14 +10296,14 @@ private theorem fingerprint_of_repM_frame {s s' : parse.Input} {k : Model.KM}
 
 /-- `parse.validate_signature` frame under `RepM` (packed/mapped stores, any view): rewinds `t`
 back to its pre-call checkpoint on both exits, preserving `RepM` and exposing `builtins.validate`. -/
-private theorem validate_signature_repM_frame {s : parse.Input} {k : Model.KM}
+private theorem validate_signature_repM_frame {rules : limits.Rules} {s : parse.Input} {k : Model.KM}
     {g : RepGhost} {ctr : Nat} {ctx : synthetic.Context} {d : env.Decl} {t' : term.Terms}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (hrep : RepM s k g ctr)
-    (hcall : parse.validate_signature s.t s.env ctx d = .ok (r, t')) :
+    (hcall : parse.validate_signature rules s.t s.env ctx d = .ok (r, t')) :
     ArenasExtend s { s with t := t' } ∧
     RepM { s with t := t' } k g ctr ∧
-    (r = .Ok () → ∃ t₁, builtins.validate s.t s.env ctx d = .ok (.Ok (), t₁)) := by
+    (r = .Ok () → ∃ t₁, builtins.validate rules s.t s.env ctx d = .ok (.Ok (), t₁)) := by
   obtain ⟨base, checked, mark, baseCall, validate, markCall, finish⟩ := validate_signature_calls hcall
   let orig := hrep.packed.terms.phys
   have grow := builtins_validate_priv_ext orig.store orig.levels orig.inst validate
@@ -10628,7 +10628,7 @@ private theorem deferred_mentions {s : parse.Input} {k : Model.KM} {g : RepGhost
 /-- Build `Model.KM.Step.declareDeferred` and post-`RepM` (handling both idle and active views)
 from a validated, inserted, and queued unflagged single constant (`Axiom false`, `Definition Safe`,
 `Theorem`, `Opaque false`). -/
-private theorem deferred_single_install_repM {blake3 : List UInt8 → Model.Digest}
+private theorem deferred_single_install_repM {rules : limits.Rules} {blake3 : List UInt8 → Model.Digest}
     {s b prep inserted before out : parse.Input} {k : Model.KM} {g : RepGhost} {ctr : Nat}
     {rawRow : env.Decl} {val : Option U32} {isThm fp : Bool} {d : Model.Decl}
     {o : Option (alloc.sync.Arc env.Identity)} {lim : limits.Limits} {t₁ : term.Terms}
@@ -10655,7 +10655,7 @@ private theorem deferred_single_install_repM {blake3 : List UInt8 → Model.Dige
       (Model.TermHasNatTree tm → ∀ nm ∈ Model.natLitNames,
         ∃ h rawD, DenotesName s h nm ∧ g.rows h = some rawD ∧ s.views.visible h = .ok true))
     (hidOK : OpaqueIdentityOK rawRow.kind val isThm fp o)
-    (hvalSig : builtins.validate b.t b.env b.context { rawRow with identity := o } = .ok (.Ok (), t₁))
+    (hvalSig : builtins.validate rules b.t b.env b.context { rawRow with identity := o } = .ok (.Ok (), t₁))
     (hinsArc : prep.insert_decl_arc (alloc.sync.Arc.new { rawRow with identity := o }) = .ok (.Ok (), inserted))
     (hjobsAppend : before.jobs.val = inserted.jobs.val ++
       [⟨alloc.sync.Arc.new { rawRow with identity := o }, val, isThm, lim, prep.context⟩])
@@ -11244,7 +11244,7 @@ private theorem unflagged_check_phase {s : parse.Input} {row : env.Decl} {val : 
 /-- Replay `Twin.Body.Kernel.parse.Input.install` for an unflagged single declaration
 (`row.unsafe_ = false ∧ row.partial = false`) under `RepM`, returning either `RepMFailed` on
 refusal or the full validated/inserted/queued package on acceptance. -/
-private theorem install_unflagged_packed_run {s s₁ : parse.Input}
+private theorem install_unflagged_packed_run {rules : limits.Rules} {s s₁ : parse.Input}
     {k : Model.KM} {g : RepGhost} {ctr : Nat}
     {row : env.Decl} {val : Option U32} {isThm fp : Bool} {d : Model.Decl}
     {o : Option InputId} {q : Cursor pureSignature} {rest : Cursor pureSignature}
@@ -11275,7 +11275,7 @@ private theorem install_unflagged_packed_run {s s₁ : parse.Input}
           (Model.TermHasNatTree tm → ∀ nm ∈ Model.natLitNames,
             ∃ h rawD, DenotesName s h nm ∧ g.rows h = some rawD ∧ s.views.visible h = .ok true)) ∧
         OpaqueIdentityOK row.kind val isThm fp oId ∧
-        builtins.validate b.t b.env b.context { row with identity := oId } = .ok (.Ok (), t₁) ∧
+        builtins.validate rules b.t b.env b.context { row with identity := oId } = .ok (.Ok (), t₁) ∧
         prep.insert_decl_arc (alloc.sync.Arc.new { row with identity := oId }) = .ok (.Ok (), inserted) ∧
         s₁.jobs.val = inserted.jobs.val ++
           [⟨alloc.sync.Arc.new { row with identity := oId }, val, isThm, lim, prep.context⟩] ∧
@@ -11914,7 +11914,7 @@ theorem declare_noninductive_repM_runP {blake3 : List UInt8 → Model.Digest}
       replace run := (body_dite_neg Bool.false_ne_true).symm.trans run
       obtain ⟨_, hpreId⟩ := body_prefix _ _ hdup
       have hp := hrep.packed
-      have hmutSrc : declaration.Input.mutual_definition_block s defs safety = .ok (answer, s₁) :=
+      obtain ⟨read, hmutSrc⟩ : ∃ read, mutualDefinitionBlockWith read s defs safety = .ok (answer, s₁) :=
         mutual_definition_block_packed_src
           hp.keys.keys.tables.1 hp.keys.keys.tables.2.1 hp.terms.phys.store.terms.store hp.terms.phys.levels.mem
           (fun fm hf => (hp.nameMapFlat.flatOK fm hf).1)

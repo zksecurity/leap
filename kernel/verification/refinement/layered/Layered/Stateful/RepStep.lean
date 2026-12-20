@@ -1113,15 +1113,15 @@ theorem check_dependencies_rep_fields {s s' : parse.Input} {e : U32}
 back to its pre-call checkpoint on every verdict (`Ok` or `Err`), keeping all arena values,
 backing flags, leases, and `Rep` invariants intact while exposing `builtins.validate = .Ok ()`
 on success. -/
-theorem validate_signature_rep_frame {s : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
+theorem validate_signature_rep_frame {rules : limits.Rules} {s : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
     {ctx : synthetic.Context} {d : env.Decl} {t' : term.Terms}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (hrep : Rep s k g ctr)
-    (hcall : parse.validate_signature s.t s.env ctx d = .ok (r, t')) :
+    (hcall : parse.validate_signature rules s.t s.env ctx d = .ok (r, t')) :
     ArenasExtend s { s with t := t' } ∧
     ArenasExtend { s with t := t' } s ∧
     Rep { s with t := t' } k g ctr ∧
-    (r = .Ok () → ∃ t₁, builtins.validate s.t s.env ctx d = .ok (.Ok (), t₁)) := by
+    (r = .Ok () → ∃ t₁, builtins.validate rules s.t s.env ctx d = .ok (.Ok (), t₁)) := by
   obtain ⟨base, checked, mark, baseCall, validate, markCall, finish⟩ := validate_signature_calls hcall
   obtain ⟨htf, hkf, hp, hr, hm, hc, hj⟩ := hrep
   let orig := hp.core.terms

@@ -5064,11 +5064,11 @@ private theorem RecheckedRows.input_congr {input middle output : parse.Input} {b
   refine ⟨frame.terms.trans terms, frame.names.trans (congrArg (·.names) env), frame.views.trans views, ?_, frame.packed⟩
   simpa only [ArenasExtend, env, terms] using frame.grows
 
-private theorem insertRecheckedRows {names : alloc.vec.Vec U32} {scope : alloc.vec.Vec (U32 × Usize)} :
+private theorem insertRecheckedRows {rules : limits.Rules} {names : alloc.vec.Vec U32} {scope : alloc.vec.Vec (U32 × Usize)} :
     ∀ iter input result before,
       RepPacked input before →
       (∀ pair ∈ iter.val, PackedDeclOK input pair.1) →
-      parse.Input.mutual_definitions_loop0_loop0 iter input names scope = .ok result →
+      parse.Input.mutual_definitions_loop0_loop0 iter input names scope rules = .ok result →
       match result with
       | .inl output => RecheckedRows input output before iter.val (.Ok ())
       | .inr (status, output) => status ≠ .Ok () ∧ RecheckedRows input output before iter.val status := by
@@ -5138,14 +5138,14 @@ private theorem insertRecheckedRows {names : alloc.vec.Vec U32} {scope : alloc.v
         obtain ⟨status, out⟩ := stopped
         exact ⟨step.1, compose out status step.2⟩
 
-private theorem validateRecheckedRows
+private theorem validateRecheckedRows {rules : limits.Rules}
     {defs : alloc.vec.Vec (env.Decl × U32)} {names : alloc.vec.Vec U32}
     {scope : alloc.vec.Vec (U32 × Usize)} :
     ∀ input iter result before,
       RepPacked input before →
       (∀ pair ∈ defs.val, PackedDeclOK input pair.1) →
       (∀ pair ∈ sliceRest iter, ∃ hints, pair.1.kind = .Definition pair.2 hints) →
-      parse.Input.mutual_definitions_loop0 input defs names scope iter = .ok result →
+      parse.Input.mutual_definitions_loop0 input defs names scope rules iter = .ok result →
       match result with
       | .inr output => RecheckedRows input output before defs.val (.Ok ())
       | .inl (status, output) => status ≠ .Ok () ∧ RecheckedRows input output before defs.val status := by
@@ -5211,10 +5211,10 @@ private theorem validateRecheckedRows
         unwind checked
         all_goals cases Result.ok_injective checked
       | inl state =>
-        obtain ⟨next, nextDecls, nextNames, nextScope, nextIter⟩ := state
+        obtain ⟨next, nextDecls, nextNames, nextScope, nextRules, nextIter⟩ := state
         have same : next.env = input.env ∧ next.views = input.views ∧ next.t = input.t ∧
             next.dependencies = input.dependencies ∧
-            nextDecls = defs ∧ nextNames = names ∧ nextScope = scope ∧ nextIter = rest := by
+            nextDecls = defs ∧ nextNames = names ∧ nextScope = scope ∧ nextRules = rules ∧ nextIter = rest := by
           unwind checked
           all_goals (cases Result.ok_injective checked)
           have first := check_uninterpreted_expr_repStep hp.keys.keys.tables (by assumption)
@@ -5222,9 +5222,9 @@ private theorem validateRecheckedRows
             (by rw [first.fields.env]; exact hp.keys.keys.tables) (by assumption)
           have frame := first.fields.trans next.fields
           exact ⟨frame.env, frame.views, (Layered.Check.validate_definition_terms defKind ‹_›).trans frame.t,
-            frame.dependencies, rfl, rfl, rfl, rfl⟩
-        obtain ⟨env, views, terms, deps, defsEq, namesEq, scopeEq, iterEq⟩ := same
-        simp only [defsEq, namesEq, scopeEq, iterEq] at call
+            frame.dependencies, rfl, rfl, rfl, rfl, rfl⟩
+        obtain ⟨env, views, terms, deps, defsEq, namesEq, scopeEq, rulesEq, iterEq⟩ := same
+        simp only [defsEq, namesEq, scopeEq, rulesEq, iterEq] at call
         have transported : ∀ (pair : Kernel.env.Decl × U32), pair ∈ defs.val → PackedDeclOK next pair.1 :=
           fun pair h => packedDeclOfUnchanged (congrArg (·.names) env) terms (wellFormed pair h)
         have tail := ih next rest result before (hp.store_congr env terms (congrArg (·.owners) views) deps)
@@ -5235,19 +5235,19 @@ private theorem validateRecheckedRows
           obtain ⟨status, out⟩ := stopped
           exact ⟨tail.1, tail.2.input_congr env terms views⟩
 
-private theorem recheckRowsPacked {s s' : parse.Input} {rows : U32 → Option env.Decl}
+private theorem recheckRowsPacked {read : Result limits.Limits} {s s' : parse.Input} {rows : U32 → Option env.Decl}
     {defs : alloc.vec.Vec (env.Decl × U32)} {status : BlockVerdict}
     (hp : RepPacked s rows) (wellFormed : ∀ pair ∈ defs.val, PackedDeclOK s pair.1)
     (definitions : ∀ pair ∈ defs.val, ∃ hints, pair.1.kind = .Definition pair.2 hints)
-    (call : s.mutual_definitions defs = .ok (status, s')) :
+    (call : mutualDefinitionsWith read s defs = .ok (status, s')) :
     RecheckedRows s s' rows defs.val status := by
-  unfold parse.Input.mutual_definitions at call
+  unfold mutualDefinitionsWith at call
   iterate 4 obtain ⟨_, _, call⟩ := bind_eq_ok call
   split at call
   · obtain ⟨_, _, call⟩ := bind_eq_ok call
     cases Result.ok_injective call
     exact .unchanged rfl rfl rfl rfl hp (by intro bad; cases bad)
-  · iterate 3 obtain ⟨_, _, call⟩ := bind_eq_ok call
+  · iterate 4 obtain ⟨_, _, call⟩ := bind_eq_ok call
     obtain ⟨it, started, call⟩ := bind_eq_ok call
     obtain ⟨returned, validated, call⟩ := bind_eq_ok call
     have contents : sliceRest it = defs.val := by
@@ -10676,8 +10676,8 @@ private theorem checkedReplayQuotient {cfg : limits.Config} {s checked : parse.I
     rw [keep] at own
     exact ⟨quot, raw, atRow, qtype, own⟩
 
-private theorem recheckedInsertViews {names : alloc.vec.Vec U32} {scope : alloc.vec.Vec (U32 × Usize)} :
-    ∀ iter input result, parse.Input.mutual_definitions_loop0_loop0 iter input names scope = .ok result →
+private theorem recheckedInsertViews {rules : limits.Rules} {names : alloc.vec.Vec U32} {scope : alloc.vec.Vec (U32 × Usize)} :
+    ∀ iter input result, parse.Input.mutual_definitions_loop0_loop0 iter input names scope rules = .ok result →
       match result with
       | .inl out => out.views = input.views
       | .inr (_, out) => out.views = input.views := by
@@ -10697,9 +10697,9 @@ private theorem recheckedInsertViews {names : alloc.vec.Vec U32} {scope : alloc.
       have tail := ih _ _ _ call
       cases result <;> exact tail.trans keeps
 
-private theorem recheckValidationViews {defs : alloc.vec.Vec (env.Decl × U32)} {names : alloc.vec.Vec U32}
+private theorem recheckValidationViews {rules : limits.Rules} {defs : alloc.vec.Vec (env.Decl × U32)} {names : alloc.vec.Vec U32}
     {scope : alloc.vec.Vec (U32 × Usize)} :
-    ∀ input iter result, parse.Input.mutual_definitions_loop0 input defs names scope iter = .ok result →
+    ∀ input iter result, parse.Input.mutual_definitions_loop0 input defs names scope rules iter = .ok result →
       match result with
       | .inr out => out.views = input.views
       | .inl (status, out) => status = .Ok () → out.views = input.views := by
@@ -10740,27 +10740,27 @@ private theorem recheckValidationViews {defs : alloc.vec.Vec (env.Decl × U32)} 
         unwind checked
         all_goals cases Result.ok_injective checked
       | inl next =>
-        obtain ⟨state, ds, ns, sc, it⟩ := next
-        have same : state.views = input.views ∧ ds = defs ∧ ns = names ∧ sc = scope ∧ it = rest := by
+        obtain ⟨state, ds, ns, sc, ru, it⟩ := next
+        have same : state.views = input.views ∧ ds = defs ∧ ns = names ∧ sc = scope ∧ ru = rules ∧ it = rest := by
           unwind checked using [check_uninterpreted_expr_install_core]
           all_goals (cases Result.ok_injective checked)
           have frame : InputInstallCoreEq _ input := InputInstallCoreEq.trans ‹_› ‹_›
-          exact ⟨frame.2.2.2.2.2.2.2.1, rfl, rfl, rfl, rfl⟩
-        obtain ⟨view, defsEq, namesEq, scopeEq, iterEq⟩ := same
-        simp only [defsEq, namesEq, scopeEq, iterEq] at call
+          exact ⟨frame.2.2.2.2.2.2.2.1, rfl, rfl, rfl, rfl, rfl⟩
+        obtain ⟨view, defsEq, namesEq, scopeEq, rulesEq, iterEq⟩ := same
+        simp only [defsEq, namesEq, scopeEq, rulesEq, iterEq] at call
         have after := ih state rest result call
         cases result with
         | inl pair => exact fun valid => (after valid).trans view
         | inr _ => exact after.trans view
 
-private theorem recheckViews {s s' : parse.Input} {defs : alloc.vec.Vec (env.Decl × U32)}
-    (call : s.mutual_definitions defs = .ok (.Ok (), s')) : s'.views = s.views := by
-  unfold parse.Input.mutual_definitions at call
+private theorem recheckViews {read : Result limits.Limits} {s s' : parse.Input} {defs : alloc.vec.Vec (env.Decl × U32)}
+    (call : mutualDefinitionsWith read s defs = .ok (.Ok (), s')) : s'.views = s.views := by
+  unfold mutualDefinitionsWith at call
   iterate 4 obtain ⟨_, _, call⟩ := bind_eq_ok call
   split at call
   · obtain ⟨_, _, call⟩ := bind_eq_ok call
     cases Result.ok_injective call
-  · iterate 3 obtain ⟨_, _, call⟩ := bind_eq_ok call
+  · iterate 4 obtain ⟨_, _, call⟩ := bind_eq_ok call
     obtain ⟨it, _, call⟩ := bind_eq_ok call
     obtain ⟨returned, validated, call⟩ := bind_eq_ok call
     have view := recheckValidationViews s it returned validated
@@ -12557,11 +12557,11 @@ private theorem ReplayMutualInvariant.insert {start input output : parse.Input}
     (congrArg (·.base_verdicts) shape).trans verdicts,
     data.trans ⟨by rw [shape], progress⟩⟩
 
-private theorem replayMutualInsert {start : parse.Input} {k : Model.KM} {g : RepGhost} {ctr : Nat}
+private theorem replayMutualInsert {rules : limits.Rules} {start : parse.Input} {k : Model.KM} {g : RepGhost} {ctr : Nat}
     {names : alloc.vec.Vec U32} {scope : alloc.vec.Vec (U32 × Usize)} :
     ∀ iter input result,
       ReplayMutualInvariant start input k g ctr →
-      parse.Input.mutual_definitions_loop0_loop0 iter input names scope = .ok result →
+      parse.Input.mutual_definitions_loop0_loop0 iter input names scope rules = .ok result →
       ReplayMutualInvariant start (match result with | .inl out => out | .inr (_, out) => out) k g ctr := by
   partial_induct parse.Input.mutual_definitions_loop0_loop0
   intro loop ih iter input result prior call
@@ -12588,12 +12588,12 @@ private theorem ReplayMutualInvariant.checkExpr {start input output : parse.Inpu
   have step := check_uninterpreted_expr_repStep prior.2.1 call
   exact prior.of_fields step.fields (check_uninterpreted_expr_rootView call)
 
-private theorem replayMutualCheck {start : parse.Input} {k : Model.KM} {g : RepGhost} {ctr : Nat}
+private theorem replayMutualCheck {rules : limits.Rules} {start : parse.Input} {k : Model.KM} {g : RepGhost} {ctr : Nat}
     {defs : alloc.vec.Vec (env.Decl × U32)} {names : alloc.vec.Vec U32} {scope : alloc.vec.Vec (U32 × Usize)} :
     ∀ input iter result,
       ReplayMutualInvariant start input k g ctr →
       (∀ pair ∈ sliceRest iter, ∃ hints, pair.1.kind = .Definition pair.2 hints) →
-      parse.Input.mutual_definitions_loop0 input defs names scope iter = .ok result →
+      parse.Input.mutual_definitions_loop0 input defs names scope rules iter = .ok result →
       ReplayMutualInvariant start (match result with | .inr out => out | .inl (_, out) => out) k g ctr := by
   partial_induct parse.Input.mutual_definitions_loop0
   intro loop ih input iter result prior definitions call
@@ -12643,33 +12643,33 @@ private theorem replayMutualCheck {start : parse.Input} {k : Model.KM} {g : RepG
         unwind checked
         all_goals cases Result.ok_injective checked
       | inl state =>
-        obtain ⟨next, nextDecls, nextNames, nextScope, nextIter⟩ := state
+        obtain ⟨next, nextDecls, nextNames, nextScope, nextRules, nextIter⟩ := state
         have kept : ReplayMutualInvariant start next k g ctr ∧
-            nextDecls = defs ∧ nextNames = names ∧ nextScope = scope ∧ nextIter = rest := by
+            nextDecls = defs ∧ nextNames = names ∧ nextScope = scope ∧ nextRules = rules ∧ nextIter = rest := by
           unwind checked
           all_goals (cases Result.ok_injective checked)
           have next := (prior.checkExpr (by assumption)).checkExpr (by assumption)
           have kept := Layered.Check.validate_definition_terms defKind (by assumption)
-          exact ⟨by simpa only [kept] using next, rfl, rfl, rfl, rfl⟩
-        obtain ⟨frame, defsEq, namesEq, scopeEq, iterEq⟩ := kept
-        simp only [defsEq, namesEq, scopeEq, iterEq] at call
+          exact ⟨by simpa only [kept] using next, rfl, rfl, rfl, rfl, rfl⟩
+        obtain ⟨frame, defsEq, namesEq, scopeEq, rulesEq, iterEq⟩ := kept
+        simp only [defsEq, namesEq, scopeEq, rulesEq, iterEq] at call
         exact ih next rest result frame restDefs call
 
-private theorem replayRecheckMarks {s s' : parse.Input} {k : Model.KM} {g : RepGhost} {ctr : Nat}
+private theorem replayRecheckMarks {read : Result limits.Limits} {s s' : parse.Input} {k : Model.KM} {g : RepGhost} {ctr : Nat}
     {defs : alloc.vec.Vec (env.Decl × U32)} {status : BlockVerdict}
     (marks : RepMarksM s k g ctr) (tables : NameTablesOK s.env)
     (written : s.env.written = none)
     (definitions : ∀ pair ∈ defs.val, ∃ hints, pair.1.kind = .Definition pair.2 hints)
-    (call : s.mutual_definitions defs = .ok (status, s')) :
+    (call : mutualDefinitionsWith read s defs = .ok (status, s')) :
     ReplayMutualInvariant s s' k g ctr := by
   let prior : ReplayMutualInvariant s s k g ctr := ⟨marks, tables, written, rfl, rfl, rfl, .refl _⟩
-  unfold parse.Input.mutual_definitions at call
+  unfold mutualDefinitionsWith at call
   iterate 4 obtain ⟨_, _, call⟩ := bind_eq_ok call
   split at call
   · obtain ⟨_, _, call⟩ := bind_eq_ok call
     cases Result.ok_injective call
     exact prior
-  · iterate 3 obtain ⟨_, _, call⟩ := bind_eq_ok call
+  · iterate 4 obtain ⟨_, _, call⟩ := bind_eq_ok call
     obtain ⟨it, started, call⟩ := bind_eq_ok call
     obtain ⟨returned, validated, call⟩ := bind_eq_ok call
     have contents : sliceRest it = defs.val := by
@@ -12858,12 +12858,12 @@ private theorem replayRegisterRechecked {br : parse.artifact.decls.BlockReader}
     obtain ⟨tx, mn, ni, marked, cached, data⟩ := replayRegistration_marks marks caches active registered
     exact (ih rest next output tail rows phys marked cached call).prepend grow tx mn ni data
 
-private theorem replayMutualRollback {s s' : parse.Input} {k : Model.KM} {g : RepGhost} {ctr : Nat}
+private theorem replayMutualRollback {read : Result limits.Limits} {s s' : parse.Input} {k : Model.KM} {g : RepGhost} {ctr : Nat}
     {defs : alloc.vec.Vec (env.Decl × U32)} {status : BlockVerdict} {rows : U32 → Option env.Decl}
     (packed : RepPacked s rows) (marks : RepMarksM s k g ctr) (caches : RepCachesFailed s)
     (wellFormed : ∀ pair ∈ defs.val, PackedDeclOK s pair.1)
     (definitions : ∀ pair ∈ defs.val, ∃ hints, pair.1.kind = .Definition pair.2 hints)
-    (call : s.mutual_definitions defs = .ok (status, s')) :
+    (call : mutualDefinitionsWith read s defs = .ok (status, s')) :
     ReplayRollbackFrame s s' k g ctr := by
   have checked := recheckRowsPacked packed wellFormed definitions call
   obtain ⟨rows', phys, keep, _, _⟩ := checked.packed
@@ -12958,13 +12958,13 @@ theorem quotient_primitive_live_repM {cfg : limits.Config} {s s' : parse.Input}
   · exact DeclIdentityOK.of_arenasExtend grow rep.identityOK
 
 /-- A refused mutual definition can leave an installed prefix. Its rows remain available to rollback. -/
-theorem mutual_definitions_refused_repM {s s' : parse.Input}
+theorem mutual_definitions_refused_repM {read : Result limits.Limits} {s s' : parse.Input}
     {k : Model.KM} {g : RepGhost} {ctr : Nat}
     {defs : alloc.vec.Vec (env.Decl × U32)} {err : error_ast.Error error.Diagnostic}
     (rep : RepM s k g ctr)
     (wellFormed : ∀ pair ∈ defs.val, PackedDeclOK s pair.1)
     (definitions : ∀ pair ∈ defs.val, ∃ hints, pair.1.kind = .Definition pair.2 hints)
-    (call : s.mutual_definitions defs = .ok (.Err err, s')) :
+    (call : mutualDefinitionsWith read s defs = .ok (.Err err, s')) :
     ∃ g', g'.marks = g.marks ∧ ArenasExtend s s' ∧ RepMFailed { s' with transaction_failed := true }
       { k with failed := true } g' ctr := by
   have checked := recheckRowsPacked rep.packed wellFormed definitions call
@@ -13003,13 +13003,13 @@ theorem RepMarksM.append_entries {s : parse.Input} {k : Model.KM} {g : RepGhost}
   have bound := prior.model.markBounds mk (List.mem_of_getElem? saved)
   simpa only [k', Model.KM.artifactsAt, List.take_append_of_le_length bound] using prior.markViews i m mk atMark saved
 
-theorem mutual_definitions_packed_frame {s s' : parse.Input}
+theorem mutual_definitions_packed_frame {read : Result limits.Limits} {s s' : parse.Input}
     {k : Model.KM} {g : RepGhost} {ctr : Nat} {defs : alloc.vec.Vec (env.Decl × U32)}
     (entry : Model.MEntry) (rep : RepM s k g ctr)
     (wellFormed : ∀ q ∈ defs.val, PackedDeclOK s q.1)
     (definitions : ∀ q ∈ defs.val, ∃ hints, q.1.kind = .Definition q.2 hints)
     (newId : ∀ q ∈ defs.val, q.1.identity = none)
-    (call : s.mutual_definitions defs = .ok (.Ok (), s')) :
+    (call : mutualDefinitionsWith read s defs = .ok (.Ok (), s')) :
     let k' : Model.KM := { k with entries := k.entries ++ [entry] }
     let rows := defs.val.foldl (fun (rows : U32 → Option env.Decl) q => Function.update rows q.1.name (some q.1)) g.rows
     let g' : RepGhost := { g with rows }
@@ -14618,7 +14618,7 @@ private theorem replay_block_loop_run {owner : Option InputId}
     | Err error =>
       have returned := (MBody.evalWith_lift_ok run).1
       cases Result.ok_injective returned
-      exact .inl ⟨(⟨0#u64, ()⟩ : limits.Config), rfl, views⟩
+      exact .inl ⟨(⟨0#u64, ⟨false, .UnaryProof⟩⟩ : limits.Config), rfl, views⟩
     | Ok row =>
       obtain ⟨nextDecls, pushed, run⟩ := bind_lift_ok run
       obtain ⟨_, advance, run⟩ := bind_lift_ok run
@@ -14706,7 +14706,7 @@ private theorem replay_block_loop_run {owner : Option InputId}
       | inr stopped =>
         have returned := (MBody.evalWith_lift_ok run).1
         cases Result.ok_injective returned
-        exact .inl ⟨(⟨0#u64, ()⟩ : limits.Config), rfl, partialViews _ rfl⟩
+        exact .inl ⟨(⟨0#u64, ⟨false, .UnaryProof⟩⟩ : limits.Config), rfl, partialViews _ rfl⟩
       | inl proceed =>
         cases proceed
         obtain ⟨_, pre⟩ := member_prefix prefixOf _ _ partialRun
@@ -14753,7 +14753,7 @@ private theorem replay_block_loop_run {owner : Option InputId}
           cases linkStep with
           | inr stopped =>
             cases Result.ok_injective (MBody.evalWith_lift_ok run).1
-            exact .inl ⟨(⟨0#u64, ()⟩ : limits.Config), rfl, linkedViews _ rfl⟩
+            exact .inl ⟨(⟨0#u64, ⟨false, .UnaryProof⟩⟩ : limits.Config), rfl, linkedViews _ rfl⟩
           | inl proceed =>
             cases proceed
             obtain ⟨_, split⟩ := member_prefix prefixOf _ _ linkRun
@@ -14773,7 +14773,7 @@ private theorem replay_block_loop_run {owner : Option InputId}
                 · cases Result.ok_injective bootstrapAt
                 · obtain ⟨_, _, bootstrapAt⟩ := bind_eq_ok bootstrapAt
                   cases Result.ok_injective bootstrapAt
-                  exact .inl ⟨(⟨0#u64, ()⟩ : limits.Config), rfl, views⟩
+                  exact .inl ⟨(⟨0#u64, ⟨false, .UnaryProof⟩⟩ : limits.Config), rfl, views⟩
               · rw [ite_eq_right isBootstrap] at bootstrapAt
                 cases Result.ok_injective bootstrapAt
             | inl proceed =>
@@ -14821,10 +14821,10 @@ private theorem replay_block_loop_run {owner : Option InputId}
                   · simp only [ite_eq_right isQuot]
                     cases Result.ok_injective (MBody.evalWith_lift_ok ((evalWith_dite_neg isQuot).symm.trans memberRun)).1
                     cases Result.ok_injective returned
-                    exact .inl ⟨(⟨0#u64, ()⟩ : limits.Config), by simp only [bind_ok], packed, views, wellFormed⟩
+                    exact .inl ⟨(⟨0#u64, ⟨false, .UnaryProof⟩⟩ : limits.Config), by simp only [bind_ok], packed, views, wellFormed⟩
                 · simp only [ite_eq_right isSingle]
                   cases Result.ok_injective (MBody.evalWith_lift_ok ((evalWith_dite_neg isSingle).symm.trans checkedRun)).1
-                  exact .inl ⟨(⟨0#u64, ()⟩ : limits.Config), rfl, packed, views, wellFormed⟩
+                  exact .inl ⟨(⟨0#u64, ⟨false, .UnaryProof⟩⟩ : limits.Config), rfl, packed, views, wellFormed⟩
               · intro final
                 obtain ⟨_, split⟩ := member_prefix prefixOf _ _ checkedRun
                 have legal := allReplies_suffix (split ▸ legal)
@@ -14923,7 +14923,7 @@ private theorem replay_blocks_loop_src {owner : Option InputId}
     cases status with
     | Err _ =>
       cases Result.ok_injective (MBody.evalWith_lift_ok run).1
-      exact ⟨fun _ => (⟨0#u64, ()⟩ : limits.Config), fun cfgAt _ => ⟨by
+      exact ⟨fun _ => (⟨0#u64, ⟨false, .UnaryProof⟩⟩ : limits.Config), fun cfgAt _ => ⟨by
         rw [readBlocksLoopAt.eq_1]
         simp only [ite_eq_left more, groupAt, sizeAt, followingAt, blockAt, bind_ok], fun impossible => nomatch impossible⟩⟩
     | Ok number =>
@@ -14964,7 +14964,7 @@ private theorem replay_blocks_loop_src {owner : Option InputId}
         · exact (refused rfl).elim
   · have returned := (MBody.evalWith_lift_ok ((evalWith_dite_neg more).symm.trans run)).1
     cases Result.ok_injective returned
-    exact ⟨fun _ => (⟨0#u64, ()⟩ : limits.Config), fun cfgAt _ => ⟨by rw [readBlocksLoopAt.eq_1]; simp only [ite_eq_right more],
+    exact ⟨fun _ => (⟨0#u64, ⟨false, .UnaryProof⟩⟩ : limits.Config), fun cfgAt _ => ⟨by rw [readBlocksLoopAt.eq_1]; simp only [ite_eq_right more],
       fun _ => ⟨rows, packed, views⟩⟩⟩
 
 private theorem replay_read_blocks_src {owner : Option InputId}

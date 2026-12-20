@@ -929,11 +929,11 @@ private theorem check_dependency_env {inp out : parse.Input} {root : U32} {r}
     (h : parse.Input.check_dependencies inp root = Result.ok (r, out)) : out.env = inp.env :=
   (check_dependencies_frame h).1
 
-private theorem validate_rules_env {n0 : U32} {iter1 : std.collections.hash.set.IntoIter U32 alloc.alloc.Global}
-    {n1 : U32} {decl : alloc.sync.Arc env.Decl} {i i1 i2 i3 : Usize} {rules : alloc.vec.Vec env.Rule} {b : Bool}
+private theorem validate_rules_env {rules : limits.Rules} {n0 : U32} {iter1 : std.collections.hash.set.IntoIter U32 alloc.alloc.Global}
+    {n1 : U32} {decl : alloc.sync.Arc env.Decl} {i i1 i2 i3 : Usize} {rules1 : alloc.vec.Vec env.Rule} {b : Bool}
     {i4 i5 : U32} {v : alloc.vec.Vec U32} {i6 : U32} {b1 b2 : Bool} {o : Option (alloc.sync.Arc env.Identity)} :
     ∀ (iter : core.slice.iter.Iter env.Rule) (inp : parse.Input) out,
-      inductive.validate_all_loop0_loop0 iter inp n0 iter1 n1 decl i i1 i2 i3 rules b i4 i5 v i6 b1 b2 o = Result.ok out →
+      inductive.validate_all_loop0_loop0 iter inp rules n0 iter1 n1 decl i i1 i2 i3 rules1 b i4 i5 v i6 b1 b2 o = Result.ok out →
       (litOut out).env = inp.env := by
   partial_induct inductive.validate_all_loop0_loop0
   intro loop ih iter inp out h
@@ -942,17 +942,17 @@ private theorem validate_rules_env {n0 : U32} {iter1 : std.collections.hash.set.
     | (cases Result.ok_injective h; first | rfl | assumption)
     | (have same := ih _ _ _ h; exact same.trans ‹_›)
 
-private theorem validate_rules_env' {n0 : U32}
+private theorem validate_rules_env' {rules : limits.Rules} {n0 : U32}
     {iter1 : std.collections.hash.set.IntoIter U32 alloc.alloc.Global}
-    {n1 : U32} {decl : alloc.sync.Arc env.Decl} {i i1 i2 i3 : Usize} {rules : alloc.vec.Vec env.Rule} {b : Bool}
+    {n1 : U32} {decl : alloc.sync.Arc env.Decl} {i i1 i2 i3 : Usize} {rules1 : alloc.vec.Vec env.Rule} {b : Bool}
     {i4 i5 : U32} {v : alloc.vec.Vec U32} {i6 : U32} {b1 b2 : Bool} {o : Option (alloc.sync.Arc env.Identity)}
     {iter : core.slice.iter.Iter env.Rule} {inp : parse.Input} {out}
-    (h : inductive.validate_all_loop0_loop0 iter inp n0 iter1 n1 decl i i1 i2 i3 rules b i4 i5 v i6 b1 b2 o = Result.ok out) :
+    (h : inductive.validate_all_loop0_loop0 iter inp rules n0 iter1 n1 decl i i1 i2 i3 rules1 b i4 i5 v i6 b1 b2 o = Result.ok out) :
     (litOut out).env = inp.env :=
   validate_rules_env _ _ _ h
 
-private theorem validate_loop_env :
-    ∀ iter inp out, inductive.validate_all_loop0 iter inp = Result.ok out → out.2.env = inp.env := by
+private theorem validate_loop_env {rules : limits.Rules} :
+    ∀ iter inp out, inductive.validate_all_loop0 iter inp rules = Result.ok out → out.2.env = inp.env := by
   partial_induct inductive.validate_all_loop0
   intro loop ih iter inp out h
   obtain ⟨⟨o, iter1⟩, -, h⟩ := bind_eq_ok h
@@ -998,10 +998,10 @@ private theorem validate_loop_env :
           | Ok _ => exact (ih _ _ _ h).trans (hsEnv.trans h1)
           | Err _ => cases Result.ok_injective h; exact hsEnv.trans h1
 
-private theorem validate_env {a b : parse.Input}
+private theorem validate_env {rules : limits.Rules} {a b : parse.Input}
     {used : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
-    (h : inductive.validate_all a used = Result.ok (r, b)) : b.env = a.env := by
+    (h : inductive.validate_all a rules used = Result.ok (r, b)) : b.env = a.env := by
   unfold inductive.validate_all
     std.collections.hash.set.HashSet.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter at h
   simp only [bind_ok] at h
@@ -1643,9 +1643,9 @@ private theorem metadata_name_map_keeps {inp out : parse.Input} {inds : Slice in
     (h : inductive.install_inductive_metadata inp inds rec refl nested res ils = Result.ok out) :
     NameMapKeeps inp.env out.env := .of_eq (metadata_name_map h)
 
-private theorem validate_name_map_keeps {inp out : parse.Input}
+private theorem validate_name_map_keeps {rules : limits.Rules} {inp out : parse.Input}
     {used : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global} {r}
-    (h : inductive.validate_all inp used = Result.ok (r, out)) : NameMapKeeps inp.env out.env :=
+    (h : inductive.validate_all inp rules used = Result.ok (r, out)) : NameMapKeeps inp.env out.env :=
   .of_eq (congrArg env.Environment.name_map (validate_env h))
 
 theorem check_block_store_generated_total {cfg : limits.Config} {inp out : parse.Input} {checks checksOut : nbe.Store}

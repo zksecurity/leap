@@ -148,11 +148,11 @@ private theorem check_dependency_context {a b : parse.Input} {root : U32}
         cases Result.ok_injective h
         exact same
 
-private theorem validate_rules_context {n0 : U32} {iter1 : std.collections.hash.set.IntoIter U32 alloc.alloc.Global}
-    {n1 : U32} {decl : alloc.sync.Arc env.Decl} {i i1 i2 i3 : Usize} {rules : alloc.vec.Vec env.Rule} {b : Bool}
+private theorem validate_rules_context {rules : limits.Rules} {n0 : U32} {iter1 : std.collections.hash.set.IntoIter U32 alloc.alloc.Global}
+    {n1 : U32} {decl : alloc.sync.Arc env.Decl} {i i1 i2 i3 : Usize} {rules1 : alloc.vec.Vec env.Rule} {b : Bool}
     {i4 i5 : U32} {v : alloc.vec.Vec U32} {i6 : U32} {b1 b2 : Bool} {o : Option (alloc.sync.Arc env.Identity)} :
     ∀ (iter : core.slice.iter.Iter env.Rule) (inp : parse.Input) out,
-      inductive.validate_all_loop0_loop0 iter inp n0 iter1 n1 decl i i1 i2 i3 rules b i4 i5 v i6 b1 b2 o = Result.ok out →
+      inductive.validate_all_loop0_loop0 iter inp rules n0 iter1 n1 decl i i1 i2 i3 rules1 b i4 i5 v i6 b1 b2 o = Result.ok out →
       (litOut out).context = inp.context := by
   partial_induct inductive.validate_all_loop0_loop0
   intro loop ih iter inp out h
@@ -161,17 +161,17 @@ private theorem validate_rules_context {n0 : U32} {iter1 : std.collections.hash.
     | (cases Result.ok_injective h; first | rfl | assumption)
     | (have same := ih _ _ _ h; exact same.trans ‹_›)
 
-private theorem validate_rules_context' {n0 : U32}
+private theorem validate_rules_context' {rules : limits.Rules} {n0 : U32}
     {iter1 : std.collections.hash.set.IntoIter U32 alloc.alloc.Global}
-    {n1 : U32} {decl : alloc.sync.Arc env.Decl} {i i1 i2 i3 : Usize} {rules : alloc.vec.Vec env.Rule} {b : Bool}
+    {n1 : U32} {decl : alloc.sync.Arc env.Decl} {i i1 i2 i3 : Usize} {rules1 : alloc.vec.Vec env.Rule} {b : Bool}
     {i4 i5 : U32} {v : alloc.vec.Vec U32} {i6 : U32} {b1 b2 : Bool} {o : Option (alloc.sync.Arc env.Identity)}
     {iter : core.slice.iter.Iter env.Rule} {inp : parse.Input} {out}
-    (h : inductive.validate_all_loop0_loop0 iter inp n0 iter1 n1 decl i i1 i2 i3 rules b i4 i5 v i6 b1 b2 o = Result.ok out) :
+    (h : inductive.validate_all_loop0_loop0 iter inp rules n0 iter1 n1 decl i i1 i2 i3 rules1 b i4 i5 v i6 b1 b2 o = Result.ok out) :
     (litOut out).context = inp.context :=
   validate_rules_context _ _ _ h
 
-private theorem validate_loop_context :
-    ∀ iter inp out, inductive.validate_all_loop0 iter inp = Result.ok out → out.2.context = inp.context := by
+private theorem validate_loop_context {rules : limits.Rules} :
+    ∀ iter inp out, inductive.validate_all_loop0 iter inp rules = Result.ok out → out.2.context = inp.context := by
   partial_induct inductive.validate_all_loop0
   intro loop ih iter inp out h
   obtain ⟨⟨o, iter1⟩, -, h⟩ := bind_eq_ok h
@@ -218,10 +218,10 @@ private theorem validate_loop_context :
           | Err _ => cases Result.ok_injective h; exact hsCtx.trans h1
 
 /-- Validating the block keeps its captured context. -/
-theorem validate_all_context {a b : parse.Input}
+theorem validate_all_context {rules : limits.Rules} {a b : parse.Input}
     {used : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
-    (h : inductive.validate_all a used = Result.ok (r, b)) : b.context = a.context := by
+    (h : inductive.validate_all a rules used = Result.ok (r, b)) : b.context = a.context := by
   unfold inductive.validate_all
     std.collections.hash.set.HashSet.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter at h
   simp only [bind_ok] at h
@@ -231,12 +231,12 @@ theorem validate_all_context {a b : parse.Input}
 formers' and `validate_all` revisits the names `used`. Once the input satisfies the environment
 invariant over some rows, the metadata rows keep it, and every name of `used` has a row that is safe
 when its text is reserved. -/
-theorem block_tail_ok {inX input5 out : parse.Input}
+theorem block_tail_ok {rules : limits.Rules} {inX input5 out : parse.Input}
     {inds : alloc.vec.Vec inductive.Ind} {recursive reflexive : Bool} {nested : Usize} {res : U32}
     {ils : alloc.vec.Vec U32} {used : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
     (hinst : inductive.install_inductive_metadata inX (alloc.vec.Vec.deref inds) recursive reflexive nested res
       (alloc.vec.Vec.deref ils) = Result.ok input5)
-    (hval : inductive.validate_all input5 used = Result.ok (.Ok (), out)) :
+    (hval : inductive.validate_all input5 rules used = Result.ok (.Ok (), out)) :
     ∀ R : U32 → Option env.Decl, StoreOK inX.t.u.levels inX.t.scope → LevelArenaWF inX.t.u.levels →
       InstOK inX.t → EnvOK inX.t inX.env inX.context R →
       res.val < arenaLen inX.t.u.levels → (∀ i ∈ inds.val, DeclFacts inX.t inX.env i.d) →
@@ -254,7 +254,7 @@ theorem block_tail_ok {inX input5 out : parse.Input}
           ∃ d, (ds.foldl (fun (r : U32 → Option env.Decl) (d : env.Decl) => Function.update r d.name (some d)) R) n
             = some d ∧ (∀ text, arenaCell out.env.names n.val = some text → text ∈ reservedTexts →
               d.unsafe_ = false ∧ d.«partial» = false) ∧
-              ∃ (t t' : term.Terms) (ctx : synthetic.Context), builtins.validate t out.env ctx d = Result.ok (.Ok (), t') := by
+              ∃ (t t' : term.Terms) (ctx : synthetic.Context), builtins.validate rules t out.env ctx d = Result.ok (.Ok (), t') := by
   intro R hokR hlwR hinstR hER hres' hfsR
   obtain ⟨hinp5, hn5, hm5, hk5, hi5, ds, hds, hE5⟩ := install_inductive_metadata_ok hinst hER hres'
     (fun i hi => hfsR i (by rw [vec_deref_val] at hi; exact hi))

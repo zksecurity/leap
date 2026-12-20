@@ -28,10 +28,10 @@ def MemberRoots (inp : parse.Input) (scope : List (U32 × Usize)) (q : env.Decl 
   (∀ nm, LiteralAt (termCell inp.t.scope) q.2 nm → Spelled inp.env nm)
 
 /-- The insertions of `mutual_definitions` keep the string-package flag. -/
-theorem mutual_insert_loop_flag (names : alloc.vec.Vec U32) (scope : alloc.vec.Vec (U32 × Usize)) :
+theorem mutual_insert_loop_flag {rules : limits.Rules} (names : alloc.vec.Vec U32) (scope : alloc.vec.Vec (U32 × Usize)) :
     ∀ (iter : alloc.vec.into_iter.IntoIter (env.Decl × U32)) (self : parse.Input)
       (res : _root_.Sum parse.Input (core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input)),
-      parse.Input.mutual_definitions_loop0_loop0 iter self names scope = Result.ok res →
+      parse.Input.mutual_definitions_loop0_loop0 iter self names scope rules = Result.ok res →
       (litOut res).string_package = self.string_package := by
   partial_induct parse.Input.mutual_definitions_loop0_loop0
   intro loop ih iter self res h
@@ -53,11 +53,11 @@ theorem mutual_insert_loop_flag (names : alloc.vec.Vec U32) (scope : alloc.vec.V
 
 /-- The checking loop of `mutual_definitions` (`parse.rs:1291-1305`): every member's walks read the input's store and
 environment, which the loop keeps up to the captured context and the string-package flag, whose support it spells. -/
-theorem mutual_roots_loop {inp : parse.Input} (hnt : NameTablesOK inp.env) (hwf : TermStoreWF inp.t.scope)
+theorem mutual_roots_loop {rules : limits.Rules} {inp : parse.Input} (hnt : NameTablesOK inp.env) (hwf : TermStoreWF inp.t.scope)
     (decls : alloc.vec.Vec (env.Decl × U32)) (names : alloc.vec.Vec U32) (scope : alloc.vec.Vec (U32 × Usize))
     (hfl : ∀ q ∈ decls.val, q.1.unsafe_ = true ∨ q.1.«partial» = true) :
     ∀ (self : parse.Input) (iter : core.slice.iter.Iter (env.Decl × U32)) res,
-      parse.Input.mutual_definitions_loop0 self decls names scope iter = Result.ok res →
+      parse.Input.mutual_definitions_loop0 self decls names scope rules iter = Result.ok res →
       SPCapture self inp → (self.string_package = true → ∀ nm ∈ strLitNames, Spelled inp.env nm) →
       (∀ p ∈ sliceRest iter, p ∈ decls.val) →
       ∀ inp', (res = .inr inp' ∨ res = .inl (.Ok (), inp')) →
@@ -65,7 +65,7 @@ theorem mutual_roots_loop {inp : parse.Input} (hnt : NameTablesOK inp.env) (hwf 
       ∃ selfE : parse.Input, SPCapture selfE inp ∧
         (selfE.string_package = true → ∀ nm ∈ strLitNames, Spelled inp.env nm) ∧
         ∃ iter2, alloc.vec.IntoIteratorVec.into_iter decls = Result.ok iter2 ∧
-          parse.Input.mutual_definitions_loop0_loop0 iter2 selfE names scope = Result.ok (.inl inp') := by
+          parse.Input.mutual_definitions_loop0_loop0 iter2 selfE names scope rules = Result.ok (.inl inp') := by
   partial_induct parse.Input.mutual_definitions_loop0
   intro loop ih self iter res h hsc hsp hsub inp' hres
   obtain ⟨⟨o, iter1⟩, hn, h⟩ := bind_eq_ok h
@@ -102,10 +102,10 @@ theorem mutual_roots_loop {inp : parse.Input} (hnt : NameTablesOK inp.env) (hwf 
     have hpd : (d, value) ∈ decls.val := hsub _ (by rw [hsl]; exact .head _)
     have key : ∀ x, s = .inr (.inl x) → ∃ (self1 self2 : parse.Input)
         (t' : term.Terms) (ps ps' : Slice U32) (sc0 sc1 : Slice (U32 × Usize)) (rej rej' : Bool),
-        x = ({ self2 with t := t' }, decls, names, scope, iter1) ∧
+        x = ({ self2 with t := t' }, decls, names, scope, rules, iter1) ∧
         parse.Input.check_uninterpreted_expr self d.ty ps sc0 rej = Result.ok (.Ok (), self1) ∧
         parse.Input.check_uninterpreted_expr self1 value ps' sc1 rej' = Result.ok (.Ok (), self2) ∧
-        builtins.validate self2.t self2.env self2.context d = Result.ok (.Ok (), t') ∧
+        builtins.validate rules self2.t self2.env self2.context d = Result.ok (.Ok (), t') ∧
         sc0.val = ([]) ∧ sc1.val = scope.val := by
       intro x hx
       subst hx
@@ -175,14 +175,14 @@ theorem mutual_roots_loop {inp : parse.Input} (hnt : NameTablesOK inp.env) (hwf 
 /-- `Input::mutual_definitions` (`parse.rs:1284-1309`) on unsafe or partial members: every member's walks read the
 input, with the members' names in scope for its value, and the string-package flag it leaves has its support spelled.
 -/
-theorem mutual_definitions_roots {inp out : parse.Input} {decls : alloc.vec.Vec (env.Decl × U32)}
+theorem mutual_definitions_roots {read : Result limits.Limits} {inp out : parse.Input} {decls : alloc.vec.Vec (env.Decl × U32)}
     (hnt : NameTablesOK inp.env) (hwf : TermStoreWF inp.t.scope)
     (hsp : inp.string_package = true → ∀ nm ∈ strLitNames, Spelled inp.env nm)
     (hfl : ∀ q ∈ decls.val, q.1.unsafe_ = true ∨ q.1.«partial» = true)
-    (h : parse.Input.mutual_definitions inp decls = Result.ok (.Ok (), out)) :
+    (h : mutualDefinitionsWith read inp decls = Result.ok (.Ok (), out)) :
     (∀ q ∈ decls.val, MemberRoots inp (decls.val.map fun q => (q.1.name, alloc.vec.Vec.len q.1.params)) q) ∧
       (out.string_package = true → ∀ nm ∈ strLitNames, Spelled inp.env nm) := by
-  unfold parse.Input.mutual_definitions at h
+  unfold mutualDefinitionsWith at h
   obtain ⟨i, -, h⟩ := bind_eq_ok h
   obtain ⟨m, -, h⟩ := bind_eq_ok h
   obtain ⟨names, -, h⟩ := bind_eq_ok h
@@ -201,6 +201,7 @@ theorem mutual_definitions_roots {inp out : parse.Input} {decls : alloc.vec.Vec 
     have := collect_map_slice (g := fun q : env.Decl × U32 => (q.1.name, alloc.vec.Vec.len q.1.params))
       (fun _ x => ⟨(), rfl⟩) hscope
     simpa [sliceRest, vec_deref_val] using this
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
   obtain ⟨iter, hiter, h⟩ := bind_eq_ok h
   obtain ⟨s3, hs3, h⟩ := bind_eq_ok h
   have hsr : sliceRest iter = decls.val := by
@@ -225,19 +226,19 @@ theorem mutual_definitions_roots {inp out : parse.Input} {decls : alloc.vec.Vec 
 
 /-- `Input::mutual_definition_block` (`declaration.rs:310-338`) builds the block's members from its records, as
 unsafe or partial definitions of their values, and hands them to `mutual_definitions`. -/
-theorem mutual_definition_block_calls {inp out : parse.Input} {defs : alloc.vec.Vec declaration.MutualDefinition}
-    {sf : declaration.Safety} (h : declaration.Input.mutual_definition_block inp defs sf = Result.ok (.Ok (), out)) :
+theorem mutual_definition_block_calls {read : Result limits.Limits} {inp out : parse.Input} {defs : alloc.vec.Vec declaration.MutualDefinition}
+    {sf : declaration.Safety} (h : mutualDefinitionBlockWith read inp defs sf = Result.ok (.Ok (), out)) :
     ∃ (u p : Bool) (decls : alloc.vec.Vec (env.Decl × U32)),
       ((sf = .Unsafe ∧ u = true ∧ p = false) ∨ (sf = .Partial ∧ u = false ∧ p = true)) ∧
       List.Forall₂ (FromDef inp.env u p) defs.val decls.val ∧
-      parse.Input.mutual_definitions inp decls = Result.ok (.Ok (), out) := by
+      mutualDefinitionsWith read inp decls = Result.ok (.Ok (), out) := by
   have fin : ∀ (u p : Bool) (iter : alloc.vec.into_iter.IntoIter declaration.MutualDefinition) res,
       alloc.vec.IntoIteratorVec.into_iter defs = Result.ok iter →
-      declaration.Input.mutual_definition_block_loop iter inp sf u p
+      mutualDefinitionBlockLoopWith read iter inp sf u p
         (alloc.vec.Vec.with_capacity (env.Decl × U32) (alloc.vec.Vec.len defs)) = Result.ok res →
       res = .inl (.Ok (), out) →
       ∃ decls : alloc.vec.Vec (env.Decl × U32), List.Forall₂ (FromDef inp.env u p) defs.val decls.val ∧
-        parse.Input.mutual_definitions inp decls = Result.ok (.Ok (), out) := by
+        mutualDefinitionsWith read inp decls = Result.ok (.Ok (), out) := by
     intro u p iter res hii hl hres
     have hiv : iter.val = defs.val := by
       unfold alloc.vec.IntoIteratorVec.into_iter at hii
@@ -247,7 +248,7 @@ theorem mutual_definition_block_calls {inp out : parse.Input} {defs : alloc.vec.
     have hnew : ds'.val = new := by simpa [alloc.vec.Vec.with_capacity] using heq
     rw [hiv, ← hnew] at hf
     exact ⟨ds', hf, hmd⟩
-  unfold declaration.Input.mutual_definition_block at h
+  unfold mutualDefinitionBlockWith at h
   unwind h
   all_goals first
     | exact absurd (Prod.mk.inj (Result.ok_injective h)).1 err_ne_ok
@@ -284,11 +285,11 @@ theorem Spelled.of_rows {ev0 ev : env.Environment} {rows R : U32 → Option env.
 /-- An unsafe or partial mutual block (`declaration.rs:310-338`) keeps the declarations closed and the literal
 support admitted: every member's type names declared constants, its value declared constants or members of the
 block, its literals have their support spelled, and every member is inserted. -/
-theorem mutual_definition_block_facts {inp out : parse.Input} {defs : alloc.vec.Vec declaration.MutualDefinition}
+theorem mutual_definition_block_facts {read : Result limits.Limits} {inp out : parse.Input} {defs : alloc.vec.Vec declaration.MutualDefinition}
     {sf : declaration.Safety} {ctx : synthetic.Context} {rows : U32 → Option env.Decl}
     (hnt : NameTablesOK inp.env) (hok : StoreOK inp.t.u.levels inp.t.scope) (henv : EnvOK inp.t inp.env ctx rows)
     (hdc : DeclsClosed inp.t inp.env) (hlit : LiteralAdmission inp)
-    (h : declaration.Input.mutual_definition_block inp defs sf = Result.ok (.Ok (), out)) :
+    (h : mutualDefinitionBlockWith read inp defs sf = Result.ok (.Ok (), out)) :
     DeclsClosed out.t out.env ∧ LiteralAdmission out := by
   obtain ⟨u, p, decls, hflags, hf, hmd⟩ := mutual_definition_block_calls h
   have hmem : ∀ q ∈ decls.val, ∃ m ∈ defs.val, FromDef inp.env u p m q := fun q hq => List.Forall₂.mem_right hf q hq

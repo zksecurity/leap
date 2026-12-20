@@ -1407,25 +1407,25 @@ private def natRowsSpec (ev : env.Environment) (ctx : synthetic.Context)
     (rows : U32 → Option env.Decl) (owner : Option InputId) :
     ∀ i, NatVerifierIn i → Cursor pureSignature → NatVerifierOut i → Cursor pureSignature → Prop
   | ⟨0, _⟩, p, q, out, _ =>
-    p.2.1 = ev → p.2.2.1 = ctx →
-    StoreOK p.1.u.levels p.1.scope → LevelArenaWF p.1.u.levels → InstOK p.1 →
-    EnvOK p.1 ev ctx rows →
-    (∀ m, (m, true) ∈ p.2.2.2.1.contents.entries → ResolvedNatRows ev ctx) →
+    p.2.2.1 = ev → p.2.2.2.1 = ctx →
+    StoreOK p.2.1.u.levels p.2.1.scope → LevelArenaWF p.2.1.u.levels → InstOK p.2.1 →
+    EnvOK p.2.1 ev ctx rows →
+    (∀ m, (m, true) ∈ p.2.2.2.2.1.contents.entries → ResolvedNatRows ev ctx) →
     AllReplies (LegalReply pureClosures owner) q → out.1 = true →
     ResolvedNatRows ev ctx
   | ⟨1, _⟩, p, q, out, _ =>
-    p.2.1 = ev → p.2.2.1 = ctx →
-    StoreOK p.1.u.levels p.1.scope → LevelArenaWF p.1.u.levels → InstOK p.1 →
-    EnvOK p.1 ev ctx rows →
-    (∀ m, (m, true) ∈ p.2.2.2.1.contents.entries → ResolvedNatRows ev ctx) →
+    p.2.2.1 = ev → p.2.2.2.1 = ctx →
+    StoreOK p.2.1.u.levels p.2.1.scope → LevelArenaWF p.2.1.u.levels → InstOK p.2.1 →
+    EnvOK p.2.1 ev ctx rows →
+    (∀ m, (m, true) ∈ p.2.2.2.2.1.contents.entries → ResolvedNatRows ev ctx) →
     AllReplies (LegalReply pureClosures owner) q → out.1 = true →
     ResolvedNatRows ev ctx
   | ⟨2, _⟩, p, q, out, _ =>
-    p.2.1 = ev → p.2.2.1 = ctx → p.2.2.2.2.2.2.2.2 = 0#usize →
-    native.Op.dependencies p.2.2.2.2.2.1 = .ok p.2.2.2.2.2.2.2.1 →
-    StoreOK p.1.u.levels p.1.scope → LevelArenaWF p.1.u.levels → InstOK p.1 →
-    EnvOK p.1 ev ctx rows →
-    (∀ m, (m, true) ∈ p.2.2.2.1.contents.entries → ResolvedNatRows ev ctx) →
+    p.2.2.1 = ev → p.2.2.2.1 = ctx → p.2.2.2.2.2.2.2.2.2 = 0#usize →
+    native.Op.dependencies p.2.2.2.2.2.2.1 = .ok p.2.2.2.2.2.2.2.2.1 →
+    StoreOK p.2.1.u.levels p.2.1.scope → LevelArenaWF p.2.1.u.levels → InstOK p.2.1 →
+    EnvOK p.2.1 ev ctx rows →
+    (∀ m, (m, true) ∈ p.2.2.2.2.1.contents.entries → ResolvedNatRows ev ctx) →
     AllReplies (LegalReply pureClosures owner) q →
     (∃ t' vs', out = .inr (true, t', vs')) →
     ResolvedNatRows ev ctx
@@ -1441,12 +1441,12 @@ private theorem natRowsSpec_arm0 {ev : env.Environment} {ctx : synthetic.Context
     (run : (Twin.Body.Kernel.native.authorized.members ⟨0, by decide⟩ x).evalWith calls
       (Twin.Body.Kernel.native.authorized.members ⟨0, by decide⟩ x).entry q = Result.ok (out, rest)) :
     natRowsSpec ev ctx rows owner ⟨0, by decide⟩ x q out rest := by
-  change term.Terms × env.Environment × synthetic.Context × NativeVerdicts × U32 at x
-  rcases x with ⟨t, ev', ctx', vs, n⟩
+  change limits.Rules × term.Terms × env.Environment × synthetic.Context × NativeVerdicts × U32 at x
+  rcases x with ⟨rules, t, ev', ctx', vs, n⟩
   intro hev hctx store levels inst envOK prior legal yes
   dsimp only at hev hctx store levels inst envOK prior yes ⊢
   subst ev' ctx'
-  change (Twin.Body.Kernel.native.authorized.member (t, ev, ctx, vs, n)).evalWith calls _ q =
+  change (Twin.Body.Kernel.native.authorized.member (rules, t, ev, ctx, vs, n)).evalWith calls _ q =
     .ok (out, rest) at run
   unfold Twin.Body.Kernel.native.authorized.member at run
   dsimp only at run
@@ -1465,7 +1465,7 @@ private theorem natRowsSpec_arm0 {ev : env.Environment} {ctx : synthetic.Context
     obtain ⟨⟨_, _⟩, _, done⟩ := bind_eq_ok insRes
     cases Result.ok_injective done
     dsimp only at yes
-    exact (ih (1 : Fin 3) (t, ev, ctx, vs, n) q (b, t₁, vs₁) mid
+    exact (ih (1 : Fin 3) (rules, t, ev, ctx, vs, n) q (b, t₁, vs₁) mid
       (MBody.evalWith_call_ok checked)) rfl rfl store levels inst envOK prior legal yes
 
 private theorem natRowsSpec_arm1 {ev : env.Environment} {ctx : synthetic.Context}
@@ -1478,12 +1478,12 @@ private theorem natRowsSpec_arm1 {ev : env.Environment} {ctx : synthetic.Context
     (run : (Twin.Body.Kernel.native.authorized.members ⟨1, by decide⟩ x).evalWith calls
       (Twin.Body.Kernel.native.authorized.members ⟨1, by decide⟩ x).entry q = Result.ok (out, rest)) :
     natRowsSpec ev ctx rows owner ⟨1, by decide⟩ x q out rest := by
-  change term.Terms × env.Environment × synthetic.Context × NativeVerdicts × U32 at x
-  rcases x with ⟨t, ev', ctx', vs, n⟩
+  change limits.Rules × term.Terms × env.Environment × synthetic.Context × NativeVerdicts × U32 at x
+  rcases x with ⟨rules, t, ev', ctx', vs, n⟩
   intro hev hctx store levels inst envOK prior legal yes
   dsimp only at hev hctx store levels inst envOK prior yes ⊢
   subst ev' ctx'
-  change (Twin.Body.Kernel.native.verify.member (t, ev, ctx, vs, n)).evalWith calls _ q =
+  change (Twin.Body.Kernel.native.verify.member (rules, t, ev, ctx, vs, n)).evalWith calls _ q =
     .ok (out, rest) at run
   unfold Twin.Body.Kernel.native.verify.member at run
   dsimp only at run
@@ -1539,7 +1539,7 @@ private theorem natRowsSpec_arm1 {ev : env.Environment} {ctx : synthetic.Context
                 · cases Result.ok_injective done
                   dsimp only at yes
                   subst b₁
-                  exact (ih (2 : Fin 3) (t, ev, ctx, vs, n, op, closure, deps, 0#usize)
+                  exact (ih (2 : Fin 3) (rules, t, ev, ctx, vs, n, op, closure, deps, 0#usize)
                     beforeLoop (.inr (true, t₁, vs₁)) mid (MBody.evalWith_call_ok loopRun))
                     rfl rfl rfl depsCall store levels inst envOK prior legal ⟨t₁, vs₁, rfl⟩
             · exact (refuse ((evalWith_dite_neg definition).symm.trans run)).elim
@@ -1547,12 +1547,12 @@ private theorem natRowsSpec_arm1 {ev : env.Environment} {ctx : synthetic.Context
 
 private theorem natRowsSpec_arm2_base {ev : env.Environment} {ctx : synthetic.Context}
     {kn : nbe.Known} {rows : U32 → Option env.Decl} {owner : Option InputId}
-    {t out' : term.Terms} {vs after' : NativeVerdicts} {n : U32} {op : native.Op}
+    {rules : limits.Rules} {t out' : term.Terms} {vs after' : NativeVerdicts} {n : U32} {op : native.Op}
     {closure : native.Closure} {deps : Slice native.Op}
     (x : NatVerifierIn 2)
     (calls : ∀ j : Fin 3, NatVerifierIn j → Cursor pureSignature → Result (NatVerifierOut j × Cursor pureSignature))
     {q rest : Cursor pureSignature} (out : NatVerifierOut 2)
-    (hx : HEq x (t, ev, ctx, vs, n, op, closure, deps, 0#usize))
+    (hx : HEq x (rules, t, ev, ctx, vs, n, op, closure, deps, 0#usize))
     (hout : HEq out (Sum.inr (true, out', after') : (term.Terms × NativeVerdicts) ⊕ (Bool × term.Terms × NativeVerdicts)))
     (known : nbe.Known.new ev ctx = Result.ok kn)
     (resolved : KnownResolutions ev ctx kn)
@@ -1566,7 +1566,7 @@ private theorem natRowsSpec_arm2_base {ev : env.Environment} {ctx : synthetic.Co
     ResolvedNatRows ev ctx := by
   change (Twin.Body.Kernel.native.verify_loop.member x).evalWith calls
     (Twin.Body.Kernel.native.verify_loop.member x).entry q = .ok (out, rest) at run
-  change term.Terms × env.Environment × synthetic.Context × NativeVerdicts × U32 × native.Op × native.Closure × Slice native.Op × Usize at x
+  change limits.Rules × term.Terms × env.Environment × synthetic.Context × NativeVerdicts × U32 × native.Op × native.Closure × Slice native.Op × Usize at x
   change (term.Terms × NativeVerdicts) ⊕ (Bool × term.Terms × NativeVerdicts) at out
   cases hx; cases hout
   unfold Twin.Body.Kernel.native.verify_loop.member at run
@@ -1637,14 +1637,14 @@ private theorem natRowsSpec_arm2_base {ev : env.Environment} {ctx : synthetic.Co
 
 private theorem natRowsSpec_arm2_step {ev : env.Environment} {ctx : synthetic.Context}
     {rows : U32 → Option env.Decl} {owner : Option InputId}
-    {t out' : term.Terms} {vs after' : NativeVerdicts} {n : U32} {op : native.Op}
+    {rules : limits.Rules} {t out' : term.Terms} {vs after' : NativeVerdicts} {n : U32} {op : native.Op}
     {closure : native.Closure} {deps : Slice native.Op}
     (x : NatVerifierIn 2)
     (calls : ∀ j : Fin 3, NatVerifierIn j → Cursor pureSignature → Result (NatVerifierOut j × Cursor pureSignature))
     (ih : ∀ (j : Fin 3) (y : NatVerifierIn j) (q₁ : Cursor pureSignature) (o₁ : NatVerifierOut j) (r₁ : Cursor pureSignature),
       calls j y q₁ = Result.ok (o₁, r₁) → natRowsSpec ev ctx rows owner j y q₁ o₁ r₁)
     {q rest : Cursor pureSignature} (out : NatVerifierOut 2)
-    (hx : HEq x (t, ev, ctx, vs, n, op, closure, deps, 0#usize))
+    (hx : HEq x (rules, t, ev, ctx, vs, n, op, closure, deps, 0#usize))
     (hout : HEq out (Sum.inr (true, out', after') : (term.Terms × NativeVerdicts) ⊕ (Bool × term.Terms × NativeVerdicts)))
     (store : StoreOK t.u.levels t.scope) (levels : LevelArenaWF t.u.levels) (inst : InstOK t)
     (envOK : EnvOK t ev ctx rows)
@@ -1656,7 +1656,7 @@ private theorem natRowsSpec_arm2_step {ev : env.Environment} {ctx : synthetic.Co
     ResolvedNatRows ev ctx := by
   change (Twin.Body.Kernel.native.verify_loop.member x).evalWith calls
     (Twin.Body.Kernel.native.verify_loop.member x).entry q = .ok (out, rest) at run
-  change term.Terms × env.Environment × synthetic.Context × NativeVerdicts × U32 × native.Op × native.Closure × Slice native.Op × Usize at x
+  change limits.Rules × term.Terms × env.Environment × synthetic.Context × NativeVerdicts × U32 × native.Op × native.Closure × Slice native.Op × Usize at x
   change (term.Terms × NativeVerdicts) ⊕ (Bool × term.Terms × NativeVerdicts) at out
   cases hx; cases hout
   unfold Twin.Body.Kernel.native.verify_loop.member at run
@@ -1680,7 +1680,7 @@ private theorem natRowsSpec_arm2_step {ev : env.Environment} {ctx : synthetic.Co
       replace run := (evalWith_dite_neg (by decide : ¬ false = true)).symm.trans run
       exact (refuse run).elim
     | true =>
-      exact (ih (0 : Fin 3) (t, ev, ctx, vs, target) q (true, t₁, vs₁) q₁
+      exact (ih (0 : Fin 3) (rules, t, ev, ctx, vs, target) q (true, t₁, vs₁) q₁
         (MBody.evalWith_call_ok launched)) rfl rfl store levels inst envOK prior legal rfl
 
 private theorem natRowsSpec_arm2 {ev : env.Environment} {ctx : synthetic.Context}
@@ -1695,9 +1695,9 @@ private theorem natRowsSpec_arm2 {ev : env.Environment} {ctx : synthetic.Context
     (run : (Twin.Body.Kernel.native.authorized.members 2 x).evalWith calls
       (Twin.Body.Kernel.native.authorized.members 2 x).entry q = Result.ok (out, rest)) :
     natRowsSpec ev ctx rows owner 2 x q out rest := by
-  change term.Terms × env.Environment × synthetic.Context × NativeVerdicts × U32 × native.Op ×
+  change limits.Rules × term.Terms × env.Environment × synthetic.Context × NativeVerdicts × U32 × native.Op ×
     native.Closure × Slice native.Op × Usize at x
-  rcases x with ⟨t, ev', ctx', vs, n, op, closure, deps, idx⟩
+  rcases x with ⟨rules, t, ev', ctx', vs, n, op, closure, deps, idx⟩
   intro hev hctx hidx depsCall store levels inst envOK prior legal hpos
   dsimp only at hev hctx hidx depsCall store levels inst envOK prior hpos ⊢
   subst ev' ctx' idx
@@ -1708,20 +1708,20 @@ private theorem natRowsSpec_arm2 {ev : env.Environment} {ctx : synthetic.Context
 
 -- Unfolding the three mutual verifier members across every refusal and positive branch.
 /-- The selected native schemas read both reserved Nat constructor rows on a positive run. -/
-theorem nativeVerify_nat_rowsP {t out : term.Terms} {ev : env.Environment}
+theorem nativeVerify_nat_rowsP {rules : limits.Rules} {t out : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {kn : nbe.Known} {rows : U32 → Option env.Decl}
     {vs after : NativeVerdicts} {n : U32} {owner : Option InputId} {used : Cursor pureSignature}
     (store : StoreOK t.u.levels t.scope) (levels : LevelArenaWF t.u.levels) (inst : InstOK t)
     (envOK : EnvOK t ev ctx rows) (known : nbe.Known.new ev ctx = Result.ok kn)
     (resolved : KnownResolutions ev ctx kn)
     (prior : ∀ m, (m, true) ∈ vs.contents.entries → ResolvedNatRows ev ctx)
-    (run : NativeVerifierRun t ev ctx vs n out after owner used) :
+    (run : NativeVerifierRun rules t ev ctx vs n out after owner used) :
     ResolvedNatRows ev ctx := by
   have hrun := run.returns
   dsimp only at hrun
   rw [Twin.Body.Kernel.native.verify.eq_body] at hrun
   refine Body.mutual_spec_of_runs (spec := natRowsSpec ev ctx rows owner) _ ?_
-    1 (t, ev, ctx, vs, n) used (true, out, after) List.nil hrun rfl rfl store levels inst envOK prior run.legal rfl
+    1 (rules, t, ev, ctx, vs, n) used (true, out, after) List.nil hrun rfl rfl store levels inst envOK prior run.legal rfl
   rintro i x
   match i with
   | ⟨0, _⟩ => exact fun calls ih q out rest run => natRowsSpec_arm0 x calls (fun j y q₁ o₁ r₁ h => (ih j y q₁ o₁ r₁ h).2) q out rest run

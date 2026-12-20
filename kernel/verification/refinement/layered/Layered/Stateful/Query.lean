@@ -5653,11 +5653,11 @@ private theorem validateTakeFrame {keeps : term.Terms → term.Terms → Prop}
     (h : core.mem.take term.Terms.Insts.CoreDefaultDefault t = .ok out) : keeps t out.1 :=
   laws.of_eq (Layered.Session.mem_take_terms (z := out.2) h)
 
-start_proof builtins_validate_frame_proof {keeps : term.Terms → term.Terms → Prop}
+start_proof builtins_validate_frame_proof {rules : limits.Rules} {keeps : term.Terms → term.Terms → Prop}
     (laws : CheckerTermFrame keeps) (binds : CheckerBindFrame keeps) {t : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {d : env.Decl}
     {out : core.result.Result Unit (error_ast.Error error.Diagnostic) × term.Terms}
-    (h : builtins.validate t ev ctx d = .ok out) : keeps t out.2 := by
+    (h : builtins.validate rules t ev ctx d = .ok out) : keeps t out.2 := by
   unfold builtins.validate at h
   obtain ⟨_, -, h⟩ := bind_eq_ok h
   obtain ⟨_, -, h⟩ := bind_eq_ok h
@@ -5747,17 +5747,17 @@ finish_proof builtins_validate_frame_proof := by
   all_goals rfl
 
 /-- Built-in signature validation preserves any checker term frame that `bind` also preserves, on both verdicts. -/
-theorem builtins_validate_frame {keeps : term.Terms → term.Terms → Prop}
+theorem builtins_validate_frame {rules : limits.Rules} {keeps : term.Terms → term.Terms → Prop}
     (laws : CheckerTermFrame keeps) (binds : CheckerBindFrame keeps) {t : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {d : env.Decl}
     {out : core.result.Result Unit (error_ast.Error error.Diagnostic) × term.Terms}
-    (h : builtins.validate t ev ctx d = .ok out) : keeps t out.2 :=
+    (h : builtins.validate rules t ev ctx d = .ok out) : keeps t out.2 :=
   builtins_validate_frame_proof laws binds h
 
 /-- Built-in signature validation preserves the leases and backing of the caller's term store. -/
-theorem builtins_validate_backing {t : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
+theorem builtins_validate_backing {rules : limits.Rules} {t : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {d : env.Decl} {out : core.result.Result Unit (error_ast.Error error.Diagnostic) × term.Terms}
-    (h : builtins.validate t ev ctx d = .ok out) : TermsBackingKept t out.2 :=
+    (h : builtins.validate rules t ev ctx d = .ok out) : TermsBackingKept t out.2 :=
   builtins_validate_frame checkerBackingFrame checkerBindBacking h
 
 private theorem termsSubstFrame {keeps : term.Terms → term.Terms → Prop}

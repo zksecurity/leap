@@ -97,6 +97,9 @@ def removeFile (p : Arg Site.removeFile) : BodyImplementation Leap.Host.Generate
 def mappedAligned (s : Arg Site.mappedAligned) : BodyImplementation Leap.Host.Generated.sourceCall (flat.mapped.aligned s) :=
   BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.mappedAligned s
 
+def noteHostFailure : BodyImplementation Leap.Host.Generated.sourceCall (ingest.note_host_failure) :=
+  BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.noteHostFailure ()
+
 def channelNew (k : MessageKind) : BodyImplementation Leap.Host.Generated.sourceCall (std.sync.mpsc.channel k.Msg) :=
   BodyImplementation.read (source := Leap.Host.Generated.sourceCall) (Site.channelNew k) ()
 

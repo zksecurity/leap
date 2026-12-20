@@ -51,26 +51,26 @@ theorem check_signature_from_expected_src {ck : check.Checker} {nm : Str} {u ty 
 private abbrev Verdict := core.result.Result Unit (error_ast.Error error.Diagnostic)
 
 /-- Replay the checkpoint comparison and conditionally restore the pre-validation term store. -/
-theorem parse.validate_signature_of_src
+theorem parse.validate_signature_of_src {rules : limits.Rules}
     {t : term.Terms} {ev : env.Environment} {ctx : synthetic.Context} {row : env.Decl}
     {out : Verdict × term.Terms} {o : Option InputId} {q rest : Cursor pureSignature}
     (validateSrc : ∀ {q₁ rest₁ : Cursor pureSignature} {out₁ : Verdict × term.Terms},
       AllReplies (LegalReply pureSessionProgram.closures o) q₁ →
-      (Twin.Body.Kernel.builtins.validate t ev ctx row).eval
-        (Twin.Body.Kernel.builtins.validate t ev ctx row).entry q₁ = Result.ok (out₁, rest₁) →
-      builtins.validate t ev ctx row = Result.ok out₁)
+      (Twin.Body.Kernel.builtins.validate rules t ev ctx row).eval
+        (Twin.Body.Kernel.builtins.validate rules t ev ctx row).entry q₁ = Result.ok (out₁, rest₁) →
+      builtins.validate rules t ev ctx row = Result.ok out₁)
     (rewindSrc : ∀ {checked rewound : term.Terms} {base : term.TermsCheckpoint}
         {q₁ rest₁ : Cursor pureSignature},
       term.Terms.checkpoint t = Result.ok base →
-      (∃ r, builtins.validate t ev ctx row = Result.ok (r, checked)) →
+      (∃ r, builtins.validate rules t ev ctx row = Result.ok (r, checked)) →
       AllReplies (LegalReply pureSessionProgram.closures o) q₁ →
       (Twin.Body.Kernel.term.Terms.rewind checked base).eval
         (Twin.Body.Kernel.term.Terms.rewind checked base).entry q₁ = Result.ok (rewound, rest₁) →
       term.Terms.rewind checked base = Result.ok rewound)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.parse.validate_signature t ev ctx row).eval
-      (Twin.Body.Kernel.parse.validate_signature t ev ctx row).entry q = Result.ok (out, rest)) :
-    parse.validate_signature t ev ctx row = Result.ok out := by
+    (run : (Twin.Body.Kernel.parse.validate_signature rules t ev ctx row).eval
+      (Twin.Body.Kernel.parse.validate_signature rules t ev ctx row).entry q = Result.ok (out, rest)) :
+    parse.validate_signature rules t ev ctx row = Result.ok out := by
   rw [Twin.Body.Kernel.parse.validate_signature.eq_body] at run
   rw [parse.validate_signature.eq_def]
   obtain ⟨base, baseCall, run⟩ := body_bind_lift_ok run
@@ -209,7 +209,7 @@ private theorem fresh_default_store {st : nbe.Store}
 private abbrev ReservedVerdict := core.result.Result Unit (error_ast.Error error.Diagnostic)
 
 /-- Replay validation of an axiom once the canonical signature builder is available. -/
-theorem builtins.validate_axiom_of_signature_src {t : term.Terms} {ev : env.Environment}
+theorem builtins.validate_axiom_of_signature_src {rules : limits.Rules} {t : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {row : env.Decl} {out : ReservedVerdict × term.Terms}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (isAxiom : row.kind = .Axiom) (names : ArenaWF ev.names) (unpacked : ev.name_map.flat = none)
@@ -224,9 +224,9 @@ theorem builtins.validate_axiom_of_signature_src {t : term.Terms} {ev : env.Envi
       builtins.check_signature (withBudget ck sourceBudget) nm u row.ty =
         Result.ok (out.1, withBudget out.2 sourceBudget))
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.builtins.validate t ev ctx row).eval
-      (Twin.Body.Kernel.builtins.validate t ev ctx row).entry q = Result.ok (out, rest)) :
-    builtins.validate t ev ctx row = Result.ok out := by
+    (run : (Twin.Body.Kernel.builtins.validate rules t ev ctx row).eval
+      (Twin.Body.Kernel.builtins.validate rules t ev ctx row).entry q = Result.ok (out, rest)) :
+    builtins.validate rules t ev ctx row = Result.ok out := by
   rw [Twin.Body.Kernel.builtins.validate.eq_body] at run
   rw [builtins.validate.eq_def]
   obtain ⟨pool, getNames, run⟩ := body_bind_lift_ok run
@@ -316,6 +316,9 @@ theorem builtins.validate_axiom_of_signature_src {t : term.Terms} {ev : env.Envi
       erw [universeSource, bind_ok]
       obtain ⟨_, pre⟩ := body_prefix _ _ build
       replace legal := allReplies_suffix (pre ▸ legal)
+      obtain ⟨cfg, cfgAt, run⟩ := body_bind_lift_ok run
+      rw [cfgAt]
+      simp only [Aeneas.Std.uncurry_apply_pair, bind_ok]
       obtain ⟨⟨base, spare⟩, _, taken, run⟩ := body_bind_ok run
       obtain ⟨_, _, reset, takeDone⟩ := body_bind_ok taken
       have times := (body_lift_ok takeDone).1
@@ -336,8 +339,6 @@ theorem builtins.validate_axiom_of_signature_src {t : term.Terms} {ev : env.Envi
       replace legal := allReplies_suffix (pre ▸ legal)
       obtain ⟨_, copied, run⟩ := body_bind_lift_ok run
       rw [copied, bind_ok]
-      obtain ⟨cfg, cfgAt, run⟩ := body_bind_lift_ok run
-      rw [cfgAt, bind_ok]
       obtain ⟨ck, _, mk, run⟩ := body_bind_ok run
       obtain ⟨source, terms, environment, _⟩ :=
         check.Checker.new_fresh_normalize_budget_src (fresh_default_store store)
@@ -2351,15 +2352,15 @@ private theorem expected_reserved_axiom_src {ck : check.Checker} {nm : Str} {u :
   · exact expected_reserved_axiom_trust_compiler_src names unpackedNames unpackedDecls pre legal run
 
 /-- Replay the canonical expected-type construction for an axiom over an unpacked store. -/
-theorem builtins.validate_axiom_unpacked_src {t : term.Terms} {ev : env.Environment}
+theorem builtins.validate_axiom_unpacked_src {rules : limits.Rules} {t : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {row : env.Decl} {out : Verdict × term.Terms}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (isAxiom : row.kind = .Axiom) (names : ArenaWF ev.names) (unpackedNames : ev.name_map.flat = none)
     (unpackedDecls : ev.decls.flat = none) (pre : TermReplayOK t)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.builtins.validate t ev ctx row).eval
-      (Twin.Body.Kernel.builtins.validate t ev ctx row).entry q = Result.ok (out, rest)) :
-    builtins.validate t ev ctx row = Result.ok out := by
+    (run : (Twin.Body.Kernel.builtins.validate rules t ev ctx row).eval
+      (Twin.Body.Kernel.builtins.validate rules t ev ctx row).entry q = Result.ok (out, rest)) :
+    builtins.validate rules t ev ctx row = Result.ok out := by
   refine builtins.validate_axiom_of_signature_src isAxiom names unpackedNames pre ?_ legal run
   intro ck nm u out q rest shape wf sameEnv legal signature
   refine (check_signature_for_budget_of_expected_post (budget := sourceBudget) (fun _ => True) ?_ legal signature).1
@@ -3404,7 +3405,7 @@ private theorem validation_bind_post {α β : Type} {x : Result α} {y : α}
   rw [first, bind_ok]
   exact next
 
-private theorem validate_flat_after_shape {t : term.Terms} {ev : env.Environment}
+private theorem validate_flat_after_shape {rules : limits.Rules} {t : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {row : env.Decl} {nm : Str} {arity : Usize} {shape : builtins.Shape}
     {out : ReservedVerdict × term.Terms} {o : Option InputId} {q rest : Cursor pureSignature}
     (names : ArenaWF ev.names) (nameMap : NameMapFlatOK ev)
@@ -3420,11 +3421,11 @@ private theorem validate_flat_after_shape {t : term.Terms} {ev : env.Environment
           (Twin.Body.Kernel.term.Terms.level t (.Param i2)).bind fun p =>
             Body.lift (let (u, t1) := p; Result.ok (t1, u))
       else Body.lift (Result.ok (t, 0#u32))).bind fun p =>
+        (Body.lift (limits.Config.fixed_nat rules)).bind fun c =>
         ((Twin.Body.Kernel.term.Terms.Insts.CoreDefaultDefault.default).bind fun spare =>
           Body.lift (Result.ok (p.1, spare))).bind fun taken =>
           (Twin.Body.Kernel.nbe.Store.Insts.CoreDefaultDefault.default).bind fun st =>
             (Body.lift (alloc.vec.CloneVec.clone core.clone.CloneU32 row.params)).bind fun v =>
-              (Body.lift limits.Config.DEFAULT).bind fun c =>
               (Twin.Body.Kernel.check.Checker.new c taken.1 ev ctx st v).bind fun ck =>
                 (Twin.Body.Kernel.builtins.check_signature ck nm p.2 row.ty).bind fun sig =>
                   Body.lift (do let p1 ← check.Checker.into_parts sig.2; Result.ok (sig.1, p1.1)))
@@ -3436,10 +3437,10 @@ private theorem validate_flat_after_shape {t : term.Terms} {ev : env.Environment
           let (u, t1) ← t.level (.Param i2)
           Result.ok (t1, u)
         else Result.ok (t, 0#u32)
+      let c ← limits.Config.fixed_nat rules
       let (t2, _) ← core.mem.take term.Terms.Insts.CoreDefaultDefault t1
       let s2 ← nbe.Store.Insts.CoreDefaultDefault.default
       let v ← alloc.vec.CloneVec.clone core.clone.CloneU32 row.params
-      let c ← limits.Config.DEFAULT
       let ck ← check.Checker.new c t2 ev ctx s2 v
       let (r, ck1) ← builtins.check_signature ck nm u row.ty
       let (t4, _) ← check.Checker.into_parts ck1
@@ -3467,6 +3468,9 @@ private theorem validate_flat_after_shape {t : term.Terms} {ev : env.Environment
       exact ⟨rfl, rfl, levels, levelMap⟩
   erw [universeSource, bind_ok]
   replace legal := legal_after_body legal build
+  obtain ⟨cfg, cfgAt, run⟩ := body_bind_lift_ok run
+  rw [cfgAt]
+  simp only [Aeneas.Std.uncurry_apply_pair, bind_ok]
   obtain ⟨⟨base, spare⟩, _, taken, run⟩ := body_bind_ok run
   obtain ⟨_, _, reset, takeDone⟩ := body_bind_ok taken
   have times := (body_lift_ok takeDone).1
@@ -3484,8 +3488,6 @@ private theorem validate_flat_after_shape {t : term.Terms} {ev : env.Environment
   replace legal := legal_after_body legal create
   obtain ⟨_, copied, run⟩ := body_bind_lift_ok run
   rw [copied, bind_ok]
-  obtain ⟨cfg, cfgAt, run⟩ := body_bind_lift_ok run
-  rw [cfgAt, bind_ok]
   obtain ⟨ck, _, mk, run⟩ := body_bind_ok run
   obtain ⟨source, initialTerms, initialEnv, initialUniverses⟩ :=
     check.Checker.new_fresh_normalize_budget_src (fresh_default_store store) nameMap legal mk
@@ -3521,7 +3523,7 @@ private theorem validate_flat_after_shape {t : term.Terms} {ev : env.Environment
 
 -- Replay each reserved shape and track the backing of the returned universe map.
 /-- Replay mapped validation of any row (including reserved axioms) and keep the backing of the universe map. -/
-theorem builtins.validate_flat_run {t : term.Terms} {ev : env.Environment}
+theorem builtins.validate_flat_run {rules : limits.Rules} {t : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {row : env.Decl} {out : ReservedVerdict × term.Terms}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (names : ArenaWF ev.names) (nameMap : NameMapFlatOK ev)
@@ -3530,9 +3532,9 @@ theorem builtins.validate_flat_run {t : term.Terms} {ev : env.Environment}
     (terms : TermStoreWF t.scope) (levels : LevelArenaWF t.u.levels)
     (levelMap : Layered.Nbe.LevelMapFlatOK t.u)
     (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : (Twin.Body.Kernel.builtins.validate t ev ctx row).eval
-      (Twin.Body.Kernel.builtins.validate t ev ctx row).entry q = Result.ok (out, rest)) :
-    builtins.validate t ev ctx row = Result.ok out ∧ Layered.Nbe.LevelMapFlatOK out.2.u := by
+    (run : (Twin.Body.Kernel.builtins.validate rules t ev ctx row).eval
+      (Twin.Body.Kernel.builtins.validate rules t ev ctx row).entry q = Result.ok (out, rest)) :
+    builtins.validate rules t ev ctx row = Result.ok out ∧ Layered.Nbe.LevelMapFlatOK out.2.u := by
   rw [Twin.Body.Kernel.builtins.validate.eq_body] at run
   rw [builtins.validate.eq_def]
   obtain ⟨pool, getNames, run⟩ := body_bind_lift_ok run
@@ -3706,7 +3708,7 @@ theorem builtins.validate_flat_run {t : term.Terms} {ev : env.Environment}
           exact ⟨h1, bind5_inr_terms h1⟩
 
 /-- Replay validation of any row (including reserved axioms) with guarded reads of the mapped store. -/
-theorem builtins.validate_flat_src {t : term.Terms} {ev : env.Environment}
+theorem builtins.validate_flat_src {rules : limits.Rules} {t : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {row : env.Decl} {out : ReservedVerdict × term.Terms}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (names : ArenaWF ev.names) (nameMap : NameMapFlatOK ev)
@@ -3715,9 +3717,9 @@ theorem builtins.validate_flat_src {t : term.Terms} {ev : env.Environment}
     (terms : TermStoreWF t.scope) (levels : LevelArenaWF t.u.levels)
     (levelMap : Layered.Nbe.LevelMapFlatOK t.u)
     (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : (Twin.Body.Kernel.builtins.validate t ev ctx row).eval
-      (Twin.Body.Kernel.builtins.validate t ev ctx row).entry q = Result.ok (out, rest)) :
-    builtins.validate t ev ctx row = Result.ok out :=
+    (run : (Twin.Body.Kernel.builtins.validate rules t ev ctx row).eval
+      (Twin.Body.Kernel.builtins.validate rules t ev ctx row).entry q = Result.ok (out, rest)) :
+    builtins.validate rules t ev ctx row = Result.ok out :=
   (builtins.validate_flat_run names nameMap declMap terms levels levelMap legal run).1
 
 end MappedInductiveSignature

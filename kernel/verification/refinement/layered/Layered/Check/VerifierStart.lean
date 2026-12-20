@@ -34,14 +34,15 @@ theorem verifier_one {rows G Δ en t one} (state : VerifierState rows G Δ en)
 
 private abbrev Verdicts := std.collections.hash.map.HashMap U32 Bool rustc_hash.FxBuildHasher alloc.alloc.Global
 
-theorem verify_loop_op_calls {t out : term.Terms} {env : env.Environment} {ctx : synthetic.Context}
+theorem verify_loop_op_calls {rules : limits.Rules} {t out : term.Terms} {env : env.Environment} {ctx : synthetic.Context}
     {before after : Verdicts} {declName i op closure deps answer}
     (done_ : ¬ i < Slice.len deps)
-    (call : native.verify_loop t env ctx before declName op closure deps i = Result.ok (Sum.inr (answer, out, after))) :
+    (call : native.verify_loop rules t env ctx before declName op closure deps i =
+      Result.ok (Sum.inr (answer, out, after))) :
     ∃ kn nat zero succ mark hb en one built boolean r v,
       nbe.Known.new env ctx = Result.ok kn ∧ kn.nat = some nat ∧ kn.nat_zero = some zero ∧ kn.nat_succ = some succ ∧
       term.Terms.checkpoint t = Result.ok mark ∧ native.HEARTBEATS = Result.ok hb ∧
-      nbe.Engine.without_native t env ctx hb native.DEPTH = Result.ok en ∧ term.Terms.succ en.t 0#u32 = Result.ok (one, built) ∧
+      nbe.Engine.without_native rules t env ctx hb native.DEPTH = Result.ok en ∧ term.Terms.succ en.t 0#u32 = Result.ok (one, built) ∧
       native.boolean env kn = Result.ok boolean ∧
       native.Verifier.op ⟨{en with t := built}, 0#u32, one, nat, zero, succ, boolean⟩ op declName env closure = Result.ok (r, v) ∧
       answer = r.isSome ∧ term.Terms.rewind v.en.t mark = Result.ok out ∧ after = before := by

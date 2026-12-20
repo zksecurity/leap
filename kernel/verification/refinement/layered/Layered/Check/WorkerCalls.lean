@@ -37,10 +37,10 @@ theorem terms_checkpoint_ne {a b : term.TermsCheckpoint} {r : Bool}
     and_assoc, and_assoc, and_assoc, and_assoc]
 
 /-- Signature validation returns its verdict with the terms selected by the checkpoint test. -/
-theorem validate_signature_calls {t ev ctx decl r out}
-    (run : parse.validate_signature t ev ctx decl = Result.ok (r, out)) :
+theorem validate_signature_calls {rules t ev ctx decl r out}
+    (run : parse.validate_signature rules t ev ctx decl = Result.ok (r, out)) :
     ∃ base checked mark,
-      term.Terms.checkpoint t = Result.ok base ∧ builtins.validate t ev ctx decl = Result.ok (r, checked) ∧
+      term.Terms.checkpoint t = Result.ok base ∧ builtins.validate rules t ev ctx decl = Result.ok (r, checked) ∧
       term.Terms.checkpoint checked = Result.ok mark ∧
       ((mark = base ∧ out = checked) ∨ (mark ≠ base ∧ term.Terms.rewind checked base = Result.ok out)) := by
   unfold parse.validate_signature at run
@@ -92,7 +92,7 @@ inductive WorkerAttempts (ev : env.Environment) (ctx : synthetic.Context) (d : e
   | retry {t s nextTerms saved r op vs back b resumed updated out} :
       WorkerAttempt ev ctx d value thm lim t s nextTerms saved r (some op) →
       nbe.Store.verdicts saved = Result.ok (vs, back) →
-      native.authorized nextTerms ev ctx vs op = Result.ok (b, resumed, updated) →
+      native.authorized lim.config.rules nextTerms ev ctx vs op = Result.ok (b, resumed, updated) →
       WorkerAttempts ev ctx d value thm lim resumed (back updated) out →
       WorkerAttempts ev ctx d value thm lim t s out
 

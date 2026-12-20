@@ -74,10 +74,10 @@ theorem env_put_decls_flat {ev0 ev' : env.Environment} {d : alloc.sync.Arc env.D
 /-! ### Validation of a flagged row -/
 
 /-- Validating an unsafe or partial row returns the terms unchanged: a non-reserved name is accepted as is, and a reserved shape refuses a flagged row before building anything. -/
-theorem validate_flagged_terms {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context} {d : env.Decl}
+theorem validate_flagged_terms {rules : limits.Rules} {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context} {d : env.Decl}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (hfl : d.unsafe_ = true ∨ d.«partial» = true)
-    (h : builtins.validate t ev ctx d = Result.ok (r, t')) : t' = t := by
+    (h : builtins.validate rules t ev ctx d = Result.ok (r, t')) : t' = t := by
   unfold builtins.validate at h
   obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨_, _, h⟩ := bind_eq_ok h

@@ -6226,6 +6226,15 @@ private theorem Worker.Engine.conv_structure_eta (own : Option InputId) (t : ter
           · replace run := (evalWith_dite_pos over).symm.trans run
             worker_family_exit
           replace run := (evalWith_dite_neg over).symm.trans run
+          obtain ⟨guarded, guard, run⟩ := bind_lift_ok run
+          cases guarded
+          case inr p =>
+            split at guard
+            · split at guard
+              · cases Result.ok_injective guard
+              · cases Sum.inr.inj (Result.ok_injective guard)
+                worker_family_exit
+            · cases Result.ok_injective guard
           iterate 3 worker_frame_child (exact kept)
           rename_i equal _
           by_cases yes : equal = true

@@ -8947,6 +8947,17 @@ private theorem l014_cancel_conv_structure_eta_step (own : Option InputId)
           · replace run := (evalWith_dite_pos over).symm.trans run
             family_stop
           replace run := (evalWith_dite_neg over).symm.trans run
+          obtain ⟨guarded, guard, run⟩ := bind_lift_ok run
+          cases guarded
+          case inr p =>
+            have partialStop : p = (core.result.Result.Ok false, en) := by
+              split at guard
+              · split at guard
+                · cases Result.ok_injective guard
+                · exact (Sum.inr.inj (Result.ok_injective guard)).symm
+              · cases Result.ok_injective guard
+            subst partialStop
+            family_stop
           iterate 3 checked_child
           rename_i equal _
           by_cases yes : equal = true

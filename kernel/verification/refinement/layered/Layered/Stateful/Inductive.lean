@@ -12536,14 +12536,14 @@ private theorem validate_param_mem {s : Slice U32} {i : Usize} {x : U32}
     cases Result.ok_injective h
     exact List.mem_of_getElem? hg
 
-private theorem validate_someShape_names {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
+private theorem validate_someShape_names {rules : limits.Rules} {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {d : env.Decl} {rows : U32 → Option env.Decl} {nm : Str} {p : Usize × builtins.Shape}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (phys : TermsPhysOK t) (names : TermNamesIn t ev.names) (envRows : EnvRows ev rows)
     (envNames : EnvNamesIn rows (arenaLen ev.names)) (keys : NameKeysOK ev)
     (context : ContextNamesIn ctx ev.names)
     (params : ∀ p ∈ d.params.val, p.val < arenaLen ev.names)
-    (h : ValC.someShape t ev ctx d nm p = Result.ok (r, t')) : TermNamesIn t' ev.names := by
+    (h : ValC.someShape rules t ev ctx d nm p = Result.ok (r, t')) : TermNamesIn t' ev.names := by
   unfold ValC.someShape at h
   rcases p with ⟨arity, shape2⟩
   change (if (d.params.len != arity) = true then _ else _) = _ at h
@@ -12619,6 +12619,7 @@ private theorem validate_someShape_names {t t' : term.Terms} {ev : env.Environme
         exact ⟨phys', names'⟩
       · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective ht1)
         exact ⟨phys, names⟩
+    obtain ⟨_, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
     obtain ⟨⟨t2, _⟩, htake, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
     unfold core.mem.take at htake
     obtain ⟨_, _, htake⟩ := Leap.Refinement.Fixpoint.bind_eq_ok htake
@@ -12627,7 +12628,6 @@ private theorem validate_someShape_names {t t' : term.Terms} {ev : env.Environme
     obtain ⟨ps, cloned, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
     rw [vec_clone_ok (fun _ => rfl)] at cloned
     cases Result.ok_injective cloned
-    obtain ⟨_, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
     obtain ⟨ck, hck, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
     obtain ⟨⟨r1, ck1⟩, hsig, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
     obtain ⟨⟨t3, _⟩, hparts, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
@@ -12665,14 +12665,14 @@ private theorem validate_someShape_names {t t' : term.Terms} {ev : env.Environme
 canonical signature `expected_type` builds, out of sorts, locals, binders, applications and constants that
 `named_const` resolves to present rows. So on both verdicts every name handle of the returned terms is a name of the
 environment. -/
-theorem builtins_validate_names {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
+theorem builtins_validate_names {rules : limits.Rules} {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {d : env.Decl} {rows : U32 → Option env.Decl}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (phys : TermsPhysOK t) (names : TermNamesIn t ev.names) (envRows : EnvRows ev rows)
     (envNames : EnvNamesIn rows (arenaLen ev.names)) (keys : NameKeysOK ev)
     (context : ContextNamesIn ctx ev.names)
     (params : ∀ p ∈ d.params.val, p.val < arenaLen ev.names)
-    (h : builtins.validate t ev ctx d = .ok (r, t')) : TermNamesIn t' ev.names := by
+    (h : builtins.validate rules t ev ctx d = .ok (r, t')) : TermNamesIn t' ev.names := by
   rw [ValC.split] at h
   obtain ⟨_, _, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
   obtain ⟨_, _, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
@@ -17186,11 +17186,11 @@ private theorem NeutralFailCore.check_dependencies {s₀ s s' : parse.Input} {g 
 
 /-- `builtins::validate` (`builtins.rs:68-137`) of a present row against the cached context keeps the neutral failed
 core, the packed storage and the context track on both verdicts, with the returned terms. -/
-private theorem NeutralFailCore.builtins_validate {s₀ s : parse.Input} {g : RepGhost} {rows : List Model.Row}
+private theorem NeutralFailCore.builtins_validate {rules : limits.Rules} {s₀ s : parse.Input} {g : RepGhost} {rows : List Model.Row}
     {n : U32} {d : env.Decl} {t' : term.Terms} {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (hcore : NeutralFailCore s₀ s g rows) (htrack : CacheTracked s)
     (hrow : lookupDeclInMap s.env.decls n = .ok (some d))
-    (hcall : builtins.validate s.t s.env s.context d = .ok (r, t')) :
+    (hcall : builtins.validate rules s.t s.env s.context d = .ok (r, t')) :
     ArenasExtend s { s with t := t' } ∧ NeutralFailCore s₀ { s with t := t' } g rows ∧
       BlockPackedFrame s { s with t := t' } ∧ CacheTracked { s with t := t' } := by
   obtain ⟨rowsFn, store, -⟩ := hcore.table
@@ -17221,12 +17221,12 @@ private theorem NeutralFailCore.builtins_validate {s₀ s : parse.Input} {g : Re
 
 /-- The rule walk of `validate_all` (`inductive.rs:1046-1050`) keeps the neutral failed core, the packed storage and
 the context track at the state it returns on both exits. -/
-private theorem validate_rules_neutral {s₀ : parse.Input} {g : RepGhost} {rows : List Model.Row} {n0 : U32}
+private theorem validate_rules_neutral {rules : limits.Rules} {s₀ : parse.Input} {g : RepGhost} {rows : List Model.Row} {n0 : U32}
     {iter1 : std.collections.hash.set.IntoIter U32 alloc.alloc.Global}
-    {n1 : U32} {decl : alloc.sync.Arc env.Decl} {i i1 i2 i3 : Usize} {rules : alloc.vec.Vec env.Rule} {b : Bool}
+    {n1 : U32} {decl : alloc.sync.Arc env.Decl} {i i1 i2 i3 : Usize} {rules1 : alloc.vec.Vec env.Rule} {b : Bool}
     {i4 i5 : U32} {v : alloc.vec.Vec U32} {i6 : U32} {b1 b2 : Bool} {o : Option (alloc.sync.Arc env.Identity)} :
     ∀ (iter : core.slice.iter.Iter env.Rule) (input : parse.Input) res,
-      inductive.validate_all_loop0_loop0 iter input n0 iter1 n1 decl i i1 i2 i3 rules b i4 i5 v i6 b1 b2 o =
+      inductive.validate_all_loop0_loop0 iter input rules n0 iter1 n1 decl i i1 i2 i3 rules1 b i4 i5 v i6 b1 b2 o =
         .ok res → NeutralFailCore s₀ input g rows → CacheTracked input →
         ArenasExtend input (res.elim id Prod.snd) ∧ (res.elim id Prod.snd).env = input.env ∧
           NeutralFailCore s₀ (res.elim id Prod.snd) g rows ∧ BlockPackedFrame input (res.elim id Prod.snd) ∧
@@ -17251,9 +17251,9 @@ private theorem validate_rules_neutral {s₀ : parse.Input} {g : RepGhost} {rows
 
 /-- The walk of `validate_all` (`inductive.rs:1039-1055`) over the used names keeps the neutral failed core and the
 packed storage at the state it returns. -/
-private theorem validate_all_loop_neutral {s₀ : parse.Input} {g : RepGhost} {rows : List Model.Row} :
+private theorem validate_all_loop_neutral {rules : limits.Rules} {s₀ : parse.Input} {g : RepGhost} {rows : List Model.Row} :
     ∀ (it : std.collections.hash.set.IntoIter U32 alloc.alloc.Global) (input : parse.Input) res,
-      inductive.validate_all_loop0 it input = .ok res → NeutralFailCore s₀ input g rows → CacheTracked input →
+      inductive.validate_all_loop0 it input rules = .ok res → NeutralFailCore s₀ input g rows → CacheTracked input →
       ArenasExtend input res.2 ∧ res.2.env = input.env ∧ NeutralFailCore s₀ res.2 g rows ∧
         BlockPackedFrame input res.2 := by
   partial_induct inductive.validate_all_loop0
@@ -17333,11 +17333,11 @@ private theorem validate_all_loop_neutral {s₀ : parse.Input} {g : RepGhost} {r
 /-- S7.2 `validate_all` (`inductive.rs:1038-1055`): walks the dependencies of the type and rule right-hand sides of
 each used row and validates the row against the reserved signatures, keeping the environment, the neutral failed core
 and the packed storage on both verdicts. -/
-theorem validate_all_neutral_frame {s₀ s s' : parse.Input} {g : RepGhost} {rows : List Model.Row}
+theorem validate_all_neutral_frame {rules : limits.Rules} {s₀ s s' : parse.Input} {g : RepGhost} {rows : List Model.Row}
     {used : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (hcore : NeutralFailCore s₀ s g rows) (htrack : CacheTracked s)
-    (hcall : inductive.validate_all s used = .ok (r, s')) :
+    (hcall : inductive.validate_all s rules used = .ok (r, s')) :
     ArenasExtend s s' ∧ s'.env = s.env ∧ NeutralFailCore s₀ s' g rows ∧ BlockPackedFrame s s' := by
   unfold inductive.validate_all at hcall
   obtain ⟨_, -, hcall⟩ := bind_eq_ok hcall
@@ -17729,7 +17729,7 @@ def checkBlockWithStoreReply (reply : env.Environment → DeclMapReply) (input :
                     let input5 ←
                       inductive.install_inductive_metadata input4 s21 recursive
                         reflexive nested result s22
-                    let (r7, input6) ← inductive.validate_all input5 used1
+                    let (r7, input6) ← inductive.validate_all input5 cfg.rules used1
                     let r8 ←
                       core.result.Result.map_err
                         inductive.check_block_with_store.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -17770,7 +17770,7 @@ def checkBlockWithStoreReply (reply : env.Environment → DeclMapReply) (input :
                         let input6 ←
                           inductive.install_inductive_metadata input5 s25
                             recursive reflexive nested result s26
-                        let (r9, input7) ← inductive.validate_all input6 used
+                        let (r9, input7) ← inductive.validate_all input6 cfg.rules used
                         let r10 ←
                           core.result.Result.map_err
                             inductive.check_block_with_store.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
@@ -17807,7 +17807,7 @@ def checkBlockReply (reply : env.Environment → DeclMapReply) (input : parse.In
     (header : inductive.BlockHeader) (recursors : inductive.BlockRecords) :
     Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) × parse.Input) := do
   let l ← limits.Limits.declaring
-  let (checks, input1) ← parse.Input.take_package_store input
+  let (checks, input1) ← parse.Input.take_package_store input l.config.rules
   let (result, input2, checks1) ←
     checkBlockWithStoreReply reply input1 l.config checks inds ctors header recursors
   let input3 ← parse.Input.return_package_verdicts input2 checks1
@@ -48731,7 +48731,7 @@ theorem check_block_with_store_reply_accepted {cfg : limits.Config} {reply : env
       (∀ n, used'.Mem n ↔ used.Mem n ∨ ∃ d ∈ generated.val, d.«name» = n) ∧
       inductive.install_inductive_metadata input4 (alloc.vec.Vec.deref inds) recursive reflexive nested result
         (alloc.vec.Vec.deref idx) = .ok input5 ∧
-      inductive.validate_all input5 used' = .ok (.Ok (), s') := by
+      inductive.validate_all input5 cfg.rules used' = .ok (.Ok (), s') := by
   unfold checkBlockWithStoreReply at hcall
   dsimp only at hcall
   obtain ⟨rClosed, closed, hcall⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hcall
@@ -95273,7 +95273,7 @@ private theorem reserved_resolve_denotes {s : parse.Input} {rows : U32 → Optio
   have atName := namesOK.2.2.2.2.2.1 (toStr text) h lookup
   exact reserved_display_denotes namesOK text plain bytes short ascii atName
 
-private theorem validate_tail_check {t t' : term.Terms} {ev : env.Environment}
+private theorem validate_tail_check {rules : limits.Rules} {t t' : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {d : env.Decl} {text : Str} {arity : Usize}
     (h : (do
       let (t1, u) ←
@@ -95282,10 +95282,10 @@ private theorem validate_tail_check {t t' : term.Terms} {ev : env.Environment}
           let (u1, t2) ← term.Terms.level t (.Param i2)
           Result.ok (t2, u1)
         else Result.ok (t, 0#u32)
+      let c ← limits.Config.fixed_nat rules
       let (t2, _) ← core.mem.take term.Terms.Insts.CoreDefaultDefault t1
       let s2 ← nbe.Store.Insts.CoreDefaultDefault.default
       let v ← alloc.vec.CloneVec.clone core.clone.CloneU32 d.params
-      let c ← limits.Config.DEFAULT
       let ck ← check.Checker.new c t2 ev ctx s2 v
       let (r, ck1) ← builtins.check_signature ck text u d.ty
       let (t3, _) ← check.Checker.into_parts ck1
@@ -95313,13 +95313,13 @@ private theorem validate_tail_check {t t' : term.Terms} {ev : env.Environment}
     · simp only [h1, ↓reduceIte] at hinit ⊢
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hinit)
       exact ⟨rfl, rfl⟩
+  obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨⟨t2, _⟩, htake, h⟩ := bind_eq_ok h
   unfold core.mem.take at htake
   obtain ⟨_, _, htake⟩ := bind_eq_ok htake
   obtain ⟨rfl, -⟩ := Prod.mk.inj (Result.ok_injective htake)
   obtain ⟨s2, _, h⟩ := bind_eq_ok h
   obtain ⟨v, _, h⟩ := bind_eq_ok h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨ck, hck, h⟩ := bind_eq_ok h
   obtain ⟨⟨r, ck1⟩, hsig, h⟩ := bind_eq_ok h
   obtain ⟨⟨t3, _⟩, -, h⟩ := bind_eq_ok h
@@ -95345,14 +95345,14 @@ private theorem validate_tail_check {t t' : term.Terms} {ev : env.Environment}
       obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective hsig)
       exact ⟨t1, ck, ck2, root, u, init, hckFields.1, hckFields.2.1, hckFields.2.2.1, hckFields.2.2.2, hexp, hsame⟩
 
-private theorem reserved_block_not_quot {t t' : term.Terms} {ev : env.Environment}
+private theorem reserved_block_not_quot {rules : limits.Rules} {t t' : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {d : env.Decl} {text : Str}
     (read : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index ArenaRecord.record
       ev.names (UScalar.cast .Usize d.name) = Result.ok text)
     (q : builtins.quotient_name text = .ok true)
     (notQuot : ∀ qk, d.kind ≠ .Quot qk)
     (shaped : builtins.reserved_shape text = .ok none)
-    (run : builtins.validate t ev ctx d = .ok (.Ok (), t')) : False := by
+    (run : builtins.validate rules t ev ctx d = .ok (.Ok (), t')) : False := by
   have index : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
       alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord ev.names (UScalar.cast .Usize d.name) = .ok text := read
   unfold builtins.validate at run
@@ -95370,14 +95370,14 @@ private theorem reserved_block_not_quot {t t' : term.Terms} {ev : env.Environmen
         obtain ⟨_, _, run⟩ := bind_eq_ok run
         cases (Prod.mk.inj (Result.ok_injective run)).1
 
-private theorem reserved_block_not_axiom {t t' : term.Terms} {ev : env.Environment}
+private theorem reserved_block_not_axiom {rules : limits.Rules} {t t' : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {d : env.Decl} {text : Str} {arity : Usize}
     (read : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index ArenaRecord.record
       ev.names (UScalar.cast .Usize d.name) = Result.ok text)
     (q : builtins.quotient_name text = .ok false)
     (notAx : d.kind ≠ .Axiom)
     (shaped : builtins.reserved_shape text = .ok (some (arity, .Axiom)))
-    (run : builtins.validate t ev ctx d = .ok (.Ok (), t')) : False := by
+    (run : builtins.validate rules t ev ctx d = .ok (.Ok (), t')) : False := by
   have flags := validate_shape_safe read shaped run
   have index : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
       alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord ev.names (UScalar.cast .Usize d.name) = .ok text := read
@@ -95395,13 +95395,13 @@ private theorem reserved_block_not_axiom {t t' : term.Terms} {ev : env.Environme
       cases Result.ok_injective hs1
       cases (Prod.mk.inj (Result.ok_injective run)).1
 
-private theorem reserved_inductive_pass {t t' : term.Terms} {ev : env.Environment}
+private theorem reserved_inductive_pass {rules : limits.Rules} {t t' : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {d : env.Decl} {text : Str} {arity np ni : Usize} {expCtors : builtins.Ctors}
     (read : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index ArenaRecord.record
       ev.names (UScalar.cast .Usize d.name) = Result.ok text)
     (q : builtins.quotient_name text = .ok false)
     (shaped : builtins.reserved_shape text = .ok (some (arity, .Inductive np ni expCtors)))
-    (run : builtins.validate t ev ctx d = .ok (.Ok (), t')) :
+    (run : builtins.validate rules t ev ctx d = .ok (.Ok (), t')) :
     d.unsafe_ = false ∧ d.«partial» = false ∧ d.params.val.length = arity.val ∧
     (∃ ctors rec refl nest all res idx,
       d.kind = .Inductive np ni ctors rec refl nest all res idx ∧
@@ -95456,13 +95456,13 @@ private theorem reserved_inductive_pass {t t' : term.Terms} {ev : env.Environmen
       exact ⟨flags.1, flags.2, hlen, ⟨ctors, rec, refl, nest, all, res, idx, hk, hall, hcm⟩,
         validate_tail_check run⟩
 
-private theorem reserved_ctor_pass {t t' : term.Terms} {ev : env.Environment}
+private theorem reserved_ctor_pass {rules : limits.Rules} {t t' : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {d : env.Decl} {text parent : Str} {arity np nf : Usize}
     (read : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index ArenaRecord.record
       ev.names (UScalar.cast .Usize d.name) = Result.ok text)
     (q : builtins.quotient_name text = .ok false)
     (shaped : builtins.reserved_shape text = .ok (some (arity, .Constructor parent np nf)))
-    (run : builtins.validate t ev ctx d = .ok (.Ok (), t')) :
+    (run : builtins.validate rules t ev ctx d = .ok (.Ok (), t')) :
     d.unsafe_ = false ∧ d.«partial» = false ∧ d.params.val.length = arity.val ∧
     (∃ induct, d.kind = .Constructor induct np nf ∧
       verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index ArenaRecord.record ev.names
@@ -96116,13 +96116,13 @@ private theorem denotes_level_one {s : parse.Input} {one : U32}
   .succ h1 (denotes_level_zero hz)
 
 
-private theorem reserved_ind_core {s : parse.Input} {d : env.Decl} {r : Model.Row} {t' : term.Terms}
+private theorem reserved_ind_core {rules : limits.Rules} {s : parse.Input} {d : env.Decl} {r : Model.Row} {t' : term.Terms}
     {text : Str} {arity np ni : Usize} {expCtors : builtins.Ctors}
     (pre : TermsPhysOK s.t) (den : DenotesRow s d r)
     (read : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index ArenaRecord.record
       s.env.names (UScalar.cast .Usize d.name) = Result.ok text)
     (shaped : builtins.reserved_shape text = .ok (some (arity, .Inductive np ni expCtors)))
-    (run : builtins.validate s.t s.env s.context d = .ok (.Ok (), t')) :
+    (run : builtins.validate rules s.t s.env s.context d = .ok (.Ok (), t')) :
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = arity.val ∧
     (∃ cs rec refl nest res idx ctors,
       r.kind = .former np.val ni.val cs rec refl nest ([r.name]) res idx ∧
@@ -96151,7 +96151,7 @@ private theorem reserved_ind_core {s : parse.Input} {d : env.Decl} {r : Model.Ro
       t₁, ck, out, root, u, hckExt, hparam, hckT, hckE, hckC, hckL, hexp, hsame⟩
   | _ => simp only [hrk, DenotesKind] at hkind
 
-private theorem reserved_ctor_core {s : parse.Input} {d : env.Decl} {r : Model.Row}
+private theorem reserved_ctor_core {rules : limits.Rules} {s : parse.Input} {d : env.Decl} {r : Model.Row}
     {t' : term.Terms} {text : Str} {parentStr : String} {parentNm : Model.Name} {arity np nf : Usize}
     (pre : TermsPhysOK s.t) (keys : NameKeysOK s.env) (den : DenotesRow s d r)
     (read : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index ArenaRecord.record
@@ -96159,7 +96159,7 @@ private theorem reserved_ctor_core {s : parse.Input} {d : env.Decl} {r : Model.R
     (shaped : builtins.reserved_shape text = .ok (some (arity, .Constructor (toStr parentStr) np nf)))
     (hplain : plainNameB parentNm = true) (hbytes : joinBytes parentNm = parentStr.toList.map Char.toNat)
     (hshort : parentStr.length ≤ 1000) (hascii : parentStr.toList.all (fun c => decide (c.toNat < 128)) = true)
-    (run : builtins.validate s.t s.env s.context d = .ok (.Ok (), t')) :
+    (run : builtins.validate rules s.t s.env s.context d = .ok (.Ok (), t')) :
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = arity.val ∧
     r.kind = .ctor parentNm np.val nf.val ∧
     ∃ t₁ ck out root u,
@@ -96196,13 +96196,13 @@ private theorem reserved_type_of_raw {s : parse.Input} {d : env.Decl} {r : Model
     r.type = canonical :=
   reserved_type_eq pre (builtins_expected_type_priv_ext hck hexp).1 den.type closed hsame hraw hreads
 
-private theorem reserved_ind_check_0 {s : parse.Input} {d : env.Decl} {r : Model.Row} {t' : term.Terms}
+private theorem reserved_ind_check_0 {rules : limits.Rules} {s : parse.Input} {d : env.Decl} {r : Model.Row} {t' : term.Terms}
     {nm : Model.Name} {text : String} {np ni : Usize} {expCtors : builtins.Ctors}
     (pre : TermsPhysOK s.t) (keys : NameKeysOK s.env) (den : DenotesRow s d r)
     (hnm : r.name = nm) (hplain : plainNameB nm = true) (hbytes : joinBytes nm = text.toList.map Char.toNat)
     (hshort : text.length ≤ 1000) (hascii : text.toList.all (fun c => decide (c.toNat < 128)) = true)
     (shaped : builtins.reserved_shape (toStr text) = .ok (some (0#usize, .Inductive np ni expCtors)))
-    (run : builtins.validate s.t s.env s.context d = .ok (.Ok (), t')) :
+    (run : builtins.validate rules s.t s.env s.context d = .ok (.Ok (), t')) :
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params = List.nil ∧
     (∃ cs rec refl nest res idx ctors,
       r.kind = .former np.val ni.val cs rec refl nest ([nm]) res idx ∧
@@ -96218,13 +96218,13 @@ private theorem reserved_ind_check_0 {s : parse.Input} {d : env.Decl} {r : Model
   refine ⟨hu, hp, List.length_eq_zero_iff.mp hlen, ?_, t₁, ck, out, root, u, hckExt, hckT, hckE, hckC, hexp, hsame⟩
   simpa only [hnm] using hk
 
-private theorem reserved_ind_check_1 {s : parse.Input} {d : env.Decl} {r : Model.Row} {t' : term.Terms}
+private theorem reserved_ind_check_1 {rules : limits.Rules} {s : parse.Input} {d : env.Decl} {r : Model.Row} {t' : term.Terms}
     {nm : Model.Name} {text : String} {np ni : Usize} {expCtors : builtins.Ctors}
     (pre : TermsPhysOK s.t) (keys : NameKeysOK s.env) (den : DenotesRow s d r)
     (hnm : r.name = nm) (hplain : plainNameB nm = true) (hbytes : joinBytes nm = text.toList.map Char.toNat)
     (hshort : text.length ≤ 1000) (hascii : text.toList.all (fun c => decide (c.toNat < 128)) = true)
     (shaped : builtins.reserved_shape (toStr text) = .ok (some (1#usize, .Inductive np ni expCtors)))
-    (run : builtins.validate s.t s.env s.context d = .ok (.Ok (), t')) :
+    (run : builtins.validate rules s.t s.env s.context d = .ok (.Ok (), t')) :
     r.unsafeFlag = false ∧ r.partialFlag = false ∧
     (∃ cs rec refl nest res idx ctors,
       r.kind = .former np.val ni.val cs rec refl nest ([nm]) res idx ∧
@@ -96258,11 +96258,11 @@ private theorem spelling_mem_nat : SpellingText (toStr "Nat") := ⟨11, by rw [s
 private theorem spelling_mem_nonempty : SpellingText (toStr "Nonempty") := ⟨14, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩
 private theorem spelling_mem_true : SpellingText (toStr "True") := ⟨19, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩
 
-private theorem reserved_ind_False {s : parse.Input} {d : env.Decl} {r : Model.Row} {t' : term.Terms}
+private theorem reserved_ind_False {rules : limits.Rules} {s : parse.Input} {d : env.Decl} {r : Model.Row} {t' : term.Terms}
     {rows₀ : List Model.Row}
     (pre : TermsPhysOK s.t) (keys : NameKeysOK s.env) (den : DenotesRow s d r)
     (closed : TermClosed s.t d.ty) (hnm : r.name = `False)
-    (run : builtins.validate s.t s.env s.context d = .ok (.Ok (), t')) :
+    (run : builtins.validate rules s.t s.env s.context d = .ok (.Ok (), t')) :
     ReservedRowCore rows₀ r := by
   obtain ⟨hu, hp, hps, ⟨cs, rec, refl, nest, res, idx, ctors, hk, hcs, hcm⟩,
     _, ck, out, root, u, hck, -, -, -, hexp, hsame⟩ :=
@@ -96274,11 +96274,11 @@ private theorem reserved_ind_False {s : parse.Input} {d : env.Decl} {r : Model.R
   simp only [↓reduceIte]
   exact ⟨hu, hp, by rw [hps]; rfl, ⟨rec, refl, nest, res, idx, hcsEq ▸ hk⟩, by rw [hps, hty]; rfl⟩
 
-private theorem reserved_ind_True {s : parse.Input} {d : env.Decl} {r : Model.Row} {t' : term.Terms}
+private theorem reserved_ind_True {rules : limits.Rules} {s : parse.Input} {d : env.Decl} {r : Model.Row} {t' : term.Terms}
     {rows₀ : List Model.Row}
     (pre : TermsPhysOK s.t) (keys : NameKeysOK s.env) (den : DenotesRow s d r)
     (closed : TermClosed s.t d.ty) (hnm : r.name = `True)
-    (run : builtins.validate s.t s.env s.context d = .ok (.Ok (), t')) :
+    (run : builtins.validate rules s.t s.env s.context d = .ok (.Ok (), t')) :
     ReservedRowCore rows₀ r := by
   obtain ⟨hu, hp, hps, ⟨cs, rec, refl, nest, res, idx, ctors, hk, hcs, hcm⟩,
     _, ck, out, root, u, hck, -, -, -, hexp, hsame⟩ :=
@@ -96294,11 +96294,11 @@ private theorem reserved_ind_True {s : parse.Input} {d : env.Decl} {r : Model.Ro
   simp only [↓reduceIte]
   exact ⟨hu, hp, by rw [hps]; rfl, ⟨rec, refl, nest, res, idx, hcsEq ▸ hk⟩, by rw [hps, hty]; rfl⟩
 
-private theorem reserved_ind_Eq {s : parse.Input} {d : env.Decl} {r : Model.Row} {t' : term.Terms}
+private theorem reserved_ind_Eq {rules : limits.Rules} {s : parse.Input} {d : env.Decl} {r : Model.Row} {t' : term.Terms}
     {rows₀ : List Model.Row}
     (pre : TermsPhysOK s.t) (keys : NameKeysOK s.env) (den : DenotesRow s d r)
     (closed : TermClosed s.t d.ty) (hnm : r.name = `Eq)
-    (run : builtins.validate s.t s.env s.context d = .ok (.Ok (), t')) :
+    (run : builtins.validate rules s.t s.env s.context d = .ok (.Ok (), t')) :
     ReservedRowCore rows₀ r := by
   obtain ⟨hu, hp, ⟨cs, rec, refl, nest, res, idx, ctors, hk, hcs, hcm⟩,
     _, ck, out, root, u, pn, hps, hdl, hck, -, -, -, hexp, hsame⟩ :=
@@ -96318,11 +96318,11 @@ private theorem reserved_ind_Eq {s : parse.Input} {d : env.Decl} {r : Model.Row}
   simp only [↓reduceIte]
   exact ⟨hu, hp, by rw [hps]; rfl, ⟨rec, refl, nest, res, idx, hcsEq ▸ hk⟩, by rw [hps, hty]; rfl⟩
 
-private theorem reserved_ind_Nat {s : parse.Input} {d : env.Decl} {r : Model.Row} {t' : term.Terms}
+private theorem reserved_ind_Nat {rules : limits.Rules} {s : parse.Input} {d : env.Decl} {r : Model.Row} {t' : term.Terms}
     {rows₀ : List Model.Row}
     (pre : TermsPhysOK s.t) (keys : NameKeysOK s.env) (den : DenotesRow s d r)
     (closed : TermClosed s.t d.ty) (hnm : r.name = `Nat)
-    (run : builtins.validate s.t s.env s.context d = .ok (.Ok (), t')) :
+    (run : builtins.validate rules s.t s.env s.context d = .ok (.Ok (), t')) :
     ReservedRowCore rows₀ r := by
   obtain ⟨hu, hp, hps, ⟨cs, rec, refl, nest, res, idx, ctors, hk, hcs, hcm⟩,
     _, ck, out, root, u, hck, -, -, -, hexp, hsame⟩ :=
@@ -96339,11 +96339,11 @@ private theorem reserved_ind_Nat {s : parse.Input} {d : env.Decl} {r : Model.Row
   simp only [↓reduceIte]
   exact ⟨hu, hp, by rw [hps]; rfl, ⟨rec, refl, nest, res, idx, hcsEq ▸ hk⟩, by rw [hps, hty]; rfl⟩
 
-private theorem reserved_ind_Bool {s : parse.Input} {d : env.Decl} {r : Model.Row} {t' : term.Terms}
+private theorem reserved_ind_Bool {rules : limits.Rules} {s : parse.Input} {d : env.Decl} {r : Model.Row} {t' : term.Terms}
     {rows₀ : List Model.Row}
     (pre : TermsPhysOK s.t) (keys : NameKeysOK s.env) (den : DenotesRow s d r)
     (closed : TermClosed s.t d.ty) (hnm : r.name = `Bool)
-    (run : builtins.validate s.t s.env s.context d = .ok (.Ok (), t')) :
+    (run : builtins.validate rules s.t s.env s.context d = .ok (.Ok (), t')) :
     ReservedRowCore rows₀ r := by
   obtain ⟨hu, hp, hps, ⟨cs, rec, refl, nest, res, idx, ctors, hk, hcs, hcm⟩,
     _, ck, out, root, u, hck, -, -, -, hexp, hsame⟩ :=
@@ -96360,11 +96360,11 @@ private theorem reserved_ind_Bool {s : parse.Input} {d : env.Decl} {r : Model.Ro
   simp only [↓reduceIte]
   exact ⟨hu, hp, by rw [hps]; rfl, ⟨rec, refl, nest, res, idx, hcsEq ▸ hk⟩, by rw [hps, hty]; rfl⟩
 
-private theorem reserved_ind_Nonempty {s : parse.Input} {d : env.Decl} {r : Model.Row} {t' : term.Terms}
+private theorem reserved_ind_Nonempty {rules : limits.Rules} {s : parse.Input} {d : env.Decl} {r : Model.Row} {t' : term.Terms}
     {rows₀ : List Model.Row}
     (pre : TermsPhysOK s.t) (keys : NameKeysOK s.env) (den : DenotesRow s d r)
     (closed : TermClosed s.t d.ty) (hnm : r.name = `Nonempty)
-    (run : builtins.validate s.t s.env s.context d = .ok (.Ok (), t')) :
+    (run : builtins.validate rules s.t s.env s.context d = .ok (.Ok (), t')) :
     ReservedRowCore rows₀ r := by
   obtain ⟨hu, hp, ⟨cs, rec, refl, nest, res, idx, ctors, hk, hcs, hcm⟩,
     _, ck, out, root, u, pn, hps, hdl, hck, -, -, -, hexp, hsame⟩ :=
@@ -96384,11 +96384,11 @@ private theorem reserved_ind_Nonempty {s : parse.Input} {d : env.Decl} {r : Mode
   simp only [↓reduceIte]
   exact ⟨hu, hp, by rw [hps]; rfl, ⟨rec, refl, nest, res, idx, hcsEq ▸ hk⟩, by rw [hps, hty]; rfl⟩
 
-private theorem reserved_ind_Iff {s : parse.Input} {d : env.Decl} {r : Model.Row} {t' : term.Terms}
+private theorem reserved_ind_Iff {rules : limits.Rules} {s : parse.Input} {d : env.Decl} {r : Model.Row} {t' : term.Terms}
     {rows₀ : List Model.Row}
     (pre : TermsPhysOK s.t) (keys : NameKeysOK s.env) (den : DenotesRow s d r)
     (closed : TermClosed s.t d.ty) (hnm : r.name = `Iff)
-    (run : builtins.validate s.t s.env s.context d = .ok (.Ok (), t')) :
+    (run : builtins.validate rules s.t s.env s.context d = .ok (.Ok (), t')) :
     ReservedRowCore rows₀ r := by
   obtain ⟨hu, hp, hps, ⟨cs, rec, refl, nest, res, idx, ctors, hk, hcs, hcm⟩,
     _, ck, out, root, u, hck, -, -, -, hexp, hsame⟩ :=
@@ -96406,13 +96406,13 @@ private theorem reserved_ind_Iff {s : parse.Input} {d : env.Decl} {r : Model.Row
   simp only [↓reduceIte]
   exact ⟨hu, hp, by rw [hps]; rfl, ⟨rec, refl, nest, res, idx, hcsEq ▸ hk⟩, by rw [hps, hty]; rfl⟩
 
-private theorem reserved_ind_seven {s : parse.Input} {d : env.Decl} {r : Model.Row} {t' : term.Terms}
+private theorem reserved_ind_seven {rules : limits.Rules} {s : parse.Input} {d : env.Decl} {r : Model.Row} {t' : term.Terms}
     {rows₀ : List Model.Row}
     (pre : TermsPhysOK s.t) (keys : NameKeysOK s.env) (den : DenotesRow s d r)
     (closed : TermClosed s.t d.ty)
     (hnm : r.name = `False ∨ r.name = `True ∨ r.name = `Eq ∨ r.name = `Nat ∨ r.name = `Bool ∨
       r.name = `Nonempty ∨ r.name = `Iff)
-    (run : builtins.validate s.t s.env s.context d = .ok (.Ok (), t')) :
+    (run : builtins.validate rules s.t s.env s.context d = .ok (.Ok (), t')) :
     ReservedRowCore rows₀ r := by
   rcases hnm with hnm | hnm | hnm | hnm | hnm | hnm | hnm
   · exact reserved_ind_False pre keys den closed hnm run
@@ -96423,12 +96423,12 @@ private theorem reserved_ind_seven {s : parse.Input} {d : env.Decl} {r : Model.R
   · exact reserved_ind_Nonempty pre keys den closed hnm run
   · exact reserved_ind_Iff pre keys den closed hnm run
 
-private theorem reserved_ctor_True_intro {s : parse.Input} {rows : U32 → Option env.Decl} {d : env.Decl} {r : Model.Row}
+private theorem reserved_ctor_True_intro {rules : limits.Rules} {s : parse.Input} {rows : U32 → Option env.Decl} {d : env.Decl} {r : Model.Row}
     {t' : term.Terms} {rows₀ : List Model.Row}
     (pre : TermsPhysOK s.t) (keys : NameKeysOK s.env) (ctx : CachedContextOK s) (hrows : EnvRows s.env rows)
     (nmt : NameMapTotal s.env) (srt : SpellingRouteTotal s) (den : DenotesRow s d r)
     (closed : TermClosed s.t d.ty) (hnm : r.name = `True.intro)
-    (run : builtins.validate s.t s.env s.context d = .ok (.Ok (), t')) :
+    (run : builtins.validate rules s.t s.env s.context d = .ok (.Ok (), t')) :
     Model.ReservedOK rows₀ r := by
   have read := reserved_read_name keys.tables (hnm ▸ den.name) "True.intro" (by decide) (by decide) (by decide) (by decide)
   obtain ⟨hu, hp, hlen, hk, _, ck, out, root, u, hck, -, -, hckE, hckC, -, hexp, hsame⟩ :=
@@ -96443,12 +96443,12 @@ private theorem reserved_ctor_True_intro {s : parse.Input} {rows : U32 → Optio
   simp only [↓reduceIte]
   exact ⟨hu, hp, by rw [hps]; rfl, hk, by rw [hps, hty]; rfl⟩
 
-private theorem reserved_ctor_Eq_refl {s : parse.Input} {rows : U32 → Option env.Decl} {d : env.Decl} {r : Model.Row}
+private theorem reserved_ctor_Eq_refl {rules : limits.Rules} {s : parse.Input} {rows : U32 → Option env.Decl} {d : env.Decl} {r : Model.Row}
     {t' : term.Terms} {rows₀ : List Model.Row}
     (pre : TermsPhysOK s.t) (keys : NameKeysOK s.env) (ctx : CachedContextOK s) (hrows : EnvRows s.env rows)
     (nmt : NameMapTotal s.env) (srt : SpellingRouteTotal s) (den : DenotesRow s d r)
     (closed : TermClosed s.t d.ty) (hnm : r.name = `Eq.refl)
-    (run : builtins.validate s.t s.env s.context d = .ok (.Ok (), t')) :
+    (run : builtins.validate rules s.t s.env s.context d = .ok (.Ok (), t')) :
     Model.ReservedOK rows₀ r := by
   have read := reserved_read_name keys.tables (hnm ▸ den.name) "Eq.refl" (by decide) (by decide) (by decide) (by decide)
   obtain ⟨hu, hp, -, hk, _, ck, out, root, u, hck, hpar, -, hckE, hckC, -, hexp, hsame⟩ :=
@@ -96469,12 +96469,12 @@ private theorem reserved_ctor_Eq_refl {s : parse.Input} {rows : U32 → Option e
   simp only [↓reduceIte]
   exact ⟨hu, hp, by rw [hps]; rfl, hk, by rw [hps, hty]; rfl⟩
 
-private theorem reserved_ctor_Nat_zero {s : parse.Input} {rows : U32 → Option env.Decl} {d : env.Decl} {r : Model.Row}
+private theorem reserved_ctor_Nat_zero {rules : limits.Rules} {s : parse.Input} {rows : U32 → Option env.Decl} {d : env.Decl} {r : Model.Row}
     {t' : term.Terms} {rows₀ : List Model.Row}
     (pre : TermsPhysOK s.t) (keys : NameKeysOK s.env) (ctx : CachedContextOK s) (hrows : EnvRows s.env rows)
     (nmt : NameMapTotal s.env) (srt : SpellingRouteTotal s) (den : DenotesRow s d r)
     (closed : TermClosed s.t d.ty) (hnm : r.name = `Nat.zero)
-    (run : builtins.validate s.t s.env s.context d = .ok (.Ok (), t')) :
+    (run : builtins.validate rules s.t s.env s.context d = .ok (.Ok (), t')) :
     Model.ReservedOK rows₀ r := by
   have read := reserved_read_name keys.tables (hnm ▸ den.name) "Nat.zero" (by decide) (by decide) (by decide) (by decide)
   obtain ⟨hu, hp, hlen, hk, _, ck, out, root, u, hck, -, -, hckE, hckC, -, hexp, hsame⟩ :=
@@ -96489,12 +96489,12 @@ private theorem reserved_ctor_Nat_zero {s : parse.Input} {rows : U32 → Option 
   simp only [↓reduceIte]
   exact ⟨hu, hp, by rw [hps]; rfl, hk, by rw [hps, hty]; rfl⟩
 
-private theorem reserved_ctor_Nat_succ {s : parse.Input} {rows : U32 → Option env.Decl} {d : env.Decl} {r : Model.Row}
+private theorem reserved_ctor_Nat_succ {rules : limits.Rules} {s : parse.Input} {rows : U32 → Option env.Decl} {d : env.Decl} {r : Model.Row}
     {t' : term.Terms} {rows₀ : List Model.Row}
     (pre : TermsPhysOK s.t) (keys : NameKeysOK s.env) (ctx : CachedContextOK s) (hrows : EnvRows s.env rows)
     (nmt : NameMapTotal s.env) (srt : SpellingRouteTotal s) (den : DenotesRow s d r)
     (closed : TermClosed s.t d.ty) (hnm : r.name = `Nat.succ)
-    (run : builtins.validate s.t s.env s.context d = .ok (.Ok (), t')) :
+    (run : builtins.validate rules s.t s.env s.context d = .ok (.Ok (), t')) :
     Model.ReservedOK rows₀ r := by
   have read := reserved_read_name keys.tables (hnm ▸ den.name) "Nat.succ" (by decide) (by decide) (by decide) (by decide)
   obtain ⟨hu, hp, hlen, hk, _, ck, out, root, u, hck, -, -, hckE, hckC, -, hexp, hsame⟩ :=
@@ -96510,12 +96510,12 @@ private theorem reserved_ctor_Nat_succ {s : parse.Input} {rows : U32 → Option 
   simp only [↓reduceIte]
   exact ⟨hu, hp, by rw [hps]; rfl, hk, by rw [hps, hty]; rfl⟩
 
-private theorem reserved_ctor_Bool_false {s : parse.Input} {rows : U32 → Option env.Decl} {d : env.Decl} {r : Model.Row}
+private theorem reserved_ctor_Bool_false {rules : limits.Rules} {s : parse.Input} {rows : U32 → Option env.Decl} {d : env.Decl} {r : Model.Row}
     {t' : term.Terms} {rows₀ : List Model.Row}
     (pre : TermsPhysOK s.t) (keys : NameKeysOK s.env) (ctx : CachedContextOK s) (hrows : EnvRows s.env rows)
     (nmt : NameMapTotal s.env) (srt : SpellingRouteTotal s) (den : DenotesRow s d r)
     (closed : TermClosed s.t d.ty) (hnm : r.name = `Bool.false)
-    (run : builtins.validate s.t s.env s.context d = .ok (.Ok (), t')) :
+    (run : builtins.validate rules s.t s.env s.context d = .ok (.Ok (), t')) :
     Model.ReservedOK rows₀ r := by
   have read := reserved_read_name keys.tables (hnm ▸ den.name) "Bool.false" (by decide) (by decide) (by decide) (by decide)
   obtain ⟨hu, hp, hlen, hk, _, ck, out, root, u, hck, -, -, hckE, hckC, -, hexp, hsame⟩ :=
@@ -96530,12 +96530,12 @@ private theorem reserved_ctor_Bool_false {s : parse.Input} {rows : U32 → Optio
   simp only [↓reduceIte]
   exact ⟨hu, hp, by rw [hps]; rfl, hk, by rw [hps, hty]; rfl⟩
 
-private theorem reserved_ctor_Bool_true {s : parse.Input} {rows : U32 → Option env.Decl} {d : env.Decl} {r : Model.Row}
+private theorem reserved_ctor_Bool_true {rules : limits.Rules} {s : parse.Input} {rows : U32 → Option env.Decl} {d : env.Decl} {r : Model.Row}
     {t' : term.Terms} {rows₀ : List Model.Row}
     (pre : TermsPhysOK s.t) (keys : NameKeysOK s.env) (ctx : CachedContextOK s) (hrows : EnvRows s.env rows)
     (nmt : NameMapTotal s.env) (srt : SpellingRouteTotal s) (den : DenotesRow s d r)
     (closed : TermClosed s.t d.ty) (hnm : r.name = `Bool.true)
-    (run : builtins.validate s.t s.env s.context d = .ok (.Ok (), t')) :
+    (run : builtins.validate rules s.t s.env s.context d = .ok (.Ok (), t')) :
     Model.ReservedOK rows₀ r := by
   have read := reserved_read_name keys.tables (hnm ▸ den.name) "Bool.true" (by decide) (by decide) (by decide) (by decide)
   obtain ⟨hu, hp, hlen, hk, _, ck, out, root, u, hck, -, -, hckE, hckC, -, hexp, hsame⟩ :=
@@ -96550,12 +96550,12 @@ private theorem reserved_ctor_Bool_true {s : parse.Input} {rows : U32 → Option
   simp only [↓reduceIte]
   exact ⟨hu, hp, by rw [hps]; rfl, hk, by rw [hps, hty]; rfl⟩
 
-private theorem reserved_ctor_Nonempty_intro {s : parse.Input} {rows : U32 → Option env.Decl} {d : env.Decl} {r : Model.Row}
+private theorem reserved_ctor_Nonempty_intro {rules : limits.Rules} {s : parse.Input} {rows : U32 → Option env.Decl} {d : env.Decl} {r : Model.Row}
     {t' : term.Terms} {rows₀ : List Model.Row}
     (pre : TermsPhysOK s.t) (keys : NameKeysOK s.env) (ctx : CachedContextOK s) (hrows : EnvRows s.env rows)
     (nmt : NameMapTotal s.env) (srt : SpellingRouteTotal s) (den : DenotesRow s d r)
     (closed : TermClosed s.t d.ty) (hnm : r.name = `Nonempty.intro)
-    (run : builtins.validate s.t s.env s.context d = .ok (.Ok (), t')) :
+    (run : builtins.validate rules s.t s.env s.context d = .ok (.Ok (), t')) :
     Model.ReservedOK rows₀ r := by
   have read := reserved_read_name keys.tables (hnm ▸ den.name) "Nonempty.intro" (by decide) (by decide) (by decide) (by decide)
   obtain ⟨hu, hp, -, hk, _, ck, out, root, u, hck, hpar, -, hckE, hckC, -, hexp, hsame⟩ :=
@@ -96575,12 +96575,12 @@ private theorem reserved_ctor_Nonempty_intro {s : parse.Input} {rows : U32 → O
   simp only [↓reduceIte]
   exact ⟨hu, hp, by rw [hps]; rfl, hk, by rw [hps, hty]; rfl⟩
 
-private theorem reserved_ctor_Iff_intro {s : parse.Input} {rows : U32 → Option env.Decl} {d : env.Decl} {r : Model.Row}
+private theorem reserved_ctor_Iff_intro {rules : limits.Rules} {s : parse.Input} {rows : U32 → Option env.Decl} {d : env.Decl} {r : Model.Row}
     {t' : term.Terms} {rows₀ : List Model.Row}
     (pre : TermsPhysOK s.t) (keys : NameKeysOK s.env) (ctx : CachedContextOK s) (hrows : EnvRows s.env rows)
     (nmt : NameMapTotal s.env) (srt : SpellingRouteTotal s) (den : DenotesRow s d r)
     (closed : TermClosed s.t d.ty) (hnm : r.name = `Iff.intro)
-    (run : builtins.validate s.t s.env s.context d = .ok (.Ok (), t')) :
+    (run : builtins.validate rules s.t s.env s.context d = .ok (.Ok (), t')) :
     Model.ReservedOK rows₀ r := by
   have read := reserved_read_name keys.tables (hnm ▸ den.name) "Iff.intro" (by decide) (by decide) (by decide) (by decide)
   obtain ⟨hu, hp, hlen, hk, _, ck, out, root, u, hck, -, -, hckE, hckC, -, hexp, hsame⟩ :=
@@ -96601,14 +96601,14 @@ private theorem reserved_ctor_Iff_intro {s : parse.Input} {rows : U32 → Option
   simp only [↓reduceIte]
   exact ⟨hu, hp, by rw [hps]; rfl, hk, by rw [hps, hty]; rfl⟩
 
-private theorem reserved_ctor_eight {s : parse.Input} {rows : U32 → Option env.Decl} {d : env.Decl} {r : Model.Row}
+private theorem reserved_ctor_eight {rules : limits.Rules} {s : parse.Input} {rows : U32 → Option env.Decl} {d : env.Decl} {r : Model.Row}
     {t' : term.Terms} {rows₀ : List Model.Row}
     (pre : TermsPhysOK s.t) (keys : NameKeysOK s.env) (ctx : CachedContextOK s) (hrows : EnvRows s.env rows)
     (nmt : NameMapTotal s.env) (srt : SpellingRouteTotal s) (den : DenotesRow s d r)
     (closed : TermClosed s.t d.ty)
     (hnm : r.name = `True.intro ∨ r.name = `Eq.refl ∨ r.name = `Nat.zero ∨ r.name = `Nat.succ ∨
       r.name = `Bool.false ∨ r.name = `Bool.true ∨ r.name = `Nonempty.intro ∨ r.name = `Iff.intro)
-    (run : builtins.validate s.t s.env s.context d = .ok (.Ok (), t')) :
+    (run : builtins.validate rules s.t s.env s.context d = .ok (.Ok (), t')) :
     Model.ReservedOK rows₀ r := by
   rcases hnm with hnm | hnm | hnm | hnm | hnm | hnm | hnm | hnm
   · exact reserved_ctor_True_intro pre keys ctx hrows nmt srt den closed hnm run
@@ -96620,12 +96620,12 @@ private theorem reserved_ctor_eight {s : parse.Input} {rows : U32 → Option env
   · exact reserved_ctor_Nonempty_intro pre keys ctx hrows nmt srt den closed hnm run
   · exact reserved_ctor_Iff_intro pre keys ctx hrows nmt srt den closed hnm run
 
-private theorem block_row_reserved_core {s : parse.Input} {rows : U32 → Option env.Decl} {d : env.Decl}
+private theorem block_row_reserved_core {rules : limits.Rules} {s : parse.Input} {rows : U32 → Option env.Decl} {d : env.Decl}
     {r : Model.Row} {t' : term.Terms} {rows₀ : List Model.Row}
     (pre : TermsPhysOK s.t) (keys : NameKeysOK s.env) (ctx : CachedContextOK s) (hrows : EnvRows s.env rows)
     (nmt : NameMapTotal s.env) (srt : SpellingRouteTotal s) (den : DenotesRow s d r)
     (closed : TermClosed s.t d.ty) (hnotQ : ∀ q, d.kind ≠ .Quot q) (hnotA : d.kind ≠ .Axiom)
-    (run : builtins.validate s.t s.env s.context d = .ok (.Ok (), t')) :
+    (run : builtins.validate rules s.t s.env s.context d = .ok (.Ok (), t')) :
     ReservedRowCore rows₀ r := by
   have noQuot {nm : Model.Name} (hnm : r.name = nm) (text : String)
       (hp : plainNameB nm = true) (hb : joinBytes nm = text.toList.map Char.toNat)
@@ -96901,10 +96901,10 @@ private theorem valAllInv_check_dependencies {rows : U32 → Option env.Decl} {a
   exact ⟨hgrow, he, ctx, views, gen, fp, hpack,
     ⟨RepStoreCore.of_stores inv.store ht he tail, hentry, lit', spk', nat', hcached, he ▸ inv.total, hroute, plain', by rw [ctx, he]; exact inv.ctxNames⟩⟩
 
-private theorem valAllInv_builtins_validate {rows : U32 → Option env.Decl} {a : parse.Input}
+private theorem valAllInv_builtins_validate {rules : limits.Rules} {rows : U32 → Option env.Decl} {a : parse.Input}
     {n : U32} {d : env.Decl} {t' : term.Terms}
     (inv : ValAllInv rows a) (hrow : rows n = some d)
-    (hcall : builtins.validate a.t a.env a.context d = .ok (.Ok (), t')) :
+    (hcall : builtins.validate rules a.t a.env a.context d = .ok (.Ok (), t')) :
     let b : parse.Input := { a with t := t' }
     ArenasExtend a b ∧ BlockPackedFrame a b ∧ ValAllInv rows b := by
   intro b
@@ -96949,12 +96949,12 @@ private theorem valAllInv_builtins_validate {rows : U32 → Option env.Decl} {a 
     fun e x hm hc => inv.nat e x (hmarked e hm) (hcells e _ hm hc)
   exact ⟨arenas, packFrame, ⟨store', hentry, hlit, hspk, hnat, inv.cached, inv.total, inv.route, inv.plain, inv.ctxNames⟩⟩
 
-private theorem validate_rules_accepted {rows : U32 → Option env.Decl} {n0 : U32}
+private theorem validate_rules_accepted {rules : limits.Rules} {rows : U32 → Option env.Decl} {n0 : U32}
     {iter1 : std.collections.hash.set.IntoIter U32 alloc.alloc.Global}
-    {n1 : U32} {decl : alloc.sync.Arc env.Decl} {i i1 i2 i3 : Usize} {rules : alloc.vec.Vec env.Rule} {b : Bool}
+    {n1 : U32} {decl : alloc.sync.Arc env.Decl} {i i1 i2 i3 : Usize} {rules1 : alloc.vec.Vec env.Rule} {b : Bool}
     {i4 i5 : U32} {v : alloc.vec.Vec U32} {i6 : U32} {b1 b2 : Bool} {o : Option (alloc.sync.Arc env.Identity)} :
     ∀ (iter : core.slice.iter.Iter env.Rule) (input : parse.Input) res,
-      inductive.validate_all_loop0_loop0 iter input n0 iter1 n1 decl i i1 i2 i3 rules b i4 i5 v i6 b1 b2 o =
+      inductive.validate_all_loop0_loop0 iter input rules n0 iter1 n1 decl i i1 i2 i3 rules1 b i4 i5 v i6 b1 b2 o =
         .ok res → ∀ inp', res = .inl inp' → ValAllInv rows input →
       ArenasExtend input inp' ∧ inp'.env = input.env ∧ inp'.context = input.context ∧
       inp'.views = input.views ∧ inp'.generations = input.generations ∧ inp'.fingerprints = input.fingerprints ∧
@@ -96978,12 +96978,12 @@ private theorem validate_rules_accepted {rows : U32 → Option env.Decl} {n0 : U
       obtain ⟨g2, e2, c2, v2, gn2, fp2, p2, inv2⟩ := ih _ _ _ h inp' hres inv1
       exact ⟨g1.trans g2, e2.trans e1, c2.trans c1, v2.trans v1, gn2.trans gn1, fp2.trans fp1, p1.trans p2, inv2⟩
 
-private theorem validate_rules_err {n0 : U32}
+private theorem validate_rules_err {rules : limits.Rules} {n0 : U32}
     {iter1 : std.collections.hash.set.IntoIter U32 alloc.alloc.Global}
-    {n1 : U32} {decl : alloc.sync.Arc env.Decl} {i i1 i2 i3 : Usize} {rules : alloc.vec.Vec env.Rule} {b : Bool}
+    {n1 : U32} {decl : alloc.sync.Arc env.Decl} {i i1 i2 i3 : Usize} {rules1 : alloc.vec.Vec env.Rule} {b : Bool}
     {i4 i5 : U32} {v : alloc.vec.Vec U32} {i6 : U32} {b1 b2 : Bool} {o : Option (alloc.sync.Arc env.Identity)} :
     ∀ (iter : core.slice.iter.Iter env.Rule) (inp : parse.Input) res,
-      inductive.validate_all_loop0_loop0 iter inp n0 iter1 n1 decl i i1 i2 i3 rules b i4 i5 v i6 b1 b2 o = .ok res →
+      inductive.validate_all_loop0_loop0 iter inp rules n0 iter1 n1 decl i i1 i2 i3 rules1 b i4 i5 v i6 b1 b2 o = .ok res →
       ∀ p, res = .inr p → p.1 ≠ .Ok () := by
   partial_induct inductive.validate_all_loop0_loop0
   intro l2 ih2 it2 inp2 r2 hr2 p2 hp2
@@ -96996,9 +96996,9 @@ private theorem validate_rules_err {n0 : U32}
     | Ok _ => exact ih2 _ _ _ hr2 p2 hp2
     | Err _ => cases Result.ok_injective hr2; cases hp2; nofun
 
-private theorem validate_all_loop_accepted {rows : U32 → Option env.Decl} :
+private theorem validate_all_loop_accepted {rules : limits.Rules} {rows : U32 → Option env.Decl} :
     ∀ (it : std.collections.hash.set.IntoIter U32 alloc.alloc.Global) (input : parse.Input) res,
-      inductive.validate_all_loop0 it input = .ok res → res.1 = .Ok () → ValAllInv rows input →
+      inductive.validate_all_loop0 it input rules = .ok res → res.1 = .Ok () → ValAllInv rows input →
       ArenasExtend input res.2 ∧ res.2.env = input.env ∧ res.2.context = input.context ∧
       res.2.views = input.views ∧ res.2.generations = input.generations ∧ res.2.fingerprints = input.fingerprints ∧
       BlockPackedFrame input res.2 ∧ ValAllInv rows res.2 ∧
@@ -97006,7 +97006,7 @@ private theorem validate_all_loop_accepted {rows : U32 → Option env.Decl} :
         ∃ t_d t_d', TermsPhysOK t_d ∧ TermsPrefix input.t t_d ∧
           TermArenasExtend input.t.scope t_d.scope ∧
           ArenaExtends input.t.u.levels t_d.u.levels ∧
-          builtins.validate t_d input.env input.context d = .ok (.Ok (), t_d') := by
+          builtins.validate rules t_d input.env input.context d = .ok (.Ok (), t_d') := by
   partial_induct inductive.validate_all_loop0
   intro loop ih it input res h hok inv
   obtain ⟨⟨o, it1⟩, hnext, h⟩ := bind_eq_ok h
@@ -97236,7 +97236,7 @@ private theorem block_prov_to_final_flags
     · exact ⟨d, (htableIff _ _).mpr (.inr ⟨List.mem_append_left _ (List.mem_append_right _ hdC), rfl⟩), rfl, rfl⟩
     · exact ⟨d, (htableIff _ _).mpr (.inr ⟨List.mem_append_right _ hdG, rfl⟩), rfl, rfl⟩
 
-private structure BlockS7Out
+private structure BlockS7Out (rules : limits.Rules)
     (s₁ cur cur' out s' : parse.Input) (g : RepGhost)
     (inds : alloc.vec.Vec inductive.Ind) (ctors : alloc.vec.Vec inductive.Ctor)
     (first : inductive.Ind) (generated : alloc.vec.Vec env.Decl)
@@ -97311,9 +97311,9 @@ private structure BlockS7Out
       blockCtorRows first (alloc.vec.Vec.deref ctors) ++ generated.val,
     ∃ t_d t_d', TermsPhysOK t_d ∧ TermsPrefix cur'.t t_d ∧ TermArenasExtend cur'.t.scope t_d.scope ∧
       ArenaExtends cur'.t.u.levels t_d.u.levels ∧
-      builtins.validate t_d cur'.env cur'.context d = .ok (.Ok (), t_d')
+      builtins.validate rules t_d cur'.env cur'.context d = .ok (.Ok (), t_d')
 
-private theorem block_stage_s7_extract {s₁ cur cur' out s' : parse.Input} {k : Model.K} {g : RepGhost}
+private theorem block_stage_s7_extract {rules : limits.Rules} {s₁ cur cur' out s' : parse.Input} {k : Model.K} {g : RepGhost}
     {rows : List Model.Row} {checks checksOut : nbe.Store}
     {inds : alloc.vec.Vec inductive.Ind} {ctors : alloc.vec.Vec inductive.Ctor} {header : inductive.BlockHeader}
     {b : BlockDecl} {first : inductive.Ind} {ps sp : List Model.Name} {recnames : alloc.vec.Vec U32}
@@ -97326,9 +97326,10 @@ private theorem block_stage_s7_extract {s₁ cur cur' out s' : parse.Input} {k :
     (hused : ∀ n, used'.Mem n ↔ used.Mem n ∨ ∃ d ∈ generated.val, d.«name» = n)
     (hinstall : inductive.install_inductive_metadata cur (alloc.vec.Vec.deref inds) recursive reflexive nested result
       (alloc.vec.Vec.deref idx) = .ok cur')
-    (hvalid : inductive.validate_all cur' used' = .ok (.Ok (), out))
+    (hvalid : inductive.validate_all cur' rules used' = .ok (.Ok (), out))
     (hreturn : parse.Input.return_package_verdicts out checksOut = .ok s') :
-    BlockS7Out s₁ cur cur' out s' g inds ctors first generated recursive reflexive nested result idx used' checksOut rs := by
+    BlockS7Out rules s₁ cur cur' out s' g inds ctors first generated recursive reflexive nested result idx used' checksOut
+      rs := by
   obtain ⟨recStage, hcore, hfreshProv, hwfProv, hframeCur, hlitCur, hentryCur, hidxLen, hresLt, hidxLt,
     hdenCur, -, -, -, -, hspkCur, hnatCur, -, hsafeR, hunsafeR⟩ := hroute
   have hctxNames : ContextNamesIn cur.context cur.env.names :=
@@ -97597,7 +97598,7 @@ private theorem block_stage_s7_extract {s₁ cur cur' out s' : parse.Input} {k :
   have heachFinal : ∀ d ∈ allFinal,
       ∃ t_d t_d', TermsPhysOK t_d ∧ TermsPrefix cur'.t t_d ∧ TermArenasExtend cur'.t.scope t_d.scope ∧
         ArenaExtends cur'.t.u.levels t_d.u.levels ∧
-        builtins.validate t_d cur'.env cur'.context d = .ok (.Ok (), t_d') := by
+        builtins.validate rules t_d cur'.env cur'.context d = .ok (.Ok (), t_d') := by
     intro d hd
     have hmemOrder : d.name ∈ KernelModel.setOrder used' :=
       (KernelModel.setOrder_perm used').mem_iff.mpr (setMem_of_nameSet_mem (hallUsed d hd))
@@ -99651,7 +99652,7 @@ private theorem reservedOK_of_core_unsafe {rows : List Model.Row} {r : Model.Row
 /-- S7 (`inductive.rs:816-818`): `install_inductive_metadata` overwrites the provisional former
 rows by the final ones at the same names, `validate_all` accepts every row the block installed, and
 `return_package_verdicts` writes the returned package verdicts. Produces the neutral acceptance record at `s'`. -/
-private theorem block_stage_finish {s₁ taken cur cur' out s' : parse.Input} {k : Model.K} {g : RepGhost}
+private theorem block_stage_finish {rules : limits.Rules} {s₁ taken cur cur' out s' : parse.Input} {k : Model.K} {g : RepGhost}
     {rows : List Model.Row} {splitRows : U32 → Option env.Decl} {checks checksOut : nbe.Store}
     {inds : alloc.vec.Vec inductive.Ind} {ctors : alloc.vec.Vec inductive.Ctor} {header : inductive.BlockHeader}
     {b : BlockDecl} {first : inductive.Ind} {ps sp : List Model.Name} {recnames : alloc.vec.Vec U32}
@@ -99669,7 +99670,7 @@ private theorem block_stage_finish {s₁ taken cur cur' out s' : parse.Input} {k
     (hused : ∀ n, used'.Mem n ↔ used.Mem n ∨ ∃ d ∈ generated.val, d.«name» = n)
     (hinstall : inductive.install_inductive_metadata cur (alloc.vec.Vec.deref inds) recursive reflexive nested result
       (alloc.vec.Vec.deref idx) = .ok cur')
-    (hvalid : inductive.validate_all cur' used' = .ok (.Ok (), out))
+    (hvalid : inductive.validate_all cur' rules used' = .ok (.Ok (), out))
     (hreturn : parse.Input.return_package_verdicts out checksOut = .ok s') :
     ∃ rows' : U32 → Option env.Decl,
       List.Forall₂ (DenotesRow s')
@@ -102094,7 +102095,7 @@ private theorem block_route_row_kind_refs
 
 /-- The accepted resolution witness from the front, the generation subrun, the route and S7.
 Does not read the safe host-evidence (`BlockAtHosts` / `BlockEv`) conjunct of `BlockRouteOk`. -/
-private theorem block_resolution_witness_accepted {cfg : limits.Config} {reply : env.Environment → DeclMapReply}
+private theorem block_resolution_witness_accepted {rules : limits.Rules} {cfg : limits.Config} {reply : env.Environment → DeclMapReply}
     {s₁ front cur cur' out s' : parse.Input} {k : Model.K} {g : RepGhost} {rows : List Model.Row}
     {checks checksOut : nbe.Store} {inds : alloc.vec.Vec inductive.Ind} {ctors : alloc.vec.Vec inductive.Ctor}
     {header : inductive.BlockHeader} {b : BlockDecl} {first : inductive.Ind} {ps sp : List Model.Name}
@@ -102118,7 +102119,7 @@ private theorem block_resolution_witness_accepted {cfg : limits.Config} {reply :
     (hused : ∀ n, used'.Mem n ↔ used.Mem n ∨ ∃ d ∈ generated.val, d.«name» = n)
     (hinstall : inductive.install_inductive_metadata cur (alloc.vec.Vec.deref inds) recursive reflexive nested result
       (alloc.vec.Vec.deref idx) = .ok cur')
-    (hvalid : inductive.validate_all cur' used' = .ok (.Ok (), out))
+    (hvalid : inductive.validate_all cur' rules used' = .ok (.Ok (), out))
     (hreturn : parse.Input.return_package_verdicts out checksOut = .ok s') :
     BlockResolutionWitness s₁ s' g.rows b sp rs := by
   have hS7 := block_stage_s7_extract hin hfront hroute hused hinstall hvalid hreturn
@@ -102454,7 +102455,7 @@ private theorem install_inductive_metadata_loop_count (recursive reflexive : Boo
 /-- S7 declaration count step: composes the route's growth with `install_inductive_metadata` (0 added, replacing
 already-present provisional formers), `validate_all` (`env` unchanged), and `return_package_verdicts` (`env`
 unchanged). -/
-private theorem block_accepted_decl_count {s₁ cur cur' out s' : parse.Input} {k : Model.K} {g : RepGhost}
+private theorem block_accepted_decl_count {rules : limits.Rules} {s₁ cur cur' out s' : parse.Input} {k : Model.K} {g : RepGhost}
     {rows : List Model.Row} {checks checksOut : nbe.Store}
     {inds : alloc.vec.Vec inductive.Ind} {ctors : alloc.vec.Vec inductive.Ctor} {header : inductive.BlockHeader}
     {b : BlockDecl} {first : inductive.Ind} {sp : List Model.Name}
@@ -102464,7 +102465,7 @@ private theorem block_accepted_decl_count {s₁ cur cur' out s' : parse.Input} {
       result idx cur checksOut rs)
     (hinstall : inductive.install_inductive_metadata cur (alloc.vec.Vec.deref inds) recursive reflexive nested result
       (alloc.vec.Vec.deref idx) = .ok cur')
-    (hvalid : inductive.validate_all cur' used' = .ok (.Ok (), out))
+    (hvalid : inductive.validate_all cur' rules used' = .ok (.Ok (), out))
     (hreturn : parse.Input.return_package_verdicts out checksOut = .ok s') :
     DeclCountGrowth s₁.env s'.env
       (blockFinalFormerRows inds.val recursive reflexive nested result idx.val ++

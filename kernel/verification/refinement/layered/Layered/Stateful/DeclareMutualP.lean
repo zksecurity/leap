@@ -56,7 +56,7 @@ private abbrev MutualInvokeReplay (s : parse.Input) (o : Option InputId) :=
     DefinitionRows rows → AllReplies (LegalReply pureSessionProgram.closures o) q →
     (Twin.Body.Kernel.parse.Input.mutual_definitions s rows).eval
       (Twin.Body.Kernel.parse.Input.mutual_definitions s rows).entry q = Result.ok (out, rest) →
-    s.mutual_definitions rows = Result.ok out
+    ∃ read, mutualDefinitionsWith read s rows = Result.ok out
 
 private theorem mutual_lower_loop_src {s : parse.Input} {iter : BuildIter}
     {safety : declaration.Safety} {unsafety partialFlag : Bool} {rows : DeclRows} {out : BuildOut}
@@ -67,29 +67,30 @@ private theorem mutual_lower_loop_src {s : parse.Input} {iter : BuildIter}
     (run : (Twin.Body.Kernel.declaration.Input.mutual_definition_block_loop iter s safety unsafety partialFlag rows).eval
       (Twin.Body.Kernel.declaration.Input.mutual_definition_block_loop iter s safety unsafety partialFlag rows).entry q =
         Result.ok (out, rest)) :
-    declaration.Input.mutual_definition_block_loop iter s safety unsafety partialFlag rows = Result.ok out := by
+    ∃ read, mutualDefinitionBlockLoopWith read iter s safety unsafety partialFlag rows = Result.ok out := by
   rw [Twin.Body.Kernel.declaration.Input.mutual_definition_block_loop.eq_body] at run
   let spec (_ : Unit) (p : BuildArgs) (q : Cursor pureSignature) (out : BuildOut) (_ : Cursor pureSignature) : Prop :=
     let (iter, s, safety, u, p, rows) := p
     ArenaWF s.env.names → TermStoreWF s.t.scope → MutualInvokeReplay s o → DefinitionRows rows →
       AllReplies (LegalReply pureSessionProgram.closures o) q →
-      declaration.Input.mutual_definition_block_loop iter s safety u p rows = Result.ok out
+      ∃ read, mutualDefinitionBlockLoopWith read iter s safety u p rows = Result.ok out
   refine Body.mutual_spec (spec := spec) _ ?_ () (iter, s, safety, unsafety, partialFlag, rows)
     q out rest run names wf install definitions legal
   intro _ ⟨iter, s, safety, u, p, rows⟩ cc ih q out rest run names wf install definitions legal
-  rw [declaration.Input.mutual_definition_block_loop.eq_def]
   obtain ⟨⟨next, iter'⟩, step, run⟩ := bind_lift_ok run
-  rw [step, bind_ok]
   cases next with
   | none =>
-    dsimp only at run ⊢
+    dsimp only at run
     obtain ⟨⟨_, _⟩, _, checked, run⟩ := bind_body_ok run
-    refine (Leap.Host.Accessors.bind_ok_of (install definitions legal checked)).trans ?_
+    obtain ⟨read, installed⟩ := install definitions legal checked
+    refine ⟨read, ?_⟩
+    rw [mutualDefinitionBlockLoopWith.eq_def, step, bind_ok]
+    refine (Leap.Host.Accessors.bind_ok_of installed).trans ?_
     exact (MBody.evalWith_lift_ok run).1
   | some member =>
-    dsimp only [Aeneas.Std.uncurry, Function.uncurry] at run ⊢
+    dsimp only [Aeneas.Std.uncurry, Function.uncurry] at run
     obtain ⟨verdict, _, valueCheck, run⟩ := bind_body_ok run
-    rw [declaration.Input.valid_expr_src wf legal valueCheck, bind_ok]
+    have valueSource := declaration.Input.valid_expr_src wf legal valueCheck
     obtain ⟨_, front⟩ := body_prefix _ _ valueCheck
     replace legal := allReplies_suffix (front ▸ legal)
     obtain ⟨route, afterLower, lower, run⟩ := MBody.evalWith_bind_ok run
@@ -141,18 +142,24 @@ private theorem mutual_lower_loop_src {s : parse.Input} {iter : BuildIter}
         rw [declaration.Signature.into_decl_flat_src names wf.packed.base wf.extra.base
           wf.wide_masks.base wf.free_bounds.base legal checked, bind_ok]
         exact (MBody.evalWith_lift_ok lower).1
-    let finish (next : Sum Verdict (parse.Input × declaration.Safety × Bool × Bool × DeclRows × BuildIter))
+    let finish (read : Result limits.Limits)
+        (next : Sum Verdict (parse.Input × declaration.Safety × Bool × Bool × DeclRows × BuildIter))
         : Result BuildOut :=
       match next with
       | .inl r => Result.ok (.inr r)
-      | .inr p => declaration.Input.mutual_definition_block_loop p.2.2.2.2.2
+      | .inr p => mutualDefinitionBlockLoopWith read p.2.2.2.2.2
           p.1 p.2.1 p.2.2.1 p.2.2.2.1 p.2.2.2.2.1
-    have replay : finish route = Result.ok out := by
+    have replay : ∃ read, finish read route = Result.ok out := by
       rcases result with ⟨err, rfl⟩ | ⟨rows', rfl, nextDefs, nextLegal⟩
-      · exact (MBody.evalWith_lift_ok run).1
+      · exact ⟨limits.Limits.declaring, (MBody.evalWith_lift_ok run).1⟩
       · exact ih () (iter', s, safety, u, p, rows') _ _ _
           (MBody.evalWith_call_ok run) names wf install nextDefs nextLegal
-    cases verdict <;> exact (Leap.Host.Accessors.bind_ok_of (f := finish) source).trans replay
+    obtain ⟨read, replay⟩ := replay
+    refine ⟨read, ?_⟩
+    rw [mutualDefinitionBlockLoopWith.eq_def, step, bind_ok]
+    dsimp only [Aeneas.Std.uncurry, Function.uncurry]
+    rw [valueSource, bind_ok]
+    cases verdict <;> exact (Leap.Host.Accessors.bind_ok_of (f := finish read) source).trans replay
 
 theorem mutual_block_src {s : parse.Input} {defs : alloc.vec.Vec declaration.MutualDefinition}
     {safety : declaration.Safety} {out : Verdict × parse.Input} {o : Option InputId} {q rest : Cursor pureSignature}
@@ -160,27 +167,32 @@ theorem mutual_block_src {s : parse.Input} {defs : alloc.vec.Vec declaration.Mut
     (install : MutualInvokeReplay s o) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (run : (Twin.Body.Kernel.declaration.Input.mutual_definition_block s defs safety).eval
       (Twin.Body.Kernel.declaration.Input.mutual_definition_block s defs safety).entry q = Result.ok (out, rest)) :
-    declaration.Input.mutual_definition_block s defs safety = Result.ok out := by
+    ∃ read, mutualDefinitionBlockWith read s defs safety = Result.ok out := by
   rw [Twin.Body.Kernel.declaration.Input.mutual_definition_block.eq_body] at run
-  rw [declaration.Input.mutual_definition_block.eq_def]
-  obtain ⟨empty, source, run⟩ := body_bind_lift_ok run
-  rw [source, bind_ok]
+  obtain ⟨empty, emptySource, run⟩ := body_bind_lift_ok run
   by_cases noDefs : empty = true
-  · rw [ite_eq_left noDefs]
+  · refine ⟨limits.Limits.declaring, ?_⟩
+    rw [mutualDefinitionBlockWith.eq_def, emptySource, bind_ok, ite_eq_left noDefs]
     exact (body_lift_ok ((body_dite_pos noDefs).symm.trans run)).1
-  rw [ite_eq_right noDefs]
   replace run := (body_dite_neg noDefs).symm.trans run
-  obtain ⟨mode, source, run⟩ := body_bind_lift_ok run
-  rw [source, bind_ok]
+  obtain ⟨mode, modeSource, run⟩ := body_bind_lift_ok run
   cases mode with
-  | inr _ => exact (body_lift_ok run).1
+  | inr _ =>
+    refine ⟨limits.Limits.declaring, ?_⟩
+    rw [mutualDefinitionBlockWith.eq_def, emptySource, bind_ok, ite_eq_right noDefs]
+    refine (Leap.Host.Accessors.bind_ok_of modeSource).trans ?_
+    exact (body_lift_ok run).1
   | inl mode =>
     obtain ⟨sf, u, p⟩ := mode
-    dsimp only [Aeneas.Std.uncurry, Function.uncurry] at run ⊢
+    dsimp only [Aeneas.Std.uncurry, Function.uncurry] at run
     obtain ⟨_, iter, run⟩ := body_bind_lift_ok run
-    rw [iter, bind_ok]
     obtain ⟨_, _, lower, run⟩ := body_bind_ok run
-    rw [mutual_lower_loop_src names wf install (by intro row member; cases member) legal lower, bind_ok]
+    obtain ⟨read, lowered⟩ := mutual_lower_loop_src names wf install (by intro row member; cases member) legal lower
+    refine ⟨read, ?_⟩
+    rw [mutualDefinitionBlockWith.eq_def, emptySource, bind_ok, ite_eq_right noDefs]
+    refine (Leap.Host.Accessors.bind_ok_of modeSource).trans ?_
+    dsimp only [Aeneas.Std.uncurry, Function.uncurry]
+    rw [iter, bind_ok, lowered, bind_ok]
     exact (body_lift_ok run).1
 
 private structure MutualReads (s : parse.Input) : Prop where
@@ -239,23 +251,23 @@ private theorem MutualReads.after_insert {s s' : parse.Input} {d : env.Decl}
 
 private abbrev InsertIter := alloc.vec.into_iter.IntoIter (env.Decl × U32)
 private abbrev InsertOut := Sum parse.Input (Verdict × parse.Input)
-private abbrev InsertArgs := InsertIter × parse.Input × alloc.vec.Vec U32 × alloc.vec.Vec (U32 × Usize)
+private abbrev InsertArgs := InsertIter × parse.Input × alloc.vec.Vec U32 × alloc.vec.Vec (U32 × Usize) × limits.Rules
 
-private theorem mutual_insert_loop_src {s : parse.Input} {iter : InsertIter} {out : InsertOut}
+private theorem mutual_insert_loop_src {rules : limits.Rules} {s : parse.Input} {iter : InsertIter} {out : InsertOut}
     {names : alloc.vec.Vec U32} {scope : alloc.vec.Vec (U32 × Usize)}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (reads : MutualReads s) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.parse.Input.mutual_definitions_loop0_loop0 iter s names scope).eval
-      (Twin.Body.Kernel.parse.Input.mutual_definitions_loop0_loop0 iter s names scope).entry q =
+    (run : (Twin.Body.Kernel.parse.Input.mutual_definitions_loop0_loop0 iter s names scope rules).eval
+      (Twin.Body.Kernel.parse.Input.mutual_definitions_loop0_loop0 iter s names scope rules).entry q =
         Result.ok (out, rest)) :
-    parse.Input.mutual_definitions_loop0_loop0 iter s names scope = Result.ok out := by
+    parse.Input.mutual_definitions_loop0_loop0 iter s names scope rules = Result.ok out := by
   rw [Twin.Body.Kernel.parse.Input.mutual_definitions_loop0_loop0.eq_body] at run
   let spec (_ : Unit) (p : InsertArgs) (q : Cursor pureSignature) (out : InsertOut) (_ : Cursor pureSignature) : Prop :=
-    let (iter, s, names, scope) := p
+    let (iter, s, names, scope, rules) := p
     MutualReads s → AllReplies (LegalReply pureSessionProgram.closures o) q →
-      parse.Input.mutual_definitions_loop0_loop0 iter s names scope = Result.ok out
-  refine Body.mutual_spec (spec := spec) _ ?_ () (iter, s, names, scope) q out rest run reads legal
-  intro _ ⟨iter, s, names, scope⟩ cc ih q out rest run reads legal
+      parse.Input.mutual_definitions_loop0_loop0 iter s names scope rules = Result.ok out
+  refine Body.mutual_spec (spec := spec) _ ?_ () (iter, s, names, scope, rules) q out rest run reads legal
+  intro _ ⟨iter, s, names, scope, rules⟩ cc ih q out rest run reads legal
   rw [parse.Input.mutual_definitions_loop0_loop0.eq_def]
   obtain ⟨⟨entry, iter'⟩, next, run⟩ := bind_lift_ok run
   rw [next, bind_ok]
@@ -278,12 +290,12 @@ private theorem mutual_insert_loop_src {s : parse.Input} {iter : InsertIter} {ou
       have now : MutualReads after := reads.after_insert source
       have updated : MutualReads { after with count := count } :=
         now.congr rfl rfl rfl
-      exact ih () (iter', { after with count := count }, names, scope) _ _ _ (MBody.evalWith_call_ok run)
+      exact ih () (iter', { after with count := count }, names, scope, rules) _ _ _ (MBody.evalWith_call_ok run)
         updated (allReplies_suffix (front ▸ legal))
 
 private abbrev ScopeRows := alloc.vec.Vec (U32 × Usize)
 private abbrev ScanIter := core.slice.iter.Iter (env.Decl × U32)
-private abbrev ScanArgs := parse.Input × DeclRows × alloc.vec.Vec U32 × ScopeRows × ScanIter
+private abbrev ScanArgs := parse.Input × DeclRows × alloc.vec.Vec U32 × ScopeRows × limits.Rules × ScanIter
 private abbrev ScanOut := Sum (Verdict × parse.Input) parse.Input
 
 private theorem mutual_uninterpreted_src {s out : parse.Input} {e : U32}
@@ -314,25 +326,26 @@ private theorem scan_members {iter iter' : ScanIter} {decls : DeclRows} {head : 
     rw [following, eq, List.tail_cons]
     exact ⟨members _ (eq ▸ List.Mem.head _), fun row mem => members row (eq ▸ List.Mem.tail _ mem)⟩
 
-private theorem mutual_scan_src {s : parse.Input}
+private theorem mutual_scan_src {rules : limits.Rules} {s : parse.Input}
     {decls : DeclRows} {names : alloc.vec.Vec U32} {scope : ScopeRows} {iter : ScanIter}
     {out : ScanOut} {o : Option InputId} {q rest : Cursor pureSignature}
     (reads : MutualReads s)
     (definitions : DefinitionRows decls)
     (members : ∀ row ∈ sliceRest iter, row ∈ decls.val)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.parse.Input.mutual_definitions_loop0 s decls names scope iter).eval
-      (Twin.Body.Kernel.parse.Input.mutual_definitions_loop0 s decls names scope iter).entry q =
+    (run : (Twin.Body.Kernel.parse.Input.mutual_definitions_loop0 s decls names scope rules iter).eval
+      (Twin.Body.Kernel.parse.Input.mutual_definitions_loop0 s decls names scope rules iter).entry q =
         Result.ok (out, rest)) :
-    s.mutual_definitions_loop0 decls names scope iter = Result.ok out := by
+    s.mutual_definitions_loop0 decls names scope rules iter = Result.ok out := by
   rw [Twin.Body.Kernel.parse.Input.mutual_definitions_loop0.eq_body] at run
   let spec (_ : Unit) (p : ScanArgs) (q : Cursor pureSignature) (out : ScanOut) (_ : Cursor pureSignature) : Prop :=
-    let (s, decls, names, scope, iter) := p
+    let (s, decls, names, scope, rules, iter) := p
     MutualReads s → DefinitionRows decls → (∀ row ∈ sliceRest iter, row ∈ decls.val) →
       AllReplies (LegalReply pureSessionProgram.closures o) q →
-      s.mutual_definitions_loop0 decls names scope iter = Result.ok out
-  refine Body.mutual_spec (spec := spec) _ ?_ () (s, decls, names, scope, iter) q out rest run reads definitions members legal
-  intro _ ⟨s, decls, names, scope, iter⟩ cc ih q out rest run reads definitions members legal
+      s.mutual_definitions_loop0 decls names scope rules iter = Result.ok out
+  refine Body.mutual_spec (spec := spec) _ ?_ () (s, decls, names, scope, rules, iter) q out rest run reads definitions
+    members legal
+  intro _ ⟨s, decls, names, scope, rules, iter⟩ cc ih q out rest run reads definitions members legal
   rw [parse.Input.mutual_definitions_loop0.eq_def]
   obtain ⟨⟨entry, iter'⟩, next, run⟩ := bind_lift_ok run
   rw [next, bind_ok]
@@ -501,7 +514,7 @@ private theorem mutual_scan_src {s : parse.Input}
                   (cursorEq.trans stepCursor).symm ▸ tailLegal
                 dsimp only [Aeneas.Std.uncurry, Function.uncurry]
                 simpa only [bind_ok, Aeneas.Std.bind_tc_ok] using
-                  ih () (final, decls, names, scope, iter') _ _ _ (MBody.evalWith_call_ok finish)
+                  ih () (final, decls, names, scope, rules, iter') _ _ _ (MBody.evalWith_call_ok finish)
                     finalReads definitions remainder
                     nextLegal
 
@@ -516,33 +529,33 @@ private theorem mutual_definitions_src {s : parse.Input}
     MutualInvokeReplay s o := by
   intro decls out q rest definitions legal run
   rw [Twin.Body.Kernel.parse.Input.mutual_definitions.eq_body] at run
-  rw [parse.Input.mutual_definitions.eq_def]
-  dsimp only
   obtain ⟨iterating, firstIter, run⟩ := body_bind_lift_ok run
-  simp only [firstIter, bind_ok]
-  obtain ⟨_, step, run⟩ := body_bind_lift_ok run
-  simp (config := {failIfUnchanged := false}) only [step, bind_ok]
-  obtain ⟨names, step, run⟩ := body_bind_lift_ok run
-  simp (config := {failIfUnchanged := false}) only [step, bind_ok]
-  obtain ⟨dup, step, run⟩ := body_bind_lift_ok run
-  simp (config := {failIfUnchanged := false}) only [step, bind_ok]
+  obtain ⟨_, mapStep, run⟩ := body_bind_lift_ok run
+  obtain ⟨names, namesStep, run⟩ := body_bind_lift_ok run
+  obtain ⟨dup, dupStep, run⟩ := body_bind_lift_ok run
   by_cases duplicate : dup = true
-  · rw [ite_eq_left duplicate]
-    replace run := (body_dite_pos duplicate).symm.trans run
+  · replace run := (body_dite_pos duplicate).symm.trans run
     obtain ⟨_, _, diagnostic, run⟩ := body_bind_ok run
+    refine ⟨limits.Limits.declaring, ?_⟩
+    rw [mutualDefinitionsWith.eq_def]
+    dsimp only
+    simp only [firstIter, bind_ok]
+    simp (config := {failIfUnchanged := false}) only [mapStep, bind_ok]
+    simp (config := {failIfUnchanged := false}) only [namesStep, bind_ok]
+    simp (config := {failIfUnchanged := false}) only [dupStep, bind_ok]
+    rw [ite_eq_left duplicate]
     rw [duplicateReplay legal diagnostic, bind_ok]
     exact (body_lift_ok run).1
-  rw [ite_eq_right duplicate]
   replace run := (body_dite_neg duplicate).symm.trans run
   obtain ⟨scopeIter, secondIter, run⟩ := body_bind_lift_ok run
   have sameIter : scopeIter = iterating := Result.ok_injective (secondIter.symm.trans firstIter)
   subst scopeIter
-  obtain ⟨_, step, run⟩ := body_bind_lift_ok run
-  simp (config := {failIfUnchanged := false}) only [step, bind_ok]
-  obtain ⟨scope, step, run⟩ := body_bind_lift_ok run
-  simp (config := {failIfUnchanged := false}) only [step, bind_ok]
+  obtain ⟨_, scopeMap, run⟩ := body_bind_lift_ok run
+  obtain ⟨scope, scopeStep, run⟩ := body_bind_lift_ok run
+  obtain ⟨lim, _, limitsRead, run⟩ := body_bind_ok run
+  obtain ⟨_, limitsFront⟩ := body_prefix _ _ limitsRead
+  replace legal := allReplies_suffix (limitsFront ▸ legal)
   obtain ⟨iter, start, run⟩ := body_bind_lift_ok run
-  simp only [start, bind_ok]
   have members : sliceRest iter = decls.val := by
     rw [SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter.eq_def,
       core.slice.Slice.iter.eq_def] at start
@@ -550,6 +563,17 @@ private theorem mutual_definitions_src {s : parse.Input}
     simp only [sliceRest, List.drop_zero]
     rfl
   obtain ⟨_, _, scan, run⟩ := body_bind_ok run
+  refine ⟨Result.ok lim, ?_⟩
+  rw [mutualDefinitionsWith.eq_def]
+  dsimp only
+  simp only [firstIter, bind_ok]
+  simp (config := {failIfUnchanged := false}) only [mapStep, bind_ok]
+  simp (config := {failIfUnchanged := false}) only [namesStep, bind_ok]
+  simp (config := {failIfUnchanged := false}) only [dupStep, bind_ok]
+  rw [ite_eq_right duplicate]
+  simp (config := {failIfUnchanged := false}) only [scopeMap, bind_ok]
+  simp (config := {failIfUnchanged := false}) only [scopeStep, bind_ok]
+  simp only [start, bind_ok]
   rw [mutual_scan_src reads definitions (fun row mem => members ▸ mem) legal scan, bind_ok]
   exact (body_lift_ok run).1
 
@@ -570,7 +594,7 @@ theorem mutual_definitions_packed_src {s out : parse.Input} {o : Option InputId}
     (legal : AllReplies (LegalReply pureClosures o) q)
     (run : (Twin.Body.Kernel.parse.Input.mutual_definitions s decls).eval
       (Twin.Body.Kernel.parse.Input.mutual_definitions s decls).entry q = .ok ((status, out), rest)) :
-    s.mutual_definitions decls = .ok (status, out) :=
+    ∃ read, mutualDefinitionsWith read s decls = .ok (status, out) :=
   mutual_definitions_src ⟨names, keys, terms, levels, nameMap, declMap, closures⟩
     (fun legal diagnostic => duplicate_mutual_src names legal diagnostic)
     definitions legal run
@@ -590,7 +614,7 @@ theorem mutual_definition_block_packed_src {s out : parse.Input} {o : Option Inp
     (legal : AllReplies (LegalReply pureClosures o) q)
     (run : (Twin.Body.Kernel.declaration.Input.mutual_definition_block s defs safety).eval
       (Twin.Body.Kernel.declaration.Input.mutual_definition_block s defs safety).entry q = .ok ((status, out), rest)) :
-    declaration.Input.mutual_definition_block s defs safety = .ok (status, out) :=
+    ∃ read, mutualDefinitionBlockWith read s defs safety = .ok (status, out) :=
   mutual_block_src names terms
     (mutual_definitions_packed_src names keys terms levels nameMap declMap closures)
     legal run
@@ -619,7 +643,7 @@ theorem declare_mutual_armP {s s' : parse.Input} {k : Model.K} {g : RepGhost} {c
   have install : MutualInvokeReplay s o :=
     mutual_definitions_src (MutualReads.of_rep hrep)
       (fun legal diagnostic => duplicate_mutual_src phys.keys.tables.1 legal diagnostic)
-  have block := mutual_block_src phys.keys.tables.1 phys.terms.store.terms.store install legal run
+  obtain ⟨read, block⟩ := mutual_block_src phys.keys.tables.1 phys.terms.store.terms.store install legal run
   obtain ⟨growth, settledDecls, refused⟩ := mutual_definition_block_sim_marks hrep hinv rfl block
   refine ⟨growth, ?_, refused⟩
   intro success

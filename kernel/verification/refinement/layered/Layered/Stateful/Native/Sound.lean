@@ -1973,7 +1973,7 @@ private theorem declsTermsIn_of_envOK {t : term.Terms} {ev : env.Environment}
 
 /-- Starting a `native.Verifier` from Twin `Engine.without_native` + `Terms.succ 0` + `native.boolean`
 establishes `VState` (with `next = 0`) and masked `VWorld` at `withTermsLevels L built`. -/
-theorem verifier_init_state_world {t built : term.Terms} {ev : env.Environment}
+theorem verifier_init_state_world {rules : limits.Rules} {t built : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {kn knW : nbe.Known} {S_drop : U32 → Bool}
     {g : GenContextC} {K₀ : U32 → Prop}
     {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
@@ -1985,7 +1985,7 @@ theorem verifier_init_state_world {t built : term.Terms} {ev : env.Environment}
     (hknExt : KnownExtends kn knW)
     (hnat : kn.nat = some nat) (hzero : kn.nat_zero = some zero) (hsucc : kn.nat_succ = some succ)
     (legal1 : AllReplies (LegalReply pureClosures owner) q1)
-    (hen : let body := Twin.Body.Kernel.nbe.Engine.without_native t ev ctx hb native.DEPTH
+    (hen : let body := Twin.Body.Kernel.nbe.Engine.without_native rules t ev ctx hb native.DEPTH
       body.eval body.entry q1 = .ok (en, rest1))
     (legal2 : AllReplies (LegalReply pureClosures owner) q2)
     (hone : let body := Twin.Body.Kernel.term.Terms.succ en.t 0#u32
@@ -2219,11 +2219,11 @@ start_proof native_verify_rank {ev : env.Environment}
     (hkn : nbe.Known.new ev ctx = Result.ok kn)
     (hknExt : KnownExtends kn knW)
     (hLps : L.ps = List.nil) (hLsafe : L.unsafe_ = false) :
-    ∀ (r : Nat) {t t' : term.Terms} {vs vs' : Layered.Check.NativeVerdicts}
+    ∀ (r : Nat) {rules : limits.Rules} {t t' : term.Terms} {vs vs' : Layered.Check.NativeVerdicts}
       {n : U32} {op : native.Op} {hOp : Expr L.ζ 0 0}
       {owner : Option InputId} {used : Cursor pureSignature},
       (opToNatBinOp op).rank = r →
-      Layered.Check.NativeVerifierRun t ev ctx vs n t' vs' owner used →
+      Layered.Check.NativeVerifierRun rules t ev ctx vs n t' vs' owner used →
       VerifyPhysOK t ev ctx kn →
       L.srcLevels = arenaCell t.u.levels →
       Layered.Check.WorldSubClosed
@@ -2266,7 +2266,7 @@ start_proof native_verify_rank {ev : env.Environment}
   intro r
   induction r using Nat.strong_induction_on
   case' ind r ih =>
-    intro t t' vs vs' n op hOp owner used hrank hcall hphys hLsrc hsub hclean hkept hLagrees
+    intro rules t t' vs vs' n op hOp owner used hrank hcall hphys hLsrc hsub hclean hkept hLagrees
       hsp hfoot hrootSafe hhead hPeano hBools hvs
     obtain ⟨rows, envOK⟩ := hphys.envOK
     obtain ⟨spelling, text, readOp, closure, deps, afterName, afterRow, beforeLoop,
@@ -2293,7 +2293,7 @@ start_proof native_verify_rank {ev : env.Environment}
       Layered.Check.nativeVerifyLoop_dependenciesP 0#usize t vs beforeLoop loop
     have hDepStep : ∀ {rem : List native.Op} {t₁ t₂ : term.Terms}
         {vs₁ vs₂ : Layered.Check.NativeVerdicts} {q₁ q₂ : Cursor pureSignature},
-        Layered.Check.NativeDependencyRuns ev ctx closure rem t₁ vs₁ q₁ t₂ vs₂ q₂ →
+        Layered.Check.NativeDependencyRuns rules ev ctx closure rem t₁ vs₁ q₁ t₂ vs₂ q₂ →
         (∀ dep ∈ rem, dep ∈ deps.val) →
         VerifyPhysOK t₁ ev ctx kn →
         termCell t₁.scope = termCell t.scope →
@@ -2398,7 +2398,7 @@ start_proof native_verify_rank {ev : env.Environment}
 resume_proof native_verify_rank := by
   have legalEnd := hDepRuns.legal legalLoop
   obtain ⟨hvsEndEq, hTail⟩ := Layered.Check.nativeVerifyLoop_tailP hNotLt hLoopEnd
-  have hTailAny : Layered.Check.VerifyTailAny tEnd ev ctx n op closure (some ()) t' curEnd List.nil := hTail
+  have hTailAny : Layered.Check.VerifyTailAny rules tEnd ev ctx n op closure (some ()) t' curEnd List.nil := hTail
   obtain ⟨kn', nat, zero, succ, _, _, _, en, one, built, boolean, checked, _,
     afterKnown, beforeEngine, afterEngine, afterOne, afterBool, afterOp,
     hknRun, hnat, hzero, hsucc, _, _, hdefRun, henRun, hsuccRun, hboolRun, hopRun,
@@ -2533,13 +2533,13 @@ finish_proof native_verify_rank := by
 any positive `NativeVerifierRun` on a kept safe root in the masked world produces
 `Model.Native.VerifiedClosed P Bl (opToNatBinOp op) hOp`, updates the cache invariant `hvs`,
 preserves `VerifyPhysOK`, and leaves term and level cells identical after rewind. -/
-theorem native_verify_verifiedClosed {t t' : term.Terms} {ev : env.Environment}
+theorem native_verify_verifiedClosed {rules : limits.Rules} {t t' : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {kn knW : nbe.Known} {g : GenContextC} {K₀ : U32 → Prop}
     {S_drop : U32 → Bool}
     {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
     {vs vs' : Layered.Check.NativeVerdicts} {n : U32} {op : native.Op}
     {hOp : Expr L.ζ 0 0} {owner : Option InputId} {used : Cursor pureSignature}
-    (hcall : Layered.Check.NativeVerifierRun t ev ctx vs n t' vs' owner used)
+    (hcall : Layered.Check.NativeVerifierRun rules t ev ctx vs n t' vs' owner used)
     (hphys : VerifyPhysOK t ev ctx kn)
     (hkn : nbe.Known.new ev ctx = Result.ok kn)
     (hknExt : KnownExtends kn knW)
@@ -4197,7 +4197,7 @@ private theorem nativeMatch_verifiedClosed_aux {t₀ : term.Terms} {ev₀ : env.
   | shrink hs hl henv hn hl' _ ih =>
     intro t_c ev_c ctx_c kn_c g_c K₀ S_drop L P Bl op hOp hsim
     exact ih (receiptSim_pre_shrink hsim hs hl henv hn hl')
-  | @run t₀ t₀' ev₀ ctx₀ rows₀ kn₀ vs₀ vs₀' n owner used hs₀ hl₀ hi₀ he₀ hk₀ hkn₀ hres₀ hcl₀ hvs₀ hrun₀ ihvs =>
+  | @run rules₀ t₀ t₀' ev₀ ctx₀ rows₀ kn₀ vs₀ vs₀' n owner used hs₀ hl₀ hi₀ he₀ hk₀ hkn₀ hres₀ hcl₀ hvs₀ hrun₀ ihvs =>
     intro t_c ev_c ctx_c kn_c g_c K₀ S_drop L P Bl op hOp hsim hphys_c hkn_c hkeyInj
       hLps hLsafe hLsrc hsub_c hclean_c hkept hAg_c hsp_c hfoot_c hrootSafe_c hhead_c hPeano_c hBools_c
     classical

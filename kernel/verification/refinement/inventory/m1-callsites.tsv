@@ -350,8 +350,8 @@ SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter	Kernel.
 SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter	Kernel.inductive.check_ctor.closure.Insts.CoreOpsFunctionFnMutTupleMut13CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut	D	linked-model-def	M1_PUBLIC	axiom-free
 SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter	Kernel.inductive.recursor_rules_preserve_types	D	linked-model-def	M1_PUBLIC	axiom-free
 SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter	Kernel.inductive.restored_types	D	linked-model-def	M1_PUBLIC	axiom-free
-SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter	Kernel.inductive.validate_all_loop0	D	linked-model-def	M1_PUBLIC	axiom-free
 SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter	Kernel.inductive.validate_all_loop0.monotonicity._proof_1	D	linked-model-def	M1_PUBLIC	axiom-free
+SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter	Kernel.inductive.validate_all_loop0.mutual	D	linked-model-def	M1_PUBLIC	axiom-free
 SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter	Kernel.inductive.verify_rec_loop0	D	linked-model-def	M1_PUBLIC	axiom-free
 SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter	Kernel.inductive.verify_rec_loop0.monotonicity._proof_1	D	linked-model-def	M1_PUBLIC	axiom-free
 SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter	Kernel.inductive.verify_recs	D	linked-model-def	M1_PUBLIC	axiom-free
@@ -1227,6 +1227,7 @@ core.io.error.Error	Kernel.parse.checkers.Checkers.run	D	linked-model-def	M1_PUB
 core.io.error.Error	Kernel.parse.checkers.Checkers.run.match_1	D	linked-model-def	M1_PUBLIC	axiom-free
 core.io.error.Error	Kernel.parse.checkers.Checkers.start	D	linked-model-def	M1_PUBLIC	axiom-free
 core.io.error.Error	Kernel.parse.checkers.spawn	D	linked-model-def	M1_PUBLIC	axiom-free
+core.io.error.Error	Kernel.parse.checkers.spawn.match_1	D	linked-model-def	M1_PUBLIC	axiom-free
 core.io.error.Error	_private.Kernel.Funs.0.Kernel.parse.Input.dispatch_loop.match_1.splitter	D	linked-model-def	M1_PUBLIC	axiom-free
 core.io.error.Error	core.io.error.Error.Insts.CoreFmtDisplay.fmt	D	linked-model-def	M1_PUBLIC	axiom-free
 core.io.error.Error	core.io.error.Error.mk	D	linked-model-def	M1_PUBLIC	axiom-free
@@ -1410,7 +1411,6 @@ core.mem.drop	Kernel.parse.kahn_lifo_from_offsets	D	linked-model-def	M1_PUBLIC	a
 core.mem.drop	Kernel.parse.kahn_lifo_order	D	linked-model-def	M1_PUBLIC	axiom-free
 core.mem.drop	Kernel.parse.reorder_jobs	D	linked-model-def	M1_PUBLIC	axiom-free
 core.mem.drop	Kernel.storage.page_cache.unlock.source	D	linked-model-def	M1_PUBLIC	axiom-free
-core.mem.drop.Insts.CoreOpsFunctionFnOnceTupleTTuple.call_once	Kernel.core.mem.drop.Insts.CoreOpsFunctionFnOnceTupleTTuple	D	linked-model-def	M1_PUBLIC	axiom-free
 core.mem.size_of	Kernel.PairU32ArcDecl.Insts.Leap_kernelSnapshotPagesFootprint.indirect_bytes	H	host-abi-capacity	M1_PUBLIC	-
 core.mem.size_of	Kernel.alloc.sync.ArcBigUint.Insts.Leap_kernelSnapshotPagesFootprint.indirect_bytes	H	host-abi-capacity	M1_PUBLIC	-
 core.mem.size_of	Kernel.alloc.sync.ArcString.Insts.Leap_kernelSnapshotPagesFootprint.indirect_bytes	H	host-abi-capacity	M1_PUBLIC	-
@@ -1731,8 +1731,8 @@ core.option.Option.map_or_else.match_1	core.slice.Slice.last_mut	D	kernelmodel-h
 core.option.Option.ok_or_else	Kernel.env.Environment.get	D	linked-model-def	M1_PUBLIC	axiom-free
 core.option.Option.ok_or_else	Kernel.inductive.Nested.replace_uncached_loop	D	linked-model-def	M1_PUBLIC	axiom-free
 core.option.Option.ok_or_else	Kernel.inductive.Nested.replace_uncached_loop.monotonicity._proof_1	D	linked-model-def	M1_PUBLIC	axiom-free
-core.option.Option.ok_or_else	Kernel.inductive.validate_all_loop0	D	linked-model-def	M1_PUBLIC	axiom-free
 core.option.Option.ok_or_else	Kernel.inductive.validate_all_loop0.monotonicity._proof_1	D	linked-model-def	M1_PUBLIC	axiom-free
+core.option.Option.ok_or_else	Kernel.inductive.validate_all_loop0.mutual	D	linked-model-def	M1_PUBLIC	axiom-free
 core.option.Option.ok_or_else	Kernel.parse.Input.literal_dependencies_loop.monotonicity._proof_1	D	linked-model-def	M1_PUBLIC	axiom-free
 core.option.Option.ok_or_else	Kernel.parse.Input.literal_dependencies_loop.mutual	D	linked-model-def	M1_PUBLIC	axiom-free
 core.option.Option.ok_or_else	Kernel.synthetic.require	D	linked-model-def	M1_PUBLIC	axiom-free
@@ -1807,7 +1807,6 @@ core.result.Result.map	Kernel.nbe.Engine.string_constructor_open	D	linked-model-
 core.result.Result.map	Kernel.nbe.Engine.string_constructor_open_mono	D	linked-model-def	M1_PUBLIC	axiom-free
 core.result.Result.map	Kernel.nbe.Engine.unfold_body_open	D	linked-model-def	M1_PUBLIC	axiom-free
 core.result.Result.map	Kernel.nbe.Engine.unfold_body_open_mono	D	linked-model-def	M1_PUBLIC	axiom-free
-core.result.Result.map	Kernel.parse.checkers.spawn	D	linked-model-def	M1_PUBLIC	axiom-free
 core.result.Result.ok	Kernel.native.Verifier.holds	D	linked-model-def	M1_PUBLIC	axiom-free
 core.result.Result.ok	Kernel.parse.Input.join_abandoned_loop	D	linked-model-def	M1_PUBLIC	axiom-free
 core.result.Result.ok	Kernel.parse.Input.join_abandoned_loop.monotonicity._proof_1	D	linked-model-def	M1_PUBLIC	axiom-free
@@ -1992,6 +1991,7 @@ flat.mapped.Mapped	flat.mapped.Mapped.read	D	linked-model-def	M1_PUBLIC	axiom-fr
 flat.mapped.Mapped.bytes	flat.mapped.Mapped.read	D	kernelmodel-helper	M1_PUBLIC	axiom-free
 flat.mapped.Mapped.mk	flat.mapped.Mapped	D	kernelmodel-helper	M1_PUBLIC	axiom-free
 flat.mapped.Mapped.read	Kernel.flat.mapped_bytes	D	linked-model-def	M1_PUBLIC	axiom-free
+ingest.note_host_failure	Kernel.parse.checkers.spawn	H	host-failure-marker	M1_PUBLIC	-
 limits.CancelToken	Kernel.limits.Budget.beat	D	linked-model-def	M1_PUBLIC	axiom-free
 limits.CancelToken	Kernel.limits.Budget.cancel	D	linked-model-def	M1_PUBLIC	axiom-free
 limits.CancelToken	Kernel.limits.Budget.fixed	D	linked-model-def	M1_PUBLIC	axiom-free
@@ -2013,6 +2013,7 @@ limits.DECLARING	limits.Limits.declaring	D	linked-model-def	M1_PUBLIC	core.cell.
 limits.DECLARING.limitsCopy	limits.Limits.declaring	D	kernelmodel-helper	M1_PUBLIC	axiom-free
 limits.Limits.declaring	Kernel.inductive.check_block	D	linked-model-def	M1_PUBLIC	core.cell.Cell,std.thread.local.LocalKeyCell.get
 limits.Limits.declaring	Kernel.parse.Input.install	D	linked-model-def	M1_PUBLIC	core.cell.Cell,std.thread.local.LocalKeyCell.get
+limits.Limits.declaring	Kernel.parse.Input.mutual_definitions	D	linked-model-def	M1_PUBLIC	core.cell.Cell,std.thread.local.LocalKeyCell.get
 limits.Limits.declaring	Kernel.parse.query.Input.query_loop0.monotonicity._proof_1	D	linked-model-def	M1_M3_CALLBACKS	core.cell.Cell,std.thread.local.LocalKeyCell.get
 limits.Limits.declaring	Kernel.parse.query.Input.query_loop0.mutual	D	linked-model-def	M1_M3_CALLBACKS	core.cell.Cell,std.thread.local.LocalKeyCell.get
 limits.Limits.declaring	Kernel.quotient.declare	D	linked-model-def	M1_PUBLIC	core.cell.Cell,std.thread.local.LocalKeyCell.get
@@ -4256,6 +4257,7 @@ std.collections.hash.set.IntoIter	Kernel.inductive.validate_all	D	linked-model-d
 std.collections.hash.set.IntoIter	Kernel.inductive.validate_all_loop0	D	linked-model-def	M1_PUBLIC	axiom-free
 std.collections.hash.set.IntoIter	Kernel.inductive.validate_all_loop0.match_3	D	linked-model-def	M1_PUBLIC	axiom-free
 std.collections.hash.set.IntoIter	Kernel.inductive.validate_all_loop0.monotonicity._proof_1	D	linked-model-def	M1_PUBLIC	axiom-free
+std.collections.hash.set.IntoIter	Kernel.inductive.validate_all_loop0.mutual	D	linked-model-def	M1_PUBLIC	axiom-free
 std.collections.hash.set.IntoIter	Kernel.inductive.validate_all_loop0_loop0	D	linked-model-def	M1_PUBLIC	axiom-free
 std.collections.hash.set.IntoIter	Kernel.inductive.validate_all_loop0_loop0.mutual	D	linked-model-def	M1_PUBLIC	axiom-free
 std.collections.hash.set.IntoIter	_private.Kernel.Funs.0.Kernel.inductive.validate_all_loop0.match_3.splitter	D	linked-model-def	M1_PUBLIC	axiom-free
@@ -4263,8 +4265,8 @@ std.collections.hash.set.IntoIter	std.collections.hash.set.HashSet.Insts.CoreIte
 std.collections.hash.set.IntoIter	std.collections.hash.set.IntoIter.Insts.CoreIterTraitsIteratorIterator.next	D	linked-model-def	M1_PUBLIC	axiom-free
 std.collections.hash.set.IntoIter	std.collections.hash.set.IntoIter.mk	D	linked-model-def	M1_PUBLIC	axiom-free
 std.collections.hash.set.IntoIter	std.collections.hash.set.IntoIter.remaining	D	linked-model-def	M1_PUBLIC	axiom-free
-std.collections.hash.set.IntoIter.Insts.CoreIterTraitsIteratorIterator.next	Kernel.inductive.validate_all_loop0	D	linked-model-def	M1_PUBLIC	axiom-free
 std.collections.hash.set.IntoIter.Insts.CoreIterTraitsIteratorIterator.next	Kernel.inductive.validate_all_loop0.monotonicity._proof_1	D	linked-model-def	M1_PUBLIC	axiom-free
+std.collections.hash.set.IntoIter.Insts.CoreIterTraitsIteratorIterator.next	Kernel.inductive.validate_all_loop0.mutual	D	linked-model-def	M1_PUBLIC	axiom-free
 std.collections.hash.set.IntoIter.Insts.CoreIterTraitsIteratorIterator.next.match_1	smallvec.IntoIter.Insts.CoreIterTraitsIteratorIterator.next	D	kernelmodel-helper	M1_PUBLIC	axiom-free
 std.collections.hash.set.IntoIter.Insts.CoreIterTraitsIteratorIterator.next.match_1	std.collections.hash.set.IntoIter.Insts.CoreIterTraitsIteratorIterator.next	D	kernelmodel-helper	M1_PUBLIC	axiom-free
 std.collections.hash.set.IntoIter.Insts.CoreIterTraitsIteratorIterator.next.match_1	std.collections.hash.set.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAK.next	D	kernelmodel-helper	M1_PUBLIC	axiom-free
@@ -4487,6 +4489,7 @@ std.thread.builder.Builder.stackSize	std.thread.builder.Builder.name	D	kernelmod
 std.thread.builder.Builder.stack_size	Kernel.parse.checkers.spawn	D	linked-model-def	M1_PUBLIC	axiom-free
 std.thread.builder.Builder.threadName	std.thread.builder.Builder.stack_size	D	kernelmodel-helper	M1_PUBLIC	axiom-free
 std.thread.join_handle.JoinHandle	Kernel.parse.checkers.spawn	D	linked-model-def	M1_PUBLIC	axiom-free
+std.thread.join_handle.JoinHandle	Kernel.parse.checkers.spawn.match_1	D	linked-model-def	M1_PUBLIC	axiom-free
 std.thread.join_handle.JoinHandle	std.thread.builder.Builder.spawn	D	linked-model-def	M1_PUBLIC	axiom-free
 std.thread.join_handle.JoinHandle	std.thread.join_handle.JoinHandle.mk	D	linked-model-def	M1_PUBLIC	axiom-free
 std.thread.join_handle.JoinHandle.mk	std.thread.join_handle.JoinHandle	D	kernelmodel-helper	M1_PUBLIC	axiom-free

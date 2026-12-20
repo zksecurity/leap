@@ -190,6 +190,7 @@ theorem freeze_decls {input : Kernel.parse.Input} {budget : Usize}
   obtain ⟨_, -, h9⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h8
   obtain ⟨_, -, h10⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h9
   obtain ⟨_, -, h11⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h10
+  obtain ⟨_, -, h11⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h11
   obtain ⟨⟨t, verdicts1⟩, -, h12⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h11
   simp only [uncurry_apply_pair] at h12
   obtain ⟨⟨o, s1⟩, -, h13⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h12

@@ -427,12 +427,12 @@ private theorem InstallIdentity.immediate {row : env.Decl} {val : Option U32}
   cases kind <;> cases val <;> exact h
 
 private abbrev SignatureReplay (o : Option InputId) :=
-  ∀ {s : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
+  ∀ {rules : limits.Rules} {s : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
       {row : env.Decl} {ctx : synthetic.Context} {out : Verdict × term.Terms} {q rest : Cursor pureSignature},
     Rep s k g ctr → InstallKind row → AllReplies (LegalReply pureSessionProgram.closures o) q →
-    (Twin.Body.Kernel.parse.validate_signature s.t s.env ctx row).eval
-      (Twin.Body.Kernel.parse.validate_signature s.t s.env ctx row).entry q = Result.ok (out, rest) →
-    parse.validate_signature s.t s.env ctx row = Result.ok out
+    (Twin.Body.Kernel.parse.validate_signature rules s.t s.env ctx row).eval
+      (Twin.Body.Kernel.parse.validate_signature rules s.t s.env ctx row).entry q = Result.ok (out, rest) →
+    parse.validate_signature rules s.t s.env ctx row = Result.ok out
 
 private theorem InstallIdentity.of_nonopaque {row : env.Decl} {value : Option U32} {isThm fp : Bool}
     (h : row.kind ≠ .Opaque) : InstallIdentity row value isThm fp none := by
@@ -790,6 +790,10 @@ private theorem install_run_pass {s s' : parse.Input} {k : Model.K} {g : RepGhos
               simpa [parse.views.Input.context, alloc.sync.Arc.clone, lift, bind_ok] using
                 (Result.ok_injective ctxRun).symm
             subst captured
+            refine runStep afterIdentity ?_
+            intro limits _ limitsRead afterIdentity
+            obtain ⟨_, limitsFront⟩ := body_prefix _ _ limitsRead
+            replace hq := allReplies_suffix (limitsFront ▸ hq)
             refine runLift afterIdentity ?_
             intro ctx ctxRead afterIdentity
             have exactContext : ctx = b.context := (Result.ok_injective ctxRead).symm
@@ -836,7 +840,7 @@ private theorem install_run_pass {s s' : parse.Input} {k : Model.K} {g : RepGhos
                   rw [expectedId] at source inserted
                   refine ⟨(fun _ bad => nomatch bad), fun _ => ⟨?_, ?_⟩⟩
                   · intro _
-                    refine ⟨typeSource, valueSource, tyRoot, valueRoot, b, b.context, checkedT, after,
+                    refine ⟨typeSource, valueSource, tyRoot, valueRoot, b, b.context, limits, checkedT, after,
                         preValidation.growth, preValidation.rep, preValidation.terms, preValidation.environment,
                         preValidation.views, source, ?_, rfl⟩
                     change prepared.insert_decl
@@ -869,8 +873,6 @@ private theorem install_run_pass {s s' : parse.Input} {k : Model.K} {g : RepGhos
                   exact ⟨fun _ _ => IndFailCore.of_rep_extend grown represented, (fun bad => nomatch bad)⟩
                 | Ok settledDecls =>
                   cases settledDecls
-                  refine runStep finish ?_
-                  intro limits _ _ finish
                   have returned := (body_lift_ok finish).1
                   obtain ⟨_, appended, returned⟩ := bind_eq_ok returned
                   obtain ⟨_, _, returned⟩ := bind_eq_ok returned
@@ -2248,14 +2250,14 @@ theorem quotient_first_constructor_src {owner : Option InputId} {s : parse.Input
   exact (body_lift_ok run).1
 
 /-- Transfer builtin validation of a quotient row: no quotient row reaches a computing reserved check. -/
-theorem builtins.validate_quot_src {ev : env.Environment} {t : term.Terms} {ctx : synthetic.Context}
+theorem builtins.validate_quot_src {rules : limits.Rules} {ev : env.Environment} {t : term.Terms} {ctx : synthetic.Context}
     {d : env.Decl} {tag : String} {owner : Option InputId} {q rest : Cursor pureSignature}
     {out : QuotVerdict × term.Terms}
     (kindEq : d.kind = .Quot tag) (wf : ArenaWF ev.names)
     (legal : AllReplies (LegalReply pureClosures owner) q)
-    (run : (Twin.Body.Kernel.builtins.validate t ev ctx d).eval
-      (Twin.Body.Kernel.builtins.validate t ev ctx d).entry q = Result.ok (out, rest)) :
-    builtins.validate t ev ctx d = Result.ok out := by
+    (run : (Twin.Body.Kernel.builtins.validate rules t ev ctx d).eval
+      (Twin.Body.Kernel.builtins.validate rules t ev ctx d).entry q = Result.ok (out, rest)) :
+    builtins.validate rules t ev ctx d = Result.ok out := by
   rw [Twin.Body.Kernel.builtins.validate.eq_body] at run
   rw [builtins.validate.eq_def]
   obtain ⟨names, getNames, run⟩ := body_bind_lift_ok run
@@ -2324,13 +2326,13 @@ theorem quotient_name_cell_src {a : verified_arena.Arena (alloc.sync.Arc Str)} {
   exact Leap.Host.Accessors.arena_get_transfer .ArcStr base legal run
 
 private theorem quotientDeclBind {α : Type} {L : Cursor pureSignature → Prop} {x : Result α}
-    {F : Cursor pureSignature → (parse.Input → U32 → Str → U32 → Result QuotVerdict) → α →
+    {F : Cursor pureSignature → (parse.Input → U32 → Str → U32 → Result QuotVerdict) → limits.Rules → α →
       Result (QuotVerdict × parse.Input)} {a : α}
     {b : QuotVerdict × parse.Input} {P : Prop}
-    (head : x = .ok a ∧ P) (tail : P → ∃ c v, L c ∧ F c v a = .ok b) :
-    ∃ c v, L c ∧ Aeneas.Std.bind x (F c v) = .ok b := by
-  obtain ⟨c, v, legal, run⟩ := tail head.2
-  exact ⟨c, v, legal, by rw [head.1, bind_ok]; exact run⟩
+    (head : x = .ok a ∧ P) (tail : P → ∃ c v r, L c ∧ F c v r a = .ok b) :
+    ∃ c v r, L c ∧ Aeneas.Std.bind x (F c v r) = .ok b := by
+  obtain ⟨c, v, r, legal, run⟩ := tail head.2
+  exact ⟨c, v, r, legal, by rw [head.1, bind_ok]; exact run⟩
 
 private theorem quotientPrimitiveAt_of {lim : limits.Limits} {q mid rest : Cursor pureSignature} {s out : parse.Input}
     {d : env.Decl} {kind : Str} {quot mk : U32} {eq : Option U32} {r : QuotVerdict}
@@ -2414,7 +2416,7 @@ private theorem quotientPrimitiveShape {cfg : limits.Config} {s out : parse.Inpu
 
 set_option hygiene false in
 local macro "declare_return" : tactic => `(tactic| (
-  exact ⟨q, fun _ _ _ _ => .ok (.Ok ()), legalStart, (body_lift_ok run).1⟩
+  exact ⟨q, fun _ _ _ _ => .ok (.Ok ()), limits.Rules.LEAN_4_37, legalStart, (body_lift_ok run).1⟩
 ))
 
 /- A returning run of `quotient::declare` on a represented input agrees with `quotientDeclareWith` at the primitive
@@ -2426,9 +2428,10 @@ start_proof quotientDeclareReplay {s s' : parse.Input} {k : Model.K} {g : RepGho
     (legal : AllReplies (LegalReply pureClosures owner) q)
     (run : (Twin.Body.Kernel.quotient.declare s d kind).eval
       (Twin.Body.Kernel.quotient.declare s d kind).entry q = .ok ((r, s'), rest)) :
-    ∃ (qP : Cursor pureSignature) (member : parse.Input → U32 → Str → U32 → Result QuotVerdict),
+    ∃ (qP : Cursor pureSignature) (member : parse.Input → U32 → Str → U32 → Result QuotVerdict)
+      (rules : limits.Rules),
       AllReplies (LegalReply pureClosures owner) qP ∧
-      quotientDeclareWith (quotientPrimitiveAt qP) member s d kind = .ok (r, s') := by
+      quotientDeclareWith (quotientPrimitiveAt qP) member rules s d kind = .ok (r, s') := by
   have phys := hrep.2.2.1.core
   have views := hrep.2.2.2.2.1.views
   have root : s.root = false := views.root
@@ -2646,7 +2649,7 @@ finish_proof quotientDeclareReplay := by
   refine ⟨cursor₅, ?_⟩
   simp only [quotientPrimitiveAt_of limRun primRun, bind_ok]
   cases checked with
-  | Err err => exact ⟨fun _ _ _ _ => .ok (.Ok ()), legal₉, (body_lift_ok run).1⟩
+  | Err err => exact ⟨fun _ _ _ _ => .ok (.Ok ()), lim.config.rules, legal₉, (body_lift_ok run).1⟩
   | Ok primOk =>
   have grow₅' : ArenasExtend s { { input₂ with env := ev₃ } with env := ev₅ } := (grow₂.trans grow₃).trans grow₅
   have keys₅ := rep₅.2.2.1.core.keys
@@ -2666,7 +2669,7 @@ finish_proof quotientDeclareReplay := by
   rw [sameTest] at run
   refine ⟨fun _ _ _ _ =>
       quotientMemberAt cursor₆ { { { input₂ with env := ev₃ } with env := ev₅ } with t := t₆ } quot kind d.name,
-    legal₉, ?_⟩
+    lim.config.rules, legal₉, ?_⟩
   refine runStep run ?_
   intro gate₄ cursor gate₄Run run
   have legal₁₁ := quotientSourceRest legal₁₀ gate₄Run
@@ -2776,7 +2779,7 @@ theorem declare_quotient_armP {s s' : parse.Input} {k : Model.K} {g : RepGhost} 
     obtain ⟨⟨res, s₁⟩, q₂, declareRun, finishRun⟩ := body_bind_ok afterLower
     obtain ⟨consumedPrefix, hLower⟩ := body_prefix _ _ lower
     have legal₁ : AllReplies (LegalReply pureClosures o) q₁ := allReplies_suffix (hLower ▸ legalMid)
-    obtain ⟨qP, member, legalP, replayed⟩ := quotientDeclareReplay hrep rowSig kindEq legal₁ declareRun
+    obtain ⟨qP, member, rules, legalP, replayed⟩ := quotientDeclareReplay hrep rowSig kindEq legal₁ declareRun
     have tags := quotient_kind_tags spelled converted
     have sim : ArenasExtend s s₁ ∧
         (res = .Ok () →

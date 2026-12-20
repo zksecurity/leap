@@ -1187,32 +1187,20 @@ theorem QuietEval.arcExclusiveMut {p : Nat} {tls : ThreadLocal p}
   exact QuietEval.lift (by
     simp only [core.option.Option.expect0Mut1T0, core.option.Option.unwrapMut0T0, bind_ok]; rfl)
 
-theorem config_default_eq : limits.Config.DEFAULT = Result.ok { nat_max_size := 134217728#u64, rules := () } := by
-  unfold limits.Config.DEFAULT limits.DEFAULT_NAT_MAX_SIZE
-  have h1 : (128#u64 * 1024#u64 : Result U64) = Result.ok 131072#u64 := by
-    have := U64.mul_bv_spec (x := 128#u64) (y := 1024#u64) (by scalar_tac)
-    cases hm : (128#u64 * 1024#u64 : Result U64) using Result.cases with
-    | ret z => rw [hm] at this; simp at this; congr 1; scalar_tac
-    | vis i k => rw [hm] at this; simp at this
-    | div => rw [hm] at this; simp at this
-  have h2 : (131072#u64 * 1024#u64 : Result U64) = Result.ok 134217728#u64 := by
-    have := U64.mul_bv_spec (x := 131072#u64) (y := 1024#u64) (by scalar_tac)
-    cases hm : (131072#u64 * 1024#u64 : Result U64) using Result.cases with
-    | ret z => rw [hm] at this; simp at this; congr 1; scalar_tac
-    | vis i k => rw [hm] at this; simp at this
-    | div => rw [hm] at this; simp at this
-  simp only [h1, h2, bind_ok]
+/-- The process configuration of the witness run: the default Nat literal size and Lean 4.37's rules. -/
+abbrev witnessConfig : limits.Config :=
+  { nat_max_size := 134217728#u64, rules := { partial_struct_eta := true, bitwise_proof := .RecLemma } }
 
-/-- The limits of the witness run: those of `Limits::none()`, with the default `Config` as the process configuration. -/
+/-- The limits of the witness run: those of `Limits::none` under `witnessConfig`. -/
 def witnessLimits : limits.Limits :=
   { heartbeats := core.num.U64.MAX
     max_rec_depth := 0#u32
-    config := { nat_max_size := 134217728#u64, rules := () }
+    config := witnessConfig
     cancel := { flag := { cell := 1, init := false } } }
 
-theorem limits_none_eq : limits.Limits.none = Result.ok witnessLimits := by
+theorem limits_none_eq : limits.Limits.none witnessConfig = Result.ok witnessLimits := by
   unfold limits.Limits.none limits.CancelToken.never limits.NEVER witnessLimits
-  simp [config_default_eq, bind_ok]
+  simp [bind_ok]
 
 theorem QuietEval.localKeyGet_init {p : Nat} {tls : ThreadLocal p}
     (hinit : tls.limits = ScopedLimits.initial p) :
@@ -3905,9 +3893,9 @@ private theorem quietEval_env_taken_D {p : Nat} {tls : ThreadLocal p} :
       · exact quietEval_recursor_family_D
       · exact QuietEval.lift (by simp [core.option.Option.is_some])
 
-private theorem quietEval_validate_signature_D {p : Nat} {tls : ThreadLocal p}
+private theorem quietEval_validate_signature_D {rules : limits.Rules} {p : Nat} {tls : ThreadLocal p}
     (t : term.Terms) (ctx : synthetic.Context) (tyId : U32) :
-    QuietEval tls (Body.Kernel.parse.validate_signature t env1 ctx (envDeclDef tyId)) (.Ok (), t) := by
+    QuietEval tls (Body.Kernel.parse.validate_signature rules t env1 ctx (envDeclDef tyId)) (.Ok (), t) := by
   unfold Body.Kernel.parse.validate_signature
   have hcp : ∃ tc, t.checkpoint = Result.ok tc := by
     unfold term.Terms.checkpoint scope_backend.Storage.checkpoint
@@ -4231,6 +4219,9 @@ private theorem quietEval_parse_declaration_D {p : Nat} {tls : ThreadLocal p}
                 dsimp only
                 apply QuietEval.bind (QuietEval.lift (v := inp2.context) (by
                   simp [parse.views.Input.context, alloc.sync.Arc.clone]))
+                apply QuietEval.bind (a := witnessLimits)
+                · apply QuietEval.bind (QuietEval.lift (v := ⟨0⟩) (by unfold limits.DECLARING; rfl))
+                  exact QuietEval.localKeyGet_init hinit
                 apply QuietEval.bind (QuietEval.lift (v := inp2.context) (by simp [alloc.sync.Arc.deref, lift]))
                 apply QuietEval.bind (a := (.Ok (), inp2.t))
                 · rw [h2e, henv]; exact quietEval_validate_signature_D inp2.t inp2.context tyId
@@ -4250,21 +4241,18 @@ private theorem quietEval_parse_declaration_D {p : Nat} {tls : ThreadLocal p}
                         · split
                           · rename_i hno; exact absurd hno Bool.false_ne_true
                           · exact QuietEval.lift rfl
-                    · dsimp only
-                      apply QuietEval.bind (a := witnessLimits)
-                      · apply QuietEval.bind (QuietEval.lift (v := ⟨0⟩) (by unfold limits.DECLARING; rfl))
-                        exact QuietEval.localKeyGet_init hinit
-                      · exact QuietEval.lift (by
-                          have hpush : inp2.jobs.push (jobDef tyId witnessLimits) =
-                              Result.ok (alloc.vec.Vec.from (List.cons (jobDef tyId witnessLimits) List.nil) (by simp; scalar_tac)) := by
-                            rw [h2j, hjobs, vec_push_eq (h := by rw [vec_new_val]; simp; scalar_tac)]
-                            congr 1
-                          have hadd : Usize.wrapping_add inp2.count 1#usize = 1#usize := by
-                            rw [h2cnt, hcnt]; exact usize_wrapping_add_eq (by scalar_tac)
-                          rw [hOut]
-                          unfold jobDef at hpush
-                          rw [h2c, hctx]
-                          rw [hpush, bind_ok, lift, hadd, bind_ok]; rfl)
+                    · exact QuietEval.lift (by
+                        have hpush : inp2.jobs.push (jobDef tyId witnessLimits) =
+                            Result.ok (alloc.vec.Vec.from (List.cons (jobDef tyId witnessLimits) List.nil) (by simp; scalar_tac)) := by
+                          rw [h2j, hjobs, vec_push_eq (h := by rw [vec_new_val]; simp; scalar_tac)]
+                          congr 1
+                        have hadd : Usize.wrapping_add inp2.count 1#usize = 1#usize := by
+                          rw [h2cnt, hcnt]; exact usize_wrapping_add_eq (by scalar_tac)
+                        rw [hOut]
+                        unfold jobDef at hpush
+                        rw [h2c, hctx]
+                        simp only [Aeneas.Std.uncurry_apply_pair, hpush, hadd, bind_ok, lift]
+                        rfl)
 
 theorem quietEval_declare_def_on {p : Nat} {tls : ThreadLocal p}
     (hinit : tls.limits = ScopedLimits.initial p)
@@ -8498,6 +8486,41 @@ private theorem quietEval_check_decl_bad_step1 {p : Nat} {tls : ThreadLocal p}
     hsorts1_slots, hsorts1_len, hsorts1_1, hsorts1_lim, hsorts1_shift, hv1_eq, hvals1_len,
     fun _ => hvals1_at1, htel⟩
 
+/-- `quietEval_engine_quote_sort1` with the engine's terms given by an equation. -/
+private theorem quietEval_engine_quote_sort1_of_terms {p : Nat} {tls : ThreadLocal p}
+    (en : nbe.Engine) (v : nbe.V) (t : term.Terms) (ht : en.t = t)
+    (hvlen : v.val < en.s.vals.val.length)
+    (hv : en.s.vals.val[v.val]'hvlen = { val := nbe.Val.Sort 1#u32, whnf_or_domain := nbe.NONE, red := nbe.NONE })
+    (hdepth : en.depth = 0#u32)
+    (hdlim : en.depth_limit = nbe.DEPTH_LIMIT)
+    (hu : en.s.u = universes2)
+    (hm_priv : t.u.map.«private» = true)
+    (hm_tail : t.u.map.tail = emptyHashMap level_ast.Univ U32)
+    (hm_base : t.u.map.base = singletonMap level_ast.Univ.Zero 0#u32)
+    (hl_none1 : core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice level_ast.Univ)
+      (alloc.vec.Vec.deref t.u.levels.base.values) 1#usize = Result.ok none)
+    (hl_bl : t.u.levels.base.len = 1#usize)
+    (hl_get0 : core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice level_ast.Univ)
+      (alloc.vec.Vec.deref t.u.levels.base.values) 0#usize = Result.ok (some .Zero))
+    (hl_tail : t.u.levels.tail = alloc.vec.Vec.new level_ast.Univ)
+    (hp_bl : t.scope.packed.base.len = 1#usize)
+    (hp_tail : t.scope.packed.tail = alloc.vec.Vec.new scope_backend.PackedNode)
+    (hs_bl : t.scope.base_len = 1#usize)
+    (hh_packed : t.scope.hints.packed = none)
+    (hh_min : t.scope.hints.min_id = 0#u32)
+    (hh_priv : t.scope.hints.heads.«private» = true)
+    (hh_tail : t.scope.hints.heads.tail = emptyHashMap U32 U32)
+    (hh_base : t.scope.hints.heads.base = singletonMap tagSort0 0#u32) :
+    ∃ t' : term.Terms,
+      QuietEval tls (Body.Kernel.nbe.Engine.quote en v) (.Ok 1#u32, { en with t := t' }) ∧
+      t'.u.levels = { en.t.u.levels with
+        tail := alloc.vec.Vec.from (List.cons (.Succ 0#u32) List.nil) (by simp; scalar_tac) } ∧
+      t'.scope.packed = { en.t.scope.packed with
+        tail := alloc.vec.Vec.from (List.cons (packedSort 1#u32) List.nil) (by simp; scalar_tac) } := by
+  subst ht
+  exact quietEval_engine_quote_sort1 en v hvlen hv hdepth hdlim hu hm_priv hm_tail hm_base hl_none1 hl_bl hl_get0
+    hl_tail hp_bl hp_tail hs_bl hh_packed hh_min hh_priv hh_tail hh_base
+
 theorem quietEval_check_declaration_bad {p : Nat} {tls : ThreadLocal p}
     (t : term.Terms) (env1 : env.Environment) (s : nbe.Store)
     (hs : StoreInitFields s)
@@ -8703,24 +8726,11 @@ theorem quietEval_check_declaration_bad {p : Nat} {tls : ThreadLocal p}
         quietEval_universes_level_hit_1_in_u2 (nbe_engine_sort_hit en4 1#u32 v1 hsorts2_get1))
   -- 4. read_back en4 v1 = (.Ok 1#u32, { en4 with t := t2 })
   obtain ⟨t2, hquote, ht2_u, ht2_pk⟩ :=
-    quietEval_engine_quote_sort1 en4 v1
+    quietEval_engine_quote_sort1_of_terms en4 v1 t ht0
       (by rw [hv1_eq]; simp [en4, en3, hvals2_len]) hvals2_at1
       (by simp [en4, en3, en2, en_start, hdep0]) rfl rfl
-      (by simp [en4, en3, en2, en_start, ht0, hm_priv])
-      (by simp [en4, en3, en2, en_start, ht0, hm_tail])
-      (by simp [en4, en3, en2, en_start, ht0, hm_base])
-      (by simp [en4, en3, en2, en_start, ht0, hl_none1])
-      (by simp [en4, en3, en2, en_start, ht0, hl_bl])
-      (by simp [en4, en3, en2, en_start, ht0, hl_get0])
-      (by simp [en4, en3, en2, en_start, ht0, hl_tail])
-      (by simp [en4, en3, en2, en_start, ht0, hpacked_bl])
-      (by simp [en4, en3, en2, en_start, ht0, hp_tail])
-      (by simp [en4, en3, en2, en_start, ht0, hs_bl])
-      (by simp [en4, en3, en2, en_start, ht0, hh_packed])
-      (by simp [en4, en3, en2, en_start, ht0, hh_min])
-      (by simp [en4, en3, en2, en_start, ht0, hh_priv])
-      (by simp [en4, en3, en2, en_start, ht0, hh_tail])
-      (by simp [en4, en3, en2, en_start, ht0, hh_base])
+      hm_priv hm_tail hm_base hl_none1 hl_bl hl_get0 hl_tail hpacked_bl hp_tail hs_bl hh_packed hh_min hh_priv
+      hh_tail hh_base
   have hread_back : QuietEval tls (Body.Kernel.nbe.Engine.read_back en4 v1) (.Ok 1#u32, { en4 with t := t2 }) :=
     quietEval_engine_read_back_ok en4 { en4 with t := t2 } v1 1#u32 hquote
   let diag0 : error.Diagnostic := {
@@ -11434,18 +11444,15 @@ private theorem cursorEval_checkers_run_one
         exact CursorEval.lift rfl
       · apply CursorEval.bind_lift (v := (none : Option String)) rfl
         apply CursorEval.bind_lift (v := "check") (by unfold core.option.Option.unwrap_or_else; exact hspawn_str)
+        apply CursorEval.bind_lift parse_stack_bytes_ok
         apply CursorEval.bind_lift (v := ({ threadName := none, stackSize := none } : std.thread.builder.Builder))
           (by unfold std.thread.builder.Builder.new; rfl)
         apply CursorEval.bind_lift (v := ({ threadName := some "check", stackSize := none } : std.thread.builder.Builder))
           (by unfold std.thread.builder.Builder.name; rfl)
-        apply CursorEval.bind_lift parse_stack_bytes_ok
         apply CursorEval.bind_lift (v := witnessBuilder)
           (by unfold std.thread.builder.Builder.stack_size witnessBuilder; rfl)
         apply CursorEval.bind_read (k := .spawn) (witnessBuilder, (taskRx, taskTx), parse.checkers.Checkers.Process) (.Ok ⟨workerLaneId⟩)
-        exact CursorEval.lift (by
-          unfold core.result.Result.map core.mem.drop.Insts.CoreOpsFunctionFnOnceTupleTTuple
-            core.mem.drop.Insts.CoreOpsFunctionFnOnceTupleTTuple.call_once
-          simp [bind_ok])
+        exact CursorEval.lift rfl
   · apply CursorEval.bind_read (k := .mutexNew .handle) resRx handleM
     exact CursorEval.lift rfl
 

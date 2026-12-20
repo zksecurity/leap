@@ -24,8 +24,8 @@ open Leap.Refinement.Terms Layered.Terms Layered.Builtins
 namespace Layered.Check
 
 /-- `validate` accepts a row with a reserved name only when it is safe. -/
-theorem validate_reserved_row {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context} {d : env.Decl}
-    (hv : builtins.validate t ev ctx d = Result.ok (.Ok (), t')) :
+theorem validate_reserved_row {rules : limits.Rules} {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context} {d : env.Decl}
+    (hv : builtins.validate rules t ev ctx d = Result.ok (.Ok (), t')) :
     ∀ text, arenaCell ev.names d.name.val = some text → text ∈ reservedTexts →
       d.unsafe_ = false ∧ d.«partial» = false := by
   intro text hc ht
@@ -37,10 +37,10 @@ theorem validate_reserved_row {t t' : term.Terms} {ev : env.Environment} {ctx : 
 
 /-- `mutual_definitions` insertion loop (`parse.rs:1306-1309`): every member is inserted, each an admissible
 row, keeping the name tables. -/
-theorem mutual_insert_loop_ok {t : term.Terms} {ctx : synthetic.Context} (names : alloc.vec.Vec U32)
+theorem mutual_insert_loop_ok {rules : limits.Rules} {t : term.Terms} {ctx : synthetic.Context} (names : alloc.vec.Vec U32)
     (scope : alloc.vec.Vec (U32 × Usize)) :
     ∀ (iter : alloc.vec.into_iter.IntoIter (env.Decl × U32)) (self : parse.Input) out,
-      parse.Input.mutual_definitions_loop0_loop0 iter self names scope = Result.ok out →
+      parse.Input.mutual_definitions_loop0_loop0 iter self names scope rules = Result.ok out →
       ∀ rows, EnvOK t self.env ctx rows → (∀ p ∈ iter.val, RowOK t self.env p.1) →
       ∀ inp', out = .inl inp' →
         inp' = { self with env := inp'.env, count := inp'.count, context := inp'.context,
@@ -92,9 +92,9 @@ theorem mutual_insert_loop_ok {t : term.Terms} {ctx : synthetic.Context} (names 
         cases hd0
       exact (Function.update_of_ne hne _ rows).trans hd0
 
-theorem mutual_insert_loop_err (names : alloc.vec.Vec U32) (scope : alloc.vec.Vec (U32 × Usize)) :
+theorem mutual_insert_loop_err {rules : limits.Rules} (names : alloc.vec.Vec U32) (scope : alloc.vec.Vec (U32 × Usize)) :
     ∀ (iter : alloc.vec.into_iter.IntoIter (env.Decl × U32)) (self : parse.Input) out,
-      parse.Input.mutual_definitions_loop0_loop0 iter self names scope = Result.ok out → ∀ x, out ≠ .inr (.Ok (), x) := by
+      parse.Input.mutual_definitions_loop0_loop0 iter self names scope rules = Result.ok out → ∀ x, out ≠ .inr (.Ok (), x) := by
   partial_induct parse.Input.mutual_definitions_loop0_loop0
   intro loop ih iter self out h x hx
   subst hx
@@ -299,9 +299,9 @@ theorem check_uninterpreted_expr_sp {self self' : parse.Input}
 /-- `builtins::validate` (`builtins.rs:68-137`) on a definition row returns the terms unchanged: a reserved shape
 expects an inductive, constructor or axiom row and a reserved quotient name a quotient row, so a definition is
 accepted as is or refused before the checker runs. -/
-theorem validate_definition_terms {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
+theorem validate_definition_terms {rules : limits.Rules} {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {d : env.Decl} {r : core.result.Result Unit (error_ast.Error error.Diagnostic)} {v : U32} {hints : env.Hints}
-    (hk : d.kind = .Definition v hints) (h : builtins.validate t ev ctx d = Result.ok (r, t')) : t' = t := by
+    (hk : d.kind = .Definition v hints) (h : builtins.validate rules t ev ctx d = Result.ok (r, t')) : t' = t := by
   unfold builtins.validate at h
   obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨_, _, h⟩ := bind_eq_ok h
@@ -374,19 +374,19 @@ theorem call_of_map_err {T E F O : Type} {inst : core.ops.function.FnOnce O E F}
 /-- `mutual_definitions` checking loop (`parse.rs:1291-1305`): every member, a definition of its value
 with an interned name, is checked closed and validated against the input's term store and environment,
 which the checks keep; the members are then inserted. -/
-theorem mutual_check_loop_ok {t0 : term.Terms} {env0 : env.Environment}
+theorem mutual_check_loop_ok {rules : limits.Rules} {t0 : term.Terms} {env0 : env.Environment}
     (hok : StoreOK t0.u.levels t0.scope)
     (decls : alloc.vec.Vec (env.Decl × U32)) (names : alloc.vec.Vec U32) (scope : alloc.vec.Vec (U32 × Usize))
     (hdecl : ∀ p ∈ decls.val, (∃ hints, p.1.kind = .Definition p.2 hints) ∧ p.1.name.val < arenaLen env0.names) :
     ∀ (self : parse.Input) (iter : core.slice.iter.Iter (env.Decl × U32)) res,
-      parse.Input.mutual_definitions_loop0 self decls names scope iter = Result.ok res →
+      parse.Input.mutual_definitions_loop0 self decls names scope rules iter = Result.ok res →
       self.t = t0 → self.env = env0 → (∀ p ∈ sliceRest iter, p ∈ decls.val) →
       (∀ p ∈ decls.val, p ∈ sliceRest iter ∨ RowOK t0 env0 p.1) →
       ∀ inp', (res = .inr inp' ∨ res = .inl (.Ok (), inp')) →
       ∃ (selfE : parse.Input) (iter2 : alloc.vec.into_iter.IntoIter (env.Decl × U32)),
         SPOnly selfE self ∧ (∀ p ∈ decls.val, RowOK t0 env0 p.1) ∧
         alloc.vec.IntoIteratorVec.into_iter decls = Result.ok iter2 ∧
-        parse.Input.mutual_definitions_loop0_loop0 iter2 selfE names scope = Result.ok (.inl inp') := by
+        parse.Input.mutual_definitions_loop0_loop0 iter2 selfE names scope rules = Result.ok (.inl inp') := by
   partial_induct parse.Input.mutual_definitions_loop0
   intro loop ih self iter res h ht he hsub hcov inp' hres
   obtain ⟨⟨o, iter1⟩, hn, h⟩ := bind_eq_ok h
@@ -428,12 +428,12 @@ theorem mutual_check_loop_ok {t0 : term.Terms} {env0 : env.Environment}
     have hpd : (d, value) ∈ decls.val := hsub _ (by rw [hsl]; exact .head _)
     have key : ∀ x, s = .inr (.inl x) → ∃ (self1 self2 : parse.Input)
         (t' : term.Terms) (ps ps' : Slice U32) (sc0 sc1 : Slice (U32 × Usize)) (rej rej' : Bool),
-        x = ({ self2 with t := t' }, decls, names, scope, iter1) ∧
+        x = ({ self2 with t := t' }, decls, names, scope, rules, iter1) ∧
         parse.Input.check_closed self d.«name» d.ty = Result.ok (.Ok ()) ∧
         parse.Input.check_closed self d.«name» value = Result.ok (.Ok ()) ∧
         parse.Input.check_uninterpreted_expr self d.ty ps sc0 rej = Result.ok (.Ok (), self1) ∧
         parse.Input.check_uninterpreted_expr self1 value ps' sc1 rej' = Result.ok (.Ok (), self2) ∧
-        builtins.validate self2.t self2.env self2.context d = Result.ok (.Ok (), t') := by
+        builtins.validate rules self2.t self2.env self2.context d = Result.ok (.Ok (), t') := by
       intro x hx
       subst hx
       simp only [lift, alloc.sync.Arc.deref, parse.views.Input.context, alloc.sync.Arc.clone, bind_ok] at hs
@@ -489,14 +489,164 @@ theorem mutual_check_loop_ok {t0 : term.Terms} {env0 : env.Environment}
       all_goals cases Result.ok_injective hs
 
 
+/-! ### Mutual definitions at a result of their `Limits::declaring` read
+
+`parse.Input.mutual_definitions` reads `Limits::declaring` for the rules it validates the members under. The copies
+below are the generated bodies of `mutual_definitions`, `mutual_definition_block_loop` and
+`mutual_definition_block` with that read's result `read` as a parameter; `parse.Input.mutual_definitions` is
+`mutualDefinitionsWith limits.Limits.declaring`. -/
+
+/-- `parse.Input.mutual_definitions` with `read` the result of its `Limits::declaring` read. -/
+noncomputable def mutualDefinitionsWith (read : Result limits.Limits)
+  (self : parse.Input) (decls : alloc.vec.Vec (env.Decl × Std.U32)) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    parse.Input)
+  := do
+  let s := alloc.vec.Vec.deref decls
+  let i ← core.slice.Slice.iter s
+  let m ←
+    core.iter.traits.iterator.Iterator.map.default
+      (core.iter.traits.iterator.IteratorSliceIter (env.Decl × Std.U32))
+      parse.Input.mutual_definitions.closure.Insts.CoreOpsFunctionFnMutTupleShared0PairDeclU32U32
+      i ()
+  let names ←
+    core.iter.traits.iterator.Iterator.collect.default
+      (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
+      (core.iter.traits.iterator.IteratorSliceIter (env.Decl × Std.U32))
+      parse.Input.mutual_definitions.closure.Insts.CoreOpsFunctionFnMutTupleShared0PairDeclU32U32)
+      (core.iter.traits.collect.FromIteratorVec Std.U32) m
+  let s1 := alloc.vec.Vec.deref names
+  let b ← parse.has_duplicates s1
+  if b
+  then
+    let s2 := alloc.vec.Vec.deref names
+    let e ← error.duplicate_mutual self.env s2
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+  else
+    let s2 := alloc.vec.Vec.deref decls
+    let i1 ← core.slice.Slice.iter s2
+    let m1 ←
+      core.iter.traits.iterator.Iterator.map.default
+        (core.iter.traits.iterator.IteratorSliceIter (env.Decl × Std.U32))
+        parse.Input.mutual_definitions.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0PairDeclU32PairU32Usize
+        i1 ()
+    let scope ←
+      core.iter.traits.iterator.Iterator.collect.default
+        (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
+        (core.iter.traits.iterator.IteratorSliceIter (env.Decl × Std.U32))
+        parse.Input.mutual_definitions.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0PairDeclU32PairU32Usize)
+        (core.iter.traits.collect.FromIteratorVec (Std.U32 × Std.Usize)) m1
+    let l ← read
+    let iter ←
+      SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter
+        alloc.alloc.Global decls
+    let s3 : _root_.Sum ((core.result.Result Unit (error_ast.Error
+      error.Diagnostic)) × parse.Input) parse.Input ←
+      parse.Input.mutual_definitions_loop0 self decls names scope
+        l.config.rules iter
+    match s3 with
+    | Sum.inl p => _root_.Aeneas.Std.Result.ok p
+    | Sum.inr self1 =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (), self1)
+
+/-- `declaration.Input.mutual_definition_block_loop` calling `mutualDefinitionsWith read`. -/
+noncomputable def mutualDefinitionBlockLoopWith (read : Result limits.Limits)
+  (iter : alloc.vec.into_iter.IntoIter declaration.MutualDefinition)
+  (self : parse.Input) (safety : declaration.Safety) (unsafe_ : Bool)
+  («partial» : Bool) (decls : alloc.vec.Vec (env.Decl × Std.U32)) :
+  Result (_root_.Sum ((core.result.Result Unit (error_ast.Error
+    error.Diagnostic)) × parse.Input) (core.result.Result Unit (error_ast.Error
+    error.Diagnostic)))
+  := do
+  let (o, iter1) ← alloc.vec.into_iter.IteratorIntoIter.next iter
+  match o with
+  | none =>
+    let (r, self1) ← mutualDefinitionsWith read self decls
+    _root_.Aeneas.Std.Result.ok (Sum.inl (r, self1))
+  | some «def» =>
+    let r ← declaration.Input.valid_expr self «def».value
+    let s : _root_.Sum (core.result.Result Unit (error_ast.Error
+      error.Diagnostic)) _ ←
+      match r with
+      | core.result.Result.Ok _ =>
+        do
+        let r1 ←
+          declaration.Signature.into_decl «def».signature self
+            (env.Kind.Definition «def».value «def».hints) unsafe_ «partial»
+        match r1 with
+        | core.result.Result.Ok val =>
+          let decls1 ← alloc.vec.Vec.push decls (val, «def».value)
+          _root_.Aeneas.Std.Result.ok (Sum.inr (self, safety, unsafe_,
+            «partial», decls1, iter1))
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err e))
+      | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (Sum.inl r)
+    match s with
+    | Sum.inl r1 => _root_.Aeneas.Std.Result.ok (Sum.inr r1)
+    | Sum.inr t =>
+      let (i, s1, b, b1, v, ii) := t
+      mutualDefinitionBlockLoopWith read ii i s1 b b1 v
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- `declaration.Input.mutual_definition_block` calling `mutualDefinitionBlockLoopWith read`. -/
+noncomputable def mutualDefinitionBlockWith (read : Result limits.Limits)
+  (self : parse.Input) (defs : alloc.vec.Vec declaration.MutualDefinition)
+  (safety : declaration.Safety) :
+  Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
+    parse.Input)
+  := do
+  let b ← alloc.vec.Vec.is_empty alloc.alloc.Global defs
+  if b
+  then
+    let e ←
+      core.convert.IntoFrom.into
+        error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
+        "invalid empty mutual definition")
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+  else
+    let s : _root_.Sum (declaration.Safety × _ × _) ((core.result.Result Unit
+      (error_ast.Error error.Diagnostic)) × _) ←
+      match safety with
+      | declaration.Safety.Safe =>
+        do
+        let e ←
+          core.convert.IntoFrom.into
+            error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
+            "invalid mutual definition, declaration is not tagged as unsafe/partial")
+        _root_.Aeneas.Std.Result.ok (Sum.inr (core.result.Result.Err e, self))
+      | declaration.Safety.Unsafe =>
+        _root_.Aeneas.Std.Result.ok (Sum.inl (declaration.Safety.Unsafe, true,
+          false))
+      | declaration.Safety.Partial =>
+        _root_.Aeneas.Std.Result.ok (Sum.inl (declaration.Safety.Partial,
+          false, true))
+    match s with
+    | Sum.inl t =>
+      let (safety1, unsafe_, «partial») := t
+      let i := alloc.vec.Vec.len defs
+      let decls := alloc.vec.Vec.with_capacity (env.Decl × Std.U32) i
+      let iter ← alloc.vec.IntoIteratorVec.into_iter defs
+      let s1 : _root_.Sum ((core.result.Result Unit (error_ast.Error
+        error.Diagnostic)) × parse.Input) (core.result.Result Unit
+        (error_ast.Error error.Diagnostic)) ←
+        mutualDefinitionBlockLoopWith read iter self safety1
+          unsafe_ «partial» decls
+      match s1 with
+      | Sum.inl p => _root_.Aeneas.Std.Result.ok p
+      | Sum.inr r => _root_.Aeneas.Std.Result.ok (r, self)
+    | Sum.inr p => _root_.Aeneas.Std.Result.ok p
+
+theorem mutual_definitions_eq_with (self : parse.Input) (decls : alloc.vec.Vec (env.Decl × U32)) :
+    parse.Input.mutual_definitions self decls = mutualDefinitionsWith limits.Limits.declaring self decls := rfl
+
 /-- `Input::mutual_definitions` (`parse.rs:1284-1309`): members that are definitions of their values with
 interned names are written as admissible rows in the input's term store, after checks that keep the
 input's core fields; the name tables stay. -/
-theorem mutual_definitions_ok {inp inp' : parse.Input} {decls : alloc.vec.Vec (env.Decl × U32)}
+theorem mutual_definitions_ok {read : Result limits.Limits} {inp inp' : parse.Input} {decls : alloc.vec.Vec (env.Decl × U32)}
     {ctx : synthetic.Context} {rows : U32 → Option env.Decl}
     (hok : StoreOK inp.t.u.levels inp.t.scope) (hE : EnvOK inp.t inp.env ctx rows)
     (hdecl : ∀ p ∈ decls.val, (∃ hints, p.1.kind = .Definition p.2 hints) ∧ p.1.name.val < arenaLen inp.env.names)
-    (h : parse.Input.mutual_definitions inp decls = Result.ok (.Ok (), inp')) :
+    (h : mutualDefinitionsWith read inp decls = Result.ok (.Ok (), inp')) :
     ∃ selfE : parse.Input, SPCapture selfE inp ∧
       inp' = { selfE with env := inp'.env, count := inp'.count, context := inp'.context,
                           generations := inp'.generations } ∧
@@ -507,7 +657,7 @@ theorem mutual_definitions_ok {inp inp' : parse.Input} {decls : alloc.vec.Vec (e
       inp'.env.names = inp.env.names ∧ inp'.env.name_map = inp.env.name_map ∧
       inp'.env.name_keys = inp.env.name_keys ∧ inp'.env.name_intern = inp.env.name_intern ∧
       ∀ (n : U32) (d : env.Decl), rows n = some d → (decls.val.foldl (fun (r : U32 → Option env.Decl) p => Function.update r p.1.name (some p.1)) rows) n = some d := by
-  unfold parse.Input.mutual_definitions at h
+  unfold mutualDefinitionsWith at h
   obtain ⟨i, -, h⟩ := bind_eq_ok h
   obtain ⟨m, -, h⟩ := bind_eq_ok h
   obtain ⟨names, -, h⟩ := bind_eq_ok h
@@ -518,6 +668,7 @@ theorem mutual_definitions_ok {inp inp' : parse.Input} {decls : alloc.vec.Vec (e
   obtain ⟨i1, -, h⟩ := bind_eq_ok h
   obtain ⟨m1, -, h⟩ := bind_eq_ok h
   obtain ⟨scope, -, h⟩ := bind_eq_ok h
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
   obtain ⟨iter, hiter, h⟩ := bind_eq_ok h
   obtain ⟨s3, hs3, h⟩ := bind_eq_ok h
   have hsr : sliceRest iter = decls.val := by
@@ -553,11 +704,11 @@ def FromDef (ev : env.Environment) (u p : Bool) (m : declaration.MutualDefinitio
     q.1.kind = .Definition m.value m.hints ∧ q.1.unsafe_ = u ∧ q.1.«partial» = p ∧ q.2 = m.value ∧
     ∃ x, arenaCell ev.names q.1.name.val = some x
 
-theorem mutual_block_loop_err :
+theorem mutual_block_loop_err {read : Result limits.Limits} :
     ∀ (iter : alloc.vec.into_iter.IntoIter declaration.MutualDefinition) (s : parse.Input) (sf : declaration.Safety)
       (u p : Bool) (ds : alloc.vec.Vec (env.Decl × U32)) res,
-      declaration.Input.mutual_definition_block_loop iter s sf u p ds = Result.ok res → ∀ r, res = .inr r → r ≠ .Ok () := by
-  partial_induct declaration.Input.mutual_definition_block_loop
+      mutualDefinitionBlockLoopWith read iter s sf u p ds = Result.ok res → ∀ r, res = .inr r → r ≠ .Ok () := by
+  partial_induct mutualDefinitionBlockLoopWith
   intro loop ih iter s sf u p ds res h r hr
   subst hr
   unwind h
@@ -566,15 +717,15 @@ theorem mutual_block_loop_err :
     | cases Result.ok_injective h
     | exact ih _ _ _ _ _ _ _ h r rfl
 
-theorem mutual_block_loop_ok :
+theorem mutual_block_loop_ok {read : Result limits.Limits} :
     ∀ (iter : alloc.vec.into_iter.IntoIter declaration.MutualDefinition) (s : parse.Input) (sf : declaration.Safety)
       (u p : Bool) (ds : alloc.vec.Vec (env.Decl × U32)) res,
-      declaration.Input.mutual_definition_block_loop iter s sf u p ds = Result.ok res →
+      mutualDefinitionBlockLoopWith read iter s sf u p ds = Result.ok res →
       ∀ inp', res = .inl (.Ok (), inp') →
       ∃ (ds' : alloc.vec.Vec (env.Decl × U32)) (new : List (env.Decl × U32)), ds'.val = ds.val ++ new ∧
         List.Forall₂ (FromDef s.env u p) iter.val new ∧
-        parse.Input.mutual_definitions s ds' = Result.ok (.Ok (), inp') := by
-  partial_induct declaration.Input.mutual_definition_block_loop
+        mutualDefinitionsWith read s ds' = Result.ok (.Ok (), inp') := by
+  partial_induct mutualDefinitionBlockLoopWith
   intro loop ih iter s sf u p ds res h inp' hres
   obtain ⟨⟨o, iter1⟩, hn, h⟩ := bind_eq_ok h
   simp only [Aeneas.Std.uncurry_apply_pair] at h

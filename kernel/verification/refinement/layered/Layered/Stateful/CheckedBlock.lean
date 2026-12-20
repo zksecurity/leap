@@ -971,8 +971,8 @@ private theorem check_block_with_store_accepted_runs {cfg : limits.Config} {s s'
           idx.deref).eval
         (Twin.Body.Kernel.inductive.install_inductive_metadata input4 inds.deref recursive reflexive nested result
           idx.deref).entry q₈ = .ok (input5, q₉) ∧
-      (Twin.Body.Kernel.inductive.validate_all input5 used').eval
-        (Twin.Body.Kernel.inductive.validate_all input5 used').entry q₉ = .ok ((.Ok (), s'), rest) := by
+      (Twin.Body.Kernel.inductive.validate_all input5 cfg.rules used').eval
+        (Twin.Body.Kernel.inductive.validate_all input5 cfg.rules used').entry q₉ = .ok ((.Ok (), s'), rest) := by
   rw [Twin.Body.Kernel.inductive.check_block_with_store.eq_body] at hrun
   obtain ⟨rClosed, q₁, closed, hrun⟩ := body_bind_ok hrun
   cases rClosed with
@@ -2286,7 +2286,7 @@ theorem BlockStageCore.check_recursor_names_fresh {s₀ s : parse.Input} {g : Re
 
 /-- Shared per-segment stage and source-equation derivations for `check_block_with_store`,
 used by both `check_block_with_store_run_frame` (both exits) and `check_block_with_store_accepted_src` (accepted). -/
-private theorem check_block_with_store_stages {s taken : parse.Input} {k : Model.K} {g : RepGhost}
+private theorem check_block_with_store_stages {rules : limits.Rules} {s taken : parse.Input} {k : Model.K} {g : RepGhost}
     {rows : List Model.Row} {rowsFn : U32 → Option env.Decl} {checks : nbe.Store} {o : Option InputId}
     {inds : alloc.vec.Vec inductive.Ind} {ctors : alloc.vec.Vec inductive.Ctor} {header : inductive.BlockHeader}
     (hin : BlockInputNeutral s k g rows) (hsplit : PackageStoreSplit g rows rowsFn s taken checks)
@@ -2382,9 +2382,9 @@ private theorem check_block_with_store_stages {s taken : parse.Input} {k : Model
     (∀ input5 used' r out q q₁₀,
       NeutralFailCore taken input5 g rows → CacheTracked input5 →
       AllReplies (LegalReply pureClosures o) q →
-      (Twin.Body.Kernel.inductive.validate_all input5 used').eval
-        (Twin.Body.Kernel.inductive.validate_all input5 used').entry q = .ok ((r, out), q₁₀) →
-      inductive.validate_all input5 used' = .ok (r, out) ∧
+      (Twin.Body.Kernel.inductive.validate_all input5 rules used').eval
+        (Twin.Body.Kernel.inductive.validate_all input5 rules used').entry q = .ok ((r, out), q₁₀) →
+      inductive.validate_all input5 rules used' = .ok (r, out) ∧
       NeutralFailCore taken out g rows ∧ BlockPackedFrame input5 out) := by
   have entry := BlockStageCore.of_split hin hsplit
   have wf0 : BlockInputsWF taken (alloc.vec.Vec.deref inds).val (alloc.vec.Vec.deref ctors).val := by

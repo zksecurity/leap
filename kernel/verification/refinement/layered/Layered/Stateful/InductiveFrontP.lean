@@ -80,9 +80,9 @@ private theorem stage_store_run_generation {self : parse.Input} {st : nbe.Store}
 /-- S0 on the generated run: the store `take_package_store` records is selected at the context's generation
 (`stage_store` runs `nbe.Store.for_context`, and `native::record` changes only the native verdicts), and the
 recorded input keeps the context. -/
-theorem package_store_tagP {s₁ s : parse.Input} {checks : nbe.Store}
+theorem package_store_tagP {rules : limits.Rules} {s₁ s : parse.Input} {checks : nbe.Store}
     {q rest : Cursor pureSignature}
-    (run : let body := Twin.Body.Kernel.parse.Input.take_package_store s₁
+    (run : let body := Twin.Body.Kernel.parse.Input.take_package_store s₁ rules
       body.eval body.entry q = .ok ((checks, s), rest)) :
     checks.generation = some s.context.generation := by
   dsimp only at run
@@ -161,7 +161,7 @@ private theorem recorded_core_frame {s : parse.Input} {t : term.Terms}
 
 
 /-- The generated package recording retains packed storage and supplies the physical checker-store frame. -/
-theorem package_store_packed_backingP {s₁ s : parse.Input}
+theorem package_store_packed_backingP {rules : limits.Rules} {s₁ s : parse.Input}
     {checks : nbe.Store} {rows : U32 → Option env.Decl} {o : Option InputId} {q rest : Cursor pureSignature}
     (phys : RepStoreCore s₁ rows)
     (envOK : EnvOK s₁.t s₁.env s₁.context rows) (cached : CachedContextOK s₁)
@@ -169,7 +169,7 @@ theorem package_store_packed_backingP {s₁ s : parse.Input}
     (package : HolderOK s₁.t s₁.env s₁.package_verdicts.1 s₁.package_verdicts.2)
     (base : HolderOK s₁.t s₁.env s₁.base_verdicts.1 s₁.base_verdicts.2)
     (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : let body := Twin.Body.Kernel.parse.Input.take_package_store s₁
+    (run : let body := Twin.Body.Kernel.parse.Input.take_package_store s₁ rules
       body.eval body.entry q = .ok ((checks, s), rest)) :
     ArenasExtend s₁ s ∧ ArenasExtend s s₁ ∧ StorePhysOK checks s.t.scope s.env.names ∧
     (∃ (W : Layered.Nbe.World) (G : Layered.Nbe.Physical.Ghost),
@@ -232,7 +232,7 @@ theorem package_store_packed_backingP {s₁ s : parse.Input}
 
 
 /-- The generated recording prefix establishes the split at a neutral block input. -/
-theorem package_store_split_runP {s₁ s : parse.Input} {g : RepGhost} {modelRows : List Model.Row}
+theorem package_store_split_runP {rules : limits.Rules} {s₁ s : parse.Input} {g : RepGhost} {modelRows : List Model.Row}
     {checks : nbe.Store} {rows : U32 → Option env.Decl} {o : Option InputId} {q rest : Cursor pureSignature}
     (phys : RepStoreCore s₁ rows) (unpoisoned : s₁.transaction_failed = false)
     (forward : ∀ r ∈ modelRows, ∃ h raw, rows h = some raw ∧ DenotesRow s₁ raw r)
@@ -241,7 +241,7 @@ theorem package_store_split_runP {s₁ s : parse.Input} {g : RepGhost} {modelRow
     (closed : DeclsClosed s₁.t s₁.env)
     (package : HolderOK s₁.t s₁.env s₁.package_verdicts.1 s₁.package_verdicts.2)
     (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : let body := Twin.Body.Kernel.parse.Input.take_package_store s₁
+    (run : let body := Twin.Body.Kernel.parse.Input.take_package_store s₁ rules
       body.eval body.entry q = .ok ((checks, s), rest)) :
     PackageStoreSplit g modelRows rows s₁ s checks := by
   obtain ⟨_, empty, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, shape⟩ := take_package_store_fieldsP legal run
@@ -579,28 +579,29 @@ private theorem validate_all_missing_src {c : inductive.validate_all.closure} {u
 
 /-- The reads of `validate_all` at a loop state: the term store of the state, and the table, name map and views of
 the entry, which the walk keeps. -/
-private theorem validate_rules_src {s : parse.Input} {rows : U32 → Option env.Decl}
+private theorem validate_rules_src {rules : limits.Rules} {s : parse.Input} {rows : U32 → Option env.Decl}
     {o : Option InputId} (store : RepStoreCore s rows)
     (closures : ∀ current, s.views.current = some current →
       FlatBaseOK GetKind.VecU64.kind.record s.views.closures)
     {iter : core.slice.iter.Iter env.Rule} {input : parse.Input} {n0 : U32}
     {iter1 : std.collections.hash.set.IntoIter U32 alloc.alloc.Global} {n1 : U32} {decl : alloc.sync.Arc env.Decl}
-    {i i1 i2 i3 : Usize} {rules : alloc.vec.Vec env.Rule} {b : Bool} {i4 i5 : U32} {v : alloc.vec.Vec U32}
+    {i i1 i2 i3 : Usize} {rules1 : alloc.vec.Vec env.Rule} {b : Bool} {i4 i5 : U32} {v : alloc.vec.Vec U32}
     {i6 : U32} {b1 b2 : Bool} {o' : Option (alloc.sync.Arc env.Identity)} {q rest : Cursor pureSignature}
     {res : parse.Input ⊕ (core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input)}
     (envEq : input.env = s.env) (viewsEq : input.views = s.views)
     (scope : TermStoreWF input.t.scope) (levels : ArenaWF input.t.u.levels)
     (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : (Twin.Body.Kernel.inductive.validate_all_loop0_loop0 iter input n0 iter1 n1 decl i i1 i2 i3 rules b i4 i5
+    (run : (Twin.Body.Kernel.inductive.validate_all_loop0_loop0 iter input rules n0 iter1 n1 decl i i1 i2 i3 rules1 b i4 i5
         v i6 b1 b2 o').eval
-      (Twin.Body.Kernel.inductive.validate_all_loop0_loop0 iter input n0 iter1 n1 decl i i1 i2 i3 rules b i4 i5
+      (Twin.Body.Kernel.inductive.validate_all_loop0_loop0 iter input rules n0 iter1 n1 decl i i1 i2 i3 rules1 b i4 i5
         v i6 b1 b2 o').entry q = .ok (res, rest)) :
-    inductive.validate_all_loop0_loop0 iter input n0 iter1 n1 decl i i1 i2 i3 rules b i4 i5 v i6 b1 b2 o' =
+    inductive.validate_all_loop0_loop0 iter input rules n0 iter1 n1 decl i i1 i2 i3 rules1 b i4 i5 v i6 b1 b2 o' =
       .ok res := by
   rw [Twin.Body.Kernel.inductive.validate_all_loop0_loop0.eq_body] at run
   refine Body.mutual_spec
     (spec := fun (_ : Unit)
-      (p : core.slice.iter.Iter env.Rule × parse.Input × U32 × std.collections.hash.set.IntoIter U32 alloc.alloc.Global ×
+      (p : core.slice.iter.Iter env.Rule × parse.Input × limits.Rules × U32 ×
+        std.collections.hash.set.IntoIter U32 alloc.alloc.Global ×
         U32 × alloc.sync.Arc env.Decl × Usize × Usize × Usize × Usize × alloc.vec.Vec env.Rule × Bool × U32 × U32 ×
         alloc.vec.Vec U32 × U32 × Bool × Bool × Option (alloc.sync.Arc env.Identity))
       (q : Cursor pureSignature)
@@ -609,11 +610,11 @@ private theorem validate_rules_src {s : parse.Input} {rows : U32 → Option env.
       p.2.1.env = s.env → p.2.1.views = s.views → TermStoreWF p.2.1.t.scope → ArenaWF p.2.1.t.u.levels →
       AllReplies (LegalReply pureClosures o) q →
       match p with
-      | (it, inp, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18) =>
-        inductive.validate_all_loop0_loop0 it inp a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 =
+      | (it, inp, ar, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18) =>
+        inductive.validate_all_loop0_loop0 it inp ar a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 =
           .ok w)
     _ ?_ () _ q res rest run envEq viewsEq scope levels legal
-  intro _ ⟨it, inp, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18⟩
+  intro _ ⟨it, inp, ar, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18⟩
     callCore ih cursor w tail run0 env0 views0 scope0 levels0 legal0
   dsimp only at env0 views0 scope0 levels0 run0 ⊢
   rw [inductive.validate_all_loop0_loop0]
@@ -641,7 +642,7 @@ private theorem validate_rules_src {s : parse.Input} {rows : U32 → Option env.
 /-- `inductive.validate_all` (`inductive.rs:1038-1055`): a returning legal twin run is the source's result. Each used
 row is looked up, the dependencies of its type and of every rule right-hand side are walked, and the row is validated
 against the reserved signatures on the updated input. -/
-theorem inductive.validate_all_src {s out : parse.Input} {rows : U32 → Option env.Decl}
+theorem inductive.validate_all_src {rules : limits.Rules} {s out : parse.Input} {rows : U32 → Option env.Decl}
     {used : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     {o : Option InputId} {q rest : Cursor pureSignature}
@@ -649,27 +650,28 @@ theorem inductive.validate_all_src {s out : parse.Input} {rows : U32 → Option 
     (closures : ∀ current, s.views.current = some current →
       FlatBaseOK GetKind.VecU64.kind.record s.views.closures)
     (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : (Twin.Body.Kernel.inductive.validate_all s used).eval
-      (Twin.Body.Kernel.inductive.validate_all s used).entry q = .ok ((r, out), rest)) :
-    inductive.validate_all s used = .ok (r, out) := by
+    (run : (Twin.Body.Kernel.inductive.validate_all s rules used).eval
+      (Twin.Body.Kernel.inductive.validate_all s rules used).entry q = .ok ((r, out), rest)) :
+    inductive.validate_all s rules used = .ok (r, out) := by
   rw [Twin.Body.Kernel.inductive.validate_all.eq_body] at run
   unfold inductive.validate_all
   obtain ⟨iter, start, run⟩ := body_bind_lift_ok run
   rw [start, bind_ok]
   rw [Twin.Body.Kernel.inductive.validate_all_loop0.eq_body] at run
   refine Body.mutual_spec
-    (spec := fun (_ : Unit) (p : std.collections.hash.set.IntoIter U32 alloc.alloc.Global × parse.Input)
+    (spec := fun (_ : Unit)
+      (p : std.collections.hash.set.IntoIter U32 alloc.alloc.Global × parse.Input × limits.Rules)
       (q : Cursor pureSignature) w (_ : Cursor pureSignature) =>
-      p.2.env = s.env → p.2.views = s.views → Layered.Terms.StoreOK p.2.t.u.levels p.2.t.scope →
-      Leap.Refinement.Levels.LevelArenaWF p.2.t.u.levels →
-      InstOK p.2.t →
-      (∀ fm, p.2.t.u.map.base.flat = some fm →
+      p.2.1.env = s.env → p.2.1.views = s.views → Layered.Terms.StoreOK p.2.1.t.u.levels p.2.1.t.scope →
+      Leap.Refinement.Levels.LevelArenaWF p.2.1.t.u.levels →
+      InstOK p.2.1.t →
+      (∀ fm, p.2.1.t.u.map.base.flat = some fm →
         FlatBaseOK PairUnivU32.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries) →
       AllReplies (LegalReply pureClosures o) q →
-      inductive.validate_all_loop0 p.1 p.2 = .ok w)
-    _ ?_ () (iter, s) q (r, out) rest run rfl rfl store.terms.store store.terms.levels store.terms.inst
+      inductive.validate_all_loop0 p.1 p.2.1 p.2.2 = .ok w)
+    _ ?_ () (iter, s, rules) q (r, out) rest run rfl rfl store.terms.store store.terms.levels store.terms.inst
     store.levelMap legal
-  intro _ ⟨it, inp⟩ callCore ih cursor w tail run0 env0 views0 tstore0 tlevels0 tinst0 tmap0 legal0
+  intro _ ⟨it, inp, ar⟩ callCore ih cursor w tail run0 env0 views0 tstore0 tlevels0 tinst0 tmap0 legal0
   dsimp only at env0 views0 tstore0 tlevels0 tinst0 tmap0 run0 ⊢
   rw [inductive.validate_all_loop0]
   obtain ⟨⟨next, it1⟩, nextRun, run0⟩ := bind_lift_ok run0

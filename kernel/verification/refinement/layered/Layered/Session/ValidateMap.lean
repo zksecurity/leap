@@ -566,9 +566,9 @@ theorem check_signature_mapKeep {ck ck' : check.Checker} {nm : Str} {u ty : U32}
       cases Result.ok_injective h; exact hk
 
 /-- `builtins.validate` keeps the level map unpacked on every verdict. -/
-theorem validate_mapKeep {t t' : term.Terms} {ev : env.Environment}
+theorem validate_mapKeep {rules : limits.Rules} {t t' : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {d : env.Decl} {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
-    (h : builtins.validate t ev ctx d = Result.ok (r, t')) : MapKeep t t' := by
+    (h : builtins.validate rules t ev ctx d = Result.ok (r, t')) : MapKeep t t' := by
   unfold builtins.validate at h
   obtain ⟨_, -, h⟩ := bind_eq_ok h
   obtain ⟨_, -, h⟩ := bind_eq_ok h
@@ -669,8 +669,8 @@ theorem validate_mapKeep {t t' : term.Terms} {ev : env.Environment}
             exact terms_level_mapKeep hlv
           · obtain ⟨rfl, -⟩ := Prod.mk.inj (Result.ok_injective ht1)
             exact .refl _
-        obtain ⟨⟨t2, _⟩, htake, h⟩ := bind_eq_ok h
         obtain ⟨_, -, h⟩ := bind_eq_ok h
+        obtain ⟨⟨t2, _⟩, htake, h⟩ := bind_eq_ok h
         obtain ⟨_, -, h⟩ := bind_eq_ok h
         obtain ⟨_, -, h⟩ := bind_eq_ok h
         obtain ⟨ck, hck, h⟩ := bind_eq_ok h

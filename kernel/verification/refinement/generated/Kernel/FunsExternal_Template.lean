@@ -1900,14 +1900,6 @@ axiom core.mem.take
 @[rust_fun "core::mem::drop"]
 axiom core.mem.drop {T : Type _} : T → Result Unit
 
-/-- [core::mem::{impl core::ops::function::FnOnce<(T,), ()> for core::mem::drop<T>}::call_once]:
-    Source: '/rustc/library/core/src/mem/mod.rs', lines 1045:0-1047:24
-    Name pattern: [core::mem::{core::ops::function::FnOnce<@, (@T), ()>}::call_once]
-    Visibility: public -/
-@[rust_fun "core::mem::{core::ops::function::FnOnce<@, (@T), ()>}::call_once"]
-axiom core.mem.drop.Insts.CoreOpsFunctionFnOnceTupleTTuple.call_once
-  {T : Type _} : Unit → T → Result Unit
-
 /-- [core::num::error::{impl core::fmt::Debug for core::num::error::TryFromIntError}::fmt]:
     Source: '/rustc/library/core/src/num/error.rs', lines 8:9-8:14
     Name pattern: [core::num::error::{core::fmt::Debug<core::num::error::TryFromIntError>}::fmt]
@@ -3685,7 +3677,7 @@ axiom num_bigint.biguint.BigUint.Insts.CoreOpsArithAddBigUintBigUint.add
     num_bigint.biguint.BigUint
 
 /-- [leap_kernel::limits::{leap_kernel::limits::CancelToken}::poll]:
-    Source: 'src/limits.rs', lines 129:4-131:5 -/
+    Source: 'src/limits.rs', lines 153:4-155:5 -/
 axiom limits.CancelToken.poll
   : limits.CancelToken → Result (Bool × limits.CancelToken)
 
@@ -4310,7 +4302,7 @@ axiom alloc.string.String.Insts.CoreConvertFromShared0Str.from
   : Str → Result String
 
 /-- [leap_kernel::limits::{leap_kernel::limits::CancelToken}::never]:
-    Source: 'src/limits.rs', lines 124:4-126:5 -/
+    Source: 'src/limits.rs', lines 148:4-150:5 -/
 axiom limits.CancelToken.never : Result limits.CancelToken
 
 /-- [std::collections::hash::map::{std::collections::hash::map::Entry<'a, K, V, A>}::or_insert]:
@@ -4325,7 +4317,7 @@ axiom std.collections.hash.map.Entry.or_insert
     std.collections.hash.map.Entry K V A))
 
 /-- [leap_kernel::limits::{leap_kernel::limits::Limits}::declaring]:
-    Source: 'src/limits.rs', lines 150:4-152:5 -/
+    Source: 'src/limits.rs', lines 174:4-176:5 -/
 axiom limits.Limits.declaring : Result limits.Limits
 
 /-- [std::collections::hash::map::{std::collections::hash::map::HashMap<K, V, S, A>}::capacity]:
@@ -5848,8 +5840,12 @@ axiom flat.mapped.Mapped.Insts.CoreCloneClone.clone
 axiom parse.artifact.io.section_hash
   : Slice Std.U8 → Result (Array Std.U8 32#usize)
 
+/-- [leap_kernel::ingest::note_host_failure]:
+    Source: 'src/ingest.rs', lines 396:0-396:99 -/
+axiom ingest.note_host_failure : Result Unit
+
 /-- [leap_kernel::parse::catch_worker]:
-    Source: 'src/parse.rs', lines 3481:0-3483:1 -/
+    Source: 'src/parse.rs', lines 3483:0-3485:1 -/
 axiom parse.catch_worker
   {S : Type _} {O : Type _} {R : Type _} {F : Type _}
   (coreopsfunctionFnOnceFPairSMut0ORInst : core.ops.function.FnOnce F (S × O)
@@ -5960,8 +5956,15 @@ axiom json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.sum
   json.Value) :
   json.Elements → Result S
 
+/-- [leap_kernel::ingest::HOST_FAILURE]
+    Source: 'src/ingest.rs', lines 393:0-393:106 -/
+axiom ingest.HOST_FAILURE
+  :
+  Result (core.sync.atomic.Atomic Bool (core.sync.atomic.private.Align1
+    Std.U8))
+
 /-- [leap_kernel::ingest::blocks]:
-    Source: 'src/ingest.rs', lines 393:0-418:1 -/
+    Source: 'src/ingest.rs', lines 407:0-437:1 -/
 axiom ingest.blocks
   {T0 : Type _} {T1 : Type _} (allocioreadReadInst : alloc.io.read.Read T0)
   (coreopsfunctionFnMutT1TupleSharedSliceU8ResultTupleErrorDiagnosticInst :
@@ -5970,7 +5973,7 @@ axiom ingest.blocks
   T0 → T1 → Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
 
 /-- [leap_kernel::ingest::blocks::<_, leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}<_, _, _, _, _, _, _>>]:
-    Source: 'src/ingest.rs', lines 393:0-418:1 -/
+    Source: 'src/ingest.rs', lines 407:0-437:1 -/
 axiom ingest.blocksT0read_innerclosure
   {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0)
   (allocioreadReadInst1 : alloc.io.read.Read T0) :
@@ -5980,28 +5983,28 @@ axiom ingest.blocksT0read_innerclosure
     (parse.Input.read_inner.closure T0))
 
 /-- [leap_kernel::limits::CONFIG]
-    Source: 'src/limits.rs', lines 65:0-65:72 -/
+    Source: 'src/limits.rs', lines 91:0-91:72 -/
 axiom limits.CONFIG : Result (std.sync.once_lock.OnceLock limits.Config)
 
 /-- [leap_kernel::limits::configure]:
-    Source: 'src/limits.rs', lines 70:0-83:1
+    Source: 'src/limits.rs', lines 96:0-109:1
     Visibility: public -/
 axiom limits.configure : limits.Rules → Result (core.result.Result Unit Str)
 
 /-- [leap_kernel::limits::NEVER]
-    Source: 'src/limits.rs', lines 85:0-85:50 -/
+    Source: 'src/limits.rs', lines 111:0-111:50 -/
 axiom limits.NEVER
   :
   Result (core.sync.atomic.Atomic Bool (core.sync.atomic.private.Align1
     Std.U8))
 
 /-- [leap_kernel::limits::DECLARING]
-    Source: '/rustc/library/std/src/thread/local.rs', lines 292:25-293:94; this code is generated from a macro invocation at: 'src/limits.rs', lines 87:0-95:1 -/
+    Source: '/rustc/library/std/src/thread/local.rs', lines 292:25-293:94; this code is generated from a macro invocation at: 'src/limits.rs', lines 113:0-119:1 -/
 axiom limits.DECLARING
   : Result (std.thread.local.LocalKey (core.cell.Cell limits.Limits))
 
 /-- [leap_kernel::limits::with_limits]:
-    Source: 'src/limits.rs', lines 103:0-116:1
+    Source: 'src/limits.rs', lines 127:0-140:1
     Visibility: public -/
 axiom limits.with_limits
   {T : Type _} {T1 : Type _} (coreopsfunctionFnOnceT1TupleTInst :
@@ -6010,13 +6013,13 @@ axiom limits.with_limits
     (core.sync.atomic.private.Align1 Std.U8) → T1 → Result T
 
 /-- [leap_kernel::limits::{impl core::clone::Clone for leap_kernel::limits::CancelToken}::clone]:
-    Source: 'src/limits.rs', lines 119:9-119:14
+    Source: 'src/limits.rs', lines 143:9-143:14
     Visibility: public -/
 axiom limits.CancelToken.Insts.CoreCloneClone.clone
   : limits.CancelToken → Result limits.CancelToken
 
 /-- [leap_kernel::main]:
-    Source: 'src/main.rs', lines 5:0-56:1 -/
+    Source: 'src/main.rs', lines 6:0-282:1 -/
 axiom main : Result Unit
 
 /-- [leap_kernel::snapshot::thaw::refused]:

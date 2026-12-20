@@ -210,10 +210,10 @@ theorem stage_store_frame {inp : parse.Input} {checks : nbe.Store} {ctx : synthe
   exact ⟨selected, fresh, select, shape, key, valid, key.symm ▸ valid.holder res⟩
 
 /-- Taking the package store exposes the recorder on the selected store and writes back its exact terms and map. -/
-theorem take_package_store_fieldsP {inp out : parse.Input} {store : nbe.Store}
+theorem take_package_store_fieldsP {inp out : parse.Input} {rules : limits.Rules} {store : nbe.Store}
     {owner : Option InputId} {q rest : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureClosures owner) q)
-    (run : let body := Twin.Body.Kernel.parse.Input.take_package_store inp
+    (run : let body := Twin.Body.Kernel.parse.Input.take_package_store inp rules
       body.eval body.entry q = .ok ((store, out), rest)) :
     ∃ (ctx : alloc.sync.Arc synthetic.Context) (empty : NativeVerdicts)
       (withV staged vacant : nbe.Store) (ops : Slice U32)
@@ -226,7 +226,7 @@ theorem take_package_store_fieldsP {inp out : parse.Input} {store : nbe.Store}
        select.eval select.entry selectStart = .ok ((staged, vacant), selectRest)) ∧
       AllReplies (LegalReply pureClosures owner) selectStart ∧
       AllReplies (LegalReply pureClosures owner) recordStart ∧
-      (let record := Twin.Body.Kernel.native.record inp.t inp.env ctx.deref staged.native ops
+      (let record := Twin.Body.Kernel.native.record rules inp.t inp.env ctx.deref staged.native ops
        record.eval record.entry recordStart = .ok ((out.t, store.native), recordRest)) ∧
       store = { staged with native := store.native } ∧
       out = { inp with t := out.t, package_verdicts := (nbe.Known.NONE, empty) } := by
@@ -349,7 +349,7 @@ private theorem package_store_selected_holderP {inp : parse.Input} {ctx : alloc.
   · exact base current (same ▸ resolved) n member
 
 /-- The package store records onto the selected store and returns its updated verdicts at the captured context. -/
-theorem take_package_store_frameP {inp out : parse.Input} {store : nbe.Store}
+theorem take_package_store_frameP {inp out : parse.Input} {rules : limits.Rules} {store : nbe.Store}
     {rows : U32 → Option env.Decl} {owner : Option InputId} {q rest : Cursor pureSignature}
     (hs : StoreOK inp.t.u.levels inp.t.scope) (hl : LevelArenaWF inp.t.u.levels) (hi : InstOK inp.t)
     (envOK : EnvOK inp.t inp.env inp.context rows)
@@ -359,7 +359,7 @@ theorem take_package_store_frameP {inp out : parse.Input} {store : nbe.Store}
     (package : HolderOK inp.t inp.env inp.package_verdicts.1 inp.package_verdicts.2)
     (base : HolderOK inp.t inp.env inp.base_verdicts.1 inp.base_verdicts.2)
     (legal : AllReplies (LegalReply pureClosures owner) q)
-    (run : let body := Twin.Body.Kernel.parse.Input.take_package_store inp
+    (run : let body := Twin.Body.Kernel.parse.Input.take_package_store inp rules
       body.eval body.entry q = .ok ((store, out), rest)) :
     out.env = inp.env ∧ out.context = inp.context ∧ out.generations = inp.generations ∧
       store.verdict_known = inp.context.known ∧
@@ -397,9 +397,9 @@ theorem check_block_recorded_holderP {inp out : parse.Input}
     (legal : AllReplies (LegalReply pureClosures owner) q)
     (run : let body := Twin.Body.Kernel.inductive.check_block inp inds ctors header recursors
       body.eval body.entry q = .ok ((result, out), rest)) :
-    ∃ (store : nbe.Store) (recorded : parse.Input) (start cursor : Cursor pureSignature),
+    ∃ (rules : limits.Rules) (store : nbe.Store) (recorded : parse.Input) (start cursor : Cursor pureSignature),
       AllReplies (LegalReply pureClosures owner) start ∧
-      (let body := Twin.Body.Kernel.parse.Input.take_package_store inp
+      (let body := Twin.Body.Kernel.parse.Input.take_package_store inp rules
        body.eval body.entry start = .ok ((store, recorded), cursor)) ∧
       AllReplies (LegalReply pureClosures owner) cursor ∧
       recorded.env = inp.env ∧ recorded.context = inp.context ∧ recorded.generations = inp.generations ∧
@@ -408,12 +408,12 @@ theorem check_block_recorded_holderP {inp out : parse.Input}
       HolderOK recorded.t inp.env store.verdict_known store.native := by
   dsimp only at run
   rw [Twin.Body.Kernel.inductive.check_block.eq_body] at run
-  obtain ⟨_, start, read, cont⟩ := body_bind_ok run
+  obtain ⟨l, start, read, cont⟩ := body_bind_ok run
   obtain ⟨_, rfl⟩ := body_read_ok read
   replace legal := allReplies_suffix (u := [_]) legal
   obtain ⟨⟨store, recorded⟩, cursor, taken, _⟩ := body_bind_ok cont
   obtain ⟨_, cut⟩ := body_prefix _ _ taken
-  exact ⟨store, recorded, start, cursor, legal, taken, allReplies_suffix (cut ▸ legal),
+  exact ⟨l.config.rules, store, recorded, start, cursor, legal, taken, allReplies_suffix (cut ▸ legal),
     take_package_store_frameP hs hl hi envOK keysBase cached closed package base legal taken⟩
 
 /-- Every engine at the context `ctx` over the terms `t`, the environment `ev` and the known names `kn` has a ghost under
