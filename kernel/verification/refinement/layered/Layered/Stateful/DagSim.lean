@@ -13774,60 +13774,51 @@ private theorem acceptedSyncM6_init :
   savedLen := rfl
   savedAt := fun _ hr => absurd hr (Nat.not_lt_zero _)
 
-private theorem simpleStepM6_nextInputId_le {relied : Prop} {draws draws' : Draws}
+theorem simpleStepM6_nonalloc_nextInputId {relied : Prop} {draws draws' : Draws}
     {pre post : Layered.Host.SimpleStateM6} {ev : MultiProcess.Event}
-    (hstep : Layered.Host.SimpleStepM6 pureM6Program relied draws pre ev post draws') :
-    pre.nextInputId ≤ post.nextInputId := by
+    (hstep : Layered.Host.SimpleStepM6 pureM6Program relied draws pre ev post draws')
+    (ha : ¬ IsAllocEventM6 ev) : post.nextInputId = pre.nextInputId := by
   rcases hstep with ⟨args, q, out, staged', published, _, _, _, _, hleave⟩ | ⟨_, _, _, _, _, _, _, _, rfl, _⟩
-  swap; · exact le_rfl
+  swap; · exact rfl
   rcases ev with ⟨c, ret⟩
   cases c with
   | session sc =>
     simp only [Layered.Host.simpleLeaveStateM6, Option.map_eq_some_iff] at hleave
     obtain ⟨s', hs', rfl⟩ := hleave
     cases sc with
-    | newInput _ =>
-      simp only [simpleLeaveState] at hs'
-      by_cases hr : ret = pre.toSession.nextInputId <;> simp [hr] at hs'
-      rw [← hs']; exact Nat.le_succ _
+    | newInput _ => exact (ha trivial).elim
     | checkpoint _ =>
       simp only [simpleLeaveState] at hs'
       rcases out with ⟨inp', raw⟩
       cases raw <;> cases ret <;> simp at hs'
-      · rw [← hs'.2]; exact le_rfl
-      · rw [← hs'.2]; exact le_rfl
+      · rw [← hs'.2]; exact rfl
+      · rw [← hs'.2]; exact rfl
     | _ =>
       simp only [simpleLeaveState] at hs'
-      rw [← Option.some.inj hs']; exact le_rfl
-  | newRoot _ =>
-    simp only [Layered.Host.simpleLeaveStateM6] at hleave
-    by_cases hr : ret = pre.nextInputId <;> simp [hr] at hleave
-    rw [← hleave]; exact Nat.le_succ _
-  | thaw _ _ =>
-    simp only [Layered.Host.simpleLeaveStateM6] at hleave
-    by_cases hr : ret = pre.nextInputId <;> simp [hr] at hleave
-    rw [← hleave]; exact Nat.le_succ _
+      rw [← Option.some.inj hs']; exact rfl
+  | newRoot _ => exact (ha trivial).elim
+  | thaw _ _ => exact (ha trivial).elim
   | nameNativeModule _ _ _ | enterRootView _ _ _ _ _ | rollbackModuleArtifact _ _ =>
     simp only [Layered.Host.simpleLeaveStateM6] at hleave
-    rw [← Option.some.inj hleave]; exact le_rfl
+    rw [← Option.some.inj hleave]; exact rfl
   | beginModuleArtifact _ _ =>
     simp only [Layered.Host.simpleLeaveStateM6] at hleave
     rcases out with ⟨inp', raw⟩
     cases ret <;> cases raw <;> simp at hleave
-    · rw [← hleave.2]; exact le_rfl
-    · rw [← hleave.2]; exact le_rfl
+    · rw [← hleave.2]; exact rfl
+    · rw [← hleave.2]; exact rfl
   | commitModuleArtifact _ _ _ _ =>
     simp only [Layered.Host.simpleLeaveStateM6] at hleave
     rcases out with ⟨inp', raw⟩
     cases ret <;> cases raw <;> simp at hleave
-    · rw [← hleave.2.2]; exact le_rfl
-    · rw [← hleave.2]; exact le_rfl
+    · rw [← hleave.2.2]; exact rfl
+    · rw [← hleave.2]; exact rfl
   | importModuleArtifact _ _ _ _ =>
     simp only [Layered.Host.simpleLeaveStateM6] at hleave
     rcases out with ⟨inp', raw⟩
     cases ret <;> cases raw <;> simp at hleave
-    · rw [← hleave.2]; exact le_rfl
-    · rw [← hleave.2]; exact le_rfl
+    · rw [← hleave.2]; exact rfl
+    · rw [← hleave.2]; exact rfl
   | writeBootstrap _ _ _ _ =>
     simp only [Layered.Host.simpleLeaveStateM6] at hleave
     cases ret <;> cases out <;> simp at hleave
@@ -13836,27 +13827,27 @@ private theorem simpleStepM6_nextInputId_le {relied : Prop} {draws draws' : Draw
   | loadBootstrapMapped _ _ _ _ =>
     simp only [Layered.Host.simpleLeaveStateM6, Layered.Host.simpleLoadLeaveState] at hleave
     cases ret <;> cases out <;> simp at hleave
-    · rw [← hleave.2]; exact Nat.le_succ _
+    · exact (ha trivial).elim
     · rw [← hleave.2]
   | loadBootstrapMappedRoot _ _ _ _ =>
     simp only [Layered.Host.simpleLeaveStateM6, Layered.Host.simpleLoadLeaveState] at hleave
     cases ret <;> cases out <;> simp at hleave
-    · rw [← hleave.2]; exact Nat.le_succ _
+    · exact (ha trivial).elim
     · rw [← hleave.2]
   | freeze _ =>
     simp only [Layered.Host.simpleLeaveStateM6] at hleave
     cases ret <;> cases out <;> simp at hleave
-    · rw [← hleave.2]; exact le_rfl
-    · rw [← hleave.2]; exact le_rfl
+    · rw [← hleave.2]; exact rfl
+    · rw [← hleave.2]; exact rfl
   | checkerPool _ | cloneCheckers _ =>
     simp only [Layered.Host.simpleLeaveStateM6] at hleave
     by_cases hr : ret = pre.nextPoolId <;> simp [hr] at hleave
-    rw [← hleave]; exact le_rfl
+    rw [← hleave]; exact rfl
   | bindCheckers _ _ =>
     simp only [Layered.Host.simpleLeaveStateM6] at hleave
-    rw [← Option.some.inj hleave]; exact le_rfl
+    rw [← Option.some.inj hleave]; exact rfl
 
-private theorem simpleStepM6_alloc_nextInputId {relied : Prop} {draws draws' : Draws}
+theorem simpleStepM6_alloc_nextInputId {relied : Prop} {draws draws' : Draws}
     {pre post : Layered.Host.SimpleStateM6} {ev : MultiProcess.Event}
     (hstep : Layered.Host.SimpleStepM6 pureM6Program relied draws pre ev post draws')
     (ha : IsAllocEventM6 ev) :
@@ -13902,6 +13893,15 @@ private theorem simpleStepM6_alloc_nextInputId {relied : Prop} {draws draws' : D
         by_cases hr : j = pre.nextInputId <;> simp [hr] at hleave
         rw [← hleave]; exact ⟨by simp [MultiProcess.Event.input?, hr], rfl⟩
   | _ => simp [IsAllocEventM6] at ha
+
+private theorem simpleStepM6_nextInputId_le {relied : Prop} {draws draws' : Draws}
+    {pre post : Layered.Host.SimpleStateM6} {ev : MultiProcess.Event}
+    (hstep : Layered.Host.SimpleStepM6 pureM6Program relied draws pre ev post draws') :
+    pre.nextInputId ≤ post.nextInputId := by
+  by_cases ha : IsAllocEventM6 ev
+  · rw [(simpleStepM6_alloc_nextInputId hstep ha).2]
+    exact Nat.le_succ _
+  · rw [simpleStepM6_nonalloc_nextInputId hstep ha]
 
 private theorem simpleStepM6_input_lt_post {relied : Prop} {draws draws' : Draws}
     {pre post : Layered.Host.SimpleStateM6} {ev : MultiProcess.Event}
@@ -14176,6 +14176,23 @@ private theorem simpleTrace_inputs_lt {relied : Nat → Prop} {tr : MultiProcess
     rw [hdrops.1]
     exact ih (by omega) j inp (hdrops.2.2.2.2.2.1 j inp hj)
 
+theorem simpleTrace_input_lt_post {relied : Nat → Prop} {tr : MultiProcess.Transcript}
+    {st : Nat → Layered.Host.SimpleStateM6} {dr : Nat → Draws}
+    (hst0 : st 0 = Layered.Host.SimpleStateM6.empty)
+    (hstepAt : ∀ t (ht : t < tr.length),
+      ∃ pre, (st t).AfterCallerOps pre ∧
+        Layered.Host.SimpleStepM6 pureM6Program (relied t) (dr t) pre (tr[t]'ht)
+          (st (t + 1)) (dr (t + 1)))
+    {j : Nat} {ev : MultiProcess.Event} {i : InputId}
+    (he : tr[j]? = some ev) (hi : ev.input? = some i) :
+    i < (st (j + 1)).nextInputId := by
+  obtain ⟨hj, rfl⟩ := List.getElem?_eq_some_iff.mp he
+  obtain ⟨pre, hdrops, hstep⟩ := hstepAt j hj
+  refine simpleStepM6_input_lt_post hstep ?_ hi
+  intro k inp hk
+  rw [hdrops.1]
+  exact simpleTrace_inputs_lt hst0 hstepAt j hj.le k inp (hdrops.2.2.2.2.2.1 k inp hk)
+
 theorem simpleTrace_no_alloc_after_use {relied : Nat → Prop} {tr : MultiProcess.Transcript}
     {st : Nat → Layered.Host.SimpleStateM6} {dr : Nat → Draws}
     (hst0 : st 0 = Layered.Host.SimpleStateM6.empty)
@@ -14187,14 +14204,9 @@ theorem simpleTrace_no_alloc_after_use {relied : Nat → Prop} {tr : MultiProces
       tr[j₁]? = some ev₁ → tr[j₂]? = some ev₂ →
       ev₁.input? = some iid → ev₂.input? = some iid → ¬ IsAllocEventM6 ev₂ := by
   intro iid j₁ j₂ ev₁ ev₂ hlt h₁ h₂ hinp₁ hinp₂ halloc
-  obtain ⟨hj₁, rfl⟩ := List.getElem?_eq_some_iff.mp h₁
+  have hlt1 := simpleTrace_input_lt_post hst0 hstepAt h₁ hinp₁
   obtain ⟨hj₂, rfl⟩ := List.getElem?_eq_some_iff.mp h₂
-  obtain ⟨pre₁, hdrops₁, hstep₁⟩ := hstepAt j₁ hj₁
   obtain ⟨pre₂, hdrops₂, hstep₂⟩ := hstepAt j₂ hj₂
-  have hlt1 : iid < (st (j₁ + 1)).nextInputId :=
-    simpleStepM6_input_lt_post hstep₁ (fun j inp hj => by
-      rw [hdrops₁.1]
-      exact simpleTrace_inputs_lt hst0 hstepAt j₁ (by omega) j inp (hdrops₁.2.2.2.2.2.1 j inp hj)) hinp₁
   have hmono := simpleTrace_nextInputId_mono hstepAt (a := j₁ + 1) (c := j₂) hlt (by omega)
   obtain ⟨hallocInp, _⟩ := simpleStepM6_alloc_nextInputId hstep₂ halloc
   have hEq : iid = pre₂.nextInputId := Option.some.inj (hinp₂.symm.trans hallocInp)
