@@ -1,4 +1,4 @@
-import LeapRefinement.Statement.ProfileHistoryFacts
+import LeapRefinement.Statement.ProfileOrigin
 import LeapRefinement.Statement.MultiProcessSoundness
 
 /-! The declaration history and the profile history use the same successful freeze.
@@ -61,5 +61,24 @@ theorem frozen_source (effect : MultiProcess.Event → ProfileEvent P)
   rw [ProfileHistory.atPrefix_succ effect tr hget, hf] at hpre
   have hq' := hpre.2 fid q (by simp [ProfileHistory.step, hq])
   exact hq.trans (hq'.symm.trans hp)
+
+/-- A defined frozen profile forces the declaration-history lookup to succeed.
+The event projection can only assign a frozen identifier on a successful freeze. -/
+theorem freeze_site_exists (effect : MultiProcess.Event → ProfileEvent P)
+    (hf : ∀ ev x f, effect ev = .freeze x f →
+      ev = (⟨.freeze x, .Ok f⟩ : MultiProcess.Event))
+    (hs : ∀ k, k < tr.length → (ProfileHistory.atPrefix effect tr k).Extends
+      (ProfileHistory.atPrefix effect tr (k + 1)))
+    (hi : i ≤ tr.length) {p : P} (hp : (ProfileHistory.atPrefix effect tr i).frozen fid = some p) :
+    ∃ k x, freezeSite tr i fid = some (k, x) := by
+  obtain ⟨k, ⟨hk, _, ev, x, hev, he, _⟩, _⟩ :=
+    ProfileHistory.frozen_origin effect tr hs hi hp
+  cases hsite : freezeSite tr i fid with
+  | some pair => exact ⟨pair.1, pair.2, rfl⟩
+  | none =>
+    unfold freezeSite at hsite
+    have hnone := List.findSome?_eq_none_iff.mp hsite k (List.mem_range.mpr hk)
+    rw [hf _ _ _ he] at hev
+    simp [hev] at hnone
 
 end Layered.Stateful.ProfileProvenance
