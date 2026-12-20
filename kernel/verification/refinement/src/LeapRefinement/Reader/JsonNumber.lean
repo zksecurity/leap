@@ -12,8 +12,8 @@ public import LeapRefinement.Reader.Records
 Proves record-local parser invariants for `Kernel.json.skip_whitespace`,
 `Kernel.json.number`, and the number-dispatch / top-level number cases of
 `Kernel.json.Document.value` and `Kernel.json.Document.parse` directly against the extracted
-`Kernel.Funs` bodies (zero new axioms, zero opaque fast-path assumptions; recursive
-object/array/string document parsing is left to the subsequent document-parser module):
+`Kernel.Funs` bodies (no axioms beyond the extraction boundary, no opaque fast-path assumptions;
+recursive object/array/string document parsing is proved in `LeapRefinement.Reader.Document`):
 
 - **Whitespace scanner (`Kernel.json.skip_whitespace`)**: exact total specification advancing
   over JSON whitespace bytes (`' '`, `'\t'`, `'\n'`, `'\r'`) without wrapping.
@@ -2319,7 +2319,8 @@ theorem json_document_parse_number_ok (w64 : System.Platform.numBits = 64)
     exact (hbridge.2.2.2 hbad).2
 
 /-- Top-level `Kernel.json.Document.parse` concretely rejects a valid JSON number followed by
-any non-whitespace trailing byte (such as `"0a"`, `"12 34"`, or `"0,1"` at top level). -/
+any non-whitespace trailing byte at a maximal-munch boundary (`hbnd`), such as `"0a"`, `"12 34"`,
+or `"0,1"` at top level. -/
 theorem json_document_parse_number_rejects_trailing (w64 : System.Platform.numBits = 64)
     (doc : Kernel.json.Document) (text : Str)
     (hlen : text.val.length < U32.max)
