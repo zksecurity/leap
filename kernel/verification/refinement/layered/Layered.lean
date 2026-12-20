@@ -261,6 +261,7 @@ import Layered.Stateful.ProfileHistory
 import Layered.Stateful.ProfileFreeze
 import Layered.Stateful.ProfileProvenance
 import Layered.Stateful.ProfileReturns
+import Layered.Stateful.ProfilePreservation
 
 /-!
 # Layered Verification Root Target

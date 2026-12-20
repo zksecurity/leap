@@ -14176,7 +14176,7 @@ private theorem simpleTrace_inputs_lt {relied : Nat → Prop} {tr : MultiProcess
     rw [hdrops.1]
     exact ih (by omega) j inp (hdrops.2.2.2.2.2.1 j inp hj)
 
-private theorem simpleTrace_no_alloc_after_use {relied : Nat → Prop} {tr : MultiProcess.Transcript}
+theorem simpleTrace_no_alloc_after_use {relied : Nat → Prop} {tr : MultiProcess.Transcript}
     {st : Nat → Layered.Host.SimpleStateM6} {dr : Nat → Draws}
     (hst0 : st 0 = Layered.Host.SimpleStateM6.empty)
     (hstepAt : ∀ t (ht : t < tr.length),
@@ -14338,7 +14338,7 @@ private theorem simpleStepM6_beginMod_ok {relied : Prop} {draws draws' : Draws}
     exact ⟨hleave.1, by rw [← hleave.2]; rfl⟩
   | Err _ => cases hleave
 
-private theorem simpleTrace_freeze_unique {relied : Nat → Prop} {tr : MultiProcess.Transcript}
+theorem simpleTrace_freeze_unique {relied : Nat → Prop} {tr : MultiProcess.Transcript}
     {st : Nat → Layered.Host.SimpleStateM6} {dr : Nat → Draws}
     (hstepAt : ∀ t (ht : t < tr.length),
       ∃ pre, (st t).AfterCallerOps pre ∧
