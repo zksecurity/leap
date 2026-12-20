@@ -12,52 +12,56 @@ public import LeapRefinement.Reader.Document
 # Extracted Clique-Bounds Invariants and Interrupted-Clique Record Rejection
 
 Proves the two interruption-diagnostic lookup bounds (`clique.defs.len < clique.all.len` and
-`next = clique.all[clique.defs.len]` in bounds of `self.env.names`) from reachable clique
-construction and state transitions directly against the extracted `Kernel.Funs` bodies, then
+`next = clique.all[clique.defs.len]` in bounds of `self.env.names`) from the inductive state
+relation `ReachableCliqueState` directly against the extracted `Kernel.Funs` bodies, then
 composes with `LeapRefinement.Reader.Records` and `LeapRefinement.Reader.Document` to establish
 rejection with no name, expression, or declaration publication on unhandled `Other` records,
-including interrupted mutual-definition cliques (no axioms beyond the extraction boundary, no
-new caller invariant premises):
+including interrupted mutual-definition cliques, taking `hreach : ReachableCliqueState self` as
+the state premise (no axioms beyond the extraction boundary, and no raw document-invariant caller
+premises):
 
-- **Reachability (`ReachableCliqueState`)**: inductive reachability relation over actual extracted
-  constructors and stream transitions (`parse.Input.new`, `parse.Input.new_root`,
+- **Reachability (`ReachableCliqueState`)**: inductive reachability relation over the listed
+  extracted constructors and transitions (`parse.Input.new`, `parse.Input.new_root`,
   `parse.Input.name_record`, `parse.Input.level_record`, `parse.Input.expr_record`,
   `parse.Input.clique_member` creation from `constant_names`, partial progress, error reset, and
   completion), plus `parse_input_constant_def_clique_reachable` lifting `parse.Input.constant`
-  on `Constant.Definition` when a clique is already open. All intermediate invariants
-  (`NamesArenaWF`, `CliqueBoundsInv`, `IndexMapValuesBounded`, `MapValuesBounded`,
-  `CliqueStateWF`, `PreservesCliqueFields`) remain `private`.
-- **Unconditional lookup safety (`reachable_clique_bounds`, `reachable_clique_complete_spec`)**:
-  for every `ReachableCliqueState self` with `self.clique = some clique`,
-  `clique.defs.val.length < clique.all.val.length` holds and both
+  on `Constant.Definition` only when a clique is already open (`self.clique.isSome = true`).
+  All intermediate invariants (`NamesArenaWF`, `CliqueBoundsInv`, `IndexMapValuesBounded`,
+  `MapValuesBounded`, `CliqueStateWF`, `PreservesCliqueFields`) remain `private`.
+- **Lookup safety on `ReachableCliqueState` (`reachable_clique_bounds`,
+  `reachable_clique_complete_spec`)**: given `hreach : ReachableCliqueState self` and
+  `self.clique = some clique`, `clique.defs.val.length < clique.all.val.length` holds and both
   `Vec.index clique.all (Vec.len clique.defs)` and
   `verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index ... self.env.names (UScalar.cast .Usize next)`
-  succeed unconditionally without panicking. Also proves `parse_rollback_clears_clique` and
-  `mutual_definition_block_preserves_no_clique`.
+  succeed without panicking (and without format premises). Also proves
+  `parse_rollback_clears_clique` and `mutual_definition_block_preserves_no_clique`.
 - **Composition with `Reader.Records` / `Reader.Document`
   (`parse_input_record_interrupted_clique_exact`, `NotHandledDeclarationTag`,
   `parse_input_record_unhandled_other_of_utf8`, `parse_input_commit_unhandled_other_of_utf8`)**:
   on any valid UTF-8 line decoded by `Kernel.ingest.decode` as `.Other v` satisfying
-  `NotHandledDeclarationTag v` (deriving `NonObjectWF v ∨ ∃ ms, ObjectMembersWF v ms` directly
-  from `Reader.Document` with zero document-invariant caller premises), proves:
-  - unconditional normal-return rejection (`∃ err, r = .Err err`) with zero name, expression,
+  `NotHandledDeclarationTag v`, given `hreach : ReachableCliqueState self` (deriving
+  `NonObjectWF v ∨ ∃ ms, ObjectMembersWF v ms` directly from `Reader.Document` with no
+  document-invariant caller premise), proves:
+  - normal-return rejection (`∃ err, r = .Err err`) with zero name, expression,
     or declaration publication (`self'.env = self.env ∧ self'.names = self.names ∧
     self'.exprs = self.exprs ∧ self'.t = self.t`, and `self' = self` on `parse.Input.record`
     and `parse.Input.commit_inner`);
-  - unconditional concrete `.ok (.Err err, _)` existence whenever `self.root = true`,
+  - concrete `.ok (.Err err, _)` existence whenever `self.root = true`,
     `self.clique = none`, `v` is a non-object, or `v` has member count `≠ 1` (and for `commit`
     when `self.transaction_failed = false`);
   - in the non-root open-clique interruption branch (`self.root = false`, `self.clique = some _`,
-    1-key unhandled object), unconditional lookup safety plus exact reduction to the
+    1-key unhandled object), lookup safety plus exact reduction to the
     `alloc.fmt.format` call (`generated/Kernel/FunsExternal.lean:442`, an extraction-boundary
     axiom `core.fmt.Arguments → Result String`), yielding concrete `.ok (.Err err, _)` whenever
     format-success evidence (`∃ msg, alloc.fmt.format a2 = .ok msg`) is supplied.
-- **Concrete lifecycle control (`control_clique_lifecycle_and_interruption`)**: exercises clique
-  creation (`0 → 1 < 3`), interruption at progress 1 (resolving `n1`), safety-mismatch reset
-  (`Unsafe` against open `Partial` clique clearing `clique := none`), partial progress
-  (`1 → 2 < 3`), interruption at progress 2 (resolving `n2`), and completion (`2 → 3` clearing
-  `clique := none`, `clique_complete = .ok (.Ok ())`, and unconditional rejection through both
-  `record` and `commit_inner`).
+- **Parametric lifecycle lemma (`control_clique_lifecycle_and_interruption`)**: parametric over an
+  arbitrary `hreach : ReachableCliqueState self` and explicit call/value hypotheses (not a
+  concrete `toStr` byte control); shows clique creation (`0 → 1 < 3`), interruption at progress 1
+  (resolving `n1`), two alternative transitions from `self1` — safety-mismatch reset (`Unsafe`
+  against open `Partial` clique clearing `clique := none`) vs. partial progress (`1 → 2 < 3`) —
+  interruption at progress 2 (resolving `n2`), and the completion postcondition (`2 → 3`) for any
+  normal `.ok (r3, self3)` return (including inner `Err`, without constructing a returning third
+  call, a successfully installed clique, or a full stream witness).
 
 ### Extraction-Boundary and Reachability Scope Notes
 - `generated/Kernel/FunsExternal.lean:442` declares `axiom alloc.fmt.format : core.fmt.Arguments →
@@ -65,15 +69,22 @@ new caller invariant premises):
   paths (`parse.Input.clique_complete` at `generated/Kernel/Funs.lean:105025` and the non-root
   open-clique interruption branch of `parse.Input.record` at `generated/Kernel/Funs.lean:122605`),
   lookup safety, exact reduction to `alloc.fmt.format`, normal-return `.Err`, and zero publication
-  are proved unconditionally, while concrete `.ok (.Err err, _)` existence requires an explicit
-  format-success witness.
-- `ReachableCliqueState` models fresh `new` / `new_root` construction, interleaved
-  `name_record` / `level_record` / `expr_record`, and `clique_member` transitions (plus
-  `parse_input_constant_def_clique_reachable` for open-clique `constant` definition dispatch).
-  Whole-session transitions outside this reader-local grammar — `enable_compact_name_intern`,
-  non-clique `declaration` / `inductive.add` / `quotient.add`, `views` mutation, and post-rollback
-  name-table re-establishment beyond `parse_rollback_clears_clique` — belong to the outer session
-  layer.
+  are proved without format premises (given `hreach`), while concrete `.ok (.Err err, _)`
+  existence requires an explicit format-success witness.
+- `ReachableCliqueState` is an explicit caller premise scoped strictly to states reached by its
+  seven constructors (`new`, `new_root`, `name_record`, `level_record`, `expr_record`, and
+  `clique_member` creation/step). `parse_input_constant_def_clique_reachable` covers
+  `parse.Input.constant` on `Constant.Definition` only when a clique is already open
+  (`self.clique.isSome = true`); closed-clique creation dispatch through `constant` (retaining
+  the `constant_names` witness, `safety ≠ Safe`, and `all.len > 1` alongside `&self` `base_decl`
+  at `parse.rs:1653–1663` / `Funs.lean:112795–112798`) is not yet linked to `of_clique_create`.
+- Full export-session preservation remains open for the session layer: non-clique `constant`
+  kinds and safe definitions, `inductive.add`, `quotient.add`, outer `commit_inner` transitions
+  through `written = some`, rewind, and transaction state, `views` mutation, post-rollback
+  name-table re-establishment beyond `parse_rollback_clears_clique`, and `compact_name_intern =
+  some _` (which `CliqueStateWF` excludes via `compact_name_intern = none`, whereas the fresh
+  one-shot CLI enables compact interning on both size paths at `parse.rs:881–885` and
+  `env.rs:405–419`).
 -/
 
 @[expose] public section
@@ -969,8 +980,9 @@ private def CliqueBoundsInv (self : Kernel.parse.Input) : Prop :=
     clique.defs.val.length < clique.all.val.length ∧
     ∀ n ∈ clique.all.val, n.val < arenaLen self.env.names
 
-/-- Complete internal invariant propagated across all reachable clique states.
-Never exposed in public caller premises. -/
+/-- Complete internal invariant propagated across states in `ReachableCliqueState`.
+Kept `private` inside this module; public theorems take `hreach : ReachableCliqueState self`
+as their caller premise. -/
 private def CliqueStateWF (self : Kernel.parse.Input) : Prop :=
   NamesArenaWF self.env.names ∧
   0 < arenaLen self.env.names ∧
@@ -2598,12 +2610,14 @@ theorem parse_rollback_clears_clique
     have := Result.ok_injective h; cases this
     exact ⟨fun _ => rfl, fun _ herr => by cases herr⟩
 
-/-! ## Section 3: Public Reachability Relation and Unconditional Lookup Safety -/
+/-! ## Section 3: Public Reachability Relation and Lookup Safety -/
 
-/-- Reachability of a `Kernel.parse.Input` state through actual extracted kernel constructors
-and clique-relevant stream transitions (creation, interleaved name/level/expression records,
-clique creation from `constant_names`, partial progress, error reset, and completion).
-Carries zero synthetic invariant premises. -/
+/-- Inductive reachability of a `Kernel.parse.Input` state through the listed extracted kernel
+constructors and transitions (`new`, `new_root`, `name_record`, `level_record`, `expr_record`,
+and `clique_member` creation/step). Public theorems in this module take
+`hreach : ReachableCliqueState self` as their caller premise; transitions outside these
+constructors (non-clique declarations, `inductive`/`quotient`, `written = some`, and
+`compact_name_intern = some _`) remain open for the session layer. -/
 inductive ReachableCliqueState : Kernel.parse.Input → Prop where
   | of_new (threads : core.num.nonzero.NonZero Std.Usize core.num.niche_types.NonZeroUsizeInner)
       {self : Kernel.parse.Input}
@@ -2666,10 +2680,12 @@ private theorem reachableCliqueState_wf (w64 : System.Platform.numBits = 64)
   | of_clique_step _ hcl h ih =>
     exact parse_input_clique_member_wf ih (fun hnone => by rw [hcl] at hnone; cases hnone) h
 
-/-- Any `Kernel.parse.Input.constant` call on `Constant.Definition` starting from a reachable
-state with an already-open clique (`self.clique.isSome = true`) lands in a `ReachableCliqueState`
-(either unchanged on pre-clique error, or via `clique_member`). Initial clique creation from
-`self.clique = none` is witnessed by `ReachableCliqueState.of_clique_create`. -/
+/-- Any `Kernel.parse.Input.constant` call on `Constant.Definition` starting from a state in
+`ReachableCliqueState` with an already-open clique (`self.clique.isSome = true`) lands in
+`ReachableCliqueState` (either unchanged on pre-clique error, or via `of_clique_step`).
+This lemma covers only the open-clique branch of `constant`; initial clique creation through
+`constant` from `self.clique = none` (retaining `constant_names`, `safety ≠ Safe`, and
+`all.len > 1` alongside `&self` `base_decl`) is not yet linked to `of_clique_create`. -/
 theorem parse_input_constant_def_clique_reachable
     {self self' : Kernel.parse.Input} {v : Kernel.json.Value}
     {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
@@ -2874,9 +2890,10 @@ theorem parse_input_constant_def_clique_reachable
                     have := Sum.inr.inj (Result.ok_injective hs4); cases this
                     exact .of_clique_step hreach hsc hcm
 
-/-- Unconditional lookup safety for both interruption-diagnostic indices on every reachable
-open clique: `clique.defs.len < clique.all.len`, `clique.all[clique.defs.len] = .ok next`, and
-`self.env.names[next] = .ok disp` (zero panic, zero format premise). -/
+/-- Lookup safety for both interruption-diagnostic indices given `hreach : ReachableCliqueState self`
+and `self.clique = some clique`: `clique.defs.len < clique.all.len`,
+`clique.all[clique.defs.len] = .ok next`, and `self.env.names[next] = .ok disp`
+(no panic, no format premise). -/
 theorem reachable_clique_bounds (w64 : System.Platform.numBits = 64)
     {self : Kernel.parse.Input} (hreach : ReachableCliqueState self)
     {clique : Kernel.parse.Clique} (hcl : self.clique = some clique) :
@@ -3280,16 +3297,17 @@ private theorem unhandled_dichotomy_of_utf8 (w64 : System.Platform.numBits = 64)
         exact Or.inr (Or.inl ⟨hd :: hd2 :: tl2, hms, by simp⟩)
 
 /-- Full composition of `Reader.Document`, `Reader.Records`, and `Reader.CliqueBounds` for
-`Kernel.parse.Input.record` on any valid UTF-8 line decoded as `.Other v` against any
-`ReachableCliqueState self` (zero document-invariant or clique-invariant caller premises;
-root-value well-formedness is derived directly from `hutf8` and `hdec` via `Reader.Document`):
-1. Unconditionally, every `.ok (r, self')` return is `(.Err err, self)` with zero name,
+`Kernel.parse.Input.record` on any valid UTF-8 line decoded as `.Other v`, taking
+`hreach : ReachableCliqueState self` as the state premise (and deriving root-value
+well-formedness directly from `hutf8` and `hdec` via `Reader.Document` with no
+document-invariant caller premise):
+1. Every `.ok (r, self')` return is `(.Err err, self)` with zero name,
    expression, or declaration publication (`self' = self`).
 2. Whenever `self.root = true`, `self.clique = none`, `v` is a non-object, or `v` has member
    count `≠ 1`, `record` concretely returns `∃ err, Kernel.parse.Input.record self v = .ok (.Err err, self)`.
 3. In the remaining branch (`self.root = false`, `self.clique = some clique`, 1-key unhandled
    object), both interruption-diagnostic lookups (`clique.all[clique.defs.len]` and
-   `self.env.names[next]`) unconditionally succeed, and any format-success witness on
+   `self.env.names[next]`) succeed without format premises, and any format-success witness on
    `interruptedCliqueFmtArgs disp` yields `∃ err, Kernel.parse.Input.record self v = .ok (.Err err, self)`. -/
 theorem parse_input_record_unhandled_other_of_utf8 (w64 : System.Platform.numBits = 64)
     {self : Kernel.parse.Input} (hreach : ReachableCliqueState self)
@@ -3578,7 +3596,7 @@ theorem parse_input_commit_unhandled_other_of_utf8 (w64 : System.Platform.numBit
     have hci := hci_of_rec herr
     exact ⟨err, hci, hcommit_of_ci hci⟩
 
-/-! ## Section 5: Concrete Controls (Creation, Partial Progress, Completion, and Interruption) -/
+/-! ## Section 5: Parametric Lifecycle Lemma (Creation, Partial Progress, Completion, and Interruption) -/
 
 private theorem list_anyM_ne_zip_self (xs : List Std.U32) :
     List.anyM (fun p : Std.U32 × Std.U32 => core.cmp.PartialEqU32.ne p.1 p.2) (xs.zip xs) =
@@ -3818,10 +3836,14 @@ private theorem clique_member_complete_delegates (_w64 : System.Platform.numBits
     refine (congrArg (fun m => Std.bind m _) hpush).trans ((Std.bind_ok defs' _).trans ?_)
     rw [ite_eq_right hnot_lt]
 
-/-- Concrete lifecycle control exercising clique creation (`defs.len = 0 → 1 < 3`), interruption
-at progress 1, partial progress (`defs.len = 1 → 2 < 3`), interruption at progress 2, safety-mismatch
-reset (`clique := none`), and completion (`defs.len = 2 → 3` clearing `clique := none`), with
-zero internal invariant hypotheses on the caller. -/
+/-- Parametric lifecycle lemma over an arbitrary `hreach : ReachableCliqueState self` and
+explicit call/value hypotheses (not a concrete `toStr` byte control): shows clique creation
+(`defs.len = 0 → 1 < 3`), interruption at progress 1, two alternative transitions from `self1` —
+safety-mismatch reset (`Unsafe` against open `Partial` clique clearing `clique := none`) vs.
+partial progress (`defs.len = 1 → 2 < 3`) — interruption at progress 2, and the completion
+postcondition (`defs.len = 2 → 3`) for any normal `.ok (r3, self3)` return (including inner
+`Err`, without constructing a returning third call, a successfully installed clique, or a full
+stream witness). -/
 theorem control_clique_lifecycle_and_interruption (w64 : System.Platform.numBits = 64)
     {self : Kernel.parse.Input} (hreach : ReachableCliqueState self)
     (hroot : self.root = false) (hcl0 : self.clique = none)
@@ -3874,8 +3896,10 @@ theorem control_clique_lifecycle_and_interruption (w64 : System.Platform.numBits
       (∀ a2 msg, interruptedCliqueFmtArgs disp2 = .ok a2 →
         alloc.fmt.format a2 = .ok msg →
         ∃ err, Kernel.parse.Input.record self2 vOther = .ok (.Err err, self2)) ∧
-      -- 6. Completion (`2 → 3`): clears `clique := none`, `clique_complete = .ok (.Ok ())`,
-      --    and `record` / `commit_inner` concretely reject `vOther` unconditionally (no `hfmt`).
+      -- 6. Completion postcondition (`2 → 3`) for any normal `.ok (r3, self3)` return (including
+      --    inner `Err`): clears `clique := none`, `clique_complete = .ok (.Ok ())`, and `record` /
+      --    `commit_inner` concretely reject `vOther` (no `hfmt`). Does not construct a returning
+      --    third call, a successfully installed clique, or a full stream witness.
       (∀ r3 self3, Kernel.parse.Input.clique_member self2 d2 all .Partial = .ok (r3, self3) →
         self3.clique = none ∧
         ReachableCliqueState self3 ∧
