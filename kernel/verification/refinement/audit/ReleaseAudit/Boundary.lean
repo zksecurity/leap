@@ -60,6 +60,7 @@ def libraryAxioms : Array Name := #[
   `core.sync.atomic.private.Align8,
   `flat.invalidDataError,
   `flat.mapped.aligned,
+  `ingest.note_host_failure,
   `memchr.memchr'.memchr'',
   `memchr.memchr'.memrchr,
   `num_bigint.Model.debugParseError,
