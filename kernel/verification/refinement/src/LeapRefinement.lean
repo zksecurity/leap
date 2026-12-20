@@ -51,6 +51,8 @@ public import LeapRefinement.Host.WorkerEvents
 public import LeapRefinement.Host.WorkerProgram
 public import LeapRefinement.Host.ProcessStart
 public import LeapRefinement.Export.Format
+public import LeapRefinement.Reader.Hex
+public import LeapRefinement.Reader.JsonString
 public import LeapRefinement.Host.Transfer.MapClone
 public import LeapRefinement.Host.Transfer.Exclusive
 public import LeapRefinement.Host.SiteCode
