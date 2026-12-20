@@ -24,7 +24,7 @@ variable {ζ ζ₁ ζ₂ : Sigs} {ℓ ℓ' : Nat}
 namespace Ctor
 
 /-- At every valuation where the result is in Prop, each ordinary field is a proof
-or is recoverable from a target index. -/
+or is recoverable from a target index. Recursive fields require a uniformly zero result level. -/
 structure Eligible (ctor : Ctor ζ ι s csig)
     (l : Level ι.nlevels) : Prop where
   ordinary (f : Fin csig.nfields) :

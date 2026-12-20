@@ -1049,7 +1049,7 @@ def isSubsingleton (I : KInductive) : Bool :=
                   | .bvar idx => idx == c.ordinary.size - 1 - f
                   | _ => false
 
-/-- Pure decidable check of `Inductive.RecAllowed ls l` at level scope `ℓ`. -/
+/-- Sufficient test for `Inductive.RecAllowed ls l` at level scope `ℓ` using the legacy field criterion. -/
 def recAllowed (I : KInductive) (ℓ : Nat) (ls : Array FLevel) (l : FLevel) : Bool :=
   if kLevelEq ℓ l .zero then true
   else if kLevelLe ℓ l (.imax l (I.level.inst ls)) then true
