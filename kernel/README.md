@@ -43,7 +43,7 @@ The command-line checker takes no user arguments, reads a [lean4export](https://
 
 Unsafe and partial definition records whose `all` list names several constants form one mutual block (like `Declaration::MutualDefinitions`), with their records following each other consecutively in `all` order. Safe definition records sharing an `all` list are separate declarations, as in Lean.
 
-The tests require Python 3.10+ and the stock Lean toolchain installed by `elan toolchain install "$(cat verification/refinement/lean-toolchain)"`. The bundled `leanexport` writes declaration closures for `tests/`, and Python builds malformed records and mutations. Both `cargo test` and the regression oracle cache generated inputs under `target/fixtures/`, keyed by the generator and source contents. The PGO build uses the same toolchain to export `Init.Prelude`, while an ordinary `cargo build` needs only Rust.
+The tests require Python 3.10+ and the stock Lean toolchain installed by `elan toolchain install "$(cat verification/refinement/lean-toolchain)"`. The bundled `leanexport` writes declaration closures for `tests/`, and Python builds malformed records and mutations. Both `cargo test` and the regression oracle cache generated inputs under `target/fixtures/`, keyed by the generator and source contents. The PGO build exports `Init.Prelude` with Leap's Lean toolchain (`../leap/lean-meta/lean-toolchain`), whose kernel rules `leap-kernel` checks under, while an ordinary `cargo build` needs only Rust.
 
 | Path | Contents |
 | --- | --- |

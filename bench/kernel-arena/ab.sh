@@ -5,7 +5,8 @@
 # `HEAD` for a same-SHA A/A), else `git merge-base HEAD origin/main`; the candidate is the checkout as synced. Both are
 # built from scratch in the same fixed directories (`/var/tmp/kernel-ab/work`, `/var/tmp/kernel-ab/pgo`,
 # `/var/tmp/kernel-ab/target`, outside /home/agent, so nothing of it is copied back and RUSTFLAGS stay identical across
-# builds) with the arena's PGO recipe (`kernel/build.sh`: `-Ctarget-cpu=native`, Init prelude profile, build-script
+# builds) with the arena's PGO recipe (`kernel/build.sh`: `-Ctarget-cpu=native`, profile of the Init prelude exported by that
+# side's own Leap toolchain (`leap/lean-meta/lean-toolchain`, recorded in OUT/pgo-toolchain.{base,cand} and the summary), build-script
 # `.profraw`s discarded before training, corrupted LLVM-23 >1e9 counter blocks filtered), differing from
 # `kernel/build.sh` only by single-threaded training (`KERNEL_THREADS=1`) for repeatable profiles. The cached base
 # binary is stored at `/var/tmp/kernel-ab/base-$base-$recipe`, keyed by both the base SHA and this script's hash (and
@@ -74,7 +75,7 @@ profdata="$(rustc --print sysroot)/lib/rustlib/$host/bin/llvm-profdata"
 [ -x "$profdata" ] || { echo "ab: llvm-profdata not found" >&2; exit 1; }
 
 build_pgo() {
-  local src=$1 dest=$2 log=$3
+  local src=$1 dest=$2 log=$3 toolchain=$4
   (
     set -euo pipefail
     cd "$src"
@@ -85,7 +86,7 @@ build_pgo() {
     RUSTFLAGS="-Ctarget-cpu=native -Cprofile-generate=$profile" cargo build --release --locked --target-dir "$target/pgo-generate"
     # Drop build-script profiles written during cargo build so only the kernel's training run enters merged.profdata.
     rm -f "$profile"/*.profraw
-    elan run --install "$(cat verification/refinement/lean-toolchain)" leanexport Init.Prelude > "$pwork/init-prelude.ndjson"
+    elan run --install "$toolchain" leanexport Init.Prelude > "$pwork/init-prelude.ndjson"
     KERNEL_THREADS=1 "$target/pgo-generate/release/leap-kernel" < "$pwork/init-prelude.ndjson" >/dev/null
     "$profdata" merge -o "$pwork/merged.profdata" "$profile"
     RUSTFLAGS="-Ctarget-cpu=native -Cprofile-use=$pwork/merged.profdata" cargo build --release --locked --target-dir "$target"
@@ -99,19 +100,21 @@ build_pgo() {
   fi
 }
 
+git -C "$tree" show "$base:leap/lean-meta/lean-toolchain" > "$out/pgo-toolchain.base"
+cp "$tree/leap/lean-meta/lean-toolchain" "$out/pgo-toolchain.cand"
 b=/var/tmp/kernel-ab/base-$base-$recipe
 if [ "$base" = "$cand" ] || [ ! -x "$b/leap-kernel" ]; then
   rm -rf "$work" "$b"
   mkdir -p "$work" "$b"
   git -C "$tree" archive "$base" kernel | tar -x -C "$work"
-  build_pgo "$work/kernel" "$b/leap-kernel" "$out/build-base.log" || { echo "ab: the base does not build" >&2; exit 1; }
+  build_pgo "$work/kernel" "$b/leap-kernel" "$out/build-base.log" "$(cat "$out/pgo-toolchain.base")" || { echo "ab: the base does not build" >&2; exit 1; }
 fi
 cp "$b/leap-kernel" "$bin/base"
 
 rm -rf "$work"
 mkdir -p "$work/kernel"
 rsync -a --exclude target "$tree/kernel/" "$work/kernel/"
-build_pgo "$work/kernel" "$bin/cand" "$out/build-cand.log" || { echo "ab: the candidate does not build" >&2; exit 1; }
+build_pgo "$work/kernel" "$bin/cand" "$out/build-cand.log" "$(cat "$out/pgo-toolchain.cand")" || { echo "ab: the candidate does not build" >&2; exit 1; }
 rm -rf "$work"
 
 sha256sum "$bin/base" "$bin/cand" > "$out/binaries.sha256"
@@ -474,7 +477,9 @@ elif set(cr) != set(br): failures.append(f"regress perf list mismatch (base {len
 if missing_reg_insns: failures.append(f"{len(missing_reg_insns)} regress case(s) missing instructions:u: {', '.join(missing_reg_insns[:5])}")
 if more_reg_insns: failures.append(f"{len(more_reg_insns)} regress case(s) >+2% instructions:u: {', '.join(more_reg_insns[:5])}")
 if delta['rss_kib'] > 0.03: failures.append(f"peak RSS {delta['rss_kib']:+.2%}")
+pgo = {side: open(f'{out}/pgo-toolchain.{side}').read().strip() for side in ('base', 'cand')}
 summary = {'base': open(f'{out}/base').read().strip(), 'cand': open(f'{out}/cand').read().strip(), 'rounds': rounds,
+           'pgo_toolchain': pgo,
            'sides': s, 'delta': delta, 'verdict_changes': changed, 'worse_verdicts': worse, 'much_slower_tests': slower,
            'missing_instructions_tests': missing_insns, 'more_instructions_tests': more_insns,
            'missing_instructions_regress': missing_reg_insns, 'more_instructions_regress': more_reg_insns,
@@ -483,6 +488,7 @@ summary = {'base': open(f'{out}/base').read().strip(), 'cand': open(f'{out}/cand
            'verdict': 'pass' if not failures else 'fail', 'failures': failures}
 json.dump(summary, open(f'{out}/summary.json', 'w'), indent=1)
 lines = [f"base {summary['base'][:10]}  cand {summary['cand'][:10]}  {rounds} rounds, arena Mathlib, 4 threads"]
+lines.append(f"PGO training export: base {pgo['base']}  cand {pgo['cand']}" + ('' if pgo['base'] == pgo['cand'] else '  (differ: the delta includes the training change)'))
 for side in ('base', 'cand'):
     x = s[side]
     lines.append(f"{side}: instructions:u {x['instructions:u']/1e9:.1f} G  instructions {x['instructions']/1e9:.1f} G  "
