@@ -5259,6 +5259,16 @@ axiom std.path.PathBuf.Insts.CoreConvertAsRefPath.as_ref
 axiom std.sync.mpsc.channel
   (T : Type _) : Result ((std.sync.mpsc.Sender T) × (std.sync.mpsc.Receiver T))
 
+/-- [std::sync::mpsc::sync_channel]:
+    Source: '/rustc/library/std/src/sync/mpsc.rs', lines 576:0-576:68
+    Name pattern: [std::sync::mpsc::sync_channel]
+    Visibility: public -/
+@[rust_fun "std::sync::mpsc::sync_channel"]
+axiom std.sync.mpsc.sync_channel
+  (T : Type _) :
+  Std.Usize → Result ((std.sync.mpsc.SyncSender T) × (std.sync.mpsc.Receiver
+    T))
+
 /-- [std::sync::mpsc::{std::sync::mpsc::Sender<T>}::send]:
     Source: '/rustc/library/std/src/sync/mpsc.rs', lines 617:4-617:56
     Name pattern: [std::sync::mpsc::{std::sync::mpsc::Sender<@T>}::send]
@@ -5741,14 +5751,6 @@ axiom alloc.vec.Vec.append
   alloc.vec.Vec T → alloc.vec.Vec T → Result ((alloc.vec.Vec T) ×
     (alloc.vec.Vec T))
 
-/-- [memchr::memchr::memchr]:
-    Source: '/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/memchr-2.8.3/src/memchr.rs', lines 27:0-27:59
-    Name pattern: [memchr::memchr::memchr]
-    Visibility: public -/
-@[rust_fun "memchr::memchr::memchr"]
-axiom memchr.memchr'.memchr''
-  : Std.U8 → Slice Std.U8 → Result (Option Std.Usize)
-
 /-- [memchr::memchr::memrchr]:
     Source: '/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/memchr-2.8.3/src/memchr.rs', lines 59:0-59:60
     Name pattern: [memchr::memchr::memrchr]
@@ -5849,7 +5851,7 @@ axiom parse.artifact.io.section_hash
   : Slice Std.U8 → Result (Array Std.U8 32#usize)
 
 /-- [leap_kernel::parse::catch_worker]:
-    Source: 'src/parse.rs', lines 3481:0-3483:1 -/
+    Source: 'src/parse.rs', lines 3530:0-3532:1 -/
 axiom parse.catch_worker
   {S : Type _} {O : Type _} {R : Type _} {F : Type _}
   (coreopsfunctionFnOnceFPairSMut0ORInst : core.ops.function.FnOnce F (S × O)
@@ -5960,25 +5962,6 @@ axiom json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.sum
   json.Value) :
   json.Elements → Result S
 
-/-- [leap_kernel::ingest::blocks]:
-    Source: 'src/ingest.rs', lines 393:0-418:1 -/
-axiom ingest.blocks
-  {T0 : Type _} {T1 : Type _} (allocioreadReadInst : alloc.io.read.Read T0)
-  (coreopsfunctionFnMutT1TupleSharedSliceU8ResultTupleErrorDiagnosticInst :
-  core.ops.function.FnMut T1 (Slice Std.U8) (core.result.Result Unit
-  (error_ast.Error error.Diagnostic))) :
-  T0 → T1 → Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
-
-/-- [leap_kernel::ingest::blocks::<_, leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}<_, _, _, _, _, _, _>>]:
-    Source: 'src/ingest.rs', lines 393:0-418:1 -/
-axiom ingest.blocksT0read_innerclosure
-  {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0)
-  (allocioreadReadInst1 : alloc.io.read.Read T0) :
-  T0 → parse.Input.read_inner.closure T0 → Result ((core.result.Result Unit
-    (error_ast.Error error.Diagnostic)) × (parse.Input.read_inner.closure T0) ×
-    (parse.Input.read_inner.closure T0) × (parse.Input.read_inner.closure T0) ×
-    (parse.Input.read_inner.closure T0))
-
 /-- [leap_kernel::limits::CONFIG]
     Source: 'src/limits.rs', lines 65:0-65:72 -/
 axiom limits.CONFIG : Result (std.sync.once_lock.OnceLock limits.Config)
@@ -6016,26 +5999,19 @@ axiom limits.CancelToken.Insts.CoreCloneClone.clone
   : limits.CancelToken → Result limits.CancelToken
 
 /-- [leap_kernel::main]:
-    Source: 'src/main.rs', lines 5:0-56:1 -/
+    Source: 'src/main.rs', lines 6:0-66:1 -/
 axiom main : Result Unit
 
 /-- [leap_kernel::snapshot::thaw::refused]:
     Source: 'src/snapshot/thaw.rs', lines 94:0-96:1 -/
 axiom snapshot.thaw.refused : Str → Result core.io.error.Error
 
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::fast_lines_block]:
-    Source: 'src/parse.rs', lines 1064:4-1127:5 -/
-axiom parse.Input.fast_lines_block
+/-- [leap_kernel::prefetch::{impl leap_kernel::ingest::Source for leap_kernel::prefetch::Prefetch}::next]:
+    Source: 'src/prefetch.rs', lines 14:4-19:5 -/
+axiom prefetch.Prefetch.Insts.Leap_kernelIngestSource.next
   :
-  parse.Input → Slice Std.U8 → Std.U64 → Bool → Bool → String → Result (Bool ×
-    parse.Input × (Slice Std.U8) × Std.U64 × String)
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::fast_line_other]:
-    Source: 'src/parse.rs', lines 1211:4-1417:5 -/
-axiom parse.Input.fast_line_other
-  :
-  parse.Input → Slice Std.U8 → Bool → Bool → String → Result ((Option ((Slice
-    Std.U8) × Bool)) × parse.Input × String)
+  prefetch.Prefetch → alloc.vec.Vec Std.U8 → Result ((core.result.Result
+    (Option (alloc.vec.Vec Std.U8)) String) × prefetch.Prefetch)
 
 /-- [leap_kernel::snapshot::path]:
     Source: 'src/snapshot.rs', lines 41:0-46:1

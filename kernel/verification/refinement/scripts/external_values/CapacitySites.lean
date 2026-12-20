@@ -13,7 +13,7 @@ value `c` at its call, so that what it shows holds whatever Rust returned.
   leave different allocations, and so different later capacities and iteration orders; the order rows hold
   for every permutation for that reason.)
 * `Map::capacity` and `Interner::allocation_counts` feed only the `KERNEL_INDEX_STATS` lines that
-  `Input::read_inner` formats and prints; no other declaration of the generated image reads them.
+  `Input::finish_read` formats and prints; no other declaration of the generated image reads them.
 -/
 
 open Aeneas Aeneas.Std Result Kernel

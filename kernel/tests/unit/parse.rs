@@ -25,7 +25,7 @@ impl Input {
             FastStep::Committed(more) => Some(rest.len() - c.remaining().len() - usize::from(more)),
             FastStep::TryOther => {
                 let mut name_buf = String::new();
-                let (next, more) = self.fast_line_other(rest, true, true, &mut name_buf)?;
+                let (next, more) = self.fast_line_other(rest, true, &mut name_buf)?;
                 Some(rest.len() - next.len() - usize::from(more))
             }
             FastStep::Reject => None,
@@ -1813,6 +1813,129 @@ mod tests {
         assert!(mono.check_dependencies(bad_pi).is_err());
     }
 
+    const META: &[u8] = b"{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n";
+
+    struct Blocks<'a>(&'a [&'a [u8]]);
+
+    impl Source for Blocks<'_> {
+        fn next(&mut self, spent: Vec<u8>) -> crate::ingest::Block {
+            let Some((bytes, tail)) = self.0.split_first() else { return Ok(None) };
+            self.0 = tail;
+            let mut block = spent;
+            block.clear();
+            block.extend_from_slice(bytes);
+            Ok(Some(block))
+        }
+    }
+
+    #[test]
+    fn raw_blocks_preserve_blank_lines_and_final_records() {
+        let term = b"{\"ie\":0,\"sort\":0}";
+        for end in [&term[..], &[&term[..], b"\n"].concat()] {
+            let mut input = input_with(1);
+            input.read(Blocks(&[META, end]), None).unwrap();
+            assert_eq!(input.exprs.len(), 1);
+        }
+        for (blocks, message) in [
+            (&[][..], "missing metadata"),
+            (&[&b"\n"[..]][..], "line 1"),
+            (&[META, b"\n"][..], "line 2"),
+            (&[META, b"{\"ie\":0,\"sort\":0}\n\n"][..], "line 3"),
+            (&[META, b"{\"in\":1,\"str\":{\"pre\":0,\"str\":\"\xff\"}}"][..], "input is not valid UTF-8"),
+        ] {
+            let err = input_with(1).read(Blocks(blocks), None).unwrap_err();
+            assert!(err.to_string().contains(message), "{err}");
+        }
+    }
+
+    #[test]
+    fn fast_prefix_returns_state_and_exact_suffix_for_fallback() {
+        let prefix = concat!(
+            "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"A.B\"}}\n",
+            "{\"ie\":0,\"sort\":0}\n",
+            "{\"app\":{\"arg\":0,\"fn\":0},\"ie\":1}\n",
+        );
+        for tail in ["", " {\"ie\":2,\"sort\":0}", " {\"ie\":2,\"sort\":0}\n{\"ie\":3,\"sort\":0}"] {
+            let data = format!("{prefix}{tail}");
+            let mut input = input_with(1);
+            let mut lines = 1;
+            let mut buf = String::new();
+            let (rest, done) = input.fast_lines_block(data.as_bytes(), &mut lines, true, &mut buf);
+            assert!(!done);
+            assert_eq!(rest, tail.as_bytes());
+            assert_eq!(lines, 4);
+            assert_eq!(buf, "«A.B»");
+            assert_eq!(input.exprs.len(), 2);
+
+            let mut input = input_with(1);
+            if tail.is_empty() {
+                let block = format!("{data}\n");
+                let err = input.read(Blocks(&[META, block.as_bytes()]), None).unwrap_err();
+                assert!(err.to_string().contains("line 5"), "{err}");
+                assert_eq!(input.exprs.len(), 2);
+            } else {
+                input.read(Blocks(&[META, data.as_bytes()]), None).unwrap();
+                assert_eq!(input.exprs.len(), 2 + tail.lines().count());
+            }
+        }
+    }
+
+    #[test]
+    fn wrapped_line_count_does_not_restart_metadata() {
+        let mut input = input_with(1);
+        let mut reader = Reader {
+            metadata_seen: true,
+            lines: u64::MAX,
+            doc: crate::json::Document::default(),
+            name_buf: String::new(),
+        };
+        input.consume_block(&mut reader, b"{\"ie\":0,\"sort\":0}\n", true).unwrap();
+        assert_eq!(reader.lines, 0);
+        input.consume_block(&mut reader, b" {\"ie\":1,\"sort\":0}", true).unwrap();
+        assert_eq!(input.exprs.len(), 2);
+        assert_eq!(reader.lines, 1);
+    }
+
+    /// Deliver one complete block, then make the producer's next read fail.
+    fn fail_after_block(prefix: &[u8]) -> crate::error::Error {
+        use std::io::Read;
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("late read failure"))
+            }
+        }
+        let mut bytes = prefix.strip_suffix(b"\n").unwrap().to_vec();
+        bytes.resize(crate::prefetch::BLOCK_BYTES - 1, b' ');
+        bytes.push(b'\n');
+        std::thread::scope(|scope| {
+            let (source, producer) = crate::prefetch::channel();
+            let input = bytes.as_slice().chain(Broken);
+            let reader = scope.spawn(move || producer.run(input));
+            let err = input_with(1).read(source, None).unwrap_err();
+            reader.join().unwrap();
+            err
+        })
+    }
+
+    #[test]
+    fn consumer_error_precedes_read_error_and_releases_prefetch() {
+        let err = fail_after_block(META);
+        assert!(err.to_string().contains("late read failure"));
+        let err = fail_after_block(b"invalid\n");
+        assert!(err.to_string().contains("line 1"));
+        std::thread::scope(|scope| {
+            let (source, producer) = crate::prefetch::channel();
+            let reader = scope.spawn(move || {
+                use std::io::Read;
+                producer.run(std::io::repeat(b'\n').take(6 * crate::prefetch::BLOCK_BYTES as u64))
+            });
+            let (result, _) = input_with(1).read_and_check(source, None);
+            assert!(result.unwrap_err().to_string().contains("line 1"));
+            reader.join().unwrap();
+        });
+    }
+
     #[test]
     fn fast_lines_commit_what_the_general_reader_commits() {
         let lines = [
@@ -2314,6 +2437,9 @@ mod tests {
                 "{{\"in\":{i},\"str\":{{\"pre\":0,\"str\":\"D{i}\"}}}}\n{{\"def\":{{\"name\":{i},\"levelParams\":[],\"type\":1,\"value\":0,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[{i}]}}}}\n"
             ));
         }
+        let err = fail_after_block(prefix.as_bytes());
+        assert!(err.to_string().starts_with("Bad: "), "{err}");
+
         let mut with_dup = prefix.clone();
         with_dup.push_str(
             "{\"def\":{\"name\":1,\"levelParams\":[],\"type\":1,\"value\":0,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[1]}}\n",

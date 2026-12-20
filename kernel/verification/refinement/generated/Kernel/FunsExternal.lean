@@ -774,6 +774,16 @@ axiom std.env.var_os
 @[rust_fun "std::io::stdio::_eprint"]
 axiom std.io.stdio._eprint : core.fmt.Arguments → Result Unit
 
+/-- [std::sync::mpsc::sync_channel]:
+    Source: '/rustc/library/std/src/sync/mpsc.rs', lines 576:0-576:68
+    Name pattern: [std::sync::mpsc::sync_channel]
+    Visibility: public -/
+@[rust_fun "std::sync::mpsc::sync_channel"]
+axiom std.sync.mpsc.sync_channel
+  (T : Type _) :
+  Std.Usize → Result ((std.sync.mpsc.SyncSender T) × (std.sync.mpsc.Receiver
+    T))
+
 /-- [std::sync::mpsc::{std::sync::mpsc::SyncSender<T>}::send]:
     Source: '/rustc/library/std/src/sync/mpsc.rs', lines 709:4-709:56
     Name pattern: [std::sync::mpsc::{std::sync::mpsc::SyncSender<@T>}::send]
@@ -813,13 +823,6 @@ axiom alloc.io.read.Read.read'.default
   {Self : Type _} (ReadInst : alloc.io.read.Read Self) :
   Self → Slice Std.U8 → Result ((core.result.Result Std.Usize
     core.io.error.Error) × Self × (Slice Std.U8))
-
-/-- [memchr::memchr::memchr]:
-    Source: '/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/memchr-2.8.3/src/memchr.rs', lines 27:0-27:59
-    Name pattern: [memchr::memchr::memchr]
-    Visibility: public -/
-@[rust_fun "memchr::memchr::memchr"]
-axiom memchr.memchr'.memchr'' : Std.U8 → Slice Std.U8 → Result (Option Std.Usize)
 
 /-- [memchr::memchr::memrchr]:
     Source: '/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/memchr-2.8.3/src/memchr.rs', lines 59:0-59:60
@@ -890,6 +893,13 @@ axiom limits.with_limits
     Visibility: public -/
 def limits.CancelToken.Insts.CoreCloneClone.clone (t : limits.CancelToken) : Result limits.CancelToken := ok t
 
+/-- [leap_kernel::prefetch::{impl leap_kernel::ingest::Source for leap_kernel::prefetch::Prefetch}::next]:
+    Source: 'src/prefetch.rs', lines 14:4-19:5 -/
+axiom prefetch.Prefetch.Insts.Leap_kernelIngestSource.next
+  :
+  prefetch.Prefetch → alloc.vec.Vec Std.U8 → Result ((core.result.Result
+    (Option (alloc.vec.Vec Std.U8)) String) × prefetch.Prefetch)
+
 /-- [leap_kernel::main]:
     Source: 'src/main.rs', lines 5:0-77:1 -/
 axiom main : Result Unit
@@ -898,7 +908,7 @@ axiom alloc.sync.Arc.strong_count
   {T : Type _} (A : Type _) : alloc.sync.Arc T → Result Std.Usize
 
 /-- The ABI emitted by the stamped kernel's build script. -/
-def flat.fingerprint : Result Std.U64 := ok 0x41f9fd9c9e903010#u64
+def flat.fingerprint : Result Std.U64 := ok 0x2970a9c00ee2bbfd#u64
 
 axiom flat.invalidDataError : Str → core.io.error.Error
 
@@ -1041,39 +1051,6 @@ axiom core.slice.Slice.sort_unstable_by
   {T : Type _} {F : Type _} (opsfunctionFnMutFPairShared0TSharedTOrderingInst :
   core.ops.function.FnMut F (T × T) Ordering) :
   Slice T → F → Result (Slice T)
-
-/-- [leap_kernel::ingest::blocks]:
-    Source: 'src/ingest.rs', lines 393:0-418:1 -/
-axiom ingest.blocks
-  {T0 : Type _} {T1 : Type _} (allocioreadReadInst : alloc.io.read.Read T0)
-  (coreopsfunctionFnMutT1TupleSharedSliceU8ResultTupleErrorDiagnosticInst :
-  core.ops.function.FnMut T1 (Slice Std.U8) (core.result.Result Unit
-  (error_ast.Error error.Diagnostic))) :
-  T0 → T1 → Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
-
-/-- [leap_kernel::ingest::blocks::<_, leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}<_, _, _, _, _, _, _>>]:
-    Source: 'src/ingest.rs', lines 393:0-418:1 -/
-axiom ingest.blocksT0read_innerclosure
-  {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0)
-  (allocioreadReadInst1 : alloc.io.read.Read T0) :
-  T0 → parse.Input.read_inner.closure T0 → Result ((core.result.Result Unit
-    (error_ast.Error error.Diagnostic)) × (parse.Input.read_inner.closure T0) ×
-    (parse.Input.read_inner.closure T0) × (parse.Input.read_inner.closure T0) ×
-    (parse.Input.read_inner.closure T0))
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::fast_lines_block]:
-    Source: 'src/parse.rs', lines 1068:4-1131:5 -/
-axiom parse.Input.fast_lines_block
-  :
-  parse.Input → Slice Std.U8 → Std.U64 → Bool → Bool → String → Result (Bool ×
-    parse.Input × (Slice Std.U8) × Std.U64 × String)
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::fast_line_other]:
-    Source: 'src/parse.rs', lines 1235:4-1441:5 -/
-axiom parse.Input.fast_line_other
-  :
-  parse.Input → Slice Std.U8 → Bool → Bool → String → Result ((Option ((Slice
-    Std.U8) × Bool)) × parse.Input × String)
 
 /-- [std::fs::{std::fs::File}::sync_all]:
     Source: '/rustc/library/std/src/fs.rs', lines 783:4-783:44

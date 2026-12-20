@@ -1,12 +1,11 @@
 use crate::declaration::{MutualDefinition, Safety, Signature};
-use crate::ingest::{Exact, ExprRecord, Index, LevelRecord, NamePart, Record, exactly, index};
+use crate::ingest::{Exact, ExprRecord, Index, LevelRecord, NamePart, Record, Source, exactly, index};
 use crate::json::Value;
 use crate::nbe::Store;
 use crate::node_memo::NodeMemo;
 use crate::{check::Result, env::*, term::*};
 use num_bigint::BigUint;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::io::Read;
 use std::num::NonZeroUsize;
 
 /// Exporters normally number records consecutively from zero, and almost every
@@ -425,6 +424,21 @@ pub(crate) fn flag(v: Value<'_>, k: &str) -> Result<bool> {
         .as_bool()
         .map_err(|_| format!("expected boolean {k}").into())
 }
+struct Reader {
+    metadata_seen: bool,
+    lines: u64,
+    doc: crate::json::Document,
+    name_buf: String,
+}
+
+fn line_len(bytes: &[u8]) -> usize {
+    let mut i = 0;
+    while i < bytes.len() && bytes[i] != b'\n' {
+        i += 1;
+    }
+    i
+}
+
 /// Outcome of trying the inline hot compound-expression path on one line.
 enum FastStep {
     /// Line committed; `bool` is true when more lines follow in the block.
@@ -846,7 +860,7 @@ impl Input {
     /// Read and check an export. `size` is its length in bytes, if known: the
     /// term tables are allocated for it at once, as growing them by copying
     /// would briefly hold them twice.
-    pub(crate) fn read(&mut self, input: impl Read + Send, size: Option<u64>) -> Result<()> {
+    pub(crate) fn read(&mut self, input: impl Source, size: Option<u64>) -> Result<()> {
         self.transaction_ready()?;
         let result = self.read_inner(input, size, false);
         self.transaction_result(result)
@@ -855,7 +869,7 @@ impl Input {
     /// caller can observe the ingest-only index and interning tables dropped
     /// before spawning checking workers.
     #[allow(dead_code)]
-    pub(crate) fn read_and_check(mut self, input: impl Read + Send, size: Option<u64>) -> (Result<()>, usize) {
+    pub(crate) fn read_and_check(mut self, input: impl Source, size: Option<u64>) -> (Result<()>, usize) {
         assert!(self.transaction.is_none(), "read_and_check requires no active transaction");
         let result = self.read_inner(input, size, true);
         (result, self.count)
@@ -874,7 +888,30 @@ impl Input {
         self.t.clear_hints();
         self.env.drop_intern_for_checking();
     }
-    fn read_inner(&mut self, input: impl Read + Send, size: Option<u64>, drop_ingest: bool) -> Result<()> {
+    fn read_inner(&mut self, mut input: impl Source, size: Option<u64>, drop_ingest: bool) -> Result<()> {
+        let (prev_import_hints, monotonic_deps) = self.begin_read(size, drop_ingest)?;
+        let mut reader = Reader {
+            metadata_seen: false,
+            lines: 0,
+            doc: crate::json::Document::default(),
+            name_buf: String::with_capacity(128),
+        };
+        let mut spent = Vec::new();
+        let result = loop {
+            match input.next(spent) {
+                Ok(Some(block)) => {
+                    if let Err(e) = self.consume_block(&mut reader, &block, !drop_ingest) {
+                        break Err(e);
+                    }
+                    spent = block;
+                }
+                Ok(None) => break Ok(()),
+                Err(message) => break Err(message.into()),
+            }
+        };
+        self.finish_read(result, reader.metadata_seen, drop_ingest, prev_import_hints, monotonic_deps)
+    }
+    fn begin_read(&mut self, size: Option<u64>, drop_ingest: bool) -> Result<(bool, bool)> {
         self.ensure_reads()?;
         if let Some(size) = size {
             // Real exports spend ~54–56 bytes per expression record (Init 54.1, Mathlib 55.3).
@@ -884,16 +921,13 @@ impl Input {
         } else if drop_ingest && self.transaction.is_none() {
             self.env.enable_compact_name_intern(256);
         }
-        let mut lines = 0u64;
-        let mut doc = crate::json::Document::default();
-        let mut name_buf = String::with_capacity(128);
         // In one-shot CLI mode (`drop_ingest`), `release_ingest_tables` drops all term
         // hints before checking workers start, so skipping leaf hint hashing/insertion
         // during fast-path import saves the table's build and rehash work. Checks that
         // run on the commit thread while reading (inductive blocks, quotients, flagged
         // declarations) also see imported leaves unhinted and construct their own nodes
         // as needed, matching how compound nodes are already imported unshared.
-        // Likewise, `name_map` only tracks strings the kernel resolves by spelling
+        // With hints off, `name_map` only tracks strings the kernel resolves by spelling
         // (`synthetic::is_tracked_display`), avoiding a ~256 MiB display-string map.
         // When `monotonic_deps` holds (consuming one-shot stream with no views or
         // transactions), `stream_memo.deps_ok` propagates constant-dependency verification
@@ -901,7 +935,6 @@ impl Input {
         // for verified expressions, and `ns_lex_order` schedules large batches by
         // `(generation, ns_key, original_index)`.
         let use_hints = !drop_ingest;
-        let track_all_displays = !drop_ingest;
         let prev_import_hints = std::mem::replace(&mut self.import_hints, use_hints);
         let monotonic_deps = drop_ingest
             && self.transaction.is_none()
@@ -916,45 +949,64 @@ impl Input {
             self.stream_memo.deps_ok.reserve(nodes / 64 + 1);
             self.stream_memo.param_ok.reserve(nodes);
         }
-        let read_result = crate::ingest::blocks(input, |bytes| {
-            let mut rest = bytes;
-            if lines == 0 {
-                lines = 1;
-                let len = memchr::memchr(b'\n', rest).unwrap_or(rest.len());
-                self.general_line(&mut doc, true, &rest[..len])
-                    .map_err(|e| e.context("line 1"))?;
-                if len >= rest.len() {
-                    return Ok(());
-                }
-                rest = &rest[len + 1..];
+        Ok((prev_import_hints, monotonic_deps))
+    }
+    fn consume_block(&mut self, reader: &mut Reader, bytes: &[u8], use_hints: bool) -> Result<()> {
+        // A terminal LF ends the final line. Every earlier LF separates
+        // two lines, even when the second one is empty.
+        let mut rest = if bytes.last() == Some(&b'\n') {
+            &bytes[..bytes.len() - 1]
+        } else {
+            bytes
+        };
+        if !reader.metadata_seen {
+            let len = line_len(rest);
+            self.general_line(&mut reader.doc, true, &rest[..len])
+                .map_err(|e| e.context("line 1"))?;
+            reader.metadata_seen = true;
+            reader.lines = 1;
+            if len == rest.len() {
+                return Ok(());
             }
-            loop {
-                if self.fast_lines_block(&mut rest, &mut lines, use_hints, track_all_displays, &mut name_buf) {
-                    return Ok(());
-                }
-                lines += 1;
-                let line_no = lines;
-                // Within a mutual block, the general reader checks the next member.
-                if self.clique.is_none() {
-                    if let Some((d, value, theorem, len)) = self.fast_declaration(rest) {
-                        self.declaration(d, Some(value), theorem)
-                            .map_err(|e| e.context(&format!("line {line_no}")))?;
-                        if len >= rest.len() {
-                            return Ok(());
-                        }
-                        rest = &rest[len + 1..];
-                        continue;
+            rest = &rest[len + 1..];
+        }
+        loop {
+            let (remaining, done) = self.fast_lines_block(rest, &mut reader.lines, use_hints, &mut reader.name_buf);
+            if done {
+                return Ok(());
+            }
+            rest = remaining;
+            reader.lines = reader.lines.wrapping_add(1);
+            let line_no = reader.lines;
+            // Within a mutual block, the general reader checks the next member.
+            if self.clique.is_none() {
+                if let Some((d, value, theorem, len)) = self.fast_declaration(rest) {
+                    self.declaration(d, Some(value), theorem)
+                        .map_err(|e| e.context(&format!("line {line_no}")))?;
+                    if len == rest.len() {
+                        return Ok(());
                     }
+                    rest = &rest[len + 1..];
+                    continue;
                 }
-                let len = memchr::memchr(b'\n', rest).unwrap_or(rest.len());
-                self.general_line(&mut doc, false, &rest[..len])
-                    .map_err(|e| e.context(&format!("line {line_no}")))?;
-                if len >= rest.len() {
-                    return Ok(());
-                }
-                rest = &rest[len + 1..];
             }
-        });
+            let len = line_len(rest);
+            self.general_line(&mut reader.doc, false, &rest[..len])
+                .map_err(|e| e.context(&format!("line {line_no}")))?;
+            if len == rest.len() {
+                return Ok(());
+            }
+            rest = &rest[len + 1..];
+        }
+    }
+    fn finish_read(
+        &mut self,
+        read_result: Result<()>,
+        metadata_seen: bool,
+        drop_ingest: bool,
+        prev_import_hints: bool,
+        monotonic_deps: bool,
+    ) -> Result<()> {
         self.recording_deps = false;
         self.import_hints = prev_import_hints;
         if let Err(late_err) = read_result {
@@ -967,7 +1019,7 @@ impl Input {
             }
             return Err(late_err);
         }
-        if lines == 0 {
+        if !metadata_seen {
             return Err("missing metadata".into());
         }
         if std::env::var_os("KERNEL_INDEX_STATS").is_some() {
@@ -1056,74 +1108,72 @@ impl Input {
         Ok(None)
     }
     /// Consume consecutive fast lines (`app`, `forallE`, `lam` inline; rare
-    /// fast records via `fast_line_other`) from `rest`, advancing `rest` and
-    /// `line_no` past each committed line. Returns `true` when the block is
-    /// exhausted, or `false` with `rest` at the first line left to
-    /// `fast_declaration` or `general_line`.
+    /// fast records via `fast_line_other`). Return the unconsumed suffix and
+    /// whether the block is exhausted. A remaining empty line has an empty
+    /// suffix but still needs to be passed to the general reader.
     #[inline(never)]
-    fn fast_lines_block(
+    fn fast_lines_block<'a>(
         &mut self,
-        rest: &mut &[u8],
+        block: &'a [u8],
         line_no: &mut u64,
         use_hints: bool,
-        track_all_displays: bool,
         name_buf: &mut String,
-    ) -> bool {
-        let mut bytes = *rest;
+    ) -> (&'a [u8], bool) {
         let mut lines = *line_no;
         let exprs_dense = self.exprs.sparse.is_empty();
         let recording_deps = self.recording_deps;
         let mut next_ie = DecimalCounter::new(self.exprs.len());
         if recording_deps {
-            let max_new = bytes.len() / 16 + 1;
+            let max_new = block.len() / 16 + 1;
             let need_word = (self.t.node_len() + max_new) >> 6;
             if need_word >= self.stream_memo.deps_ok.len() {
                 self.stream_memo.grow_deps_ok(need_word);
             }
         }
-        loop {
-            let mut c = Exact::new(bytes);
-            match if exprs_dense {
-                self.fast_compound(&mut c, &next_ie, recording_deps)
-            } else {
-                FastStep::TryOther
-            } {
+        let mut bytes = block;
+        let done = loop {
+            let Some((next, more)) = self.fast_record(
+                bytes, &mut next_ie, exprs_dense, recording_deps, use_hints, name_buf,
+            ) else {
+                break false;
+            };
+            lines = lines.wrapping_add(1);
+            bytes = next;
+            if !more {
+                break true;
+            }
+        };
+        *line_no = lines;
+        (bytes, done)
+    }
+
+    #[inline(always)]
+    fn fast_record<'a>(
+        &mut self,
+        bytes: &'a [u8],
+        next_ie: &mut DecimalCounter,
+        exprs_dense: bool,
+        recording_deps: bool,
+        use_hints: bool,
+        name_buf: &mut String,
+    ) -> Option<(&'a [u8], bool)> {
+        if exprs_dense {
+            let mut cursor = Exact::new(bytes);
+            match self.fast_compound(&mut cursor, next_ie, recording_deps) {
                 FastStep::Committed(more) => {
-                    lines += 1;
                     next_ie.bump();
-                    bytes = c.remaining();
-                    if !more {
-                        *line_no = lines;
-                        *rest = bytes;
-                        return true;
-                    }
+                    return Some((cursor.remaining(), more));
                 }
-                FastStep::TryOther => {
-                    let prev_len = self.exprs.len();
-                    if let Some((next, more)) = self.fast_line_other(bytes, use_hints, track_all_displays, name_buf) {
-                        lines += 1;
-                        if self.exprs.len() != prev_len {
-                            next_ie.bump();
-                        }
-                        bytes = next;
-                        if !more {
-                            *line_no = lines;
-                            *rest = bytes;
-                            return true;
-                        }
-                    } else {
-                        *line_no = lines;
-                        *rest = bytes;
-                        return false;
-                    }
-                }
-                FastStep::Reject => {
-                    *line_no = lines;
-                    *rest = bytes;
-                    return false;
-                }
+                FastStep::Reject => return None,
+                FastStep::TryOther => {}
             }
         }
+        let prev_len = self.exprs.len();
+        let result = self.fast_line_other(bytes, use_hints, name_buf)?;
+        if self.exprs.len() != prev_len {
+            next_ie.bump();
+        }
+        Some(result)
     }
     /// Hot-path compound expression records (`app`, `forallE`, `lam`), which
     /// make up ~94% of an export. Caller ensures `self.exprs.sparse.is_empty()`
@@ -1135,6 +1185,7 @@ impl Input {
         next_ie: &DecimalCounter,
         recording_deps: bool,
     ) -> FastStep {
+        let start_len = c.remaining().len();
         match c.peek(2) {
             Some(b'a') => {
                 if c.literal(b"{\"app\":{\"arg\":").is_none() {
@@ -1193,7 +1244,7 @@ impl Input {
                 if c.literal(b"}").is_none() {
                     return FastStep::Reject;
                 }
-                let Some(more) = c.end_of_line() else { return FastStep::Reject; };
+                let Some(more) = c.end_of_line(start_len) else { return FastStep::Reject; };
                 let e = self.t.import_lam(d, b);
                 if recording_deps {
                     self.stream_memo.propagate_pair(e, d, b);
@@ -1212,7 +1263,6 @@ impl Input {
         &mut self,
         rest: &'a [u8],
         use_hints: bool,
-        track_all_displays: bool,
         name_buf: &mut String,
     ) -> Option<(&'a [u8], bool)> {
         let mut c = Exact::new(rest);
@@ -1235,7 +1285,7 @@ impl Input {
                         c.literal(b",\"value\":")?;
                         let val = self.exprs.next(c.natural()?)?;
                         c.literal(b"}}")?;
-                        let more = c.end_of_line()?;
+                        let more = c.end_of_line(rest.len())?;
                         self.exprs.fresh(id)?;
                         let e = self.t.import_node_with_hints(Node::Let(ty, val, b), use_hints);
                         if self.recording_deps
@@ -1256,7 +1306,7 @@ impl Input {
                         c.literal(b",\"typeName\":")?;
                         let n = self.names.next(c.natural()?)?;
                         c.literal(b"}}")?;
-                        let more = c.end_of_line()?;
+                        let more = c.end_of_line(rest.len())?;
                         self.exprs.fresh(id)?;
                         let n = self.visible_constant(n);
                         let e = self.t.import_node_with_hints(Node::Proj(n, idx, s), use_hints);
@@ -1270,7 +1320,7 @@ impl Input {
                         c.literal(b",\"sort\":")?;
                         let l = self.levels.next(c.natural()?)?;
                         c.literal(b"}")?;
-                        let more = c.end_of_line()?;
+                        let more = c.end_of_line(rest.len())?;
                         self.exprs.fresh(id)?;
                         let e = self.t.import_node_with_hints(Node::Sort(l), use_hints);
                         if self.recording_deps {
@@ -1288,7 +1338,7 @@ impl Input {
                 c.literal(b",\"ie\":")?;
                 let id = c.natural()?;
                 c.literal(b"}")?;
-                let more = c.end_of_line()?;
+                let more = c.end_of_line(rest.len())?;
                 self.exprs.fresh(id)?;
                 let e = self.t.import_node_with_hints(Node::Bound(i), use_hints);
                 if self.recording_deps {
@@ -1327,14 +1377,13 @@ impl Input {
                 c.literal(b"},\"ie\":")?;
                 let id = c.natural()?;
                 c.literal(b"}")?;
-                let more = c.end_of_line()?;
+                let more = c.end_of_line(rest.len())?;
                 self.exprs.fresh(id)?;
                 let n = self.visible_constant(n);
-                let us_slice: &[Level] = match &heap {
-                    Some(v) => v.as_slice(),
-                    None => &stack[..count],
+                let e = match heap {
+                    Some(v) => self.t.import_const_with_hints(n, &v, use_hints),
+                    None => self.t.import_const_with_hints(n, &stack[..count], use_hints),
                 };
-                let e = self.t.import_const_with_hints(n, us_slice, use_hints);
                 if self.recording_deps && self.env.contains_decl(n) {
                     self.stream_memo.set_deps_ok(e);
                 }
@@ -1349,7 +1398,7 @@ impl Input {
                         c.literal(b",\"succ\":")?;
                         let a = self.levels.next(c.natural()?)?;
                         c.literal(b"}")?;
-                        let more = c.end_of_line()?;
+                        let more = c.end_of_line(rest.len())?;
                         self.levels.fresh(id)?;
                         (self.t.succ(a), more)
                     }
@@ -1357,7 +1406,7 @@ impl Input {
                         c.literal(b",\"param\":")?;
                         let a = self.names.next(c.natural()?)?;
                         c.literal(b"}")?;
-                        let more = c.end_of_line()?;
+                        let more = c.end_of_line(rest.len())?;
                         self.levels.fresh(id)?;
                         (self.t.level(Univ::Param(a)), more)
                     }
@@ -1367,7 +1416,7 @@ impl Input {
                         c.literal(b",")?;
                         let y = self.levels.next(c.natural()?)?;
                         c.literal(b"]}")?;
-                        let more = c.end_of_line()?;
+                        let more = c.end_of_line(rest.len())?;
                         self.levels.fresh(id)?;
                         (self.t.level(Univ::Max(x, y)), more)
                     }
@@ -1377,7 +1426,7 @@ impl Input {
                         c.literal(b",")?;
                         let y = self.levels.next(c.natural()?)?;
                         c.literal(b"]}")?;
-                        let more = c.end_of_line()?;
+                        let more = c.end_of_line(rest.len())?;
                         self.levels.fresh(id)?;
                         (self.t.level(Univ::IMax(x, y)), more)
                     }
@@ -1394,19 +1443,19 @@ impl Input {
                     c.literal(b",\"str\":")?;
                     let part = c.plain_string()?;
                     c.literal(b"}}")?;
-                    let more = c.end_of_line()?;
+                    let more = c.end_of_line(rest.len())?;
                     self.names.fresh(id)?;
                     self.read_name_part(part);
-                    (self.env.str_name_in(pre, part, name_buf, track_all_displays), more)
+                    (self.env.str_name_in(pre, part, name_buf, use_hints), more)
                 } else {
                     c.literal(b",\"num\":{\"i\":")?;
                     let i = c.natural()?;
                     c.literal(b",\"pre\":")?;
                     let pre = self.names.next(c.natural()?)?;
                     c.literal(b"}}")?;
-                    let more = c.end_of_line()?;
+                    let more = c.end_of_line(rest.len())?;
                     self.names.fresh(id)?;
-                    (self.env.num_name_in(pre, BigUint::from(i), name_buf, track_all_displays), more)
+                    (self.env.num_name_in(pre, BigUint::from(i), name_buf, use_hints), more)
                 };
                 self.names.push_fresh(n);
                 more

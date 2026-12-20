@@ -20,3 +20,23 @@ fn worker_panic_is_not_a_verdict() {
     let result = checker().stderr(stderr).status().unwrap();
     assert_eq!(result.code(), Some(3));
 }
+
+#[test]
+fn export_from_pipe_and_regular_file() {
+    use std::io::Write;
+    let data = b"{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n{\"ie\":0,\"sort\":0}";
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(data).unwrap();
+    drop(writer);
+    let piped = checker().stdin(reader).output().unwrap();
+    let path = std::env::temp_dir().join(format!("leap-reader-{}", std::process::id()));
+    let mut file = std::fs::File::create_new(&path).unwrap();
+    file.write_all(data).unwrap();
+    drop(file);
+    let reader = std::fs::File::open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let regular = checker().stdin(reader).output().unwrap();
+    assert!(piped.status.success(), "{}", String::from_utf8_lossy(&piped.stderr));
+    assert!(regular.status.success());
+    assert_eq!(regular.stderr, piped.stderr);
+}
