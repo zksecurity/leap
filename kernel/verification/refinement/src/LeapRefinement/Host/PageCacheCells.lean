@@ -1571,7 +1571,7 @@ theorem ResidentsHolderNormal.of_siteEffect {p : Nat} {owner : Activation p} {tl
     exact residentsHolderNormal_of_stdMutexes_eq (by rw [heff.2.1]) hs
   | onceLockGetMut _ | onceLockGetMutBack _ | onceLockTake _ =>
     exact residentsHolderNormal_of_stdMutexes_eq (by rw [heff.2.2.1]) hs
-  | atomicUpdate | mappedAligned | storeSize | decodedBytes _
+  | atomicUpdate | mappedAligned | noteHostFailure | storeSize | decodedBytes _
   | arcStrongCount _ | arcPtrEqImage
   | catchWorker_parse_worker_entry_0 | catchWorker_parse_worker_entry_1
   | catchWorker_parse_Input_recheck_0 =>

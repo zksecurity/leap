@@ -166,6 +166,7 @@ def SiteEffect {p : Nat} (owner : Activation p) (tls : ThreadLocal p) (pos : Nat
       -- The bit read is the atomic read `Label.action` records.
       s.FlagLive (Flag.ofCell arg.1.cell) ∧ t = { s with draws := t.draws } ∧ preds = []
   | ⟨.mappedAligned, _, _, _⟩
+  | ⟨.noteHostFailure, _, _, _⟩
   | ⟨.arcStrongCount _, _, _, _⟩
   | ⟨.arcPtrEqImage, _, _, _⟩ =>
       t = { s with draws := t.draws } ∧ preds = []

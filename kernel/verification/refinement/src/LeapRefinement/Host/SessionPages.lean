@@ -67,7 +67,7 @@ private theorem siteEffect_superNone {p : Nat} {owner : Activation p} {tls : Thr
   | localKeyGet | atomicBoolLoad | exclusive _ | vecCapacity _ | hintTailCapacity | cacheCapacity
   | onceLockGetOrInit _ _ | channelNew _ =>
     exact superNone_of_onceLocks_eq (congrArg CellState.onceLocks heff.2.1) hs
-  | atomicUpdate | mappedAligned | storeSize | decodedBytes _
+  | atomicUpdate | mappedAligned | noteHostFailure | storeSize | decodedBytes _
   | arcStrongCount _ | arcPtrEqImage
   | catchWorker_parse_worker_entry_0 | catchWorker_parse_worker_entry_1
   | catchWorker_parse_Input_recheck_0 =>

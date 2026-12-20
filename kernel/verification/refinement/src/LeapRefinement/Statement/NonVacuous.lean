@@ -11453,18 +11453,15 @@ private theorem cursorEval_checkers_run_one
         exact CursorEval.lift rfl
       · apply CursorEval.bind_lift (v := (none : Option String)) rfl
         apply CursorEval.bind_lift (v := "check") (by unfold core.option.Option.unwrap_or_else; exact hspawn_str)
+        apply CursorEval.bind_lift parse_stack_bytes_ok
         apply CursorEval.bind_lift (v := ({ threadName := none, stackSize := none } : std.thread.builder.Builder))
           (by unfold std.thread.builder.Builder.new; rfl)
         apply CursorEval.bind_lift (v := ({ threadName := some "check", stackSize := none } : std.thread.builder.Builder))
           (by unfold std.thread.builder.Builder.name; rfl)
-        apply CursorEval.bind_lift parse_stack_bytes_ok
         apply CursorEval.bind_lift (v := witnessBuilder)
           (by unfold std.thread.builder.Builder.stack_size witnessBuilder; rfl)
         apply CursorEval.bind_read (k := .spawn) (witnessBuilder, (taskRx, taskTx), parse.checkers.Checkers.Process) (.Ok ⟨workerLaneId⟩)
-        exact CursorEval.lift (by
-          unfold core.result.Result.map core.mem.drop.Insts.CoreOpsFunctionFnOnceTupleTTuple
-            core.mem.drop.Insts.CoreOpsFunctionFnOnceTupleTTuple.call_once
-          simp [bind_ok])
+        exact CursorEval.lift rfl
   · apply CursorEval.bind_read (k := .mutexNew .handle) resRx handleM
     exact CursorEval.lift rfl
 

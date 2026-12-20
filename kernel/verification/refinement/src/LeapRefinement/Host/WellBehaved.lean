@@ -35,7 +35,7 @@ inductive LawGroup where
   | threads
   /-- `catch_unwind` (the three `catch_worker` sites) and mutex poisoning. -/
   | unwinding
-  /-- `OnceLock`, `Mutex`, `mpsc` channels, the checkpoint counter. -/
+  /-- `OnceLock`, `Mutex`, `mpsc` channels, the checkpoint counter, the host-failure flag. -/
   | sync
   /-- Scoped limits and cancellation. -/
   | limits
@@ -56,7 +56,7 @@ def _root_.Leap.Host.Generated.Site.group : Site → LawGroup
   | .onceLockNew _ _ | .onceLockGetOrInit _ _ | .onceLockGetMut _ | .onceLockGetMutBack _ | .onceLockTake _
   | .mutexNew _ | .mutexLock _ | .mutexUnlock _ | .mutexIntoInner
   | .channelNew _ | .send _ | .recv _ | .senderClone _
-  | .atomicUpdate => .sync
+  | .atomicUpdate | .noteHostFailure => .sync
   | .localKeyGet | .atomicBoolLoad => .limits
   | .processId | .fileOpen | .fileSyncAll | .fsRename | .bufNew | .bufWriteAll | .bufFlush | .bufSeek
   | .bufStreamPosition | .bufIntoInner | .removeFile => .files
