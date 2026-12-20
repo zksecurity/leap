@@ -474,6 +474,17 @@ pub trait Core: 'static {
     fn num_lmvars(&self) -> usize;
     /// Revision of assignment presence, including delayed assignments and saved-state restores.
     fn assignment_revision(&self) -> u64;
+    fn delayed_wb_epoch(&self) -> u64;
+    fn has_delayed_writebacks(&self) -> bool;
+    fn is_delayed_written_back(&self, mid: u32) -> bool;
+    fn delayed_wb_ancestor(&self, mid: u32, e: Expr) -> Option<u64>;
+    fn compressed_from_epoch(&self, mid: u32, e: Expr) -> Option<u64>;
+    fn assigned_at(&self, mid: u32) -> u64;
+    fn lassigned_at(&self, u: u32) -> u64;
+    /// Unique identifier for the current trail state (invariant under path compression).
+    fn state_id(&self) -> u64;
+    /// Monotonic counter incremented whenever assignments or declarations are undone or overwritten.
+    fn undo_epoch(&self) -> u64;
     /// Metavariables assigned since `s` was saved, a superset of those assigned now and not then, when they are at
     /// most `limit` trail entries (`Meta::assigned_since`).
     fn assigned_since(&self, s: &Self::Saved, limit: usize) -> Option<Vec<u32>>;
@@ -645,6 +656,9 @@ pub trait Core: 'static {
     fn is_class(&mut self, ty: Expr) -> R<Option<Name>>;
     fn fun_info(&mut self, f: Expr, nargs: usize) -> R<FunInfo>;
     fn instantiate_mvars(&mut self, e: Expr) -> Expr;
+    fn instantiate_direct_pass1(&mut self, e: Expr) -> (Expr, bool);
+    fn prenorm_delayed_pending(&mut self, mid: u32) -> bool;
+    fn normalize_pending_assignment(&mut self, mid: u32, new_val: Expr) -> bool;
     fn instantiate_level(&mut self, l: Level) -> Level;
     fn normalize_level(&mut self, l: Level) -> Level;
     /// `Level.normLt u v` on the levels as they are, assigned metavariables included.
@@ -846,8 +860,9 @@ impl Core for Meta {
             let partial_axioms = crate::build::artifacts::module_partial_axioms(&sources.partial_axioms, modules, module.index);
             (crate::kernel::worker::NativeModule { partial_axioms, ..module.clone() }, at.clone())
         }).collect();
+        let (expose_all, expose_private_of) = modules.body_visibility(r);
         self.root_kernels.add_root(r, crate::meta::realize::Root {
-            name: self.st.names.display(root), imports, partial_axioms, sections, own_from: self.env.len(),
+            name: self.st.names.display(root), imports, partial_axioms, expose_all, expose_private_of, sections, own_from: self.env.len(),
         });
         Ok(ImportRoot { environment: self.import_root_environment(root), view, order })
     }
@@ -1727,6 +1742,33 @@ impl Core for Meta {
     fn assignment_revision(&self) -> u64 {
         Meta::assignment_revision(self)
     }
+    fn delayed_wb_epoch(&self) -> u64 {
+        Meta::delayed_wb_epoch(self)
+    }
+    fn has_delayed_writebacks(&self) -> bool {
+        Meta::has_delayed_writebacks(self)
+    }
+    fn is_delayed_written_back(&self, mid: u32) -> bool {
+        Meta::is_delayed_written_back(self, mid)
+    }
+    fn delayed_wb_ancestor(&self, mid: u32, e: Expr) -> Option<u64> {
+        Meta::delayed_wb_ancestor(self, mid, e)
+    }
+    fn compressed_from_epoch(&self, mid: u32, e: Expr) -> Option<u64> {
+        Meta::compressed_from_epoch(self, mid, e)
+    }
+    fn assigned_at(&self, mid: u32) -> u64 {
+        Meta::assigned_at(self, mid)
+    }
+    fn lassigned_at(&self, u: u32) -> u64 {
+        Meta::lassigned_at(self, u)
+    }
+    fn state_id(&self) -> u64 {
+        Meta::state_id(self)
+    }
+    fn undo_epoch(&self) -> u64 {
+        self.undo_epoch
+    }
     fn assigned_since(&self, s: &Saved, limit: usize) -> Option<Vec<u32>> {
         Meta::assigned_since(self, s, limit)
     }
@@ -2107,6 +2149,15 @@ impl Core for Meta {
     }
     fn instantiate_mvars(&mut self, e: Expr) -> Expr {
         Meta::instantiate_mvars(self, e)
+    }
+    fn instantiate_direct_pass1(&mut self, e: Expr) -> (Expr, bool) {
+        Meta::instantiate_direct_pass1(self, e)
+    }
+    fn prenorm_delayed_pending(&mut self, mid: u32) -> bool {
+        Meta::prenorm_delayed_pending(self, mid)
+    }
+    fn normalize_pending_assignment(&mut self, mid: u32, new_val: Expr) -> bool {
+        Meta::normalize_pending_assignment(self, mid, new_val)
     }
     fn instantiate_level(&mut self, l: Level) -> Level {
         Meta::instantiate_level(self, l)

@@ -9,7 +9,7 @@ use super::artifacts::Artifacts;
 use super::checkpoint;
 use super::deps::DependencySet;
 use super::driver::{
-    self, CommandParser, Cx, Lent, SET_DATA, SET_PARTIAL_AXIOMS, Stages, apply_parser_effects,
+    self, CommandParser, Cx, Lent, SET_DATA, SET_PARTIAL_AXIOMS, SET_UNEXPOSED_DEFS, Stages, apply_parser_effects,
     deps_snapshot_with_progress, enter_module, install_dependencies, lean_exception, message,
     prepare_dependencies, submit_declarations, visible_renames,
 };
@@ -538,6 +538,10 @@ impl LspBase {
             &std::fs::read(deps_lease.path.join(SET_PARTIAL_AXIOMS)).map_err(|e| (0, e.to_string()))?,
         )
         .map_err(|e| (0, e.to_string()))?;
+        let unexposed_defs = bincode::deserialize(
+            &std::fs::read(deps_lease.path.join(SET_UNEXPOSED_DEFS)).map_err(|e| (0, e.to_string()))?,
+        )
+        .map_err(|e| (0, e.to_string()))?;
 
         // Point `Artifacts::dir` at `set_dir/artifacts` so `checkpoint::restore_artifact` reads
         // root-package artifacts directly without copying them.
@@ -546,6 +550,7 @@ impl LspBase {
             &base,
             &base_layout(&base),
             partial_axioms,
+            unexposed_defs,
         );
         let set_data: Vec<super::deps::SetModuleData> = crate::json::from_slice_deep(
             &std::fs::read(deps_lease.path.join(SET_DATA)).map_err(|e| (0, e.to_string()))?,
@@ -729,7 +734,7 @@ impl LspBase {
             let key = crate::artifact::hex(&self.base_key);
             let persisted = lean_meta::load_persisted_learned(&key);
             if !persisted.is_empty() {
-                let (_, prepared, _) = lean_meta::absorb_learned(&mut cx.e, &persisted, &[]);
+                let (_, prepared, _, _) = lean_meta::absorb_learned(&mut cx.e, &persisted, &[], &[]);
                 if prepared > 0 {
                     lsp_phase("template: absorbed persisted learned");
                 }
@@ -778,23 +783,24 @@ impl LspBase {
     /// the build's zygote takes its lanes': the workers forked next inherit it instead of each preparing its own.
     pub(crate) fn absorb_learned(&mut self) {
         let Ok(files) = std::fs::read_dir(self.learned_dir()) else { return };
-        let (mut learned, mut slots) = (Vec::new(), Vec::new());
+        let (mut learned, mut slots, mut tables) = (Vec::new(), Vec::new(), Vec::new());
         for file in files.flatten() {
             let path = file.path();
             if path.extension().is_none_or(|x| x != "bin") { continue; }
             let Ok(bytes) = std::fs::read(&path) else { continue };
             let _ = std::fs::remove_file(&path);
-            let Ok((rows, resolved)) = bincode::deserialize::<lean_meta::Learned>(&bytes) else { continue };
+            let Ok((rows, resolved, init_tables)) = bincode::deserialize::<lean_meta::Learned>(&bytes) else { continue };
             learned.extend(rows);
             slots.extend(resolved);
+            tables.extend(init_tables);
         }
-        if learned.is_empty() && slots.is_empty() { return; }
+        if learned.is_empty() && slots.is_empty() && tables.is_empty() { return; }
         let persisted: Vec<(Vec<u8>, bool)> = learned.iter().map(|(n, _, c)| (n.clone(), *c)).collect();
-        let (_, prepared, _) = lean_meta::absorb_learned(&mut self.cx.e, &learned, &slots);
+        let (_, prepared, _, _) = lean_meta::absorb_learned(&mut self.cx.e, &learned, &slots, &tables);
         if !persisted.is_empty() {
             lean_meta::merge_persisted_learned(&crate::artifact::hex(&self.base_key), &persisted);
         }
-        drop((learned, slots, persisted));
+        drop((learned, slots, tables, persisted));
         if prepared > 0 {
             lean_meta::release_ir_pages(&mut self.cx.e);
         }
@@ -999,8 +1005,9 @@ impl LspSession {
                 let mut aligned_selected = selected.clone();
                 if let Some(old_to_new) = aligned_layout.align_to_ws_kernel(&pre.manifest_entries(), &mut aligned_selected) {
                     let ws_img_path = pre.dir.join("kernel.image");
+                    let hidden = cx.e.m.root_kernels.sources.image_hidden(cx.artifacts.unexposed_defs(), &pre.sections);
                     if let Some(kernel) = cx.e.m.kernel.as_mut()
-                        && kernel.load_bootstrap_image(&ws_img_path, pre.sections.clone()).is_ok()
+                        && kernel.load_bootstrap_image(&ws_img_path, pre.sections.clone(), hidden).is_ok()
                     {
                         let ws_root = super::cache::ws_kernel_root(&cache_source);
                         super::cache::touch_lease(&ws_root, &pre.cache_key);
@@ -2034,7 +2041,7 @@ impl LspSession {
                         }
                         let mut later = Vec::new();
                         let mut later_packed = false;
-                        match super::driver::lint_command_sync(&mut self.cx.e, &self.cx.unloaded, &mut stages, &top_ref, &all, &mut self.consts, lint_in_place, kernel_ready) {
+                        match super::driver::lint_command_sync(&mut self.cx.e, &self.cx.unloaded, &mut stages, &top_ref, &all, &mut self.consts, lint_in_place, kernel_ready, true) {
                             Ok(l) => {
                                 lint_checked = l.waited;
                                 later = l.later;
