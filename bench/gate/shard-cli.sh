@@ -29,7 +29,7 @@ ln -sf leap-elab "$tmp/base/$base_crate/target/release/leap"
 ln -sf leap-elab "$PWD/leap/target/release/leap"
 # Record CLI smoke and early-cutoff results independently so a failure still gives the contributor measurements.
 smoke_ok=0
-if bash bench/leap-build/smoke.sh; then
+if bash bench/leap-build/smoke.sh && bash bench/leap-build/source-chains.sh; then
   smoke_ok=1
 fi
 python3 -B bench/gate/pr-performance.py "$tmp" "$out"
