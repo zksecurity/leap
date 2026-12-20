@@ -96,6 +96,19 @@ def piDomains : Nat → DExpr Hd → Option (List (DExpr Hd))
   | n + 1, .pi A B => (piDomains n B).map (A :: ·)
   | _ + 1, _ => none
 
+/-- Apply a map to every constant head and projection owner. -/
+def mapHead {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂) : DExpr Hd₁ → DExpr Hd₂
+  | .bound i => .bound i
+  | .sort u => .sort u
+  | .const hd us => .const (f hd) us
+  | .app fn a => .app (mapHead f fn) (mapHead f a)
+  | .lam t b => .lam (mapHead f t) (mapHead f b)
+  | .pi t b => .pi (mapHead f t) (mapHead f b)
+  | .letE t v b => .letE (mapHead f t) (mapHead f v) (mapHead f b)
+  | .proj o i s => .proj (f o) i (mapHead f s)
+  | .natLit n => .natLit n
+  | .strLit s => .strLit s
+
 end DExpr
 
 /-- Two universe trees decode over the parameters `ps` to levels with equal evaluations. -/
