@@ -1776,7 +1776,7 @@ fn build_with(
                     break;
                 }
             } else {
-                const SOURCE_BATCH_ANON_CAP: u64 = 48 << 20;
+                const SOURCE_BATCH_ANON_CAP: u64 = 128 << 20;
                 let rss_within_cap = anon_at_fork.zip(super::memory::self_rss_anon())
                     .is_some_and(|(base, now)| now.saturating_sub(base) <= SOURCE_BATCH_ANON_CAP);
                 let can_continue = batch_has_more
