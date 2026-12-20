@@ -267,3 +267,4 @@ import Layered.Stateful.ProfileProvenance
 Imports every soundness entrypoint and proof leaf under `Layered.*` so that `lake build Layered`
 builds the entire layered kernel verification library in one target.
 -/
+import Layered.Stateful.ProfileReturns
