@@ -479,6 +479,13 @@ fn simp_callback_checkpoint_survives_version_collection() {
     check_project(&[("CompPoly", include_str!("../fixtures/simp_callback_version_gc.lean"))]);
 }
 
+/// Callback and frame `MetavarContext` floors prevent rollback below entry across erasures, replacements,
+/// delayed unshadowing, declaration removal, depth drops, error exits, and instantiation path compression.
+#[test]
+fn mctx_floor_reconciles_mutations_and_compression() {
+    check_project(&[("CompPoly", include_str!("../fixtures/mctx_floor_reconcile.lean"))]);
+}
+
 /// Each of Lean code's frontend runs (`IO.processCommands`, Lake's `lakefile.lean` elaboration) names its
 /// metavariables with a name generator of its own: the second run's coercion `"widget" : FilePath` finds its
 /// instance, though its instance search names a metavariable as the first run named another.
@@ -736,4 +743,19 @@ fn simp_set_with_custom_attribute_syntax() {
 #[test]
 fn simp_local_proof_arguments_are_wildcards() {
     check_project(&[("CompPoly", include_str!("../fixtures/simp_local_proof_args.lean"))]);
+}
+
+/// `simp` unfolds local `let` abbreviations of function and equality types when constructing congruence proofs.
+#[test]
+fn simp_congr_fun_unfolds_let_abbreviated_function_type() {
+    check_project(&[("CompPoly", include_str!("../fixtures/simp_congr_fun_let_type.lean"))]);
+}
+
+/// Erasing a custom simp rule updates its own set in native tactics and in Lean for the current scope.
+#[test]
+fn simp_erase_uses_the_registered_set() {
+    check_project(&[
+        ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/simp_erase_sets.lean")),
+        ("CompPoly", include_str!("../fixtures/simp_erase_set_use.lean")),
+    ]);
 }

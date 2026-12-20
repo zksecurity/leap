@@ -29,12 +29,33 @@ type H<C> = MetaHost<C>;
 struct ImageEntryTable {
     blocks: Vec<(u64, usize)>,
     present: Vec<usize>,
-    rows: Vec<[Option<Persistent>; 2]>,
+    rows: Vec<ImageEntryRow>,
+    /// The images and the extension, which a deferred row reads its module's cold parts of.
+    deferred: Option<(Images, String)>,
+}
+
+/// A module's exported and private entries of an extension: from the images' directory, or of the module's deferred
+/// cold parts, read on first use (`lean_rt::images::Images::cold_entries`).
+enum ImageEntryRow {
+    Ready([Option<Persistent>; 2]),
+    Deferred(std::sync::OnceLock<[Option<Persistent>; 2]>),
 }
 
 impl ImageEntryTable {
     fn new(entries: impl ExactSizeIterator<Item = (usize, [Option<Persistent>; 2])>) -> Self {
-        let (present, rows): (Vec<_>, Vec<_>) = entries.unzip();
+        Self::with_deferred(entries, Vec::new(), None)
+    }
+
+    /// The table of `entries` and of the modules `deferred`, whose cold parts in `images` may hold extension `ext`'s
+    /// entries.
+    fn with_deferred(entries: impl ExactSizeIterator<Item = (usize, [Option<Persistent>; 2])>, deferred: Vec<usize>, source: Option<(Images, String)>) -> Self {
+        let mut rows: Vec<(usize, ImageEntryRow)> = entries.map(|(m, arrays)| (m, ImageEntryRow::Ready(arrays))).collect();
+        if !deferred.is_empty() {
+            rows.extend(deferred.into_iter().map(|m| (m, ImageEntryRow::Deferred(std::sync::OnceLock::new()))));
+            rows.sort_by_key(|&(m, _)| m);
+            assert!(rows.windows(2).all(|w| w[0].0 < w[1].0), "a module's extension entries both hot and cold");
+        }
+        let (present, rows): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
         let mut blocks = vec![(0, 0); present.last().map_or(0, |m| m / 64 + 1)];
         for (i, &module) in present.iter().enumerate() {
             debug_assert!(i == 0 || present[i - 1] < module);
@@ -42,7 +63,7 @@ impl ImageEntryTable {
             if *mask == 0 { *base = i; }
             *mask |= 1u64 << (module % 64);
         }
-        Self { blocks, present, rows }
+        Self { blocks, present, rows, deferred: source }
     }
 
     #[inline]
@@ -51,7 +72,14 @@ impl ImageEntryTable {
         let bit = 1u64 << (module % 64);
         if mask & bit == 0 { return None; }
         let row = base + (mask & (bit - 1)).count_ones() as usize;
-        self.rows[row][usize::from(private)]
+        let arrays = match &self.rows[row] {
+            ImageEntryRow::Ready(arrays) => arrays,
+            ImageEntryRow::Deferred(cell) => cell.get_or_init(|| {
+                let (images, ext) = self.deferred.as_ref().expect("a deferred row's images");
+                images.cold_entries(module, ext)
+            }),
+        };
+        arrays[usize::from(private)]
     }
 
     /// Whether the module's part has a nonempty entry array.
@@ -637,6 +665,8 @@ struct CheckedEnvironment {
     kernel: State,
     scope: usize,
     exporting: bool,
+    no_lean_async: bool,
+    no_extra: bool,
 }
 
 struct RegistryArray {
@@ -1244,6 +1274,8 @@ pub struct Exts {
     /// Cached filtered `order` (current module removed) for `freeze_context(imported = true)`, keyed by
     /// `(current_id, source_order)` so repeated realizations share the `Shared` allocation and hit `ImportView::same`.
     imported_order: Option<(ModuleId, crate::shared::Shared<Vec<(ModuleId, bool)>>, crate::shared::Shared<Vec<(ModuleId, bool)>>)>,
+    /// Cached image-index -> effective import position map for the current `order`, validated by `Shared::ptr_eq`.
+    visible_rank_cache: Option<(crate::shared::Shared<Vec<(ModuleId, bool)>>, FxHashMap<usize, usize>)>,
     /// The layers of the scoped extensions, which fold every module's entries in that order (the build's modules
     /// among the dependencies): of the dependencies' entries alone, and with the build's modules' exported entries.
     scoped_dependency_layer: usize,
@@ -1326,8 +1358,8 @@ pub struct Exts {
     /// Why the current module's view is incomplete (a module outside the meta layer's imports, in a run that is no
     /// file build): Lean code does not run in it.
     pub module_error: Option<String>,
-    /// The modules of the current view outside the images (a file build's own), each with whether the view sees
-    /// its private part, in import order, the current one last: their simp and `grind` entries come from records.
+    /// The view's imported build modules in import order, each with whether the view sees its private part.
+    /// Unlike `order`, this excludes the current module, so its imported realization context can share the index.
     project: crate::shared::Shared<Vec<(ModuleId, bool)>>,
     /// The extensions without records whose states commands of the current module changed: the state in `base` is
     /// the module's, whose entries the module exports at its end.
@@ -1437,6 +1469,12 @@ pub struct Exts {
     /// The Lean names `contains` found in this declaration and module (a constant found stays found until either
     /// changes).
     pub found: Found,
+    /// Imported constants of the current module found by `contains` (private/non-exporting view): immutable across
+    /// all branches, `async_realized` entries, and `asyncConstsMap` additions within the module.
+    pub found_imported: Found,
+    /// Publicly imported constants of the current module found by `contains` (exporting view): immutable across
+    /// all branches, `async_realized` entries, and `asyncConstsMap` additions within the module.
+    pub found_imported_public: Found,
     /// The last environment whose shape was checked, owned until the declaration ends.
     checked_env: Option<CheckedEnvironment>,
     /// The environment layers of native work Lean code entered that took records Lean code can still drop, each
@@ -2178,10 +2216,12 @@ pub(super) fn import_obj(module: Obj, all: bool, exported: bool, meta: bool) -> 
     o
 }
 
-/// The image index of each dependency module, by name (excluding modules being built from source).
+/// The image index of each dependency module, by name (excluding modules being built from source
+/// and images outside the target's active scope).
 fn module_indices<C: Core>(rt: &mut Rt<H<C>>) -> &FxHashMap<String, usize> {
     if rt.host.exts.module_indices.is_empty() {
         rt.host.exts.module_indices = rt.host.im.modules().iter().enumerate()
+            .filter(|&(i, _)| rt.host.active_image_scope.as_ref().is_none_or(|s| s.get(i).copied().unwrap_or(false)))
             .map(|(i, m)| (lean_rt::name::to_string(m.name), i))
             .filter(|(n, _)| !super::is_build_module(n))
             .collect();
@@ -2192,7 +2232,6 @@ fn module_indices<C: Core>(rt: &mut Rt<H<C>>) -> &FxHashMap<String, usize> {
 /// Per-view inverted index of non-empty non-cold build-module entries, keyed by interned extension id.
 struct ProjectExtIndex {
     project: crate::shared::Shared<Vec<(ModuleId, bool)>>,
-    main_module: Option<ModuleId>,
     entries_revision: usize,
     by_ext: Vec<Vec<(ModuleId, Ref<'static>)>>,
 }
@@ -2469,8 +2508,13 @@ enum ImportPurity {
     /// Strictly immutable pure graph (certified into `Objects::published` in O(1)).
     Pure,
     /// Escaped-thunk-only graph whose non-pure descendants are already-escaped `Thunk`s, completed
-    /// converted `Task`s, and immutable (`0`/`FROZEN`) extension versions (certified into `Objects::escaped` in O(1)).
+    /// converted `Task`s, and immutable (`0`/`FROZEN`) extension versions — no `ST.Ref`s
+    /// (certified into `Objects::escaped` in O(1)).
     Escaped,
+    /// Like [`Self::Escaped`], for graphs that also reach escaped `ST.Ref` cells (such as
+    /// `parserExtension`'s lazy thunks capturing `env_root -> RealizationContext.ref_`), certified
+    /// into `Objects::escaped_with_refs` so `ST.Ref` mutations do not invalidate thunk-only `escaped`.
+    EscapedWithRefs,
 }
 
 /// An import fold can return declaration-local values. Its entry array, assembled
@@ -2486,13 +2530,17 @@ struct ImportState {
 
 impl ImportState {
     fn publish<C: Core>(self, rt: &mut Rt<H<C>>, index: usize) -> R<State> {
+        use super::handles::EscapedKind;
         let Self { entries, payload, scoped_layer, is_scoped, previous, purity } = self;
-        let (published, stable, escaped_safe) = if purity == ImportPurity::Pure && !lean_rt::obj::global_has_impure() {
+        let (published, stable, escaped_kind) = if purity == ImportPurity::Pure && !lean_rt::obj::global_has_impure() {
             realize::certify_pure_root(rt, payload.ref_handle());
-            (payload.into_obj(), true, true)
+            (payload.into_obj(), true, EscapedKind::ThunksOnly)
         } else if purity == ImportPurity::Escaped && !lean_rt::obj::global_has_impure() {
             realize::certify_escaped(rt, payload.ref_handle());
-            (payload.into_obj(), false, true)
+            (payload.into_obj(), false, EscapedKind::ThunksOnly)
+        } else if purity == ImportPurity::EscapedWithRefs && !lean_rt::obj::global_has_impure() {
+            realize::certify_escaped_with_refs(rt, payload.ref_handle());
+            (payload.into_obj(), false, EscapedKind::WithRefs)
         } else {
             // Borrow a prior fold from the import cache. Do not keep an otherwise
             // dead module view alive for a later publication.
@@ -2517,7 +2565,12 @@ impl ImportState {
                 rt.host.exts.scoped_imports.get_mut(&index).expect("scoped imports").published_layer = Some(layer);
             }
         }
-        if is_scoped && (stable || escaped_safe) {
+        let certify_esc = |rt: &mut Rt<H<C>>, o: Ref<'_>| match escaped_kind {
+            EscapedKind::ThunksOnly => realize::certify_escaped(rt, o),
+            EscapedKind::WithRefs => realize::certify_escaped_with_refs(rt, o),
+            EscapedKind::None => {}
+        };
+        if is_scoped && (stable || escaped_kind.is_escaped()) {
             // Certify the `ScopedEnvExtension.State` spine (`stateStack`, top `StateLayer`, finalized `state`,
             // and `scopedEntries`) so subsequent `ScopeOp::Push`/`Activate` `copy_delta` walks stop in O(1)
             // instead of re-traversing the entire finalized trie/table when `oldList` becomes a cons tail.
@@ -2536,15 +2589,15 @@ impl ImportState {
                     }
                     objects.certify_published(p.field(1));
                 } else {
-                    realize::certify_escaped(rt, stack);
+                    certify_esc(rt, stack);
                     if !stack.is_scalar() && stack.obj_tag() == 1 {
                         let layer = stack.field(0);
-                        realize::certify_escaped(rt, layer);
+                        certify_esc(rt, layer);
                         if !layer.is_scalar() {
-                            realize::certify_escaped(rt, layer.field(0));
+                            certify_esc(rt, layer.field(0));
                         }
                     }
-                    realize::certify_escaped(rt, p.field(1));
+                    certify_esc(rt, p.field(1));
                 }
             }
         }
@@ -2554,8 +2607,8 @@ impl ImportState {
                 let state = Obj::ctor(0, [entries.into_obj(), published], 0);
                 if stable {
                     rt.host.exts.realizations.objects_mut().certify_published(state.borrow());
-                } else if escaped_safe {
-                    realize::certify_escaped(rt, state.borrow());
+                } else if escaped_kind.is_escaped() {
+                    certify_esc(rt, state.borrow());
                 }
                 State::from(state)
             }
@@ -4483,8 +4536,8 @@ fn module_constant_map_in<'a, C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'a>) -> R<
     let (made_at, addr) = constants.materialized.get();
     if made_at == revision && let Some(existing) = constants.cache.get(addr) { return Ok(existing); }
     let epoch = constants.epoch_scope;
-    // Captured readers can carry distinct bindings at the same epoch.
-    let cacheable = constants.bindings.ptr_eq(&rt.host.exts.added_at);
+    // Captured readers can carry distinct bindings or `extra` overlays at the same epoch.
+    let cacheable = constants.extra.is_none() && constants.bindings.ptr_eq(&rt.host.exts.added_at);
     let module = rt.elab().module;
     if cacheable && let Some((m, e, r, o)) = &rt.host.exts.module_constant_map
         && *m == module.0 && *e == epoch && *r == revision
@@ -5660,24 +5713,40 @@ lean_rt::prim! {
         let skip = skip_realize & 1 != 0;
         if let Some(checked) = &rt.host.exts.checked_env
             && checked.object.ref_handle().same(env_ref)
-            && !has_lean_async(Env::of_checked(env_ref, checked).expect("checked environment"))
         {
-            if !checked.exporting
+            if !name_ref.is_scalar()
+                && checked.no_extra
                 && (checked.scope == 0 || checked.scope == rt.host.exts.realizations.active())
-                && (!skip || rt.host.elab_ref().async_realized.is_empty())
-                && !name_ref.is_scalar()
-                && rt.host.exts.found.contains(name_ref)
             {
-                return Ok(1);
+                if !checked.exporting {
+                    if rt.host.exts.found_imported.contains(name_ref)
+                        || ((!skip || rt.host.elab_ref().async_realized.is_empty())
+                            && rt.host.exts.found.contains(name_ref))
+                    {
+                        return Ok(1);
+                    }
+                } else if rt.host.exts.found_imported_public.contains(name_ref) {
+                    return Ok(1);
+                }
             }
             let checked_env = Env::of_checked(env_ref, checked).expect("checked environment");
-            return Ok(in_environments_view(rt, |rt| environment_contains_miss(rt, checked_env, name_ref, skip))? as u8);
-        }
-        let checked = Env::of(env_ref)?;
-        if !checked.engine() || has_lean_async(checked) {
+            let no_lean_async = checked.no_lean_async;
+            let hit = in_environments_view(rt, |rt| environment_contains_miss(rt, checked_env, name_ref, skip))?;
+            if hit != 0 || no_lean_async {
+                return Ok(hit as u8);
+            }
             return rt.fallback_fn((env, name, skip_realize));
         }
-        Ok(in_environments_view(rt, |rt| environment_contains_miss(rt, checked, name_ref, skip))? as u8)
+        let checked = Env::of(env_ref)?;
+        if !checked.engine() {
+            return rt.fallback_fn((env, name, skip_realize));
+        }
+        let no_lean_async = !has_lean_async(checked);
+        let hit = in_environments_view(rt, |rt| environment_contains_miss(rt, checked, name_ref, skip))?;
+        if hit != 0 || no_lean_async {
+            return Ok(hit as u8);
+        }
+        rt.fallback_fn((env, name, skip_realize))
     }
 }
 
@@ -5733,12 +5802,18 @@ fn contains_any<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) -> R<u6
     contains_any_named(rt, env, name, n)
 }
 fn contains_any_named<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n: Name) -> R<u64> {
+    let consts = env.constants();
     // Holding the checked object prevents its address from being reused and keeps its shape immutable.
     if rt.host.exts.checked_env.as_ref().is_none_or(|checked| !checked.object.ref_handle().same(env.get())) {
-        rt.host.exts.checked_env = Some(CheckedEnvironment { object: State::of(env.get()), kernel: State::of(env.kernel()),
-            scope: env.scope(), exporting: env.exporting() });
+        rt.host.exts.checked_env = Some(CheckedEnvironment {
+            object: State::of(env.get()),
+            kernel: State::of(env.kernel()),
+            scope: env.scope(),
+            exporting: env.exporting(),
+            no_lean_async: !has_lean_async(env),
+            no_extra: constants_ref(consts).extra.is_none(),
+        });
     }
-    let consts = env.constants();
     if kernel_only_binding(rt, consts, n) {
         return Ok(0);
     }
@@ -5746,9 +5821,25 @@ fn contains_any_named<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n
         return Ok(present as u64);
     }
     if env.exporting() {
-        return Ok((!hidden(rt, env, n) && rt.elab().m.contains_public(n)) as u64);
+        if !name.is_scalar() && rt.host.exts.found_imported_public.contains(name) {
+            return Ok(1);
+        }
+        let found = !hidden(rt, env, n) && rt.elab().m.contains_public(n);
+        if found
+            && !name.is_scalar()
+            && !rt.host.exts.added_at.contains_key(&n.0)
+            && !rt.elab().async_realized.contains(&n)
+            && rt.elab().is_imported_const(n)
+        {
+            rt.host.exts.found_imported_public.insert(name);
+        }
+        return Ok(found as u64);
     }
-    if !name.is_scalar() && rt.host.exts.found.contains(name) { return Ok(1); }
+    if !name.is_scalar()
+        && (rt.host.exts.found_imported.contains(name) || rt.host.exts.found.contains(name))
+    {
+        return Ok(1);
+    }
     if rt.host.exts.added_at.contains_key(&n.0) {
         return Ok((!hidden(rt, env, n) && rt.elab().m.contains(n)) as u64);
     }
@@ -5757,6 +5848,9 @@ fn contains_any_named<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n
     let found = rt.elab().m.contains(n);
     if found && !name.is_scalar() {
         rt.host.exts.found.insert(name);
+        if !rt.elab().async_realized.contains(&n) && rt.elab().is_imported_const(n) {
+            rt.host.exts.found_imported.insert(name);
+        }
     }
     Ok(found as u64)
 }
@@ -6756,13 +6850,16 @@ struct ExtEntryMeta {
 
 /// Build the indexed public/private views of an extension from its immutable sparse directory.
 fn image_entry_table<C: Core>(rt: &mut Rt<H<C>>, name: &str) -> R<std::rc::Rc<ImageEntryTable>> {
-    if let Some(table) = rt.host.exts.image_entry_tables.get(name) {
-        return Ok(table.clone());
+    let slot = rt.host.exts.image_entry_tables.entry(name.to_string());
+    match slot {
+        std::collections::hash_map::Entry::Occupied(e) => Ok(e.get().clone()),
+        std::collections::hash_map::Entry::Vacant(e) => {
+            let entries = rt.host.im.extension_entries(name).map_err(|e| lean_rt::interp::Trap(e.to_string()))?;
+            let deferred = rt.host.im.deferred_cold(name);
+            let source = (!deferred.is_empty()).then(|| (rt.host.im.clone(), name.to_string()));
+            Ok(e.insert(std::rc::Rc::new(ImageEntryTable::with_deferred(entries, deferred, source))).clone())
+        }
     }
-    let entries = rt.host.im.extension_entries(name).map_err(|e| lean_rt::interp::Trap(e.to_string()))?;
-    let table = std::rc::Rc::new(ImageEntryTable::new(entries));
-    rt.host.exts.image_entry_tables.insert(name.to_string(), table.clone());
-    Ok(table)
 }
 
 /// An image's declarations at the level visible in the current environment.
@@ -6801,7 +6898,7 @@ fn ensure_import_layers<C: Core>(rt: &mut Rt<H<C>>) {
     rt.host.exts.layers_ready = true;
     // The build's modules the current one imports, by the entries each exported when it ended.
     let mut layer = rt.host.exts.dependency_layer;
-    for (module, private) in imported_project(rt) {
+    for &(module, private) in rt.host.exts.project.iter() {
         layer = rt.host.exts.imports.extend(layer, ImportSource::Entries(module, private));
     }
     rt.host.exts.entries_layer = layer;
@@ -6866,14 +6963,12 @@ fn non_empty_array(o: Ref<'_>) -> bool {
 fn ensure_project_ext_index<C: Core>(rt: &mut Rt<H<C>>) {
     let valid = rt.host.exts.project_ext_index.as_ref().is_some_and(|idx| {
         crate::shared::Shared::ptr_eq(&idx.project, &rt.host.exts.project)
-            && idx.main_module == rt.host.exts.main_module
             && idx.entries_revision == rt.host.exts.entries_revision
     });
     if valid {
         return;
     }
     let project = rt.host.exts.project.clone();
-    let main_module = rt.host.exts.main_module;
     let entries_revision = rt.host.exts.entries_revision;
     let mut by_ext: Vec<Vec<(ModuleId, Ref<'static>)>> = rt.host.exts.project_ext_index.take()
         .map(|mut old| {
@@ -6888,9 +6983,6 @@ fn ensure_project_ext_index<C: Core>(rt: &mut Rt<H<C>>) {
         by_ext.resize_with(ext_len, Vec::new);
     }
     for &(m, private) in project.iter() {
-        if Some(m) == main_module {
-            continue;
-        }
         let level = OLeanLevel::declaration(private) as usize;
         let parts = if let Some(parts) = rt.host.exts.module_entries.get(&m) {
             Some(parts)
@@ -6909,7 +7001,7 @@ fn ensure_project_ext_index<C: Core>(rt: &mut Rt<H<C>>) {
             }
         }
     }
-    rt.host.exts.project_ext_index = Some(ProjectExtIndex { project, main_module, entries_revision, by_ext });
+    rt.host.exts.project_ext_index = Some(ProjectExtIndex { project, entries_revision, by_ext });
 }
 
 /// Whether any imported build module in the current view exports non-empty entries for extension `name`.
@@ -6925,12 +7017,8 @@ fn has_project_entries<C: Core>(rt: &mut Rt<H<C>>, name: &str) -> bool {
             .is_some_and(|v| !v.is_empty());
     }
     let project = rt.host.exts.project.clone();
-    let main_module = rt.host.exts.main_module;
     let mut ext_id = rt.host.exts.ext_names.get(name);
     for &(m, private) in project.iter() {
-        if Some(m) == main_module {
-            continue;
-        }
         if non_empty_array(module_entries_fast(rt, m, private, name, is_cold, &mut ext_id)) {
             return true;
         }
@@ -6953,13 +7041,9 @@ fn collect_project_entries<C: Core>(rt: &mut Rt<H<C>>, name: &str) -> Vec<(Modul
             .unwrap_or_default();
     }
     let project = rt.host.exts.project.clone();
-    let main_module = rt.host.exts.main_module;
     let mut ext_id = rt.host.exts.ext_names.get(name);
     let mut out = Vec::new();
     for &(m, private) in project.iter() {
-        if Some(m) == main_module {
-            continue;
-        }
         let es = module_entries_fast(rt, m, private, name, is_cold, &mut ext_id);
         if non_empty_array(es) {
             out.push((m, es));
@@ -6976,12 +7060,6 @@ fn module_entries<C: Core>(rt: &mut Rt<H<C>>, module: ModuleId, private: bool, n
     module_entries_fast(rt, module, private, name, is_cold, &mut ext_id)
 }
 
-/// The build modules of the view the current module imports, in the view's order, with whether it sees their
-/// private parts.
-fn imported_project<C: Core>(rt: &Rt<H<C>>) -> Vec<(ModuleId, bool)> {
-    let current = rt.host.exts.main_module;
-    rt.host.exts.project.iter().filter(|(m, _)| Some(m) != current.as_ref()).cloned().collect()
-}
 lean_rt::prim! {
     /// `false`: kernel diagnostics are off.
     fn kernel_diag[C: Core](rt: H<C>, _env: Ref) -> u8 {
@@ -7867,6 +7945,11 @@ pub(super) fn same_built_state_opt<C: Core>(rt: &Rt<H<C>>, env: Ref<'_>, stamp: 
 /// The extension index of a `PersistentEnvExtension` (its embedded `EnvExtension` at field 0).
 pub(super) fn persistent_ext_idx(ext: Ref<'_>) -> usize {
     ext_idx(ext.field(0))
+}
+
+/// Whether `env` belongs to the currently active realization scope (so `exts.base` / `exts.versions` belong to it).
+pub(super) fn is_active_scope<C: Core>(rt: &Rt<H<C>>, env: Env<'_>) -> bool {
+    env.scope() == 0 || env.scope() == rt.host.exts.realizations.active()
 }
 
 /// Fast read-only probe of extension `i`'s currently built state address in `env` without forcing records or scopes.
@@ -9116,7 +9199,8 @@ fn scoped_parser_state<C: Core>(
 
     // Publish/escape `ctx = (env_root, opts)` once before creating any lazy parser thunks.
     let (ctx_pub, ctx_stable, ctx_escaped) = realize::imported_state_checked_escaped(rt, ctx, Ref::scalar(0))?;
-    let ctx_ok = ctx_stable || ctx_escaped;
+    let ctx_ok = ctx_stable || ctx_escaped.is_escaped();
+    let ctx_has_refs = !ctx_stable && ctx_escaped == super::handles::EscapedKind::WithRefs;
     let env_pub = ctx_pub.borrow().field(0);
     let opts_pub = ctx_pub.borrow().field(1);
     let cur_ctx = *realize::cell_context(rt);
@@ -9434,18 +9518,29 @@ fn scoped_parser_state<C: Core>(
         realize::certify_pure_root(rt, scoped.borrow());
         ImportPurity::Pure
     } else if escaped_safe {
-        // Track every created thunk cell address before certifying roots into `Objects::escaped`
-        // so `copy_cell` invalidates `escaped` if any tracked cell ever receives a non-escaped-safe write.
-        for addr in escaped_thunk_addrs {
-            realize::note_escaped_cell(rt, addr);
+        // Track every created thunk cell address before certifying roots into `Objects::escaped` /
+        // `Objects::escaped_with_refs` so `copy_cell` invalidates the appropriate escaped set if any
+        // tracked cell ever receives a non-escaped-safe write.
+        if ctx_has_refs {
+            for addr in escaped_thunk_addrs {
+                realize::note_escaped_ref_cell(rt, addr);
+            }
+            for root in escaped_list_roots {
+                realize::certify_escaped_with_refs(rt, root.borrow());
+            }
+            ImportPurity::EscapedWithRefs
+        } else {
+            for addr in escaped_thunk_addrs {
+                realize::note_escaped_cell(rt, addr);
+            }
+            // Certify materialized token/fallback parser `List`s, `TreeImpl.inner` nodes, `PrattParsingTables`,
+            // `ParserCategory`, and scoped `Entry.parser`s into `Objects::escaped` so subsequent
+            // `open scoped` `TreeImpl` rotations stop in O(1).
+            for root in escaped_list_roots {
+                realize::certify_escaped(rt, root.borrow());
+            }
+            ImportPurity::Escaped
         }
-        // Certify materialized token/fallback parser `List`s, `TreeImpl.inner` nodes, `PrattParsingTables`,
-        // `ParserCategory`, and scoped `Entry.parser`s into `Objects::escaped` so subsequent
-        // `open scoped` `TreeImpl` rotations stop in O(1).
-        for root in escaped_list_roots {
-            realize::certify_escaped(rt, root.borrow());
-        }
-        ImportPurity::Escaped
     } else {
         ImportPurity::Unknown
     };
@@ -10429,6 +10524,7 @@ pub fn on_zygote_restore<C: Core>(rt: &mut Rt<H<C>>, module: &str, warmed_keyed:
     rt.host.exts.main_module = None;
     rt.host.exts.order = Default::default();
     rt.host.exts.imported_order = None;
+    rt.host.exts.visible_rank_cache = None;
     rt.host.exts.visible = None;
     rt.host.exts.project = Default::default();
     rt.host.exts.project_ext_index = None;
@@ -10451,9 +10547,12 @@ pub fn enter_module<C: Core>(rt: &mut Rt<H<C>>, view: &[(String, bool)], order: 
     enter_module_resolved(rt, visible, project, missing, compact_order, loads);
 }
 
-/// Order a build-module list by deterministic import order (`compact_order`, breaking any ties by module name)
-/// rather than `Modules::view`'s parallel build-completion order.
-pub(super) fn sort_project_by_order(project: &mut [(ModuleId, bool)], compact_order: &[(ModuleId, bool)], names: &[std::rc::Rc<str>]) {
+/// Select the build modules imported by this view. The last module in `compact_order` is the current one.
+/// Sort in import order (ties by module name), independently of the parallel build's completion order.
+fn project_imports(mut project: Vec<(ModuleId, bool)>, compact_order: &[(ModuleId, bool)], names: &[std::rc::Rc<str>]) -> Vec<(ModuleId, bool)> {
+    if let Some(&(current, _)) = compact_order.last() {
+        project.retain(|&(m, _)| m != current);
+    }
     if project.len() > 1 {
         let pos: FxHashMap<ModuleId, usize> = compact_order.iter().enumerate().map(|(k, &(id, _))| (id, k)).collect();
         project.sort_by(|&(a, _), &(b, _)| {
@@ -10462,17 +10561,18 @@ pub(super) fn sort_project_by_order(project: &mut [(ModuleId, bool)], compact_or
                 .then_with(|| names[a.0 as usize].cmp(&names[b.0 as usize]))
         });
     }
+    project
 }
 
 fn enter_module_resolved<C: Core>(
     rt: &mut Rt<H<C>>,
     visible: FxHashMap<usize, bool>,
-    mut project: Vec<(ModuleId, bool)>,
+    project: Vec<(ModuleId, bool)>,
     missing: Option<String>,
     compact_order: Vec<(ModuleId, bool)>,
     loads: impl Fn(Name) -> bool,
 ) {
-    sort_project_by_order(&mut project, &compact_order, &rt.host.exts.module_names.names);
+    let project = project_imports(project, &compact_order, &rt.host.exts.module_names.names);
     // Conversions start empty in each module: Lean terms an earlier module of the process converted would otherwise
     // reach the module's commands without the store work their first conversion counts (ideas/heartbeats.md, rule 6).
     rt.host.hs.release_conversions();
@@ -10567,6 +10667,30 @@ fn view_modules<C: Core>(rt: &mut Rt<H<C>>, view: &[(String, bool)]) -> (FxHashM
     (visible, project, missing)
 }
 
+/// Map each visible dependency image index to its position in the current module's effective import order
+/// (`exts.order`), cached by `Shared::ptr_eq` on `exts.order`. Returns `None` when no module order is active.
+pub(super) fn visible_image_ranks<C: Core>(rt: &mut Rt<H<C>>) -> Option<&FxHashMap<usize, usize>> {
+    if rt.host.exts.order.is_empty() {
+        return None;
+    }
+    let cache_hit = rt
+        .host
+        .exts
+        .visible_rank_cache
+        .as_ref()
+        .is_some_and(|(cached_order, _)| crate::shared::Shared::ptr_eq(cached_order, &rt.host.exts.order));
+    if !cache_hit {
+        let mut ranks = FxHashMap::with_capacity_and_hasher(rt.host.exts.order.len(), Default::default());
+        for (pos, &(module, _)) in rt.host.exts.order.iter().enumerate() {
+            if let Some(img) = rt.host.exts.module_names.images[module.0 as usize] {
+                ranks.insert(img, pos);
+            }
+        }
+        rt.host.exts.visible_rank_cache = Some((rt.host.exts.order.clone(), ranks));
+    }
+    rt.host.exts.visible_rank_cache.as_ref().map(|(_, ranks)| ranks)
+}
+
 /// Forget the extension states and constant forms computed for the current module.
 /// A persistent extension's import fold may read the Lake setup options through its ImportM context.
 pub(super) fn forget_import_option_states<C: Core>(rt: &mut Rt<H<C>>) {
@@ -10592,6 +10716,8 @@ fn forget_states<C: Core>(rt: &mut Rt<H<C>>) {
     rt.host.exts.retired_views.clear();
     rt.host.exts.discarded.clear();
     rt.host.exts.found.clear();
+    rt.host.exts.found_imported.clear();
+    rt.host.exts.found_imported_public.clear();
     rt.host.exts.carried.clear();
     rt.host.exts.pinned_catch_ups.clear();
     rt.host.exts.scope_log.clear();
@@ -11540,7 +11666,8 @@ pub(super) fn ensure_module_ir_by_id<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId) {
     if rt.host.exts.module_ir_entries.get(&id).is_some() {
         return;
     }
-    let Some(pending) = rt.host.exts.pending_module_ir.get(&id).cloned() else { return };
+    let Some(mut pending) = rt.host.exts.pending_module_ir.get(&id).cloned() else { return };
+    pending.path = crate::build::partial::with_section(&pending.path, pending.offset as u64, pending.len as u64);
     let file = std::fs::File::open(&pending.path)
         .unwrap_or_else(|e| panic!("{}: {}: {e}", rt.host.exts.module_name(id), pending.path.display()));
     let (region, immutable) = if !rt.host.exts.lane_mode
@@ -11672,7 +11799,8 @@ pub(super) fn ensure_module_entries_by_id<C: Core>(rt: &mut Rt<H<C>>, id: Module
     if rt.host.exts.module_entries.get(&id).is_some() {
         return;
     }
-    let Some(pending) = rt.host.exts.pending_module_entries.get(&id).cloned() else { return };
+    let Some(mut pending) = rt.host.exts.pending_module_entries.get(&id).cloned() else { return };
+    pending.path = crate::build::partial::with_section(&pending.path, pending.offset as u64, pending.len as u64);
     let file = std::fs::File::open(&pending.path)
         .unwrap_or_else(|e| panic!("{}: {}: {e}", rt.host.exts.module_name(id), pending.path.display()));
     let (region, immutable) = if !rt.host.exts.lane_mode
@@ -11701,7 +11829,9 @@ pub(super) fn ensure_module_cold_entries_by_id<C: Core>(rt: &mut Rt<H<C>>, id: M
     if rt.host.exts.module_cold_entries.get(&id).is_some() {
         return;
     }
-    let Some(pending) = rt.host.exts.pending_module_cold_entries.get(&id).cloned() else { return };
+    let Some(mut pending) = rt.host.exts.pending_module_cold_entries.get(&id).cloned() else { return };
+    // A partial artifact lacks its cold entries until it is completed.
+    pending.path = crate::build::partial::with_section(&pending.path, pending.offset as u64, pending.len as u64);
     let file = std::fs::File::open(&pending.path)
         .unwrap_or_else(|e| panic!("{}: {}: {e}", rt.host.exts.module_name(id), pending.path.display()));
     let (region, immutable) = if !rt.host.exts.lane_mode
@@ -12241,7 +12371,7 @@ fn header_entries<C: Core>(rt: &mut Rt<H<C>>, module: Name, name: &str, part: im
                 let i = i as usize;
                 if let Some(part) = part {
                     let cold = if is_cold_entry_ext(&name) {
-                        rt.host.im.modules()[i].mapped_cold_olean()
+                        rt.host.im.cold_olean_for(i, &name)
                     } else {
                         None
                     };
@@ -12337,7 +12467,7 @@ fn single_module_imported_entries<C: Core>(
                 module_ir_entries_by_id(rt, m, &name)
             } else {
                 let private = rt.host.exts.project.iter()
-                    .find(|&&(pm, _)| pm == m && Some(pm) != rt.host.exts.main_module)
+                    .find(|&&(pm, _)| pm == m)
                     .map(|&(_, priv_)| priv_);
                 private.map(|priv_| module_entries(rt, m, priv_, &name))
             };
@@ -12439,7 +12569,7 @@ fn single_module_server_entries<C: Core>(
             let img = img as usize;
             if let Some(part) = part {
                 let cold = if is_cold_entry_ext(&name) {
-                    rt.host.im.modules()[img].mapped_cold_olean()
+                    rt.host.im.cold_olean_for(img, &name)
                 } else {
                     None
                 };
@@ -16674,6 +16804,19 @@ mod import_tests {
                 }
             }
         }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn project_imports_keep_import_order_and_visibility_without_the_current_module() {
+        let mut exts = Exts::default();
+        let [a, b, current] = ["A", "B", "Current"].map(|name| exts.intern_module(name));
+        let order = [(b, false), (a, true), (current, true)];
+        let view = vec![(a, true), (current, false), (b, false)];
+        let names = &exts.module_names.names;
+        assert_eq!(project_imports(view.clone(), &order, names), [(b, false), (a, true)]);
+        assert_eq!(project_imports(vec![(a, true), (b, false)], &order, names), [(b, false), (a, true)]);
+        assert_eq!(project_imports(view, &[], names), [(a, true), (b, false), (current, false)]);
+        assert!(project_imports(vec![(current, true)], &order, names).is_empty());
     }
 
     #[test]

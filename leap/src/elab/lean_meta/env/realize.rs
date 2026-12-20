@@ -163,6 +163,8 @@ pub(super) struct View {
     entries_layer: usize,
     applied: Shared<Applied>,
     found: super::Found,
+    found_imported: super::Found,
+    found_imported_public: super::Found,
     checked_env: Option<CheckedEnvironment>,
     record_layers: Shared<super::RecordLayers>,
     layered_bases: Shared<FxHashMap<usize, (State, usize, usize)>>,
@@ -178,7 +180,9 @@ impl Clone for View {
             initial: self.initial.clone(), replay_local: self.replay_local.clone(),
             record_module: self.record_module.clone(), visible: self.visible.clone(), module_error: self.module_error.clone(),
             project: self.project.clone(), carried: self.carried.clone(), entries_layer: self.entries_layer,
-            applied: self.applied.clone(), found: self.found.clone(), checked_env: self.checked_env.clone(),
+            applied: self.applied.clone(), found: self.found.clone(),
+            found_imported: self.found_imported.clone(), found_imported_public: self.found_imported_public.clone(),
+            checked_env: self.checked_env.clone(),
             record_layers: self.record_layers.clone(), layered_bases: self.layered_bases.clone(),
         };
         out
@@ -197,7 +201,7 @@ impl View {
         fields!(base, envs, current_epoch, frames_epoch, forwarded_prefix, forwarded_exts, added_at, consts, dependency_layer, layers_ready,
             main_module, order, scoped_dependency_layer, scoped_entries_layer, scope_log, scope_seen, initial,
             replay_local, record_module, visible, module_error, project, carried,
-            entries_layer, applied, found, checked_env, record_layers, layered_bases);
+            entries_layer, applied, found, found_imported, found_imported_public, checked_env, record_layers, layered_bases);
         super::super::set_log_epoch(exts.current_epoch);
     }
     /// The current view, its derived lookups left out: they start empty in an isolated realization or a
@@ -211,7 +215,9 @@ impl View {
             initial: exts.initial.clone(), replay_local: exts.replay_local.clone(),
             record_module: exts.record_module.clone(), visible: exts.visible.clone(), module_error: exts.module_error.clone(),
             project: exts.project.clone(), carried: exts.carried.clone(), entries_layer: exts.entries_layer,
-            applied: exts.applied.clone(), found: Default::default(), checked_env: None,
+            applied: exts.applied.clone(), found: Default::default(),
+            found_imported: Default::default(), found_imported_public: Default::default(),
+            checked_env: None,
             record_layers: exts.record_layers.clone(), layered_bases: exts.layered_bases.clone(),
         }
     }
@@ -340,7 +346,7 @@ pub(super) fn imported_state_checked<C: Core>(rt: &mut Rt<H<C>>, input: Ref<'_>,
     r
 }
 
-pub(super) fn imported_state_checked_escaped<C: Core>(rt: &mut Rt<H<C>>, input: Ref<'_>, previous: Ref<'_>) -> R<(Obj, bool, bool)> {
+pub(super) fn imported_state_checked_escaped<C: Core>(rt: &mut Rt<H<C>>, input: Ref<'_>, previous: Ref<'_>) -> R<(Obj, bool, super::super::handles::EscapedKind)> {
     let mut objects = std::mem::take(&mut rt.host.exts.realizations.objects);
     let r = objects.copy_import_checked_escaped(rt, input, previous);
     rt.host.exts.realizations.objects = objects;
@@ -367,8 +373,16 @@ pub(in crate::elab::lean_meta) fn note_escaped_cell<C: Core>(rt: &mut Rt<H<C>>, 
     rt.host.exts.realizations.objects.note_escaped_cell(addr);
 }
 
+pub(in crate::elab::lean_meta) fn note_escaped_ref_cell<C: Core>(rt: &mut Rt<H<C>>, addr: usize) {
+    rt.host.exts.realizations.objects.note_escaped_ref_cell(addr);
+}
+
 pub(in crate::elab::lean_meta) fn certify_escaped<C: Core>(rt: &mut Rt<H<C>>, root: Ref<'_>) {
     rt.host.exts.realizations.objects.certify_escaped(root, &mut rt.host.hs, &rt.host.im);
+}
+
+pub(in crate::elab::lean_meta) fn certify_escaped_with_refs<C: Core>(rt: &mut Rt<H<C>>, root: Ref<'_>) {
+    rt.host.exts.realizations.objects.certify_escaped_with_refs(root, &mut rt.host.hs, &rt.host.im);
 }
 
 pub(in crate::elab::lean_meta) fn is_escaped<C: Core>(rt: &Rt<H<C>>, value: Ref<'_>) -> bool {
@@ -636,7 +650,7 @@ fn freeze_context<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, imported: boo
         let current_id = rt.host.exts.module_names.ids.get(current.as_str()).copied();
         let mut changed_project = false;
         if let Some(cid) = current_id {
-            if view.project.iter().any(|(m, _)| *m == cid) {
+            if Some(cid) != view.main_module && view.project.iter().any(|(m, _)| *m == cid) {
                 view.project.retain(|(m, _)| *m != cid);
                 changed_project = true;
             }
@@ -724,9 +738,9 @@ pub(super) fn import_root_environment<C: Core>(rt: &mut Rt<H<C>>, root: Name, na
     root_view.forwarded_exts = None;
     root_view.record_layers = Default::default();
     root_view.layered_bases = Default::default();
-    let (visible, mut project, missing) = view_modules(rt, view);
+    let (visible, project, missing) = view_modules(rt, view);
     let order: Vec<(ModuleId, bool)> = order.iter().map(|(m, private)| (rt.host.exts.intern_module(m), *private)).collect();
-    super::sort_project_by_order(&mut project, &order, &rt.host.exts.module_names.names);
+    let project = super::project_imports(project, &order, &rt.host.exts.module_names.names);
     root_view.visible = Some(visible.into());
     root_view.project = project.into();
     root_view.module_error = missing;
@@ -1590,10 +1604,19 @@ mod tests {
         exts.consts.insert(2, (super::ConstVersion { kind: 2, ty: crate::expr::Expr(0), value: None }, State::from(Obj::scalar(12))));
         let found = Obj::<lean_rt::views::Name>::of_str("found");
         exts.found.insert(found.borrow().erase());
+        exts.found_imported.insert(found.borrow().erase());
+        exts.found_imported_public.insert(found.borrow().erase());
         let checked = State::from(Obj::string("checked environment"));
         let kernel = Obj::ctor(0, std::array::from_fn::<Obj, 8, _>(|_| Obj::scalar(0)), 1);
         let kernel = kernel.borrow().downcast::<lean_rt::views::KernelEnvironment>().unwrap().to_owned();
-        exts.checked_env = Some(CheckedEnvironment { object: checked.clone(), kernel: State::from(kernel.erase()), scope: 0, exporting: false });
+        exts.checked_env = Some(CheckedEnvironment {
+            object: checked.clone(),
+            kernel: State::from(kernel.erase()),
+            scope: 0,
+            exporting: false,
+            no_lean_async: true,
+            no_extra: true,
+        });
         let dependency = exts.intern_module("Dependency");
         exts.order = vec![(dependency, true)].into();
         let captured = View::capture(&mut exts);
@@ -1602,10 +1625,14 @@ mod tests {
         assert!(captured.envs.is_empty());
         assert!(captured.consts.is_empty());
         assert!(captured.found.is_empty());
+        assert!(captured.found_imported.is_empty());
+        assert!(captured.found_imported_public.is_empty());
         assert!(captured.checked_env.is_none());
         assert!(exts.envs[&1].ref_handle().same(Ref::scalar(11)));
         assert!(exts.consts[&2].1.ref_handle().same(Ref::scalar(12)));
         assert!(exts.found.contains(found.borrow().erase()));
+        assert!(exts.found_imported.contains(found.borrow().erase()));
+        assert!(exts.found_imported_public.contains(found.borrow().erase()));
         drop(found);
         assert!(exts.checked_env.as_ref().is_some_and(|s| s.object.ref_handle().same(checked.ref_handle())));
         assert_eq!(checked.ref_handle().ref_count(), 2);

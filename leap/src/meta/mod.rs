@@ -662,16 +662,6 @@ struct RemapNode {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum AliasEvent {
-    /// Existing aliased root got another alias without lowering its bound: no earlier context changes.
-    Noop,
-    /// `root` was newly added to `aliased_roots`: only contexts containing `root` itself change.
-    NewRoot(u32),
-    /// Existing aliased root's lower bound decreased: invalidate conservatively.
-    InvalidateAll,
-}
-
-#[derive(Clone, Copy, Debug)]
 pub struct CtxNode {
     pub fvar: u32,
     /// The variable's user name in this context and those extending it (Lean's `LocalDecl.userName`, which a
@@ -1206,12 +1196,12 @@ pub(crate) fn lmvar_lt(names: &crate::name::Names, lmvars: &[LMVarDecl], a: u32,
 
 enum Undo {
     Assign(u32),
-    SetAssignment(u32, Expr),
+    SetAssignment(u32, Expr, bool),
     LAssign(u32, Option<Level>),
     Delayed(u32, Option<Box<Delayed>>),
     Kind(u32, MKind),
     UserName(u32, Name),
-    Reassign(u32, Expr),
+    Reassign(u32, Expr, bool),
     LReassign(u32, Level),
     Redeclare(u32, Box<MVarDecl>),
     LRedeclare(u32, u32),
@@ -1350,13 +1340,13 @@ struct UndoneSpan {
 #[derive(Clone, Debug)]
 enum SnapEntry {
     Assign(u32, Expr),
-    SetAssignment(u32, Expr),
+    SetAssignment(u32, Option<Expr>),
     LAssign(u32, Option<Level>),
     LReassign(u32, Level),
-    Delayed(u32, Delayed),
+    Delayed(u32, Option<Delayed>),
     Kind(u32, MKind),
     UserName(u32, Name),
-    Reassign(u32, Expr),
+    Reassign(u32, Expr, bool),
     Redeclare(u32, Box<MVarDecl>),
     LRedeclare(u32, u32),
     Zeta(u64, u32),
@@ -1534,6 +1524,7 @@ pub struct UndoneBelow(Vec<(u32, u32)>, Vec<(u32, u32)>);
 pub struct DepthScope {
     point: Rc<Point>,
     postponed: PostponedList,
+    depth: u32,
     level_assign_depth: u32,
     id: u64,
 }
@@ -1769,7 +1760,6 @@ pub struct Meta {
     active_remap_undo: Vec<(u32, Option<u32>)>,
     /// Per-context cached `(fvar_alias_ver, remap_key_id, lower_bound)` for `fvars_in_context`; `remap_key_id == 0` means no aliased roots in `ctx`.
     ctx_remap_ids: FxHashMap<u32, (u64, u32, u32)>,
-    alias_events: Vec<(u64, AliasEvent)>,
     ctx_names: FxHashMap<u32, im::HashMap<Name, u32>>,
     /// Binder infos a context node gives its variable other than its declaration's (Lean's `LocalDecl.binderInfo`,
     /// which Lean code changes per context, `setBinderInfosD`), by node.
@@ -1898,6 +1888,10 @@ pub struct Meta {
     pub undone: (Undone, Undone),
     /// Changes whenever an assignment is made or undone (not when one is replaced by an equivalent one).
     assign_epoch: u64,
+    /// Changes whenever a Pass-2 delayed write-back updates an unresolvable pending goal's assignment.
+    pub(super) delayed_wb_epoch: u64,
+    /// Native metavariable IDs whose assignment was updated by a Pass-2 delayed write-back.
+    pub(super) delayed_wb_mvars: FxHashSet<u32>,
     /// Value of `assign_epoch` at the most recent universe-level metavariable change (assign, undo, reset, adopt).
     last_lassign_change: u64,
     /// Identity of the current metavariable state (parallel to `trail`, length `trail.len() + 1`):
@@ -2140,7 +2134,6 @@ impl Meta {
             active_remap_locals: FxHashMap::default(),
             active_remap_undo: Vec::new(),
             ctx_remap_ids: FxHashMap::default(),
-            alias_events: Vec::new(),
             ctx_names: Default::default(),
             ctx_bis: Default::default(),
             custom_inst_ctxs: Default::default(),
@@ -2215,6 +2208,8 @@ impl Meta {
             points: Vec::new(),
             undone: Default::default(),
             assign_epoch,
+            delayed_wb_epoch: 0,
+            delayed_wb_mvars: FxHashSet::default(),
             last_lassign_change: assign_epoch,
             state_ids: vec![1],
             next_state_id: 1,
@@ -2321,6 +2316,8 @@ impl Meta {
         self.undone.1.reset();
         self.snap_path.1.clear();
         self.assign_epoch += 1;
+        self.delayed_wb_epoch += 1;
+        self.delayed_wb_mvars.clear();
         self.undo_epoch += 1;
         self.undo_floors.clear();
         self.undo_floors.push((self.undo_epoch, 0));
@@ -2852,7 +2849,7 @@ impl Meta {
         let alias = self.push_local_kind(name, ty, val, bi, nondep, d.kind);
         let root = self.st.fvar_root(x);
         let id = self.fvar_id(alias);
-        self.record_fvar_alias(id, root);
+        self.st.add_fvar_alias(id, root);
         alias
     }
     /// A term binder's local kind comes from the first name component, including for macro-scoped names.
@@ -2976,7 +2973,6 @@ impl Meta {
         crate::shared::clear_map(&mut self.active_remap_locals);
         self.active_remap_undo.clear();
         crate::shared::clear_map(&mut self.ctx_remap_ids);
-        self.alias_events.clear();
     }
 
     fn ctx_contains_uncached(&self, c: Ctx, x: u32) -> bool {
@@ -3025,50 +3021,23 @@ impl Meta {
         None
     }
 
-    /// Read an open term produced in another local context using this context's
-    /// declarations for the same Lean free variables. Unrelated variables stay free.
-    #[inline]
-    fn record_fvar_alias(&mut self, alias: u32, root: u32) {
-        let prev_lo = self.st.aliased_roots.get(&root).copied();
-        self.st.add_fvar_alias(alias, root);
-        let new_lo = self.st.aliased_roots.get(&root).copied();
-        let ver = self.st.fvar_alias_ver;
-        if self.alias_events.last().is_some_and(|&(v, _)| v.wrapping_add(1) != ver) {
-            self.alias_events.clear();
-        }
-        let ev = match prev_lo {
-            None => AliasEvent::NewRoot(root),
-            Some(old) if new_lo == Some(old) => AliasEvent::Noop,
-            Some(_) => AliasEvent::InvalidateAll,
-        };
-        self.alias_events.push((ver, ev));
-    }
-
     #[inline]
     fn ctx_remap_still_valid(&self, c: Ctx, ver: u64, alias_ver: u64) -> bool {
         if ver == alias_ver {
             return true;
         }
         let diff = alias_ver.wrapping_sub(ver) as usize;
-        if diff == 0 || diff > 256 || self.alias_events.len() < diff {
+        let events = &self.st.aliased_root_events;
+        if diff > 256 || events.len() < diff {
             return false;
         }
-        let tail = &self.alias_events[self.alias_events.len() - diff..];
+        // Every intervening version must introduce a root absent from this context.
+        let tail = &events[events.len() - diff..];
         if tail[0].0 != ver.wrapping_add(1) || tail[diff - 1].0 != alias_ver {
             return false;
         }
-        for &(_, ev) in tail {
-            match ev {
-                AliasEvent::Noop => {}
-                AliasEvent::InvalidateAll => return false,
-                AliasEvent::NewRoot(root) => {
-                    if root <= self.ctx_nodes[c.0 as usize].max_root && self.ctx_contains(c, root) {
-                        return false;
-                    }
-                }
-            }
-        }
-        true
+        let max_root = self.ctx_nodes[c.0 as usize].max_root;
+        tail.iter().all(|&(_, root)| root != 0 && (root > max_root || !self.ctx_contains(c, root)))
     }
 
     #[inline]
@@ -3135,6 +3104,8 @@ impl Meta {
         }
     }
 
+    /// Read an open term produced in another local context using this context's
+    /// declarations for the same Lean free variables. Unrelated variables stay free.
     pub(crate) fn fvars_in_context(&mut self, ctx: Ctx, e: Expr) -> Expr {
         if self.st.fvar_alias.is_empty() || !self.st.has_fvar(e) || ctx == UNDECLARED || ctx.0 == 0 {
             return e;
@@ -3168,8 +3139,8 @@ impl Meta {
             for &cid in suffix_nodes.iter().rev() {
                 let node = self.ctx_nodes[cid as usize];
                 let root = self.st.fvar_root(node.fvar);
-                if let Some(&rlo) = self.st.aliased_roots.get(&root) {
-                    lo = lo.min(rlo);
+                if let Some(bounds) = self.st.aliased_roots.get(&root) {
+                    lo = lo.min(if node.fvar == root { bounds.aliases } else { bounds.any });
                     kid = self.step_remap_kid(kid, root, node.fvar);
                 }
                 self.ctx_remap_ids.insert(cid, (alias_ver, kid, lo));
@@ -3265,7 +3236,7 @@ impl Meta {
                 let local = self.fvars.len() as u32;
                 let root = self.st.fvar_root(node.fvar);
                 self.fvars.push(FVarDecl { name: node.name, ty, val, bi, ..decl });
-                self.record_fvar_alias(local, root);
+                self.st.add_fvar_alias(local, root);
                 prefix = self.push_named_inst(prefix, local, node.name, was_inst);
                 self.fvars[local as usize].home = prefix;
                 changed_lo = changed_lo.min(self.st.fvar_lower_bound(root));
@@ -3630,6 +3601,15 @@ impl Meta {
     pub(crate) fn assignment_revision(&self) -> u64 {
         self.assign_epoch
     }
+    pub(crate) fn delayed_wb_epoch(&self) -> u64 {
+        self.delayed_wb_epoch
+    }
+    pub(crate) fn has_delayed_writebacks(&self) -> bool {
+        !self.delayed_wb_mvars.is_empty()
+    }
+    pub(crate) fn is_delayed_written_back(&self, mid: u32) -> bool {
+        self.delayed_wb_mvars.contains(&mid)
+    }
     pub fn is_assigned(&self, m: u32) -> bool {
         self.massign[m as usize].is_some()
     }
@@ -3662,20 +3642,35 @@ impl Meta {
             self.undo_epoch += 1;
         }
         self.assign_epoch += 1;
+        self.delayed_wb_mvars.remove(&m);
         self.massign[m as usize] = Some(v);
         self.push_trail(Undo::Assign(m), true);
         self.mark_m(m);
     }
     /// Set an assignment from Lean's metavariable context, preserving overwritten values on rollback.
     pub fn set_assignment(&mut self, m: u32, v: Expr) {
-        match self.massign[m as usize] {
-            None => self.assign(m, v),
-            Some(old) if old == v => {},
-            Some(old) => {
+        self.set_assignment_opt(m, Some(v));
+    }
+    /// Set or clear a direct expression assignment from Lean's metavariable context, preserving
+    /// overwritten or cleared values on rollback.
+    pub fn set_assignment_opt(&mut self, m: u32, v: Option<Expr>) {
+        match (self.massign[m as usize], v) {
+            (None, None) => {},
+            (None, Some(v)) => self.assign(m, v),
+            (Some(old), Some(v)) if old == v => {
+                if self.delayed_wb_mvars.remove(&m) {
+                    self.assign_epoch += 1;
+                    self.undo_epoch += 1;
+                    self.push_trail(Undo::SetAssignment(m, old, true), true);
+                    self.mark_m(m);
+                }
+            }
+            (Some(old), next) => {
+                let old_wb = self.delayed_wb_mvars.remove(&m);
                 self.assign_epoch += 1;
                 self.undo_epoch += 1;
-                self.massign[m as usize] = Some(v);
-                self.push_trail(Undo::SetAssignment(m, old), true);
+                self.massign[m as usize] = next;
+                self.push_trail(Undo::SetAssignment(m, old, old_wb), true);
                 self.mark_m(m);
             }
         }
@@ -3701,19 +3696,50 @@ impl Meta {
             *id = self.next_state_id;
         }
     }
-    /// Replace an assignment by an equivalent one (path compression).
+    /// Replace an assignment by an equivalent one (path compression), preserving delayed write-back state.
     pub fn reassign_pub(&mut self, m: u32, v: Expr) {
+        let cur_wb = self.delayed_wb_mvars.contains(&m);
+        self.reassign_with_wb(m, v, cur_wb);
+    }
+    /// Replace a pending assignment via Pass-2 delayed write-back, marking it across rollback and replay.
+    pub(super) fn reassign_delayed_wb(&mut self, m: u32, v: Expr) {
+        self.reassign_with_wb(m, v, true);
+        self.delayed_wb_epoch += 1;
+    }
+    fn reassign_with_wb(&mut self, m: u32, v: Expr, new_wb: bool) {
         let old = self.massign[m as usize].unwrap();
+        let old_wb = if new_wb {
+            !self.delayed_wb_mvars.insert(m)
+        } else {
+            self.delayed_wb_mvars.remove(&m)
+        };
         self.massign[m as usize] = Some(v);
-        self.push_trail(Undo::Reassign(m, old), false);
+        self.push_trail(Undo::Reassign(m, old, old_wb), false);
         self.mark_m(m);
     }
     /// Replace a universe assignment by an equivalent one (path compression).
-    fn lreassign(&mut self, m: u32, l: Level) {
+    pub fn lreassign_pub(&mut self, m: u32, l: Level) {
         let old = self.lassign[m as usize].unwrap();
         self.lassign[m as usize] = Some(l);
         self.push_trail(Undo::LReassign(m, old), false);
         self.mark_l(m);
+    }
+    /// Current undo trail length.
+    pub fn trail_len(&self) -> usize {
+        self.trail.len()
+    }
+    /// Metavariables and universe metavariables compressed (`Undo::Reassign` / `Undo::LReassign`) since `from`.
+    pub fn reassigned_since(&self, from: usize) -> (Vec<u32>, Vec<u32>) {
+        let mut exprs = Vec::new();
+        let mut levels = Vec::new();
+        for u in &self.trail[from..] {
+            match *u {
+                Undo::Reassign(m, _, _) => exprs.push(m),
+                Undo::LReassign(m, _) => levels.push(m),
+                _ => {}
+            }
+        }
+        (exprs, levels)
     }
     pub fn assign_delayed(&mut self, m: u32, fvars: Vec<u32>, pending: u32) {
         if self.dassign.contains_key(&m) {
@@ -3722,6 +3748,14 @@ impl Meta {
         self.assign_epoch += 1;
         let old = self.dassign.insert(m, Delayed { fvars, pending });
         self.push_trail(Undo::Delayed(m, old.map(Box::new)), true);
+        self.mark_m(m);
+    }
+    /// Clear a delayed assignment, preserving the previous entry on rollback.
+    pub fn clear_delayed(&mut self, m: u32) {
+        let Some(old) = self.dassign.remove(&m) else { return };
+        self.assign_epoch += 1;
+        self.undo_epoch += 1;
+        self.push_trail(Undo::Delayed(m, Some(Box::new(old))), true);
         self.mark_m(m);
     }
     pub fn set_kind(&mut self, m: u32, k: MKind) {
@@ -3758,6 +3792,13 @@ impl Meta {
     /// and user name are the new declaration's.
     pub fn redeclare_mvar(&mut self, m: u32, ty: Expr, lctx: Ctx, kind: MKind, depth: u32, user_name: Name) {
         let d = MVarDecl { ty, lctx, kind, depth, user_name, ..self.mvars[m as usize].clone() };
+        self.redeclare_mvar_decl(m, d);
+    }
+    /// Mark `m` undeclared (matching `undeclared_mvar`: own type, `UNDECLARED` local context, depth `u32::MAX`),
+    /// preserving the previous declaration and `user_names` entry on rollback.
+    pub fn undeclare_mvar(&mut self, m: u32, name: Name) {
+        let ty = self.st.mvar(m);
+        let d = MVarDecl { ty, lctx: UNDECLARED, kind: MKind::Natural, depth: u32::MAX, user_name: name, num_scope_args: 0, instance_typed: false };
         self.redeclare_mvar_decl(m, d);
     }
     fn redeclare_mvar_decl(&mut self, m: u32, d: MVarDecl) {
@@ -3810,7 +3851,7 @@ impl Meta {
     }
     pub fn is_lassignable(&self, m: u32) -> bool {
         let d = self.lmvars[m as usize].depth;
-        d >= self.level_assign_depth
+        d != u32::MAX && d >= self.level_assign_depth
     }
     pub fn save(&self) -> Saved {
         Saved { trail: self.trail.len(), user_names: self.user_names.clone(), postponed: self.postponed.clone(), undo: self.undo_epoch,
@@ -3850,7 +3891,7 @@ impl Meta {
         let floor = self.floor_since(s);
         if self.trail.len() - floor > limit { return None; }
         Some(self.trail[floor..].iter().filter_map(|u| match *u {
-            Undo::Assign(m) | Undo::SetAssignment(m, _) | Undo::Reassign(m, _) | Undo::Delayed(m, _) => Some(m),
+            Undo::Assign(m) | Undo::SetAssignment(m, _, _) | Undo::Reassign(m, _, _) | Undo::Delayed(m, _) => Some(m),
             _ => None,
         }).collect())
     }
@@ -3877,8 +3918,8 @@ impl Meta {
         }
         self.trail[s.trail..].iter().all(|u| match *u {
             Undo::Assign(_) | Undo::Zeta(..) | Undo::Delayed(_, None) | Undo::LAssign(_, None) => true,
-            Undo::SetAssignment(m, _) | Undo::Delayed(m, Some(_)) | Undo::Kind(m, _) | Undo::UserName(m, _)
-            | Undo::Reassign(m, _) | Undo::Redeclare(m, _) => m >= s.mvars,
+            Undo::SetAssignment(m, _, _) | Undo::Delayed(m, Some(_)) | Undo::Kind(m, _) | Undo::UserName(m, _)
+            | Undo::Reassign(m, _, _) | Undo::Redeclare(m, _) => m >= s.mvars,
             Undo::LAssign(m, Some(_)) | Undo::LReassign(m, _) | Undo::LRedeclare(m, _) => m >= s.lmvars,
         })
     }
@@ -4097,6 +4138,7 @@ impl Meta {
                 }
                 Undo::Assign(m) => {
                     self.massign[m as usize] = None;
+                    self.delayed_wb_mvars.remove(&m);
                     self.mark_m(m);
                 }
                 Undo::LAssign(m, old) => {
@@ -4116,8 +4158,13 @@ impl Meta {
                     self.mvars[m as usize].kind = k;
                     self.mark_m(m);
                 }
-                Undo::Reassign(m, v) | Undo::SetAssignment(m, v) => {
+                Undo::Reassign(m, v, old_wb) | Undo::SetAssignment(m, v, old_wb) => {
                     self.massign[m as usize] = Some(v);
+                    if old_wb {
+                        self.delayed_wb_mvars.insert(m);
+                    } else {
+                        self.delayed_wb_mvars.remove(&m);
+                    }
                     self.mark_m(m);
                 }
                 Undo::LReassign(m, l) => {
@@ -4200,6 +4247,7 @@ impl Meta {
                 }
                 Undo::Assign(m) => {
                     self.massign[m as usize] = None;
+                    self.delayed_wb_mvars.remove(&m);
                     self.mark_m(m);
                 }
                 Undo::LAssign(m, old) => {
@@ -4219,8 +4267,13 @@ impl Meta {
                     self.mvars[m as usize].kind = k;
                     self.mark_m(m);
                 }
-                Undo::Reassign(m, v) | Undo::SetAssignment(m, v) => {
+                Undo::Reassign(m, v, old_wb) | Undo::SetAssignment(m, v, old_wb) => {
                     self.massign[m as usize] = Some(v);
+                    if old_wb {
+                        self.delayed_wb_mvars.insert(m);
+                    } else {
+                        self.delayed_wb_mvars.remove(&m);
+                    }
                     self.mark_m(m);
                 }
                 Undo::LReassign(m, l) => {
@@ -4256,26 +4309,32 @@ impl Meta {
         // Walk backward so repeated writes to the same metavariable keep their intermediate values;
         // replay then reproduces every trail entry 1-for-1 instead of dropping no-op writes.
         let mut entries = Vec::with_capacity(self.trail.len() - from);
-        let mut cur_m: FxHashMap<u32, Expr> = FxHashMap::default();
+        let mut cur_m: FxHashMap<u32, Option<Expr>> = FxHashMap::default();
+        let mut cur_wb: FxHashMap<u32, bool> = FxHashMap::default();
         let mut cur_l: FxHashMap<u32, Option<Level>> = FxHashMap::default();
-        let mut cur_d: FxHashMap<u32, Delayed> = FxHashMap::default();
+        let mut cur_d: FxHashMap<u32, Option<Delayed>> = FxHashMap::default();
         let mut cur_decl: FxHashMap<u32, MVarDecl> = FxHashMap::default();
         let mut cur_ldepth: FxHashMap<u32, u32> = FxHashMap::default();
         for u in self.trail[from..].iter().rev() {
             entries.push(match u {
                 Undo::Assign(m) => {
-                    let v = cur_m.get(m).copied().unwrap_or_else(|| self.massign[*m as usize].unwrap());
+                    let v = cur_m.get(m).copied().unwrap_or_else(|| self.massign[*m as usize]).expect("assigned value");
+                    cur_m.insert(*m, None);
+                    cur_wb.insert(*m, false);
                     SnapEntry::Assign(*m, v)
                 }
-                Undo::SetAssignment(m, old) => {
-                    let v = cur_m.get(m).copied().unwrap_or_else(|| self.massign[*m as usize].unwrap());
-                    cur_m.insert(*m, *old);
+                Undo::SetAssignment(m, old, old_wb) => {
+                    let v = cur_m.get(m).copied().unwrap_or_else(|| self.massign[*m as usize]);
+                    cur_m.insert(*m, Some(*old));
+                    cur_wb.insert(*m, *old_wb);
                     SnapEntry::SetAssignment(*m, v)
                 }
-                Undo::Reassign(m, old) => {
-                    let v = cur_m.get(m).copied().unwrap_or_else(|| self.massign[*m as usize].unwrap());
-                    cur_m.insert(*m, *old);
-                    SnapEntry::Reassign(*m, v)
+                Undo::Reassign(m, old, old_wb) => {
+                    let v = cur_m.get(m).copied().unwrap_or_else(|| self.massign[*m as usize]).expect("reassigned value");
+                    let wb = cur_wb.get(m).copied().unwrap_or_else(|| self.delayed_wb_mvars.contains(m));
+                    cur_m.insert(*m, Some(*old));
+                    cur_wb.insert(*m, *old_wb);
+                    SnapEntry::Reassign(*m, v, wb)
                 }
                 Undo::LAssign(m, old) => {
                     let l = cur_l.get(m).copied().unwrap_or_else(|| self.lassign[*m as usize]);
@@ -4288,10 +4347,8 @@ impl Meta {
                     SnapEntry::LReassign(*m, l)
                 }
                 Undo::Delayed(m, old) => {
-                    let d = cur_d.get(m).cloned().unwrap_or_else(|| self.dassign[m].clone());
-                    if let Some(old) = old {
-                        cur_d.insert(*m, (**old).clone());
-                    }
+                    let d = cur_d.get(m).cloned().unwrap_or_else(|| self.dassign.get(m).cloned());
+                    cur_d.insert(*m, old.as_deref().cloned());
                     SnapEntry::Delayed(*m, d)
                 }
                 Undo::UserName(m, old) => {
@@ -4527,13 +4584,20 @@ impl Meta {
                     self.assign(*m, *v)
                 }
             }
-            SnapEntry::SetAssignment(m, v) => self.set_assignment(*m, *v),
+            SnapEntry::SetAssignment(m, v) => self.set_assignment_opt(*m, *v),
             SnapEntry::LAssign(m, l) => self.set_level_assignment(*m, *l),
-            SnapEntry::LReassign(m, l) => self.lreassign(*m, *l),
-            SnapEntry::Delayed(m, d) => self.assign_delayed(*m, d.fvars.clone(), d.pending),
+            SnapEntry::LReassign(m, l) => self.lreassign_pub(*m, *l),
+            SnapEntry::Delayed(m, Some(d)) => self.assign_delayed(*m, d.fvars.clone(), d.pending),
+            SnapEntry::Delayed(m, None) => self.clear_delayed(*m),
             SnapEntry::UserName(m, name) => self.set_mvar_user_name(*m, *name),
             SnapEntry::Kind(m, k) => self.set_kind(*m, *k),
-            SnapEntry::Reassign(m, v) => self.reassign_pub(*m, *v),
+            SnapEntry::Reassign(m, v, wb) => {
+                if *wb {
+                    self.reassign_delayed_wb(*m, *v);
+                } else {
+                    self.reassign_with_wb(*m, *v, false);
+                }
+            }
             SnapEntry::Redeclare(m, d) => self.redeclare_mvar_decl(*m, (**d).clone()),
             SnapEntry::LRedeclare(m, depth) => self.redeclare_lmvar(*m, *depth),
             SnapEntry::Zeta(id, x) => {
@@ -4682,7 +4746,7 @@ impl Meta {
         self.config_stash = [const { None }; 8];
     }
     #[inline]
-    pub(super) fn config_stashable(&self) -> bool {
+    pub(crate) fn config_stashable(&self) -> bool {
         self.zeta_delta_set.is_empty() && self.can_unfold_custom.is_none() && self.zeta_tracked.is_none()
     }
     #[inline]
@@ -5246,12 +5310,13 @@ impl Meta {
         let saved = Saved { trail: self.trail.len(), user_names: self.user_names.clone(), postponed: PostponedList::default(), undo: self.undo_epoch,
             mvars: self.mvars.len() as u32, lmvars: self.lmvars.len() as u32, exponents: None };
         let point = self.point_for(saved);
-        let level_assign_depth = std::mem::replace(&mut self.level_assign_depth, self.depth + 1);
+        let depth = self.depth;
+        let level_assign_depth = std::mem::replace(&mut self.level_assign_depth, depth + 1);
         self.next_native_mctx_scope += 1;
         let id = self.next_native_mctx_scope;
         self.native_mctx_scopes.push(id);
-        self.depth += 1;
-        DepthScope { point, postponed, level_assign_depth, id }
+        self.depth = depth + 1;
+        DepthScope { point, postponed, depth, level_assign_depth, id }
     }
 
     /// Leave the scope: its assignments are undone, its metavariables stay made (`withNewMCtxDepth`), and the let
@@ -5259,7 +5324,7 @@ impl Meta {
     /// `zetaDeltaFVarIds`.
     pub fn exit_depth_scope(&mut self, scope: DepthScope) {
         assert_eq!(self.native_mctx_scopes.pop(), Some(scope.id));
-        self.depth -= 1;
+        self.depth = scope.depth;
         self.level_assign_depth = scope.level_assign_depth;
         let used = self.zeta_notes_since_point(&scope.point);
         self.goto_point(&scope.point);
@@ -5916,6 +5981,50 @@ mod fvars_in_context_incremental_tests {
     use super::*;
     use crate::env::{Env, Store};
     use crate::expr::BI;
+
+    #[test]
+    fn original_context_skips_terms_older_than_its_first_alias() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let name = m.n("x");
+        let ty = m.st.sort(crate::level::Level(0));
+        let root = m.push_local(name, ty, None, BI::Default, false);
+        let id = m.fvar_id(root);
+        let original = m.lctx;
+        let term = m.st.app(root, root);
+        m.lctx = Ctx(0);
+        let alias = m.push_local_alias(original, id, ty, None, false);
+        let changed = m.lctx;
+        assert_eq!(m.fvars_in_context(original, term), term);
+        assert!(m.ctx_remaps.is_none());
+        let updated = m.st.app(alias, alias);
+        assert_eq!(m.fvars_in_context(original, updated), term);
+        assert_eq!(m.fvars_in_context(changed, term), updated);
+        assert_eq!(m.st.fvar_lower_bound(id), root.0);
+    }
+
+    #[test]
+    fn another_alias_preserves_the_first_alias_invalidation() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let ty = m.st.prop();
+        let x = m.n("x");
+        let y = m.n("y");
+        let root = m.push_local(x, ty, None, BI::Default, false);
+        let id = m.fvar_id(root);
+        let original = m.lctx;
+        let other = m.push_local(y, ty, None, BI::Default, false);
+        let other_id = m.fvar_id(other);
+        let both = m.lctx;
+        m.lctx = original;
+        m.push_local_alias(both, other_id, ty, None, false);
+        assert_eq!(m.fvars_in_context(original, root), root);
+
+        m.lctx = Ctx(0);
+        let first = m.push_local_alias(original, id, ty, None, false);
+        m.lctx = Ctx(0);
+        let second = m.push_local_alias(original, id, ty, None, false);
+        assert_eq!(m.fvars_in_context(original, first), root);
+        assert_eq!(m.fvars_in_context(original, second), root);
+    }
 
     #[test]
     fn incremental_fvars_in_context_handles_new_and_older_root_aliases() {
