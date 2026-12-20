@@ -9,6 +9,8 @@ public import LeapRefinement.Reader.JsonNumber
 public import LeapRefinement.Reader.Document
 public import LeapRefinement.Reader.SessionCore
 public import LeapRefinement.Reader.CliqueBounds
+import all Aeneas.Std.Core.Core
+import all Init.Data.Nat.Power2.Basic
 
 /-!
 # Declaration, Constant, Quotient, and Commit-Layer Preservation on `SessionCoreWF`
@@ -31,10 +33,10 @@ creation dispatch through the real `constant` entry point), `quotient.add`, and 
   - `parse_input_constant_closed_clique_creation_dispatch`: when `self.clique = none` and
     `parse.Input.constant self v .Definition = .ok (.Ok (), self')` produces an open clique
     `self'.clique = some cl`, recovers the real `json.Value.field v "all"`,
-    `parse.Input.constant_names`, `parse.Input.base_decl`, `safety ≠ .Safe`, `1 < all.len`, and
-    `parse.Input.clique_member` call on the same `self`, establishing `cl.all = all`,
-    `cl.defs.len = 1 < cl.all.len`, `SessionCoreWF self'`, and immediate interruption-lookup
-    safety via `session_core_wf_clique_lookup_safe`.
+    `parse.Input.constant_names`, `parse.Input.base_decl` with `.Definition val hints`,
+    `safety ≠ .Safe`, `1 < all.len`, and `parse.Input.clique_member` call on the same `self`,
+    establishing `cl.all = all`, `cl.defs.len = 1 < cl.all.len`, `SessionCoreWF self'`, and
+    immediate interruption-lookup safety via `session_core_wf_clique_lookup_safe`.
 - **Quotient packages (`quotient_declare_session_wf`, `quotient_add_session_wf`)**:
   preserves `SessionCoreWF`, leaves `self.clique` unchanged, and preserves
   `self.env.written = none → self'.env.written = none` across `parse.views.Input.display` /
@@ -46,12 +48,15 @@ creation dispatch through the real `constant` entry point), `quotient.add`, and 
   - `parse_input_record_session_wf_of_inductive` and `parse_input_record_non_inductive_session_wf`:
     preserves `SessionCoreWF` across `parse.Input.record` (all non-inductive records
     unconditionally; arbitrary records given preservation of `inductive.add`).
-  - `parse_input_commit_inner_session_wf_of_record`, `parse_input_commit_session_wf_of_record`,
-    `parse_input_general_line_session_wf_of_record` (plus non-inductive corollaries): composes
+  - `parse_input_commit_inner_session_wf_of_record`, `parse_input_commit_session_wf_of_record`
+    (with direct non-inductive corollaries `parse_input_commit_inner_non_inductive_session_wf` and
+    `parse_input_commit_non_inductive_session_wf`, whose record premise is restricted to
+    `rec = .Other v`), and `parse_input_general_line_session_wf_of_record` (which requires `record`
+    preservation for all records and has no non-inductive corollary in this module): composes
     `commit_term`, `Terms.checkpoint`, `env.log_writes`, `record`, `env.take_writes`,
     `Terms.rewind_nodes`, `check_kept_handles`, `transaction_ready`, and `transaction_result`,
-    preserving `SessionCoreWF` and `self.env.written = none → self'.env.written = none` across
-    `commit_inner`, `commit`, and `general_line`.
+    preserving `SessionCoreWF` and `self.env.written = none → self'.env.written = none` on normal
+    return (with no totality claim for `Terms.rewind_nodes` or `check_kept_handles`).
 - **Compact-on CLI creation and interruption witness**:
   - `parse_input_record_def_eq_constant` and `parse_input_constant_create_partial_clique`:
     concrete reduction of `parse.Input.record` and `parse.Input.constant` for a single-key `"def"`
@@ -59,20 +64,25 @@ creation dispatch through the real `constant` entry point), `quotient.add`, and 
     from `self.clique = none`.
   - `control_cli_unsized_compact_clique_creation_and_interruption`: starts from
     `parse.Input.new threads = .ok s0`, runs unsized CLI compact init
-    (`enable_compact_name_intern s0.env 256#usize`) and nonempty compact name insertion
-    (`"compact_name_sample"` at handle `1#u32`), creates an open 2-member clique (`[0#u32, 1#u32]`)
-    through real `constant` and `record` (and establishes `commit` write-log/rewind postconditions),
-    and witnesses safe interruption-diagnostic lookup of handle `1#u32`, zero publication, and
-    concrete `.Err` rejection through `record`, `commit_inner`, and `commit` with compact interning
-    active (`compact_name_intern = some _`).
+    (`enable_compact_name_intern s0.env 256#usize`), populates two non-anonymous names
+    (`"f"` at `1#u32` and `"g"` at `2#u32`) through real `name_record` /
+    `commit_term` transitions and one `Sort 0` expression (`0#u32`) through a real `expr_record` /
+    `commit_term` transition, derives all `expr`, `constant_names`, and `base_decl` lookups on the
+    resulting state from a concrete `"def"` JSON document, creates an open 2-member `partial`
+    clique (`[1#u32, 2#u32]`) through real `constant` and `record`, states the normal-return
+    postcondition implication for `commit` on that creation record, and from the `record`-produced
+    state `sClique` witnesses safe interruption-diagnostic lookup of compact-interned handle
+    `2#u32`, zero publication, and (under conditional format-success evidence on
+    `interruptedCliqueFmtArgs disp`) concrete `.Err` rejection through `record`, `commit_inner`,
+    and `commit` with compact interning active (`compact_name_intern = some _`).
 
 ### Scope Outside This Module
-- `inductive.add` preservation is deferred to its own module so `record` / `commit` discharge it
-  separately without coupling inductive internals into declaration and clique proofs.
+- `inductive.add` preservation, and unconditional `record` / `commit` / `general_line`
+  preservation covering inductive records.
 - Transaction undo-stack rollback beyond `parse_rollback_clears_clique` (`checkpoint`,
   `commit_checkpoint`, `rollback` name-table restoration), `parse.views` module-view mutations,
   `flush`, snapshot-backed inputs (`flat = some _`), and the opaque read-loop helpers
-  (`fast_lines_block`, `fast_line_other`, threaded `blocks`) remain outside this module.
+  (`fast_lines_block`, `fast_line_other`, threaded `blocks`).
 -/
 
 @[expose] public section
@@ -1556,7 +1566,8 @@ starting from any `SessionCoreWF self` with `self.clique = none`, whenever
 - `json.Value.field v "all" = .ok (.Ok vAll)` and
   `parse.Input.constant_names self vAll = .ok (.Ok all)` with `1 < all.len` and every handle in
   `all` strictly below `sessionArenaLen self.env.names`;
-- `parse.Input.base_decl self v kind = .ok (.Ok d)` (same `self`, since `base_decl` is `&self`);
+- `parse.Input.base_decl self v (.Definition val hints) = .ok (.Ok d)` (same `self`, since
+  `base_decl` is `&self`);
 - `safety ≠ .Safe`;
 - `parse.Input.clique_member self d all safety = .ok (.Ok (), self')`;
 - `cl.all = all`, `cl.defs.val.length = 1 < cl.all.val.length`, `SessionCoreWF self'`,
@@ -1567,12 +1578,13 @@ theorem parse_input_constant_closed_clique_creation_dispatch (w64 : System.Platf
     (hconst : Kernel.parse.Input.constant self v .Definition = .ok (.Ok (), self'))
     (hcl' : self'.clique = some cl) :
     ∃ (vAll : Kernel.json.Value) (all : alloc.vec.Vec Std.U32)
-      (kind : Kernel.env.Kind) (d : Kernel.env.Decl) (safety : Kernel.declaration.Safety),
+      (val : Std.U32) (hints : Kernel.env.Hints)
+      (d : Kernel.env.Decl) (safety : Kernel.declaration.Safety),
       Kernel.json.Value.field v (toStr "all") = .ok (.Ok vAll) ∧
       Kernel.parse.Input.constant_names self vAll = .ok (.Ok all) ∧
       1 < all.val.length ∧
       (∀ n ∈ all.val, n.val < sessionArenaLen self.env.names) ∧
-      Kernel.parse.Input.base_decl self v kind = .ok (.Ok d) ∧
+      Kernel.parse.Input.base_decl self v (.Definition val hints) = .ok (.Ok d) ∧
       safety ≠ .Safe ∧
       Kernel.parse.Input.clique_member self d all safety = .ok (.Ok (), self') ∧
       cl.all = all ∧
@@ -1652,7 +1664,7 @@ theorem parse_input_constant_closed_clique_creation_dispatch (w64 : System.Platf
                         cases Sum.inr.inj (Result.ok_injective hs2)
     | inl p1 =>
       rcases p1 with ⟨c2, kind⟩
-      have hc2 : c2 = .Definition := by
+      have hc2_kind : c2 = .Definition ∧ ∃ val hints, kind = .Definition val hints := by
         obtain ⟨r0, _, hs1⟩ := bind_eq_ok hs1
         cases r0 with
         | Err _ => cases Result.ok_injective hs1
@@ -1670,15 +1682,20 @@ theorem parse_input_constant_closed_clique_creation_dispatch (w64 : System.Platf
               obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
               obtain ⟨b, _, hs1⟩ := bind_eq_ok hs1
               cases b with
-              | true => exact (Prod.mk.inj (Sum.inl.inj (Result.ok_injective hs1))).1.symm
+              | true =>
+                have hpair := Prod.mk.inj (Sum.inl.inj (Result.ok_injective hs1))
+                exact ⟨hpair.1.symm, _, _, hpair.2.symm⟩
               | false =>
                 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
                 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
                 obtain ⟨s2, _, hs1⟩ := bind_eq_ok hs1
                 cases s2 with
                 | inr _ => cases Result.ok_injective hs1
-                | inl _ => exact (Prod.mk.inj (Sum.inl.inj (Result.ok_injective hs1))).1.symm
-      subst hc2
+                | inl _ =>
+                  have hpair := Prod.mk.inj (Sum.inl.inj (Result.ok_injective hs1))
+                  exact ⟨hpair.1.symm, _, _, hpair.2.symm⟩
+      rcases hc2_kind with ⟨hc2, valDef, hintsDef, hkind_eq⟩
+      subst hc2; subst hkind_eq
       obtain ⟨b0, hb0, hconst⟩ := bind_eq_ok hconst
       have hb0' : b0 = false := (Result.ok_injective hb0).symm; subst hb0'
       obtain ⟨s2, hs2, hconst⟩ := bind_eq_ok hconst
@@ -1914,7 +1931,7 @@ theorem parse_input_constant_closed_clique_creation_dispatch (w64 : System.Platf
                                     | _ => rw [hdk] at hcm'; simp at hcm'
                             obtain ⟨hlt_cl, next, disp, hidx, hdisp⟩ :=
                               session_core_wf_clique_lookup_safe w64 hwf' hcl'
-                            exact ⟨vAll, all, kind, d, safety, hfieldAll, hcn, hgt, hall_bnd,
+                            exact ⟨vAll, all, valDef, hintsDef, d, safety, hfieldAll, hcn, hgt, hall_bnd,
                               hbase, hunsafe, hcm, hcl_shape.1, hcl_shape.2, hlt_cl,
                               hwf', hwr', next, disp, hidx, hdisp⟩
                           · rw [ite_eq_right hgt] at hs7
@@ -3240,6 +3257,2150 @@ private theorem parse_input_base_decl_with_env_ok {self : Kernel.parse.Input}
               rw [hexpr_eq v3, hr5, Std.bind_ok]
               exact h
 
+private theorem usize_wrapping_add_val_sd (w64 : System.Platform.numBits = 64)
+    (a b : Std.Usize) (h : a.val + b.val < 2 ^ 64) :
+    (Std.Usize.wrapping_add a b).val = a.val + b.val := by
+  change (BitVec.toNat (a.bv + b.bv)) = a.val + b.val
+  rw [BitVec.toNat_add]
+  have hnb : UScalarTy.Usize.numBits = 64 := by simp [UScalarTy.numBits, w64]
+  change (a.val + b.val) % 2 ^ UScalarTy.Usize.numBits = a.val + b.val
+  rw [hnb]
+  exact Nat.mod_eq_of_lt h
+
+private theorem usize_wrapping_mul_val_sd (w64 : System.Platform.numBits = 64)
+    (a b : Std.Usize) (h : a.val * b.val < 2 ^ 64) :
+    (Std.Usize.wrapping_mul a b).val = a.val * b.val := by
+  change (BitVec.toNat (a.bv * b.bv)) = a.val * b.val
+  rw [BitVec.toNat_mul]
+  have hnb : UScalarTy.Usize.numBits = 64 := by simp [UScalarTy.numBits, w64]
+  change (a.val * b.val) % 2 ^ UScalarTy.Usize.numBits = a.val * b.val
+  rw [hnb]
+  exact Nat.mod_eq_of_lt h
+
+private theorem usize_wrapping_sub_val_sd (w64 : System.Platform.numBits = 64)
+    (a b : Std.Usize) (h : b.val ≤ a.val) :
+    (Std.Usize.wrapping_sub a b).val = a.val - b.val := by
+  have hnb : UScalarTy.Usize.numBits = 64 := by simp [UScalarTy.numBits, w64]
+  have ha : a.val < 2 ^ 64 := by have := a.hBounds; rw [hnb] at this; exact this
+  change (BitVec.toNat (a.bv - b.bv)) = a.val - b.val
+  rw [BitVec.toNat_sub]
+  change (2 ^ UScalarTy.Usize.numBits - b.val + a.val) % 2 ^ UScalarTy.Usize.numBits = a.val - b.val
+  rw [hnb]
+  have heq : 2 ^ 64 - b.val + a.val = (a.val - b.val) + 2 ^ 64 := by omega
+  rw [heq, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
+
+private theorem u32_wrapping_add_val_sd (a b : Std.U32) (h : a.val + b.val < 2 ^ 32) :
+    (Std.U32.wrapping_add a b).val = a.val + b.val := by
+  change (BitVec.toNat (a.bv + b.bv)) = a.val + b.val
+  rw [BitVec.toNat_add]
+  change (a.val + b.val) % 2 ^ UScalarTy.U32.numBits = a.val + b.val
+  rw [UScalarTy.U32_numBits_eq]
+  exact Nat.mod_eq_of_lt h
+
+private theorem u32_wrapping_sub_val_sd (a b : Std.U32) (h : b.val ≤ a.val) :
+    (Std.U32.wrapping_sub a b).val = a.val - b.val := by
+  have ha : a.val < 2 ^ 32 := by have := a.hBounds; simpa [UScalarTy.U32_numBits_eq] using this
+  change (BitVec.toNat (a.bv - b.bv)) = a.val - b.val
+  rw [BitVec.toNat_sub]
+  change (2 ^ UScalarTy.U32.numBits - b.val + a.val) % 2 ^ UScalarTy.U32.numBits = a.val - b.val
+  rw [UScalarTy.U32_numBits_eq]
+  have heq : 2 ^ 32 - b.val + a.val = (a.val - b.val) + 2 ^ 32 := by omega
+  rw [heq, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
+
+private abbrev u32OfSd (k : Nat) (h : k < 2 ^ 32) : Std.U32 :=
+  U32.ofNatCore k (by rw [UScalarTy.U32_numBits_eq]; exact h)
+
+private abbrev u64OfSd (k : Nat) (h : k < 2 ^ 64) : Std.U64 :=
+  U64.ofNatCore k (by rw [UScalarTy.U64_numBits_eq]; exact h)
+
+private abbrev usizeOfSd (w64 : System.Platform.numBits = 64) (k : Nat) (h : k < 2 ^ 64) : Std.Usize :=
+  Usize.ofNatCore k (by simp [UScalarTy.numBits, w64]; exact h)
+
+private theorem usize_and_511_val_sd (a : Std.Usize) :
+    (a &&& 511#usize).val = a.val % 512 := by
+  have h511 : (511#usize).val = 511 := rfl
+  have hbv : (a &&& 511#usize).val = a.val &&& (511#usize).val := by
+    change BitVec.toNat (UScalar.bv a &&& UScalar.bv 511#usize) = a.val &&& (511#usize).val
+    rw [BitVec.toNat_and]
+    rfl
+  rw [hbv, h511, show (511 : Nat) = 2 ^ 9 - 1 by decide, Nat.and_two_pow_sub_one_eq_mod]
+
+private theorem arena_push_concrete_sd
+    {T : Type _} (a : Kernel.verified_arena.Arena T) (x : T)
+    (hlen : a.tail.val.length < 16) :
+    ∃ a', Kernel.verified_arena.Arena.push a x = .ok a' ∧
+      a'.base = a.base ∧
+      a'.tail.val = a.tail.val ++ [x] := by
+  unfold Kernel.verified_arena.Arena.push
+  obtain ⟨v', hv', hv'_val⟩ : ∃ v', alloc.vec.Vec.push a.tail x = .ok v' ∧ v'.val = a.tail.val ++ [x] := by
+    unfold alloc.vec.Vec.push
+    have hcond : (decide (a.tail.val.length + 1 ≤ U32.max) ||
+        decide (a.tail.val.length + 1 ≤ Usize.max)) = true := by
+      have h32 : a.tail.val.length + 1 ≤ U32.max := by rw [u32_max_eq_sd]; omega
+      simp [h32]
+    dsimp only
+    rw [dite_eq_left hcond]
+    exact ⟨_, rfl, by simp [alloc.vec.Vec.from, alloc.vec.Vec.val, Slice.from_val, List.concat_eq_append]⟩
+  refine ⟨{ a with tail := v' }, ?_, rfl, hv'_val⟩
+  rw [hv', Std.bind_ok]
+
+private theorem arena_len_concrete_sd (w64 : System.Platform.numBits = 64)
+    {T : Type _} (a : Kernel.verified_arena.Arena T)
+    (hbl : a.base.deref.len = 0#usize)
+    (hlen : a.tail.val.length < 16) :
+    ∃ n, Kernel.verified_arena.Arena.len a = .ok n ∧ n.val = a.tail.val.length := by
+  unfold Kernel.verified_arena.Arena.len Kernel.storage.Base.impl.len
+  dsimp only [lift]
+  rw [Std.bind_ok, Std.bind_ok, hbl]
+  refine ⟨Std.Usize.wrapping_add 0#usize (alloc.vec.Vec.len a.tail), rfl, ?_⟩
+  have h0 : (0#usize).val = 0 := rfl
+  have hl : (alloc.vec.Vec.len a.tail).val = a.tail.val.length := rfl
+  rw [usize_wrapping_add_val_sd w64 0#usize (alloc.vec.Vec.len a.tail) (by omega), h0, hl, Nat.zero_add]
+
+private theorem arena_try_get_tail_sd (w64 : System.Platform.numBits = 64)
+    {T : Type _} {inst : Kernel.storage.PageRecord T}
+    (a : Kernel.verified_arena.Arena T) (i : Std.Usize)
+    (hbl : a.base.deref.len = 0#usize) (hvals : a.base.deref.values.val = [])
+    (hi : i.val < a.tail.val.length) :
+    Kernel.verified_arena.Arena.try_get inst a i = .ok (some (a.tail.val[i.val]'hi)) := by
+  unfold Kernel.verified_arena.Arena.try_get Kernel.storage.Base.get_with_tail
+  dsimp only [lift]
+  rw [Std.bind_ok, slice_get_usize_eq, Std.bind_ok]
+  have hval_deref : a.base.deref.values.deref.val = [] := by
+    simp [alloc.vec.Vec.deref, Slice.from_val, hvals]
+  rw [hval_deref]
+  simp only [List.getElem?_nil, Std.bind_ok]
+  rw [slice_get_usize_eq, Std.bind_ok]
+  have ht_deref : a.tail.deref.val = a.tail.val := by simp [alloc.vec.Vec.deref, Slice.from_val]
+  rw [ht_deref]
+  have hsub : (core.num.Usize.wrapping_sub i a.base.deref.len).val = i.val := by
+    rw [hbl]
+    exact (usize_wrapping_sub_val_sd w64 i 0#usize (by change 0 ≤ i.val; omega)).trans (Nat.sub_zero _)
+  rw [hsub, List.getElem?_eq_getElem hi]
+
+private theorem arena_index_tail_sd (w64 : System.Platform.numBits = 64)
+    {T : Type _} {inst : Kernel.storage.PageRecord T}
+    (a : Kernel.verified_arena.Arena T) (i : Std.Usize)
+    (hbl : a.base.deref.len = 0#usize) (hvals : a.base.deref.values.val = [])
+    (hi : i.val < a.tail.val.length) :
+    Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index inst a i =
+      .ok (a.tail.val[i.val]'hi) := by
+  unfold Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+    Kernel.verified_arena.Arena.get Kernel.storage.Base.get_with_tail
+  dsimp only [lift]
+  rw [Std.bind_ok, slice_get_usize_eq, Std.bind_ok]
+  have hval_deref : a.base.deref.values.deref.val = [] := by
+    simp [alloc.vec.Vec.deref, Slice.from_val, hvals]
+  rw [hval_deref]
+  simp only [List.getElem?_nil, Std.bind_ok]
+  rw [slice_get_usize_eq, Std.bind_ok]
+  have ht_deref : a.tail.deref.val = a.tail.val := by simp [alloc.vec.Vec.deref, Slice.from_val]
+  rw [ht_deref]
+  have hsub : (core.num.Usize.wrapping_sub i a.base.deref.len).val = i.val := by
+    rw [hbl]
+    exact (usize_wrapping_sub_val_sd w64 i 0#usize (by change 0 ≤ i.val; omega)).trans (Nat.sub_zero _)
+  rw [hsub, List.getElem?_eq_getElem hi, Std.bind_ok]
+  unfold core.option.Option.expect
+  rfl
+
+private theorem finiteMap_search_arcStr_ok (q : alloc.sync.Arc Str) :
+    ∀ (entries : List (alloc.sync.Arc Str × Std.U32)),
+      ∃ r, KernelModel.FiniteMap.search ⟨fun k => Result.ok k⟩
+        (Kernel.alloc.sync.Arc.Insts.CoreCmpEq alloc.alloc.Global Kernel.Str.Insts.CoreCmpEq) q entries = .ok r
+  | [] => ⟨none, rfl⟩
+  | p :: ps => by
+    unfold KernelModel.FiniteMap.search
+    dsimp only [Kernel.alloc.sync.Arc.Insts.CoreCmpEq, core.cmp.PartialEqArc,
+      alloc.sync.Arc.eq,
+      Kernel.Str.Insts.CoreCmpEq, Kernel.Str.Insts.CoreCmpPartialEqStr,
+      Str.Insts.CoreCmpPartialEqStr.eq]
+    rw [Std.bind_ok, Std.bind_ok]
+    split
+    · exact ⟨some p, rfl⟩
+    · exact finiteMap_search_arcStr_ok q ps
+
+private theorem storage_map_insert_if_absent_arcStr_ok (w64 : System.Platform.numBits = 64)
+    (m : Kernel.storage.Map (alloc.sync.Arc Str) Std.U32)
+    (k : alloc.sync.Arc Str) (v : Std.U32)
+    (hfl : m.flat = none) (hundo : m.undo = none)
+    (hlen : m.local.contents.entries.length < 16) :
+    ∃ (b : Bool) (m' : Kernel.storage.Map (alloc.sync.Arc Str) Std.U32),
+      Kernel.storage.Map.insert_if_absent
+        (Kernel.alloc.sync.Arc.Insts.CoreHashHash alloc.alloc.Global Kernel.Str.Insts.CoreHashHash)
+        (Kernel.alloc.sync.Arc.Insts.CoreCmpEq alloc.alloc.Global Kernel.Str.Insts.CoreCmpEq)
+        Kernel.alloc.sync.ArcStr.Insts.Leap_kernelStorageStableHash
+        (core.clone.CloneArc Str)
+        Kernel.PairArcStrU32.Insts.Leap_kernelStoragePageRecord m k v = .ok (b, m') ∧
+      m'.flat = none ∧ m'.undo = none ∧
+      m'.local.contents.entries.length ≤ m.local.contents.entries.length + 1 := by
+  unfold Kernel.storage.Map.insert_if_absent
+  rw [hfl, hundo]
+  simp only [core.option.Option.is_none, Option.isNone_none, ↓reduceIte]
+  unfold std.collections.hash.map.HashMap.entry
+  obtain ⟨found, hfound⟩ := finiteMap_search_arcStr_ok k m.local.contents.entries
+  rw [hfound, Std.bind_ok]
+  cases found with
+  | some p =>
+    rcases p with ⟨stored, oldv⟩
+    dsimp only
+    rw [Std.bind_ok]
+    dsimp only [uncurry]
+    rw [Std.bind_ok]
+    refine ⟨false, _, rfl, rfl, rfl, ?_⟩
+    simp only [KernelModel.updateValue, List.length_map]
+    exact Nat.le_succ _
+  | none =>
+    have hlt : m.local.contents.entries.length + 1 ≤ Usize.max := by
+      rw [usize_max_eq_sd w64]; omega
+    simp only [hlt, ↓reduceDIte, Std.bind_ok, uncurry,
+      std.collections.hash.map.VacantEntry.insert]
+    refine ⟨true, _, rfl, rfl, rfl, ?_⟩
+    exact KernelModel.FiniteMap.put_length_le _ _ _
+
+private theorem vec_index_mut_ok_sd {T : Type} (v : alloc.vec.Vec T) (i : Std.Usize)
+    (hi : i.val < v.val.length) :
+    ∃ back : T → alloc.vec.Vec T,
+      alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice T) v i =
+        .ok (v.val[i.val]'hi, back) ∧
+      (∀ x, (back x).val = v.val.set i.val x) ∧
+      back (v.val[i.val]'hi) = v := by
+  simp only [alloc.vec.Vec.index_mut_slice_index, alloc.vec.Vec.index_mut_usize]
+  have hget : alloc.vec.Vec.index_usize v i = .ok (v.val[i.val]'hi) := by
+    simp [alloc.vec.Vec.index_usize, hi]
+  refine ⟨fun x => v.set i x, by simp [hget], fun x => by simp [alloc.vec.Vec.set], ?_⟩
+  cases v
+  unfold alloc.vec.Vec.set alloc.vec.Vec.from
+  dsimp only
+  congr 1; apply Slice.ext
+  simp [Slice.from_val, List.set_getElem_self]; rfl
+
+private theorem needs_escape_single_letter_sd (w64 : System.Platform.numBits = 64)
+    {s : Str} {b : Std.U8} (hs : s.val = [b])
+    (h35 : b ≠ 35#u8) (h46 : b ≠ 46#u8) (h194 : b ≠ 194#u8) :
+    Kernel.env.needs_escape s = .ok false := by
+  let sl : Slice Std.U8 := s
+  have hsl : sl.val = [b] := hs
+  have hbytes : core.str.Str.as_bytes s = .ok sl := rfl
+  have hnot_emp : core.slice.Slice.is_empty sl = .ok false := by
+    unfold core.slice.Slice.is_empty
+    change Result.ok (decide (sl.val.length = 0)) = .ok false
+    rw [hsl]; rfl
+  have hidx0 : Slice.index_usize sl 0#usize = .ok b := by
+    unfold Slice.index_usize
+    have hget : sl[0#usize]? = some b := by change sl.val[0]? = some b; rw [hsl]; rfl
+    rw [hget]
+  have hlen1 : Slice.len sl = 1#usize := UScalar.eq_of_val_eq (by change sl.val.length = 1; rw [hsl]; rfl)
+  have hadd01 : Std.Usize.wrapping_add 0#usize 1#usize = 1#usize :=
+    UScalar.eq_of_val_eq (usize_wrapping_add_val_sd w64 0#usize 1#usize (by decide))
+  have hloop1 : Kernel.env.needs_escape_loop sl 1#usize b = .ok (Sum.inr ()) := by
+    rw [Kernel.env.needs_escape_loop.eq_def, hlen1, ite_eq_right (show ¬ ((1#usize : Std.Usize) < 1#usize) by decide)]
+  have hloop0 : Kernel.env.needs_escape_loop sl 0#usize b = .ok (Sum.inr ()) := by
+    rw [Kernel.env.needs_escape_loop.eq_def, hlen1, ite_eq_left (show (0#usize : Std.Usize) < 1#usize by decide), hidx0]
+    rw [Std.bind_ok, ite_eq_right h46, Std.bind_ok, ite_eq_right h194, Std.bind_ok]
+    dsimp only [lift]
+    rw [Std.bind_ok, Std.bind_ok]
+    dsimp only
+    rw [hadd01]
+    exact hloop1
+  unfold Kernel.env.needs_escape
+  rw [hbytes, Std.bind_ok, hnot_emp, Std.bind_ok, ite_eq_right Bool.false_ne_true,
+    hidx0, Std.bind_ok, ite_eq_right h35, hloop0, Std.bind_ok]
+
+private theorem format_str_display_root_plain_sd (w64 : System.Platform.numBits = 64)
+    (names : Kernel.verified_arena.Arena (alloc.sync.Arc Str))
+    {s : Str} {b : Std.U8} (hs : s.val = [b])
+    (h35 : b ≠ 35#u8) (h46 : b ≠ 46#u8) (h194 : b ≠ 194#u8) :
+    Kernel.env.format_str_display names 0#u32 s "" = .ok (s, "") := by
+  unfold Kernel.env.format_str_display
+  rw [ite_eq_left rfl]
+  dsimp only [lift, alloc.sync.Arc.deref, alloc.sync.Arc.clone]
+  rw [Std.bind_ok, needs_escape_single_letter_sd w64 hs h35 h46 h194, Std.bind_ok,
+    ite_eq_right Bool.false_ne_true, Std.bind_ok]
+
+private theorem u64_checked_add_one_sd {a : Std.U64} (ha : a.val < 16) :
+    Std.U64.checked_add a 1#u64 = some (Std.U64.wrapping_add a 1#u64) := by
+  have hspec := U64.checked_add_bv_spec a 1#u64
+  have h1 : (1#u64).val = 1 := rfl
+  have hm : U64.max = 2 ^ 64 - 1 := by simp [U64.max, U64.numBits]
+  cases hc : Std.U64.checked_add a 1#u64 with
+  | none => rw [hc] at hspec; omega
+  | some v =>
+    rw [hc] at hspec
+    congr 1
+    apply UScalar.eq_of_val_eq
+    have hwrap : (Std.U64.wrapping_add a 1#u64).val = (a.val + (1#u64).val) % 2 ^ 64 := by
+      change BitVec.toNat (UScalar.bv a + UScalar.bv 1#u64) = _
+      rw [BitVec.toNat_add]
+      change (a.val + (1#u64).val) % 2 ^ UScalarTy.U64.numBits = _
+      rw [UScalarTy.U64_numBits_eq]
+    rw [hwrap, Nat.mod_eq_of_lt (by omega)]
+    exact hspec.2.1
+
+private theorem record_new_name_track_true_sd (w64 : System.Platform.numBits = 64)
+    {e : Kernel.env.Environment} {n : Std.U32} {key : Kernel.env.NameKey}
+    {disp : alloc.sync.Arc Str}
+    (hn_lt : e.names.tail.val.length < 16)
+    (hk_lt : e.name_keys.tail.val.length < 16)
+    (hhold : e.names_ledger.holders.val = [])
+    (hnm_fl : e.name_map.deref.flat = none) (hnm_un : e.name_map.deref.undo = none)
+    (hnm_lt : e.name_map.deref.local.contents.entries.length < 16)
+    (hll : e.last_label.val < 16) :
+    ∃ e',
+      Kernel.env.Environment.record_new_name e n key disp true = .ok (n, e') ∧
+      e'.names.base = e.names.base ∧
+      e'.names.tail.val = e.names.tail.val ++ [disp] ∧
+      e'.name_keys.base = e.name_keys.base ∧
+      e'.name_keys.tail.val = e.name_keys.tail.val ++ [key] ∧
+      e'.compact_name_intern = e.compact_name_intern ∧
+      e'.written = e.written ∧
+      e'.names_ledger.holders.val = [] ∧
+      e'.name_map.deref.flat = none ∧
+      e'.name_map.deref.undo = none ∧
+      e'.name_map.deref.local.contents.entries.length ≤
+        e.name_map.deref.local.contents.entries.length + 1 ∧
+      e'.last_label.val ≤ e.last_label.val + 1 := by
+  unfold Kernel.env.Environment.record_new_name
+  obtain ⟨ak, hak, hak_b, hak_t⟩ := arena_push_concrete_sd e.name_keys key hk_lt
+  rw [hak, Std.bind_ok, ite_eq_left rfl, Std.bind_ok]
+  dsimp only [lift, alloc.sync.Arc.clone]
+  rw [Std.bind_ok]
+  obtain ⟨an, han, han_b, han_t⟩ := arena_push_concrete_sd e.names disp hn_lt
+  rw [han, Std.bind_ok]
+  have hheld : Kernel.env.MapLedger.held e.names_ledger = .ok false := by
+    unfold Kernel.env.MapLedger.held Kernel.env.MapLedger.entry
+    rw [Kernel.env.MapLedger.entry_loop.eq_def]
+    have hlen0 : alloc.vec.Vec.len e.names_ledger.holders = 0#usize :=
+      UScalar.eq_of_val_eq (by change e.names_ledger.holders.val.length = 0; rw [hhold]; rfl)
+    rw [hlen0, ite_eq_right (show ¬ ((0#usize : Std.Usize) < 0#usize) by decide), Std.bind_ok]
+    rfl
+  rw [hheld, Std.bind_ok, ite_eq_right Bool.false_ne_true]
+  rw [alloc.sync.Arc.get_mut.eq_source]
+  unfold alloc.sync.Arc.get_mut.source
+  rw [Std.bind_ok]
+  dsimp only [uncurry]
+  obtain ⟨b1, map1, hins, hm1_fl, hm1_un, hm1_lt⟩ :=
+    storage_map_insert_if_absent_arcStr_ok w64 e.name_map disp n hnm_fl hnm_un hnm_lt
+  rw [hins, Std.bind_ok]
+  dsimp only [uncurry]
+  cases b1 with
+  | false =>
+    rw [ite_eq_right Bool.false_ne_true]
+    exact ⟨_, rfl, han_b, han_t, hak_b, hak_t, rfl, rfl, hhold, hm1_fl, hm1_un, hm1_lt, Nat.le_succ _⟩
+  | true =>
+    rw [ite_eq_left rfl]
+    have hflab : Kernel.env.fresh_label e.last_label =
+        .ok (Std.U64.wrapping_add e.last_label 1#u64, Std.U64.wrapping_add e.last_label 1#u64) := by
+      unfold Kernel.env.fresh_label
+      dsimp only [lift]
+      rw [u64_checked_add_one_sd hll, Std.bind_ok]
+      unfold core.option.Option.expect Result.ofOption
+      rw [Std.bind_ok]
+    rw [hflab, Std.bind_ok]
+    dsimp only [uncurry]
+    have hadd_le : (Std.U64.wrapping_add e.last_label 1#u64).val ≤ e.last_label.val + 1 := by
+      have hwrap : (Std.U64.wrapping_add e.last_label 1#u64).val = (e.last_label.val + (1#u64).val) % 2 ^ 64 := by
+        change BitVec.toNat (UScalar.bv e.last_label + UScalar.bv 1#u64) = _
+        rw [BitVec.toNat_add]
+        change (e.last_label.val + (1#u64).val) % 2 ^ UScalarTy.U64.numBits = _
+        rw [UScalarTy.U64_numBits_eq]
+      have h1 : (1#u64).val = 1 := rfl
+      rw [hwrap, h1, Nat.mod_eq_of_lt (by omega)]
+    exact ⟨_, rfl, han_b, han_t, hak_b, hak_t, rfl, rfl, hhold, hm1_fl, hm1_un, hm1_lt, hadd_le⟩
+
+private def CompactFreshEnv (e : Kernel.env.Environment) (cni : Kernel.env.CompactNameIntern)
+    (keys : List Kernel.env.NameKey) (n : Nat) : Prop :=
+  e.compact_name_intern = some cni ∧
+  cni.slots.val.length = 512 ∧
+  cni.len.val = n ∧
+  e.names.base.deref.len = 0#usize ∧
+  e.names.base.deref.values.val = [] ∧
+  e.names.tail.val.length = n ∧
+  e.name_keys.base.deref.len = 0#usize ∧
+  e.name_keys.base.deref.values.val = [] ∧
+  e.name_keys.tail.val = keys ∧
+  keys.length = n ∧
+  e.names_ledger.holders.val = [] ∧
+  e.name_map.deref.flat = none ∧
+  e.name_map.deref.undo = none ∧
+  e.name_map.deref.local.contents.entries.length ≤ n ∧
+  e.last_label.val ≤ n ∧
+  e.written = none
+
+private theorem compact_str_name_in_true_skip_slot (w64 : System.Platform.numBits = 64)
+    {e : Kernel.env.Environment} {cni : Kernel.env.CompactNameIntern}
+    {part : Str} {h : Std.U32} {slotIdx : Std.Usize} {sh np1 : Std.U32}
+    {res : Std.U32 × Kernel.env.Environment × String}
+    (hcni_len : cni.slots.val.length = 512)
+    (hslot_lt : slotIdx.val < 512)
+    (hslot_val : cni.slots.val[slotIdx.val]'(by omega) = (sh, np1))
+    (hnp1_ne0 : np1 ≠ 0#u32)
+    (hne_key : sh = h →
+      ∃ (hk_lt : np1.val - 1 < e.name_keys.tail.val.length),
+        match e.name_keys.tail.val[np1.val - 1]'hk_lt with
+        | .Str kpre kstr => kpre = 0#u32 → kstr.val ≠ part.val
+        | _ => True)
+    (hnext : Kernel.env.Environment.str_name_in_loop part (fun r => some (r.getD cni))
+      e.decls e.names e.name_map e.name_keys e.name_intern e.checking_cache
+      e.decls_ledger e.names_ledger e.last_label e.saved_decls_undo e.written
+      0#u32 "" true cni h 511#usize (Std.Usize.wrapping_add slotIdx 1#usize &&& 511#usize)
+      e.name_keys.tail.slice = .ok res) :
+    Kernel.env.Environment.str_name_in_loop part (fun r => some (r.getD cni))
+      e.decls e.names e.name_map e.name_keys e.name_intern e.checking_cache
+      e.decls_ledger e.names_ledger e.last_label e.saved_decls_undo e.written
+      0#u32 "" true cni h 511#usize slotIdx e.name_keys.tail.slice = .ok res := by
+  rw [Kernel.env.Environment.str_name_in_loop.eq_def]
+  have hidx : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice (Std.U32 × Std.U32))
+      cni.slots slotIdx = .ok (sh, np1) := by
+    rw [vec_index_usize_ok_sd cni.slots slotIdx (by omega)]; exact congrArg Result.ok hslot_val
+  rw [hidx, Std.bind_ok]
+  dsimp only [uncurry]
+  rw [ite_eq_right hnp1_ne0]
+  by_cases hsh : sh = h
+  · rw [ite_eq_left hsh]
+    obtain ⟨hk_lt, hk_ne⟩ := hne_key hsh
+    have hnp1_pos : (1#u32).val ≤ np1.val := by
+      have h1 : (1#u32).val = 1 := rfl
+      by_contra hlt; apply hnp1_ne0; exact UScalar.eq_of_val_eq (by change np1.val = 0; omega)
+    have hsub_val : (Std.U32.wrapping_sub np1 1#u32).val = np1.val - 1 :=
+      u32_wrapping_sub_val_sd np1 1#u32 hnp1_pos
+    have hcast_val : (UScalar.cast .Usize (Std.U32.wrapping_sub np1 1#u32)).val = np1.val - 1 := by
+      have hnb : UScalarTy.Usize.numBits = 64 := by simp [UScalarTy.numBits, w64]
+      have hlt32 : np1.val < 2 ^ 32 := by have := np1.hBounds; simpa [UScalarTy.U32_numBits_eq] using this
+      rw [UScalar.cast_val_eq, hsub_val, hnb]
+      exact Nat.mod_eq_of_lt (by omega)
+    have hlt_tail : UScalar.cast .Usize (Std.U32.wrapping_sub np1 1#u32) <
+        Slice.len e.name_keys.tail.slice := by
+      change (UScalar.cast .Usize (Std.U32.wrapping_sub np1 1#u32)).val < e.name_keys.tail.val.length
+      rw [hcast_val]; exact hk_lt
+    dsimp only [lift]
+    rw [Std.bind_ok, Std.bind_ok, ite_eq_left hlt_tail]
+    have hget : Slice.index_usize e.name_keys.tail.slice
+        (UScalar.cast .Usize (Std.U32.wrapping_sub np1 1#u32)) =
+        .ok (e.name_keys.tail.val[np1.val - 1]'hk_lt) := by
+      unfold Slice.index_usize
+      have hget' : e.name_keys.tail.slice[UScalar.cast .Usize (Std.U32.wrapping_sub np1 1#u32)]? =
+          some (e.name_keys.tail.val[np1.val - 1]'hk_lt) := by
+        change e.name_keys.tail.val[(UScalar.cast .Usize (Std.U32.wrapping_sub np1 1#u32)).val]? = _
+        rw [hcast_val, List.getElem?_eq_getElem hk_lt]
+      rw [hget']
+    rw [hget, Std.bind_ok]
+    cases hk_eq : e.name_keys.tail.val[np1.val - 1]'hk_lt with
+    | Root =>
+      rw [Std.bind_ok, Std.bind_ok, Std.bind_ok, Std.bind_ok, Std.bind_ok]
+      exact hnext
+    | Num _ _ =>
+      rw [Std.bind_ok, Std.bind_ok, Std.bind_ok, Std.bind_ok, Std.bind_ok]
+      exact hnext
+    | Str kpre kstr =>
+      rw [hk_eq] at hk_ne
+      dsimp only
+      by_cases hkpre : kpre = 0#u32
+      · subst hkpre
+        rw [ite_eq_left rfl]
+        dsimp only [lift, alloc.sync.Arc.as_ref]
+        rw [Std.bind_ok]
+        have hneq_str : Str.Insts.CoreCmpPartialEqStr.eq kstr part = .ok false := by
+          unfold Str.Insts.CoreCmpPartialEqStr.eq
+          have hne_eq : ¬ (kstr = part) := fun heq => hk_ne rfl (congrArg Slice.val heq)
+          simp [hne_eq]
+        rw [hneq_str, Std.bind_ok, ite_eq_right Bool.false_ne_true,
+          Std.bind_ok, Std.bind_ok, Std.bind_ok, Std.bind_ok, Std.bind_ok, Std.bind_ok]
+        exact hnext
+      · rw [ite_eq_right hkpre, Std.bind_ok, Std.bind_ok, Std.bind_ok, Std.bind_ok,
+          Std.bind_ok, Std.bind_ok]
+        exact hnext
+  · rw [ite_eq_right hsh, Std.bind_ok]
+    dsimp only [lift]
+    rw [Std.bind_ok, Std.bind_ok, Std.bind_ok]
+    exact hnext
+
+private theorem tryFromU32Usize_ok_sd {u : Std.Usize} {k : Nat}
+    (hu : u.val = k) (hk : k < 2 ^ 32) :
+    core.convert.num.ptr_try_from_impls.TryFromU32Usize.try_from u =
+      .ok (.Ok (u32OfSd k hk)) := by
+  unfold core.convert.num.ptr_try_from_impls.TryFromU32Usize.try_from core.num.tryFromUScalar
+  have hle : u.val ≤ UScalar.max .U32 := by
+    simp only [UScalar.max, UScalarTy.U32_numBits_eq]; omega
+  rw [ite_eq_left hle]
+  congr 2; apply UScalar.eq_of_val_eq
+  rw [UScalar.cast_val_eq, UScalarTy.U32_numBits_eq, hu]
+  exact Nat.mod_eq_of_lt hk
+
+private theorem tryFromUsizeU64_ok_sd (w64 : System.Platform.numBits = 64) {k : Nat}
+    (hk : k < 2 ^ 64) :
+    Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from (u64OfSd k hk) =
+      .ok (.Ok (usizeOfSd w64 k hk)) := by
+  unfold Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from core.num.tryFromUScalar
+  have hnb : UScalarTy.Usize.numBits = 64 := by simp [UScalarTy.numBits, w64]
+  have hle : (u64OfSd k hk).val ≤ UScalar.max .Usize := by
+    simp only [UScalar.max, hnb]; change k ≤ 2 ^ 64 - 1; omega
+  rw [ite_eq_left hle]
+  congr 2; apply UScalar.eq_of_val_eq
+  have hcv : (UScalar.cast UScalarTy.Usize (u64OfSd k hk)).val = k % 2 ^ 64 := by
+    rw [UScalar.cast_val_eq, hnb]; rfl
+  exact hcv.trans (Nat.mod_eq_of_lt hk)
+
+private theorem compact_str_name_in_true_write_empty (w64 : System.Platform.numBits = 64)
+    {e : Kernel.env.Environment} {cni : Kernel.env.CompactNameIntern}
+    {keys : List Kernel.env.NameKey} {n : Nat}
+    {part : Str} {b : Std.U8} {h : Std.U32} {slotIdx : Std.Usize}
+    (hf : CompactFreshEnv e cni keys n) (hn_le : n ≤ 2)
+    (hs : part.val = [b]) (h35 : b ≠ 35#u8) (h46 : b ≠ 46#u8) (h194 : b ≠ 194#u8)
+    (hslot_lt : slotIdx.val < 512)
+    (hslot_empty : cni.slots.val[slotIdx.val]'(by have := hf.2.1; omega) = (0#u32, 0#u32)) :
+    ∃ (e' : Kernel.env.Environment) (cni' : Kernel.env.CompactNameIntern),
+      Kernel.env.Environment.str_name_in_loop part (fun r => some (r.getD cni))
+        e.decls e.names e.name_map e.name_keys e.name_intern e.checking_cache
+        e.decls_ledger e.names_ledger e.last_label e.saved_decls_undo e.written
+        0#u32 "" true cni h 511#usize slotIdx e.name_keys.tail.slice =
+        .ok (u32OfSd n (by omega), e', "") ∧
+      CompactFreshEnv e' cni' (keys ++ [.Str 0#u32 part]) (n + 1) ∧
+      cni'.slots.val = cni.slots.val.set slotIdx.val (h, u32OfSd (n + 1) (by omega)) := by
+  obtain ⟨hcni_eq, hslots_len, hclen, hn_bl, hn_vals, hn_len,
+    hk_bl, hk_vals, hk_tail, hk_len, hhold, hnm_fl, hnm_un, hnm_le, hll_le, hwr⟩ := hf
+  rw [Kernel.env.Environment.str_name_in_loop.eq_def]
+  have hidx : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice (Std.U32 × Std.U32))
+      cni.slots slotIdx = .ok (0#u32, 0#u32) := by
+    rw [vec_index_usize_ok_sd cni.slots slotIdx (by omega)]; exact congrArg Result.ok hslot_empty
+  rw [hidx, Std.bind_ok]
+  dsimp only [uncurry]
+  rw [ite_eq_left rfl]
+  obtain ⟨lenU, hlenU, hlenU_val⟩ := arena_len_concrete_sd w64 e.names hn_bl (by omega)
+  rw [hlenU, Std.bind_ok]
+  let nU32 : Std.U32 := u32OfSd n (by omega)
+  rw [tryFromU32Usize_ok_sd (hlenU_val.trans hn_len) (by omega), Std.bind_ok]
+  unfold core.result.Result.expect
+  rw [Std.bind_ok]
+  have hn_lt_max : nU32 < core.num.U32.MAX := by
+    change n < (core.num.U32.MAX).val
+    have : (core.num.U32.MAX).val = 2 ^ 32 - 1 := by decide
+    omega
+  have hm_ok : massert (u32OfSd n (by omega) < core.num.U32.MAX) = .ok () := by
+    unfold massert; simp [nU32] at hn_lt_max; simp [hn_lt_max]
+  rw [hm_ok, Std.bind_ok]
+  dsimp only [lift]
+  rw [Std.bind_ok, Std.bind_ok, Std.bind_ok]
+  have h1u : (1#usize).val = 1 := rfl
+  have h3u : (3#usize).val = 3 := rfl
+  have h4u : (4#usize).val = 4 := rfl
+  have hno_grow : ¬ (Std.Usize.wrapping_mul (Std.Usize.wrapping_add cni.len 1#usize) 4#usize >=
+      Std.Usize.wrapping_mul (alloc.vec.Vec.len cni.slots) 3#usize) := by
+    have h1 : (Std.Usize.wrapping_add cni.len 1#usize).val = n + 1 := by
+      rw [usize_wrapping_add_val_sd w64 cni.len 1#usize (by omega), hclen, h1u]
+    have h2 : (Std.Usize.wrapping_mul (Std.Usize.wrapping_add cni.len 1#usize) 4#usize).val = (n + 1) * 4 := by
+      rw [usize_wrapping_mul_val_sd w64 _ 4#usize (by rw [h1, h4u]; omega), h1, h4u]
+    have h3 : (alloc.vec.Vec.len cni.slots).val = 512 := hslots_len
+    have h4 : (Std.Usize.wrapping_mul (alloc.vec.Vec.len cni.slots) 3#usize).val = 1536 := by
+      rw [usize_wrapping_mul_val_sd w64 _ 3#usize (by rw [h3, h3u]; omega), h3, h3u]
+    change ¬ ((Std.Usize.wrapping_mul (Std.Usize.wrapping_add cni.len 1#usize) 4#usize).val ≥
+      (Std.Usize.wrapping_mul (alloc.vec.Vec.len cni.slots) 3#usize).val)
+    rw [h2, h4]; omega
+  rw [ite_eq_right hno_grow]
+  rw [Std.bind_ok]
+  let np1U32 : Std.U32 := u32OfSd (n + 1) (by omega)
+  have hadd_n1 : Std.U32.wrapping_add nU32 1#u32 = np1U32 := by
+    apply UScalar.eq_of_val_eq
+    have h1u32 : (1#u32).val = 1 := rfl
+    rw [u32_wrapping_add_val_sd nU32 1#u32 (by change n + (1#u32).val < 2 ^ 32; omega), h1u32]; rfl
+  rw [hadd_n1]
+  obtain ⟨back, hmut, hback_val, _⟩ := vec_index_mut_ok_sd cni.slots slotIdx (by omega)
+  rw [hslot_empty] at hmut
+  rw [hmut, Std.bind_ok]
+  dsimp only [uncurry]
+  rw [Std.bind_ok, Std.bind_ok]
+  let cni' : Kernel.env.CompactNameIntern :=
+    { slots := back (h, np1U32), len := Std.Usize.wrapping_add cni.len 1#usize }
+  have hpart_arc : alloc.sync.ArcStr.Insts.CoreConvertFromShared0Str.from part = .ok part := rfl
+  rw [hpart_arc, Std.bind_ok, format_str_display_root_plain_sd w64 e.names hs h35 h46 h194, Std.bind_ok]
+  dsimp only [uncurry, Option.getD]
+  let eMid : Kernel.env.Environment := { e with compact_name_intern := some cni' }
+  obtain ⟨e', hrec, han_b, han_t, hak_b, hak_t, hcni', hwr', hhold', hm_fl', hm_un', hm_le', hll'⟩ :=
+    record_new_name_track_true_sd w64 (e := eMid) (n := nU32) (key := .Str 0#u32 part) (disp := part)
+      (by change e.names.tail.val.length < 16; omega)
+      (by change e.name_keys.tail.val.length < 16; rw [hk_tail, hk_len]; omega)
+      hhold hnm_fl hnm_un
+      (by change e.name_map.deref.local.contents.entries.length < 16; omega)
+      (by change e.last_label.val < 16; omega)
+  rw [hrec, Std.bind_ok]
+  dsimp only [uncurry]
+  rw [Std.bind_ok]
+  have hclen' : cni'.len.val = n + 1 := by
+    change (Std.Usize.wrapping_add cni.len 1#usize).val = n + 1
+    rw [usize_wrapping_add_val_sd w64 cni.len 1#usize (by omega), hclen, h1u]
+  refine ⟨e', cni', rfl, ?_, hback_val (h, np1U32)⟩
+  exact ⟨hcni', by rw [hback_val, List.length_set, hslots_len], hclen',
+    by rw [han_b]; exact hn_bl, by rw [han_b]; exact hn_vals,
+    by rw [han_t, List.length_append, hn_len]; rfl,
+    by rw [hak_b]; exact hk_bl, by rw [hak_b]; exact hk_vals,
+    by rw [hak_t, hk_tail], by rw [List.length_append, hk_len]; rfl,
+    hhold', hm_fl', hm_un', by dsimp only [eMid] at hm_le'; omega,
+    by dsimp only [eMid] at hll'; omega, hwr'.trans hwr⟩
+
+private theorem compact_str_name_insert_first_sd (w64 : System.Platform.numBits = 64)
+    {e1 : Kernel.env.Environment} {cni1 : Kernel.env.CompactNameIntern} {h1 : Std.U32}
+    (hf1 : CompactFreshEnv e1 cni1 [.Root] 1)
+    (hslots1 : cni1.slots.val = (List.replicate 512 (0#u32, 0#u32)).set 0 (0#u32, 1#u32))
+    (hhash1 : Kernel.env.CompactNameIntern.hash_str 0#u32 (toStr "f") = .ok h1) :
+    ∃ (e2 : Kernel.env.Environment) (cni2 : Kernel.env.CompactNameIntern) (idx1 : Nat),
+      Kernel.env.Environment.str_name e1 0#u32 (toStr "f") = .ok (1#u32, e2) ∧
+      CompactFreshEnv e2 cni2 [.Root, .Str 0#u32 (toStr "f")] 2 ∧
+      0 < idx1 ∧ idx1 < 512 ∧
+      cni2.slots.val = cni1.slots.val.set idx1 (h1, 2#u32) := by
+  have hf_val : (toStr "f").val = [102#u8] := by
+    rw [toStr_val "f" (by rw [u32_max_eq_sd]; decide)]; decide
+  unfold Kernel.env.Environment.str_name Kernel.env.Environment.str_name_in
+  unfold alloc.string.String.new
+  rw [Std.bind_ok, hf1.1]
+  unfold core.option.Option.as_mut
+  rw [Std.bind_ok]
+  dsimp only [uncurry]
+  rw [hhash1, Std.bind_ok]
+  have hlen_slots : alloc.vec.Vec.len cni1.slots = 512#usize :=
+    UScalar.eq_of_val_eq (by change cni1.slots.val.length = 512; exact hf1.2.1)
+  have hmask : Std.Usize.wrapping_sub 512#usize 1#usize = 511#usize :=
+    UScalar.eq_of_val_eq (usize_wrapping_sub_val_sd w64 512#usize 1#usize (by decide))
+  have htail_nk : Kernel.verified_arena.Arena.unfrozen_tail e1.name_keys =
+      .ok e1.name_keys.tail.slice := by
+    unfold Kernel.verified_arena.Arena.unfrozen_tail Kernel.storage.Base.is_empty
+    dsimp only [lift]
+    rw [Std.bind_ok, hf1.2.2.2.2.2.2.1]
+    simp only [decide_true, Std.bind_ok, ↓reduceIte, alloc.vec.Vec.as_slice]
+  dsimp only [lift]
+  rw [hlen_slots, hmask, Std.bind_ok, Std.bind_ok, Std.bind_ok, htail_nk, Std.bind_ok]
+  have hlen512 : cni1.slots.val.length = 512 := hf1.2.1
+  let slot0 : Std.Usize := UScalar.cast .Usize h1 &&& 511#usize
+  have hslot0_lt : slot0.val < 512 := by
+    rw [usize_and_511_val_sd]; exact Nat.mod_lt _ (by decide)
+  by_cases hs0 : slot0 = 0#usize
+  · have hstep0 : Std.Usize.wrapping_add slot0 1#usize &&& 511#usize = 1#usize := by
+      apply UScalar.eq_of_val_eq
+      rw [hs0, usize_and_511_val_sd, usize_wrapping_add_val_sd w64 0#usize 1#usize (by decide)]
+      decide
+    have hslot0_root : cni1.slots.val[slot0.val]'(by omega) = (0#u32, 1#u32) := by
+      have hs0v : slot0.val = 0 := by rw [hs0]; rfl
+      simp only [hslots1, hs0v]
+      exact List.getElem_set_self (by rw [List.length_set, List.length_replicate]; decide)
+    have h1v : (1#usize).val = 1 := rfl
+    have hslot1_empty : cni1.slots.val[(1#usize).val]'(by omega) = (0#u32, 0#u32) := by
+      simp only [hslots1, h1v]
+      rw [List.getElem_set_ne (by decide)]
+      exact List.getElem_replicate (by rw [List.length_replicate]; decide)
+    obtain ⟨e2, cni2, hloop1, hf2, hslots2⟩ :=
+      compact_str_name_in_true_write_empty w64 hf1 (by omega) hf_val (by decide) (by decide) (by decide)
+        (h := h1) (slotIdx := 1#usize) (by decide) hslot1_empty
+    have hloop0 := compact_str_name_in_true_skip_slot w64 hf1.2.1 hslot0_lt hslot0_root
+      (by decide) (fun _ => ⟨by rw [hf1.2.2.2.2.2.2.2.2.1]; decide, by simp [hf1.2.2.2.2.2.2.2.2.1]⟩)
+      (hstep0 ▸ hloop1)
+    rw [hloop0, Std.bind_ok]
+    exact ⟨e2, cni2, 1, rfl, hf2, by decide, by decide, hslots2⟩
+  · have hs0_pos : 0 < slot0.val := by
+      by_contra hle; apply hs0; exact UScalar.eq_of_val_eq (by change slot0.val = 0; omega)
+    have hslot0_empty : cni1.slots.val[slot0.val]'(by omega) = (0#u32, 0#u32) := by
+      simp only [hslots1]
+      rw [List.getElem_set_ne (by omega : 0 ≠ slot0.val)]
+      exact List.getElem_replicate (by rw [List.length_replicate]; omega)
+    obtain ⟨e2, cni2, hloop0, hf2, hslots2⟩ :=
+      compact_str_name_in_true_write_empty w64 hf1 (by omega) hf_val (by decide) (by decide) (by decide)
+        (h := h1) (slotIdx := slot0) hslot0_lt hslot0_empty
+    rw [hloop0, Std.bind_ok]
+    exact ⟨e2, cni2, slot0.val, rfl, hf2, hs0_pos, hslot0_lt, hslots2⟩
+
+private theorem compact_str_name_insert_second_sd (w64 : System.Platform.numBits = 64)
+    {e2 : Kernel.env.Environment} {cni2 : Kernel.env.CompactNameIntern}
+    {h1 h2 : Std.U32} {idx1 : Nat}
+    (hf2 : CompactFreshEnv e2 cni2 [.Root, .Str 0#u32 (toStr "f")] 2)
+    (hidx1_pos : 0 < idx1) (hidx1_lt : idx1 < 512)
+    (hslots2 : cni2.slots.val =
+      ((List.replicate 512 (0#u32, 0#u32)).set 0 (0#u32, 1#u32)).set idx1 (h1, 2#u32))
+    (hhash2 : Kernel.env.CompactNameIntern.hash_str 0#u32 (toStr "g") = .ok h2) :
+    ∃ (e3 : Kernel.env.Environment) (cni3 : Kernel.env.CompactNameIntern),
+      Kernel.env.Environment.str_name e2 0#u32 (toStr "g") = .ok (2#u32, e3) ∧
+      CompactFreshEnv e3 cni3 [.Root, .Str 0#u32 (toStr "f"), .Str 0#u32 (toStr "g")] 3 := by
+  have hg_val : (toStr "g").val = [103#u8] := by
+    rw [toStr_val "g" (by rw [u32_max_eq_sd]; decide)]; decide
+  have hf_val : (toStr "f").val = [102#u8] := by
+    rw [toStr_val "f" (by rw [u32_max_eq_sd]; decide)]; decide
+  have hfg_ne : (toStr "f").val ≠ (toStr "g").val := by rw [hf_val, hg_val]; decide
+  unfold Kernel.env.Environment.str_name Kernel.env.Environment.str_name_in
+  unfold alloc.string.String.new
+  rw [Std.bind_ok, hf2.1]
+  unfold core.option.Option.as_mut
+  rw [Std.bind_ok]
+  dsimp only [uncurry]
+  rw [hhash2, Std.bind_ok]
+  have hlen_slots : alloc.vec.Vec.len cni2.slots = 512#usize :=
+    UScalar.eq_of_val_eq (by change cni2.slots.val.length = 512; exact hf2.2.1)
+  have hmask : Std.Usize.wrapping_sub 512#usize 1#usize = 511#usize :=
+    UScalar.eq_of_val_eq (usize_wrapping_sub_val_sd w64 512#usize 1#usize (by decide))
+  have htail_nk : Kernel.verified_arena.Arena.unfrozen_tail e2.name_keys =
+      .ok e2.name_keys.tail.slice := by
+    unfold Kernel.verified_arena.Arena.unfrozen_tail Kernel.storage.Base.is_empty
+    dsimp only [lift]
+    rw [Std.bind_ok, hf2.2.2.2.2.2.2.1]
+    simp only [decide_true, Std.bind_ok, ↓reduceIte, alloc.vec.Vec.as_slice]
+  dsimp only [lift]
+  rw [hlen_slots, hmask, Std.bind_ok, Std.bind_ok, Std.bind_ok, htail_nk, Std.bind_ok]
+  have hlen512 : cni2.slots.val.length = 512 := hf2.2.1
+  have hslot_empty_of : ∀ (j : Std.Usize) (hj : j.val < 512), j.val ≠ 0 → j.val ≠ idx1 →
+      cni2.slots.val[j.val]'(by omega) = (0#u32, 0#u32) := by
+    intro j hj h0 h1'
+    simp only [hslots2]
+    rw [List.getElem_set_ne (by omega : idx1 ≠ j.val), List.getElem_set_ne (by omega : 0 ≠ j.val)]
+    exact List.getElem_replicate (by rw [List.length_replicate]; omega)
+  have h0v : (0#usize).val = 0 := rfl
+  have hslot_zero : cni2.slots.val[(0#usize).val]'(by omega) = (0#u32, 1#u32) := by
+    simp only [hslots2, h0v]
+    rw [List.getElem_set_ne (by omega : idx1 ≠ 0)]
+    exact List.getElem_set_self (by rw [List.length_set, List.length_replicate]; decide)
+  have hslot_idx1 : ∀ (j : Std.Usize) (hj : j.val = idx1),
+      cni2.slots.val[j.val]'(by omega) = (h1, 2#u32) := by
+    intro j hj
+    simp only [hslots2, hj]
+    exact List.getElem_set_self (by
+      rw [List.length_set, List.length_set, List.length_replicate]; exact hidx1_lt)
+  have hskip_zero : ∀ {res},
+      Kernel.env.Environment.str_name_in_loop (toStr "g") (fun r => some (r.getD cni2))
+        e2.decls e2.names e2.name_map e2.name_keys e2.name_intern e2.checking_cache
+        e2.decls_ledger e2.names_ledger e2.last_label e2.saved_decls_undo e2.written
+        0#u32 "" true cni2 h2 511#usize 1#usize e2.name_keys.tail.slice = .ok res →
+      Kernel.env.Environment.str_name_in_loop (toStr "g") (fun r => some (r.getD cni2))
+        e2.decls e2.names e2.name_map e2.name_keys e2.name_intern e2.checking_cache
+        e2.decls_ledger e2.names_ledger e2.last_label e2.saved_decls_undo e2.written
+        0#u32 "" true cni2 h2 511#usize 0#usize e2.name_keys.tail.slice = .ok res := by
+    intro res hnext
+    have hstep0 : Std.Usize.wrapping_add 0#usize 1#usize &&& 511#usize = 1#usize := by
+      apply UScalar.eq_of_val_eq
+      rw [usize_and_511_val_sd, usize_wrapping_add_val_sd w64 0#usize 1#usize (by decide)]
+      decide
+    exact compact_str_name_in_true_skip_slot w64 hf2.2.1 (by decide) hslot_zero (by decide)
+      (fun _ => ⟨by rw [hf2.2.2.2.2.2.2.2.2.1]; decide, by simp [hf2.2.2.2.2.2.2.2.2.1]⟩)
+      (hstep0.symm ▸ hnext)
+  have hskip_idx1 : ∀ (j : Std.Usize) {res}, j.val = idx1 →
+      Kernel.env.Environment.str_name_in_loop (toStr "g") (fun r => some (r.getD cni2))
+        e2.decls e2.names e2.name_map e2.name_keys e2.name_intern e2.checking_cache
+        e2.decls_ledger e2.names_ledger e2.last_label e2.saved_decls_undo e2.written
+        0#u32 "" true cni2 h2 511#usize (Std.Usize.wrapping_add j 1#usize &&& 511#usize)
+        e2.name_keys.tail.slice = .ok res →
+      Kernel.env.Environment.str_name_in_loop (toStr "g") (fun r => some (r.getD cni2))
+        e2.decls e2.names e2.name_map e2.name_keys e2.name_intern e2.checking_cache
+        e2.decls_ledger e2.names_ledger e2.last_label e2.saved_decls_undo e2.written
+        0#u32 "" true cni2 h2 511#usize j e2.name_keys.tail.slice = .ok res := by
+    intro j res hj hnext
+    exact compact_str_name_in_true_skip_slot w64 hf2.2.1 (by omega) (hslot_idx1 j hj) (by decide)
+      (fun _ => ⟨by rw [hf2.2.2.2.2.2.2.2.2.1]; decide, by
+        simp only [hf2.2.2.2.2.2.2.2.2.1]; exact fun _ => hfg_ne⟩)
+      hnext
+  let slot0 : Std.Usize := UScalar.cast .Usize h2 &&& 511#usize
+  have hslot0_lt : slot0.val < 512 := by
+    rw [usize_and_511_val_sd]; exact Nat.mod_lt _ (by decide)
+  change ∃ e3 cni3,
+    (do let (i, self1, _) ← Kernel.env.Environment.str_name_in_loop (toStr "g")
+          (fun r => some (r.getD cni2)) e2.decls e2.names e2.name_map e2.name_keys e2.name_intern
+          e2.checking_cache e2.decls_ledger e2.names_ledger e2.last_label e2.saved_decls_undo
+          e2.written 0#u32 "" true cni2 h2 511#usize slot0 e2.name_keys.tail.slice
+        Result.ok (i, self1)) = Result.ok (2#u32, e3) ∧
+    CompactFreshEnv e3 cni3 [.Root, .Str 0#u32 (toStr "f"), .Str 0#u32 (toStr "g")] 3
+  by_cases hs0_z : slot0.val = 0
+  · have hs0_eq0 : slot0 = 0#usize := UScalar.eq_of_val_eq hs0_z
+    rw [hs0_eq0]
+    by_cases h1_eq : idx1 = 1
+    · obtain ⟨e3, cni3, hloop2, hf3, _⟩ :=
+        compact_str_name_in_true_write_empty w64 hf2 (by omega) hg_val (by decide) (by decide) (by decide)
+          (slotIdx := 2#usize) (by decide) (hslot_empty_of 2#usize (by decide) (by decide) (by change 2 ≠ idx1; omega))
+      have hstep1 : Std.Usize.wrapping_add 1#usize 1#usize &&& 511#usize = 2#usize := by
+        apply UScalar.eq_of_val_eq
+        rw [usize_and_511_val_sd, usize_wrapping_add_val_sd w64 1#usize 1#usize (by decide)]
+        decide
+      have hloop0 := hskip_zero (hskip_idx1 1#usize h1_eq.symm (hstep1.symm ▸ hloop2))
+      rw [hloop0, Std.bind_ok]; exact ⟨e3, cni3, rfl, hf3⟩
+    · obtain ⟨e3, cni3, hloop1, hf3, _⟩ :=
+        compact_str_name_in_true_write_empty w64 hf2 (by omega) hg_val (by decide) (by decide) (by decide)
+          (slotIdx := 1#usize) (by decide) (hslot_empty_of 1#usize (by decide) (by decide) (by change 1 ≠ idx1; omega))
+      rw [hskip_zero hloop1, Std.bind_ok]; exact ⟨e3, cni3, rfl, hf3⟩
+  · by_cases hs0_i : slot0.val = idx1
+    · let slot1 : Std.Usize := Std.Usize.wrapping_add slot0 1#usize &&& 511#usize
+      have hslot1_val : slot1.val = (idx1 + 1) % 512 := by
+        have h1u : (1#usize).val = 1 := rfl
+        rw [usize_and_511_val_sd, usize_wrapping_add_val_sd w64 slot0 1#usize (by omega), hs0_i, h1u]
+      have hslot1_lt : slot1.val < 512 := by rw [hslot1_val]; exact Nat.mod_lt _ (by decide)
+      by_cases hs1_z : slot1.val = 0
+      · have hs1_eq0 : slot1 = 0#usize := UScalar.eq_of_val_eq hs1_z
+        have hidx1_511 : idx1 = 511 := by omega
+        obtain ⟨e3, cni3, hloop2, hf3, _⟩ :=
+          compact_str_name_in_true_write_empty w64 hf2 (by omega) hg_val (by decide) (by decide) (by decide)
+            (slotIdx := 1#usize) (by decide) (hslot_empty_of 1#usize (by decide) (by decide) (by change 1 ≠ idx1; omega))
+        have hloop0 := hskip_idx1 slot0 hs0_i (hs1_eq0.symm ▸ hskip_zero hloop2)
+        rw [hloop0, Std.bind_ok]; exact ⟨e3, cni3, rfl, hf3⟩
+      · have hs1_nei : slot1.val ≠ idx1 := by omega
+        obtain ⟨e3, cni3, hloop1, hf3, _⟩ :=
+          compact_str_name_in_true_write_empty w64 hf2 (by omega) hg_val (by decide) (by decide) (by decide)
+            (slotIdx := slot1) hslot1_lt (hslot_empty_of slot1 hslot1_lt hs1_z hs1_nei)
+        have hloop0 := hskip_idx1 slot0 hs0_i hloop1
+        rw [hloop0, Std.bind_ok]; exact ⟨e3, cni3, rfl, hf3⟩
+    · obtain ⟨e3, cni3, hloop0, hf3, _⟩ :=
+        compact_str_name_in_true_write_empty w64 hf2 (by omega) hg_val (by decide) (by decide) (by decide)
+          (slotIdx := slot0) hslot0_lt (hslot_empty_of slot0 hslot0_lt hs0_z hs0_i)
+      rw [hloop0, Std.bind_ok]; exact ⟨e3, cni3, rfl, hf3⟩
+
+private theorem indexMap_get_small_identity_sd (w64 : System.Platform.numBits = 64)
+    {im : Kernel.parse.IndexMap} {k : Nat}
+    (hk_lt : k < im.identity.val) (hk_u32 : k < 2 ^ 32) :
+    Kernel.parse.IndexMap.get im (.Small (u64OfSd k (by omega))) =
+      .ok (some (u32OfSd k hk_u32)) := by
+  unfold Kernel.parse.IndexMap.get
+  dsimp only
+  rw [tryFromUsizeU64_ok_sd w64 (by omega), Std.bind_ok]
+  dsimp only
+  have hlt_id : usizeOfSd w64 k (by omega) < im.identity := hk_lt
+  rw [ite_eq_left hlt_id]
+  dsimp only [lift]
+  rw [Std.bind_ok]
+  congr 2
+  apply UScalar.eq_of_val_eq
+  rw [UScalar.cast_val_eq, UScalarTy.U32_numBits_eq]
+  exact Nat.mod_eq_of_lt hk_u32
+
+private theorem indexMap_get_small_miss_sd (w64 : System.Platform.numBits = 64)
+    {im : Kernel.parse.IndexMap} {k : Nat}
+    (hk_ge : im.identity.val ≤ k) (hk_lt : k < 16)
+    (hdense : im.dense.val = []) (hsparse : im.sparse.contents.entries = []) :
+    Kernel.parse.IndexMap.get im (.Small (u64OfSd k (by omega))) = .ok none := by
+  unfold Kernel.parse.IndexMap.get
+  dsimp only
+  rw [tryFromUsizeU64_ok_sd w64 (by omega), Std.bind_ok]
+  dsimp only
+  have hnot_lt : ¬ (usizeOfSd w64 k (by omega) < im.identity) := by
+    change ¬ (k < im.identity.val); omega
+  rw [ite_eq_right hnot_lt]
+  dsimp only [lift]
+  rw [Std.bind_ok, slice_get_usize_eq, Std.bind_ok]
+  have hdd : im.dense.deref.val = [] := by simp [alloc.vec.Vec.deref, Slice.from_val, hdense]
+  rw [hdd]
+  simp only [List.getElem?_nil]
+  unfold std.collections.hash.map.HashMap.get
+  rw [hsparse]
+  unfold KernelModel.FiniteMap.search
+  rw [Std.bind_ok]
+  dsimp only [Option.map]
+  rw [Std.bind_ok]
+  rfl
+
+private theorem indexMap_insert_next_identity_sd (w64 : System.Platform.numBits = 64)
+    {im : Kernel.parse.IndexMap} {k : Nat}
+    (hid : im.identity.val = k) (hk_lt : k < 16)
+    (hdense : im.dense.val = []) (hsparse : im.sparse.contents.entries = [])
+    (hundo : im.undo = none) :
+    Kernel.parse.IndexMap.insert im (.Small (u64OfSd k (by omega)))
+        (u32OfSd k (by omega)) =
+      .ok { im with identity := usizeOfSd w64 (k + 1) (by omega) } := by
+  have hnb : UScalarTy.Usize.numBits = 64 := by simp [UScalarTy.numBits, w64]
+  unfold Kernel.parse.IndexMap.insert
+  dsimp only
+  rw [tryFromUsizeU64_ok_sd w64 (by omega), Std.bind_ok]
+  dsimp only
+  have hlen_eq : Kernel.parse.IndexMap.len im = .ok (usizeOfSd w64 k (by omega)) := by
+    unfold Kernel.parse.IndexMap.len
+    dsimp only; congr 1; apply UScalar.eq_of_val_eq
+    have hd0 : (alloc.vec.Vec.len im.dense).val = 0 := by change im.dense.val.length = 0; rw [hdense]; rfl
+    rw [usize_wrapping_add_val_sd w64 im.identity (alloc.vec.Vec.len im.dense) (by omega), hid, hd0, Nat.add_zero]
+    rfl
+  rw [hlen_eq, Std.bind_ok]
+  rw [ite_eq_right (show ¬ (usizeOfSd w64 k (by omega) < usizeOfSd w64 k (by omega)) by
+    change ¬ (k < k); omega)]
+  rw [ite_eq_left rfl]
+  have hrem : std.collections.hash.map.HashMap.remove Kernel.ingest.Index.Insts.CoreCmpEq
+      Kernel.ingest.Index.Insts.CoreHashHash
+      Kernel.rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+      (Kernel.core.borrow.Borrow.Blanket Kernel.ingest.Index)
+      Kernel.ingest.Index.Insts.CoreHashHash Kernel.ingest.Index.Insts.CoreCmpEq
+      im.sparse (.Small (u64OfSd k (by omega))) = .ok (none, im.sparse) := by
+    unfold std.collections.hash.map.HashMap.remove
+    rw [hsparse]
+    unfold KernelModel.FiniteMap.search
+    rw [Std.bind_ok]
+  rw [hrem, Std.bind_ok]
+  dsimp only [uncurry]
+  rw [hundo]
+  unfold Kernel.parse.IndexMap.push_fresh
+  have hempty : alloc.vec.Vec.is_empty alloc.alloc.Global im.dense = .ok true := by
+    unfold alloc.vec.Vec.is_empty; simp [hdense]
+  rw [hempty, Std.bind_ok, ite_eq_left rfl]
+  dsimp only [lift]
+  rw [Std.bind_ok]
+  have hcast : UScalar.cast .Usize (u32OfSd k (by omega)) = im.identity := by
+    apply UScalar.eq_of_val_eq
+    have hcv : (UScalar.cast UScalarTy.Usize (u32OfSd k (by omega))).val = k % 2 ^ 64 := by
+      rw [UScalar.cast_val_eq, hnb]; rfl
+    rw [hcv, hid]; exact Nat.mod_eq_of_lt (by omega)
+  rw [ite_eq_left hcast, Std.bind_ok, Std.bind_ok, Std.bind_ok]
+  apply congrArg Result.ok
+  cases im; congr 1
+  apply UScalar.eq_of_val_eq
+  have h1u : (1#usize).val = 1 := rfl
+  rw [usize_wrapping_add_val_sd w64 _ 1#usize (by omega), hid, h1u]; rfl
+
+private theorem parse_input_name_record_plain_sd (w64 : System.Platform.numBits = 64)
+    {self : Kernel.parse.Input} {e' : Kernel.env.Environment} {part : Str} {k : Nat}
+    (hk_pos : 0 < k) (hk_lt : k < 16)
+    (hid : self.names.identity.val = k)
+    (hdense : self.names.dense.val = [])
+    (hsparse : self.names.sparse.contents.entries = [])
+    (hundo : self.names.undo = none)
+    (hplen : part.val.length = 1)
+    (hstr : Kernel.env.Environment.str_name self.env 0#u32 part =
+      .ok (u32OfSd k (by omega), e')) :
+    let im' := { self.names with identity := usizeOfSd w64 (k + 1) (by omega) }
+    Kernel.parse.Input.name_record self (.Small (u64OfSd k (by omega)))
+        (.Small 0#u64) (.Str part) =
+      .ok (.Ok (), { self with env := e', names := im' }) ∧
+    Kernel.parse.Input.commit_term self (.Name (.Small (u64OfSd k (by omega)))
+        (.Small 0#u64) (.Str part)) =
+      .ok (.Ok none, { self with env := e', names := im' }) := by
+  have hnr : Kernel.parse.Input.name_record self (.Small (u64OfSd k (by omega)))
+      (.Small 0#u64) (.Str part) =
+      .ok (.Ok (), { self with env := e', names := { self.names with identity := usizeOfSd w64 (k + 1) (by omega) } }) := by
+    unfold Kernel.parse.Input.name_record Kernel.parse.IndexMap.contains_key
+    rw [indexMap_get_small_miss_sd w64 (by omega) hk_lt hdense hsparse, Std.bind_ok]
+    simp only [core.option.Option.is_some, Option.isSome_none, Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
+    unfold Kernel.parse.Input.name_index
+    have h0u64 : (0#u64 : Std.U64) = u64OfSd 0 (by decide) := UScalar.eq_of_val_eq rfl
+    rw [h0u64, indexMap_get_small_identity_sd w64 (k := 0) (by omega) (by decide), Std.bind_ok]
+    unfold core.option.Option.ok_or_else
+    dsimp only
+    rw [Std.bind_ok]
+    dsimp only
+    have h0u32 : u32OfSd 0 (by decide) = 0#u32 := UScalar.eq_of_val_eq rfl
+    rw [h0u32]
+    have hread : Kernel.parse.views.Input.read_name_part self part = .ok self := by
+      unfold Kernel.parse.views.Input.read_name_part
+      have hlp : core.str.Str.len part = .ok 1#usize := by
+        unfold core.str.Str.len; congr 1; exact UScalar.eq_of_val_eq hplen
+      have hlc : core.str.Str.len Kernel.parse.views.COPY = .ok 10#usize := by
+        unfold core.str.Str.len Kernel.parse.views.COPY
+        congr 1; apply UScalar.eq_of_val_eq
+        change (toStr "_leap_copy").val.length = 10
+        rw [toStr_val "_leap_copy" (by rw [u32_max_eq_sd]; decide)]; decide
+      rw [hlp, Std.bind_ok, hlc, Std.bind_ok, ite_eq_right (by decide)]
+    rw [hread, Std.bind_ok, hstr, Std.bind_ok]
+    dsimp only [uncurry]
+    rw [indexMap_insert_next_identity_sd w64 hid hk_lt hdense hsparse hundo, Std.bind_ok]
+  refine ⟨hnr, ?_⟩
+  unfold Kernel.parse.Input.commit_term
+  dsimp only
+  rw [hnr, Std.bind_ok]
+  dsimp only [uncurry]
+
+private theorem parse_input_new_extra_sd (w64 : System.Platform.numBits = 64)
+    {threads : core.num.nonzero.NonZero Std.Usize core.num.niche_types.NonZeroUsizeInner}
+    {s0 : Kernel.parse.Input} (hnew : Kernel.parse.Input.new threads = .ok s0) :
+    s0.names.identity = 1#usize ∧ s0.names.dense.val = [] ∧
+    s0.names.sparse.contents.entries = [] ∧ s0.names.undo = none ∧
+    s0.levels.identity = 1#usize ∧ s0.levels.dense.val = [] ∧
+    s0.levels.sparse.contents.entries = [] ∧ s0.levels.undo = none ∧
+    s0.exprs.identity = 0#usize ∧ s0.exprs.dense.val = [] ∧
+    s0.exprs.sparse.contents.entries = [] ∧ s0.exprs.undo = none ∧
+    s0.import_hints = true ∧
+    s0.views.local.flat = none ∧ s0.views.local.local.contents.entries = [] ∧
+    s0.env.names_ledger.holders.val = [] ∧
+    s0.env.name_map.deref.flat = none ∧ s0.env.name_map.deref.undo = none ∧
+    s0.env.name_map.deref.local.contents.entries.length ≤ 1 ∧
+    s0.env.names.tail.val.length = 1 ∧
+    s0.t.u.levels.base.deref.len = 0#usize ∧ s0.t.u.levels.base.deref.values.val = [] ∧
+    s0.t.u.levels.tail.val = [.Zero] ∧
+    s0.t.scope.packed.base.deref.len = 0#usize ∧ s0.t.scope.packed.base.deref.values.val = [] ∧
+    s0.t.scope.packed.tail.val = [] ∧
+    s0.t.scope.base_len = 0#usize ∧ s0.t.scope.hints.packed = none ∧
+    s0.t.scope.hints.heads.tail.contents.entries = [] ∧
+    s0.t.scope.hints.heads.base.deref.flat = none ∧
+    s0.t.scope.hints.heads.base.deref.undo = none ∧
+    s0.t.scope.hints.heads.base.deref.local.contents.entries = [] ∧
+    s0.t.scope.hints.heads.private = false ∧ s0.t.scope.hints.heads.leases = 0#usize ∧
+    (∃ m_ni, Kernel.storage.Map.Insts.CoreDefaultDefault.default Kernel.env.NameKey Std.U32 = .ok m_ni) := by
+  have him_def : ∀ {im}, Kernel.parse.IndexMap.Insts.CoreDefaultDefault.default = .ok im →
+      im.identity = 0#usize ∧ im.dense.val = [] ∧ im.sparse.contents.entries = [] ∧ im.undo = none := by
+    intro im h
+    unfold Kernel.parse.IndexMap.Insts.CoreDefaultDefault.default at h
+    obtain ⟨v, hv, h⟩ := bind_eq_ok h
+    obtain ⟨hm, hhm, h⟩ := bind_eq_ok h
+    obtain ⟨o, ho, h⟩ := bind_eq_ok h
+    have := Result.ok_injective h; subst this
+    unfold alloc.vec.Vec.Insts.CoreDefaultDefault.default at hv
+    have hv' := Result.ok_injective hv; subst hv'
+    unfold std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default at hhm
+    obtain ⟨_, _, hhm⟩ := bind_eq_ok hhm
+    have hhm' := Result.ok_injective hhm; subst hhm'
+    unfold core.option.Option.Insts.CoreDefaultDefault.default at ho
+    have ho' := Result.ok_injective ho; subst ho'
+    exact ⟨rfl, rfl, rfl, rfl⟩
+  have him_one : ∀ {im},
+      Kernel.parse.IndexMap.Insts.CoreIterTraitsCollectFromIteratorPairIndexU32.from_iter
+        (Kernel.Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter
+          (Kernel.ingest.Index × Std.U32) 1#usize)
+        (Array.make 1#usize [ (Kernel.ingest.Index.Small 0#u64, 0#u32) ]) = .ok im →
+      im.identity = 1#usize ∧ im.dense.val = [] ∧ im.sparse.contents.entries = [] ∧ im.undo = none := by
+    intro im h
+    unfold Kernel.parse.IndexMap.Insts.CoreIterTraitsCollectFromIteratorPairIndexU32.from_iter at h
+    obtain ⟨im0, him0, h⟩ := bind_eq_ok h
+    obtain ⟨hid0, hd0, hs0, hu0⟩ := him_def him0
+    obtain ⟨iter0, hiter0, h⟩ := bind_eq_ok h
+    have hiter0' : iter0 = ⟨[(Kernel.ingest.Index.Small 0#u64, 0#u32)]⟩ := by
+      unfold Kernel.Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter
+        Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter at hiter0
+      exact (Result.ok_injective hiter0).symm
+    subst hiter0'
+    rw [Kernel.parse.IndexMap.Insts.CoreIterTraitsCollectFromIteratorPairIndexU32.from_iter_loop.eq_def] at h
+    simp only [Kernel.Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter,
+      Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator,
+      core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.next,
+      StdModel.arrayIterator, StdModel.arrayNext, Std.bind_ok] at h
+    have h0u64 : (0#u64 : Std.U64) = u64OfSd 0 (by decide) := UScalar.eq_of_val_eq rfl
+    have h0u32 : (0#u32 : Std.U32) = u32OfSd 0 (by decide) := UScalar.eq_of_val_eq rfl
+    have hins0 := indexMap_insert_next_identity_sd w64 (im := im0) (k := 0)
+      (by rw [hid0]; rfl) (by decide) hd0 hs0 hu0
+    change (do
+      let result1 ← im0.insert (Kernel.ingest.Index.Small 0#u64) 0#u32
+      Kernel.parse.IndexMap.Insts.CoreIterTraitsCollectFromIteratorPairIndexU32.from_iter_loop
+        (Kernel.Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter
+          (Kernel.ingest.Index × Std.U32) 1#usize)
+        ⟨[]⟩ result1) = .ok im at h
+    rw [h0u64, h0u32, hins0, Std.bind_tc_ok] at h
+    rw [Kernel.parse.IndexMap.Insts.CoreIterTraitsCollectFromIteratorPairIndexU32.from_iter_loop.eq_def] at h
+    simp only [Kernel.Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter,
+      Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator,
+      core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.next,
+      StdModel.arrayIterator, StdModel.arrayNext, Std.bind_ok] at h
+    have := Result.ok_injective h; subst this
+    exact ⟨UScalar.eq_of_val_eq rfl, hd0, hs0, hu0⟩
+  unfold Kernel.parse.Input.new at hnew
+  obtain ⟨t, ht, hnew⟩ := bind_eq_ok hnew
+  obtain ⟨e, he, hnew⟩ := bind_eq_ok hnew
+  obtain ⟨imN, himN, hnew⟩ := bind_eq_ok hnew
+  obtain ⟨imL, himL, hnew⟩ := bind_eq_ok hnew
+  obtain ⟨imE, himE, hnew⟩ := bind_eq_ok hnew
+  obtain ⟨_, _, hnew⟩ := bind_eq_ok hnew
+  obtain ⟨_, _, hnew⟩ := bind_eq_ok hnew
+  obtain ⟨_, _, hnew⟩ := bind_eq_ok hnew
+  obtain ⟨_, _, hnew⟩ := bind_eq_ok hnew
+  obtain ⟨_, _, hnew⟩ := bind_eq_ok hnew
+  obtain ⟨_, _, hnew⟩ := bind_eq_ok hnew
+  obtain ⟨_, _, hnew⟩ := bind_eq_ok hnew
+  obtain ⟨_, _, hnew⟩ := bind_eq_ok hnew
+  obtain ⟨_, _, hnew⟩ := bind_eq_ok hnew
+  obtain ⟨_, _, hnew⟩ := bind_eq_ok hnew
+  obtain ⟨_, _, hnew⟩ := bind_eq_ok hnew
+  obtain ⟨mv, hmv, hnew⟩ := bind_eq_ok hnew
+  obtain ⟨_, _, hnew⟩ := bind_eq_ok hnew
+  have hs0_eq := Result.ok_injective hnew; subst hs0_eq
+  obtain ⟨hn_id, hn_d, hn_s, hn_u⟩ := him_one himN
+  obtain ⟨hl_id, hl_d, hl_s, hl_u⟩ := him_one himL
+  obtain ⟨he_id, he_d, he_s, he_u⟩ := him_def himE
+  have hmv_empty : mv.local.flat = none ∧ mv.local.local.contents.entries = [] := by
+    unfold Kernel.parse.views.ModuleViews.Insts.CoreDefaultDefault.default at hmv
+    obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+    obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+    obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+    obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+    obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+    obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+    obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+    obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+    obtain ⟨m7, hm7, hmv⟩ := bind_eq_ok hmv
+    obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+    obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+    have := Result.ok_injective hmv; subst this
+    unfold Kernel.storage.Map.Insts.CoreDefaultDefault.default at hm7
+    obtain ⟨hm, hhm, hm7⟩ := bind_eq_ok hm7
+    obtain ⟨_, _, hm7⟩ := bind_eq_ok hm7
+    have := Result.ok_injective hm7; subst this
+    unfold std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default at hhm
+    obtain ⟨_, _, hhm⟩ := bind_eq_ok hhm
+    have := Result.ok_injective hhm; subst this
+    exact ⟨rfl, rfl⟩
+  have he_extra : e.names_ledger.holders.val = [] ∧
+      e.name_map.deref.flat = none ∧ e.name_map.deref.undo = none ∧
+      e.name_map.deref.local.contents.entries.length ≤ 1 ∧
+      e.names.tail.val.length = 1 ∧
+      (∃ m_ni, Kernel.storage.Map.Insts.CoreDefaultDefault.default Kernel.env.NameKey Std.U32 = .ok m_ni) := by
+    unfold Kernel.env.Environment.new at he
+    obtain ⟨e0, he0, he⟩ := bind_eq_ok he
+    obtain ⟨a0, _, he⟩ := bind_eq_ok he
+    obtain ⟨a1, ha1, he⟩ := bind_eq_ok he
+    obtain ⟨_, _, he⟩ := bind_eq_ok he
+    obtain ⟨_, _, he⟩ := bind_eq_ok he
+    obtain ⟨⟨m1, back⟩, hmut, he⟩ := bind_eq_ok he
+    dsimp only [uncurry] at he
+    obtain ⟨a3, _, he⟩ := bind_eq_ok he
+    obtain ⟨m2, hm2, he⟩ := bind_eq_ok he
+    have he_eq := Result.ok_injective he; subst he_eq
+    unfold Kernel.env.Environment.Insts.CoreDefaultDefault.default at he0
+    obtain ⟨_, _, he0⟩ := bind_eq_ok he0
+    obtain ⟨an0, han0, he0⟩ := bind_eq_ok he0
+    obtain ⟨nm0, hnm0, he0⟩ := bind_eq_ok he0
+    obtain ⟨_, _, he0⟩ := bind_eq_ok he0
+    obtain ⟨m_ni0, hm_ni0, he0⟩ := bind_eq_ok he0
+    obtain ⟨_, _, he0⟩ := bind_eq_ok he0
+    obtain ⟨_, _, he0⟩ := bind_eq_ok he0
+    obtain ⟨_, _, he0⟩ := bind_eq_ok he0
+    obtain ⟨ml1, hml1, he0⟩ := bind_eq_ok he0
+    obtain ⟨_, _, he0⟩ := bind_eq_ok he0
+    have he0' := Result.ok_injective he0; subst he0'
+    have hml1' : ml1.holders.val = [] := by
+      unfold Kernel.env.MapLedger.Insts.CoreDefaultDefault.default at hml1
+      obtain ⟨v, hv, hml1⟩ := bind_eq_ok hml1
+      have := Result.ok_injective hml1; subst this
+      unfold alloc.vec.Vec.Insts.CoreDefaultDefault.default at hv
+      have := Result.ok_injective hv; subst this; rfl
+    have han0' : an0.tail.val = [] := by
+      unfold Kernel.verified_arena.Arena.Insts.CoreDefaultDefault.default at han0
+      obtain ⟨_, _, han0⟩ := bind_eq_ok han0
+      obtain ⟨_, _, han0⟩ := bind_eq_ok han0
+      have := Result.ok_injective han0; subst this; rfl
+    have ha1' : a1.tail.val.length = 1 := by
+      unfold Kernel.verified_arena.Arena.push at ha1
+      obtain ⟨v1, hv1, ha1⟩ := bind_eq_ok ha1
+      have := Result.ok_injective ha1; subst this
+      rw [vec_push_ok_spec hv1, han0']; rfl
+    have hnm0' : nm0.deref.flat = none ∧ nm0.deref.undo = none ∧ nm0.deref.local.contents.entries = [] := by
+      unfold alloc.sync.Arc.default Kernel.storage.Map.Insts.CoreDefaultDefault
+        Kernel.storage.Map.Insts.CoreDefaultDefault.default at hnm0
+      obtain ⟨hm, hhm, hnm0⟩ := bind_eq_ok hnm0
+      obtain ⟨_, _, hnm0⟩ := bind_eq_ok hnm0
+      have := Result.ok_injective hnm0; subst this
+      unfold std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default at hhm
+      obtain ⟨_, _, hhm⟩ := bind_eq_ok hhm
+      have := Result.ok_injective hhm; subst this
+      exact ⟨rfl, rfl, rfl⟩
+    unfold Kernel.env.Environment.name_map_mut at hmut
+    obtain ⟨⟨_, _⟩, _, hmut⟩ := bind_eq_ok hmut
+    dsimp only [uncurry] at hmut
+    unfold alloc.sync.Arc.make_mut at hmut
+    rw [Std.bind_ok] at hmut
+    dsimp only [uncurry] at hmut
+    have hmut_eq := Prod.mk.inj (Result.ok_injective hmut)
+    rcases hmut_eq with ⟨hm1_eq, hback_eq⟩
+    subst hm1_eq; subst hback_eq
+    unfold Kernel.storage.Map.insert at hm2
+    rw [show nm0.flat = none from hnm0'.1, show nm0.undo = none from hnm0'.2.1] at hm2
+    simp only [core.option.Option.is_none, Option.isNone_none, ↓reduceIte] at hm2
+    obtain ⟨s_ins, hs_ins, hm2⟩ := bind_eq_ok hm2
+    obtain ⟨⟨_, hm_ins⟩, hhm_ins, hs_ins⟩ := bind_eq_ok hs_ins
+    have hs_eq := Result.ok_injective hs_ins; subst hs_eq
+    have hm2_eq := Result.ok_injective hm2; subst hm2_eq
+    have hlen_ins : hm_ins.contents.entries.length ≤ 1 := by
+      unfold std.collections.hash.map.HashMap.insert at hhm_ins
+      obtain ⟨found, _, hhm_ins⟩ := bind_eq_ok hhm_ins
+      obtain ⟨m', hm', hhm_ins⟩ := bind_eq_ok hhm_ins
+      have := (Prod.mk.inj (Result.ok_injective hhm_ins)).2; subst this
+      unfold KernelModel.withContents at hm'
+      cases found with
+      | none =>
+        dsimp only at hm'
+        split at hm'
+        · have := Result.ok_injective hm'; subst this
+          have hle := KernelModel.FiniteMap.put_length_le nm0.deref.local.contents a3 0#u32
+          rw [hnm0'.2.2] at hle; exact hle
+        · simp at hm'
+      | some p =>
+        dsimp only at hm'
+        split at hm'
+        · have := Result.ok_injective hm'; subst this
+          have hle := KernelModel.FiniteMap.put_length_le nm0.deref.local.contents p.1 0#u32
+          rw [hnm0'.2.2] at hle; exact hle
+        · simp at hm'
+    exact ⟨hml1', rfl, rfl, hlen_ins, ha1', ⟨m_ni0, hm_ni0⟩⟩
+  have ht_extra : t.u.levels.base.deref.len = 0#usize ∧ t.u.levels.base.deref.values.val = [] ∧
+      t.u.levels.tail.val = [.Zero] ∧
+      t.scope.packed.base.deref.len = 0#usize ∧ t.scope.packed.base.deref.values.val = [] ∧
+      t.scope.packed.tail.val = [] ∧
+      t.scope.base_len = 0#usize ∧ t.scope.hints.packed = none ∧
+      t.scope.hints.heads.tail.contents.entries = [] ∧
+      t.scope.hints.heads.base.deref.flat = none ∧
+      t.scope.hints.heads.base.deref.undo = none ∧
+      t.scope.hints.heads.base.deref.local.contents.entries = [] ∧
+      t.scope.hints.heads.private = false ∧ t.scope.hints.heads.leases = 0#usize := by
+    unfold Kernel.term.Terms.new Kernel.term.Terms.Insts.CoreDefaultDefault.default at ht
+    obtain ⟨sc, hsc, ht⟩ := bind_eq_ok ht
+    obtain ⟨u, hu, ht⟩ := bind_eq_ok ht
+    obtain ⟨_, _, ht⟩ := bind_eq_ok ht
+    obtain ⟨_, _, ht⟩ := bind_eq_ok ht
+    obtain ⟨_, _, ht⟩ := bind_eq_ok ht
+    have ht_eq := Result.ok_injective ht; subst ht_eq
+    have harena_def : ∀ {T : Type _} {a : Kernel.verified_arena.Arena T},
+        Kernel.verified_arena.Arena.Insts.CoreDefaultDefault.default T = .ok a →
+        a.base.deref.len = 0#usize ∧ a.base.deref.values.val = [] ∧ a.tail.val = [] := by
+      intro T a ha
+      unfold Kernel.verified_arena.Arena.Insts.CoreDefaultDefault.default at ha
+      obtain ⟨b, hb, ha⟩ := bind_eq_ok ha
+      obtain ⟨a0, ha0, ha⟩ := bind_eq_ok ha
+      have := Result.ok_injective ha; subst this
+      have := Result.ok_injective ha0; subst this
+      unfold Kernel.storage.Base.new at hb
+      have := Result.ok_injective hb; subst this
+      exact ⟨rfl, rfl, rfl⟩
+    have hintern_def : ∀ {K V : Type _} {it : Kernel.verified_interner.Interner K V},
+        Kernel.verified_interner.Interner.Insts.CoreDefaultDefault.default K V = .ok it →
+        it.tail.contents.entries = [] ∧ it.base.deref.flat = none ∧ it.base.deref.undo = none ∧
+        it.base.deref.local.contents.entries = [] ∧ it.private = false ∧ it.leases = 0#usize := by
+      intro K V it hit
+      unfold Kernel.verified_interner.Interner.Insts.CoreDefaultDefault.default at hit
+      obtain ⟨b, hb, hit⟩ := bind_eq_ok hit
+      obtain ⟨a0, ha0, hit⟩ := bind_eq_ok hit
+      obtain ⟨tl, htl, hit⟩ := bind_eq_ok hit
+      have := Result.ok_injective hit; subst this
+      have := Result.ok_injective ha0; subst this
+      unfold std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default at htl
+      obtain ⟨_, _, htl⟩ := bind_eq_ok htl
+      have := Result.ok_injective htl; subst this
+      unfold Kernel.storage.Map.Insts.CoreDefaultDefault.default at hb
+      obtain ⟨hm, hhm, hb⟩ := bind_eq_ok hb
+      obtain ⟨_, _, hb⟩ := bind_eq_ok hb
+      have := Result.ok_injective hb; subst this
+      unfold std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default at hhm
+      obtain ⟨_, _, hhm⟩ := bind_eq_ok hhm
+      have := Result.ok_injective hhm; subst this
+      exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+    have hu_extra : u.levels.base.deref.len = 0#usize ∧ u.levels.base.deref.values.val = [] ∧
+        u.levels.tail.val = [.Zero] := by
+      unfold Kernel.term.Universes.Insts.CoreDefaultDefault.default at hu
+      obtain ⟨al0, hal0, hu⟩ := bind_eq_ok hu
+      obtain ⟨it0, hit0, hu⟩ := bind_eq_ok hu
+      obtain ⟨⟨_, u1⟩, hlev, hu⟩ := bind_eq_ok hu
+      dsimp only [uncurry] at hu
+      have := Result.ok_injective hu; subst this
+      obtain ⟨hal_bl, hal_vals, hal_t⟩ := harena_def hal0
+      obtain ⟨hit_tl, hit_fl, _, hit_le, _, _⟩ := hintern_def hit0
+      unfold Kernel.term.Universes.level at hlev
+      obtain ⟨⟨o0, al1, it1⟩, hint, hlev⟩ := bind_eq_ok hlev
+      dsimp only [uncurry] at hlev
+      obtain ⟨_, _, hlev⟩ := bind_eq_ok hlev
+      have hu1 := (Prod.mk.inj (Result.ok_injective hlev)).2; subst hu1
+      unfold Kernel.verified_level_store.intern at hint
+      obtain ⟨len0, hlen0, hint⟩ := bind_eq_ok hint
+      have hlen0_val : len0.val = 0 := by
+        obtain ⟨n0, hn0, hn0_v⟩ := arena_len_concrete_sd w64 al0 hal_bl (by rw [hal_t]; decide)
+        rw [hn0] at hlen0; have := Result.ok_injective hlen0; subst this; rw [hn0_v, hal_t]; rfl
+      have hlen0_eq : len0 = 0#usize := UScalar.eq_of_val_eq hlen0_val
+      subst hlen0_eq
+      unfold Kernel.verified_level_store.fits at hint
+      dsimp only at hint
+      rw [Std.bind_ok] at hint
+      dsimp only at hint
+      rw [Std.bind_ok, ite_eq_left rfl] at hint
+      have hget0 : Kernel.verified_interner.Interner.get
+          Kernel.level_ast.Univ.Insts.CoreHashHash Kernel.level_ast.Univ.Insts.CoreCmpEq
+          Kernel.level_ast.Univ.Insts.Leap_kernelStorageStableHash
+          Kernel.level_ast.Univ.Insts.CoreCloneClone
+          Kernel.PairUnivU32.Insts.Leap_kernelStoragePageRecord it0 .Zero = .ok none := by
+        unfold Kernel.verified_interner.Interner.get std.collections.hash.map.HashMap.get
+        rw [hit_tl]
+        unfold KernelModel.FiniteMap.search
+        rw [Std.bind_ok]
+        dsimp only [Option.map]; rw [Std.bind_ok]
+        dsimp only [lift]; rw [Std.bind_ok]
+        unfold Kernel.storage.Map.get std.collections.hash.map.HashMap.get
+        rw [hit_le]
+        unfold KernelModel.FiniteMap.search
+        rw [Std.bind_ok, hit_fl]
+        simp only [core.option.Option.is_none, Option.isNone_none, ↓reduceIte, Option.map]
+        rw [Std.bind_ok]
+      rw [hget0, Std.bind_ok, Std.bind_ok] at hint
+      have h0_ne_max : ¬ ((0#usize : Std.Usize) = core.num.Usize.MAX) := by
+        intro heq; have h := congrArg UScalar.val heq
+        have hm : (core.num.Usize.MAX).val = 2 ^ 64 - 1 := usize_max_eq_sd w64
+        change 0 = (core.num.Usize.MAX).val at h; omega
+      have h0_le_u32 : ¬ ((0#usize : Std.Usize) > UScalar.cast .Usize core.num.U32.MAX) := by
+        change ¬ (0 > (UScalar.cast .Usize core.num.U32.MAX).val); omega
+      rw [ite_eq_right h0_ne_max] at hint
+      dsimp only [lift] at hint
+      rw [Std.bind_ok, ite_eq_right h0_le_u32, Std.bind_ok] at hint
+      obtain ⟨al1', hal1, hint⟩ := bind_eq_ok hint
+      obtain ⟨_, _, hint⟩ := bind_eq_ok hint
+      have hal1_eq := (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hint)).2).1; subst hal1_eq
+      obtain ⟨al1'', hal1'', hal1_b, hal1_t⟩ :=
+        arena_push_concrete_sd al0 .Zero (by rw [hal_t]; decide)
+      rw [hal1''] at hal1; have := Result.ok_injective hal1; subst this
+      exact ⟨by rw [hal1_b]; exact hal_bl, by rw [hal1_b]; exact hal_vals, by rw [hal1_t, hal_t]; rfl⟩
+    have hsc_extra : sc.packed.base.deref.len = 0#usize ∧ sc.packed.base.deref.values.val = [] ∧
+        sc.packed.tail.val = [] ∧ sc.base_len = 0#usize ∧ sc.hints.packed = none ∧
+        sc.hints.heads.tail.contents.entries = [] ∧ sc.hints.heads.base.deref.flat = none ∧
+        sc.hints.heads.base.deref.undo = none ∧ sc.hints.heads.base.deref.local.contents.entries = [] ∧
+        sc.hints.heads.private = false ∧ sc.hints.heads.leases = 0#usize := by
+      unfold Kernel.scope_backend.Storage.Insts.CoreDefaultDefault.default at hsc
+      obtain ⟨ap, hap, hsc⟩ := bind_eq_ok hsc
+      obtain ⟨_, _, hsc⟩ := bind_eq_ok hsc; obtain ⟨_, _, hsc⟩ := bind_eq_ok hsc
+      obtain ⟨_, _, hsc⟩ := bind_eq_ok hsc; obtain ⟨_, _, hsc⟩ := bind_eq_ok hsc
+      obtain ⟨_, _, hsc⟩ := bind_eq_ok hsc; obtain ⟨_, _, hsc⟩ := bind_eq_ok hsc
+      obtain ⟨th, hth, hsc⟩ := bind_eq_ok hsc
+      obtain ⟨_, _, hsc⟩ := bind_eq_ok hsc; obtain ⟨_, _, hsc⟩ := bind_eq_ok hsc
+      obtain ⟨_, _, hsc⟩ := bind_eq_ok hsc; obtain ⟨_, _, hsc⟩ := bind_eq_ok hsc
+      have := Result.ok_injective hsc; subst this
+      obtain ⟨hap_bl, hap_vals, hap_t⟩ := harena_def hap
+      unfold Kernel.scope_backend.TermHints.Insts.CoreDefaultDefault.default at hth
+      obtain ⟨ih, hih, hth⟩ := bind_eq_ok hth
+      obtain ⟨_, _, hth⟩ := bind_eq_ok hth
+      have := Result.ok_injective hth; subst this
+      obtain ⟨h1, h2, h3, h4, h5, h6⟩ := hintern_def hih
+      exact ⟨hap_bl, hap_vals, hap_t, rfl, rfl, h1, h2, h3, h4, h5, h6⟩
+    exact ⟨hu_extra.1, hu_extra.2.1, hu_extra.2.2, hsc_extra.1, hsc_extra.2.1, hsc_extra.2.2.1,
+      hsc_extra.2.2.2.1, hsc_extra.2.2.2.2.1, hsc_extra.2.2.2.2.2.1, hsc_extra.2.2.2.2.2.2.1,
+      hsc_extra.2.2.2.2.2.2.2.1, hsc_extra.2.2.2.2.2.2.2.2.1, hsc_extra.2.2.2.2.2.2.2.2.2.1,
+      hsc_extra.2.2.2.2.2.2.2.2.2.2⟩
+  exact ⟨hn_id, hn_d, hn_s, hn_u, hl_id, hl_d, hl_s, hl_u, he_id, he_d, he_s, he_u, rfl,
+    hmv_empty.1, hmv_empty.2, he_extra.1, he_extra.2.1, he_extra.2.2.1, he_extra.2.2.2.1,
+    he_extra.2.2.2.2.1, ht_extra.1, ht_extra.2.1, ht_extra.2.2.1, ht_extra.2.2.2.1,
+    ht_extra.2.2.2.2.1, ht_extra.2.2.2.2.2.1, ht_extra.2.2.2.2.2.2.1, ht_extra.2.2.2.2.2.2.2.1,
+    ht_extra.2.2.2.2.2.2.2.2.1, ht_extra.2.2.2.2.2.2.2.2.2.1, ht_extra.2.2.2.2.2.2.2.2.2.2.1,
+    ht_extra.2.2.2.2.2.2.2.2.2.2.2.1, ht_extra.2.2.2.2.2.2.2.2.2.2.2.2.1,
+    ht_extra.2.2.2.2.2.2.2.2.2.2.2.2.2, he_extra.2.2.2.2.2⟩
+
+private theorem parse_input_expr_record_sort0_sd (w64 : System.Platform.numBits = 64)
+    {self : Kernel.parse.Input}
+    (hexp_id : self.exprs.identity = 0#usize) (hexp_d : self.exprs.dense.val = [])
+    (hexp_s : self.exprs.sparse.contents.entries = []) (hexp_u : self.exprs.undo = none)
+    (hlev_id : self.levels.identity = 1#usize) (hhints : self.import_hints = true)
+    (hul_bl : self.t.u.levels.base.deref.len = 0#usize)
+    (hul_vals : self.t.u.levels.base.deref.values.val = [])
+    (hul_t : self.t.u.levels.tail.val = [.Zero])
+    (hpk_bl : self.t.scope.packed.base.deref.len = 0#usize)
+    (hpk_t : self.t.scope.packed.tail.val = [])
+    (hbl0 : self.t.scope.base_len = 0#usize) (hhpk : self.t.scope.hints.packed = none)
+    (hhtl : self.t.scope.hints.heads.tail.contents.entries = [])
+    (hhfl : self.t.scope.hints.heads.base.deref.flat = none)
+    (hhun : self.t.scope.hints.heads.base.deref.undo = none)
+    (hhle : self.t.scope.hints.heads.base.deref.local.contents.entries = [])
+    (hhpr : self.t.scope.hints.heads.private = false)
+    (hhls : self.t.scope.hints.heads.leases = 0#usize) :
+    ∃ (t4 : Kernel.term.Terms),
+      let imE4 := { self.exprs with identity := 1#usize }
+      Kernel.parse.Input.expr_record self (.Small 0#u64) (.Sort (.Small 0#u64)) =
+        .ok (.Ok (), { self with t := t4, exprs := imE4 }) ∧
+      Kernel.parse.Input.commit_term self (.Expr (.Small 0#u64) (.Sort (.Small 0#u64))) =
+        .ok (.Ok none, { self with t := t4, exprs := imE4 }) := by
+  have himp : ∃ t4, Kernel.term.Terms.import_node_with_hints self.t (.Sort 0#u32) true =
+      .ok (0#u32, t4) := by
+    unfold Kernel.term.Terms.import_node_with_hints Kernel.scope_backend.Storage.import
+    obtain ⟨nL, hnL, hnL_val⟩ :=
+      arena_len_concrete_sd w64 self.t.u.levels hul_bl (by rw [hul_t]; decide)
+    have hnL_eq : nL = 1#usize := UScalar.eq_of_val_eq (by rw [hnL_val, hul_t]; rfl)
+    rw [hnL, hnL_eq, Std.bind_ok]
+    have hlb : Kernel.verified_leaf_scope.levels_before (.Sort 0#u32) 1#usize = .ok true := by
+      unfold Kernel.verified_leaf_scope.levels_before
+      dsimp only [lift]; rw [Std.bind_ok]
+      have h0 : UScalar.cast .Usize 0#u32 = 0#usize := by
+        apply UScalar.eq_of_val_eq
+        have hnb : UScalarTy.Usize.numBits = 64 := by simp [UScalarTy.numBits, w64]
+        simp [UScalar.cast_val_eq, hnb]
+      rw [h0]
+      exact congrArg Result.ok (by decide)
+    rw [hlb, Std.bind_ok, ite_eq_left rfl]
+    have hpar : Kernel.verified_leaf_scope.parameters (.Sort 0#u32) self.t.u.levels = .ok false := by
+      unfold Kernel.verified_leaf_scope.parameters
+      dsimp only [lift]; rw [Std.bind_ok]
+      rw [Kernel.verified_level_scope.allowed.eq_def]
+      dsimp only [lift]; rw [Std.bind_ok]
+      have h0 : UScalar.cast .Usize 0#u32 = 0#usize := by
+        apply UScalar.eq_of_val_eq
+        have hnb : UScalarTy.Usize.numBits = 64 := by simp [UScalarTy.numBits, w64]
+        simp [UScalar.cast_val_eq, hnb]
+      rw [h0, arena_try_get_tail_sd w64 self.t.u.levels 0#usize hul_bl hul_vals (by rw [hul_t]; decide)]
+      have h0v : (0#usize).val = 0 := rfl
+      simp only [hul_t, h0v, List.getElem_cons_zero, Std.bind_ok]
+      rfl
+    rw [hpar, Std.bind_ok, ite_eq_left rfl]
+    unfold Kernel.scope_backend.Storage.node
+    dsimp only
+    obtain ⟨nP, hnP, hnP_val⟩ :=
+      arena_len_concrete_sd w64 self.t.scope.packed hpk_bl (by rw [hpk_t]; decide)
+    have hnP_eq : nP = 0#usize := UScalar.eq_of_val_eq (by rw [hnP_val, hpk_t]; rfl)
+    rw [hnP, hnP_eq, Std.bind_ok]
+    have hcb : Kernel.verified_node_eq.children_before (.Sort 0#u32) 0#usize = .ok true := by
+      unfold Kernel.verified_node_eq.children_before; rw [Std.bind_ok]
+    rw [hcb, Std.bind_ok, ite_eq_left rfl, ite_eq_left rfl]
+    have hfp : ∃ hash, Kernel.verified_node_eq.fingerprint (.Sort 0#u32) = .ok hash := by
+      unfold Kernel.verified_node_eq.fingerprint Kernel.verified_node_eq.mix_hint
+      dsimp only [lift]; rw [Std.bind_ok, Std.bind_ok]; exact ⟨_, rfl⟩
+    obtain ⟨hash, hfp⟩ := hfp
+    rw [hfp, Std.bind_ok, ite_eq_left rfl, hbl0, ite_eq_left rfl, Std.bind_ok]
+    have hfh : Kernel.scope_backend.Storage.find_hinted self.t.scope hash true (.Sort 0#u32) false =
+        .ok none := by
+      unfold Kernel.scope_backend.Storage.find_hinted
+      dsimp only [lift]; rw [Std.bind_ok, ite_eq_left rfl]
+      have hget : Kernel.verified_interner.Interner.get Kernel.U32.Insts.CoreHashHash core.cmp.EqU32
+          Kernel.U32.Insts.Leap_kernelStorageStableHash core.clone.CloneU32
+          Kernel.PairU32U32.Insts.Leap_kernelStoragePageRecord
+          self.t.scope.hints.heads (UScalar.cast .U32 hash) = .ok none := by
+        unfold Kernel.verified_interner.Interner.get std.collections.hash.map.HashMap.get
+        rw [hhtl]; unfold KernelModel.FiniteMap.search; rw [Std.bind_ok]
+        dsimp only [Option.map]; rw [Std.bind_ok]
+        dsimp only [lift]; rw [Std.bind_ok]
+        unfold Kernel.storage.Map.get std.collections.hash.map.HashMap.get
+        rw [hhle]; unfold KernelModel.FiniteMap.search; rw [Std.bind_ok, hhfl]
+        simp only [core.option.Option.is_none, Option.isNone_none, ↓reduceIte, Option.map]
+        rw [Std.bind_ok]
+      rw [hget, Std.bind_ok]
+      rw [Kernel.scope_backend.Storage.find_hinted_loop0.eq_def]
+      rw [ite_eq_left rfl, hhpk]
+      unfold core.option.Option.as_ref; rw [Std.bind_ok]
+    rw [hfh, Std.bind_ok, Std.bind_ok]
+    have hpush_inline : ∃ sc1,
+        Kernel.scope_backend.Storage.try_push_inline self.t.scope (.Sort 0#u32) false =
+          .ok (some (some 0#u32), sc1) ∧
+        sc1.hints = self.t.scope.hints := by
+      unfold Kernel.scope_backend.Storage.try_push_inline
+      have hnext0 : Kernel.scope_backend.next_index 0#usize = .ok (some 0#u32) := by
+        unfold Kernel.scope_backend.next_index
+        rw [tryFromU32Usize_ok_sd (k := 0) rfl (by decide), Std.bind_ok]
+        unfold core.result.Result.ok core.option.Option.filter
+          Kernel.scope_backend.next_index.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool
+          Kernel.scope_backend.next_index.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool.call_once
+        rw [Std.bind_ok]
+        have h0_ne : (u32OfSd 0 (by decide) != core.num.U32.MAX) = true := by decide
+        have hstep : (do
+            let keep ← Result.ok (u32OfSd 0 (by decide) != core.num.U32.MAX)
+            Result.ok (if keep = true then some (u32OfSd 0 (by decide)) else none)) =
+          Result.ok (if (u32OfSd 0 (by decide) != core.num.U32.MAX) = true
+            then some (u32OfSd 0 (by decide)) else none) :=
+          Std.bind_tc_ok _ _
+        refine hstep.trans ?_
+        rw [ite_eq_left h0_ne]
+        exact congrArg (fun x => Result.ok (some x)) (UScalar.eq_of_val_eq rfl)
+      obtain ⟨ap1, hap1, _, _⟩ :=
+        arena_push_concrete_sd self.t.scope.packed
+          { a := 0#u32, b := 0#u32, u := 0#u32, kind := .Sort,
+            flags := core.convert.num.FromU8Bool.from false, rng := 0#u16 }
+          (by rw [hpk_t]; decide)
+      dsimp only [lift]
+      rw [Std.bind_ok, Std.bind_ok]
+      change ∃ sc1, (do
+        let i ← self.t.scope.packed.len
+        let o ← Kernel.scope_backend.next_index i
+        match o with
+        | none => Result.ok (some none, self.t.scope)
+        | some _ => do
+          let a ← self.t.scope.packed.push
+            { a := 0#u32, b := 0#u32, u := 0#u32, kind := .Sort,
+              flags := core.convert.num.FromU8Bool.from false, rng := 0#u16 }
+          Result.ok (some o, { self.t.scope with packed := a })) =
+        .ok (some (some 0#u32), sc1) ∧ sc1.hints = self.t.scope.hints
+      rw [hnP, hnP_eq, Std.bind_tc_ok, hnext0, Std.bind_tc_ok, hap1, Std.bind_tc_ok]
+      exact ⟨_, rfl, rfl⟩
+    obtain ⟨sc1, hsc1, hsc1_h⟩ := hpush_inline
+    rw [hsc1, Std.bind_ok]
+    dsimp only [uncurry]
+    rw [Std.bind_ok]
+    dsimp only
+    rw [ite_eq_left rfl]
+    dsimp only [lift]; rw [Std.bind_ok]
+    have hthi : ∃ th1, Kernel.scope_backend.TermHints.insert sc1.hints (UScalar.cast .U32 hash) 0#u32 =
+        .ok th1 := by
+      unfold Kernel.scope_backend.TermHints.insert
+      rw [hsc1_h]
+      obtain ⟨minI, hminI⟩ : ∃ minI,
+          (if (0#u32 : Std.U32) < self.t.scope.hints.min_id then Result.ok 0#u32
+            else Result.ok self.t.scope.hints.min_id) = .ok minI := by
+        split <;> exact ⟨_, rfl⟩
+      rw [hminI, Std.bind_ok]
+      have hget : Kernel.verified_interner.Interner.get Kernel.U32.Insts.CoreHashHash core.cmp.EqU32
+          Kernel.U32.Insts.Leap_kernelStorageStableHash core.clone.CloneU32
+          Kernel.PairU32U32.Insts.Leap_kernelStoragePageRecord
+          self.t.scope.hints.heads (UScalar.cast .U32 hash) = .ok none := by
+        unfold Kernel.verified_interner.Interner.get std.collections.hash.map.HashMap.get
+        rw [hhtl]; unfold KernelModel.FiniteMap.search; rw [Std.bind_ok]
+        dsimp only [Option.map]; rw [Std.bind_ok]
+        dsimp only [lift]; rw [Std.bind_ok]
+        unfold Kernel.storage.Map.get std.collections.hash.map.HashMap.get
+        rw [hhle]; unfold KernelModel.FiniteMap.search; rw [Std.bind_ok, hhfl]
+        simp only [core.option.Option.is_none, Option.isNone_none, ↓reduceIte, Option.map]
+        rw [Std.bind_ok]
+      rw [hget, Std.bind_ok]
+      unfold Kernel.verified_interner.Interner.insert
+      rw [hhpr, ite_eq_right Bool.false_ne_true]
+      have htail_emp : std.collections.hash.map.HashMap.is_empty self.t.scope.hints.heads.tail = .ok true := by
+        unfold std.collections.hash.map.HashMap.is_empty; simp [hhtl]
+      rw [htail_emp, Std.bind_ok, ite_eq_left rfl, hhls,
+        ite_eq_right (show ¬ ((0#usize : Std.Usize) > 0#usize) by decide)]
+      unfold Kernel.verified_exclusive.arc_exclusive_mut
+      rw [alloc.sync.Arc.get_mut.eq_source]
+      unfold alloc.sync.Arc.get_mut.source
+      rw [Std.bind_ok]; dsimp only [uncurry]
+      unfold core.option.Option.expect0Mut1T0 core.option.Option.unwrapMut0T0
+      rw [Std.bind_ok]; dsimp only [uncurry]; rw [Std.bind_ok]; dsimp only [uncurry]
+      unfold Kernel.storage.Map.insert
+      rw [show self.t.scope.hints.heads.base.flat = none from hhfl,
+        show self.t.scope.hints.heads.base.undo = none from hhun]
+      simp only [core.option.Option.is_none, Option.isNone_none, ↓reduceIte]
+      unfold std.collections.hash.map.HashMap.insert
+      rw [show self.t.scope.hints.heads.base.local.contents.entries = [] from hhle]
+      unfold KernelModel.FiniteMap.search; rw [Std.bind_ok]
+      unfold KernelModel.withContents
+      have h1_le : (KernelModel.FiniteMap.put
+          self.t.scope.hints.heads.base.local.contents (UScalar.cast .U32 hash) 0#u32).entries.length ≤
+          Usize.max := by
+        have hle := KernelModel.FiniteMap.put_length_le
+          self.t.scope.hints.heads.base.local.contents (UScalar.cast .U32 hash) 0#u32
+        rw [show self.t.scope.hints.heads.base.local.contents.entries = [] from hhle,
+          List.length_nil, usize_max_eq_sd w64] at *
+        omega
+      simp only [h1_le, ↓reduceDIte, Std.bind_ok, uncurry]
+      exact ⟨_, rfl⟩
+    obtain ⟨th1, hthi⟩ := hthi
+    rw [hthi, Std.bind_ok, Std.bind_ok]
+    dsimp only [uncurry]
+    unfold core.option.Option.expect Result.ofOption
+    rw [Std.bind_ok]
+    exact ⟨_, rfl⟩
+  obtain ⟨t4, himp⟩ := himp
+  have her : Kernel.parse.Input.expr_record self (.Small 0#u64) (.Sort (.Small 0#u64)) =
+      .ok (.Ok (), { self with t := t4, exprs := { self.exprs with identity := 1#usize } }) := by
+    have h0u64 : (0#u64 : Std.U64) = u64OfSd 0 (by decide) := UScalar.eq_of_val_eq rfl
+    have h0u32 : (0#u32 : Std.U32) = u32OfSd 0 (by decide) := UScalar.eq_of_val_eq rfl
+    unfold Kernel.parse.Input.expr_record Kernel.parse.IndexMap.contains_key
+    rw [h0u64, indexMap_get_small_miss_sd w64 (by rw [hexp_id]; decide) (by decide) hexp_d hexp_s, Std.bind_ok]
+    simp only [core.option.Option.is_some, Option.isSome_none, Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
+    unfold Kernel.parse.Input.level_index
+    rw [indexMap_get_small_identity_sd w64 (k := 0) (by rw [hlev_id]; decide) (by decide), Std.bind_ok]
+    unfold core.option.Option.ok_or_else
+    rw [Std.bind_ok]
+    dsimp only
+    rw [hhints, ← h0u32, himp, Std.bind_ok]
+    dsimp only [uncurry]
+    have hins := indexMap_insert_next_identity_sd w64 (im := self.exprs) (k := 0)
+      (by rw [hexp_id]; rfl) (by decide) hexp_d hexp_s hexp_u
+    have h1eq : usizeOfSd w64 (0 + 1) (by omega) = 1#usize := UScalar.eq_of_val_eq rfl
+    rw [h1eq] at hins
+    rw [h0u32, hins, Std.bind_ok]
+  refine ⟨t4, her, ?_⟩
+  unfold Kernel.parse.Input.commit_term
+  dsimp only
+  rw [her, Std.bind_ok]
+  dsimp only [uncurry]
+
+/-! ### Concrete `"def"` JSON document and derived lookups -/
+
+private def defCliqueRawStr : String :=
+  "{\"def\":{\"name\":1,\"levelParams\":[],\"type\":0,\"value\":0,\"hints\":\"abbrev\",\"safety\":\"partial\",\"all\":[1,2]}}"
+
+private def defCliqueText : Str := toStr defCliqueRawStr
+
+private def defCliqueItemsList : List Kernel.json.Item :=
+  [ .Object 0#u32 1#u32,         -- 0: vWrap {"def": vDef}
+    .String 2#u32 5#u32 false,   -- 1: "def"
+    .Object 2#u32 7#u32,         -- 2: vDef
+    .String 9#u32 13#u32 false,  -- 3: "name"
+    .Number 15#u32 16#u32,       -- 4: 1
+    .String 18#u32 29#u32 false, -- 5: "levelParams"
+    .Array 16#u32 0#u32,         -- 6: []
+    .String 35#u32 39#u32 false, -- 7: "type"
+    .Number 41#u32 42#u32,       -- 8: 0
+    .String 44#u32 49#u32 false, -- 9: "value"
+    .Number 51#u32 52#u32,       -- 10: 0
+    .String 54#u32 59#u32 false, -- 11: "hints"
+    .String 62#u32 68#u32 false, -- 12: "abbrev"
+    .String 71#u32 77#u32 false, -- 13: "safety"
+    .String 80#u32 87#u32 false, -- 14: "partial"
+    .String 90#u32 93#u32 false, -- 15: "all"
+    .Array 16#u32 2#u32,         -- 16: [1, 2]
+    .Number 96#u32 97#u32,       -- 17: 1
+    .Number 98#u32 99#u32 ]      -- 18: 2
+
+private def defCliqueLinksList : List Std.U32 :=
+  [ 1#u32, 2#u32,
+    3#u32, 4#u32, 5#u32, 6#u32, 7#u32, 8#u32, 9#u32, 10#u32,
+    11#u32, 12#u32, 13#u32, 14#u32, 15#u32, 16#u32,
+    17#u32, 18#u32 ]
+
+private def defCliqueDoc (w64 : System.Platform.numBits = 64) : Kernel.json.Document :=
+  { items := alloc.vec.Vec.from defCliqueItemsList (by rw [usize_max_eq_sd w64]; decide)
+    links := alloc.vec.Vec.from defCliqueLinksList (by rw [usize_max_eq_sd w64]; decide)
+    stack := alloc.vec.Vec.new Std.U32 }
+
+private def defCliqueVal (w64 : System.Platform.numBits = 64) (idx : Std.U32) : Kernel.json.Value :=
+  { text := defCliqueText, doc := defCliqueDoc w64, index := idx }
+
+private theorem defCliqueText_bytes :
+    defCliqueText.val = bytesOfChars defCliqueRawStr.toList :=
+  toStr_val defCliqueRawStr (by rw [u32_max_eq_sd]; decide)
+
+private theorem scannedStringAt_defClique_slice {s e : Std.U32} {tok : String}
+    (hs_le : s.val ≤ e.val) (_he_le : e.val ≤ defCliqueRawStr.toList.length)
+    (htok : (defCliqueRawStr.toList.drop s.val).take (e.val - s.val) = tok.toList)
+    (hpre_len : (bytesOfChars (defCliqueRawStr.toList.take s.val)).length = s.val)
+    (hpr_len : (bytesOfChars (defCliqueRawStr.toList.take s.val ++ tok.toList)).length = e.val)
+    (hplain : ∀ c ∈ tok.toList, PlainChar c) :
+    ScannedStringAt defCliqueText (.String s e false) tok.toList := by
+  refine ⟨s, e, false, defCliqueRawStr.toList.take s.val, tok.toList,
+    defCliqueRawStr.toList.drop e.val, rfl, ?_, hpre_len.symm, hpr_len.symm,
+    (jsonStringBodyRel_unescaped_iff tok.toList tok.toList).mpr ⟨rfl, hplain⟩⟩
+  rw [defCliqueText_bytes]
+  congr 1
+  have hsplit : defCliqueRawStr.toList =
+      defCliqueRawStr.toList.take s.val ++
+      (defCliqueRawStr.toList.drop s.val).take (e.val - s.val) ++
+      defCliqueRawStr.toList.drop e.val := by
+    have hd : defCliqueRawStr.toList.drop e.val =
+        (defCliqueRawStr.toList.drop s.val).drop (e.val - s.val) := by
+      rw [List.drop_drop, show s.val + (e.val - s.val) = e.val by omega]
+    rw [hd, List.append_assoc, List.take_append_drop, List.take_append_drop]
+  rw [← htok]; exact hsplit
+
+private theorem valueNaturalDigits_defClique (w64 : System.Platform.numBits = 64)
+    {idx s e : Std.U32} {d : Std.U8}
+    (hitem : defCliqueItemsList[idx.val]? = some (.Number s e))
+    (hs_le : s.val ≤ e.val) (he_le : e.val ≤ defCliqueRawStr.toList.length)
+    (hpre_len : (bytesOfChars (defCliqueRawStr.toList.take s.val)).length = s.val)
+    (he_len : (bytesOfChars (defCliqueRawStr.toList.take e.val)).length = e.val)
+    (hslice : ((bytesOfChars defCliqueRawStr.toList).drop s.val).take (e.val - s.val) = [d])
+    (hd : 48 ≤ d.val ∧ d.val ≤ 57) :
+    ValueNaturalDigits (defCliqueVal w64 idx) [d] := by
+  refine ⟨s, e, ?_, ⟨s, e, rfl, hs_le, ?_, ?_, ?_, ?_⟩, List.cons_ne_nil _ _, ?_⟩
+  · simpa [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val] using hitem
+  · dsimp only [defCliqueVal]; rw [defCliqueText_bytes]; exact Nat.le_trans he_le (by decide)
+  · have hcb := charBoundary_bytesOfChars_append defCliqueText
+      (defCliqueRawStr.toList.take s.val) (defCliqueRawStr.toList.drop s.val)
+      (by rw [List.take_append_drop]; exact defCliqueText_bytes)
+    rw [hpre_len] at hcb; exact hcb
+  · have hcb := charBoundary_bytesOfChars_append defCliqueText
+      (defCliqueRawStr.toList.take e.val) (defCliqueRawStr.toList.drop e.val)
+      (by rw [List.take_append_drop]; exact defCliqueText_bytes)
+    rw [he_len] at hcb; exact hcb
+  · dsimp only [defCliqueVal]; rw [defCliqueText_bytes]; exact hslice
+  · intro b hb; rw [List.mem_singleton] at hb; subst hb; exact hd
+
+private theorem plainChar_of_forall_mem {cs : List Char}
+    (h : cs.all (fun c => decide (0x20 ≤ c.toNat ∧ c ≠ '"' ∧ c ≠ '\\')) = true) :
+    ∀ c ∈ cs, PlainChar c := by
+  intro c hc
+  exact (of_decide_eq_true (List.all_eq_true.mp h c hc) : 0x20 ≤ c.toNat ∧ c ≠ '"' ∧ c ≠ '\\')
+
+private theorem objectMembersWF_defCliqueWrap (w64 : System.Platform.numBits = 64) :
+    ObjectMembersWF (defCliqueVal w64 0#u32) [("def", defCliqueVal w64 2#u32)] := by
+  refine ⟨0#u32, 1#u32, by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueItemsList],
+    by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueLinksList], rfl, ?_⟩
+  intro p hp
+  have hp0 : p = 0 := by have h1 : (1#u32).val = 1 := rfl; omega
+  subst hp0
+  refine ⟨1#u32, 2#u32, .String 2#u32 5#u32 false, "def".toList,
+    by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueLinksList],
+    by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueLinksList],
+    by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueItemsList], ?_,
+    by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueItemsList], rfl⟩
+  exact scannedStringAt_defClique_slice (by decide) (by decide) (by decide) (by decide) (by decide)
+    (plainChar_of_forall_mem (by decide))
+
+private theorem objectMembersWF_defCliqueDef (w64 : System.Platform.numBits = 64) :
+    ObjectMembersWF (defCliqueVal w64 2#u32)
+      [ ("name", defCliqueVal w64 4#u32),
+        ("levelParams", defCliqueVal w64 6#u32),
+        ("type", defCliqueVal w64 8#u32),
+        ("value", defCliqueVal w64 10#u32),
+        ("hints", defCliqueVal w64 12#u32),
+        ("safety", defCliqueVal w64 14#u32),
+        ("all", defCliqueVal w64 16#u32) ] := by
+  refine ⟨2#u32, 7#u32, by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueItemsList],
+    by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueLinksList], rfl, ?_⟩
+  intro p hp
+  have h7 : (7#u32).val = 7 := rfl
+  have hcases : p = 0 ∨ p = 1 ∨ p = 2 ∨ p = 3 ∨ p = 4 ∨ p = 5 ∨ p = 6 := by omega
+  rcases hcases with rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · refine ⟨3#u32, 4#u32, .String 9#u32 13#u32 false, "name".toList,
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueLinksList],
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueLinksList],
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueItemsList], ?_,
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueItemsList], rfl⟩
+    exact scannedStringAt_defClique_slice (by decide) (by decide) (by decide) (by decide) (by decide)
+      (plainChar_of_forall_mem (by decide))
+  · refine ⟨5#u32, 6#u32, .String 18#u32 29#u32 false, "levelParams".toList,
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueLinksList],
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueLinksList],
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueItemsList], ?_,
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueItemsList], rfl⟩
+    exact scannedStringAt_defClique_slice (by decide) (by decide) (by decide) (by decide) (by decide)
+      (plainChar_of_forall_mem (by decide))
+  · refine ⟨7#u32, 8#u32, .String 35#u32 39#u32 false, "type".toList,
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueLinksList],
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueLinksList],
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueItemsList], ?_,
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueItemsList], rfl⟩
+    exact scannedStringAt_defClique_slice (by decide) (by decide) (by decide) (by decide) (by decide)
+      (plainChar_of_forall_mem (by decide))
+  · refine ⟨9#u32, 10#u32, .String 44#u32 49#u32 false, "value".toList,
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueLinksList],
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueLinksList],
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueItemsList], ?_,
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueItemsList], rfl⟩
+    exact scannedStringAt_defClique_slice (by decide) (by decide) (by decide) (by decide) (by decide)
+      (plainChar_of_forall_mem (by decide))
+  · refine ⟨11#u32, 12#u32, .String 54#u32 59#u32 false, "hints".toList,
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueLinksList],
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueLinksList],
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueItemsList], ?_,
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueItemsList], rfl⟩
+    exact scannedStringAt_defClique_slice (by decide) (by decide) (by decide) (by decide) (by decide)
+      (plainChar_of_forall_mem (by decide))
+  · refine ⟨13#u32, 14#u32, .String 71#u32 77#u32 false, "safety".toList,
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueLinksList],
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueLinksList],
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueItemsList], ?_,
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueItemsList], rfl⟩
+    exact scannedStringAt_defClique_slice (by decide) (by decide) (by decide) (by decide) (by decide)
+      (plainChar_of_forall_mem (by decide))
+  · refine ⟨15#u32, 16#u32, .String 90#u32 93#u32 false, "all".toList,
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueLinksList],
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueLinksList],
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueItemsList], ?_,
+      by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueItemsList], rfl⟩
+    exact scannedStringAt_defClique_slice (by decide) (by decide) (by decide) (by decide) (by decide)
+      (plainChar_of_forall_mem (by decide))
+
+private theorem as_str_deref_of_scanned_sd (w64 : System.Platform.numBits = 64)
+    {v : Kernel.json.Value} {s : String}
+    (hscan : ValueScannedString v s.toList)
+    (hs_b : s.toByteArray.size ≤ U32.max) :
+    ∃ cow,
+      Kernel.json.Value.as_str v = .ok (.Ok cow) ∧
+      alloc.borrow.Cow.Insts.CoreOpsDerefDeref.deref
+        Kernel.Str.Insts.AllocBorrowToOwnedString cow = .ok (toStr s) := by
+  obtain ⟨cow, has, hcow⟩ := json_value_as_str_of_scanned w64 hscan
+  refine ⟨cow, has, ?_⟩
+  rcases hcow with ⟨sl, rfl, hsl⟩ | ⟨rfl, hlen⟩
+  · unfold alloc.borrow.Cow.Insts.CoreOpsDerefDeref.deref
+    dsimp only
+    congr 1; exact (str_eq_iff_val_eq sl (toStr s)).mpr (by rw [hsl, toStr_val s hs_b])
+  · unfold alloc.borrow.Cow.Insts.CoreOpsDerefDeref.deref
+      Kernel.Str.Insts.AllocBorrowToOwnedString
+      Kernel.alloc.string.String.Insts.CoreBorrowBorrowStr
+      alloc.string.String.Insts.CoreBorrowBorrowStr.borrow
+    obtain ⟨sl, hsl_ok, hsl_val⟩ := strOfString_ofList s.toList hlen
+    change StdModel.strOfString (String.ofList s.toList) = .ok (toStr s)
+    rw [hsl_ok]; congr 1
+    exact (str_eq_iff_val_eq sl (toStr s)).mpr (by rw [hsl_val, toStr_val s hs_b])
+
+private theorem parse_input_visible_constant_empty_sd {self : Kernel.parse.Input} (n : Std.U32)
+    (hfl : self.views.local.flat = none)
+    (hent : self.views.local.local.contents.entries = []) :
+    Kernel.parse.views.Input.visible_constant self n = .ok n := by
+  unfold Kernel.parse.views.Input.visible_constant Kernel.storage.Map.impl.len
+  rw [hfl]
+  simp only [core.option.Option.is_none, Option.isNone_none, ↓reduceIte,
+    std.collections.hash.map.HashMap.len, hent, List.length_nil]
+  have h0 : Usize.ofNatCore 0 (by simp [UScalarTy.numBits]) = 0#usize :=
+    UScalar.eq_of_val_eq rfl
+  rw [h0, Std.bind_ok, ite_eq_left rfl]
+
+private theorem parse_input_name_of_digit_sd (w64 : System.Platform.numBits = 64)
+    {self : Kernel.parse.Input} {v : Kernel.json.Value} {d : Std.U8} {k : Nat}
+    (hnat : ValueNaturalDigits v [d]) (hdk : natOfDigitBytes [d] = k)
+    (hk_lt : k < self.names.identity.val) (hk_u32 : k < 2 ^ 32) :
+    Kernel.parse.Input.name self v = .ok (.Ok (u32OfSd k hk_u32)) := by
+  obtain ⟨idx, hidx, _, hsmall, _⟩ := ingest_index_of_valueNaturalDigits w64 hnat
+  have hu64m : U64.max = 2 ^ 64 - 1 := by simp [U64.max, U64.numBits]
+  obtain ⟨u, rfl, hu⟩ := hsmall (by rw [hdk, hu64m]; omega)
+  have hu_eq : u = u64OfSd k (by omega) := UScalar.eq_of_val_eq (hu.trans hdk)
+  rw [hu_eq] at hidx
+  unfold Kernel.parse.Input.name
+  rw [hidx, Std.bind_ok]
+  dsimp only
+  rw [indexMap_get_small_identity_sd w64 hk_lt hk_u32, Std.bind_ok]
+  unfold core.option.Option.ok_or_else
+  rfl
+
+private theorem parse_input_expr_of_digit_sd (w64 : System.Platform.numBits = 64)
+    {self : Kernel.parse.Input} {v : Kernel.json.Value} {d : Std.U8} {k : Nat}
+    (hnat : ValueNaturalDigits v [d]) (hdk : natOfDigitBytes [d] = k)
+    (hk_lt : k < self.exprs.identity.val) (hk_u32 : k < 2 ^ 32) :
+    Kernel.parse.Input.expr self v = .ok (.Ok (u32OfSd k hk_u32)) := by
+  obtain ⟨idx, hidx, _, hsmall, _⟩ := ingest_index_of_valueNaturalDigits w64 hnat
+  have hu64m : U64.max = 2 ^ 64 - 1 := by simp [U64.max, U64.numBits]
+  obtain ⟨u, rfl, hu⟩ := hsmall (by rw [hdk, hu64m]; omega)
+  have hu_eq : u = u64OfSd k (by omega) := UScalar.eq_of_val_eq (hu.trans hdk)
+  rw [hu_eq] at hidx
+  unfold Kernel.parse.Input.expr
+  rw [hidx, Std.bind_ok]
+  dsimp only
+  rw [indexMap_get_small_identity_sd w64 hk_lt hk_u32, Std.bind_ok]
+  unfold core.option.Option.ok_or_else
+  rfl
+
+private theorem defClique_lp_names_sd (w64 : System.Platform.numBits = 64)
+    {self : Kernel.parse.Input} :
+    Kernel.parse.Input.impl.names self (defCliqueVal w64 6#u32) =
+      .ok (.Ok (alloc.vec.Vec.new Std.U32)) := by
+  have hnb : UScalarTy.Usize.numBits = 64 := by simp [UScalarTy.numBits, w64]
+  have hcast6 : UScalar.cast .Usize 6#u32 = 6#usize := by
+    apply UScalar.eq_of_val_eq; rw [UScalar.cast_val_eq, hnb]; decide
+  unfold Kernel.parse.Input.impl.names Kernel.json.Value.elements Kernel.json.Value.item
+  dsimp only [lift, defCliqueVal]; rw [Std.bind_ok, hcast6]
+  have hitem6 : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Kernel.json.Item)
+      (defCliqueDoc w64).items 6#usize = .ok (.Array 16#u32 0#u32) := by
+    rw [vec_index_usize_ok_sd _ 6#usize (by simp [defCliqueDoc, alloc.vec.Vec.from_val, defCliqueItemsList])]
+    simp [defCliqueDoc, alloc.vec.Vec.from_val, defCliqueItemsList]
+  rw [hitem6, Std.bind_ok]
+  dsimp only
+  rw [Std.bind_ok, Std.bind_ok, Std.bind_ok, Std.bind_ok]
+  dsimp only
+  rw [Kernel.parse.Input.impl.names_loop.eq_def]
+  unfold Kernel.json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.next
+  have hadd16 : Std.U32.wrapping_add 16#u32 0#u32 = 16#u32 :=
+    UScalar.eq_of_val_eq (u32_wrapping_add_val_sd 16#u32 0#u32 (by decide))
+  rw [hadd16, ite_eq_left rfl, Std.bind_ok]; dsimp only [uncurry]; rw [Std.bind_ok]
+
+private theorem defClique_all_impl_sd (w64 : System.Platform.numBits = 64)
+    {self : Kernel.parse.Input} (hnames_id : self.names.identity = 3#usize) :
+    ∃ vAllVec : alloc.vec.Vec Std.U32,
+      Kernel.parse.Input.impl.names self (defCliqueVal w64 16#u32) = .ok (.Ok vAllVec) ∧
+      vAllVec.val = [1#u32, 2#u32] := by
+  have hnb : UScalarTy.Usize.numBits = 64 := by simp [UScalarTy.numBits, w64]
+  have hcast16 : UScalar.cast .Usize 16#u32 = 16#usize := by
+    apply UScalar.eq_of_val_eq; rw [UScalar.cast_val_eq, hnb]; decide
+  have hcast18 : UScalar.cast .Usize 18#u32 = 18#usize := by
+    apply UScalar.eq_of_val_eq; rw [UScalar.cast_val_eq, hnb]; decide
+  have hnat_all0 : ValueNaturalDigits (defCliqueVal w64 17#u32) [49#u8] :=
+    valueNaturalDigits_defClique w64 rfl (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+  have hnat_all1 : ValueNaturalDigits (defCliqueVal w64 18#u32) [50#u8] :=
+    valueNaturalDigits_defClique w64 rfl (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+  have hname_a0 : Kernel.parse.Input.name self (defCliqueVal w64 17#u32) = .ok (.Ok 1#u32) :=
+    parse_input_name_of_digit_sd w64 hnat_all0 (by decide) (by rw [hnames_id]; decide) (by decide)
+  have hname_a1 : Kernel.parse.Input.name self (defCliqueVal w64 18#u32) = .ok (.Ok 2#u32) :=
+    parse_input_name_of_digit_sd w64 hnat_all1 (by decide) (by rw [hnames_id]; decide) (by decide)
+  unfold Kernel.parse.Input.impl.names Kernel.json.Value.elements Kernel.json.Value.item
+  dsimp only [lift, defCliqueVal]; rw [Std.bind_ok, hcast16]
+  have hitem16 : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Kernel.json.Item)
+      (defCliqueDoc w64).items 16#usize = .ok (.Array 16#u32 2#u32) := by
+    rw [vec_index_usize_ok_sd _ 16#usize (by simp [defCliqueDoc, alloc.vec.Vec.from_val, defCliqueItemsList])]
+    simp [defCliqueDoc, alloc.vec.Vec.from_val, defCliqueItemsList]
+  have hadd162 : Std.U32.wrapping_add 16#u32 2#u32 = 18#u32 :=
+    UScalar.eq_of_val_eq (u32_wrapping_add_val_sd 16#u32 2#u32 (by decide))
+  rw [hitem16, Std.bind_ok]
+  dsimp only
+  rw [Std.bind_ok, hadd162, Std.bind_ok, Std.bind_ok,
+    hcast16, hcast18, Std.bind_ok]
+  dsimp only
+  have hnext16 : Kernel.json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.next
+      { array := { text := defCliqueText, doc := defCliqueDoc w64, index := 16#u32 },
+        next := 16#usize, «end» := 18#usize } =
+      .ok (some (defCliqueVal w64 17#u32),
+        { array := { text := defCliqueText, doc := defCliqueDoc w64, index := 16#u32 },
+          next := 17#usize, «end» := 18#usize }) := by
+    unfold Kernel.json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.next
+    dsimp only [lift]
+    rw [ite_eq_right (show ¬ ((16#usize : Std.Usize) = 18#usize) by decide)]
+    have hl16 : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32)
+        (defCliqueDoc w64).links 16#usize = .ok 17#u32 := by
+      rw [vec_index_usize_ok_sd _ 16#usize (by simp [defCliqueDoc, alloc.vec.Vec.from_val, defCliqueLinksList])]
+      simp [defCliqueDoc, alloc.vec.Vec.from_val, defCliqueLinksList]
+    have hadd16_1 : Std.Usize.wrapping_add 16#usize 1#usize = 17#usize :=
+      UScalar.eq_of_val_eq (usize_wrapping_add_val_sd w64 16#usize 1#usize (by decide))
+    have hat17 : Kernel.json.Value.at
+        { text := defCliqueText, doc := defCliqueDoc w64, index := 16#u32 } 17#u32 =
+        .ok (defCliqueVal w64 17#u32) := rfl
+    rw [hl16, Std.bind_ok, hadd16_1, Std.bind_ok, hat17, Std.bind_ok]
+  have hnext17 : Kernel.json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.next
+      { array := { text := defCliqueText, doc := defCliqueDoc w64, index := 16#u32 },
+        next := 17#usize, «end» := 18#usize } =
+      .ok (some (defCliqueVal w64 18#u32),
+        { array := { text := defCliqueText, doc := defCliqueDoc w64, index := 16#u32 },
+          next := 18#usize, «end» := 18#usize }) := by
+    unfold Kernel.json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.next
+    dsimp only [lift]
+    rw [ite_eq_right (show ¬ ((17#usize : Std.Usize) = 18#usize) by decide)]
+    have hl17 : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32)
+        (defCliqueDoc w64).links 17#usize = .ok 18#u32 := by
+      rw [vec_index_usize_ok_sd _ 17#usize (by simp [defCliqueDoc, alloc.vec.Vec.from_val, defCliqueLinksList])]
+      simp [defCliqueDoc, alloc.vec.Vec.from_val, defCliqueLinksList]
+    have hadd17_1 : Std.Usize.wrapping_add 17#usize 1#usize = 18#usize :=
+      UScalar.eq_of_val_eq (usize_wrapping_add_val_sd w64 17#usize 1#usize (by decide))
+    have hat18 : Kernel.json.Value.at
+        { text := defCliqueText, doc := defCliqueDoc w64, index := 16#u32 } 18#u32 =
+        .ok (defCliqueVal w64 18#u32) := rfl
+    rw [hl17, Std.bind_ok, hadd17_1, Std.bind_ok, hat18, Std.bind_ok]
+  have hnext18 : Kernel.json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.next
+      { array := { text := defCliqueText, doc := defCliqueDoc w64, index := 16#u32 },
+        next := 18#usize, «end» := 18#usize } =
+      .ok (none,
+        { array := { text := defCliqueText, doc := defCliqueDoc w64, index := 16#u32 },
+          next := 18#usize, «end» := 18#usize }) := by
+    unfold Kernel.json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.next
+    dsimp only
+    rw [ite_eq_left rfl]
+  have hpush1 : ∃ v1, alloc.vec.Vec.push (alloc.vec.Vec.new Std.U32) 1#u32 = .ok v1 ∧ v1.val = [1#u32] := by
+    unfold alloc.vec.Vec.push
+    have hcond : (decide ((alloc.vec.Vec.new Std.U32).val.length + 1 ≤ U32.max) ||
+        decide ((alloc.vec.Vec.new Std.U32).val.length + 1 ≤ Usize.max)) = true := by
+      have h32 : (alloc.vec.Vec.new Std.U32).val.length + 1 ≤ U32.max := by rw [u32_max_eq_sd]; decide
+      exact Bool.or_eq_true_iff.mpr (Or.inl (decide_eq_true h32))
+    dsimp only; rw [dite_eq_left hcond]
+    exact ⟨_, rfl, by simp [alloc.vec.Vec.from, alloc.vec.Vec.val, Slice.from_val]⟩
+  obtain ⟨v1, hv1, hv1_val⟩ := hpush1
+  have hpush2 : ∃ v2, alloc.vec.Vec.push v1 2#u32 = .ok v2 ∧ v2.val = [1#u32, 2#u32] := by
+    unfold alloc.vec.Vec.push
+    have hcond : (decide (v1.val.length + 1 ≤ U32.max) ||
+        decide (v1.val.length + 1 ≤ Usize.max)) = true := by
+      have h32 : v1.val.length + 1 ≤ U32.max := by rw [hv1_val, u32_max_eq_sd]; decide
+      exact Bool.or_eq_true_iff.mpr (Or.inl (decide_eq_true h32))
+    dsimp only; rw [dite_eq_left hcond]
+    exact ⟨_, rfl, by
+      simp only [alloc.vec.Vec.from, alloc.vec.Vec.val, Slice.from_val, List.concat_eq_append]
+      change v1.val ++ [2#u32] = [1#u32, 2#u32]
+      rw [hv1_val]; rfl⟩
+  obtain ⟨v2, hv2, hv2_val⟩ := hpush2
+  have hloop18 : Kernel.parse.Input.impl.names_loop
+      { array := { text := defCliqueText, doc := defCliqueDoc w64, index := 16#u32 },
+        next := 18#usize, «end» := 18#usize } self v2 =
+      .ok (Sum.inl (v2,
+        { array := { text := defCliqueText, doc := defCliqueDoc w64, index := 16#u32 },
+          next := 18#usize, «end» := 18#usize })) := by
+    rw [Kernel.parse.Input.impl.names_loop.eq_def, hnext18, Std.bind_ok]; rfl
+  have hloop17 : Kernel.parse.Input.impl.names_loop
+      { array := { text := defCliqueText, doc := defCliqueDoc w64, index := 16#u32 },
+        next := 17#usize, «end» := 18#usize } self v1 =
+      .ok (Sum.inl (v2,
+        { array := { text := defCliqueText, doc := defCliqueDoc w64, index := 16#u32 },
+          next := 18#usize, «end» := 18#usize })) := by
+    rw [Kernel.parse.Input.impl.names_loop.eq_def, hnext17, Std.bind_ok]
+    dsimp only [uncurry]
+    rw [hname_a1, Std.bind_ok]
+    change (do
+      let names1 ← v1.push 2#u32
+      Kernel.parse.Input.impl.names_loop
+        { array := { text := defCliqueText, doc := defCliqueDoc w64, index := 16#u32 },
+          next := 18#usize, «end» := 18#usize } self names1) = _
+    rw [hv2, Std.bind_tc_ok]
+    exact hloop18
+  have hloop16 : Kernel.parse.Input.impl.names_loop
+      { array := { text := defCliqueText, doc := defCliqueDoc w64, index := 16#u32 },
+        next := 16#usize, «end» := 18#usize } self (alloc.vec.Vec.new Std.U32) =
+      .ok (Sum.inl (v2,
+        { array := { text := defCliqueText, doc := defCliqueDoc w64, index := 16#u32 },
+          next := 18#usize, «end» := 18#usize })) := by
+    rw [Kernel.parse.Input.impl.names_loop.eq_def, hnext16, Std.bind_ok]
+    dsimp only [uncurry]
+    rw [hname_a0, Std.bind_ok]
+    change (do
+      let names1 ← (alloc.vec.Vec.new Std.U32).push 1#u32
+      Kernel.parse.Input.impl.names_loop
+        { array := { text := defCliqueText, doc := defCliqueDoc w64, index := 16#u32 },
+          next := 17#usize, «end» := 18#usize } self names1) = _
+    rw [hv1, Std.bind_tc_ok]
+    exact hloop17
+  rw [hloop16, Std.bind_ok]
+  exact ⟨v2, rfl, hv2_val⟩
+
+private theorem defClique_constant_names_sd (w64 : System.Platform.numBits = 64)
+    {self : Kernel.parse.Input} (hnames_id : self.names.identity = 3#usize)
+    (hv_fl : self.views.local.flat = none)
+    (hv_ent : self.views.local.local.contents.entries = []) :
+    ∃ all : alloc.vec.Vec Std.U32,
+      Kernel.parse.Input.constant_names self (defCliqueVal w64 16#u32) = .ok (.Ok all) ∧
+      all.val = [1#u32, 2#u32] := by
+  obtain ⟨vAllVec, hall_impl, hall_val⟩ := defClique_all_impl_sd w64 hnames_id
+  refine ⟨vAllVec, ?_, hall_val⟩
+  unfold Kernel.parse.Input.constant_names
+  rw [hall_impl, Std.bind_ok]
+  have hlen2 : alloc.vec.Vec.len vAllVec = 2#usize :=
+    UScalar.eq_of_val_eq (by change vAllVec.val.length = 2; rw [hall_val]; rfl)
+  dsimp only
+  rw [Kernel.parse.Input.constant_names_loop.eq_def]
+  have h0lt : (0#usize).val < vAllVec.val.length := by rw [hall_val]; decide
+  obtain ⟨back0, hmut0, _, hself0⟩ := vec_index_mut_ok_sd vAllVec 0#usize h0lt
+  rw [hlen2, ite_eq_left (by decide), vec_index_usize_ok_sd vAllVec 0#usize h0lt,
+    Std.bind_ok, parse_input_visible_constant_empty_sd _ hv_fl hv_ent, Std.bind_ok,
+    hmut0, Std.bind_ok]
+  dsimp only [uncurry, lift]; rw [Std.bind_ok, hself0]
+  rw [show Std.Usize.wrapping_add 0#usize 1#usize = 1#usize from
+    UScalar.eq_of_val_eq (usize_wrapping_add_val_sd w64 0#usize 1#usize (by decide))]
+  rw [Kernel.parse.Input.constant_names_loop.eq_def]
+  have h1lt : (1#usize).val < vAllVec.val.length := by rw [hall_val]; decide
+  obtain ⟨back1, hmut1, _, hself1⟩ := vec_index_mut_ok_sd vAllVec 1#usize h1lt
+  rw [hlen2, ite_eq_left (by decide), vec_index_usize_ok_sd vAllVec 1#usize h1lt,
+    Std.bind_ok, parse_input_visible_constant_empty_sd _ hv_fl hv_ent, Std.bind_ok,
+    hmut1, Std.bind_ok]
+  dsimp only [uncurry, lift]; rw [Std.bind_ok, hself1]
+  rw [show Std.Usize.wrapping_add 1#usize 1#usize = 2#usize from
+    UScalar.eq_of_val_eq (usize_wrapping_add_val_sd w64 1#usize 1#usize (by decide))]
+  rw [Kernel.parse.Input.constant_names_loop.eq_def]
+  rw [hlen2, ite_eq_right (show ¬ ((2#usize : Std.Usize) < 2#usize) by decide), Std.bind_ok]
+
+private theorem defClique_hnat_name_sd (w64 : System.Platform.numBits = 64) :
+    ValueNaturalDigits (defCliqueVal w64 4#u32) [49#u8] :=
+  valueNaturalDigits_defClique w64 rfl (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+
+private theorem defClique_hnat_ty_sd (w64 : System.Platform.numBits = 64) :
+    ValueNaturalDigits (defCliqueVal w64 8#u32) [48#u8] :=
+  valueNaturalDigits_defClique w64 rfl (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+
+private theorem defClique_hnat_val_sd (w64 : System.Platform.numBits = 64) :
+    ValueNaturalDigits (defCliqueVal w64 10#u32) [48#u8] :=
+  valueNaturalDigits_defClique w64 rfl (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+
+private theorem defClique_hscan_h_sd (w64 : System.Platform.numBits = 64) :
+    ValueScannedString (defCliqueVal w64 12#u32) "abbrev".toList :=
+  ⟨.String 62#u32 68#u32 false,
+    by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueItemsList],
+    scannedStringAt_defClique_slice (by decide) (by decide) (by decide) (by decide) (by decide)
+      (plainChar_of_forall_mem (by decide))⟩
+
+private theorem defClique_hscan_s_sd (w64 : System.Platform.numBits = 64) :
+    ValueScannedString (defCliqueVal w64 14#u32) "partial".toList :=
+  ⟨.String 80#u32 87#u32 false,
+    by simp [defCliqueVal, defCliqueDoc, alloc.vec.Vec.from_val, defCliqueItemsList],
+    scannedStringAt_defClique_slice (by decide) (by decide) (by decide) (by decide) (by decide)
+      (plainChar_of_forall_mem (by decide))⟩
+
+private theorem derive_defClique_lookups_sd (w64 : System.Platform.numBits = 64)
+    {self : Kernel.parse.Input}
+    (hnames_id : self.names.identity = 3#usize)
+    (hexprs_id : self.exprs.identity = 1#usize)
+    (hv_fl : self.views.local.flat = none)
+    (hv_ent : self.views.local.local.contents.entries = []) :
+    ∃ (cowH cowS : Kernel.alloc.borrow.Cow Str String)
+      (all : alloc.vec.Vec Std.U32) (d0 : Kernel.env.Decl),
+      Kernel.parse.Input.expr self (defCliqueVal w64 8#u32) = .ok (.Ok 0#u32) ∧
+      Kernel.parse.Input.expr self (defCliqueVal w64 10#u32) = .ok (.Ok 0#u32) ∧
+      Kernel.json.Value.as_str (defCliqueVal w64 12#u32) = .ok (.Ok cowH) ∧
+      alloc.borrow.Cow.Insts.CoreOpsDerefDeref.deref
+        Kernel.Str.Insts.AllocBorrowToOwnedString cowH = .ok (toStr "abbrev") ∧
+      Kernel.json.Value.as_str (defCliqueVal w64 14#u32) = .ok (.Ok cowS) ∧
+      alloc.borrow.Cow.Insts.CoreOpsDerefDeref.deref
+        Kernel.Str.Insts.AllocBorrowToOwnedString cowS = .ok (toStr "partial") ∧
+      Kernel.parse.Input.constant_names self (defCliqueVal w64 16#u32) = .ok (.Ok all) ∧
+      all.val = [1#u32, 2#u32] ∧
+      Kernel.parse.Input.base_decl self (defCliqueVal w64 2#u32) (.Definition 0#u32 .Abbrev) =
+        .ok (.Ok d0) ∧
+      d0.kind = .Definition 0#u32 .Abbrev ∧
+      d0.name = 1#u32 := by
+  obtain ⟨cowH, hhints, hderefH⟩ :=
+    as_str_deref_of_scanned_sd w64 (defClique_hscan_h_sd w64) (by rw [u32_max_eq_sd]; decide)
+  obtain ⟨cowS, hsafety, hderefS⟩ :=
+    as_str_deref_of_scanned_sd w64 (defClique_hscan_s_sd w64) (by rw [u32_max_eq_sd]; decide)
+  have hexpr_ty : Kernel.parse.Input.expr self (defCliqueVal w64 8#u32) = .ok (.Ok 0#u32) :=
+    parse_input_expr_of_digit_sd w64 (defClique_hnat_ty_sd w64) (by decide) (by rw [hexprs_id]; decide) (by decide)
+  have hexpr_val : Kernel.parse.Input.expr self (defCliqueVal w64 10#u32) = .ok (.Ok 0#u32) :=
+    parse_input_expr_of_digit_sd w64 (defClique_hnat_val_sd w64) (by decide) (by rw [hexprs_id]; decide) (by decide)
+  have hname1 : Kernel.parse.Input.name self (defCliqueVal w64 4#u32) = .ok (.Ok 1#u32) :=
+    parse_input_name_of_digit_sd w64 (defClique_hnat_name_sd w64) (by decide) (by rw [hnames_id]; decide) (by decide)
+  obtain ⟨vAllVec, hcn, hall_val⟩ := defClique_constant_names_sd w64 hnames_id hv_fl hv_ent
+  have hdef := objectMembersWF_defCliqueDef w64
+  have hfield_lp : Kernel.json.Value.field (defCliqueVal w64 2#u32) (toStr "levelParams") =
+      .ok (.Ok (defCliqueVal w64 6#u32)) :=
+    json_value_field_of_get_some
+      (json_value_get_object_toStr w64 hdef "levelParams" (by rw [u32_max_eq_sd]; decide))
+  have hfield_nm : Kernel.json.Value.field (defCliqueVal w64 2#u32) (toStr "name") =
+      .ok (.Ok (defCliqueVal w64 4#u32)) :=
+    json_value_field_of_get_some
+      (json_value_get_object_toStr w64 hdef "name" (by rw [u32_max_eq_sd]; decide))
+  have hfield_ty : Kernel.json.Value.field (defCliqueVal w64 2#u32) (toStr "type") =
+      .ok (.Ok (defCliqueVal w64 8#u32)) :=
+    json_value_field_of_get_some
+      (json_value_get_object_toStr w64 hdef "type" (by rw [u32_max_eq_sd]; decide))
+  have hget_uns : Kernel.json.Value.get (defCliqueVal w64 2#u32) (toStr "isUnsafe") = .ok none :=
+    json_value_get_object_toStr w64 hdef "isUnsafe" (by rw [u32_max_eq_sd]; decide)
+  let d0 : Kernel.env.Decl :=
+    { «name» := 1#u32, params := alloc.vec.Vec.new Std.U32, ty := 0#u32,
+      kind := .Definition 0#u32 .Abbrev, unsafe_ := false, «partial» := false, identity := none }
+  have hbase : Kernel.parse.Input.base_decl self (defCliqueVal w64 2#u32) (.Definition 0#u32 .Abbrev) =
+      .ok (.Ok d0) := by
+    unfold Kernel.parse.Input.base_decl
+    rw [hfield_lp, Std.bind_ok]; dsimp only
+    rw [defClique_lp_names_sd w64, Std.bind_ok]; dsimp only
+    have hdup : Kernel.parse.has_duplicates (alloc.vec.Vec.deref (alloc.vec.Vec.new Std.U32)) = .ok false := by
+      unfold Kernel.parse.has_duplicates
+      rw [ite_eq_left (show Slice.len (alloc.vec.Vec.deref (alloc.vec.Vec.new Std.U32)) <= 1#usize by decide)]
+    rw [hdup, Std.bind_ok, ite_eq_right Bool.false_ne_true, hfield_nm, Std.bind_ok]; dsimp only
+    have hcname : Kernel.parse.Input.constant_name self (defCliqueVal w64 4#u32) = .ok (.Ok 1#u32) := by
+      unfold Kernel.parse.Input.constant_name
+      rw [hname1, Std.bind_ok]; dsimp only
+      rw [parse_input_visible_constant_empty_sd _ hv_fl hv_ent, Std.bind_ok]
+    rw [hcname, Std.bind_ok]; dsimp only
+    rw [hfield_ty, Std.bind_ok]; dsimp only
+    rw [hexpr_ty, Std.bind_ok]; dsimp only
+    rw [hget_uns, Std.bind_ok, Std.bind_ok]
+  exact ⟨cowH, cowS, vAllVec, d0, hexpr_ty, hexpr_val, hhints, hderefH, hsafety, hderefS,
+    hcn, hall_val, hbase, rfl, rfl⟩
+
+private theorem compact_with_capacity_256_ok_sd (w64 : System.Platform.numBits = 64) :
+    ∃ cni1, Kernel.env.CompactNameIntern.with_capacity 256#usize = .ok cni1 ∧
+      cni1.len = 1#usize ∧
+      cni1.slots.val = (List.replicate 512 (0#u32, 0#u32)).set 0 (0#u32, 1#u32) := by
+  unfold Kernel.env.CompactNameIntern.with_capacity
+  have hnb : UScalarTy.Usize.numBits = 64 := by simp [UScalarTy.numBits, w64]
+  have hmul : (256#usize).val * 2 ≤ Usize.max := by rw [usize_max_eq_sd w64]; decide
+  have hsat : core.num.Usize.saturating_mul 256#usize 2#usize = .ok 512#usize := by
+    unfold core.num.Usize.saturating_mul
+    dsimp only; congr 1; apply UScalar.eq_of_val_eq
+    change min ((256#usize).val * (2#usize).val) Usize.max = 512
+    have h256 : (256#usize).val = 256 := rfl
+    have h2 : (2#usize).val = 2 := rfl
+    rw [h256, h2, Nat.min_eq_left (by rw [usize_max_eq_sd w64]; decide)]
+  have h512_np : (512 : Nat).nextPowerOfTwo = 512 :=
+    Nat.nextPowerOfTwo_eq_self (show Nat.isPowerOfTwo 512 from ⟨9, by decide⟩)
+  have hnp2 : core.num.Usize.next_power_of_two 512#usize = .ok 512#usize := by
+    unfold core.num.Usize.next_power_of_two
+    have hlt512 : (512#usize).val.nextPowerOfTwo < 2 ^ UScalarTy.Usize.numBits := by
+      change (512 : Nat).nextPowerOfTwo < 2 ^ UScalarTy.Usize.numBits
+      rw [h512_np, hnb]; decide
+    change (if h : (512#usize).val.nextPowerOfTwo < 2 ^ UScalarTy.Usize.numBits then
+      Result.ok (Usize.ofNatCore (512#usize).val.nextPowerOfTwo h) else Result.ok 0#usize) = .ok 512#usize
+    rw [dite_eq_left hlt512]
+    congr 1; apply UScalar.eq_of_val_eq; change (512 : Nat).nextPowerOfTwo = 512; exact h512_np
+  have hmax : core.cmp.impls.OrdUsize.max 512#usize 256#usize = 512#usize := by
+    apply UScalar.eq_of_val_eq; rw [core.cmp.impls.OrdUsize.max_val]; decide
+  rw [hsat, Std.bind_ok, hnp2, Std.bind_ok]; dsimp only [lift]
+  rw [hmax, Std.bind_ok]
+  obtain ⟨v512, hv512_ok, hv512_val⟩ : ∃ v : alloc.vec.Vec (Std.U32 × Std.U32),
+      alloc.vec.from_elem (BuiltinClone (Std.U32 × Std.U32)) (0#u32, 0#u32) 512#usize = .ok v ∧
+      v.val = List.replicate 512 (0#u32, 0#u32) := by
+    have hspec := alloc.vec.from_elem_spec (BuiltinClone (Std.U32 × Std.U32)) (0#u32, 0#u32) 512#usize rfl
+    cases hm : alloc.vec.from_elem (BuiltinClone (Std.U32 × Std.U32)) (0#u32, 0#u32) 512#usize using Result.cases with
+    | ret v => rw [hm] at hspec; exact ⟨v, rfl, ((WP.spec_ok v).mp hspec).1⟩
+    | vis i k => rw [hm] at hspec; exact ((WP.spec_vis i k).mp hspec).elim
+    | div => rw [hm] at hspec; exact (WP.spec_div.mp hspec).elim
+  rw [hv512_ok, Std.bind_ok]
+  unfold Kernel.env.CompactNameIntern.insert_raw
+  have hlen512 : alloc.vec.Vec.len v512 = 512#usize :=
+    UScalar.eq_of_val_eq (by change v512.val.length = 512; rw [hv512_val, List.length_replicate])
+  have hnogrow : ¬ (Std.Usize.wrapping_mul (Std.Usize.wrapping_add 0#usize 1#usize) 4#usize >=
+      Std.Usize.wrapping_mul 512#usize 3#usize) := by
+    have h1 : (Std.Usize.wrapping_add 0#usize 1#usize).val = 1 :=
+      usize_wrapping_add_val_sd w64 0#usize 1#usize (by decide)
+    have h2 : (Std.Usize.wrapping_mul (Std.Usize.wrapping_add 0#usize 1#usize) 4#usize).val = 4 := by
+      rw [usize_wrapping_mul_val_sd w64 _ 4#usize (by rw [h1]; decide), h1]; rfl
+    have h3 : (Std.Usize.wrapping_mul 512#usize 3#usize).val = 1536 :=
+      usize_wrapping_mul_val_sd w64 512#usize 3#usize (by decide)
+    change ¬ ((Std.Usize.wrapping_mul (Std.Usize.wrapping_add 0#usize 1#usize) 4#usize).val ≥
+      (Std.Usize.wrapping_mul 512#usize 3#usize).val)
+    rw [h2, h3]; decide
+  dsimp only [lift]
+  rw [hlen512, Std.bind_ok, Std.bind_ok, Std.bind_ok, ite_eq_right hnogrow, Std.bind_ok]
+  have hmask : Std.Usize.wrapping_sub 512#usize 1#usize = 511#usize :=
+    UScalar.eq_of_val_eq (usize_wrapping_sub_val_sd w64 512#usize 1#usize (by decide))
+  have h0and : UScalar.cast .Usize 0#u32 &&& 511#usize = 0#usize := by
+    apply UScalar.eq_of_val_eq
+    rw [usize_and_511_val_sd]
+    have hcv : (UScalar.cast UScalarTy.Usize 0#u32).val = 0 := by
+      rw [UScalar.cast_val_eq, hnb]; decide
+    rw [hcv]; rfl
+  dsimp only
+  rw [hlen512, hmask, Std.bind_ok, Std.bind_ok, h0and, Std.bind_ok]
+  have h0_lt : (0#usize).val < v512.val.length := by rw [hv512_val, List.length_replicate]; decide
+  have hv512_0 : v512.val[(0#usize).val]'h0_lt = (0#u32, 0#u32) := by
+    have h0v : (0#usize).val = 0 := rfl
+    simp only [hv512_val, h0v]; exact List.getElem_replicate (by rw [List.length_replicate]; decide)
+  rw [Kernel.env.CompactNameIntern.insert_raw_loop.eq_def]
+  rw [vec_index_usize_ok_sd v512 0#usize h0_lt, hv512_0, Std.bind_ok]
+  dsimp only [uncurry]
+  simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, Std.bind_ok]
+  have hadd01_u32 : Std.U32.wrapping_add 0#u32 1#u32 = 1#u32 :=
+    UScalar.eq_of_val_eq (u32_wrapping_add_val_sd 0#u32 1#u32 (by decide))
+  have hadd01_us : Std.Usize.wrapping_add 0#usize 1#usize = 1#usize :=
+    UScalar.eq_of_val_eq (usize_wrapping_add_val_sd w64 0#usize 1#usize (by decide))
+  rw [hadd01_u32]
+  obtain ⟨back0, hmut0, hback0_val, _⟩ := vec_index_mut_ok_sd v512 0#usize h0_lt
+  rw [hv512_0] at hmut0
+  rw [hmut0, Std.bind_ok]
+  dsimp only [uncurry]
+  rw [hadd01_us]
+  exact ⟨_, rfl, rfl, by rw [hback0_val, hv512_val]; rfl⟩
+
 private theorem log_writes_take_writes_roundtrip_sd {e : Kernel.env.Environment}
     (hwr : e.written = none) :
     ∃ eLog,
@@ -3259,105 +5420,116 @@ private theorem log_writes_take_writes_roundtrip_sd {e : Kernel.env.Environment}
     exact Std.bind_ok (alloc.vec.Vec.new Std.U32) _
 
 /-- End-to-end compact-on CLI clique creation and interruption witness: starting from any fresh
-`Kernel.parse.Input.new threads = .ok s0`, under the `CompactNameIntern.hash_str` boundary-axiom
-success witness for `"compact_name_sample"` and a well-formed 2-member `partial` `"def"` JSON
-record (`all = [0#u32, 1#u32]`) plus an interrupting UTF-8 decoded non-`"def"` record `vOther`:
-1. Executes unsized CLI compact init (`enable_compact_name_intern s0.env 256#usize = .ok e1`) and
-   real compact nonempty name insertion (`"compact_name_sample"` at handle `1#u32`), yielding the
-   compact-on state `s2 := { s0 with env := e2 }` with `e2.compact_name_intern = some cni2` and
-   `SessionCoreWF s2`;
-2. Executes closed-clique creation on `s2` through real `parse.Input.constant` and
-   `parse.Input.record`, producing `sClique` with `sClique.clique = some cl` (`cl.all = all`,
-   `cl.defs.len = 1 < 2`), `sClique.env.compact_name_intern = some cni2`,
+`Kernel.parse.Input.new threads = .ok s0`, under only the `CompactNameIntern.hash_str`
+boundary-axiom success witnesses for `"f"` and `"g"` plus an interrupting UTF-8 decoded
+single-key unhandled record `vOther`:
+1. Executes unsized CLI compact init (`enable_compact_name_intern s0.env 256#usize = .ok e1`,
+   `s1 := { s0 with env := e1 }`) with `e1.compact_name_intern = some cni1` and `SessionCoreWF s1`;
+2. Populates two valid non-anonymous names (`"f"` at `1#u32` and `"g"` at `2#u32`) through real
+   `parse.Input.name_record` (and `parse.Input.commit_term`) transitions (`s1 → s2 → s3`), and one
+   `Sort 0` expression (`0#u32`, reusing level `0` from `Input.new`) through a real
+   `parse.Input.expr_record` (and `parse.Input.commit_term`) transition (`s3 → s4`), preserving
+   `compact_name_intern = some _` and `SessionCoreWF` at every step;
+3. Constructs a concrete `"def"` JSON document (`vWrap`, `vDef`) and derives `expr`,
+   `constant_names` (`[1#u32, 2#u32]`), and `base_decl` on `s4` (with zero assumed lookups), then
+   executes closed-clique creation through real `parse.Input.constant` and `parse.Input.record`,
+   producing `sClique` with `sClique.clique = some cl` (`cl.all.val = [1#u32, 2#u32]`,
+   `cl.defs.val.length = 1`), `sClique.env = s4.env`, `sClique.env.compact_name_intern = some cni3`,
    `sClique.env.written = none`, and `SessionCoreWF sClique`;
-3. Proves that any normal return `parse.Input.commit s2 (.Other vWrap) = .ok (rC, sCommit)`
-   (through `transaction_ready`, `commit_inner`, `log_writes`, `record`, `constant`,
-   `clique_member`, `take_writes`, `rewind_nodes`, `check_kept_handles`, `transaction_result`)
-   yields `rC = .Ok ()`, `sCommit.clique = some cl`, `sCommit.env = e2` (keeping
-   `compact_name_intern = some cni2` and `written = none`), `sCommit.transaction_failed = false`,
-   and `SessionCoreWF sCommit`;
-4. Proves that interrupting `sClique` with `vOther` safely looks up
-   `next = 1#u32` (the compact-interned nonempty name) and its display string `disp` in
-   `env.names` without format premises, publishes nothing, preserves `SessionCoreWF` and
-   `compact_name_intern = some cni2`, and concretely returns `.Err` from `record`, `commit_inner`,
-   and `commit` under format-success evidence on `interruptedCliqueFmtArgs disp`. -/
+4. States the normal-return implication for `parse.Input.commit s4 (.Other vWrap) = .ok (rC, sCommit)`
+   (distinct from constructing the `commit` / `rewind_nodes` / `check_kept_handles` call): any such
+   normal return yields `rC = .Ok ()`, `sCommit.clique = some cl`, `sCommit.env = s4.env`,
+   `sCommit.env.compact_name_intern = some cni3`, `sCommit.env.written = none`,
+   `sCommit.transaction_failed = false`, and `SessionCoreWF sCommit`;
+5. Starting from the `record`-produced state `sClique` (distinct from a committed sequence), proves
+   that interrupting `sClique` with `vOther` safely looks up `next = 2#u32` (compact-interned `"g"`)
+   and its display string `disp` in `sClique.env.names` without format premises, publishes nothing,
+   preserves `SessionCoreWF` and `compact_name_intern = some cni3`, and—under conditional
+   format-success evidence on `interruptedCliqueFmtArgs disp`—concretely returns `.Err` from
+   `record`, `commit_inner`, and `commit`. -/
 theorem control_cli_unsized_compact_clique_creation_and_interruption
     (w64 : System.Platform.numBits = 64)
     {threads : core.num.nonzero.NonZero Std.Usize core.num.niche_types.NonZeroUsizeInner}
     {s0 : Kernel.parse.Input} (hnew : Kernel.parse.Input.new threads = .ok s0)
-    {h : Std.U32}
-    (hhash : Kernel.env.CompactNameIntern.hash_str 0#u32 (toStr "compact_name_sample") = .ok h)
-    {vWrap vDef vName vLp vTy vVal vHints vSafety vAll : Kernel.json.Value}
-    (hwrap : ObjectMembersWF vWrap [("def", vDef)])
-    (hdef : ObjectMembersWF vDef
-      [("name", vName), ("levelParams", vLp), ("type", vTy), ("value", vVal),
-       ("hints", vHints), ("safety", vSafety), ("all", vAll)])
-    {val0 : Std.U32} (hexpr : Kernel.parse.Input.expr s0 vVal = .ok (.Ok val0))
-    {cowH : Kernel.alloc.borrow.Cow Str String}
-    (hhints : Kernel.json.Value.as_str vHints = .ok (.Ok cowH))
-    (hderefH : alloc.borrow.Cow.Insts.CoreOpsDerefDeref.deref
-      Kernel.Str.Insts.AllocBorrowToOwnedString cowH = .ok (toStr "abbrev"))
-    {cowS : Kernel.alloc.borrow.Cow Str String}
-    (hsafety : Kernel.json.Value.as_str vSafety = .ok (.Ok cowS))
-    (hderefS : alloc.borrow.Cow.Insts.CoreOpsDerefDeref.deref
-      Kernel.Str.Insts.AllocBorrowToOwnedString cowS = .ok (toStr "partial"))
-    {all : alloc.vec.Vec Std.U32}
-    (hcn : Kernel.parse.Input.constant_names s0 vAll = .ok (.Ok all))
-    (hall : all.val = [0#u32, 1#u32])
-    {d0 : Kernel.env.Decl}
-    (hbase : Kernel.parse.Input.base_decl s0 vDef (.Definition val0 .Abbrev) = .ok (.Ok d0))
-    (hkind : d0.kind = .Definition val0 .Abbrev)
-    (hname : d0.name = 0#u32)
+    {h1 h2 : Std.U32}
+    (hhash1 : Kernel.env.CompactNameIntern.hash_str 0#u32 (toStr "f") = .ok h1)
+    (hhash2 : Kernel.env.CompactNameIntern.hash_str 0#u32 (toStr "g") = .ok h2)
     {doc doc1 : Kernel.json.Document} {line : Str} {textCs : List Char}
     {vOther wOther : Kernel.json.Value} {kOther : String}
     (hutf8 : line.val = bytesOfChars textCs)
     (hdec : Kernel.ingest.decode doc line = .ok (.Ok (.Other vOther), doc1))
     (hobjOther : ObjectMembersWF vOther [(kOther, wOther)])
     (hk_unhandled : kOther ∉ ["inductive", "quot", "axiom", "def", "opaque", "thm"]) :
-    ∃ (e1 e2 : Kernel.env.Environment)
-      (cni1 cni2 : Kernel.env.CompactNameIntern)
-      (sClique : Kernel.parse.Input) (cl : Kernel.parse.Clique)
-      (disp : alloc.sync.Arc Str),
-      -- 1. Compact-on CLI init + nonempty name insertion
+    ∃ (e1 : Kernel.env.Environment)
+      (cni1 cni2 cni3 : Kernel.env.CompactNameIntern)
+      (s2 s3 s4 sClique : Kernel.parse.Input)
+      (vWrap vDef vAll : Kernel.json.Value)
+      (all : alloc.vec.Vec Std.U32) (d0 : Kernel.env.Decl)
+      (cl : Kernel.parse.Clique) (disp : alloc.sync.Arc Str),
+      let s1 : Kernel.parse.Input := { s0 with env := e1 }
+      -- 1. Unsized CLI compact init
       Kernel.env.Environment.enable_compact_name_intern s0.env 256#usize = .ok e1 ∧
       e1.compact_name_intern = some cni1 ∧
-      Kernel.env.Environment.str_name_in e1 0#u32 (toStr "compact_name_sample") "" false =
-        .ok (1#u32, e2, "") ∧
-      e2.compact_name_intern = some cni2 ∧
-      SessionCoreWF { s0 with env := e2 } ∧
-      -- 2. Closed-clique creation through real `constant` and `record` on compact-on state
-      Kernel.parse.Input.constant { s0 with env := e2 } vDef .Definition = .ok (.Ok (), sClique) ∧
-      Kernel.parse.Input.record { s0 with env := e2 } vWrap = .ok (.Ok (), sClique) ∧
+      SessionCoreWF s1 ∧
+      -- 2. Real `name_record` (x2) and `expr_record` (`Sort 0`) population via `commit_term`
+      Kernel.parse.Input.name_record s1 (.Small 1#u64) (.Small 0#u64) (.Str (toStr "f")) =
+        .ok (.Ok (), s2) ∧
+      Kernel.parse.Input.commit_term s1 (.Name (.Small 1#u64) (.Small 0#u64) (.Str (toStr "f"))) =
+        .ok (.Ok none, s2) ∧
+      s2.env.compact_name_intern = some cni2 ∧
+      SessionCoreWF s2 ∧
+      Kernel.parse.Input.name_record s2 (.Small 2#u64) (.Small 0#u64) (.Str (toStr "g")) =
+        .ok (.Ok (), s3) ∧
+      Kernel.parse.Input.commit_term s2 (.Name (.Small 2#u64) (.Small 0#u64) (.Str (toStr "g"))) =
+        .ok (.Ok none, s3) ∧
+      s3.env.compact_name_intern = some cni3 ∧
+      SessionCoreWF s3 ∧
+      Kernel.parse.Input.expr_record s3 (.Small 0#u64) (.Sort (.Small 0#u64)) =
+        .ok (.Ok (), s4) ∧
+      Kernel.parse.Input.commit_term s3 (.Expr (.Small 0#u64) (.Sort (.Small 0#u64))) =
+        .ok (.Ok none, s4) ∧
+      s4.env = s3.env ∧
+      s4.env.compact_name_intern = some cni3 ∧
+      SessionCoreWF s4 ∧
+      -- 3. Derived lookups on `s4` and real closed-clique creation through `constant` and `record`
+      ObjectMembersWF vWrap [("def", vDef)] ∧
+      Kernel.json.Value.field vDef (toStr "all") = .ok (.Ok vAll) ∧
+      Kernel.parse.Input.constant_names s4 vAll = .ok (.Ok all) ∧
+      all.val = [1#u32, 2#u32] ∧
+      Kernel.parse.Input.base_decl s4 vDef (.Definition 0#u32 .Abbrev) = .ok (.Ok d0) ∧
+      d0.name = 1#u32 ∧
+      Kernel.parse.Input.constant s4 vDef .Definition = .ok (.Ok (), sClique) ∧
+      Kernel.parse.Input.record s4 vWrap = .ok (.Ok (), sClique) ∧
       sClique.clique = some cl ∧
       cl.all = all ∧
       cl.defs.val.length = 1 ∧
-      sClique.env = e2 ∧
-      sClique.env.compact_name_intern = some cni2 ∧
+      sClique.env = s4.env ∧
+      sClique.env.compact_name_intern = some cni3 ∧
       sClique.env.written = none ∧
       SessionCoreWF sClique ∧
-      -- 3. Commit write-log/rewind postcondition on the same compact-on `def` record
+      -- 4. Normal-return postcondition implication for `commit` on the creation record
       (∀ rC sCommit,
-        Kernel.parse.Input.commit { s0 with env := e2 } (.Other vWrap) = .ok (rC, sCommit) →
+        Kernel.parse.Input.commit s4 (.Other vWrap) = .ok (rC, sCommit) →
         rC = .Ok () ∧
         sCommit.clique = some cl ∧
-        sCommit.env = e2 ∧
-        sCommit.env.compact_name_intern = some cni2 ∧
+        sCommit.env = s4.env ∧
+        sCommit.env.compact_name_intern = some cni3 ∧
         sCommit.env.written = none ∧
         sCommit.transaction_failed = false ∧
         SessionCoreWF sCommit) ∧
-      -- 4. Safe interruption-diagnostic lookup of handle `1#u32` (compact-interned name) and
-      --    non-publication / concrete `.Err` rejection through `record`, `commit_inner`, `commit`
+      -- 5. Safe interruption-diagnostic lookup of handle `2#u32` (compact-interned `"g"`) from
+      --    `sClique`, zero publication, and conditional concrete `.Err` rejection
       alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32)
-        cl.all (alloc.vec.Vec.len cl.defs) = .ok 1#u32 ∧
+        cl.all (alloc.vec.Vec.len cl.defs) = .ok 2#u32 ∧
       Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
         Kernel.alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord
-        sClique.env.names 1#usize = .ok disp ∧
+        sClique.env.names 2#usize = .ok disp ∧
       (∀ r s', Kernel.parse.Input.record sClique vOther = .ok (r, s') →
         (∃ err, r = .Err err) ∧ s' = sClique) ∧
       (∀ r s', Kernel.parse.Input.commit_inner sClique (.Other vOther) = .ok (r, s') →
         (∃ err, r = .Err err) ∧ s' = sClique) ∧
       (∀ r s', Kernel.parse.Input.commit sClique (.Other vOther) = .ok (r, s') →
-        (∃ err, r = .Err err) ∧ s'.env = e2 ∧ s'.clique = some cl ∧ SessionCoreWF s') ∧
+        (∃ err, r = .Err err) ∧ s'.env = s4.env ∧ s'.clique = some cl ∧ SessionCoreWF s') ∧
       (∀ a2 msg, interruptedCliqueFmtArgs disp = .ok a2 →
         alloc.fmt.format a2 = .ok msg →
         ∃ err,
@@ -3365,75 +5537,100 @@ theorem control_cli_unsized_compact_clique_creation_and_interruption
           Kernel.parse.Input.commit_inner sClique (.Other vOther) = .ok (.Err err, sClique) ∧
           Kernel.parse.Input.commit sClique (.Other vOther) =
             .ok (.Err err, { sClique with transaction_failed := true })) := by
-  obtain ⟨_, _, hcl0, hroot0, _, hwr0, _, htf0, _⟩ := parse_input_new_session_wf w64 hnew
-  obtain ⟨e1, e2, cni1, cni2, disp, hen, hcni1, _, _, _, hins, _, hcni2, _, _, _, hwf2, hdisp2⟩ :=
-    control_cli_unsized_compact_init_and_nonempty_name_insert w64 hnew hhash
-  let s2 : Kernel.parse.Input := { s0 with env := e2 }
-  have hwr_e1 : e1.written = none := by
-    unfold Kernel.env.Environment.enable_compact_name_intern at hen
-    obtain ⟨_, _, hen⟩ := bind_eq_ok hen
-    split at hen
-    · dsimp only [lift] at hen; rw [Std.bind_ok] at hen
-      obtain ⟨_, _, hen⟩ := bind_eq_ok hen
-      split at hen
-      · split at hen
-        · obtain ⟨_, _, hen⟩ := bind_eq_ok hen
-          obtain ⟨_, _, hen⟩ := bind_eq_ok hen
-          have := Result.ok_injective hen; subst this; exact hwr0
-        · have := Result.ok_injective hen; subst this; exact hwr0
-      · have := Result.ok_injective hen; subst this; exact hwr0
-    · have := Result.ok_injective hen; subst this; exact hwr0
-  have hwr_e2 : e2.written = none := by
-    obtain ⟨_, _, _, _, _, _, _, hwr'⟩ :=
-      env_str_name_in_session_wf w64
-        (by
-          have hwf1 := (parse_input_cli_init_unsized_wf w64
-            (parse_input_new_session_wf w64 hnew).1 hen).1
-          exact hwf1.1)
-        (by
-          have hwf1 := (parse_input_cli_init_unsized_wf w64
-            (parse_input_new_session_wf w64 hnew).1 hen).1
-          exact hwf1.2.1)
-        (by
-          have hwf1 := (parse_input_cli_init_unsized_wf w64
-            (parse_input_new_session_wf w64 hnew).1 hen).1
-          exact hwf1.2.2.1)
-        (by
-          have hwf1 := (parse_input_cli_init_unsized_wf w64
-            (parse_input_new_session_wf w64 hnew).1 hen).1
-          exact hwf1.2.2.2.1)
-        (by
-          have hwf1 := (parse_input_cli_init_unsized_wf w64
-            (parse_input_new_session_wf w64 hnew).1 hen).1
-          exact hwf1.2.2.2.2.2.2.2.1)
-        (by
-          have hwf1 := (parse_input_cli_init_unsized_wf w64
-            (parse_input_new_session_wf w64 hnew).1 hen).1
-          exact hwf1.2.2.2.2.2.2.2.2)
-        hins
-    exact hwr'.trans hwr_e1
-  have hall_len : 1 < all.val.length := by rw [hall]; decide
-  have hname0 : d0.name = all.val[0]'(by omega) := by simp [hall, hname]
-  have hcn_env : ∀ e', Kernel.parse.Input.constant_names { s0 with env := e' } vAll = .ok (.Ok all) :=
-    fun e' => parse_input_constant_names_with_env_ok e' hcn
-  have hexpr_env : ∀ e', Kernel.parse.Input.expr { s0 with env := e' } vVal = .ok (.Ok val0) :=
-    fun _ => hexpr
-  obtain ⟨defs1, hdefs1, hconst_s2⟩ :=
-    parse_input_constant_create_partial_clique w64 (self := s2) hcl0 hdef
-      (hexpr_env e2) hhints hderefH hsafety hderefS (hcn_env e2) hall_len
-      (parse_input_base_decl_with_env_ok e2 hbase) hkind hname0
+  obtain ⟨hwf0, hlen0, hcl0, hroot0, hcni0, hwr0, _, htf0, hd_ent, hd_fl,
+    hn_bl, _, hn_vl, _, _, hk_bl, _, hk_vl, hk_tl, _, _, hll0⟩ := parse_input_new_session_wf w64 hnew
+  obtain ⟨hn_id0, hn_d0, hn_s0, hn_u0, hl_id0, _, _, _, he_id0, he_d0, he_s0, he_u0, hih0,
+    hv_fl0, hv_ent0, hhold0, hnm_fl0, hnm_un0, hnm_le0, hnt_len0,
+    hul_bl, hul_vals, hul_t, hpk_bl, _, hpk_t, hbl0, hhpk, hhtl, hhfl, hhun, hhle, hhpr, hhls,
+    ⟨m_ni, hm_ni⟩⟩ :=
+    parse_input_new_extra_sd w64 hnew
+  -- Step 1: Unsized CLI compact init (`enable_compact_name_intern s0.env 256#usize = .ok e1`)
+  obtain ⟨cni1, hcni1_ok, hclen1, hcslots1⟩ := compact_with_capacity_256_ok_sd w64
+  let e1 : Kernel.env.Environment :=
+    { s0.env with name_intern := m_ni, compact_name_intern := some cni1 }
+  have hen : Kernel.env.Environment.enable_compact_name_intern s0.env 256#usize = .ok e1 := by
+    unfold Kernel.env.Environment.enable_compact_name_intern
+    obtain ⟨n1, hn1, hn1_val⟩ := arena_len_concrete_sd w64 s0.env.names hn_bl (by omega)
+    have hn1_eq : n1 = 1#usize := UScalar.eq_of_val_eq (by rw [hn1_val, hnt_len0]; rfl)
+    have hdecls_len : Kernel.storage.Map.impl.len Kernel.U32.Insts.CoreHashHash core.cmp.EqU32
+        Kernel.U32.Insts.Leap_kernelStorageStableHash s0.env.decls.deref = .ok 0#usize := by
+      unfold Kernel.storage.Map.impl.len; rw [hd_fl]
+      simp only [core.option.Option.is_none, Option.isNone_none, ↓reduceIte,
+        std.collections.hash.map.HashMap.len, hd_ent, List.length_nil]
+      exact congrArg Result.ok (UScalar.eq_of_val_eq rfl)
+    rw [hn1, hn1_eq, Std.bind_ok, ite_eq_left rfl]
+    dsimp only [lift]; rw [Std.bind_ok, hdecls_len, Std.bind_ok, ite_eq_left rfl, hcni0]
+    simp only [core.option.Option.is_none, Option.isNone_none, ↓reduceIte, hm_ni, Std.bind_ok, hcni1_ok]
+    rfl
+  let s1 : Kernel.parse.Input := { s0 with env := e1 }
+  have hwf1 : SessionCoreWF s1 := (parse_input_cli_init_unsized_wf w64 hwf0 hen).1
+  have hf1 : CompactFreshEnv e1 cni1 [.Root] 1 :=
+    ⟨rfl, by rw [hcslots1, List.length_set, List.length_replicate], by rw [hclen1]; rfl,
+      hn_bl, hn_vl, hnt_len0, hk_bl, hk_vl, hk_tl, rfl, hhold0, hnm_fl0, hnm_un0, hnm_le0,
+      by rw [hll0]; decide, hwr0⟩
+  -- Step 2: Real `name_record` ("f" -> 1#u32, "g" -> 2#u32) and `expr_record` (`Sort 0` -> 0#u32)
+  obtain ⟨e2, cni2, idx1, hstr1, hf2, hidx1_pos, hidx1_lt, hslots2⟩ :=
+    compact_str_name_insert_first_sd w64 hf1 hcslots1 hhash1
+  have hplen_f : (toStr "f").val.length = 1 := by
+    rw [toStr_val "f" (by rw [u32_max_eq_sd]; decide)]; decide
+  obtain ⟨hnr1, hct1⟩ := parse_input_name_record_plain_sd w64 (self := s1) (k := 1)
+    (by decide) (by decide) (by rw [hn_id0]; rfl) hn_d0 hn_s0 hn_u0 hplen_f hstr1
+  let s2 : Kernel.parse.Input :=
+    { s1 with env := e2, names := { s1.names with identity := 2#usize } }
+  have hs2_eq : { s1 with env := e2, names := { s1.names with identity := usizeOfSd w64 (1 + 1) (by omega) } } = s2 := by
+    dsimp only [s2]; congr 2
+  rw [hs2_eq] at hnr1 hct1
+  have hwf2 : SessionCoreWF s2 := (parse_input_name_record_session_wf w64 hwf1 hnr1).1
+  obtain ⟨e3, cni3, hstr2, hf3⟩ :=
+    compact_str_name_insert_second_sd w64 hf2 hidx1_pos hidx1_lt (hcslots1 ▸ hslots2) hhash2
+  have hplen_g : (toStr "g").val.length = 1 := by
+    rw [toStr_val "g" (by rw [u32_max_eq_sd]; decide)]; decide
+  obtain ⟨hnr2, hct2⟩ := parse_input_name_record_plain_sd w64 (self := s2) (k := 2)
+    (by decide) (by decide) rfl hn_d0 hn_s0 hn_u0 hplen_g hstr2
+  let s3 : Kernel.parse.Input :=
+    { s2 with env := e3, names := { s2.names with identity := 3#usize } }
+  have hs3_eq : { s2 with env := e3, names := { s2.names with identity := usizeOfSd w64 (2 + 1) (by omega) } } = s3 := by
+    dsimp only [s3]; congr 2
+  rw [hs3_eq] at hnr2 hct2
+  have hwf3 : SessionCoreWF s3 := (parse_input_name_record_session_wf w64 hwf2 hnr2).1
+  obtain ⟨t4, her4, hct4⟩ :=
+    parse_input_expr_record_sort0_sd w64 (self := s3) he_id0 he_d0 he_s0 he_u0 hl_id0 hih0
+      hul_bl hul_vals hul_t hpk_bl hpk_t hbl0 hhpk hhtl hhfl hhun hhle hhpr hhls
+  let s4 : Kernel.parse.Input :=
+    { s3 with t := t4, exprs := { s3.exprs with identity := 1#usize } }
+  have hwf4 : SessionCoreWF s4 := (parse_input_commit_term_session_wf w64 hwf3 hct4).1
+  -- Step 3: Derive lookups on `s4` and execute real `constant` and `record`
+  let vWrap := defCliqueVal w64 0#u32
+  let vDef := defCliqueVal w64 2#u32
+  have hwrap : ObjectMembersWF vWrap [("def", vDef)] := objectMembersWF_defCliqueWrap w64
+  have hdef : ObjectMembersWF vDef
+      [ ("name", defCliqueVal w64 4#u32), ("levelParams", defCliqueVal w64 6#u32),
+        ("type", defCliqueVal w64 8#u32), ("value", defCliqueVal w64 10#u32),
+        ("hints", defCliqueVal w64 12#u32), ("safety", defCliqueVal w64 14#u32),
+        ("all", defCliqueVal w64 16#u32) ] := objectMembersWF_defCliqueDef w64
+  obtain ⟨cowH, cowS, all, d0, _, hexpr_val, hhints, hderefH, hsafety, hderefS,
+    hcn, hall_val, hbase, hkind, hd0_name⟩ :=
+    derive_defClique_lookups_sd w64 (self := s4) rfl rfl hv_fl0 hv_ent0
+  have hall_len : 1 < all.val.length := by rw [hall_val]; decide
+  have hname0 : d0.name = all.val[0]'(by omega) := by simp [hall_val, hd0_name]
+  obtain ⟨defs1, hdefs1, hconst_s4⟩ :=
+    parse_input_constant_create_partial_clique w64 (self := s4) hcl0 hdef
+      hexpr_val hhints hderefH hsafety hderefS hcn hall_len hbase hkind hname0
   let cl : Kernel.parse.Clique := { all, safety := .Partial, defs := defs1 }
-  let sClique : Kernel.parse.Input := { s2 with clique := some cl }
-  have hrec_s2 : Kernel.parse.Input.record s2 vWrap = .ok (.Ok (), sClique) := by
-    rw [parse_input_record_def_eq_constant w64 (self := s2) hroot0 hcl0 hwrap]; exact hconst_s2
+  let sClique : Kernel.parse.Input := { s4 with clique := some cl }
+  have hrec_s4 : Kernel.parse.Input.record s4 vWrap = .ok (.Ok (), sClique) := by
+    rw [parse_input_record_def_eq_constant w64 (self := s4) hroot0 hcl0 hwrap]; exact hconst_s4
   have hwf_cl : SessionCoreWF sClique :=
-    (parse_input_constant_session_wf w64 hwf2 hconst_s2).1
+    (parse_input_constant_session_wf w64 hwf4 hconst_s4).1
+  -- Step 4: Normal-return implication for `commit s4 (.Other vWrap)`
+  have hwr_e3 : e3.written = none := hf3.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2
+  have hcni3_eq : e3.compact_name_intern = some cni3 := hf3.1
   have hcommit_post : ∀ rC sCommit,
-      Kernel.parse.Input.commit s2 (.Other vWrap) = .ok (rC, sCommit) →
+      Kernel.parse.Input.commit s4 (.Other vWrap) = .ok (rC, sCommit) →
       rC = .Ok () ∧
       sCommit.clique = some cl ∧
-      sCommit.env = e2 ∧
-      sCommit.env.compact_name_intern = some cni2 ∧
+      sCommit.env = s4.env ∧
+      sCommit.env.compact_name_intern = some cni3 ∧
       sCommit.env.written = none ∧
       sCommit.transaction_failed = false ∧
       SessionCoreWF sCommit := by
@@ -3447,15 +5644,15 @@ theorem control_cli_unsized_compact_clique_creation_and_interruption
     rw [parse_commit_term_other, Std.bind_ok] at hci
     obtain ⟨cp, _, hci⟩ := bind_eq_ok hci
     obtain ⟨eLog, hlog, hci⟩ := bind_eq_ok hci
-    obtain ⟨eLog0, hlog0, heLog0, htake0⟩ := log_writes_take_writes_roundtrip_sd hwr_e2
+    obtain ⟨eLog0, hlog0, _, htake0⟩ := log_writes_take_writes_roundtrip_sd hwr_e3
     have heLog_eq : eLog = eLog0 := by rw [hlog0] at hlog; exact (Result.ok_injective hlog).symm
-    have hrec_log : Kernel.parse.Input.record { s2 with env := eLog } vWrap =
+    have hrec_log : Kernel.parse.Input.record { s4 with env := eLog } vWrap =
         .ok (.Ok (), { sClique with env := eLog }) := by
-      have hs2_log : { s2 with env := eLog } = { s0 with env := eLog } := rfl
-      rw [hs2_log, parse_input_record_def_eq_constant w64 (self := { s0 with env := eLog }) hroot0 hcl0 hwrap]
+      rw [parse_input_record_def_eq_constant w64 (self := { s4 with env := eLog }) hroot0 hcl0 hwrap]
       obtain ⟨defs1', hdefs1', hconst_log⟩ :=
-        parse_input_constant_create_partial_clique w64 (self := { s0 with env := eLog }) hcl0 hdef
-          (hexpr_env eLog) hhints hderefH hsafety hderefS (hcn_env eLog) hall_len
+        parse_input_constant_create_partial_clique w64 (self := { s4 with env := eLog }) hcl0 hdef
+          hexpr_val hhints hderefH hsafety hderefS
+          (parse_input_constant_names_with_env_ok eLog hcn) hall_len
           (parse_input_base_decl_with_env_ok eLog hbase) hkind hname0
       have hdefs_eq : defs1' = defs1 := by
         cases defs1'; cases defs1; congr 1
@@ -3475,7 +5672,15 @@ theorem control_cli_unsized_compact_clique_creation_and_interruption
     rw [htr] at hcom
     have hcom_eq := Result.ok_injective hcom
     cases hcom_eq
-    exact ⟨rfl, rfl, rfl, hcni2, hwr_e2, htf0, session_core_wf_with_terms t' hwf_cl⟩
+    exact ⟨rfl, rfl, rfl, hcni3_eq, hwr_e3, htf0, session_core_wf_with_terms t' hwf_cl⟩
+  -- Step 5: Interruption from `sClique` (record-produced state) with lookup of `next = 2#u32`
+  have hdisp2 : Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+      Kernel.alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord
+      sClique.env.names 2#usize =
+      .ok (e3.names.tail.val[2]'(by rw [hf3.2.2.2.2.2.1]; decide)) :=
+    arena_index_tail_sd w64 e3.names 2#usize hf3.2.2.2.1 hf3.2.2.2.2.1
+      (by rw [hf3.2.2.2.2.2.1]; decide)
+  let disp := e3.names.tail.val[2]'(by rw [hf3.2.2.2.2.2.1]; decide)
   have hnot_handled : NotHandledDeclarationTag vOther := by
     intro k w hobj hk_in
     have hk_bound : k.toByteArray.size ≤ U32.max := by
@@ -3493,34 +5698,43 @@ theorem control_cli_unsized_compact_clique_creation_and_interruption
   have hk_ne_def : kOther ≠ "def" := fun h => hk_unhandled (by simp [h])
   obtain ⟨next, disp', hidx, hdisp', hred0, hrec_norm, hrec_fmt⟩ :=
     parse_input_record_interrupted_clique_exact w64 hwf_cl hroot0 (self := sClique) rfl hobjOther hk_ne_def
-  have hnext_eq : next = 1#u32 := by
-    have h1 := vec_index_usize_ok_sd cl.all (alloc.vec.Vec.len cl.defs) (by simp [cl, hdefs1, hall])
+  have hnext_eq : next = 2#u32 := by
+    have h1 := vec_index_usize_ok_sd cl.all (alloc.vec.Vec.len cl.defs) (by simp [cl, hdefs1, hall_val])
     rw [h1] at hidx
     have := Result.ok_injective hidx
     subst this
-    simp [cl, hdefs1, hall]
+    simp [cl, hdefs1, hall_val]
   rw [hnext_eq] at hidx hdisp'
-  have hcast1 : UScalar.cast UScalarTy.Usize 1#u32 = 1#usize := by
+  have hcast2 : UScalar.cast UScalarTy.Usize 2#u32 = 2#usize := by
     apply UScalar.eq_of_val_eq
     have hnum : UScalarTy.Usize.numBits = 64 := by simp [UScalarTy.numBits, w64]
     simp only [UScalar.cast_val_eq, hnum]; decide
   have hdisp_eq : disp' = disp := by
-    rw [hcast1, hdisp2] at hdisp'
+    rw [hcast2, hdisp2] at hdisp'
     exact (Result.ok_injective hdisp').symm
   rw [hdisp_eq] at hdisp' hred0 hrec_fmt
   obtain ⟨hci_norm, hcom_norm, _, hcom_int⟩ :=
     parse_input_commit_unhandled_other_of_utf8 w64 hwf_cl hutf8 hdec hnot_handled
   obtain ⟨next2, disp2, hidx2, hdisp2', hfmt2⟩ :=
     hcom_int cl hroot0 rfl ⟨kOther, wOther, hobjOther, hk_unhandled⟩
-  have hnext2_eq : next2 = 1#u32 := by
+  have hnext2_eq : next2 = 2#u32 := by
     rw [hidx] at hidx2; exact (Result.ok_injective hidx2).symm
   rw [hnext2_eq] at hdisp2'
   have hdisp2_eq : disp2 = disp := by
     rw [hdisp'] at hdisp2'; exact (Result.ok_injective hdisp2').symm
   rw [hdisp2_eq] at hfmt2
-  refine ⟨e1, e2, cni1, cni2, sClique, cl, disp,
-    hen, hcni1, hins, hcni2, hwf2,
-    hconst_s2, hrec_s2, rfl, rfl, by simp [cl, hdefs1], rfl, hcni2, hwr_e2, hwf_cl,
+  have hfield_all : Kernel.json.Value.field vDef (toStr "all") =
+      .ok (.Ok (defCliqueVal w64 16#u32)) :=
+    json_value_field_of_get_some (by
+      have h := json_value_get_object_toStr w64 hdef "all" (by rw [u32_max_eq_sd]; decide)
+      simpa using h)
+  refine ⟨e1, cni1, cni2, cni3, s2, s3, s4, sClique, vWrap, vDef, defCliqueVal w64 16#u32, all, d0, cl, disp,
+    hen, rfl, hwf1,
+    hnr1, hct1, hf2.1, hwf2,
+    hnr2, hct2, hcni3_eq, hwf3,
+    her4, hct4, rfl, hcni3_eq, hwf4,
+    hwrap, hfield_all, hcn, hall_val, hbase, hd0_name, hconst_s4, hrec_s4,
+    rfl, rfl, by simp [cl, hdefs1], rfl, hcni3_eq, hwr_e3, hwf_cl,
     hcommit_post,
     hidx, hdisp2, hrec_norm, hci_norm, ?_, ?_⟩
   · intro r s' hcom_o
@@ -3547,32 +5761,31 @@ theorem control_cli_unsized_compact_clique_creation_and_interruption
     exact ⟨herr, henv', hcl_o, hwf_o⟩
   · intro a2 msg ha2 hfmt
     obtain ⟨err1, herr1⟩ := hrec_fmt a2 msg ha2 hfmt
-    obtain ⟨err2, hci2, hcom2⟩ := hfmt2 hwr_e2 a2 msg ha2 hfmt
+    obtain ⟨err2, hci2, hcom2⟩ := hfmt2 hwr_e3 a2 msg ha2 hfmt
     have herr_eq : err1 = err2 := by
-      -- Both come from `record sClique vOther` with the same `a2` and `msg`.
       unfold Kernel.parse.Input.commit_inner at hci2
       rw [parse_commit_term_other, Std.bind_ok] at hci2
       obtain ⟨cp, _, hci2⟩ := bind_eq_ok hci2
       obtain ⟨eLog, hlog, hci2⟩ := bind_eq_ok hci2
       have hrec_log_eq : Kernel.parse.Input.record { sClique with env := eLog } vOther =
           .ok (.Err err1, { sClique with env := eLog }) := by
-        have hwr_log : eLog.names = e2.names := by
+        have hwr_log : eLog.names = e3.names := by
           unfold Kernel.env.Environment.log_writes at hlog
-          rw [hwr_e2] at hlog
+          rw [hwr_e3] at hlog
           unfold core.option.Option.replace at hlog
           rw [Std.bind_ok] at hlog
-          have hlog' : Result.ok { e2 with written := some (alloc.vec.Vec.new Std.U32) } = Result.ok eLog :=
+          have hlog' : Result.ok { e3 with written := some (alloc.vec.Vec.new Std.U32) } = Result.ok eLog :=
             (Std.bind_ok () _).symm.trans hlog
           have := (Result.ok_injective hlog').symm; rw [this]
         have hwf_log := (env_log_writes_session_wf hwf_cl hlog).1
         obtain ⟨nextL, dispL, hidxL, hdispL, hredL, _, _⟩ :=
           parse_input_record_interrupted_clique_exact w64 hwf_log hroot0
             (self := { sClique with env := eLog }) rfl hobjOther hk_ne_def
-        have hnextL : nextL = 1#u32 := by
+        have hnextL : nextL = 2#u32 := by
           rw [hidx] at hidxL; exact (Result.ok_injective hidxL).symm
         rw [hnextL] at hdispL
         have hdispL_eq : dispL = disp := by
-          rw [hcast1, hwr_log, hdisp2] at hdispL
+          rw [hcast2, hwr_log, hdisp2] at hdispL
           exact (Result.ok_injective hdispL).symm
         rw [hdispL_eq] at hredL
         rw [hred0, ha2, Std.bind_ok, hfmt, Std.bind_ok] at herr1
