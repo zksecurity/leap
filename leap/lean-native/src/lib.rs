@@ -860,5 +860,117 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn native_ref_take_outer_context_records_ref_undo() {
+        struct ContextHost(usize);
+        impl Host for ContextHost {
+            fn can_hold_local_handles(&self) -> bool { false }
+            fn cell_context(rt: &Rt<Self>) -> &usize { &rt.host.0 }
+            fn ext_tag(_: &mut Rt<Self>, _: Ref<'_>) -> R<usize> { unreachable!() }
+            fn ext_proj<'a>(_: &mut Rt<Self>, _: Ref<'a>, _: usize) -> R<Ref<'a>> { unreachable!() }
+            fn ext_sproj(_: &mut Rt<Self>, _: Ref<'_>, _: usize, _: usize) -> R<u64> { unreachable!() }
+        }
+
+        let dir = std::env::temp_dir().join(format!("leap-native-ref-take-undo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+
+        // `ModRef.replace (r : @& Ref) (v : Obj) : Obj`:
+        //   let x2 := ST.Prim.Ref.take ◾ ◾ r ◾
+        //   let x3 := ST.Prim.Ref.put  ◾ ◾ r v ◾
+        //   ret x2
+        let p_r = Obj::<IrParam>::new(Obj::<Nat>::small(0), true, Obj::<IrType>::object());
+        let p_v = Obj::<IrParam>::new(Obj::<Nat>::small(1), false, Obj::<IrType>::object());
+        let xs: Obj<Array<IrParam>> = Obj::array([p_r.erase(), p_v.erase()].into_iter()).downcast().unwrap();
+        let take_args: Obj<Array<IrArg>> = Obj::array([
+            Obj::<IrArg>::erased().erase(),
+            Obj::<IrArg>::erased().erase(),
+            Obj::<IrArg>::var(Obj::<Nat>::small(0)).erase(),
+            Obj::<IrArg>::erased().erase(),
+        ].into_iter()).downcast().unwrap();
+        let put_args: Obj<Array<IrArg>> = Obj::array([
+            Obj::<IrArg>::erased().erase(),
+            Obj::<IrArg>::erased().erase(),
+            Obj::<IrArg>::var(Obj::<Nat>::small(0)).erase(),
+            Obj::<IrArg>::var(Obj::<Nat>::small(1)).erase(),
+            Obj::<IrArg>::erased().erase(),
+        ].into_iter()).downcast().unwrap();
+        let body = Obj::<IrFnBody>::vdecl(
+            Obj::<Nat>::small(2),
+            Obj::<IrType>::object(),
+            Obj::<IrExpr>::fap(Obj::<Name>::of_str("ST.Prim.Ref.take"), take_args),
+            Obj::<IrFnBody>::vdecl(
+                Obj::<Nat>::small(3),
+                Obj::<IrType>::object(),
+                Obj::<IrExpr>::fap(Obj::<Name>::of_str("ST.Prim.Ref.put"), put_args),
+                Obj::<IrFnBody>::ret(Obj::<IrArg>::var(Obj::<Nat>::small(2))),
+            ),
+        );
+        let none: Obj<Opt<Name>> = Obj::scalar(0).downcast().unwrap();
+        let info = Obj::<IrDeclInfo>::new(none, Obj::<Nat>::small(0), Obj::<Nat>::small(1));
+        let decl = Obj::<IrDecl>::fdecl(Obj::<Name>::of_str("ModRef.replace"), xs, Obj::<IrType>::object(), body, info);
+
+        let img = (decl.borrow().addr(), 64usize, [71u8; 32]);
+        let layout = emit::Layout { profile: false, indirect: Default::default(), exported: Default::default() };
+        let emitted = emit::emit_module(
+            Obj::<Name>::of_str("ModRef").borrow(),
+            &img.2,
+            emit::Source::Image(img.0, img.1),
+            &[decl.borrow()],
+            "leap_desc_ref_take",
+            &layout,
+        );
+        let bin = tools();
+        let ll_path = dir.join("work/mod_ref.ll");
+        let obj_path = dir.join("work/mod_ref.o");
+        std::fs::write(&ll_path, emitted.ll).unwrap();
+        compile(&bin, &ll_path, &obj_path, false).unwrap();
+        let prims: Vec<(String, String)> = emitted.prims.into_iter().collect();
+        let lib = dir.join("test_ref_take.so");
+        link(&bin, &dir.join("work"), &["leap_desc_ref_take".to_owned()], &prims, &[obj_path], &lib, false).unwrap();
+
+        let mut rt = Rt::new(ContextHost(0));
+        lean_rt::externs::register(&mut rt);
+        rt.add_ir_decl(decl.borrow());
+        rt.finish_imports();
+        let mut src = |n: Ref<'_, Name>| match lean_rt::name::to_string(n).as_str() {
+            "ModRef" => Some(ModuleSource::Image(Image { hash: img.2, begin: img.0, size: img.1 })),
+            _ => None,
+        };
+        rt.load_native(&lib, &mut src).unwrap();
+        let f_replace = rt.fun_id_of(Obj::<Name>::of_str("ModRef.replace").borrow());
+
+        // Pre-existing local (`rc > 0`) cell from outer context 0.
+        let outer = Obj::new_cell(Obj::scalar(10));
+        rt.host.0 = 1;
+        rt.begin_ref_undo(Some((1, usize::MAX - 1)));
+        // Cell allocated in the active inner context 1 stays on the inline fast path.
+        let inner = Obj::new_cell_in(lean_rt::obj::REF, Obj::scalar(20), Obj::scalar(0), 1);
+
+        let old_outer = rt.call_values(f_replace, vec![
+            lean_rt::typed::Value::Obj(outer.clone()),
+            lean_rt::typed::Value::Obj(Obj::scalar(99)),
+        ]).unwrap();
+        assert_eq!(old_outer.borrow().scalar(), Some(10));
+        assert_eq!(outer.borrow().read_ref_cell(false).borrow().scalar(), Some(99));
+
+        let old_inner = rt.call_values(f_replace, vec![
+            lean_rt::typed::Value::Obj(inner.clone()),
+            lean_rt::typed::Value::Obj(Obj::scalar(77)),
+        ]).unwrap();
+        assert_eq!(old_inner.borrow().scalar(), Some(20));
+        assert_eq!(inner.borrow().read_ref_cell(false).borrow().scalar(), Some(77));
+
+        let log = rt.end_ref_undo();
+        assert!(!log.non_undoable, "native RefTake on outer-context cell must record undo before emptying it");
+        assert!(log.originals.contains_key(&outer.borrow().addr()));
+        assert!(!log.originals.contains_key(&inner.borrow().addr()));
+        rt.rollback_ref_undo(&log).unwrap();
+        assert_eq!(outer.borrow().read_ref_cell(false).borrow().scalar(), Some(10));
+        assert_eq!(inner.borrow().read_ref_cell(false).borrow().scalar(), Some(77));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
