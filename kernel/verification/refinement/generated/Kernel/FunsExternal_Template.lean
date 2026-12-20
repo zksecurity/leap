@@ -5841,7 +5841,7 @@ axiom parse.artifact.io.section_hash
   : Slice Std.U8 → Result (Array Std.U8 32#usize)
 
 /-- [leap_kernel::ingest::note_host_failure]:
-    Source: 'src/ingest.rs', lines 396:0-396:99 -/
+    Source: 'src/ingest.rs', lines 399:0-399:99 -/
 axiom ingest.note_host_failure : Result Unit
 
 /-- [leap_kernel::parse::catch_worker]:
@@ -5957,14 +5957,14 @@ axiom json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.sum
   json.Elements → Result S
 
 /-- [leap_kernel::ingest::HOST_FAILURE]
-    Source: 'src/ingest.rs', lines 393:0-393:106 -/
+    Source: 'src/ingest.rs', lines 396:0-396:106 -/
 axiom ingest.HOST_FAILURE
   :
   Result (core.sync.atomic.Atomic Bool (core.sync.atomic.private.Align1
     Std.U8))
 
 /-- [leap_kernel::ingest::blocks]:
-    Source: 'src/ingest.rs', lines 407:0-437:1 -/
+    Source: 'src/ingest.rs', lines 410:0-440:1 -/
 axiom ingest.blocks
   {T0 : Type _} {T1 : Type _} (allocioreadReadInst : alloc.io.read.Read T0)
   (coreopsfunctionFnMutT1TupleSharedSliceU8ResultTupleErrorDiagnosticInst :
@@ -5973,7 +5973,7 @@ axiom ingest.blocks
   T0 → T1 → Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
 
 /-- [leap_kernel::ingest::blocks::<_, leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}<_, _, _, _, _, _, _>>]:
-    Source: 'src/ingest.rs', lines 407:0-437:1 -/
+    Source: 'src/ingest.rs', lines 410:0-440:1 -/
 axiom ingest.blocksT0read_innerclosure
   {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0)
   (allocioreadReadInst1 : alloc.io.read.Read T0) :
@@ -6019,7 +6019,7 @@ axiom limits.CancelToken.Insts.CoreCloneClone.clone
   : limits.CancelToken → Result limits.CancelToken
 
 /-- [leap_kernel::main]:
-    Source: 'src/main.rs', lines 6:0-79:1 -/
+    Source: 'src/main.rs', lines 6:0-80:1 -/
 axiom main : Result Unit
 
 /-- [leap_kernel::snapshot::thaw::refused]:

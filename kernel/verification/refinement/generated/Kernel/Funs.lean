@@ -117922,7 +117922,7 @@ def ingest.Exact.end_of_line
 def ingest.BLOCK_BYTES : Result Std.Usize := 4#usize <<< 20#i32
 
 /-- [leap_kernel::ingest::read_blocks::{impl core::ops::function::FnOnce<(core::io::error::Error,), alloc::string::String> for leap_kernel::ingest::read_blocks::{closure}<T0>}::call_once]:
-    Source: 'src/ingest.rs', lines 454:21-454:38 -/
+    Source: 'src/ingest.rs', lines 457:21-457:38 -/
 def
   ingest.read_blocks.closure.Insts.CoreOpsFunctionFnOnceTupleErrorString.call_once
   {T0 : Type _} (_ : alloc.io.read.Read T0) (_ : ingest.read_blocks.closure T0)
@@ -117933,7 +117933,7 @@ def
     core.io.error.Error.Insts.CoreFmtDisplay tupled_args
 
 /-- Trait implementation: [leap_kernel::ingest::read_blocks::{impl core::ops::function::FnOnce<(core::io::error::Error,), alloc::string::String> for leap_kernel::ingest::read_blocks::{closure}<T0>}]
-    Source: 'src/ingest.rs', lines 454:21-454:38 -/
+    Source: 'src/ingest.rs', lines 457:21-457:38 -/
 @[reducible]
 def ingest.read_blocks.closure.Insts.CoreOpsFunctionFnOnceTupleErrorString {T0
   : Type _} (allocioreadReadInst : alloc.io.read.Read T0) :
@@ -117945,7 +117945,7 @@ def ingest.read_blocks.closure.Insts.CoreOpsFunctionFnOnceTupleErrorString {T0
 }
 
 /-- [leap_kernel::ingest::read_blocks]: loop 0:
-    Source: 'src/ingest.rs', lines 449:8-454:41 -/
+    Source: 'src/ingest.rs', lines 452:8-457:41 -/
 @[rust_loop]
 def ingest.read_blocks_loop
   {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0) (input : T0)
@@ -118057,7 +118057,7 @@ def ingest.read_blocks_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::ingest::read_blocks]:
-    Source: 'src/ingest.rs', lines 441:0-483:1 -/
+    Source: 'src/ingest.rs', lines 444:0-486:1 -/
 @[reducible]
 def ingest.read_blocks
   {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0) (input : T0)

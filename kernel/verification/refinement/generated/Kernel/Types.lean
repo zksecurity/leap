@@ -4544,7 +4544,7 @@ def parse.Input.read_inner.closure (_ : Type _) :=
   Std.U64 × parse.Input × json.Document × Bool × Bool × String
 
 /-- [leap_kernel::ingest::read_blocks::{closure}]
-    Source: 'src/ingest.rs', lines 454:21-454:38 -/
+    Source: 'src/ingest.rs', lines 457:21-457:38 -/
 @[reducible]
 def ingest.read_blocks.closure (_ : Type _) := Unit
 
