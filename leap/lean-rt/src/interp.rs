@@ -4009,6 +4009,30 @@ mod tests {
     }
 
     #[test]
+    fn absorbing_a_constant_keeps_its_value_without_retaining_its_code() {
+        use crate::view::Array;
+        use crate::views::{IrArg, IrDecl, IrDeclInfo, IrFnBody, IrParam, IrType, Name};
+
+        let mut rt = Rt::new(TestHost);
+        let name = Obj::<Name>::of_str("Test.constant");
+        let decl = Obj::<IrDecl>::fdecl(
+            name.clone(), Obj::<Array<IrParam>>::empty(), Obj::<IrType>::object(),
+            Obj::<IrFnBody>::ret(Obj::<IrArg>::erased()),
+            Obj::<IrDeclInfo>::new(Obj::none(), Obj::small(0), Obj::small(0)),
+        );
+        rt.add_ir_decl(decl.borrow());
+        let f = rt.fun_id_of(name.borrow());
+        let key = crate::native::encode_name(name.borrow());
+        assert_eq!(rt.absorb(&[(key.clone(), 0, false)]), (0, 0));
+        assert!(!rt.is_constant(f));
+        assert!(rt.fns[f as usize].code.is_none());
+        assert_eq!(rt.absorb(&[(key, 0, true)]), (0, 0));
+        assert!(rt.is_constant(f));
+        assert!(rt.fns[f as usize].code.is_none());
+        assert_eq!(rt.constant(f).unwrap(), bx(0) as u64);
+    }
+
+    #[test]
     fn learned_flags_follow_names_into_the_runtime_directory() {
         let mut rt = Rt::new(TestHost);
         let mut set = crate::learned::LearnedSet::default();

@@ -173,7 +173,7 @@ impl<H: Host> Rt<H> {
     /// Take what forked processes learned: add each declaration at the address a process kept (in an image or build
     /// region it inherited from this one at its fork, so the same object here: this process never unmaps either) whose
     /// name is the one learned, decode each function's
-    /// signature, prepare the code of each function with a declaration and no code yet, and compute each constant
+    /// signature, prepare code for functions with parameters, and compute each constant
     /// without an initializer that a process computed: one that fails is left to the processes, as before. A constant
     /// no process computed stays uncomputed, as Lean's interpreter computes a constant at its first use: a closed term
     /// of a function never called may not terminate. Returns the declarations added and the functions prepared.
@@ -197,10 +197,14 @@ impl<H: Host> Rt<H> {
                 f
             };
             // Decode the signature (`Head`'s `Deref`) here, before the fork, rather than in each process.
-            if let Some(h) = &self.fns[f as usize].head { let _: &crate::ir::DeclHead = h; }
-            if self.fns[f as usize].code.is_none() && self.preparable(f) {
-                self.code_of(f);
-                prepared += 1;
+            let fun = &self.fns[f as usize];
+            if let Some(h) = &fun.head {
+                let head: &crate::ir::DeclHead = h;
+                // A constant shares its value. Its initializer only needs code while it runs.
+                if !head.params.is_empty() && fun.code.is_none() && self.preparable(f) {
+                    self.code_of(f);
+                    prepared += 1;
+                }
             }
             if *computed && !self.fns[f as usize].const_failed && self.computable(f) {
                 // A constant's value is persistent, or shared with a reference for each use.
