@@ -25,17 +25,19 @@ axioms and no assumptions for opaque reader paths):
   characterization of key lookup on both unescaped (`Borrowed`) and escaped (`Owned`) object
   keys, plus non-object rejection (`get` returns `none`).
 - **Decoded duplicate-key rejection (`Kernel.json.Document.reject_duplicate_keys`)**: exact
-  equivalence with pairwise distinctness (`Nodup`) of decoded object keys, including a concrete
-  control rejecting a raw key colliding with an escaped key (`"str"` vs `"\u0073tr"`).
+  equivalence with pairwise distinctness (`Nodup`) of decoded object keys, including a
+  decoded-key specialization covering any two keys that decode to `"str"` (whether unescaped
+  or escaped).
 - **Exact field sets (`Kernel.ingest.exactly`)**: exact characterization for distinct UTF-8 key
   lists (including pigeonhole uniqueness and specialization to `["pre", "str"]`), non-object
-  rejection for non-empty key lists, and an explicit boundary control showing `exactly` with an
-  empty key slice does not check `is_object` and accepts `len = 0` non-objects.
+  rejection for non-empty key lists, and an explicit boundary control on a `Null` item showing
+  `exactly` with an empty key slice does not check `is_object` and accepts `len = 0` values.
 - **Natural-number indices (`Kernel.json.Value.{natural_digits, as_natural}`,
-  `Kernel.ingest.{index, index_field}`)**: exact sound and complete characterization for
-  `Name.str` (`in`, `pre`) and `strVal` (`ie`), distinguishing `Index.Small` (`≤ U64.max`) from
-  `Index.Big` (`> U64.max`, unbounded), together with controls separating `json.number` parser
-  guarantees (non-emptiness, no leading zeros) from `natural_digits`/`as_natural`.
+  `Kernel.ingest.index`)**: exact sound and complete characterization on ASCII digit slices
+  (applicable to `Name.str` (`in`, `pre`) and `strVal` (`ie`) index values, with no standalone
+  `index_field` theorem), distinguishing `Index.Small` (`≤ U64.max`) from `Index.Big`
+  (`> U64.max`, unbounded), together with controls separating `json.number` parser guarantees
+  (non-emptiness, no leading zeros) from `natural_digits`/`as_natural`.
 -/
 
 @[expose] public section
@@ -861,8 +863,9 @@ theorem json_value_field_of_get_none {v : Kernel.json.Value} {key : Str}
   obtain ⟨e, _, hr'⟩ := bind_eq_ok hr
   exact ⟨e, (Result.ok_injective hr').symm⟩
 
-/-- Escaped-key lookup control: an object whose single key is `"\u0073tr"` (`esc = true`) matches
-`Kernel.json.Value.get v (toStr "str")`. -/
+/-- Decoded-key lookup specialization: any single-member well-formed object whose sole key
+decodes to `"str"` (whether scanned as raw `"str"` with `esc = false` or escaped `"\u0073tr"`
+with `esc = true`) matches `Kernel.json.Value.get v (toStr "str")`. -/
 theorem json_value_get_escaped_key_control (w64 : System.Platform.numBits = 64)
     (v val : Kernel.json.Value)
     (hwf : ObjectMembersWF v [("str", val)]) :
@@ -1243,9 +1246,10 @@ theorem json_reject_duplicate_keys_nodup_of_ok (w64 : System.Platform.numBits = 
     hbytes hbase ks hdrop_len hkeys_wf).2 hnot (.Ok ()) hok
   cases he
 
-/-- Concrete decoded duplicate-key control: an object with unescaped `"str"` (`esc = false`,
-`Cow.Borrowed`) and escaped `"\u0073tr"` (`esc = true`, `Cow.Owned`) is rejected by
-`Kernel.json.Document.reject_duplicate_keys` (every `.ok res` is `.Err`). -/
+/-- Decoded duplicate-key specialization: any two-member object whose two scanned keys both
+decode to `"str"` (covering any combination of raw `"str"` with `Cow.Borrowed` and escaped
+`"\u0073tr"` with `Cow.Owned`) yields only `.Err` on any `.ok res` return from
+`Kernel.json.Document.reject_duplicate_keys`. -/
 theorem json_reject_duplicate_keys_raw_and_escaped_control (w64 : System.Platform.numBits = 64)
     (doc : Kernel.json.Document) (bytes : Slice Std.U8) (textCs : List Char) (base : Std.Usize)
     (hbytes : bytes.val = bytesOfChars textCs)
@@ -1612,9 +1616,9 @@ theorem ingest_exactly_rejects_non_object_nonempty (w64 : System.Platform.numBit
     obtain ⟨e, _, hr⟩ := bind_eq_ok hr
     exact ⟨e, (Result.ok_injective hr).symm⟩
 
-/-- Implementation boundary control: `Kernel.ingest.exactly` does not check `Value.is_object`;
-when passed an empty key slice `&[]`, it accepts any non-object of length 0 (such as `null`,
-`true`, `0`, `""`, or `[]`). All current call sites pass non-empty key slices, where
+/-- Implementation boundary control (`Item.Null` witness): `Kernel.ingest.exactly` does not check
+`Value.is_object`; when passed an empty key slice `&[]`, it accepts a `Null` item (which has
+`len = 0`). All current call sites pass non-empty key slices, where
 `ingest_exactly_rejects_non_object_nonempty` applies. -/
 theorem ingest_exactly_empty_keys_accepts_non_object (w64 : System.Platform.numBits = 64)
     {v : Kernel.json.Value} (hnull : v.doc.items.val[v.index.val]? = some .Null) :

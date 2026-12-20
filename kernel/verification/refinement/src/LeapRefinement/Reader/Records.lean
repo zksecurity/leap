@@ -1,7 +1,3 @@
-/-
-Copyright (c) 2026 zkSecurity. All rights reserved.
-Released under Apache 2.0 license as described in the file LICENSE.
--/
 module
 
 public import LeapRefinement.Reader.JsonString
@@ -1556,8 +1552,10 @@ theorem ingest_decode_rejects_name_str_non_object_payload (w64 : System.Platform
   rw [← hresEq]
   exact ⟨⟨e, rfl⟩, rfl⟩
 
-/-- `Kernel.ingest.decode` rejects a `Name.str` record whose `"str"` object does not have
-exact fields `{"pre", "str"}` (extra fields or missing `"pre"`/`"str"`). -/
+/-- Partial-correctness rejection for `Name.str` with malformed inner fields: if
+`Kernel.ingest.decode` returns `.ok res` on a `Name.str` record whose `"str"` object does not
+have exact fields `{"pre", "str"}`, then `res.1 = .Err _` and `res.2 = doc1` (the error branch
+formats its diagnostic via `alloc.fmt.format`). -/
 theorem ingest_decode_rejects_name_str_bad_inner_fields (w64 : System.Platform.numBits = 64)
     {doc doc1 : Kernel.json.Document} {line : Str}
     {v vIn vStrObj : Kernel.json.Value}
@@ -1817,9 +1815,15 @@ theorem parse_input_record_rejects_unhandled_other_no_clique (w64 : System.Platf
       subst hclique
       rfl
 
-/-- Unconditional rejection and zero-mutation theorem for `Kernel.parse.Input.record` on any
-single-key unhandled `Other` object, for ANY `self` (including `self.root = true`,
-`self.clique = none`, and `self.clique = some _`). -/
+/-- Normal-return rejection and zero-mutation theorem for `Kernel.parse.Input.record` on any
+single-key unhandled `Other` object, for arbitrary `self` (including `self.root = true`,
+`self.clique = none`, and `self.clique = some _`): whenever `record` returns `.ok (r, self')`,
+`r = .Err _` and `self' = self`. Concrete return existence is proved separately for
+`self.clique = none` (`parse_input_record_rejects_unhandled_other_no_clique`) and for
+`self.root = true`; with `self.root = false` and an open clique (`self.clique = some _`), the
+extracted body indexes `clique.all[clique.defs.len()]` and `env.names()[next]` and formats the
+diagnostic via `alloc.fmt.format`, so this theorem states partial correctness on `.ok` returns
+rather than total return existence. -/
 theorem parse_input_record_rejects_unhandled_other (w64 : System.Platform.numBits = 64)
     (self : Kernel.parse.Input)
     {v w : Kernel.json.Value} {k : String}
@@ -1916,7 +1920,9 @@ theorem parse_metadata_rejects_len_ne_one (w64 : System.Platform.numBits = 64)
   rw [json_value_is_object_of_object w64 hwf, Std.bind_ok, ite_eq_left rfl,
     hvlen, Std.bind_ok, hne_true, ite_eq_left rfl, herr, Std.bind_ok]
 
-/-- `Kernel.parse.metadata` rejects any single-key `Other` object whose sole key is not `"meta"`. -/
+/-- Normal-return rejection for `Kernel.parse.metadata` on any single-key `Other` object whose
+sole key is not `"meta"`: every `.ok r` return is `.Err _` (the missing-field diagnostic is
+formatted via `alloc.fmt.format`). -/
 theorem parse_metadata_rejects_non_meta_other (w64 : System.Platform.numBits = 64)
     {v w : Kernel.json.Value} {k : String}
     (hwf : ObjectMembersWF v [(k, w)]) (hne : k ≠ "meta") :
@@ -1932,11 +1938,20 @@ theorem parse_metadata_rejects_non_meta_other (w64 : System.Platform.numBits = 6
   obtain ⟨e, rfl⟩ := json_value_field_of_get_none hMeta r0 hr0
   exact ⟨e, (Result.ok_injective hr).symm⟩
 
-/-! ## Section 3: End-to-End Record Controls -/
+/-! ## Section 3: Record-Level Controls (Given Parse Success and Document Invariants)
 
-/-- Control: missing `"in"` (`{"str": {"pre": 0, "str": "a"}}`) decodes to `Other v`,
-passes through `commit_term` without mutating `self`, and is rejected by both
-`parse.Input.record` (without mutating `self`) and `parse.metadata`. -/
+Each control below assumes `Kernel.json.Document.parse` succeeded with the stated
+`ObjectMembersWF` / `NonObjectWF` witness; raw-line scanning and line-number guards are proved
+at the document-parser and framing layers rather than here. Where an error branch calls
+`alloc.fmt.format` (or indexes an open clique in `parse.Input.record`), the conjunct states
+normal-return rejection (`∀ r, ... = .ok r → ∃ err, r = .Err err`); concrete `.ok (.Err _, _)`
+existence is stated wherever the path does not invoke `alloc.fmt.format` (including
+`parse.Input.record` at `self.clique = none`). -/
+
+/-- Control (given parse success and `ObjectMembersWF`): a single-key `"str"` object (missing
+`"in"`) decodes to `Other v`, passes through `commit_term` unchanged, returns `.Err` without
+mutating `self` on any `.ok` return from `parse.Input.record` (concretely when
+`self.clique = none`), and returns `.Err` on any `.ok` return from `parse.metadata`. -/
 theorem control_missing_in_name_str (w64 : System.Platform.numBits = 64)
     {doc doc1 : Kernel.json.Document} {line : Str}
     {v vPayload : Kernel.json.Value} (self : Kernel.parse.Input)
@@ -1956,9 +1971,10 @@ theorem control_missing_in_name_str (w64 : System.Platform.numBits = 64)
     exact parse_input_record_rejects_unhandled_other_no_clique w64 self hcl hwf (by decide)
   · exact parse_metadata_rejects_non_meta_other w64 hwf (by decide)
 
-/-- Control: missing `"ie"` (`{"strVal": "a"}`) decodes to `Other v`, passes through
-`commit_term` without mutating `self`, and is rejected by both `parse.Input.record`
-(without mutating `self`) and `parse.metadata`. -/
+/-- Control (given parse success and `ObjectMembersWF`): a single-key `"strVal"` object
+(missing `"ie"`) decodes to `Other v`, passes through `commit_term` unchanged, returns `.Err`
+without mutating `self` on any `.ok` return from `parse.Input.record` (concretely when
+`self.clique = none`), and returns `.Err` on any `.ok` return from `parse.metadata`. -/
 theorem control_missing_ie_strVal (w64 : System.Platform.numBits = 64)
     {doc doc1 : Kernel.json.Document} {line : Str}
     {v vPayload : Kernel.json.Value} (self : Kernel.parse.Input)
@@ -1978,9 +1994,10 @@ theorem control_missing_ie_strVal (w64 : System.Platform.numBits = 64)
     exact parse_input_record_rejects_unhandled_other_no_clique w64 self hcl hwf (by decide)
   · exact parse_metadata_rejects_non_meta_other w64 hwf (by decide)
 
-/-- Control: a valid unrelated single-key JSON object (such as `{"foo": 1}`) decodes to
-`Other v`, passes through `commit_term` unchanged, and is rejected by both `parse.Input.record`
-and `parse.metadata`. -/
+/-- Control (given parse success and `ObjectMembersWF`): an unrelated single-key `"foo"` object
+decodes to `Other v`, passes through `commit_term` unchanged, returns `.Err` without mutating
+`self` on any `.ok` return from `parse.Input.record` (concretely when `self.clique = none`),
+and returns `.Err` on any `.ok` return from `parse.metadata`. -/
 theorem control_unrelated_other_single_key (w64 : System.Platform.numBits = 64)
     {doc doc1 : Kernel.json.Document} {line : Str}
     {v vPayload : Kernel.json.Value} (self : Kernel.parse.Input)
@@ -2000,9 +2017,9 @@ theorem control_unrelated_other_single_key (w64 : System.Platform.numBits = 64)
     exact parse_input_record_rejects_unhandled_other_no_clique w64 self hcl hwf (by decide)
   · exact parse_metadata_rejects_non_meta_other w64 hwf (by decide)
 
-/-- Control: a valid unrelated multi-key JSON object (such as `{"foo": 1, "bar": 2}`) decodes
-to `Other v`, passes through `commit_term` unchanged, and is concretely rejected without
-mutation by both `parse.Input.record` and `parse.metadata`. -/
+/-- Control (given parse success and `ObjectMembersWF`): an unrelated two-key `"foo"`/`"bar"`
+object decodes to `Other v`, passes through `commit_term` unchanged, and concretely returns
+`.ok (.Err _, self)` from `parse.Input.record` and `.ok (.Err _)` from `parse.metadata`. -/
 theorem control_unrelated_other_multi_key (w64 : System.Platform.numBits = 64)
     {doc doc1 : Kernel.json.Document} {line : Str}
     {v v1 v2 : Kernel.json.Value} (self : Kernel.parse.Input)
@@ -2018,9 +2035,9 @@ theorem control_unrelated_other_multi_key (w64 : System.Platform.numBits = 64)
   · exact parse_input_record_rejects_len_ne_one w64 self hwf (by simp)
   · exact parse_metadata_rejects_len_ne_one w64 hwf (by simp)
 
-/-- Control: any valid non-object JSON value (number, array, string, bool, or null) decodes
-to `Other v`, passes through `commit_term` unchanged, and is concretely rejected without
-mutation by both `parse.Input.record` and `parse.metadata`. -/
+/-- Control (given parse success and `NonObjectWF`): any non-object JSON value decodes to
+`Other v`, passes through `commit_term` unchanged, and concretely returns `.ok (.Err _, self)`
+from `parse.Input.record` and `.ok (.Err _)` from `parse.metadata`. -/
 theorem control_non_object_other (w64 : System.Platform.numBits = 64)
     {doc doc1 : Kernel.json.Document} {line : Str}
     {v : Kernel.json.Value} (self : Kernel.parse.Input)
@@ -2034,8 +2051,10 @@ theorem control_non_object_other (w64 : System.Platform.numBits = 64)
     parse_input_record_rejects_non_object w64 self hno,
     parse_metadata_rejects_non_object w64 hno⟩
 
-/-- Control: a `{"meta": ...}` record appearing after line 1 decodes to `Other v`, passes
-through `commit_term` unchanged, and is rejected without mutation by `parse.Input.record`. -/
+/-- Control (given parse success and `ObjectMembersWF`): a single-key `"meta"` object decodes
+to `Other v`, passes through `commit_term` unchanged, and returns `.Err` without mutating `self`
+on any `.ok` return from `parse.Input.record` (concretely when `self.clique = none`). Note:
+this tests `parse.Input.record` directly and does not model the caller's line-number guard. -/
 theorem control_meta_rejected_by_input_record (w64 : System.Platform.numBits = 64)
     {doc doc1 : Kernel.json.Document} {line : Str}
     {v vMeta : Kernel.json.Value} (self : Kernel.parse.Input)
