@@ -570,7 +570,7 @@ theorem rowMatchesE_of_pred {es : List Entry} (h : Inv ⟨es, List.nil, false⟩
       exact ⟨ι, η, s, c, rfl, hind, hlen, hnp, hnf⟩
     · obtain ⟨ι, η, idx, dec, hps, rfl, hdec, -, hnp, hni, hnm, hnmin, -, hrules⟩ :=
         hrec _ _ _ _ _ _ _ hk
-      obtain ⟨hlen, hW⟩ := Model.Provenance.recursor_rules_oriented hprov hmem₀ hk hc hdec
+      have htable := Model.Provenance.recursor_rules_oriented hprov hmem₀ hk hc hdec
       have hT := Model.Provenance.recursor_head_typed hprov hmem₀ hk hc hdec hps
       have hsub : ∀ e : Expr P.ζ row.params.length 0,
           e.subst (LocalContext.nil : LocalContext P.ζ row.params.length 0 0).letSubst = e :=
@@ -581,7 +581,7 @@ theorem rowMatchesE_of_pred {es : List Entry} (h : Inv ⟨es, List.nil, false⟩
       rw [hk]
       refine ⟨ι, η, idx, dec, hps, rfl, hdec, hnp, hni, hnm, hnmin, ?_⟩
       intro ls l
-      refine ⟨?_, hlen, fun c => ?_⟩
+      refine ⟨?_, ?_⟩
       · have hden := denote_recr_ownLevels (Roles.ofModel P.ρ) idx hdec hps
         simp only [Roles.head, Roles.ofModel, hc, Option.bind_eq_bind, Option.bind_some] at hhead
         have hhH : hh = (recrHeadSpecWithPerm P.E η idx ls l dec).term :=
@@ -593,7 +593,10 @@ theorem rowMatchesE_of_pred {es : List Entry} (h : Inv ⟨es, List.nil, false⟩
           exact h
         obtain ⟨l', hAH⟩ := TypeEq.sort_uniq P.wf hΓ (Defeq.uniqTy P.wf hΓ hhty hT)
         exact Defeq.retype P.wf hΓ hAH hA
-      · intro rule c'
+      · refine htable.transport rfl ?_
+        rintro ⟨hlen, hW⟩
+        refine ⟨hlen, fun c => ?_⟩
+        intro rule c'
         obtain ⟨hnf, hcoord, horient⟩ := hW c
         obtain ⟨c₀, rhs₀, -, hcoord₀, hread₀, -, htyp₀, hredex₀⟩ :=
           hrules rule (List.getElem_mem c.isLt)
