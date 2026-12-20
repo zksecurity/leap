@@ -33,11 +33,11 @@ axioms and no assumptions for opaque reader paths):
   rejection for non-empty key lists, and an explicit boundary control on a `Null` item showing
   `exactly` with an empty key slice does not check `is_object` and accepts `len = 0` values.
 - **Natural-number indices (`Kernel.json.Value.{natural_digits, as_natural}`,
-  `Kernel.ingest.index`)**: exact sound and complete characterization on ASCII digit slices
-  (applicable to `Name.str` (`in`, `pre`) and `strVal` (`ie`) index values, with no standalone
-  `index_field` theorem), distinguishing `Index.Small` (`≤ U64.max`) from `Index.Big`
-  (`> U64.max`, unbounded), together with controls separating `json.number` parser guarantees
-  (non-emptiness, no leading zeros) from `natural_digits`/`as_natural`.
+  `Kernel.ingest.index`)**: exact sound and complete characterization on non-empty ASCII digit
+  slices (assuming `raw ≠ []` and all bytes in `'0'..'9'`, applicable to `Name.str` (`in`,
+  `pre`) and `strVal` (`ie`) index values), distinguishing `Index.Small` (`≤ U64.max`) from
+  `Index.Big` (`> U64.max`, unbounded), together with controls separating `json.number` parser
+  guarantees (non-emptiness, no leading zeros) from `natural_digits`/`as_natural`.
 -/
 
 @[expose] public section
