@@ -2241,7 +2241,9 @@ private theorem toStr_bytes_eq (s : String) (h : s.toByteArray.size ≤ 64)
     (toStr s).val = bs := by
   rw [toStr_val s (u32_bound_short_doc s h), hbs]
 
-private theorem vec_push_ok_of_lt {T : Type _} (v : alloc.vec.Vec T) (x : T)
+/-- Appending an element to a vector of length below `U32.max` succeeds and adds exactly that
+element at the end. -/
+theorem vec_push_ok_of_lt {T : Type _} (v : alloc.vec.Vec T) (x : T)
     (hlt : v.val.length < U32.max) :
     ∃ v' : alloc.vec.Vec T, alloc.vec.Vec.push v x = .ok v' ∧ v'.val = v.val ++ [x] := by
   unfold alloc.vec.Vec.push
@@ -2290,7 +2292,10 @@ private theorem bind_eq_of_ok {α β : Type _} {e : Result α} {x : α} {f : α 
     (he : e = .ok x) (hf : f x = r) : Std.bind e f = r := by
   rw [he, Std.bind_ok, hf]
 
-private theorem json_document_close_ok_of_lt
+/-- With a valid stack base and combined link and stack length below `U32.max`, closing a
+container appends the stack suffix to the links, preserves the stack prefix and items, and returns
+the first link offset and number of appended slots. -/
+theorem json_document_close_ok_of_lt
     (self : Kernel.json.Document) (base : Std.Usize)
     (hbase : base.val ≤ self.stack.val.length)
     (hbound : self.links.val.length + self.stack.val.length < U32.max) :
@@ -2336,7 +2341,9 @@ private theorem json_document_close_ok_of_lt
   obtain ⟨hi, hl, hst, hf, hln⟩ := json_document_close_ok_inv hbase hbound hok
   exact ⟨first, len, self1, hok, hi, hl, hst, hf, hln⟩
 
-private theorem document_value_dispatch_object
+/-- When skipping whitespace reaches an opening brace, value parsing returns the object parser's
+result, document and cursor, including a reported JSON error. -/
+theorem document_value_dispatch_object
     (self : Kernel.json.Document) (text : Slice Std.U8) (cursor depth c1 : Std.Usize)
     {res : core.result.Result Std.U32 (Kernel.error_ast.Error Kernel.error.Diagnostic) ×
       Kernel.json.Document × Std.Usize}
@@ -2377,7 +2384,9 @@ private theorem document_value_dispatch_array
     | exact ‹91#u8 = UScalar.mk (ty := .U8) 91#8 → False› (UScalar.eq_of_val_eq rfl)
     | (rename_i h; exact absurd (congrArg UScalar.val h) (by decide))
 
-private theorem document_value_dispatch_string
+/-- When skipping whitespace reaches a quote, a successful string scan and item push give the
+value index, updated document and cursor after the closing quote. -/
+theorem document_value_dispatch_string
     (self : Kernel.json.Document) (text : Slice Std.U8) (cursor depth c1 : Std.Usize)
     (hskip : Kernel.json.skip_whitespace text cursor = .ok c1)
     (hb : text.val[c1.val]? = some 34#u8)
@@ -2421,7 +2430,9 @@ private theorem document_object_empty_ok
   exact bind_eq_of_ok (bind_eq_of_ok (by change Result.ok _ = _; rw [hadd2]) rfl)
     (bind_eq_of_ok hdup (bind_eq_of_ok hclose (bind_eq_of_ok hdiv (bind_eq_of_ok hpush rfl))))
 
-private theorem document_object_nonempty_ok
+/-- Below the depth limit, combine a successful nonempty member loop, duplicate-key check, stack
+drain, pair count and object push to obtain the object index, document and final cursor. -/
+theorem document_object_nonempty_ok
     (self d self1 self2 : Kernel.json.Document) (text : Slice Std.U8)
     (cursor depth c1 c2 c3 : Std.Usize) (first len q idx : Std.U32)
     (hdep : ¬ (depth ≥ Kernel.json.MAX_DEPTH))
@@ -2450,7 +2461,9 @@ private theorem usize_add_one_eq (w64 : System.Platform.numBits = 64)
   have hb : b.val < 2 ^ 64 := by have := b.hBounds; simp [UScalarTy.numBits, w64] at this; exact this
   exact UScalar.eq_of_val_eq (by rw [usize_wrapping_add_one w64 a (by omega), h])
 
-private theorem document_object_loop_step_close (w64 : System.Platform.numBits = 64)
+/-- After a successful member parse and both stack pushes, consuming a closing brace finishes the
+member loop with the updated stack and the cursor past the brace. -/
+theorem document_object_loop_step_close (w64 : System.Platform.numBits = 64)
     (text : Slice Std.U8) (d d1 d2 : Kernel.json.Document)
     (c0 c1 c2 c3 c4 c5 c6 c7 depth base : Std.Usize)
     (s e kIdx vIdx : Std.U32) (esc : Bool)
@@ -2497,7 +2510,9 @@ private theorem document_object_loop_step_close (w64 : System.Platform.numBits =
     | exact ‹125#u8 = UScalar.mk (ty := .U8) 125#8 → False› (UScalar.eq_of_val_eq rfl)
     | (rename_i h; exact absurd (congrArg UScalar.val h) (by decide))
 
-private theorem document_object_loop_step_comma (w64 : System.Platform.numBits = 64)
+/-- After a successful member parse and both stack pushes, consuming a comma reduces the loop to
+the next iteration with the updated stack and unchanged depth and base. -/
+theorem document_object_loop_step_comma (w64 : System.Platform.numBits = 64)
     (text : Slice Std.U8) (d d1 d2 : Kernel.json.Document)
     (c0 c1 c2 c3 c4 c5 c6 c7 depth base : Std.Usize)
     (s e kIdx vIdx : Std.U32) (esc : Bool)
@@ -2548,7 +2563,9 @@ private theorem document_object_loop_step_comma (w64 : System.Platform.numBits =
   · exact bind_eq_of_ok (by change Result.ok _ = _; rw [usize_add_one_eq w64 c6 c7 hadd6]) rfl
   · exfalso; exact ‹44#u8 = UScalar.mk (ty := .U8) 44#8 → False› (UScalar.eq_of_val_eq rfl)
 
-private theorem document_parse_of_value_eof (w64 : System.Platform.numBits = 64)
+/-- For text shorter than `U32.max` bytes, a root value parse from empty vectors that consumes the
+entire slice gives the same root and resulting document for any prior document. -/
+theorem document_parse_of_value_eof (w64 : System.Platform.numBits = 64)
     (doc : Kernel.json.Document) (text : Str) (hlen : text.val.length < U32.max)
     {idx : Std.U32} {self1 : Kernel.json.Document} {c : Std.Usize}
     (hval : Kernel.json.Document.value
