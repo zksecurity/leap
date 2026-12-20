@@ -66278,7 +66278,7 @@ private theorem block_route_host_ev_pack {host : Pred} {ν : Renaming}
                (indices := indices) (containers := containers) (seeds := seeds) (P := P) (genP := genP)
                (sorts := sorts) (pkg := pkg) (keep := keep) hLen hReg hReadBinders⟩
            restrictedReads := fun j c hq => (hostSupport j c hq).read
-           elimination := block_route_elim (trees := trees) (pub := pub) (recUniverses := recUniverses)
+           elimination := Or.inl <| block_route_elim (trees := trees) (pub := pub) (recUniverses := recUniverses)
              (unary := unary) (binary := binary) (onlyProp := onlyProp) (kFlag := kFlag)
              (recursive := recursive) (reflexive := reflexive) (res := res) (elimLevel := elimLevel)
              (indices := indices) (containers := containers) (seeds := seeds) (P := P) (genP := genP)

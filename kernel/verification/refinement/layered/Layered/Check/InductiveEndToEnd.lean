@@ -1,4 +1,5 @@
 import Model.ProofParts
+import Model.Inductive.Admission
 import Layered.Check.AddTyped
 import Layered.Check.CtorRecFields
 import Layered.Check.CtorWorld
@@ -605,6 +606,44 @@ theorem recAllowed_of_generate_phase3 {ζ : Sigs} {ι : IndSig} (I : Inductive �
     · obtain ⟨huniq, hord, hrec⟩ := hSingleSub c0 rc rfl hind1 hct1 hrc hffp
       exact recAllowed_of_largeElim
         (largeElim_of_subsingleton (subsingleton_of_checks h0 huniq hord hrec)) ls l
+
+/-- The non-nested generation wrappers carry either the index-based legacy check or
+the predicative permission. The latter is independent of the legacy raw-field scan. -/
+def GenerationAdmission {ζ : Sigs} {ι : IndSig} (I : Inductive ζ ι)
+    (W : World) (T : LocalTable) (Δ : Ctx) (en : nbe.Engine)
+    (pqs : List (U32 × RawTerm)) (np : Nat) (t : term.Terms)
+    (inds : List inductive.Ind) (ctors : List inductive.Ctor) (b : Bool) : Prop :=
+  (∀ c0 rc, b = false → inds.length = 1 → ctors = [c0] →
+      RawTermDenotes (termCell t.scope) c0.d.ty rc →
+      FieldsFixedOrProp W T Δ en rc np pqs →
+      (∀ s : Fin ι.nsorts, ι.nctors s ≤ 1) ∧
+      (∀ s c (f : Fin (ι.ctors s c).nfields),
+        ((I.ctors s c).ordinary f).level = .zero ∨
+          ∃ i, ((I.ctors s c).targetIndices i).isVar = some (ι.nparams + f.val)) ∧
+      (∀ s c (_ : Fin (ι.ctors s c).nrecFields), I.level = .zero)) ∨ (b = false → Model.Admission.Large I)
+
+private theorem recAllowed_of_admission {ζ : Sigs} {ι : IndSig} (I : Inductive ζ ι)
+    {W : World} {T : LocalTable} {Δ : Ctx} {en : nbe.Engine}
+    {pqs : List (U32 × RawTerm)} {np : Nat}
+    {t : term.Terms} {res : U32} {ul : Lvl} {ps : List U32} (hnd : ps.Nodup)
+    {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor} {b : Bool}
+    (h0 : ι.nnested = 0)
+    (hEqLen : ι.nlevels = ps.length)
+    (hEv : LvlEval (arenaCell t.u.levels) res ul)
+    (hDen : LvlDenotes ps ul (hEqLen ▸ I.level))
+    (hEmptyCtors : inds.val.length = 1 → ctors.val = [] → ∀ s : Fin ι.nsorts, ι.nctors s = 0)
+    (hadmit : GenerationAdmission I W T Δ en pqs np t inds.val ctors.val b)
+    (hb : b = false → term.Terms.positive t res = Result.ok true ∨
+      (inds.val.length = 1 ∧ ctors.val = []) ∨
+      (inds.val.length = 1 ∧ ∃ c0 rc, ctors.val = [c0] ∧
+        RawTermDenotes (termCell t.scope) c0.d.ty rc ∧
+        FieldsFixedOrProp W T Δ en rc np pqs))
+    {ℓ : Nat} (ls : Fin ι.nlevels → Level ℓ) (l : Level ℓ)
+    (hPropOnly : b = true → l = .zero) :
+    I.RecAllowed ls l := by
+  rcases hadmit with hlegacy | hlarge
+  · exact recAllowed_of_generate_phase3 I hnd h0 hEqLen hEv hDen hEmptyCtors hlegacy hb ls l hPropOnly
+  · exact Model.Admission.recAllowed hlarge ls l hPropOnly
 
 private theorem former_index_prefix {ζ : Sigs} {E : Env ζ} {ℓ p m k : Nat}
     {Γ Γ' : Metalean.Ctx ζ ℓ 0 p} {Δ : Metalean.Ctx ζ ℓ p m}
@@ -2672,14 +2711,8 @@ start_proof generateRows
       inds.val.length = 1 → ctors.val = [c] →
       ι.nctors ⟨0, h0'⟩ = 1 ∧
         ∀ hc0 : 0 < ι.nctors ⟨0, h0'⟩, ι.allCtorArity (.inl ⟨0, h0'⟩) ⟨0, hc0⟩ = c.fields.val)
-    (hSingleSub : ∀ c0 rc, b = false → inds.val.length = 1 → ctors.val = [c0] →
-      RawTermDenotes (termCell ck3.en.t.scope) c0.d.ty rc →
-      FieldsFixedOrProp (engineWorld ck5.en) G5.locals Δ5 ck5.en rc params.val.length pqs →
-      (∀ s : Fin ι.nsorts, ι.nctors s ≤ 1) ∧
-      (∀ s c (f : Fin (ι.ctors s c).nfields),
-        ((I.ctors s c).ordinary f).level = .zero ∨
-          ∃ i, ((I.ctors s c).targetIndices i).isVar = some (ι.nparams + f.val)) ∧
-      (∀ s c (_ : Fin (ι.ctors s c).nrecFields), I.level = .zero))
+    (hadmit : GenerationAdmission I (engineWorld ck5.en) G5.locals Δ5 ck5.en pqs
+      params.val.length ck3.en.t inds.val ctors.val b)
     (hFormerMatch : FormerTelescopeMatch L₀ ι I inds i0 ul ck1 hnd0 hnsorts hnparams hnlevels hnindices)
     (hFootFresh : BlockNamesFresh (engineWorld ck1.en) (fun c => ∃ occ, L₀.B.resolve c = some occ) inds.val)
     (hAuthBack : ∀ m occ, L₀.B.resolve m = some occ → (engineWorld ck3.en).authorized m →
@@ -2798,7 +2831,7 @@ start_proof generateRows
     hcerts3 hck3 hX3 hΔ3p hΔ3u hrun1 hE_ck1 hlvls hNamesNd hlw5 hxN13 hxL13 hxL35 hxN1Out hxL1Out hxN3Out
     hxL3Out hb5 hsu hMinLen hDeclOut hCerts hkEq hbt hbf hMetaRows hxNOut hxLOut hW₁node hW₁src hW₁level
     hW₁decl hL₀ hL₀nd hL₀src hSubW1 hkm1 hL_ck1 hBlockFoot hRowW1 hTotalCtors hEmptyCtors hKLikeMatch
-    hSingleSub hFormerMatch hFootFresh hAuthBack hCtorFoot hCtorClosed hNK hLitRaw hTr hCtorMatch hdecSome
+    hadmit hFormerMatch hFootFresh hAuthBack hCtorFoot hCtorClosed hNK hLitRaw hTr hCtorMatch hdecSome
     hDecOnlyProp hext hdecInj hIndRows hCtorRowBind hRecrRows hOldResolve hResolveSafe hResolvesFoot
     hSpellings hKnown hCtorNew hNatNew hNatZeroNew hNatSuccNew hBoolNew hNativeSplit hReflect hPropNew
 
@@ -3301,8 +3334,8 @@ resume_proof generateRows := by
       ((L₀.E.snoc (.inductive I)).get .here).block.RecAllowed ls l := by
     dsimp only
     simp only [Env.get, Entry.map, Entry.block, Inductive.recAllowed_map]
-    exact recAllowed_of_generate_phase3 I hnd0 h0 hnlevels hLvEval3 hLvDenI
-      hEmptyCtors hSingleSub hb5 _ _ (fun hbt' => by simp [hDecOnlyProp, hbt'])
+    exact recAllowed_of_admission I hnd0 h0 hnlevels hLvEval3 hLvDenI
+      hEmptyCtors hadmit hb5 _ _ (fun hbt' => by simp [hDecOnlyProp, hbt'])
   -- the row's type and rules, read from the recursor declarations' certificates
   have hresI : ∀ t : Fin ι.nsorts, ∃ occ', B₁.resolve (inds.val[t.val]'(hnsorts ▸ t.isLt)).d.name = some occ' ∧
       B₁.coord occ' = some (.ind .here t) := fun t => by
@@ -3390,8 +3423,8 @@ resume_proof generateRows := by
   have hAllowG : ((L₀.E.snoc (.inductive I)).get .here).block.RecAllowed (recLsGen dec hpsLen')
       (recLGen dec hpsLen') := by
     simp only [Env.get, Entry.map, Entry.block, Inductive.recAllowed_map]
-    exact recAllowed_of_generate_phase3 I hnd0 h0 hnlevels hLvEval3 hLvDenI
-      hEmptyCtors hSingleSub hb5 _ _ (fun hbt' => by simp [recLGen, hDecOnlyProp, hbt'])
+    exact recAllowed_of_admission I hnd0 h0 hnlevels hLvEval3 hLvDenI
+      hEmptyCtors hadmit hb5 _ _ (fun hbt' => by simp [recLGen, hDecOnlyProp, hbt'])
   revert hLit hG8 hAllowG
 
 resume_proof generateRows := by
@@ -3609,14 +3642,8 @@ theorem inductive_generate_inner_to_metalean_rows
       inds.val.length = 1 → ctors.val = [c] →
       ι.nctors ⟨0, h0'⟩ = 1 ∧
         ∀ hc0 : 0 < ι.nctors ⟨0, h0'⟩, ι.allCtorArity (.inl ⟨0, h0'⟩) ⟨0, hc0⟩ = c.fields.val)
-    (hSingleSub : ∀ c0 rc, b = false → inds.val.length = 1 → ctors.val = [c0] →
-      RawTermDenotes (termCell ck3.en.t.scope) c0.d.ty rc →
-      FieldsFixedOrProp (engineWorld ck5.en) G5.locals Δ5 ck5.en rc params.val.length pqs →
-      (∀ s : Fin ι.nsorts, ι.nctors s ≤ 1) ∧
-      (∀ s c (f : Fin (ι.ctors s c).nfields),
-        ((I.ctors s c).ordinary f).level = .zero ∨
-          ∃ i, ((I.ctors s c).targetIndices i).isVar = some (ι.nparams + f.val)) ∧
-      (∀ s c (_ : Fin (ι.ctors s c).nrecFields), I.level = .zero))
+    (hadmit : GenerationAdmission I (engineWorld ck5.en) G5.locals Δ5 ck5.en pqs
+      params.val.length ck3.en.t inds.val ctors.val b)
     (hFormerMatch : FormerTelescopeMatch L₀ ι I inds i0 ul ck1 hnd0 hnsorts hnparams hnlevels hnindices)
     (hFootFresh : BlockNamesFresh (engineWorld ck1.en) (fun c => ∃ occ, L₀.B.resolve c = some occ) inds.val)
     (hAuthBack : ∀ m occ, L₀.B.resolve m = some occ → (engineWorld ck3.en).authorized m →
@@ -3737,7 +3764,7 @@ theorem inductive_generate_inner_to_metalean_rows
     hcerts3 hck3 hX3 hΔ3p hΔ3u hrun1 hE_ck1 hlvls hNamesNd hlw5 hxN13 hxL13 hxL35 hxN1Out hxL1Out hxN3Out
     hxL3Out hb5 hsu hMinLen hDeclOut hCerts hkEq hbt hbf hMetaRows hxNOut hxLOut W₁ hW₁node hW₁src
     hW₁level hW₁decl g₀ g₁ K₀ K₁ L₀ hL₀ hL₀nd hL₀src g_ck1 hnd0 hSubW1 hkm1 hL_ck1 hBlockFoot hRowW1 ι I
-    h0 hnsorts hnparams hnlevels hnindices hTotalCtors hEmptyCtors hKLikeMatch hSingleSub hFormerMatch
+    h0 hnsorts hnparams hnlevels hnindices hTotalCtors hEmptyCtors hKLikeMatch hadmit hFormerMatch
     hFootFresh hAuthBack hCtorFoot hCtorClosed hNK hLitRaw hTr hCtorMatch ps₁ hnodup₁ u₁ p₁ B₁ dec
     hdecSome hDecOnlyProp hext hdecInj hIndRows hCtorRowBind hRecrRows hOldResolve hResolveSafe
     hResolvesFoot hSpellings hKnown hCtorNew hNatNew hNatZeroNew hNatSuccNew hBoolNew hNativeSplit
@@ -3849,14 +3876,8 @@ start_proof generateInner
       inds.val.length = 1 → ctors.val = [c] →
       ι.nctors ⟨0, h0'⟩ = 1 ∧
         ∀ hc0 : 0 < ι.nctors ⟨0, h0'⟩, ι.allCtorArity (.inl ⟨0, h0'⟩) ⟨0, hc0⟩ = c.fields.val)
-    (hSingleSub : ∀ c0 rc, b = false → inds.val.length = 1 → ctors.val = [c0] →
-      RawTermDenotes (termCell ck3.en.t.scope) c0.d.ty rc →
-      FieldsFixedOrProp (engineWorld ck5.en) G5.locals Δ5 ck5.en rc params.val.length pqs →
-      (∀ s : Fin ι.nsorts, ι.nctors s ≤ 1) ∧
-      (∀ s c (f : Fin (ι.ctors s c).nfields),
-        ((I.ctors s c).ordinary f).level = .zero ∨
-          ∃ i, ((I.ctors s c).targetIndices i).isVar = some (ι.nparams + f.val)) ∧
-      (∀ s c (_ : Fin (ι.ctors s c).nrecFields), I.level = .zero))
+    (hadmit : GenerationAdmission I (engineWorld ck5.en) G5.locals Δ5 ck5.en pqs
+      params.val.length ck3.en.t inds.val ctors.val b)
     (hFormerMatch : FormerTelescopeMatch L₀ ι I inds i0 ul ck1 hnd0 hnsorts hnparams hnlevels hnindices)
     (hFootFresh : BlockNamesFresh (engineWorld ck1.en) (fun c => ∃ occ, L₀.B.resolve c = some occ) inds.val)
     (hAuthBack : ∀ m occ, L₀.B.resolve m = some occ → (engineWorld ck3.en).authorized m →
@@ -3975,7 +3996,7 @@ start_proof generateInner
   revert hEI hi0 hIndUnif hCtorUnif hΔ1p hΔ1u hinv1 hlv1 hClean1 hNoFree1 hgI1 hds1 hilsLen hCtorsFilt
     hcerts3 hck3 hX3 hΔ3p hΔ3u hrun1 hE_ck1 hlvls hNamesNd hlw5 hxN13 hxL13 hxL35 hxN1Out hxL1Out hxN3Out
     hxL3Out hb5 hsu hMinLen hDeclOut hCerts hkEq hbt hbf hMetaRows hxNOut hxLOut hEOut hL₀ hL₀nd hL₀src hSubW1 hkm1 hL_ck1 hBlockFoot hRowW1 hTotalCtors hEmptyCtors hKLikeMatch
-    hSingleSub hFormerMatch hFootFresh hAuthBack hCtorFoot hCtorClosed hNK hLitRaw hTr hCtorMatch hdecSome
+    hadmit hFormerMatch hFootFresh hAuthBack hCtorFoot hCtorClosed hNK hLitRaw hTr hCtorMatch hdecSome
     hDecOnlyProp hext hdecInj hIndRows hCtorRowBind hRecrRows hOldResolve hResolveSafe hResolvesFoot
     hSpellings hKnown hCtorNew hNatNew hNatZeroNew hNatSuccNew hBoolNew hNativeSplit hReflect hPropNew
 
@@ -4105,14 +4126,8 @@ theorem inductive_generate_inner_to_metalean
       inds.val.length = 1 → ctors.val = [c] →
       ι.nctors ⟨0, h0'⟩ = 1 ∧
         ∀ hc0 : 0 < ι.nctors ⟨0, h0'⟩, ι.allCtorArity (.inl ⟨0, h0'⟩) ⟨0, hc0⟩ = c.fields.val)
-    (hSingleSub : ∀ c0 rc, b = false → inds.val.length = 1 → ctors.val = [c0] →
-      RawTermDenotes (termCell ck3.en.t.scope) c0.d.ty rc →
-      FieldsFixedOrProp (engineWorld ck5.en) G5.locals Δ5 ck5.en rc params.val.length pqs →
-      (∀ s : Fin ι.nsorts, ι.nctors s ≤ 1) ∧
-      (∀ s c (f : Fin (ι.ctors s c).nfields),
-        ((I.ctors s c).ordinary f).level = .zero ∨
-          ∃ i, ((I.ctors s c).targetIndices i).isVar = some (ι.nparams + f.val)) ∧
-      (∀ s c (_ : Fin (ι.ctors s c).nrecFields), I.level = .zero))
+    (hadmit : GenerationAdmission I (engineWorld ck5.en) G5.locals Δ5 ck5.en pqs
+      params.val.length ck3.en.t inds.val ctors.val b)
     (hFormerMatch : FormerTelescopeMatch L₀ ι I inds i0 ul ck1 hnd0 hnsorts hnparams hnlevels hnindices)
     (hFootFresh : BlockNamesFresh (engineWorld ck1.en) (fun c => ∃ occ, L₀.B.resolve c = some occ) inds.val)
     (hAuthBack : ∀ m occ, L₀.B.resolve m = some occ → (engineWorld ck3.en).authorized m →
@@ -4234,7 +4249,7 @@ theorem inductive_generate_inner_to_metalean
     hCtorsFilt hcerts3 hck3 hX3 hΔ3p hΔ3u hrun1 hE_ck1 hlvls hNamesNd hlw5 hxN13 hxL13 hxL35 hxN1Out
     hxL1Out hxN3Out hxL3Out hb5 hsu hMinLen hDeclOut hCerts hkEq hbt hbf hMetaRows hxNOut hxLOut hEOut g₀
     g₁ K₀ K₁ L₀ hL₀ hL₀nd hL₀src g_ck1 hnd0 hSubW1 hkm1 hL_ck1 hBlockFoot hRowW1 ι I h0 hnsorts hnparams
-    hnlevels hnindices hTotalCtors hEmptyCtors hKLikeMatch hSingleSub hFormerMatch hFootFresh hAuthBack
+    hnlevels hnindices hTotalCtors hEmptyCtors hKLikeMatch hadmit hFormerMatch hFootFresh hAuthBack
     hCtorFoot hCtorClosed hNK hLitRaw hTr hCtorMatch ps₁ hnodup₁ u₁ p₁ B₁ dec hdecSome hDecOnlyProp hext
     hdecInj hIndRows hCtorRowBind hRecrRows hOldResolve hResolveSafe hResolvesFoot hSpellings hKnown
     hCtorNew hNatNew hNatZeroNew hNatSuccNew hBoolNew hNativeSplit hReflect hPropNew

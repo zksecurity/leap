@@ -540,38 +540,6 @@ theorem blockOf_recFieldBaseType_sort (P : Pred) (b : BlockDecl) (syn : BlockSyn
   rw [hInstTeleEq]
   exact tele_pi_sort_le_level fd.tele hTele1 hBody hViewLe
 
-/-- A non-recursive block installs constructors without recursive fields. -/
-private theorem blockOf_nrecFields_zero (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
-    (bev : BlockEv P b syn) (hexOrd : ∀ j c g, syn.exits j c g = .ordinary)
-    (s' : Fin (blockSig P b syn bev).nsorts) (c' : Fin ((blockSig P b syn bev).nctors s')) :
-    ((blockSig P b syn bev).ctors s' c').nrecFields = 0 := by
-  let j' := Fin.castAdd syn.registry.length s'
-  let cExp := c'.cast (bev.dims_prim_ctors s')
-  let ev := bev.ctor j' cExp
-  change ev.recFields.length = 0
-  have hallFalse : ∀ g : Fin ev.nf, ev.isRec g = false := by
-    have hBySyn : ∀ gSyn : Fin (syn.fields j' cExp).length,
-        ev.isRec ⟨gSyn.val, by rw [bev.dims_ctor]; exact gSyn.isLt⟩ = false := by
-      intro gSyn
-      have hge := bev.reads.2.2.1 j' cExp gSyn
-      have hord := hexOrd j' cExp gSyn
-      dsimp only at hge
-      have hord' : syn.exits j' cExp gSyn = .ordinary := hord
-      generalize hEx : ev.exit ⟨gSyn.val, by rw [bev.dims_ctor]; exact gSyn.isLt⟩ = ex at hge
-      rw [hord'] at hge
-      cases ex with
-      | ordinary _ _ => simp [CtorEv.isRec, hEx]
-      | recursive _ _ _ _ _ _ => exact False.elim hge
-    intro g
-    have h := hBySyn ⟨g.val, by rw [← bev.dims_ctor]; exact g.isLt⟩
-    exact h
-  have hfil : ev.recFields = [] := by
-    dsimp only [CtorEv.recFields]
-    rw [List.filter_eq_nil_iff]
-    intro g _
-    simp [hallFalse g]
-  simp [hfil]
-
 /-- Ordinary field levels of the installed block are bounded by the block level. -/
 private theorem blockOf_ordinaryLevel_le (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
     (bev : BlockEv P b syn)

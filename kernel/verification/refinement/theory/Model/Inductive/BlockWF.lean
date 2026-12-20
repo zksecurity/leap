@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Model.Inductive.ReplaceTheory
+public import Model.Inductive.Admission
 
 /-!
 # Block Well-Formedness (`InductiveBlockWF` & `RecAllowed`)
@@ -1253,7 +1254,9 @@ theorem blockOf_recAllowed (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : 
     rw [hPropOnly hop]
     exact Or.inr (Level.le_imax_iff.mpr fun _ _ => by simp)
   | false =>
-    have ⟨hgt1, heq1⟩ := bev.elimination hop
+    rcases bev.elimination with hlegacy | hpred
+    case inr => exact Admission.block_recAllowed hlay.1 hpred ls l hPropOnly
+    have ⟨hgt1, heq1⟩ := hlegacy hop
     have hOneLe : Level.one ≤ I.level → I.RecAllowed ls l := fun h1 =>
       Or.inr (Level.le_imax_iff.mpr fun ν h0 => by
         have h1ν := h1 (Level.eval ν ∘ ls)
