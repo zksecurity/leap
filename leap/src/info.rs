@@ -36,6 +36,69 @@ impl Red {
     }
 }
 
+/// The set bits of a page identify the names with an imported status. Their latest
+/// links are packed in bit order, so a lookup only counts the bits below its own.
+#[derive(Clone, Default)]
+struct RedPage {
+    present: u128,
+    links: Vec<u32>,
+}
+
+#[derive(Clone, Default, serde::Deserialize)]
+#[serde(from = "FxHashMap<Name, u32>")]
+struct RedHeads {
+    pages: SharedMap<u32, crate::shared::Shared<RedPage>>,
+}
+
+impl RedHeads {
+    #[inline]
+    fn get(&self, name: Name) -> Option<u32> {
+        if self.pages.is_empty() { return None; }
+        let page = self.pages.get(&(name.0 / u128::BITS))?;
+        let bit = 1u128 << (name.0 % u128::BITS);
+        if page.present & bit == 0 { return None; }
+        Some(page.links[(page.present & (bit - 1)).count_ones() as usize])
+    }
+
+    /// Return the previous link while updating just the page of this name.
+    fn insert(&mut self, name: Name, link: u32) -> Option<u32> {
+        let page: &mut RedPage = self.pages.entry(name.0 / u128::BITS).or_default();
+        let bit = 1u128 << (name.0 % u128::BITS);
+        let rank = (page.present & (bit - 1)).count_ones() as usize;
+        if page.present & bit != 0 {
+            return Some(std::mem::replace(&mut page.links[rank], link));
+        }
+        page.present |= bit;
+        page.links.insert(rank, link);
+        None
+    }
+}
+
+// Views encode a map from names to link indices, independent of the page layout.
+impl serde::Serialize for RedHeads {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let len = self.pages.values().map(|p| p.links.len()).sum();
+        let mut map = serializer.serialize_map(Some(len))?;
+        for (&key, page) in &self.pages {
+            let mut bits = page.present;
+            for link in &page.links {
+                map.serialize_entry(&Name(key * u128::BITS + bits.trailing_zeros()), link)?;
+                bits &= bits - 1;
+            }
+        }
+        map.end()
+    }
+}
+
+impl From<FxHashMap<Name, u32>> for RedHeads {
+    fn from(entries: FxHashMap<Name, u32>) -> Self {
+        let mut heads = Self::default();
+        for (name, link) in entries { heads.insert(name, link); }
+        heads
+    }
+}
+
 /// Compact append-only imported reducibility index: entries live in one shared `AppendVec` of
 /// `(source, red, prev)` links (12 bytes per entry, no per-key `Vec` heap allocations), and `heads`
 /// maps each name to its latest link. Clones share both in O(1) and isolate later updates.
@@ -43,7 +106,7 @@ impl Red {
 struct RedIndex {
     #[serde(skip)]
     base: Option<FlatInfo>,
-    heads: SharedMap<Name, u32>,
+    heads: RedHeads,
     links: crate::shared::AppendVec<(u32, Red, u32)>,
 }
 
@@ -76,33 +139,31 @@ impl RedIndex {
             (Some(a), Some(b)) => a.ptr_eq(b),
             _ => false,
         };
-        base_eq && self.heads.ptr_eq(&other.heads) && self.links.len() == other.links.len()
+        base_eq && self.heads.pages.ptr_eq(&other.heads.pages) && self.links.len() == other.links.len()
     }
 
     #[inline]
     fn contains_key(&self, n: &Name) -> bool {
-        (!self.heads.is_empty() && self.heads.contains_key(n))
+        self.heads.get(*n).is_some()
             || self.base.as_ref().is_some_and(|f| f.red_contains(*n))
     }
 
     fn clear(&mut self) {
         self.base = None;
-        self.heads.clear();
+        self.heads = RedHeads::default();
         self.links = Default::default();
     }
 
     fn insert_source(&mut self, name: Name, source: u32, value: Red) {
-        let prev = self.heads.get(&name).copied().unwrap_or(u32::MAX);
         let link = u32::try_from(self.links.len()).expect("reducibility links below 2^32");
+        let prev = self.heads.insert(name, link).unwrap_or(u32::MAX);
         self.links.push((source, value, prev));
-        self.heads.insert(name, link);
     }
 
     #[inline]
     fn lookup_visible(&self, n: &Name, sources: &[u64]) -> Option<&Red> {
         let mut best: Option<(u32, Red)> = None;
-        if !self.heads.is_empty() && let Some(&mut_cur) = self.heads.get(n) {
-            let mut cur = mut_cur;
+        if let Some(mut cur) = self.heads.get(*n) {
             while cur != u32::MAX {
                 let &(source, red, prev) = &self.links[cur as usize];
                 if sources.get(source as usize / 64).is_some_and(|word| word & (1 << (source % 64)) != 0)
@@ -3186,6 +3247,33 @@ mod tests {
         assert_eq!(branch.lookup(n), Red::Semireducible);
         base.clear();
         assert_eq!(base.lookup(n), Red::Semireducible);
+    }
+
+    #[test]
+    fn imported_reducibility_heads_share_pages_and_preserve_name_map_encoding() {
+        let mut heads = RedHeads::default();
+        let mut expected = SharedMap::default();
+        // Fill a whole page out of order and cross both word and page boundaries.
+        for i in (0..256).rev().filter(|i| i % 2 == 0 || *i < 128).chain([u32::MAX, 63, 128, 0]) {
+            let link = i.wrapping_add(17) ^ expected.len() as u32;
+            assert_eq!(heads.insert(Name(i), link), expected.insert(Name(i), link));
+        }
+        let mut branch = heads.clone();
+        assert_eq!(branch.insert(Name(127), 42), expected.get(&Name(127)).copied());
+        assert_eq!(branch.insert(Name(129), 43), None);
+        assert_eq!(branch.get(Name(127)), Some(42));
+        assert_eq!(branch.get(Name(129)), Some(43));
+        let last = u32::MAX / u128::BITS;
+        assert!(crate::shared::Shared::ptr_eq(&heads.pages[&last], &branch.pages[&last]));
+        assert!(!crate::shared::Shared::ptr_eq(&heads.pages[&0], &branch.pages[&0]));
+        let encoded = bincode::serialize(&heads).unwrap();
+        assert_eq!(bincode::deserialize::<SharedMap<Name, u32>>(&encoded).unwrap(), expected);
+        let decoded: RedHeads = bincode::deserialize(&bincode::serialize(&expected).unwrap()).unwrap();
+        for i in (0..300).chain([u32::MAX - 1, u32::MAX]) {
+            let want = expected.get(&Name(i)).copied();
+            assert_eq!(heads.get(Name(i)), want);
+            assert_eq!(decoded.get(Name(i)), want);
+        }
     }
 
     #[test]
