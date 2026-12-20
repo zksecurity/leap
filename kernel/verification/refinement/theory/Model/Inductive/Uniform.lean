@@ -1320,8 +1320,13 @@ private theorem genericProjOK_level_zero_or_ne {ζ : Sigs} {E : Env ζ} {ℓ : N
     (hE : EnvWF E) (hgp : GenericProjOK E η ηU s c hi ls v fieldIdx) :
     ∀ ν : Param ℓ → Nat, v.eval ν = 0 ∨ ((E.get η).block.level{ls}).eval ν ≠ 0 := by
   intro ν
-  rcases hgp.recAllowed with hsub | hle
+  by_cases h0 : ((E.get η).block.level{ls}).eval ν = 0
   · left
+    rcases hgp.recAllowed with hsub | hle
+    case inr =>
+      have hle' := hle ν
+      simp only [Level.eval_imax, h0, Nat.imax, ↓reduceIte] at hle'
+      omega
     have hB := hE.inductiveWF η
     have hparams := hB.params.instLevel (Q := fun _ => True) ls (fun _ => trivial)
     have hΓ₀ : E[(E.get η).block.params{ls}] ⊢ ok := by simpa using hparams.appendCtxWF (Γ := .nil) .nil
@@ -1340,17 +1345,15 @@ private theorem genericProjOK_level_zero_or_ne {ζ : Sigs} {E : Env ζ} {ℓ : N
           (derivedProjMotives E η ηU s hi ls v Subst.id
             (canonicalProjMotive E η ηU s c hi ls Subst.id fieldIdx)) s c] ⊢ ok :=
       (hB.allCaseTele (.inl s) c hΓ₀ hps hms).appendCtxWF hΓ₀
-    have hfieldTy0 : E[(E.get η).block.params{ls} ++
+    obtain ⟨w, hw, hfieldTy⟩ : ∃ w : Level ℓ, w.eval ν = 0 ∧ E[(E.get η).block.params{ls} ++
         (E.get η).block.caseTele η ls Subst.id
           (derivedProjMotives E η ηU s hi ls v Subst.id
             (canonicalProjMotive E η ηU s c hi ls Subst.id fieldIdx)) s c] ⊢
-        projCaseFieldType E η s c ls Subst.id fieldIdx : .sort .zero := by
+        projCaseFieldType E η s c ls Subst.id fieldIdx : .sort w := by
       cases fieldIdx with
       | inl f =>
         rcases (hsub.eligible s c).ordinary f with hlev | ⟨i, _⟩
-        · have hord0 : (((E.get η).block.ctors s c).ordinary f).level{ls} = .zero := by
-            rw [hlev]; rfl
-          have hwfOrd : E[(E.get η).block.params{ls} ++
+        · have hwfOrd : E[(E.get η).block.params{ls} ++
               (E.get η).block.caseTele η ls Subst.id
                 (derivedProjMotives E η ηU s hi ls v Subst.id
                   (canonicalProjMotive E η ηU s c hi ls Subst.id (.inl f))) s c] ⊢
@@ -1359,7 +1362,11 @@ private theorem genericProjOK_level_zero_or_ne {ζ : Sigs} {E : Env ζ} {ℓ : N
             hB.ordinaryFieldExpr s c f
               (fun p => InductiveWF.caseParams_congr s c p hps)
               (fun f' => hB.caseOrdinary_typed s c f' hps)
-          rwa [hord0] at hwfOrd
+          refine ⟨_, ?_, hwfOrd⟩
+          apply Nat.eq_zero_of_le_zero
+          refine Nat.le_trans ?_ h0.le
+          rw [Level.eval_inst, Level.eval_inst]
+          exact hlev _
         · exact hi.elim i
       | inr r =>
         have hlev := (hsub.eligible s c).recursive r
@@ -1404,16 +1411,11 @@ private theorem genericProjOK_level_zero_or_ne {ζ : Sigs} {E : Env ζ} {ℓ : N
               obtain ⟨uA, _, hATy⟩ := hA
               have himax : Level.imax uA .zero = .zero := Level.ext fun μ => by simp [Level.eval_imax, Nat.imax]
               exact ih (.forallE A body) hΔ' (himax ▸ Defeq.forallEDF hATy hb hb)
-        exact hpiProp _ _ htele' hbody0
-    have hv0 : v = .zero :=
-      TypeEq.sort_inj hE hΓcase (Defeq.uniqTy hE hΓcase hgp.caseEq.right hfieldTy0)
-    rw [hv0]; rfl
-  · by_cases h0 : ((E.get η).block.level{ls}).eval ν = 0
-    · left
-      have hle' := hle ν
-      simp only [Level.eval_imax, h0, Nat.imax, ↓reduceIte] at hle'
-      omega
-    · exact Or.inr h0
+        exact ⟨.zero, rfl, hpiProp _ _ htele' hbody0⟩
+    have hv : v = w :=
+      TypeEq.sort_inj hE hΓcase (Defeq.uniqTy hE hΓcase hgp.caseEq.right hfieldTy)
+    exact hv.symm ▸ hw
+  · exact Or.inr h0
 
 private theorem ulevel_denotes_param_eq {ps : List Name} (hnd : ps.Nodup) :
     ∀ {i : Fin ps.length} {u : Level ps.length},

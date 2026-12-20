@@ -956,7 +956,7 @@ theorem subsingleton_of_checks {ζ : Sigs} {ι : IndSig} {I : Inductive ζ ι}
     I.Subsingleton :=
   .intro h0
     (fun s c c' => Fin.ext (by have := huniq s; omega))
-    (fun s c => ⟨hord s c, hrec s c⟩)
+    (fun s c => .of_zero_or_index (hord s c) (hrec s c))
 
 /-- Helper discharging `IsStructure.projectable` for `Type _`-valued structures (`1 ≤ I.level`)
 or `Prop`-valued fields (`l = 0`). -/

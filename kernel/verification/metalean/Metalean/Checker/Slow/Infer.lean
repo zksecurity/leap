@@ -557,7 +557,10 @@ partial def infer (hE : EnvWF E) {n : Nat} {Γ : Ctx ζ ℓ 0 n} (hΓ : E[Γ] �
         (fun f => (hB.recursiveFieldExpr_congr s c f hps hfds).choose_spec)
         (hB.ctorType s c hps hfds)⟩
   | .recr η s ls l ps ms mins is maj => do
-    let ⟨hrec⟩ ← guardProofOr ((E.get η).block.RecAllowed ls l) (.reject .recursorLevel)
+    let I := (E.get η).block
+    let ⟨hal⟩ ← guardProofOr (I.LegacySubsingleton ∨ l ≤ Level.imax l I.level{ls})
+      (.reject .recursorLevel)
+    have hrec : I.RecAllowed ls l := hal.imp_left fun h => h.subsingleton
     have hB := hE.inductiveWF η
     let ⟨hps⟩ ← Fin.sequenceLtM fun p hlt =>
       checkAgainst hE hΓ (ps p) ((E.get η).block.paramType ls ps p)

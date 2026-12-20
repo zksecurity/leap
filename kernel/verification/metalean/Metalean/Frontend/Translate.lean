@@ -303,7 +303,7 @@ def translateSpecial (leanElim : Bool) (E : Env ζ) (lps : List Name) {n : Nat}
     if hs : s < ι.nsorts then
       let s : Fin ι.nsorts := ⟨s, hs⟩
       let large :=
-        if leanElim then decide (Level.one ≤ I.level ∨ ι.nsorts = 1 ∧ I.Subsingleton)
+        if leanElim then decide (Level.one ≤ I.level ∨ ι.nsorts = 1 ∧ I.LegacySubsingleton)
         else us.length == ι.nlevels + 1
       let (l, rest) ←
         if large then

@@ -1034,7 +1034,7 @@ def isK (I : KInductive) : Bool :=
       | none => false
     | none => false
 
-/-- Pure decidable check of `Inductive.Subsingleton`. -/
+/-- Sufficient test for `Inductive.Subsingleton` using uniformly proof-valued fields or indices. -/
 def isSubsingleton (I : KInductive) : Bool :=
   I.auxSorts.isEmpty &&
     I.ctors.all fun cs =>
@@ -1543,7 +1543,8 @@ theorem KInductive.isSubsingleton_sound {ζ : Sigs} {E : Env ζ} {ι : IndSig}
         rw [hget, hden.nlevelsEq] at hl
         obtain ⟨rl, hrl, heq⟩ := (hcden.ordinary f).level
         rw [← heq]
-        exact kLevelEq_sound hl hrl .zero
+        rw [kLevelEq_sound hl hrl .zero]
+        exact fun _ => Nat.zero_le _
       · right
         have hi' : i < ι.nindices s := by rw [← hcden.targetSize]; exact hi
         refine ⟨⟨i, hi'⟩, ?_⟩

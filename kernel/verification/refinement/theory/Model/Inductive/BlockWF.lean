@@ -1316,7 +1316,8 @@ theorem blockOf_recAllowed (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : 
                 syn.Fixed j' c' g' ∨ (bev.ctor j' c').u ⟨g'.val, by rw [bev.dims_ctor]; exact g'.isLt⟩ = .zero := by
               intro j' hj c' hc' g'; subst hj; subst hc'; exact hfields g'
             exact htrans (Fin.castAdd syn.registry.length s) hs0 (c.cast (bev.dims_prim_ctors s)) hc0 g
-          exact ⟨blockOf_recAllowed_subsingleton_ord P b syn bev hlay s c hfield_sc,
-            blockOf_recAllowed_subsingleton_rec P b syn bev hlay s c hfield_sc⟩
+          exact .of_zero_or_index
+            (blockOf_recAllowed_subsingleton_ord P b syn bev hlay s c hfield_sc)
+            (blockOf_recAllowed_subsingleton_rec P b syn bev hlay s c hfield_sc)
 
 end Model
