@@ -4918,6 +4918,7 @@ private theorem scannedStringAt_defClique_slice {s e : Std.U32} {tok : String}
     rw [hd, List.append_assoc, List.take_append_drop, List.take_append_drop]
   rw [← htok]; exact hsplit
 
+set_option maxRecDepth 2048 in
 private theorem valueNaturalDigits_defClique (w64 : System.Platform.numBits = 64)
     {idx s e : Std.U32} {d : Std.U8}
     (hitem : defCliqueItemsList[idx.val]? = some (.Number s e))
@@ -5119,6 +5120,7 @@ private theorem defClique_lp_names_sd (w64 : System.Platform.numBits = 64)
     UScalar.eq_of_val_eq (u32_wrapping_add_val_sd 16#u32 0#u32 (by decide))
   rw [hadd16, ite_eq_left rfl, Std.bind_ok]; dsimp only [uncurry]; rw [Std.bind_ok]
 
+set_option maxRecDepth 2048 in
 private theorem defClique_all_impl_sd (w64 : System.Platform.numBits = 64)
     {self : Kernel.parse.Input} (hnames_id : self.names.identity = 3#usize) :
     ∃ vAllVec : alloc.vec.Vec Std.U32,
