@@ -83,7 +83,7 @@ theorem Valid.specialized_position (v : Valid cat reg)
 The projected queue has the same output positions, including all auxiliary copies. -/
 theorem Queue.discovery {primary : List Hd} {privAt : Nat → Hd} {np : Nat} {lsB : List RawUniv}
     {seeds outs} (h : Queue cat primary privAt np lsB List.nil seeds outs reg)
-    (coh : Coherent cat) (lit : Bool → Hd → Prop) :
+    (coh : Coherent cat) (lit : LiteralKind → Hd → Prop) :
     Valid cat reg ∧
     List.Forall₂ (fun xs ys => xs.length = ys.length) (seeds ++ reg.map Entry.bodies) outs ∧
     PositiveQueue (eraseCatalogue cat) primary privAt lit np lsB List.nil

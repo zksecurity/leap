@@ -29,6 +29,7 @@ def rename : Tree Hd → Tree Hd
   | .mdata md e => .mdata md (rename e)
   | .natLit n => .natLit n
   | .strLit s => .strLit s
+  | .byteArrayLit s => .byteArrayLit s
 
 def Within (D : Hd → Prop) : Tree Hd → Prop
   | .const h _ => D h

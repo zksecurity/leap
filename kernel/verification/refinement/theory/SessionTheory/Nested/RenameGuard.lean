@@ -32,7 +32,7 @@ theorem rename_occurs (f : Hd → Hd) (e : Tree Hd) (b : Hd → Prop) :
     (e.rename f).Occurs b ↔ e.Occurs (fun x => b (f x)) := by
   induction e <;> simp only [rename, Occurs, *, iff_self]
 
-theorem rename_mentions {e : Tree Hd} {a b : Hd → Prop} {lit lit' : Bool → Hd → Prop}
+theorem rename_mentions {e : Tree Hd} {a b : Hd → Prop} {lit lit' : LiteralKind → Hd → Prop}
     (he : e.Within D) (test : ∀ x, D x → (b (f x) ↔ a x))
     (support : ∀ k, (∃ x, lit' k x ∧ b x) ↔ ∃ x, lit k x ∧ a x) :
     (e.rename f).erase.Mentions b lit' ↔ e.erase.Mentions a lit := by
@@ -42,11 +42,11 @@ theorem rename_mentions {e : Tree Hd} {a b : Hd → Prop} {lit lit' : Bool → H
   case letE ih ih' ih'' => exact or_congr (ih he.1) (or_congr (ih' he.2.1) (ih'' he.2.2))
   case proj ih => exact or_congr (test _ he.1) (ih he.2)
   case mdata ih => exact ih he
-  case natLit | strLit => exact support _
+  case natLit | strLit | byteArrayLit => exact support _
 
-theorem literal_test {a b : Hd → Prop} {lit lit' : Bool → Hd → Prop}
+theorem literal_test {a b : Hd → Prop} {lit lit' : LiteralKind → Hd → Prop}
     (image : ∀ k y, lit' k y ↔ ∃ x, lit k x ∧ f x = y)
-    (test : ∀ k x, lit k x → (b (f x) ↔ a x)) (k : Bool) :
+    (test : ∀ k x, lit k x → (b (f x) ↔ a x)) (k : LiteralKind) :
     (∃ x, lit' k x ∧ b x) ↔ ∃ x, lit k x ∧ a x := by
   constructor
   · rintro ⟨y, hy, hb⟩
