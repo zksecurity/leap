@@ -513,21 +513,24 @@ crate::prim! {
 }
 crate::prim! {
     /// `ByteArray.usetUInt16LE (a : ByteArray) (i : USize) (v : UInt16) (h)`.
-    pub(crate) fn ba_uset_u16_le(rt, mut b: Obj<ByteArray>, i: usize, v: u16, _h: Erased) -> Obj<ByteArray> {
+    pub(crate) fn ba_uset_u16_le(rt, b: Obj<ByteArray>, i: usize, v: u16, _h: Erased) -> Obj<ByteArray> {
+        let mut b = b;
         b.make_mut()[i..i + 2].copy_from_slice(&v.to_le_bytes());
         Ok(b)
     }
 }
 crate::prim! {
     /// `ByteArray.usetUInt32LE (a : ByteArray) (i : USize) (v : UInt32) (h)`.
-    pub(crate) fn ba_uset_u32_le(rt, mut b: Obj<ByteArray>, i: usize, v: u32, _h: Erased) -> Obj<ByteArray> {
+    pub(crate) fn ba_uset_u32_le(rt, b: Obj<ByteArray>, i: usize, v: u32, _h: Erased) -> Obj<ByteArray> {
+        let mut b = b;
         b.make_mut()[i..i + 4].copy_from_slice(&v.to_le_bytes());
         Ok(b)
     }
 }
 crate::prim! {
     /// `ByteArray.usetUInt64LE (a : ByteArray) (i : USize) (v : UInt64) (h)`.
-    pub(crate) fn ba_uset_u64_le(rt, mut b: Obj<ByteArray>, i: usize, v: u64, _h: Erased) -> Obj<ByteArray> {
+    pub(crate) fn ba_uset_u64_le(rt, b: Obj<ByteArray>, i: usize, v: u64, _h: Erased) -> Obj<ByteArray> {
+        let mut b = b;
         b.make_mut()[i..i + 8].copy_from_slice(&v.to_le_bytes());
         Ok(b)
     }
