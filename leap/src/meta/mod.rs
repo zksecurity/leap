@@ -1940,6 +1940,10 @@ pub struct Meta {
     /// Pre-compression expressions replaced only by Pass-1/direct path compression (`inst.rs`),
     /// tagged with `assign_epoch` when the compression ran.
     pub(super) compressed_from: FxHashMap<u32, smallvec::SmallVec<[(Expr, u64); 2]>>,
+    /// Active trail counts of `Undo::Reassign` and `Undo::LReassign` per metavariable ID,
+    /// maintained across push/restore so `instantiateMVars` can detect prior native compressions.
+    reassigned_m: FxHashMap<u32, u32>,
+    reassigned_l: FxHashMap<u32, u32>,
     /// Value of `assign_epoch` at the most recent universe-level metavariable change (assign, undo, reset, adopt).
     last_lassign_change: u64,
     /// Identity of the current metavariable state (parallel to `trail`, length `trail.len() + 1`):
@@ -2262,6 +2266,8 @@ impl Meta {
             delayed_wb_prev: FxHashMap::default(),
             wb_prev_undo: Vec::new(),
             compressed_from: FxHashMap::default(),
+            reassigned_m: FxHashMap::default(),
+            reassigned_l: FxHashMap::default(),
             last_lassign_change: assign_epoch,
             state_ids: vec![1],
             next_state_id: 1,
@@ -2376,6 +2382,8 @@ impl Meta {
         self.delayed_wb_prev.clear();
         self.wb_prev_undo.clear();
         self.compressed_from.clear();
+        self.reassigned_m.clear();
+        self.reassigned_l.clear();
         self.undo_epoch += 1;
         self.undo_floors.clear();
         self.undo_floors.push((self.undo_epoch, 0));
@@ -3797,6 +3805,8 @@ impl Meta {
         if self.massign[m as usize].is_some() {
             self.undo_epoch += 1;
             self.compressed_from.clear();
+        self.reassigned_m.clear();
+        self.reassigned_l.clear();
         } else {
             self.compressed_from.remove(&m);
         }
@@ -3837,6 +3847,8 @@ impl Meta {
                 self.assign_epoch += 1;
                 self.undo_epoch += 1;
                 self.compressed_from.clear();
+        self.reassigned_m.clear();
+        self.reassigned_l.clear();
                 self.massign[m as usize] = next;
                 self.massign_epoch[m as usize] = self.assign_epoch;
                 self.push_trail(Undo::SetAssignment(m, old, had_wb), true);
@@ -3901,6 +3913,7 @@ impl Meta {
         };
         self.massign[m as usize] = Some(v);
         self.massign_epoch[m as usize] = self.assign_epoch;
+        *self.reassigned_m.entry(m).or_insert(0) += 1;
         self.push_trail(Undo::Reassign(m, old, push_wb, pushed_cf), false);
         self.mark_m(m);
     }
@@ -3909,6 +3922,7 @@ impl Meta {
         let old = self.lassign[m as usize].unwrap();
         self.lassign[m as usize] = Some(l);
         self.lassign_epoch[m as usize] = self.assign_epoch;
+        *self.reassigned_l.entry(m).or_insert(0) += 1;
         self.push_trail(Undo::LReassign(m, old), false);
         self.mark_l(m);
     }
@@ -3929,10 +3943,28 @@ impl Meta {
         }
         (exprs, levels)
     }
+    /// Whether any expression metavariable has an active `Undo::Reassign` entry on the trail.
+    pub fn has_reassigned_mvars(&self) -> bool {
+        !self.reassigned_m.is_empty()
+    }
+    /// Whether any universe metavariable has an active `Undo::LReassign` entry on the trail.
+    pub fn has_reassigned_lmvars(&self) -> bool {
+        !self.reassigned_l.is_empty()
+    }
+    /// Whether expression metavariable `m` has an active `Undo::Reassign` entry on the trail.
+    pub fn is_reassigned_mvar(&self, m: u32) -> bool {
+        self.reassigned_m.contains_key(&m)
+    }
+    /// Whether universe metavariable `m` has an active `Undo::LReassign` entry on the trail.
+    pub fn is_reassigned_lmvar(&self, m: u32) -> bool {
+        self.reassigned_l.contains_key(&m)
+    }
     pub fn assign_delayed(&mut self, m: u32, fvars: Vec<u32>, pending: u32) {
         if self.dassign.contains_key(&m) {
             self.undo_epoch += 1;
             self.compressed_from.clear();
+        self.reassigned_m.clear();
+        self.reassigned_l.clear();
         }
         self.assign_epoch += 1;
         let old = self.dassign.insert(m, Delayed { fvars, pending });
@@ -3946,6 +3978,8 @@ impl Meta {
         self.assign_epoch += 1;
         self.undo_epoch += 1;
         self.compressed_from.clear();
+        self.reassigned_m.clear();
+        self.reassigned_l.clear();
         self.massign_epoch[m as usize] = self.assign_epoch;
         self.push_trail(Undo::Delayed(m, Some(Box::new(old))), true);
         self.mark_m(m);
@@ -4040,6 +4074,8 @@ impl Meta {
         if old.is_some() {
             self.undo_epoch += 1;
             self.compressed_from.clear();
+        self.reassigned_m.clear();
+        self.reassigned_l.clear();
         }
         self.assign_epoch += 1;
         self.last_lassign_change = self.imv_epoch();
@@ -4462,6 +4498,12 @@ impl Meta {
                 Undo::Reassign(m, v, popped_wb, popped_cf) => {
                     self.massign[m as usize] = Some(v);
                     self.massign_epoch[m as usize] = self.assign_epoch;
+                    if let Some(c) = self.reassigned_m.get_mut(&m) {
+                        *c -= 1;
+                        if *c == 0 {
+                            self.reassigned_m.remove(&m);
+                        }
+                    }
                     if popped_wb
                         && let Some(vec) = self.delayed_wb_prev.get_mut(&m)
                     {
@@ -4494,6 +4536,12 @@ impl Meta {
                 Undo::LReassign(m, l) => {
                     self.lassign[m as usize] = Some(l);
                     self.lassign_epoch[m as usize] = self.assign_epoch;
+                    if let Some(c) = self.reassigned_l.get_mut(&m) {
+                        *c -= 1;
+                        if *c == 0 {
+                            self.reassigned_l.remove(&m);
+                        }
+                    }
                     self.last_lassign_change = self.imv_epoch();
                     self.mark_l(m);
                 }
@@ -4605,6 +4653,12 @@ impl Meta {
                 Undo::Reassign(m, v, popped_wb, popped_cf) => {
                     self.massign[m as usize] = Some(v);
                     self.massign_epoch[m as usize] = self.assign_epoch;
+                    if let Some(c) = self.reassigned_m.get_mut(&m) {
+                        *c -= 1;
+                        if *c == 0 {
+                            self.reassigned_m.remove(&m);
+                        }
+                    }
                     if popped_wb
                         && let Some(vec) = self.delayed_wb_prev.get_mut(&m)
                     {
@@ -4637,6 +4691,12 @@ impl Meta {
                 Undo::LReassign(m, l) => {
                     self.lassign[m as usize] = Some(l);
                     self.lassign_epoch[m as usize] = self.assign_epoch;
+                    if let Some(c) = self.reassigned_l.get_mut(&m) {
+                        *c -= 1;
+                        if *c == 0 {
+                            self.reassigned_l.remove(&m);
+                        }
+                    }
                     self.last_lassign_change = self.imv_epoch();
                     self.mark_l(m);
                 }
@@ -5029,9 +5089,7 @@ impl Meta {
                 Some(v) => {
                     let v2 = self.instantiate_level(v);
                     if v2 != v {
-                        self.lassign[m as usize] = Some(v2);
-                        self.push_trail(Undo::LReassign(m, v), false);
-                        self.mark_l(m);
+                        self.lreassign_pub(m, v2);
                     }
                     v2
                 }
