@@ -825,7 +825,7 @@ def RowMatchesEnv {ζ : Sigs} (E : Env ζ) (ρ : Roles E) (row : Row) (rc : Role
                   (E[publicRuleRedexCtx E η ls l decor idx c'] ⊢
                     rhsExpr.wkClosed.apps (fun v => .var v) ≡
                       publicRuleSaturatedRedex E η ls l decor idx c' :
-                    publicRuleRedexRet E η ls l decor idx c'))
+                    publicRuleRedexRet E η ls decor idx c'))
     | .quotient qk _ _ => ∃ (qr : QuotRule) (η : Head ζ (.quot qr)), rc = quotRole η qk
 
 /-- What a normally returning query establishes at its own post-state `(E, ρ)` and handle interpretation `m`. -/
