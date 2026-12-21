@@ -952,7 +952,7 @@ mod tests {
         assert_eq!(big_pos.borrow().erase().tag(), SCALAR_ARRAY);
         assert_eq!(big_pos.borrow().erase().scalar_array(), (1, &(1u64 << 63).to_le_bytes()[..]));
         assert_eq!(big_pos.borrow().big(), BigInt::from(1u64 << 63));
-        assert_eq!(big_pos.borrow().to_u64(), Some(1u64 << 63));
+        assert_eq!(big_pos.borrow().to_machine::<u64>(), Some(1u64 << 63));
 
         let big_neg = Obj::<Int>::of_i64(-(1i64 << 31) - 1);
         assert_eq!(big_neg.borrow().erase().tag(), SCALAR_ARRAY);
