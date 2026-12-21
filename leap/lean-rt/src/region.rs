@@ -1472,7 +1472,7 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
         let time = path.metadata().unwrap().modified().unwrap();
         let old = read(&path, &[]).unwrap();
-        bytes[15] = 1;
+        bytes[40] = 1;
         let replacement = dir.join("replacement");
         std::fs::write(&replacement, bytes).unwrap();
         File::options().write(true).open(&replacement).unwrap().set_modified(time).unwrap();

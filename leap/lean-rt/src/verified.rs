@@ -18,7 +18,7 @@ const HEADER: usize = 88;
 /// Byte offset where compacted data begins (after `olean_header` and `data_size: u64`).
 const DATA_OFFSET: usize = HEADER + 8;
 /// The format version of the images stock Lean writes and reads.
-const VERSION: u8 = 4;
+const VERSION: u8 = crate::region::OLEAN_VERSION;
 /// The header's flags: Lean's big numbers are GMP's.
 const GMP: u8 = 1;
 
