@@ -1339,7 +1339,8 @@ impl<C: Core> Elab<C> {
             let mut prev_ids: Vec<u32> = Vec::new();
             let mk_type = |me: &mut Self, prevs: &[Expr], i: u32| -> R<Option<Expr>> {
                 let cf = me.m.st().cnst_l(ctor_name, struct_lvls);
-                let mut ctor_ty = me.m.infer_app(cf, &e_args[..nparams])?;
+                let ctor_app = me.m.st().apps(cf, &e_args[..nparams]);
+                let mut ctor_ty = me.m.infer(ctor_app)?;
                 for j in 0..i as usize {
                     ctor_ty = me.m.whnf(ctor_ty)?;
                     let E::Pi(_, _, _, body) = me.m.st_ref().get(ctor_ty) else { return Ok(None) };

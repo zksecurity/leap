@@ -248,8 +248,13 @@ impl Meta {
         if self.st.lv.same_level(lb, rb) {
             return Ok(lk == rk);
         }
-        let l2 = self.normalize_level(lhs);
-        let r2 = self.normalize_level(rhs);
+        let l1 = self.instantiate_level(lhs);
+        let r1 = self.instantiate_level(rhs);
+        if !self.st.lv.has_mvar(l1) && !self.st.lv.has_mvar(r1) {
+            return Ok(self.st.lv.is_equiv(&self.st.names, l1, r1));
+        }
+        let l2 = self.normalize_level(l1);
+        let r2 = self.normalize_level(r1);
         if !self.st.lv.same_level(l2, lhs) || !self.st.lv.same_level(r2, rhs) {
             return self.is_level_defeq(l2, r2);
         }

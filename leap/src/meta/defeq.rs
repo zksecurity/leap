@@ -1055,8 +1055,12 @@ impl Meta {
         let nt = self.ca_check(m, lctx, fvars, hcl, nt, cache)?;
         let nm = self.new_mvar_in(nt, new_lctx, MKind::Natural, Name::ANON);
         let nsa = self.mvars[n as usize].num_scope_args;
+        let inst_typed = self.mvars[n as usize].instance_typed;
         if let E::MVar(k) = self.st.get(nm) {
             self.mvars[k as usize].num_scope_args = nsa;
+            if inst_typed {
+                self.mvars[k as usize].instance_typed = true;
+            }
         }
         self.assign(n, nm);
         Ok(nm)
@@ -1120,6 +1124,11 @@ impl Meta {
             // application this check restricted to a constant function, which the type may mention.
             let mt = self.ca_check(m, lctx, fvars, hcl, et, cache)?;
             let nm = self.new_mvar_in(mt, lctx, MKind::Natural, Name::ANON);
+            if self.mvars[fm as usize].instance_typed
+                && let E::MVar(k) = self.st.get(nm)
+            {
+                self.mvars[k as usize].instance_typed = true;
+            }
             if self.assign_to_const_fun(f2, args.len(), nm).map_err(CA::Ex)? {
                 return Ok(nm);
             }
@@ -1755,6 +1764,11 @@ impl Meta {
             let ty = self.infer(app)?;
             let lctx = self.mvars[m as usize].lctx;
             let aux = self.new_mvar_in(ty, lctx, MKind::Natural, Name::ANON);
+            if self.mvars[m as usize].instance_typed
+                && let E::MVar(k) = self.st.get(aux)
+            {
+                self.mvars[k as usize].instance_typed = true;
+            }
             return self.assign_const(mvar, a1.len(), aux);
         }
         Ok(false)

@@ -85,12 +85,10 @@ impl<C: Core> Elab<C> {
         }
         let u = self.m.instantiate_level(u);
         let u = self.m.normalize_level(u);
-        // `checkResultingUniversePolymorphism`: a structure does not allow `Sort` polymorphism, the others when the
-        // option is on; the error at the view's type (`withTypeRef`).
+        // `checkResultingUniversePolymorphism`: Lean 4.38 allows `Sort` polymorphism for structures too,
+        // controlled solely by `inductive.checkResultingUniverse`; the error at the view's type (`withTypeRef`).
         if u != LevelStore::ZERO && !self.m.st_ref().lv.is_never_zero(u) {
-            let view = views.iter().find(|v| matches!(v.ctors, super::Ctors::Structure { .. }))
-                .or(self.m.opts().inductive_check_resulting_universe.then(|| &views[0]));
-            if let Some(view) = view {
+            if let Some(view) = self.m.opts().inductive_check_resulting_universe.then(|| &views[0]) {
                 let reference = self.view_type_syntax(view).unwrap_or_else(|| view.d.clone());
                 let sort = self.m.st().sort(u);
                 return self.with_ref(&reference, |me| me.throw_msg(crate::md![
