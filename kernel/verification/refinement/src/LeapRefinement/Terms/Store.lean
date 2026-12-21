@@ -14,7 +14,7 @@ the store's length, in-memory well-formedness and cell-wise extension:
 - `termLen`, `TermStoreWF` (in memory, with the bounds `Storage` keeps), `termCell_none_of_ge`,
   `termCell_some_lt`, `TermCellsDecode` (every handle below `termLen` reads a node);
 - `TermCellsExtend` (every node read at a handle survives) and `TermArenasExtend` (every cell of
-  each of its seven node-reading arenas survives), with `TermArenasExtend.cells`.
+  each of the seven arenas tracked by this relation survives), with `TermArenasExtend.cells`.
 -/
 
 @[expose] public section
@@ -74,7 +74,7 @@ theorem TermCellsExtend.trans {a b c : scope_backend.Storage}
     (h₁ : TermCellsExtend a b) (h₂ : TermCellsExtend b c) : TermCellsExtend a c :=
   fun i x h => h₂ i x (h₁ i x h)
 
-/-- Every occupied cell of each of the seven node-reading arenas of `s` keeps its value in `t`. -/
+/-- Every occupied cell of the seven arenas tracked by `TermArenasExtend` keeps its value in `t`. -/
 structure TermArenasExtend (s t : scope_backend.Storage) : Prop where
   packed : ArenaExtends s.packed t.packed
   extra : ArenaExtends s.extra t.extra

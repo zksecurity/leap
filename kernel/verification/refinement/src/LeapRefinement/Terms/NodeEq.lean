@@ -8,8 +8,8 @@ public import LeapRefinement.Terms.Subst
 Pin-independent and `EndStatement`-independent proofs for:
 - `expr_ast.universe_args.UniverseArgs.same` (exact equality on canonical non-empty `UniverseArgs`,
   and exact list equality of `UniverseArgs.toList` whenever returning `true`).
-- `verified_node_eq.same` (exact structural node equality on `expr_ast.Node`: returns `true` iff
-  the two nodes have the exact same constructor and equal fields, including literal payloads).
+- `verified_node_eq.same` (a `true` result implies that the two nodes have the same constructor
+  and equal fields, including literal payloads).
 - `verified_node_eq.children_before` (topological acyclicity: every child expression handle is
   strictly less than `length`).
 - `verified_metadata.shape` (exact correspondence with `ScopeStoreContract.shape_spec`).
