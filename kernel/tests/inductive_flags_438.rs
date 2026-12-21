@@ -1,4 +1,4 @@
-//! Lean 4.38 Phase 2 differential tests: five explicit inductive flags, admission matrix,
+//! Lean 4.38 explicit inductive flags differential tests: five explicit inductive flags, admission matrix,
 //! `#16649` temporary-axiom constructor checking & cache reset, `#13851` large-elim rules,
 //! rule-less `!has_large_elim` recursors, disabled-flag preservation (duplicates, query & worker
 //! paths, `DeclMeta` mask 2 and `decl_meta.is_empty()` fallback), and `#16742` nested aux flags.
@@ -441,12 +441,57 @@ fn issue_16649_constructor_sees_former_only_as_axiom() {
             )],
         }))
         .unwrap_err();
+    // Require the precise Let type mismatch (not an UnknownConstant on a missing ctor) and exact Bad signature.
     assert!(
-        !err.provisional_constants().is_empty(),
-        "temporary axiom Bad must be captured in provisional_constants before rollback: {err}"
+        matches!(err.exception(), leap_kernel::KernelException::LetTypeMismatch { .. }),
+        "expected LetTypeMismatch against temporary axiom Bad, got: {err:?}: {err}"
     );
+    let provisional = err.provisional_constants();
+    assert_eq!(provisional.len(), 1, "expected only temporary axiom Bad in provisional: {provisional:?}");
+    assert_eq!(provisional[0].name, bad);
+    assert!(provisional[0].params.is_empty());
+    assert_eq!(provisional[0].ty, type0);
     input.rollback(cp).unwrap();
     assert!(!input.declared(bad), "failed inductive must not leave temporary axiom Bad");
+
+    // 2. Direct self-projection `BadProj.0` inside constructor return `let` is rejected
+    //    because `BadProj` is not a `Kind::Inductive` (and projection owner cannot occur inductively).
+    let bad_proj = input.str_name(0, "BadProj");
+    let bad_proj_mk = input.str_name(bad_proj, "mk");
+    let bad_proj_c = c(&mut input, bad_proj, &[]);
+    let proj_expr = input.node(Node::Proj(bad_proj, 0, b0));
+    let lam_proj_ty = pi(&mut input, &[bad_proj_c], type0);
+    let lam_proj_val = lam(&mut input, &[bad_proj_c], proj_expr);
+    let bad_proj_mk_ty = input.node(Node::Let(lam_proj_ty, lam_proj_val, bad_proj_c));
+    let cp2 = input.checkpoint().unwrap();
+    let err2 = input
+        .declare(Declaration::Inductive(InductiveBlock {
+            params: 0,
+            types: vec![make_ind(
+                Signature { name: bad_proj, params: vec![], ty: type0 },
+                0,
+                vec![Constructor {
+                    signature: Signature { name: bad_proj_mk, params: vec![], ty: bad_proj_mk_ty },
+                    fields: 0,
+                    unsafe_: false,
+                }],
+                Flags {
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: true,
+                    has_eta: true,
+                    has_large_elim: true,
+                },
+            )],
+        }))
+        .unwrap_err();
+    assert!(
+        matches!(err2.exception(), leap_kernel::KernelException::InvalidProj { .. })
+            || err2.to_string().contains("projection"),
+        "expected projection rejection on BadProj.0, got: {err2:?}: {err2}"
+    );
+    input.rollback(cp2).unwrap();
+    assert!(!input.declared(bad_proj), "failed inductive must not leave temporary axiom BadProj");
 }
 
 /// Non-spelling `Foo` cache-reset regression: `Foo` is NOT in `SPELLINGS`, so transitioning
@@ -519,7 +564,83 @@ fn non_spelling_foo_cache_reset_across_temp_axiom_boundary() {
         .unwrap();
     input.flush().unwrap();
 
-    // Now verify `Foo.0 (Foo.mk x) ≡ x` and `Foo.rec` eta-expands a variable `z : Foo`!
+    // Now verify BOTH via a checked Theorem in the SAME single-threaded `Input` (reusing its
+    // same-generation checking `Store`) AND via `is_def_eq_under` that `Foo.rec` eta-expands `z : Foo`!
+    let prop = input.node(Node::Sort(zero));
+    let eq = input.str_name(0, "Eq");
+    let refl = input.str_name(eq, "refl");
+    let u = input.str_name(0, "u");
+    let lu = input.level(Univ::Param(u));
+    let su = input.node(Node::Sort(lu));
+    let eq_u = c(&mut input, eq, &[lu]);
+    let eq_ty = pi(&mut input, &[su, b0, b1], prop);
+    let refl_ret = apps(&mut input, eq_u, &[b1, b0, b0]);
+    let refl_ty = pi(&mut input, &[su, b0], refl_ret);
+    input
+        .declare(Declaration::Inductive(InductiveBlock {
+            params: 2,
+            types: vec![make_ind(
+                Signature { name: eq, params: vec![u], ty: eq_ty },
+                1,
+                vec![Constructor {
+                    signature: Signature { name: refl, params: vec![u], ty: refl_ty },
+                    fields: 0,
+                    unsafe_: false,
+                }],
+                Flags {
+                    is_impredicative: false,
+                    is_k: true,
+                    has_projections: false,
+                    has_eta: false,
+                    has_large_elim: true,
+                },
+            )],
+        }))
+        .unwrap();
+    input.flush().unwrap();
+
+    // Declare a second non-spelling 0-field unit structure `FooUnit` AFTER `Eq` so no spelling
+    // declaration intervenes between `FooUnit`'s `check_ctors` and the `Eq.refl` theorem check!
+    let foo_unit = input.str_name(0, "FooUnit");
+    let foo_unit_mk = input.str_name(foo_unit, "mk");
+    let foo_unit_c = c(&mut input, foo_unit, &[]);
+    input
+        .declare(Declaration::Inductive(InductiveBlock {
+            params: 0,
+            types: vec![make_ind(
+                Signature { name: foo_unit, params: vec![], ty: type0 },
+                0,
+                vec![Constructor {
+                    signature: Signature { name: foo_unit_mk, params: vec![], ty: foo_unit_c },
+                    fields: 0,
+                    unsafe_: false,
+                }],
+                Flags {
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: true,
+                    has_eta: true,
+                    has_large_elim: true,
+                },
+            )],
+        }))
+        .unwrap();
+    let eq1 = c(&mut input, eq, &[one]);
+    let refl1 = c(&mut input, refl, &[one]);
+    let u_lhs = lam(&mut input, &[foo_unit_c, foo_unit_c], b1);
+    let u_rhs = lam(&mut input, &[foo_unit_c, foo_unit_c], b0);
+    let u_fn_ty = pi(&mut input, &[foo_unit_c, foo_unit_c], foo_unit_c);
+    let u_thm_ty = apps(&mut input, eq1, &[u_fn_ty, u_lhs, u_rhs]);
+    let u_thm_val = apps(&mut input, refl1, &[u_fn_ty, u_lhs]);
+    let u_thm_name = input.str_name(0, "fooUnitSameGenConv");
+    input
+        .declare(Declaration::Theorem {
+            signature: Signature { name: u_thm_name, params: vec![], ty: u_thm_ty },
+            value: u_thm_val,
+        })
+        .and_then(|()| input.flush())
+        .unwrap();
+
     let rec = input.str_name(foo, "rec");
     let rec_c = c(&mut input, rec, &[one]);
     let motive = lam(&mut input, &[foo_c], a_c);
@@ -529,9 +650,19 @@ fn non_spelling_foo_cache_reset_across_temp_axiom_boundary() {
     let rec_z = apps(&mut input, rec_c, &[motive, minor, b0]);
     let lhs = lam(&mut input, &[foo_c], rec_z);
     let rhs = lam(&mut input, &[foo_c], z_proj);
+    let fn_ty = pi(&mut input, &[foo_c], a_c);
+    let thm_ty = apps(&mut input, eq1, &[fn_ty, lhs, rhs]);
+    let thm_val = apps(&mut input, refl1, &[fn_ty, lhs]);
+    let thm_name = input.str_name(0, "fooRecEtaSameGen");
+    input
+        .declare(Declaration::Theorem {
+            signature: Signature { name: thm_name, params: vec![], ty: thm_ty },
+            value: thm_val,
+        })
+        .and_then(|()| input.flush())
+        .unwrap();
     let eq_check = input.is_def_eq_under(vec![], lhs, rhs, 0).unwrap();
     assert!(eq_check, "Foo.rec on variable z must eta-reduce to z.0 after temp-axiom reset");
-    let _ = b1;
 }
 
 /// Disabled-flag preservation & independence:
@@ -614,15 +745,20 @@ fn disabled_flags_preserved_across_duplicates_queries_and_workers() {
 
     // Exact duplicate with same disabled flags is a no-op!
     input.declare(make_block(base_flags)).unwrap();
-    // Redeclaration flipping ANY bit (`has_projections`, `has_eta`, `has_large_elim`) MUST FAIL!
-    for flipped in [
-        Flags { has_projections: true, ..base_flags },
-        Flags { has_projections: true, has_eta: true, ..base_flags },
-        Flags { has_large_elim: false, ..base_flags },
+    // Redeclaration flipping EACH of the 5 bits singly MUST FAIL at the duplicate guard!
+    for (label, flipped) in [
+        ("is_impredicative", Flags { is_impredicative: true, ..base_flags }),
+        ("is_k", Flags { is_k: true, ..base_flags }),
+        ("has_projections", Flags { has_projections: true, ..base_flags }),
+        ("has_eta", Flags { has_eta: true, ..base_flags }),
+        ("has_large_elim", Flags { has_large_elim: false, ..base_flags }),
     ] {
         let cp = input.checkpoint().unwrap();
         let err = input.declare(make_block(flipped)).unwrap_err().to_string();
-        assert!(err.contains("conflicting duplicate inductive metadata"), "{flipped:?}: {err}");
+        assert!(
+            err.contains("conflicting duplicate inductive metadata"),
+            "single-bit flip {label} ({flipped:?}): {err}"
+        );
         input.rollback(cp).unwrap();
     }
 

@@ -708,10 +708,10 @@ def generate(root: Path) -> None:
     """Write all 31 small uncompressed kernel/tests NDJSON fixtures under `root / 'tests'`."""
     tests = root / "tests"
 
-    # Valid Lean sources exported with stock Lean + leanexport.
-    _write(tests / "api/quotient.ndjson", raise_quot_438(export(SOURCES / "Quotient.lean", ["quotMkType"])))
+    # Valid Lean sources exported natively with stock Lean 4.38 + leanexport (no tree rewriting).
+    _write(tests / "api/quotient.ndjson", export(SOURCES / "Quotient.lean", ["quotMkType"]))
     _write(tests / "conleche/nat_div_declined.ndjson", export(SOURCES / "NatDivDeclined.lean", ["t"]))
-    _write(tests / "reserved/prelude.ndjson", raise_quot_438(export(SOURCES / "Prelude.lean", PRELUDE_ROOTS)))
+    _write(tests / "reserved/prelude.ndjson", export(SOURCES / "Prelude.lean", PRELUDE_ROOTS))
     _write(tests / "unsafe-inductive/ml-list.ndjson", export(SOURCES / "MlList.lean", ["MLList"], unsafe=True))
     _write(
         tests / "unsafe-inductive/mutual-tree.ndjson",

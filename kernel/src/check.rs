@@ -355,6 +355,7 @@ impl<'a> Checker<'a> {
         }
     }
     /// Whether `e`'s type is `Prop`.
+    #[cfg(test)]
     pub(crate) fn is_prop(&mut self, e: Expr) -> Result<bool> {
         let en = &mut self.en;
         let ty = en.infer_term(false, e)?;

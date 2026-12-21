@@ -1322,15 +1322,19 @@ fn check_large_elim(t: &Terms, inds: &[Ind], result: Level) -> Result<()> {
     Err("type is incorrectly marked as having large elimination: It can live in Prop but has more than one constructor".into())
 }
 
-/// Certified-shape nonrecursion check for `has_eta` (`renovation-admission-theory.md` §3).
-fn check_eta_certified_shape(inds: &[Ind], ctors: &[Ctor], shapes: &[FieldShapes]) -> Result<()> {
-    for (c, s) in ctors.iter().zip(shapes) {
-        let Some(owner) = inds.iter().find(|i| i.d.name == c.induct) else {
-            continue;
-        };
-        if owner.has_eta && s.iter().any(|field| field.is_some()) {
-            return Err("type marked as having eta has a recursive constructor field shape".into());
-        }
+/// Block-wide certified-shape nonrecursion check for `has_eta`:
+/// when any member of the block has `has_eta`, require zero nested auxiliaries
+/// (`nested == 0`) on every member and no recursive field tag (`Some`) anywhere
+/// across `shapes` (including siblings with `has_eta = false`).
+fn check_eta_certified_shape(inds: &[Ind], shapes: &[FieldShapes]) -> Result<()> {
+    if !inds.iter().any(|i| i.has_eta) {
+        return Ok(());
+    }
+    if inds.iter().any(|i| i.nested != 0) {
+        return Err("type marked as having eta belongs to a nested inductive block".into());
+    }
+    if shapes.iter().any(|s| s.iter().any(|field| field.is_some())) {
+        return Err("type marked as having eta has a recursive constructor field shape".into());
     }
     Ok(())
 }
@@ -1416,7 +1420,7 @@ fn generate_inner(
         );
         (input.t, *checks) = ck.into_parts();
         let shapes = checked.map_err(|error| generation_error(input, inds, ctors, recnames, error))?;
-        check_eta_certified_shape(inds, ctors, &shapes)
+        check_eta_certified_shape(inds, &shapes)
             .map_err(|error| generation_error(input, inds, ctors, recnames, error))?;
         Ok(shapes)
     });

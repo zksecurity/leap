@@ -1234,7 +1234,6 @@ mod tests {
             has_projections: false,
             has_eta: false,
             has_large_elim: true,
-            
         }];
         let ctors = vec![Ctor {
             d: Decl {
@@ -2259,10 +2258,11 @@ mod group_order_tests {
     }
 
     /// Direct helper test for partial temporary-axiom insertion failure inside `with_restored_decls`:
-    /// former 0 is a tracked spelling (`And`) and former 1 collides with an existing declaration.
+    /// with an active nonempty write log (`log_writes()` containing `PreAx`), former 0 is a tracked
+    /// spelling (`And`) and former 1 collides with an existing declaration (`Existing`).
     /// The error captures the partially inserted temporary former in `provisional_constants()`,
-    /// while `with_restored_decls` restores `decls`, `written_len`, and the spelling `context`,
-    /// and `checks.reset_keeping_verdicts()` clears temporary-axiom-era caches.
+    /// while `with_restored_decls` restores `decls`, truncates the active write log back to the exact
+    /// surviving prefix `[PreAx]`, and refreshes the spelling `context`.
     #[test]
     fn partial_temp_axiom_insertion_restores_decls_writes_context_and_captures_provisional() {
         let mut input = Input::new(NonZeroUsize::MIN);
@@ -2276,10 +2276,21 @@ mod group_order_tests {
             .unwrap();
         input.flush().unwrap();
 
+        // Start an active write log and record a surviving prefix entry before the partial failure.
+        input.env.log_writes();
+        let pre_ax = input.env.name("PreAx");
+        input
+            .declare(Declaration::Axiom {
+                signature: Signature { name: pre_ax, params: vec![], ty: prop },
+                unsafe_: false,
+            })
+            .unwrap();
+        input.flush().unwrap();
+
         let and_name = input.env.name("And");
         assert_eq!(input.context().get("And"), None);
         let before_decls_len = input.env.decls().len();
-        let before_written_len = input.env.written_len();
+        assert_eq!(input.env.written_len(), Some(1), "write log must be active and nonempty");
 
         let mk_ind = |name: Name| Ind {
             d: Decl {
@@ -2304,23 +2315,6 @@ mod group_order_tests {
             has_large_elim: false,
         };
         let inds = [mk_ind(and_name), mk_ind(existing)];
-        let empty_size = Store::default().live_size();
-        let mut checks = Store::default();
-        // Seed `checks` via a real `Checker` evaluation so `checks` has live cached values before rollback.
-        {
-            let context = input.context();
-            let mut ck = Checker::new(
-                crate::limits::Config::DEFAULT,
-                std::mem::take(&mut input.t),
-                &input.env,
-                &context,
-                std::mem::take(&mut checks),
-                vec![],
-            );
-            assert!(!ck.is_prop(prop).unwrap());
-            (input.t, checks) = ck.into_parts();
-        }
-        assert!(checks.live_size() > empty_size);
 
         let err = input
             .with_restored_decls(|input| {
@@ -2328,7 +2322,6 @@ mod group_order_tests {
                     .map_err(|error| generation_error(input, &inds, &[], &[], error))
             })
             .unwrap_err();
-        checks.reset_keeping_verdicts();
 
         assert!(err.to_string().contains("duplicate declaration Existing"), "{err}");
         let provisional = err.provisional_constants();
@@ -2336,8 +2329,163 @@ mod group_order_tests {
         assert_eq!(names, vec![and_name, existing]);
         assert!(input.env.decls().get(&and_name).is_none(), "temporary spelling former must be rolled back");
         assert_eq!(input.env.decls().len(), before_decls_len);
-        assert_eq!(input.env.written_len(), before_written_len);
+        assert_eq!(input.env.written_len(), Some(1), "active write log must truncate back to surviving prefix");
+        assert_eq!(input.env.take_writes(), vec![pre_ax], "surviving write-log prefix must be exact");
         assert_eq!(input.context().get("And"), None, "spelling context must be restored after rollback");
-        assert_eq!(checks.live_size(), empty_size, "reset_keeping_verdicts must clear temporary-axiom-era caches");
+    }
+
+    /// Sensitivity regression for the unconditional `checks.reset_keeping_verdicts()` at the
+    /// `#16649` temporary-axiom → inductive boundary (`inductive.rs:1420`) on a non-spelling `Foo`:
+    /// `context.generation` does NOT change because `Foo` is not in `SPELLINGS`. During `check_ctors`,
+    /// `Foo` is evaluated in `checks` as `Kind::Axiom` (`Class::Opaque`). Immediately after
+    /// `generate_inner`, reusing the EXACT SAME `checks` store at the unchanged generation MUST
+    /// see `Foo` as `Class::Inductive` (not stale `Class::Opaque`) so `conv_unit` succeeds.
+    /// Removing `checks.reset_keeping_verdicts()` leaves `Foo` cached as `Class::Opaque` in `checks`
+    /// and causes this test to fail.
+    #[test]
+    fn non_spelling_foo_temp_axiom_reset_clears_same_generation_package_store() {
+        let mut input = Input::new(NonZeroUsize::MIN);
+        let one = input.t.succ(0);
+        let type0 = input.t.node(Node::Sort(one));
+        let foo = input.env.name("Foo");
+        let foo_mk = input.env.str_name(foo, "mk");
+        let foo_rec = input.env.str_name(foo, "rec");
+        let foo_c = input.t.constant(foo, &[]);
+        let b0 = input.t.node(Node::Bound(0));
+        let b1 = input.t.node(Node::Bound(1));
+
+        let ind = Ind {
+            d: Decl {
+                name: foo,
+                params: vec![],
+                ty: type0,
+                kind: Kind::Axiom,
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            },
+            params: 0,
+            indices: 0,
+            ctors: vec![foo_mk],
+            nested: 0,
+            recursive: false,
+            all: vec![foo],
+            is_impredicative: false,
+            is_k: false,
+            has_projections: true,
+            has_eta: true,
+            has_large_elim: true,
+        };
+        let ctor = Ctor {
+            d: Decl {
+                name: foo_mk,
+                params: vec![],
+                ty: foo_c,
+                kind: Kind::Axiom,
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            },
+            induct: foo,
+            index: 0,
+            params: 0,
+            fields: 0,
+        };
+        let gen_before = input.context().generation;
+        let mut checks = Store::default();
+        let (_recs, _recursive, _result, _index_levels) = generate_inner(
+            &mut input,
+            crate::limits::Config::DEFAULT,
+            &mut checks,
+            &[ind],
+            &[ctor],
+            &[foo_rec],
+        )
+        .unwrap();
+        let gen_after = input.context().generation;
+        assert_eq!(gen_before, gen_after, "non-spelling Foo must leave context.generation unchanged");
+
+        // Reuse the EXACT SAME `checks` store returned by `generate_inner` (same generation).
+        let lhs = input.t.node(Node::Lam(foo_c, input.t.node(Node::Lam(foo_c, b1))));
+        let rhs = input.t.node(Node::Lam(foo_c, input.t.node(Node::Lam(foo_c, b0))));
+        let context = input.context();
+        let store = input.stage_store(&mut checks, &context);
+        let mut ck = Checker::new(
+            crate::limits::Config::DEFAULT,
+            std::mem::take(&mut input.t),
+            &input.env,
+            &context,
+            store,
+            vec![],
+        );
+        // Without `checks.reset_keeping_verdicts()`, `foo_c` stays cached in `checks.consts`
+        // as `Class::Opaque` (from temporary `Kind::Axiom`), causing `conv_unit` to return `false`!
+        assert!(
+            ck.defeq(lhs, rhs).unwrap(),
+            "same-generation store after generate_inner must see Foo as Class::Inductive (not stale Axiom)"
+        );
+        (input.t, _) = ck.into_parts();
+    }
+
+    /// Direct helper controls for block-wide `check_eta_certified_shape`:
+    /// - disabled sibling with a recursive field tag (`Some`) when another member has `has_eta = true` -> Err;
+    /// - nonzero `nested` count without any recursive tags when a member has `has_eta = true` -> Err (distinct error);
+    /// - flat mixed-eta block (`nested == 0`, all `None`) -> Ok;
+    /// - no member has `has_eta` (even with `nested != 0` and `Some` tags) -> Ok.
+    #[test]
+    fn check_eta_certified_shape_enforces_block_wide_flat_nonrecursion() {
+        let mut input = Input::new(NonZeroUsize::MIN);
+        let one = input.t.succ(0);
+        let type0 = input.t.node(Node::Sort(one));
+        let a = input.env.name("A");
+        let b = input.env.name("B");
+        let mk_ind = |name: Name, has_eta: bool, nested: usize| Ind {
+            d: Decl {
+                name,
+                params: vec![],
+                ty: type0,
+                kind: Kind::Axiom,
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            },
+            params: 0,
+            indices: 0,
+            ctors: vec![],
+            nested,
+            recursive: false,
+            all: vec![a, b],
+            is_impredicative: false,
+            is_k: false,
+            has_projections: has_eta,
+            has_eta,
+            has_large_elim: true,
+        };
+
+        // 1. Disabled sibling `B` (`has_eta = false`) has a recursive field tag while `A` has `has_eta = true`.
+        let mixed_flat = [mk_ind(a, true, 0), mk_ind(b, false, 0)];
+        let sibling_rec = vec![vec![None], vec![Some((type0, 0))]];
+        let err_rec = check_eta_certified_shape(&mixed_flat, &sibling_rec).unwrap_err().to_string();
+        assert!(
+            err_rec.contains("recursive constructor field shape"),
+            "disabled sibling recursive tag must fail: {err_rec}"
+        );
+
+        // 2. Nonzero `nested` count without any recursive tags when a member has `has_eta = true`.
+        let nested_mixed = [mk_ind(a, true, 1), mk_ind(b, false, 1)];
+        let all_none = vec![vec![None], vec![None]];
+        let err_nested = check_eta_certified_shape(&nested_mixed, &all_none).unwrap_err().to_string();
+        assert!(
+            err_nested.contains("nested inductive block"),
+            "nonzero nested count with eta must fail with distinct error: {err_nested}"
+        );
+        assert_ne!(err_rec, err_nested);
+
+        // 3. Flat mixed-eta block (`nested == 0`, all `None`) succeeds.
+        check_eta_certified_shape(&mixed_flat, &all_none).unwrap();
+
+        // 4. No member has `has_eta`: succeeds even with `nested != 0` and recursive `Some` tags.
+        let no_eta = [mk_ind(a, false, 2), mk_ind(b, false, 2)];
+        check_eta_certified_shape(&no_eta, &sibling_rec).unwrap();
     }
 }

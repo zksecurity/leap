@@ -6,25 +6,11 @@ import subprocess
 import tempfile
 
 PIN = Path(__file__).resolve().parents[3] / "leap/lean-meta/lean-toolchain"
-# TEMPORARY STAGING: export with Lean 4.38 (`v4.38.0-rc2`) when installed, rewriting only the
-# line-1 format header from 3.2.0 to 3.1.0 until the standalone Reader branch switches `parse.rs`
-# to `3.2.<digits>` and `leap/lean-meta/lean-toolchain` moves to 4.38.
-TOOLCHAIN_438 = "leanprover/lean4:v4.38.0-rc2"
-TOOLCHAIN = PIN.read_text().strip()
+# TEMPORARY STAGING: deterministically pin Lean 4.38 (`v4.38.0-rc2`) during staging until
+# `leap/lean-meta/lean-toolchain` moves to 4.38 and Reader removes `_bridge_format_310`.
+TOOLCHAIN = "leanprover/lean4:v4.38.0-rc2"
 LEGACY_PIN = Path(__file__).resolve().parents[2] / "verification/refinement/lean-toolchain"
 LEGACY_TOOLCHAIN = LEGACY_PIN.read_text().strip()
-
-
-def _resolve_toolchain(toolchain: str) -> str:
-    if toolchain != TOOLCHAIN:
-        return toolchain
-    try:
-        out = subprocess.check_output(["elan", "toolchain", "list"], text=True)
-        if TOOLCHAIN_438 in out:
-            return TOOLCHAIN_438
-    except OSError:
-        pass
-    return toolchain
 
 
 def _bridge_format_310(data: bytes) -> bytes:
@@ -166,9 +152,8 @@ def _upgrade_inductives_438(data: bytes) -> bytes:
 
 
 def invoke(tool, args, cwd, *, toolchain=TOOLCHAIN, env=None):
-    tc = _resolve_toolchain(toolchain)
     return subprocess.check_output(
-        ["elan", "run", tc, tool, *args], cwd=cwd,
+        ["elan", "run", toolchain, tool, *args], cwd=cwd,
         env={**os.environ, **(env or {}), "LEAN_PATH": str(cwd), "LEAN_SRC_PATH": ""},
     )
 
@@ -191,4 +176,8 @@ def export(source: Path | str, names: list[str], *, unsafe: bool = False, toolch
         if names:
             args.extend(["--", *names])
         raw = invoke("leanexport", args, work, toolchain=toolchain, env=env)
-        return _upgrade_inductives_438(_bridge_format_310(raw))
+        if toolchain == LEGACY_TOOLCHAIN:
+            # Only the 3 historical 4.36 deviation fixtures need legacy inductive flag translation.
+            return _upgrade_inductives_438(raw)
+        # Native 4.38 export: never infer flags or rewrite trees; only bridge line-1 header 3.2.0->3.1.0.
+        return _bridge_format_310(raw)

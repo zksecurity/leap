@@ -3146,7 +3146,7 @@ fn a_quot_has_its_primitives_from_its_own_module() {
     root.import_module_artifact(&c_module, &c.bytes, c.hash).unwrap();
 }
 
-/// Module wire v3 negative matrix (Phase 2 §4.2):
+/// Module wire v3 negative matrix for explicit inductive flags:
 /// - round-trip preserves disabled (`false`) and enabled (`true`) flags on an eligible 1-ctor structure;
 /// - mutating EVERY boolean byte singly to `2` on BOTH tag-3 records (`Kind::Inductive` and
 ///   `Identity::Inductive`, including retained `recursive` and `unsafe_`) is rejected at wire flag decode;
