@@ -814,7 +814,10 @@ impl Environment {
     }
     /// Current length of the active write log, if any (`with_restored_decls`).
     pub(crate) fn written_len(&self) -> Option<usize> {
-        self.written.as_ref().map(Vec::len)
+        match &self.written {
+            Some(written) => Some(written.len()),
+            None => None,
+        }
     }
     /// Restore the active write log to `len` entries (`with_restored_decls`).
     pub(crate) fn truncate_writes(&mut self, len: Option<usize>) {
