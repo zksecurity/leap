@@ -1,6 +1,7 @@
 """Measure the same CLI edit and cache hit on the PR merge and its first parent (pr-performance.py TMP OUT, which
 shard-cli.sh runs), and judge it (pr-performance.py report OUT BASE MERGE: OUT/summary.md and OUT/status.json, the CLI
 check's result, from OUT/samples.json and OUT/smoke-passed)."""
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -38,13 +39,26 @@ def check_modules(rows, edit):
             raise ValueError(f"The unchanged build rebuilt {name}")
 
 
+PR_SET_THP_DISABLE = 41
+
+
+def enter(cgroup):
+    """The measured build's process, before it runs the build: in CGROUP, and without transparent huge pages for itself
+    and every process it starts. Whether an anonymous region gets a 2 MiB huge page depends on where the binary's
+    layout puts it, which moves with the build directory's path embedded in the binary: two builds of the same code
+    in two trees differ by whole huge pages."""
+    (cgroup / "cgroup.procs").write_text(str(os.getpid()))
+    if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0):
+        raise OSError(ctypes.get_errno(), "prctl(PR_SET_THP_DISABLE)")
+
+
 def measure(binary, cgroup, edit):
     # The build runs in a cgroup of its own, so that its memory.peak, the kernel's high-water mark of the memory charged
     # to it (anonymous and shared memory and the file pages it writes), misses no short peak of any of its processes.
     cgroup.mkdir()
     start = time.monotonic_ns()
     with subprocess.Popen([binary, "build"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          preexec_fn=lambda: (cgroup / "cgroup.procs").write_text(str(os.getpid()))) as proc:
+                          preexec_fn=lambda: enter(cgroup)) as proc:
         output = proc.communicate()[0].decode(errors="replace")
     wall = (time.monotonic_ns() - start) / 1e6
     peak = int((cgroup / "memory.peak").read_text())
@@ -154,7 +168,8 @@ def report(samples, base, merge):
     lines += ["", "An edit changes Root.lean and rebuilds the executable. Warm repeats the same command unchanged. "
               "A first edit pair runs unscored: the first edit after the setup build is the slowest in both arms.",
               "", "Memory is the peak memory charged to the build's own cgroup (memory.peak): anonymous and shared memory, "
-              "the file pages it first touches and kernel memory, exact.",
+              "the file pages it first touches and kernel memory, exact, with transparent huge pages off "
+              "(where they land moves with the binary's layout, not its code).",
               "", f"A comparison that finds a regression where an arm varied more than {SPREAD['wall']}× (wall) or "
               f"{SPREAD['memory']}× (memory) over its rounds, and by more than the metric's floor, measures its four pairs "
               "again once, and the second set is judged.",
