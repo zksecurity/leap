@@ -2423,21 +2423,28 @@ mod group_order_tests {
     }
 
     /// Boundary control directly sensitive to the reset right after `with_restored_decls`
-    /// (before `install_rules` runs): drive `generate_inner` on non-spelling `Foo` with a
-    /// deliberately wrong `ctor.fields` (`1` for a 0-field constructor) so `check_ctors` evaluates
-    /// temporary `Foo` (`Kind::Axiom`) in `checks` and then fails at `"constructor metadata mismatch"`.
+    /// (before `install_rules` runs): drive `generate_inner` on non-spelling `Foo` with
+    /// `Foo.mk : ((fun (_ : Type) => Prop) Foo) → Foo` and deliberately wrong `ctor.fields = 0`
+    /// (actual fields = 1) so `check_ctors` evaluates temporary `Foo` (`Kind::Axiom`) in `checks`
+    /// and then fails at `"constructor metadata mismatch"`.
     /// On return (before `install_rules`), `context.generation` is unchanged, temporary `Foo` is
-    /// rolled back from `input.env.decls()`, `provisional_constants()` retains the temporary block,
-    /// and `checks.live_size()` equals `Store::default().live_size()`.
+    /// rolled back from `input.env.decls()`, `provisional_constants()` retains `[Foo]`, and
+    /// `checks.live_size()` equals `Store::default().live_size()`.
     #[test]
     fn temp_axiom_boundary_resets_same_generation_store_before_install_rules() {
         let mut input = Input::new(NonZeroUsize::MIN);
         let one = input.t.succ(0);
+        let prop = input.t.node(Node::Sort(0));
         let type0 = input.t.node(Node::Sort(one));
         let foo = input.env.name("Foo");
         let foo_mk = input.env.str_name(foo, "mk");
         let foo_rec = input.env.str_name(foo, "rec");
         let foo_c = input.t.constant(foo, &[]);
+        // Field type `((fun (_ : Type) => Prop) Foo)` reduces to `Prop : Type 0` while evaluating
+        // temporary axiom `Foo` directly into `checks`.
+        let const_prop = input.t.node(Node::Lam(type0, prop));
+        let field_ty = input.t.node(Node::App(const_prop, foo_c));
+        let ctor_ty = input.t.node(Node::Pi(field_ty, foo_c));
 
         let ind = Ind {
             d: Decl {
@@ -2465,7 +2472,7 @@ mod group_order_tests {
             d: Decl {
                 name: foo_mk,
                 params: vec![],
-                ty: foo_c,
+                ty: ctor_ty,
                 kind: Kind::Axiom,
                 unsafe_: false,
                 partial: false,
@@ -2474,10 +2481,10 @@ mod group_order_tests {
             induct: foo,
             index: 0,
             params: 0,
-            // Deliberately wrong: `Foo.mk : Foo` has 0 fields, so `check_ctors` infers `Foo.mk`'s
-            // type (evaluating temporary axiom `Foo` in `checks`) and then rejects with
-            // `"constructor metadata mismatch"`, returning before `install_rules`.
-            fields: 1,
+            // Deliberately wrong: `ctor_ty` has 1 field, so `check_ctors` evaluates temporary
+            // axiom `Foo` in `checks` and then rejects with `"constructor metadata mismatch"`,
+            // returning before `install_rules`.
+            fields: 0,
         };
         let gen_before = input.context().generation;
         let mut checks = Store::default();
@@ -2501,9 +2508,10 @@ mod group_order_tests {
             "unexpected error: {err}"
         );
         let prov_names: Vec<_> = err.provisional_constants().iter().map(|c| c.name).collect();
-        assert!(
-            prov_names.contains(&foo) && prov_names.contains(&foo_mk),
-            "provisional_constants must preserve temporary Foo block: {prov_names:?}"
+        assert_eq!(
+            prov_names,
+            vec![foo],
+            "provisional_constants must preserve temporary Foo former"
         );
         assert_eq!(
             checks.live_size(),
