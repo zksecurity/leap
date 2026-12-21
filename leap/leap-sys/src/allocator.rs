@@ -1,4 +1,5 @@
 //! Mimalloc tuning, post-fork heap isolation, and page collection.
+extern crate libmimalloc_sys;
 
 // SAFETY: `leap_configure_build_allocator`, `leap_allocator_after_fork`, `mi_collect`, `leap_profile_after_fork`
 // and `leap_profile_flush` take no pointers and are defined by `allocator.c`, `libmimalloc-sys` and `profile.c`.
