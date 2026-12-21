@@ -825,7 +825,8 @@ private theorem hashMap_reserve_eq_sc {K V S A : Type} {H : Type}
   · exact (Result.ok_injective h).symm
   · simp at h
 
-private theorem arena_reserve_eq_sc {T : Type} {a a' : Kernel.verified_arena.Arena T} {n : Std.Usize}
+/-- `verified_arena.Arena.reserve` leaves the arena unchanged on normal return. -/
+theorem arena_reserve_eq {T : Type} {a a' : Kernel.verified_arena.Arena T} {n : Std.Usize}
     (h : Kernel.verified_arena.Arena.reserve a n = .ok a') : a' = a := by
   unfold Kernel.verified_arena.Arena.reserve at h
   by_cases hp : a.private = true
@@ -1869,8 +1870,8 @@ theorem env_reserve_for_export_wf (w64 : System.Platform.numBits = 64)
       rw [Std.bind_ok] at h
       obtain ⟨a, ha, h⟩ := bind_eq_ok h
       obtain ⟨a1, ha1, h⟩ := bind_eq_ok h
-      have ha_eq := arena_reserve_eq_sc ha; subst ha_eq
-      have ha1_eq := arena_reserve_eq_sc ha1; subst ha1_eq
+      have ha_eq := arena_reserve_eq ha; subst ha_eq
+      have ha1_eq := arena_reserve_eq ha1; subst ha1_eq
       cases track_all_displays with
       | true =>
         simp only [↓reduceIte] at h

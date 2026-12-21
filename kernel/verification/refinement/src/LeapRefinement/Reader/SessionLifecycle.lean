@@ -1772,7 +1772,9 @@ private theorem module_views_restore_partial_loop_eq_sl :
     rcases ih iter1 e1 e' h with ⟨g1, g2, g3, g4, g5⟩
     exact ⟨g1.trans h1, g2.trans h2, g3.trans h3, g4.trans h4, g5.trans h5⟩
 
-private theorem module_views_restore_partial_eq_sl
+/-- `parse.views.ModuleViews.restore_partial_definitions` preserves `views.{local, copies}`
+and `env.{names, name_keys, name_intern, compact_name_intern, written}`. -/
+theorem module_views_restore_partial_eq
     {mv mv' : Kernel.parse.views.ModuleViews} {e e' : Kernel.env.Environment}
     (h : Kernel.parse.views.ModuleViews.restore_partial_definitions mv e = .ok (mv', e')) :
     mv'.local = mv.local ∧ mv'.copies = mv.copies ∧
@@ -1835,7 +1837,7 @@ theorem parse_views_restore_partial_definitions_session_wf
   rcases bind_eq_ok h with ⟨_, _, h⟩
   split at h
   · rcases bind_eq_ok h with ⟨⟨mv, e⟩, hres, h⟩
-    rcases module_views_restore_partial_eq_sl hres with ⟨hl, _, h1, h2, h3, h4, h5⟩
+    rcases module_views_restore_partial_eq hres with ⟨hl, _, h1, h2, h3, h4, h5⟩
     have hf1 : SessionLifecycleFrameEq self { self with env := e, views := mv } :=
       ⟨h1, h2, h3, h4, h5, rfl, rfl, hl⟩
     unfold Kernel.parse.transaction.Input.clear_checking_stores_for_mask at h
@@ -1949,7 +1951,9 @@ private theorem add_module_local_copies_eq_sl
           rcases Prod.mk.inj (Result.ok_injective h1) with ⟨-, rfl⟩
           exact ⟨rfl, rfl⟩
 
-private theorem select_partial_axioms_loop0_eq_sl (cur : Std.U32) (s : Str) :
+/-- `parse.views.ModuleViews.select_partial_axioms_loop0` preserves `views.{local, copies}`
+and `env.{names, name_keys, name_intern, compact_name_intern, written}` on either reply. -/
+theorem module_views_select_partial_axioms_loop0_eq (cur : Std.U32) (s : Str) :
     ∀ (iter : core.slice.iter.Iter (Std.U32 × Std.U32))
       (mv : Kernel.parse.views.ModuleViews) (e : Kernel.env.Environment)
       (r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic))
@@ -2108,7 +2112,7 @@ theorem parse_views_enter_module_view_session_wf
             unfold Kernel.parse.views.ModuleViews.select_partial_axioms at hspa
             rcases bind_eq_ok hspa with ⟨_, _, hspa⟩
             rcases bind_eq_ok hspa with ⟨_, _, hspa⟩
-            rcases select_partial_axioms_loop0_eq_sl _ _ _ _ _ _ _ _ hspa with
+            rcases module_views_select_partial_axioms_loop0_eq _ _ _ _ _ _ _ _ hspa with
               ⟨hmv1l, hmv1c, he1, he2, he3, he4, he5⟩
             rcases bind_eq_ok h with ⟨⟨selected, c⟩, hand, h⟩
             have hmv2B : SessionMapValuesBounded c.2.2.local (sessionArenaLen e.names) := by
@@ -2179,7 +2183,7 @@ theorem parse_views_enter_module_view_session_wf
               rcases bind_eq_ok h with ⟨⟨mv3, e1⟩, hres, h⟩
               rcases bind_eq_ok h with ⟨mv4, hrem, h⟩
               rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-              rcases module_views_restore_partial_eq_sl hres with ⟨hl3, _, g1, g2, g3, g4, g5⟩
+              rcases module_views_restore_partial_eq hres with ⟨hl3, _, g1, g2, g3, g4, g5⟩
               have hl4 := remove_last_module_local_eq_sl hrem
               have hf : SessionLifecycleFrameEq { self with env := e, views := c.2.2 }
                   { self with env := e1, views := mv4 } :=
