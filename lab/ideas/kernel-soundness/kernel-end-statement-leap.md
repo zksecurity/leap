@@ -45,7 +45,7 @@ Both predicates depend on the lists supplied for the build. [What Leap's kernel 
 
 **Reading a tree as a Lean term.** `Roles E` says which constant, inductive type, constructor, recursor or quotient primitive of the environment `E` each declared name is.
 
-`Reads E ρ ps Ξ t e` says the tree `t` is the term `e` of `E` (section 1.7 has both in full): a constant is the term of its role at the given universe levels, a numeric literal is the unary numeral of the declared `Nat`, a string literal the corresponding term of the declared `String`, a projection the calculus's projection of the declared structure, and every other node is the same node of the calculus.
+`Reads E ρ ps Ξ t e` says the tree `t` is the term `e` of `E` (section 1.7 has both in full): a constant is the term of its role at the given universe levels, a numeric literal is the unary numeral of the declared `Nat`, a string literal the corresponding term of the declared `String`, a byte array literal the corresponding term of the declared `ByteArray`, a projection the calculus's projection of the declared structure, and every other node is the same node of the calculus.
 
 ### 1.2 What a handle stands for
 
@@ -272,6 +272,28 @@ noncomputable def Roles.litS (ρ : Roles E) {ℓ} (s : String) : Option (Expr ζ
   let l ← ρ.litL s.toList
   pure (.app ofL l)
 
+/-- The declared `List UInt8` constructors applied to the bytes in order. -/
+noncomputable def Roles.litU8List (ρ : Roles E) {ℓ} : List UInt8 → Option (Expr ζ ℓ 0)
+  | [] => do
+      let nil ← ρ.head `List.nil [.zero]
+      let u8 ← ρ.head `UInt8 []
+      pure (.app nil u8)
+  | b :: bs => do
+      let cons ← ρ.head `List.cons [.zero]
+      let u8 ← ρ.head `UInt8 []
+      let ofNat ← ρ.head `UInt8.ofNat []
+      let n ← ρ.litN b.toNat
+      let tl ← ρ.litU8List bs
+      pure (.app (.app (.app cons u8) (.app ofNat n)) tl)
+
+/-- A byte array literal is `ByteArray.mk` applied to an array of the declared bytes. -/
+noncomputable def Roles.litB (ρ : Roles E) {ℓ} (bs : List UInt8) : Option (Expr ζ ℓ 0) := do
+  let baMk ← ρ.head `ByteArray.mk []
+  let arrMk ← ρ.head `Array.mk [.zero]
+  let u8 ← ρ.head `UInt8 []
+  let l ← ρ.litU8List bs
+  pure (.app baMk (.app (.app arrMk u8) l))
+
 /-- A level tree over the universe parameters `ps` is the level `u`. -/
 inductive ULevel.Denotes (ps : List Name) : ULevel → Level ps.length → Prop
   | zero : Denotes ps .zero .zero
@@ -296,6 +318,7 @@ inductive Reads (E : Env ζ) (ρ : Roles E) (ps : List Name) :
       Reads E ρ ps Ξ (.letE ty v b) (.letE ty' v' b')
   | natLit : ρ.litN k = some t → Reads E ρ ps Ξ (.natLit k) t.wkClosed
   | strLit : ρ.litS s = some t → Reads E ρ ps Ξ (.strLit s) t.wkClosed
+  | byteArrayLit : ρ.litB bs = some t → Reads E ρ ps Ξ (.byteArrayLit bs) t.wkClosed
   /-- A projection out of a structure: `owner` is an inductive type with one constructor `c` and no
   indices, the subject `s'` has that type at parameters `psRaw`, and field `idx` (in submitted order)
   can be projected. The reading is the projection as a term of the calculus. -/
@@ -864,7 +887,7 @@ def Term.mentions : Term → List Name
   | .app f a => f.mentions ++ a.mentions
   | .lam d b | .pi d b => d.mentions ++ b.mentions
   | .letE t v b => t.mentions ++ v.mentions ++ b.mentions
-  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ => []
+  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ => []
 
 /-- The names a declaration mentions, in its types and its values. A theorem's proof counts: a
 theorem proved from an axiom depends on it. -/
@@ -884,12 +907,13 @@ def Decl.declaresRec (d : Decl) (n : Name) : Prop :=
       (∃ t₀ k, types.head? = some t₀ ∧ 1 ≤ k ∧ n = .str t₀.sig.name s!"rec_{k}")
   | _ => False
 
-/-- The names the kernel reads by spelling, without a mention in the term: the types behind numeric and
-string literals and the names its conversion treats specially (`synthetic::SPELLINGS`). -/
+/-- The names the kernel reads by spelling, without a mention in the term: the types behind numeric,
+string and byte array literals and the names its conversion treats specially (`synthetic::SPELLINGS`). -/
 def spelledNames : List Name :=
-  [`And, `Bool, `Bool.false, `Bool.true, `Char, `Char.ofNat, `Eq, `Iff, `List, `List.cons, `List.nil,
-   `Nat, `Nat.succ, `Nat.zero, `Nonempty, `Quot, `Quot.mk, `String, `String.ofList, `True, `autoParam,
-   `eagerReduce, `optParam, `outParam, `semiOutParam]
+  [`And, `Array, `Array.mk, `Bool, `Bool.false, `Bool.true, `ByteArray, `ByteArray.mk, `Char, `Char.ofNat,
+   `Eq, `Iff, `List, `List.cons, `List.nil, `Nat, `Nat.succ, `Nat.zero, `Nonempty, `Quot, `Quot.mk,
+   `String, `String.ofList, `True, `UInt8, `UInt8.ofNat, `autoParam, `eagerReduce, `optParam, `outParam,
+   `semiOutParam]
 
 /-- `ds'` is a part of `ds` closed under dependency: for every name `n` a safe declaration of `ds'`
 mentions, any declaration of `ds` that explicitly submits `n` is in `ds'` (ruling out omitting an
@@ -917,15 +941,16 @@ def choiceType (u : Name) : Term :=
   .pi (.sort (.param u)) (.pi (.app (cTerm `Nonempty [.param u]) (.bound 0)) (.bound 1))
 
 /-- `Quot.sound.{u} : Π (α : Sort u) (r : α → α → Prop) (x y : α), r x y →
-Eq.{u} (Quot.{u} α r) (Quot.mk.{u} α r x) (Quot.mk.{u} α r y)`. -/
+Eq.{max 1 u} (Quot.{u} α r) (Quot.mk.{u} α r x) (Quot.mk.{u} α r y)`. -/
 def quotSoundType (u : Name) : Term :=
   let U := [ULevel.param u]
+  let W := [ULevel.max (.succ .zero) (.param u)]
   .pi (.sort (.param u))                                    -- α
     (.pi (.pi (.bound 0) (.pi (.bound 1) propTerm))         -- r : α → α → Prop
       (.pi (.bound 1)                                       -- x : α
         (.pi (.bound 2)                                     -- y : α
           (.pi (app2 (.bound 2) (.bound 1) (.bound 0))      -- r x y
-            (app3 (cTerm `Eq U)
+            (app3 (cTerm `Eq W)
               (app2 (cTerm `Quot U) (.bound 4) (.bound 3))
               (app3 (cTerm `Quot.mk U) (.bound 4) (.bound 3) (.bound 2))
               (app3 (cTerm `Quot.mk U) (.bound 4) (.bound 3) (.bound 1)))))))

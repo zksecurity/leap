@@ -104,8 +104,8 @@ M9 restricts use of the canonical rules and M10 identifies the declaring prefix 
 - **Rule:** Walk whole written ctor signature (including param domains and dead `let`s): maximal `I.{ls} args` at depth `d` has positional `ls`, `d ≥ np`, `args.len ≥ np`, `args[i] = #(d-1-i)` for `i < np`, recurse into trailing args; reject own `Proj` and literal deps
 - **Term examined:** Written ctor types before any reduction
 - **Lean kernel (`Metalean/Checker/Value/`):** Specified in `RawDeclCertified` (`AdmitStep3Uniformity` in `Admission.lean`; `RawSound.lean::RawDeclCertified`): exact syntactic `checkUniform` (`Raw.lean`) on every original constructor, including own `Proj` and `Nat`/`String` literal support names (`Raw.lean`).
-- **Rust kernel (`kernel/src/`):** Matches walk via `uniform` (`inductive.rs`), including own `Proj`, `NAT_LITERAL_NAMES`, and 10-name `STRING_LITERAL_NAMES` (`term.rs`).
-- **Change:** None.
+- **Rust kernel (`kernel/src/`):** Matches walk via `uniform` (`inductive.rs`), including own `Proj`, 3-name `NAT_LITERAL_NAMES`, 12-name `BYTE_ARRAY_LITERAL_NAMES`, and 16-name `STRING_LITERAL_NAMES` (`term.rs`).
+- **Change:** Lean: add byte array literal support names and extend string literal support names from 10 to 16 if `Raw.lean` adopts Lean 4.38 byte array literals. Rust: none.
 
 ### 4. Constructor and result
 
@@ -521,7 +521,7 @@ Admit the four quotient primitives sequentially with exact name, `QuotientKind`,
 --   Eq.{u}       : ∀ (α : Sort u), α → α → Prop
 --   Eq.refl.{u}  : ∀ (α : Sort u) (a : α), Eq.{u} α a a
 -- Four quotient primitives (writing Q := Quot.{u} α r, mk a := Quot.mk.{u} α r a):
---   Quot.{u}        [type] : ∀ (α : Sort u) (r : α → α → Prop), Sort u
+--   Quot.{u}        [type] : ∀ (α : Sort u) (r : α → α → Prop), Sort (max 1 u)
 --   Quot.mk.{u}     [ctor] : ∀ (α : Sort u) (r : α → α → Prop) (a : α), Q
 --   Quot.lift.{u,v} [lift] : ∀ (α : Sort u) (r : α → α → Prop) (β : Sort v) (f : α → β),
 --                              (∀ a b : α, r a b → Eq.{v} β (f a) (f b)) → Q → β
@@ -545,11 +545,11 @@ Enforce the full 23-name manifest of `builtins.rs` on every candidate declaratio
 
 - Quotients (4 names): `Quot`, `Quot.mk`, `Quot.lift`, `Quot.ind` (§12).
 - Singleton inductives and constructors (15 names, universe-monomorphic except `Eq` and `Nonempty`): `False : Prop` (0 ctors); `True : Prop` (`True.intro : True`); `Eq.{u}` and `Eq.refl.{u}` (§12); `Nat : Type` (`Nat.zero : Nat`, `Nat.succ : Nat → Nat`); `Bool : Type` (`Bool.false : Bool`, `Bool.true : Bool`); `Nonempty.{u} (α : Sort u) : Prop` (`Nonempty.intro : ∀ α, α → Nonempty.{u} α`, 1 param, 0 indices); `Iff (a b : Prop) : Prop` (`Iff.intro : ∀ a b, (a → b) → (b → a) → Iff a b`, 2 params, 0 indices).
-- Axioms (4 names): `propext : ∀ a b : Prop, Iff a b → Eq.{1} Prop a b`; `Classical.choice.{u} : ∀ α : Sort u, Nonempty.{u} α → α`; `Quot.sound.{u} : ∀ (α : Sort u) (r : α → α → Prop) (a b : α), r a b → Eq.{u} (Quot.{u} α r) (Quot.mk.{u} α r a) (Quot.mk.{u} α r b)`; `Lean.trustCompiler : True`.
+- Axioms (4 names): `propext : ∀ a b : Prop, Iff a b → Eq.{1} Prop a b`; `Classical.choice.{u} : ∀ α : Sort u, Nonempty.{u} α → α`; `Quot.sound.{u} : ∀ (α : Sort u) (r : α → α → Prop) (a b : α), r a b → Eq.{max 1 u} (Quot.{u} α r) (Quot.mk.{u} α r a) (Quot.mk.{u} α r b)`; `Lean.trustCompiler : True`.
 
 The quotient primitive needs genuine identities for the earlier equality package and its own components. Nat literals and native arithmetic require the Nat constructor schema and evidence for each enabled operation. Boolean-valued comparisons also require Bool and its constructor order.
 
-String literals require the ten §3 bindings and the supported `String.ofList` body (`nbe/string_schema.rs`, `Raw.lean`, `RawSound.lean`). The remaining eleven names fix the public prelude and the signatures reported by an axiom-name audit. Axioms still require interpretations or explicit hypotheses.
+In the existing Lean value checker, string literals require the ten §3 bindings and the supported `String.ofList` body (`Raw.lean`, `RawSound.lean`), and byte array literals are not supported. In the linked Rust kernel, byte array literals require the twelve canonical `ByteArray` bindings (`BYTE_ARRAY_LITERAL_NAMES`, `nbe/string_schema.rs::byte_array`) and string literals require all sixteen bindings (`STRING_LITERAL_NAMES`), the two-field `String` structure, and the supported `String.ofList` body (`nbe/string_schema.rs::supported`), while field 0 UTF-8 projection of `String` and native `ByteArray.size` and `ByteArray.getAsNat!` additionally require checked closed equation schemas (`native/literals.rs`). The remaining eleven names fix the public prelude and the signatures reported by an axiom-name audit. Axioms still require interpretations or explicit hypotheses.
 
 **Supplies.** Manifest checks protect the declared identities and types. Acceleration validity and correspondence between active slots and named bindings remain separate premises or invariants (`CheckSound.lean`, `RawSound.lean`).
 
