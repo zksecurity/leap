@@ -376,20 +376,42 @@ def _false_constructor_witness(init_rows, out: Path):
     b.write(out / "false-constructor.ndjson")
 
 
-def _string_control(init_rows, out: Path):
+def _string_prop(init_rows, out: Path):
     b = Builder(*_primitive_prefix(init_rows, {"Nat", "List"}))
-    one = b.level("succ", 0)
-    type_ = b.expr("sort", one)
+    b.declaration("String", b.expr("sort", 0))
     nat = b.c("Nat")
-    b.declaration("String", type_, nat)
-    b.declaration("Char", type_, nat)
+    b.declaration("Char", b.expr("sort", b.level("succ", 0)), nat)
     char, string = b.c("Char"), b.c("String")
     b.declaration("Char.ofNat", b.pi(nat, char), b.lam(nat, b.b(0)))
     chars = b.app(b.c("List", 0), char)
-    b.declaration("String.ofList", b.pi(chars, string), b.lam(chars, b.c("Nat.zero")))
+    b.declaration("String.ofList", b.pi(chars, string))
+    b.declaration("literal", string, b.expr("strVal", ""))
+    b.write(out / "string-prop.ndjson")
+
+
+def _string_control(out: Path):
+    roots = ["ByteArray.size", "ByteArray.getAsNat!", "ByteArray.rec", "String.ofList",
+             "String.rec", "String.toByteArray", "Char.ofNat"]
+    rows = [json.loads(line) for line in export("Init", roots).splitlines()]
+    names = {0: ""}
+    for row in rows:
+        if "in" in row:
+            part = row.get("str", row.get("num"))
+            parent = names[part["pre"]]
+            names[row["in"]] = (parent + "." if parent else "") + str(part.get("str", part.get("i")))
+    b = Builder(rows, names)
+    string = b.c("String")
     for i, text in enumerate(["", "abc", "λ🦀"]):
         b.declaration(f"literal{i}", string, b.expr("strVal", text))
     b.write(out / "string-ordinary.ndjson")
+    # Keep one literal and change only the safety of the real Char.ofNat.
+    for end, row in enumerate(rows, start=1):
+        if "def" in row and names.get(row["def"]["name"]) == "Char.ofNat":
+            row["def"]["safety"] = "unsafe"
+        if "def" in row and row["def"]["name"] == b.names["literal0"]:
+            _dump_rows(out / "string-unsafe-char.ndjson", rows[:end])
+            return
+    raise RuntimeError("Missing first string literal")
 
 
 def _universe_membership_witness(init_rows, out: Path):
@@ -846,7 +868,8 @@ def generate(root: Path) -> None:
     _string_witness(init_rows, ce, with_support=True)
     _string_witness(init_rows, ce, with_support=True, axiom_support=True)
     _string_witness(init_rows, ce, primitive="Nat")
-    _string_control(init_rows, ce)
+    _string_prop(init_rows, ce)
+    _string_control(ce)
     _false_constructor_witness(init_rows, ce)
     _universe_membership_witness(init_rows, ce)
     _axiom_false_witness(ce)

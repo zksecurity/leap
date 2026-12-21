@@ -243,6 +243,7 @@ fn has_occ_walk(
 ) -> bool {
     let nat_lit = literal_has_occ(env, &NAT_LITERAL_NAMES, names);
     let str_lit = literal_has_occ(env, &STRING_LITERAL_NAMES, names);
+    let bytes_lit = literal_has_occ(env, &BYTE_ARRAY_LITERAL_NAMES, names);
     while let Some(e) = todo.pop() {
         if !seen.insert(e) {
             continue;
@@ -256,6 +257,7 @@ fn has_occ_walk(
             crate::term::NodeView::Nat if nat_lit => {
                 return true;
             }
+            crate::term::NodeView::ByteArray if bytes_lit => return true,
             crate::term::NodeView::Str if str_lit => {
                 return true;
             }
@@ -375,6 +377,9 @@ fn uniform(
     }
     match t.view_node(e) {
         crate::term::NodeView::Nat if literal_has_occ(env, &NAT_LITERAL_NAMES, names) => {
+            return Err("inductive occurrence in literal expansion".into());
+        }
+        crate::term::NodeView::ByteArray if literal_has_occ(env, &BYTE_ARRAY_LITERAL_NAMES, names) => {
             return Err("inductive occurrence in literal expansion".into());
         }
         crate::term::NodeView::Str if literal_has_occ(env, &STRING_LITERAL_NAMES, names) => {
@@ -855,14 +860,14 @@ fn check_block_closed(input: &Input, inds: &[Ind], ctors: &[Ctor], recursors: &B
 
 fn check_block_literals(input: &mut Input, inds: &[Ind], ctors: &[Ctor], recursors: &BlockRecords) -> Result<()> {
     for d in inds.iter().map(|i| &i.d).chain(ctors.iter().map(|c| &c.d)) {
-        input.check_string_literals(d.ty)?;
+        input.check_literal_packages(d.ty)?;
     }
     if let BlockRecords::Export(recs) = recursors {
         for r in recs {
-            input.check_string_literals(r.d.ty)?;
+            input.check_literal_packages(r.d.ty)?;
             if let Kind::Recursor { rules, .. } = &r.d.kind {
                 for rule in rules {
-                    input.check_string_literals(rule.rhs)?;
+                    input.check_literal_packages(rule.rhs)?;
                 }
             }
         }
@@ -3882,6 +3887,7 @@ fn may_have_nested(
     let names: Vec<Name> = inds.iter().map(|i| i.d.name).collect();
     let nat_lit = literal_has_occ(&input.env, &NAT_LITERAL_NAMES, &names);
     let str_lit = literal_has_occ(&input.env, &STRING_LITERAL_NAMES, &names);
+    let bytes_lit = literal_has_occ(&input.env, &BYTE_ARRAY_LITERAL_NAMES, &names);
     let mut mentions: FxHashMap<Expr, bool> = FxHashMap::default();
     let mut todo: Vec<(Expr, bool)> = Vec::new();
     for body in bodies {
@@ -3897,6 +3903,9 @@ fn may_have_nested(
                     }
                     crate::term::NodeView::Nat => {
                         mentions.insert(e, nat_lit);
+                    }
+                    crate::term::NodeView::ByteArray => {
+                        mentions.insert(e, bytes_lit);
                     }
                     crate::term::NodeView::Str => {
                         mentions.insert(e, str_lit);

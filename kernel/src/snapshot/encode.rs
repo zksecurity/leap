@@ -277,6 +277,14 @@ pub(super) fn encode<W: Write + Seek>(input: &Input, bootstrap: &[u8], source: (
     let (name_hashes, display_hashes) = write_names(&mut out, input, base_img, &mut pool, total_names)?;
     let decl_index = write_decls(&mut out, input, base_img, &mut pool, total_names)?;
 
+    // The byte pool precedes the byte array directory. Keep only the suffix ranges until section 21.
+    let first = base_img.map_or(0, |img| img.records(BYTE_ARRAYS));
+    let mut byte_ranges = Vec::new();
+    for i in first..input.t.scope.byte_arrays_len() {
+        let bytes = input.t.scope.byte_array_uncached(i);
+        byte_ranges.push(pool.bytes(bytes.as_ref().as_slice()));
+    }
+
     // Section 10: WORDS, and Section 11: BYTES.
     if let Some(img) = base_img {
         out.put(WORDS, img.section_bytes(WORDS))?;
@@ -314,6 +322,12 @@ pub(super) fn encode<W: Write + Seek>(input: &Input, bootstrap: &[u8], source: (
     out.u32s(FREE_BOUNDS, &free_bounds)?;
     drop(free_bounds);
     out.put(BOOTSTRAP, bootstrap)?;
+    if let Some(img) = base_img {
+        out.put(BYTE_ARRAYS, img.section_bytes(BYTE_ARRAYS))?;
+    }
+    for rec in byte_ranges {
+        out.u32s(BYTE_ARRAYS, &rec)?;
+    }
     out.finish(input.count, source)
 }
 

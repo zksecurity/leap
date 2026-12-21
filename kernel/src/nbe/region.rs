@@ -73,6 +73,7 @@ pub(super) struct RegionFrame {
     pub(super) envs_mark: usize,
     pub(super) frame_values_mark: usize,
     pub(super) nats_mark: usize,
+    pub(super) byte_arrays_mark: usize,
     pub(super) substs_mark: usize,
     pub(super) locals_mark: usize,
     pub(super) next_ckpt: usize,
@@ -112,6 +113,7 @@ enum EvacVal {
     Sort(Level),
     Str(Expr),
     Nat(usize),
+    ByteArray(usize),
     Lam(Expr, EnvRef, Expr),
     Pi(Expr, EnvRef, Expr),
     LamType(ValRef, EnvRef, Expr),
@@ -155,6 +157,7 @@ enum EvacWork {
 struct EvacPlan {
     items: Vec<EvacItem>,
     nats: Vec<Arc<BigUint>>,
+    byte_arrays: Vec<Arc<Vec<u8>>>,
     /// `(old_val_plan_idx, target_ref)` pairs applied after structural reinstallation.
     whnf_stamps: Vec<(usize, ValRef)>,
     root_refs: Vec<ValRef>,
@@ -235,6 +238,10 @@ impl Engine<'_> {
             Val::Str(e) => {
                 mix(&mut h, 2);
                 mix(&mut h, u64::from(e));
+            }
+            Val::ByteArray(i) => {
+                mix(&mut h, 8);
+                mix(&mut h, self.s.byte_arrays[i as usize].len() as u64);
             }
             Val::Nat(i) => {
                 mix(&mut h, 3);
@@ -401,6 +408,7 @@ impl Engine<'_> {
             envs_mark: self.s.envs.len(),
             frame_values_mark: self.s.frame_values.len(),
             nats_mark: self.s.nats.len(),
+            byte_arrays_mark: self.s.byte_arrays.len(),
             substs_mark: self.s.substs.len(),
             locals_mark: self.s.locals.len(),
             next_ckpt: REGION_INNER_TRIGGER,
@@ -437,6 +445,7 @@ impl Engine<'_> {
     ) -> EvacPlan {
         let mut items: Vec<EvacItem> = Vec::new();
         let mut nats: Vec<Arc<BigUint>> = Vec::new();
+        let mut byte_arrays: Vec<Arc<Vec<u8>>> = Vec::new();
         let mut val_map: FxHashMap<u32, usize> = FxHashMap::default();
         let mut env_map: FxHashMap<u32, usize> = FxHashMap::default();
         let mut subst_map: FxHashMap<u32, usize> = FxHashMap::default();
@@ -615,7 +624,7 @@ impl Engine<'_> {
                                 pending_stamps.push((v, V(slot.whnf_or_domain)));
                             }
                             match slot.val {
-                                Val::Sort(_) | Val::Str(_) | Val::Nat(_) | Val::Unused => {}
+                                Val::Sort(_) | Val::Str(_) | Val::ByteArray(_) | Val::Nat(_) | Val::Unused => {}
                                 Val::Lam(_, env, _) | Val::Pi(_, env, _) => {
                                     if (env.0 as usize) >= envs_mark && !seen_envs.contains_key(&env.0) {
                                         work.push(EvacWork::Env(env, false));
@@ -673,6 +682,11 @@ impl Engine<'_> {
                             let evac_val = match s.vals[v.0 as usize].val {
                                 Val::Sort(l) => EvacVal::Sort(l),
                                 Val::Str(e) => EvacVal::Str(e),
+                                Val::ByteArray(i) => {
+                                    let idx = byte_arrays.len();
+                                    byte_arrays.push(s.byte_arrays[i as usize].clone());
+                                    EvacVal::ByteArray(idx)
+                                }
                                 Val::Nat(i) => {
                                     let ni = nats.len();
                                     nats.push(s.nats[i as usize].clone());
@@ -734,6 +748,7 @@ impl Engine<'_> {
         EvacPlan {
             items,
             nats,
+            byte_arrays,
             whnf_stamps,
             root_refs,
             evacuated_vals,
@@ -750,6 +765,7 @@ impl Engine<'_> {
         self.s.envs.truncate(frame.envs_mark);
         self.s.frame_values.truncate(frame.frame_values_mark);
         self.s.nats.truncate(frame.nats_mark);
+        self.s.byte_arrays.truncate(frame.byte_arrays_mark);
         self.s.substs.truncate(frame.substs_mark);
     }
 
@@ -903,6 +919,7 @@ impl Engine<'_> {
                                 v
                             }
                         }
+                        EvacVal::ByteArray(i) => self.byte_array(plan.byte_arrays[i].clone()),
                         EvacVal::Nat(ni) => {
                             let big = plan.nats[ni].clone();
                             if let Some(found) = self.lookup_nat_id(&big) {
@@ -1535,6 +1552,7 @@ impl Engine<'_> {
             assert!(slot.whnf_or_domain == NONE || value(V(slot.whnf_or_domain)));
             assert!(match slot.val {
                 Val::Nat(i) => (i as usize) < s.nats.len(),
+                Val::ByteArray(i) => (i as usize) < s.byte_arrays.len(),
                 Val::Neutral(head, spine) => {
                     (spine as usize) < s.spines.len()
                         && match head {

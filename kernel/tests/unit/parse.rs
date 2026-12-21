@@ -303,6 +303,48 @@ mod tests {
         input.jobs.iter().find(|j| j.decl.name == name).unwrap()
     }
 
+    /// Checking the theorem forces the queued job to request both native verdicts in its captured context.
+    #[test]
+    fn queued_literal_equality_checks_the_projected_utf8_byte() {
+        use std::sync::Arc;
+        use crate::declaration::{Declaration, Signature};
+        for byte in [0xbbu8, 0xbc] {
+            let mut i = input_with(2);
+            i.read(crate::fixtures::text!("verification/counterexamples/string-ordinary").as_bytes(), None).unwrap();
+            i.clear_checking_stores();
+            assert!(i.pooled_verdicts(i.live_known()).is_empty());
+            let s = i.node(Node::Str(Arc::new("λ".into())));
+            let string = i.env.name("String");
+            let projected = i.node(Node::Proj(string, 0, s));
+            let raw = i.node(Node::ByteArray(Arc::new(vec![0xce, byte])));
+            let index = i.node(Node::Nat(Arc::new(1u32.into())));
+            let get = i.env.name("ByteArray.getAsNat!");
+            let op = i.t.constant(get, &[]);
+            let lhs = i.t.apps(op, &[projected, index]);
+            let rhs = i.t.apps(op, &[raw, index]);
+            let one = i.t.succ(0);
+            let nat = i.t.constant(i.env.name("Nat"), &[]);
+            let eq = i.t.constant(i.env.name("Eq"), &[one]);
+            let refl = i.t.constant(i.env.name("Eq.refl"), &[one]);
+            let ty = i.t.apps(eq, &[nat, lhs, rhs]);
+            let expected = i.node(Node::Nat(Arc::new(0xbbu32.into())));
+            let value = i.t.apps(refl, &[nat, expected]);
+            let name = i.env.name("projectedByte");
+            i.declare(Declaration::Theorem { signature: Signature { name, params: vec![], ty }, value }).unwrap();
+            assert!(!queued(&i, name).context.live());
+            assert!(i.pooled_verdicts(i.live_known()).is_empty());
+            if byte == 0xbb {
+                i.flush().unwrap();
+                let verdicts = i.pooled_verdicts(i.live_known());
+                assert_eq!(verdicts.get(&get), Some(&true));
+                assert_eq!(verdicts.get(&i.env.name("String.ofList")), Some(&true));
+            } else {
+                let err = i.flush().unwrap_err();
+                assert!(matches!(err.exception(), crate::error::KernelException::DeclTypeMismatch { .. }), "{err:?}");
+            }
+        }
+    }
+
     /// A job resolves spellings among the declarations installed before its own: a fresh `axiom eagerReduce : Prop`
     /// does not resolve its own name, the next declaration's job does, in a later context generation.
     #[test]
@@ -1188,9 +1230,9 @@ mod tests {
             ("parse.rs", "with_restored_decls", "restore_decls", 1), ("parse.rs", "with_restored_decls", "save_decls", 1),
             ("parse.rs", "with_saved_decls", "discard_decls", 1),
             ("parse.rs", "with_saved_decls", "restore_decls", 1), ("parse.rs", "with_saved_decls", "save_decls", 1),
-            ("scope_backend.rs", "fork_leased", "fork_leased", 10),
+            ("scope_backend.rs", "fork_leased", "fork_leased", 11),
             ("scope_backend.rs", "frozen_bases", "shared_base", 2),
-            ("scope_backend.rs", "retire", "retire", 10),
+            ("scope_backend.rs", "retire", "retire", 11),
             ("term.rs", "fork_leased", "fork_leased", 4),
             ("term.rs", "retire", "retire", 4), ("verified_arena.rs", "drain_from", "arc_exclusive_mut", 1),
             ("verified_arena.rs", "freeze", "arc_exclusive_mut", 1), ("verified_arena.rs", "reserve", "arc_exclusive_mut", 1),
@@ -1687,16 +1729,16 @@ mod tests {
                 "Classical.choice", "Quot.lift", "Quot.ind", "Quot.sound", "Lean.trustCompiler",
                 "Nat.add", "Nat.sub", "Nat.mul", "Nat.pow", "Nat.div", "Nat.mod", "Nat.gcd",
                 "Nat.beq", "Nat.ble", "Nat.land", "Nat.lor", "Nat.xor", "Nat.shiftLeft",
-                "Nat.shiftRight",
+                "Nat.shiftRight", "ByteArray.size", "ByteArray.getAsNat!",
             ])
             .collect();
         assert_eq!(
             protected.iter().copied().collect::<rustc_hash::FxHashSet<_>>().len(),
-            50
+            58
         );
         let untracked = ["u", "_nested", "User.Module.Thm", "Mathlib.Algebra.Order.LongName"];
 
-        // Build one valid NDJSON export containing all 50 protected names and untracked names.
+        // Build one valid NDJSON export containing all 58 protected names and untracked names.
         let mut ndjson = String::from("{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n");
         let mut ids: FxHashMap<String, usize> = FxHashMap::default();
         let mut next_id = 1usize;
@@ -2299,7 +2341,7 @@ mod tests {
         }
     }
     #[test]
-    fn literal_constructor_typing_accepts_valid_custom_string_definitions() {
+    fn literal_typing_accepts_the_stock_string_package() {
         let source = crate::fixtures::text!("verification/counterexamples/string-ordinary");
         for threads in [1, 2, 16] {
             input_with(threads).read(source.as_bytes(), None).unwrap();
@@ -2307,37 +2349,11 @@ mod tests {
     }
     #[test]
     fn proposition_valued_string_package_rejects_literals_and_does_not_expand() {
-        let source = crate::fixtures::text!("verification/counterexamples/string-ordinary");
-        let mut package = String::new();
-        let mut literals = String::new();
-        let mut doc = crate::json::Document::default();
-        for line in source.lines() {
-            let record = doc.parse(line).unwrap();
-            if let Some(def) = record.get("def") {
-                let name = def.field("name").unwrap().as_u64().unwrap();
-                if name == 1_000_000_000_004 {
-                    package.push_str(r#"{"ie":1000000000100,"sort":0}
-{"axiom":{"name":1000000000004,"levelParams":[],"type":1000000000100,"isUnsafe":false}}
-"#);
-                    continue;
-                }
-                if name == 1_000_000_000_017 {
-                    package.push_str(r#"{"axiom":{"name":1000000000017,"levelParams":[],"type":1000000000014,"isUnsafe":false}}
-"#);
-                    continue;
-                }
-                if [1_000_000_000_019, 1_000_000_000_021, 1_000_000_000_023].contains(&name) {
-                    literals.push_str(line);
-                    literals.push('\n');
-                    continue;
-                }
-            }
-            package.push_str(line);
-            package.push('\n');
-        }
+        let source = crate::fixtures::text!("verification/counterexamples/string-prop");
+        let (package, _) = source.trim_end().rsplit_once('\n').unwrap();
         for threads in [1, 2, 4] {
             let error = input_with(threads)
-                .read(format!("{package}{literals}").as_bytes(), None)
+                .read(source.as_bytes(), None)
                 .unwrap_err();
             assert!(
                 error.to_string().contains("string literal requires the canonical String package"),
@@ -2403,13 +2419,12 @@ mod tests {
         let generated = crate::fixtures::text!("verification/counterexamples/string-list-constructor");
         for threads in [1, 2, 4] {
             let error = input_with(threads).read(generated.as_bytes(), None).unwrap_err();
-            assert!(error.to_string().contains("badReduction"), "{error}");
-            assert!(matches!(error.exception(), crate::error::KernelException::DeclTypeMismatch { .. }), "{error}");
+            assert!(error.to_string().contains("string literal requires the canonical String package"), "{error}");
         }
     }
 
     #[test]
-    fn long_string_constructor_inference_uses_checked_tail_results() {
+    fn long_utf8_strings_check_without_constructor_expansion() {
         let source = crate::fixtures::text!("verification/counterexamples/string-ordinary");
         let mut generated = String::new();
         let mut doc = crate::json::Document::default();

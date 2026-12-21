@@ -303,7 +303,14 @@ mod tests {
         assert!(matches!(result, Ok(None)));
     }
 
-    fn string_iota_is_stuck(ctor_params: usize, positive: bool, k: bool, supported: bool) -> bool {
+    #[test]
+    fn string_iota_rejects_constructor_aliases() {
+        for (params, positive, k) in [(0, true, false), (1, true, false), (0, false, false), (0, false, true)] {
+            assert!(string_iota_is_stuck(params, positive, k));
+        }
+    }
+
+    fn string_iota_is_stuck(ctor_params: usize, positive: bool, k: bool) -> bool {
         use crate::parse::Input;
         use std::num::NonZeroUsize;
         let mut input = Input::new(NonZeroUsize::new(1).unwrap());
@@ -334,8 +341,9 @@ mod tests {
         for (name, ty, kind) in [
             (carrier, family_ty, Kind::Inductive { params: ctor_params, indices: 0,
                 ctors: vec![ctor], recursive: false, nested: 0,
-                all: vec![carrier], result: if positive { one } else { 0 }, index: 0, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
-}),
+                all: vec![carrier], result: if positive { one } else { 0 }, index: 0, is_impredicative: false,
+                is_k: false, has_projections: positive, has_eta: positive, has_large_elim: true,
+            }),
             (ctor, ctor_ty, Kind::Constructor { induct: carrier, params: ctor_params, fields: 0 }),
             (rec, rec_ty, Kind::Recursor { params: 0, indices: 0, motives: 0, minors: 0,
                 rules: vec![crate::env::Rule { ctor, nfields: 0, rhs }], k, induct: carrier }),
@@ -354,12 +362,6 @@ mod tests {
         let value = t.node(Node::Lam(list, body));
         d.kind = Kind::Definition { value, hints: Hints::Abbrev };
         env.decls_mut().insert(of_list, Arc::new(d));
-        if !supported {
-            let of_nat = env.name("Char.ofNat");
-            let mut d = env.get(of_nat).unwrap().clone();
-            d.params.push(env.name("extra"));
-            env.decls_mut().insert(of_nat, Arc::new(d));
-        }
         let literal = t.node(Node::Str(Arc::new(String::new())));
         let rec_expr = t.constant(rec, &[]);
         let call = t.app(rec_expr, literal);
@@ -367,38 +369,66 @@ mod tests {
         let call = en.eval_term(call).unwrap();
         let Val::Neutral(Head::Const(_, ls, _), sp) = en.view().val(call) else { unreachable!() };
         match en.iota(rec, ls, sp) {
-            Ok(opt) => opt.is_none(),
+            Ok(opt) => !positive && opt.is_none(),
             Err(_) => {
-                assert!(!supported, "unexpected iota error for supported String package");
+                assert!(matches!(en.take_failure(), Failure::Error(e)
+                    if e.to_string() == "string literal requires the canonical String package"));
                 true
             }
         }
     }
 
     #[test]
-    fn string_iota_requires_a_parameterless_constructor() {
-        assert!(string_iota_is_stuck(1, true, false, true));
+    fn native_add_with_extra_universe_stays_stuck_and_fails_declaration_checking() {
+        use crate::declaration::{Declaration, Safety, Signature};
+        let mut i = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        i.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
+        let nat = i.t.constant(i.env.name("Nat"), &[]);
+        let add = i.t.constant(i.env.name("Nat.add"), &[0]);
+        let zero = i.node(Node::Nat(Arc::new(BigUint::zero())));
+        let call = i.t.apps(add, &[zero, zero]);
+        let reduced = i.whnf_under(vec![], call, 0).unwrap();
+        assert!(i.t.same_structure(reduced, call));
+
+        let name = i.env.name("badAdd");
+        i.declare(Declaration::Definition {
+            signature: Signature { name, params: vec![], ty: nat },
+            value: call,
+            hints: Hints::Abbrev,
+            safety: Safety::Safe,
+        }).unwrap();
+        let error = i.flush().unwrap_err().to_string();
+        assert!(error.contains("incorrect number of universe levels parameters for 'Nat.add'"), "{error}");
     }
 
     #[test]
-    fn string_iota_requires_a_positive_major_level() {
-        assert!(string_iota_is_stuck(0, false, false, true));
-    }
-
-    #[test]
-    fn string_iota_fires_k_before_string_expansion_on_k_recursor() {
-        // Under Lean 4.38's `inductive_reduce_rec` order, K-reduction runs first when `rec.k` is true.
-        assert!(!string_iota_is_stuck(0, false, true, true));
-    }
-
-    #[test]
-    fn string_iota_fires_at_a_positive_parameterless_constructor() {
-        assert!(!string_iota_is_stuck(0, true, false, true));
-    }
-
-    #[test]
-    fn string_iota_declines_an_unsupported_expansion() {
-        assert!(string_iota_is_stuck(0, true, false, false));
+    fn pending_additions_leave_an_inner_add_with_extra_universe_stuck() {
+        let mut i = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        i.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
+        let add = i.env.name("Nat.add");
+        let rec = i.env.name("Nat.rec");
+        let ctx = &crate::synthetic::Context::LIVE;
+        let mut en = Engine::new(
+            crate::limits::Config::DEFAULT, std::mem::take(&mut i.t), None, &i.env, ctx,
+            Store::default(), vec![], false, false,
+        );
+        assert!(crate::native::authorized(&mut en.t, &i.env, ctx, &mut en.s.native, add));
+        // Model R x reducing to x in Nat.add (R (Nat.add.{0} (R 0) 1)) 1.
+        let recursor = Val::Neutral(Head::Const(rec, List(0), Class::Recursor), 0);
+        let zero = en.nat(BigUint::zero());
+        let one = en.nat(BigUint::one());
+        let child = en.push(recursor);
+        en.set_red(child, zero.0);
+        let bad = en.named(add, &[0]);
+        let partial = en.neutral_apply(bad, child);
+        let inner = en.neutral_apply(partial, one);
+        let root = en.push(recursor);
+        en.set_red(root, inner.0);
+        for _ in 0..2 {
+            assert!(matches!(en.native_operands(Op::Add, add, root, one, true), Ok(None)));
+            assert_eq!(en.s.vals[inner.0 as usize].red, STUCK);
+            assert_eq!(en.get_whnf(root), Some(inner));
+        }
     }
 
     #[test]
@@ -3796,3 +3826,6 @@ mod tests {
         assert_eq!(std::mem::size_of::<Result<()>>(), 1);
     }
 }
+
+#[path = "nbe/literals.rs"]
+mod literal_tests;

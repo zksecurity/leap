@@ -141,7 +141,7 @@ mod tests {
     fn the_fixture_image_has_its_golden_digest() {
         let mut bytes = encode(&fixture(), b"registry", (3, 4), io::Cursor::new(Vec::new())).unwrap().into_inner();
         bytes[40..48].fill(0);
-        assert_eq!(blake3::hash(&bytes).to_hex().as_str(), "84bae0055c068ac85de7dd1d11ec6542060e56f8abe3f5f1898239b442b5a3e4");
+        assert_eq!(blake3::hash(&bytes).to_hex().as_str(), "03a49e43e1868c3b8a252c8c6869a517f8a87a7bcbd1226cb03bc266485ea279");
     }
 
     /// An input loaded from an image encodes to the image's own bytes.
@@ -949,7 +949,7 @@ mod tests {
     fn image_load_rejects_inconsistent_counts_and_rewind_encodes_cleanly() {
         // Negative Image::load count check: corrupt FREE_BOUNDS count above PACKED_NODES count.
         let mut bytes = encode(&fixture(), b"reg", (1, 2), io::Cursor::new(Vec::new())).unwrap().into_inner();
-        // Header: 8B magic + 8B version + 24B hash + 6*8B metadata = 88B, then 20 * 32B section entries.
+        // Header: 8B magic + 8B version + 24B hash + 6*8B metadata = 88B, then 21 * 32B section entries.
         // Section 19 (FREE_BOUNDS, index 18) starts at 88 + 18 * 32 = 664; its `n` field is at +16 = 680.
         let bad_n = (u32::MAX as u64).to_le_bytes();
         bytes[680..688].copy_from_slice(&bad_n);
@@ -1268,16 +1268,81 @@ mod tests {
         assert!(load_bootstrap_mapped(flat::owned(&bytes_b), &[], tc_a, NonZeroUsize::MIN).is_err());
     }
 
-    /// Snapshot v11 negative matrix for explicit inductive flags:
+    #[test]
+    fn byte_array_image_preserves_raw_rows_through_thaw_rewind_and_append() {
+        let mut input = Input::new(NonZeroUsize::MIN);
+        let raw = Arc::new(vec![0, 0xff, 0x80]);
+        let id = input.node(Node::ByteArray(raw.clone()));
+        let img = encoded(&input);
+        assert_eq!(img.records(BYTE_ARRAYS), 1);
+        assert_eq!(img.section_bytes(BYTE_ARRAYS).len(), 12);
+        assert_eq!(decode_byte_array(&img, 0), raw);
+        let mut thawed = from_image(img, NonZeroUsize::MIN).unwrap();
+        assert_eq!(thawed.node(Node::ByteArray(raw.clone())), id);
+        let cp = thawed.checkpoint().unwrap();
+        let discarded = thawed.node(Node::ByteArray(Arc::new(vec![0xc0, 0])));
+        thawed.rollback(cp).unwrap();
+        assert_eq!(thawed.t.scope.byte_arrays_len(), 1);
+        let next = thawed.node(Node::ByteArray(Arc::new(vec![])));
+        assert_eq!(discarded, next);
+        let appended = encoded(&thawed);
+        assert_eq!(appended.records(BYTE_ARRAYS), 2);
+        let fresh = from_image(appended, NonZeroUsize::MIN).unwrap();
+        assert!(matches!(fresh.t.unpack(id), Node::ByteArray(b) if b == raw));
+        assert!(matches!(fresh.t.unpack(next), Node::ByteArray(b) if b.is_empty()));
+    }
+
+    #[test]
+    fn byte_array_image_checks_packed_indices_padding_and_cold_ranges() {
+        use crate::storage::page_cache::Pages;
+        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut node = 0;
+        for i in 0..65 {
+            node = input.node(Node::ByteArray(Arc::new(vec![0xff, i])));
+        }
+        let raw = encode(&input, &[], (7, 9), io::Cursor::new(Vec::new())).unwrap().into_inner();
+        let fp = u64::from_le_bytes(raw[40..48].try_into().unwrap());
+        let layout = flat::read_directory(&raw, (7, 9), fp).unwrap();
+        assert_eq!(layout.starts[0], 760);
+        let at = layout.starts[PACKED_NODES - 1] + 16 * node as usize;
+        assert_eq!(raw[at + 12], 11);
+        for (off, value) in [(0, 65u32), (4, 1), (12, 12)] {
+            let mut bad = raw.clone();
+            bad[at + off..at + off + 4].copy_from_slice(&value.to_le_bytes());
+            let image = Image::load(flat::owned(&bad), (7, 9)).unwrap();
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                decode_packed_node(&image, node as usize)
+            })).is_err());
+        }
+        let row = layout.starts[BYTE_ARRAYS - 1] + 12 * 63;
+        for off in [0, 4, 8] {
+            let mut bad = raw.clone();
+            bad[row + off..row + off + 4].fill(0xff);
+            let image = Image::load(flat::owned(&bad), (7, 9)).unwrap();
+            let cache = Pages::<Arc<Vec<u8>>>::new(image, 65);
+            assert_eq!(cache.get(64).as_slice(), [0xff, 64]);
+            assert_eq!(cache.decode_uncached(62).as_slice(), [0xff, 62]);
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cache.decode_uncached(63))).is_err());
+            for n in [62, 63] {
+                assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cache.get(n))).is_err());
+            }
+        }
+        let mut bad = raw;
+        let count = 88 + 32 * (BYTE_ARRAYS - 1) + 16;
+        bad[count..count + 8].copy_from_slice(&(1u64 << 32).to_le_bytes());
+        assert!(Image::load(flat::owned(&bad), (7, 9)).is_err());
+    }
+
+    /// Snapshot v12 negative matrix for explicit inductive flags:
     /// - round-trip preserves disabled (`false`) and enabled (`true`) flags on both `Kind` and `Identity`;
-    /// - off-diagonal versions 10 and 12 fail up front at `Image::load` as Format (separate from ABI/identity);
+    /// - off-diagonal versions 10 and 11 fail up front at `Image::load` as Format (separate from ABI/identity);
     /// - single-flag mutation to `2` on every tag-3 boolean word panics in `decode_decl_entry`;
     /// - `DECLS r[7]` length matrix: `14` (short kind), `15` (missing identity tag), `16` (`p[15]=0` control),
     ///   `29` (`p[15]=3` short identity), `30` (complete pair);
     /// - cold page reads of bad row 63 and valid neighbor 62 panic, good page 64 succeeds, and direct
     ///   `decode_uncached` of 62 succeeds while 63 panics.
     #[test]
-    fn snapshot_v11_inductive_flags_malformed_lengths_cold_pages_and_versions() {
+    fn snapshot_v12_inductive_flags_malformed_lengths_cold_pages_and_versions() {
         use crate::storage::page_cache::Pages;
 
         // Build an input with 65 declarations where row 63 (last row of page 0) is a tag-3
@@ -1383,9 +1448,9 @@ mod tests {
             })
         ));
 
-        // 2. Off-diagonal snapshot versions (10 and 12) fail up front at `Image::load` as Format,
+        // 2. Off-diagonal snapshot versions (10 and 11) fail up front at `Image::load` as Format,
         //    separately from ABI/hash mismatch and export identity mismatch.
-        for bad_version in [10u64, 12u64] {
+        for bad_version in [10u64, 11u64, 13u64] {
             let mut mutated = raw.clone();
             mutated[8..16].copy_from_slice(&bad_version.to_le_bytes());
             let err = Image::load(flat::owned(&mutated), (7, 9)).err().expect("bad version must fail");

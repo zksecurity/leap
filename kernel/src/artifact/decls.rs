@@ -421,6 +421,9 @@ impl BlockReader<'_> {
             if need.nat {
                 input.literal_dependencies(&NAT_LITERAL_NAMES)?;
             }
+            if need.byte_array {
+                input.literal_dependencies(&crate::term::BYTE_ARRAY_LITERAL_NAMES)?;
+            }
             if need.string {
                 input.literal_dependencies(&STRING_LITERAL_NAMES)?;
             }

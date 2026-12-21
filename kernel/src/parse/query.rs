@@ -49,7 +49,7 @@ impl Input {
         }
     }
     /// `query` under the first `n` binders of its terms, from the native verdicts the input knows. A query that
-    /// reaches a binary Nat operation without a native verdict stops; the operation's verdict is recorded and the
+    /// reaches a native operation without a native verdict stops; the operation's verdict is recorded and the
     /// query asked again.
     fn query(&mut self, params: Vec<Name>, query: Query, n: usize) -> Result<Answer> {
         // Every handle is one of this input's, as a declaration's are (`Signature::into_decl`).
@@ -72,14 +72,14 @@ impl Input {
                 if self.t.has_free_at(e) {
                     return Err("query term contains free locals".into());
                 }
-                self.check_string_literals(e)?;
+                self.check_literal_packages(e)?;
             }
             Query::DefEq(a, b) => {
                 if self.t.has_free_at(a) || self.t.has_free_at(b) {
                     return Err("query term contains free locals".into());
                 }
-                self.check_string_literals(a)?;
-                self.check_string_literals(b)?;
+                self.check_literal_packages(a)?;
+                self.check_literal_packages(b)?;
             }
         }
         let known = self.live_known();
@@ -203,7 +203,7 @@ fn check_levels(ck: &Checker<'_>, root: Expr) -> Result<()> {
             crate::term::NodeView::Bound(_)
             | crate::term::NodeView::Free(_)
             | crate::term::NodeView::Nat
-            | crate::term::NodeView::Str => {}
+            | crate::term::NodeView::Str | crate::term::NodeView::ByteArray => {}
         }
     }
     Ok(())
