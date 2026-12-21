@@ -42,6 +42,7 @@ pub(crate) enum ExprRecord {
     Proj(Index, u32, Index),
     Nat(BigUint),
     Str(Box<str>),
+    ByteArray(Vec<u8>),
     MData(Index),
 }
 
@@ -142,6 +143,28 @@ pub(crate) fn decode<'a>(doc: &'a mut json::Document, line: &'a str) -> Result<R
     }
 }
 
+fn hex_digit(b: u8) -> Result<u8> {
+    match b {
+        b'0'..=b'9' => Ok(b - b'0'),
+        b'a'..=b'f' => Ok(b - b'a' + 10),
+        _ => Err("invalid ByteArray literal".into()),
+    }
+}
+
+/// The JSON string contains two lowercase hexadecimal digits per byte.
+fn byte_array(hex: &[u8]) -> Result<Vec<u8>> {
+    if hex.len() % 2 != 0 {
+        return Err("invalid ByteArray literal".into());
+    }
+    let mut bytes = Vec::with_capacity(hex.len() / 2);
+    let mut i = 0;
+    while i < hex.len() {
+        bytes.push((hex_digit(hex[i])? << 4) | hex_digit(hex[i + 1])?);
+        i += 2;
+    }
+    Ok(bytes)
+}
+
 fn expression(v: json::Value<'_>) -> Result<ExprRecord> {
     let binder = |a: json::Value<'_>, lambda: bool| -> Result<ExprRecord> {
         let a = exactly(a, &["name", "type", "body", "binderInfo"])?;
@@ -199,6 +222,8 @@ fn expression(v: json::Value<'_>) -> Result<ExprRecord> {
         ExprRecord::Nat(s.parse().map_err(|_| "invalid Nat literal")?)
     } else if let Some(a) = v.get("strVal") {
         ExprRecord::Str(a.as_str()?.into())
+    } else if let Some(a) = v.get("byteArrayVal") {
+        ExprRecord::ByteArray(byte_array(a.as_str()?.as_bytes())?)
     } else if let Some(a) = v.get("mdata") {
         let a = exactly(a, &["expr", "data"])?;
         ExprRecord::MData(index_field(a, "expr")?)

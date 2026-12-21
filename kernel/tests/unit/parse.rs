@@ -1972,6 +1972,48 @@ mod tests {
     }
 
     #[test]
+    fn native_export_preserves_raw_literal_payload() {
+        let mut i = input_with(1);
+        i.read(crate::fixtures::text!("tests/slices/rawBytes").as_bytes(), None).unwrap();
+        let name = i.env.name("rawBytes");
+        let crate::env::Kind::Definition { value, .. } = i.env.get(name).unwrap().kind else { panic!() };
+        let Node::ByteArray(bytes) = i.get_node(value) else { panic!("expected byte array") };
+        assert_eq!(bytes.as_slice(), [0, 127, 128, 255]);
+    }
+
+    #[test]
+    fn byte_array_literals_preserve_decoded_bytes() {
+        let records = br#"{"byteArrayVal":"","ie":0}
+{"ie":1,"byteArrayVal":"007f80ff"}
+{"ie":2,"byteArrayVal":"\u0061b"}
+{"ie":3,"sort":0}"#;
+        let mut input = input_with(1);
+        input.read(Blocks(&[META, records]), None).unwrap();
+        for (i, expected) in [(0, &[][..]), (1, &[0, 127, 128, 255][..]), (2, &[171][..])] {
+            let expr = input.expr_index(&Index::Small(i)).unwrap();
+            let Node::ByteArray(bytes) = input.get_node(expr) else { panic!("expected byte array") };
+            assert_eq!(bytes.as_slice(), expected);
+        }
+        let sort = input.expr_index(&Index::Small(3)).unwrap();
+        assert!(matches!(input.get_node(sort), Node::Sort(0)));
+    }
+
+    #[test]
+    fn malformed_byte_array_literals_are_invalid() {
+        for value in [
+            r#""AB""#, r#""aB""#, r#""0xab""#, r#""abc""#, r#""zz""#,
+            r#""é""#, r#""\u0041b""#, r#""01 2""#, "[171]", "null", "0", "true",
+        ] {
+            let line = format!(r#"{{"ie":0,"byteArrayVal":{value}}}"#);
+            let mut input = input_with(1);
+            let error = input.read(Blocks(&[META, line.as_bytes()]), None).unwrap_err();
+            assert_eq!(error.exit_code(), 1, "{value}");
+            assert!(error.to_string().contains("line 2"), "{error}");
+            assert!(input.expr_index(&Index::Small(0)).is_err());
+        }
+    }
+
+    #[test]
     fn raw_blocks_preserve_blank_lines_and_final_records() {
         let term = b"{\"ie\":0,\"sort\":0}";
         for end in [&term[..], &[&term[..], b"\n"].concat()] {

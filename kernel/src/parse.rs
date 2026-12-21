@@ -1567,6 +1567,7 @@ impl Input {
             }
             ExprRecord::Nat(n) => Node::Nat(std::sync::Arc::new(n)),
             ExprRecord::Str(s) => Node::Str(std::sync::Arc::new(s.into())),
+            ExprRecord::ByteArray(bytes) => Node::ByteArray(std::sync::Arc::new(bytes)),
             ExprRecord::MData(e) => {
                 let e = self.expr_index(&e)?;
                 self.exprs.insert(id, e);
