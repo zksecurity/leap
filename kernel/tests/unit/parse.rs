@@ -1972,6 +1972,21 @@ mod tests {
     }
 
     #[test]
+    fn literal_spelling_deviations_fail_on_the_probe_only() {
+        for (stream, missing) in [
+            (crate::fixtures::text!("tests/fake-legacy-string"), "String.ofList"),
+            (crate::fixtures::text!("tests/fake-size"), "Array"),
+            (crate::fixtures::text!("tests/fake-get"), "Array"),
+        ] {
+            let (prefix, _) = stream.trim_end().rsplit_once('\n').unwrap();
+            input_with(1).read(prefix.as_bytes(), None).unwrap();
+            let error = input_with(1).read(stream.as_bytes(), None).unwrap_err();
+            assert_eq!(error.exit_code(), 1);
+            assert!(error.to_string().contains(&format!("missing literal support: {missing}")), "{error}");
+        }
+    }
+
+    #[test]
     fn native_export_preserves_raw_literal_payload() {
         let mut i = input_with(1);
         i.read(crate::fixtures::text!("tests/slices/rawBytes").as_bytes(), None).unwrap();

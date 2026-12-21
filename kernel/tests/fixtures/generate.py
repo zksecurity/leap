@@ -3,7 +3,7 @@ import hashlib
 from pathlib import Path
 import tempfile
 
-from exporter import PIN, export
+from exporter import PIN, export, run_lean
 
 KERNEL = Path(__file__).resolve().parents[2]
 CACHE = KERNEL / "target" / "fixtures"
@@ -41,6 +41,9 @@ def generate(root: Path):
     (tests / "nat-big-alias-conversion.ndjson").write_bytes(
         export(nat_big_alias, ["t"], env={"LEAN_NAT_MAX_SIZE": "268435456"})
     )
+    literals = KERNEL / "tests" / "lean-deviations" / "LiteralNames.lean"
+    for case in ("fake-legacy-string", "fake-size", "fake-get"):
+        (tests / (case + ".ndjson")).write_bytes(run_lean(literals, [case], tests))
     small.generate(root)
     verification.generate(root)
 

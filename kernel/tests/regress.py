@@ -134,6 +134,8 @@ def generated_cases(root):
     yield REJECT, "lean-deviations/opaque-theorem-major.ndjson", root / "opaque-theorem-major.ndjson", TIMEOUT
     yield ACCEPT, "lean-deviations/nat-alias-conversion.ndjson", root / "nat-alias-conversion.ndjson", TIMEOUT
     yield ACCEPT, "lean-deviations/nat-big-alias-conversion.ndjson", root / "nat-big-alias-conversion.ndjson", TIMEOUT
+    for name in ("fake-legacy-string", "fake-size", "fake-get"):
+        yield ACCEPT, f"lean-deviations/{name}.ndjson", root / f"{name}.ndjson", TIMEOUT
 
 
 def parse_insns(perf_path):
