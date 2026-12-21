@@ -688,7 +688,7 @@ fn dynamic_extern_links_imported_export_symbol() {
 
 /// DAG-memoized `Expr.hasAnyFVar.visit` and `Expr.hasAnyMVar.visit` match stock Lean for both interpreted
 /// predicates (`DagInterp`) and precompiled native closures (`DagPred`, including `dbgTrace` and an
-/// `unsafeBaseIO` `IO.Ref` counter).
+/// `unsafeBaseIO` `IO.Ref` counter), and memoize depth-35 pure shared DAGs in linear time.
 #[test]
 fn has_any_var_dag_matches_stock_for_interpreted_and_precompiled_predicates() {
     use std::fs;
@@ -706,37 +706,64 @@ fn has_any_var_dag_matches_stock_for_interpreted_and_precompiled_predicates() {
         "name = \"DagPred\"\n",
         "precompileModules = true\n\n",
         "[[lean_lib]]\n",
-        "name = \"DagCheck\"\n",
+        "name = \"DagCheck\"\n\n",
+        "[[lean_lib]]\n",
+        "name = \"DagDeep\"\n",
     );
     let interp_src = include_str!("../fixtures/has_any_var_dag.lean");
     let pred_src = r#"import Lean
 
 open Lean
 
-@[noinline] def checkSharedDbgTrace (e : Expr) : Bool :=
-  e.hasAnyFVar fun id => dbgTrace s!"native-fvar:{id.name}" fun _ => false
+@[noinline] def nativeDbgPred (id : FVarId) : Bool :=
+  dbgTrace s!"native-fvar:{id.name}" fun _ => false
 
-@[noinline] def checkSharedMVarDbgTrace (e : Expr) : Bool :=
-  e.hasAnyMVar fun id => dbgTrace s!"native-mvar:{id.name}" fun _ => false
+@[noinline] def nativeMVarDbgPred (id : MVarId) : Bool :=
+  dbgTrace s!"native-mvar:{id.name}" fun _ => false
 
-@[noinline] def checkCompoundLeftTrace (e : Expr) : Bool :=
-  e.hasAnyFVar fun id =>
-    if id.name == `a then dbgTrace "NATIVE_A_LEFT" fun _ => false else false
+@[noinline] def nativeCompoundLeftPred (id : FVarId) : Bool :=
+  if id.name == `a then dbgTrace "NATIVE_A_LEFT" fun _ => false else false
 
-@[noinline] unsafe def checkSharedUnsafeCounter (e : Expr) : IO (Bool × Nat) := do
-  let ref ← IO.mkRef (0 : Nat)
-  let res := e.hasAnyFVar fun _ =>
-    unsafeBaseIO do
-      ref.modify (· + 1)
-      return (← ref.get) >= 3
-  return (res, ← ref.get)
+@[noinline] def nativePureFVarEq (target : Name) (id : FVarId) : Bool :=
+  id.name == target
+
+@[noinline] def nativePureMVarEq (target : Name) (id : MVarId) : Bool :=
+  id.name == target
+
+@[noinline] unsafe def nativeUnsafeCounterPred (ref : IO.Ref Nat) (_ : FVarId) : Bool :=
+  unsafeBaseIO do
+    ref.modify (· + 1)
+    return (← ref.get) >= 3
 "#;
     let check_src = r#"import DagInterp
 import DagPred
 
 open Lean
 
-/-- info: (false, false, false) -/
+@[noinline] def runNativeDbg (e : Expr) : Bool :=
+  e.hasAnyFVar nativeDbgPred
+
+@[noinline] def runNativeMVarDbg (e : Expr) : Bool :=
+  e.hasAnyMVar nativeMVarDbgPred
+
+@[noinline] def runNativeCompoundLeft (e : Expr) : Bool :=
+  e.hasAnyFVar nativeCompoundLeftPred
+
+@[noinline] unsafe def runNativeUnsafeCounter (e : Expr) : IO (Bool × Nat) := do
+  let ref ← IO.mkRef (0 : Nat)
+  let res := e.hasAnyFVar (nativeUnsafeCounterPred ref)
+  return (res, ← ref.get)
+
+/--
+info: native-fvar:shared
+native-fvar:shared
+native-mvar:shared
+native-mvar:shared
+NATIVE_A_LEFT
+NATIVE_A_LEFT
+---
+info: (false, false, false)
+-/
 #guard_msgs in
 #eval do
   let fv := Expr.fvar ⟨`shared⟩
@@ -745,9 +772,9 @@ open Lean
   let b := Expr.fvar ⟨`b⟩
   let t := mkApp a b
   return (
-    checkSharedDbgTrace (mkApp fv fv),
-    checkSharedMVarDbgTrace (mkApp mv mv),
-    checkCompoundLeftTrace (mkApp t t)
+    runNativeDbg (mkApp fv fv),
+    runNativeMVarDbg (mkApp mv mv),
+    runNativeCompoundLeft (mkApp t t)
   )
 
 /-- info: (true, 3) -/
@@ -755,7 +782,34 @@ open Lean
 #eval do
   let fv := Expr.fvar ⟨`cnt⟩
   let t := mkApp (mkApp fv fv) (mkApp fv fv)
-  unsafe checkSharedUnsafeCounter t
+  unsafe runNativeUnsafeCounter t
+"#;
+    let deep_src = r#"import DagInterp
+import DagPred
+
+open Lean
+
+@[noinline] def runNativePureFVar (target : Name) (e : Expr) : Bool :=
+  e.hasAnyFVar (nativePureFVarEq target)
+
+@[noinline] def runNativePureMVar (target : Name) (e : Expr) : Bool :=
+  e.hasAnyMVar (nativePureMVarEq target)
+
+/-- info: (false, true, false, true, false, true, false, true) -/
+#guard_msgs in
+#eval do
+  let fd := mkSharedDag (Expr.fvar ⟨`deep⟩) 35
+  let md := mkSharedDag (Expr.mvar ⟨`deep⟩) 35
+  return (
+    interpPureFVarEq `other fd,
+    interpPureFVarEq `deep fd,
+    interpPureMVarEq `other md,
+    interpPureMVarEq `deep md,
+    runNativePureFVar `other fd,
+    runNativePureFVar `deep fd,
+    runNativePureMVar `other md,
+    runNativePureMVar `deep md
+  )
 "#;
     let ws_leap = root.join("ws_leap");
     let ws_stock = root.join("ws_stock");
@@ -766,12 +820,13 @@ open Lean
         fs::write(ws.join("DagInterp.lean"), interp_src).unwrap();
         fs::write(ws.join("DagPred.lean"), pred_src).unwrap();
         fs::write(ws.join("DagCheck.lean"), check_src).unwrap();
+        fs::write(ws.join("DagDeep.lean"), deep_src).unwrap();
     }
 
     let mut leap_cmd = Command::new(&leap);
     leap_cmd
         .current_dir(&ws_leap)
-        .args(["build", "DagCheck"])
+        .args(["build", "DagCheck", "DagDeep"])
         .env("HOME", &leap_home)
         .env("ELAN_HOME", &elan)
         .env("LEAP_BUILD_CACHE", run_cache())
@@ -804,23 +859,4 @@ open Lean
         stock_out.status.success(),
         "stock precompiled build failed:\n{stock_stdout}\n{stock_stderr}",
     );
-    let leap_all = format!("{leap_stdout}\n{leap_stderr}");
-    let stock_all = format!("{stock_stdout}\n{stock_stderr}");
-    for (tag, expected) in [
-        ("fvar shared", 2),
-        ("mvar shared", 2),
-        ("left-fvar", 1),
-        ("left-mvar", 1),
-        ("A_LEFT_TRACE", 2),
-        ("B_RIGHT_TRACE", 2),
-        ("UNREACHABLE", 0),
-        ("native-fvar:shared", 2),
-        ("native-mvar:shared", 2),
-        ("NATIVE_A_LEFT", 2),
-    ] {
-        let lc = leap_all.matches(tag).count();
-        let sc = stock_all.matches(tag).count();
-        assert_eq!(lc, expected, "leap count for {tag} (stock={sc}):\n{leap_all}");
-        assert_eq!(sc, expected, "stock count for {tag}:\n{stock_all}");
-    }
 }
