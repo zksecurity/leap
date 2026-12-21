@@ -16,11 +16,15 @@ pub(super) use budget::Loan;
 
 const RECOVERY: &str = "LEAP_BUILD_RECOVERY";
 
-/// The environment variables that make a build process a lane of another build (its stripe, the shared checkpoint
+/// A build run inside another operation is already covered by its
+/// caller's registration. A user's explicit -j 1 is an independent build.
+pub(crate) const HELPER_BUILD: &str = "LEAP_BUILD_HELPER";
+
+/// The environment variables that bind a process to another build (its stripe, the shared checkpoint
 /// store, its recovery directory and its kernel worker), which a lane sets for itself and its Lean code reads, and a
 /// dependency run sets for its build (the checkpoint store).
-pub(crate) const LANE_VARIABLES: [&str; 6] =
-    ["LEAP_BUILD_STRIPE", "LEAP_BUILD_CHECKPOINTS", RECOVERY, "LEAP_BUILD_KERNEL", "LEAP_BUILD_MODULE", super::partial::FAILURE_VAR];
+pub(crate) const LANE_VARIABLES: [&str; 7] =
+    [HELPER_BUILD, "LEAP_BUILD_STRIPE", "LEAP_BUILD_CHECKPOINTS", RECOVERY, "LEAP_BUILD_KERNEL", "LEAP_BUILD_MODULE", super::partial::FAILURE_VAR];
 type Failures = BTreeMap<String, Failure>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -962,12 +966,15 @@ pub(crate) fn task_width(cores: usize) -> usize {
     cores.min(requested).max(1)
 }
 
-/// In a narrow phase count the frontend before filling its share with
-/// kernel threads. A single source can use the same split on an edit
-/// and in a fork. Keep the last checker even in a one-lane build.
-fn kernel_share(width: usize, demand: usize, reserve_readers: bool) -> usize {
-    let spare = if reserve_readers && demand == 1 { super::completion::READERS_PER_MODULE } else { 0 };
-    (width / demand).saturating_sub(1 + spare).max(1)
+/// Count a frontend and one checker per source. Only with room for
+/// a whole reader team do we leave CPUs unassigned. A fork keeps its
+/// checker threads for life, but readers can return CPUs to a new lane.
+fn kernel_share(width: usize, demand: usize, lend: bool) -> usize {
+    let share = width / demand;
+    let readers = if lend && share >= 2 + budget::MIN_READERS {
+        (share - 2).min(super::completion::READERS_PER_MODULE)
+    } else { 0 };
+    share.saturating_sub(1 + readers).max(1)
 }
 
 pub(crate) fn bootstrap_width(cores: usize) -> usize {
@@ -1382,8 +1389,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                     1
                 };
                 let allow_readers = !is_olean && acquired_slot.is_some() && active_builds == 1;
-                // Keep one CPU for this frontend. A narrow, single-source
-                // phase can also use its spare CPUs to elaborate proofs.
+                // Keep room for the frontend and any recallable readers.
                 let threads = if lend {
                     let reserve_readers = allow_readers && !oom_tracker.lending_disabled();
                     threads.min(kernel_share(task_width, demand, reserve_readers))
@@ -2132,7 +2138,10 @@ mod tests {
         assert_eq!(kernel_share(1, 1, true), 1);
         assert_eq!(kernel_share(4, 1, true), 1);
         assert_eq!(kernel_share(8, 1, true), 4);
-        assert_eq!(kernel_share(8, 2, true), 3);
+        assert_eq!(kernel_share(3, 1, true), 2);
+        assert_eq!(kernel_share(8, 2, true), 1);
+        assert_eq!(kernel_share(16, 2, true), 4);
+        assert_eq!(kernel_share(16, 2, false), 7);
         assert_eq!(kernel_share(8, 8, true), 1);
         assert_eq!(kernel_share(8, 1, false), 7);
         assert_eq!(kernel_threads_for_lane(16, 15, 50, false), 1);

@@ -10331,7 +10331,7 @@ fn quiet_build_with_poll(
     // (for example `options::resolve` -> `lake_options` during a checkpointed dependency run); isolate it
     // from any outer build's lane/checkpoint/recovery variables so it never joins the outer build's store.
     for v in crate::build::recovery::LANE_VARIABLES { build.env_remove(v); }
-    build.env("LEAP_BUILD_LANES", "1");
+    build.env("LEAP_BUILD_LANES", "1").env(crate::build::recovery::HELPER_BUILD, "1");
     let log_file = std::fs::File::create(log).map_err(|e| format!("{}: {e}", log.display()))?;
     let errors = crate::build::output::Errors::for_build(build).map_err(|e| format!("open abstract Unix socket for build diagnostics: {e}"))?;
     let mut child = build

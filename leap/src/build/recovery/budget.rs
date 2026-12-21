@@ -82,6 +82,7 @@ impl Standalone {
     }
 
     fn acquire(&mut self, now: Instant, available: u64) -> usize {
+        if self.width < 1 + self.kernel + MIN_READERS { return 0; }
         self.oom.refresh();
         if self.oom.lending_disabled() || self.frontend.is_none() || self.pool.build_lock.is_none()
             || self.pool.active_builds(now) != 1
@@ -116,8 +117,7 @@ impl Loan {
         }
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let width = super::task_width(cores);
-        // Helper builds are single-lane and must not register as peers.
-        if !standalone || width == 1 { return None; }
+        if !standalone || std::env::var_os(super::HELPER_BUILD).is_some() { return None; }
         let dir = crate::elab::lean_meta::cache_dir().join("lane-slots");
         let pool = MachineLanePool::open(dir, width, cores, super::super::checkpoint::total_memory());
         let kernel = crate::kernel::worker::bootstrap_threads().get();
@@ -367,6 +367,45 @@ mod tests {
         assert!(peer.try_acquire_slot(4).is_some());
         drop((others, peer));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_explicit_single_lane_edit_registers_but_never_borrows() {
+        let mut test = TestPool::new("one");
+        let now = Instant::now();
+        let mut edit = Standalone::new(MachineLanePool::open(test.0.dir.clone(), 1, 8, 32 << 30), 1, 1);
+        assert!(edit.frontend.is_some());
+        assert_eq!(edit.acquire(now, u64::MAX), 0);
+        assert_eq!(test.0.active_builds(now), 2);
+        drop(edit);
+        assert_eq!(test.0.active_builds(now + POOL_BUILD_POLL), 1);
+    }
+
+    #[test]
+    fn two_proving_lanes_return_capacity_as_the_graph_widens() {
+        let test = TestPool::new("widen");
+        let (mut first, mut a) = request();
+        let (mut second, mut b) = request();
+        let now = Instant::now();
+        let checkers = super::super::kernel_share(16, 2, true);
+        let cap = Capacity { width: 16, busy: 2 * (1 + checkers), ..capacity(now) };
+        let schedule_pair = |ready, x: &mut Offer, y: &mut Offer| {
+            schedule(&test.0, Capacity { ready, ..cap }, vec![(3, 5, y), (5, 6, x)]);
+        };
+        schedule_pair(0, &mut first, &mut second);
+        assert!(!a.recalled(true) && !b.recalled(true));
+        assert_eq!((a.request(), b.request()), (Some(3), Some(3)));
+        schedule_pair(1, &mut first, &mut second);
+        assert!(!a.recalled(true) && b.recalled(true));
+        assert_eq!(first.reserved() + second.reserved(), 6);
+        b.release();
+        second.update();
+        assert_eq!(first.reserved() + second.reserved(), 3);
+        schedule_pair(2, &mut first, &mut second);
+        assert!(a.recalled(true));
+        a.release();
+        first.update();
+        assert_eq!(first.reserved() + second.reserved(), 0);
     }
 
     #[test]
