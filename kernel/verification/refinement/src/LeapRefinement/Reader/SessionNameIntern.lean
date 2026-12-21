@@ -1203,77 +1203,11 @@ theorem env_trim_pass_name_intern_eq
     · rcases Prod.mk.inj (Result.ok_injective hvis) with ⟨-, rfl⟩; rfl
   exact ⟨hmEq, rfl⟩
 
-private theorem replace_view_declaration_fields_ni
-    {e e' : Kernel.env.Environment} {d : alloc.sync.Arc Kernel.env.Decl}
-    (h : Kernel.env.Environment.replace_view_declaration e d = .ok e') :
-    e'.name_intern = e.name_intern ∧
-    e'.compact_name_intern = e.compact_name_intern ∧
-    e'.names = e.names := by
-  unfold Kernel.env.Environment.replace_view_declaration at h
-  rcases bind_eq_ok h with ⟨_, _, h⟩
-  rcases bind_eq_ok h with ⟨_, _, h⟩
-  rcases bind_eq_ok h with ⟨⟨_, _⟩, _, h⟩
-  rcases bind_eq_ok h with ⟨⟨_, _⟩, _, h⟩
-  rcases bind_eq_ok h with ⟨_, _, h⟩
-  rcases bind_eq_ok h with ⟨_, _, h⟩
-  cases Result.ok_injective h
-  exact ⟨rfl, rfl, rfl⟩
-
-private theorem restore_partial_definitions_loop_fields_ni :
-    ∀ (iter : alloc.vec.drain.Drain (alloc.sync.Arc Kernel.env.Decl) alloc.alloc.Global)
-      (e e' : Kernel.env.Environment),
-      Kernel.parse.views.ModuleViews.restore_partial_definitions_loop iter e = .ok e' →
-      e'.name_intern = e.name_intern ∧
-      e'.compact_name_intern = e.compact_name_intern ∧
-      e'.names = e.names := by
-  partial_induct Kernel.parse.views.ModuleViews.restore_partial_definitions_loop
-  intro loop ih iter e e' h
-  dsimp only at h
-  rcases bind_eq_ok h with ⟨⟨o, iter1⟩, _, h⟩
-  cases o with
-  | none => cases Result.ok_injective h; exact ⟨rfl, rfl, rfl⟩
-  | some d =>
-    rcases bind_eq_ok h with ⟨e1, hrep, h⟩
-    rcases replace_view_declaration_fields_ni hrep with ⟨hni1, hcni1, hn1⟩
-    rcases ih iter1 e1 e' h with ⟨hni2, hcni2, hn2⟩
-    exact ⟨hni2.trans hni1, hcni2.trans hcni1, hn2.trans hn1⟩
-
-private theorem module_views_restore_partial_fields_ni
-    {mv mv' : Kernel.parse.views.ModuleViews} {e e' : Kernel.env.Environment}
-    (h : Kernel.parse.views.ModuleViews.restore_partial_definitions mv e = .ok (mv', e')) :
-    e'.name_intern = e.name_intern ∧
-    e'.compact_name_intern = e.compact_name_intern ∧
-    e'.names = e.names := by
-  unfold Kernel.parse.views.ModuleViews.restore_partial_definitions at h
-  rcases bind_eq_ok h with ⟨⟨iter, _⟩, _, h⟩
-  rcases bind_eq_ok h with ⟨e1, hloop, h⟩
-  rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-  exact restore_partial_definitions_loop_fields_ni iter e e1 hloop
-
 private theorem refresh_context_env_eq_ni
     {self self' : Kernel.parse.Input} {force : Bool}
     (h : Kernel.parse.views.Input.refresh_context self force = .ok self') :
-    self'.env = self.env := by
-  unfold Kernel.parse.views.Input.refresh_context at h
-  rcases bind_eq_ok h with ⟨_, _, h⟩
-  rcases bind_eq_ok h with ⟨_, _, h⟩
-  rcases bind_eq_ok h with ⟨_, _, h⟩
-  rcases bind_eq_ok h with ⟨_, _, h⟩
-  rcases if_eq_ok_ni h with ⟨_, h⟩ | ⟨_, h⟩
-  · rcases bind_eq_ok h with ⟨_, _, h⟩
-    rcases bind_eq_ok h with ⟨_, _, h⟩
-    rcases bind_eq_ok h with ⟨_, _, h⟩
-    rcases bind_eq_ok h with ⟨_, _, h⟩
-    cases Result.ok_injective h; rfl
-  · rcases bind_eq_ok h with ⟨_, _, h⟩
-    rcases bind_eq_ok h with ⟨_, _, h⟩
-    rcases if_eq_ok_ni h with ⟨_, h⟩ | ⟨_, h⟩
-    · cases Result.ok_injective h; rfl
-    · rcases bind_eq_ok h with ⟨_, _, h⟩
-      rcases bind_eq_ok h with ⟨_, _, h⟩
-      rcases bind_eq_ok h with ⟨_, _, h⟩
-      rcases bind_eq_ok h with ⟨_, _, h⟩
-      cases Result.ok_injective h; rfl
+    self'.env = self.env :=
+  (parse_views_refresh_context_views_env_eq h).2.1
 
 private theorem clear_checking_stores_for_mask_env_eq_ni
     {self self' : Kernel.parse.Input}
@@ -1291,104 +1225,29 @@ private theorem clear_dependencies_env_eq_ni
   rcases bind_eq_ok h with ⟨_, _, h⟩
   cases Result.ok_injective h; rfl
 
-private theorem select_partial_axioms_loop0_fields_ni (current : Std.U32) (s : Str) :
-    ∀ (iter : core.slice.iter.Iter (Std.U32 × Std.U32))
-      (mv : Kernel.parse.views.ModuleViews) (e : Kernel.env.Environment)
-      (r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic))
-      (mv' : Kernel.parse.views.ModuleViews) (e' : Kernel.env.Environment),
-      Kernel.parse.views.ModuleViews.select_partial_axioms_loop0 iter mv e current s =
-        .ok (r, mv', e') →
-      e'.name_intern = e.name_intern ∧
-      e'.compact_name_intern = e.compact_name_intern ∧
-      e'.names = e.names := by
-  partial_induct Kernel.parse.views.ModuleViews.select_partial_axioms_loop0
-  intro loop ih iter mv e r mv' e' h
-  dsimp only at h
-  rcases bind_eq_ok h with ⟨⟨o, iter1⟩, _, h⟩
-  cases o with
-  | none =>
-    rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, hrest⟩
-    rcases Prod.mk.inj hrest with ⟨-, rfl⟩
-    exact ⟨rfl, rfl, rfl⟩
-  | some p =>
-    rcases bind_eq_ok h with ⟨_, _, h⟩
-    rcases bind_eq_ok h with ⟨r0, _, h⟩
-    cases r0 with
-    | Err _ =>
-      rcases bind_eq_ok h with ⟨_, _, h⟩
-      rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, hrest⟩
-      rcases Prod.mk.inj hrest with ⟨-, rfl⟩
-      exact ⟨rfl, rfl, rfl⟩
-    | Ok val =>
-      rcases if_eq_ok_ni h with ⟨_, h⟩ | ⟨_, h⟩
-      · rcases bind_eq_ok h with ⟨_, _, h⟩
-        rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, hrest⟩
-        rcases Prod.mk.inj hrest with ⟨-, rfl⟩
-        exact ⟨rfl, rfl, rfl⟩
-      · rcases bind_eq_ok h with ⟨_, _, h⟩
-        rcases if_eq_ok_ni h with ⟨_, h⟩ | ⟨_, h⟩
-        · rcases bind_eq_ok h with ⟨_, _, h⟩
-          rcases bind_eq_ok h with ⟨_, _, h⟩
-          rcases bind_eq_ok h with ⟨r1, _, h⟩
-          cases r1 with
-          | Err _ =>
-            rcases bind_eq_ok h with ⟨_, _, h⟩
-            rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, hrest⟩
-            rcases Prod.mk.inj hrest with ⟨-, rfl⟩
-            exact ⟨rfl, rfl, rfl⟩
-          | Ok val1 =>
-            rcases bind_eq_ok h with ⟨_, _, h⟩
-            rcases bind_eq_ok h with ⟨_, _, h⟩
-            rcases bind_eq_ok h with ⟨r2, _, h⟩
-            cases r2 with
-            | Err _ =>
-              rcases bind_eq_ok h with ⟨_, _, h⟩
-              rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, hrest⟩
-              rcases Prod.mk.inj hrest with ⟨-, rfl⟩
-              exact ⟨rfl, rfl, rfl⟩
-            | Ok val2 =>
-              rcases bind_eq_ok h with ⟨d, _, h⟩
-              rcases if_eq_ok_ni h with ⟨_, h⟩ | ⟨_, h⟩
-              · rcases bind_eq_ok h with ⟨_, _, h⟩
-                rcases bind_eq_ok h with ⟨_, _, h⟩
-                rcases bind_eq_ok h with ⟨_, _, h⟩
-                rcases bind_eq_ok h with ⟨_, _, h⟩
-                rcases bind_eq_ok h with ⟨_, _, h⟩
-                rcases bind_eq_ok h with ⟨_, _, h⟩
-                rcases bind_eq_ok h with ⟨e1, hrep, h⟩
-                rcases replace_view_declaration_fields_ni hrep with ⟨hni1, hcni1, hn1⟩
-                rcases ih iter1 _ e1 r mv' e' h with ⟨hni2, hcni2, hn2⟩
-                exact ⟨hni2.trans hni1, hcni2.trans hcni1, hn2.trans hn1⟩
-              · rcases bind_eq_ok h with ⟨_, _, h⟩
-                rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, hrest⟩
-                rcases Prod.mk.inj hrest with ⟨-, rfl⟩
-                exact ⟨rfl, rfl, rfl⟩
-        · rcases bind_eq_ok h with ⟨_, _, h⟩
-          rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, hrest⟩
-          rcases Prod.mk.inj hrest with ⟨-, rfl⟩
-          exact ⟨rfl, rfl, rfl⟩
-
 /-- `parse.views.Input.restore_partial_definitions` leaves `env.name_intern`,
-`env.compact_name_intern`, and `sessionArenaLen env.names` unchanged. -/
+`env.compact_name_intern`, `sessionArenaLen env.names`, `env.names`, and `env.name_keys` unchanged. -/
 theorem parse_views_restore_partial_definitions_name_intern_eq
     {self self' : Kernel.parse.Input}
     (h : Kernel.parse.views.Input.restore_partial_definitions self = .ok self') :
     self'.env.name_intern = self.env.name_intern ∧
     self'.env.compact_name_intern = self.env.compact_name_intern ∧
-    sessionArenaLen self'.env.names = sessionArenaLen self.env.names := by
+    sessionArenaLen self'.env.names = sessionArenaLen self.env.names ∧
+    self'.env.names = self.env.names ∧
+    self'.env.name_keys = self.env.name_keys := by
   unfold Kernel.parse.views.Input.restore_partial_definitions at h
   rcases bind_eq_ok h with ⟨_, _, h⟩
   rcases if_eq_ok_ni h with ⟨_, h⟩ | ⟨_, h⟩
   · rcases bind_eq_ok h with ⟨⟨_, e⟩, hmv, h⟩
-    rcases module_views_restore_partial_fields_ni hmv with ⟨hni, hcni, hn⟩
+    rcases module_views_restore_partial_eq hmv with ⟨_, _, hn, hnk, hni, hcni, _⟩
     have he' : self'.env = e := clear_checking_stores_for_mask_env_eq_ni h
     rw [he']
-    exact ⟨hni, hcni, congrArg sessionArenaLen hn⟩
+    exact ⟨hni, hcni, congrArg sessionArenaLen hn, hn, hnk⟩
   · cases Result.ok_injective h
-    exact ⟨rfl, rfl, rfl⟩
+    exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- `parse.views.Input.enter_module_view` leaves `env.name_intern`,
-`env.compact_name_intern`, and `sessionArenaLen env.names` unchanged. -/
+`env.compact_name_intern`, `sessionArenaLen env.names`, `env.names`, and `env.name_keys` unchanged. -/
 theorem parse_views_enter_module_view_name_intern_eq
     {self self' : Kernel.parse.Input} {module : Std.U32} {modName : Str}
     {imports : Slice Std.U32} {partial_axioms : Slice (Std.U32 × Std.U32)}
@@ -1397,16 +1256,18 @@ theorem parse_views_enter_module_view_name_intern_eq
       .ok (r, self')) :
     self'.env.name_intern = self.env.name_intern ∧
     self'.env.compact_name_intern = self.env.compact_name_intern ∧
-    sessionArenaLen self'.env.names = sessionArenaLen self.env.names := by
+    sessionArenaLen self'.env.names = sessionArenaLen self.env.names ∧
+    self'.env.names = self.env.names ∧
+    self'.env.name_keys = self.env.name_keys := by
   unfold Kernel.parse.views.Input.enter_module_view at h
   rcases if_eq_ok_ni h with ⟨_, h⟩ | ⟨_, h⟩
   · rcases bind_eq_ok h with ⟨_, _, h⟩
     rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-    exact ⟨rfl, rfl, rfl⟩
+    exact ⟨rfl, rfl, rfl, rfl, rfl⟩
   · rcases if_eq_ok_ni h with ⟨_, h⟩ | ⟨_, h⟩
     · rcases bind_eq_ok h with ⟨_, _, h⟩
       rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-      exact ⟨rfl, rfl, rfl⟩
+      exact ⟨rfl, rfl, rfl, rfl, rfl⟩
     · rcases bind_eq_ok h with ⟨_, _, h⟩
       rcases bind_eq_ok h with ⟨s, hs, h⟩
       cases s with
@@ -1420,26 +1281,26 @@ theorem parse_views_enter_module_view_name_intern_eq
             · cases Result.ok_injective hs
             · rcases bind_eq_ok hs with ⟨_, _, hs⟩
               cases Sum.inr.inj (Result.ok_injective hs); rfl
-        rw [hp]; exact ⟨rfl, rfl, rfl⟩
+        rw [hp]; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
       | inl _ =>
         rcases bind_eq_ok h with ⟨_, _, h⟩
         rcases bind_eq_ok h with ⟨_, _, h⟩
         rcases if_eq_ok_ni h with ⟨_, h⟩ | ⟨_, h⟩
         · rcases bind_eq_ok h with ⟨_, _, h⟩
           rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-          exact ⟨rfl, rfl, rfl⟩
+          exact ⟨rfl, rfl, rfl, rfl, rfl⟩
         · rcases bind_eq_ok h with ⟨⟨r0, mv⟩, _, h⟩
           cases r0 with
           | Err _ =>
             rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-            exact ⟨rfl, rfl, rfl⟩
+            exact ⟨rfl, rfl, rfl, rfl, rfl⟩
           | Ok val =>
             rcases bind_eq_ok h with ⟨⟨r1, mv1, e⟩, hspa, h⟩
             unfold Kernel.parse.views.ModuleViews.select_partial_axioms at hspa
             rcases bind_eq_ok hspa with ⟨_, _, hspa⟩
             rcases bind_eq_ok hspa with ⟨_, _, hspa⟩
-            rcases select_partial_axioms_loop0_fields_ni _ _ _ _ _ r1 mv1 e hspa with
-              ⟨hni1, hcni1, hn1⟩
+            rcases module_views_select_partial_axioms_loop0_eq _ _ _ _ _ r1 mv1 e hspa with
+              ⟨_, _, hn1, hnk1, hni1, hcni1, _⟩
             rcases bind_eq_ok h with ⟨⟨selected, c⟩, _, h⟩
             cases selected with
             | Ok _ =>
@@ -1453,23 +1314,23 @@ theorem parse_views_enter_module_view_name_intern_eq
                 rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
                 have he1 : self1.env = e := clear_checking_stores_for_mask_env_eq_ni h1
                 have he2 : self2.env = e := (clear_dependencies_env_eq_ni h2).trans he1
-                rw [he2]; exact ⟨hni1, hcni1, congrArg sessionArenaLen hn1⟩
+                rw [he2]; exact ⟨hni1, hcni1, congrArg sessionArenaLen hn1, hn1, hnk1⟩
               · rcases bind_eq_ok h with ⟨self1, h1, h⟩
                 rcases bind_eq_ok h with ⟨self2, h2, h⟩
                 rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
                 have he1 : self1.env = e := refresh_context_env_eq_ni h1
                 have he2 : self2.env = e := (clear_dependencies_env_eq_ni h2).trans he1
-                rw [he2]; exact ⟨hni1, hcni1, congrArg sessionArenaLen hn1⟩
+                rw [he2]; exact ⟨hni1, hcni1, congrArg sessionArenaLen hn1, hn1, hnk1⟩
             | Err _ =>
               rcases bind_eq_ok h with ⟨⟨_, e1⟩, hrest, h⟩
               rcases bind_eq_ok h with ⟨_, _, h⟩
               rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-              rcases module_views_restore_partial_fields_ni hrest with ⟨hni2, hcni2, hn2⟩
+              rcases module_views_restore_partial_eq hrest with ⟨_, _, hn2, hnk2, hni2, hcni2, _⟩
               exact ⟨hni2.trans hni1, hcni2.trans hcni1,
-                congrArg sessionArenaLen (hn2.trans hn1)⟩
+                congrArg sessionArenaLen (hn2.trans hn1), hn2.trans hn1, hnk2.trans hnk1⟩
 
 /-- `parse.views.Input.enter_root_view` leaves `env.name_intern`,
-`env.compact_name_intern`, and `sessionArenaLen env.names` unchanged. -/
+`env.compact_name_intern`, `sessionArenaLen env.names`, `env.names`, and `env.name_keys` unchanged. -/
 theorem parse_views_enter_root_view_name_intern_eq
     {self self' : Kernel.parse.Input} {module : Std.U32} {modName : Str}
     {imports : Slice Std.U32} {partial_axioms : Slice (Std.U32 × Std.U32)}
@@ -1478,32 +1339,34 @@ theorem parse_views_enter_root_view_name_intern_eq
       .ok (r, self')) :
     self'.env.name_intern = self.env.name_intern ∧
     self'.env.compact_name_intern = self.env.compact_name_intern ∧
-    sessionArenaLen self'.env.names = sessionArenaLen self.env.names := by
+    sessionArenaLen self'.env.names = sessionArenaLen self.env.names ∧
+    self'.env.names = self.env.names ∧
+    self'.env.name_keys = self.env.name_keys := by
   unfold Kernel.parse.views.Input.enter_root_view at h
   rcases bind_eq_ok h with ⟨r0, _, h⟩
   cases r0 with
   | Err _ =>
     rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-    exact ⟨rfl, rfl, rfl⟩
+    exact ⟨rfl, rfl, rfl, rfl, rfl⟩
   | Ok _ =>
     rcases if_eq_ok_ni h with ⟨_, h⟩ | ⟨_, h⟩
     · rcases bind_eq_ok h with ⟨_, _, h⟩
       rcases if_eq_ok_ni h with ⟨_, h⟩ | ⟨_, h⟩
       · rcases bind_eq_ok h with ⟨_, _, h⟩
         rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-        exact ⟨rfl, rfl, rfl⟩
+        exact ⟨rfl, rfl, rfl, rfl, rfl⟩
       · rcases bind_eq_ok h with ⟨⟨r1, self1⟩, hemv, h⟩
-        rcases parse_views_enter_module_view_name_intern_eq hemv with ⟨hni, hcni, hlen⟩
+        rcases parse_views_enter_module_view_name_intern_eq hemv with ⟨hni, hcni, hlen, hn, hnk⟩
         cases r1 with
         | Ok _ =>
           rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-          exact ⟨hni, hcni, hlen⟩
+          exact ⟨hni, hcni, hlen, hn, hnk⟩
         | Err _ =>
           rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-          exact ⟨hni, hcni, hlen⟩
+          exact ⟨hni, hcni, hlen, hn, hnk⟩
     · rcases bind_eq_ok h with ⟨_, _, h⟩
       rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-      exact ⟨rfl, rfl, rfl⟩
+      exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ## Section 4: Flush-Free Transaction Suppliers -/
 
