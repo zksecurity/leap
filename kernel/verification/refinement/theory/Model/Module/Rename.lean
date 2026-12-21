@@ -298,7 +298,7 @@ private theorem expectedType_quotSound_eq (u : Name) :
             (.pi (.app (.app (.bound 2) (.bound 1)) (.bound 0))
               (.app
                 (.app
-                  (.app (.const `Eq ([.param u]))
+                  (.app (.const `Eq ([.max (.succ .zero) (.param u)]))
                     (.app (.app (.const `Quot ([.param u])) (.bound 4)) (.bound 3)))
                   (.app (.app (.app (.const `Quot.mk ([.param u])) (.bound 4)) (.bound 3)) (.bound 2)))
                 (.app (.app (.app (.const `Quot.mk ([.param u])) (.bound 4)) (.bound 3)) (.bound 1))))))) :=
