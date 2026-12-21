@@ -1983,9 +1983,10 @@ structure DoControlResult where
 def runDoControlInfo (s : FrameSpec) : IO (Out DoControlResult) := runFrame s do
   markTermStateRoot
   let kind := s.ref.getKind
+  let cache ← Do.ControlInfoCache.new
   for handler in Do.controlInfoElemAttribute.getEntries (← getEnv) kind do
     let result ← catchInternalId unsupportedSyntaxExceptionId
-      (some <$> handler.value ⟨s.ref⟩) (fun _ => pure none)
+      (some <$> handler.value ⟨s.ref⟩ cache) (fun _ => pure none)
     if let some info := result then
       return ⟨info.numRegularExits, info.reassigns.toList.toArray, info.breaks, info.continues,
         info.returnsEarly, info.noFallthrough⟩
@@ -1998,19 +1999,20 @@ opaque runNativeDoAction (id : Nat) (reader : @& Do.Context) (arg : Option Expr)
 
 def nativeDoReader (m : Expr) (u v : Level) (muts : Array Do.MutVar) (blockType retType : Expr)
     (retId : Nat) (breakId continueId : Option Nat) (liveness : Do.CodeLiveness)
-    (ops : Option Do.DoOpsRef) : Do.Context :=
+    (ops : Option Do.DoOpsRef) : BaseIO Do.Context := do
   let cont : Do.ContInfo := {
     returnCont := ⟨retType, fun value reader => runNativeDoAction retId reader (some value)⟩
     breakCont := breakId.map fun id reader => runNativeDoAction id reader none
     continueCont := continueId.map fun id reader => runNativeDoAction id reader none
   }
-  { monadInfo := { m, u, v }
+  return { monadInfo := { m, u, v }
     mutVars := muts
     mutVarDefs := muts.foldl (fun defs mutVar => defs.insert mutVar.getId mutVar) {}
     doBlockResultType := blockType
     contInfo := cont.toContInfoRef
     deadCode := liveness
-    ops := ops.getD Do.DoOps.default.toDoOpsRef }
+    ops := ops.getD Do.DoOps.default.toDoOpsRef
+    controlInfoCache := ← Do.ControlInfoCache.new }
 
 def runDoAction (s : FrameSpec) (reader : Do.Context) (action : Do.DoElabM Expr) : IO (Out Expr) :=
   runFrame s do
@@ -2036,7 +2038,7 @@ def doIsPure (ops : Do.DoOpsRef) (value : Expr) : Option Expr :=
 abbrev DoBuiltinTable := KeyedDeclsAttribute.Table Do.DoElab
 
 def doElemBuiltinTable : IO DoBuiltinTable := do
-  return ← Do.doElemElabAttribute.tableRef.get
+  return (← Do.doElemElabAttribute.builtinsRef.get).reverse.foldl KeyedDeclsAttribute.Table.insert {}
 
 private def isDoBuiltin (builtins : DoBuiltinTable) (kind decl : Name) : Bool :=
   (builtins.findD kind []).any (·.declName == decl)
@@ -2517,6 +2519,7 @@ def keyToString : DiscrTree.Key → String
   | .fvar .. => "fvar"
   | .lit (.natVal v) => s!"lit:{v}"
   | .lit (.strVal v) => s!"lit:{v.quote}"
+  | .lit (.byteArrayVal v) => s!"lit:{reprStr v}"
   | .star => "*"
   | .other => "other"
   | .arrow => "arrow"
@@ -2903,6 +2906,7 @@ partial def exprJson : Expr → Json
   | .letE _ t v b _ => Json.mkObj [("letE", Json.arr #[exprJson t, exprJson v, exprJson b])]
   | .lit (.natVal k) => Json.mkObj [("natVal", toString k)]
   | .lit (.strVal s) => Json.mkObj [("strVal", s)]
+  | .lit (.byteArrayVal b) => Json.mkObj [("byteArrayVal", Json.arr (b.data.map fun x => (x.toNat : Json)))]
   | .mdata d e =>
     let data := d.entries.toArray.map fun (k, v) =>
       let v := match v with
@@ -2923,6 +2927,7 @@ def headJson : HeadIndex → Json
   | .proj s i => Json.mkObj [("proj", Json.arr #[nameToJson s, i])]
   | .lit (.natVal k) => Json.mkObj [("lit", toString k)]
   | .lit (.strVal s) => Json.mkObj [("lit", s)]
+  | .lit (.byteArrayVal b) => Json.mkObj [("lit", Json.arr (b.data.map fun x => (x.toNat : Json)))]
   | .fvar _ => "fvar"
   | .mvar _ => "mvar"
   | .sort => "sort"
@@ -4667,15 +4672,15 @@ partial def irVia (d : IR.Decl) : Option String :=
   | .extern .. => none
 where
   reduced (r : Name) : IR.FnBody → Option (Array IR.Arg)
-    | .vdecl _ _ (.fap c ys) b => if c == r then some ys else reduced r b
+    | .vdecl _ _ (.fap c ys _) b => if c == r then some ys else reduced r b
     | .jdecl _ _ v b => reduced r v <|> reduced r b
     | .case _ _ _ alts => alts.findSome? (reduced r ·.body)
     | b => if b.isTerminal then none else reduced r b.body
 
 /-- The IR function body `b` with the functions it calls and partially applies renamed by `r`. -/
 partial def renameIRBody (r : Name → Name) : IR.FnBody → IR.FnBody
-  | .vdecl x ty (.fap c ys) b => .vdecl x ty (.fap (r c) ys) (renameIRBody r b)
-  | .vdecl x ty (.pap c ys) b => .vdecl x ty (.pap (r c) ys) (renameIRBody r b)
+  | .vdecl x ty (.fap c ys m) b => .vdecl x ty (.fap (r c) ys m) (renameIRBody r b)
+  | .vdecl x ty (.pap c ys m) b => .vdecl x ty (.pap (r c) ys m) (renameIRBody r b)
   | .vdecl x ty e b => .vdecl x ty e (renameIRBody r b)
   | .jdecl j xs v b => .jdecl j xs (renameIRBody r v) (renameIRBody r b)
   | .set x i y b => .set x i y (renameIRBody r b)
@@ -5181,7 +5186,7 @@ private def useArg (acc : Uses) : Arg → Uses
   | .erased => acc
 
 private def usesExpr (acc : Uses) : IR.Expr → Uses
-  | .ctor _ ys | .fap _ ys | .pap _ ys => ys.foldl useArg acc
+  | .ctor _ ys | .fap _ ys _ | .pap _ ys _ => ys.foldl useArg acc
   | .reuse x _ _ ys | .ap x ys => ys.foldl useArg (useVar acc x)
   | .reset _ x | .proj _ x | .uproj _ x | .sproj _ _ x | .box _ x | .unbox x | .isShared x => useVar acc x
   | .lit _ => acc
@@ -5473,8 +5478,8 @@ private def normExpr : IR.Expr → NormM IR.Expr
   | .proj i x => return .proj i (← normVar x)
   | .uproj i x => return .uproj i (← normVar x)
   | .sproj n o x => return .sproj n o (← normVar x)
-  | .fap c ys => return .fap c (← normArgs ys)
-  | .pap c ys => return .pap c (← normArgs ys)
+  | .fap c ys m => return .fap c (← normArgs ys) m
+  | .pap c ys m => return .pap c (← normArgs ys) m
   | .ap x ys => return .ap (← normVar x) (← normArgs ys)
   | .box t x => return .box t (← normVar x)
   | .unbox x => return .unbox (← normVar x)
@@ -5582,7 +5587,7 @@ private abbrev ClosureOrders := Std.HashMap Name (Array Nat)
 private partial def directCalls (b : FnBody) (calls : Array (Name × Nat)) :
     Array (Name × Nat) :=
   match b with
-  | .vdecl _ _ (.fap f args) b | .vdecl _ _ (.pap f args) b =>
+  | .vdecl _ _ (.fap f args _) b | .vdecl _ _ (.pap f args _) b =>
     directCalls b (calls.push (f, args.size))
   | .jdecl _ _ v b => directCalls b (directCalls v calls)
   | .case _ _ _ alts => alts.foldl (fun calls alt => directCalls alt.body calls) calls
@@ -5598,8 +5603,8 @@ private partial def reorderClosureCalls (orders : ClosureOrders) (b : FnBody) : 
     | some order => permutePrefix order args
     | none => args
   match b with
-  | .vdecl x ty (.fap f args) b => .vdecl x ty (.fap f (reorder f args)) (reorderClosureCalls orders b)
-  | .vdecl x ty (.pap f args) b => .vdecl x ty (.pap f (reorder f args)) (reorderClosureCalls orders b)
+  | .vdecl x ty (.fap f args m) b => .vdecl x ty (.fap f (reorder f args) m) (reorderClosureCalls orders b)
+  | .vdecl x ty (.pap f args m) b => .vdecl x ty (.pap f (reorder f args) m) (reorderClosureCalls orders b)
   | .jdecl j xs v b => .jdecl j xs (reorderClosureCalls orders v) (reorderClosureCalls orders b)
   | .case t x ty alts => .case t x ty (alts.map (·.modifyBody (reorderClosureCalls orders)))
   | b => if b.isTerminal then b else b.setBody (reorderClosureCalls orders b.body)
@@ -5695,9 +5700,6 @@ unsafe def stockCompilerUses (d : ModuleData) : Array Name × Array Name := Id.r
   for ext in [Compiler.LCNF.baseExt.name, Compiler.LCNF.monoExt.name] do
     for decl in stockEntries (Compiler.LCNF.Decl .pure) d ext do
       if let .code c := decl.value then uses := lcnfUses c uses
-  for e in stockEntries Compiler.LCNF.Specialize.CacheEntry d specCacheExtName do
-    uses := uses.insert e.declName
-    keys := e.key.getUsedConstants.foldl (·.insert ·) keys
   return (uses.toArray, keys.toArray)
 
 /-- The names of the IR declarations of a stock module's IR data `d` (`declMapExt`'s entries). -/
