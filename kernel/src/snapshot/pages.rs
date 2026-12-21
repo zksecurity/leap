@@ -31,7 +31,7 @@ impl Footprint for Arc<BigUint> {
 
 impl Footprint for Arc<Vec<u8>> {
     fn indirect_bytes(&self) -> usize {
-        ARC_HEADER + size_of::<Vec<u8>>() + self.capacity()
+        ARC_HEADER + size_of::<Vec<u8>>() + self.len()
     }
 }
 
