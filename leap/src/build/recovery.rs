@@ -770,6 +770,7 @@ struct MachineLanePool {
     cores: usize,
     max_slots: usize,
     total_mem: u64,
+    peak_used: u64,
     build_idx: Option<usize>,
     build_lock: Option<fs::File>,
     cached_builds: Option<(std::time::Instant, usize)>,
@@ -784,12 +785,10 @@ impl Drop for MachineLanePool {
     }
 }
 
-/// Combined used-memory thresholds when multiple builds share a machine: keep concurrent peak anon comfortably
-/// below stock's (~18.4 GiB) even after already-running heavy lanes finish ramping, on both 32 GiB and 64+ GiB
-/// hosts.
-const CONCURRENT_HIGH_USED: u64 = 9 << 30;
-const CONCURRENT_MID_USED: u64 = 12 << 30;
-const CONCURRENT_USED_CEILING: u64 = 14 << 30;
+/// Stock-derived combined used-RAM ceiling for concurrent builds (16.5 GiB absolute, or 56% of host RAM on smaller
+/// VMs): keeps concurrent peak anon at or below stock's (~18.4 GiB) even after already-forked heavy lanes finish
+/// ramping, on both 32 GiB and 64+ GiB hosts.
+const CONCURRENT_USED_CEILING: u64 = (16 << 30) + (512 << 20);
 
 impl MachineLanePool {
     fn open(dir: PathBuf, solo_capacity: usize, cores: usize, total_mem: u64) -> Self {
@@ -810,7 +809,7 @@ impl MachineLanePool {
             }
         }
         let next_slot = (std::process::id() as usize) % max_slots;
-        Self { dir, solo_capacity, cores, max_slots, total_mem, build_idx, build_lock, cached_builds: None, next_slot }
+        Self { dir, solo_capacity, cores, max_slots, total_mem, peak_used: 0, build_idx, build_lock, cached_builds: None, next_slot }
     }
 
     /// Number of active `leap build` supervisors currently holding a registration lock in `dir` (at least 1).
@@ -838,28 +837,63 @@ impl MachineLanePool {
         count
     }
 
-    /// Machine-wide concurrent source-lane budget across `active_builds` live builds, scaled dynamically by both
-    /// relative headroom (`avail / total_mem`) and absolute used RAM (`total_mem - avail`): up to 75% of cores
-    /// (`6 + 6 = 12` on 16c, leaving cores for zygotes and kernel workers) while `avail >= 60%` RAM and
-    /// `used <= 9 GiB`, stepping down to `solo_capacity` (`4 + 4 = 8`) at `avail >= 50%` and `used <= 12 GiB`,
-    /// and `solo_capacity / 2` (`2 + 2 = 4`) above that so concurrent heavy waves stay below stock's peak on both
-    /// 32 GiB and 64+ GiB machines.
-    fn effective_slots(solo_capacity: usize, cores: usize, total_mem: u64, active_builds: usize, avail: u64) -> usize {
+    /// Stock-derived concurrent used-RAM ceiling: bounded by both 56% of host RAM and `CONCURRENT_USED_CEILING`
+    /// (16.5 GiB) so concurrent builds never exceed stock's peak even on 64+ GiB machines.
+    fn used_ceiling(total_mem: u64) -> u64 {
+        (total_mem.saturating_mul(56) / 100).min(CONCURRENT_USED_CEILING)
+    }
+
+    /// Record the latest observed concurrent memory usage (`total_mem - avail`), resetting once solo.
+    fn note_usage(&mut self, active_builds: usize, avail: u64) {
+        if active_builds <= 1 {
+            self.peak_used = 0;
+        } else {
+            let used = self.total_mem.saturating_sub(avail);
+            self.peak_used = self.peak_used.max(used);
+        }
+    }
+
+    /// Machine-wide concurrent source-lane budget across `active_builds` live builds, scaled smoothly by remaining
+    /// headroom below the stock-derived ceiling (`used_ceiling(total_mem)`):
+    /// - Full core budget (`cores.min(solo_capacity * active_builds)`, e.g. `8+8 = 16` on 16c) while `used` is below
+    ///   `taper_start` (60% of `ceiling`, pulled down proportionally toward 45% if `peak_used` already approached
+    ///   88% of `ceiling`).
+    /// - Linearly tapered from `max_slots` down to `min_slots` (`solo_capacity / 2`, at least `active_builds`) as
+    ///   `used` rises from `taper_start` to `ceiling`.
+    fn effective_slots(
+        solo_capacity: usize,
+        cores: usize,
+        total_mem: u64,
+        active_builds: usize,
+        avail: u64,
+        peak_used: u64,
+    ) -> usize {
         let solo_capacity = solo_capacity.max(1);
         let cores = cores.max(1);
         if active_builds <= 1 {
             return solo_capacity;
         }
+        let max_slots = cores.min(solo_capacity.saturating_mul(active_builds)).max(active_builds);
+        let min_slots = (solo_capacity / 2).max(active_builds).min(max_slots);
+        let ceiling = Self::used_ceiling(total_mem);
+        if ceiling == 0 {
+            return min_slots;
+        }
         let used = total_mem.saturating_sub(avail);
-        let high = total_mem.saturating_mul(60) / 100;
-        let mid = total_mem.saturating_mul(50) / 100;
-        if avail >= high && used <= CONCURRENT_HIGH_USED {
-            let high_cap = ((cores * 3) / 4).max(solo_capacity.min(cores));
-            high_cap.min(solo_capacity.saturating_mul(active_builds)).max(active_builds)
-        } else if avail >= mid && used <= CONCURRENT_MID_USED {
-            solo_capacity.max(active_builds)
+        let base_taper = ceiling.saturating_mul(60) / 100;
+        let min_taper = ceiling.saturating_mul(45) / 100;
+        let damp_threshold = ceiling.saturating_mul(88) / 100;
+        let overshoot = peak_used.saturating_sub(damp_threshold);
+        let taper_start = base_taper.saturating_sub(overshoot).max(min_taper);
+        if used <= taper_start {
+            max_slots
+        } else if used >= ceiling {
+            min_slots
         } else {
-            (solo_capacity / 2).max(active_builds)
+            let span = ceiling - taper_start;
+            let rem = ceiling - used;
+            let extra = (max_slots - min_slots) as u64;
+            min_slots + ((extra * rem + span / 2) / span) as usize
         }
     }
 
@@ -873,15 +907,14 @@ impl MachineLanePool {
     }
 
     /// Admission headroom margin: unchanged (`ADMISSION_MARGIN`) for a solo build; when concurrent builds share the
-    /// host, enforces both at least 50% free RAM and a 14 GiB combined used-RAM ceiling so already-forked heavy
-    /// lanes stay below stock's peak on 32 GiB and 64+ GiB machines alike without OOMs.
+    /// host, holds new forks once combined used RAM reaches `used_ceiling(total_mem)` so already-forked heavy lanes
+    /// finish ramping below stock's peak without OOMs on 32 GiB and 64+ GiB machines alike.
     fn admission_margin(total_mem: u64, active_builds: usize) -> u64 {
         if active_builds <= 1 {
             ADMISSION_MARGIN
         } else {
             total_mem
-                .saturating_sub(CONCURRENT_USED_CEILING)
-                .max(total_mem / 2)
+                .saturating_sub(Self::used_ceiling(total_mem))
                 .max(ADMISSION_MARGIN)
         }
     }
@@ -1213,12 +1246,14 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
             } else {
                 u64::MAX
             };
+            lane_pool.note_usage(active_builds, pool_avail);
             let effective_slots = MachineLanePool::effective_slots(
                 lane_pool.solo_capacity,
                 lane_pool.cores,
                 lane_pool.total_mem,
                 active_builds,
                 pool_avail,
+                lane_pool.peak_used,
             );
             let fair_source_cap = MachineLanePool::fair_share(effective_slots, active_builds).min(admission.max_source_lanes);
             while let Some(&i) = idle.first() {
@@ -2539,45 +2574,50 @@ mod tests {
         // Solo build keeps full capacity and unchanged ADMISSION_MARGIN.
         let mut p1 = MachineLanePool::open(dir.clone(), 8, 16, total);
         assert_eq!(p1.active_builds(t0), 1);
-        assert_eq!(MachineLanePool::effective_slots(8, 16, total, 1, 10 * gib), 8);
+        assert_eq!(MachineLanePool::effective_slots(8, 16, total, 1, 10 * gib, 0), 8);
         assert_eq!(MachineLanePool::fair_share(8, 1), 8);
         assert_eq!(MachineLanePool::admission_margin(total, 1), ADMISSION_MARGIN);
 
-        // Two concurrent builds on 16c / 32 GiB:
-        // - High headroom (>= 60% and <= 9 GiB used): 6+6 = 12 lanes (leaving cores for zygotes & kernel workers).
-        // - Medium headroom (>= 50% and <= 12 GiB used): 4+4 = 8 lanes.
-        // - Tight headroom (> 12 GiB used or < 50% avail): 2+2 = 4 lanes + 14 GiB used ceiling.
+        // Two concurrent builds on 16c / 32 GiB (ceiling = 16.5 GiB, base taper_start = 9.9 GiB):
+        // - Below taper_start (<= 9.9 GiB used): full 16 lanes (8+8).
+        // - Smooth linear taper across 9.9..16.5 GiB used (16 -> 4).
+        // - At or above ceiling (16.5 GiB used): 4 lanes (2+2) + admission hold.
         let mut p2 = MachineLanePool::open(dir.clone(), 8, 16, total);
         let t1 = t0 + POOL_BUILD_POLL;
         assert_eq!(p1.active_builds(t1), 2);
         assert_eq!(p2.active_builds(t1), 2);
-        let eff_high = MachineLanePool::effective_slots(8, 16, total, 2, 24 * gib);
-        assert_eq!(eff_high, 12);
-        assert_eq!(MachineLanePool::fair_share(eff_high, 2), 6);
+        let eff_high = MachineLanePool::effective_slots(8, 16, total, 2, 24 * gib, 0); // 8 GiB used
+        assert_eq!(eff_high, 16);
+        assert_eq!(MachineLanePool::fair_share(eff_high, 2), 8);
         // On an 8-core machine, high headroom stays bounded at 8 total (4+4).
-        assert_eq!(MachineLanePool::effective_slots(8, 8, total, 2, 24 * gib), 8);
-        let eff_mid = MachineLanePool::effective_slots(8, 16, total, 2, 21 * gib);
-        assert_eq!(eff_mid, 8);
-        assert_eq!(MachineLanePool::fair_share(eff_mid, 2), 4);
-        let eff_tight = MachineLanePool::effective_slots(8, 16, total, 2, 18 * gib);
+        assert_eq!(MachineLanePool::effective_slots(8, 8, total, 2, 24 * gib, 0), 8);
+        // Midpoint (~13.2 GiB used, half of 9.9..16.5 GiB) smoothly tapers to 10 (5+5).
+        let eff_mid = MachineLanePool::effective_slots(8, 16, total, 2, 19 * gib, 0); // 13 GiB used
+        assert!((9..=11).contains(&eff_mid), "expected smooth mid taper around 10, got {eff_mid}");
+        // Tight headroom (17 GiB used >= 16.5 GiB ceiling) drops to 4 (2+2).
+        let eff_tight = MachineLanePool::effective_slots(8, 16, total, 2, 15 * gib, 0);
         assert_eq!(eff_tight, 4);
         assert_eq!(MachineLanePool::fair_share(eff_tight, 2), 2);
         assert_eq!(MachineLanePool::admission_margin(total, 2), total - CONCURRENT_USED_CEILING);
+        // Peak-aware damping: after observing peak_used = 16 GiB, taper_start pulls down so 12 GiB used gets fewer slots.
+        let eff_undamped = MachineLanePool::effective_slots(8, 16, total, 2, 20 * gib, 0);
+        let eff_damped = MachineLanePool::effective_slots(8, 16, total, 2, 20 * gib, 16 * gib);
+        assert!(eff_damped < eff_undamped, "peak damping must tighten slots ({eff_damped} < {eff_undamped})");
 
-        // On a 64 GiB machine, absolute used-RAM thresholds (9 / 12 / 14 GiB) still throttle below stock's peak.
+        // On a 64 GiB machine, absolute ceiling (16.5 GiB) still throttles below stock's peak.
         let total64 = 64 * gib;
-        assert_eq!(MachineLanePool::effective_slots(8, 16, total64, 2, 56 * gib), 12); // 8 GiB used -> 6+6
-        assert_eq!(MachineLanePool::effective_slots(8, 16, total64, 2, 53 * gib), 8);  // 11 GiB used -> 4+4
-        assert_eq!(MachineLanePool::effective_slots(8, 16, total64, 2, 50 * gib), 4);  // 14 GiB used -> 2+2
+        assert_eq!(MachineLanePool::effective_slots(8, 16, total64, 2, 56 * gib, 0), 16); // 8 GiB used -> 8+8
+        assert!(MachineLanePool::effective_slots(8, 16, total64, 2, 51 * gib, 0) < 16);  // 13 GiB used -> tapered
+        assert_eq!(MachineLanePool::effective_slots(8, 16, total64, 2, 47 * gib, 0), 4);  // 17 GiB used -> 2+2
         assert_eq!(MachineLanePool::admission_margin(total64, 2), total64 - CONCURRENT_USED_CEILING);
 
-        // Under medium headroom (eff_mid = 8), two builds take 4 slots each; a 9th fails until one drops.
-        let mut s1: Vec<PoolSlot> = (0..4).map(|_| p1.try_acquire_slot(eff_mid).expect("p1 slot")).collect();
-        let s2: Vec<PoolSlot> = (0..4).map(|_| p2.try_acquire_slot(eff_mid).expect("p2 slot")).collect();
-        assert!(p1.try_acquire_slot(eff_mid).is_none());
-        assert!(p2.try_acquire_slot(eff_mid).is_none());
+        // Under an 8-slot budget, two builds take 4 slots each; a 9th fails until one drops.
+        let mut s1: Vec<PoolSlot> = (0..4).map(|_| p1.try_acquire_slot(8).expect("p1 slot")).collect();
+        let mut s2: Vec<PoolSlot> = (0..4).map(|_| p2.try_acquire_slot(8).expect("p2 slot")).collect();
+        assert!(p1.try_acquire_slot(8).is_none());
+        assert!(p2.try_acquire_slot(8).is_none());
         drop(s1.pop());
-        let reclaimed = p2.try_acquire_slot(eff_mid);
+        let reclaimed = p2.try_acquire_slot(8);
         assert!(reclaimed.is_some());
         drop(reclaimed);
         drop(s1);
@@ -2588,15 +2628,19 @@ mod tests {
         let t2 = t1 + POOL_BUILD_POLL;
         assert_eq!(p1.active_builds(t2), 3);
         assert_eq!(p3.active_builds(t2), 3);
-        let eff_3_tight = MachineLanePool::effective_slots(8, 16, total, 3, 12 * gib);
+        let eff_3_tight = MachineLanePool::effective_slots(8, 16, total, 3, 12 * gib, 0);
         assert_eq!(eff_3_tight, 4);
         assert_eq!(MachineLanePool::fair_share(eff_3_tight, 3), 2);
 
-        // Once sibling builds exit, the remaining build returns to solo mode.
+        // Once sibling builds exit, the remaining build returns to solo mode and resets peak_used.
+        p1.note_usage(2, 16 * gib);
+        assert_eq!(p1.peak_used, 16 * gib);
         drop(p2);
         drop(p3);
         let t3 = t2 + POOL_BUILD_POLL;
         assert_eq!(p1.active_builds(t3), 1);
+        p1.note_usage(1, 16 * gib);
+        assert_eq!(p1.peak_used, 0);
         let all8: Vec<PoolSlot> = (0..8).map(|_| p1.try_acquire_slot(8).expect("solo slot")).collect();
         assert_eq!(all8.len(), 8);
         assert!(p1.try_acquire_slot(8).is_none());
