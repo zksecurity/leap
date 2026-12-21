@@ -86,6 +86,11 @@ def univCopy (ps : List Lean.Name) (ls : List RawUniv) : RawUniv → Option (Raw
 
 /-! ### Tree operations -/
 
+/-- The three distinct sets of support heads observed by literal guards. -/
+inductive LiteralKind where
+  | nat | str | bytes
+  deriving DecidableEq
+
 namespace DExpr
 
 variable {Hd : Type}
@@ -97,15 +102,16 @@ def peelPis : Nat → DExpr Hd → Option (DExpr Hd)
   | _ + 1, _ => none
 
 /-- Some constant or projection owner of the tree satisfies `T`, or a literal one of whose supporting
-heads (`lit true` for a natural-number literal, `lit false` for a string literal) satisfies it. -/
-def Mentions (T : Hd → Prop) (lit : Bool → Hd → Prop) : DExpr Hd → Prop
+heads satisfies it. -/
+def Mentions (T : Hd → Prop) (lit : LiteralKind → Hd → Prop) : DExpr Hd → Prop
   | .const hd _ => T hd
   | .app f a => Mentions T lit f ∨ Mentions T lit a
   | .lam t b | .pi t b => Mentions T lit t ∨ Mentions T lit b
   | .letE t v b => Mentions T lit t ∨ Mentions T lit v ∨ Mentions T lit b
   | .proj o _ s => T o ∨ Mentions T lit s
-  | .natLit _ => ∃ hd, lit true hd ∧ T hd
-  | .strLit _ => ∃ hd, lit false hd ∧ T hd
+  | .natLit _ => ∃ hd, lit .nat hd ∧ T hd
+  | .strLit _ => ∃ hd, lit .str hd ∧ T hd
+  | .byteArrayLit _ => ∃ hd, lit .bytes hd ∧ T hd
   | _ => False
 
 /-- Abstract a container parameter argument over the `np` outer block parameters, below
@@ -141,6 +147,7 @@ def abstractParam (np ctorBinders innerBinders : Nat) : DExpr Hd → Option (DEx
     some (.proj o i s')
   | .natLit n => some (.natLit n)
   | .strLit s => some (.strLit s)
+  | .byteArrayLit s => some (.byteArrayLit s)
 
 /-- The nested level copy of every sort and constant level argument of a tree. -/
 def copyLevels (ps : List Lean.Name) (ls : List RawUniv) : DExpr Hd → Option (DExpr Hd)
@@ -167,6 +174,7 @@ def copyLevels (ps : List Lean.Name) (ls : List RawUniv) : DExpr Hd → Option (
   | .proj o i s => (copyLevels ps ls s).map (.proj o i ·)
   | .natLit n => some (.natLit n)
   | .strLit s => some (.strLit s)
+  | .byteArrayLit s => some (.byteArrayLit s)
 
 /-- Substitute the parameter trees `ds` for the container parameters bound just outside `depth`
 constructor-local binders. -/
@@ -184,6 +192,7 @@ def instTerms (ds : List (DExpr Hd)) (depth : Nat) : DExpr Hd → DExpr Hd
   | .proj o i s => .proj o i (instTerms ds depth s)
   | .natLit n => .natLit n
   | .strLit s => .strLit s
+  | .byteArrayLit s => .byteArrayLit s
 
 end DExpr
 
@@ -227,7 +236,7 @@ structure DiscoveryAt (Hd Pl : Type) where
 section Replace
 
 variable {Hd Pl : Type} (containers : Hd → Option (ContainerAt Hd Pl)) (primary : List Hd)
-  (privAt : Nat → Hd) (litSupport : Bool → Hd → Prop) (np : Nat) (lsB : List RawUniv)
+  (privAt : Nat → Hd) (litSupport : LiteralKind → Hd → Prop) (np : Nat) (lsB : List RawUniv)
 
 /-- An application whose head is a container at full level arity, with at least its parameters, some
 of which mention a primary family or an allocated private family, a literal mentioning one when the
@@ -288,7 +297,7 @@ inductive ReplaceBodyAt : Nat → DExpr Hd → RunState Hd Pl → DExpr Hd → R
   | proj {cb n i x x' σ τ} : ReplaceBodyAt cb x σ x' τ → ReplaceBodyAt cb (.proj n i x) σ (.proj n i x') τ
   | leaf {cb e σ} :
       (match e with
-       | .bound _ | .sort _ | .natLit _ | .strLit _ | .const _ _ => True
+       | .bound _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ | .const _ _ => True
        | _ => False) →
       ReplaceBodyAt cb e σ e σ
 
@@ -368,14 +377,21 @@ inductive SessionHead where
 /-- Names whose rows support a natural-number literal. -/
 def natLiteralNames : List Lean.Name := [`Nat, `Nat.zero, `Nat.succ]
 
-/-- Names whose rows support a string literal. -/
-def stringLiteralNames : List Lean.Name :=
-  [`String, `String.ofList, `Char, `Char.ofNat, `List, `List.nil, `List.cons, `Nat, `Nat.zero, `Nat.succ]
+/-- Names used by a byte literal and its array projection. -/
+def byteArrayLiteralNames : List Lean.Name :=
+  [`ByteArray, `ByteArray.mk, `Array, `Array.mk, `UInt8, `UInt8.ofNat,
+   `List, `List.nil, `List.cons, `Nat, `Nat.zero, `Nat.succ]
 
-/-- The session's guard observation of a literal: the structural names of its supporting spellings. -/
-def sessionLitSupport : Bool → SessionHead → Prop
-  | true, hd => ∃ k ∈ natLiteralNames, hd = .name k
-  | false, hd => ∃ k ∈ stringLiteralNames, hd = .name k
+/-- String projections also use the byte-array package. -/
+def stringLiteralNames : List Lean.Name :=
+  [`String, `String.ofList, `Char, `Char.ofNat, `List, `List.nil, `List.cons, `Nat, `Nat.zero, `Nat.succ,
+   `ByteArray, `ByteArray.mk, `Array, `Array.mk, `UInt8, `UInt8.ofNat]
+
+/-- The structural names of the supporting spellings for each literal. -/
+def sessionLitSupport : LiteralKind → SessionHead → Prop
+  | .nat, hd => ∃ k ∈ natLiteralNames, hd = .name k
+  | .str, hd => ∃ k ∈ stringLiteralNames, hd = .name k
+  | .bytes, hd => ∃ k ∈ byteArrayLiteralNames, hd = .name k
 
 /-! ### The source presentation -/
 
@@ -411,6 +427,7 @@ structure HeadTests (Hd : Type) where
   binary : Hd → Bool
   natSupportActive : Bool
   strSupportActive : Bool
+  byteArraySupportActive : Bool
 
 namespace HeadTests
 
@@ -423,6 +440,7 @@ def mentions : DExpr Hd → Bool
   | .proj o _ s => (T.memberOf o).isSome || mentions s
   | .natLit _ => T.natSupportActive
   | .strLit _ => T.strSupportActive
+  | .byteArrayLit _ => T.byteArraySupportActive
   | .app f a => mentions f || mentions a
   | .lam t b | .pi t b => mentions t || mentions b
   | .letE t v b => mentions t || mentions v || mentions b

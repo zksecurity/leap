@@ -22,10 +22,11 @@ namespace Model
 /-- The three names required to support a natural-number literal (`NAT_LITERAL_NAMES`, `term.rs:70`). -/
 def natLitNames : List Name := [`Nat, `Nat.zero, `Nat.succ]
 
-/-- The ten names required to support a string literal (`STRING_LITERAL_NAMES`, `term.rs:72`). -/
-def strLitNames : List Name :=
-  [`String, `String.ofList, `Char, `Char.ofNat, `List, `List.nil, `List.cons,
-   `Nat, `Nat.zero, `Nat.succ]
+/-- Names consulted for a string, including the byte array used for its UTF-8 data. -/
+def strLitNames : List Name := Leap.SessionTheory.stringLiteralNames
+
+/-- Names consulted for a byte-array literal. -/
+def byteArrayLitNames : List Name := Leap.SessionTheory.byteArrayLiteralNames
 
 /-- Whether `t : Term` contains a `.natLit` leaf. -/
 def TermHasNatTree : Term → Prop
@@ -41,6 +42,14 @@ def TermHasStrTree : Term → Prop
   | .app f a | .lam f a | .pi f a => TermHasStrTree f ∨ TermHasStrTree a
   | .letE t v b => TermHasStrTree t ∨ TermHasStrTree v ∨ TermHasStrTree b
   | .proj _ _ s => TermHasStrTree s
+  | _ => False
+
+/-- Whether `t : Term` contains a `.byteArrayLit` leaf. -/
+def TermHasByteArrayTree : Term → Prop
+  | .byteArrayLit _ => True
+  | .app f a | .lam f a | .pi f a => TermHasByteArrayTree f ∨ TermHasByteArrayTree a
+  | .letE t v b => TermHasByteArrayTree t ∨ TermHasByteArrayTree v ∨ TermHasByteArrayTree b
+  | .proj _ _ s => TermHasByteArrayTree s
   | _ => False
 
 /-- Whether a row's type, definition body, or recursor rule RHS contains a `.natLit` leaf. -/
@@ -59,6 +68,14 @@ def RowHasStrTree (r : Row) : Prop :=
   | .recursor _ _ _ _ rules _ _ => ∃ rl ∈ rules, TermHasStrTree rl.rhs
   | _ => False
 
+/-- Whether a row's type, definition body, or recursor rule RHS contains a `.byteArrayLit` leaf. -/
+def RowHasByteArrayTree (r : Row) : Prop :=
+  TermHasByteArrayTree r.type ∨
+  match r.kind with
+  | .definition v _ => TermHasByteArrayTree v
+  | .recursor _ _ _ _ rules _ _ => ∃ rl ∈ rules, TermHasByteArrayTree rl.rhs
+  | _ => False
+
 /-- Whether a submitted declaration's types or values contain a `.natLit` leaf. -/
 def DeclHasNatTree : Decl → Prop
   | .axiom s _ | .quotient s _ => TermHasNatTree s.type
@@ -75,9 +92,17 @@ def DeclHasStrTree : Decl → Prop
       ∃ t ∈ types, TermHasStrTree t.sig.type ∨ ∃ c ∈ t.ctors, TermHasStrTree c.sig.type
   | .mutualDefs defs _ => ∃ m ∈ defs, TermHasStrTree m.sig.type ∨ TermHasStrTree m.value
 
+/-- Whether a submitted declaration's types or values contain a `.byteArrayLit` leaf. -/
+def DeclHasByteArrayTree : Decl → Prop
+  | .axiom s _ | .quotient s _ => TermHasByteArrayTree s.type
+  | .definition s v _ _ | .theorem s v | .opaque s v _ => TermHasByteArrayTree s.type ∨ TermHasByteArrayTree v
+  | .inductive _ types =>
+      ∃ t ∈ types, TermHasByteArrayTree t.sig.type ∨ ∃ c ∈ t.ctors, TermHasByteArrayTree c.sig.type
+  | .mutualDefs defs _ => ∃ m ∈ defs, TermHasByteArrayTree m.sig.type ∨ TermHasByteArrayTree m.value
+
 theorem TermHasStrTree_rename (φ : Renaming) :
     ∀ t : Term, TermHasStrTree (t.rename φ) ↔ TermHasStrTree t
-  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ => Iff.rfl
+  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => Iff.rfl
   | .app f a | .lam f a | .pi f a => by
       simp [Term.rename, TermHasStrTree, TermHasStrTree_rename φ f, TermHasStrTree_rename φ a]
   | .letE t v b => by
@@ -134,9 +159,68 @@ theorem DeclHasStrTree_rename (φ : Renaming) (d : Decl) :
         exact ⟨m.rename φ, ⟨m, hm, rfl⟩,
           by simpa [MutualDef.rename, Signature.rename, TermHasStrTree_rename] using hst⟩
 
+theorem TermHasByteArrayTree_rename (φ : Renaming) :
+    ∀ t : Term, TermHasByteArrayTree (t.rename φ) ↔ TermHasByteArrayTree t
+  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => Iff.rfl
+  | .app f a | .lam f a | .pi f a => by
+      simp [Term.rename, TermHasByteArrayTree, TermHasByteArrayTree_rename φ f, TermHasByteArrayTree_rename φ a]
+  | .letE t v b => by
+      simp [Term.rename, TermHasByteArrayTree, TermHasByteArrayTree_rename φ t, TermHasByteArrayTree_rename φ v,
+        TermHasByteArrayTree_rename φ b]
+  | .proj _ _ s => by simp [Term.rename, TermHasByteArrayTree, TermHasByteArrayTree_rename φ s]
+
+theorem RowHasByteArrayTree_rename (φ : Renaming) (r : Row) :
+    RowHasByteArrayTree (r.rename φ) ↔ RowHasByteArrayTree r := by
+  unfold RowHasByteArrayTree
+  cases hk : r.kind with
+  | «axiom» | «opaque» | former _ _ _ _ _ _ _ _ _ | ctor _ _ _ | quotient _ _ _ =>
+      simp [Row.rename, Kind.rename, hk, TermHasByteArrayTree_rename]
+  | definition v hs =>
+      simp [Row.rename, Kind.rename, hk, TermHasByteArrayTree_rename]
+  | recursor np ni nm nmin rules k ind =>
+      simp only [Row.rename, Kind.rename, hk, TermHasByteArrayTree_rename, List.mem_map]
+      constructor
+      · rintro (ht | ⟨_, ⟨rl₀, hrl₀, rfl⟩, hbytes⟩)
+        · exact Or.inl ht
+        · exact Or.inr ⟨rl₀, hrl₀, (TermHasByteArrayTree_rename φ rl₀.rhs).mp hbytes⟩
+      · rintro (ht | ⟨rl₀, hrl₀, hbytes⟩)
+        · exact Or.inl ht
+        · exact Or.inr ⟨rl₀.rename φ, ⟨rl₀, hrl₀, rfl⟩, (TermHasByteArrayTree_rename φ rl₀.rhs).mpr hbytes⟩
+
+theorem DeclHasByteArrayTree_rename (φ : Renaming) (d : Decl) :
+    DeclHasByteArrayTree (d.rename φ) ↔ DeclHasByteArrayTree d := by
+  cases d with
+  | «axiom» s _ | quotient s _ =>
+      simp [Decl.rename, Signature.rename, DeclHasByteArrayTree, TermHasByteArrayTree_rename]
+  | definition s v _ _ | «theorem» s v | «opaque» s v _ =>
+      simp [Decl.rename, Signature.rename, DeclHasByteArrayTree, TermHasByteArrayTree_rename]
+  | «inductive» np types =>
+      simp only [Decl.rename, DeclHasByteArrayTree, List.mem_map]
+      constructor
+      · rintro ⟨_, ⟨t, ht, rfl⟩, hst⟩
+        refine ⟨t, ht, ?_⟩
+        simp only [IndDecl.rename, CtorDecl.rename, Signature.rename, List.mem_map] at hst
+        rcases hst with h1 | ⟨_, ⟨c, hc, rfl⟩, h2⟩
+        · exact Or.inl ((TermHasByteArrayTree_rename φ t.sig.type).mp h1)
+        · exact Or.inr ⟨c, hc, (TermHasByteArrayTree_rename φ c.sig.type).mp h2⟩
+      · rintro ⟨t, ht, hst⟩
+        refine ⟨t.rename φ, ⟨t, ht, rfl⟩, ?_⟩
+        simp only [IndDecl.rename, CtorDecl.rename, Signature.rename, List.mem_map]
+        rcases hst with h1 | ⟨c, hc, h2⟩
+        · exact Or.inl ((TermHasByteArrayTree_rename φ t.sig.type).mpr h1)
+        · exact Or.inr ⟨c.rename φ, ⟨c, hc, rfl⟩, (TermHasByteArrayTree_rename φ c.sig.type).mpr h2⟩
+  | mutualDefs defs sf =>
+      simp only [Decl.rename, DeclHasByteArrayTree, List.mem_map]
+      constructor
+      · rintro ⟨_, ⟨m, hm, rfl⟩, hst⟩
+        exact ⟨m, hm, by simpa [MutualDef.rename, Signature.rename, TermHasByteArrayTree_rename] using hst⟩
+      · rintro ⟨m, hm, hst⟩
+        exact ⟨m.rename φ, ⟨m, hm, rfl⟩,
+          by simpa [MutualDef.rename, Signature.rename, TermHasByteArrayTree_rename] using hst⟩
+
 theorem TermHasNatTree_rename (φ : Renaming) :
     ∀ t : Term, TermHasNatTree (t.rename φ) ↔ TermHasNatTree t
-  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ => Iff.rfl
+  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => Iff.rfl
   | .app f a | .lam f a | .pi f a => by
       simp [Term.rename, TermHasNatTree, TermHasNatTree_rename φ f, TermHasNatTree_rename φ a]
   | .letE t v b => by
@@ -169,8 +253,13 @@ theorem natLitNames_subset_fixedNames : ∀ nm ∈ natLitNames, nm ∈ fixedName
 
 theorem strLitNames_subset_fixedNames : ∀ nm ∈ strLitNames, nm ∈ fixedNames := by
   intro nm h
-  simp only [strLitNames, List.mem_cons, List.not_mem_nil, or_false] at h
-  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp [fixedNames]
+  simp only [strLitNames, Leap.SessionTheory.stringLiteralNames, List.mem_cons, List.not_mem_nil, or_false] at h
+  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp [fixedNames]
+
+theorem byteArrayLitNames_subset_fixedNames : ∀ nm ∈ byteArrayLitNames, nm ∈ fixedNames := by
+  intro nm h
+  simp only [byteArrayLitNames, Leap.SessionTheory.byteArrayLiteralNames, List.mem_cons, List.not_mem_nil, or_false] at h
+  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp [fixedNames]
 
 /-! ### Row layouts, check evidence, and host-parametric `Checks` -/
 
@@ -363,7 +452,7 @@ theorem Inv.recursor_not_partial {k : K} (h : Inv k) {r : Row} (hr : r ∈ allRo
   have hro := h.rows i e (by rw [← heq]; exact List.getElem?_eq_getElem hi)
   obtain ⟨_, _, -, hlay⟩ := hro.recursor_in_inductive hre hk
   rcases hlay with hU | ⟨_, hpos⟩
-  · exact (hU.choose_spec.choose_spec.choose_spec.choose_spec.choose_spec.choose_spec.2.2.2.2.2.1 r hre).2
+  · exact (hU.choose_spec.choose_spec.choose_spec.choose_spec.choose_spec.2.2.2.2.2.1 r hre).2
   · exact (hpos.2.2.2.2.2.2.2.2.1 r hre).2
 theorem inv_init : Inv K.init where
   rows i _ h := by simp [K.init] at h
@@ -1023,7 +1112,7 @@ theorem reads_mentions_in_dom {ζ : Metalean.Sigs} {E : Metalean.Env ζ}
     (hr : Reads E R ρ ps hnd Ξ φ t e) :
     ∀ name ∈ t.mentions, ∃ rc, ρ.coord name = some rc := by
   induction hr with
-  | bound _ | free _ | sort _ | natLit _ | strLit _ =>
+  | bound _ | free _ | sort _ | natLit _ | strLit _ | byteArrayLit _ =>
     intro _ hm; cases hm
   | const _ hhead =>
     intro name hm
@@ -1063,8 +1152,8 @@ theorem reads_mentions_in_dom {ζ : Metalean.Sigs} {E : Metalean.Env ζ}
 
 private theorem rowsOf_former_all_mem {before : List Entry} {d : Decl} {rs : List Row}
     (h : RowsOf before d rs) {r : Row} (hr : r ∈ rs) (huns : r.unsafeFlag = false)
-    {np ni ctors rec refl nst all res idx}
-    (hk : r.kind = .former np ni ctors rec refl nst all res idx) :
+    {np ni ctors rec nst all res idx imp isK hasProj hasEta large}
+    (hk : r.kind = .former np ni ctors rec nst all res idx imp isK hasProj hasEta large) :
     ∀ n ∈ all, ∃ r' ∈ rs, r'.name = n ∧ r'.unsafeFlag = false ∧ r'.partialFlag = false := by
   cases d with
   | «axiom» sig u =>
@@ -1092,7 +1181,7 @@ private theorem rowsOf_former_all_mem {before : List Entry} {d : Decl} {rs : Lis
   | «inductive» np' types =>
     obtain ⟨nst', hs⟩ := h.shape
     have hallEq : all = types.map (·.sig.name) := by
-      rcases hs.cases hr with ⟨_, _, _, _, _, _, hk'⟩ | ⟨_, _, _, _, _, hk'⟩ |
+      rcases hs.cases hr with ⟨_, _, _, _, _, _, _, _, _, _, hk'⟩ | ⟨_, _, _, _, _, hk'⟩ |
           ⟨_, _, _, _, _, _, _, _, hk'⟩
       · rw [hk] at hk'; injection hk'
       · rw [hk] at hk'; cases hk'
@@ -1100,7 +1189,7 @@ private theorem rowsOf_former_all_mem {before : List Entry} {d : Decl} {rs : Lis
     have hSafeAll : ∀ x ∈ rs, x.unsafeFlag = false ∧ x.partialFlag = false := by
       obtain ⟨_, _, hl⟩ := h
       split at hl
-      · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, hflags, _⟩ := hl
+      · obtain ⟨_, _, _, _, _, _, _, _, _, _, hflags, _⟩ := hl
         have := (hflags r hr).1
         rw [huns] at this; cases this
       · obtain ⟨_, hlay⟩ := hl
@@ -1118,8 +1207,8 @@ private theorem rowsOf_former_all_mem {before : List Entry} {d : Decl} {rs : Lis
 safe row in the same entry `rs`. -/
 theorem rowsOf_former_ctors_mem {before : List Entry} {d : Decl} {rs : List Row}
     (h : RowsOf before d rs) {r : Row} (hr : r ∈ rs) (huns : r.unsafeFlag = false)
-    {np ni ctors rec refl nst all res idx}
-    (hk : r.kind = .former np ni ctors rec refl nst all res idx) :
+    {np ni ctors rec nst all res idx imp isK hasProj hasEta large}
+    (hk : r.kind = .former np ni ctors rec nst all res idx imp isK hasProj hasEta large) :
     ∀ n ∈ ctors, ∃ r' ∈ rs, r'.name = n ∧ r'.unsafeFlag = false ∧ r'.partialFlag = false := by
   cases d with
   | «axiom» sig u =>
@@ -1149,13 +1238,13 @@ theorem rowsOf_former_ctors_mem {before : List Entry} {d : Decl} {rs : List Row}
     have hSafeAll : ∀ x ∈ rs, x.unsafeFlag = false ∧ x.partialFlag = false := by
       obtain ⟨_, _, hl⟩ := h
       split at hl
-      · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, hflags, _⟩ := hl
+      · obtain ⟨_, _, _, _, _, _, _, _, _, _, hflags, _⟩ := hl
         have := (hflags r hr).1
         rw [huns] at this; cases this
       · obtain ⟨_, hlay⟩ := hl
         exact hlay.2.2.2.2.2.2.2.2.1
     obtain ⟨t, ht, hctorsEq⟩ : ∃ t ∈ types, ctors = t.ctors.map (·.sig.name) := by
-      rcases hs.cases hr with ⟨s, _, _, _, _, _, hk'⟩ | ⟨_, _, _, _, _, hk'⟩ |
+      rcases hs.cases hr with ⟨s, _, _, _, _, _, _, _, _, _, hk'⟩ | ⟨_, _, _, _, _, hk'⟩ |
           ⟨_, _, _, _, _, _, _, _, hk'⟩
       · rw [hk] at hk'; injection hk' with _ _ hct
         exact ⟨types[s], List.getElem_mem s.isLt, hct⟩
@@ -1251,7 +1340,7 @@ theorem Inv.nat_ctors_same_entry {k : K} (hinv : Inv k) {i : Nat} {e : Entry}
   unfold ReservedOK at hres
   rw [hnm] at hres
   simp only [step_mkStr1_eq_mkStr1, step_mkStr1_eq_mkStr2, String.reduceEq, ↓reduceIte] at hres
-  obtain ⟨hu, _, _, ⟨rec, refl, res, idx, hk⟩, _⟩ := hres
+  obtain ⟨hu, _, _, ⟨rec, res, idx, imp, isK, hasProj, hasEta, large, hk⟩, _⟩ := hres
   have hct := rowsOf_former_ctors_mem hrows hr hu hk
   obtain ⟨rz, hrz, hzn, hzu, hzp⟩ := hct `Nat.zero (by simp)
   obtain ⟨rs, hrs, hsn, hsu, hsp⟩ := hct `Nat.succ (by simp)
@@ -1268,7 +1357,7 @@ theorem Inv.bool_ctors_same_entry {k : K} (hinv : Inv k) {i : Nat} {e : Entry}
   unfold ReservedOK at hres
   rw [hnm] at hres
   simp only [step_mkStr1_eq_mkStr1, step_mkStr1_eq_mkStr2, String.reduceEq, ↓reduceIte] at hres
-  obtain ⟨hu, _, _, ⟨rec, refl, res, idx, hk⟩, _⟩ := hres
+  obtain ⟨hu, _, _, ⟨rec, res, idx, imp, isK, hasProj, hasEta, large, hk⟩, _⟩ := hres
   have hct := rowsOf_former_ctors_mem hrows hr hu hk
   obtain ⟨rt, hrt, htn, htu, htp⟩ := hct `Bool.true (by simp)
   obtain ⟨rf, hrf, hfn, hfu, hfp⟩ := hct `Bool.false (by simp)
@@ -1330,11 +1419,11 @@ theorem rowRefsClosed_of_pred {es : List Entry} (P : Pred) (hP : P.rows = logica
       rw [hk] at hn
       obtain ⟨v₀, hvRd, _⟩ := hdef v hints hk huns hpar
       exact ofDom n (reads_mentions_in_dom hvRd n hn)
-    | former np ni ctors rec refl nst all res idx =>
+    | former np ni ctors rec nst all res idx imp isK hasProj hasEta large =>
       rw [hk] at hn
       rcases List.mem_append.mp hn with hn | hn
-      · obtain ⟨ι, η, sSort, dec, _, _, _, _, _, ⟨hct, hctors⟩, _⟩ :=
-          hform np ni ctors rec refl nst all res idx hk
+      · obtain ⟨ι, η, sSort, dec, _, _, _, _, _, _, _, _, _, _, ⟨hct, hctors⟩, _⟩ :=
+          hform np ni ctors rec nst all res idx imp isK hasProj hasEta large hk
         obtain ⟨k, hkLt, rfl⟩ := List.mem_iff_getElem.mp hn
         exact ofDom _ ⟨_, hctors k hkLt⟩
       · obtain ⟨e, he, hre⟩ := List.mem_flatMap.mp (List.mem_filter.mp hr).1

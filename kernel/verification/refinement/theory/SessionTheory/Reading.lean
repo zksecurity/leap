@@ -98,6 +98,8 @@ inductive ProjTeleOK {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
       nodes (index e) = some (.natLit k) → ProjTeleOK E B nodes e (t : Expr ζ ℓ n)
   | strLit {ℓ n e s t} :
       nodes (index e) = some (.strLit s) → ProjTeleOK E B nodes e (t : Expr ζ ℓ n)
+  | byteArrayLit {ℓ n e s t} :
+      nodes (index e) = some (.byteArrayLit s) → ProjTeleOK E B nodes e (t : Expr ζ ℓ n)
   | app {ℓ n e f a f' a'} :
       nodes (index e) = some (.app f a) →
       ProjTeleOK E B nodes f f' →

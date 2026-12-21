@@ -3,7 +3,7 @@ module
 /-!
 # The flat image envelope and section directory
 
-A flat image's header and section directory (format v10, twenty sections), read with bounds checked in natural
+A flat image's header and section directory (format v12, twenty-one sections), read with bounds checked in natural
 numbers. It returns the declaration count and each section's record count and byte range, or the check that
 fails. The format is indexed by the reading context `ImageFormat`: the build's ABI fingerprint, the expected source
 identity, the target's `usize` and `isize` bounds and whether a bootstrap image is expected. An image valid at one
@@ -60,16 +60,17 @@ def DECL_INDEX := 17
 def FREE_NAMES := 18
 def FREE_BOUNDS := 19
 def BOOTSTRAP := 20
+def BYTE_ARRAYS := 21
 
-def sectionCount : Nat := 20
+def sectionCount : Nat := 21
 
 /-- The record width of each section. -/
-def widths : List Nat := [16, 8, 4, 8, 12, 12, 12, 32, 32, 4, 1, 8, 4, 8, 8, 8, 4, 8, 8, 1]
+def widths : List Nat := [16, 8, 4, 8, 12, 12, 12, 32, 32, 4, 1, 8, 4, 8, 8, 8, 4, 8, 8, 1, 12]
 
 /-- `b"leapbase"`. -/
 def magic : List UInt8 := [0x6c, 0x65, 0x61, 0x70, 0x62, 0x61, 0x73, 0x65]
 
-def version : Nat := 10
+def version : Nat := 12
 
 /-- `b"leap-splitmix32-v1\0\0\0\0\0\0"`. -/
 def hashId : List UInt8 :=
@@ -175,7 +176,7 @@ def Directory.rangeOf (d : Directory) (id : Nat) : Nat × Nat :=
 /-- The count relations `Image::load` checks after the directory. -/
 def countsOK (c : Nat → Nat) (u32Max : Nat) : Bool :=
   c EXTRA ≤ u32Max ∧ c LEVEL_ARGS < 2 ^ 31 ∧ c WIDE_MASKS < 2 ^ 31 ∧
-    c NATS ≤ u32Max ∧ c STRS ≤ u32Max ∧ c FREE_BOUNDS ≤ c PACKED_NODES ∧
+    c NATS ≤ u32Max ∧ c STRS ≤ u32Max ∧ c BYTE_ARRAYS ≤ u32Max ∧ c FREE_BOUNDS ≤ c PACKED_NODES ∧
     c DECL_INDEX = c NAMES ∧ c LEVELS ≠ 0 ∧ c NAMES ≠ 0 ∧ c DECLS ≤ c NAMES ∧
     c PACKED_NODES < u32Max ∧ c NAMES ≤ u32Max ∧ c LEVELS ≤ u32Max
 

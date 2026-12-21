@@ -36,6 +36,7 @@ inductive Term where
   | proj (owner : Name) (idx : Nat) (subject : Term)
   | natLit (k : Nat)
   | strLit (s : String)
+  | byteArrayLit (bytes : List UInt8)
   deriving DecidableEq, Repr
 
 inductive Hints where
@@ -62,8 +63,9 @@ inductive Kind where
   | axiom
   | definition (value : Term) (hints : Hints)
   | opaque
-  | former (params indices : Nat) (ctors : List Name) (recursive reflexive : Bool) (nested : Nat)
+  | former (params indices : Nat) (ctors : List Name) (recursive : Bool) (nested : Nat)
       (all : List Name) (result index : ULevel)
+      (isImpredicative isK hasProjections hasEta hasLargeElim : Bool)
   | ctor (induct : Name) (params fields : Nat)
   | recursor (params indices motives minors : Nat) (rules : List Rule) (k : Bool) (induct : Name)
   | quotient (q : QuotKind) (family eqName : Name)
@@ -103,6 +105,11 @@ structure IndDecl where
   indices : Nat
   ctors : List CtorDecl
   unsafeFlag : Bool
+  isImpredicative : Bool
+  isK : Bool
+  hasProjections : Bool
+  hasEta : Bool
+  hasLargeElim : Bool
   deriving DecidableEq, Repr
 
 structure MutualDef where
@@ -168,8 +175,8 @@ def Immediate : Decl → Prop
 /-- `n` is a generated recursor name (`T.rec` or `T₀.rec_k` for `1 ≤ k ≤ nested`) of an installed
 inductive row. -/
 def IsGeneratedRecName (rows : List Row) (n : Name) : Prop :=
-  ∃ r ∈ rows, ∃ np ni ctors rec refl nst all res idx,
-    r.kind = .former np ni ctors rec refl nst all res idx ∧
+  ∃ r ∈ rows, ∃ np ni ctors rec nst all res idx imp isK hasProj hasEta large,
+    r.kind = .former np ni ctors rec nst all res idx imp isK hasProj hasEta large ∧
     (n = .str r.name "rec" ∨
       (all.head? = some r.name ∧ ∃ k : Nat, 1 ≤ k ∧ k ≤ nst ∧ n = .str r.name s!"rec_{k}"))
 
@@ -230,8 +237,9 @@ def Identical (before : List Entry) : Decl → Prop
       allSubmitted ≠ [] ∧ allSubmitted.Nodup ∧
       ∀ i ∈ types, ∃ r, findRow before i.sig.name = some r ∧
         SigEq i.sig r ∧ r.partialFlag = false ∧ r.unsafeFlag = i.unsafeFlag ∧
-        (∃ rec refl nst res idx,
-          r.kind = .former np i.indices (i.ctors.map (·.sig.name)) rec refl nst names res idx) ∧
+        (∃ rec nst res idx,
+          r.kind = .former np i.indices (i.ctors.map (·.sig.name)) rec nst names res idx
+            i.isImpredicative i.isK i.hasProjections i.hasEta i.hasLargeElim) ∧
         ∀ c ∈ i.ctors, ∃ rc, findRow before c.sig.name = some rc ∧
           SigEq c.sig rc ∧ rc.partialFlag = false ∧ rc.unsafeFlag = c.unsafeFlag ∧
           rc.kind = .ctor i.sig.name np c.fields
@@ -263,7 +271,8 @@ def expectedEqReflType (eqName : Name) : List Name → Term
 def HasCanonicalEqAt (eqName : Name) (rows : List Row) : Prop :=
   ∃ rEq rRefl, rEq ∈ rows ∧ rRefl ∈ rows ∧
     rEq.name = eqName ∧ rEq.params.length = 1 ∧
-    (∃ rec refl res idx, rEq.kind = .former 2 1 [rRefl.name] rec refl 0 [eqName] res idx) ∧
+    (∃ rec res idx imp isK hasProj hasEta large,
+      rEq.kind = .former 2 1 [rRefl.name] rec 0 [eqName] res idx imp isK hasProj hasEta large) ∧
     rRefl.params.length = 1 ∧ rRefl.kind = .ctor eqName 2 0 ∧
     rEq.type = expectedEqType eqName rEq.params ∧
     rRefl.type = expectedEqReflType eqName rRefl.params

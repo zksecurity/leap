@@ -30,11 +30,11 @@ theorem group_of_entry (hprov : P.Provenance) (gp : GroupPartition P.rows syn.re
     (gp.groupSibs (gp.groupOf a)).length = (bev.entry a).J.nsorts ∧
     gp.groupNested (gp.groupOf a) = (bev.entry a).J.nnested ∧
     ((bev.entry a).sort).val = (syn.registry[a]).key.containerSort := by
-  obtain ⟨row, hrow, hnm, _, _, np, ni, cs, rec, refl, res, idx, hk, _, _⟩ := gp.entriesOK a
+  obtain ⟨row, hrow, hnm, _, _, np, ni, cs, rec, res, idx, imp, isK, hasProj, hasEta, large, hk, _, _⟩ := gp.entriesOK a
   have hcoord : P.ρ.coord row.name = some (.ind (bev.entry a).η (bev.entry a).sort) := by
     rw [hnm]; exact (bev.reads.2.2.2.2.2.1 a).1
   obtain ⟨rc, _, _, _, hrc, _, _, _, _, _, hform, _, _, _⟩ := P.denotes.reads row hrow
-  obtain ⟨ι', η', s', dec, hrcEq, hdec, _⟩ := hform _ _ _ _ _ _ _ _ _ hk
+  obtain ⟨ι', η', s', dec, hrcEq, hdec, _⟩ := hform _ _ _ _ _ _ _ _ _ _ _ _ _ hk
   rw [hcoord, hrcEq] at hrc
   cases hrc
   obtain ⟨i⟩ := Pred.installed_of_indDecor hprov hdec
@@ -63,14 +63,30 @@ theorem sibEntry_spec (hprov : P.Provenance) (gp : GroupPartition P.rows syn.reg
   Classical.choose_spec (gp.complete (gp.groupOf a)
     (s₁.cast (group_of_entry P b syn bev hprov gp a).1.symm))
 
+private theorem group_key_parts (gp : GroupPartition P.rows syn.registry)
+    (a : Fin syn.registry.length) :
+    (syn.registry[a]).key.rawLevels = gp.groupLevels (gp.groupOf a) ∧
+    (syn.registry[a]).key.abstractedParams = gp.groupParams (gp.groupOf a) := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hl, hp⟩ := gp.entriesOK a
+  exact ⟨hl, hp⟩
+
+private theorem aux_key_eq {Hd Pl : Type} {x y : Leap.SessionTheory.AuxKeyAt Hd Pl}
+    (ho : x.containerOcc = y.containerOcc) (hs : x.containerSort = y.containerSort)
+    (hl : x.rawLevels = y.rawLevels) (hp : x.abstractedParams = y.abstractedParams) :
+    x = y := by
+  cases x
+  cases y
+  simp only at ho hs hl hp
+  rw [ho, hs, hl, hp]
+
 /-- Two entries of one group at one container sort are the same entry. -/
 theorem entry_eq_of_group_sort {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (gp : GroupPartition P.rows syn.registry) {e₁ e₂ : Fin syn.registry.length}
     (hg : gp.groupOf e₁ = gp.groupOf e₂)
     (hs : (syn.registry[e₁]).key.containerSort = (syn.registry[e₂]).key.containerSort) :
     e₁ = e₂ := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hl₁, hp₁⟩ := gp.entriesOK e₁
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hl₂, hp₂⟩ := gp.entriesOK e₂
+  obtain ⟨hl₁, hp₁⟩ := group_key_parts P b syn gp e₁
+  obtain ⟨hl₂, hp₂⟩ := group_key_parts P b syn gp e₂
   have hocc : (syn.registry[e₁]).key.containerOcc = (syn.registry[e₂]).key.containerOcc := by
     have h₁ := gp.occ e₁
     have h₂ := gp.occ e₂
@@ -78,13 +94,7 @@ theorem entry_eq_of_group_sort {rs : List Row} (hlay : BlockLayoutPos P.rows b s
     exact (Option.some.inj h₁).symm
   have hkey : (syn.registry[e₁]).key = (syn.registry[e₂]).key := by
     rw [hg] at hl₁ hp₁
-    cases hk₁ : (syn.registry[e₁]).key
-    cases hk₂ : (syn.registry[e₂]).key
-    rw [hk₁, hk₂] at hocc hs
-    rw [hk₁] at hl₁ hp₁
-    rw [hk₂] at hl₂ hp₂
-    simp only at hocc hs hl₁ hp₁ hl₂ hp₂
-    rw [hocc, hs, hl₁, hl₂, hp₁, hp₂]
+    exact aux_key_eq hocc hs (hl₁.trans hl₂.symm) (hp₁.trans hp₂.symm)
   have hnd := registry_keys_nodup hlay
   apply Fin.ext
   have h := (List.Nodup.getElem_inj_iff hnd (i := e₁.val) (j := e₂.val)
@@ -143,6 +153,7 @@ theorem OpenTermH.mentionsHd_mapVars {h : Hd} {onB onF : Nat → Nat → OpenTer
   | .const _ _, _, hm => Or.inl hm
   | .natLit _, _, hm => hm.elim
   | .strLit _, _, hm => hm.elim
+  | .byteArrayLit _, _, hm => hm.elim
   | .app f a, d, hm => by
     rcases hm with hm | hm
     · rcases OpenTermH.mentionsHd_mapVars f d hm with h1 | h1
@@ -199,7 +210,7 @@ theorem OpenTermH.mentionsHd_substOne {h : Hd} {body v : OpenTermH Hd} {d : Nat}
 theorem OpenTermH.mentionsHd_abstractAt {h : Hd} {e : OpenTermH Hd} {x d : Nat}
     (hm : e.MentionsHd h) : (e.abstractAt x d).MentionsHd h := by
   induction e generalizing d with
-  | bound _ | free _ | sort _ | natLit _ | strLit _ => exact hm.elim
+  | bound _ | free _ | sort _ | natLit _ | strLit _ | byteArrayLit _ => exact hm.elim
   | const _ _ => exact hm
   | app f a ihf iha => rcases hm with hm | hm; exacts [Or.inl (ihf hm), Or.inr (iha hm)]
   | lam t b iht ihb => rcases hm with hm | hm; exacts [Or.inl (iht hm), Or.inr (ihb hm)]
@@ -225,7 +236,7 @@ theorem OpenTermH.apps_spine : ∀ (e : OpenTermH Hd), e = e.spine.1.apps e.spin
     simp only [OpenTermH.spine, OpenTermH.apps, List.foldl_append, List.foldl_cons, List.foldl_nil]
     exact congrArg (OpenTermH.app · a) ih
   | .bound _ | .free _ | .sort _ | .const _ _ | .lam _ _ | .pi _ _ | .letE _ _ _ | .proj _ _ _
-  | .natLit _ | .strLit _ => rfl
+  | .natLit _ | .strLit _ | .byteArrayLit _ => rfl
 
 theorem OpenTermH.mentionsHd_apps_of {h : Hd} :
     ∀ (xs : List (OpenTermH Hd)) (f : OpenTermH Hd),
@@ -250,7 +261,7 @@ theorem OpenTermH.mentionsHd_of_spine {h : Hd} {e : OpenTermH Hd}
 theorem OpenTermH.mentionsHd_of_lvlMapEq {h : Hd} {e e' : OpenTermH Hd}
     (hl : OpenTermH.LvlMapEq e e') (hm : e'.MentionsHd h) : e.MentionsHd h := by
   induction hl with
-  | bound | free | sort _ | natLit | strLit => exact hm
+  | bound | free | sort _ | natLit | strLit | byteArrayLit => exact hm
   | const _ => exact hm
   | app _ _ ihf iha => rcases hm with hm | hm; exacts [Or.inl (ihf hm), Or.inr (iha hm)]
   | lam _ _ iht ihb => rcases hm with hm | hm; exacts [Or.inl (iht hm), Or.inr (ihb hm)]
@@ -262,7 +273,7 @@ theorem OpenTermH.mentionsHd_of_lvlMapEq {h : Hd} {e e' : OpenTermH Hd}
 
 theorem OpenTermH.mentionsHd_substLevels {h : Hd} {ps : List Name} {us : List ULevel} :
     ∀ {e : OpenTermH Hd}, (e.substLevels ps us).MentionsHd h → e.MentionsHd h
-  | .bound _, hm | .free _, hm | .sort _, hm | .natLit _, hm | .strLit _, hm => hm.elim
+  | .bound _, hm | .free _, hm | .sort _, hm | .natLit _, hm | .strLit _, hm | .byteArrayLit _, hm => hm.elim
   | .const _ _, hm => hm
   | .app f a, hm => by
     rcases hm with hm | hm
@@ -281,7 +292,7 @@ theorem OpenTermH.mentionsHd_substLevels {h : Hd} {ps : List Name} {us : List UL
 
 theorem Term.toOpen_not_mentions_priv (a : Nat) :
     ∀ (t : Term), ¬ t.toOpen.MentionsHd (.priv a)
-  | .bound _, hm | .free _, hm | .sort _, hm | .natLit _, hm | .strLit _, hm => hm
+  | .bound _, hm | .free _, hm | .sort _, hm | .natLit _, hm | .strLit _, hm | .byteArrayLit _, hm => hm
   | .const _ _, hm => by cases hm
   | .app f x, hm => by
     rcases hm with hm | hm
@@ -351,7 +362,7 @@ theorem OpenTermH.piDomAt_abstractAt (x : Nat) :
     rw [OpenTermH.piDomAt_abstractAt x k B (d + 1)]
     congr 2; funext y; congr 1; omega
   | _, .bound _, _ | _, .sort _, _ | _, .const _ _, _ | _, .app _ _, _ | _, .lam _ _, _
-  | _, .letE _ _ _, _ | _, .proj _ _ _, _ | _, .natLit _, _ | _, .strLit _, _ => by
+  | _, .letE _ _ _, _ | _, .proj _ _ _, _ | _, .natLit _, _ | _, .strLit _, _ | _, .byteArrayLit _, _ => by
     cases ‹Nat› <;> rfl
   | k, .free y, d => by
     simp only [OpenTermH.abstractAt_free]
@@ -408,6 +419,7 @@ theorem toClosedDExpr_mentions {h : SessionHead} :
     exacts [Or.inl hm, Or.inr (toClosedDExpr_mentions hs hm)]
   | .bound _, _, _, hm | .free _, _, _, hm | .sort _, _, _, hm | .natLit _, _, _, hm
   | .strLit _, _, _, hm => hm.elim
+  | .byteArrayLit _, _, _, hm => hm.elim
 
 theorem toClosedDExpr_piDomAt :
     ∀ (k : Nat) {e : OpenTerm} {r : DExpr SessionHead} {D : OpenTerm},
@@ -425,6 +437,7 @@ theorem toClosedDExpr_piDomAt :
   | k, .const _ _, _, _, _, hD | k, .app _ _, _, _, _, hD | k, .lam _ _, _, _, _, hD
   | k, .letE _ _ _, _, _, _, hD | k, .proj _ _ _, _, _, _, hD | k, .natLit _, _, _, _, hD
   | k, .strLit _, _, _, _, hD => by cases k <;> simp [OpenTermH.piDomAt] at hD
+  | k, .byteArrayLit _, _, _, _, hD => by cases k <;> simp [OpenTermH.piDomAt] at hD
 
 theorem DExpr.piDomainAt_peelPis :
     ∀ (n : Nat) {r body : DExpr SessionHead} (k : Nat), DExpr.peelPis n r = some body →
@@ -436,7 +449,7 @@ theorem DExpr.piDomainAt_peelPis :
     exact DExpr.piDomainAt_peelPis n k h
   | n + 1, .bound _, _, _, h | n + 1, .sort _, _, _, h | n + 1, .const _ _, _, _, h
   | n + 1, .app _ _, _, _, h | n + 1, .lam _ _, _, _, h | n + 1, .letE _ _ _, _, _, h
-  | n + 1, .proj _ _ _, _, _, h | n + 1, .natLit _, _, _, h | n + 1, .strLit _, _, _, h => by
+  | n + 1, .proj _ _ _, _, _, h | n + 1, .natLit _, _, _, h | n + 1, .strLit _, _, _, h | n + 1, .byteArrayLit _, _, _, h => by
     simp [DExpr.peelPis] at h
 
 variable {P b syn bev} in
@@ -547,20 +560,21 @@ variable {P}
 
 /-- A former row of `P` lists the sorts of its block in order. -/
 theorem former_coords (hprov : P.Provenance) {r : Row} (hr : r ∈ P.rows)
-    {np ni cs rec refl nst all res idx}
-    (hk : r.kind = .former np ni cs rec refl nst all res idx) :
+    {np ni cs rec nst all res idx imp isK hasProj hasEta large}
+    (hk : r.kind = .former np ni cs rec nst all res idx imp isK hasProj hasEta large) :
     ∃ (ι : IndSig) (η : Head P.ζ (.inductive ι)) (hlen : all.length = ι.nsorts),
       ∀ j : Fin ι.nsorts, P.ρ.coord (all[j.val]'(by rw [hlen]; exact j.isLt)) = some (.ind η j) := by
   obtain ⟨rc, _, _, _, hrc, _, _, _, _, _, hform, _, _, _⟩ := P.denotes.reads r hr
-  obtain ⟨ι, η, s, dec, hrcEq, hdec, _⟩ := hform np ni cs rec refl nst all res idx hk
+  obtain ⟨ι, η, s, dec, hrcEq, hdec, _⟩ :=
+    hform np ni cs rec nst all res idx imp isK hasProj hasEta large hk
   rw [hrcEq] at hrc
   obtain ⟨i⟩ := Pred.installed_of_indDecor hprov hdec
   obtain ⟨hlen, hsib⟩ := i.sibling_coords hr hk hrc
   exact ⟨ι, η, hlen, hsib⟩
 
 theorem former_all_nodup (hprov : P.Provenance) {r : Row} (hr : r ∈ P.rows)
-    {np ni cs rec refl nst all res idx}
-    (hk : r.kind = .former np ni cs rec refl nst all res idx) : all.Nodup := by
+    {np ni cs rec nst all res idx imp isK hasProj hasEta large}
+    (hk : r.kind = .former np ni cs rec nst all res idx imp isK hasProj hasEta large) : all.Nodup := by
   obtain ⟨ι, η, hlen, hco⟩ := former_coords hprov hr hk
   rw [List.nodup_iff_injective_getElem]
   intro i j hij
@@ -574,9 +588,10 @@ theorem former_all_nodup (hprov : P.Provenance) {r : Row} (hr : r ∈ P.rows)
 
 /-- Two former rows whose sibling lists share an entry at one position have the same list. -/
 theorem former_all_unique (hprov : P.Provenance) {r₁ r₂ : Row} (hr₁ : r₁ ∈ P.rows) (hr₂ : r₂ ∈ P.rows)
-    {np₁ ni₁ cs₁ rec₁ refl₁ nst₁ all₁ res₁ idx₁ np₂ ni₂ cs₂ rec₂ refl₂ nst₂ all₂ res₂ idx₂}
-    (hk₁ : r₁.kind = .former np₁ ni₁ cs₁ rec₁ refl₁ nst₁ all₁ res₁ idx₁)
-    (hk₂ : r₂.kind = .former np₂ ni₂ cs₂ rec₂ refl₂ nst₂ all₂ res₂ idx₂)
+    {np₁ ni₁ cs₁ rec₁ nst₁ all₁ res₁ idx₁ imp₁ isK₁ hasProj₁ hasEta₁ large₁
+     np₂ ni₂ cs₂ rec₂ nst₂ all₂ res₂ idx₂ imp₂ isK₂ hasProj₂ hasEta₂ large₂}
+    (hk₁ : r₁.kind = .former np₁ ni₁ cs₁ rec₁ nst₁ all₁ res₁ idx₁ imp₁ isK₁ hasProj₁ hasEta₁ large₁)
+    (hk₂ : r₂.kind = .former np₂ ni₂ cs₂ rec₂ nst₂ all₂ res₂ idx₂ imp₂ isK₂ hasProj₂ hasEta₂ large₂)
     (j : Nat) (h : ∃ h2, all₁[j]? = some (all₂[j]'h2)) : all₁ = all₂ := by
   obtain ⟨ι₁, η₁, hlen₁, hco₁⟩ := former_coords hprov hr₁ hk₁
   obtain ⟨ι₂, η₂, hlen₂, hco₂⟩ := former_coords hprov hr₂ hk₂
@@ -633,8 +648,8 @@ theorem installed_template {ι : IndSig} {η : Head P.ζ (.inductive ι)} (i : I
     (hpin : ∀ s : Fin sibs.length,
       ∃ rf ∈ P.rows, rf.name = sibs[s] ∧ rf.params = tLevels ∧
         rf.unsafeFlag = false ∧ rf.partialFlag = false ∧
-        ∃ ni cs rec refl res idx,
-          rf.kind = .former tParams ni cs rec refl nst sibs res idx ∧
+        ∃ ni cs rec res idx imp isK hasProj hasEta large,
+          rf.kind = .former tParams ni cs rec nst sibs res idx imp isK hasProj hasEta large ∧
           List.Forall₂ (fun (cn : Name) (seed : DExpr SessionHead) =>
             ∃ rc ∈ P.rows, rc.name = cn ∧ rc.params = tLevels ∧
               rc.unsafeFlag = false ∧ rc.partialFlag = false ∧
@@ -653,22 +668,26 @@ theorem installed_template {ι : IndSig} {η : Head P.ζ (.inductive ι)} (i : I
   have hslen : sibs.length = i.b.types.length := by rw [hsibs, List.length_map]
   -- the pinned former at sort `s` is the installing step's former row
   have hformer : ∀ s : Fin sibs.length, ∃ rf ∈ P.rows, rf.params = tLevels ∧
-      ∃ ni cs rec refl res idx, rf.kind = .former tParams ni cs rec refl nst sibs res idx ∧
+      ∃ ni cs rec res idx imp isK hasProj hasEta large,
+        rf.kind = .former tParams ni cs rec nst sibs res idx imp isK hasProj hasEta large ∧
       ∃ (r : Row), r ∈ P.rows ∧ rf = r ∧
         SigEq (i.b.types[s.val]'(by omega)).sig r ∧ ∃ idxL,
           r.kind = .former i.b.params (i.b.types[s.val]'(by omega)).indices
-            ((i.b.types[s.val]'(by omega)).ctors.map (·.sig.name)) i.syn.recursive i.syn.reflexive
-            i.syn.registry.length (i.b.types.map (·.sig.name)) i.syn.resultLevel idxL := by
+            ((i.b.types[s.val]'(by omega)).ctors.map (·.sig.name)) i.syn.recursive
+            i.syn.registry.length (i.b.types.map (·.sig.name)) i.syn.resultLevel idxL
+            i.syn.isImpredicative i.syn.kFlag
+            (i.b.types[s.val]'(by omega)).hasProjections (i.b.types[s.val]'(by omega)).hasEta
+            (!i.syn.onlyProp) := by
     intro s
-    obtain ⟨rf, hrf, hrfn, hrfp, _, _, ni, cs, rec, refl, res, idx, hrfk, _⟩ := hpin s
+    obtain ⟨rf, hrf, hrfn, hrfp, _, _, ni, cs, rec, res, idx, imp, isK, hasProj, hasEta, large, hrfk, _⟩ := hpin s
     obtain ⟨r, hr, hsig, idxL, _, hrk⟩ := hformRs ⟨s.val, by omega⟩
     have hrP : r ∈ P.rows := hsub r (List.mem_append_right _ (List.mem_of_getElem? hr))
     have hnm : rf.name = r.name := by
       rw [hrfn, ← hsig.1]; simp [hsibs]
-    exact ⟨rf, hrf, hrfp, ni, cs, rec, refl, res, idx, hrfk, r, hrP,
+    exact ⟨rf, hrf, hrfp, ni, cs, rec, res, idx, imp, isK, hasProj, hasEta, large, hrfk, r, hrP,
       row_eq_of_name_eq_nodup hnd hrf hrP hnm, hsig, idxL, hrk⟩
   have h0 : 0 < sibs.length := by rw [hslen]; exact List.length_pos_of_ne_nil hne
-  obtain ⟨rf₀, _, hrfp₀, ni₀, cs₀, rec₀, refl₀, res₀, idx₀, hrfk₀, r₀, _, rfl, hsig₀, idxL₀, hrk₀⟩ :=
+  obtain ⟨rf₀, _, hrfp₀, ni₀, cs₀, rec₀, res₀, idx₀, imp₀, isK₀, hasProj₀, hasEta₀, large₀, hrfk₀, r₀, _, rfl, hsig₀, idxL₀, hrk₀⟩ :=
     hformer ⟨0, h0⟩
   rw [hrfk₀] at hrk₀
   simp only [Kind.former.injEq] at hrk₀
@@ -681,11 +700,11 @@ theorem installed_template {ι : IndSig} {η : Head P.ζ (.inductive ι)} (i : I
   apply List.ext_getElem (by rw [hlen, hslen, ← hseedsF.length_eq])
   intro s hs₁ hs₂
   have hsS : s < sibs.length := by omega
-  obtain ⟨rf, _, _, ni, cs, rec, refl, res, idx, hrfk, r, _, rfl, hsig, idxL, hrk⟩ := hformer ⟨s, hsS⟩
+  obtain ⟨rf, _, _, ni, cs, rec, res, idx, imp, isK, hasProj, hasEta, large, hrfk, r, _, rfl, hsig, idxL, hrk⟩ := hformer ⟨s, hsS⟩
   rw [hrfk] at hrk
   simp only [Kind.former.injEq] at hrk
   obtain ⟨-, -, hcs, -⟩ := hrk
-  obtain ⟨rf', _, _, _, _, _, ni', cs', rec', refl', res', idx', hrfk', hF⟩ := hpin ⟨s, hsS⟩
+  obtain ⟨rf', _, _, _, _, _, ni', cs', rec', res', idx', imp', isK', hasProj', hasEta', large', hrfk', hF⟩ := hpin ⟨s, hsS⟩
   have hrr : rf' = rf := by
     apply row_eq_of_name_eq_nodup hnd ‹rf' ∈ P.rows› ‹rf ∈ P.rows›
     rw [‹rf'.name = sibs[s]›]
@@ -754,9 +773,10 @@ theorem installed_run (hprov : P.Provenance) {ι : IndSig} {η : Head P.ζ (.ind
       | .name n => n ∈ catalogueQueried i.syn.containers i.syn.seeds ∧
           n ∈ catalogueQueried tContainers i.syn.seeds
       | .priv _ => True
-    have hallnd := fun r hr np ni cs rec refl nst all res idx hk =>
+    have hallnd := fun r hr np ni cs rec nst all res idx imp isK hasProj hasEta large hk =>
       former_all_nodup (P := P) hprov (r := r) hr (np := np) (ni := ni) (cs := cs) (rec := rec)
-        (refl := refl) (nst := nst) (all := all) (res := res) (idx := idx) hk
+        (nst := nst) (all := all) (res := res) (idx := idx) (imp := imp) (isK := isK)
+        (hasProj := hasProj) (hasEta := hasEta) (large := large) hk
     have hA : ∀ hd, Q hd → i.syn.containerFn hd =
         (fun | .name n => (tContainers.find? (·.1 == n)).map Prod.snd | .priv _ => none) hd := by
       intro hd hq
@@ -798,8 +818,8 @@ theorem installed_run (hprov : P.Provenance) {ι : IndSig} {η : Head P.ζ (.ind
       have h₁ := hcat₁.2.2.1 _ hm₁
       have h₂ := hcat₁.2.2.1 _ hm₂
       dsimp only at h₁ h₂
-      obtain ⟨r₁, hr₁, _, _, _, _, _, _, _, _, _, _, _, hk₁⟩ := h₁.2.2.2.2.2.2.1
-      obtain ⟨r₂, hr₂, _, _, _, _, _, _, _, _, _, _, _, hk₂⟩ := h₂.2.2.2.2.2.2.1
+      obtain ⟨r₁, hr₁, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hk₁⟩ := h₁.2.2.2.2.2.2.1
+      obtain ⟨r₂, hr₂, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hk₂⟩ := h₂.2.2.2.2.2.2.1
       exact former_all_unique hprov (hsub _ hr₁) (hsub _ hr₂) hk₁ hk₂ j hj
     have hinv : RegAllocInv i.syn.containerFn ([] : Registry) := ⟨List.nodup_nil, fun _ h => by cases h⟩
     have hq : ∀ item ∈ i.syn.seeds, ∀ ct ∈ item, DExprHeadsIn Q ct := by
@@ -836,11 +856,11 @@ theorem group_sib_coords (hprov : P.Provenance) (gp : GroupPartition P.rows syn.
       ∀ j : Fin (bev.entry a).J.nsorts,
         P.ρ.coord ((gp.groupSibs (gp.groupOf a))[j.val]'(by rw [hlen]; exact j.isLt)) =
           some (.ind (bev.entry a).η j) := by
-  obtain ⟨row, hrow, hnm, _, _, np, ni, cs, rec, refl, res, idx, hk, _, _⟩ := gp.entriesOK a
+  obtain ⟨row, hrow, hnm, _, _, np, ni, cs, rec, res, idx, imp, isK, hasProj, hasEta, large, hk, _, _⟩ := gp.entriesOK a
   have hcoord : P.ρ.coord row.name = some (.ind (bev.entry a).η (bev.entry a).sort) := by
     rw [hnm]; exact (bev.reads.2.2.2.2.2.1 a).1
   obtain ⟨rc, _, _, _, hrc, _, _, _, _, _, hform, _, _, _⟩ := P.denotes.reads row hrow
-  obtain ⟨ι', η', s', dec, hrcEq, hdec, _⟩ := hform _ _ _ _ _ _ _ _ _ hk
+  obtain ⟨ι', η', s', dec, hrcEq, hdec, _⟩ := hform _ _ _ _ _ _ _ _ _ _ _ _ _ hk
   rw [hcoord, hrcEq] at hrc
   cases hrc
   obtain ⟨i⟩ := Pred.installed_of_indDecor hprov hdec
@@ -902,7 +922,7 @@ theorem familyMap_of_layout (hprov : P.Provenance) {rs : List Row}
   have hnst : gp.groupNested (gp.groupOf a) = i.syn.registry.length := by
     rw [(group_of_entry P b syn bev hprov gp a).2.1, (installed_dims i).2]
   obtain ⟨rfl, rfl⟩ := installed_run hprov i hsibs hcat hnst hrun
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hlv, hpr⟩ := gp.entriesOK a
+  obtain ⟨hlv, hpr⟩ := group_key_parts P b syn gp a
   refine ⟨⟨famAux, fun τ => ?_, fun mem => ?_⟩⟩
   · have hk := hkey τ
     simp only at hk ⊢
@@ -1032,8 +1052,8 @@ theorem sibEntry_state (hprov : P.Provenance)
   obtain ⟨hslen, hsco⟩ := group_sib_coords P b syn bev hprov gp a
   obtain ⟨hce, hlvE, _, _⟩ := bev.reads.2.2.2.2.2.1 e
   obtain ⟨_, hlvA, _, _⟩ := bev.reads.2.2.2.2.2.1 a
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hlE, hpE⟩ := gp.entriesOK e
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hlA, hpA⟩ := gp.entriesOK a
+  obtain ⟨hlE, hpE⟩ := group_key_parts P b syn gp e
+  obtain ⟨hlA, hpA⟩ := group_key_parts P b syn gp a
   have hocc := gp.occ e
   rw [hg, hs] at hocc
   obtain ⟨hlt, hget⟩ := List.getElem?_eq_some_iff.mp hocc
@@ -1092,6 +1112,7 @@ theorem dexprToTerm_priv_congr {p p' : Nat → Name} :
   | .sort _, _ => rfl
   | .natLit _, _ => rfl
   | .strLit _, _ => rfl
+  | .byteArrayLit _, _ => rfl
   | .const (.name _) _, _ => rfl
   | .const (.priv a) _, h => absurd rfl (h a)
   | .app f x, h => by

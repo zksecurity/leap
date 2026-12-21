@@ -172,13 +172,19 @@ private theorem indBlockDecor_map_trans {ζ₀ ζ₁ ζ₂ : Sigs} {E₀ : Env �
   have hcast : ∀ {η₁ η₂ : Head ζ₂ (.inductive ι)} (heq : η₁ = η₂)
       (a : IndBlockDecor E₂ η₁) (b : IndBlockDecor E₂ η₂),
       a.ctorPerm = b.ctorPerm → a.srcFields = b.srcFields → a.onlyProp = b.onlyProp →
+      a.isImpredicative = b.isImpredicative → a.isK = b.isK →
+      a.hasProjections = b.hasProjections → a.hasEta = b.hasEta →
       a = heq.symm ▸ b := by
-    intro η₁ η₂ heq a b h1 h2 h3
+    intro η₁ η₂ heq a b h1 h2 h3 h4 h5 h6 h7
     subst heq
     cases a; cases b; simp_all
   apply hcast hhead
   · rfl
   · funext s c; simp [IndBlockDecor.map, env_prefix_trans_sigs, ctx_map_trans]
+  · rfl
+  · rfl
+  · rfl
+  · rfl
   · rfl
 
 theorem EnvExtends.refl {ζ : Sigs} (E : Env ζ) (ρ : Roles E) : EnvExtends E ρ E ρ := by
@@ -267,6 +273,17 @@ private theorem roles_litS_eq_model {ζ : Sigs} {E : Env ζ} (ρ : Roles E) {ℓ
     ρ.litS (ℓ := ℓ) s = ρ.toModel.litS (ℓ := ℓ) s := by
   simp only [Roles.litS, Model.Roles.litS, roles_head_eq_model, roles_litL_eq_model]
 
+private theorem roles_litU8List_eq_model {ζ : Sigs} {E : Env ζ} (ρ : Roles E) {ℓ : Nat} (cs : List UInt8) :
+    ρ.litU8List (ℓ := ℓ) cs = ρ.toModel.litU8List (ℓ := ℓ) cs := by
+  induction cs with
+  | nil => simp only [Roles.litU8List, Model.Roles.litU8List, roles_head_eq_model]
+  | cons c cs ih =>
+    simp only [Roles.litU8List, Model.Roles.litU8List, roles_head_eq_model, roles_litN_eq_model, ih]
+
+private theorem roles_litB_eq_model {ζ : Sigs} {E : Env ζ} (ρ : Roles E) {ℓ : Nat} (s : List UInt8) :
+    ρ.litB (ℓ := ℓ) s = ρ.toModel.litB (ℓ := ℓ) s := by
+  simp only [Roles.litB, Model.Roles.litB, roles_head_eq_model, roles_litU8List_eq_model]
+
 theorem reads_iff_model {ζ : Sigs} {E : Env ζ} {ρ : Roles E} {ps : List Name} (hnd : ps.Nodup)
     {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {t : Term} {e : Expr ζ ps.length n} :
     Reads E ρ ps Ξ t e ↔ Model.Reads E .all ρ.toModel ps hnd Ξ (fun _ => none) t e := by
@@ -284,6 +301,7 @@ theorem reads_iff_model {ζ : Sigs} {E : Env ζ} {ρ : Roles E} {ps : List Name}
     | letE _ _ _ iht ihv ihb => exact .letE iht ihv ihb
     | natLit hlit => exact .natLit (roles_litN_eq_model ρ _ ▸ hlit)
     | strLit hlit => exact .strLit (roles_litS_eq_model ρ _ ▸ hlit)
+    | byteArrayLit hlit => exact .byteArrayLit (roles_litB_eq_model ρ _ ▸ hlit)
     | proj hlt hco hdec huniq _ hsty hgp ihs =>
       exact .proj hco hdec huniq hlt rfl ihs hsty (fun _ => trivial) hgp
   · intro h
@@ -307,6 +325,7 @@ theorem reads_iff_model {ζ : Sigs} {E : Env ζ} {ρ : Roles E} {ps : List Name}
       funext k; simp [Model.liftFree, ← hφ]
     | natLit hlit => exact .natLit ((roles_litN_eq_model ρ _).symm ▸ hlit)
     | strLit hlit => exact .strLit ((roles_litS_eq_model ρ _).symm ▸ hlit)
+    | byteArrayLit hlit => exact .byteArrayLit ((roles_litB_eq_model ρ _).symm ▸ hlit)
     | proj hco hdec huniq hlt hfi _ hsty _ hgp ihs =>
       subst hfi
       exact .proj hlt hco hdec huniq (ihs hφ) hsty hgp

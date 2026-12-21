@@ -87,6 +87,9 @@ inductive ExprTreeEq (a₁ a₂ : CapturedArenas) : U32 → U32 → Prop where
   | strLit {e₁ e₂ s₁ s₂} :
       a₁.nodes e₁.val = some (.Str s₁) → a₂.nodes e₂.val = some (.Str s₂) →
       s₁ = s₂ → ExprTreeEq a₁ a₂ e₁ e₂
+  | byteArrayLit {e₁ e₂ bs₁ bs₂} :
+      a₁.nodes e₁.val = some (.ByteArray bs₁) → a₂.nodes e₂.val = some (.ByteArray bs₂) →
+      bs₁.val = bs₂.val → ExprTreeEq a₁ a₂ e₁ e₂
 
 /-! ### Physical cut placements and exact `resolve` / `support` binding equations -/
 
@@ -498,6 +501,9 @@ inductive RawExprTreeDenotes (arenas : CapturedArenas) : U32 → RawExpr → Pro
   | strLit {e s} :
       arenas.nodes e.val = some (.Str s) →
       RawExprTreeDenotes arenas e (.strLit s)
+  | byteArrayLit {e bs} :
+      arenas.nodes e.val = some (.ByteArray bs) →
+      RawExprTreeDenotes arenas e (.byteArrayLit (bs.val.map fun b => UInt8.ofNat b.val))
 
 
 /-- A name key denotes at most one structural name. -/
@@ -591,6 +597,7 @@ theorem RawExprTreeDenotes.functional {arenas : CapturedArenas} {e : U32} {r₁ 
     | _ => simp_all
   | natLit hn => cases h₂ <;> simp_all
   | strLit hn => cases h₂ <;> simp_all
+  | byteArrayLit hn => cases h₂ <;> simp_all
 
 /-- A structural raw tree as a tree with the session's heads. -/
 def sessionTree : RawExpr → SessionTheory.DExpr SessionTheory.SessionHead
@@ -604,6 +611,7 @@ def sessionTree : RawExpr → SessionTheory.DExpr SessionTheory.SessionHead
   | .proj o i x => .proj (.name o) i (sessionTree x)
   | .natLit n => .natLit n
   | .strLit t => .strLit t
+  | .byteArrayLit bs => .byteArrayLit bs
 
 /-- The cell tree at `e` decodes to `d` at the session's heads. -/
 def SessionTreeAt (arenas : CapturedArenas) (e : U32) (d : SessionTheory.DExpr SessionTheory.SessionHead) : Prop :=
@@ -666,6 +674,8 @@ inductive SessionReadsIn {ζ : Sigs} (E : Env ζ) (K : HeadRuleSet ζ)
       litN E B k = some t → SessionReadsIn E K B HdAt psNames Ξ (.natLit k) t.wkClosed
   | strLit {n m} {Ξ : LocalContext ζ psNames.length n m} {s t} :
       litS E B s = some t → SessionReadsIn E K B HdAt psNames Ξ (.strLit s) t.wkClosed
+  | byteArrayLit {n m} {Ξ : LocalContext ζ psNames.length n m} {bs t} :
+      litB E B bs = some t → SessionReadsIn E K B HdAt psNames Ξ (.byteArrayLit bs) t.wkClosed
   | proj {ι : IndSig} {η : Head ζ (.inductive ι)} {n m}
       {Ξ : LocalContext ζ psNames.length n m}
       {o idx rs occ sSort c hi ls v ps_raw fieldIdx d es} :
@@ -1292,21 +1302,21 @@ def StepDeclCore (fullInd : Bool) (h : HistoryCut) (ev : SubmittedRecord) (W₀ 
           NameKeyDenotes captured.preArenas.keys sig.«name» `Quot ∧
           ∃ (ηEq : Head W₀.ζ (.«inductive» Eq.sig)) (occEq : Occurrence)
             (A₀ : Expr W₀.ζ sig.params.val.length 0) (u : Level sig.params.val.length)
-            (Hspec : HeadSpec (W₀.ζ.snoc (.quot .legacy)) sig.params.val.length),
+            (Hspec : HeadSpec (W₀.ζ.snoc (.quot .raised)) sig.params.val.length),
             B₀.support `Eq = some occEq ∧
             B₀.coord occEq = some (.ind ηEq ⟨0, by decide⟩) ∧
             (W₀.E.get ηEq).block = Eq.block ∧
             -- Read submitted `sig.ty` in predecessor `W₀`:
             TypedRead W₀.E .all B₀ captured.preArenas.nodes captured.preArenas.levels
               sig.params.val hnodup .nil (fun _ => none) sig.ty A₀ (.sort u) ∧
-            quotHeadSpec (W₀.E.snoc (.quot (qr := .legacy) ηEq)) .here kq
+            quotHeadSpec (W₀.E.snoc (.quot (qr := .raised) ηEq)) .here kq
               ((List.finRange sig.params.val.length).map Level.param) = some Hspec ∧
-            let A : Expr (W₀.ζ.snoc (.quot .legacy)) sig.params.val.length 0 :=
-              A₀.map (Env.Prefix.step (E₁ := W₀.E) (entry := .quot (qr := .legacy) ηEq) .refl).sigs
-            ∃ (hζ : W₁.ζ = W₀.ζ.snoc (.quot .legacy)),
-              HEq W₁.E (W₀.E.snoc (.quot (qr := .legacy) ηEq)) ∧
-              (W₀.E.snoc (.quot (qr := .legacy) ηEq))[.nil] ⊢ A ≡ Hspec.type typ ∧
-              (W₀.E.snoc (.quot (qr := .legacy) ηEq))[.nil] ⊢ A : .sort u ∧
+            let A : Expr (W₀.ζ.snoc (.quot .raised)) sig.params.val.length 0 :=
+              A₀.map (Env.Prefix.step (E₁ := W₀.E) (entry := .quot (qr := .raised) ηEq) .refl).sigs
+            ∃ (hζ : W₁.ζ = W₀.ζ.snoc (.quot .raised)),
+              HEq W₁.E (W₀.E.snoc (.quot (qr := .raised) ηEq)) ∧
+              (W₀.E.snoc (.quot (qr := .raised) ηEq))[.nil] ⊢ A ≡ Hspec.type typ ∧
+              (W₀.E.snoc (.quot (qr := .raised) ηEq))[.nil] ⊢ A : .sort u ∧
               ∃ (ext : W₀.E.as ⟶ W₁.E.as),
                 BindingsExtend W₀ W₁ ext
                   ([({ epoch, eventIdx := captured.eventIdx, rowInBlock := 0 },
@@ -1319,7 +1329,7 @@ def StepDeclCore (fullInd : Bool) (h : HistoryCut) (ev : SubmittedRecord) (W₀ 
             | .Induction => `Quot.ind
             | .«Type» => `Quot
           NameKeyDenotes captured.preArenas.keys sig.«name» expectedName ∧
-          ∃ (ηQuot : Head W₀.ζ (.quot .legacy)) (occTy : Occurrence)
+          ∃ (ηQuot : Head W₀.ζ (.quot .raised)) (occTy : Occurrence)
             (A : Expr W₀.ζ sig.params.val.length 0) (u : Level sig.params.val.length)
             (Hspec : HeadSpec W₀.ζ sig.params.val.length),
             B₀.support `Quot = some occTy ∧

@@ -46,6 +46,7 @@ inductive PartialRepl (P : List OpenBinderT) (lsB : List ULevel) (reg : Registry
   | const {hd us} : PartialRepl P lsB reg (.const hd us) (.const hd us)
   | natLit {k} : PartialRepl P lsB reg (.natLit k) (.natLit k)
   | strLit {s} : PartialRepl P lsB reg (.strLit s) (.strLit s)
+  | byteArrayLit {s} : PartialRepl P lsB reg (.byteArrayLit s) (.byteArrayLit s)
   | app {f f' a a'} : PartialRepl P lsB reg f f' → PartialRepl P lsB reg a a' →
       PartialRepl P lsB reg (.app f a) (.app f' a')
   | lam {t t' b b'} : PartialRepl P lsB reg t t' → PartialRepl P lsB reg b b' →
@@ -70,6 +71,7 @@ theorem PartialRepl.refl : ∀ e : OpenTerm, PartialRepl P lsB reg e e
   | .const _ _ => .const
   | .natLit _ => .natLit
   | .strLit _ => .strLit
+  | .byteArrayLit _ => .byteArrayLit
   | .app f a => .app (PartialRepl.refl f) (PartialRepl.refl a)
   | .lam t b => .lam (PartialRepl.refl t) (PartialRepl.refl b)
   | .pi t b => .pi (PartialRepl.refl t) (PartialRepl.refl b)
@@ -89,7 +91,7 @@ private theorem openTermH_mapVars_id_closed {Hd : Type}
     ∀ {t : OpenTermH Hd} (d : Nat), t.ClosedAt d →
       t.mapVars onB (fun _ x => .free x) d = t
   | .bound i, d, h => hb d i h
-  | .free _, _, _ | .sort _, _, _ | .const _ _, _, _ | .natLit _, _, _ | .strLit _, _, _ => rfl
+  | .free _, _, _ | .sort _, _, _ | .const _ _, _, _ | .natLit _, _, _ | .strLit _, _, _ | .byteArrayLit _, _, _ => rfl
   | .app _ _, d, ⟨hf, ha⟩ =>
       congrArg₂ OpenTermH.app (openTermH_mapVars_id_closed hb d hf) (openTermH_mapVars_id_closed hb d ha)
   | .lam _ _, d, ⟨ht, hb'⟩ =>
@@ -108,7 +110,7 @@ private theorem openTermH_mapVars_id_scoped {xs : List Nat}
     (hf : ∀ d x, x ∈ xs → onF d x = .free x) :
     ∀ {t : OpenTerm} (d : Nat), t.ClosedAt d → ScopedT xs t →
       t.mapVars (fun _ i => .bound i) onF d = t
-  | .bound _, _, _, _ | .sort _, _, _, _ | .const _ _, _, _, _ | .natLit _, _, _, _ | .strLit _, _, _, _ => rfl
+  | .bound _, _, _, _ | .sort _, _, _, _ | .const _ _, _, _, _ | .natLit _, _, _, _ | .strLit _, _, _, _ | .byteArrayLit _, _, _, _ => rfl
   | .free x, d, _, hx => hf d x hx
   | .app _ _, d, ⟨cf, ca⟩, ⟨sf, sa⟩ =>
       congrArg₂ OpenTermH.app (openTermH_mapVars_id_scoped hf d cf sf)
@@ -210,7 +212,7 @@ private theorem partialRepl_shift_aux
         exact .cons (partialRepl_shift_aux hregClosed hr d n)
           (ih fun x hx => hsz x (List.mem_cons_of_mem _ hx))
     exact .hit (hrest' hrest fun x hx => sizeOf_lt_apps _ (List.mem_append_right _ hx))
-  | .bound | .free | .sort | .const | .natLit | .strLit => exact PartialRepl.refl _
+  | .bound | .free | .sort | .const | .natLit | .strLit | .byteArrayLit => exact PartialRepl.refl _
   | .app hf ha =>
     exact .app (partialRepl_shift_aux hregClosed hf d n) (partialRepl_shift_aux hregClosed ha d n)
   | .lam ht hb =>
@@ -268,7 +270,7 @@ theorem PartialRepl.substOne
     · split
       · exact PartialRepl.shift hregClosed hv d
       · exact .bound
-  | .free | .sort | .const | .natLit | .strLit => exact PartialRepl.refl _
+  | .free | .sort | .const | .natLit | .strLit | .byteArrayLit => exact PartialRepl.refl _
   | .app hf ha =>
       exact .app (PartialRepl.substOne hregClosed hf hv d) (PartialRepl.substOne hregClosed ha hv d)
   | .lam ht hb =>
@@ -336,7 +338,7 @@ private theorem partialRepl_abstractOne_aux
         exact .cons (partialRepl_abstractOne_aux hregClosed hr hx d)
           (ih fun y hy => hsz y (List.mem_cons_of_mem _ hy))
     exact .hit (hrest' hrest fun y hy => sizeOf_lt_apps _ (List.mem_append_right _ hy))
-  | .bound | .free | .sort | .const | .natLit | .strLit => exact PartialRepl.refl _
+  | .bound | .free | .sort | .const | .natLit | .strLit | .byteArrayLit => exact PartialRepl.refl _
   | .app hf ha =>
       exact .app (partialRepl_abstractOne_aux hregClosed hf hx d) (partialRepl_abstractOne_aux hregClosed ha hx d)
   | .lam ht hb =>
@@ -392,6 +394,7 @@ private theorem openAtDepth_abstractParam_aux {np cb : Nat} {xs : List Nat} (hxs
   | .const _ _, _, _, h => by cases h; rfl
   | .natLit _, _, _, h => by cases h; rfl
   | .strLit _, _, _, h => by cases h; rfl
+  | .byteArrayLit _, _, _, h => by cases h; rfl
   | .app f a, inner, d', h => by
     simp only [DExpr.abstractParam, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
     obtain ⟨f', hf, a', ha, rfl⟩ := h
@@ -491,7 +494,7 @@ private theorem openAtDepth_lam_dexpr (cb : Nat) (xs : List Nat) (t b : DExpr Se
   | bound i =>
     intro d
     simp only [OpenTermH.mapVars, show cb + (d + 1) = cb + 1 + d by omega]
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => intro _; rfl
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _; rfl
   | app _ _ ih1 ih2 => intro d; exact congrArg₂ OpenTermH.app (ih1 d) (ih2 d)
   | lam _ _ ih1 ih2 => intro d; exact congrArg₂ OpenTermH.lam (ih1 d) (ih2 (d + 1))
   | pi _ _ ih1 ih2 => intro d; exact congrArg₂ OpenTermH.pi (ih1 d) (ih2 (d + 1))
@@ -633,7 +636,7 @@ private theorem openTermH_spine_apps_nonApp {Hd : Type} {f : OpenTermH Hd}
     cases f with
     | app g a => exact absurd rfl (h g a)
     | bound _ | free _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _
-    | natLit _ | strLit _ => rfl
+    | natLit _ | strLit _ | byteArrayLit _ => rfl
   | append_singleton xs x ih =>
     unfold OpenTermH.apps
     rw [List.foldl_append]
@@ -672,7 +675,7 @@ private theorem partialRepl_spine_lam_left {s b A body : OpenTerm} {args : List 
     injection hsp with hhd hargs
     injection hhd with hA hB; subst hA; subst hB; subst hargs
     exact ⟨_, _, [], rfl, ht, hb, .nil⟩
-  | .bound | .free | .sort | .const | .natLit | .strLit | .pi _ _ | .letE _ _ _ | .proj _ =>
+  | .bound | .free | .sort | .const | .natLit | .strLit | .byteArrayLit | .pi _ _ | .letE _ _ _ | .proj _ =>
     simp only [OpenTermH.spine] at hsp; injection hsp with hhd _; cases hhd
 termination_by sizeOf s
 
@@ -700,7 +703,7 @@ private theorem partialRepl_spine_lam_right {s b A' body' : OpenTerm} {args' : L
     injection hsp with hhd hargs
     injection hhd with hA hB; subst hA; subst hB; subst hargs
     exact ⟨_, _, [], rfl, ht, hb, .nil⟩
-  | .bound | .free | .sort | .const | .natLit | .strLit | .pi _ _ | .letE _ _ _ | .proj _ =>
+  | .bound | .free | .sort | .const | .natLit | .strLit | .byteArrayLit | .pi _ _ | .letE _ _ _ | .proj _ =>
     simp only [OpenTermH.spine] at hsp; injection hsp with hhd _; cases hhd
 termination_by sizeOf b
 
@@ -728,7 +731,7 @@ private theorem partialRepl_spine_letE_left {s b A v body : OpenTerm} {args : Li
     injection hsp with hhd hargs
     injection hhd with hA hV hB; subst hA; subst hV; subst hB; subst hargs
     exact ⟨_, _, _, [], rfl, ht, hv, hb, .nil⟩
-  | .bound | .free | .sort | .const | .natLit | .strLit | .lam _ _ | .pi _ _ | .proj _ =>
+  | .bound | .free | .sort | .const | .natLit | .strLit | .byteArrayLit | .lam _ _ | .pi _ _ | .proj _ =>
     simp only [OpenTermH.spine] at hsp; injection hsp with hhd _; cases hhd
 termination_by sizeOf s
 
@@ -756,7 +759,7 @@ private theorem partialRepl_spine_letE_right {s b A' v' body' : OpenTerm} {args'
     injection hsp with hhd hargs
     injection hhd with hA hV hB; subst hA; subst hV; subst hB; subst hargs
     exact ⟨_, _, _, [], rfl, ht, hv, hb, .nil⟩
-  | .bound | .free | .sort | .const | .natLit | .strLit | .lam _ _ | .pi _ _ | .proj _ =>
+  | .bound | .free | .sort | .const | .natLit | .strLit | .byteArrayLit | .lam _ _ | .pi _ _ | .proj _ =>
     simp only [OpenTermH.spine] at hsp; injection hsp with hhd _; cases hhd
 termination_by sizeOf b
 
@@ -788,7 +791,7 @@ private theorem partialRepl_spine_constName_left {s b : OpenTerm} {nm : Name} {u
     injection hsp with hhd hargs
     injection hhd with hsh hus; subst hsh; subst hus; subst hargs
     exact ⟨[], rfl, .nil⟩
-  | .bound | .free | .sort | .natLit | .strLit | .lam _ _ | .pi _ _ | .letE _ _ _ | .proj _ =>
+  | .bound | .free | .sort | .natLit | .strLit | .byteArrayLit | .lam _ _ | .pi _ _ | .letE _ _ _ | .proj _ =>
     simp only [OpenTermH.spine] at hsp; injection hsp with hhd _; cases hhd
 termination_by sizeOf s
 
@@ -817,7 +820,7 @@ private theorem partialRepl_spine_constName_right {s b : OpenTerm} {nm : Name} {
     injection hsp with hhd hargs
     injection hhd with hsh hus; subst hsh; subst hus; subst hargs
     exact ⟨[], rfl, .nil⟩
-  | .bound | .free | .sort | .natLit | .strLit | .lam _ _ | .pi _ _ | .letE _ _ _ | .proj _ =>
+  | .bound | .free | .sort | .natLit | .strLit | .byteArrayLit | .lam _ _ | .pi _ _ | .letE _ _ _ | .proj _ =>
     simp only [OpenTermH.spine] at hsp; injection hsp with hhd _; cases hhd
 termination_by sizeOf b
 
@@ -1090,7 +1093,7 @@ theorem PartialRepl.eq_of_no_priv {s b : OpenTerm} (h : PartialRepl P lsB reg s 
     have htrue : (List.ofFn (fun a : Fin reg.length => SessionHead.priv a.val)).contains (SessionHead.priv a.val) = true :=
       List.contains_iff_mem.mpr hmem
     rw [htrue] at hhd; cases hhd
-  | .bound | .free | .sort | .const | .natLit | .strLit => rfl
+  | .bound | .free | .sort | .const | .natLit | .strLit | .byteArrayLit => rfl
   | .app hf ha =>
     have ⟨h1, h2⟩ := Bool.or_eq_false_iff.mp hno
     exact congrArg₂ OpenTermH.app (PartialRepl.eq_of_no_priv hf h1) (PartialRepl.eq_of_no_priv ha h2)
@@ -1151,7 +1154,7 @@ theorem PartialRepl.scoped
           · exact ih (fun x hx => hrs x (List.mem_cons_of_mem _ hx)) y hy'
       exact hrestSc hrest (fun x hx =>
         ⟨hargsS x (List.mem_append_right _ hx), sizeOf_lt_apps _ (List.mem_append_right _ hx)⟩) y hyR
-  | .bound | .free | .sort | .const | .natLit | .strLit => exact hs
+  | .bound | .free | .sort | .const | .natLit | .strLit | .byteArrayLit => exact hs
   | .app hf ha => exact ⟨PartialRepl.scoped hregClosed hf hs.1 hP, PartialRepl.scoped hregClosed ha hs.2 hP⟩
   | .lam ht hb => exact ⟨PartialRepl.scoped hregClosed ht hs.1 hP, PartialRepl.scoped hregClosed hb hs.2 hP⟩
   | .pi ht hb => exact ⟨PartialRepl.scoped hregClosed ht hs.1 hP, PartialRepl.scoped hregClosed hb hs.2 hP⟩
@@ -1523,7 +1526,7 @@ private theorem openAtDepth_shift_step {xs : List Nat} (cb : Nat) (u : OpenTerm)
         (fun _ x => .free x) (d + 1) := fun u => by
     induction u with
     | bound i => intro d; simp only [OpenTermH.mapVars, show cb + (d + 1) = cb + 1 + d by omega]
-    | free _ | sort _ | const _ _ | natLit _ | strLit _ => intro _; rfl
+    | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _; rfl
     | app _ _ ih1 ih2 => intro d; exact congrArg₂ OpenTermH.app (ih1 d) (ih2 d)
     | lam _ _ ih1 ih2 => intro d; exact congrArg₂ OpenTermH.lam (ih1 d) (ih2 (d + 1))
     | pi _ _ ih1 ih2 => intro d; exact congrArg₂ OpenTermH.pi (ih1 d) (ih2 (d + 1))
@@ -1540,7 +1543,7 @@ private theorem openAtDepth_closedAt_pr {xs : List Nat} :
     · rename_i hn
       simp only [OpenTermH.ClosedAt] at h ⊢
       omega
-  | .free _, _, _ | .sort _, _, _ | .const _ _, _, _ | .natLit _, _, _ | .strLit _, _, _ => trivial
+  | .free _, _, _ | .sort _, _, _ | .const _ _, _, _ | .natLit _, _, _ | .strLit _, _, _ | .byteArrayLit _, _, _ => trivial
   | .app f a, cb, ⟨hf, ha⟩ => ⟨openAtDepth_closedAt_pr (t := f) cb hf, openAtDepth_closedAt_pr (t := a) cb ha⟩
   | .lam t b, cb, ⟨ht, hb⟩ => by
     refine ⟨openAtDepth_closedAt_pr (t := t) cb ht, ?_⟩
@@ -1559,7 +1562,7 @@ private theorem openAtDepth_closedAt_pr {xs : List Nat} :
 private theorem openTerm_closedAt_of_close_toOpen (priv : Nat → Name) :
     ∀ {t : OpenTerm} {d : Nat}, (OpenTerm.close priv t).toOpen.ClosedAt d → t.ClosedAt d
   | .bound _, _, h => h
-  | .free _, _, _ | .sort _, _, _ | .const _ _, _, _ | .natLit _, _, _ | .strLit _, _, _ => trivial
+  | .free _, _, _ | .sort _, _, _ | .const _ _, _, _ | .natLit _, _, _ | .strLit _, _, _ | .byteArrayLit _, _, _ => trivial
   | .app _ _, _, ⟨hf, ha⟩ =>
       ⟨openTerm_closedAt_of_close_toOpen priv hf, openTerm_closedAt_of_close_toOpen priv ha⟩
   | .lam _ _, _, ⟨ht, hb⟩ =>
@@ -2263,6 +2266,7 @@ private theorem reads_ctxEquiv_or_eq {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {pr
   | const hls hhd => exact .const hls hhd
   | natLit h => exact .natLit h
   | strLit h => exact .strLit h
+  | byteArrayLit h => exact .byteArrayLit h
   | app _ _ ihf iha =>
     obtain ⟨_, _, hfTy, haTy, _⟩ := Defeq.app_inv hty
     exact .app (ihf hΓ₁ hΓ₂ hctx hsub hfTy) (iha hΓ₁ hΓ₂ hctx hsub haTy)
@@ -2578,7 +2582,7 @@ private theorem partialRepl_reads_exists_aux {P : Pred} {b : BlockDecl} {syn : B
     intro s b_t n m Ξ φ e_s T hsz hpr hΓ hnp_n hnp_m hP_map hparamVar hparamWF hrd hty
     have hE : EnvWF (defAuxEnv P b syn bev) := defAuxEnv_envWF hlay
     cases hpr with
-    | bound | free | sort | const | natLit | strLit =>
+    | bound | free | sort | const | natLit | strLit | byteArrayLit =>
       exact ⟨e_s, hrd, hty⟩
     | app hf ha =>
       rw [OpenTermH.app.sizeOf_spec] at hsz

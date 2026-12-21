@@ -746,8 +746,8 @@ private theorem punit_sort_zero_ne_one {u : Level 0}
   simp [Level.eval_zero, Level.eval_succ] at hval
 
 private theorem quotType_headSpec_is_forallE {ζ : Sigs} {E : Env ζ}
-    {ηEq : Head ζ (.«inductive» Eq.sig)} {k : Nat} {Hspec : HeadSpec (ζ.snoc (.quot .legacy)) k}
-    (h : quotHeadSpec (E.snoc (.quot (qr := .legacy) ηEq)) .here .type ((List.finRange k).map Level.param) = some Hspec) :
+    {ηEq : Head ζ (.«inductive» Eq.sig)} {k : Nat} {Hspec : HeadSpec (ζ.snoc (.quot .raised)) k}
+    (h : quotHeadSpec (E.snoc (.quot (qr := .raised) ηEq)) .here .type ((List.finRange k).map Level.param) = some Hspec) :
     ∃ A B, Hspec.type = .forallE A B := by
   cases k with
   | zero => simp [quotHeadSpec] at h
@@ -1041,7 +1041,7 @@ theorem sep_B3B4_deltaAndCoverage (inpExtra inpReplaced : Kernel.parse.Input)
       have hk := congrArg Prod.fst hhd
       rw [hpresent.1] at hk
       exact absurd hk (by decide)
-  · rintro ⟨_, _, _, _, _, N, _, _, hlen, _⟩
+  · rintro ⟨_, _, _, _, _, N, _, hlen, _⟩
     simp [dropRecRows, enumUBlock, indTotalCtors] at hlen
     omega
   · intro hCat
@@ -1380,7 +1380,7 @@ theorem sep_B5_sortZeroRuleRhs
       exact typeEq_sort_ne_ctx_pi hWF1 hnil
         (publicRuleRedexCtx (E₀.snoc (.«inductive» I)) .here ls l decor idx0 c0) _ hTeq
     | bound _ hnode | free hnode _ | const hnode _ _ _ _ | app hnode _ _ | lam hnode _ _
-    | pi hnode _ _ | letE hnode _ _ _ | natLit hnode _ | strLit hnode _ | proj hnode _ _ _ _ _ _ _ _ _ _ =>
+    | pi hnode _ _ | letE hnode _ _ _ | natLit hnode _ | strLit hnode _ | byteArrayLit hnode _ | proj hnode _ _ _ _ _ _ _ _ _ _ =>
       simp [a] at hnode
   · refine ⟨[1#u32, 1#u32], 2#u32, ?_, ⟨0#u32, rfl, ?_⟩,
       ?_, fun k => Fin.elim0 k, fun q => Fin.elim0 q⟩
@@ -1649,13 +1649,13 @@ theorem sep_B5_closureAndFieldExchange
                             .const (.name (.str .anonymous "Tree")) List.nil, by simp [hciParam],
                             by simp [SessionTheory.DExpr.Mentions]⟩
                         | leaf hl => simp at hl
-                | bound h | sort h _ | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ _ | natLit h | strLit h =>
+                | bound h | sort h _ | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ _ | natLit h | strLit h | byteArrayLit h =>
                   simp [aTree] at h
-              | bound h | sort h _ | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ _ | natLit h | strLit h =>
+              | bound h | sort h _ | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ _ | natLit h | strLit h | byteArrayLit h =>
                 simp [aTree] at h
-            | bound h | sort h _ | const h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ _ | natLit h | strLit h =>
+            | bound h | sort h _ | const h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ _ | natLit h | strLit h | byteArrayLit h =>
               simp [aTree] at h
-          | bound h | sort h _ | const h _ _ | app h _ _ | lam h _ _ | letE h _ _ _ | proj h _ _ | natLit h | strLit h =>
+          | bound h | sort h _ | const h _ _ | app h _ _ | lam h _ _ | letE h _ _ _ | proj h _ _ | natLit h | strLit h | byteArrayLit h =>
             simp [aTree] at h
   · rintro ⟨_, body, hpeel, _, _, _, hIhs⟩
     have hbody : body = 13#u32 := by
@@ -1934,7 +1934,7 @@ section RunFunctional
 open Leap.SessionTheory
 
 variable {Hd Pl : Type} {containers : Hd → Option (ContainerAt Hd Pl)} {primary : List Hd} {privAt : Nat → Hd}
-  {litSupport : Bool → Hd → Prop} {np : Nat} {lsB : List RawUniv}
+  {litSupport : LiteralKind → Hd → Prop} {np : Nat} {lsB : List RawUniv}
 
 /-- A hit is an application. -/
 theorem _root_.Leap.SessionTheory.ContainerHit.isApp {reg : List (AuxEntryAt Hd Pl)} {e : DExpr Hd} {hd : Hd} {ls : List RawUniv}
@@ -2428,7 +2428,7 @@ private theorem let_not_sort_tree {a : CapturedArenas} {x y ty v body level : U3
   cases h with
   | letE hleft hright _ _ _ => simp [hy] at hright
   | bound hleft _ | free hleft _ | sort hleft _ _ | const hleft _ _ _ | app hleft _ _ _
-  | lam hleft _ _ _ | pi hleft _ _ _ | natLit hleft _ | strLit hleft _ | proj hleft _ _ _ =>
+  | lam hleft _ _ _ | pi hleft _ _ _ | natLit hleft _ | strLit hleft _ | byteArrayLit hleft _ | proj hleft _ _ _ =>
     simp [hx] at hleft
 
 private theorem index_alias_refuted
@@ -2507,20 +2507,20 @@ private theorem unread_quotient_bound (h : HistoryCut) (W₀ W₁ : World)
   cases hden with
   | bound hlt _ => omega
   | free hnode _ | sort hnode _ | const hnode _ _ _ _ | app hnode _ _ | lam hnode _ _
-  | pi hnode _ _ | letE hnode _ _ _ | natLit hnode _ | strLit hnode _ | proj hnode _ _ _ _ _ _ _ _ _ _ =>
+  | pi hnode _ _ | letE hnode _ _ _ | natLit hnode _ | strLit hnode _ | byteArrayLit hnode _ | proj hnode _ _ _ _ _ _ _ _ _ _ =>
     simp [hnodeRead] at hnode
 
 private theorem quotient_type_not_sort {ζ : Sigs} {E : Env ζ}
     {ηEq : Head ζ (.«inductive» Eq.sig)} {k : Nat} {l : Level k}
-    {Hspec : HeadSpec (ζ.snoc (.quot .legacy)) k}
+    {Hspec : HeadSpec (ζ.snoc (.quot .raised)) k}
     (hWF : EnvWF E) (hEqBlock : (E.get ηEq).block = Eq.block)
-    (hSpec : quotHeadSpec (E.snoc (.quot (qr := .legacy) ηEq)) .here .type ((List.finRange k).map Level.param) = some Hspec)
-    (hTeq : TypeEq (E.snoc (.quot (qr := .legacy) ηEq)) (@Ctx.nil (ζ.snoc (.quot .legacy)) k 0) (.sort l) Hspec.type) :
+    (hSpec : quotHeadSpec (E.snoc (.quot (qr := .raised) ηEq)) .here .type ((List.finRange k).map Level.param) = some Hspec)
+    (hTeq : TypeEq (E.snoc (.quot (qr := .raised) ηEq)) (@Ctx.nil (ζ.snoc (.quot .raised)) k 0) (.sort l) Hspec.type) :
     False := by
-  have hWF' := EnvWF.snoc hWF (EntryWF.quot (qr := .legacy) hEqBlock)
+  have hWF' := EnvWF.snoc hWF (EntryWF.quot (qr := .raised) hEqBlock)
   obtain ⟨A, B, hQTy⟩ := quotType_headSpec_is_forallE hSpec
   rw [hQTy] at hTeq
-  have hnil : (E.snoc (.quot (qr := .legacy) ηEq))[@Ctx.nil _ k 0] ⊢ ok := by constructor
+  have hnil : (E.snoc (.quot (qr := .raised) ηEq))[@Ctx.nil _ k 0] ⊢ ok := by constructor
   exact typeEq_sort_ne_forallE hWF' hnil hTeq
 
 private theorem unread_quotient_sort (h : HistoryCut) (W₀ W₁ : World)
@@ -2540,7 +2540,7 @@ private theorem unread_quotient_sort (h : HistoryCut) (W₀ W₁ : World)
     cases hden with
     | sort _ _ => exact ⟨_, rfl⟩
     | bound _ hnode | free hnode _ | const hnode _ _ _ _ | app hnode _ _ | lam hnode _ _
-    | pi hnode _ _ | letE hnode _ _ _ | natLit hnode _ | strLit hnode _ | proj hnode _ _ _ _ _ _ _ _ _ _ =>
+    | pi hnode _ _ | letE hnode _ _ _ | natLit hnode _ | strLit hnode _ | byteArrayLit hnode _ | proj hnode _ _ _ _ _ _ _ _ _ _ =>
       simp [hnodeRead] at hnode
   obtain ⟨l, rfl⟩ := hA0
   exact quotient_type_not_sort hWF0 hEqBlock hSpec hTeq
@@ -2603,7 +2603,7 @@ in a world `W₀` whose `coord` contains no `.quotMk` occurrence, submitting `Qu
 `Quotient .Induction` refutes `StepDeclCore`. -/
 theorem sep_H12_quotientElimBeforeMk (h : HistoryCut) (W₀ W₁ : World)
     (qKey : U32) (a : CapturedArenas)
-    (hNoMk : ∀ sc o (η : Head W₀.ζ (.quot .legacy)), (W₀.atScope sc).coord o ≠ some (.quotMk η)) :
+    (hNoMk : ∀ sc o (η : Head W₀.ζ (.quot .raised)), (W₀.atScope sc).coord o ≠ some (.quotMk η)) :
     let evLift : SubmittedRecord := {
       epoch := 0
       captured := {
@@ -2746,7 +2746,7 @@ theorem sep_H10_returnedBinders (B : BindingTable punitEnv (Env.Prefix.refl (E :
         | param hl0 _ | succ hl0 _ | max hl0 _ _ | imax hl0 _ _ => simp [a, mkSimpleArenas] at hl0
       | zero hl1 | param hl1 _ | max hl1 _ _ | imax hl1 _ _ => simp [a, mkSimpleArenas] at hl1
     | bound _ hnode | free hnode _ | const hnode _ _ _ _ | app hnode _ _ | lam hnode _ _
-    | pi hnode _ _ | letE hnode _ _ _ | natLit hnode _ | strLit hnode _ | proj hnode _ _ _ _ _ _ _ _ _ _ =>
+    | pi hnode _ _ | letE hnode _ _ _ | natLit hnode _ | strLit hnode _ | byteArrayLit hnode _ | proj hnode _ _ _ _ _ _ _ _ _ _ =>
       simp [a] at hnode
   have hInvProp : ∀ (D : Expr punitSigs 0 0),
       ExprDenotes punitEnv .all B a.nodes a.levels List.nil List.nodup_nil .nil (fun _ => none) 0#u32 D →
@@ -2760,7 +2760,7 @@ theorem sep_H10_returnedBinders (B : BindingTable punitEnv (Env.Prefix.refl (E :
       | zero _ => rfl
       | param hl _ | succ hl _ | max hl _ _ | imax hl _ _ => simp [a, mkSimpleArenas] at hl
     | bound _ hnode | free hnode _ | const hnode _ _ _ _ | app hnode _ _ | lam hnode _ _
-    | pi hnode _ _ | letE hnode _ _ _ | natLit hnode _ | strLit hnode _ | proj hnode _ _ _ _ _ _ _ _ _ _ =>
+    | pi hnode _ _ | letE hnode _ _ _ | natLit hnode _ | strLit hnode _ | byteArrayLit hnode _ | proj hnode _ _ _ _ _ _ _ _ _ _ =>
       simp [a] at hnode
   have hRefuteLam : ∀ {n m : Nat} {Ξ : Leap.EndStatement.LocalContext punitSigs 0 n m} {doms : List U32},
       ReturnedDomainsMatch punitEnv B a List.nil List.nodup_nil Ξ doms →
@@ -2907,7 +2907,7 @@ private theorem query_separator_type {pre : punitEnv.as ⟶ punitEnv.as}
       | param hl0 _ | succ hl0 _ | max hl0 _ _ | imax hl0 _ _ => simp [querySeparatorArenas, mkSimpleArenas] at hl0
     | zero hl1 | param hl1 _ | max hl1 _ _ | imax hl1 _ _ => simp [querySeparatorArenas, mkSimpleArenas] at hl1
   | .bound _ hnode | .free hnode _ | .const hnode _ _ _ _ | .app hnode _ _ | .lam hnode _ _
-  | .pi hnode _ _ | .letE hnode _ _ _ | .natLit hnode _ | .strLit hnode _ | .proj hnode _ _ _ _ _ _ _ _ _ _ =>
+  | .pi hnode _ _ | .letE hnode _ _ _ | .natLit hnode _ | .strLit hnode _ | .byteArrayLit hnode _ | .proj hnode _ _ _ _ _ _ _ _ _ _ =>
     simp [querySeparatorArenas] at hnode
 
 private theorem query_separator_var_type :
@@ -2935,7 +2935,7 @@ private theorem query_separator_prop {pre : punitEnv.as ⟶ punitEnv.as}
     | zero _ => rfl
     | param hl _ | succ hl _ | max hl _ _ | imax hl _ _ => simp [querySeparatorArenas, mkSimpleArenas] at hl
   | .bound _ hnode | .free hnode _ | .const hnode _ _ _ _ | .app hnode _ _ | .lam hnode _ _
-  | .pi hnode _ _ | .letE hnode _ _ _ | .natLit hnode _ | .strLit hnode _ | .proj hnode _ _ _ _ _ _ _ _ _ _ =>
+  | .pi hnode _ _ | .letE hnode _ _ _ | .natLit hnode _ | .strLit hnode _ | .byteArrayLit hnode _ | .proj hnode _ _ _ _ _ _ _ _ _ _ =>
     simp [querySeparatorArenas] at hnode
 
 private theorem query_separator_refute_domain {pre : punitEnv.as ⟶ punitEnv.as}
@@ -3015,7 +3015,7 @@ private theorem query_separator_bound {pre : punitEnv.as ⟶ punitEnv.as}
   match h with
   | .bound _ hnode => simp [querySeparatorArenas] at hnode; subst hnode; rfl
   | .free hnode _ | .sort hnode _ | .const hnode _ _ _ _ | .app hnode _ _ | .lam hnode _ _
-  | .pi hnode _ _ | .letE hnode _ _ _ | .natLit hnode _ | .strLit hnode _ | .proj hnode _ _ _ _ _ _ _ _ _ _ =>
+  | .pi hnode _ _ | .letE hnode _ _ _ | .natLit hnode _ | .strLit hnode _ | .byteArrayLit hnode _ | .proj hnode _ _ _ _ _ _ _ _ _ _ =>
     simp [querySeparatorArenas] at hnode
 
 /-- Full `QueryPost` positive & negative separator (infer + WHNF over `punitEnv` with inhabited
@@ -3358,7 +3358,7 @@ theorem sep_B2_twoAxiomTypedWorld_pos :
       rw [hDenR] at hden; cases Option.some.inj hden
       exact hR3
     | .bound _ hnode | .free hnode _ | .sort hnode _ | .app hnode _ _ | .lam hnode _ _
-    | .pi hnode _ _ | .letE hnode _ _ _ | .natLit hnode _ | .strLit hnode _ | .proj hnode _ _ _ _ _ _ _ _ _ _ =>
+    | .pi hnode _ _ | .letE hnode _ _ _ | .natLit hnode _ | .strLit hnode _ | .byteArrayLit hnode _ | .proj hnode _ _ _ _ _ _ _ _ _ _ =>
       simp [aR] at hnode
 
 /-- Operational positive control running `Journal.scan` on a live 5-event rollback-and-redeclare

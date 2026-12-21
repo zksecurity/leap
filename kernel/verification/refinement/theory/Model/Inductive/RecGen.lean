@@ -195,6 +195,9 @@ theorem reads_instL {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as} {ρ : 
   | strLit h =>
     rw [Expr.instL_wkClosed]
     exact .strLit (roles_litS_instL ρ ls h)
+  | byteArrayLit h =>
+    rw [Expr.instL_wkClosed]
+    exact .byteArrayLit (roles_litB_instL ρ ls h)
   | @proj ι η _ _ Ξ' _ _ _ _ s_rd sSort c hi ls_rd v ps_raw fieldIdx dec
       hco hdec huniq hlt hfi _ hsty _ hgp ihs =>
     rw [canonicalProjTerm_instL]
@@ -256,7 +259,7 @@ theorem OpenTermH.abstractRev_eq_mapVars :
     have hmapId : ∀ (d : Nat) (e : OpenTermH Hd),
         e.mapVars (fun _ i => .bound i) (fun _ j => .free j) d = e := by
       intro d e; induction e generalizing d with
-      | bound _ | free _ | sort _ | const _ _ | natLit _ | strLit _ => rfl
+      | bound _ | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
       | app f a ihf iha => simp [OpenTermH.mapVars, ihf, iha]
       | lam t b iht ihb => simp [OpenTermH.mapVars, iht, ihb]
       | pi t b iht ihb => simp [OpenTermH.mapVars, iht, ihb]
@@ -285,6 +288,7 @@ theorem OpenTermH.abstractRev_eq_mapVars :
       | const hd us => rfl
       | natLit n => rfl
       | strLit s => rfl
+      | byteArrayLit s => rfl
       | free j =>
         simp only [OpenTermH.mapVars]
         by_cases hjx : j = x
@@ -420,7 +424,7 @@ theorem OpenTermH.abstractAt_spine (x d : Nat) (e : OpenTermH Hd) :
   induction e with
   | app f a ihf _ =>
     simp only [OpenTermH.abstractAt_app, OpenTermH.spine, ihf, List.map_append, List.map_singleton]
-  | bound _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ =>
+  | bound _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
     simp [OpenTermH.abstractAt, OpenTermH.mapVars, OpenTermH.spine]
   | free j =>
     simp only [OpenTermH.abstractAt, OpenTermH.mapVars, OpenTermH.spine, List.map_nil]
@@ -437,7 +441,7 @@ theorem OpenTermH.abstractRev_spine (xs : List Nat) (d : Nat) (e : OpenTermH Hd)
 theorem OpenTermH.abstractAt_mapHead {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂) (x d : Nat) (e : OpenTermH Hd₁) :
     (e.mapHead f).abstractAt x d = (e.abstractAt x d).mapHead f := by
   induction e generalizing d with
-  | bound _ | sort _ | const _ _ | natLit _ | strLit _ => rfl
+  | bound _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
   | free j => simp only [OpenTermH.mapHead, OpenTermH.abstractAt, OpenTermH.mapVars]; split <;> rfl
   | app a b iha ihb =>
     change OpenTermH.app ((a.mapHead f).abstractAt x d) ((b.mapHead f).abstractAt x d) =
@@ -494,6 +498,7 @@ theorem OpenTermH.mapHead_inj {Hd₁ Hd₂ : Type} {f : Hd₁ → Hd₂} (hf : F
     rw [hf h.1, h.2.1, ihs h.2.2]
   | natLit k => intro e₂ h; cases e₂ <;> simp only [OpenTermH.mapHead, OpenTermH.natLit.injEq, reduceCtorEq] at h; rw [h]
   | strLit s => intro e₂ h; cases e₂ <;> simp only [OpenTermH.mapHead, OpenTermH.strLit.injEq, reduceCtorEq] at h; rw [h]
+  | byteArrayLit s => intro e₂ h; cases e₂ <;> simp only [OpenTermH.mapHead, OpenTermH.byteArrayLit.injEq, reduceCtorEq] at h; rw [h]
 
 theorem SessionHead.toGen_inj : Function.Injective SessionHead.toGen := by
   intro a b h; cases a <;> cases b <;> cases h <;> rfl
@@ -501,7 +506,7 @@ theorem SessionHead.toGen_inj : Function.Injective SessionHead.toGen := by
 theorem GenTerm.close_toGen (priv : Nat → Name) (t : OpenTerm) :
     GenTerm.close priv (OpenTerm.toGen t) = OpenTerm.close priv t := by
   induction t with
-  | bound _ | free _ | sort _ | natLit _ | strLit _ => rfl
+  | bound _ | free _ | sort _ | natLit _ | strLit _ | byteArrayLit _ => rfl
   | const hd us => cases hd <;> rfl
   | proj o i s ihs =>
     cases o <;> exact congrArg (Term.proj _ i) ihs
@@ -552,7 +557,7 @@ theorem OpenTerm.gadgetArg_abstractAt (unary binary : List Name) (x d : Nat) (e 
     | free j =>
       simp only [OpenTermH.abstractAt, OpenTermH.mapVars]
       by_cases hj : j = x <;> simp [hj]
-    | bound _ | sort _ | app _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ => rfl
+    | bound _ | sort _ | app _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
 
 theorem UnannotatesT.abstractAt {unary binary : List Name} {x d : Nat} {a b : OpenTerm}
     (h : UnannotatesT unary binary a b) :
@@ -588,7 +593,7 @@ theorem UnannotatesT.det {unary binary : List Name} {a b₁ b₂ : OpenTerm}
 theorem scopedG_closedAt {xs : List Nat} : ∀ {d : Nat} {t : GenTerm}, ScopedG xs d t → t.ClosedAt d := by
   intro d t; induction t generalizing d with
   | bound _ => intro h; exact h
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => intro _; trivial
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _; trivial
   | app _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | lam _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | pi _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
@@ -606,7 +611,7 @@ theorem binderScopeG_closedAt {xs : List Nat} :
 theorem closedAt_mapHead_iff {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂) :
     ∀ {d : Nat} {t : OpenTermH Hd₁}, (t.mapHead f).ClosedAt d ↔ t.ClosedAt d := by
   intro d t; induction t generalizing d with
-  | bound _ | free _ | sort _ | const _ _ | natLit _ | strLit _ => exact Iff.rfl
+  | bound _ | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => exact Iff.rfl
   | app _ _ ih1 ih2 => exact and_congr ih1 ih2
   | lam _ _ ih1 ih2 => exact and_congr ih1 ih2
   | pi _ _ ih1 ih2 => exact and_congr ih1 ih2
@@ -626,7 +631,7 @@ theorem OpenTermH.substOne_abstractAt_free {x : Nat} :
     by_cases hyx : y = x
     · subst hyx; simp [OpenTermH.shift, OpenTermH.mapVars]
     · simp [hyx, OpenTermH.mapVars]
-  | sort _ | const _ _ | natLit _ | strLit _ => intro _; rfl
+  | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _; rfl
   | app a b ih1 ih2 =>
     intro ⟨h1, h2⟩
     change OpenTermH.app ((a.abstractAt x d).substOne (.free x) d) ((b.abstractAt x d).substOne (.free x) d) = _
@@ -690,7 +695,7 @@ theorem OpenTermH.abstractAt_substOne_free {y : Nat} :
     intro _ hfr
     have hne : z ≠ y := by simp only [OpenTermH.freeIn, beq_eq_false_iff_ne] at hfr; exact hfr
     simp [OpenTermH.substOne, OpenTermH.abstractAt, OpenTermH.mapVars, hne]
-  | sort _ | const _ _ | natLit _ | strLit _ => intro _ _; rfl
+  | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _ _; rfl
   | app a b ih1 ih2 =>
     intro ⟨h1, h2⟩ hfr
     simp only [OpenTermH.freeIn, Bool.or_eq_false_iff] at hfr
@@ -720,7 +725,7 @@ theorem OpenTermH.abstractAt_substOne_free {y : Nat} :
 theorem OpenTermH.freeIn_abstractAt_self {x : Nat} :
     ∀ {d : Nat} (t : OpenTermH Hd), (t.abstractAt x d).freeIn x = false := by
   intro d t; induction t generalizing d with
-  | bound _ | sort _ | const _ _ | natLit _ | strLit _ => rfl
+  | bound _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
   | free y =>
     simp only [OpenTermH.abstractAt, OpenTermH.mapVars]
     by_cases h : y = x
@@ -745,7 +750,7 @@ theorem OpenTermH.freeIn_abstractAt_self {x : Nat} :
 theorem OpenTermH.freeIn_abstractAt_other {x y : Nat} (_hne : x ≠ y) :
     ∀ {d : Nat} {t : OpenTermH Hd}, t.freeIn y = false → (t.abstractAt x d).freeIn y = false := by
   intro d t; induction t generalizing d with
-  | bound _ | sort _ | const _ _ | natLit _ | strLit _ => intro _; rfl
+  | bound _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _; rfl
   | free z =>
     intro h; simp only [OpenTermH.abstractAt, OpenTermH.mapVars]
     by_cases hzx : z = x
@@ -823,7 +828,7 @@ theorem OpenTermH.closedAt_abstractAt {x : Nat} :
     split
     · exact Nat.lt_succ_self d
     · trivial
-  | sort _ | const _ _ | natLit _ | strLit _ => intro _; trivial
+  | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _; trivial
   | app _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | lam _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | pi _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
@@ -858,7 +863,7 @@ theorem OpenTermH.shift_of_closedAt {n : Nat} :
       t.mapVars (fun d' i => .bound (if i < d' then i else i + n)) (fun _ x => .free x) d = t := by
   intro d t; induction t generalizing d with
   | bound i => intro h; simp [OpenTermH.mapVars, show i < d from h]
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => intro _; rfl
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _; rfl
   | app _ _ ih1 ih2 => intro ⟨h1, h2⟩; change OpenTermH.app _ _ = _; rw [ih1 h1, ih2 h2]
   | lam _ _ ih1 ih2 => intro ⟨h1, h2⟩; change OpenTermH.lam _ _ = _; rw [ih1 h1, ih2 h2]
   | pi _ _ ih1 ih2 => intro ⟨h1, h2⟩; change OpenTermH.pi _ _ = _; rw [ih1 h1, ih2 h2]
@@ -872,7 +877,7 @@ theorem OpenTermH.substMany_of_closedAt {vs : List (OpenTermH Hd)} :
     ∀ {d : Nat} {t : OpenTermH Hd}, t.ClosedAt d → t.substMany vs d = t := by
   intro d t; induction t generalizing d with
   | bound i => intro h; simp [OpenTermH.substMany, OpenTermH.mapVars, show i < d from h]
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => intro _; rfl
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _; rfl
   | app a b ih1 ih2 =>
     intro ⟨h1, h2⟩; change OpenTermH.app (a.substMany vs d) (b.substMany vs d) = _; rw [ih1 h1, ih2 h2]
   | lam a b ih1 ih2 =>
@@ -892,7 +897,7 @@ theorem OpenTermH.substMany_nil (d : Nat) (t : OpenTermH Hd) : t.substMany [] d 
     simp only [OpenTermH.substMany, OpenTermH.mapVars, List.length_nil, Nat.not_lt_zero, ↓reduceDIte,
       Nat.sub_zero]
     split <;> rfl
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => rfl
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
   | app a b ih1 ih2 => exact congrArg₂ OpenTermH.app (ih1 d) (ih2 d)
   | lam a b ih1 ih2 => exact congrArg₂ OpenTermH.lam (ih1 d) (ih2 (d + 1))
   | pi a b ih1 ih2 => exact congrArg₂ OpenTermH.pi (ih1 d) (ih2 (d + 1))
@@ -932,7 +937,7 @@ theorem OpenTermH.substMany_cons {v : OpenTermH Hd} (hv : v.ClosedAt 0) (vs : Li
               intro a b e hab he
               induction e generalizing a b with
               | bound _ => exact Nat.lt_of_lt_of_le he hab
-              | free _ | sort _ | const _ _ | natLit _ | strLit _ => trivial
+              | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => trivial
               | app _ _ ih1 ih2 => exact ⟨ih1 hab he.1, ih2 hab he.2⟩
               | lam _ _ ih1 ih2 => exact ⟨ih1 hab he.1, ih2 (Nat.succ_le_succ hab) he.2⟩
               | pi _ _ ih1 ih2 => exact ⟨ih1 hab he.1, ih2 (Nat.succ_le_succ hab) he.2⟩
@@ -948,7 +953,7 @@ theorem OpenTermH.substMany_cons {v : OpenTermH Hd} (hv : v.ClosedAt 0) (vs : Li
           simp only [h1, hnotlt1, hnotlt2, h3, hnotlt3, hnotlt4, ↓reduceDIte, ↓reduceIte,
             OpenTermH.mapVars]
           congr 1; omega
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => rfl
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
   | app _ _ ih1 ih2 => exact congrArg₂ OpenTermH.app (ih1 d) (ih2 d)
   | lam _ _ ih1 ih2 =>
     have h2 := ih2 (d + 1)
@@ -1050,7 +1055,7 @@ theorem OpenTermH.substMany_map_free {ys : List Nat} :
     · have h2 : i - d < ys.length := by omega
       have hcond : d ≤ i ∧ i - d < ys.length := ⟨by omega, h2⟩
       simp [h1, h2, hcond, OpenTermH.shift, OpenTermH.mapVars]
-  | _, .free _, _ | _, .sort _, _ | _, .const _ _, _ | _, .natLit _, _ | _, .strLit _, _ => rfl
+  | _, .free _, _ | _, .sort _, _ | _, .const _ _, _ | _, .natLit _, _ | _, .strLit _, _ | _, .byteArrayLit _, _ => rfl
   | _, .app _ _, ⟨h1, h2⟩ => congrArg₂ OpenTermH.app (substMany_map_free h1) (substMany_map_free h2)
   | d, .lam _ _, ⟨h1, h2⟩ =>
     congrArg₂ OpenTermH.lam (substMany_map_free h1)
@@ -1109,7 +1114,7 @@ theorem OpenTermH.abstractRev_openAt {ys : List Nat} (hnd : ys.Nodup) :
       intro _ hno
       have := hno x
       simp [OpenTermH.freeIn] at this
-    | sort _ | const _ _ | natLit _ | strLit _ => intro _ _; rfl
+    | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _ _; rfl
     | app _ _ ih1 ih2 =>
       intro ⟨h1, h2⟩ hno
       simp only [OpenTermH.freeIn, Bool.or_eq_false_iff] at hno
@@ -1230,6 +1235,11 @@ theorem reads_abstractRev_iff {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ}
     rw [OpenTermH.abstractRev_eq_mapVars xs hxsNd]
     simp only [OpenTermH.mapVars, OpenTerm.close]
     constructor <;> (intro hr; cases hr with | strLit hl => exact .strLit hl)
+  | byteArrayLit s =>
+    intro e _
+    rw [OpenTermH.abstractRev_eq_mapVars xs hxsNd]
+    simp only [OpenTermH.mapVars, OpenTerm.close]
+    constructor <;> (intro hr; cases hr with | byteArrayLit hl => exact .byteArrayLit hl)
   | app f a ihf iha =>
     intro e ⟨hf, ha⟩
     rw [OpenTermH.abstractRev_eq_mapVars xs hxsNd]
@@ -1330,7 +1340,7 @@ theorem reads_abstractRev_zero_iff {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ}
 theorem GenTerm.toTerm?_toOpen {g : GenTerm} {t : Term} (h : GenTerm.toTerm? g = some t) :
     t.toOpen.toGen = g := by
   induction g generalizing t with
-  | bound _ | free _ | sort _ | natLit _ | strLit _ =>
+  | bound _ | free _ | sort _ | natLit _ | strLit _ | byteArrayLit _ =>
     cases h; rfl
   | const hd us =>
     cases hd with
@@ -1367,7 +1377,7 @@ theorem GenTerm.toTerm?_toOpen {g : GenTerm} {t : Term} (h : GenTerm.toTerm? g =
 
 theorem GenTerm.toTerm?_of_toOpen (t : Term) : GenTerm.toTerm? (OpenTerm.toGen t.toOpen) = some t := by
   induction t with
-  | bound _ | free _ | sort _ | const _ _ | natLit _ | strLit _ => rfl
+  | bound _ | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
   | app f a ihf iha =>
     change (GenTerm.toTerm? (OpenTerm.toGen f.toOpen)).bind
         (fun tf => (GenTerm.toTerm? (OpenTerm.toGen a.toOpen)).bind fun ta => some (Term.app tf ta)) = _
@@ -1411,7 +1421,7 @@ theorem GenTerm.toTerm?_abstractAt_iff {x : Nat} :
     ∀ {d : Nat} {g : GenTerm},
       (GenTerm.toTerm? (g.abstractAt x d)).isSome ↔ (GenTerm.toTerm? g).isSome := by
   intro d g; induction g generalizing d with
-  | bound _ | sort _ | natLit _ | strLit _ => exact Iff.rfl
+  | bound _ | sort _ | natLit _ | strLit _ | byteArrayLit _ => exact Iff.rfl
   | free y =>
     change (GenTerm.toTerm? (if y = x then (OpenTermH.bound d : GenTerm) else .free y)).isSome ↔
       (GenTerm.toTerm? (OpenTermH.free y : GenTerm)).isSome
@@ -1509,6 +1519,9 @@ theorem reads_abstractAt_one_iff {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ}
   | strLit _ =>
     intro e _; simp only [OpenTermH.abstractAt, OpenTermH.mapVars, OpenTerm.close]
     constructor <;> (intro hr; cases hr with | strLit h => exact .strLit h)
+  | byteArrayLit _ =>
+    intro e _; simp only [OpenTermH.abstractAt, OpenTermH.mapVars, OpenTerm.close]
+    constructor <;> (intro hr; cases hr with | byteArrayLit h => exact .byteArrayLit h)
   | app f a ihf iha =>
     intro e ⟨hf, ha⟩
     simp only [OpenTermH.abstractAt, OpenTermH.mapVars, OpenTerm.close]
@@ -1797,6 +1810,12 @@ theorem reads_wk_closedAt {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
     | strLit hl =>
       rw [Expr.wkClosed_rename]
       exact .strLit hl
+  | byteArrayLit s =>
+    intro _ _ _ _ _ _ _ _ _ _ _ _ hrd _
+    cases hrd with
+    | byteArrayLit hl =>
+      rw [Expr.wkClosed_rename]
+      exact .byteArrayLit hl
   | app f arg ihf iha =>
     intro depth d m₁ m₂ Ξ₁ Ξ₂ τ e T ⟨hfCl, haCl⟩ hΓ₁ hsub hrd hty
     cases hrd with
@@ -2005,6 +2024,10 @@ theorem reads_substMany {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
     intro t₀ _ _ _ _ _ _ _ _ _ ht₀ _ _ _ _ hrd _
     cases ht₀; cases hrd with
     | strLit hl => exact ⟨.strLit s, rfl, by rw [Expr.wkClosed_subst]; exact .strLit hl⟩
+  | byteArrayLit s =>
+    intro t₀ _ _ _ _ _ _ _ _ _ ht₀ _ _ _ _ hrd _
+    cases ht₀; cases hrd with
+    | byteArrayLit hl => exact ⟨.byteArrayLit s, rfl, by rw [Expr.wkClosed_subst]; exact .byteArrayLit hl⟩
   | app f arg ihf iha =>
     intro t₀ depth m₁ m₂ Ξ₁ Ξ₂ τ τ_base e T ht₀ hno hΓ₁ hsub hbase hrd hty
     simp only [GenTerm.toTerm?, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at ht₀
@@ -2164,7 +2187,7 @@ section GenCtorExtract
 
 /-- Every `.const (.priv _) us` in an `OpenTerm` carries `us = blockLs`, and no `.proj (.priv _)` occurs. -/
 def privLevelsOk (blockLs : List ULevel) : OpenTerm → Prop
-  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ => True
+  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ => True
   | .const (.name _) _ => True
   | .const (.priv _) us => us = blockLs
   | .app f a => privLevelsOk blockLs f ∧ privLevelsOk blockLs a
@@ -2175,7 +2198,7 @@ def privLevelsOk (blockLs : List ULevel) : OpenTerm → Prop
 
 /-- No `.priv _` constant or projection occurs in `d`. -/
 def dexprNoPriv : DExpr SessionHead → Prop
-  | .bound _ | .sort _ | .natLit _ | .strLit _ => True
+  | .bound _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ => True
   | .const (.name _) _ => True
   | .const (.priv _) _ => False
   | .app f a => dexprNoPriv f ∧ dexprNoPriv a
@@ -2186,7 +2209,7 @@ def dexprNoPriv : DExpr SessionHead → Prop
 
 /-- Every `.const (.priv _) us` in `d` carries `us = rawLs`, and no `.proj (.priv _)` occurs. -/
 def dexprPrivLevelsOk (rawLs : List RawUniv) : DExpr SessionHead → Prop
-  | .bound _ | .sort _ | .natLit _ | .strLit _ => True
+  | .bound _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ => True
   | .const (.name _) _ => True
   | .const (.priv _) us => us = rawLs
   | .app f a => dexprPrivLevelsOk rawLs f ∧ dexprPrivLevelsOk rawLs a
@@ -2198,7 +2221,7 @@ def dexprPrivLevelsOk (rawLs : List RawUniv) : DExpr SessionHead → Prop
 theorem dexprNoPriv_privLevelsOk {rawLs : List RawUniv} :
     ∀ {d : DExpr SessionHead}, dexprNoPriv d → dexprPrivLevelsOk rawLs d := by
   intro d; induction d with
-  | bound _ | sort _ | natLit _ | strLit _ => intro _; trivial
+  | bound _ | sort _ | natLit _ | strLit _ | byteArrayLit _ => intro _; trivial
   | const hd _ => cases hd with | name _ => intro _; trivial | priv _ => intro h; exact False.elim h
   | app _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | lam _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
@@ -2209,7 +2232,7 @@ theorem dexprNoPriv_privLevelsOk {rawLs : List RawUniv} :
 theorem dexpr_noPriv_of_toClosedDExpr_term :
     ∀ {t : Term} {d : DExpr SessionHead}, OpenTerm.toClosedDExpr t.toOpen = some d → dexprNoPriv d := by
   intro t; induction t with
-  | bound _ | sort _ | const _ _ | natLit _ | strLit _ => intro _ h; cases h; trivial
+  | bound _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _ h; cases h; trivial
   | free _ => intro _ h; cases h
   | app _ _ ih1 ih2 =>
     intro d h
@@ -2255,7 +2278,7 @@ theorem dexpr_noPriv_peelPis :
 theorem dexpr_noPriv_copyLevels {ps : List Name} {us : List RawUniv} :
     ∀ {d d' : DExpr SessionHead}, DExpr.copyLevels ps us d = some d' → dexprNoPriv d → dexprNoPriv d' := by
   intro d; induction d with
-  | bound _ | natLit _ | strLit _ => intro _ h _; cases h; trivial
+  | bound _ | natLit _ | strLit _ | byteArrayLit _ => intro _ h _; cases h; trivial
   | sort _ =>
     intro _ h _
     simp only [DExpr.copyLevels, Option.map_eq_some_iff] at h
@@ -2297,7 +2320,7 @@ theorem dexpr_noPriv_copyLevels {ps : List Name} {us : List RawUniv} :
 theorem dexpr_noPriv_lift {k : Nat} :
     ∀ {c : Nat} {d : DExpr SessionHead}, dexprNoPriv d → dexprNoPriv (DExpr.lift k c d) := by
   intro c d; induction d generalizing c with
-  | bound _ | sort _ | natLit _ | strLit _ => intro _; trivial
+  | bound _ | sort _ | natLit _ | strLit _ | byteArrayLit _ => intro _; trivial
   | const hd _ => cases hd <;> (intro h; exact h)
   | app _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | lam _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
@@ -2317,7 +2340,7 @@ theorem dexpr_noPriv_instTerms {args : List (DExpr SessionHead)}
     · split
       · exact dexpr_noPriv_lift (hargs _ (List.getElem_mem _))
       · trivial
-  | sort _ | natLit _ | strLit _ => intro _; trivial
+  | sort _ | natLit _ | strLit _ | byteArrayLit _ => intro _; trivial
   | const hd _ => cases hd <;> (intro h; exact h)
   | app _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | lam _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
@@ -2339,7 +2362,7 @@ theorem dexpr_noPriv_abstractParam {np cb : Nat} :
       · by_cases h3 : i < c + cb + np
         · simp only [h1, h2, h3, ↓reduceIte, Option.some.injEq] at h; subst h; trivial
         · simp only [h1, h2, h3, ↓reduceIte, reduceCtorEq] at h
-  | sort _ | natLit _ | strLit _ => intro d' h _; cases h; trivial
+  | sort _ | natLit _ | strLit _ | byteArrayLit _ => intro d' h _; cases h; trivial
   | const hd _ =>
     intro d' h hdP; cases hd
     · cases h; trivial
@@ -2380,7 +2403,7 @@ theorem dexpr_noPriv_spine :
     · exact h2 x h
     · rw [List.mem_singleton.mp h]; exact ha
   | .bound _, h | .sort _, h | .const _ _, h | .lam _ _, h | .pi _ _, h
-  | .letE _ _ _, h | .proj _ _ _, h | .natLit _, h | .strLit _, h => ⟨h, fun _ hx => nomatch hx⟩
+  | .letE _ _ _, h | .proj _ _ _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h => ⟨h, fun _ hx => nomatch hx⟩
 
 theorem dexpr_privLevelsOk_foldl_app {rawLs : List RawUniv} :
     ∀ {f : DExpr SessionHead} {xs : List (DExpr SessionHead)},
@@ -2393,7 +2416,7 @@ theorem dexpr_privLevelsOk_foldl_app {rawLs : List RawUniv} :
 
 theorem replaceBodyAt_privLevelsOk
     {containers : SessionHead → Option (ContainerAt SessionHead Name)}
-    {primary : List SessionHead} {litSupport : Bool → SessionHead → Prop}
+    {primary : List SessionHead} {litSupport : Leap.SessionTheory.LiteralKind → SessionHead → Prop}
     {np : Nat} {lsB : List RawUniv}
     (hcont : ∀ hd ci, containers hd = some ci →
       ∀ j : Fin ci.siblingCtors.length, ∀ ct ∈ ci.siblingCtors[j], dexprNoPriv ct)
@@ -2473,7 +2496,7 @@ theorem replaceBodyAt_privLevelsOk
 
 theorem replaceCtorsAt_privLevelsOk
     {containers : SessionHead → Option (ContainerAt SessionHead Name)}
-    {primary : List SessionHead} {litSupport : Bool → SessionHead → Prop}
+    {primary : List SessionHead} {litSupport : Leap.SessionTheory.LiteralKind → SessionHead → Prop}
     {np : Nat} {lsB : List RawUniv}
     (hcont : ∀ hd ci, containers hd = some ci →
       ∀ j : Fin ci.siblingCtors.length, ∀ ct ∈ ci.siblingCtors[j], dexprNoPriv ct)
@@ -2490,7 +2513,7 @@ theorem replaceCtorsAt_privLevelsOk
 
 theorem replaceQueueAt_privLevelsOk
     {containers : SessionHead → Option (ContainerAt SessionHead Name)}
-    {primary : List SessionHead} {litSupport : Bool → SessionHead → Prop}
+    {primary : List SessionHead} {litSupport : Leap.SessionTheory.LiteralKind → SessionHead → Prop}
     {np : Nat} {lsB : List RawUniv}
     (hcont : ∀ hd ci, containers hd = some ci →
       ∀ j : Fin ci.siblingCtors.length, ∀ ct ∈ ci.siblingCtors[j], dexprNoPriv ct)
@@ -2515,7 +2538,7 @@ theorem openTerm_privLevelsOk_of_toClosedDExpr {ls : List Name} :
       dexprPrivLevelsOk (ls.map RawUniv.param) d →
       privLevelsOk (ls.map ULevel.param) t := by
   intro t; induction t with
-  | bound _ | free _ | sort _ | natLit _ | strLit _ => intro _ _ _; trivial
+  | bound _ | free _ | sort _ | natLit _ | strLit _ | byteArrayLit _ => intro _ _ _; trivial
   | const hd us =>
     intro d h hdP; cases hd with
     | name _ => trivial
@@ -2561,7 +2584,7 @@ theorem openTerm_privLevelsOk_of_toClosedDExpr {ls : List Name} :
       obtain ⟨_, _, rfl⟩ := h; exact False.elim hd
 
 theorem openTerm_privLevelsOk_term {ls : List ULevel} : ∀ (t : Term), privLevelsOk ls t.toOpen
-  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ => trivial
+  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => trivial
   | .app f a => ⟨openTerm_privLevelsOk_term f, openTerm_privLevelsOk_term a⟩
   | .lam d b | .pi d b => ⟨openTerm_privLevelsOk_term d, openTerm_privLevelsOk_term b⟩
   | .letE t v b => ⟨openTerm_privLevelsOk_term t, openTerm_privLevelsOk_term v, openTerm_privLevelsOk_term b⟩
@@ -2570,7 +2593,7 @@ theorem openTerm_privLevelsOk_term {ls : List ULevel} : ∀ (t : Term), privLeve
 theorem openTerm_privLevelsOk_abstractAt_iff {ls : List ULevel} {x : Nat} :
     ∀ {d : Nat} {t : OpenTerm}, privLevelsOk ls (t.abstractAt x d) ↔ privLevelsOk ls t := by
   intro d t; induction t generalizing d with
-  | bound _ | sort _ | natLit _ | strLit _ => exact Iff.rfl
+  | bound _ | sort _ | natLit _ | strLit _ | byteArrayLit _ => exact Iff.rfl
   | free y =>
     simp only [OpenTermH.abstractAt, OpenTermH.mapVars]
     by_cases h : y = x <;> simp [h, privLevelsOk]
@@ -2611,7 +2634,7 @@ theorem openTerm_privLevelsOk_mapVars_subst {ls : List ULevel} {onB onF : Nat �
   intro d t; induction t generalizing d with
   | bound i => intro _; exact honB d i
   | free x => intro _; exact honF d x
-  | sort _ | natLit _ | strLit _ => intro _; trivial
+  | sort _ | natLit _ | strLit _ | byteArrayLit _ => intro _; trivial
   | const hd _ => cases hd <;> (intro h; exact h)
   | app _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | lam _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
@@ -2648,7 +2671,7 @@ theorem openTerm_privLevelsOk_spine_iff {ls : List ULevel} :
     · rintro ⟨⟨hf, hfs⟩, ha⟩; exact ⟨hf, fun x hx => by rcases hx with h | rfl; exact hfs x h; exact ha⟩
     · rintro ⟨hf, hxs⟩; exact ⟨⟨hf, fun x hx => hxs x (Or.inl hx)⟩, hxs a (Or.inr rfl)⟩
   | .bound _ | .free _ | .sort _ | .const _ _ | .lam _ _ | .pi _ _
-  | .letE _ _ _ | .proj _ _ _ | .natLit _ | .strLit _ => by simp [OpenTermH.spine]
+  | .letE _ _ _ | .proj _ _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => by simp [OpenTermH.spine]
 
 theorem openTerm_privLevelsOk_apps {ls : List ULevel} {f : OpenTerm} {xs : List OpenTerm}
     (hf : privLevelsOk ls f) (hxs : ∀ x ∈ xs, privLevelsOk ls x) : privLevelsOk ls (f.apps xs) := by
@@ -2660,7 +2683,7 @@ theorem openTerm_privLevelsOk_apps {ls : List ULevel} {f : OpenTerm} {xs : List 
 theorem openTerm_privLevelsOk_substLevels {ls : List ULevel} {ps : List Name} {us : List ULevel} :
     ∀ {t : Term}, privLevelsOk ls (t.toOpen.substLevels ps us) := by
   intro t; induction t with
-  | bound _ | free _ | sort _ | const _ _ | natLit _ | strLit _ => trivial
+  | bound _ | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => trivial
   | app _ _ ih1 ih2 => exact ⟨ih1, ih2⟩
   | lam _ _ ih1 ih2 => exact ⟨ih1, ih2⟩
   | pi _ _ ih1 ih2 => exact ⟨ih1, ih2⟩
@@ -2672,7 +2695,7 @@ theorem openTerm_noPriv_of_lvlMapEq {ls : List ULevel} :
       (∀ ls', privLevelsOk ls' t) → privLevelsOk ls t' := by
   intro t t' h
   induction h with
-  | bound | free | sort _ | natLit | strLit => intro _; trivial
+  | bound | free | sort _ | natLit | strLit | byteArrayLit => intro _; trivial
   | @const hd _ _ _ =>
     cases hd with
     | name _ => intro _; trivial
@@ -2795,7 +2818,7 @@ theorem syn_ctor_privLevelsOk {rows₀ : List Row} {b : BlockDecl} {syn : BlockS
           have hmem : (n', ci') ∈ syn.containers := List.mem_of_find?_eq_some hfind
           have hspec := hcat.2.2.1 (n', ci') hmem
           have hsib := hspec.2.2.2.2.2.2.2 ⟨idx.val, by rw [← hspec.2.2.1]; exact idx.isLt⟩
-          obtain ⟨_, _, _, _, _, _, _, _, _, cs, _, _, _, _, _, _, hcsLen, hctSpec⟩ := hsib
+          obtain ⟨_, _, _, _, _, _, _, _, _, cs, _, _, _, _, _, _, _, _, _, _, hcsLen, hctSpec⟩ := hsib
           dsimp only at hcsLen hctSpec
           obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem hct
           obtain ⟨rc, _, _, _, _, _, _, _, hclosed⟩ := hctSpec ⟨k, by rw [hcsLen]; exact hk⟩
@@ -2860,7 +2883,7 @@ theorem freeIn_mem_of_reads_localMapT {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet 
       ∀ y, t.freeIn y = true → y ∈ xs := by
   intro d m Ξ t
   induction t generalizing d m Ξ with
-  | bound _ | sort _ | const _ _ | natLit _ | strLit _ => intro _ _ _ h; cases h
+  | bound _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _ _ _ h; cases h
   | free x =>
     intro e hrd y hy
     simp only [OpenTermH.freeIn, beq_iff_eq] at hy
@@ -2957,6 +2980,7 @@ theorem openTerm_of_abstractRev_toGen {xs : List Nat} {gTerm : GenTerm} {oTerm :
     | sort l => intro _ _; exact ⟨.sort l, rfl⟩
     | natLit k => intro _ _; exact ⟨.natLit k, rfl⟩
     | strLit s => intro _ _; exact ⟨.strLit s, rfl⟩
+    | byteArrayLit s => intro _ _; exact ⟨.byteArrayLit s, rfl⟩
     | const hd us =>
       intro o' h
       rw [hconst] at h
@@ -3064,7 +3088,7 @@ theorem openTerm_toGen_freeIn (e : OpenTerm) (z : Nat) :
     (OpenTerm.toGen e).freeIn z = e.freeIn z := by
   unfold OpenTerm.toGen
   induction e with
-  | bound _ | free _ | sort _ | const _ _ | natLit _ | strLit _ => rfl
+  | bound _ | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
   | app _ _ ih1 ih2 => simp only [OpenTermH.mapHead, OpenTermH.freeIn, ih1, ih2]
   | lam _ _ ih1 ih2 => simp only [OpenTermH.mapHead, OpenTermH.freeIn, ih1, ih2]
   | pi _ _ ih1 ih2 => simp only [OpenTermH.mapHead, OpenTermH.freeIn, ih1, ih2]
@@ -3824,7 +3848,7 @@ theorem OpenTermH.shiftAt_zero_add {Hd : Type} :
     ∀ (d : Nat) (e : OpenTermH Hd), e.shiftAt 0 d = e := by
   intro d e; induction e generalizing d with
   | bound i => simp [OpenTermH.shiftAt, OpenTermH.mapVars]
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => rfl
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
   | app _ _ ih1 ih2 => exact congrArg₂ OpenTermH.app (ih1 d) (ih2 d)
   | lam _ _ ih1 ih2 => exact congrArg₂ OpenTermH.lam (ih1 d) (ih2 (d + 1))
   | pi _ _ ih1 ih2 => exact congrArg₂ OpenTermH.pi (ih1 d) (ih2 (d + 1))
@@ -3846,6 +3870,7 @@ def Term.shiftAt (n d : Nat) : Term → Term
   | .proj o i s => .proj o i (s.shiftAt n d)
   | .natLit k => .natLit k
   | .strLit s => .strLit s
+  | .byteArrayLit s => .byteArrayLit s
 
 theorem GenTerm.toTerm?_shiftAt {n : Nat} :
     ∀ {g : GenTerm} {d : Nat},
@@ -3857,6 +3882,7 @@ theorem GenTerm.toTerm?_shiftAt {n : Nat} :
   | .const (.privFam _) _, _ | .const (.privCtor _ _) _, _ | .const (.privRec _) _, _ => rfl
   | .natLit _, _ => rfl
   | .strLit _, _ => rfl
+  | .byteArrayLit _, _ => rfl
   | .app f a, d => by
     change (GenTerm.toTerm? (f.shiftAt n d)).bind (fun tf =>
       (GenTerm.toTerm? (a.shiftAt n d)).bind fun ta => some (Term.app tf ta)) = _
@@ -3903,7 +3929,7 @@ theorem OpenTermH.shiftAt_substMany_cancel {Hd : Type} {vs : List (OpenTermH Hd)
       have h3 : ¬ i + (d + vs.length) - (d + c) < vs.length := by omega
       simp only [h1, ↓reduceIte, h2, h3, ↓reduceDIte]
       congr 1; omega
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => rfl
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
   | app _ _ ih1 ih2 => exact congrArg₂ OpenTermH.app (ih1 (c := c)) (ih2 (c := c))
   | lam _ _ ih1 ih2 =>
     have h2 := ih2 (c := c + 1)
@@ -3957,7 +3983,7 @@ theorem OpenTermH.substMany_cons_general {Hd : Type} (v : OpenTermH Hd) (vs : Li
           simp only [h1, hnotlt1, hnotlt2, h3, hnotlt3, hnotlt4, ↓reduceDIte, ↓reduceIte,
             OpenTermH.mapVars]
           congr 1; omega
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => rfl
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
   | app _ _ ih1 ih2 => exact congrArg₂ OpenTermH.app (ih1 d) (ih2 d)
   | lam _ _ ih1 ih2 =>
     have h2 := ih2 (d + 1)
@@ -4086,6 +4112,9 @@ theorem reads_shift {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
   | strLit s =>
     intro _ _ _ _ _ _ _ _ _ _ _ hrd _
     cases hrd with | strLit hl => rw [Expr.wkClosed_rename]; exact .strLit hl
+  | byteArrayLit s =>
+    intro _ _ _ _ _ _ _ _ _ _ _ hrd _
+    cases hrd with | byteArrayLit hl => rw [Expr.wkClosed_rename]; exact .byteArrayLit hl
   | app f arg ihf iha =>
     intro depth d m₁ m₂ Ξ₁ Ξ₂ τ e T hΓ₁ hsub hrd hty
     cases hrd with
@@ -4288,6 +4317,10 @@ theorem reads_substMany_open {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
     intro t₀ _ _ _ _ _ _ _ _ _ ht₀ _ _ _ _ hrd _
     cases ht₀; cases hrd with
     | strLit hl => exact ⟨.strLit s, rfl, by rw [Expr.wkClosed_subst]; exact .strLit hl⟩
+  | byteArrayLit s =>
+    intro t₀ _ _ _ _ _ _ _ _ _ ht₀ _ _ _ _ hrd _
+    cases ht₀; cases hrd with
+    | byteArrayLit hl => exact ⟨.byteArrayLit s, rfl, by rw [Expr.wkClosed_subst]; exact .byteArrayLit hl⟩
   | app f arg ihf iha =>
     intro t₀ depth m₁ m₂ Ξ₁ Ξ₂ τ τ_base e T ht₀ hno hΓ₁ hsub hbase hrd hty
     simp only [GenTerm.toTerm?, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at ht₀
@@ -4442,14 +4475,14 @@ theorem reads_substMany_open {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
 /-! #### `OpenTermH.treeSize` and `restoreExprT` algebra -/
 
 def OpenTermH.treeSize {Hd : Type} : OpenTermH Hd → Nat
-  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ => 1
+  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => 1
   | .app f a | .lam f a | .pi f a => f.treeSize + a.treeSize + 1
   | .letE t v b => t.treeSize + v.treeSize + b.treeSize + 1
   | .proj _ _ s => s.treeSize + 1
 
 theorem OpenTermH.treeSize_mapHead {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂) :
     ∀ (e : OpenTermH Hd₁), (e.mapHead f).treeSize = e.treeSize
-  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ => rfl
+  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => rfl
   | .app a b => by simp only [OpenTermH.mapHead, OpenTermH.treeSize, treeSize_mapHead f a, treeSize_mapHead f b]
   | .lam a b => by simp only [OpenTermH.mapHead, OpenTermH.treeSize, treeSize_mapHead f a, treeSize_mapHead f b]
   | .pi a b => by simp only [OpenTermH.mapHead, OpenTermH.treeSize, treeSize_mapHead f a, treeSize_mapHead f b]
@@ -4465,7 +4498,7 @@ theorem OpenTermH.treeSize_spine_lt {Hd : Type} :
     · have := treeSize_spine_lt f x h; simp only [OpenTermH.treeSize]; omega
     · simp only [OpenTermH.treeSize]; omega
   | .bound _, _, hx | .free _, _, hx | .sort _, _, hx | .const _ _, _, hx | .lam _ _, _, hx
-  | .pi _ _, _, hx | .letE _ _ _, _, hx | .proj _ _ _, _, hx | .natLit _, _, hx | .strLit _, _, hx => by
+  | .pi _ _, _, hx | .letE _ _ _, _, hx | .proj _ _ _, _, hx | .natLit _, _, hx | .strLit _, _, hx | .byteArrayLit _, _, hx => by
     simp [OpenTermH.spine] at hx
 
 theorem OpenTermH.treeSize_mapVars_var {Hd : Type}
@@ -4474,7 +4507,7 @@ theorem OpenTermH.treeSize_mapVars_var {Hd : Type}
     ∀ (d : Nat) (e : OpenTermH Hd), (e.mapVars f g d).treeSize = e.treeSize
   | d, .bound i => hf d i
   | d, .free x => hg d x
-  | _, .sort _ | _, .const _ _ | _, .natLit _ | _, .strLit _ => rfl
+  | _, .sort _ | _, .const _ _ | _, .natLit _ | _, .strLit _ | _, .byteArrayLit _ => rfl
   | d, .app a b => by
     simp only [OpenTermH.mapVars, OpenTermH.treeSize, treeSize_mapVars_var hf hg d a,
       treeSize_mapVars_var hf hg d b]
@@ -4500,7 +4533,7 @@ theorem OpenTermH.treeSize_substOne_free {Hd : Type} (x d : Nat) (e : OpenTermH 
 
 /-- A `GenTerm` has no private heads (`.privFam`, `.privCtor`, `.privRec`). -/
 def genTermNoPriv : GenTerm → Prop
-  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ => True
+  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ => True
   | .const (.name _) _ => True
   | .const (.privFam _) _ | .const (.privCtor _ _) _ | .const (.privRec _) _ => False
   | .app f a | .lam f a | .pi f a => genTermNoPriv f ∧ genTermNoPriv a
@@ -4510,7 +4543,7 @@ def genTermNoPriv : GenTerm → Prop
 
 theorem genTermNoPriv_iff_toTerm?_isSome :
     ∀ {g : GenTerm}, genTermNoPriv g ↔ (GenTerm.toTerm? g).isSome
-  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ => by simp [genTermNoPriv, GenTerm.toTerm?]
+  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ => by simp [genTermNoPriv, GenTerm.toTerm?]
   | .const (.name _) _ => by simp [genTermNoPriv, GenTerm.toTerm?]
   | .const (.privFam _) _ | .const (.privCtor _ _) _ | .const (.privRec _) _ => by
     simp [genTermNoPriv, GenTerm.toTerm?]
@@ -4562,6 +4595,13 @@ theorem restoreExprT_sort (P : List (OpenBinderH GenHead)) (template : GenHead �
 theorem restoreExprT_natLit (P : List (OpenBinderH GenHead)) (template : GenHead → Option GenTerm)
     (recName : GenHead → Option GenHead) (k : Nat) :
     restoreExprT P template recName (.natLit k) = some (.natLit k) := by
+  rw [restoreExprT]
+  · rfl
+  all_goals (intros; contradiction)
+
+theorem restoreExprT_byteArrayLit (P : List (OpenBinderH GenHead)) (template : GenHead → Option GenTerm)
+    (recName : GenHead → Option GenHead) (s : List UInt8) :
+    restoreExprT P template recName (.byteArrayLit s) = some (.byteArrayLit s) := by
   rw [restoreExprT]
   · rfl
   all_goals (intros; contradiction)
@@ -4652,7 +4692,7 @@ theorem restoreExprT_const_spine (P : List (OpenBinderH GenHead))
     · dsimp only [OpenTermH.spine]
       cases recName n' <;> cases template n' <;> rfl
     all_goals (intros; contradiction)
-  | bound _ | free _ | sort _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ =>
+  | bound _ | free _ | sort _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
     simp [OpenTermH.spine] at hs
 
 theorem restoreExprT_app_nonconst (P : List (OpenBinderH GenHead))
@@ -4724,6 +4764,7 @@ theorem restoreExprT_eq_of_noPriv (P : List (OpenBinderH GenHead))
   | sort l => intro _; exact restoreExprT_sort ..
   | natLit k => intro _; exact restoreExprT_natLit ..
   | strLit s => intro _; exact restoreExprT_strLit ..
+  | byteArrayLit s => intro _; exact restoreExprT_byteArrayLit ..
   | const hd us =>
     intro hnp
     cases hd with
@@ -4772,7 +4813,7 @@ theorem OpenTermH.shiftAt_abstractAt {Hd : Type} (x n : Nat) :
       simp only [↓reduceIte, OpenTermH.mapVars, hnot]
       congr 1; omega
     · simp [hyx, OpenTermH.mapVars]
-  | sort _ | const _ _ | natLit _ | strLit _ => rfl
+  | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
   | app _ _ ih1 ih2 => exact congrArg₂ OpenTermH.app (ih1 c) (ih2 c)
   | lam _ _ ih1 ih2 =>
     have h2 := ih2 (c + 1)
@@ -4813,7 +4854,7 @@ theorem OpenTermH.substMany_abstractAt {Hd : Type} (x : Nat) (vs : List (OpenTer
       simpa only [Nat.add_zero, OpenTermH.abstractAt] using hsh
   | free y =>
     intro _ hno; have := hno y; simp [OpenTermH.freeIn] at this
-  | sort _ | const _ _ | natLit _ | strLit _ => intro _ _; rfl
+  | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _ _; rfl
   | app _ _ ih1 ih2 =>
     intro ⟨h1, h2⟩ hno
     simp only [OpenTermH.freeIn, Bool.or_eq_false_iff] at hno
@@ -4955,7 +4996,7 @@ theorem restoreExprT_abstractAt (P : List (OpenBinderH GenHead))
               ihLt a (by simp [OpenTermH.treeSize]) d]
             cases restoreExprT P template recName f <;> cases restoreExprT P template recName a <;> rfl
           | const _ _ => rfl
-          | bound _ | free _ | sort _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ =>
+          | bound _ | free _ | sort _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
             simp [OpenTermH.spine] at hhd
     · cases e with
       | bound i =>
@@ -4973,6 +5014,8 @@ theorem restoreExprT_abstractAt (P : List (OpenBinderH GenHead))
         rw [restoreExprT_natLit]; simp [OpenTermH.abstractAt, OpenTermH.mapVars, restoreExprT_natLit]
       | strLit s =>
         rw [restoreExprT_strLit]; simp [OpenTermH.abstractAt, OpenTermH.mapVars, restoreExprT_strLit]
+      | byteArrayLit s =>
+        rw [restoreExprT_byteArrayLit]; simp [OpenTermH.abstractAt, OpenTermH.mapVars, restoreExprT_byteArrayLit]
       | const n us => exact absurd ⟨n, us, rfl⟩ hconst
       | app f a =>
         have hnc1 : ∀ n us, f.spine.1 = .const n us → recName n = none ∧ template n = none := by
@@ -4986,7 +5029,7 @@ theorem restoreExprT_abstractAt (P : List (OpenBinderH GenHead))
           | free y =>
             rw [hfs] at hf; simp only [OpenTermH.abstractAt, OpenTermH.mapVars] at hf
             split at hf <;> cases hf
-          | bound _ | sort _ | app _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ =>
+          | bound _ | sort _ | app _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
             rw [hfs] at hf; simp [OpenTermH.abstractAt, OpenTermH.mapVars] at hf
         change restoreExprT P template recName (.app (f.abstractAt x d) (a.abstractAt x d)) = _
         rw [restoreExprT_app_nonconst P template recName hnc2,
@@ -5092,7 +5135,7 @@ theorem restoreExprT_closedAt (P : List (OpenBinderH GenHead))
     | bound i =>
       intro n d c h; simp only [OpenTermH.shiftAt, OpenTermH.mapVars, OpenTermH.ClosedAt] at h ⊢
       split <;> omega
-    | free _ | sort _ | const _ _ | natLit _ | strLit _ => intro _ _ _ _; trivial
+    | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _ _ _ _; trivial
     | app _ _ ih1 ih2 => intro _ _ _ ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
     | lam _ b ih1 ih2 =>
       intro n d c ⟨h1, h2⟩
@@ -5128,7 +5171,7 @@ theorem restoreExprT_closedAt (P : List (OpenBinderH GenHead))
         rw [← OpenTermH.shiftAt_zero]
         have hv := hvs (vs[vs.length - 1 - (i - d')]'(by omega)) (List.getElem_mem (by omega))
         simpa only [Nat.add_zero] using hclShift (n := d') (d := d) (c := 0) (by simpa using hv)
-    | free _ | sort _ | const _ _ | natLit _ | strLit _ => intro _ _ _ _ _; trivial
+    | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _ _ _ _ _; trivial
     | app _ _ ih1 ih2 => intro _ _ _ ⟨h1, h2⟩ hvs; exact ⟨ih1 h1 hvs, ih2 h2 hvs⟩
     | lam _ b ih1 ih2 =>
       intro vs d d' ⟨h1, h2⟩ hvs
@@ -5215,7 +5258,7 @@ theorem restoreExprT_closedAt (P : List (OpenBinderH GenHead))
             exact ⟨ihLt (by simp [OpenTermH.treeSize]) hf' hcl.1,
               ihLt (by simp [OpenTermH.treeSize]) ha' hcl.2⟩
           | const _ _ => cases hrest; trivial
-          | bound _ | free _ | sort _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ =>
+          | bound _ | free _ | sort _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
             simp [OpenTermH.spine] at hhd
     · cases e with
       | bound _ => rw [restoreExprT_bound] at hrest; cases hrest; exact hcl
@@ -5223,6 +5266,7 @@ theorem restoreExprT_closedAt (P : List (OpenBinderH GenHead))
       | sort _ => rw [restoreExprT_sort] at hrest; cases hrest; trivial
       | natLit _ => rw [restoreExprT_natLit] at hrest; cases hrest; trivial
       | strLit _ => rw [restoreExprT_strLit] at hrest; cases hrest; trivial
+      | byteArrayLit _ => rw [restoreExprT_byteArrayLit] at hrest; cases hrest; trivial
       | const n us => exact absurd ⟨n, us, rfl⟩ hconst
       | app f a =>
         have hnc : ∀ n us, f.spine.1 = .const n us → recName n = none ∧ template n = none := by
@@ -5267,7 +5311,7 @@ theorem closedAt_of_reads_term {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ}
   intro n m Ξ φ t e hr
   induction hr with
   | bound hlt => exact hlt
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => trivial
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => trivial
   | app _ _ ihf iha => exact ⟨ihf, iha⟩
   | lam _ _ ihd ihb => exact ⟨ihd, ihb⟩
   | pi _ _ ihd ihb => exact ⟨ihd, ihb⟩
@@ -5278,7 +5322,7 @@ theorem closedAt_of_close {priv : Nat → Name} :
     ∀ {t : OpenTerm} {d : Nat}, (OpenTerm.close priv t).toOpen.ClosedAt d → t.ClosedAt d := by
   intro t; induction t with
   | bound _ => intro _ h; exact h
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => intro _ _; trivial
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _ _; trivial
   | app _ _ ih1 ih2 => intro _ ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | lam _ _ ih1 ih2 => intro _ ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | pi _ _ ih1 ih2 => intro _ ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
@@ -5287,7 +5331,7 @@ theorem closedAt_of_close {priv : Nat → Name} :
 
 theorem ofDExpr_freeIn_false :
     ∀ (d : DExpr SessionHead) (y : Nat), (OpenTerm.ofDExpr d).freeIn y = false
-  | .bound _, _ | .sort _, _ | .const _ _, _ | .natLit _, _ | .strLit _, _ => rfl
+  | .bound _, _ | .sort _, _ | .const _ _, _ | .natLit _, _ | .strLit _, _ | .byteArrayLit _, _ => rfl
   | .app f a, y => by simp [OpenTerm.ofDExpr, OpenTermH.freeIn, ofDExpr_freeIn_false f y, ofDExpr_freeIn_false a y]
   | .lam t b, y => by simp [OpenTerm.ofDExpr, OpenTermH.freeIn, ofDExpr_freeIn_false t y, ofDExpr_freeIn_false b y]
   | .pi t b, y => by simp [OpenTerm.ofDExpr, OpenTermH.freeIn, ofDExpr_freeIn_false t y, ofDExpr_freeIn_false b y]
@@ -5304,7 +5348,7 @@ theorem openTerm_noPriv_of_reads_none {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet 
       Reads E R ρ ps hnd Ξ φ (OpenTerm.close priv t) e →
       GenTerm.toTerm? t.toGen = some (OpenTerm.close priv t) := by
   intro t; induction t with
-  | bound _ | free _ | sort _ | natLit _ | strLit _ => intro _ _ _ _ _ _; rfl
+  | bound _ | free _ | sort _ | natLit _ | strLit _ | byteArrayLit _ => intro _ _ _ _ _ _; rfl
   | const hd us =>
     intro _ _ _ _ _ hr
     cases hd with
@@ -5378,7 +5422,7 @@ theorem openAt_closedAt_freeIn {Hd : Type} {xs : List Nat} :
       exact ⟨trivial, fun y hy => hy ▸ List.getElem_mem (by omega)⟩
   | free y =>
     intro _ hno; have := hno y; simp [OpenTermH.freeIn] at this
-  | sort _ | const _ _ | natLit _ | strLit _ =>
+  | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ =>
     intro _ _; exact ⟨trivial, fun _ h => by cases h⟩
   | app _ _ ih1 ih2 =>
     intro ⟨h1, h2⟩ hno
@@ -5465,7 +5509,7 @@ theorem auxBaseTerm_props (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : B
       intro hfCl hfFr hfTo _
       have hfrMapHead : ∀ (e : OpenTerm) (y : Nat), (e.mapHead SessionHead.toGen).freeIn y = e.freeIn y := by
         intro e; induction e with
-        | bound _ | free _ | sort _ | const _ _ | natLit _ | strLit _ => intro _; rfl
+        | bound _ | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _; rfl
         | app _ _ ih1 ih2 => intro y; simp [OpenTermH.mapHead, OpenTermH.freeIn, ih1 y, ih2 y]
         | lam _ _ ih1 ih2 => intro y; simp [OpenTermH.mapHead, OpenTermH.freeIn, ih1 y, ih2 y]
         | pi _ _ ih1 ih2 => intro y; simp [OpenTermH.mapHead, OpenTermH.freeIn, ih1 y, ih2 y]
@@ -6043,7 +6087,7 @@ private theorem reads_close_spine {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ} 
         | nil => exact h2
         | cons hx _ ih => exact .cons hx ih
       exact hfaApp hfa (.cons ha .nil)
-  | bound _ | free _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ =>
+  | bound _ | free _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
     intro e hr; exact ⟨e, [], rfl, hr, .nil⟩
 
 private theorem extMap_wkClosed_subst (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
@@ -6211,6 +6255,74 @@ private theorem restoreConvAt_natLit (P : Pred) (b : BlockDecl) (syn : BlockSyn 
     exact ⟨.natLit m, _, rfl, .natLit (hlit m (fun nm hnm a => hav nm hnm a.val) hl),
       by rw [Expr.wkClosed_subst]; exact hty⟩
 
+private theorem restoreConvAt_byteArrayLit (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
+    {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
+    (ctorNames : Fin syn.registry.length → List Name) (s : List UInt8) :
+    RestoreConvAt P b syn bev hlay ctorNames (.byteArrayLit s) := by
+  unfold RestoreConvAt
+  intro M I E₁ ρ₁ ρexp rLs hnd_rec blockLs g' n m₁ m₂ Ξ_exp Ξ φ e T τ hrest hpriv hav hΓ hτ_wf hτ_comm hrd hty
+  have hLiftWkClosed : ∀ (x : Expr (famAxSigs P.ζ syn.universes.length (b.types.length + syn.registry.length)) syn.universes.length 0)
+      {n m₁ m₂ : Nat} (Ξ_exp : LocalContext _ syn.universes.length n m₁) (τ : Subst _ syn.recUniverses.length m₁ m₂),
+      ((extMap P b syn bev (x.wkClosed.subst Ξ_exp.letSubst)){rLs}).subst τ =
+      ((extMap P b syn bev x){rLs}).wkClosed := fun x _ _ _ Ξ_exp τ => extMap_wkClosed_subst P b syn bev hlay x Ξ_exp τ
+  rw [OpenTerm.toGen, OpenTermH.mapHead, restoreExprT_byteArrayLit] at hrest; cases hrest
+  cases hrd with
+  | @byteArrayLit _ _ _ _ _ x hl =>
+    have hlitN : ∀ (k : Nat) {t0 : Expr _ syn.universes.length 0},
+        (∀ nm ∈ natLitUsedNames k, ∀ a : Fin syn.registry.length, nm ≠ bev.priv a.val) →
+        ρexp.litN k = some t0 → ρ₁.litN k = some ((extMap P b syn bev t0){rLs}) := by
+      intro k'; induction k' with
+      | zero =>
+        intro t0 hne h0
+        have h1 := extMap_head_of_exp P b syn bev hlay (hne `Nat.zero (by simp [natLitUsedNames])) h0
+        exact roles_head_instL (E := E₁) (ρ := ρ₁) rLs h1
+      | succ k' ihk =>
+        intro t0 hne h0
+        simp only [Roles.litN, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h0 ⊢
+        obtain ⟨s0, hs0, n0, hn0, rfl⟩ := h0
+        have hne' : ∀ nm ∈ natLitUsedNames k', ∀ a : Fin syn.registry.length, nm ≠ bev.priv a.val :=
+          fun nm hnm => hne nm (by cases k' <;> simp [natLitUsedNames] at hnm ⊢; exact Or.inl hnm; exact hnm)
+        have hs1 := extMap_head_of_exp P b syn bev hlay (hne `Nat.succ (by simp [natLitUsedNames])) hs0
+        exact ⟨(extMap P b syn bev s0){rLs}, roles_head_instL (E := E₁) (ρ := ρ₁) rLs hs1,
+          (extMap P b syn bev n0){rLs}, ihk hne' hn0, rfl⟩
+    have hlitU8List : ∀ (cs : List UInt8) {t0 : Expr _ syn.universes.length 0},
+        (∀ nm ∈ byteListUsedNames cs, ∀ a : Fin syn.registry.length, nm ≠ bev.priv a.val) →
+        ρexp.litU8List cs = some t0 → ρ₁.litU8List cs = some ((extMap P b syn bev t0){rLs}) := by
+      intro cs; induction cs with
+      | nil =>
+        intro t0 hne h0
+        simp only [Roles.litU8List, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h0 ⊢
+        obtain ⟨nil_, hnil, ch, hch, rfl⟩ := h0
+        have h1 := extMap_head_of_exp P b syn bev hlay (hne `List.nil (by simp [byteListUsedNames])) hnil
+        have h2 := extMap_head_of_exp P b syn bev hlay (hne `UInt8 (by simp [byteListUsedNames])) hch
+        exact ⟨(extMap P b syn bev nil_){rLs}, by simpa using roles_head_instL (E := E₁) (ρ := ρ₁) rLs h1,
+          (extMap P b syn bev ch){rLs}, roles_head_instL (E := E₁) (ρ := ρ₁) rLs h2, rfl⟩
+      | cons c cs ihc =>
+        intro t0 hne h0
+        simp only [Roles.litU8List, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h0 ⊢
+        obtain ⟨cons_, hcons, ch, hch, ofN, hofN, n0, hn0, tl, htl, rfl⟩ := h0
+        have h1 := extMap_head_of_exp P b syn bev hlay (hne `List.cons (by simp [byteListUsedNames])) hcons
+        have h2 := extMap_head_of_exp P b syn bev hlay (hne `UInt8 (by simp [byteListUsedNames])) hch
+        have h3 := extMap_head_of_exp P b syn bev hlay (hne `UInt8.ofNat (by simp [byteListUsedNames])) hofN
+        exact ⟨(extMap P b syn bev cons_){rLs}, by simpa using roles_head_instL (E := E₁) (ρ := ρ₁) rLs h1,
+          (extMap P b syn bev ch){rLs}, roles_head_instL (E := E₁) (ρ := ρ₁) rLs h2,
+          (extMap P b syn bev ofN){rLs}, roles_head_instL (E := E₁) (ρ := ρ₁) rLs h3,
+          (extMap P b syn bev n0){rLs}, hlitN c.toNat (fun nm hnm => hne nm (by simp [byteListUsedNames, hnm])) hn0,
+          (extMap P b syn bev tl){rLs}, ihc (fun nm hnm => hne nm (by simp [byteListUsedNames, hnm])) htl, rfl⟩
+    have hlitB : ρ₁.litB s = some ((extMap P b syn bev x){rLs}) := by
+      simp only [Roles.litB, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at hl ⊢
+      obtain ⟨ba, hb, arr, ha, u, hu, l, hl', rfl⟩ := hl
+      have h1 := extMap_head_of_exp P b syn bev hlay (fun a => hav `ByteArray.mk (by simp [byteArrayLitUsedNames]) a.val) hb
+      have h2 := extMap_head_of_exp P b syn bev hlay (fun a => hav `Array.mk (by simp [byteArrayLitUsedNames]) a.val) ha
+      have h3 := extMap_head_of_exp P b syn bev hlay (fun a => hav `UInt8 (by simp [byteArrayLitUsedNames]) a.val) hu
+      exact ⟨(extMap P b syn bev ba){rLs}, roles_head_instL (E := E₁) (ρ := ρ₁) rLs h1,
+        (extMap P b syn bev arr){rLs}, by simpa using roles_head_instL (E := E₁) (ρ := ρ₁) rLs h2,
+        (extMap P b syn bev u){rLs}, roles_head_instL (E := E₁) (ρ := ρ₁) rLs h3,
+        (extMap P b syn bev l){rLs},
+        hlitU8List s (fun nm hnm a => hav nm (by simp [byteArrayLitUsedNames, hnm]) a.val) hl', rfl⟩
+    rw [hLiftWkClosed] at hty ⊢
+    exact ⟨.byteArrayLit s, _, rfl, .byteArrayLit hlitB, by rw [Expr.wkClosed_subst]; exact hty⟩
+
 private theorem restoreConvAt_strLit (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (ctorNames : Fin syn.registry.length → List Name) (s : String) :
@@ -6292,7 +6404,7 @@ private theorem restoreConvAt_app (P : Pred) (b : BlockDecl) (syn : BlockSyn b) 
       cases sh with
       | name nm => exact ⟨rfl, rfl⟩
       | priv p_a => exact absurd ⟨p_a, us, hf1⟩ hprivHead
-    | bound _ | free _ | sort _ | app _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ =>
+    | bound _ | free _ | sort _ | app _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
       rw [hf1] at hfSp; cases hfSp
   change restoreExprT syn.genP M.template M.recName (.app (OpenTerm.toGen f) (OpenTerm.toGen a)) = some g' at hrest
   rw [restoreExprT_app_nonconst syn.genP M.template M.recName hnc] at hrest
@@ -7188,6 +7300,7 @@ private theorem restoreConvAt_all (P : Pred) (b : BlockDecl) (syn : BlockSyn b) 
           | name nm => exact @restoreConvAt_const P b syn bev _ hlay ctorNames nm us
         | natLit m => exact @restoreConvAt_natLit P b syn bev _ hlay ctorNames m
         | strLit s => exact @restoreConvAt_strLit P b syn bev _ hlay ctorNames s
+        | byteArrayLit s => exact @restoreConvAt_byteArrayLit P b syn bev _ hlay ctorNames s
         | app f a => exact @restoreConvAt_app P b syn bev _ hlay ctorNames f a hprivHead ihLt
         | lam A body => exact @restoreConvAt_lam P b syn bev _ hlay ctorNames A body ihLt
         | pi A body => exact @restoreConvAt_pi P b syn bev _ hlay ctorNames A body ihLt

@@ -92,7 +92,9 @@ def DeclareViewOK (k : KM) (d : Decl) (sp : List Name) (rs : List Row) : Prop :=
   ((∃ r ∈ rs, r.safe = true ∧ RowHasNatTree r) →
     ∀ nm ∈ natLitNames, nm ∈ (logical k.toK.entries).map (·.name) ∧ Visible k nm) ∧
   ((∃ r ∈ rs, r.safe = true ∧ RowHasStrTree r) →
-    ∀ nm ∈ strLitNames, nm ∈ (logical k.toK.entries).map (·.name) ∧ Visible k nm)
+    ∀ nm ∈ strLitNames, nm ∈ (logical k.toK.entries).map (·.name) ∧ Visible k nm) ∧
+  ((∃ r ∈ rs, r.safe = true ∧ RowHasByteArrayTree r) →
+    ∀ nm ∈ byteArrayLitNames, nm ∈ (logical k.toK.entries).map (·.name) ∧ Visible k nm)
 
 /-! ### Module calls, outcomes, and `KM.Step` -/
 
@@ -252,7 +254,9 @@ inductive KM.Step (blake3 : List UInt8 → Digest) : KM → MCall → MOutcome �
         ((∃ r ∈ e.rows, r.safe = true ∧ RowHasNatTree r) →
           ∀ nm ∈ natLitNames, nm ∈ (logical pre).map (·.name) ∧ VisibleInClosure kExt M nm) ∧
         ((∃ r ∈ e.rows, r.safe = true ∧ RowHasStrTree r) →
-          ∀ nm ∈ strLitNames, nm ∈ (logical pre).map (·.name) ∧ VisibleInClosure kExt M nm)) →
+          ∀ nm ∈ strLitNames, nm ∈ (logical pre).map (·.name) ∧ VisibleInClosure kExt M nm) ∧
+        ((∃ r ∈ e.rows, r.safe = true ∧ RowHasByteArrayTree r) →
+          ∀ nm ∈ byteArrayLitNames, nm ∈ (logical pre).map (·.name) ∧ VisibleInClosure kExt M nm)) →
       KM.Step blake3 k (.importModule M bytes h) .ok
         { k.flushed with
           entries := k.flushed.entries ++ new
@@ -436,6 +440,11 @@ structure KM.Inv (k : KM) : Prop where
     ∀ (i : Nat) (e : MEntry), k.entries[i]? = some e →
       (∃ r ∈ e.rows, r.safe = true ∧ RowHasStrTree r) →
       ∀ nm ∈ strLitNames,
+        nm ∈ (logical (k.toK.entries.take i)).map (·.name) ∧ VisibleAt k e.owner nm
+  byteArrayLitSafe :
+    ∀ (i : Nat) (e : MEntry), k.entries[i]? = some e →
+      (∃ r ∈ e.rows, r.safe = true ∧ RowHasByteArrayTree r) →
+      ∀ nm ∈ byteArrayLitNames,
         nm ∈ (logical (k.toK.entries.take i)).map (·.name) ∧ VisibleAt k e.owner nm
 
 /-! ### Proof helpers -/
@@ -1309,6 +1318,12 @@ theorem KM.inv_flushed {k : KM} (h : KM.Inv k) (hf : k.toK.FlushOK) :
       obtain ⟨a, d⟩ := h.strLitSafe i e₀ he₀ hstr nm hnm
       refine ⟨?_, (KM.VisibleAt_flushed k _ nm).mpr d⟩
       change nm ∈ ((allRows (k.flushed.toK.entries.take i)).filter _).map (·.name)
+      rw [htoKtake]; exact a
+    byteArrayLitSafe := fun i e hi hbytes nm hnm => by
+      obtain ⟨e₀, he₀, rfl⟩ := hent i e hi
+      obtain ⟨a, d⟩ := h.byteArrayLitSafe i e₀ he₀ hbytes nm hnm
+      refine ⟨?_, (KM.VisibleAt_flushed k _ nm).mpr d⟩
+      change nm ∈ ((allRows (k.flushed.toK.entries.take i)).filter _).map (·.name)
       rw [htoKtake]; exact a }
 
 /-- `KM.Inv` is preserved by `declareNow` / `declareDeferred`.
@@ -1324,7 +1339,7 @@ theorem KM.inv_declare {k : KM} {d : Decl} {sp : List Name} {rs : List Row} {ck 
       RefsInCone sp k.toK.entries d rs)
     (hview : DeclareViewOK k d sp rs) :
     KM.Inv { k with entries := k.entries ++ [⟨⟨d, rs, ck, sp⟩, k.view.map (·.module), false⟩] } := by
-  obtain ⟨hroot, hspv, hdeps, hquotv, hnatv, hstrv⟩ := hview
+  obtain ⟨hroot, hspv, hdeps, hquotv, hnatv, hstrv, hbytesv⟩ := hview
   obtain ⟨_, hfresh⟩ := rowsOf_names hrows
   have he : ({ k with entries := k.entries ++ [⟨⟨d, rs, ck, sp⟩, k.view.map (·.module), false⟩] }
       : KM).entries = k.entries ++ [⟨⟨d, rs, ck, sp⟩, k.view.map (·.module), false⟩] := rfl
@@ -1579,6 +1594,23 @@ theorem KM.inv_declare {k : KM} {d : Decl} {sp : List Name} {rs : List Row} {ck 
         refine ⟨?_, hvisNew nm aAll dv⟩
         change nm ∈ ((allRows _).filter _).map (·.name)
         rw [htoKtake _ (Nat.le_refl _)]
+        simpa [allRows, logical, List.take_of_length_le, KM.toK] using a
+    byteArrayLitSafe := fun i e hi hbytes nm hnm => by
+      rcases getElem?_append_singleton hi with ⟨hlt, hi'⟩ | ⟨rfl, rfl⟩
+      · obtain ⟨a, dv⟩ := h.byteArrayLitSafe i e hi' hbytes nm hnm
+        have aAll : nm ∈ (allRows (k.toK.entries.take i)).map (·.name) := by
+          obtain ⟨r, hr, rfl⟩ := List.mem_map.mp a
+          exact List.mem_map_of_mem (List.mem_filter.mp hr).1
+        refine ⟨?_, (hvis (hallSub i nm aAll)).mpr dv⟩
+        change nm ∈ ((allRows _).filter _).map (·.name)
+        rw [htoKtake i (Nat.le_of_lt hlt)]; exact a
+      · obtain ⟨a, dv⟩ := hbytesv hbytes nm hnm
+        have aAll : nm ∈ (allRows k.toK.entries).map (·.name) := by
+          obtain ⟨r, hr, rfl⟩ := List.mem_map.mp a
+          exact List.mem_map_of_mem (List.mem_filter.mp hr).1
+        refine ⟨?_, hvisNew nm aAll dv⟩
+        change nm ∈ ((allRows _).filter _).map (·.name)
+        rw [htoKtake _ (Nat.le_refl _)]
         simpa [allRows, logical, List.take_of_length_le, KM.toK] using a }
 
 /-- `KM.Inv` is preserved by truncating to an open mark `mk` (shared by `rollback`,
@@ -1819,6 +1851,14 @@ theorem KM.inv_truncate {k : KM} {mk : Mark} {ms : List Mark}
         obtain ⟨r, hr, rfl⟩ := List.mem_map.mp a
         exact List.mem_map_of_mem (List.mem_filter.mp hr).1
       exact ⟨by change nm ∈ (logical (kT.toK.entries.take i)).map (·.name); rw [htoK i (Nat.le_of_lt hiL)]; exact a,
+        hvisT i e hi' hiL nm (Or.inl aAll) dv⟩
+    byteArrayLitSafe := fun i e hi hbytes nm hnm => by
+      obtain ⟨hiL, hi'⟩ := getElem?_take_some (n := mk.len) (L := k.entries) hi
+      obtain ⟨a, dv⟩ := h.byteArrayLitSafe i e hi' hbytes nm hnm
+      have aAll : nm ∈ (allRows (k.toK.entries.take i)).map (·.name) := by
+        obtain ⟨r, hr, rfl⟩ := List.mem_map.mp a
+        exact List.mem_map_of_mem (List.mem_filter.mp hr).1
+      exact ⟨by change nm ∈ (logical (kT.toK.entries.take i)).map (·.name); rw [htoK i (Nat.le_of_lt hiL)]; exact a,
         hvisT i e hi' hiL nm (Or.inl aAll) dv⟩ }
 
 /-- `KM.Inv` is preserved by `beginModule`.
@@ -2001,6 +2041,9 @@ theorem KM.inv_beginModule {k : KM} {M : ModuleArg}
       exact ⟨a, hvis e (List.mem_of_getElem? hi) nm dv⟩
     strLitSafe := fun i e hi hstr nm hnm => by
       obtain ⟨a, dv⟩ := hfl.strLitSafe i e hi hstr nm hnm
+      exact ⟨a, hvis e (List.mem_of_getElem? hi) nm dv⟩
+    byteArrayLitSafe := fun i e hi hbytes nm hnm => by
+      obtain ⟨a, dv⟩ := hfl.byteArrayLitSafe i e hi hbytes nm hnm
       exact ⟨a, hvis e (List.mem_of_getElem? hi) nm dv⟩ }
 
 /-- `KM.Inv` is preserved by `commitModule`.
@@ -2208,6 +2251,9 @@ theorem KM.inv_commitModule {k : KM} {M : ModuleArg} {prov : Provenance} {v : Vi
       exact ⟨a, hvis e (List.mem_of_getElem? hi) nm dv⟩
     strLitSafe := fun i e hi hstr nm hnm => by
       obtain ⟨a, dv⟩ := hfl.strLitSafe i e hi hstr nm hnm
+      exact ⟨a, hvis e (List.mem_of_getElem? hi) nm dv⟩
+    byteArrayLitSafe := fun i e hi hbytes nm hnm => by
+      obtain ⟨a, dv⟩ := hfl.byteArrayLitSafe i e hi hbytes nm hnm
       exact ⟨a, hvis e (List.mem_of_getElem? hi) nm dv⟩ }
 
 /-- `KM.Inv` is preserved by `importModule`.
@@ -2239,7 +2285,9 @@ theorem KM.inv_importModule {k : KM} {M : ModuleArg} {hhash : Digest} {σ : ASec
       ((∃ r ∈ e.rows, r.safe = true ∧ RowHasNatTree r) →
         ∀ nm ∈ natLitNames, nm ∈ (logical pre).map (·.name) ∧ VisibleInClosure kExt M nm) ∧
       ((∃ r ∈ e.rows, r.safe = true ∧ RowHasStrTree r) →
-        ∀ nm ∈ strLitNames, nm ∈ (logical pre).map (·.name) ∧ VisibleInClosure kExt M nm)) :
+        ∀ nm ∈ strLitNames, nm ∈ (logical pre).map (·.name) ∧ VisibleInClosure kExt M nm) ∧
+      ((∃ r ∈ e.rows, r.safe = true ∧ RowHasByteArrayTree r) →
+        ∀ nm ∈ byteArrayLitNames, nm ∈ (logical pre).map (·.name) ∧ VisibleInClosure kExt M nm)) :
     KM.Inv { k.flushed with
       entries := k.flushed.entries ++ new
       artifacts := (M.index, k.flushed.entries.length + new.length,
@@ -2597,8 +2645,21 @@ theorem KM.inv_importModule {k : KM} {M : ModuleArg} {hhash : Digest} {σ : ASec
         exact ⟨by rw [htoKtakeOld i (Nat.le_of_lt hlt)]; exact a,
           hvisOld _ nm (hallSubF i nm aAll) dv⟩
       · obtain ⟨hjl, rfl⟩ := hnewAt j e hj
-        obtain ⟨_, _, _, _, _, _, _, h8⟩ := hnew j hjl
+        obtain ⟨_, _, _, _, _, _, _, h8, _⟩ := hnew j hjl
         obtain ⟨a, dv⟩ := h8 hstr nm hnm
+        rw [htoKtake j, hnewOwner _ (List.getElem_mem _)]
+        exact ⟨a, hvic nm dv⟩
+    byteArrayLitSafe := fun i e hi hbytes nm hnm => by
+      rcases getElem?_append_cases hi with ⟨hlt, hi'⟩ | ⟨j, rfl, hj⟩
+      · obtain ⟨a, dv⟩ := hfl.byteArrayLitSafe i e hi' hbytes nm hnm
+        have aAll : nm ∈ (allRows (k.flushed.toK.entries.take i)).map (·.name) := by
+          obtain ⟨r, hr, rfl⟩ := List.mem_map.mp a
+          exact List.mem_map_of_mem (List.mem_filter.mp hr).1
+        exact ⟨by rw [htoKtakeOld i (Nat.le_of_lt hlt)]; exact a,
+          hvisOld _ nm (hallSubF i nm aAll) dv⟩
+      · obtain ⟨hjl, rfl⟩ := hnewAt j e hj
+        obtain ⟨_, _, _, _, _, _, _, _, h9⟩ := hnew j hjl
+        obtain ⟨a, dv⟩ := h9 hbytes nm hnm
         rw [htoKtake j, hnewOwner _ (List.getElem_mem _)]
         exact ⟨a, hvic nm dv⟩ }
 
@@ -2698,7 +2759,8 @@ theorem KM.inv_checkpoint {k : KM} (h : KM.Inv k) (hf : k.toK.FlushOK) :
     spelledVisible := hfl.spelledVisible
     depsVisible := hfl.depsVisible
     natLitSafe := hfl.natLitSafe
-    strLitSafe := hfl.strLitSafe }
+    strLitSafe := hfl.strLitSafe
+    byteArrayLitSafe := hfl.byteArrayLitSafe }
 
 theorem KM.inv_commitSession {k : KM} {m : Mark} {ms : List Mark} (h : KM.Inv k)
     (hf : k.toK.FlushOK) (hm : k.marks = m :: ms) (hk : m.kind = .session)
@@ -2771,7 +2833,8 @@ theorem KM.inv_commitSession {k : KM} {m : Mark} {ms : List Mark} (h : KM.Inv k)
     spelledVisible := hfl.spelledVisible
     depsVisible := hfl.depsVisible
     natLitSafe := hfl.natLitSafe
-    strLitSafe := hfl.strLitSafe }
+    strLitSafe := hfl.strLitSafe
+    byteArrayLitSafe := hfl.byteArrayLitSafe }
 
 theorem KM.nativeNameOf_cons_ne {k : KM} {i j : ModIdx} {s : String} (hne : j ≠ i) :
     ({ k with natives := (i, s) :: k.natives } : KM).nativeNameOf j = k.nativeNameOf j := by
@@ -2896,6 +2959,9 @@ theorem KM.inv_enterRootView {k : KM} {i : ModIdx} {s : String} {imports : List 
       exact ⟨a, hvis e (List.mem_of_getElem? hj) nm dv⟩
     strLitSafe := fun j e hj hstr nm hnm => by
       obtain ⟨a, dv⟩ := h.strLitSafe j e hj hstr nm hnm
+      exact ⟨a, hvis e (List.mem_of_getElem? hj) nm dv⟩
+    byteArrayLitSafe := fun j e hj hbytes nm hnm => by
+      obtain ⟨a, dv⟩ := h.byteArrayLitSafe j e hj hbytes nm hnm
       exact ⟨a, hvis e (List.mem_of_getElem? hj) nm dv⟩ }
 
 /-- Truncation to the outer mark of a module pair (`rollbackModule`, refused `commitModule`). -/

@@ -22,15 +22,14 @@ namespace Leap.Refinement.Terms
 
 /-! ### Abstract leaf decoder into `Metalean.Expr ζ ℓ n` -/
 
-/-- Closed-leaf decoder mapping `RawTerm` rigid leaves (`free`, `sort`, `const`, `natLit`, `strLit`)
-into closed `Metalean.Expr ζ ℓ 0` terms, and projections to an arbitrary projection builder
-commuting with renamings/substitutions. -/
+/-- Interpret the rigid leaves of a raw term as closed expressions or levels. -/
 structure LeafDecoder (ζ : Sigs) (ℓ : Nat) where
   decodeFree : Aeneas.Std.U32 → Option (Expr ζ ℓ 0)
   decodeSort : Aeneas.Std.U32 → Option (Level ℓ)
   decodeConst : Aeneas.Std.U32 → List Aeneas.Std.U32 → Option (Expr ζ ℓ 0)
   decodeNat : Nat → Option (Expr ζ ℓ 0)
   decodeStr : String → Option (Expr ζ ℓ 0)
+  decodeBytes : List UInt8 → Option (Expr ζ ℓ 0)
 
 /-- Decode a `RawTerm` at context depth `n` into a Metalean `Expr ζ ℓ n` (translating de Bruijn
 index `i < n` to de Bruijn level `n - 1 - i`, and preserving `let` binders as `Expr.letE` to
@@ -62,6 +61,7 @@ def RawTerm.toExpr {ζ : Sigs} {ℓ : Nat} (D : LeafDecoder ζ ℓ) :
   | _, .proj _ _ _ => none
   | n, .natLit k => (D.decodeNat k).map (·.wkClosed (n := n))
   | n, .strLit s => (D.decodeStr s).map (·.wkClosed (n := n))
+  | n, .byteArrayLit bs => (D.decodeBytes bs).map (·.wkClosed (n := n))
 
 /-! ### Helper lemmas for closed weakening under renaming and substitution -/
 
@@ -233,7 +233,7 @@ theorem toExpr_shift {ζ : Sigs} {ℓ : Nat} (D : LeafDecoder ζ ℓ)
     simp only [RawTerm.toExpr, Option.map_eq_some_iff] at h
     obtain ⟨e0, he0, rfl⟩ := h
     simp only [RawTerm.shift, RawTerm.toExpr, he0, Option.map_some, wkClosed_rename]
-  | strLit s =>
+  | strLit _ | byteArrayLit _ =>
     intro n m cutoff amount hm e _ h
     simp only [RawTerm.toExpr, Option.map_eq_some_iff] at h
     obtain ⟨e0, he0, rfl⟩ := h
@@ -391,7 +391,7 @@ theorem toExpr_substOne {ζ : Sigs} {ℓ : Nat} (D : LeafDecoder ζ ℓ)
     simp only [RawTerm.toExpr, Option.map_eq_some_iff] at ht
     obtain ⟨e0, he0, rfl⟩ := ht
     simp only [RawTerm.substOne, RawTerm.substBlock, RawTerm.toExpr, he0, Option.map_some, wkClosed_subst]
-  | strLit s =>
+  | strLit _ | byteArrayLit _ =>
     intro n depth val e ev ht _
     simp only [RawTerm.toExpr, Option.map_eq_some_iff] at ht
     obtain ⟨e0, he0, rfl⟩ := ht

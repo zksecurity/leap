@@ -15,22 +15,24 @@ namespace Model
 
 /-! ### Spelled names and fixed names -/
 
-/-- The 25 names the kernel resolves by spelling (`synthetic::SPELLINGS`, `synthetic.rs:29-33`). -/
+/-- The 31 names the kernel resolves by spelling (`synthetic::SPELLINGS`). -/
 def spelledNames : List Name :=
-  ([`And, `Bool, `Bool.false, `Bool.true, `Char, `Char.ofNat, `Eq, `Iff, `List, `List.cons,
+  ([`And, `Array, `Array.mk, `Bool, `Bool.false, `Bool.true, `ByteArray, `ByteArray.mk,
+    `Char, `Char.ofNat, `Eq, `Iff, `List, `List.cons,
     `List.nil, `Nat, `Nat.succ, `Nat.zero, `Nonempty, `Quot, `Quot.mk, `String, `String.ofList,
-    `True, `autoParam, `eagerReduce, `optParam, `outParam, `semiOutParam])
+    `True, `UInt8, `UInt8.ofNat, `autoParam, `eagerReduce, `optParam, `outParam, `semiOutParam])
 
 /-- The names an artifact may not relocate (`builtins::fixed_artifact_name`, `builtins.rs:55-60`):
 the 19 reserved shapes, 4 quotient names, remaining literal-support names (`term.rs:70-73`),
-`eagerReduce`, and the 14 native `Nat` operations (`nbe.rs:894-896`). -/
+`eagerReduce`, and the native `Nat` and `ByteArray` operations. -/
 def fixedNames : List Name :=
   ([`False, `True, `True.intro, `Eq, `Eq.refl, `Nat, `Nat.zero, `Nat.succ,
     `Bool, `Bool.false, `Bool.true, `Nonempty, `Nonempty.intro, `Iff, `Iff.intro,
     `propext, `Classical.choice, `Quot.sound, `Lean.trustCompiler,
     `Quot, `Quot.mk, `Quot.lift, `Quot.ind,
     `String, `String.ofList, `Char, `Char.ofNat, `List, `List.nil, `List.cons,
-    `eagerReduce,
+    `ByteArray, `ByteArray.mk, `Array, `Array.mk, `UInt8, `UInt8.ofNat,
+    `ByteArray.size, `ByteArray.getAsNat!, `eagerReduce,
     `Nat.add, `Nat.sub, `Nat.mul, `Nat.pow, `Nat.div, `Nat.mod, `Nat.gcd,
     `Nat.beq, `Nat.ble, `Nat.land, `Nat.lor, `Nat.xor, `Nat.shiftLeft, `Nat.shiftRight])
 
@@ -43,7 +45,7 @@ def Term.mentions : Term → List Name
   | .app f a => f.mentions ++ a.mentions
   | .lam d b | .pi d b => d.mentions ++ b.mentions
   | .letE t v b => t.mentions ++ v.mentions ++ b.mentions
-  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ => List.nil
+  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ => List.nil
 
 /-- The names a declaration mentions in its types and values. -/
 def Decl.mentions : Decl → List Name
@@ -58,7 +60,7 @@ def Kind.refs : Kind → List Name
   | .axiom => List.nil
   | .definition v _ => v.mentions
   | .opaque => List.nil
-  | .former _ _ ctors _ _ _ all _ _ => ctors ++ all
+  | .former _ _ ctors _ _ all _ _ _ _ _ _ _ => ctors ++ all
   | .ctor ind _ _ => ([ind])
   | .recursor _ _ _ _ rules _ ind => ind :: rules.flatMap (fun rl => rl.ctor :: rl.rhs.mentions)
   | .quotient _ fam eqName => ([fam, eqName])
@@ -125,6 +127,7 @@ def Term.rename (ν : Renaming) : Term → Term
   | .proj owner idx s => .proj (ν.f owner) idx (s.rename ν)
   | .natLit k => .natLit k
   | .strLit s => .strLit s
+  | .byteArrayLit s => .byteArrayLit s
 
 def Rule.rename (ν : Renaming) (rl : Rule) : Rule :=
   ⟨ν.f rl.ctor, rl.nfields, rl.rhs.rename ν⟩
@@ -133,8 +136,8 @@ def Kind.rename (ν : Renaming) : Kind → Kind
   | .axiom => .axiom
   | .definition v h => .definition (v.rename ν) h
   | .opaque => .opaque
-  | .former np ni ctors rec refl nst all res idx =>
-      .former np ni (ctors.map ν.f) rec refl nst (all.map ν.f) res idx
+  | .former np ni ctors rec nst all res idx imp isK hasProj hasEta large =>
+      .former np ni (ctors.map ν.f) rec nst (all.map ν.f) res idx imp isK hasProj hasEta large
   | .ctor ind np nf => .ctor (ν.f ind) np nf
   | .recursor np ni nm nmin rules k ind =>
       .recursor np ni nm nmin (rules.map (·.rename ν)) k (ν.f ind)
@@ -150,7 +153,8 @@ def CtorDecl.rename (ν : Renaming) (c : CtorDecl) : CtorDecl :=
   ⟨c.sig.rename ν, c.fields, c.unsafeFlag⟩
 
 def IndDecl.rename (ν : Renaming) (i : IndDecl) : IndDecl :=
-  ⟨i.sig.rename ν, i.indices, i.ctors.map (·.rename ν), i.unsafeFlag⟩
+  ⟨i.sig.rename ν, i.indices, i.ctors.map (·.rename ν), i.unsafeFlag,
+    i.isImpredicative, i.isK, i.hasProjections, i.hasEta, i.hasLargeElim⟩
 
 def MutualDef.rename (ν : Renaming) (m : MutualDef) : MutualDef :=
   ⟨m.sig.rename ν, m.value.rename ν, m.hints⟩
@@ -176,7 +180,7 @@ def Hosts (P : Pred) (ν : Renaming) (C : List Row) : Prop :=
 /-! ### Identity-renaming lemmas -/
 
 theorem Term.rename_id : ∀ (t : Term), t.rename .id = t
-  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ => rfl
+  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ => rfl
   | .const _ _ => rfl
   | .app f a => by simp [Term.rename, Term.rename_id f, Term.rename_id a]
   | .lam d b => by simp [Term.rename, Term.rename_id d, Term.rename_id b]
@@ -191,7 +195,7 @@ theorem Kind.rename_id : ∀ (k : Kind), k.rename .id = k
   | .axiom => rfl
   | .definition v h => by simp only [Kind.rename, Term.rename_id]
   | .opaque => rfl
-  | .former _ _ ctors _ _ _ all _ _ => by
+  | .former _ _ ctors _ _ all _ _ _ _ _ _ _ => by
       simp [Kind.rename, Renaming.id, List.map_id]
   | .ctor _ _ _ => rfl
   | .recursor _ _ _ _ rules _ _ => by
@@ -211,7 +215,7 @@ theorem CtorDecl.rename_id (c : CtorDecl) : c.rename .id = c := by
   cases c; simp [CtorDecl.rename, Signature.rename_id]
 
 theorem IndDecl.rename_id (i : IndDecl) : i.rename .id = i := by
-  cases i with | mk sig idx ctors u =>
+  cases i with | mk sig idx ctors u imp isK hasProj hasEta large =>
   simp only [IndDecl.rename, Signature.rename_id]
   congr 1
   exact (List.map_congr_left (fun c _ => c.rename_id)).trans (List.map_id ctors)

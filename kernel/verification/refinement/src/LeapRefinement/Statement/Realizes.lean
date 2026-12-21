@@ -73,14 +73,20 @@ order, each type's constructors are that type's constructors in order with the s
 counts, and the generated recursors are the block's recursors (`T.rec`, and `T₀.rec_k` for
 auxiliary sorts). -/
 def BlockOK {ζ : Sigs} (E : Env ζ) (ρ : Roles E) (np : Nat) (types : List IndDecl) : Prop :=
-  ∃ (ι : IndSig) (η : Head ζ (.inductive ι)) (hs : types.length = ι.nsorts),
+  ∃ (ι : IndSig) (η : Head ζ (.inductive ι)) (hs : types.length = ι.nsorts)
+    (d : IndBlockDecor E η),
     ι.nparams = np ∧
-    (∃ d, ρ.indDecor η = some d) ∧
+    ρ.indDecor η = some d ∧
     (∀ i : Fin types.length,
       let t := types[i]
       let s : Fin ι.nsorts := i.cast hs
       ρ.coord t.sig.name = some (.ind η s) ∧
       ι.nindices s = t.indices ∧
+      t.isImpredicative = d.isImpredicative ∧
+      t.isK = d.isK ∧
+      t.hasProjections = d.hasProjections s ∧
+      t.hasEta = d.hasEta s ∧
+      t.hasLargeElim = !d.onlyProp ∧
       ρ.coord (.str t.sig.name "rec") = some (.recr η (.inl s)) ∧
       ∃ hc : t.ctors.length = ι.nctors s,
         ∀ j : Fin t.ctors.length,

@@ -295,8 +295,9 @@ private def choiceReadExpr {ζ : Sigs} (ηne : Head ζ (.inductive Nonempty.sig)
     (.forallE (.app (nonemptyHeadExpr ηne).wkClosed #0) #0)
 
 private def quotSoundReadExpr {ζ : Sigs} (ηeq : Head ζ (.inductive Eq.sig))
-    (ηquot : Head ζ (.quot .legacy)) : Expr ζ 1 0 :=
+    (ηquot : Head ζ (.quot .raised)) : Expr ζ 1 0 :=
   let u : Level 1 := .param ⟨0, by decide⟩
+  let w : Level 1 := .max (.succ .zero) u
   .forallE (.sort u)
     (.forallE (Quot.relType #0)
       (.forallE #0
@@ -304,7 +305,7 @@ private def quotSoundReadExpr {ζ : Sigs} (ηeq : Head ζ (.inductive Eq.sig))
           (.forallE (.app (.app #1 #2) #3)
             (.app
               (.app
-                (.app (eqHeadExpr ηeq u).wkClosed
+                (.app (eqHeadExpr ηeq w).wkClosed
                   (.app (.app (quotTySpec ηquot u).term.wkClosed #0) #1))
                 (.app (.app (.app (quotMkSpec ηquot u).term.wkClosed #0) #1) #2))
               (.app (.app (.app (quotMkSpec ηquot u).term.wkClosed #0) #1) #3))))))
@@ -469,9 +470,9 @@ private theorem nonemptyHeadExpr_of_map {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ
   exact ⟨η₀, hη, rfl⟩
 
 private theorem quotTySpec_of_map {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ₂} {n : Nat}
-    {e : Expr ζ₁ 1 n} {ηq : Head ζ₂ (.quot .legacy)} {u : Level 1}
+    {e : Expr ζ₁ 1 n} {ηq : Head ζ₂ (.quot .raised)} {u : Level 1}
     (h : e.map pre = (quotTySpec ηq u).term.wkClosed) :
-    ∃ ηq₀ : Head ζ₁ (.quot .legacy),
+    ∃ ηq₀ : Head ζ₁ (.quot .raised),
       ηq₀.map pre = ηq ∧ e = (quotTySpec ηq₀ u).term.wkClosed := by
   have hs : SimpleHeadExpr (quotTySpec ηq u).term := by
     exact ⟨trivial, ⟨trivial, trivial, trivial⟩, trivial, trivial⟩
@@ -491,9 +492,9 @@ private theorem quotTySpec_of_map {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ₂} {
   exact ⟨η₀, hη, rfl⟩
 
 private theorem quotMkSpec_of_map {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ₂} {n : Nat}
-    {e : Expr ζ₁ 1 n} {ηq : Head ζ₂ (.quot .legacy)} {u : Level 1}
+    {e : Expr ζ₁ 1 n} {ηq : Head ζ₂ (.quot .raised)} {u : Level 1}
     (h : e.map pre = (quotMkSpec ηq u).term.wkClosed) :
-    ∃ ηq₀ : Head ζ₁ (.quot .legacy),
+    ∃ ηq₀ : Head ζ₁ (.quot .raised),
       ηq₀.map pre = ηq ∧ e = (quotMkSpec ηq₀ u).term.wkClosed := by
   have hs : SimpleHeadExpr (quotMkSpec ηq u).term := by
     exact ⟨trivial, ⟨trivial, trivial, trivial⟩, trivial, trivial, trivial, trivial⟩
@@ -565,9 +566,9 @@ private theorem choiceReadExpr_of_map {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ�
   exact ⟨ηne₀, hηne, rfl⟩
 
 private theorem quotSoundReadExpr_of_map {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ₂}
-    {ty : Expr ζ₁ 1 0} {ηeq : Head ζ₂ (.inductive Eq.sig)} {ηquot : Head ζ₂ (.quot .legacy)}
+    {ty : Expr ζ₁ 1 0} {ηeq : Head ζ₂ (.inductive Eq.sig)} {ηquot : Head ζ₂ (.quot .raised)}
     (h : ty.map pre = quotSoundReadExpr ηeq ηquot) :
-    ∃ (ηeq₀ : Head ζ₁ (.inductive Eq.sig)) (ηquot₀ : Head ζ₁ (.quot .legacy)),
+    ∃ (ηeq₀ : Head ζ₁ (.inductive Eq.sig)) (ηquot₀ : Head ζ₁ (.quot .raised)),
       ηeq₀.map pre = ηeq ∧ ηquot₀.map pre = ηquot ∧ ty = quotSoundReadExpr ηeq₀ ηquot₀ := by
   simp only [quotSoundReadExpr, Quot.relType] at h
   obtain ⟨A₁, b₁, rfl, hA₁, hb₁⟩ := expr_map_eq_forallE h
@@ -761,10 +762,11 @@ private theorem choiceReadExpr_conv {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
   exact pi_conv hNe.left (TypeEq.ofDefEq hNe) (IsType.typeEq ⟨_, hα2⟩)
 
 private theorem quotSoundReadExpr_conv {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
-    {ηeq : Head ζ (.inductive Eq.sig)} {ηquot : Head ζ (.quot .legacy)}
+    {ηeq : Head ζ (.inductive Eq.sig)} {ηquot : Head ζ (.quot .raised)}
     (heq : (E.get ηeq).block = Eq.block) :
     E[.nil] ⊢ quotSoundReadExpr ηeq ηquot ≡ ClassicalEnv.quotSoundType ηeq ηquot typ := by
   let u : Level 1 := .param ⟨0, by decide⟩
+  let w : Level 1 := .max (.succ .zero) u
   let Γ2 : Ctx ζ 1 0 2 := #t[.sort u, Quot.relType #0]
   have hΓ2 : E[Γ2] ⊢ ok := ctx_alpha_rel_ok u
   have hα2 : E[Γ2] ⊢ (#0 : Expr ζ 1 2) : .sort u := by
@@ -814,24 +816,24 @@ private theorem quotSoundReadExpr_conv {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
       qApp ηquot u 5 (by omega) := Defeq.defeqDF hQ5.symm hMkX'.left
   have hMkY_q : E[Γ5] ⊢ .app (.app (.app (quotMkSpec ηquot u).term.wkClosed #0) #1) #3 :
       qApp ηquot u 5 (by omega) := Defeq.defeqDF hQ5.symm hMkY'.left
-  have hEqL := eqHeadExpr_conv hE u heq hΓ5 hQ5.left hMkX_q hMkY_q
-  have hEqCong : E[Γ5] ⊢ Quot.eqApp ηeq u (qApp ηquot u 5 (by omega))
+  have hEqL := eqHeadExpr_conv hE w heq hΓ5 hQ5.left hMkX_q hMkY_q
+  have hEqCong : E[Γ5] ⊢ Quot.eqApp ηeq w (qApp ηquot u 5 (by omega))
         (.app (.app (.app (quotMkSpec ηquot u).term.wkClosed #0) #1) #2)
         (.app (.app (.app (quotMkSpec ηquot u).term.wkClosed #0) #1) #3) ≡
-      Quot.eqApp ηeq u (.quot ηquot u #0 #1)
+      Quot.eqApp ηeq w (.quot ηquot u #0 #1)
         (.quotMk ηquot u #0 #1 #2) (.quotMk ηquot u #0 #1 #3) : .sort .zero := by
-    suffices h : E[Γ5] ⊢ .ind ηeq ⟨0, by decide⟩ ![u]
+    suffices h : E[Γ5] ⊢ .ind ηeq ⟨0, by decide⟩ ![w]
           ![qApp ηquot u 5 (by omega), .app (.app (.app (quotMkSpec ηquot u).term.wkClosed #0) #1) #2]
           ![.app (.app (.app (quotMkSpec ηquot u).term.wkClosed #0) #1) #3] ≡
-        .ind ηeq ⟨0, by decide⟩ ![u]
+        .ind ηeq ⟨0, by decide⟩ ![w]
           ![.quot ηquot u #0 #1, .quotMk ηquot u #0 #1 #2]
           ![.quotMk ηquot u #0 #1 #3] :
-        .sort (E.get ηeq).block.level{![u]} by
+        .sort (E.get ηeq).block.level{![w]} by
       simpa [heq, Eq.block, Quot.eqApp] using h
     apply Defeq.indDF
     · intro p
       match p with
-      | ⟨0, _⟩ => simpa [heq, Eq.block, Inductive.paramType, QuotRule.level] using hQ5
+      | ⟨0, _⟩ => simpa [heq, Eq.block, Inductive.paramType, QuotRule.level, Level.one, w] using hQ5
       | ⟨1, _⟩ =>
         have h' : E[Γ5] ⊢ .app (.app (.app (quotMkSpec ηquot u).term.wkClosed #0) #1) #2 ≡
             .quotMk ηquot u #0 #1 #2 : qApp ηquot u 5 (by omega) :=
@@ -843,10 +845,10 @@ private theorem quotSoundReadExpr_conv {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
         rw [heq]
         exact Defeq.defeqDF hQ5.symm hMkY'
   have hBodyConv : E[Γ5] ⊢
-      .app (.app (.app (eqHeadExpr ηeq u).wkClosed (qApp ηquot u 5 (by omega)))
+      .app (.app (.app (eqHeadExpr ηeq w).wkClosed (qApp ηquot u 5 (by omega)))
         (.app (.app (.app (quotMkSpec ηquot u).term.wkClosed #0) #1) #2))
         (.app (.app (.app (quotMkSpec ηquot u).term.wkClosed #0) #1) #3) ≡
-      Quot.eqApp ηeq u (.quot ηquot u #0 #1)
+      Quot.eqApp ηeq w (.quot ηquot u #0 #1)
         (.quotMk ηquot u #0 #1 #2) (.quotMk ηquot u #0 #1 #3) : .sort .zero :=
     hEqL.trans hEqCong
   have hrel1 : E[(#t[.sort u] : Ctx ζ 1 0 1)] ⊢ Quot.relType #0 : .sort (.imax u (.imax u .one)) :=
@@ -902,7 +904,7 @@ private theorem expectedType_quotSound_eq (u : Name) :
             (.pi (.app (.app (.bound 2) (.bound 1)) (.bound 0))
               (.app
                 (.app
-                  (.app (.const `Eq ([.param u]))
+                  (.app (.const `Eq ([.max (.succ .zero) (.param u)]))
                     (.app (.app (.const `Quot ([.param u])) (.bound 4)) (.bound 3)))
                   (.app (.app (.app (.const `Quot.mk ([.param u])) (.bound 4)) (.bound 3)) (.bound 2)))
                 (.app (.app (.app (.const `Quot.mk ([.param u])) (.bound 4)) (.bound 3)) (.bound 1))))))) :=
@@ -983,7 +985,7 @@ private theorem reads_choice_eq (P : Pred) {u : Name} {ty : Expr P.ζ 1 0}
 private theorem reads_quotSound_eq (P : Pred) {u : Name} {ty : Expr P.ζ 1 0}
     (hR : Reads P.E .all P.ρ ([u]) (List.nodup_singleton u) .nil (fun _ => none)
       (expectedType `Quot.sound ([u])) ty) :
-    ∃ (ηeq : Head P.ζ (.inductive Eq.sig)) (ηquot : Head P.ζ (.quot .legacy)),
+    ∃ (ηeq : Head P.ζ (.inductive Eq.sig)) (ηquot : Head P.ζ (.quot .raised)),
       (P.E.get ηeq).block = Eq.block ∧ ty = quotSoundReadExpr ηeq ηquot := by
   have hco : (∃ rcEq, P.ρ.coord `Eq = some rcEq) ∧
       (∃ rcQ, P.ρ.coord `Quot = some rcQ) ∧
@@ -1008,10 +1010,11 @@ private theorem reads_quotSound_eq (P : Pred) {u : Name} {ty : Expr P.ζ 1 0}
   obtain ⟨ηquot, rfl⟩ := P.denotes.reserved.quot rcQ hcoQ
   obtain ⟨ηq', rfl, hq'⟩ := P.denotes.reserved.quotMk rcMk hcoMk
   rw [hcoQ] at hq'; cases Option.some.inj hq'
-  have hhdEq : P.ρ.head `Eq ([Level.param (0 : Param 1)]) = some (eqHeadExpr ηeq (.param 0)) := by
+  have hhdEq : P.ρ.head `Eq ([Level.max (.succ .zero) (Level.param (0 : Param 1))]) =
+      some (eqHeadExpr ηeq (.max (.succ .zero) (.param 0))) := by
     simp only [Roles.head, hcoEq, Bind.bind, Option.bind_some, Roles.denote, listToFinFun,
       List.length_cons, List.length_nil, Eq.sig, ↓reduceDIte, Option.map_some, Option.some.injEq]
-    rw [← indHeadSpec_eq_eq (.param 0) hblkEq]
+    rw [← indHeadSpec_eq_eq (.max (.succ .zero) (.param 0)) hblkEq]
     congr 1; congr 1; funext i; match i with | ⟨0, _⟩ => rfl
   have hhdQ : P.ρ.head `Quot ([Level.param (0 : Param 1)]) =
       some (quotTySpec ηquot (.param 0)).term := by
@@ -1031,7 +1034,7 @@ private theorem reads_quotSound_eq (P : Pred) {u : Name} {ty : Expr P.ζ 1 0}
                 (read_bound_c (by decide) (by decide))) (read_bound_c (by decide) (by decide)))
               (.app
                 (.app
-                  (.app (.const (.cons (.param ⟨0, by simp⟩) .nil) hhdEq)
+                  (.app (.const (.cons (.max (.succ .zero) (.param ⟨0, by simp⟩)) .nil) hhdEq)
                     (.app (.app (.const (.cons (.param ⟨0, by simp⟩) .nil) hhdQ)
                       (read_bound_c (by decide) (by decide))) (read_bound_c (by decide) (by decide))))
                   (.app (.app (.app (.const (.cons (.param ⟨0, by simp⟩) .nil) hhdMk)

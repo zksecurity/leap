@@ -1,6 +1,7 @@
 module
 
 public import Model.Inductive.Syntax
+public import SessionTheory.RecursorConvention
 
 /-!
 # Recursor generation and restoration
@@ -55,7 +56,7 @@ theorem OpenTermH.simple_mapVars {Hd : Type} (onB onF : Nat → Nat → OpenTerm
 
 /-- Syntactic shapes that `Checker::is_whnf` (`check.rs:431-455`) recognizes without looking up a row. -/
 def OpenTermH.isWhnfShape {Hd : Type} : OpenTermH Hd → Bool
-  | .pi _ _ | .sort _ | .free _ | .bound _ | .lam _ _ | .natLit _ | .strLit _ => true
+  | .pi _ _ | .sort _ | .free _ | .bound _ | .lam _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => true
   | _ => false
 
 /-- Syntactic opening of a former type's telescope: a `Π` is peeled keeping any `Simple` domain
@@ -124,7 +125,7 @@ def ScopedG (xs : List Nat) (d : Nat) : GenTerm → Prop
   | .pi a b | .lam a b => ScopedG xs d a ∧ ScopedG xs (d + 1) b
   | .letE t v b => ScopedG xs d t ∧ ScopedG xs d v ∧ ScopedG xs (d + 1) b
   | .proj _ _ b => ScopedG xs d b
-  | .sort _ | .const _ _ | .natLit _ | .strLit _ => True
+  | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => True
 
 /-- Each binder's domain is scoped by `xs` and the earlier binders. -/
 def BinderScopeG (xs : List Nat) : List (OpenBinderH GenHead) → Prop
@@ -171,7 +172,7 @@ theorem OpenTermH.spine_args_lt {Hd : Type} [SizeOf Hd] :
     · simp only [List.mem_singleton] at h
       subst h; simp only [OpenTermH.app.sizeOf_spec]; omega
   | .bound _, _, hx | .free _, _, hx | .sort _, _, hx | .const _ _, _, hx | .lam _ _, _, hx
-  | .pi _ _, _, hx | .letE _ _ _, _, hx | .proj _ _ _, _, hx | .natLit _, _, hx | .strLit _, _, hx => by
+  | .pi _ _, _, hx | .letE _ _ _, _, hx | .proj _ _ _, _, hx | .natLit _, _, hx | .strLit _, _, hx | .byteArrayLit _, _, hx => by
     simp [OpenTermH.spine] at hx
 
 /-- Substitute `vs` successively into the leading λ binders of `t`. -/
@@ -332,7 +333,7 @@ def ULevel.ParamsIn (ps : List Name) : ULevel → Prop
 
 /-- Every universe parameter occurring anywhere in `t` belongs to `ps`. -/
 def Term.LevelsIn (ps : List Name) : Term → Prop
-  | .bound _ | .free _ | .natLit _ | .strLit _ => True
+  | .bound _ | .free _ | .natLit _ | .strLit _ | .byteArrayLit _ => True
   | .sort l => l.ParamsIn ps
   | .const _ ls => ∀ l ∈ ls, l.ParamsIn ps
   | .app f a => f.LevelsIn ps ∧ a.LevelsIn ps
@@ -342,7 +343,7 @@ def Term.LevelsIn (ps : List Name) : Term → Prop
 
 /-- Every universe parameter occurring anywhere in an open term belongs to `ps`, independent of heads. -/
 def OpenTermH.LevelsIn {Hd : Type} (ps : List Name) : OpenTermH Hd → Prop
-  | .bound _ | .free _ | .natLit _ | .strLit _ => True
+  | .bound _ | .free _ | .natLit _ | .strLit _ | .byteArrayLit _ => True
   | .sort l => l.ParamsIn ps
   | .const _ ls => ∀ l ∈ ls, l.ParamsIn ps
   | .app f a => f.LevelsIn ps ∧ a.LevelsIn ps
@@ -353,7 +354,7 @@ def OpenTermH.LevelsIn {Hd : Type} (ps : List Name) : OpenTermH Hd → Prop
 /-- Mapping heads preserves universe parameter membership in `ps`. -/
 theorem OpenTermH.levelsIn_mapHead {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂) {ps : List Name} :
     ∀ {t : OpenTermH Hd₁}, (t.mapHead f).LevelsIn ps ↔ t.LevelsIn ps
-  | .bound _ | .free _ | .natLit _ | .strLit _ | .sort _ | .const _ _ => Iff.rfl
+  | .bound _ | .free _ | .natLit _ | .strLit _ | .byteArrayLit _ | .sort _ | .const _ _ => Iff.rfl
   | .app a b | .lam a b | .pi a b =>
     and_congr (OpenTermH.levelsIn_mapHead f (t := a)) (OpenTermH.levelsIn_mapHead f (t := b))
   | .letE t v b =>
@@ -383,7 +384,7 @@ theorem OpenTermH.levelsIn_mapVars {Hd : Type} {ps : List Name}
      OpenTermH.levelsIn_mapVars hfb hff (t := v) d h2,
      OpenTermH.levelsIn_mapVars hfb hff (t := b) (d + 1) h3⟩
   | .proj _ _ s, d, h => OpenTermH.levelsIn_mapVars hfb hff (t := s) d h
-  | .natLit _, _, _ | .strLit _, _, _ => trivial
+  | .natLit _, _, _ | .strLit _, _, _ | .byteArrayLit _, _, _ => trivial
 
 /-- Shifting bound indices preserves `LevelsIn ps`. -/
 theorem OpenTermH.levelsIn_shift {Hd : Type} {ps : List Name}
@@ -438,7 +439,7 @@ theorem OpenTermH.levelsIn_spine {Hd : Type} {ps : List Name} :
     simp only [OpenTermH.spine]
     exact ⟨h1, fun x hx => (List.mem_append.mp hx).elim (h2 x) (fun h => by simp at h; exact h ▸ ha)⟩
   | .bound _, h | .free _, h | .sort _, h | .const _ _, h | .lam _ _, h
-  | .pi _ _, h | .letE _ _ _, h | .proj _ _ _, h | .natLit _, h | .strLit _, h =>
+  | .pi _ _, h | .letE _ _ _, h | .proj _ _ _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h =>
     ⟨h, fun _ hx => nomatch hx⟩
 
 /-- Binding raw open binders over a body in `LevelsIn ps` preserves `LevelsIn ps`. -/
@@ -460,7 +461,7 @@ def Term.HasConst (n : Name) (ls : List ULevel) : Term → Prop
   | .lam t b | .pi t b => t.HasConst n ls ∨ b.HasConst n ls
   | .letE t v b => t.HasConst n ls ∨ v.HasConst n ls ∨ b.HasConst n ls
   | .proj _ _ s => s.HasConst n ls
-  | .bound _ | .free _ | .natLit _ | .strLit _ | .sort _ => False
+  | .bound _ | .free _ | .natLit _ | .strLit _ | .byteArrayLit _ | .sort _ => False
 
 /-- A constant occurrence retains its generated head until restoration assigns names. -/
 def GenTerm.HasConst (h : GenHead) (ls : List ULevel) : GenTerm → Prop
@@ -469,7 +470,7 @@ def GenTerm.HasConst (h : GenHead) (ls : List ULevel) : GenTerm → Prop
   | .lam t b | .pi t b => GenTerm.HasConst h ls t ∨ GenTerm.HasConst h ls b
   | .letE t v b => GenTerm.HasConst h ls t ∨ GenTerm.HasConst h ls v ∨ GenTerm.HasConst h ls b
   | .proj _ _ s => GenTerm.HasConst h ls s
-  | .bound _ | .free _ | .natLit _ | .strLit _ | .sort _ => False
+  | .bound _ | .free _ | .natLit _ | .strLit _ | .byteArrayLit _ | .sort _ => False
 
 /-- Conversion to a term preserves each named constant occurrence and its universe arguments. -/
 theorem GenTerm.hasConst_of_toTerm? {g : GenTerm} {t : Term} (hconv : g.toTerm? = some t)
@@ -505,6 +506,16 @@ def InstalledPackageT (rs : List Row) (p totalCtors : Nat) (G : GeneratedPackage
         ∀ n ls, ri.rhs.HasConst n ls → n ∈ G.map (·.name) → ls = r.params.map ULevel.param)
         rules G[j].rules
 
+/-- The public telescope, motives and minors do not depend on the computation table. -/
+def GeneratedMemberG.selectRules (conv : Leap.EndStatement.RecursorConvention) (onlyProp : Bool)
+    (m : GeneratedMemberG) : GeneratedMemberG :=
+  { m with rules := conv.select onlyProp m.rules }
+
+/-- The selected rows, in the same order as the generated sorts. -/
+def selectTables (conv : Leap.EndStatement.RecursorConvention) (onlyProp : Bool)
+    (G : List GeneratedMemberG) : List GeneratedMemberG :=
+  if conv.restricted onlyProp then G.map (GeneratedMemberG.selectRules conv onlyProp) else G
+
 def famHead (b : BlockDecl) (syn : BlockSyn b) (j : Nat) : Option GenHead :=
   (memberHeadT b syn.registry j).map SessionHead.toGen
 
@@ -522,8 +533,8 @@ def GenRestoreOK (rows₀ : List Row) (b : BlockDecl) (syn : BlockSyn b) (rs : L
   let memberHead : Nat → Option GenTerm := fun t => (famHead b syn t).map (.const · blockLevels)
   ∃ ctorNames : Fin syn.registry.length → List Name,
     (∀ a, ∃ row ∈ rows₀, row.name = (syn.registry[a]).key.containerOcc ∧
-      ∃ np ni rec refl nst all res idx,
-        row.kind = .former np ni (ctorNames a) rec refl nst all res idx) ∧
+      ∃ np ni rec nst all res idx imp isK hasProj hasEta large,
+        row.kind = .former np ni (ctorNames a) rec nst all res idx imp isK hasProj hasEta large) ∧
     (∀ j : Fin (memberCountT b syn.registry),
       some (syn.genSorts j).family = famHead b syn j.val ∧
       some (syn.genSorts j).recName = recHead b syn j.val ∧
@@ -554,7 +565,8 @@ def GenRestoreOK (rows₀ : List Row) (b : BlockDecl) (syn : BlockSyn b) (rs : L
     let M := restoreMaps b syn ctorNames
     ∃ pkg : List GeneratedMemberG,
       RestoreViewsT syn.registry.isEmpty syn.genP M.template M.recName M.ownerName M.ctorLabel
-        (GenerateViewsT syn.genP syn.genSorts blockLevels recLevels syn.recUniverses syn.elim syn.kFlag) =
+        (selectTables .checked syn.onlyProp
+          (GenerateViewsT syn.genP syn.genSorts blockLevels recLevels syn.recUniverses syn.elim syn.kFlag)) =
           some pkg ∧
       pkg.mapM GeneratedMemberG.toMemberT? = some syn.restored ∧
       InstalledPackageT rs b.types.length (totalCtorsT b) syn.restored

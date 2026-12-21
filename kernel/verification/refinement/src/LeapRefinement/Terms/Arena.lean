@@ -492,6 +492,7 @@ inductive RawTerm where
   | proj (structNm : U32) (fieldIdx : U32) (s : RawTerm)
   | natLit (n : Nat)
   | strLit (s : String)
+  | byteArrayLit (bytes : List UInt8)
   deriving DecidableEq
 
 /-- Inductive decoding of a physical `expr_ast.Node` handle in a node arena into a `RawTerm`. -/
@@ -529,6 +530,9 @@ inductive RawTermDenotes (nodes : Nat → Option expr_ast.Node) : U32 → RawTer
       nodes e.val = some (.Nat n) → RawTermDenotes nodes e (.natLit n.val)
   | strLit {e : U32} {s : String} :
       nodes e.val = some (.Str s) → RawTermDenotes nodes e (.strLit s)
+  | byteArrayLit {e : U32} {bs : alloc.sync.Arc (alloc.vec.Vec U8)} :
+      nodes e.val = some (.ByteArray bs) →
+      RawTermDenotes nodes e (.byteArrayLit (bs.val.map fun b => UInt8.ofNat b.val))
 
 theorem RawTermDenotes.functional {nodes : Nat → Option expr_ast.Node} {e : U32} {r₁ r₂ : RawTerm}
     (h₁ : RawTermDenotes nodes e r₁) (h₂ : RawTermDenotes nodes e r₂) : r₁ = r₂ := by
@@ -536,57 +540,62 @@ theorem RawTermDenotes.functional {nodes : Nat → Option expr_ast.Node} {e : U3
   | bound hn =>
     cases h₂ with
     | bound hn' => rw [hn] at hn'; cases Option.some.inj hn'; rfl
-    | free h | sort h | const h | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ | natLit h | strLit h =>
+    | free h | sort h | const h | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ | natLit h | strLit h | byteArrayLit h =>
       rw [hn] at h; cases h
   | free hn =>
     cases h₂ with
     | free hn' => rw [hn] at hn'; cases Option.some.inj hn'; rfl
-    | bound h | sort h | const h | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ | natLit h | strLit h =>
+    | bound h | sort h | const h | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ | natLit h | strLit h | byteArrayLit h =>
       rw [hn] at h; cases h
   | sort hn =>
     cases h₂ with
     | sort hn' => rw [hn] at hn'; cases Option.some.inj hn'; rfl
-    | bound h | free h | const h | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ | natLit h | strLit h =>
+    | bound h | free h | const h | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ | natLit h | strLit h | byteArrayLit h =>
       rw [hn] at h; cases h
   | const hn =>
     cases h₂ with
     | const hn' => rw [hn] at hn'; cases Option.some.inj hn'; rfl
-    | bound h | free h | sort h | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ | natLit h | strLit h =>
+    | bound h | free h | sort h | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ | natLit h | strLit h | byteArrayLit h =>
       rw [hn] at h; cases h
   | app hn _ _ ihf iha =>
     cases h₂ with
     | app hn' hf ha => rw [hn] at hn'; cases Option.some.inj hn'; rw [ihf hf, iha ha]
-    | bound h | free h | sort h | const h | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ | natLit h | strLit h =>
+    | bound h | free h | sort h | const h | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ | natLit h | strLit h | byteArrayLit h =>
       rw [hn] at h; cases h
   | lam hn _ _ iht ihb =>
     cases h₂ with
     | lam hn' ht hb => rw [hn] at hn'; cases Option.some.inj hn'; rw [iht ht, ihb hb]
-    | bound h | free h | sort h | const h | app h _ _ | pi h _ _ | letE h _ _ _ | proj h _ | natLit h | strLit h =>
+    | bound h | free h | sort h | const h | app h _ _ | pi h _ _ | letE h _ _ _ | proj h _ | natLit h | strLit h | byteArrayLit h =>
       rw [hn] at h; cases h
   | pi hn _ _ iht ihb =>
     cases h₂ with
     | pi hn' ht hb => rw [hn] at hn'; cases Option.some.inj hn'; rw [iht ht, ihb hb]
-    | bound h | free h | sort h | const h | app h _ _ | lam h _ _ | letE h _ _ _ | proj h _ | natLit h | strLit h =>
+    | bound h | free h | sort h | const h | app h _ _ | lam h _ _ | letE h _ _ _ | proj h _ | natLit h | strLit h | byteArrayLit h =>
       rw [hn] at h; cases h
   | letE hn _ _ _ iht ihv ihb =>
     cases h₂ with
     | letE hn' ht hv hb => rw [hn] at hn'; cases Option.some.inj hn'; rw [iht ht, ihv hv, ihb hb]
-    | bound h | free h | sort h | const h | app h _ _ | lam h _ _ | pi h _ _ | proj h _ | natLit h | strLit h =>
+    | bound h | free h | sort h | const h | app h _ _ | lam h _ _ | pi h _ _ | proj h _ | natLit h | strLit h | byteArrayLit h =>
       rw [hn] at h; cases h
   | proj hn _ ihs =>
     cases h₂ with
     | proj hn' hs => rw [hn] at hn'; cases Option.some.inj hn'; rw [ihs hs]
-    | bound h | free h | sort h | const h | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | natLit h | strLit h =>
+    | bound h | free h | sort h | const h | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | natLit h | strLit h | byteArrayLit h =>
       rw [hn] at h; cases h
   | natLit hn =>
     cases h₂ with
     | natLit hn' => rw [hn] at hn'; cases Option.some.inj hn'; rfl
-    | bound h | free h | sort h | const h | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ | strLit h =>
+    | bound h | free h | sort h | const h | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ | strLit h | byteArrayLit h =>
       rw [hn] at h; cases h
   | strLit hn =>
     cases h₂ with
     | strLit hn' => rw [hn] at hn'; cases Option.some.inj hn'; rfl
-    | bound h | free h | sort h | const h | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ | natLit h =>
+    | bound h | free h | sort h | const h | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ | natLit h | byteArrayLit h =>
+      rw [hn] at h; cases h
+  | byteArrayLit hn =>
+    cases h₂ with
+    | byteArrayLit hn' => rw [hn] at hn'; cases Option.some.inj hn'; rfl
+    | bound h | free h | sort h | const h | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ | natLit h | strLit h =>
       rw [hn] at h; cases h
 
 theorem RawTermDenotes.mono {f g : Nat → Option expr_ast.Node} {e : U32} {r : RawTerm}
@@ -604,5 +613,6 @@ theorem RawTermDenotes.mono {f g : Nat → Option expr_ast.Node} {e : U32} {r : 
   | proj hn _ ihs => exact .proj (he _ _ hn) ihs
   | natLit hn => exact .natLit (he _ _ hn)
   | strLit hn => exact .strLit (he _ _ hn)
+  | byteArrayLit hn => exact .byteArrayLit (he _ _ hn)
 
 end Leap.Refinement.Terms

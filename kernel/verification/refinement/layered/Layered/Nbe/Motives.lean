@@ -826,7 +826,7 @@ def RowReadsAsC (L : LogicalWorld) (d : DeclInfo) (occ : Occurrence) : Prop :=
                 Leap.EndStatement.publicRuleSaturatedRedex L.E η ls l dec sSort c :
               Leap.EndStatement.publicRuleRedexRet L.E η ls dec sSort c)) ∧
     (∀ q, d.kind = .Quot q →
-      ∃ (η : Head L.ζ (.quot .legacy)),
+      ∃ (η : Head L.ζ (.quot .raised)),
         (q = "type" → rc = .quotTy η) ∧ (q = "ctor" → rc = .quotMk η) ∧
         (q = "lift" → rc = .quotLift η) ∧ (q = "ind" → rc = .quotInd η))
 

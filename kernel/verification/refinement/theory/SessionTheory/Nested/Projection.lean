@@ -26,7 +26,7 @@ variable {cat : Catalogue Hd Pl} {primary : List Hd} {privAt : Nat → Hd}
     {np : Nat} {lsB : List RawUniv}
 
 theorem Hit.erase {reg e hd ls args ci} (h : Hit cat primary privAt reg e hd ls args ci)
-    (lit : Bool → Hd → Prop) :
+    (lit : LiteralKind → Hd → Prop) :
     ContainerHit (eraseCatalogue cat) primary privAt lit (reg.map Entry.erase)
       e.erase hd ls (args.map Tree.erase) ci.erase := by
   obtain ⟨hs, hc, hl, hn, d, hm, ho⟩ := h
@@ -76,7 +76,7 @@ theorem Select.delta {ls} {ci : Container Hd Pl} {ds σ i τ} (h : Select ls ci 
 
 section
 variable (catalogue : Hd → Option (ContainerAt Hd Pl)) (heads : List Hd) (priv : Nat → Hd)
-    (lit : Bool → Hd → Prop) (n : Nat) (levels : List RawUniv)
+    (lit : LiteralKind → Hd → Prop) (n : Nat) (levels : List RawUniv)
 
 inductive Positive : Nat → DExpr Hd → RunState Hd Pl → DExpr Hd → RunState Hd Pl → Prop where
   | hit {cb e hd ls args ci ds σ i τ} :
@@ -97,7 +97,7 @@ inductive Positive : Nat → DExpr Hd → RunState Hd Pl → DExpr Hd → RunSta
   | proj {cb o i x x' σ τ} : Positive cb x σ x' τ → Positive cb (.proj o i x) σ (.proj o i x') τ
   | leaf {cb e σ} :
       (match e with
-       | .bound _ | .sort _ | .natLit _ | .strLit _ | .const _ _ => True
+       | .bound _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ | .const _ _ => True
        | _ => False) →
       Positive cb e σ e σ
 
@@ -114,7 +114,7 @@ inductive PositiveQueue : List (AuxEntryAt Hd Pl) → List (List (DExpr Hd)) →
       PositiveQueue reg₁ q₁ outss regF → PositiveQueue reg₀ (item :: rest) (outs :: outss) regF
 end
 
-variable (lit : Bool → Hd → Prop)
+variable (lit : LiteralKind → Hd → Prop)
 
 theorem Body.project {cb e σ out τ} (h : Body cat primary privAt np lsB cb e σ out τ)
     (coh : Coherent cat) :

@@ -7657,7 +7657,7 @@ theorem quotient_rows_checks {before : List Model.Entry} {sig : Model.Signature}
       r.rename ν ∈ P.rows :=
     hosts r (Model.mem_cone_of_seed mem inSeed)
   have qRole (other : qk ≠ .type) :
-      ∃ η : Head P.ζ (.quot .legacy), P.ρ.coord (ν.f fam) = some (.quotTy η) := by
+      ∃ η : Head P.ζ (.quot .raised), P.ρ.coord (ν.f fam) = some (.quotTy η) := by
     obtain ⟨r, mem, named, shape⟩ := (parent other).1
     have hosted := transported r mem (named.symm ▸ refs _ (.inl rfl))
     have renamed : (r.rename ν).kind = .quotient .type (ν.f fam) (ν.f eqName) := by
@@ -7666,7 +7666,7 @@ theorem quotient_rows_checks {before : List Model.Entry} {sig : Model.Signature}
     obtain ⟨η, type, _, _, _⟩ := roles _ _ _ renamed
     have renName : (r.rename ν).name = ν.f fam := congrArg ν.f named
     exact ⟨η, renName ▸ (type rfl ▸ coordinate)⟩
-  have qEq (hit : qk = .lift) {η : Head P.ζ (.quot .legacy)} (q : P.ρ.coord (ν.f fam) = some (.quotTy η)) :
+  have qEq (hit : qk = .lift) {η : Head P.ζ (.quot .raised)} (q : P.ρ.coord (ν.f fam) = some (.quotTy η)) :
       ∃ ηEq : Head P.ζ (.inductive Eq.sig),
         P.ρ.coord (ν.f eqName) = some (.ind ηEq ⟨0, by decide⟩) ∧
         (P.E.get ηEq).block = Eq.block ∧ (P.E.get η).eqHead = ηEq := by
@@ -7708,7 +7708,7 @@ theorem quotient_rows_checks {before : List Model.Entry} {sig : Model.Signature}
     dsimp only at one ⊢
     subst one
     intro assemble
-    exact assemble (Model.reads_quotType (ν.f fam) (ν.f mk) (ν.f eqName) p nodup) (quotTypeA_typed .legacy (.param 0))
+    exact assemble (Model.reads_quotType (ν.f fam) (ν.f mk) (ν.f eqName) p nodup) (quotTypeA_typed .raised (.param 0))
   | ctor =>
     obtain ⟨η, q⟩ := qRole (by decide)
     obtain ⟨p, one⟩ := List.length_eq_one_iff.mp arity

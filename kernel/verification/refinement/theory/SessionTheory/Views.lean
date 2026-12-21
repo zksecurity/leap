@@ -31,6 +31,7 @@ inductive NodeView (H : Type) where
   | proj (owner : H) (field : Nat) (subject : H)
   | natLit (value : Nat)
   | strLit (text : String)
+  | byteArrayLit (bytes : List UInt8)
 
 inductive KeyView (H : Type) where
   | root
@@ -51,15 +52,17 @@ inductive IdentityView (H : Type) where
   | body (v : H) (theoremTag : Bool)
   | theoremHash (fingerprint : Nat)
   | former (params indices : Nat) (ctors all : List H) (nested : Nat)
-      (recursive reflexive unsafeFlag : Bool)
+      (recursive unsafeFlag : Bool)
+      (isImpredicative isK hasProjections hasEta hasLargeElim : Bool)
   | ctor (parent : H) (params fields : Nat) (unsafeFlag : Bool)
 
 inductive KindView (H : Type) where
   | axiomRow
   | definition (value : H) (hints : Metalean.Export.Hints)
   | opaqueRow
-  | former (params indices : Nat) (ctors : List H) (recursive reflexive : Bool)
+  | former (params indices : Nat) (ctors : List H) (recursive : Bool)
       (nested : Nat) (all : List H) (resultLevel indexLevel : H)
+      (isImpredicative isK hasProjections hasEta hasLargeElim : Bool)
   | ctor (parent : H) (params fields : Nat)
   | recursor (params indices motives minors : Nat) (rules : List (RuleView H))
       (k : Bool) (parent : H)

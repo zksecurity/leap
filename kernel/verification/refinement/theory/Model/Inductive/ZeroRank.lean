@@ -113,8 +113,8 @@ theorem group_levels_eq (gp : GroupPartition P.rows syn.registry) {e₁ e₂ : F
     (hg : gp.groupOf e₁ = gp.groupOf e₂) :
     (syn.registry[e₁]).key.rawLevels = (syn.registry[e₂]).key.rawLevels ∧
     (syn.registry[e₁]).key.abstractedParams = (syn.registry[e₂]).key.abstractedParams := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hl₁, hp₁⟩ := gp.entriesOK e₁
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hl₂, hp₂⟩ := gp.entriesOK e₂
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hl₁, hp₁⟩ := gp.entriesOK e₁
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hl₂, hp₂⟩ := gp.entriesOK e₂
   exact ⟨by rw [hl₁, hl₂, hg], by rw [hp₁, hp₂, hg]⟩
 
 private theorem recTarget_aux_key_eq {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
@@ -374,7 +374,7 @@ theorem partialRepl_priv_source {Pb : List OpenBinderT} {lsB : List ULevel} {reg
         rcases hx' with hx' | hx'
         · exact Or.inl (OpenTermH.mentionsHd_apps_of _ _ (Or.inr ⟨x, List.mem_append_right _ hx, hx'⟩))
         · exact Or.inr (HasSub.apps_arg _ _ (List.mem_append_right _ hx) hx')
-  | .bound | .free | .sort | .const | .natLit | .strLit => exact Or.inl hm
+  | .bound | .free | .sort | .const | .natLit | .strLit | .byteArrayLit => exact Or.inl hm
   | .app hf ha =>
     rcases hm with hm | hm
     · rcases partialRepl_priv_source k hf hm with h | h
@@ -451,7 +451,7 @@ theorem not_mentionsHd_of_mentions_false {active : List SessionHead} {h : Sessio
     · have hc : active.contains o = true := List.contains_iff_mem.mpr (hj ▸ hh)
       rw [hc] at hm; cases hm.1
     · exact not_mentionsHd_of_mentions_false hh s hm.2 hj
-  | .bound _, _, hj | .free _, _, hj | .sort _, _, hj | .natLit _, _, hj | .strLit _, _, hj => hj.elim
+  | .bound _, _, hj | .free _, _, hj | .sort _, _, hj | .natLit _, _, hj | .strLit _, _, hj | .byteArrayLit _, _, hj => hj.elim
 
 theorem noPriv_of_privBelow {n : Nat} {active : List SessionHead}
     (hact : ∀ a, a < n → SessionHead.priv a ∈ active) :
@@ -479,7 +479,7 @@ theorem noPriv_of_privBelow {n : Nat} {active : List SessionHead}
     · cases hj
     · exact noPriv_of_privBelow hact s hp hm.2 j hj
   | .bound _, _, _, _, hj | .free _, _, _, _, hj | .sort _, _, _, _, hj
-  | .natLit _, _, _, _, hj | .strLit _, _, _, _, hj => hj.elim
+  | .natLit _, _, _, _, hj | .strLit _, _, _, _, hj | .byteArrayLit _, _, _, _, hj => hj.elim
 
 variable {N kLevels : List Name} {us : List ULevel} {θ : Nat → Option OpenTerm} {fl : Nat → Nat}
   {P_K : List Nat} {ps : List OpenTerm} {nK : Nat}
@@ -506,7 +506,7 @@ theorem specOrigin_no_priv
   | @SpecOrigin.priv _ _ _ _ _ _ _ _ _ _ _ a₁ lsK rest rest' hrest =>
     exact hx a₁.val (OpenTermH.mentionsHd_apps_of _ _ (Or.inl rfl))
   | .param hθx => exact hps _ (hθ _ _ hθx) j hs
-  | .free _ | .bound | .sort _ | .natLit | .strLit => exact hs
+  | .free _ | .bound | .sort _ | .natLit | .strLit | .byteArrayLit => exact hs
   | .const _ hP _ => exact hP j hs
   | .app hf ha =>
     rcases hs with hs | hs
@@ -548,7 +548,7 @@ theorem specOrigin_spine_name (hθ : ∀ x p, θ x = some p → p ∈ ps) :
   | @SpecOrigin.priv _ _ _ _ _ _ _ _ _ _ _ a₁ lsK rest rest' hrest =>
     exact (hx.2 a₁.val (OpenTermH.mentionsHd_apps_of _ _ (Or.inl rfl))).elim
   | .param hθx => exact ⟨_, hθ _ _ hθx, [], congrArg Prod.fst hsp, by rw [hsp]; simp⟩
-  | .free _ | .bound | .sort _ | .natLit | .strLit => simp [OpenTermH.spine] at hsp
+  | .free _ | .bound | .sort _ | .natLit | .strLit | .byteArrayLit => simp [OpenTermH.spine] at hsp
   | .lam _ _ | .pi _ _ | .letE _ _ _ | .proj _ => simp [OpenTermH.spine] at hsp
   | .const hN _ _ =>
     simp only [OpenTermH.spine, Prod.mk.injEq] at hsp
@@ -615,6 +615,7 @@ theorem specOrigin_no_hit (hθ : ∀ x p, θ x = some p → p ∈ ps)
   | .sort hl => cases hsub with | here h' => exact hr h'
   | .natLit => cases hsub with | here h' => exact hr h'
   | .strLit => cases hsub with | here h' => exact hr h'
+  | .byteArrayLit => cases hsub with | here h' => exact hr h'
   | .const hN hP hls => cases hsub with | here h' => exact hr h'
   | .app hf ha =>
     cases hsub with
@@ -678,7 +679,7 @@ theorem DExpr.mentions_mono {T₁ T₂ : SessionHead → Prop} (hT : ∀ hd, T�
       (fun h => h.elim (fun h => Or.inr (Or.inl (DExpr.mentions_mono hT v h)))
         (fun h => Or.inr (Or.inr (DExpr.mentions_mono hT b h))))
   | .proj _ _ s, h => h.elim (fun h => Or.inl (hT _ h)) (fun h => Or.inr (DExpr.mentions_mono hT s h))
-  | .natLit _, ⟨_, h, _⟩ | .strLit _, ⟨_, h, _⟩ => h.elim
+  | .natLit _, ⟨_, h, _⟩ | .strLit _, ⟨_, h, _⟩ | .byteArrayLit _, ⟨_, h, _⟩ => h.elim
   | .bound _, h | .sort _, h => h.elim
 
 theorem dexprToOpen_mentionsHd {h : SessionHead} :
@@ -690,7 +691,7 @@ theorem dexprToOpen_mentionsHd {h : SessionHead} :
       (fun hm => hm.elim (fun hm => Or.inr (Or.inl (dexprToOpen_mentionsHd v hm)))
         (fun hm => Or.inr (Or.inr (dexprToOpen_mentionsHd b hm))))
   | .proj _ _ s, hm => hm.elim Or.inl (fun hm => Or.inr (dexprToOpen_mentionsHd s hm))
-  | .natLit _, hm | .strLit _, hm | .bound _, hm | .sort _, hm => hm.elim
+  | .natLit _, hm | .strLit _, hm | .byteArrayLit _, hm | .bound _, hm | .sort _, hm => hm.elim
 
 theorem openAtDepth_mentionsHd {h : SessionHead} {cb : Nat} {xs : List Nat} {d : DExpr SessionHead}
     (hm : (openAtDepth cb xs (dexprToOpen d)).MentionsHd h) :
@@ -731,7 +732,7 @@ theorem openAtDepth_spine_const {xs : List Nat} :
     simp only [openAtDepth, dexprToOpen, OpenTerm.ofDExpr, OpenTermH.mapVars] at h
     split at h <;> simp [OpenTermH.spine] at h
   | .sort _, _, _, _, h | .lam _ _, _, _, _, h | .pi _ _, _, _, _, h | .letE _ _ _, _, _, _, h
-  | .proj _ _ _, _, _, _, h | .natLit _, _, _, _, h | .strLit _, _, _, _, h => by
+  | .proj _ _ _, _, _, _, h | .natLit _, _, _, _, h | .strLit _, _, _, _, h | .byteArrayLit _, _, _, _, h => by
     simp [openAtDepth, dexprToOpen, OpenTerm.ofDExpr, OpenTermH.mapVars, OpenTermH.spine] at h
 
 theorem closedAt_spine_args {k : Nat} :
@@ -744,6 +745,7 @@ theorem closedAt_spine_args {k : Nat} :
   | .const _ _, _, _, hx | .bound _, _, _, hx | .sort _, _, _, hx | .lam _ _, _, _, hx
   | .pi _ _, _, _, hx | .letE _ _ _, _, _, hx | .proj _ _ _, _, _, hx | .natLit _, _, _, hx
   | .strLit _, _, _, hx => by simp [DExpr.spine] at hx
+  | .byteArrayLit _, _, _, hx => by simp [DExpr.spine] at hx
 
 theorem map_dexprOpenAt_inj {Pb : List OpenBinderT} (hnd : (Pb.map Prod.fst).Nodup) :
     ∀ {l₁ l₂ : List (DExpr SessionHead)}, (∀ x ∈ l₁, (dexprToOpen x).ClosedAt Pb.length) →
@@ -800,7 +802,7 @@ theorem no_child_in_group (hprov : P.Provenance) {rs : List Row} (hlay : BlockLa
       (DExpr.mentions_mono (fun hd h => ⟨j, h⟩) d (openAtDepth_mentionsHd hm))
   have hgN : gp.groupNested (gp.groupOf a) = 0 := by
     rw [(group_of_entry P b syn bev hprov gp a).2.1, hord]
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, hpA⟩ := gp.entriesOK a
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hpA⟩ := gp.entriesOK a
   have hndP : (syn.P.map Prod.fst).Nodup := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
   have hown' : ∀ p ∈ ps, ∀ n ∈ N, ∀ ls pfx, p.spine = (.const (.name n) ls, pfx) →
       pfx.length < ps.length → pfx ≠ ps.take pfx.length := by
@@ -838,7 +840,7 @@ theorem no_child_in_group (hprov : P.Provenance) {rs : List Row} (hlay : BlockLa
 
 /-! ### 8. The rank of an all-ordinary registry -/
 
-theorem DExpr.mentions_of_piDomainAt {T : SessionHead → Prop} {L : Bool → SessionHead → Prop} :
+theorem DExpr.mentions_of_piDomainAt {T : SessionHead → Prop} {L : Leap.SessionTheory.LiteralKind → SessionHead → Prop} :
     ∀ (k : Nat) {ct dom : DExpr SessionHead}, DExpr.piDomainAt ct k = some dom →
       dom.Mentions T L → ct.Mentions T L
   | 0, .pi d _, dom, h, hm => by
@@ -847,9 +849,10 @@ theorem DExpr.mentions_of_piDomainAt {T : SessionHead → Prop} {L : Bool → Se
   | 0, .bound _, _, h, _ | 0, .sort _, _, h, _ | 0, .const _ _, _, h, _ | 0, .app _ _, _, h, _
   | 0, .lam _ _, _, h, _ | 0, .letE _ _ _, _, h, _ | 0, .proj _ _ _, _, h, _ | 0, .natLit _, _, h, _
   | 0, .strLit _, _, h, _ => by simp [DExpr.piDomainAt] at h
+  | 0, .byteArrayLit _, _, h, _ => by simp [DExpr.piDomainAt] at h
   | _ + 1, .bound _, _, h, _ | _ + 1, .sort _, _, h, _ | _ + 1, .const _ _, _, h, _
   | _ + 1, .app _ _, _, h, _ | _ + 1, .lam _ _, _, h, _ | _ + 1, .letE _ _ _, _, h, _
-  | _ + 1, .proj _ _ _, _, h, _ | _ + 1, .natLit _, _, h, _ | _ + 1, .strLit _, _, h, _ => by
+  | _ + 1, .proj _ _ _, _, h, _ | _ + 1, .natLit _, _, h, _ | _ + 1, .strLit _, _, h, _ | _ + 1, .byteArrayLit _, _, h, _ => by
     simp [DExpr.piDomainAt] at h
 
 /-- A child edge of entry `k` to `k'` is a private mention of `k'` in `k`'s expanded constructors. -/
@@ -951,7 +954,7 @@ theorem OpenTermH.spineHead_mapVars {onB onF : Nat → Nat → OpenTermH Hd}
   | .bound i, d => by change (onB d i).spineHead = _; rw [OpenTermH.spineHead_var (hB d i)]; rfl
   | .free x, d => by change (onF d x).spineHead = _; rw [OpenTermH.spineHead_var (hF d x)]; rfl
   | .sort _, _ | .const _ _, _ | .lam _ _, _ | .pi _ _, _ | .letE _ _ _, _ | .proj _ _ _, _
-  | .natLit _, _ | .strLit _, _ => rfl
+  | .natLit _, _ | .strLit _, _ | .byteArrayLit _, _ => rfl
 
 theorem OpenTermH.peeledHead_mapVars {onB onF : Nat → Nat → OpenTermH Hd}
     (hB : ∀ d i, (onB d i).IsVar) (hF : ∀ d x, (onF d x).IsVar) :
@@ -961,7 +964,7 @@ theorem OpenTermH.peeledHead_mapVars {onB onF : Nat → Nat → OpenTermH Hd}
   | .free x, d => by change (onF d x).peeledHead = _; rw [OpenTermH.peeledHead_var (hF d x)]; rfl
   | .app f a, d => OpenTermH.spineHead_mapVars hB hF (.app f a) d
   | .sort _, _ | .const _ _, _ | .lam _ _, _ | .letE _ _ _, _ | .proj _ _ _, _
-  | .natLit _, _ | .strLit _, _ => rfl
+  | .natLit _, _ | .strLit _, _ | .byteArrayLit _, _ => rfl
 
 theorem OpenTermH.peeledHead_substOne_free (B : OpenTermH Hd) (i d : Nat) :
     (B.substOne (.free i) d).peeledHead = B.peeledHead := by
@@ -1008,7 +1011,7 @@ theorem DExpr.peeledHead_eq : ∀ (e : DExpr SessionHead),
     DExpr.peeledHead e = match e with | .pi _ b => DExpr.peeledHead b | e => DExpr.spineHead e
   | .pi _ _ => rfl
   | .bound _ | .sort _ | .const _ _ | .app _ _ | .lam _ _ | .letE _ _ _ | .proj _ _ _
-  | .natLit _ | .strLit _ => rfl
+  | .natLit _ | .strLit _ | .byteArrayLit _ => rfl
 
 theorem toClosedDExpr_spineHead :
     ∀ {e : OpenTerm} {r : DExpr SessionHead}, OpenTerm.toClosedDExpr e = some r →
@@ -1021,7 +1024,7 @@ theorem toClosedDExpr_spineHead :
   | .const _ _, r, he => by
     simp only [OpenTerm.toClosedDExpr, Option.some.injEq] at he; subst he; rfl
   | .free _, r, he => by simp [OpenTerm.toClosedDExpr] at he
-  | .bound _, r, he | .sort _, r, he | .natLit _, r, he | .strLit _, r, he => by
+  | .bound _, r, he | .sort _, r, he | .natLit _, r, he | .strLit _, r, he | .byteArrayLit _, r, he => by
     simp only [OpenTerm.toClosedDExpr, Option.some.injEq] at he; subst he; rfl
   | .lam _ _, r, he | .pi _ _, r, he => by
     simp only [OpenTerm.toClosedDExpr, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at he
@@ -1061,7 +1064,7 @@ theorem toClosedDExpr_peeledHead :
     simp only [OpenTerm.toClosedDExpr, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at he
     obtain ⟨_, _, rfl⟩ := he
     exact h
-  | .const _ _, r, he | .bound _, r, he | .sort _, r, he | .natLit _, r, he | .strLit _, r, he => by
+  | .const _ _, r, he | .bound _, r, he | .sort _, r, he | .natLit _, r, he | .strLit _, r, he | .byteArrayLit _, r, he => by
     have h := toClosedDExpr_spineHead he
     simp only [OpenTerm.toClosedDExpr, Option.some.injEq] at he
     subst he; exact h
@@ -1109,7 +1112,7 @@ theorem OpenTermH.mentionsHd_of_peeledHead {Hd : Type} {hd : Hd} :
   | .const _ _, h => by simp only [OpenTermH.peeledHead, OpenTermH.spineHead, OpenTermH.spine,
       Option.some.injEq] at h; exact h
   | .bound _, h | .free _, h | .sort _, h | .lam _ _, h | .letE _ _ _, h | .proj _ _ _, h
-  | .natLit _, h | .strLit _, h => by cases h
+  | .natLit _, h | .strLit _, h | .byteArrayLit _, h => by cases h
 
 /-! ### 10. The matched head at a field -/
 
@@ -1355,7 +1358,7 @@ end TemplateAux
 
 section RankNested
 
-theorem DExpr.mentions_spine {T : SessionHead → Prop} {L : Bool → SessionHead → Prop} :
+theorem DExpr.mentions_spine {T : SessionHead → Prop} {L : Leap.SessionTheory.LiteralKind → SessionHead → Prop} :
     ∀ (e : DExpr SessionHead), e.Mentions T L → e.spine.1.Mentions T L ∨ ∃ a ∈ e.spine.2, a.Mentions T L
   | .app f a, h => by
     simp only [DExpr.spine]
@@ -1365,14 +1368,14 @@ theorem DExpr.mentions_spine {T : SessionHead → Prop} {L : Bool → SessionHea
       · exact Or.inr ⟨x, List.mem_append_left _ hx, h'⟩
     · exact Or.inr ⟨a, List.mem_append_right _ (List.mem_singleton_self _), h⟩
   | .bound _, h | .sort _, h | .const _ _, h | .lam _ _, h | .pi _ _, h | .letE _ _ _, h
-  | .proj _ _ _, h | .natLit _, h | .strLit _, h => Or.inl h
+  | .proj _ _ _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h => Or.inl h
 
 theorem mentionsOutside_none {t : SessionHead} :
     ∀ (e : DExpr SessionHead), e.Mentions (fun h => h = t) (fun _ _ => False) →
       DExpr.MentionsOutsidePeeledHead none t e
   | .pi d b, h => h.elim Or.inl (fun h => Or.inr (mentionsOutside_none b h))
   | .app f a, h | .bound _, h | .sort _, h | .const _ _, h | .lam _ _, h | .letE _ _ _, h
-  | .proj _ _ _, h | .natLit _, h | .strLit _, h => by
+  | .proj _ _ _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h => by
     unfold DExpr.MentionsOutsidePeeledHead
     have hs := DExpr.mentions_spine _ h
     generalize DExpr.spine _ = sp at hs ⊢

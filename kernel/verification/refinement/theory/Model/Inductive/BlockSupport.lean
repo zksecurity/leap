@@ -151,11 +151,11 @@ theorem backed_of_matched
 private theorem entry_installed_nonempty (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
     (bev : BlockEv P b syn) (hprov : P.Provenance) (gp : GroupPartition P.rows syn.registry)
     (k₀ : Fin syn.registry.length) : Nonempty (InstalledBlock P (bev.entry k₀).η) := by
-  obtain ⟨row, hrow, hnm, _, _, np, ni, cs, rec, refl, res, idx, hk, _, _⟩ := gp.entriesOK k₀
+  obtain ⟨row, hrow, hnm, _, _, np, ni, cs, rec, res, idx, imp, isK, hasProj, hasEta, large, hk, _, _⟩ := gp.entriesOK k₀
   have hcoord : P.ρ.coord row.name = some (.ind (bev.entry k₀).η (bev.entry k₀).sort) := by
     rw [hnm]; exact (bev.reads.2.2.2.2.2.1 k₀).1
   obtain ⟨rc, _, _, _, hrc, _, _, _, _, _, hform, _, _, _⟩ := P.denotes.reads row hrow
-  obtain ⟨ι', η', s', dec, hrcEq, hdec, _⟩ := hform _ _ _ _ _ _ _ _ _ hk
+  obtain ⟨ι', η', s', dec, hrcEq, hdec, _⟩ := hform _ _ _ _ _ _ _ _ _ _ _ _ _ hk
   rw [hcoord, hrcEq] at hrc
   cases hrc
   exact Pred.installed_of_indDecor hprov hdec
