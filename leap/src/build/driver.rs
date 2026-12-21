@@ -651,15 +651,14 @@ fn build_with(
         }
     }
     startup_phase("artifact store", &mut phase);
-    let set_data = super::deps::SetModuleData::read_bin(&cache_lease.path.join(SET_DATA))
+    let set_data = super::deps::SetDataBin::read(&cache_lease.path.join(SET_DATA))
         .expect("the set's module data");
     assert_eq!(set_data.len(), set.modules.len(), "the dependency snapshot's module data is the set's");
     if let Some(placed) = pending_live_ws_placed.take()
         && deferred_dep_replay.is_none()
         && let Ok(kernel) = kernel_worker.as_mut()
     {
-        let is_module: Vec<bool> = set_data.iter().map(|d| d.is_module()).collect();
-        let graph = crate::modules::Modules::from_import_graph(&set.import_edges(), &is_module);
+        let graph = crate::modules::Modules::from_import_graph(&set.import_edges(), set_data.is_module_flags());
         if let Some(replay) = try_start_live_ws_replay(kernel, &set, &layout, &placed, artifacts.partial_axioms(), artifacts.unexposed_defs(), &graph, cache_source) {
             for (k, at) in placed.iter().enumerate() {
                 artifacts.set_kernel(k, at.hash);
@@ -673,7 +672,7 @@ fn build_with(
     // The set's modules converted from stock's `.olean` files (the mixing rule's, [`mixing`]).
     let stock_deps: FxHashSet<String> = set.modules.iter().filter(|m| m.header.origin == crate::artifact::Origin::StandIn)
         .map(|m| m.header.module.clone()).collect();
-    let set_is_module: Vec<bool> = set_data.iter().map(|d| d.is_module()).collect();
+    let set_is_module: Vec<bool> = set_data.is_module_flags().to_vec();
     let bundled = started_list.is_bundled();
     let uncached_build_count = precomputed_user_cache.as_ref().map_or(selected_build_count, |pre| {
         (full_deps..layout.names.len())
@@ -690,13 +689,8 @@ fn build_with(
     }
     startup_phase("native environment", &mut phase);
     // The set's modules' renames, agreed across them once ([`visible_renames`]): every module of the build sees its set.
-    let set_renames: FxHashMap<u32, Vec<(Name, Name)>> = super::deps::renames(&set_data, &mut m.st.names).into_iter().enumerate()
-        .filter(|(_, pairs)| !pairs.is_empty()).map(|(k, pairs)| (k as u32, pairs)).collect();
-    let set_recursions: Vec<_> = set_data
-        .into_iter()
-        .filter(|d| !d.recursion.is_null() && !d.recursion.as_object().is_some_and(|o| o.is_empty()))
-        .map(|d| d.recursion)
-        .collect();
+    let set_renames: FxHashMap<u32, Vec<(Name, Name)>> = set_data.renames(&mut m.st.names);
+    let base_recursion = set_data.into_base_recursion();
     let set_renamed = visible_renames(&set_renames, |_| true);
     let set_renamed_stock = renamed_stock(&set_renames);
     let mut modules = crate::modules::Modules::load_cached(&snap, &mut m.st.names, &m.env);
@@ -924,11 +918,8 @@ fn build_with(
     };
     startup_phase("parser import plan", &mut phase);
     let mut e = crate::elab::Elab::new(m);
-    // The set's modules' recursion (functional induction, equations), as a restored module's.
-    for recursion in &set_recursions {
-        e.restore_recursion(recursion);
-    }
-    drop(set_recursions);
+    // Attach the set's modules' recursion index (functional induction, equations) lazily.
+    e.set_base_recursion(base_recursion);
     crate::elab::return_freed_memory();
     let parser_boot = bootstrap.map(|set| std::rc::Rc::new(load_parser_bootstrap(set, &mut e.m.st.names)));
     let first_parser_name = e.m.st.names.len();
@@ -2026,7 +2017,7 @@ fn try_acquire_base_snapshot_lease(source: &Path, key: &str) -> Option<super::ca
 
 struct LoadedBaseSnapshot {
     raw: crate::env::RawLazyDeps,
-    set_data: Vec<super::deps::SetModuleData>,
+    set_data: super::deps::SetDataBin,
     visibility_lines: Vec<String>,
     partial_axioms: Vec<(u32, crate::kernel::worker::WireName)>,
     unexposed_defs: crate::kernel::worker::HiddenByModule,
@@ -2135,7 +2126,7 @@ fn load_snapshot(base_dir: &Path, prefix: &[SnapshotModule]) -> Option<LoadedBas
             return None;
         }
     }
-    let set_data = super::deps::SetModuleData::read_bin(&base_dir.join(SET_DATA)).ok()?;
+    let set_data = super::deps::SetDataBin::read(&base_dir.join(SET_DATA)).ok()?;
     if set_data.len() != prefix.len() {
         return None;
     }
@@ -2343,8 +2334,7 @@ fn deps_snapshot_with_hook(
             if std::env::var_os("LEAP_LOG_STARTUP").is_some() {
                 eprintln!("  deps_snapshot: extended base prefix {n}/{} modules", set.modules.len());
             }
-            let mut set_data = loaded.set_data;
-            set_data.extend(suffix_data);
+            let set_data = loaded.set_data.extend(&suffix_data);
             let mut visibility_lines = loaded.visibility_lines;
             visibility_lines.extend(suffix_vis);
             let mut partial_axioms = loaded.partial_axioms;
@@ -2364,8 +2354,7 @@ fn deps_snapshot_with_hook(
                     unexposed_defs.insert((n + offset) as u32, defs.into());
                 }
             }
-            let is_module: Vec<bool> = set_data.iter().map(|d| d.is_module()).collect();
-            on_module_data(&partial_axioms, &unexposed_defs, &is_module);
+            on_module_data(&partial_axioms, &unexposed_defs, set_data.is_module_flags());
             write_snapshot_file(
                 temp.join(SET_PARTIAL_AXIOMS),
                 bincode::serialize(&partial_axioms).expect("the set's partial axiom exports"),
@@ -2402,7 +2391,9 @@ fn deps_snapshot_with_hook(
                 loaded.raw.structural_map,
             )
         } else {
-            let (set_data, visibility_lines, raw_partial_axioms, raw_unexposed_defs) = set.snapshot_module_data();
+            let (raw_set_data, visibility_lines, raw_partial_axioms, raw_unexposed_defs) = set.snapshot_module_data();
+            let set_data = super::deps::SetDataBin::from_slice(&raw_set_data);
+            drop(raw_set_data);
             startup_phase("cache module data", &mut phase);
             let mut st = crate::env::Store::empty();
             // Partial axiom exports from each module's ModuleData (no constant decoding needed).
@@ -2421,8 +2412,7 @@ fn deps_snapshot_with_hook(
                 .enumerate()
                 .filter_map(|(k, defs)| (!defs.is_empty()).then(|| (k as u32, crate::kernel::worker::HiddenNames::from(defs))))
                 .collect();
-            let is_module: Vec<bool> = set_data.iter().map(|d| d.is_module()).collect();
-            on_module_data(&partial_axioms, &unexposed_defs, &is_module);
+            on_module_data(&partial_axioms, &unexposed_defs, set_data.is_module_flags());
             write_snapshot_file(
                 temp.join(SET_PARTIAL_AXIOMS),
                 bincode::serialize(&partial_axioms).expect("the set's partial axiom exports"),
@@ -2438,7 +2428,7 @@ fn deps_snapshot_with_hook(
             let mut info = crate::info::Info::default();
             {
                 let mut scratch = crate::name::Names::new();
-                let pairs: Vec<_> = super::deps::renames(&set_data, &mut scratch).into_iter().flatten().collect();
+                let pairs = set_data.all_renames(&mut scratch);
                 let renaming = super::equiv::RecordRenaming::new(&scratch, &pairs);
                 let head = std::fs::read_to_string(set.dir.join("head.jsonl")).expect("the set's head.jsonl");
                 let head: String = head
@@ -2553,7 +2543,7 @@ fn deps_snapshot_with_hook(
             )?;
         }
         drop(base_lease_guard);
-        write_snapshot_file(temp.join(SET_DATA), super::deps::SetModuleData::encode_bin(&set_data))?;
+        write_snapshot_file(temp.join(SET_DATA), set_data.as_bytes())?;
         if !lossy_modules.is_empty() {
             write_snapshot_file(temp.join(super::deps::LOSSY_MODULES), lossy_modules.join("\n") + "\n")?;
         }
@@ -3704,28 +3694,10 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     });
     let name = enter_module(cx, m);
     stages.load += crate::instr::raw() - i0;
-    if let Some(reason) = cx.e.m.import_conflict() {
-        return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
-    }
     let text = match text {
         Ok(t) => t,
         Err(e) => return Status::Failed { stage: "load", command: None, line: None, kind: None, reason: e.to_string() },
     };
-    let i0 = crate::instr::count_with_workers();
-    if let Some(kernel) = &mut cx.e.m.kernel {
-        let modules = cx.e.m.modules.as_ref().expect("the build's modules");
-        if let Err(error) = kernel.begin_module_start(cx.e.m.root_kernels.sources.image_module(cx.artifacts.native(k, modules))) {
-            let reason = match error {
-                RequestError::Refused(reason) => reason,
-                RequestError::Irreversible(reason) => {
-                    cx.retire_kernel(reason.clone());
-                    reason
-                }
-            };
-            return Status::Failed { stage: "check", command: None, line: None, kind: None, reason };
-        }
-    }
-    stages.check += crate::instr::count_with_workers() - i0;
     let boot = cx.parser_boot.as_deref().map(|(ex, env)| (ex, env));
     let i0 = crate::instr::raw();
     let (fe, header) = {
@@ -3741,6 +3713,40 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     cx.e.new_file(name, header.to_syntax().has_atom("module"));
     cx.e.file_text = fe.file.src.clone();
     (*cx.e.file_lines).clone_from(&fe.file.lines);
+    let e = &mut cx.e;
+    // Lean.Language.parseHeader stops at a malformed header before processing
+    // imports or commands. Retain the file map for the parser's diagnostics.
+    if !fe.file.errors.is_empty() {
+        if let Err(reason) = crate::elab::lean_meta::diagnostic_file(e, &file.to_string_lossy(), &text) {
+            return Status::Failed { stage: "parse", command: None, line: None, kind: None, reason };
+        }
+        for (pos, end, msg) in std::mem::take(&mut fe.file.errors) {
+            if let Err(x) = e.log_parse_error(pos, end, msg) {
+                return Status::Failed { stage: "parse", command: None, line: None, kind: None, reason: message(e, x) };
+            }
+        }
+        let errors = e.command_logged_errors();
+        return Status::Failed { stage: "parse", command: None, line: None, kind: None, reason: errors.join("\n") };
+    }
+    // Lean's environment construction finds a declaration two imports both define, once the header is processed.
+    if let Some(reason) = e.m.import_conflict() {
+        return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
+    }
+    let i0 = crate::instr::count_with_workers();
+    if let Some(kernel) = &mut cx.e.m.kernel {
+        let modules = cx.e.m.modules.as_ref().expect("the build's modules");
+        if let Err(error) = kernel.begin_module_start(cx.e.m.root_kernels.sources.image_module(cx.artifacts.native(k, modules))) {
+            let reason = match error {
+                RequestError::Refused(reason) => reason,
+                RequestError::Irreversible(reason) => {
+                    cx.retire_kernel(reason.clone());
+                    reason
+                }
+            };
+            return Status::Failed { stage: "check", command: None, line: None, kind: None, reason };
+        }
+    }
+    stages.check += crate::instr::count_with_workers() - i0;
     let drain_pending_begin = |cx: &mut Cx| {
         if let Some(kernel) = &mut cx.e.m.kernel
             && let Err(RequestError::Irreversible(why)) = kernel.begin_module_finish()
