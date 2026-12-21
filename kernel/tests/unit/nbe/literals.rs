@@ -307,3 +307,52 @@ fn byte_array_support_and_cached_verdicts_follow_all_six_spelling_resolutions() 
         i.env.decls_mut().insert(original, d);
     }
 }
+
+#[test]
+fn byte_operations_do_not_charge_the_result_against_the_numeral_limit() {
+    let mut i = init();
+    let context = &crate::synthetic::Context::LIVE;
+    let size = i.env.name("ByteArray.size");
+    let get = i.env.name("ByteArray.getAsNat!");
+    let mut store = Store::with_verdicts(Known::new(&i.env, context), Default::default());
+    for name in [size, get] {
+        assert!(crate::native::authorized(&mut i.t, &i.env, context, store.verdicts(), name));
+    }
+    let mut en = Engine::new(
+        crate::limits::Config { nat_max_size: 0, ..crate::limits::Config::DEFAULT },
+        i.t,
+        None,
+        &i.env,
+        context,
+        store,
+        vec![],
+        false,
+        false,
+    );
+    let bs = en.byte_array(Arc::new(vec![255, 0]));
+    let zero = en.nat(BigUint::zero());
+    for (op, expected) in [(size, 2u8), (get, 255)] {
+        let f = en.named(op, &[]);
+        let call = en.neutral_apply(f, bs);
+        let full = if op == get { en.neutral_apply(call, zero) } else { call };
+        let result = en.whnf(full).unwrap();
+        assert_eq!(en.view().nat_value(result), Some(&BigUint::from(expected)));
+    }
+}
+
+#[test]
+fn native_heads_with_spurious_universe_arguments_stay_stuck() {
+    let mut i = init();
+    let bs = bytes(&mut i, &[17, 18]);
+    let zero = i.node(Node::Nat(Arc::new(0u32.into())));
+    for (name, args) in [
+        ("ByteArray.size", &[bs][..]),
+        ("ByteArray.getAsNat!", &[bs, zero][..]),
+        ("Nat.add", &[zero, zero][..]),
+    ] {
+        let f = i.t.constant(i.env.name(name), &[0]);
+        let call = i.t.apps(f, args);
+        let result = i.whnf_under(vec![], call, 0).unwrap();
+        assert!(i.t.same_structure(result, call), "{name}");
+    }
+}

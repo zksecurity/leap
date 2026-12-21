@@ -4537,8 +4537,11 @@ impl<'a> Engine<'a> {
     }
 
     fn unfold(&mut self, n: Name, levels: List, sp: u32, whnf: bool) -> Result<Option<V>> {
-        if let Some(r) = self.native_arithmetic(n, sp, whnf)? {
-            return Ok(Some(r));
+        // Native arithmetic recognizes monomorphic heads only, even in unchecked WHNF queries.
+        if self.view().levels(levels).is_empty() {
+            if let Some(r) = self.native_arithmetic(n, sp, whnf)? {
+                return Ok(Some(r));
+            }
         }
         self.unfold_body(n, levels, sp)
     }
@@ -4654,11 +4657,7 @@ impl<'a> Engine<'a> {
                 let bytes = &self.s.byte_arrays[idx as usize];
                 i.to_usize().and_then(|i| bytes.get(i)).copied().unwrap_or(0) as usize
             };
-            let result = BigUint::from(result);
-            if numeral_bytes(&result) > self.config.nat_max_size {
-                return Err(self.oversized_nat());
-            }
-            return Ok(Some(self.nat(result)));
+            return Ok(Some(self.nat(BigUint::from(result))));
         }
         if len != 2 {
             return Ok(None);

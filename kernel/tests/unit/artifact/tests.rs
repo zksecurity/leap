@@ -3157,7 +3157,7 @@ fn a_quot_has_its_primitives_from_its_own_module() {
 /// - well-encoded (`0`/`1`) UNEQUAL `Kind::Inductive` vs `Identity::Inductive` flag pairs (each of
 ///   `recursive` and the 5 new flags singly) are rejected separately from invalid flag `2`;
 /// - off-diagonal module wire versions `2` and `3` are rejected separately from toolchain mismatch,
-///   while diagonal `3` succeeds.
+///   while diagonal `4` succeeds.
 #[test]
 fn inductive_wire_v4_flags_strict_validation_and_version_matrix() {
     let mut producer = input();

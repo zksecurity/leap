@@ -341,8 +341,9 @@ mod tests {
         for (name, ty, kind) in [
             (carrier, family_ty, Kind::Inductive { params: ctor_params, indices: 0,
                 ctors: vec![ctor], recursive: false, nested: 0,
-                all: vec![carrier], result: if positive { one } else { 0 }, index: 0, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
-}),
+                all: vec![carrier], result: if positive { one } else { 0 }, index: 0, is_impredicative: false,
+                is_k: false, has_projections: positive, has_eta: positive, has_large_elim: true,
+            }),
             (ctor, ctor_ty, Kind::Constructor { induct: carrier, params: ctor_params, fields: 0 }),
             (rec, rec_ty, Kind::Recursor { params: 0, indices: 0, motives: 0, minors: 0,
                 rules: vec![crate::env::Rule { ctor, nfields: 0, rhs }], k, induct: carrier }),
@@ -368,7 +369,7 @@ mod tests {
         let call = en.eval_term(call).unwrap();
         let Val::Neutral(Head::Const(_, ls, _), sp) = en.view().val(call) else { unreachable!() };
         match en.iota(rec, ls, sp) {
-            Ok(opt) => opt.is_none(),
+            Ok(opt) => !positive && opt.is_none(),
             Err(_) => {
                 assert!(matches!(en.take_failure(), Failure::Error(e)
                     if e.to_string() == "string literal requires the canonical String package"));
