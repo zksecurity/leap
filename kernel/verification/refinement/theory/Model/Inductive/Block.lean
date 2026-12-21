@@ -763,6 +763,10 @@ def blockDecor (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b 
           (e.J.allCtorArity (.inl e.sort) c)
           ((dec_aux.srcFields (.inl e.sort) c){e.us})
   onlyProp := syn.onlyProp
+  isImpredicative := syn.isImpredicative
+  isK := syn.kFlag
+  hasProjections := fun s => (b.types[s]).hasProjections
+  hasEta := fun s => (b.types[s]).hasEta
 
 theorem blockDecor_srcFields_inr_eq (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
     (a : Fin syn.registry.length) (c : Fin ((bev.entry a).J.nctors (bev.entry a).sort)) :

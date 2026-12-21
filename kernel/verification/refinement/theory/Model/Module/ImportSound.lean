@@ -401,8 +401,8 @@ theorem visibleInClosure_of_new {kR : KM} {M_R : ModuleArg} {new : List MEntry}
 /-- A row of kind former, constructor or recursor comes from an inductive block. -/
 theorem rowsOf_inductive_of_kind {before : List Entry} {d : Decl} {rs : List Row}
     (h : RowsOf before d rs) {r : Row} (hr : r ∈ rs)
-    (hk : (∃ np ni ctors rec refl nst all res idx,
-        r.kind = .former np ni ctors rec refl nst all res idx) ∨
+    (hk : (∃ np ni ctors rec nst all res idx imp isK hasProj hasEta large,
+        r.kind = .former np ni ctors rec nst all res idx imp isK hasProj hasEta large) ∨
       (∃ ind np nf, r.kind = .ctor ind np nf) ∨
       (∃ p i m mi rules kk T, r.kind = .recursor p i m mi rules kk T)) :
     ∃ np types, d = .inductive np types := by
@@ -412,59 +412,59 @@ theorem rowsOf_inductive_of_kind {before : List Entry} {d : Decl} {rs : List Row
     · obtain ⟨_, _, _, rfl⟩ := h
       simp only [List.mem_singleton] at hr
       subst hr
-      rcases hk with ⟨_, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩ <;>
+      rcases hk with ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩ <;>
         cases hk
     · obtain ⟨_, _, _, _, rfl⟩ := h
       simp only [List.mem_singleton] at hr
       subst hr
-      rcases hk with ⟨_, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩ <;>
+      rcases hk with ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩ <;>
         cases hk
   | definition sig v hs sf =>
     cases sf
     · obtain ⟨_, _, _, rfl⟩ := h
       simp only [List.mem_singleton] at hr
       subst hr
-      rcases hk with ⟨_, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩ <;>
+      rcases hk with ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩ <;>
         cases hk
     · obtain ⟨_, _, _, _, rfl⟩ := h
       simp only [List.mem_singleton] at hr
       subst hr
-      rcases hk with ⟨_, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩ <;>
+      rcases hk with ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩ <;>
         cases hk
     · obtain ⟨_, _, _, _, rfl⟩ := h
       simp only [List.mem_singleton] at hr
       subst hr
-      rcases hk with ⟨_, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩ <;>
+      rcases hk with ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩ <;>
         cases hk
   | «theorem» sig v =>
     obtain ⟨_, _, _, rfl⟩ := h
     simp only [List.mem_singleton] at hr
     subst hr
-    rcases hk with ⟨_, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩ <;>
+    rcases hk with ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩ <;>
       cases hk
   | «opaque» sig v u =>
     cases u
     · obtain ⟨_, _, _, rfl⟩ := h
       simp only [List.mem_singleton] at hr
       subst hr
-      rcases hk with ⟨_, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩ <;>
+      rcases hk with ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩ <;>
         cases hk
     · obtain ⟨_, _, _, _, rfl⟩ := h
       simp only [List.mem_singleton] at hr
       subst hr
-      rcases hk with ⟨_, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩ <;>
+      rcases hk with ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩ <;>
         cases hk
   | quotient sig qk =>
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := h
     simp only [List.mem_singleton] at hr
     subst hr
-    rcases hk with ⟨_, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩ <;>
+    rcases hk with ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩ <;>
     cases hk
   | «inductive» np types => exact ⟨np, types, rfl⟩
   | mutualDefs defs sf =>
     obtain ⟨_, _, _, _, rfl⟩ := h
     obtain ⟨m, _, rfl⟩ := List.mem_map.mp hr
-    rcases hk with ⟨_, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩ <;>
+    rcases hk with ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩ <;>
     cases hk
 
 /-- Every own row of the writer maps under `φ` to a name fresh in the receiver. -/
@@ -757,7 +757,7 @@ theorem import_entries_valid {secOfHash : Digest → Option ASection} {kW kR : K
       · obtain ⟨r', hr', hr'n⟩ := List.mem_map.mp hmem
         exact hdisj r' hr' _ hrE hr'n
     refine ⟨hFK.1, hnot, ?_⟩
-    rintro ⟨f, hf, np, ni, ctors, rc, rf, nst, all, res, idx, hkf, hnf⟩
+    rintro ⟨f, hf, np, ni, ctors, rc, nst, all, res, idx, imp, isK, hasProj, hasEta, large, hkf, hnf⟩
     apply hnot
     rw [hpreEq] at hf ⊢
     simp only [allRows, List.flatMap_append, List.mem_append] at hf
@@ -770,10 +770,11 @@ theorem import_entries_valid {secOfHash : Digest → Option ASection} {kW kR : K
       obtain ⟨ef, hef, hfe⟩ := List.mem_flatMap.mp hf'
       obtain ⟨jf, hjf⟩ := List.mem_iff_getElem?.mp hef
       have hrowsF := hR.base.rows jf _ (KM.toK_getElem? hjf)
-      obtain ⟨np', types', hd⟩ := rowsOf_inductive_of_kind hrowsF hfe (Or.inl ⟨_, _, _, _, _, _, _, _, _, hkf⟩)
+      obtain ⟨np', types', hd⟩ := rowsOf_inductive_of_kind hrowsF hfe
+        (Or.inl ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hkf⟩)
       change RowsOf _ ef.decl ef.rows at hrowsF
       rw [hd] at hrowsF
-      obtain ⟨r', hr', hr'n, _⟩ := BlockRows.recRows hrowsF f hfe _ _ _ _ _ _ _ _ _ _ hkf hnf
+      obtain ⟨r', hr', hr'n, _⟩ := BlockRows.recRows hrowsF f hfe _ _ _ _ _ _ _ _ _ _ _ _ _ _ hkf hnf
       rw [← hr'n]
       have : r' ∈ allRows kR.flushed.toK.entries := by
         rw [allRows_flushed, allRows_toK]
@@ -793,14 +794,14 @@ theorem import_entries_valid {secOfHash : Digest → Option ASection} {kW kR : K
       obtain ⟨jm, hjm⟩ := List.mem_iff_getElem?.mp hmeK
       -- the writer former and its kind
       obtain ⟨ctors₀, all₀, hkW, rfl, rfl⟩ : ∃ ctors₀ all₀,
-          fW.kind = .former np ni ctors₀ rc rf nst all₀ res idx ∧
+          fW.kind = .former np ni ctors₀ rc nst all₀ res idx imp isK hasProj hasEta large ∧
           ctors = ctors₀.map φ.f ∧ all = all₀.map φ.f := by
         cases hk : fW.kind <;> simp [Row.rename, Kind.rename, hk] at hkf
-        obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ := hkf
+        obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ := hkf
         exact ⟨_, _, rfl, rfl, rfl⟩
       have hrowsM := hW.base.rows jm _ (KM.toK_getElem? hjm)
       obtain ⟨np', types', hd⟩ := rowsOf_inductive_of_kind hrowsM hfW
-        (Or.inl ⟨_, _, _, _, _, _, _, _, _, hkW⟩)
+        (Or.inl ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hkW⟩)
       change RowsOf _ me.decl me.rows at hrowsM
       rw [hd] at hrowsM
       -- the generated name in the writer
@@ -815,7 +816,7 @@ theorem import_entries_valid {secOfHash : Digest → Option ASection} {kW kR : K
           rw [ha, φ.inj haf]
       obtain ⟨n₀, hn₀, rfl⟩ := hsuf
       obtain ⟨rW', hrW', hrW'n, hrW'k⟩ :=
-        BlockRows.recRows hrowsM fW hfW _ _ _ _ _ _ _ _ _ _ hkW hn₀
+        BlockRows.recRows hrowsM fW hfW _ _ _ _ _ _ _ _ _ _ _ _ _ _ hkW hn₀
       have hφr := hrecOwn rW' (hOwnRow me hmeO rW' hrW') hrW'k fW.name suf hrW'n
       rw [hnW, ← hφr]
       refine List.mem_map.mpr ⟨rW'.rename φ, ?_, rfl⟩
@@ -937,9 +938,9 @@ theorem import_entries_valid {secOfHash : Digest → Option ASection} {kW kR : K
             (eR.wireRows_mem_iff _).mp (by rw [heRrows]; exact List.mem_map_of_mem ((me.wireRows_mem_iff _).mpr hrr))
           obtain ⟨np', types', hdR⟩ := rowsOf_inductive_of_kind
             (hR.base.rows jR _ (KM.toK_getElem? hjR)) hrrR (by
-              rcases hkind with ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, hk⟩ | ⟨a1, a2, a3, hk⟩ |
+              rcases hkind with ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, hk⟩ | ⟨a1, a2, a3, hk⟩ |
                 ⟨a1, a2, a3, a4, a5, a6, a7, hk⟩
-              · exact Or.inl ⟨a1, a2, a3.map φ.f, a4, a5, a6, a7.map φ.f, a8, a9,
+              · exact Or.inl ⟨a1, a2, a3.map φ.f, a4, a5, a6.map φ.f, a7, a8, a9, a10, a11, a12, a13,
                   by simp [Row.rename, hk, Kind.rename]⟩
               · exact Or.inr (Or.inl ⟨φ.f a1, a2, a3, by simp [Row.rename, hk, Kind.rename]⟩)
               · exact Or.inr (Or.inr ⟨a1, a2, a3, a4, a5.map (·.rename φ), a6, φ.f a7,

@@ -63,23 +63,28 @@ theorem extendBlock_safe_shape (P : Pred) {flagged : List Name} {b : BlockDecl}
       ⟨P.ζ.snoc (.inductive ι), P.E.snoc (.inductive I), P.pre.step, ρ'⟩ ∧
       Roles.Extends P.ρ ρ' (Env.Prefix.step .refl) ∧
       ι.nparams = b.params ∧
-      (∃ d, ρ'.indDecor Head.here = some d) ∧
-      (∃ hs : b.types.length = ι.nsorts,
-        ∀ i : Fin b.types.length,
-          let t := b.types[i]
-          let s : Fin ι.nsorts := i.cast hs
-          ρ'.coord t.sig.name = some (.ind Head.here s) ∧
-          ι.nindices s = t.indices ∧
-          ρ'.coord (.str t.sig.name "rec") = some (.recr Head.here (.inl s)) ∧
-          (∃ r ∈ rs, r.name = t.sig.name ∧ r.params = t.sig.params ∧ r.type = t.sig.type ∧
-            r.unsafeFlag = false ∧ r.partialFlag = false) ∧
-          ∃ hc : t.ctors.length = ι.nctors s,
-            ∀ j : Fin t.ctors.length,
-              let c := t.ctors[j]
-              ρ'.coord c.sig.name = some (.ctor Head.here s (j.cast hc)) ∧
-              ι.allCtorArity (.inl s) (j.cast hc) = c.fields ∧
-              ∃ r ∈ rs, r.name = c.sig.name ∧ r.params = c.sig.params ∧ r.type = c.sig.type ∧
-                r.unsafeFlag = false ∧ r.partialFlag = false) ∧
+      (∃ d, ρ'.indDecor Head.here = some d ∧
+        ∃ hs : b.types.length = ι.nsorts,
+          ∀ i : Fin b.types.length,
+            let t := b.types[i]
+            let s : Fin ι.nsorts := i.cast hs
+            ρ'.coord t.sig.name = some (.ind Head.here s) ∧
+            ι.nindices s = t.indices ∧
+            ρ'.coord (.str t.sig.name "rec") = some (.recr Head.here (.inl s)) ∧
+            t.isImpredicative = d.isImpredicative ∧
+            t.isK = d.isK ∧
+            t.hasProjections = d.hasProjections s ∧
+            t.hasEta = d.hasEta s ∧
+            t.hasLargeElim = !d.onlyProp ∧
+            (∃ r ∈ rs, r.name = t.sig.name ∧ r.params = t.sig.params ∧ r.type = t.sig.type ∧
+              r.unsafeFlag = false ∧ r.partialFlag = false) ∧
+            ∃ hc : t.ctors.length = ι.nctors s,
+              ∀ j : Fin t.ctors.length,
+                let c := t.ctors[j]
+                ρ'.coord c.sig.name = some (.ctor Head.here s (j.cast hc)) ∧
+                ι.allCtorArity (.inl s) (j.cast hc) = c.fields ∧
+                ∃ r ∈ rs, r.name = c.sig.name ∧ r.params = c.sig.params ∧ r.type = c.sig.type ∧
+                  r.unsafeFlag = false ∧ r.partialFlag = false) ∧
       (∀ t₀, b.types.head? = some t₀ → ∀ a : Fin ι.nnested,
         ρ'.coord (.str t₀.sig.name s!"rec_{a.val + 1}") = some (.recr Head.here (.inr a))) ∧
       (∀ n rc, ρ'.coord n = some rc →

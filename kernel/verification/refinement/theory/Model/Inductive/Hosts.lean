@@ -848,9 +848,9 @@ theorem UnsafeRulesShaped.rename {rs : List Row} (ν : Renaming) (h : UnsafeRule
 theorem blockUnsafeLayout_hosts {b : BlockDecl} {rs : List Row}
     (hu : BlockUnsafeLayout b rs) (ν : Renaming) (hrec : RecStable ν rs) :
     BlockUnsafeLayout (b.rename ν) (rs.map (·.rename ν)) := by
-  obtain ⟨ps, nst, rec, refl, res, idxLs, hne, hndPs, hidxLen, hall, hndRs, hflags, hlen,
+  obtain ⟨ps, nst, rec, res, idxLs, hne, hndPs, hidxLen, hall, hndRs, hflags, hlen,
     hform, hctor, hprimRec, hauxRec, hshape⟩ := hu
-  refine ⟨ps, nst, rec, refl, res, idxLs, ?_, hndPs, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hshape.rename ν⟩
+  refine ⟨ps, nst, rec, res, idxLs, ?_, hndPs, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hshape.rename ν⟩
   · simp [BlockDecl.rename, hne]
   · simp [BlockDecl.rename, hidxLen]
   · intro i hi
@@ -1444,7 +1444,7 @@ theorem cone_container_sources {sp : List Name} {before : List Entry} {d : Decl}
   obtain ⟨_, _, hall, _⟩ := hcat
   have hci := hall (n, ci) hmem
   dsimp only at hci
-  obtain ⟨hocc, hsibLen, hctLen, _, _, _, ⟨rf, hrf, hrfNm, _, _, _, ni, cs, rec, refl, nst, res, idx, hrfK⟩, hsibs⟩ := hci
+  obtain ⟨hocc, hsibLen, hctLen, _, _, _, ⟨rf, hrf, hrfNm, _, _, _, ni, cs, rec, nst, res, idx, imp, isK, hp, he, lg, hrfK⟩, hsibs⟩ := hci
   have hrfCl : rf.name ∈ coneReach sp before d rs := hrfNm ▸ hocc ▸ hn
   have reached (r : Row) (hname : r.name ∈ ci.siblingOccs) :
       r.name ∈ coneReach sp before d rs := by
@@ -1454,14 +1454,14 @@ theorem cone_container_sources {sp : List Name} {before : List Entry} {d : Decl}
   constructor
   · intro s hs
     obtain ⟨j, hj, rfl⟩ := List.mem_iff_getElem.mp hs
-    obtain ⟨_, _, r, hr, hname, _, _, _, _, _, _, _, _, _, _, hk, -⟩ :=
+    obtain ⟨_, _, r, hr, hname, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hk, -⟩ :=
       hsibs ⟨j, hsibLen ▸ hj⟩
     exact ⟨r, mem_cone_of_mem_coneReach hr (reached r (hname ▸ List.getElem_mem hj)),
       by rw [hk]; rfl, hname⟩
   · intro ss hss ct hct
     obtain ⟨j, hjLt, rfl⟩ := List.mem_iff_getElem.mp hss
     have hj : j < ci.nsorts := hctLen ▸ hjLt
-    obtain ⟨hsib, _, rsib, hrsib, hrsibNm, _, _, _, _, cs', _, _, _, _, _, hrsibK, hcsLen, hctors⟩ :=
+    obtain ⟨hsib, _, rsib, hrsib, hrsibNm, _, _, _, _, cs', _, _, _, _, _, _, _, _, _, hrsibK, hcsLen, hctors⟩ :=
       hsibs ⟨j, hj⟩
     have hrsibCl := reached rsib (hrsibNm ▸ List.getElem_mem hsib)
     obtain ⟨k, hkLt, rfl⟩ := List.mem_iff_getElem.mp hct
@@ -1557,16 +1557,17 @@ theorem containerCatalogueT_prune_rename {rows' : List Row} {ν : Renaming} {sp 
     have hci := hall (n, ci) hmem
     dsimp only at hci ⊢
     obtain ⟨hocc, hsibLen, hctLen, hlvLen, hsortLt, hgetOcc,
-      ⟨rf, hrf, hrfNm, hrfPs, hrfU, hrfP, ni, cs, rec, refl, nst, res, idx, hrfK⟩, hsibs⟩ := hci
+      ⟨rf, hrf, hrfNm, hrfPs, hrfU, hrfP, ni, cs, rec, nst, res, idx, imp, isK, hp, he, lg, hrfK⟩, hsibs⟩ := hci
     have hrfCl : rf.name ∈ coneReach sp before d rs := hrfNm ▸ hocc ▸ hnCl
     refine ⟨by simp [ContainerAt.rename, hocc], by simp [ContainerAt.rename, hsibLen],
       by simp [ContainerAt.rename, hctLen], by simp [ContainerAt.rename, hlvLen], hsortLt,
       by simp [ContainerAt.rename, hgetOcc], ?_, ?_⟩
     · refine ⟨rf.rename ν, hosts_of_coneReach hH hrf hrfCl, by simp [Row.rename, hrfNm],
-        hrfPs, hrfU, hrfP, ni, cs.map ν.f, rec, refl, nst, res, idx, by simp [Row.rename, hrfK, Kind.rename, ContainerAt.rename]⟩
+        hrfPs, hrfU, hrfP, ni, cs.map ν.f, rec, nst, res, idx, imp, isK, hp, he, lg,
+        by simp [Row.rename, hrfK, Kind.rename, ContainerAt.rename]⟩
     · intro j
       obtain ⟨hsib, hct, rsib, hrsib, hrsibNm, hrsibPs, hrsibU, hrsibP,
-        ni', cs', rec', refl', nst', res', idx', hrsibK, hcsLen, hctors⟩ := hsibs j
+        ni', cs', rec', nst', res', idx', imp', isK', hp', he', lg', hrsibK, hcsLen, hctors⟩ := hsibs j
       have hrsibCl : rsib.name ∈ coneReach sp before d rs := by
         have href : rsib.name ∈ rf.refs := by
           simp only [Row.refs, hrfK, Kind.refs, List.mem_append]
@@ -1575,7 +1576,7 @@ theorem containerCatalogueT_prune_rename {rows' : List Row} {ν : Renaming} {sp 
       refine ⟨by simpa [ContainerAt.rename] using hsib, by simpa [ContainerAt.rename] using hct,
         rsib.rename ν, hosts_of_coneReach hH hrsib hrsibCl,
         by simp [Row.rename, hrsibNm, ContainerAt.rename], hrsibPs, hrsibU, hrsibP,
-        ni', cs'.map ν.f, rec', refl', nst', res', idx',
+        ni', cs'.map ν.f, rec', nst', res', idx', imp', isK', hp', he', lg',
         by simp [Row.rename, hrsibK, Kind.rename, ContainerAt.rename],
         by simp [ContainerAt.rename, hcsLen], ?_⟩
       intro k
@@ -3763,10 +3764,10 @@ theorem groupPartition_prune_rename {rows' : List Row} {ν : Renaming} {sp : Lis
       groupParams := fun g' => (gp.groupParams used[g'.val]).map (DExpr.rename ν)
       entriesOK := fun a => by
         let a₀ : Fin reg.length := ⟨a.val, by simpa [Registry.rename] using a.isLt⟩
-        obtain ⟨r, hr, hrNm, hrU, hrP, np, ni, cs, rec, refl, res, idx, hrK, hlv, hps⟩ := gp.entriesOK a₀
+        obtain ⟨r, hr, hrNm, hrU, hrP, np, ni, cs, rec, res, idx, imp, isK, hp, he, lg, hrK, hlv, hps⟩ := gp.entriesOK a₀
         refine ⟨r.rename ν, hosts_of_coneReach hH hr (hrNm ▸ hregS a₀),
           by rw [hgetR a]; simp [Row.rename, AuxEntryAt.rename, AuxKeyAt.rename, hrNm, a₀],
-          hrU, hrP, np, ni, cs.map ν.f, rec, refl, res, idx, ?_, ?_, ?_⟩
+          hrU, hrP, np, ni, cs.map ν.f, rec, res, idx, imp, isK, hp, he, lg, ?_, ?_, ?_⟩
         · simp [Row.rename, hrK, Kind.rename, hgroupOf' a, a₀]
         · rw [hgetR a]; simp only [Fin.getElem_fin] at hlv; simp [AuxEntryAt.rename, AuxKeyAt.rename, hgroupOf' a, hlv, a₀]
         · rw [hgetR a]; simp only [Fin.getElem_fin] at hps; simp [AuxEntryAt.rename, AuxKeyAt.rename, hgroupOf' a, hps, a₀]
@@ -4210,7 +4211,7 @@ theorem zeroCheckNestedOK_hosts {rows' : List Row} {ν : Renaming} {sp : List Na
   obtain ⟨tContainers, tSeeds, tOutss, tReg, tParams, tLevels, htSeedsLen, htPin, htCat, htRun,
     famAux, hfamKey, hfamOrd⟩ := hgroups ⟨hne, hres', hnstPos⟩ (liftG g')
   -- Every sibling in `gp.groupSibs (liftG g')` is in `coneReach`, and so are all names in `tSeeds`:
-  obtain ⟨rG, hrG, hrGNm, _, _, _, _, _, _, _, _, _, hrGK, _, _⟩ := gp.entriesOK aG
+  obtain ⟨rG, hrG, hrGNm, _, _, _, _, _, _, _, _, _, _, _, _, _, hrGK, _, _⟩ := gp.entriesOK aG
   have hrGCl : rG.name ∈ coneReach sp before (.inductive b.params b.types) rs :=
     hrGNm ▸ hregS aG
   have hsibsCl : ∀ sib ∈ gp.groupSibs (liftG g'),
@@ -4225,7 +4226,7 @@ theorem zeroCheckNestedOK_hosts {rows' : List Row} {ν : Renaming} {sp : List Na
     intro ss hss ct hct m hm
     obtain ⟨s, hsLt, rfl⟩ := List.mem_iff_getElem.mp hss
     have hsLt' : s < (gp.groupSibs (liftG g')).length := htSeedsLen ▸ hsLt
-    obtain ⟨rf, hrf, hrfNm, _, _, _, ni, cs, rec, refl, res, idx, hrfK, hfor⟩ := htPin ⟨s, hsLt'⟩
+    obtain ⟨rf, hrf, hrfNm, _, _, _, ni, cs, rec, res, idx, imp, isK, hp, he, lg, hrfK, hfor⟩ := htPin ⟨s, hsLt'⟩
     have hrfCl : rf.name ∈ coneReach sp before (.inductive b.params b.types) rs :=
       hrfNm ▸ hsibsCl _ (List.getElem_mem hsLt')
     have hforCl : ∀ {cns : List Name} {sds : List (DExpr SessionHead)},
@@ -4264,12 +4265,12 @@ theorem zeroCheckNestedOK_hosts {rows' : List Row} {ν : Renaming} {sp : List Na
     by simp [tSeeds', hsibG, htSeedsLen], ?_, ?_, ?_, ?_⟩
   · intro s
     have hsLt : s.val < (gp.groupSibs (liftG g')).length := by simpa [hsibG] using s.isLt
-    obtain ⟨rf, hrf, hrfNm, hrfPs, hrfU, hrfP, ni, cs, rec, refl, res, idx, hrfK, hfor⟩ := htPin ⟨s.val, hsLt⟩
+    obtain ⟨rf, hrf, hrfNm, hrfPs, hrfU, hrfP, ni, cs, rec, res, idx, imp, isK, hp, he, lg, hrfK, hfor⟩ := htPin ⟨s.val, hsLt⟩
     have hrfCl : rf.name ∈ coneReach sp before (.inductive b.params b.types) rs :=
       hrfNm ▸ hsibsCl _ (List.getElem_mem hsLt)
     refine ⟨rf.rename ν, hosts_of_coneReach hH hrf hrfCl,
       by simp [Row.rename, hrfNm, hsibG], hrfPs, hrfU, hrfP,
-      ni, cs.map ν.f, rec, refl, res, idx,
+      ni, cs.map ν.f, rec, res, idx, imp, isK, hp, he, lg,
       by simp [Row.rename, hrfK, Kind.rename, hnstG, hsibG], ?_⟩
     simp only [tSeeds', List.getElem_map]
     have hforTr : ∀ {cns : List Name} {sds : List (DExpr SessionHead)},
@@ -5211,8 +5212,9 @@ private theorem blockLayoutPos_hosts_genRestore_pkg {ν : Renaming}
       (restoreMaps b syn ctorNames).recName
       (restoreMaps b syn ctorNames).ownerName
       (restoreMaps b syn ctorNames).ctorLabel
-      (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
-        (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag) = some pkg)
+      (selectTables .checked syn.onlyProp
+        (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
+          (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag)) = some pkg)
     (htoMem : pkg.mapM GeneratedMemberG.toMemberT? = some syn.restored)
     (hinstPkg : InstalledPackageT rs b.types.length (totalCtorsT b) syn.restored) :
     let synK := syn.keep keepFn
@@ -5221,8 +5223,9 @@ private theorem blockLayoutPos_hosts_genRestore_pkg {ν : Renaming}
       (fun a => (ctorNames (a.cast (List.length_map (AuxEntryAt.rename ν)))).map ν.f)
     ∃ pkg' : List GeneratedMemberG,
       RestoreViewsT syn'.registry.isEmpty syn'.genP M'.template M'.recName M'.ownerName M'.ctorLabel
-        (GenerateViewsT syn'.genP syn'.genSorts (syn'.universes.map ULevel.param)
-          (syn'.recUniverses.map ULevel.param) syn'.recUniverses syn'.elim syn'.kFlag) =
+        (selectTables .checked syn'.onlyProp
+          (GenerateViewsT syn'.genP syn'.genSorts (syn'.universes.map ULevel.param)
+            (syn'.recUniverses.map ULevel.param) syn'.recUniverses syn'.elim syn'.kFlag)) =
           some pkg' ∧
       pkg'.mapM GeneratedMemberG.toMemberT? = some syn'.restored ∧
       InstalledPackageT (rs.map (·.rename ν)) (b.rename ν).types.length (totalCtorsT (b.rename ν)) syn'.restored := by
@@ -5248,18 +5251,39 @@ private theorem blockLayoutPos_hosts_genRestore_pkg {ν : Renaming}
         intro k₁ k₂ hk; subst hk; intros; simp
       rw [← generateViewsT_rename ν]
       exact hgenCast hm.symm (syn.genP.map (OpenBinderG.rename ν)) (fun j => (syn.genSorts j).rename ν) _ _ _ _ _
-    rw [hgenEq]
+    have hselRename : ∀ (op : Bool) (G : List GeneratedMemberG),
+        selectTables .checked op (G.map (GeneratedMemberG.rename ν)) =
+          (selectTables .checked op G).map (GeneratedMemberG.rename ν) := by
+      intro op G
+      cases op <;> simp [selectTables, GeneratedMemberG.selectRules,
+        GeneratedMemberG.rename, List.map_map, Function.comp_def,
+        Leap.EndStatement.RecursorConvention.select,
+        Leap.EndStatement.RecursorConvention.restricted]
+    rw [hgenEq, show syn'.onlyProp = syn.onlyProp from rfl, hselRename]
     have hRegEmpty : syn'.registry.isEmpty = syn.registry.isEmpty := by
       change (syn.registry.map (AuxEntryAt.rename ν)).isEmpty = _
       cases syn.registry <;> rfl
     rw [hRegEmpty]
     let Q : GenHead → Prop := fun | .privRec a => a < syn.registry.length | _ => True
     obtain ⟨hTpl, hRec, hOwn, hCtor⟩ := blockLayoutPos_hosts_restoreMaps_comm keepFn ctorNames hrecAux
-    have hGQ := blockLayoutPos_hosts_genRestore_allHeads hne hgenSorts
+    have hGQ0 := blockLayoutPos_hosts_genRestore_allHeads hne hgenSorts
+    have hGQ : ∀ m ∈ selectTables .checked syn.onlyProp
+        (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
+          (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag),
+        Q m.name ∧ GenTerm.AllHeads Q m.type ∧ ∀ rl ∈ m.rules, GenTerm.AllHeads Q rl.2.2 := by
+      intro m hm
+      unfold selectTables at hm
+      split at hm
+      · rename_i h
+        obtain ⟨m₀, hm₀, rfl⟩ := List.mem_map.mp hm
+        obtain ⟨h1, h2, _⟩ := hGQ0 m₀ hm₀
+        exact ⟨h1, h2, by simp [GeneratedMemberG.selectRules, Leap.EndStatement.RecursorConvention.select, h]⟩
+      · exact hGQ0 m hm
     change RestoreViewsT syn.registry.isEmpty (syn.genP.map (OpenBinderG.rename ν))
       M'.template M'.recName M'.ownerName M'.ctorLabel
-      ((GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
-        (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag).map
+      ((selectTables .checked syn.onlyProp
+        (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
+          (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag)).map
         (GeneratedMemberG.rename ν)) = some (pkg.map (GeneratedMemberG.rename ν))
     rw [restoreViewsT_rename ν Q _ _ _ _ _ _ _ _ _ _ hTpl hRec hOwn hCtor _ hGQ, hrest]; rfl
   · have hgo : ∀ (ms : List GeneratedMemberG) (ts : List GeneratedMemberT),
@@ -5313,8 +5337,9 @@ private theorem blockLayoutPos_hosts_recStable {ν : Renaming} {b : BlockDecl} {
       (restoreMaps b syn ctorNames).recName
       (restoreMaps b syn ctorNames).ownerName
       (restoreMaps b syn ctorNames).ctorLabel
-      (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
-        (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag) = some pkg)
+      (selectTables .checked syn.onlyProp
+        (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
+          (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag)) = some pkg)
     (htoMem : pkg.mapM GeneratedMemberG.toMemberT? = some syn.restored)
     (hinstPkg : InstalledPackageT rs b.types.length (totalCtorsT b) syn.restored) :
     (∀ s : Fin b.types.length,
@@ -5343,14 +5368,16 @@ private theorem blockLayoutPos_hosts_recStable {ν : Renaming} {b : BlockDecl} {
       cases i with
       | zero => simp at hx; subst hx; exact ⟨b, rfl, hb⟩
       | succ i => exact ih hbs hx
+  let Gsel := selectTables .checked syn.onlyProp
+    (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
+      (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag)
+  have hgenLen : Gsel.length = memberCountT b syn.registry := by
+    simp only [Gsel, selectTables]; split <;> simp [GenerateViewsT]
   refine ⟨?_, ?_⟩
   · intro s
     let j : Fin (memberCountT b syn.registry) := Fin.castAdd syn.registry.length s
     have hrecS := (hgenSorts j).2.1
     simp only [recHead, s.isLt, ↓reduceDIte, j, Fin.val_castAdd] at hrecS
-    have hgenLen : (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
-        (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag).length =
-        memberCountT b syn.registry := by simp [GenerateViewsT]
     have hpkgLen : pkg.length = memberCountT b syn.registry := by
       unfold RestoreViewsT at hrest
       split at hrest
@@ -5359,12 +5386,16 @@ private theorem blockLayoutPos_hosts_recStable {ν : Renaming} {b : BlockDecl} {
     have hrestLen : syn.restored.length = memberCountT b syn.registry :=
       (hmapLen htoMem).symm.trans hpkgLen
     have hpkgGet : ∃ m, pkg[j.val]? = some m ∧ m.name = .name (.str (b.types[s]).sig.name "rec") := by
-      have hgenGet : (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
-          (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag)[j.val]?.map (·.name) =
+      have hgenGet : Gsel[j.val]?.map (·.name) =
           some (.name (.str (b.types[s]).sig.name "rec")) := by
-        unfold GenerateViewsT
-        simp only [List.getElem?_map, List.getElem?_ofFn, j.isLt, ↓reduceDIte, Option.map_some]
-        exact hrecS
+        simp only [Gsel, selectTables]
+        split
+        · simp only [List.getElem?_map, GenerateViewsT, List.getElem?_ofFn, j.isLt, ↓reduceDIte,
+            Option.map_some, GeneratedMemberG.selectRules]
+          exact hrecS
+        · simp only [GenerateViewsT, List.getElem?_map, List.getElem?_ofFn, j.isLt, ↓reduceDIte,
+            Option.map_some]
+          exact hrecS
       unfold RestoreViewsT at hrest
       split at hrest
       · cases hrest
@@ -5406,9 +5437,6 @@ private theorem blockLayoutPos_hosts_recStable {ν : Renaming} {b : BlockDecl} {
       cases h : syn.registry with
       | nil => rw [h] at hpos; exact absurd hpos (Nat.not_lt_zero _)
       | cons _ _ => rfl
-    have hgenLen : (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
-        (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag).length =
-        memberCountT b syn.registry := by simp [GenerateViewsT]
     unfold RestoreViewsT at hrest
     rw [hneReg] at hrest
     simp only [Bool.false_eq_true, ↓reduceIte] at hrest
@@ -5416,12 +5444,16 @@ private theorem blockLayoutPos_hosts_recStable {ν : Renaming} {b : BlockDecl} {
       (hmapLen hrest).symm.trans hgenLen
     have hrestLen : syn.restored.length = memberCountT b syn.registry :=
       (hmapLen htoMem).symm.trans hpkgLen
-    have hgenGet : (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
-        (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag)[j.val]?.map (·.name) =
+    have hgenGet : Gsel[j.val]?.map (·.name) =
         some (.privRec a.val) := by
-      unfold GenerateViewsT
-      simp only [List.getElem?_map, List.getElem?_ofFn, j.isLt, ↓reduceDIte, Option.map_some]
-      exact hrecA
+      simp only [Gsel, selectTables]
+      split
+      · simp only [List.getElem?_map, GenerateViewsT, List.getElem?_ofFn, j.isLt, ↓reduceDIte,
+          Option.map_some, GeneratedMemberG.selectRules]
+        exact hrecA
+      · simp only [GenerateViewsT, List.getElem?_map, List.getElem?_ofFn, j.isLt, ↓reduceDIte,
+          Option.map_some]
+        exact hrecA
     obtain ⟨m₀, hm₀, hm₀n⟩ := Option.map_eq_some_iff.mp hgenGet
     obtain ⟨m, hm, hf⟩ := hmapGet hrest hm₀
     simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff] at hf
@@ -6174,11 +6206,12 @@ private theorem blockLayoutPos_hosts_genRestore {rows' : List Row} {ν : Renamin
     let a₀ : Fin syn.registry.length := a.cast (List.length_map (AuxEntryAt.rename ν))
     have hgetR : syn'.registry[a] = AuxEntryAt.rename ν syn.registry[a₀] := by
       change (syn.registry.map (AuxEntryAt.rename ν))[a.val] = _; exact List.getElem_map _
-    obtain ⟨row, hrow, hrowNm, np, ni, rec, refl, nst, all, res, idx, hrowK⟩ := hctorRows a₀
+    obtain ⟨row, hrow, hrowNm, np, ni, rec, nst, all, res, idx, imp, isK, hp, he, lg, hrowK⟩ := hctorRows a₀
     have hrowCl : row.name ∈ coneReach sp before d rs := hrowNm ▸ (hregCl _ (List.getElem_mem a₀.isLt)).1
     exact ⟨row.rename ν, hosts_of_coneReach hH hrow hrowCl,
       by rw [hgetR]; simp [Row.rename, hrowNm, AuxEntryAt.rename, AuxKeyAt.rename],
-      np, ni, rec, refl, nst, all.map ν.f, res, idx, by simp [Row.rename, hrowK, Kind.rename, a₀]⟩
+      np, ni, rec, nst, all.map ν.f, res, idx, imp, isK, hp, he, lg,
+      by simp [Row.rename, hrowK, Kind.rename, a₀]⟩
   · -- `GenInputWFT`
     exact blockLayoutPos_hosts_genInputWF (ν := ν) keepFn hgenInput _ (fun j c g => by
       by_cases hc : c.val < ctorsOfT ((syn.keep keepFn).rename ν).outss j.val
@@ -6564,8 +6597,9 @@ private theorem blockLayoutPos_rows_rename_rows {ν : Renaming} {b : BlockDecl} 
     (hformRs : ∀ s : Fin b.types.length,
       ∃ r, rs[s.val]? = some r ∧ SigEq (b.types[s]).sig r ∧
         ∃ idxL, syn.indexLevels[s.val]? = some idxL ∧
-        r.kind = .former b.params (b.types[s]).indices ((b.types[s]).ctors.map (·.sig.name)) syn.recursive syn.reflexive
-          syn.registry.length (b.types.map (·.sig.name)) syn.resultLevel idxL)
+        r.kind = .former b.params (b.types[s]).indices ((b.types[s]).ctors.map (·.sig.name)) syn.recursive
+          syn.registry.length (b.types.map (·.sig.name)) syn.resultLevel idxL
+          syn.isImpredicative syn.kFlag (b.types[s]).hasProjections (b.types[s]).hasEta (!syn.onlyProp))
     (hctorRs : List.Forall₂ (fun (ic : IndDecl × CtorDecl) (r : Row) =>
       SigEq ic.2.sig r ∧ r.kind = .ctor ic.1.sig.name b.params ic.2.fields)
       (b.types.flatMap fun i => i.ctors.map (i, ·))
@@ -6575,8 +6609,9 @@ private theorem blockLayoutPos_rows_rename_rows {ν : Renaming} {b : BlockDecl} 
       ∃ r, (rs.map (·.rename ν))[s.val]? = some r ∧ SigEq ((b.rename ν).types[s]).sig r ∧
         ∃ idxL, syn'.indexLevels[s.val]? = some idxL ∧
         r.kind = .former (b.rename ν).params ((b.rename ν).types[s]).indices (((b.rename ν).types[s]).ctors.map (·.sig.name))
-          syn'.recursive syn'.reflexive syn'.registry.length ((b.rename ν).types.map (·.sig.name))
-          syn'.resultLevel idxL) ∧
+          syn'.recursive syn'.registry.length ((b.rename ν).types.map (·.sig.name))
+          syn'.resultLevel idxL syn'.isImpredicative syn'.kFlag
+          ((b.rename ν).types[s]).hasProjections ((b.rename ν).types[s]).hasEta (!syn'.onlyProp)) ∧
     List.Forall₂ (fun (ic : IndDecl × CtorDecl) (r : Row) =>
       SigEq ic.2.sig r ∧ r.kind = .ctor ic.1.sig.name (b.rename ν).params ic.2.fields)
       ((b.rename ν).types.flatMap fun i => i.ctors.map (i, ·))
@@ -6596,8 +6631,10 @@ private theorem blockLayoutPos_rows_rename_rows {ν : Renaming} {b : BlockDecl} 
     · rw [hget]
       change (r.kind.rename ν) = .former b.params (b.types[s.cast hp]).indices
         (((b.types[s.cast hp]).ctors.map (CtorDecl.rename ν)).map (·.sig.name))
-        syn.recursive syn.reflexive (syn.registry.map (AuxEntryAt.rename ν)).length
+        syn.recursive (syn.registry.map (AuxEntryAt.rename ν)).length
         ((b.types.map (IndDecl.rename ν)).map (·.sig.name)) syn.resultLevel idxL
+        syn.isImpredicative syn.kFlag (b.types[s.cast hp]).hasProjections
+        (b.types[s.cast hp]).hasEta (!syn.onlyProp)
       rw [hrk]
       simp only [Kind.rename, List.map_map, List.length_map]
       rfl
@@ -6728,8 +6765,8 @@ private theorem blockLayoutPos_rows_rename_prim_aux {rows' : List Row} {ν : Ren
       (b.types[s]).sig.type.toOpen.ClosedAt 0)
     (hauxF : ∀ a : Fin syn.registry.length,
       ∃ r ∈ logical before, r.name = syn.registry[a].key.containerOcc ∧
-        ∃ np ni cs rec refl nst all res idx,
-          r.kind = .former np ni cs rec refl nst all res idx ∧
+        ∃ np ni cs rec nst all res idx imp isK hasProj hasEta large,
+          r.kind = .former np ni cs rec nst all res idx imp isK hasProj hasEta large ∧
           syn.arity (b.types.length + a.val) = ni ∧
           ∃ (fDExpr rDExpr peeled copied : DExpr SessionHead),
             OpenTerm.toClosedDExpr (syn.former (Fin.natAdd b.types.length a)) = some fDExpr ∧
@@ -6745,8 +6782,8 @@ private theorem blockLayoutPos_rows_rename_prim_aux {rows' : List Row} {ν : Ren
         ((b.rename ν).types[s]).sig.type.toOpen.ClosedAt 0) ∧
     (∀ a : Fin ((syn.keep keepFn).rename ν).registry.length,
       ∃ r ∈ rows', r.name = ((syn.keep keepFn).rename ν).registry[a].key.containerOcc ∧
-        ∃ np ni cs rec refl nst all res idx,
-          r.kind = .former np ni cs rec refl nst all res idx ∧
+        ∃ np ni cs rec nst all res idx imp isK hasProj hasEta large,
+          r.kind = .former np ni cs rec nst all res idx imp isK hasProj hasEta large ∧
           ((syn.keep keepFn).rename ν).arity ((b.rename ν).types.length + a.val) = ni ∧
           ∃ (fDExpr rDExpr peeled copied : DExpr SessionHead),
             OpenTerm.toClosedDExpr (((syn.keep keepFn).rename ν).former (Fin.natAdd (b.rename ν).types.length a)) = some fDExpr ∧
@@ -6782,12 +6819,12 @@ private theorem blockLayoutPos_rows_rename_prim_aux {rows' : List Row} {ν : Ren
     let a₀ : Fin syn.registry.length := a.cast (List.length_map (AuxEntryAt.rename ν))
     have hgetR : syn'.registry[a] = AuxEntryAt.rename ν syn.registry[a₀] := by
       change (syn.registry.map (AuxEntryAt.rename ν))[a.val] = _; exact List.getElem_map _
-    obtain ⟨r, hr, hrNm, np, ni, cs, rec, refl, nst, all, res, idx, hrK, har,
+    obtain ⟨r, hr, hrNm, np, ni, cs, rec, nst, all, res, idx, imp, isK, hp, he, lg, hrK, har,
       fD, rD, peeled, copied, hfD, hrD, hpeel, hcopy, hfPeel⟩ := hauxF a₀
     have hrCl : r.name ∈ coneReach sp before d rs := hrNm ▸ (hregCl _ (List.getElem_mem a₀.isLt)).1
     refine ⟨r.rename ν, hosts_of_coneReach hH hr hrCl,
       by rw [hgetR]; simp [Row.rename, hrNm, AuxEntryAt.rename, AuxKeyAt.rename],
-      np, ni, cs.map ν.f, rec, refl, nst, all.map ν.f, res, idx,
+      np, ni, cs.map ν.f, rec, nst, all.map ν.f, res, idx, imp, isK, hp, he, lg,
       by simp [Row.rename, hrK, Kind.rename],
       by change syn.arity ((b.types.map (IndDecl.rename ν)).length + a.val) = ni; rw [List.length_map]; exact har,
       DExpr.rename ν fD, DExpr.rename ν rD, DExpr.rename ν peeled, DExpr.rename ν copied, ?_, ?_, ?_, ?_, ?_⟩
@@ -6878,8 +6915,8 @@ theorem blockLayoutPos_rows_rename {sp : List Name} {before : List Entry} {b : B
       refine ⟨by change syn.registry.map (AuxEntryAt.rename ν) = []; rw [hregE]; rfl, fun j c g => ?_⟩
       dsimp only [BlockSyn.rename, BlockSyn.keep]
       rw [hexAll]; rfl
-    · refine hkFlag.trans ⟨?_, ?_⟩
-      · rintro ⟨hm1, hres0, j, c, hct1, hfe⟩
+    · refine ⟨fun h => ?_, fun i hi => ?_⟩
+      · obtain ⟨hm1, hres0, j, c, hct1, hfe⟩ := hkFlag.1 h
         refine ⟨hm.trans hm1, hres0, j.cast hm.symm, c.cast (hc j.val).symm,
           (hc j.val).trans hct1, ?_⟩
         change (syn.fields _ _).map (OpenBinderT.rename ν) = []
@@ -6890,11 +6927,8 @@ theorem blockLayoutPos_rows_rename {sp : List Name} {before : List Entry} {b : B
           cases hjE
           exact congrArg (syn.fields j) (Fin.ext hc')
         exact congrArg (List.map (OpenBinderT.rename ν)) ((hfeq _ _ rfl rfl).trans hfe)
-      · rintro ⟨hm1, hres0, j, c, hct1, hfe⟩
-        refine ⟨hm.symm.trans hm1, hres0, j.cast hm, c.cast (hc j.val),
-          (hc j.val).symm.trans hct1, ?_⟩
-        change ((syn.fields (j.cast hm) (c.cast (hc j.val))).map (OpenBinderT.rename ν)) = [] at hfe
-        exact List.map_eq_nil_iff.mp hfe
+      · obtain ⟨i₀, hi₀, rfl⟩ := List.mem_map.mp hi
+        exact hkFlag.2 i₀ hi₀
     · exact (by simpa [List.map_map, Function.comp_def, Row.rename] using hndRs.map ν.inj :
         ((rs.map (·.rename ν)).map (·.name)).Nodup)
     · intro r hr; obtain ⟨r₀, hr₀, rfl⟩ := List.mem_map.mp hr; exact hflags r₀ hr₀

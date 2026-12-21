@@ -363,7 +363,7 @@ theorem Inv.recursor_not_partial {k : K} (h : Inv k) {r : Row} (hr : r ∈ allRo
   have hro := h.rows i e (by rw [← heq]; exact List.getElem?_eq_getElem hi)
   obtain ⟨_, _, -, hlay⟩ := hro.recursor_in_inductive hre hk
   rcases hlay with hU | ⟨_, hpos⟩
-  · exact (hU.choose_spec.choose_spec.choose_spec.choose_spec.choose_spec.choose_spec.2.2.2.2.2.1 r hre).2
+  · exact (hU.choose_spec.choose_spec.choose_spec.choose_spec.choose_spec.2.2.2.2.2.1 r hre).2
   · exact (hpos.2.2.2.2.2.2.2.2.1 r hre).2
 theorem inv_init : Inv K.init where
   rows i _ h := by simp [K.init] at h
@@ -1063,8 +1063,8 @@ theorem reads_mentions_in_dom {ζ : Metalean.Sigs} {E : Metalean.Env ζ}
 
 private theorem rowsOf_former_all_mem {before : List Entry} {d : Decl} {rs : List Row}
     (h : RowsOf before d rs) {r : Row} (hr : r ∈ rs) (huns : r.unsafeFlag = false)
-    {np ni ctors rec refl nst all res idx}
-    (hk : r.kind = .former np ni ctors rec refl nst all res idx) :
+    {np ni ctors rec nst all res idx imp isK hasProj hasEta large}
+    (hk : r.kind = .former np ni ctors rec nst all res idx imp isK hasProj hasEta large) :
     ∀ n ∈ all, ∃ r' ∈ rs, r'.name = n ∧ r'.unsafeFlag = false ∧ r'.partialFlag = false := by
   cases d with
   | «axiom» sig u =>
@@ -1092,7 +1092,7 @@ private theorem rowsOf_former_all_mem {before : List Entry} {d : Decl} {rs : Lis
   | «inductive» np' types =>
     obtain ⟨nst', hs⟩ := h.shape
     have hallEq : all = types.map (·.sig.name) := by
-      rcases hs.cases hr with ⟨_, _, _, _, _, _, hk'⟩ | ⟨_, _, _, _, _, hk'⟩ |
+      rcases hs.cases hr with ⟨_, _, _, _, _, _, _, _, _, _, hk'⟩ | ⟨_, _, _, _, _, hk'⟩ |
           ⟨_, _, _, _, _, _, _, _, hk'⟩
       · rw [hk] at hk'; injection hk'
       · rw [hk] at hk'; cases hk'
@@ -1100,7 +1100,7 @@ private theorem rowsOf_former_all_mem {before : List Entry} {d : Decl} {rs : Lis
     have hSafeAll : ∀ x ∈ rs, x.unsafeFlag = false ∧ x.partialFlag = false := by
       obtain ⟨_, _, hl⟩ := h
       split at hl
-      · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, hflags, _⟩ := hl
+      · obtain ⟨_, _, _, _, _, _, _, _, _, _, hflags, _⟩ := hl
         have := (hflags r hr).1
         rw [huns] at this; cases this
       · obtain ⟨_, hlay⟩ := hl
@@ -1118,8 +1118,8 @@ private theorem rowsOf_former_all_mem {before : List Entry} {d : Decl} {rs : Lis
 safe row in the same entry `rs`. -/
 theorem rowsOf_former_ctors_mem {before : List Entry} {d : Decl} {rs : List Row}
     (h : RowsOf before d rs) {r : Row} (hr : r ∈ rs) (huns : r.unsafeFlag = false)
-    {np ni ctors rec refl nst all res idx}
-    (hk : r.kind = .former np ni ctors rec refl nst all res idx) :
+    {np ni ctors rec nst all res idx imp isK hasProj hasEta large}
+    (hk : r.kind = .former np ni ctors rec nst all res idx imp isK hasProj hasEta large) :
     ∀ n ∈ ctors, ∃ r' ∈ rs, r'.name = n ∧ r'.unsafeFlag = false ∧ r'.partialFlag = false := by
   cases d with
   | «axiom» sig u =>
@@ -1149,13 +1149,13 @@ theorem rowsOf_former_ctors_mem {before : List Entry} {d : Decl} {rs : List Row}
     have hSafeAll : ∀ x ∈ rs, x.unsafeFlag = false ∧ x.partialFlag = false := by
       obtain ⟨_, _, hl⟩ := h
       split at hl
-      · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, hflags, _⟩ := hl
+      · obtain ⟨_, _, _, _, _, _, _, _, _, _, hflags, _⟩ := hl
         have := (hflags r hr).1
         rw [huns] at this; cases this
       · obtain ⟨_, hlay⟩ := hl
         exact hlay.2.2.2.2.2.2.2.2.1
     obtain ⟨t, ht, hctorsEq⟩ : ∃ t ∈ types, ctors = t.ctors.map (·.sig.name) := by
-      rcases hs.cases hr with ⟨s, _, _, _, _, _, hk'⟩ | ⟨_, _, _, _, _, hk'⟩ |
+      rcases hs.cases hr with ⟨s, _, _, _, _, _, _, _, _, _, hk'⟩ | ⟨_, _, _, _, _, hk'⟩ |
           ⟨_, _, _, _, _, _, _, _, hk'⟩
       · rw [hk] at hk'; injection hk' with _ _ hct
         exact ⟨types[s], List.getElem_mem s.isLt, hct⟩
@@ -1251,7 +1251,7 @@ theorem Inv.nat_ctors_same_entry {k : K} (hinv : Inv k) {i : Nat} {e : Entry}
   unfold ReservedOK at hres
   rw [hnm] at hres
   simp only [step_mkStr1_eq_mkStr1, step_mkStr1_eq_mkStr2, String.reduceEq, ↓reduceIte] at hres
-  obtain ⟨hu, _, _, ⟨rec, refl, res, idx, hk⟩, _⟩ := hres
+  obtain ⟨hu, _, _, ⟨rec, res, idx, imp, isK, hasProj, hasEta, large, hk⟩, _⟩ := hres
   have hct := rowsOf_former_ctors_mem hrows hr hu hk
   obtain ⟨rz, hrz, hzn, hzu, hzp⟩ := hct `Nat.zero (by simp)
   obtain ⟨rs, hrs, hsn, hsu, hsp⟩ := hct `Nat.succ (by simp)
@@ -1268,7 +1268,7 @@ theorem Inv.bool_ctors_same_entry {k : K} (hinv : Inv k) {i : Nat} {e : Entry}
   unfold ReservedOK at hres
   rw [hnm] at hres
   simp only [step_mkStr1_eq_mkStr1, step_mkStr1_eq_mkStr2, String.reduceEq, ↓reduceIte] at hres
-  obtain ⟨hu, _, _, ⟨rec, refl, res, idx, hk⟩, _⟩ := hres
+  obtain ⟨hu, _, _, ⟨rec, res, idx, imp, isK, hasProj, hasEta, large, hk⟩, _⟩ := hres
   have hct := rowsOf_former_ctors_mem hrows hr hu hk
   obtain ⟨rt, hrt, htn, htu, htp⟩ := hct `Bool.true (by simp)
   obtain ⟨rf, hrf, hfn, hfu, hfp⟩ := hct `Bool.false (by simp)
@@ -1330,11 +1330,11 @@ theorem rowRefsClosed_of_pred {es : List Entry} (P : Pred) (hP : P.rows = logica
       rw [hk] at hn
       obtain ⟨v₀, hvRd, _⟩ := hdef v hints hk huns hpar
       exact ofDom n (reads_mentions_in_dom hvRd n hn)
-    | former np ni ctors rec refl nst all res idx =>
+    | former np ni ctors rec nst all res idx imp isK hasProj hasEta large =>
       rw [hk] at hn
       rcases List.mem_append.mp hn with hn | hn
-      · obtain ⟨ι, η, sSort, dec, _, _, _, _, _, ⟨hct, hctors⟩, _⟩ :=
-          hform np ni ctors rec refl nst all res idx hk
+      · obtain ⟨ι, η, sSort, dec, _, _, _, _, _, _, _, _, _, _, ⟨hct, hctors⟩, _⟩ :=
+          hform np ni ctors rec nst all res idx imp isK hasProj hasEta large hk
         obtain ⟨k, hkLt, rfl⟩ := List.mem_iff_getElem.mp hn
         exact ofDom _ ⟨_, hctors k hkLt⟩
       · obtain ⟨e, he, hre⟩ := List.mem_flatMap.mp (List.mem_filter.mp hr).1

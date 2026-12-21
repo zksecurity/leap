@@ -3567,16 +3567,16 @@ private theorem containerFn_catalogue {rs : List Row} (hlay : BlockLayoutPos P.r
     ci.siblingOccs[ci.sortIdx]? = some ci.occ ∧
     (∃ r ∈ P.rows, r.name = ci.occ ∧ r.params = ci.levelParams ∧
       r.unsafeFlag = false ∧ r.partialFlag = false ∧
-      ∃ ni cs rec refl nst res idx,
-        r.kind = .former ci.nparams ni cs rec refl nst ci.siblingOccs res idx) ∧
+      ∃ ni cs rec nst res idx imp isK hasProj hasEta large,
+        r.kind = .former ci.nparams ni cs rec nst ci.siblingOccs res idx imp isK hasProj hasEta large) ∧
     ∀ jj : Fin ci.nsorts,
       ∃ (hsib' : jj.val < ci.siblingOccs.length) (hct' : jj.val < ci.siblingCtors.length),
       let sibName := ci.siblingOccs[jj.val]'hsib'
       let ctTrees := ci.siblingCtors[jj.val]'hct'
       ∃ rsib ∈ P.rows, rsib.name = sibName ∧ rsib.params = ci.levelParams ∧
         rsib.unsafeFlag = false ∧ rsib.partialFlag = false ∧
-        ∃ ni cs rec refl nst res idx,
-          rsib.kind = .former ci.nparams ni cs rec refl nst ci.siblingOccs res idx ∧
+        ∃ ni cs rec nst res idx imp isK hasProj hasEta large,
+          rsib.kind = .former ci.nparams ni cs rec nst ci.siblingOccs res idx imp isK hasProj hasEta large ∧
           ∃ hcsLen : cs.length = ctTrees.length,
           ∀ k : Fin cs.length,
             ∃ rc ∈ P.rows, rc.name = cs[k.val] ∧ rc.params = ci.levelParams ∧
@@ -3628,7 +3628,7 @@ theorem aux_container_ctor_spec {rs : List Row} (hlay : BlockLayoutPos P.rows b 
   -- Unpack `ContainerCatalogueT` for `ci`:
   have hciCat := containerFn_catalogue P b syn hlay hcont
   -- Extract the sibling former row `rsib ∈ P.rows` at index `j`:
-  obtain ⟨hsibJ, hctJ, rsib, hrsibMem, hrsibName, hrsibParams, _, _, ni, cs, rec, refl, nst, res, idx,
+  obtain ⟨hsibJ, hctJ, rsib, hrsibMem, hrsibName, hrsibParams, _, _, ni, cs, rec, nst, res, idx, imp, isK, hasProj, hasEta, large,
     hrsibKind, hcsLen, hctRows⟩ := hciCat.2.2.2.2.2.2.2 j
   -- Match `rsib` with `bev.entry a` via `EntryReadsT` (`P.ρ.coord (syn.registry[a]).key.containerOcc = some (.ind e.η e.sort)`)!
   have hentRd := bev.reads.2.2.2.2.2.1 a
@@ -3637,8 +3637,8 @@ theorem aux_container_ctor_spec {rs : List Row} (hlay : BlockLayoutPos P.rows b 
     simp only [Fin.getElem_fin]; rw [hoccEq, hrsibName]
   -- Apply `P.denotes.reads` to `rsib`:
   obtain ⟨rcSib, hndSib, tySib, uSib, hcoSib, _, _, _, _, _, hformSib, _, _⟩ := P.denotes.reads rsib hrsibMem
-  obtain ⟨ιSib, ηSib, sSib, decSib, hrcSibEq, hdecSib, hnpSib, _, _, ⟨hcsCtors, hctorCoords⟩, _, hrfe, _, ⟨hEqLSib, _⟩⟩ :=
-    hformSib ci.nparams ni cs rec refl nst ci.siblingOccs res idx hrsibKind
+  obtain ⟨ιSib, ηSib, sSib, decSib, hrcSibEq, hdecSib, hnpSib, _, _, _, _, _, _, _, ⟨hcsCtors, hctorCoords⟩, _, hrfe, _, ⟨hEqLSib, _⟩⟩ :=
+    hformSib ci.nparams ni cs rec nst ci.siblingOccs res idx imp isK hasProj hasEta large hrsibKind
   subst hrcSibEq
   have hcoSib' : P.ρ.coord rsib.name = some (.ind e.η e.sort) := by
     rw [← hsibEq]; exact hcoordEnt

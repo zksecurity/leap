@@ -69,7 +69,7 @@ def widths : List Nat := [16, 8, 4, 8, 12, 12, 12, 32, 32, 4, 1, 8, 4, 8, 8, 8, 
 /-- `b"leapbase"`. -/
 def magic : List UInt8 := [0x6c, 0x65, 0x61, 0x70, 0x62, 0x61, 0x73, 0x65]
 
-def version : Nat := 10
+def version : Nat := 11
 
 /-- `b"leap-splitmix32-v1\0\0\0\0\0\0"`. -/
 def hashId : List UInt8 :=

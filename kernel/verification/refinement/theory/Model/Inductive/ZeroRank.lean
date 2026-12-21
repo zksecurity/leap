@@ -113,8 +113,8 @@ theorem group_levels_eq (gp : GroupPartition P.rows syn.registry) {e₁ e₂ : F
     (hg : gp.groupOf e₁ = gp.groupOf e₂) :
     (syn.registry[e₁]).key.rawLevels = (syn.registry[e₂]).key.rawLevels ∧
     (syn.registry[e₁]).key.abstractedParams = (syn.registry[e₂]).key.abstractedParams := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hl₁, hp₁⟩ := gp.entriesOK e₁
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hl₂, hp₂⟩ := gp.entriesOK e₂
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hl₁, hp₁⟩ := gp.entriesOK e₁
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hl₂, hp₂⟩ := gp.entriesOK e₂
   exact ⟨by rw [hl₁, hl₂, hg], by rw [hp₁, hp₂, hg]⟩
 
 private theorem recTarget_aux_key_eq {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
@@ -800,7 +800,7 @@ theorem no_child_in_group (hprov : P.Provenance) {rs : List Row} (hlay : BlockLa
       (DExpr.mentions_mono (fun hd h => ⟨j, h⟩) d (openAtDepth_mentionsHd hm))
   have hgN : gp.groupNested (gp.groupOf a) = 0 := by
     rw [(group_of_entry P b syn bev hprov gp a).2.1, hord]
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, hpA⟩ := gp.entriesOK a
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hpA⟩ := gp.entriesOK a
   have hndP : (syn.P.map Prod.fst).Nodup := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
   have hown' : ∀ p ∈ ps, ∀ n ∈ N, ∀ ls pfx, p.spine = (.const (.name n) ls, pfx) →
       pfx.length < ps.length → pfx ≠ ps.take pfx.length := by

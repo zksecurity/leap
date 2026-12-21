@@ -863,11 +863,11 @@ private theorem aux_container_rowFieldExchange (P : Pred) (b : BlockDecl) (syn :
     (bev : BlockEv P b syn) {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (a : Fin syn.registry.length) (c : Fin ((bev.entry a).J.nctors (bev.entry a).sort)) :
     RowFieldExchange P.E (bev.entry a).η (bev.entryDecor a) (.inl (bev.entry a).sort) c := by
-  obtain ⟨rC, hrCmem, hrCnm, _, _, _, _, _, _, _, _, _, hrCkind, _⟩ :=
+  obtain ⟨rC, hrCmem, hrCnm, _, _, _, _, _, _, _, _, _, _, _, _, _, hrCkind, _⟩ :=
     hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 a
   obtain ⟨_, _, _, _, hrco, _, _, _, _, _, hrf, _, _, _⟩ := P.denotes.reads rC hrCmem
-  obtain ⟨ιC, ηC, sC, decC, hrcEq, hdecC, _, _, _, _, _, hrfeC, _, _⟩ :=
-    hrf _ _ _ _ _ _ _ _ _ hrCkind
+  obtain ⟨ιC, ηC, sC, decC, hrcEq, hdecC, _, _, _, _, _, _, _, _, _, _, hrfeC, _, _⟩ :=
+    hrf _ _ _ _ _ _ _ _ _ _ _ _ _ hrCkind
   have hcoE := (bev.reads.2.2.2.2.2.1 a).1
   rw [← hrCnm, hrco] at hcoE
   rw [hrcEq] at hcoE; cases hcoE

@@ -1798,7 +1798,7 @@ private theorem reg_closed_and_former_cv {P : Pred} {b : BlockDecl} {syn : Block
         intro z; simp [dexprToOpen, OpenTerm.ofDExpr, OpenTermH.freeIn, ih1 z, ih2 z, ih3 z]
       | proj _ _ _ ih => intro z; exact ih z
     exact hgo (dexprToOpen p) 0 (by simpa using hcl) (hnoFree p)
-  · obtain ⟨r, hr, hnm, _, _, _, _, _, _, _, _, _, hkind, _⟩ :=
+  · obtain ⟨r, hr, hnm, _, _, _, _, _, _, _, _, _, _, _, _, _, hkind, _⟩ :=
       hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 a
     exact ⟨r, hr, hnm, by rw [hkind]; rfl⟩
 

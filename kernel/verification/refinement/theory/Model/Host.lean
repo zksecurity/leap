@@ -58,7 +58,7 @@ def Kind.refs : Kind → List Name
   | .axiom => List.nil
   | .definition v _ => v.mentions
   | .opaque => List.nil
-  | .former _ _ ctors _ _ _ all _ _ => ctors ++ all
+  | .former _ _ ctors _ _ all _ _ _ _ _ _ _ => ctors ++ all
   | .ctor ind _ _ => ([ind])
   | .recursor _ _ _ _ rules _ ind => ind :: rules.flatMap (fun rl => rl.ctor :: rl.rhs.mentions)
   | .quotient _ fam eqName => ([fam, eqName])
@@ -133,8 +133,8 @@ def Kind.rename (ν : Renaming) : Kind → Kind
   | .axiom => .axiom
   | .definition v h => .definition (v.rename ν) h
   | .opaque => .opaque
-  | .former np ni ctors rec refl nst all res idx =>
-      .former np ni (ctors.map ν.f) rec refl nst (all.map ν.f) res idx
+  | .former np ni ctors rec nst all res idx imp isK hasProj hasEta large =>
+      .former np ni (ctors.map ν.f) rec nst (all.map ν.f) res idx imp isK hasProj hasEta large
   | .ctor ind np nf => .ctor (ν.f ind) np nf
   | .recursor np ni nm nmin rules k ind =>
       .recursor np ni nm nmin (rules.map (·.rename ν)) k (ν.f ind)
@@ -150,7 +150,8 @@ def CtorDecl.rename (ν : Renaming) (c : CtorDecl) : CtorDecl :=
   ⟨c.sig.rename ν, c.fields, c.unsafeFlag⟩
 
 def IndDecl.rename (ν : Renaming) (i : IndDecl) : IndDecl :=
-  ⟨i.sig.rename ν, i.indices, i.ctors.map (·.rename ν), i.unsafeFlag⟩
+  ⟨i.sig.rename ν, i.indices, i.ctors.map (·.rename ν), i.unsafeFlag,
+    i.isImpredicative, i.isK, i.hasProjections, i.hasEta, i.hasLargeElim⟩
 
 def MutualDef.rename (ν : Renaming) (m : MutualDef) : MutualDef :=
   ⟨m.sig.rename ν, m.value.rename ν, m.hints⟩
@@ -191,7 +192,7 @@ theorem Kind.rename_id : ∀ (k : Kind), k.rename .id = k
   | .axiom => rfl
   | .definition v h => by simp only [Kind.rename, Term.rename_id]
   | .opaque => rfl
-  | .former _ _ ctors _ _ _ all _ _ => by
+  | .former _ _ ctors _ _ all _ _ _ _ _ _ _ => by
       simp [Kind.rename, Renaming.id, List.map_id]
   | .ctor _ _ _ => rfl
   | .recursor _ _ _ _ rules _ _ => by
@@ -211,7 +212,7 @@ theorem CtorDecl.rename_id (c : CtorDecl) : c.rename .id = c := by
   cases c; simp [CtorDecl.rename, Signature.rename_id]
 
 theorem IndDecl.rename_id (i : IndDecl) : i.rename .id = i := by
-  cases i with | mk sig idx ctors u =>
+  cases i with | mk sig idx ctors u imp isK hasProj hasEta large =>
   simp only [IndDecl.rename, Signature.rename_id]
   congr 1
   exact (List.map_congr_left (fun c _ => c.rename_id)).trans (List.map_id ctors)

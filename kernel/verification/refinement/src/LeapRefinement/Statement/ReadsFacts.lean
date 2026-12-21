@@ -172,13 +172,19 @@ private theorem indBlockDecor_map_trans {ζ₀ ζ₁ ζ₂ : Sigs} {E₀ : Env �
   have hcast : ∀ {η₁ η₂ : Head ζ₂ (.inductive ι)} (heq : η₁ = η₂)
       (a : IndBlockDecor E₂ η₁) (b : IndBlockDecor E₂ η₂),
       a.ctorPerm = b.ctorPerm → a.srcFields = b.srcFields → a.onlyProp = b.onlyProp →
+      a.isImpredicative = b.isImpredicative → a.isK = b.isK →
+      a.hasProjections = b.hasProjections → a.hasEta = b.hasEta →
       a = heq.symm ▸ b := by
-    intro η₁ η₂ heq a b h1 h2 h3
+    intro η₁ η₂ heq a b h1 h2 h3 h4 h5 h6 h7
     subst heq
     cases a; cases b; simp_all
   apply hcast hhead
   · rfl
   · funext s c; simp [IndBlockDecor.map, env_prefix_trans_sigs, ctx_map_trans]
+  · rfl
+  · rfl
+  · rfl
+  · rfl
   · rfl
 
 theorem EnvExtends.refl {ζ : Sigs} (E : Env ζ) (ρ : Roles E) : EnvExtends E ρ E ρ := by

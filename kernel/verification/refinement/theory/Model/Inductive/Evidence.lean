@@ -176,16 +176,20 @@ theorem Roles.Extends.trans {ζ₀ ζ₁ ζ₂ : Sigs} {E₀ : Env ζ₀} {E₁ 
         d'.ctorPerm = d.ctorPerm →
         (∀ s c, d'.srcFields s c = Ctx.map e₂.sigs (Ctx.map e₁.sigs (d.srcFields s c))) →
         d'.onlyProp = d.onlyProp →
+        d'.isImpredicative = d.isImpredicative →
+        d'.isK = d.isK →
+        d'.hasProjections = d.hasProjections →
+        d'.hasEta = d.hasEta →
         ρ₂.indDecor η' = some d' →
         ρ₂.indDecor (η.map (e₁ ≫ e₂).sigs) = some (d.map (e₁ ≫ e₂)) := by
-      intro η' heq d' hcp hsf hop hdec
+      intro η' heq d' hcp hsf hop himp hk hproj heta hdec
       cases hhead.symm.trans heq
       rw [hdec]; congr 1
       cases d'; cases d
-      dsimp only [IndBlockDecor.map] at hcp hsf hop ⊢
-      subst hcp; subst hop
+      dsimp only [IndBlockDecor.map] at hcp hsf hop himp hk hproj heta ⊢
+      subst hcp; subst hop; subst himp; subst hk; subst hproj; subst heta
       congr 1; funext s c; exact (hsf s c).trans (hcm _)
-    exact htransport rfl ((d.map e₁).map e₂) rfl (fun _ _ => rfl) rfl h2
+    exact htransport rfl ((d.map e₁).map e₂) rfl (fun _ _ => rfl) rfl rfl rfl rfl rfl h2
 
 section AxRoles
 

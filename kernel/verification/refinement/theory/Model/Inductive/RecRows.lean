@@ -143,8 +143,8 @@ theorem auxTemplate_reads_ctor (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (be
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (ctorNames : Fin syn.registry.length → List Name)
     (hctorRows : ∀ a, ∃ row ∈ P.rows, row.name = (syn.registry[a]).key.containerOcc ∧
-      ∃ np ni rec refl nst all res idx,
-        row.kind = .former np ni (ctorNames a) rec refl nst all res idx)
+      ∃ np ni rec nst all res idx imp isK hasProj hasEta large,
+        row.kind = .former np ni (ctorNames a) rec nst all res idx imp isK hasProj hasEta large)
     (a : Fin syn.registry.length) (c : Fin ((bev.entry a).J.nctors (bev.entry a).sort)) :
     let I := blockOf P b syn bev
     let E₁ := P.E.snoc (.inductive I)
@@ -181,10 +181,10 @@ theorem auxTemplate_reads_ctor (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (be
   have hE₁ : EnvWF E₁ := blockOf_envWF P b syn bev hlay
   have hB := hE₁.inductiveWF .here
   have hext := blockRoles_extends P b syn bev
-  obtain ⟨rC, hrCmem, hrCnm, _, _, _, _, _, _, _, _, hrCkind⟩ := hctorRows a
+  obtain ⟨rC, hrCmem, hrCnm, _, _, _, _, _, _, _, _, _, _, _, _, hrCkind⟩ := hctorRows a
   obtain ⟨_, _, _, _, hrco, _, _, _, _, _, hrf, _, _, _⟩ := P.denotes.reads rC hrCmem
-  obtain ⟨ιC, ηC, sC, decC, hrcEq, hdecC, _, _, _, ⟨hctLen, hctCoords⟩, _, hrfeC, _, _⟩ :=
-    hrf _ _ _ _ _ _ _ _ _ hrCkind
+  obtain ⟨ιC, ηC, sC, decC, hrcEq, hdecC, _, _, _, _, _, _, _, _, ⟨hctLen, hctCoords⟩, _, hrfeC, _, _⟩ :=
+    hrf _ _ _ _ _ _ _ _ _ _ _ _ _ hrCkind
   have hcoE := (bev.reads.2.2.2.2.2.1 a).1
   rw [← hrCnm, hrco, hrcEq] at hcoE
   cases hcoE

@@ -2795,7 +2795,7 @@ theorem syn_ctor_privLevelsOk {rows₀ : List Row} {b : BlockDecl} {syn : BlockS
           have hmem : (n', ci') ∈ syn.containers := List.mem_of_find?_eq_some hfind
           have hspec := hcat.2.2.1 (n', ci') hmem
           have hsib := hspec.2.2.2.2.2.2.2 ⟨idx.val, by rw [← hspec.2.2.1]; exact idx.isLt⟩
-          obtain ⟨_, _, _, _, _, _, _, _, _, cs, _, _, _, _, _, _, hcsLen, hctSpec⟩ := hsib
+          obtain ⟨_, _, _, _, _, _, _, _, _, cs, _, _, _, _, _, _, _, _, _, _, hcsLen, hctSpec⟩ := hsib
           dsimp only at hcsLen hctSpec
           obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem hct
           obtain ⟨rc, _, _, _, _, _, _, _, hclosed⟩ := hctSpec ⟨k, by rw [hcsLen]; exact hk⟩
