@@ -452,15 +452,22 @@ theorem sep_B4_unsafeInductiveWithRecursor :
           unsafe_ := true
         }] (small_le_usize_max 1 (by decide))
         unsafe_ := true
+        is_impredicative := false
+        is_k := false
+        has_projections := false
+        has_eta := false
+        has_large_elim := true
       }] (small_le_usize_max 1 (by decide))
     }
     let ctorsV := alloc.vec.Vec.from [2#u32] (small_le_usize_max 1 (by decide))
     let allV := alloc.vec.Vec.from [1#u32] (small_le_usize_max 1 (by decide))
     let dU : Kernel.env.Decl := {
       «name» := 1#u32, params := alloc.vec.Vec.new U32, ty := 1#u32,
-      kind := .Inductive 0#usize 0#usize ctorsV false false 0#usize allV 1#u32 0#u32,
+      kind := .Inductive 0#usize 0#usize ctorsV false 0#usize allV 1#u32 0#u32
+        false false false false true,
       unsafe_ := true, «partial» := false,
-      identity := some (.Inductive 0#usize 0#usize ctorsV allV 0#usize false false true)
+      identity := some (.Inductive 0#usize 0#usize ctorsV allV 0#usize false true
+        false false false false true)
     }
     let dMk : Kernel.env.Decl := {
       «name» := 2#u32, params := alloc.vec.Vec.new U32, ty := 0#u32,
@@ -560,13 +567,13 @@ theorem sep_B4_unsafeInductiveWithRecursor :
           ⟨trivial, blk.types.val[0]'(by simp [blk]), .str .anonymous "U", rfl, hU, hRec⟩,
           fun s' hs' => by simp only [List.getElem_cons_zero] at hs'; omega⟩
       refine ⟨by simp [submittedPrimaryNames, blk], by simp [submittedPrimaryNames, blk],
-        rfl, hCan, by simp [blk], 0, false, false, by simp [blk, indTotalCtors], ?_, ?_, ?_, fun a0 => Fin.elim0 a0⟩
+        rfl, hCan, by simp [blk], 0, false, by simp [blk, indTotalCtors], ?_, ?_, ?_, fun a0 => Fin.elim0 a0⟩
       · intro s
         rcases s with ⟨s, hs⟩
         have hs0 : s = 0 := by simp [blk] at hs; omega
         subst hs0
         refine ⟨by simp [blk], dU, 0#usize, 0#usize, ctorsV, allV, 0#usize, 1#u32, 0#u32,
-          0#usize, 0#usize, ctorsV, allV, 0#usize, false, false, ?_, ?_, rfl, rfl, rfl,
+          0#usize, 0#usize, ctorsV, allV, 0#usize, false, ?_, ?_, rfl, rfl, rfl,
           by simp [blk], by simp [blk], rfl,
           ?_, ?_, rfl, by simp [blk], by simp [blk], rfl, ?_, ?_⟩
         · simp [indFormerOrd, blk]
@@ -825,6 +832,11 @@ def enumUBlock : Kernel.declaration.InductiveBlock where
       unsafe_ := false
     }] (small_le_usize_max 1 (by decide))
     unsafe_ := false
+    is_impredicative := false
+    is_k := false
+    has_projections := false
+    has_eta := false
+    has_large_elim := true
   }] (small_le_usize_max 1 (by decide))
 
 /-- `IndSig` of nullary enum `U : Type | U.mk : U` (`nlevels = 0, nparams = 0, nsorts = 1, nctors = 1`). -/
@@ -928,9 +940,11 @@ theorem sep_B3B4_deltaAndCoverage (inpExtra inpReplaced : Kernel.parse.Input)
     let allV := alloc.vec.Vec.from [1#u32] (small_le_usize_max 1 (by decide))
     let dU : Kernel.env.Decl := {
       «name» := 1#u32, params := alloc.vec.Vec.new U32, ty := 1#u32,
-      kind := .Inductive 0#usize 0#usize ctorsV false false 0#usize allV 1#u32 0#u32,
+      kind := .Inductive 0#usize 0#usize ctorsV false 0#usize allV 1#u32 0#u32
+        false false false false true,
       unsafe_ := false, «partial» := false,
-      identity := some (.Inductive 0#usize 0#usize ctorsV allV 0#usize false false false)
+      identity := some (.Inductive 0#usize 0#usize ctorsV allV 0#usize false false
+        false false false false true)
     }
     let dMk : Kernel.env.Decl := {
       «name» := 2#u32, params := alloc.vec.Vec.new U32, ty := 0#u32,
@@ -969,14 +983,14 @@ theorem sep_B3B4_deltaAndCoverage (inpExtra inpReplaced : Kernel.parse.Input)
       fun s' hs' => by simp only [List.getElem_cons_zero] at hs'; omega⟩
   refine ⟨hCanGood, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · refine ⟨by simp [submittedPrimaryNames, enumUBlock], by simp [submittedPrimaryNames, enumUBlock],
-      rfl, hCanGood, by simp [enumUBlock], 0, false, false, by simp [goodRows, enumUBlock, indTotalCtors],
+      rfl, hCanGood, by simp [enumUBlock], 0, false, by simp [goodRows, enumUBlock, indTotalCtors],
       ?_, ?_, ?_, fun a0 => Fin.elim0 a0⟩
     · intro s
       rcases s with ⟨s, hs⟩
       have hs0 : s = 0 := by simp [enumUBlock] at hs; omega
       subst hs0
       refine ⟨by simp [enumUBlock], dU, 0#usize, 0#usize, ctorsV, allV, 0#usize, 1#u32, 0#u32,
-        0#usize, 0#usize, ctorsV, allV, 0#usize, false, false, ?_, ?_, rfl, rfl, rfl,
+        0#usize, 0#usize, ctorsV, allV, 0#usize, false, ?_, ?_, rfl, rfl, rfl,
         by simp [enumUBlock], by simp [enumUBlock], rfl,
         ?_, ?_, rfl, by simp [enumUBlock], by simp [enumUBlock], rfl, ?_, ?_⟩
       · simp [indFormerOrd, goodRows, enumUBlock]
@@ -1006,8 +1020,8 @@ theorem sep_B3B4_deltaAndCoverage (inpExtra inpReplaced : Kernel.parse.Input)
         alloc.vec.Vec.new _, false, 1#u32, ?_, cKeys_U, cKeys_Urec, rfl, rfl, rfl, rfl,
         by simp [enumUBlock], by simp [enumUBlock], by simp [enumUBlock], ⟨.str .anonymous "U", cKeys_U, cKeys_U⟩⟩
       simp [indRecrOrd, indTotalCtors, goodRows, enumUBlock]
-  · rintro ⟨_, _, _, _, hm, N, _, _, _, hform, _⟩
-    obtain ⟨_, r, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hrow, _, _, _, hkind, _⟩ := hform ⟨0, hm⟩
+  · rintro ⟨_, _, _, _, hm, N, _, _, hform, _⟩
+    obtain ⟨_, r, _, _, _, _, _, _, _, _, _, _, _, _, _, hrow, _, _, _, hkind, _⟩ := hform ⟨0, hm⟩
     simp [indFormerOrd, badKindRows, enumUBlock] at hrow
     obtain ⟨rfl⟩ := hrow
     simp [dU_axiom, emptyDecl] at hkind
@@ -1079,14 +1093,16 @@ theorem sep_B3B4_twoRecursorSwap :
             { signature := { «name» := 3#u32, params := alloc.vec.Vec.new U32, ty := 0#u32 },
               fields := 0#u32, unsafe_ := false }
           ] (small_le_usize_max 1 (by decide)),
-          unsafe_ := false },
+          unsafe_ := false, is_impredicative := false, is_k := false,
+          has_projections := false, has_eta := false, has_large_elim := true },
         { signature := { «name» := 2#u32, params := alloc.vec.Vec.new U32, ty := 1#u32 },
           indices := 0#u32,
           constructors := alloc.vec.Vec.from [
             { signature := { «name» := 4#u32, params := alloc.vec.Vec.new U32, ty := 0#u32 },
               fields := 0#u32, unsafe_ := false }
           ] (small_le_usize_max 1 (by decide)),
-          unsafe_ := false }
+          unsafe_ := false, is_impredicative := false, is_k := false,
+          has_projections := false, has_eta := false, has_large_elim := true }
       ] (small_le_usize_max 2 (by decide))
     }
     let dA := emptyDecl 1#u32 false .Axiom
@@ -1443,7 +1459,7 @@ theorem sep_B5_wrongPublicRole :
     ¬ NameHandleEq a.keys a.keys 2#u32 4#u32 := by
   intro a dU dMk dOtherRec badDelta
   constructor
-  · rintro ⟨_, _, _, _, _, N, _, _, _, _, _, hrec, _⟩
+  · rintro ⟨_, _, _, _, _, N, _, _, _, _, hrec, _⟩
     obtain ⟨recKey, recDecl, famName, _, _, _, _, _, _, _, hrow, hfam, hrecNm, _⟩ := hrec ⟨0, by simp [enumUBlock]⟩
     simp [indRecrOrd, indTotalCtors, enumUBlock, badDelta] at hrow
     obtain ⟨rfl, rfl⟩ := hrow
@@ -1475,6 +1491,11 @@ theorem sep_B5_unconstrainedBF
         indices := 0#u32
         constructors := alloc.vec.Vec.new _
         unsafe_ := false
+        is_impredicative := false
+        is_k := false
+        has_projections := false
+        has_eta := false
+        has_large_elim := true
       }] (small_le_usize_max 1 (by decide))
     }
     let occ_T : Occurrence := { epoch := 0, eventIdx := 2, rowInBlock := 0 }
@@ -1536,6 +1557,11 @@ theorem sep_B5_closureAndFieldExchange
           unsafe_ := false
         }] (small_le_usize_max 1 (by decide))
         unsafe_ := false
+        is_impredicative := false
+        is_k := false
+        has_projections := false
+        has_eta := false
+        has_large_elim := true
       }] (small_le_usize_max 1 (by decide))
     }
     let aTree2 : CapturedArenas := {

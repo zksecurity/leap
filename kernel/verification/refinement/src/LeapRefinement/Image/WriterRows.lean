@@ -129,8 +129,9 @@ def kindV : Kernel.env.Kind → KindView Nat
   | .Axiom => .axiomRow
   | .Definition v h => .definition v.val (hintsV h)
   | .Opaque => .opaqueRow
-  | .Inductive np ni ctors rec refl nst all res idx =>
-    .former np.val ni.val (ctors.val.map (·.val)) rec refl nst.val (all.val.map (·.val)) res.val idx.val
+  | .Inductive np ni ctors rec nst all res idx imp isK hasProj hasEta large =>
+    .former np.val ni.val (ctors.val.map (·.val)) rec nst.val (all.val.map (·.val)) res.val idx.val
+      imp isK hasProj hasEta large
   | .Constructor p np nf => .ctor p.val np.val nf.val
   | .Recursor np ni nm nmin rules k parent =>
     .recursor np.val ni.val nm.val nmin.val (rules.val.map fun r => ⟨r.ctor.val, r.nfields.val, r.rhs.val⟩) k
@@ -141,8 +142,9 @@ def kindV : Kernel.env.Kind → KindView Nat
 def identityV : Kernel.env.Identity → IdentityView Nat
   | .Body v th => .body v.val th
   | .Theorem f => .theoremHash f.val
-  | .Inductive np ni ctors all nst rec refl uns =>
-    .former np.val ni.val (ctors.val.map (·.val)) (all.val.map (·.val)) nst.val rec refl uns
+  | .Inductive np ni ctors all nst rec uns imp isK hasProj hasEta large =>
+    .former np.val ni.val (ctors.val.map (·.val)) (all.val.map (·.val)) nst.val rec uns
+      imp isK hasProj hasEta large
   | .Constructor p np nf uns => .ctor p.val np.val nf.val uns
 
 /-- A kernel declaration as the row it is read from: the inverse of `declK` on its image. -/

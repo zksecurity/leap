@@ -453,16 +453,25 @@ theorem decodeKind_quot {b : ByteArray} {d : Directory} {tag x y z : Nat} {q : L
   all_goals try (first | omega | exact absurd htag (by assumption))
   exact bind_some_of rfl (bind_some_of rfl (bind_some_of rfl (bind_some_of hb (bind_some_of hu rfl))))
 
-theorem decodeKind_former {b : ByteArray} {d : Directory} {tag a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 : Nat}
-    {q cs al : List Nat} (htag : tag = 3) (hc : poolWords b d a3 a4 = some cs)
+theorem decodeKind_former {b : ByteArray} {d : Directory}
+    {tag a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 : Nat}
+    {q cs al : List Nat} (htag : tag = 3)
+    (h2 : a2 ≤ 1) (h10 : a10 ≤ 1) (h11 : a11 ≤ 1) (h12 : a12 ≤ 1) (h13 : a13 ≤ 1) (h14 : a14 ≤ 1)
+    (hc : poolWords b d a3 a4 = some cs)
     (ha : poolWords b d a5 a6 = some al) :
-    decodeKind b d tag (a0 :: a1 :: a2 :: a3 :: a4 :: a5 :: a6 :: a7 :: a8 :: a9 :: a10 :: q) =
-      some (.former a0 a1 cs (a2 ≠ 0) (a7 ≠ 0) a8 al a9 a10) := by
+    decodeKind b d tag (a0 :: a1 :: a2 :: a3 :: a4 :: a5 :: a6 :: a7 :: a8 :: a9 :: a10 :: a11 :: a12 :: a13 :: a14 :: q) =
+      some (.former a0 a1 cs (a2 ≠ 0) a7 al a8 a9 (a10 ≠ 0) (a11 ≠ 0) (a12 ≠ 0) (a13 ≠ 0) (a14 ≠ 0)) := by
   unfold decodeKind
   split
   all_goals try (first | omega | exact absurd htag (by assumption))
+  have n2 : ¬ a2 > 1 := by omega
+  have n10 : ¬ a10 > 1 := by omega
+  have n11 : ¬ a11 > 1 := by omega
+  have n12 : ¬ a12 > 1 := by omega
+  have n13 : ¬ a13 > 1 := by omega
+  have n14 : ¬ a14 > 1 := by omega
   simp only [idx, List.getElem?_cons_zero, List.getElem?_cons_succ, Option.bind_eq_bind, Option.bind_some,
-    hc, ha]
+    n2, n10, n11, n12, n13, n14, ite_false, hc, ha]
   rfl
 
 theorem decodeKind_rec {b : ByteArray} {d : Directory} {tag a0 a1 a2 a3 a4 a5 a6 a7 : Nat}
@@ -500,15 +509,23 @@ theorem decodeIdentity_theorem {w0 w1 w2 w3 : Nat} (hk : k = 5) :
   subst k
   rfl
 
-theorem decodeIdentity_former {a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 : Nat} {cs al : List Nat} (hk : k = 3)
-    (hc : poolWords b d a6 a7 = some cs) (ha : poolWords b d a8 a9 = some al) :
-    decodeIdentity b d (k :: a1 :: a2 :: a3 :: a4 :: a5 :: a6 :: a7 :: a8 :: a9 :: a10 :: q) =
-      some (some (.former a1 a2 cs al a3 (a4 ≠ 0) (a5 ≠ 0) (a10 ≠ 0))) := by
+theorem decodeIdentity_former {a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 : Nat} {cs al : List Nat}
+    (hk : k = 3)
+    (h4 : a4 ≤ 1) (h9 : a9 ≤ 1) (h10 : a10 ≤ 1) (h11 : a11 ≤ 1) (h12 : a12 ≤ 1) (h13 : a13 ≤ 1) (h14 : a14 ≤ 1)
+    (hc : poolWords b d a5 a6 = some cs) (ha : poolWords b d a7 a8 = some al) :
+    decodeIdentity b d (k :: a1 :: a2 :: a3 :: a4 :: a5 :: a6 :: a7 :: a8 :: a9 :: a10 :: a11 :: a12 :: a13 :: a14 :: q) =
+      some (some (.former a1 a2 cs al a3 (a4 ≠ 0) (a9 ≠ 0) (a10 ≠ 0) (a11 ≠ 0) (a12 ≠ 0) (a13 ≠ 0) (a14 ≠ 0))) := by
   subst k
-  change (poolWords b d a6 a7 >>= fun ctors =>
-    poolWords b d a8 a9 >>= fun all =>
-      some (some (IdentityView.former a1 a2 ctors all a3 (a4 ≠ 0) (a5 ≠ 0) (a10 ≠ 0)))) = _
-  exact bind_some_of hc (bind_some_of ha rfl)
+  have n4 : ¬ a4 > 1 := by omega
+  have n9 : ¬ a9 > 1 := by omega
+  have n10 : ¬ a10 > 1 := by omega
+  have n11 : ¬ a11 > 1 := by omega
+  have n12 : ¬ a12 > 1 := by omega
+  have n13 : ¬ a13 > 1 := by omega
+  have n14 : ¬ a14 > 1 := by omega
+  simp only [decodeIdentity, idx, List.getElem?_cons_zero, List.getElem?_cons_succ, Option.bind_eq_bind,
+    Option.bind_some, n4, n9, n10, n11, n12, n13, n14, ite_false, hc, ha]
+  rfl
 
 theorem decodeIdentity_ctor {a1 a2 a3 a4 : Nat} (hk : k = 4) :
     decodeIdentity b d (k :: a1 :: a2 :: a3 :: a4 :: q) = some (some (.ctor a1 a2 a3 (a4 ≠ 0))) := by
@@ -619,7 +636,7 @@ private noncomputable def encodeDeclIdentity (nm : U32) (d : Kernel.env.Decl) (p
         alloc.vec.Vec.extend_from_slice core.clone.CloneU32 payload s1
       finishDeclRecord nm d ps nps kind payload1 pool2
     | Kernel.env.Identity.Inductive params indices ctors all nested recursive
-      reflexive unsafe_ =>
+      unsafe_ is_impredicative is_k has_projections has_eta has_large_elim =>
       let s1 := alloc.vec.Vec.deref ctors
       let ((cs, ncs), pool3) ← Kernel.snapshot.encode.Pools.impl.words pool2 s1
       let s2 := alloc.vec.Vec.deref all
@@ -628,12 +645,16 @@ private noncomputable def encodeDeclIdentity (nm : U32) (d : Kernel.env.Decl) (p
       let i2 ← Kernel.snapshot.encode.narrow indices
       let i3 ← Kernel.snapshot.encode.narrow nested
       let i4 ← lift (UScalar.cast_fromBool .U32 recursive)
-      let i5 ← lift (UScalar.cast_fromBool .U32 reflexive)
-      let i6 ← lift (UScalar.cast_fromBool .U32 unsafe_)
+      let i5 ← lift (UScalar.cast_fromBool .U32 unsafe_)
+      let i6 ← lift (UScalar.cast_fromBool .U32 is_impredicative)
+      let i7 ← lift (UScalar.cast_fromBool .U32 is_k)
+      let i8 ← lift (UScalar.cast_fromBool .U32 has_projections)
+      let i9 ← lift (UScalar.cast_fromBool .U32 has_eta)
+      let i10 ← lift (UScalar.cast_fromBool .U32 has_large_elim)
       let s3 ←
         lift (Std.Array.to_slice
-          (Std.Array.make 11#usize ([
-            3#u32, i1, i2, i3, i4, i5, cs, ncs, all1, nall, i6
+          (Std.Array.make 15#usize ([
+            3#u32, i1, i2, i3, i4, cs, ncs, all1, nall, i5, i6, i7, i8, i9, i10
             ])))
       let payload1 ←
         alloc.vec.Vec.extend_from_slice core.clone.CloneU32 payload s3
@@ -759,7 +780,7 @@ private theorem decl_record_identity {nm ps nps kind : U32} {d : Kernel.env.Decl
         (fun f w => (f * 2 ^ 32 + w) % 2 ^ 128) 0))).map some) = some (some (.Theorem fp))
       rw [v2, v4, v6, v7, fp_fold fp.val hF]
       simp only [identityK, u128?_val, Option.bind_eq_bind, Option.bind_some, Option.pure_def, Option.map_some]
-    | Inductive iparams iindices ictors iall inested irec irefl iuns =>
+    | Inductive iparams iindices ictors iall inested irec iuns iimp iisk iproj ieta ilarge =>
       obtain ⟨⟨⟨cs, ncs⟩, pool3⟩, hw3, h⟩ := bind_eq_ok h
       obtain ⟨⟨⟨all1, nall⟩, pool4⟩, hw4, h⟩ := bind_eq_ok h
       obtain ⟨i1, hi1, h⟩ := bind_eq_ok h
@@ -768,6 +789,10 @@ private theorem decl_record_identity {nm ps nps kind : U32} {d : Kernel.env.Decl
       obtain ⟨i4, hi4, h⟩ := bind_eq_ok h
       obtain ⟨i5, hi5, h⟩ := bind_eq_ok h
       obtain ⟨i6, hi6, h⟩ := bind_eq_ok h
+      obtain ⟨i7, hi7, h⟩ := bind_eq_ok h
+      obtain ⟨i8, hi8, h⟩ := bind_eq_ok h
+      obtain ⟨i9, hi9, h⟩ := bind_eq_ok h
+      obtain ⟨i10, hi10, h⟩ := bind_eq_ok h
       obtain ⟨s3, hs3, h⟩ := bind_eq_ok h
       obtain ⟨payload1, hp1, h⟩ := bind_eq_ok h
       obtain ⟨payload2, n, flags, hrec, hfl, hext, hwd, hp2, hn2⟩ := finish_decl_record h
@@ -777,13 +802,18 @@ private theorem decl_record_identity {nm ps nps kind : U32} {d : Kernel.env.Decl
       rw [hdv] at hwd3 hncs hwd4 hnall
       rw [← Result.ok_injective hs3] at hp1'
       have e4 : i4 = UScalar.cast_fromBool .U32 irec := (Result.ok_injective hi4).symm
-      have e5 : i5 = UScalar.cast_fromBool .U32 irefl := (Result.ok_injective hi5).symm
-      have e6 : i6 = UScalar.cast_fromBool .U32 iuns := (Result.ok_injective hi6).symm
+      have e5 : i5 = UScalar.cast_fromBool .U32 iuns := (Result.ok_injective hi5).symm
+      have e6 : i6 = UScalar.cast_fromBool .U32 iimp := (Result.ok_injective hi6).symm
+      have e7 : i7 = UScalar.cast_fromBool .U32 iisk := (Result.ok_injective hi7).symm
+      have e8 : i8 = UScalar.cast_fromBool .U32 iproj := (Result.ok_injective hi8).symm
+      have e9 : i9 = UScalar.cast_fromBool .U32 ieta := (Result.ok_injective hi9).symm
+      have e10 : i10 = UScalar.cast_fromBool .U32 ilarge := (Result.ok_injective hi10).symm
       have hext23 : PoolExt pool2 pool3 :=
         ⟨hb3, hbb3, by rw [hwd3]; exact List.prefix_append _ _, by rw [hby3]⟩
       have hext34 : PoolExt pool2 pool' :=
         hext23.trans (PoolExt.trans ⟨hb4, hbb4, by rw [hwd4]; exact List.prefix_append _ _, by rw [hby4]⟩ hext)
-      refine ⟨ictors.val ++ iall.val, [3#u32, i1, i2, i3, i4, i5, cs, ncs, all1, nall, i6], payload2, n, flags,
+      refine ⟨ictors.val ++ iall.val, [3#u32, i1, i2, i3, i4, cs, ncs, all1, nall, i5, i6, i7, i8, i9, i10],
+        payload2, n, flags,
         hrec, hfl, hext34, by rw [hwd, hwd4, hwd3, hp1']; simp,
         by rw [hp2, hwd4, hwd3, hb4, hb3]; simp, by rw [hn2, hp1']; rfl, fun b dir Wd Bd hr hin => ?_⟩
       have hwd5 : pool'.words.val = pool2.words.val ++ ictors.val ++ iall.val ++ payload1.val := by
@@ -800,11 +830,14 @@ private theorem decl_record_identity {nm ps nps kind : U32} {d : Kernel.env.Decl
       rw [hma, hext.1, hb4, ← Nat.add_assoc, show pool3.words_base.val + pool2.words.val.length + ictors.val.length
         = pool3.words_base.val + (pool2.words.val ++ ictors.val).length by simp; omega, ← hwd3, ← hall,
         ← hnall] at ha
-      refine ⟨_, decodeIdentity_former rfl hc ha, ?_⟩
-      rw [e4, e5, e6]
+      have fbLe : ∀ (b : Bool), (UScalar.cast_fromBool .U32 b).val ≤ 1 := fun b => by cases b <;> decide
+      refine ⟨_, decodeIdentity_former rfl (e4 ▸ fbLe irec) (e5 ▸ fbLe iuns) (e6 ▸ fbLe iimp)
+        (e7 ▸ fbLe iisk) (e8 ▸ fbLe iproj) (e9 ▸ fbLe ieta) (e10 ▸ fbLe ilarge) hc ha, ?_⟩
+      rw [e4, e5, e6, e7, e8, e9, e10]
       simp only [identityK, usize?_narrow hi1, usize?_narrow hi2, usize?_narrow hi3, u32Vec?_val,
         Option.bind_eq_bind, Option.bind_some, Option.pure_def, Option.map_some, fromBool_val]
-      cases irec <;> cases irefl <;> cases iuns <;> rfl
+      have fbNe : ∀ (b : Bool), decide ((if b = true then 1 else 0) ≠ 0) = b := fun b => by cases b <;> decide
+      simp only [fbNe]
     | Constructor cinduct cparams cfields cuns =>
       obtain ⟨i1, hi1, h⟩ := bind_eq_ok h
       obtain ⟨i2, hi2, h⟩ := bind_eq_ok h
@@ -899,7 +932,8 @@ theorem decl_record_reads {nm : U32} {d : Kernel.env.Decl} {pool pool' : Kernel.
         rw [hpv]; rfl
       rw [hp]
       exact decodeKind_quot rfl hrd (utf8_strOfString hs2)
-    | Inductive params indices ctors recursive reflexive nested all result index =>
+    | Inductive params indices ctors recursive nested all result index
+        is_impredicative is_k has_projections has_eta has_large_elim =>
       obtain ⟨⟨⟨cs, ncs⟩, pool3⟩, hw3, hk⟩ := bind_eq_ok hk
       obtain ⟨⟨⟨all1, nall⟩, pool4⟩, hw4, hk⟩ := bind_eq_ok hk
       obtain ⟨i, hi, hk⟩ := bind_eq_ok hk
@@ -907,6 +941,10 @@ theorem decl_record_reads {nm : U32} {d : Kernel.env.Decl} {pool pool' : Kernel.
       obtain ⟨i2, hi2, hk⟩ := bind_eq_ok hk
       obtain ⟨i3, hi3, hk⟩ := bind_eq_ok hk
       obtain ⟨i4, hi4, hk⟩ := bind_eq_ok hk
+      obtain ⟨i5, hi5, hk⟩ := bind_eq_ok hk
+      obtain ⟨i6, hi6, hk⟩ := bind_eq_ok hk
+      obtain ⟨i7, hi7, hk⟩ := bind_eq_ok hk
+      obtain ⟨i8, hi8, hk⟩ := bind_eq_ok hk
       obtain ⟨y, hy, hk⟩ := bind_eq_ok hk
       have hh := Result.ok_injective hk
       simp only [Prod.mk.injEq] at hh
@@ -914,8 +952,12 @@ theorem decl_record_reads {nm : U32} {d : Kernel.env.Decl} {pool pool' : Kernel.
       obtain ⟨hcs, hncs, hb3, hbb3, hby3, hwd3, -⟩ := pools_words hw3
       obtain ⟨hall, hnall, hb4, hbb4, hby4, hwd4, -⟩ := pools_words hw4
       have e2 : i2 = UScalar.cast_fromBool .U32 recursive := (Result.ok_injective hi2).symm
-      have e3 : i3 = UScalar.cast_fromBool .U32 reflexive := (Result.ok_injective hi3).symm
-      have hpv : payload.val = [i, i1, i2, cs, ncs, all1, nall, i3, i4, result, index] := by
+      have e4 : i4 = UScalar.cast_fromBool .U32 is_impredicative := (Result.ok_injective hi4).symm
+      have e5 : i5 = UScalar.cast_fromBool .U32 is_k := (Result.ok_injective hi5).symm
+      have e6 : i6 = UScalar.cast_fromBool .U32 has_projections := (Result.ok_injective hi6).symm
+      have e7 : i7 = UScalar.cast_fromBool .U32 has_eta := (Result.ok_injective hi7).symm
+      have e8 : i8 = UScalar.cast_fromBool .U32 has_large_elim := (Result.ok_injective hi8).symm
+      have hpv : payload.val = [i, i1, i2, cs, ncs, all1, nall, i3, result, index, i4, i5, i6, i7, i8] := by
         rw [← hpay, ← Result.ok_injective hy]; rfl
       have hd3 : (alloc.vec.Vec.deref ctors).val = ctors.val := by simp [alloc.vec.Vec.deref, Slice.from_val]
       have hd4 : (alloc.vec.Vec.deref all).val = all.val := by simp [alloc.vec.Vec.deref, Slice.from_val]
@@ -931,20 +973,26 @@ theorem decl_record_reads {nm : U32} {d : Kernel.env.Decl} {pool pool' : Kernel.
           all.val.length = all.val := by simp
       rw [hb4, hb3, hwd4, hwd3, hmid2, ← Nat.add_assoc] at hra
       rw [hwd3] at hall
-      refine ⟨.former i.val i1.val (wordsN ctors.val) (decide (i2.val ≠ 0)) (decide (i3.val ≠ 0)) i4.val
-        (wordsN all.val) result.val index.val, ?_, ?_⟩
+      have fbLe : ∀ (b : Bool), (UScalar.cast_fromBool .U32 b).val ≤ 1 := fun b => by cases b <;> decide
+      refine ⟨.former i.val i1.val (wordsN ctors.val) (decide (i2.val ≠ 0)) i3.val
+        (wordsN all.val) result.val index.val
+        (decide (i4.val ≠ 0)) (decide (i5.val ≠ 0)) (decide (i6.val ≠ 0))
+        (decide (i7.val ≠ 0)) (decide (i8.val ≠ 0)), ?_, ?_⟩
       · rw [← hcs, ← hncs] at hrc
         rw [hb3, List.length_append, ← Nat.add_assoc] at hall
         rw [← hall, ← hnall] at hra
         have hp : wordsN payload.val ++ q = i.val :: i1.val :: i2.val :: cs.val :: ncs.val :: all1.val ::
-            nall.val :: i3.val :: i4.val :: result.val :: index.val :: q := by
+            nall.val :: i3.val :: result.val :: index.val :: i4.val :: i5.val :: i6.val :: i7.val :: i8.val :: q := by
           rw [hpv]; rfl
         rw [hp]
-        exact decodeKind_former rfl hrc hra
-      · rw [e2, e3]
-        simp only [kindK, usize?_narrow hi, usize?_narrow hi1, usize?_narrow hi4, u32Vec?_val, u32?_val,
+        exact decodeKind_former rfl (e2 ▸ fbLe recursive) (e4 ▸ fbLe is_impredicative)
+          (e5 ▸ fbLe is_k) (e6 ▸ fbLe has_projections) (e7 ▸ fbLe has_eta) (e8 ▸ fbLe has_large_elim) hrc hra
+      · rw [e2, e4, e5, e6, e7, e8]
+        simp only [kindK, usize?_narrow hi, usize?_narrow hi1, usize?_narrow hi3, u32Vec?_val, u32?_val,
           Option.bind_eq_bind, Option.bind_some, fromBool_val]
-        cases recursive <;> cases reflexive <;> rfl
+        have fbNe : ∀ (b : Bool), decide ((if b = true then 1 else 0) ≠ 0) = b := fun b => by cases b <;> decide
+        simp only [fbNe]
+        rfl
     | Recursor params indices motives minors rules k induct =>
       obtain ⟨offset, hoff, hk⟩ := bind_eq_ok hk
       obtain ⟨iter, hit, hk⟩ := bind_eq_ok hk

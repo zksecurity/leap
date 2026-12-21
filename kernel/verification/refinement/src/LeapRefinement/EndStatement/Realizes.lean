@@ -168,12 +168,13 @@ def dupFormerEq (arenas : CapturedArenas) (b : Kernel.declaration.InductiveBlock
     (i : Kernel.declaration.Inductive) (r : Kernel.env.Decl) : Prop :=
   dupSigEq arenas i.signature r ∧
   r.«partial» = false ∧
-  ∃ (np ni nested : Usize) (recursive reflexive : Bool) (ctorsVec allVec : alloc.vec.Vec U32),
+  ∃ (np ni nested : Usize) (recursive : Bool) (ctorsVec allVec : alloc.vec.Vec U32),
     np.val = b.params.val ∧
     ni.val = i.indices.val ∧
     ctorsVec.val = (i.constructors.val.map fun c => c.signature.«name») ∧
     allVec.val = (b.types.val.map fun t => t.signature.«name») ∧
-    r.identity = some (.Inductive np ni ctorsVec allVec nested recursive reflexive i.unsafe_)
+    r.identity = some (.Inductive np ni ctorsVec allVec nested recursive i.unsafe_
+      i.is_impredicative i.is_k i.has_projections i.has_eta i.has_large_elim)
 
 /-- Exact `ctorEq` for duplicate inductive comparison. -/
 def dupCtorEq (arenas : CapturedArenas) (b : Kernel.declaration.InductiveBlock)
@@ -306,7 +307,7 @@ def ExactFreshRows (preArenas : CapturedArenas) (fpRel : U32 → U128 → Prop)
   | .Inductive blk =>
     let m := blk.types.val.length
     let C := indTotalCtors blk
-    ∃ (hm : 0 < blk.types.val.length) (N : Nat) (recFlag reflFlag : Bool),
+    ∃ (hm : 0 < blk.types.val.length) (N : Nat) (recFlag : Bool),
       let u0 := (blk.types.val[0]'hm).unsafe_
       delta.rows.length = m + C + m + N ∧
       -- Ordinals `0 .. m-1`: primary formers `T_s`, carrying common `nested = N`, exact `Kind.Inductive`
@@ -315,11 +316,12 @@ def ExactFreshRows (preArenas : CapturedArenas) (fpRel : U32 → U128 → Prop)
         let ind := blk.types.val[s.val]
         ind.unsafe_ = u0 ∧
         ∃ r pSz iSz ctorsV allV nSz resLvl idxLvl
-          pSz' iSz' ctorsV' allV' nSz' rec' refl',
+          pSz' iSz' ctorsV' allV' nSz' rec',
           delta.rows[indFormerOrd s.val]? = some (ind.signature.«name», r) ∧
           InstalledSigMatches preArenas delta.postArenas ind.signature r ∧
           r.unsafe_ = u0 ∧ r.«partial» = false ∧
-          r.kind = .Inductive pSz iSz ctorsV recFlag reflFlag nSz allV resLvl idxLvl ∧
+          r.kind = .Inductive pSz iSz ctorsV recFlag nSz allV resLvl idxLvl
+            ind.is_impredicative ind.is_k ind.has_projections ind.has_eta ind.has_large_elim ∧
           pSz.val = blk.params.val ∧
           iSz.val = ind.indices.val ∧
           nSz.val = N ∧
@@ -327,7 +329,8 @@ def ExactFreshRows (preArenas : CapturedArenas) (fpRel : U32 → U128 → Prop)
             (ind.constructors.val.map fun ct => ct.signature.«name») ctorsV.val ∧
           List.Forall₂ (NameHandleEq preArenas.keys delta.postArenas.keys)
             (blk.types.val.map fun ty => ty.signature.«name») allV.val ∧
-          r.identity = some (.Inductive pSz' iSz' ctorsV' allV' nSz' rec' refl' u0) ∧
+          r.identity = some (.Inductive pSz' iSz' ctorsV' allV' nSz' rec' u0
+            ind.is_impredicative ind.is_k ind.has_projections ind.has_eta ind.has_large_elim) ∧
           pSz'.val = blk.params.val ∧
           iSz'.val = ind.indices.val ∧
           nSz'.val = N ∧
@@ -712,9 +715,11 @@ def PriorContainerCatalogue {ζ₀ : Sigs} {E₀ : Env ζ₀} {pre₀ : punitEnv
           let sibOcc := ci.siblingOccs[j.val]'(by omega)
           let ctorTrees := ci.siblingCtors[j.val]'(by omega)
           B₀.coord sibOcc = some (.ind η_c j) ∧
-          ∃ sibKey sibDecl sibArenas pSz iSz ctorsV recF reflF nSz allV resL idxL,
+          ∃ sibKey sibDecl sibArenas pSz iSz ctorsV recF nSz allV resL idxL
+              impF isKF hasProjF hasEtaF largeF,
             (sibKey, sibOcc, sibDecl, sibArenas) ∈ cutNamedRows h ∧
-            sibDecl.kind = .Inductive pSz iSz ctorsV recF reflF nSz allV resL idxL ∧
+            sibDecl.kind = .Inductive pSz iSz ctorsV recF nSz allV resL idxL
+              impF isKF hasProjF hasEtaF largeF ∧
             pSz.val = ι_c.nparams ∧
             List.Forall₂ (NameKeyDenotes sibArenas.keys) sibDecl.params.val ci.levelParams ∧
             ∃ (hcn : ctorsV.val.length = ι_c.nctors j) (hct : ctorTrees.length = ctorsV.val.length),

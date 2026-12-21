@@ -166,24 +166,40 @@ theorem kind_total (w64 : System.Platform.numBits = 64) (b : ByteArray) (d : Dir
   · apply OSpec.bind (idx_spec hp 0); intro a0 h0
     apply OSpec.bind (idx_spec hp 1); intro a1 h1
     apply OSpec.bind (idx_spec hp 2); intro a2 _
-    apply OSpec.bind (idx_spec hp 7); intro a7 _
-    apply OSpec.bind (idx_spec hp 8); intro a8 h8
+    split
+    · exact OSpec.none
     apply OSpec.bind (idx_spec hp 3); intro a3 _
     apply OSpec.bind (idx_spec hp 4); intro a4 h4
     apply OSpec.bind (poolWords_spec b d a3 a4); intro c ⟨hc, hcl⟩
     apply OSpec.bind (idx_spec hp 5); intro a5 _
     apply OSpec.bind (idx_spec hp 6); intro a6 h6
     apply OSpec.bind (poolWords_spec b d a5 a6); intro al ⟨hal, hall⟩
+    apply OSpec.bind (idx_spec hp 7); intro a7 h7
+    apply OSpec.bind (idx_spec hp 8); intro a8 h8
     apply OSpec.bind (idx_spec hp 9); intro a9 h9
-    apply OSpec.bind (idx_spec hp 10); intro a10 h10
+    apply OSpec.bind (idx_spec hp 10); intro a10 _
+    split
+    · exact OSpec.none
+    apply OSpec.bind (idx_spec hp 11); intro a11 _
+    split
+    · exact OSpec.none
+    apply OSpec.bind (idx_spec hp 12); intro a12 _
+    split
+    · exact OSpec.none
+    apply OSpec.bind (idx_spec hp 13); intro a13 _
+    split
+    · exact OSpec.none
+    apply OSpec.bind (idx_spec hp 14); intro a14 _
+    split
+    · exact OSpec.none
     obtain ⟨u0, hu0⟩ := usize_some w64 h0
     obtain ⟨u1, hu1⟩ := usize_some w64 h1
-    obtain ⟨u8, hu8⟩ := usize_some w64 h8
+    obtain ⟨u7, hu7⟩ := usize_some w64 h7
     obtain ⟨v1, hv1⟩ := u32Vec_some w64 hc (by omega)
     obtain ⟨v2, hv2⟩ := u32Vec_some w64 hal (by omega)
+    obtain ⟨u8, hu8⟩ := u32_some h8
     obtain ⟨u9, hu9⟩ := u32_some h9
-    obtain ⟨u10, hu10⟩ := u32_some h10
-    exact OSpec.pure ⟨_, by simp [kindK, hu0, hu1, hu8, hv1, hv2, hu9, hu10]; rfl⟩
+    exact OSpec.pure ⟨_, by simp [kindK, hu0, hu1, hu7, hv1, hv2, hu8, hu9]; rfl⟩
   · apply OSpec.bind (idx_spec hp 0); intro a0 h0
     apply OSpec.bind (idx_spec hp 1); intro a1 h1
     apply OSpec.bind (idx_spec hp 2); intro a2 h2
@@ -264,14 +280,32 @@ theorem identity_total (w64 : System.Platform.numBits = 64) (b : ByteArray) (d :
     apply OSpec.bind (idx_spec hq 2); intro a2 h2
     apply OSpec.bind (idx_spec hq 3); intro a3 h3
     apply OSpec.bind (idx_spec hq 4); intro a4 _
+    split
+    · exact OSpec.none
     apply OSpec.bind (idx_spec hq 5); intro a5 _
-    apply OSpec.bind (idx_spec hq 6); intro a6 _
-    apply OSpec.bind (idx_spec hq 7); intro a7 h7
-    apply OSpec.bind (poolWords_spec b d a6 a7); intro c ⟨hc, hcl⟩
-    apply OSpec.bind (idx_spec hq 8); intro a8 _
-    apply OSpec.bind (idx_spec hq 9); intro a9 h9
-    apply OSpec.bind (poolWords_spec b d a8 a9); intro al ⟨hal, hall⟩
+    apply OSpec.bind (idx_spec hq 6); intro a6 h6
+    apply OSpec.bind (poolWords_spec b d a5 a6); intro c ⟨hc, hcl⟩
+    apply OSpec.bind (idx_spec hq 7); intro a7 _
+    apply OSpec.bind (idx_spec hq 8); intro a8 h8
+    apply OSpec.bind (poolWords_spec b d a7 a8); intro al ⟨hal, hall⟩
+    apply OSpec.bind (idx_spec hq 9); intro a9 _
+    split
+    · exact OSpec.none
     apply OSpec.bind (idx_spec hq 10); intro a10 _
+    split
+    · exact OSpec.none
+    apply OSpec.bind (idx_spec hq 11); intro a11 _
+    split
+    · exact OSpec.none
+    apply OSpec.bind (idx_spec hq 12); intro a12 _
+    split
+    · exact OSpec.none
+    apply OSpec.bind (idx_spec hq 13); intro a13 _
+    split
+    · exact OSpec.none
+    apply OSpec.bind (idx_spec hq 14); intro a14 _
+    split
+    · exact OSpec.none
     obtain ⟨u1, hu1⟩ := usize_some w64 h1
     obtain ⟨u2, hu2⟩ := usize_some w64 h2
     obtain ⟨u3, hu3⟩ := usize_some w64 h3
