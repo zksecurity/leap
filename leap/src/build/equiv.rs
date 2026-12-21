@@ -1671,7 +1671,7 @@ mod diagnostic_tests {
             let ctor_type = st.pi(Name::ANON, crate::expr::BI::Default, field_type, result);
             [
                 Const { name, ty, kind: Kind::Induct { nparams: 0, nindices: 0,
-                    all: vec![name], ctors: vec![ctor], is_rec: false, reflexive: false, nnested: 0 },
+                    all: vec![name], ctors: vec![ctor], is_rec: false, flags: crate::env::InductFlags::default(), nnested: 0 },
                     unsafe_: false, lparams: vec![] },
                 Const { name: ctor, ty: ctor_type, kind: Kind::Ctor {
                     induct: name, cidx: 0, nparams: 0, nfields: 1 }, unsafe_: false, lparams: vec![] },

@@ -260,7 +260,7 @@ mod tests {
             kind: Kind::Thm { value: st.prop().into(), all: crate::env::Block::Alone }, unsafe_: false });
         std::fs::write(dir.join("modules.txt"), "Origin\nRealizing\nPublic\nAll\n").unwrap();
         std::fs::write(dir.join("imports.txt"), "\n0p\n1p\n0pa\n").unwrap();
-        let recs = [1, 1, 1, 1].map(|n| crate::env::ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, n] });
+        let recs = [1, 1, 1, 1].map(|n| crate::env::ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, n, 0], _pad: 0 });
         std::fs::write(dir.join("modules.bin"), bytemuck::cast_slice(&recs)).unwrap();
         std::fs::write(dir.join("dups.bin"), bytemuck::cast_slice(&[[1u32, 0u32]])).unwrap();
         std::fs::write(dir.join("visibility.jsonl"), concat!(
@@ -1065,9 +1065,9 @@ mod tests {
             std::fs::write(d.join("imports.txt"), "\n0p\n0p\n").unwrap();
             std::fs::write(d.join("visibility.jsonl"), "{\"module\":true}\n{\"module\":true}\n{\"module\":true}\n").unwrap();
             let recs = [
-                crate::env::ModuleRec { hash: 0, bounds: [0; 8] },
-                crate::env::ModuleRec { hash: 0, bounds: [0; 8] },
-                crate::env::ModuleRec { hash: 0, bounds: [0; 8] },
+                crate::env::ModuleRec { hash: 0, bounds: [0; 9], _pad: 0 },
+                crate::env::ModuleRec { hash: 0, bounds: [0; 9], _pad: 0 },
+                crate::env::ModuleRec { hash: 0, bounds: [0; 9], _pad: 0 },
             ];
             std::fs::write(d.join("modules.bin"), bytemuck::cast_slice(&recs)).unwrap();
         };

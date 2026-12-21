@@ -1598,7 +1598,7 @@ mod tests {
             let succ = elab.m.st.names.of("Nat.succ");
             elab.m.add_const(crate::env::Const { name: nat, lparams: vec![], ty: type_, unsafe_: false,
                 kind: crate::env::Kind::Induct { nparams: 0, nindices: 0, all: vec![nat], ctors: vec![zero, succ],
-                    is_rec: true, reflexive: false, nnested: 0 } }, crate::modules::Exported::AsIs);
+                    is_rec: true, flags: crate::env::InductFlags::default(), nnested: 0 } }, crate::modules::Exported::AsIs);
             let nat_type = elab.m.st.cnst(nat, &[]);
             elab.m.add_const(crate::env::Const { name: zero, lparams: vec![], ty: nat_type, unsafe_: false,
                 kind: crate::env::Kind::Ctor { induct: nat, cidx: 0, nparams: 0, nfields: 0 } }, crate::modules::Exported::AsIs);

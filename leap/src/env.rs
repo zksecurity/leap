@@ -3187,7 +3187,7 @@ mod structural_source_tests {
             fallback_artifacts_dir: &store, modules: &modules,
             consts: &[(name, 0, 0, 0), (name, 1, 0, 0)],
             wf_lazy: &[], structural_lazy: &[], const_index: &index,
-            module_recs: &[1, 2].map(|n| ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, n] }),
+            module_recs: &[1, 2].map(|n| ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, n, 0], _pad: 0 }),
             repeated: &[[0, 1]], modules_txt: "First\nSecond\n", imports_txt: "\n\n",
             visibility_jsonl: &"{\"module\":false}\n".repeat(2), export_format: "leap-artifact-test\n",
         }).unwrap();
@@ -3255,7 +3255,7 @@ mod structural_source_tests {
             wf_lazy: &[(a_name, 0, 0, 0)],
             structural_lazy: &[],
             const_index: &const_index,
-            module_recs: &[ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, 2] }],
+            module_recs: &[ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, 2, 0], _pad: 0 }],
             repeated: &[],
             modules_txt: "LazyDeps\n",
             imports_txt: "\n",
@@ -3407,8 +3407,8 @@ mod lazy_deps_raw_tests {
         let max_ci = consts.iter().map(|&(n, ..)| n.0 as usize + 1).max().unwrap();
         const_index.truncate(max_ci);
         let module_recs = [
-            ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, 1] },
-            ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, 3] },
+            ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, 1, 0], _pad: 0 },
+            ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, 3, 0], _pad: 0 },
         ];
         let repeated = [[0u32, 2u32]];
         let spec = LazyDepsSpec {

@@ -830,7 +830,7 @@ mod tests {
                 (field, field_ctor, field_ty, 0), (owner, owner_ctor, owner_ctor_ty, 1),
             ] {
                 let kind = Kind::Induct { nparams: 0, nindices: 0, all: vec![induct], ctors: vec![ctor],
-                    is_rec: false, reflexive: false, nnested: 0 };
+                    is_rec: false, flags: crate::env::InductFlags::default(), nnested: 0 };
                 elab.m.add_const(crate::env::Const { name: induct, ty: type_, lparams: vec![], unsafe_: false, kind }, crate::modules::Exported::AsIs);
                 let kind = Kind::Ctor { induct, cidx: 0, nparams: 0, nfields };
                 elab.m.add_const(crate::env::Const { name: ctor, ty: ctor_ty, lparams: vec![], unsafe_: false, kind }, crate::modules::Exported::AsIs);

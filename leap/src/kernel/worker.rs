@@ -6037,7 +6037,7 @@ mod tests {
         let unit = st.cnst(root, &[]);
         let block = Const { name: root, lparams: vec![], ty: type0,
             kind: Kind::Induct { nparams: 0, nindices: 0, all: vec![root], ctors: vec![ctor],
-                is_rec: false, reflexive: false, nnested: 0 }, unsafe_: false };
+                is_rec: false, flags: crate::env::InductFlags::default(), nnested: 0 }, unsafe_: false };
         let constructor = Const { name: ctor, lparams: vec![], ty: unit,
             kind: Kind::Ctor { induct: root, cidx: 0, nparams: 0, nfields: 0 }, unsafe_: false };
         let (packet, written) = Writer::transport_ordered(&st, &[&axiom, &axiom, &constructor, &block, &constructor]);
@@ -6177,7 +6177,7 @@ mod tests {
         let one = st.lv.succ(crate::level::LevelStore::ZERO);
         let type0 = st.sort(one);
         let block = Const { name: root, lparams: vec![], ty: type0,
-            kind: Kind::Induct { nparams: 0, nindices: 0, all: vec![root], ctors: vec![ctor], is_rec: false, reflexive: false, nnested: 0 }, unsafe_: false };
+            kind: Kind::Induct { nparams: 0, nindices: 0, all: vec![root], ctors: vec![ctor], is_rec: false, flags: crate::env::InductFlags::default(), nnested: 0 }, unsafe_: false };
         let constructor = Const { name: ctor, lparams: vec![], ty: unit, kind: Kind::Ctor { induct: root, cidx: 0, nparams: 0, nfields: 0 }, unsafe_: false };
         // The section names the toolchain identity, which the format's hashes make: the fixture names none.
         let mut kernel = test_kernel();
@@ -6471,7 +6471,7 @@ mod tests {
             wf_lazy: &[],
             structural_lazy: &[],
             const_index: &const_index,
-            module_recs: &[crate::env::ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, 1] }],
+            module_recs: &[crate::env::ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, 1, 0], _pad: 0 }],
             repeated: &[],
             modules_txt: "LazyKernel\n",
             imports_txt: "\n",
@@ -6676,7 +6676,7 @@ mod tests {
         let prefix = Const { name: st.names.of("prefix"), lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
         let suffix = Const { name: st.names.of("suffix"), ..prefix.clone() };
         let block = Const { name: root, ty: sort,
-            kind: Kind::Induct { nparams: 0, nindices: 0, all: vec![root], ctors: vec![ctor], is_rec: false, reflexive: false, nnested: 0 }, ..prefix.clone() };
+            kind: Kind::Induct { nparams: 0, nindices: 0, all: vec![root], ctors: vec![ctor], is_rec: false, flags: crate::env::InductFlags::default(), nnested: 0 }, ..prefix.clone() };
         let constructor = Const { name: ctor, ty: unit,
             kind: Kind::Ctor { induct: root, cidx: 0, nparams: 0, nfields: 0 }, ..prefix.clone() };
         let mut input = Vec::new();
@@ -6736,7 +6736,7 @@ mod tests {
         let ty = st.cnst(root, &[]);
         let block = Const { name: root, lparams: vec![], ty: sort,
             kind: Kind::Induct { nparams: 0, nindices: 0, all: vec![root], ctors: vec![ctor],
-                is_rec: false, reflexive: false, nnested: 0 }, unsafe_: false };
+                is_rec: false, flags: crate::env::InductFlags::default(), nnested: 0 }, unsafe_: false };
         let constructor = Const { name: ctor, ty,
             kind: Kind::Ctor { induct: root, cidx: 0, nparams: 0, nfields: 0 }, ..block.clone() };
         let value = Const { name: instance, ty, kind: Kind::Axiom, ..block.clone() };
@@ -7482,7 +7482,7 @@ mod tests {
         let unit = st.cnst(root, &[]);
         let block = Const { name: root, lparams: vec![], ty: type0,
             kind: Kind::Induct { nparams: 0, nindices: 0, all: vec![root], ctors: vec![ctor],
-                is_rec: false, reflexive: false, nnested: 0 }, unsafe_: false };
+                is_rec: false, flags: crate::env::InductFlags::default(), nnested: 0 }, unsafe_: false };
         let constructor = Const { name: ctor, lparams: vec![], ty: unit,
             kind: Kind::Ctor { induct: root, cidx: 0, nparams: 0, nfields: 0 }, unsafe_: false };
         let structure = st.names.of("Absent.S");
@@ -8386,7 +8386,7 @@ mod tests {
             name: ind_n,
             lparams: vec![],
             ty: prop,
-            kind: Kind::Induct { nparams: 0, nindices: 0, all: vec![ind_n], ctors: vec![ctor_n], is_rec: false, reflexive: false, nnested: 0 },
+            kind: Kind::Induct { nparams: 0, nindices: 0, all: vec![ind_n], ctors: vec![ctor_n], is_rec: false, flags: crate::env::InductFlags::default(), nnested: 0 },
             unsafe_: false,
         }).unwrap();
         let c_ctor = BuildKernel::persist_const(&mut st, &Const {

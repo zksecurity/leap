@@ -1923,7 +1923,7 @@ mod recursor_tests {
         let inductive = |name, ctor, unsafe_| Const {
             name, ty: former_ty, lparams: vec![], unsafe_,
             kind: Kind::Induct { nparams: 1, nindices: 0, all: vec![name], ctors: vec![ctor],
-                is_rec: false, reflexive: false, nnested: 0 },
+                is_rec: false, flags: crate::env::InductFlags::default(), nnested: 0 },
         };
         let constructor = |name, ty, induct, nfields, unsafe_| Const {
             name, ty, lparams: vec![], unsafe_,
@@ -2012,7 +2012,7 @@ mod recursor_tests {
         let block = [
             Const { name, lparams: vec![], ty, unsafe_: false,
                 kind: Kind::Induct { nparams: 1, nindices: 0, all: vec![name], ctors: vec![ctor],
-                    is_rec: false, reflexive: false, nnested: 0 } },
+                    is_rec: false, flags: crate::env::InductFlags::default(), nnested: 0 } },
             Const { name: ctor, lparams: vec![], ty: ctor_ty, unsafe_: false,
                 kind: Kind::Ctor { induct: name, cidx: 0, nparams: 1, nfields: 0 } },
         ];
@@ -2063,7 +2063,7 @@ mod recursor_tests {
         let block = [
             Const { name, lparams: vec![], ty, unsafe_: false,
                 kind: Kind::Induct { nparams: 0, nindices: 1, all: vec![name], ctors: vec![ctor],
-                    is_rec: true, reflexive: true, nnested: 0 } },
+                    is_rec: true, flags: crate::env::InductFlags::default(), nnested: 0 } },
             Const { name: ctor, lparams: vec![], ty: ctor_ty, unsafe_: false,
                 kind: Kind::Ctor { induct: name, cidx: 0, nparams: 0, nfields: 1 } },
         ];

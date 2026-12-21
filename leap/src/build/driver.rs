@@ -6151,7 +6151,7 @@ mod tests {
         assert_eq!(stock_differs(&st, &same, &ours), None);
         for stock in &differing { assert!(stock_differs(&st, stock, &ours).is_some()); }
         let mut inductive = ours.clone();
-        inductive.kind = Kind::Induct { nparams: 0, nindices: 0, all: vec![], ctors: vec![], is_rec: false, reflexive: false, nnested: 0 };
+        inductive.kind = Kind::Induct { nparams: 0, nindices: 0, all: vec![], ctors: vec![], is_rec: false, flags: crate::env::InductFlags::default(), nnested: 0 };
         assert!(stock_differs(&st, &inductive, &ours).is_some());
         assert!(stock_differs(&st, &ours, &inductive).is_some());
     }
