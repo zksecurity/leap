@@ -599,7 +599,7 @@ mod tests {
     #[ignore = "requires a matching LeapMeta toolchain image"]
     fn a_proof_resumed_from_an_empty_scope_restores_the_lean_command_on_error() {
         use super::{File, Meta, NativeMeta, env};
-        use super::super::{COMMAND_POS_REF, lend::Lend, proof_worker};
+        use super::super::{COMMAND_POS_REF, layers, lend::Lend, proof_worker};
         use crate::elab::Elab;
         use crate::env::{Env, Store};
         use lean_rt::{interp::Trap, obj::Obj, typed::Erased, view::Nat};
@@ -624,16 +624,21 @@ mod tests {
                 assert!(!rt.elab().in_file);
                 assert_eq!(rt.elab().command_pos, 0);
                 drop(lean_rt::calls::set_command_pos(rt, Obj::<Nat>::small(71), Erased)?);
-                let result = proof_worker::with_owner_context(rt, &file, frozen.borrow(), &Default::default(), |rt| {
-                    let e = rt.elab();
-                    assert!(e.in_file);
-                    assert_eq!(&*e.file_text, "import Lean\n");
-                    assert_eq!(&**e.file_lines, &[0, 12]);
-                    assert_eq!(e.project_options.last().unwrap().0, "pp.universes");
-                    drop(lean_rt::calls::set_command_pos(rt, Obj::<Nat>::small(12), Erased)?);
-                    Err::<(), _>(Trap("proof stopped".into()))
+                layers::in_lean_frame(rt, |rt| {
+                    let result = proof_worker::with_owner_context(rt, &file, frozen.borrow(), &Default::default(), |rt| {
+                        assert_eq!(rt.host.lean_frames, 0);
+                        let e = rt.elab();
+                        assert!(e.in_file);
+                        assert_eq!(&*e.file_text, "import Lean\n");
+                        assert_eq!(&**e.file_lines, &[0, 12]);
+                        assert_eq!(e.project_options.last().unwrap().0, "pp.universes");
+                        drop(lean_rt::calls::set_command_pos(rt, Obj::<Nat>::small(12), Erased)?);
+                        Err::<(), _>(Trap("proof stopped".into()))
+                    });
+                    assert_eq!(result.unwrap_err(), "proof stopped");
+                    assert_eq!(rt.host.lean_frames, 1);
                 });
-                assert_eq!(result.unwrap_err(), "proof stopped");
+                assert_eq!(rt.host.lean_frames, 0);
                 let f = rt.find_str(COMMAND_POS_REF).unwrap();
                 let cell = rt.call_objs(f, Vec::new())?;
                 assert_eq!(cell.borrow().as_any_ref().unwrap().get_owned().borrow().unbox(), 71);
