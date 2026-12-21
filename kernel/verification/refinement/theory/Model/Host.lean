@@ -15,22 +15,24 @@ namespace Model
 
 /-! ### Spelled names and fixed names -/
 
-/-- The 25 names the kernel resolves by spelling (`synthetic::SPELLINGS`, `synthetic.rs:29-33`). -/
+/-- The 31 names the kernel resolves by spelling (`synthetic::SPELLINGS`). -/
 def spelledNames : List Name :=
-  ([`And, `Bool, `Bool.false, `Bool.true, `Char, `Char.ofNat, `Eq, `Iff, `List, `List.cons,
+  ([`And, `Array, `Array.mk, `Bool, `Bool.false, `Bool.true, `ByteArray, `ByteArray.mk,
+    `Char, `Char.ofNat, `Eq, `Iff, `List, `List.cons,
     `List.nil, `Nat, `Nat.succ, `Nat.zero, `Nonempty, `Quot, `Quot.mk, `String, `String.ofList,
-    `True, `autoParam, `eagerReduce, `optParam, `outParam, `semiOutParam])
+    `True, `UInt8, `UInt8.ofNat, `autoParam, `eagerReduce, `optParam, `outParam, `semiOutParam])
 
 /-- The names an artifact may not relocate (`builtins::fixed_artifact_name`, `builtins.rs:55-60`):
 the 19 reserved shapes, 4 quotient names, remaining literal-support names (`term.rs:70-73`),
-`eagerReduce`, and the 14 native `Nat` operations (`nbe.rs:894-896`). -/
+`eagerReduce`, and the native `Nat` and `ByteArray` operations. -/
 def fixedNames : List Name :=
   ([`False, `True, `True.intro, `Eq, `Eq.refl, `Nat, `Nat.zero, `Nat.succ,
     `Bool, `Bool.false, `Bool.true, `Nonempty, `Nonempty.intro, `Iff, `Iff.intro,
     `propext, `Classical.choice, `Quot.sound, `Lean.trustCompiler,
     `Quot, `Quot.mk, `Quot.lift, `Quot.ind,
     `String, `String.ofList, `Char, `Char.ofNat, `List, `List.nil, `List.cons,
-    `eagerReduce,
+    `ByteArray, `ByteArray.mk, `Array, `Array.mk, `UInt8, `UInt8.ofNat,
+    `ByteArray.size, `ByteArray.getAsNat!, `eagerReduce,
     `Nat.add, `Nat.sub, `Nat.mul, `Nat.pow, `Nat.div, `Nat.mod, `Nat.gcd,
     `Nat.beq, `Nat.ble, `Nat.land, `Nat.lor, `Nat.xor, `Nat.shiftLeft, `Nat.shiftRight])
 
@@ -43,7 +45,7 @@ def Term.mentions : Term → List Name
   | .app f a => f.mentions ++ a.mentions
   | .lam d b | .pi d b => d.mentions ++ b.mentions
   | .letE t v b => t.mentions ++ v.mentions ++ b.mentions
-  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ => List.nil
+  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ => List.nil
 
 /-- The names a declaration mentions in its types and values. -/
 def Decl.mentions : Decl → List Name
@@ -125,6 +127,7 @@ def Term.rename (ν : Renaming) : Term → Term
   | .proj owner idx s => .proj (ν.f owner) idx (s.rename ν)
   | .natLit k => .natLit k
   | .strLit s => .strLit s
+  | .byteArrayLit s => .byteArrayLit s
 
 def Rule.rename (ν : Renaming) (rl : Rule) : Rule :=
   ⟨ν.f rl.ctor, rl.nfields, rl.rhs.rename ν⟩
@@ -177,7 +180,7 @@ def Hosts (P : Pred) (ν : Renaming) (C : List Row) : Prop :=
 /-! ### Identity-renaming lemmas -/
 
 theorem Term.rename_id : ∀ (t : Term), t.rename .id = t
-  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ => rfl
+  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ => rfl
   | .const _ _ => rfl
   | .app f a => by simp [Term.rename, Term.rename_id f, Term.rename_id a]
   | .lam d b => by simp [Term.rename, Term.rename_id d, Term.rename_id b]

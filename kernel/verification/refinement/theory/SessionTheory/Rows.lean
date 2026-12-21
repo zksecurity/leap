@@ -37,6 +37,7 @@ inductive NodesAvoids (nodes : Nat → Option (NodeView H)) : H → Nat → Prop
   | const {e n us i} : nodes (index e) = some (.const n us) → NodesAvoids nodes e i
   | nat {e k i} : nodes (index e) = some (.natLit k) → NodesAvoids nodes e i
   | str {e s i} : nodes (index e) = some (.strLit s) → NodesAvoids nodes e i
+  | bytes {e s i} : nodes (index e) = some (.byteArrayLit s) → NodesAvoids nodes e i
   | app {e f a i} : nodes (index e) = some (.app f a) →
       NodesAvoids nodes f i → NodesAvoids nodes a i → NodesAvoids nodes e i
   | lam {e d b i} : nodes (index e) = some (.lam d b) →

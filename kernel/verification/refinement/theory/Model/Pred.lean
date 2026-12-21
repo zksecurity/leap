@@ -46,6 +46,7 @@ def Term.avoids : Term → Nat → Bool
   | .const _ _, _ => true
   | .natLit _, _ => true
   | .strLit _, _ => true
+  | .byteArrayLit _, _ => true
   | .app f a, i => f.avoids i && a.avoids i
   | .lam d b, i => d.avoids i && b.avoids (i + 1)
   | .pi d b, i => d.avoids i && b.avoids (i + 1)

@@ -43,6 +43,7 @@ theorem nodesAvoids_mono {e : H} {i : Nat} (h : NodesAvoids index nodes₀ e i) 
   | const hc => exact .const (hnd _ _ hc)
   | nat hc => exact .nat (hnd _ _ hc)
   | str hc => exact .str (hnd _ _ hc)
+  | bytes hc => exact .bytes (hnd _ _ hc)
   | app hc _ _ ih₁ ih₂ => exact .app (hnd _ _ hc) ih₁ ih₂
   | lam hc _ _ ih₁ ih₂ => exact .lam (hnd _ _ hc) ih₁ ih₂
   | pi hc _ _ ih₁ ih₂ => exact .pi (hnd _ _ hc) ih₁ ih₂
@@ -58,7 +59,7 @@ theorem nodesAvoids_back {ℓ n : Nat} {e : H} {e' : Expr ζ ℓ n}
   | bound hc =>
     intro k hav; cases hav with
     | bound hc1 hne => have := hnd _ _ hc; rw [hc1] at this; cases this; exact .bound hc hne
-    | free hc1 | sort hc1 | const hc1 | nat hc1 | str hc1
+    | free hc1 | sort hc1 | const hc1 | nat hc1 | str hc1 | bytes hc1
     | app hc1 _ _ | lam hc1 _ _ | pi hc1 _ _ | letE hc1 _ _ _ | proj hc1 _ =>
       have := hnd _ _ hc; rw [hc1] at this; cases this
   | free hc => intro _ _; exact .free hc
@@ -66,35 +67,36 @@ theorem nodesAvoids_back {ℓ n : Nat} {e : H} {e' : Expr ζ ℓ n}
   | const hc => intro _ _; exact .const hc
   | natLit hc => intro _ _; exact .nat hc
   | strLit hc => intro _ _; exact .str hc
+  | byteArrayLit hc => intro _ _; exact .bytes hc
   | app hc _ _ ih1 ih2 =>
     intro k hav; cases hav with
     | app hc1 h1 h2 => have := hnd _ _ hc; rw [hc1] at this; cases this; exact .app hc (ih1 h1) (ih2 h2)
-    | bound hc1 _ | free hc1 | sort hc1 | const hc1 | nat hc1 | str hc1
+    | bound hc1 _ | free hc1 | sort hc1 | const hc1 | nat hc1 | str hc1 | bytes hc1
     | lam hc1 _ _ | pi hc1 _ _ | letE hc1 _ _ _ | proj hc1 _ =>
       have := hnd _ _ hc; rw [hc1] at this; cases this
   | lam hc _ _ ih1 ih2 =>
     intro k hav; cases hav with
     | lam hc1 h1 h2 => have := hnd _ _ hc; rw [hc1] at this; cases this; exact .lam hc (ih1 h1) (ih2 h2)
-    | bound hc1 _ | free hc1 | sort hc1 | const hc1 | nat hc1 | str hc1
+    | bound hc1 _ | free hc1 | sort hc1 | const hc1 | nat hc1 | str hc1 | bytes hc1
     | app hc1 _ _ | pi hc1 _ _ | letE hc1 _ _ _ | proj hc1 _ =>
       have := hnd _ _ hc; rw [hc1] at this; cases this
   | pi hc _ _ ih1 ih2 =>
     intro k hav; cases hav with
     | pi hc1 h1 h2 => have := hnd _ _ hc; rw [hc1] at this; cases this; exact .pi hc (ih1 h1) (ih2 h2)
-    | bound hc1 _ | free hc1 | sort hc1 | const hc1 | nat hc1 | str hc1
+    | bound hc1 _ | free hc1 | sort hc1 | const hc1 | nat hc1 | str hc1 | bytes hc1
     | app hc1 _ _ | lam hc1 _ _ | letE hc1 _ _ _ | proj hc1 _ =>
       have := hnd _ _ hc; rw [hc1] at this; cases this
   | letE hc _ _ _ ih1 ih2 ih3 =>
     intro k hav; cases hav with
     | letE hc1 h1 h2 h3 =>
       have := hnd _ _ hc; rw [hc1] at this; cases this; exact .letE hc (ih1 h1) (ih2 h2) (ih3 h3)
-    | bound hc1 _ | free hc1 | sort hc1 | const hc1 | nat hc1 | str hc1
+    | bound hc1 _ | free hc1 | sort hc1 | const hc1 | nat hc1 | str hc1 | bytes hc1
     | app hc1 _ _ | lam hc1 _ _ | pi hc1 _ _ | proj hc1 _ =>
       have := hnd _ _ hc; rw [hc1] at this; cases this
   | proj hc _ _ _ _ _ _ _ _ ih =>
     intro k hav; cases hav with
     | proj hc1 h1 => have := hnd _ _ hc; rw [hc1] at this; cases this; exact .proj hc (ih h1)
-    | bound hc1 _ | free hc1 | sort hc1 | const hc1 | nat hc1 | str hc1
+    | bound hc1 _ | free hc1 | sort hc1 | const hc1 | nat hc1 | str hc1 | bytes hc1
     | app hc1 _ _ | lam hc1 _ _ | pi hc1 _ _ | letE hc1 _ _ _ =>
       have := hnd _ _ hc; rw [hc1] at this; cases this
 
@@ -104,7 +106,7 @@ theorem piBodyAt_back {ℓ : Nat} {e b : H} : ∀ {n k : Nat} {d : Expr ζ ℓ n
   | _, 0, _, hpt, .zero hc => by
     cases hpt with
     | pi hc0 _ hptb => have heq := hnd _ _ hc0; rw [hc] at heq; cases heq; exact ⟨.zero hc0, _, _, hptb⟩
-    | bound hc0 | free hc0 | sort hc0 | const hc0 | natLit hc0 | strLit hc0
+    | bound hc0 | free hc0 | sort hc0 | const hc0 | natLit hc0 | strLit hc0 | byteArrayLit hc0
     | app hc0 _ _ | lam hc0 _ _ | letE hc0 _ _ _ | proj hc0 _ _ _ _ _ _ _ _ =>
       have heq := hnd _ _ hc0; rw [hc] at heq; cases heq
   | _, k + 1, _, hpt, .succ hc hb => by
@@ -113,7 +115,7 @@ theorem piBodyAt_back {ℓ : Nat} {e b : H} : ∀ {n k : Nat} {d : Expr ζ ℓ n
       have heq := hnd _ _ hc0; rw [hc] at heq; cases heq
       obtain ⟨hpb0, n', b', hpt'⟩ := piBodyAt_back hptb hb
       exact ⟨.succ hc0 hpb0, n', b', hpt'⟩
-    | bound hc0 | free hc0 | sort hc0 | const hc0 | natLit hc0 | strLit hc0
+    | bound hc0 | free hc0 | sort hc0 | const hc0 | natLit hc0 | strLit hc0 | byteArrayLit hc0
     | app hc0 _ _ | lam hc0 _ _ | letE hc0 _ _ _ | proj hc0 _ _ _ _ _ _ _ _ =>
       have heq := hnd _ _ hc0; rw [hc] at heq; cases heq
 
@@ -123,7 +125,7 @@ theorem piDomainAt_back {ℓ : Nat} {e d : H} : ∀ {n k : Nat} {t : Expr ζ ℓ
   | _, 0, _, hpt, .zero hc => by
     cases hpt with
     | pi hc0 hptd _ => have heq := hnd _ _ hc0; rw [hc] at heq; cases heq; exact ⟨.zero hc0, _, _, hptd⟩
-    | bound hc0 | free hc0 | sort hc0 | const hc0 | natLit hc0 | strLit hc0
+    | bound hc0 | free hc0 | sort hc0 | const hc0 | natLit hc0 | strLit hc0 | byteArrayLit hc0
     | app hc0 _ _ | lam hc0 _ _ | letE hc0 _ _ _ | proj hc0 _ _ _ _ _ _ _ _ =>
       have heq := hnd _ _ hc0; rw [hc] at heq; cases heq
   | _, k + 1, _, hpt, .succ hc hb => by
@@ -132,7 +134,7 @@ theorem piDomainAt_back {ℓ : Nat} {e d : H} : ∀ {n k : Nat} {t : Expr ζ ℓ
       have heq := hnd _ _ hc0; rw [hc] at heq; cases heq
       obtain ⟨hpd0, n', d', hpt'⟩ := piDomainAt_back hptb hb
       exact ⟨.succ hc0 hpd0, n', d', hpt'⟩
-    | bound hc0 | free hc0 | sort hc0 | const hc0 | natLit hc0 | strLit hc0
+    | bound hc0 | free hc0 | sort hc0 | const hc0 | natLit hc0 | strLit hc0 | byteArrayLit hc0
     | app hc0 _ _ | lam hc0 _ _ | letE hc0 _ _ _ | proj hc0 _ _ _ _ _ _ _ _ =>
       have heq := hnd _ _ hc0; rw [hc] at heq; cases heq
 

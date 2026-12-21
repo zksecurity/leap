@@ -36,6 +36,7 @@ inductive Term where
   | proj (owner : Name) (idx : Nat) (subject : Term)
   | natLit (k : Nat)
   | strLit (s : String)
+  | byteArrayLit (bytes : List UInt8)
   deriving DecidableEq, Repr
 
 inductive Hints where

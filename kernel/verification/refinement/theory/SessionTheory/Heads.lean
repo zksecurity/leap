@@ -551,6 +551,7 @@ inductive RawExpr where
   | proj (owner : Lean.Name) (idx : Nat) (struct : RawExpr)
   | natLit (n : Nat)
   | strLit (s : String)
+  | byteArrayLit (bytes : List UInt8)
   deriving DecidableEq
 
 /-- Interpret a `RawUniv` against an ordered list of decoded level parameter names `psNames`. -/
