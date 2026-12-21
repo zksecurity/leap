@@ -4810,7 +4810,7 @@ fn drain_prior_level_compressions<C: Core>(
                             && super::handles::known_level(&mut rt.host, v_mctx.borrow().erase())? != Some(lv_nat)
                         {
                             todo_lean_levels.push(v_mctx);
-                            let name = super::handles::lmvar_name(&mut rt.host, mid);
+                            let name = super::handles::level_name(&mut rt.host, mid);
                             let lv_lean = super::handles::level(&mut rt.host, lv_nat);
                             out.push((name, lv_lean));
                         }
@@ -4908,7 +4908,7 @@ pub(super) fn collect_prior_expr_compressions<C: Core>(
     let mut todo_levels: smallvec::SmallVec<[crate::level::Level; 8]> = smallvec::SmallVec::new();
     let mut todo_lean_levels: smallvec::SmallVec<[Obj<lean::Level>; 8]> = smallvec::SmallVec::new();
 
-    let mut visit_native_mvar = |rt: &mut Rt<H<C>>,
+    let visit_native_mvar = |rt: &mut Rt<H<C>>,
                                  mid: u32,
                                  seen_mvar: &mut FxHashSet<u32>,
                                  todo_lean: &mut smallvec::SmallVec<[Obj<lean::Expr>; 16]>,

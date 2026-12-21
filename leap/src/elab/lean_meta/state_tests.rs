@@ -1955,7 +1955,7 @@ fn restored_level_inputs_are_revisited_in_cached_contexts() {
                     for warm in [false, true] {
                         let active = if warm { &base } else { &first };
                         match source {
-                            "live" => { terms::instantiate_live_mvars(rt, active.borrow(), sort.borrow()).unwrap(); }
+                            "live" => { terms::instantiate_live_mvars_compress(rt, active.borrow(), sort.borrow(), &mut terms::Compressed::default()).unwrap(); }
                             "postponed" => {
                                 let (_, entries) = postponed::read_state(rt, state.borrow()).unwrap();
                                 assert_eq!(entries[0].lhs, u);
@@ -2706,7 +2706,7 @@ fn unsynced_instantiate_mvars_avoids_sync_and_falls_back_on_undeclared() {
         let c1 = rt.elab().m.new_mvar(ty, MKind::Natural);
         let c2 = rt.elab().m.new_mvar(ty, MKind::Natural);
         let c3 = rt.elab().m.new_mvar(ty, MKind::Natural);
-        let (c1_id, c2_id, c3_id) = (id_of(rt.elab(), c1), id_of(rt.elab(), c2), id_of(rt.elab(), c3));
+        let (c1_id, c2_id, c3_id) = (id_of(c1, rt), id_of(c2, rt), id_of(c3, rt));
         rt.elab().m.assign(c1_id, c2);
         rt.elab().m.assign(c2_id, c3);
         rt.elab().m.assign(c3_id, prop);
@@ -2726,9 +2726,9 @@ fn unsynced_instantiate_mvars_avoids_sync_and_falls_back_on_undeclared() {
         rt.elab().m.lassign_set(l3_id, crate::level::Level(0));
         let c1_name = handles::mvar_name(&mut rt.host, c1_id);
         let c2_name = handles::mvar_name(&mut rt.host, c2_id);
-        let l1_name = handles::lmvar_name(&mut rt.host, l1_id);
-        let l2_name = handles::lmvar_name(&mut rt.host, l2_id);
-        let l3_name = handles::lmvar_name(&mut rt.host, l3_id);
+        let l1_name = handles::level_name(&mut rt.host, l1_id);
+        let l2_name = handles::level_name(&mut rt.host, l2_id);
+        let l3_name = handles::level_name(&mut rt.host, l3_id);
         let zero_l = handles::level(&mut rt.host, crate::level::Level(0));
         let l1_l = handles::level(&mut rt.host, l1);
         let l2_l = handles::level(&mut rt.host, l2);
