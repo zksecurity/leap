@@ -2464,8 +2464,8 @@ mod group_order_tests {
             all: vec![foo],
             is_impredicative: false,
             is_k: false,
-            has_projections: true,
-            has_eta: true,
+            has_projections: false,
+            has_eta: false,
             has_large_elim: true,
         };
         let bad_ctor = Ctor {
