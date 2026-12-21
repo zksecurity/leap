@@ -3837,6 +3837,7 @@ mod tests {
         let u_name = env.name("u");
         let u_param = t.level(Univ::Param(u_name));
         let u_max0 = t.max(0, u_param);
+        let u_succ = t.succ(u_param);
         let one = t.succ(0);
         let type0 = t.node(Node::Sort(one));
         let sort_u = t.node(Node::Sort(u_param));
@@ -4037,6 +4038,7 @@ mod tests {
         .unwrap();
         let cu_u = t.constant(cu_n, &[u_param]);
         let cu_max0_u = t.constant(cu_n, &[u_max0]);
+        let cu_succ_u = t.constant(cu_n, &[u_succ]);
 
         let pa_app = t.node(Node::App(p_c, a_c));
         let pb_app = t.node(Node::App(p_c, b_c));
@@ -4103,6 +4105,10 @@ mod tests {
         };
         let cu_r = {
             let e1 = t.node(Node::App(cu_max0_u, a_ty));
+            t.node(Node::App(e1, b_c))
+        };
+        let cu_bad_r = {
+            let e1 = t.node(Node::App(cu_succ_u, a_ty));
             t.node(Node::App(e1, b_c))
         };
         let dep_l = {
@@ -4237,10 +4243,14 @@ mod tests {
         // Positive 3 + Negatives 1, 2, 4, 5, 6, 7.
         {
             let mut en = make_engine(t);
-            // Positive 3: universe-polymorphic `absent_pair` with equivalent levels `u` vs `max 0 u`.
+            // Positive 3: universe-polymorphic `absent_pair` with equivalent levels `u` vs `max 0 u`,
+            // paired with distinct-level negative `u` vs `succ u`.
             let v_cu_l = en.eval(ROOT, cu_l).ok().unwrap();
             let v_cu_r = en.eval(ROOT, cu_r).ok().unwrap();
+            let v_cu_bad_r = en.eval(ROOT, cu_bad_r).ok().unwrap();
             assert!(en.absent_pair(v_cu_l, v_cu_r));
+            assert!(!en.absent_pair(v_cu_l, v_cu_bad_r), "absent_pair must reject distinct universe levels");
+            assert!(!en.congruent_chain(v_cu_l, v_cu_bad_r), "congruent_chain must reject distinct universe levels");
 
             // Negative 1: used argument in `c_used` rejected by `absent_pair` and `congruent_chain`.
             let v_cu_da = en.eval(ROOT, c_used_da).ok().unwrap();
