@@ -11,7 +11,7 @@
 # workspace's manifest), whose archives release/cache-dependency.sh makes, each from a build of its own: this build runs
 # NAME's code, which is trusted for NAME's archive alone. When the server has NAME's archive already, nothing is built
 # and OUT gets the log and dependencies.tsv. A workspace that does not build or pack, whose archive lacks the set's
-# snapshot and kernel image, or whose pack leaves out more than ten path-dependent modules fails with exit status 4, the
+# kernel image and snapshot caches, or whose pack leaves out more than ten path-dependent modules fails with exit status 4, the
 # package's failure; any other failure (the release's install, the package's resolution) exits 1.
 # release/cache-publish.sh puts OUT on the server. Needs network and, for Mathlib, the room and cores of a large
 # machine.
@@ -88,8 +88,8 @@ for _ in 1 2; do
 done
 mkdir -p "$out/$lean"
 (cd "$dir" && "$leap" cache pack "$out/$lean" "$name") >> "$log" 2>&1 || { echo "release/cache-package.sh: packing $name failed ($log)" >&2; exit 4; }
-grep -q "with the set's snapshot and kernel image" "$log" ||
-  { echo "release/cache-package.sh: $name's archive lacks the set's snapshot and kernel image ($log)" >&2; exit 4; }
+grep -q "with the set's kernel image and snapshot caches" "$log" ||
+  { echo "release/cache-package.sh: $name's archive lacks the set's kernel image and snapshot caches ($log)" >&2; exit 4; }
 # A module the pack leaves out as path-dependent builds from source on every user's first build: more than a few of them
 # is a fault of the release, not a smaller cache.
 omitted=$(sed -n 's/.*, \([0-9][0-9]*\) path-dependent omitted.*/\1/p' "$log" | tail -1)
