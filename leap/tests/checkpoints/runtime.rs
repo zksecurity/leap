@@ -693,10 +693,10 @@ fn dynamic_extern_links_imported_export_symbol() {
 fn has_any_var_dag_matches_stock_for_interpreted_and_precompiled_predicates() {
     use std::fs;
 
-    let interp = fixture(&[("CompPoly", include_str!("../fixtures/has_any_var_dag.lean"))]);
+    let interp = fixture(&[("AeneasMeta", include_str!("../fixtures/has_any_var_dag.lean"))]);
     let interp_out = interp.0.join("out");
-    let interp_stderr = run_build(&interp, &interp_out, "CompPoly", &[]);
-    assert_eq!(statuses(&interp_out, &interp_stderr), vec!["CompPoly"], "{interp_stderr}");
+    let interp_stderr = run_build(&interp, &interp_out, "AeneasMeta", &[]);
+    assert_eq!(statuses(&interp_out, &interp_stderr), vec!["AeneasMeta"], "{interp_stderr}");
     for (tag, expected) in [
         ("fvar shared", 2),
         ("mvar shared", 2),
