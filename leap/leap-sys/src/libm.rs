@@ -17,6 +17,7 @@ unsafe extern "C" {
     pub safe fn acosh(x: f64) -> f64;
     pub safe fn atanh(x: f64) -> f64;
     pub safe fn exp2(x: f64) -> f64;
+    pub safe fn log1p(x: f64) -> f64;
     pub safe fn cbrt(x: f64) -> f64;
     pub safe fn fma(x: f64, y: f64, z: f64) -> f64;
     pub safe fn frexp(x: f64, e: &mut i32) -> f64;
@@ -37,6 +38,7 @@ unsafe extern "C" {
     pub safe fn expf(x: f32) -> f32;
     pub safe fn exp2f(x: f32) -> f32;
     pub safe fn logf(x: f32) -> f32;
+    pub safe fn log1pf(x: f32) -> f32;
     pub safe fn log2f(x: f32) -> f32;
     pub safe fn log10f(x: f32) -> f32;
     pub safe fn powf(x: f32, y: f32) -> f32;

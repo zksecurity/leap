@@ -440,6 +440,13 @@ crate::prim! {
     }
 }
 crate::prim! {
+    /// `Runtime.releaseFreeMemory : BaseIO Unit`.
+    pub(crate) fn runtime_release_free_memory(rt, _w: Erased) -> Obj {
+        leap_sys::allocator::collect(true);
+        Ok(Obj::scalar(0))
+    }
+}
+crate::prim! {
     /// `Runtime.hold (a : @&)`: keeps `a` alive until here.
     pub(crate) fn hold(rt, _t: Erased, _a: Ref, _w: Erased) -> Obj {
         Ok(Obj::scalar(0))

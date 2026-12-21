@@ -2,7 +2,7 @@
 //! gives the promise its next firing resolves.
 #![forbid(unsafe_code)]
 use leap_sys::uv::uv_handle_t;
-use super::{Handle, UvHandle, UvState, handle_ref, in_callback, new_handle, ok_value, uv_fail};
+use super::{Handle, UvHandle, UvState, except_ok, handle_ref, in_callback, new_handle, ok_value, uv_fail};
 use crate::interp::{Host, R, Rt};
 use crate::obj::*;
 use crate::prims::io::unit;
@@ -57,7 +57,7 @@ extern "C" fn on_timer<H: Host>(h: *mut uv_handle_t) {
             if let Some(p) = t.promise.take() {
                 let _running = t.running.take();
                 if !p.borrow().is_resolved() {
-                    resolve(rt, p.borrow(), Obj::scalar(0))?;
+                    resolve(rt, p.borrow(), except_ok(Obj::scalar(0)))?;
                 }
             }
         } else {
@@ -67,7 +67,7 @@ extern "C" fn on_timer<H: Host>(h: *mut uv_handle_t) {
             // The loop no longer keeps the timer alive.
             let _running = t.running.take();
             if let Some(p) = &promise && !p.borrow().is_resolved() {
-                resolve(rt, p.borrow(), Obj::scalar(0))?;
+                resolve(rt, p.borrow(), except_ok(Obj::scalar(0)))?;
             }
         }
         Ok(())

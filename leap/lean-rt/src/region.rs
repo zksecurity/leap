@@ -629,12 +629,6 @@ fn relocate_to<const REJECT_MUTABLE: bool, const SELF_ONLY: bool>(
                     }
                     SCALAR_ARRAY => sz = 24 + (((*o).other & !LINEAR_MARK) as usize) * r_o.array_cap(),
                     STRING => sz = 32 + r_o.str_capacity(),
-                    MPZ => {
-                        let p = o as *mut u8;
-                        let n = (*(p.add(12) as *const i32)).unsigned_abs() as usize;
-                        *(p.add(16) as *mut usize) = target_base + (p as usize - r.begin) + 24;
-                        sz = 24 + 8 * n;
-                    }
                     THUNK | REF | TASK => {
                         if REJECT_MUTABLE {
                             return Ok(None);
@@ -679,7 +673,6 @@ fn for_each_object(r: &Region, mut f: impl FnMut(O, u8) -> bool) {
                     ARRAY => 24 + 8 * r_o.array_cap(),
                     SCALAR_ARRAY => 24 + (((*o).other & !LINEAR_MARK) as usize) * r_o.array_cap(),
                     STRING => 32 + r_o.str_capacity(),
-                    MPZ => 24 + 8 * (*((o as *const u8).add(12) as *const i32)).unsigned_abs() as usize,
                     REF => 16,
                     THUNK | TASK => 24,
                     CLOSURE => 24 + 8 * closure_fixed(o),
@@ -1159,28 +1152,6 @@ impl Compactor {
                             resolved_opt = Some(addr as u64);
                             break 'step_a;
                         }
-                        MPZ => {
-                            let v = Ref::from_word(o as u64).big_number().expect("a big number");
-                            let limbs = mpz_limbs(&v);
-                            let size = 24 + 8 * limbs.len();
-                            let padded = (size + 7) & !7;
-                            let off = out.len();
-                            out.resize(off + padded, 0);
-                            let b = &mut out[off..off + padded];
-                            b[7] = MPZ;
-                            let n = limbs.len() as i32;
-                            b[8..12].copy_from_slice(&n.to_le_bytes());
-                            let signed = if v.sign() == num_bigint::Sign::Minus { -n } else { n };
-                            b[12..16].copy_from_slice(&signed.to_le_bytes());
-                            b[16..24].copy_from_slice(&((part_base + off + 24) as u64).to_le_bytes());
-                            for (i, l) in limbs.iter().enumerate() {
-                                b[24 + 8 * i..32 + 8 * i].copy_from_slice(&l.to_le_bytes());
-                            }
-                            let addr = part_base + off;
-                            self.at.update_slot(at_slot, at_cap, a, addr);
-                            resolved_opt = Some(addr as u64);
-                            break 'step_a;
-                        }
                         THUNK | TASK | REF => {
                             has_mutable_cells = true;
                             let r_o = Ref::from_word(o as u64);
@@ -1437,11 +1408,6 @@ impl Compactor {
         self.size = start + end;
         Ok(Compacted { bytes: out, has_mutable_cells })
     }
-}
-
-/// The 64-bit limbs of `v`'s magnitude, least significant first.
-fn mpz_limbs(v: &num_bigint::BigInt) -> Vec<u64> {
-    v.magnitude().to_u64_digits()
 }
 
 /// `ModuleData`'s fields:`imports`, `constNames`, `constants`, `extraConstNames`, `entries`, `constTrie?`,

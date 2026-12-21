@@ -187,40 +187,6 @@ crate::prim! {
         Ok(Obj::<Nat>::of_u64(x.big().trailing_zeros().unwrap_or(0)))
     }
 }
-crate::prim! {
-    /// `Nat.extendedGcd (a b : @& Nat) : Nat.ExtendedGcdResult`.
-    pub(crate) fn nat_extended_gcd(rt, a: Ref<Nat>, b: Ref<Nat>) -> Obj {
-        if let (Some(a), Some(b)) = (a.small(), b.small()) {
-            let (mut r, mut s, mut t) = (a as u128, 1i128, 0i128);
-            let (mut r2, mut s2, mut t2) = (b as u128, 0i128, 1i128);
-            while r != 0 {
-                let q = (r2 / r) as i128;
-                let rem = r2 % r;
-                let ns = s2 - q * s;
-                let nt = t2 - q * t;
-                r2 = r; s2 = s; t2 = t;
-                r = rem; s = ns; t = nt;
-            }
-            let g = Obj::<Nat>::of_u64(r2 as u64).erase();
-            let ca = Obj::<Int>::of_int(BigInt::from(s2)).erase();
-            let cb = Obj::<Int>::of_int(BigInt::from(t2)).erase();
-            return Ok(Obj::ctor(0, [g, ca, cb], 0));
-        }
-        let (mut r, mut s, mut t) = (a.big(), BigInt::from(1), BigInt::zero());
-        let (mut r2, mut s2, mut t2) = (b.big(), BigInt::zero(), BigInt::from(1));
-        while !r.is_zero() {
-            let (q, rem) = r2.div_rem(&r);
-            let ns = s2 - &q * &s;
-            let nt = t2 - &q * &t;
-            r2 = r; s2 = s; t2 = t;
-            r = rem; s = ns; t = nt;
-        }
-        let g = Obj::<Nat>::of_big(r2).erase();
-        let ca = Obj::<Int>::of_int(s2).erase();
-        let cb = Obj::<Int>::of_int(t2).erase();
-        Ok(Obj::ctor(0, [g, ca, cb], 0))
-    }
-}
 
 /// A binary `Int` operation: `fast` on two small values when it does not overflow, else `slow` on big ones.
 #[inline(always)]
@@ -585,6 +551,112 @@ crate::prim! {
         })
     }
 }
+crate::prim! {
+    /// `UInt64.mulHi (a b : UInt64) : UInt64`.
+    pub(crate) fn u64_mul_hi(rt, a: u64, b: u64) -> u64 {
+        Ok((((a as u128) * (b as u128)) >> 64) as u64)
+    }
+}
+crate::prim! {
+    /// `UInt64.divWide (hi lo d : UInt64) : UInt64`.
+    pub(crate) fn u64_div_wide(rt, hi: u64, lo: u64, d: u64) -> u64 {
+        Ok(if d == 0 { 0 } else { ((((hi as u128) << 64) | (lo as u128)) / (d as u128)) as u64 })
+    }
+}
+/// Scan decimal digits in `bytes`, matching `Init.Data.Nat.BigRuntime.digitsToNat`.
+fn parse_decimal_digits(bytes: &[u8], strict: bool) -> Option<Obj<Nat>> {
+    let mut prev = false;
+    let mut cnt = 0usize;
+    let mut v = 0u64;
+    for &c in bytes {
+        if c.is_ascii_digit() {
+            prev = true;
+            cnt += 1;
+            v = v.wrapping_mul(10).wrapping_add((c - b'0') as u64);
+        } else if c == b'_' && (prev || !strict) {
+            prev = false;
+        } else {
+            return None;
+        }
+    }
+    if !prev && strict {
+        return None;
+    }
+    if cnt <= 19 {
+        return Some(Obj::<Nat>::of_u64(v));
+    }
+    let digits: Vec<u8> = bytes.iter().copied().filter(|&c| c != b'_').collect();
+    let n = BigInt::parse_bytes(&digits, 10)?;
+    Some(Obj::<Nat>::of_big(n))
+}
+crate::prim! {
+    /// `_private.Init.Meta.Defs.0.Lean.Syntax.decodeDecimalLit (s : String) : Option Nat`.
+    pub(crate) fn decode_decimal_lit(rt, s: Obj<Str>) -> Obj<crate::view::Opt<Nat>> {
+        rt.observe_str(s.borrow().addr());
+        Ok(match parse_decimal_digits(s.borrow().bytes(), false) {
+            Some(n) => Obj::some(n),
+            None => Obj::none(),
+        })
+    }
+}
+crate::prim! {
+    /// `String.Slice.toNat? (s : String.Slice) : Option Nat`.
+    pub(crate) fn string_slice_to_nat(rt, slice: Obj) -> Obj<crate::view::Opt<Nat>> {
+        let s = slice.borrow().field(0);
+        rt.observe_str(s.addr());
+        let start = slice.borrow().field(1).index();
+        let stop = slice.borrow().field(2).index();
+        let bytes = s.str_bytes();
+        let slice_bytes = bytes.get(start..stop.min(bytes.len())).unwrap_or(&[]);
+        Ok(match parse_decimal_digits(slice_bytes, true) {
+            Some(n) => Obj::some(n),
+            None => Obj::none(),
+        })
+    }
+}
+crate::prim! {
+    /// `_private.Init.Data.Repr.0.Nat.bigToDecimal (n : @& Nat) : String`.
+    pub(crate) fn nat_big_to_decimal(rt, n: Ref<Nat>) -> Obj<Str> {
+        Ok(Obj::string(&n.big().to_string()))
+    }
+}
+crate::prim! {
+    /// `Lean.Runtime.isScalar` / `Lean.Runtime.isScalarInt` (`(n : @& Nat/Int) -> Bool`).
+    pub(crate) fn rt_is_scalar(rt, n: Ref) -> bool {
+        Ok(n.is_scalar())
+    }
+}
+crate::prim! {
+    /// `Lean.Runtime.unbox` / `Lean.Runtime.unboxInt` (`(n : @& Nat/Int) -> USize`).
+    pub(crate) fn rt_unbox(rt, n: Ref) -> usize {
+        Ok(n.unbox())
+    }
+}
+crate::prim! {
+    /// `Lean.Runtime.box (n : USize) : Nat`.
+    pub(crate) fn rt_box(rt, n: usize) -> Obj<Nat> {
+        Ok(Obj::small(n))
+    }
+}
+crate::prim! {
+    /// `Lean.Runtime.Big.BigNat.outOfMemory (_ : Unit) : BigNat`.
+    pub(crate) fn bignum_panic_oom(rt, _u: Obj) -> Obj {
+        crate::interp::trap("out of memory")
+    }
+}
+crate::prim! {
+    /// `Lean.Runtime.exponentTooBig (op : UInt8) : Nat`.
+    pub(crate) fn bignum_panic_exponent(rt, op: u8) -> Obj<Nat> {
+        let msg = if op == 0 { "Nat.shiftLeft exponent is too big" } else { "Nat.pow exponent is too big" };
+        crate::interp::trap(msg)
+    }
+}
+crate::prim! {
+    /// `Lean.Runtime.invalidNumeral (_ : Unit) : Nat`.
+    pub(crate) fn bignum_panic_invalid_numeral(rt, _u: Obj) -> Obj<Nat> {
+        crate::interp::trap("invalid decimal numeral")
+    }
+}
 
 
 // Floating point as Lean's runtime computes it (`lean.h`, the C library's functions the `@[extern]`s name).
@@ -633,6 +705,7 @@ libm1!(fasinh, asinh);
 libm1!(facosh, acosh);
 libm1!(fatanh, atanh);
 libm1!(fexp2, exp2);
+libm1!(flog1p, log1p);
 libm1!(fcbrt, cbrt);
 crate::prim! {
     pub(crate) fn fatan2(rt, y: f64, x: f64) -> f64 {
@@ -815,6 +888,7 @@ libm1f!(f32_atanh, atanhf);
 libm1f!(f32_exp, expf);
 libm1f!(f32_exp2, exp2f);
 libm1f!(f32_log, logf);
+libm1f!(f32_log1p, log1pf);
 libm1f!(f32_log2, log2f);
 libm1f!(f32_log10, log10f);
 libm1f!(f32_sqrt, sqrtf);

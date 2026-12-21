@@ -401,20 +401,35 @@ crate::prim! {
         Ok(b.len())
     }
 }
-/// Byte `i` of `b`, or `0` out of bounds.
-fn get_byte(b: Ref<ByteArray>, i: Ref) -> R<u8> {
-    Ok(b.as_slice().get(i.index()).copied().unwrap_or(0))
+const BA_OUT_OF_BOUNDS: &str = "Error: index out of bounds";
+
+/// Byte `i` of `b`, or `0` out of bounds (printing stock's OOB message when `report`).
+fn get_byte<H: Host>(rt: &mut Rt<H>, b: Ref<ByteArray>, i: Ref, report: bool) -> R<u8> {
+    if let Some(&v) = b.as_slice().get(i.index()) {
+        Ok(v)
+    } else {
+        if report {
+            super::io::eprintln(rt, BA_OUT_OF_BOUNDS)?;
+        }
+        Ok(0)
+    }
 }
 crate::prim! {
     /// `ByteArray.get! (a : @& ByteArray) (i : @& Nat)`.
     pub(crate) fn ba_get(rt, b: Ref<ByteArray>, i: Ref) -> u8 {
-        get_byte(b, i)
+        get_byte(rt, b, i, true)
+    }
+}
+crate::prim! {
+    /// `ByteArray.getAsNat! (a : @& ByteArray) (i : @& Nat) : Nat`.
+    pub(crate) fn ba_get_as_nat(rt, b: Ref<ByteArray>, i: Ref) -> Obj<Nat> {
+        Ok(Obj::small(get_byte(rt, b, i, true)? as usize))
     }
 }
 crate::prim! {
     /// `ByteArray.get (a : @& ByteArray) (i : @& Nat) (h)`.
     pub(crate) fn ba_fget(rt, b: Ref<ByteArray>, i: Ref, _h: Erased) -> u8 {
-        get_byte(b, i)
+        get_byte(rt, b, i, false)
     }
 }
 crate::prim! {
@@ -423,8 +438,45 @@ crate::prim! {
     }
 }
 crate::prim! {
+    /// `ByteArray.ugetUInt16LE (a : @& ByteArray) (i : USize) (h)`.
+    pub(crate) fn ba_uget_u16_le(rt, b: Ref<ByteArray>, i: usize, _h: Erased) -> u16 {
+        let s = b.as_slice();
+        Ok(u16::from_le_bytes([s[i], s[i + 1]]))
+    }
+}
+crate::prim! {
+    /// `ByteArray.ugetUInt32LE (a : @& ByteArray) (i : USize) (h)`.
+    pub(crate) fn ba_uget_u32_le(rt, b: Ref<ByteArray>, i: usize, _h: Erased) -> u32 {
+        let s = b.as_slice();
+        Ok(u32::from_le_bytes([s[i], s[i + 1], s[i + 2], s[i + 3]]))
+    }
+}
+crate::prim! {
+    /// `ByteArray.ugetUInt64LE (a : @& ByteArray) (i : USize) (h)`.
+    pub(crate) fn ba_uget_u64_le(rt, b: Ref<ByteArray>, i: usize, _h: Erased) -> u64 {
+        let s = b.as_slice();
+        Ok(u64::from_le_bytes([s[i], s[i + 1], s[i + 2], s[i + 3], s[i + 4], s[i + 5], s[i + 6], s[i + 7]]))
+    }
+}
+crate::prim! {
     pub(crate) fn ba_empty(rt, c: Ref) -> Obj<ByteArray> {
         Ok(Obj::<ByteArray>::empty_with_capacity(c.index().min(1 << 30)))
+    }
+}
+crate::prim! {
+    /// `ByteArray.replicate (n : @& Nat) (v : UInt8) : ByteArray`.
+    pub(crate) fn ba_replicate(rt, n: Ref, v: u8) -> Obj<ByteArray> {
+        let len = n.index();
+        Ok(Obj::<ByteArray>::of_slice(&vec![v; len]))
+    }
+}
+crate::prim! {
+    /// `ByteArray.shrink (a : ByteArray) (n : @& Nat) : ByteArray`.
+    pub(crate) fn ba_shrink(rt, b: Obj<ByteArray>, n: Ref) -> Obj<ByteArray> {
+        if !n.is_scalar() {
+            return Ok(b);
+        }
+        Ok(b.shrink(n.unbox()))
     }
 }
 crate::prim! {
@@ -433,25 +485,50 @@ crate::prim! {
     }
 }
 /// `b` with byte `i` replaced by `v` (`b` consumed), or as it is out of bounds.
-fn set_byte(b: Obj<ByteArray>, i: Ref, v: u8) -> R<Obj<ByteArray>> {
-    Ok(b.set(i.index(), v))
+fn set_byte<H: Host>(rt: &mut Rt<H>, b: Obj<ByteArray>, i: Ref, v: u8, report: bool) -> R<Obj<ByteArray>> {
+    let idx = i.index();
+    if report && idx >= b.borrow().len() {
+        super::io::eprintln(rt, BA_OUT_OF_BOUNDS)?;
+    }
+    Ok(b.set(idx, v))
 }
 crate::prim! {
     /// `ByteArray.set! (a) (i : @& Nat) (v)`.
     pub(crate) fn ba_set(rt, b: Obj<ByteArray>, i: Ref, v: u8) -> Obj<ByteArray> {
-        set_byte(b, i, v)
+        set_byte(rt, b, i, v, true)
     }
 }
 crate::prim! {
     /// `ByteArray.set (a) (i : @& Nat) (v) (h)`.
     pub(crate) fn ba_fset(rt, b: Obj<ByteArray>, i: Ref, v: u8, _h: Erased) -> Obj<ByteArray> {
-        set_byte(b, i, v)
+        set_byte(rt, b, i, v, false)
     }
 }
 crate::prim! {
     pub(crate) fn ba_uset(rt, b: Obj<ByteArray>, i: usize, v: u8, _h: Erased) -> Obj<ByteArray> {
         let mut b = b;
         b.make_mut()[i] = v;
+        Ok(b)
+    }
+}
+crate::prim! {
+    /// `ByteArray.usetUInt16LE (a : ByteArray) (i : USize) (v : UInt16) (h)`.
+    pub(crate) fn ba_uset_u16_le(rt, mut b: Obj<ByteArray>, i: usize, v: u16, _h: Erased) -> Obj<ByteArray> {
+        b.make_mut()[i..i + 2].copy_from_slice(&v.to_le_bytes());
+        Ok(b)
+    }
+}
+crate::prim! {
+    /// `ByteArray.usetUInt32LE (a : ByteArray) (i : USize) (v : UInt32) (h)`.
+    pub(crate) fn ba_uset_u32_le(rt, mut b: Obj<ByteArray>, i: usize, v: u32, _h: Erased) -> Obj<ByteArray> {
+        b.make_mut()[i..i + 4].copy_from_slice(&v.to_le_bytes());
+        Ok(b)
+    }
+}
+crate::prim! {
+    /// `ByteArray.usetUInt64LE (a : ByteArray) (i : USize) (v : UInt64) (h)`.
+    pub(crate) fn ba_uset_u64_le(rt, mut b: Obj<ByteArray>, i: usize, v: u64, _h: Erased) -> Obj<ByteArray> {
+        b.make_mut()[i..i + 8].copy_from_slice(&v.to_le_bytes());
         Ok(b)
     }
 }

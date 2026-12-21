@@ -1220,8 +1220,8 @@ pub(super) fn eq_budgeted<'a, 'b, C: Core>(
                         return false;
                     }
                 }
-                lean_rt::obj::MPZ => {
-                    let bytes = o.big_number().map_or(1, |n| (n.bits() as usize).div_ceil(8).max(1));
+                lean_rt::obj::SCALAR_ARRAY => {
+                    let bytes = o.sarray_bytes().len().max(1);
                     if !consume_n(rem, bytes) {
                         return false;
                     }

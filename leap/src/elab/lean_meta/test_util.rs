@@ -50,7 +50,7 @@ pub(super) fn same_obj(a: Ref<'_>, b: Ref<'_>) -> bool {
                 && (0..a.array_size()).all(|i| same_obj(a.array_get(i), b.array_get(i)))
         }
         (ObjKind::String, ObjKind::String) => a.bytes() == b.bytes(),
-        (ObjKind::BigNum, ObjKind::BigNum) => a.big_number() == b.big_number(),
+        (ObjKind::ScalarArray, ObjKind::ScalarArray) => a.scalar_array() == b.scalar_array(),
         (ObjKind::Closure, ObjKind::Closure) => {
             let (Some(ca), Some(cb)) = (a.closure(), b.closure()) else { return false };
             ca.fun_id() == cb.fun_id()

@@ -1822,7 +1822,6 @@ fn deep_copy_rec<H: Host>(rt: &Rt<H>, src: Ref<'_>, copies: &mut rustc_hash::FxH
             }
         }
         ObjKind::String => crate::prims::string::string_from_bytes(src.bytes()).erase(),
-        ObjKind::BigNum => Obj::big_int(src.big_number().expect("mpz big number")),
         ObjKind::Closure => {
             let c = src.closure().expect("closure view");
             let (fun, arity, fixed) = (c.fun_id(), c.arity(), c.fixed());

@@ -16665,10 +16665,7 @@ mod import_tests {
                     todo.extend(a.children().zip(b.children()));
                 }
                 (ObjKind::String, ObjKind::String) => if a.str() != b.str() { return false },
-                (ObjKind::BigNum, ObjKind::BigNum) => {
-                    let big = |n: Ref<'_>| n.downcast::<lean_rt::view::Nat>().expect("a number").big();
-                    if big(a) != big(b) { return false; }
-                }
+                (ObjKind::ScalarArray, ObjKind::ScalarArray) => if a.scalar_array() != b.scalar_array() { return false },
                 (t, u) if t != u => return false,
                 _ => panic!("unexpected extension data"),
             }

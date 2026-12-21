@@ -938,6 +938,7 @@ impl Fl<'_> {
             Expr::Box(sty, y) => Op::Box { x, y: *y, sc: sc(sty) },
             Expr::Unbox(y) => Op::Unbox { x, y: *y, sc: sc(ty) },
             Expr::Lit(Lit::Str(s)) => Op::Val { x, v: s.addr() as u64 },
+            Expr::Lit(Lit::ByteArray(b)) => Op::Val { x, v: b.addr() as u64 },
             Expr::Lit(Lit::Num(n)) => Op::Val { x, v: if ty.is_obj() { n.addr() as u64 } else { n.to_u64_wrapping() } },
             Expr::IsShared(y) => Op::IsShared { x, y: *y },
         };

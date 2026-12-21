@@ -350,6 +350,18 @@ fn cached_static_string(s: &'static str) -> u64 {
     *guard.entry(s).or_insert(raw)
 }
 
+fn cached_static_byte_array(bytes: &'static [u8]) -> u64 {
+    static BYTES: std::sync::OnceLock<std::sync::Mutex<rustc_hash::FxHashMap<&'static [u8], u64>>> =
+        std::sync::OnceLock::new();
+    let cache = BYTES.get_or_init(Default::default);
+    if let Some(&raw) = cache.lock().unwrap().get(bytes) {
+        return raw;
+    }
+    let raw = crate::obj::cached_byte_array(bytes).addr() as u64;
+    let mut guard = cache.lock().unwrap();
+    *guard.entry(bytes).or_insert(raw)
+}
+
 /// Pre-computed words for a resolved native call/literal slot: pre-fills arity, non-extern primitive
 /// dispatch, already-computed persistent constant values, and non-prim stub flags so forked lanes avoid
 /// CoW-dirtying shared zygote table pages on first use.
@@ -422,14 +434,16 @@ fn make_table<H: Host>(
         }
     }
     for (j, l) in lits.iter().enumerate() {
-        table[SLOT_WORDS * ns + j] = if l.kind == 2 {
-            (begin + l.len as usize) as u64
-        } else {
-            let s = std::str::from_utf8(l.bytes()).expect("UTF-8 literal");
-            if l.kind == 0 {
-                cached_static_string(s)
-            } else {
-                cached_big_int_lit(s)
+        table[SLOT_WORDS * ns + j] = match l.kind {
+            2 => (begin + l.len as usize) as u64,
+            3 => cached_static_byte_array(l.bytes()),
+            kind => {
+                let s = std::str::from_utf8(l.bytes()).expect("UTF-8 literal");
+                if kind == 0 {
+                    cached_static_string(s)
+                } else {
+                    cached_big_int_lit(s)
+                }
             }
         };
     }
