@@ -2484,8 +2484,10 @@ fn build_standalone_file(
         .arg(&plan_path)
         .arg(base)
         .arg(&out)
-        .arg(&module_name)
-        .env("LEAP_BUILD_LANES", cfg.jobs.unwrap_or(1).to_string());
+        .arg(&module_name);
+    if let Some(jobs) = cfg.jobs {
+        build.env("LEAP_BUILD_LANES", jobs.to_string());
+    }
     let requested = std::slice::from_ref(&module_name);
     let scope = ReportScope::new(&plan, requested, raw_target_file);
     let files = plan.modules.iter().map(|m| (m.name.as_str(), m.file.as_path())).collect();

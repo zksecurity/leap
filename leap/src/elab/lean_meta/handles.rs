@@ -2859,14 +2859,17 @@ pub fn to_level<C: Core>(h: &mut MetaHost<C>, o: Ref) -> R<Level> {
     })
 }
 
-fn lmvar_run_of(names: &crate::name::Names, lean_name: crate::name::Name) -> Option<usize> {
+fn lmvar_run_of(names: &crate::name::Names, lean_name: crate::name::Name, branch: Option<u64>) -> Option<usize> {
+    use crate::name::Part;
     let parts = names.parts(lean_name);
-    match parts.as_slice() {
-        [crate::name::Part::Str(root), crate::name::Part::Num(n), ..] if names.sym_str(*root) == "_uniq" => {
-            Some(*n as usize / super::frame::RUN_NAMES)
-        }
-        _ => None,
-    }
+    let [Part::Str(root), rest @ ..] = parts.as_slice() else { return None };
+    if names.sym_str(*root) != "_uniq" { return None; }
+    let n = match (branch, rest) {
+        (None, [Part::Num(n), ..]) => *n,
+        (Some(branch), [Part::Num(prefix), Part::Num(n), ..]) if *prefix == branch => *n,
+        _ => return None,
+    };
+    Some(n as usize / super::frame::RUN_NAMES)
 }
 
 fn lmvar_created_after(
@@ -2891,11 +2894,12 @@ fn lmvar_created_after(
 /// its range of indices (`frame::RUN_NAMES`), comes after the engine's metavariables made before the run started;
 /// another one after all of them.
 pub(super) fn lmvar_order<C: Core>(h: &mut MetaHost<C>, lean_name: crate::name::Name) -> crate::meta::LMVarOrder {
+    let branch = h.runs.branch;
     let (run, fallback) = {
         let elab = h.elab_held();
-        (lmvar_run_of(&elab.m.st_ref().names, lean_name), elab.m.num_lmvars() as u32)
+        (lmvar_run_of(&elab.m.st_ref().names, lean_name, branch), elab.m.num_lmvars() as u32)
     };
-    let created_after = lmvar_created_after(run, &h.run_lmvar_counts, &h.diagnostic_run_lmvar_counts, fallback);
+    let created_after = lmvar_created_after(run, &h.runs.elaboration, &h.runs.diagnostics, fallback);
     crate::meta::LMVarOrder { created_after, lean_name }
 }
 
@@ -2918,15 +2922,21 @@ mod tests {
         let diag1_b = names.num(uniq, ((super::super::frame::DIAGNOSTIC_RUN_BASE + 1) * super::super::frame::RUN_NAMES + 9) as u64);
         let diag2 = names.num(uniq, ((super::super::frame::DIAGNOSTIC_RUN_BASE + 2) * super::super::frame::RUN_NAMES + 1) as u64);
         let info_name = names.num(uniq, (1u64 << 62) + 1);
+        let branch = (1u64 << 61) + 28;
+        let prefix = names.num(uniq, branch);
+        let nested = names.num(prefix, (super::super::frame::RUN_NAMES + 17) as u64);
+        assert_eq!(lmvar_run_of(&names, nested, Some(branch)), Some(1));
+        assert_eq!(lmvar_run_of(&names, nested, Some(branch + 1)), None);
+        assert_eq!(lmvar_run_of(&names, elab_name, Some(branch)), None);
 
         let run_counts = [4, 7];
         let diag_counts = [10, 12];
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, elab_name), &run_counts, &diag_counts, 99), 4);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, elab_name, None), &run_counts, &diag_counts, 99), 4);
         // Multiple universe metavariables from one diagnostic run share their run's `created_after` even as `fallback` grows.
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag1_a), &run_counts, &diag_counts, 20), 10);
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag1_b), &run_counts, &diag_counts, 21), 10);
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag2), &run_counts, &diag_counts, 22), 12);
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, info_name), &run_counts, &diag_counts, 99), 99);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag1_a, None), &run_counts, &diag_counts, 20), 10);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag1_b, None), &run_counts, &diag_counts, 21), 10);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag2, None), &run_counts, &diag_counts, 22), 12);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, info_name, None), &run_counts, &diag_counts, 99), 99);
     }
 
     #[test]

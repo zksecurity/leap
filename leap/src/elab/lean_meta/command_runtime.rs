@@ -12,7 +12,7 @@ use lean_rt::images::Images;
 use std::sync::mpsc::{Sender, Receiver, channel};
 use lean_rt::interp::Trap;
 use rustc_hash::FxHashMap;
-use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+use std::sync::Arc;
 
 pub(in crate::elab) struct CommandRuntime {
     path: String,
@@ -174,7 +174,7 @@ pub(super) struct File {
 }
 
 impl File {
-    fn capture(e: &Elab<NativeMeta>) -> Self {
+    pub(super) fn capture(e: &Elab<NativeMeta>) -> Self {
         Self {
             module: e.module, module_file: e.module_file, in_file: e.in_file,
             text: e.file_text.clone(), lines: e.file_lines.clone(),
@@ -204,19 +204,26 @@ struct Reader {
 struct Worker {
     release: Sender<SendObjs>,
     thread: CommandWorker<Reader>,
-    outstanding: Arc<AtomicUsize>,
 }
 
-struct JobCount(Arc<AtomicUsize>);
+/// A proof is handed only to a worker that has finished its last job.
+/// Even if a worker fails, unwinding the job returns its place.
+struct Place {
+    index: usize,
+    idle: Sender<usize>,
+}
 
-impl Drop for JobCount {
-    fn drop(&mut self) { self.0.fetch_sub(1, Ordering::Relaxed); }
+impl Drop for Place {
+    fn drop(&mut self) { let _ = self.idle.send(self.index); }
 }
 
 /// The owner thread alone can release its runtime's gate.
 pub(crate) struct Lane {
     pub(in crate::elab) verify: bool,
     workers: Vec<Worker>,
+    available: Receiver<usize>,
+    idle: Sender<usize>,
+    next: std::cell::Cell<Option<usize>>,
     pub(super) file: Arc<File>,
     shared_refs: Arc<lean_rt::interp::SharedRefState>,
     owner: std::marker::PhantomData<std::rc::Rc<()>>,
@@ -354,13 +361,36 @@ impl Lane {
             Ok((start, release))
         }).collect::<Result<Vec<_>, _>>().and_then(|starts| {
             starts.into_iter().map(|(start, release)| {
-                Ok(Worker { thread: start.wait()?, outstanding: Arc::default(), release })
+                Ok(Worker { thread: start.wait()?, release })
             }).collect::<Result<Vec<_>, Decline>>()
         });
         rt.tasks.set_active(active);
         let workers = started?;
         rt.set_shared_refs(Arc::clone(&shared_refs), lean_rt::interp::SharedRefRole::Owner);
-        Ok(Self { verify, workers, file, shared_refs, owner: std::marker::PhantomData })
+        let (idle, available) = channel();
+        for index in 0..workers.len() { idle.send(index).unwrap(); }
+        Ok(Self { verify, workers, available, idle, next: Default::default(), file, shared_refs,
+            owner: std::marker::PhantomData })
+    }
+
+    /// The owner checks for recall after this wait. A command that
+    /// expands to something other than a theorem leaves the place free.
+    pub(crate) fn wait_for_place(&self) {
+        if self.next.get().is_none() {
+            let index = self.available.try_recv().unwrap_or_else(|_|
+                lean_rt::interp::wait_for_command(|| self.available.recv().expect("live command reader")));
+            self.next.set(Some(index));
+        }
+    }
+
+    /// Results already in flight stay with their signature until the
+    /// ordinary publication boundary. Finish any interrupted effects
+    /// before uninstalling the initialized-reference hook.
+    pub(crate) fn retire_proofs(&self, e: &mut Elab<NativeMeta>) {
+        lean_rt::interp::wait_for_command(|| self.shared_refs.retire_and_wait());
+        let mut layer = Meta::<NativeMeta>::enter(e).expect("owner command runtime");
+        // Each proof reports its own failure at publication.
+        let _ = super::proof_worker::Owners::resume(&mut layer.rt);
     }
 
     pub(super) fn submit<T: Send + 'static>(
@@ -381,9 +411,13 @@ impl Lane {
         work: impl FnOnce(&mut Elab<NativeMeta>, Vec<Obj>) -> Result<T, Decline> + Send + 'static,
         finish: impl FnOnce(&mut Result<T, Decline>) + Send + 'static,
     ) -> Result<Reply<T>, Decline> {
-        let worker = self.workers.iter().min_by_key(|w| w.outstanding.load(Ordering::Relaxed))
-            .expect("live command reader");
-        worker.submit(input, work, finish)
+        self.wait_for_place();
+        let index = self.next.take().expect("reserved command reader");
+        let place = Place { index, idle: self.idle.clone() };
+        self.workers[index].submit(input, work, move |result| {
+            finish(result);
+            drop(place);
+        })
     }
 }
 
@@ -394,10 +428,7 @@ impl Worker {
         work: impl FnOnce(&mut Elab<NativeMeta>, Vec<Obj>) -> Result<T, Decline> + Send + 'static,
         finish: impl FnOnce(&mut Result<T, Decline>) + Send + 'static,
     ) -> Result<Reply<T>, Decline> {
-        self.outstanding.fetch_add(1, Ordering::Relaxed);
-        let count = JobCount(Arc::clone(&self.outstanding));
         self.thread.submit(move |reader| {
-            let _count = count;
             let (observed, mut result) = reader.run(input, work);
             finish(&mut result);
             (observed, result)
@@ -412,7 +443,6 @@ impl Drop for Lane {
         layer.rt.tasks.set_active(false);
         self.shared_refs.retire_and_wait();
         self.workers.clear();
-        layer.rt.host.proofs = Default::default();
         layer.rt.clear_shared_refs();
         layer.rt.tasks.set_active(active);
     }

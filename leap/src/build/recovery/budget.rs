@@ -1,40 +1,55 @@
-//! Lend unused source slots to work inside a module. A supervisor holds
-//! the machine locks for its children. A standalone file owns its slots.
-//! The frontend continues while a request is pending and returns the
-//! slots after joining its readers.
+//! Borrow spare CPUs for the current source module. A supervisor owns
+//! the slots of forked lanes. A standalone build registers directly.
 #![forbid(unsafe_code)]
 
-use super::{MachineLanePool, POOL_BUILD_POLL, PoolSlot};
-use super::super::completion::{reader_budget, READERS_PER_MODULE};
-use std::io::ErrorKind;
-use std::os::unix::net::UnixDatagram;
+use super::{AdmissionController, MachineLanePool, PoolSlot, POOL_BUILD_POLL};
+use super::super::completion::{READERS_PER_MODULE, READER_RESERVE};
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::net::UnixStream;
 use std::time::Instant;
 
-// Each direction sends at most two one-byte datagrams per fork. A lane
-// requests a pool once and acknowledges release once. The supervisor
-// grants a width and can recall it at a later command boundary.
-const RELEASE: u8 = 0;
+// Each fork gets a private stream and at most one loan. The stream
+// identifies the loan, including when a lane index or PID is reused.
+// Child -> parent: REQUEST, then RELEASE after joining all readers.
+// Parent -> child: a reader count, then RECALL. Each frame is one byte.
 const REQUEST: u8 = 1;
+const RELEASE: u8 = 0;
+const RECALL: u8 = 0;
+pub(super) const MIN_READERS: usize = 2;
 
-fn receive(socket: &UnixDatagram) -> Option<u8> {
-    let mut byte = [0];
+fn send(mut stream: &UnixStream, byte: u8) -> io::Result<bool> {
     loop {
-        match socket.recv(&mut byte) {
-            Ok(1) => return Some(byte[0]),
+        match stream.write(&[byte]) {
+            Ok(1) => return Ok(true),
+            Ok(_) => return Err(ErrorKind::WriteZero.into()),
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) if e.kind() == ErrorKind::WouldBlock => return None,
-            _ => return None,
+            Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(false),
+            Err(e) => return Err(e),
         }
     }
 }
 
-#[derive(Default, Debug, PartialEq, Eq)]
+fn receive(mut stream: &UnixStream) -> io::Result<Option<u8>> {
+    let mut byte = [0];
+    loop {
+        match stream.read(&mut byte) {
+            Ok(1) => return Ok(Some(byte[0])),
+            Ok(_) => return Err(ErrorKind::UnexpectedEof.into()),
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(None),
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
-    #[default]
     Idle,
     Waiting,
     Active(usize),
-    Released,
+    Recalling,
+    Closed,
 }
 
 static LANE: std::sync::Mutex<Option<Loan>> = std::sync::Mutex::new(None);
@@ -45,35 +60,48 @@ pub(in crate::build) struct Loan {
 }
 
 enum Source {
-    Supervisor(UnixDatagram),
-    Standalone { width: usize, holding: Option<Reservation> },
+    Supervisor(UnixStream),
+    Standalone(Standalone),
 }
 
-/// An edit with just one file to build has no supervisor. Include its
-/// source lane in the machine-wide budget when it asks for readers.
-struct Reservation {
-    slots: Vec<PoolSlot>,
+/// A standalone build has no zygote. Reserve the frontend and account
+/// for its bootstrap kernel before granting any reader slots.
+struct Standalone {
     pool: MachineLanePool,
+    width: usize,
+    kernel: usize,
+    oom: super::OomTracker,
+    frontend: Option<PoolSlot>,
+    readers: Vec<PoolSlot>,
 }
 
-impl Reservation {
-    fn acquire(mut pool: MachineLanePool, width: usize, available: u64) -> Option<Self> {
-        if pool.build_lock.is_none() || pool.active_builds(Instant::now()) > 1 { return None; }
-        let count = reader_budget(width, available).min(READERS_PER_MODULE);
-        if count < 2 { return None; }
-        let slots: Vec<_> = (0..=count).map_while(|_| pool.try_acquire_slot(width)).collect();
-        (slots.len() >= 3).then_some(Self { slots, pool })
+impl Standalone {
+    fn new(mut pool: MachineLanePool, width: usize, kernel: usize) -> Self {
+        let frontend = pool.try_acquire_slot(width);
+        Self { pool, width, kernel, oom: super::OomTracker::new(), frontend, readers: Vec::new() }
     }
 
-    fn width(&self) -> usize { self.slots.len() - 1 }
+    fn acquire(&mut self, now: Instant, available: u64) -> usize {
+        self.oom.refresh();
+        if self.oom.lending_disabled() || self.frontend.is_none() || self.pool.build_lock.is_none()
+            || self.pool.active_builds(now) != 1
+        {
+            return 0;
+        }
+        let count = self.width.saturating_sub(1 + self.kernel).min(READERS_PER_MODULE)
+            .min((available.saturating_sub(super::ADMISSION_MARGIN) / READER_RESERVE) as usize);
+        if count < MIN_READERS { return 0; }
+        self.readers = (0..count).map_while(|_| self.pool.try_acquire_slot(self.width)).collect();
+        if self.readers.len() < MIN_READERS { self.readers.clear(); }
+        self.readers.len()
+    }
 
     fn recalled(&mut self, now: Instant, available: impl FnOnce() -> u64) -> bool {
-        // Poll peer registrations and memory together, off the hot path
-        // of a command in the middle of a long series of proofs.
         if self.pool.cached_builds.is_some_and(|(at, _)| now.duration_since(at) < POOL_BUILD_POLL) {
             return false;
         }
-        self.pool.active_builds(now) > 1 || reader_budget(self.pool.cores, available()) < self.width()
+        self.oom.refresh();
+        self.oom.lending_disabled() || self.pool.active_builds(now) > 1 || available() < super::ADMISSION_MARGIN
     }
 }
 
@@ -82,32 +110,33 @@ impl Loan {
         *LANE.lock().unwrap() = Some(self);
     }
 
-    pub(in crate::build) fn take() -> Option<Self> {
+    pub(in crate::build) fn take(standalone: bool) -> Option<Self> {
         if super::in_lane() {
-            LANE.lock().unwrap().take()
-        } else {
-            let width = super::task_width(std::thread::available_parallelism().map_or(1, |n| n.get()));
-            (width >= 3).then_some(Self { source: Source::Standalone { width, holding: None }, state: State::Idle })
+            return LANE.lock().unwrap().take();
         }
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let width = super::task_width(cores);
+        // Helper builds are single-lane and must not register as peers.
+        if !standalone || width == 1 { return None; }
+        let dir = crate::elab::lean_meta::cache_dir().join("lane-slots");
+        let pool = MachineLanePool::open(dir, width, cores, super::super::checkpoint::total_memory());
+        let kernel = crate::kernel::worker::bootstrap_threads().get();
+        Some(Self { source: Source::Standalone(Standalone::new(pool, width, kernel)), state: State::Idle })
     }
 
-    /// The frontend never waits for a slot. The next command can use an
-    /// offer if there is still enough work to justify opening a pool.
+    /// The owner continues to elaborate while the supervisor decides.
     pub(in crate::build) fn request(&mut self) -> Option<usize> {
         if self.state == State::Idle {
             match &mut self.source {
-                Source::Supervisor(socket) => {
-                    self.state = if socket.send(&[REQUEST]).is_ok() { State::Waiting } else { State::Released };
-                }
-                Source::Standalone { width, holding } => {
-                    let width = *width;
-                    let dir = crate::elab::lean_meta::cache_dir().join("lane-slots");
-                    let pool = MachineLanePool::open(dir, width, width, super::super::checkpoint::total_memory());
-                    let Some(reservation) = Reservation::acquire(pool, width, super::super::checkpoint::available_memory()) else {
-                        return Some(0);
-                    };
-                    self.state = State::Active(reservation.width());
-                    *holding = Some(reservation);
+                Source::Supervisor(socket) => match send(socket, REQUEST) {
+                    Ok(true) => self.state = State::Waiting,
+                    Ok(false) => return None,
+                    Err(_) => self.state = State::Closed,
+                },
+                Source::Standalone(edit) => {
+                    let count = edit.acquire(Instant::now(), super::super::checkpoint::available_memory());
+                    if count == 0 { return Some(0); }
+                    self.state = State::Active(count);
                 }
             }
         }
@@ -119,55 +148,74 @@ impl Loan {
     }
 
     pub(in crate::build) fn recalled(&mut self, needed: bool) -> bool {
-        if self.state == State::Idle { return false; }
-        if !needed { return true; }
-        match &mut self.source {
-            Source::Supervisor(socket) => {
-                while let Some(width) = receive(socket) {
-                    if width < 2 { self.state = State::Released; break; }
-                    self.state = State::Active(width as usize);
-                }
-                self.state == State::Released
-            }
-            Source::Standalone { holding: Some(held), .. } => held.recalled(Instant::now(), super::super::checkpoint::available_memory),
-            Source::Standalone { holding: None, .. } => false,
+        match self.state {
+            State::Idle => return false,
+            State::Recalling | State::Closed => return true,
+            _ if !needed => return true,
+            _ => {}
         }
+        match &mut self.source {
+            Source::Supervisor(socket) => loop {
+                match receive(socket) {
+                    Ok(None) => return false,
+                    Ok(Some(n)) if self.state == State::Waiting && (MIN_READERS..=READERS_PER_MODULE).contains(&(n as usize)) => {
+                        self.state = State::Active(n as usize);
+                    }
+                    // A recall can already be waiting behind the grant.
+                    _ => {
+                        self.state = State::Recalling;
+                        return true;
+                    }
+                }
+            },
+            Source::Standalone(edit) => edit.recalled(Instant::now(), super::super::checkpoint::available_memory),
+        }
+    }
+
+    pub(in crate::build) fn release(&mut self) {
+        if matches!(self.state, State::Closed | State::Idle) { return; }
+        match &mut self.source {
+            // If the release cannot be sent the parent keeps the charge
+            // through reap. Never block a lane on its supervisor.
+            Source::Supervisor(socket) => { let _ = send(socket, RELEASE); }
+            Source::Standalone(edit) => edit.readers.clear(),
+        }
+        self.state = State::Closed;
     }
 }
 
 impl Drop for Loan {
-    fn drop(&mut self) {
-        if self.state != State::Idle && let Source::Supervisor(socket) = &self.source {
-            let _ = socket.send(&[RELEASE]);
-        }
-    }
+    fn drop(&mut self) { self.release(); }
 }
 
-/// A recalled loan still holds its locks until the reader threads exit
-/// and the lane acknowledges, or the lane process itself is reaped.
+/// One offer lives with its lane process. Losing contact never counts as
+/// joining its readers. Only a release frame or reaping frees the slots.
 pub(super) struct Offer {
-    socket: UnixDatagram,
+    socket: UnixStream,
     state: State,
     slots: Vec<PoolSlot>,
+    granted: Option<Instant>,
 }
 
 impl Offer {
-    pub(super) fn pair() -> (Self, Loan) {
-        let (parent, child) = UnixDatagram::pair().expect("a lane's work budget");
-        parent.set_nonblocking(true).expect("nonblocking work requests");
-        child.set_nonblocking(true).expect("nonblocking work offers");
-        let offer = Self { socket: parent, state: State::Idle, slots: Vec::new() };
-        (offer, Loan { source: Source::Supervisor(child), state: State::Idle })
+    pub(super) fn pair() -> io::Result<(Self, Loan)> {
+        let (parent, child) = UnixStream::pair()?;
+        parent.set_nonblocking(true)?;
+        child.set_nonblocking(true)?;
+        let offer = Self { socket: parent, state: State::Idle, slots: Vec::new(), granted: None };
+        Ok((offer, Loan { source: Source::Supervisor(child), state: State::Idle }))
     }
 
     pub(super) fn reserved(&self) -> usize { self.slots.len() }
+
+    pub(super) fn granted(&self) -> bool { self.granted.is_some() }
 
     pub(super) fn pending(&self) -> bool {
         matches!(self.state, State::Waiting | State::Active(_))
     }
 
-    pub(super) fn fd(&self) -> std::os::fd::RawFd {
-        std::os::fd::AsRawFd::as_raw_fd(&self.socket)
+    pub(super) fn fd(&self) -> Option<RawFd> {
+        (self.state != State::Closed).then(|| self.socket.as_raw_fd())
     }
 
     pub(super) fn disarm(&mut self) {
@@ -175,84 +223,95 @@ impl Offer {
     }
 
     pub(super) fn update(&mut self) {
-        while let Some(message) = receive(&self.socket) {
-            if message == REQUEST && self.state == State::Idle {
-                self.state = State::Waiting;
-            } else {
-                self.slots.clear();
-                self.state = State::Released;
-                break;
+        loop {
+            match receive(&self.socket) {
+                Ok(None) => break,
+                Ok(Some(REQUEST)) if self.state == State::Idle => self.state = State::Waiting,
+                Ok(Some(RELEASE)) => {
+                    self.slots.clear();
+                    self.state = State::Closed;
+                    break;
+                }
+                _ => {
+                    self.state = State::Closed;
+                    break;
+                }
             }
         }
     }
 
-    fn grant(&mut self, pool: &mut MachineLanePool, limit: usize, count: usize) {
+    fn grant(&mut self, pool: &MachineLanePool, limit: usize, count: usize, now: Instant) {
         debug_assert_eq!(self.state, State::Waiting);
-        // Source lanes may be limited to a narrower prefix by memory.
-        // Leave that prefix free while higher slots are unoccupied.
+        // Preserve the low-numbered slots used by narrow source builds.
         self.slots = (0..limit.min(pool.max_slots)).rev()
             .filter_map(|idx| PoolSlot::try_at(&pool.dir, idx))
             .take(count.min(READERS_PER_MODULE)).collect();
         let n = self.slots.len();
-        if n < 2 || self.socket.send(&[n as u8]).is_err() {
-            self.slots.clear();
-            return;
+        if n >= MIN_READERS {
+            match send(&self.socket, n as u8) {
+                Ok(true) => {
+                    self.granted = Some(now);
+                    self.state = State::Active(n);
+                    return;
+                }
+                Ok(false) => {}
+                Err(_) => self.state = State::Closed,
+            }
         }
-        self.state = State::Active(n);
+        self.slots.clear();
     }
 
-    fn recall(&mut self) {
-        if self.socket.send(&[RELEASE]).is_ok() {
-            self.state = State::Released;
+    pub(super) fn recall(&mut self) {
+        if !matches!(self.state, State::Active(_)) { return; }
+        self.state = match send(&self.socket, RECALL) {
+            Ok(true) => State::Recalling,
+            Ok(false) => self.state,
+            Err(_) => State::Closed,
         }
+    }
+
+    pub(super) fn reserve(&self, now: Instant, admission: &AdmissionController) -> u64 {
+        self.granted.map_or(0, |at| admission.ramp(now, at, self.reserved() as u64 * READER_RESERVE))
     }
 }
 
-/// The source weights are the scheduler's estimates, including the
-/// heaviest importer after each module. Spend spare slots on a chain
-/// whose serial length can dominate the aggregate work per lane.
-#[derive(Clone, Copy)]
-pub(super) struct Work {
-    pub(super) remaining: u64,
-    pub(super) longest: u64,
+/// A free lock alone is insufficient. Every live frontend and its
+/// checker threads, and ready work that can use those CPUs, come first.
+pub(super) struct Capacity {
+    pub(super) width: usize,
+    pub(super) busy: usize,
     pub(super) ready: usize,
+    /// None means past the reserve. Some(0) covers existing reservations.
+    pub(super) headroom: Option<u64>,
+    pub(super) now: Instant,
 }
 
-impl Work {
-    fn critical(self, chain: u64, width: usize) -> bool {
-        chain != 0 && chain.saturating_mul(width as u64) >= self.remaining
-            && chain.saturating_add(chain / 32) >= self.longest
-    }
-}
-
-pub(super) fn schedule(
-    pool: &mut MachineLanePool, width: usize, available: u64, busy: usize, work: Work,
-    mut offers: Vec<(u64, usize, &mut Offer)>,
-) {
-    // A burst of ready modules need not take a core off the longest
-    // chain. Estimate how many lanes can finish all remaining work in
-    // the time that chain takes. Keep every busy lane and give the
-    // rest to modules when no reader can shorten the critical path.
-    let mut sources = busy.saturating_add(work.ready);
-    if work.longest != 0 && offers.iter().any(|(chain, _, o)| o.pending() && work.critical(*chain, width)) {
-        sources = sources.min(busy.max(work.remaining.div_ceil(work.longest) as usize));
-    }
-    let mut room = width.saturating_sub(sources).min(reader_budget(width, available));
-    if pool.build_lock.is_none() { room = 0; }
+pub(super) fn schedule(pool: &MachineLanePool, capacity: Capacity, mut offers: Vec<(u64, usize, &mut Offer)>) {
+    let Capacity { width, busy, ready, headroom, now } = capacity;
+    // A ready module needs both a frontend and at least one checker.
+    let mut room = width.saturating_sub(busy.saturating_add(ready.saturating_mul(2)));
+    if pool.build_lock.is_none() || headroom.is_none() { room = 0; }
+    // Never preempt a module for a reader. Use the chain estimate only
+    // to choose between simultaneous requests for otherwise idle CPUs.
     offers.sort_unstable_by_key(|&(chain, k, _)| (std::cmp::Reverse(chain), k));
+    let mut recalling = false;
     for (_, _, offer) in &mut offers {
         if let State::Active(n) = offer.state {
-            if n > room { offer.recall(); }
-            else { room -= n; }
+            if n > room {
+                offer.recall();
+                recalling = true;
+            } else {
+                room -= n;
+            }
         }
     }
-    // A recall is not itself a release. The same lock cannot fund a
-    // second job until the first has been joined.
-    if offers.iter().any(|(_, _, o)| o.state == State::Released && !o.slots.is_empty()) { return; }
-    for (chain, _, offer) in offers {
-        if room < 2 { break; }
-        if offer.state == State::Waiting && work.critical(chain, width) {
-            offer.grant(pool, width, room);
+    if ready != 0 || recalling { return; }
+    if offers.iter().any(|(_, _, o)| o.reserved() != 0 && !matches!(o.state, State::Active(_))) { return; }
+    room = room.min((headroom.unwrap_or(0) / READER_RESERVE) as usize);
+    for (_, _, offer) in offers {
+        if room < MIN_READERS { break; }
+        if offer.state == State::Waiting {
+            offer.grant(pool, width, room, now);
             room -= offer.reserved();
         }
     }
@@ -261,150 +320,174 @@ pub(super) fn schedule(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
-    #[test]
-    fn lend_only_when_the_chain_can_dominate_the_remaining_work() {
-        let work = Work { remaining: 784, longest: 100, ready: 0 };
-        assert!(!work.critical(100, 4));
-        assert!(!work.critical(94, 16));
-        assert!(work.critical(98, 8));
-        assert!(work.critical(100, 8));
+    struct TestPool(MachineLanePool);
+
+    impl TestPool {
+        fn new(case: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("leap-loan-{}-{case}", std::process::id()));
+            Self(MachineLanePool::open(path, 8, 8, 32 << 30))
+        }
     }
 
-    #[test]
-    fn one_file_reserves_its_frontend_and_leaves_peers_room() {
-        let dir = std::env::temp_dir().join(format!("leap-edit-budget-{}", std::process::id()));
-        let open = || MachineLanePool::open(dir.clone(), 4, 4, 32 << 30);
-        let mut held = Reservation::acquire(open(), 4, u64::MAX).unwrap();
-        assert_eq!(held.width(), 3);
-        assert!(held.pool.try_acquire_slot(4).is_none());
-        let registered = held.pool.cached_builds.unwrap().0;
-        assert!(!held.recalled(registered, || panic!("polled again")));
-        assert!(held.recalled(registered + POOL_BUILD_POLL, || super::super::ADMISSION_MARGIN));
-        let peer = open();
-        held.pool.cached_builds = None;
-        let mut job = Loan { state: State::Active(3), source: Source::Standalone { width: 4, holding: Some(held) } };
-        assert!(job.recalled(true));
-        drop(job);
-        assert!(Reservation::acquire(open(), 4, u64::MAX).is_none());
-        drop(peer);
-        assert!(Reservation::acquire(open(), 4, super::super::ADMISSION_MARGIN).is_none());
-        assert_eq!(Reservation::acquire(open(), 4, u64::MAX).unwrap().width(), 3);
-        std::fs::remove_dir_all(dir).unwrap();
+    impl Drop for TestPool {
+        fn drop(&mut self) { fs::remove_dir_all(&self.0.dir).unwrap(); }
     }
 
-    #[test]
-    fn unused_grants_and_recalls_return_their_slots_in_order() {
-        let dir = std::env::temp_dir().join(format!("leap-late-grant-{}", std::process::id()));
-        let mut pool = MachineLanePool::open(dir.clone(), 5, 5, 32 << 30);
-        let owners = [pool.try_acquire_slot(5).unwrap(), pool.try_acquire_slot(5).unwrap()];
-        let (mut first, mut a) = Offer::pair();
-        let (mut second, mut b) = Offer::pair();
-        let work = Work { remaining: 198, longest: 100, ready: 0 };
-        assert_eq!(a.request(), None);
-        assert_eq!(b.request(), None);
-        first.update();
-        second.update();
-        let step = |pool: &mut MachineLanePool, first: &mut Offer, second: &mut Offer, available| {
-            schedule(pool, 5, available, 2, work, vec![(98, 1, second), (100, 2, first)]);
-        };
-        step(&mut pool, &mut first, &mut second, u64::MAX);
-        assert_eq!(first.slots.len(), 3);
-        assert!(second.slots.is_empty());
-        // The grant overtook the final eligible command.
-        assert!(a.recalled(false));
-        drop(a);
-        first.update();
-        step(&mut pool, &mut first, &mut second, u64::MAX);
-        assert_eq!(second.slots.len(), 3);
-        // Both grant and recall have arrived before the next command.
-        step(&mut pool, &mut first, &mut second, 0);
-        assert!(b.recalled(true));
-        assert!(pool.try_acquire_slot(5).is_none());
-        drop(b);
-        second.update();
-        assert!(second.slots.is_empty());
-        assert_eq!((0..4).map_while(|_| pool.try_acquire_slot(5)).collect::<Vec<_>>().len(), 3);
-        drop((owners, pool));
-        std::fs::remove_dir_all(dir).unwrap();
+    fn capacity(now: Instant) -> Capacity {
+        Capacity { width: 8, busy: 2, ready: 0, headroom: Some(u64::MAX), now }
     }
 
-    #[test]
-    fn a_critical_module_keeps_its_readers_across_a_burst_of_ready_work() {
-        let dir = std::env::temp_dir().join(format!("leap-work-share-{}", std::process::id()));
-        let mut pool = MachineLanePool::open(dir.clone(), 5, 8, 32 << 30);
-        let owner = pool.try_acquire_slot(5).unwrap();
-        let (mut offer, mut child) = Offer::pair();
+    fn request() -> (Offer, Loan) {
+        let (mut offer, mut child) = Offer::pair().unwrap();
         assert_eq!(child.request(), None);
         offer.update();
-        let work = Work { remaining: 470, longest: 100, ready: 20 };
-        schedule(&mut pool, 8, u64::MAX, 1, work, vec![(98, 1, &mut offer)]);
-        assert!(!child.recalled(true));
-        assert_eq!(child.request(), Some(3));
-        let peers: Vec<_> = (0..4).map(|_| pool.try_acquire_slot(5).unwrap()).collect();
-        assert!(pool.try_acquire_slot(8).is_none());
-        schedule(&mut pool, 8, u64::MAX, 5, work, vec![(98, 1, &mut offer)]);
-        assert!(!child.recalled(true));
-        // A drop in headroom recalls the threads before admitting a new lane.
-        schedule(&mut pool, 8, super::super::ADMISSION_MARGIN, 5, work, vec![(98, 1, &mut offer)]);
-        assert!(child.recalled(true));
+        assert_eq!(offer.state, State::Waiting);
+        (offer, child)
+    }
+
+    #[test]
+    fn registered_edits_observe_peer_and_memory_pressure() {
+        let dir = std::env::temp_dir().join(format!("leap-standalone-{}", std::process::id()));
+        let open = || MachineLanePool::open(dir.clone(), 8, 8, 32 << 30);
+        let mut edit = Standalone::new(open(), 4, 1);
+        let now = Instant::now();
+        assert_eq!(edit.acquire(now, super::super::ADMISSION_MARGIN + READER_RESERVE), 0);
+        assert_eq!(edit.acquire(now, u64::MAX), 2);
+        assert!(!edit.recalled(now, || panic!("duplicate poll")));
+        assert!(edit.recalled(now + POOL_BUILD_POLL, || 0));
+        let mut peer = open();
+        assert!(edit.recalled(now + 2 * POOL_BUILD_POLL, || u64::MAX));
+        let mut loan = Loan { state: State::Active(2), source: Source::Standalone(edit) };
+        loan.release();
+        let others: Vec<_> = (0..4).map_while(|_| peer.try_acquire_slot(4)).collect();
+        assert_eq!(others.len(), 3);
+        drop(loan);
+        assert!(peer.try_acquire_slot(4).is_some());
+        drop((others, peer));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_unread_grant_followed_by_recall_never_starts_workers() {
+        let mut test = TestPool::new("late");
+        let (mut offer, mut child) = request();
+        let now = Instant::now();
+        schedule(&test.0, capacity(now), vec![(99, 1, &mut offer)]);
         assert_eq!(offer.reserved(), 3);
+        schedule(&test.0, Capacity { ready: 8, ..capacity(now) }, vec![(99, 1, &mut offer)]);
+        assert_eq!(offer.state, State::Recalling);
+        assert!(child.recalled(true));
+        assert_eq!(child.request(), Some(0));
+        let held: Vec<_> = (0..8).map_while(|_| test.0.try_acquire_slot(8)).collect();
+        assert_eq!(held.len(), 5);
+        child.release();
+        offer.update();
+        assert_eq!(offer.reserved(), 0);
+        assert!(offer.fd().is_none());
+        assert_eq!((0..8).map_while(|_| test.0.try_acquire_slot(8)).collect::<Vec<_>>().len(), 3);
+    }
+
+    #[test]
+    fn reserves_memory_once_then_decays_alongside_fork_reservations() {
+        let test = TestPool::new("memory");
+        let (mut first, mut a) = request();
+        let (mut second, _b) = request();
+        let admission = AdmissionController::new(8);
+        let now = Instant::now();
+        let headroom = Some(4 * READER_RESERVE);
+        schedule(&test.0, Capacity { headroom, ..capacity(now) }, vec![(1, 2, &mut second), (2, 1, &mut first)]);
+        assert_eq!((first.reserved(), second.reserved()), (3, 0));
+        assert_eq!(first.reserve(now, &admission), 3 * READER_RESERVE);
+        let half = first.reserve(now + admission.ramp_window / 2, &admission);
+        assert!(0 < half && half < 3 * READER_RESERVE);
+        assert_eq!(first.reserve(now + admission.ramp_window, &admission), 0);
+        schedule(&test.0, Capacity { headroom: Some(0), ..capacity(now) }, vec![(2, 1, &mut first), (1, 2, &mut second)]);
+        assert!(!a.recalled(true));
+        assert_eq!(a.request(), Some(3));
+        schedule(&test.0, Capacity { headroom: None, ..capacity(now) }, vec![(2, 1, &mut first)]);
+        assert!(a.recalled(true));
+        assert_eq!(first.reserved(), 3);
+        a.release();
+        first.update();
+        assert_eq!(first.reserve(now, &admission), 0);
+    }
+
+    #[test]
+    fn occupied_cores_ready_modules_and_recovery_preempt_readers() {
+        let test = TestPool::new("cpu");
+        let (mut offer, mut child) = request();
+        let now = Instant::now();
+        for cap in [Capacity { ready: 1, ..capacity(now) }, Capacity { busy: 7, ..capacity(now) }] {
+            schedule(&test.0, cap, vec![(500, 1, &mut offer)]);
+            assert_eq!(offer.reserved(), 0);
+        }
+        schedule(&test.0, Capacity { width: 4, ..capacity(now) }, vec![(500, 1, &mut offer)]);
+        assert_eq!(offer.reserved(), 2);
+        assert!(!child.recalled(true));
+        assert_eq!(child.request(), Some(2));
+        // A killed sibling disables all lending, even after retries.
+        schedule(&test.0, Capacity { width: 0, ..capacity(now) }, vec![(500, 1, &mut offer)]);
+        assert!(child.recalled(true));
+        assert_eq!(offer.reserved(), 2);
         drop(child);
         offer.update();
         assert_eq!(offer.reserved(), 0);
-        drop((owner, peers, pool));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn memory_budgets_are_shared_across_grants_and_polls() {
-        let dir = std::env::temp_dir().join(format!("leap-heap-budget-{}", std::process::id()));
-        let mut pool = MachineLanePool::open(dir.clone(), 8, 8, 32 << 30);
-        let (mut first, mut a) = Offer::pair();
-        let (mut second, mut b) = Offer::pair();
-        assert_eq!(a.request(), None);
-        assert_eq!(b.request(), None);
-        first.update();
-        second.update();
-        let work = Work { remaining: 200, longest: 100, ready: 0 };
-        let available = super::super::ADMISSION_MARGIN + 4 * super::super::super::completion::READER_RESERVE;
-        for _ in 0..2 {
-            schedule(&mut pool, 8, available, 2, work, vec![(100, 1, &mut first), (100, 2, &mut second)]);
-            assert_eq!(first.reserved(), 3);
-            assert_eq!(second.reserved(), 0);
-        }
-        schedule(&mut pool, 8, u64::MAX, 2, work, vec![(100, 1, &mut first), (100, 2, &mut second)]);
-        assert_eq!(second.reserved(), 3);
-        drop((a, b, first, second, pool));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn a_loan_returns_after_the_owner_joins_the_pool() {
-        let dir = std::env::temp_dir().join(format!("leap-proof-loan-{}", std::process::id()));
-        let mut pool = MachineLanePool::open(dir.clone(), 4, 8, 32 << 30);
-        let owner = pool.try_acquire_slot(4).unwrap();
-        let other = pool.try_acquire_slot(4).unwrap();
-        let (mut offer, mut child) = Offer::pair();
-        let mut work = Work { remaining: 200, longest: 100, ready: 0 };
-        assert_eq!(child.request(), None);
+    fn disconnect_keeps_the_charge_until_reap() {
+        let mut test = TestPool::new("crash");
+        let (mut offer, mut child) = request();
+        schedule(&test.0, capacity(Instant::now()), vec![(1, 1, &mut offer)]);
+        assert!(offer.granted());
+        // Socket shutdown without an acknowledgement, as on abrupt exit.
+        let Source::Supervisor(socket) = &mut child.source else { unreachable!() };
+        socket.shutdown(std::net::Shutdown::Both).unwrap();
         offer.update();
-        schedule(&mut pool, 4, u64::MAX, 2, work, vec![(100, 1, &mut offer)]);
-        assert!(!child.recalled(true));
-        assert_eq!(child.request(), Some(2));
-        assert!(pool.try_acquire_slot(4).is_none());
-        work.ready = 1;
-        schedule(&mut pool, 4, u64::MAX, 2, work, vec![(100, 1, &mut offer)]);
-        assert!(!child.recalled(true));
-        work.remaining = 300;
-        schedule(&mut pool, 4, u64::MAX, 2, work, vec![(100, 1, &mut offer)]);
+        assert_eq!(offer.fd(), None);
+        assert_eq!(offer.reserved(), 3);
         assert!(child.recalled(true));
-        assert!(pool.try_acquire_slot(4).is_none());
-        drop(child);
-        offer.update();
-        let first = pool.try_acquire_slot(4).unwrap();
-        let second = pool.try_acquire_slot(4).unwrap();
-        drop((first, second, owner, other, pool));
-        std::fs::remove_dir_all(dir).unwrap();
+        let held: Vec<_> = (0..8).map_while(|_| test.0.try_acquire_slot(8)).collect();
+        assert_eq!(held.len(), 5);
+        drop(offer);
+        assert!(test.0.try_acquire_slot(8).is_some());
+    }
+
+    #[test]
+    fn closing_inherited_descriptors_preserves_the_supervisors_slot_locks() {
+        let test = TestPool::new("inherited");
+        let (mut owner, _lane) = request();
+        schedule(&test.0, capacity(Instant::now()), vec![(1, 1, &mut owner)]);
+        assert_eq!(owner.reserved(), 3);
+        // A fork duplicates the open file descriptions just as try_clone
+        // does. The child must close them without an explicit unlock.
+        let mut inherited = Offer {
+            socket: owner.socket.try_clone().unwrap(),
+            state: owner.state,
+            slots: owner.slots.iter().map(|slot| {
+                PoolSlot(Some(slot.0.as_ref().unwrap().try_clone().unwrap()))
+            }).collect(),
+            granted: owner.granted,
+        };
+        inherited.disarm();
+        drop(inherited);
+        for i in 5..8 { assert!(PoolSlot::try_at(&test.0.dir, i).is_none()); }
+        drop(owner);
+        for i in 5..8 { assert!(PoolSlot::try_at(&test.0.dir, i).is_some()); }
+    }
+
+    #[test]
+    fn closed_streams_cannot_release_another_process_s_loan() {
+        let test = TestPool::new("stale");
+        let (mut old, mut previous) = request();
+        let (mut next, _child) = request();
+        previous.release();
+        schedule(&test.0, capacity(Instant::now()), vec![(1, 9, &mut next)]);
+        old.update();
+        next.update();
+        assert_eq!(next.reserved(), 3);
+        assert_eq!(old.reserved(), 0);
     }
 }

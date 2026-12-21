@@ -1720,7 +1720,7 @@ fn build_with(
         line["instructions"] = json!({"load": stages.load, "parse": stages.parse, "elaborate": stages.elaborate, "compile": stages.compile, "check": stages.check, "write": stages.write, "compare": stages.compare, "standIn": stages.stand_in, "standInCheck": stages.stand_in_check,
             "total": crate::instr::count_with_workers() - module_start});
         line["instructionParts"] = InstructionParts::now().since(&parts_start);
-        if stages.proof_readers.width != 0 {
+        if stages.proof_readers.max_pending != 0 {
             line["proofReaders"] = json!(stages.proof_readers);
         }
         // The outermost runs of Lean's own elaborators, tactics and commands on the meta layer in the module, each with
@@ -3816,7 +3816,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     let reader_available = matches!(lint_mode.as_deref(), Ok("worker"));
     let mut pipeline = CommandPipeline {
         // A cache probe can precede the real build in the same lane.
-        readers: if stop_after.is_some() || profiling { CommandReaders::default() } else { CommandReaders::new(reader_available) },
+        readers: if stop_after.is_some() || profiling { CommandReaders::default() } else { CommandReaders::new(reader_available, drop_export_after_start) },
         proofs: Proofs::default(),
         pending_lints: Default::default(), lints: LintResults::default(),
     };
@@ -3892,21 +3892,40 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         }
         // A ready importer or another build may need the slots. Return
         // them only after the previous commands and readers have finished.
-        if pipeline.readers.recalled(pipeline.proofs.admission.worth_starting(start, text.len())
-            || pipeline.readers.ordered && pipeline.lints.admission.worth_starting(start, text.len()))
-        {
-            flush_pending_lint!();
-            pipeline.readers.close();
-        }
         // An ordinary linter can update an imported IO.Ref. Commands
         // that can observe linter effects wait for the checked reports.
         let candidate = pipeline.readers.proofs && !profiling && stop_after.is_none()
             && e.m.kernel.is_some() && !crate::tactic_dump::enabled() && !e.lints_in_place()
             && e.proof_candidate(&stx);
-        if candidate && pipeline.readers.width == 0 && pipeline.proofs.admission.ready(start, text.len()) {
+        // Decide the signature boundary from the file alone. The grant
+        // changes which runtime evaluates the body, even mid-module.
+        if candidate && !pipeline.readers.detached && pipeline.proofs.admission.worth_starting(start, text.len()) {
+            pipeline.readers.detached = true;
+        }
+        let proof_command = candidate && pipeline.readers.detached;
+        if proof_command && let Some(lane) = &pipeline.readers.lane && !lane.retired() {
+            lane.wait_for_place();
+        }
+        let needed = pipeline.readers.detached && pipeline.proofs.admission.worth_starting(start, text.len())
+            || pipeline.readers.ordered && pipeline.lints.admission.worth_starting(start, text.len());
+        if pipeline.readers.recalled(needed) {
+            if pipeline.readers.ordered {
+                flush_pending_lint!();
+            } else if let Some(lane) = &pipeline.readers.lane {
+                // Join the physical jobs, keeping their immutable results
+                // until the same source-order boundary as on the owner.
+                lane.retire_proofs(e);
+            }
+            if pipeline.readers.loan.is_some() && pipeline.readers.lane.is_some() {
+                pipeline.proofs.work.recalls += 1;
+            }
+            pipeline.readers.close();
+        }
+        if proof_command && pipeline.readers.width == 0 && !pipeline.readers.closed
+            && pipeline.readers.loan.is_some() && pipeline.proofs.admission.ready(start, text.len())
+        {
             pipeline.readers.request(&mut pipeline.proofs.admission.attempts);
         }
-        let proof_command = candidate && pipeline.readers.width >= 1;
         let outstanding = !pipeline.pending_lints.is_empty() || !pipeline.lints.running.is_empty() || !pipeline.proofs.pending.is_empty();
         // An admitted declaration macro can expand while earlier proofs
         // run. Its command elaborator still waits unless the expansion is
@@ -3915,7 +3934,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             || (outstanding || last_prepared.is_some()) && (e.lints_in_place()
                 || !proof_command && !e.is_overlap_safe_command(&stx));
         if let Some(work) = last_prepared.take() && !barrier { pipeline.lints.admission.observe(work); }
-        if pipeline.readers.ordered && pipeline.readers.width == 0 && !pipeline.lints.unavailable
+        if pipeline.readers.ordered && !pipeline.readers.closed && pipeline.readers.width == 0 && !pipeline.lints.unavailable
             && pipeline.lints.admission.admit(start, text.len()) && pipeline.lints.admission.attempts.probe()
         {
             pipeline.readers.request(&mut pipeline.lints.admission.attempts);
@@ -3961,7 +3980,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         let mut captured_lint: Option<DriverPendingLint> = None;
         let mut scheduled = None;
         let mut proof_records = Vec::new();
-        if proof_command && pipeline.readers.lane.is_none() {
+        if proof_command && pipeline.readers.width != 0 && pipeline.readers.lane.is_none() {
             match pipeline.readers.start(e) {
                 Ok(()) => {
                     // A standalone build has no zygote to shed the pages
@@ -3977,15 +3996,14 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                     if pipeline.readers.verify { eprintln!("proof reader: capture refused: {reason}"); }
                     pipeline.lints.refused_capture += 1;
                 }
-                Err(reason) => {
+                Err(reason) if pipeline.readers.verify => {
                     flush_pending_lint!();
                     return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k),
                         line: Some(cmd_line), kind, reason: format!("proof reader: {reason}") });
                 }
+                // A failed bootstrap cannot have run any proof.
+                Err(_) => pipeline.proofs.work.unavailable += 1,
             }
-        }
-        if proof_command && pipeline.readers.lane.is_none() {
-            flush_pending_lint!();
         }
         let compile = concurrent && !proof_command && !profiling && !terminal && stop_after.is_none()
             && !crate::tactic_dump::enabled() && e.m.kernel.is_some() && !e.lints_in_place()
@@ -4019,7 +4037,9 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             e.defer_task_logs = true;
             let mut failed = None;
             let readers = if hscope.is_none() && candidate {
-                if proof_command { pipeline.readers.lane.clone() }
+                if proof_command {
+                    Some(crate::elab::lean_meta::proof_worker::Executor::new(e, pipeline.readers.lane.clone()))
+                }
                 else {
                     if pipeline.readers.width == 0 { e.proof_nodes = Some(0); }
                     None
@@ -4061,7 +4081,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             } else {
                 e.run_handler_command(cmd, hscope, Schedule::Ordered)
             };
-            if let Some(nodes) = e.proof_nodes.take() { pipeline.proofs.admission.observe(nodes); }
+            if let Some(nodes) = e.proof_nodes.take() { pipeline.proofs.admission.observe(k, nodes); }
             if let Some(proof) = e.scheduled_proof.take() {
                 assert!(scheduled.is_none());
                 scheduled = Some(proof);
@@ -4521,10 +4541,12 @@ struct ProofCommand {
 /// Outstanding command work advances in source order. The same completion
 /// boundary serves a parsed command and a command reached by macro expansion.
 struct CommandPipeline {
-    readers: CommandReaders,
     proofs: Proofs,
     pending_lints: super::completion::CommandQueue<DriverPendingLint>,
     lints: LintResults,
+    // Pending replies and recycled objects must be dropped before the
+    // worker threads join and the reservation is released on error.
+    readers: CommandReaders,
 }
 
 impl CommandPipeline {
@@ -4532,7 +4554,7 @@ impl CommandPipeline {
         &mut self, e: &mut crate::elab::Elab<crate::meta::Meta>, unloaded: &Option<String>, stages: &mut Stages,
         consts: &mut Vec<crate::env::Const>, first_error: &mut Option<Status>, barrier: bool,
     ) -> Result<(), Status> {
-        self.proofs.finish_due(e, unloaded, stages, consts, &mut self.pending_lints, barrier, self.readers.width)?;
+        self.proofs.finish_due(e, unloaded, stages, consts, &mut self.pending_lints, barrier)?;
         // The same reader can compile this command. Queue a captured
         // earlier lint first so the reader's published prefix only
         // grows. Only the kernel receipt has to be ready to submit.
@@ -4558,30 +4580,36 @@ struct CommandReaders {
     loan: Option<recovery::Loan>,
     width: usize,
     proofs: bool,
+    detached: bool,
+    closed: bool,
     ordered: bool,
     verify: bool,
 }
 
 impl CommandReaders {
-    fn new(ordered: bool) -> Self {
+    fn new(ordered: bool, standalone: bool) -> Self {
         let mode = std::env::var("LEAP_TEST_PROOF_WORKERS");
+        let local = mode.as_deref() == Ok("local");
         let (width, loan, proofs, ordered) = match mode.as_deref() {
+            Ok("local") => (0, None, true, false),
             Ok("auto") => {
-                let loan = recovery::Loan::take();
-                let enabled = loan.is_some();
-                (0, loan, enabled, ordered && enabled)
+                let loan = recovery::Loan::take(standalone);
+                (0, loan, true, ordered)
             }
             mode => {
                 let width = mode.ok().map_or(0, |s| s.parse::<usize>().expect("LEAP_TEST_PROOF_WORKERS is auto or a reader count"));
                 (width.max(usize::from(ordered)), None, width != 0, ordered)
             }
         };
-        Self { lane: None, width, loan, proofs, ordered, verify: ordered || width != 0 }
+        Self { lane: None, width, loan, proofs, detached: local || proofs && width != 0, closed: false,
+            ordered, verify: ordered || width != 0 || local }
     }
 
     fn recalled(&mut self, needed: bool) -> bool {
+        if self.closed { return false; }
+        let needed = self.lane.is_some() || needed;
         self.lane.as_ref().is_some_and(|lane| lane.retired())
-            || self.loan.as_mut().is_some_and(|loan| loan.recalled(self.lane.is_some() || needed))
+            || self.loan.as_mut().is_some_and(|loan| loan.recalled(needed))
     }
 
     fn request(&mut self, attempts: &mut super::completion::Attempts) {
@@ -4592,11 +4620,11 @@ impl CommandReaders {
     }
 
     fn close(&mut self) {
-        self.proofs = false;
+        self.closed = true;
         self.ordered = false;
         self.width = 0;
         self.lane.take();
-        self.loan.take();
+        if let Some(loan) = &mut self.loan { loan.release(); }
     }
 
     fn start(&mut self, e: &mut crate::elab::Elab<crate::meta::Meta>) -> Result<(), lint_worker::Decline> {
@@ -4610,6 +4638,13 @@ impl CommandReaders {
             }
         }
         Ok(())
+    }
+}
+
+impl Drop for CommandReaders {
+    fn drop(&mut self) {
+        self.lane.take();
+        if self.detached { crate::elab::lean_meta::proof_worker::end_module(); }
     }
 }
 
@@ -4631,12 +4666,14 @@ struct ProofWork {
     completed: usize,
     resumed: usize,
     refused_results: usize,
+    recalls: usize,
+    unavailable: usize,
 }
 
 impl Proofs {
     fn push(&mut self, width: usize, command: ProofCommand) {
         self.pending.push_back(command);
-        self.work.width = width;
+        self.work.width = self.work.width.max(width);
         self.work.max_pending = self.work.max_pending.max(self.pending.len());
     }
 
@@ -4645,13 +4682,17 @@ impl Proofs {
     fn finish_due(
         &mut self, e: &mut crate::elab::Elab<crate::meta::Meta>, unloaded: &Option<String>, stages: &mut Stages,
         consts: &mut Vec<crate::env::Const>, lints: &mut super::completion::CommandQueue<DriverPendingLint>,
-        barrier: bool, width: usize,
+        barrier: bool,
     ) -> Result<(), Status> {
+        // A later theorem can realize an auxiliary from an earlier
+        // branch. Keep visibility independent of reader count and speed.
+        const PROOF_WINDOW: usize = 4;
         loop {
-            let full = self.pending.len() >= 2 * width;
-            let Some(front) = self.pending.front_mut() else { return Ok(()); };
-            if !barrier && !full && lean_rt::obj::small_object_reserved().saturating_sub(front.heap_start) < (8 << 20)
-                && !front.proof.ready() { return Ok(()); }
+            // Attributes can force a proof to publish inside its command.
+            // At that point it has left the pending signature index. Submit
+            // it before the next proof can make a kernel query.
+            let Some(first) = self.pending.front() else { return Ok(()) };
+            if !barrier && !first.proof.published() && self.pending.len() < PROOF_WINDOW { return Ok(()); }
             let ProofCommand { proof, mut lint, at, records, heap_start, kernel } = self.pending.pop_front().unwrap();
             // The body occupies its own position in the module's extension
             // log, after its header and before the declaration attributes.
@@ -4724,7 +4765,7 @@ impl Proofs {
 impl Drop for CommandPipeline {
     fn drop(&mut self) {
         let proofs = &self.proofs.work;
-        if self.readers.verify && proofs.width != 0 {
+        if self.readers.verify && proofs.max_pending != 0 {
             eprintln!("proof reader: completed={} resumed={} max_pending={} result_refused={}",
                 proofs.completed, proofs.resumed, proofs.max_pending, proofs.refused_results);
         }

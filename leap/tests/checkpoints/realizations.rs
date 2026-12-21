@@ -577,13 +577,15 @@ fn shared_proof_versions_match_owner_messages_and_checked_output() {
     let expected = messages(&owner);
     assert!(expected.contains("from the proof"), "{expected}");
     assert_eq!(expected.matches("is not explicitly referenced").count(), 1, "{expected}");
-    for (mode, ordered) in [("proofs", false), ("shared", true)] {
+    for (mode, width, ordered) in [
+        ("local", 0, false), ("one", 1, false), ("two", 2, false), ("three", 3, false), ("shared", 2, true),
+    ] {
         let workers = project.0.join(mode);
-        let (stderr, actual) = run(&workers, "2", ordered);
-        assert!(stderr.contains("proof reader: completed=15 "), "{stderr}");
-        assert_eq!(actual["proofReaders"]["width"], 2);
-        assert_eq!(actual["proofReaders"]["completed"], 15);
-        assert_eq!(actual["proofReaders"]["resumed"], 0);
+        let setting = if width == 0 { "local".to_owned() } else { width.to_string() };
+        let (stderr, actual) = run(&workers, &setting, ordered);
+        assert_eq!(actual["proofReaders"]["width"], width, "{stderr}");
+        assert_eq!(actual["proofReaders"]["completed"], if width == 0 { 0 } else { 15 }, "{stderr}");
+        assert_eq!(actual["proofReaders"]["resumed"], if width == 0 { 15 } else { 0 }, "{stderr}");
         if ordered {
             assert!(stderr.contains("compiler worker: CompPoly:"), "{stderr}");
             assert!(stderr.contains("linter worker: CompPoly:"), "{stderr}");
@@ -597,7 +599,7 @@ fn shared_proof_versions_match_owner_messages_and_checked_output() {
                 panic!("different {filename} from byte {at} out of {} and {}: {stderr}", a.len(), b.len());
             }
         }
-        for key in ["irCompatible", "irDifference", "selfDigests"] {
+        for key in ["irCompatible", "irDifference", "selfDigests", "artifact"] {
             assert_eq!(actual[key], reference[key], "{key}: {stderr}");
         }
     }

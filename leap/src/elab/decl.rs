@@ -2033,7 +2033,7 @@ impl<C: Core> Elab<C> {
                 match super::lean_meta::proof_worker::Input::capture(self) {
                     Ok(input) => Some(input),
                     Err(reason) => {
-                        if self.proof_readers.as_ref().is_some_and(|lane| lane.verify) {
+                        if self.proof_readers.as_ref().is_some_and(|exec| exec.verify()) {
                             eprintln!("proof reader: command capture refused: {reason}");
                         }
                         None

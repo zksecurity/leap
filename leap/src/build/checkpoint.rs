@@ -5231,21 +5231,6 @@ impl<'a> Zygote<'a> {
 
     pub(super) fn chain(&self, k: usize) -> u64 { self.lane.priority[k] }
 
-    /// The sum of the remaining source weights and the longest chain
-    /// through a module still to finish. A chain contains its heaviest
-    /// importer, so subtract that part when counting the work once.
-    pub(super) fn remaining_work(&self) -> (u64, u64) {
-        let lane = &self.lane;
-        let (mut remaining, mut longest) = (0, 0);
-        for k in lane.deps..lane.selected.len() {
-            if !lane.selected[k] || lane.local[k] || lane.is_published(k) { continue; }
-            let chain = lane.priority[k];
-            remaining += chain - lane.importers[k].iter().map(|&i| lane.priority[i]).max().unwrap_or(0);
-            longest = longest.max(chain);
-        }
-        (remaining, longest)
-    }
-
     /// How many selected unpublished unclaimed modules currently have all imports settled and are not skipped.
     pub(super) fn ready_count(&self, skip: impl Fn(usize) -> bool) -> usize {
         (self.layout.deps..self.layout.names.len())
