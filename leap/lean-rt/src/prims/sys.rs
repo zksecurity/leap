@@ -260,7 +260,6 @@ crate::prim! {
     /// `panicCore [@& Inhabited α] (msg)`: `msg` on the standard error stream, the default value; with
     /// `setExitOnPanic`, `msg` on the process's standard error and the process ends.
     pub(crate) fn panic_fn(rt, _t: Erased, default: Ref, msg: Obj) -> Obj {
-        rt.note_side_effect();
         rt.observe_str(msg.borrow().addr());
         if rt.io.exit_on_panic {
             eprintln!("{}", msg.borrow().str());

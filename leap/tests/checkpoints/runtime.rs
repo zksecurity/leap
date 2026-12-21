@@ -830,7 +830,6 @@ open Lean
         .env("HOME", &leap_home)
         .env("ELAN_HOME", &elan)
         .env_remove("LEAP_BUILD_CACHE")
-        .env("LEAP_NATIVE_REPORT", "1")
         .env("LAKE_NO_CACHE", "1")
         .env("LEAP_BUILD_LANES", "1")
         .env_remove("LEAN_PATH")

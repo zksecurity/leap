@@ -1888,15 +1888,15 @@ impl<H: Host> Rt<H> {
 
     /// Monotonic tuple tracking whether a pure-typed Lean callback (such as `FVarId → Bool` or `MVarId → Bool`)
     /// could have observed mutable state or produced an observable effect:
-    /// - `side_effect_epoch`: `unsafeBaseIO` override, `check_reader_side_effect` (`dbgTrace`, `dbgTraceIfShared`,
-    ///   `dbgStackTrace`, panic/OOB messages), `panic_fn`, `dbg_sleep`, and `Kind::Foreign` C calls.
+    /// - `side_effect_epoch`: `unsafeBaseIO` override, `dbg_sleep`, and `check_reader_side_effect` (`dbgTrace`,
+    ///   `dbgTraceIfShared`, `dbgStackTrace`, `io::eprintln`/panic/OOB messages, and `Kind::Foreign` C calls).
     /// - `impure_epoch`: thunk/task/promise reads and mutable-cell (`ST.Ref`) allocation (including native `RefMk`).
     /// - `addr_uses`: `ptrAddrUnsafe` (prim and native inline).
     ///
     /// Soundness relies on `unsafeBaseIO` staying `@[noinline]` in the toolchain and indirect in compiled native
     /// code (its host override places it in `lean-native`'s `indirect` set and native libraries are keyed by the
     /// binary), so pure-typed code cannot reach IO or a pre-existing `ST.Ref` without passing through one of these
-    /// entry points.
+    /// entry points (barring call-site `inline (unsafeBaseIO …)` or forging a world token via `unsafeCast`).
     #[inline(always)]
     pub fn pure_effect_epoch(&self) -> (u64, u64, u64) {
         (self.side_effect_epoch.get(), crate::obj::impure_epoch(), crate::obj::addr_uses())
@@ -3413,7 +3413,6 @@ impl<H: Host> Rt<H> {
                 r
             }
             Kind::Foreign(p) => {
-                self.note_side_effect();
                 let p = *p;
                 self.call_foreign(f, p, args)
             }
