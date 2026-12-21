@@ -16,8 +16,8 @@ const HEADER: usize = 88;
 /// sits at `DATA_OFFSET..FIRST_OBJ`, and compacted objects span `FIRST_OBJ..DATA_OFFSET + data_size`.
 const DATA_OFFSET: usize = HEADER + 8;
 const FIRST_OBJ: usize = DATA_OFFSET + 8;
-/// Stock Lean 4.37's `.olean` format version (`OLEAN_VERSION` in `src/library/module.cpp`).
-pub const OLEAN_VERSION: u8 = 4;
+/// Stock Lean 4.38's `.olean` format version (`OLEAN_VERSION` in `src/library/module.cpp`).
+pub const OLEAN_VERSION: u8 = 5;
 /// The Lean version whose images these are (`leap/lean-meta/lean-toolchain`), at offset 7 of the header (33-byte NUL-padded field).
 const LEAN_VERSION: &str = env!("LEAN_VERSION");
 const LEAN_GITHASH: &str = env!("LEAN_GITHASH");

@@ -369,6 +369,11 @@ crate::prim! {
     }
 }
 crate::prim! {
+    pub(crate) fn version_special_desc(rt, _u: Obj) -> Obj {
+        Ok(Obj::string(env!("LEAN_VERSION_SPECIAL_DESC")))
+    }
+}
+crate::prim! {
     pub(crate) fn empty_string(rt, _u: Obj) -> Obj {
         Ok(Obj::string(""))
     }

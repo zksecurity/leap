@@ -1164,6 +1164,7 @@ pub const fn kernel_rules() -> leap_kernel::limits::Rules {
     match env!("LEAN_VERSION").as_bytes() {
         [b'4', b'.', b'3', b'6', b'.', ..] => leap_kernel::limits::Rules {},
         [b'4', b'.', b'3', b'7', b'.', ..] => leap_kernel::limits::Rules {},
+        [b'4', b'.', b'3', b'8', b'.', ..] => leap_kernel::limits::Rules {},
         _ => panic!("unsupported LEAN_VERSION for kernel rules"),
     }
 }

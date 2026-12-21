@@ -575,7 +575,7 @@ pub fn table<H: Host>() -> Vec<Extern<H>> {
         t("lean_openssl_version", "Lean.openSSLVersionFn", Opaque, sys::openssl_version()),
         t("lean_profileit", "Lean.profileit", Definition, sys::profileit()),
         t("lean_version_get_is_release", "Lean.version.getIsRelease", Opaque, sys::konst_false()),
-        t("lean_version_get_special_desc", "Lean.version.getSpecialDesc", Opaque, sys::empty_string()),
+        t("lean_version_get_special_desc", "Lean.version.getSpecialDesc", Opaque, sys::version_special_desc()),
         t("lean_nat_add", "Nat.add", Definition, num::nat_add()),
         t("lean_nat_dec_eq", "Nat.beq", Definition, num::nat_eq()),
         t("lean_nat_dec_le", "Nat.ble", Definition, num::nat_le()),
