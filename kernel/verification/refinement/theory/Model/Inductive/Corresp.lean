@@ -1355,6 +1355,7 @@ private theorem reads_projFree_ctx_indep {ζ : Sigs} {E : Env ζ} {R : HeadRuleS
   | const h1 h2 => intro _ _ _; exact .const h1 h2
   | natLit h => intro _ _ _; exact .natLit h
   | strLit h => intro _ _ _; exact .strLit h
+  | byteArrayLit h => intro _ _ _; exact .byteArrayLit h
   | app _ _ ihf iha =>
     intro _ Ξ₂ ⟨hf, ha⟩; exact .app (ihf Ξ₂ hf) (iha Ξ₂ ha)
   | lam _ _ ihd ihb =>
@@ -1772,7 +1773,7 @@ private theorem openTerm_simple_toGen_close_projFree (priv : Nat → Name) :
   | .pi _ _, ⟨hd, hb⟩ =>
     ⟨openTerm_simple_toGen_close_projFree priv hd, openTerm_simple_toGen_close_projFree priv hb⟩
   | .const _ _, h | .app _ _, h | .lam _ _, h | .letE _ _ _, h
-  | .proj _ _ _, h | .natLit _, h | .strLit _, h => False.elim h
+  | .proj _ _ _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h => False.elim h
 
 private abbrev abstractAt {Hd : Type} (x d : Nat) (e : OpenTermH Hd) : OpenTermH Hd :=
   e.mapVars (fun _ i => .bound i) (fun k j => if j = x then .bound k else .free j) d
@@ -1784,7 +1785,7 @@ private theorem abstractAt_closedAt {Hd : Type} (x : Nat) (d : Nat) {e : OpenTer
   | free j =>
     unfold abstractAt OpenTermH.mapVars
     by_cases h : j = x <;> simp [h, OpenTermH.ClosedAt]
-  | sort _ | const _ _ | natLit _ | strLit _ => trivial
+  | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => trivial
   | app _ _ ihf iha => exact ⟨ihf d hcl.1, iha d hcl.2⟩
   | lam _ _ iht ihb => exact ⟨iht d hcl.1, ihb (d + 1) hcl.2⟩
   | pi _ _ iht ihb => exact ⟨iht d hcl.1, ihb (d + 1) hcl.2⟩

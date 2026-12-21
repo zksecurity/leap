@@ -54,11 +54,11 @@ theorem DExprHeadsIn.spine :
     exact ⟨h, fun x hx => by cases hx⟩
   | .bound _, _, _, _, _, hs | .sort _, _, _, _, _, hs | .lam _ _, _, _, _, _, hs
   | .pi _ _, _, _, _, _, hs | .letE _ _ _, _, _, _, _, hs | .proj _ _ _, _, _, _, _, hs
-  | .natLit _, _, _, _, _, hs | .strLit _, _, _, _, _, hs => by simp [DExpr.spine] at hs
+  | .natLit _, _, _, _, _, hs | .strLit _, _, _, _, _, hs | .byteArrayLit _, _, _, _, _, hs => by simp [DExpr.spine] at hs
 
 theorem DExprHeadsIn.lift (k : Nat) :
     ∀ {e : DExpr Hd} (d : Nat), DExprHeadsIn Q e → DExprHeadsIn Q (DExpr.lift k d e)
-  | .bound _, _, _ | .sort _, _, _ | .natLit _, _, _ | .strLit _, _, _ => trivial
+  | .bound _, _, _ | .sort _, _, _ | .natLit _, _, _ | .strLit _, _, _ | .byteArrayLit _, _, _ => trivial
   | .const _ _, _, h => h
   | .app _ _, d, ⟨hf, ha⟩ => ⟨DExprHeadsIn.lift k d hf, DExprHeadsIn.lift k d ha⟩
   | .lam _ _, d, ⟨ht, hb⟩ => ⟨DExprHeadsIn.lift k d ht, DExprHeadsIn.lift k (d + 1) hb⟩
@@ -76,7 +76,7 @@ theorem DExprHeadsIn.instTerms {ds : List (DExpr Hd)} (hds : ∀ x ∈ ds, DExpr
     · split
       · exact DExprHeadsIn.lift _ _ (hds _ (List.getElem_mem _))
       · trivial
-  | .sort _, _, _ | .natLit _, _, _ | .strLit _, _, _ => trivial
+  | .sort _, _, _ | .natLit _, _, _ | .strLit _, _, _ | .byteArrayLit _, _, _ => trivial
   | .const _ _, _, h => h
   | .app f a, d, ⟨hf, ha⟩ => ⟨DExprHeadsIn.instTerms hds d hf, DExprHeadsIn.instTerms hds d ha⟩
   | .lam t b, d, ⟨ht, hb⟩ => ⟨DExprHeadsIn.instTerms hds d ht, DExprHeadsIn.instTerms hds (d + 1) hb⟩
@@ -92,7 +92,7 @@ theorem DExprHeadsIn.copyLevels {ps : List Lean.Name} {ls : List RawUniv} :
   | .sort _, e', h, _ => by
     simp only [DExpr.copyLevels, Option.map_eq_some_iff] at h
     obtain ⟨_, _, rfl⟩ := h; trivial
-  | .natLit _, e', h, _ | .strLit _, e', h, _ => by
+  | .natLit _, e', h, _ | .strLit _, e', h, _ | .byteArrayLit _, e', h, _ => by
     simp only [DExpr.copyLevels, Option.some.injEq] at h; subst h; trivial
   | .const _ _, e', h, hq => by
     simp only [DExpr.copyLevels, Option.map_eq_some_iff] at h
@@ -131,7 +131,7 @@ theorem DExprHeadsIn.abstractParam {np cb : Nat} :
       · split at h
         · cases h; trivial
         · cases h
-  | .sort _, e', _, h, _ | .natLit _, e', _, h, _ | .strLit _, e', _, h, _ => by
+  | .sort _, e', _, h, _ | .natLit _, e', _, h, _ | .strLit _, e', _, h, _ | .byteArrayLit _, e', _, h, _ => by
     simp only [DExpr.abstractParam, Option.some.injEq] at h; subst h; trivial
   | .const _ _, e', _, h, hq => by
     simp only [DExpr.abstractParam, Option.some.injEq] at h; subst h; exact hq
@@ -163,7 +163,7 @@ theorem DExprHeadsIn.peelPis :
   | n + 1, .pi _ b, e', h, ⟨_, hb⟩ => DExprHeadsIn.peelPis n h hb
   | n + 1, .bound _, _, h, _ | n + 1, .sort _, _, h, _ | n + 1, .const _ _, _, h, _
   | n + 1, .app _ _, _, h, _ | n + 1, .lam _ _, _, h, _ | n + 1, .letE _ _ _, _, h, _
-  | n + 1, .proj _ _ _, _, h, _ | n + 1, .natLit _, _, h, _ | n + 1, .strLit _, _, h, _ => by
+  | n + 1, .proj _ _ _, _, h, _ | n + 1, .natLit _, _, h, _ | n + 1, .strLit _, _, h, _ | n + 1, .byteArrayLit _, _, h, _ => by
     simp [DExpr.peelPis] at h
 
 theorem forall₂_det {α β : Type _} {R : α → β → Prop}
@@ -213,7 +213,7 @@ theorem siblingsAt_heads {ls : List RawUniv} {ci : ContainerAt Hd Pl} {absDs : L
       (hcs _ (List.getElem_mem _) ct hct)))
 
 variable {c₁ c₂ : Hd → Option (ContainerAt Hd Pl)} {primary : List Hd} {privAt : Nat → Hd}
-  {litSupport : Bool → Hd → Prop} {np : Nat} {lsB : List RawUniv}
+  {litSupport : Leap.SessionTheory.LiteralKind → Hd → Prop} {np : Nat} {lsB : List RawUniv}
 
 theorem containerHit_agree (hA : ∀ hd, Q hd → c₁ hd = c₂ hd) {reg : List (AuxEntryAt Hd Pl)}
     {e : DExpr Hd} (he : DExprHeadsIn Q e) {hd : Hd} {ls : List RawUniv} {args : List (DExpr Hd)}
@@ -499,7 +499,7 @@ theorem dexprHeadsIn_of_constNames {Q : Name → Prop} :
       DExprHeadsIn (fun hd => match hd with | .name n => Q n | .priv _ => True) e
   | .const (.name n) _, h => h n (by simp [DExpr.constNames])
   | .const (.priv _) _, _ => trivial
-  | .bound _, _ | .sort _, _ | .natLit _, _ | .strLit _, _ => trivial
+  | .bound _, _ | .sort _, _ | .natLit _, _ | .strLit _, _ | .byteArrayLit _, _ => trivial
   | .app f a, h => ⟨dexprHeadsIn_of_constNames f fun n hn => h n (by simp [DExpr.constNames, hn]),
       dexprHeadsIn_of_constNames a fun n hn => h n (by simp [DExpr.constNames, hn])⟩
   | .lam t b, h => ⟨dexprHeadsIn_of_constNames t fun n hn => h n (by simp [DExpr.constNames, hn]),
@@ -659,7 +659,7 @@ end CatalogueAgree
 section NoAlloc
 
 variable {Hd Pl : Type} {c : Hd → Option (ContainerAt Hd Pl)} {primary : List Hd} {privAt : Nat → Hd}
-  {litSupport : Bool → Hd → Prop} {np : Nat} {lsB : List RawUniv}
+  {litSupport : Leap.SessionTheory.LiteralKind → Hd → Prop} {np : Nat} {lsB : List RawUniv}
 
 theorem replaceBodyAt_reg_nil {cb : Nat} {e out : DExpr Hd} {σ τ : RunState Hd Pl}
     (h : ReplaceBodyAt c primary privAt litSupport np lsB cb e σ out τ) (hτ : τ.1 = []) :

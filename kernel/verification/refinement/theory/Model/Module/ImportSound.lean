@@ -689,7 +689,9 @@ theorem import_entries_valid {secOfHash : Digest → Option ASection} {kW kR : K
       ((∃ r ∈ e.rows, r.safe = true ∧ RowHasNatTree r) →
         ∀ nm ∈ natLitNames, nm ∈ (logical pre).map (·.name) ∧ VisibleInClosure kExt M_R nm) ∧
       ((∃ r ∈ e.rows, r.safe = true ∧ RowHasStrTree r) →
-        ∀ nm ∈ strLitNames, nm ∈ (logical pre).map (·.name) ∧ VisibleInClosure kExt M_R nm) := by
+        ∀ nm ∈ strLitNames, nm ∈ (logical pre).map (·.name) ∧ VisibleInClosure kExt M_R nm) ∧
+      ((∃ r ∈ e.rows, r.safe = true ∧ RowHasByteArrayTree r) →
+        ∀ nm ∈ byteArrayLitNames, nm ∈ (logical pre).map (·.name) ∧ VisibleInClosure kExt M_R nm) := by
   intro ownEntriesW new i hi e pre kExt
   have hiW : i < ownEntriesW.length := by simpa [new] using hi
   obtain ⟨idxW, hidx, heq, hpre⟩ :=
@@ -1014,7 +1016,7 @@ theorem import_entries_valid {secOfHash : Digest → Option ASection} {kW kR : K
       refine ⟨?_, by simpa [hrNm, hfix] using hvic⟩
       rw [hpreLog]
       exact List.mem_map.mpr ⟨r.rename φ, List.mem_append_left _ hrowLogR, hnameEq⟩
-  refine ⟨?_, ?_, hvis.1, hvis.2, hqp, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, hvis.1, hvis.2, hqp, ?_, ?_, ?_, ?_⟩
   · rw [he_def]
     exact rowsOf_rename (sp := (ownEntriesW[i]'hiW).spelled) hrowsW hcone hrecE hfresh hSafeRes hquot
   · rw [he_def]
@@ -1165,6 +1167,15 @@ theorem import_entries_valid {secOfHash : Digest → Option ASection} {kW kR : K
     have hst := hW.strLitSafe idxW _ he hstrW nm hnm
     rw [hown] at hst
     exact hlitTransfer nm (strLitNames_subset_fixedNames nm hnm) hst.1 hst.2
+  · intro hbytes nm hnm
+    have hbytesW : ∃ r ∈ (ownEntriesW[i]'hiW).rows, r.safe = true ∧ RowHasByteArrayTree r := by
+      rw [he_def] at hbytes
+      obtain ⟨r', hr', hsafe', h2⟩ := hbytes
+      obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hr'
+      exact ⟨r, hr, hsafe', (RowHasByteArrayTree_rename φ r).mp h2⟩
+    have hst := hW.byteArrayLitSafe idxW _ he hbytesW nm hnm
+    rw [hown] at hst
+    exact hlitTransfer nm (byteArrayLitNames_subset_fixedNames nm hnm) hst.1 hst.2
 
 /-- Every reserved-name row (`isReservedName r.name = true`) in the renamed imported entries
 `new := (kW.entries.filter (·.owner == some M_W.index)).map (MEntry.renameForImport φ M_R.index)` is

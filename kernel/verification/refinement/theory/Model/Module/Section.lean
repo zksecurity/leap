@@ -40,6 +40,7 @@ inductive STerm where
   | proj (owner : DRef) (idx : Nat) (subject : STerm)
   | natLit (k : Nat)
   | strLit (s : String)
+  | byteArrayLit (s : List UInt8)
   deriving DecidableEq, Repr
 
 /-- Section-level recursor rule (`artifact/decls.rs`). -/
@@ -205,6 +206,7 @@ def decodeTermTable (levels : Array ULevel) (recs : List ModuleWire.TermRec) :
         some (acc.push (.proj (decodeDRef owner) field subj'))
     | .natLit limbs => some (acc.push (.natLit (bigUintVal limbs)))
     | .strLit text => some (acc.push (.strLit text))
+    | .byteArrayLit text => some (acc.push (.byteArrayLit text))
 
 def decodeKind (levels : Array ULevel) (terms : Array STerm) :
     ModuleWire.KindRec → Option SKind
@@ -305,6 +307,7 @@ def STerm.inst (own : Nat → Name) (deps : Nat → Nat → Name) : STerm → Te
   | .proj owner idx s => .proj (owner.inst own deps) idx (s.inst own deps)
   | .natLit k => .natLit k
   | .strLit s => .strLit s
+  | .byteArrayLit s => .byteArrayLit s
 
 def SRule.inst (own : Nat → Name) (deps : Nat → Nat → Name) (rl : SRule) : Rule :=
   ⟨rl.ctor.inst own deps, rl.nfields, rl.rhs.inst own deps⟩
@@ -339,7 +342,7 @@ def STerm.refs : STerm → List DRef
   | .app f a => f.refs ++ a.refs
   | .lam d b | .pi d b => d.refs ++ b.refs
   | .letE t v b => t.refs ++ v.refs ++ b.refs
-  | .bound _ | .sort _ | .natLit _ | .strLit _ => []
+  | .bound _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ => []
 
 def SKind.refs : SKind → List DRef
   | .axiom | .opaque | .quotient _ => []
@@ -417,7 +420,7 @@ private theorem STerm.inst_congr_aux {own₁ own₂ : Nat → Name} {deps₁ dep
     (hown : ∀ i, DRef.self i ∈ L → own₁ i = own₂ i)
     (hdep : ∀ s i, DRef.dep s i ∈ L → deps₁ s i = deps₂ s i) :
     ∀ t : STerm, (∀ r ∈ t.refs, r ∈ L) → t.inst own₁ deps₁ = t.inst own₂ deps₂
-  | .bound _, _ | .sort _, _ | .natLit _, _ | .strLit _, _ => rfl
+  | .bound _, _ | .sort _, _ | .natLit _, _ | .strLit _, _ | .byteArrayLit _, _ => rfl
   | .const r us, h => by
       simp only [STerm.inst]
       rw [DRef.inst_congr_aux hown hdep (h r (by simp [STerm.refs]))]

@@ -19,7 +19,7 @@ namespace Model
 
 open Leap.EndStatement (RawUniv)
 open Leap.SessionTheory (SessionHead DExpr ContainerAt AuxKeyAt AuxEntryAt
-  ReplaceQueueAt sessionLitSupport univCopy natLiteralNames stringLiteralNames)
+  ReplaceQueueAt sessionLitSupport univCopy natLiteralNames stringLiteralNames byteArrayLiteralNames)
 
 /-! ### Freshness and `ReservedOK` row-independence -/
 
@@ -94,7 +94,7 @@ theorem openTerm_peelPis_of_toClosedDExpr :
   | _ + 1, .sort _, _, _, h1, h2 | _ + 1, .const _ _, _, _, h1, h2
   | _ + 1, .app _ _, _, _, h1, h2 | _ + 1, .lam _ _, _, _, h1, h2
   | _ + 1, .letE _ _ _, _, _, h1, h2 | _ + 1, .proj _ _ _, _, _, h1, h2
-  | _ + 1, .natLit _, _, _, h1, h2 | _ + 1, .strLit _, _, _, h1, h2 => by
+  | _ + 1, .natLit _, _, _, h1, h2 | _ + 1, .strLit _, _, _, h1, h2 | _ + 1, .byteArrayLit _, _, _, h1, h2 => by
     simp only [OpenTerm.toClosedDExpr, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h1
     first
     | (obtain ⟨_, _, _, _, _, _, rfl⟩ := h1; cases h2)
@@ -256,6 +256,7 @@ inductive Term.UniformOccs (primaryNames : List Name) (ps : List Name) (np : Nat
   | sort {d l} : UniformOccs primaryNames ps np d (.sort l)
   | natLit {d k} : (∀ n ∈ natLiteralNames, n ∉ primaryNames) → UniformOccs primaryNames ps np d (.natLit k)
   | strLit {d s} : (∀ n ∈ stringLiteralNames, n ∉ primaryNames) → UniformOccs primaryNames ps np d (.strLit s)
+  | byteArrayLit {d s} : (∀ n ∈ byteArrayLiteralNames, n ∉ primaryNames) → UniformOccs primaryNames ps np d (.byteArrayLit s)
 
 def UniformOccsOK (b : BlockDecl) (syn : BlockSyn b) : Prop :=
   let primaryNames := b.types.map (·.sig.name)
