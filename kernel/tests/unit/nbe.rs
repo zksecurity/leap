@@ -3262,6 +3262,67 @@ mod tests {
     }
 
     #[test]
+    fn inspecting_a_recursive_argument_falls_back_to_height_order() {
+        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        input.read(crate::fixtures::text!("tests/slices/recursiveWrapper").as_bytes(), None).unwrap();
+    }
+
+    #[test]
+    fn speculative_native_failure_falls_back_to_height_order() {
+        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        input.read(crate::fixtures::text!("tests/slices/cheapWrapper").as_bytes(), None).unwrap();
+    }
+
+    #[test]
+    fn conversion_exposes_wrappers_before_unfolding_their_arguments() {
+        for swap in [false, true] {
+            let mut t = Terms::new();
+            let mut env = Environment::new();
+            let one = t.succ(0);
+            let ty = t.node(Node::Sort(one));
+            let prop = t.node(Node::Sort(0));
+            let other = t.node(Node::Pi(prop, prop));
+            let b0 = t.node(Node::Bound(0));
+            let id = t.node(Node::Lam(ty, b0));
+            let arrow = t.node(Node::Pi(ty, ty));
+            let mut define = |name, height| {
+                let name = env.name(name);
+                env.insert(Decl {
+                    name,
+                    params: vec![],
+                    ty: arrow,
+                    kind: Kind::Definition { value: id, hints: Hints::Regular(height) },
+                    unsafe_: false,
+                    partial: false,
+                    identity: None,
+                }).unwrap();
+                t.constant(name, &[])
+            };
+            let f = define("f", 7);
+            let wrap = define("wrap", 2);
+            let x = t.app(f, prop);
+            let y = t.app(f, other);
+            let wrapped = t.app(wrap, x);
+            let different = t.app(wrap, y);
+            t.freeze();
+            let mut en = Engine::new(
+                crate::limits::Config::DEFAULT, t, None, &env, &crate::synthetic::Context::LIVE,
+                Store::default(), vec![], false, false,
+            );
+            let x = en.eval(ROOT, x).unwrap();
+            let wrapped = en.eval(ROOT, wrapped).unwrap();
+            let different = en.eval(ROOT, different).unwrap();
+            let pair = |v| if swap { (v, x) } else { (x, v) };
+            let (a, b) = pair(wrapped);
+            assert!(en.conv(a, b).unwrap());
+            assert_eq!(en.s.vals[x.0 as usize].red, NONE);
+            // A matching head and arity do not establish equality.
+            let (a, b) = pair(different);
+            assert!(!en.conv(a, b).unwrap());
+        }
+    }
+
+    #[test]
     fn conv_delta_proj_receiver_ignores_lam_and_pi_domain_cache() {
         for (label, is_pi) in [("lam", false), ("pi", true)] {
             for swap in [false, true] {
