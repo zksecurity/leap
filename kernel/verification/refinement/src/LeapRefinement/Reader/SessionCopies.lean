@@ -507,7 +507,8 @@ theorem storage_map_default_pred_inv {K V : Type} {P : V → Nat → Prop} {b : 
   cases Result.ok_injective hhm
   exact ⟨⟨rfl, fun _ hp => by simp [KernelModel.FiniteMap.empty] at hp⟩, ⟨rfl, rfl⟩⟩
 
-private theorem storage_map_insert_pred_bounded_sc {K V : Type} {P : V → Nat → Prop}
+/-- Generic live-only `storage.Map::insert` preservation requiring only `LawfulEqK E`. -/
+theorem storage_map_insert_pred_bounded {K V : Type} {P : V → Nat → Prop}
     {H : core.hash.Hash K} {E : core.cmp.Eq K} {SH : Kernel.storage.StableHash K}
     {C : core.clone.Clone K} {PR : Kernel.storage.PageRecord (K × V)}
     (hE : LawfulEqK E)
@@ -1764,7 +1765,7 @@ theorem parse_views_register_inv
         rcases bind_eq_ok h with ⟨_, _, h⟩
         rcases Prod.mk.inj (Result.ok_injective h) with ⟨rfl, rfl⟩
         have hlB' : SessionMapValuesBounded m2 bound := by
-          have hpb := storage_map_insert_pred_bounded_sc (P := fun d b => d.val < b)
+          have hpb := storage_map_insert_pred_bounded (P := fun d b => d.val < b)
             lawfulEq_u32 ⟨hlB.2, hlB.1⟩ hn hinsL
           exact ⟨hpb.2, hpb.1⟩
         refine ⟨hcB', hcF', ⟨hcoB'.2, hcoB'.1⟩, hcoF', hlB', rfl, ?_, fun heq => absurd heq hdn⟩
@@ -1980,10 +1981,12 @@ private theorem clear_checking_stores_views_names_eq_sc
   cases Result.ok_injective h
   exact ⟨rfl, rfl⟩
 
-private theorem refresh_context_views_names_eq_sc
+/-- `parse.views.Input.refresh_context` leaves `views`, `env`, `clique`, and `names` unchanged. -/
+theorem parse_views_refresh_context_views_env_eq
     {self self' : Kernel.parse.Input} {force : Bool}
     (h : Kernel.parse.views.Input.refresh_context self force = .ok self') :
-    self'.views = self.views ∧ self'.env = self.env := by
+    self'.views = self.views ∧ self'.env = self.env ∧
+    self'.clique = self.clique ∧ self'.names = self.names := by
   unfold Kernel.parse.views.Input.refresh_context at h
   rcases bind_eq_ok h with ⟨_, _, h⟩
   rcases bind_eq_ok h with ⟨_, _, h⟩
@@ -1995,25 +1998,26 @@ private theorem refresh_context_views_names_eq_sc
     rcases bind_eq_ok h with ⟨_, _, h⟩
     rcases bind_eq_ok h with ⟨_, _, h⟩
     cases Result.ok_injective h
-    exact ⟨rfl, rfl⟩
+    exact ⟨rfl, rfl, rfl, rfl⟩
   · rcases bind_eq_ok h with ⟨_, _, h⟩
     rcases bind_eq_ok h with ⟨_, _, h⟩
     rcases if_eq_ok_sc h with ⟨_, h⟩ | ⟨_, h⟩
     · cases Result.ok_injective h
-      exact ⟨rfl, rfl⟩
+      exact ⟨rfl, rfl, rfl, rfl⟩
     · rcases bind_eq_ok h with ⟨_, _, h⟩
       rcases bind_eq_ok h with ⟨_, _, h⟩
       rcases bind_eq_ok h with ⟨_, _, h⟩
       rcases bind_eq_ok h with ⟨_, _, h⟩
       cases Result.ok_injective h
-      exact ⟨rfl, rfl⟩
+      exact ⟨rfl, rfl, rfl, rfl⟩
 
 private theorem clear_checking_stores_for_mask_views_names_eq_sc
     {self self' : Kernel.parse.Input}
     (h : Kernel.parse.transaction.Input.clear_checking_stores_for_mask self = .ok self') :
     self'.views = self.views ∧ self'.env = self.env := by
   unfold Kernel.parse.transaction.Input.clear_checking_stores_for_mask at h
-  exact refresh_context_views_names_eq_sc h
+  rcases parse_views_refresh_context_views_env_eq h with ⟨hv, he, _, _⟩
+  exact ⟨hv, he⟩
 
 private theorem clear_dependencies_views_names_eq_sc
     {self self' : Kernel.parse.Input}
@@ -2399,7 +2403,7 @@ theorem parse_views_enter_module_view_copies_wf
                 · rcases bind_eq_ok h with ⟨self1, h1, h⟩
                   rcases bind_eq_ok h with ⟨self2, h2, h⟩
                   rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-                  rcases refresh_context_views_names_eq_sc h1 with ⟨hv1, he1⟩
+                  rcases parse_views_refresh_context_views_env_eq h1 with ⟨hv1, he1, _, _⟩
                   rcases clear_dependencies_views_names_eq_sc h2 with ⟨hv2, he2⟩
                   refine ⟨?_, ?_, ?_, ?_⟩
                   · rw [hv2, hv1]; exact hmv2.1
@@ -2721,7 +2725,7 @@ theorem parse_transaction_commit_checkpoint_copies_inv (w64 : System.Platform.nu
             rcases if_eq_ok_sc hself3 with ⟨_, hself3⟩ | ⟨_, hself3⟩
             · rcases bind_eq_ok hself3 with ⟨self4, hcd, hself3⟩
               rcases clear_dependencies_views_names_eq_sc hcd with ⟨hv4, he4⟩
-              rcases refresh_context_views_names_eq_sc hself3 with ⟨hv3, he3⟩
+              rcases parse_views_refresh_context_views_env_eq hself3 with ⟨hv3, he3, _, _⟩
               exact ⟨hv3.trans hv4, he3.trans he4⟩
             · cases Result.ok_injective hself3
               exact ⟨rfl, rfl⟩
@@ -2850,7 +2854,7 @@ theorem parse_transaction_rollback_copies_wf (w64 : System.Platform.numBits = 64
       rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
       rcases clear_checking_stores_views_names_eq_sc hcs with ⟨hv1, he1⟩
       rcases forget_fingerprints_views_names_eq_sc hff with ⟨hv2, he2⟩
-      rcases refresh_context_views_names_eq_sc hrc with ⟨hv3, he3⟩
+      rcases parse_views_refresh_context_views_env_eq hrc with ⟨hv3, he3, _, _⟩
       have hviews2 : self2.views = self.views := hv2.trans hv1
       have hlenE : sessionArenaLen e.names = cp.names.val := by
         have hen2 : self2.env = self.env := he2.trans he1
