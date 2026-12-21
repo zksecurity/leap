@@ -8866,7 +8866,7 @@ fn cached_prefix(cache: &crate::build::user_cache::UserCache, base: &crate::buil
         let mut trans_info = None;
         let (cache_key, cand, is_iface) = if let Some(c) = exact_cand {
             (exact_key, c, false)
-        } else if allow_interface {
+        } else if allow_interface && cache.has_module(mk) {
             if digests.is_none() {
                 let mut map: rustc_hash::FxHashMap<&str, crate::build::interface::ModuleDigests> = base
                     .modules
@@ -9944,7 +9944,7 @@ fn copy_bundled_dir(src: &Path, dst: &Path) {
         let name = entry.file_name();
         let Some(name_str) = name.to_str() else { continue };
         if name_str.starts_with('.') || name_str.ends_with(".lease") || name_str.ends_with(".build")
-            || name_str.ends_with(".tmp") || name_str == "module-visibility.bin"
+            || name_str.ends_with(".tmp") || name_str == crate::modules::VISIBILITY_CACHE
         {
             continue;
         }
