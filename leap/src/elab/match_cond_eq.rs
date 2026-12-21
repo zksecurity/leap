@@ -142,7 +142,6 @@ impl<C: Core> Elab<C> {
                     let label = me.m.st_ref().names.display(matcher).to_string();
                     me.delta_target(&[matcher], &label, &mut gs)?;
                     let g = me.heq_of_eq(gs[0])?;
-                    let codes = me.str_lit_codes(matcher)?;
                     let g = me.strip_discr_eq_proofs(matcher, g)?;
                     // An explicit stack visits subgoals in the same order as subgoals.forM.
                     let mut pending = vec![(g, 0u32)];
@@ -150,7 +149,7 @@ impl<C: Core> Elab<C> {
                         let limit = me.m.opts().max_rec_depth;
                         if limit != 0 && depth >= limit { return err("maximum recursion depth has been reached"); }
                         if !me.m.tick() { return Err(me.m.limit_error("proveCondEqThm")); }
-                        let next = me.conditional_equation_step(g, matcher, &codes)?;
+                        let next = me.conditional_equation_step(g, matcher)?;
                         pending.extend(next.into_iter().rev().map(|g| (g, depth + 1)));
                     }
                     Ok(())
@@ -241,7 +240,7 @@ impl<C: Core> Elab<C> {
         self.replace_target_def_eq(g, new_target)
     }
 
-    fn conditional_equation_step(&mut self, g: u32, matcher: Name, codes: &super::match_str_lits::StrLitCodes) -> R<Goals> {
+    fn conditional_equation_step(&mut self, g: u32, matcher: Name) -> R<Goals> {
         let target = self.goal_type(g);
         let Some((_, original_lhs, rhs)) = self.match_eq(target)? else {
             return self.throw_tactic_ex("modifyTargetEqLHS", g, crate::md!["equality expected", crate::meta::msg_data::MsgData::Indent(target)]);
@@ -249,7 +248,7 @@ impl<C: Core> Elab<C> {
         let lhs = self.m.whnf_core(original_lhs)?;
         let g = self.modify_target_eq_lhs(g, lhs, rhs)?;
         let mut gs = vec![g];
-        if let Some(g2) = self.rw_string_lit_dite(codes, g)? {
+        if let Some(g2) = self.rw_string_lit_dite(g)? {
             return Ok(vec![g2]);
         }
         if self.backtracking(&mut gs, |me, gs| me.tac_eq_refl(gs))?.is_ok() { return Ok(gs); }

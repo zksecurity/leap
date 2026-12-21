@@ -1081,7 +1081,8 @@ impl<C: Core> Elab<C> {
                     if let crate::meta::whnf::Matcher::Reduced(r) = self.m.reduce_matcher(e)? {
                         return Ok(Step::Done(SRes::same(r)));
                     }
-                    return Ok(match self.try_match_equations(ctx, e, app.matcher_name, app.remaining.len())? {
+                    let mi = self.m.info().matchers.get(&app.matcher_name).cloned();
+                    return Ok(match self.try_match_equations(ctx, e, app.matcher_name, mi.as_ref(), app.remaining.len())? {
                         Some(r) => Step::Done(r),
                         None => Step::Continue(None),
                     });
@@ -1098,7 +1099,8 @@ impl<C: Core> Elab<C> {
                     let old = self.m.transparency();
                     self.m.set_transparency(T::Reducible);
                     let extra = self.m.st_ref().app_args(e).1.len().saturating_sub(arity);
-                    let r = self.try_match_equation(ctx, e, eqn, extra);
+                    let mi = self.m.info().matchers.get(&matcher).cloned();
+                    let r = self.try_match_equation(ctx, e, eqn, mi.as_ref(), extra);
                     self.m.set_transparency(old);
                     return Ok(match r? {
                         Some(r) => Step::Done(r),
@@ -1165,10 +1167,10 @@ impl<C: Core> Elab<C> {
         if let Some(r) = self.simp_match_discrs(ctx, &mi, e)? {
             return Ok(Some(r));
         }
-        self.try_match_equations(ctx, e, c, &mi, args.len() - arity)
+        self.try_match_equations(ctx, e, c, Some(&mi), args.len() - arity)
     }
 
-    fn try_match_equations(&mut self, ctx: &mut SimpCtx, e: Expr, c: Name, mi: &crate::info::MatcherInfo, extra: usize) -> R<Option<SRes>> {
+    fn try_match_equations(&mut self, ctx: &mut SimpCtx, e: Expr, c: Name, mi: Option<&crate::info::MatcherInfo>, extra: usize) -> R<Option<SRes>> {
         let eqns = self.match_eqns(c)?.eqn_names;
         let old = self.m.transparency();
         self.m.set_transparency(T::Reducible);
@@ -1188,11 +1190,19 @@ impl<C: Core> Elab<C> {
 
     /// Lean 4.38's `Simp.tryMatchEqTheorem?`: instantiates parameters, motive, and alternatives
     /// directly from `e` before matching the discriminants.
-    fn try_match_equation(&mut self, ctx: &mut SimpCtx, e: Expr, eqn: Name, mi: &crate::info::MatcherInfo, extra: usize) -> R<Option<SRes>> {
+    fn try_match_equation(&mut self, ctx: &mut SimpCtx, e: Expr, eqn: Name, mi: Option<&crate::info::MatcherInfo>, extra: usize) -> R<Option<SRes>> {
         let proof = LocalProof::Const(eqn);
         let rfl = self.rfl_or_backward(self.m.info().defeq.contains(&eqn), false, proof);
         let label = ThmLabel::decl(eqn);
-        self.try_theorem_with_arity_and_match(ctx, e, proof, false, rfl, RewriteArity::Extra(extra as u32), &label, Some(mi))
+        if let Some(mi) = mi {
+            self.try_theorem_with_arity_and_match(ctx, e, proof, false, rfl, RewriteArity::Extra(extra as u32), &label, Some(mi))
+        } else {
+            let result = self.try_theorem(ctx, e, proof, false, rfl, 0, &label)?;
+            if result.is_some() || extra == 0 {
+                return Ok(result);
+            }
+            self.try_theorem(ctx, e, proof, false, rfl, extra as u32, &label)
+        }
     }
 
     /// Lean's `simpMatchDiscrs?`: the matcher application with each discriminant simplified, or `dsimp`ed when later
