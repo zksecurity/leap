@@ -21,7 +21,7 @@ profile=$work/profile
 cargo clean --release --package leap-kernel --target-dir target
 RUSTFLAGS="-Ctarget-cpu=native -Cprofile-generate=$profile" cargo build --release --locked --target-dir target/pgo-generate
 rm -f "$profile"/*.profraw
-elan run --install "$(cat verification/refinement/lean-toolchain)" leanexport Init.Prelude > "$work/init-prelude.ndjson"
+elan run --install "$(cat tests/fixtures/lean-toolchain)" leanexport Init.Prelude > "$work/init-prelude.ndjson"
 KERNEL_THREADS=4 target/pgo-generate/release/leap-kernel < "$work/init-prelude.ndjson" >/dev/null
 "$profdata" merge -o "$work/merged.profdata" "$profile"
 RUSTFLAGS="-Ctarget-cpu=native -Cprofile-use=$work/merged.profdata" cargo build --release --locked --target-dir target

@@ -2,7 +2,7 @@ use super::*;
 use crate::{check::Checker, env::Kind, ingest::Record, json::Document, nbe::Store, term::*};
 use std::num::NonZeroUsize;
 
-const PREFIX: &str = r#"{"meta":{"format":{"version":"3.1.0"}}}
+const PREFIX: &str = r#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":1,"str":{"pre":0,"str":"D"}}
 {"in":2,"str":{"pre":0,"str":"u"}}
 {"il":1,"succ":0}
@@ -173,7 +173,7 @@ fn unsafe_and_partial_plain_entries_skip_typing_but_reject_safe_uses() {
             let (declaration, record) = uninterpreted(&i, variant, 0, 1);
             if ndjson {
                 i.read(
-                    format!("{{\"meta\":{{\"format\":{{\"version\":\"3.1.0\"}}}}}}\n{record}\n")
+                    format!("{{\"meta\":{{\"format\":{{\"version\":\"3.2.0\"}}}}}}\n{record}\n")
                         .as_bytes(),
                     None,
                 )
@@ -205,7 +205,7 @@ fn unsafe_and_partial_plain_entries_skip_typing_but_reject_safe_uses() {
             let safe_name = i.env.str_name(0, "SafeUse");
             if ndjson {
                 let text = format!(
-                    r#"{{"meta":{{"format":{{"version":"3.1.0"}}}}}}
+                    r#"{{"meta":{{"format":{{"version":"3.2.0"}}}}}}
 {{"in":3,"str":{{"pre":0,"str":"SafeUse"}}}}
 {{"def":{{"name":3,"levelParams":[],"type":0,"value":8,"hints":"abbrev","safety":"safe","all":[3]}}}}
 "#
@@ -255,7 +255,7 @@ fn uninterpreted_entries_validate_syntax_universes_and_dependency_scope_on_both_
                 let result = if ndjson {
                     i.read(
                         format!(
-                            "{{\"meta\":{{\"format\":{{\"version\":\"3.1.0\"}}}}}}\n{record}\n"
+                            "{{\"meta\":{{\"format\":{{\"version\":\"3.2.0\"}}}}}}\n{record}\n"
                         )
                         .as_bytes(),
                         None,
@@ -335,7 +335,7 @@ fn uninterpreted_signatures_require_scoped_universe_arguments_and_unique_paramet
                 let result = if ndjson {
                     i.read(
                         format!(
-                            "{{\"meta\":{{\"format\":{{\"version\":\"3.1.0\"}}}}}}\n{record}\n"
+                            "{{\"meta\":{{\"format\":{{\"version\":\"3.2.0\"}}}}}}\n{record}\n"
                         )
                         .as_bytes(),
                         None,
@@ -398,7 +398,7 @@ fn closed_untyped_unsafe_axioms_are_accepted_but_safe_uses_in_erased_terms_are_r
         let (declaration, record) = uninterpreted(&i, 0, 10, 0);
         if ndjson {
             i.read(
-                format!("{{\"meta\":{{\"format\":{{\"version\":\"3.1.0\"}}}}}}\n{record}\n")
+                format!("{{\"meta\":{{\"format\":{{\"version\":\"3.2.0\"}}}}}}\n{record}\n")
                     .as_bytes(),
                 None,
             )

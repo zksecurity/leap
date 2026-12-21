@@ -14,7 +14,7 @@ mod tests {
         assert!(error.contains(message), "{error}");
     }
 
-    const META: &str = r#"{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"5045d0056413266e57c625dcd7c365b10e377c52","version":"4.34.1"}}}"#;
+    const META: &str = r#"{"meta":{"format":{"version":"3.2.0"}}}"#;
 
     /// The level `l` of `input` as a tree of parameter names, for comparing levels across interning orders.
     fn shape(input: &Input, l: Level) -> String {
@@ -380,7 +380,7 @@ mod tests {
     /// `N : Type` with `z : N` and `s : N → N`, and an `N.rec` record of
     /// the wrong universe arity: the block fails after its recursor is
     /// generated, which keeps the generated terms.
-    const NAT_LIKE: &str = r#"{"meta":{"format":{"version":"3.1.0"}}}
+    const NAT_LIKE: &str = r#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":1,"str":{"pre":0,"str":"N"}}
 {"in":2,"str":{"pre":1,"str":"z"}}
 {"in":3,"str":{"pre":1,"str":"s"}}
@@ -471,7 +471,7 @@ mod tests {
     }
 
     /// A definition by `N.rec`, which the stream's `N` package leaves out.
-    const OMITTED_RECURSOR: &str = r#"{"meta":{"format":{"version":"3.1.0"}}}
+    const OMITTED_RECURSOR: &str = r#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":1,"str":{"pre":0,"str":"N"}}
 {"in":2,"str":{"pre":1,"str":"z"}}
 {"in":3,"str":{"pre":1,"str":"s"}}

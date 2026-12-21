@@ -219,11 +219,25 @@ fn metadata(record: Record) -> Result<()> {
         .field("version")?
         .as_str()?;
     let version = version.as_bytes();
-    if !(version.len() > 4
-        && version.starts_with(b"3.1.")
-        && version[4..].iter().all(u8::is_ascii_digit))
-    {
-        return Err("unsupported export format".into());
+    // Check the three decimal components before deciding whether to decline.
+    // Versions are strings, so even a long patch component needs no integer conversion.
+    let mut dots = 0;
+    let mut digit = false;
+    for &b in version {
+        if b.is_ascii_digit() {
+            digit = true;
+        } else if b == b'.' && digit && dots < 2 {
+            dots += 1;
+            digit = false;
+        } else {
+            return Err("invalid export format version".into());
+        }
+    }
+    if dots != 2 || !digit {
+        return Err("invalid export format version".into());
+    }
+    if !version.starts_with(b"3.2.") {
+        return Err(crate::error::Error::Unsupported("unsupported export format".into()));
     }
     Ok(())
 }

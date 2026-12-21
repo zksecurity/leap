@@ -30,10 +30,10 @@ def _dump(obj: dict) -> str:
 
 
 class Ndjson:
-    """Minimal lean4export 3.1.0 NDJSON builder (fresh or extending an export)."""
+    """Minimal lean4export 3.2.0 NDJSON builder (fresh or extending an export)."""
 
     def __init__(self) -> None:
-        self.lines: list[str] = [_dump({"meta": {"format": {"version": "3.1.0"}}})]
+        self.lines: list[str] = [_dump({"meta": {"format": {"version": "3.2.0"}}})]
         self.names: dict[str, int] = {"": 0}
         self.next_in = 1
         self.next_il = 1

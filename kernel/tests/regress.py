@@ -16,7 +16,7 @@
   ones, must be accepted; the others declare a reserved name with the wrong kind or as unsafe or
   partial, and must be rejected.
 - `slices/`: standalone modular arithmetic, borrow and enumeration proofs exported from stock Lean.
-- `lean-deviations/`: conversions where Leap differs from stock Lean (opaque theorem unfolding, and numeral-limit conversion order).
+- `lean-deviations/`: conversion tests for accessibility recursion and numeral limits.
 
 A rejected input that declares unsafe or partial constants may be declined instead: this
 checker does not vouch for unsafe code, and declining does not accept it.
