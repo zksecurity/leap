@@ -535,7 +535,8 @@ def HandleInterp.readCtorDecl (m : HandleInterp) (c : Kernel.declaration.Constru
 def HandleInterp.readIndDecl (m : HandleInterp) (ind : Kernel.declaration.Inductive) : Option IndDecl := do
   let sig ← m.readSig ind.signature
   let ctors ← ind.constructors.val.mapM m.readCtorDecl
-  pure { sig, indices := ind.indices.val, ctors, unsafeFlag := ind.unsafe_,
+  pure {
+    sig, indices := ind.indices.val, ctors, unsafeFlag := ind.unsafe_,
     isImpredicative := ind.is_impredicative, isK := ind.is_k,
     hasProjections := ind.has_projections, hasEta := ind.has_eta,
     hasLargeElim := ind.has_large_elim }
