@@ -3513,6 +3513,153 @@ mod tests {
         assert_eq!(en.s.unit_like.get(&deep_v), Some(&true));
     }
 
+    /// Direct single-`Engine` cache-hit, `ReductionCheckpoint` rollback, and region scratch
+    /// hit/discard coverage for BOTH `true` and `false` `unit_like` verdicts.
+    #[test]
+    fn unit_like_cache_hits_and_region_rollback_for_both_booleans() {
+        let mut env = Environment::new();
+        let mut t = Terms::new();
+        let one = t.succ(0);
+        let prop = t.node(Node::Sort(0));
+        let type0 = t.node(Node::Sort(one));
+        let p_n = env.name("P");
+        let data_n = env.name("Data");
+        env.insert(Decl {
+            name: p_n,
+            params: vec![],
+            ty: prop,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        env.insert(Decl {
+            name: data_n,
+            params: vec![],
+            ty: type0,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let p_e = t.constant(p_n, &[]);
+        let data_e = t.constant(data_n, &[]);
+
+        // `DeepGood`: 20 `Prop` fields (`is_unit_like` == true, requires depth >= 21 to compute).
+        // `DeepBad`: 19 `Prop` fields followed by 1 `Data` field (`is_unit_like` == false, requires depth >= 21 to compute).
+        let add_deep = |env: &mut Environment, t: &mut Terms, name: &str, last_field: Expr| {
+            let ind = env.name(name);
+            let mk = env.str_name(ind, "mk");
+            let ind_e = t.constant(ind, &[]);
+            let mut ctor_ty = t.node(Node::Pi(last_field, ind_e));
+            for _ in 0..19 {
+                ctor_ty = t.node(Node::Pi(p_e, ctor_ty));
+            }
+            env.insert(Decl {
+                name: ind,
+                params: vec![],
+                ty: type0,
+                kind: Kind::Inductive {
+                    params: 0,
+                    indices: 0,
+                    ctors: vec![mk],
+                    recursive: false,
+                    nested: 0,
+                    all: vec![ind],
+                    result: one,
+                    index: 0,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: true,
+                    has_eta: true,
+                    has_large_elim: true,
+                },
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            })
+            .unwrap();
+            env.insert(Decl {
+                name: mk,
+                params: vec![],
+                ty: ctor_ty,
+                kind: Kind::Constructor { induct: ind, params: 0, fields: 20 },
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            })
+            .unwrap();
+            ind_e
+        };
+        let good_e = add_deep(&mut env, &mut t, "DeepGood", p_e);
+        let bad_e = add_deep(&mut env, &mut t, "DeepBad", data_e);
+        t.freeze();
+
+        let mut en = Engine::new(
+            crate::limits::Config::DEFAULT,
+            t,
+            None,
+            &env,
+            &crate::synthetic::Context::LIVE,
+            Store::default(),
+            vec![],
+            false,
+            false,
+        );
+        let good_v = en.eval_term(good_e).unwrap();
+        let bad_v = en.eval_term(bad_e).unwrap();
+
+        // 1. Capture ReductionCheckpoint before populating persistent `unit_like` entries.
+        let cp = reduction::ReductionCheckpoint::new(&en);
+        en.depth_limit = 64;
+        assert_eq!(en.is_unit_like(good_v).ok(), Some(true));
+        assert_eq!(en.is_unit_like(bad_v).ok(), Some(false));
+        assert_eq!(en.s.unit_like.get(&good_v), Some(&true));
+        assert_eq!(en.s.unit_like.get(&bad_v), Some(&false));
+
+        // Lower depth_limit to 2 (too small to recompute 20-field telescopes!) to prove BOTH
+        // true and false repeats are served directly from `en.s.unit_like` after whnf.
+        en.depth_limit = 2;
+        assert_eq!(en.is_unit_like(good_v).ok(), Some(true));
+        assert_eq!(en.is_unit_like(bad_v).ok(), Some(false));
+
+        // 2. ReductionCheckpoint::restore rolls back both persistent boolean entries.
+        cp.restore(&mut en, good_v, bad_v);
+        assert!(en.s.unit_like.is_empty());
+        assert_eq!(en.lookup_unit_like(good_v), None);
+        assert_eq!(en.lookup_unit_like(bad_v), None);
+
+        // 3. Region scratch inserts, serves hits at depth_limit = 2, and discards BOTH booleans
+        //    on both success and failure region exits without leaking into `en.s.unit_like`.
+        for fail in [false, true] {
+            en.open_region();
+            en.depth_limit = 64;
+            assert_eq!(en.is_unit_like(good_v).ok(), Some(true));
+            assert_eq!(en.is_unit_like(bad_v).ok(), Some(false));
+            assert!(en.s.unit_like.is_empty(), "region probe must not write persistent store");
+            assert_eq!(en.region.as_ref().unwrap().scratch.unit_like.get(&good_v), Some(&true));
+            assert_eq!(en.region.as_ref().unwrap().scratch.unit_like.get(&bad_v), Some(&false));
+
+            en.depth_limit = 2;
+            assert_eq!(en.is_unit_like(good_v).ok(), Some(true));
+            assert_eq!(en.is_unit_like(bad_v).ok(), Some(false));
+
+            let res = if fail { Err(en.fail_str("region rollback")) } else { Ok(true) };
+            let closed = en.exit_conv_region(res, &[], 0);
+            assert_eq!(closed.is_err(), fail);
+            if fail {
+                let _ = en.take_failure();
+            }
+            assert!(en.region.is_none());
+            assert!(en.s.unit_like.is_empty());
+            assert_eq!(en.lookup_unit_like(good_v), None);
+            assert_eq!(en.lookup_unit_like(bad_v), None);
+            en.assert_region_roots();
+        }
+    }
+
     /// Depth-limit & error-cleanup control for `conv_partial_recursor_step`:
     /// `conv_partial_recursor_step` must enforce `depth_limit` via `guarded(...)` and restore
     /// `en.d == 0` on depth-limit `Err`; raising the limit then succeeds.

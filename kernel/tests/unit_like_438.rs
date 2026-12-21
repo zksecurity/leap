@@ -225,7 +225,40 @@ fn dependent_structures_and_arrows_into_unit_like_are_convertible() {
         }))
         .unwrap();
 
-    // Two distinct axioms for each of `PUnit`, `SubU`, `PiU`, `NestedU`.
+    // Generic parameterized structure `Box (α : Type) | mk : α → Box α` (`params = 1, has_eta = true`):
+    // `Box PUnit` is unit-like while `Box Data` is not (exercises `is_unit_like_core`'s parameter loop for both results).
+    let b1 = bvar(&mut input, 1);
+    let gbox = input.str_name(0, "Box");
+    let gbox_mk = input.str_name(gbox, "mk");
+    let gbox_c = c(&mut input, gbox, &[]);
+    let gbox_ty = pi(&mut input, type0, type0);
+    let gbox_b1 = app(&mut input, gbox_c, b1);
+    let gbox_mk_inner = pi(&mut input, b0, gbox_b1);
+    let gbox_mk_ty = pi(&mut input, type0, gbox_mk_inner);
+    input
+        .declare(Declaration::Inductive(InductiveBlock {
+            params: 1,
+            types: vec![Inductive {
+                signature: sig(gbox, vec![], gbox_ty),
+                indices: 0,
+                constructors: vec![Constructor {
+                    signature: sig(gbox_mk, vec![], gbox_mk_ty),
+                    fields: 1,
+                    unsafe_: false,
+                }],
+                unsafe_: false,
+                is_impredicative: false,
+                is_k: false,
+                has_projections: true,
+                has_eta: true,
+                has_large_elim: true,
+            }],
+        }))
+        .unwrap();
+    let box_punit = app(&mut input, gbox_c, punit_c);
+    let box_data = app(&mut input, gbox_c, data_c);
+
+    // Two distinct axioms for each of `PUnit`, `SubU`, `PiU`, `NestedU`, `Box PUnit`, `Box Data`.
     let mk_pair = |input: &mut Input, prefix: &str, ty: Expr| {
         let a = input.str_name(0, &format!("{prefix}_a"));
         let b = input.str_name(0, &format!("{prefix}_b"));
@@ -237,14 +270,18 @@ fn dependent_structures_and_arrows_into_unit_like_are_convertible() {
     let (s1, s2) = mk_pair(&mut input, "s", subu_c);
     let (f1, f2) = mk_pair(&mut input, "f", piu_c);
     let (n1, n2) = mk_pair(&mut input, "n", nested_c);
+    let (bu1, bu2) = mk_pair(&mut input, "bu", box_punit);
+    let (bd1, bd2) = mk_pair(&mut input, "bd", box_data);
     input.flush().unwrap();
 
     assert_defeq_on_both_paths(&mut input, eq, refl, one, punit_c, u1, u2, true, "punit");
     assert_defeq_on_both_paths(&mut input, eq, refl, one, subu_c, s1, s2, true, "subu_dep_prop");
     assert_defeq_on_both_paths(&mut input, eq, refl, one, piu_c, f1, f2, true, "pi_into_subu");
     assert_defeq_on_both_paths(&mut input, eq, refl, one, nested_c, n1, n2, true, "nested_unit_like");
+    assert_defeq_on_both_paths(&mut input, eq, refl, one, box_punit, bu1, bu2, true, "box_punit");
+    assert_defeq_on_both_paths(&mut input, eq, refl, one, box_data, bd1, bd2, false, "box_data");
 
-    // Repeated query exercises cached `is_unit_like` true hit.
+    // Repeated query stays true; single-Engine `Store::unit_like` hit/rollback coverage is in `nbe::tests`.
     assert!(input.is_def_eq_under(vec![], n1, n2, 0).unwrap());
 
     // Distinct unit-like types are NOT convertible with each other, and types themselves are NOT unit-like.
@@ -256,7 +293,7 @@ fn dependent_structures_and_arrows_into_unit_like_are_convertible() {
 /// - `DataBox` (has a non-Prop, non-unit-like `Data` field) is NOT unit-like;
 /// - `NoEtaUnit` (0-field `Type` structure with `has_eta = false`) is NOT unit-like on either path;
 /// - `WrapNoEta` (`has_eta = true`, field of type `NoEtaUnit`) is NOT unit-like;
-/// - A failing (`false`) cached probe does NOT poison subsequent queries.
+/// - A failing (`false`) probe does not affect subsequent queries.
 #[test]
 fn non_unit_like_and_disabled_eta_structures_are_not_convertible() {
     let mut input = Input::new(NonZeroUsize::MIN);
@@ -370,7 +407,7 @@ fn non_unit_like_and_disabled_eta_structures_are_not_convertible() {
     assert_defeq_on_both_paths(&mut input, eq, refl, one, dbox_c, d1, d2, false, "data_box");
     assert_defeq_on_both_paths(&mut input, eq, refl, one, no_eta_c, e1, e2, false, "no_eta_unit");
     assert_defeq_on_both_paths(&mut input, eq, refl, one, wrap_c, w1, w2, false, "wrap_no_eta");
-    // Repeated false-cached hits stay false, and good control still passes.
+    // Repeated negative query stays false, and good control still passes.
     assert!(!input.is_def_eq_under(vec![], w1, w2, 0).unwrap());
     assert_defeq_on_both_paths(&mut input, eq, refl, one, good_c, g1, g2, true, "good_unit");
 }
