@@ -70,14 +70,15 @@ impl ReaderAdmission {
 
     /// Require a substantial eligible prefix and at least as much
     /// projected work in the rest of the module.
-    fn worth_starting(&self, consumed: usize, total: usize) -> bool {
+    pub(super) fn worth_starting(&self, consumed: usize, total: usize) -> bool {
+        if self.admitted { return true; }
         const WORK: usize = 32 << 10;
         self.local >= WORK && consumed != 0
             && self.local as u128 * total.saturating_sub(consumed) as u128 >= WORK as u128 * consumed as u128
     }
 
     pub(super) fn admit(&mut self, consumed: usize, total: usize) -> bool {
-        self.admitted = self.admitted || self.worth_starting(consumed, total);
+        self.admitted = self.worth_starting(consumed, total);
         self.admitted
     }
 
@@ -139,12 +140,14 @@ impl Attempts {
     }
 }
 
-/// Keep the frontend on one CPU and leave room for the module's own
-/// working set. Limit how many private Lean heaps a module can retain.
-pub(super) fn proof_readers(width: usize, available: u64) -> usize {
-    const READER_RESERVE: u64 = 256 << 20;
+/// Budget every private heap, including ones whose first job has not
+/// started. Keep at least one source lane's working set in reserve.
+pub(super) const READER_RESERVE: u64 = 256 << 20;
+pub(super) const READERS_PER_MODULE: usize = 3;
+
+pub(super) fn reader_budget(width: usize, available: u64) -> usize {
     let memory = available.saturating_sub(super::checkpoint::LANE_MEMORY) / READER_RESERVE;
-    width.saturating_sub(1).min(3).min(memory as usize)
+    width.saturating_sub(1).min(memory as usize)
 }
 
 #[cfg(test)]
@@ -154,11 +157,11 @@ mod tests {
     #[test]
     fn the_source_lane_and_its_readers_share_one_budget() {
         let lane = super::super::checkpoint::LANE_MEMORY;
-        assert_eq!(proof_readers(1, u64::MAX), 0);
-        assert_eq!(proof_readers(8, lane), 0);
-        assert_eq!(proof_readers(8, lane + (256 << 20)), 1);
-        assert_eq!(proof_readers(2, u64::MAX), 1);
-        assert_eq!(proof_readers(16, u64::MAX), 3);
+        assert_eq!(reader_budget(1, u64::MAX), 0);
+        assert_eq!(reader_budget(8, lane), 0);
+        assert_eq!(reader_budget(8, lane + (256 << 20)), 1);
+        assert_eq!(reader_budget(2, u64::MAX), 1);
+        assert_eq!(reader_budget(16, u64::MAX), 15);
     }
 
     #[test]

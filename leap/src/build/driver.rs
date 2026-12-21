@@ -3888,7 +3888,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         // A ready importer or another build may need the slots. Return
         // them only after the previous commands and readers have finished.
         if pipeline.readers.recalled(pipeline.proofs.admission.worth_starting(start, text.len())
-            || pipeline.readers.ordered && pipeline.lints.admission.admit(start, text.len()))
+            || pipeline.readers.ordered && pipeline.lints.admission.worth_starting(start, text.len()))
         {
             flush_pending_lint!();
             pipeline.readers.close();

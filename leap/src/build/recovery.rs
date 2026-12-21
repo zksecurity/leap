@@ -901,17 +901,20 @@ impl MachineLanePool {
 }
 
 impl PoolSlot {
+    fn try_at(dir: &Path, idx: usize) -> Option<Self> {
+        let path = dir.join(format!("slot-{idx}"));
+        let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).ok()?;
+        file.try_lock().ok()?;
+        Some(PoolSlot(Some(file)))
+    }
+
     fn acquire(dir: &Path, limit: usize, next: &mut usize) -> Option<Self> {
         let start = *next % limit;
         for offset in 0..limit {
             let idx = (start + offset) % limit;
-            let path = dir.join(format!("slot-{idx}"));
-            let Ok(file) = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path) else {
-                continue;
-            };
-            if file.try_lock().is_ok() {
+            if let Some(slot) = Self::try_at(dir, idx) {
                 *next = (idx + 1) % limit;
-                return Some(PoolSlot(Some(file)));
+                return Some(slot);
             }
         }
         None
@@ -944,11 +947,18 @@ impl LaneProcess {
     }
 }
 
+/// The limit on concurrent source processes reflects the working set
+/// of a whole module. A reader needs a CPU and its own private heap.
+fn task_width(cores: usize) -> usize {
+    let requested = std::env::var("LEAP_BUILD_LANES").map_or(cores, |s| s.parse().expect("LEAP_BUILD_LANES: a number of lanes"));
+    cores.min(requested).max(1)
+}
+
 /// Share the scheduler's allocation between the module and its internal
 /// jobs. A single-module build runs outside the forked lane scheduler.
 pub(super) fn module_width() -> usize {
     match LANE_WIDTH.load(std::sync::atomic::Ordering::Relaxed) {
-        0 => std::thread::available_parallelism().map_or(1, |n| n.get()),
+        0 => task_width(std::thread::available_parallelism().map_or(1, |n| n.get())),
         width => width,
     }
 }
@@ -974,6 +984,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
     let total_mem = super::checkpoint::total_memory();
     let pool_cap = lanes::plan_count(cores, total_mem, usize::MAX).max(lanes.source_cap);
     let lend = std::env::var("LEAP_TEST_PROOF_WORKERS").as_deref() == Ok("auto");
+    let task_width = task_width(cores);
     let mut lane_pool = MachineLanePool::open(crate::elab::lean_meta::cache_dir().join("lane-slots"), pool_cap, cores, total_mem);
     let mut admission = AdmissionController::with_source_cap(lanes.count, lanes.source_cap);
     let works: Vec<PathBuf> = (0..lanes.count).map(|i| {
@@ -1227,7 +1238,28 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 pool_avail,
             );
             let fair_source_cap = MachineLanePool::fair_share(effective_slots, active_builds).min(admission.max_source_lanes);
+            if lend && running.values().any(|p| p.offer.as_ref().is_some_and(budget::Offer::pending)) {
+                let busy = running.len() + leaving.len();
+                let (remaining, longest) = zygote.remaining_work();
+                let ready = zygote.ready_count(|k| solo_retry_set.contains(&k));
+                let work = budget::Work { remaining, longest, ready };
+                let avail = *avail_batch.get_or_insert_with(|| admission.available_for_batch(batch_now, super::checkpoint::available_memory));
+                let reserve = admission.pending_reserve(batch_now, running.values().map(|p| (p.forked_at, p.is_olean)));
+                let width = if active_builds == 1 && admission.max_lanes == lanes.count {
+                    task_width
+                } else { 0 };
+                let offers = running.values_mut().filter_map(|p| {
+                    let k = p.modules[0];
+                    Some((zygote.chain(k), k, p.offer.as_mut()?))
+                }).collect();
+                budget::schedule(&mut lane_pool, width, avail.saturating_sub(reserve), busy, work, offers);
+            }
+            // Include recalled slots until the child acknowledges release.
+            let readers = if lend {
+                running.values().chain(leaving.values()).filter_map(|p| p.offer.as_ref()).map(budget::Offer::reserved).sum::<usize>()
+            } else { 0 };
             while let Some(&i) = idle.first() {
+                if readers != 0 && running.len() + leaving.len() + readers >= task_width { break; }
                 let now = std::time::Instant::now();
                 let running_forks: Vec<(std::time::Instant, bool)> = running.values().map(|p| (p.forked_at, p.is_olean)).collect();
                 let avail = if running_forks.is_empty() && leaving.is_empty() {
@@ -1235,6 +1267,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 } else {
                     *avail_batch.get_or_insert_with(|| admission.available_for_batch(now, super::checkpoint::available_memory))
                 };
+                let avail = avail.saturating_sub(readers as u64 * super::completion::READER_RESERVE);
                 match admission.admit(now, &running_forks, leaving.len(), avail) {
                     AdmitDecision::Allow => {}
                     AdmitDecision::HoldCap => break,
@@ -1328,7 +1361,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 let cur_len = crate::elab::lean_meta::externs_reached_len();
                 let externs_stale = lane_externs_len[i] != cur_len;
                 lane_externs_len[i] = cur_len;
-                let width = if is_olean || acquired_slot.is_none() || active_builds > 1 { 1 } else { effective_slots.min(cores) };
+                let width = if is_olean || acquired_slot.is_none() || active_builds > 1 { 1 } else { task_width };
                 if let Some(i) = fork(i, batch_modules, is_olean, batch_bytes, kernel, acquired_slot, &failures, &mut lane_dirty[i], &mut lane_had_skips[i], externs_stale, false, width, &mut oom_tracker, &mut running, &mut watch[i]) {
                     for p in running.values_mut().chain(leaving.values_mut()) {
                         p.disarm_after_fork();
@@ -1341,22 +1374,6 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 zygote.clear_kernel_lane_extra();
             }
             held_back = held_by_memory || held_by_slot;
-            if lend && round == 1 && running.values().any(|p| p.offer.as_ref().is_some_and(budget::Offer::pending)) {
-                let busy = running.len() + leaving.len();
-                let (remaining, longest) = zygote.remaining_work();
-                let ready = zygote.ready_count(|k| solo_retry_set.contains(&k));
-                let work = budget::Work { remaining, longest, ready };
-                let avail = avail_batch.unwrap_or_else(super::checkpoint::available_memory);
-                let reserve = admission.pending_reserve(batch_now, running.values().map(|p| (p.forked_at, p.is_olean)));
-                let width = if active_builds == 1 && admission.max_lanes == lanes.count {
-                    effective_slots.min(cores)
-                } else { 0 };
-                let offers = running.values_mut().filter_map(|p| {
-                    let k = p.modules[0];
-                    Some((zygote.chain(k), k, p.offer.as_mut()?))
-                }).collect();
-                budget::schedule(&mut lane_pool, width, avail.saturating_sub(reserve), busy, work, offers);
-            }
         }
         let wait_action = decide_loop_wait(
             install_paused,

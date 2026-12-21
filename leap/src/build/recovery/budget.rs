@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 use super::{MachineLanePool, PoolSlot};
+use super::super::completion::{reader_budget, READERS_PER_MODULE};
 use std::io::ErrorKind;
 use std::os::unix::net::UnixDatagram;
 
@@ -57,7 +58,7 @@ struct Reservation {
 impl Reservation {
     fn acquire(mut pool: MachineLanePool, width: usize, available: u64) -> Option<Self> {
         if pool.build_lock.is_none() || pool.active_builds(std::time::Instant::now()) > 1 { return None; }
-        let count = super::super::completion::proof_readers(width, available);
+        let count = reader_budget(width, available).min(READERS_PER_MODULE);
         if count < 2 { return None; }
         let slots: Vec<_> = (0..=count).map_while(|_| pool.try_acquire_slot(width)).collect();
         (slots.len() >= 3).then_some(Self { slots, pool })
@@ -148,6 +149,8 @@ impl Offer {
         (offer, Loan { source: Source::Supervisor(child), state: State::Idle })
     }
 
+    pub(super) fn reserved(&self) -> usize { self.slots.len() }
+
     pub(super) fn pending(&self) -> bool {
         matches!(self.state, State::Waiting | State::Active(_))
     }
@@ -174,7 +177,11 @@ impl Offer {
 
     fn grant(&mut self, pool: &mut MachineLanePool, limit: usize, count: usize) {
         debug_assert_eq!(self.state, State::Waiting);
-        self.slots = (0..count).map_while(|_| pool.try_acquire_slot(limit)).collect();
+        // Source lanes may be limited to a narrower prefix by memory.
+        // Leave that prefix free while higher slots are unoccupied.
+        self.slots = (0..limit.min(pool.max_slots)).rev()
+            .filter_map(|idx| PoolSlot::try_at(&pool.dir, idx))
+            .take(count.min(READERS_PER_MODULE)).collect();
         let n = self.slots.len();
         if n < 2 || self.socket.send(&[n as u8]).is_err() {
             self.slots.clear();
@@ -211,10 +218,16 @@ pub(super) fn schedule(
     pool: &mut MachineLanePool, width: usize, available: u64, busy: usize, work: Work,
     mut offers: Vec<(u64, usize, &mut Offer)>,
 ) {
-    // Keep an active pool while it fits. Once recalled it won't restart
-    // on a later burst of idle slots in the same module.
-    let mut room = width.saturating_sub(busy.saturating_add(work.ready));
-    if available < super::ADMISSION_MARGIN { room = 0; }
+    // A burst of ready modules need not take a core off the longest
+    // chain. Estimate how many lanes can finish all remaining work in
+    // the time that chain takes. Keep every busy lane and give the
+    // rest to modules when no reader can shorten the critical path.
+    let mut sources = busy.saturating_add(work.ready);
+    if work.longest != 0 && offers.iter().any(|(chain, _, o)| o.pending() && work.critical(*chain, width)) {
+        sources = sources.min(busy.max(work.remaining.div_ceil(work.longest) as usize));
+    }
+    let mut room = width.saturating_sub(sources).min(reader_budget(width, available));
+    if pool.build_lock.is_none() { room = 0; }
     offers.sort_unstable_by_key(|&(chain, k, _)| (std::cmp::Reverse(chain), k));
     for (_, _, offer) in &mut offers {
         if let State::Active(n) = offer.state {
@@ -225,12 +238,11 @@ pub(super) fn schedule(
     // A recall is not itself a release. The same lock cannot fund a
     // second job until the first has been joined.
     if offers.iter().any(|(_, _, o)| o.state == State::Released && !o.slots.is_empty()) { return; }
-    let mut capacity = super::super::completion::proof_readers(width, available).min(room);
     for (chain, _, offer) in offers {
-        if capacity < 2 { break; }
+        if room < 2 { break; }
         if offer.state == State::Waiting && work.critical(chain, width) {
-            offer.grant(pool, width, capacity);
-            capacity -= offer.slots.len();
+            offer.grant(pool, width, room);
+            room -= offer.reserved();
         }
     }
 }
@@ -304,6 +316,56 @@ mod tests {
     }
 
     #[test]
+    fn a_critical_module_keeps_its_readers_across_a_burst_of_ready_work() {
+        let dir = std::env::temp_dir().join(format!("leap-work-share-{}", std::process::id()));
+        let mut pool = MachineLanePool::open(dir.clone(), 5, 8, 32 << 30);
+        let owner = pool.try_acquire_slot(5).unwrap();
+        let (mut offer, mut child) = Offer::pair();
+        assert_eq!(child.request(), None);
+        offer.update();
+        let work = Work { remaining: 470, longest: 100, ready: 20 };
+        schedule(&mut pool, 8, u64::MAX, 1, work, vec![(98, 1, &mut offer)]);
+        assert!(!child.recalled(true));
+        assert_eq!(child.request(), Some(3));
+        let peers: Vec<_> = (0..4).map(|_| pool.try_acquire_slot(5).unwrap()).collect();
+        assert!(pool.try_acquire_slot(8).is_none());
+        schedule(&mut pool, 8, u64::MAX, 5, work, vec![(98, 1, &mut offer)]);
+        assert!(!child.recalled(true));
+        // A drop in headroom recalls the threads before admitting a new lane.
+        schedule(&mut pool, 8, super::super::ADMISSION_MARGIN, 5, work, vec![(98, 1, &mut offer)]);
+        assert!(child.recalled(true));
+        assert_eq!(offer.reserved(), 3);
+        drop(child);
+        offer.update();
+        assert_eq!(offer.reserved(), 0);
+        drop((owner, peers, pool));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn memory_budgets_are_shared_across_grants_and_polls() {
+        let dir = std::env::temp_dir().join(format!("leap-heap-budget-{}", std::process::id()));
+        let mut pool = MachineLanePool::open(dir.clone(), 8, 8, 32 << 30);
+        let (mut first, mut a) = Offer::pair();
+        let (mut second, mut b) = Offer::pair();
+        assert_eq!(a.request(), None);
+        assert_eq!(b.request(), None);
+        first.update();
+        second.update();
+        let work = Work { remaining: 200, longest: 100, ready: 0 };
+        let available = super::super::ADMISSION_MARGIN + 4 * super::super::super::completion::READER_RESERVE;
+        for _ in 0..2 {
+            schedule(&mut pool, 8, available, 2, work, vec![(100, 1, &mut first), (100, 2, &mut second)]);
+            assert_eq!(first.reserved(), 3);
+            assert_eq!(second.reserved(), 0);
+        }
+        schedule(&mut pool, 8, u64::MAX, 2, work, vec![(100, 1, &mut first), (100, 2, &mut second)]);
+        assert_eq!(second.reserved(), 3);
+        drop((a, b, first, second, pool));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_loan_returns_after_the_owner_joins_the_pool() {
         let dir = std::env::temp_dir().join(format!("leap-proof-loan-{}", std::process::id()));
         let mut pool = MachineLanePool::open(dir.clone(), 4, 8, 32 << 30);
@@ -318,6 +380,9 @@ mod tests {
         assert_eq!(child.request(), Some(2));
         assert!(pool.try_acquire_slot(4).is_none());
         work.ready = 1;
+        schedule(&mut pool, 4, u64::MAX, 2, work, vec![(100, 1, &mut offer)]);
+        assert!(!child.recalled(true));
+        work.remaining = 300;
         schedule(&mut pool, 4, u64::MAX, 2, work, vec![(100, 1, &mut offer)]);
         assert!(child.recalled(true));
         assert!(pool.try_acquire_slot(4).is_none());
