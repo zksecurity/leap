@@ -2157,6 +2157,10 @@ impl InstVec {
         self.get(i).expect("instance index")
     }
 
+    pub(crate) fn freeze_for_lane(&mut self) {
+        self.added.freeze_for_lane();
+    }
+
     #[inline]
     pub fn push(&mut self, entry: InstEntry) {
         self.added.push(entry);
@@ -2206,6 +2210,10 @@ impl AddedLog {
     #[inline]
     pub(super) fn base_len(&self) -> usize {
         self.base_len
+    }
+
+    pub(super) fn freeze_for_lane(&mut self) {
+        self.extra.freeze_for_lane();
     }
 
     #[inline]

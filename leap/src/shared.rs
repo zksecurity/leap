@@ -65,6 +65,9 @@ pub struct AppendVec<T: Clone> {
     chunks: Shared<Vec<Shared<Vec<T>>>>,
     /// Open tail with `tail.len() < APPEND_CHUNK_LEN`.
     tail: Shared<Vec<T>>,
+    /// Private post-fork tail (`freeze_for_lane`) appended after `tail` so forked lanes do not
+    /// copy-on-write clone `tail` (or bump `Rc` counts of its elements) on their first push.
+    lane_tail: Option<Shared<Vec<T>>>,
 }
 
 impl<T: Clone> Default for AppendVec<T> {
@@ -73,25 +76,42 @@ impl<T: Clone> Default for AppendVec<T> {
 
 impl<T: Clone> From<Vec<T>> for AppendVec<T> {
     fn from(base: Vec<T>) -> Self {
-        Self { base: base.into(), chunks: Vec::new().into(), tail: Vec::new().into() }
+        Self { base: base.into(), chunks: Vec::new().into(), tail: Vec::new().into(), lane_tail: None }
     }
 }
 impl<T: Clone> AppendVec<T> {
+    /// Freeze inherited `base`, `chunks`, and `tail` for a forked lane so subsequent pushes go to `lane_tail`.
+    pub fn freeze_for_lane(&mut self) {
+        if self.lane_tail.is_none() {
+            self.lane_tail = Some(Vec::new().into());
+        }
+    }
     pub fn base_ptr_eq(a: &Self, b: &Self) -> bool {
         Shared::ptr_eq(&a.base, &b.base)
             && Shared::ptr_eq(&a.chunks, &b.chunks)
             && Shared::ptr_eq(&a.tail, &b.tail)
+            && match (&a.lane_tail, &b.lane_tail) {
+                (Some(x), Some(y)) => Shared::ptr_eq(x, y),
+                (None, None) => true,
+                _ => false,
+            }
     }
     pub fn shares_base(a: &Self, b: &Self) -> bool {
         Shared::ptr_eq(&a.base, &b.base)
     }
     #[inline]
     pub fn len(&self) -> usize {
-        self.base.len() + (self.chunks.len() << APPEND_CHUNK_SHIFT) + self.tail.len()
+        self.base.len()
+            + (self.chunks.len() << APPEND_CHUNK_SHIFT)
+            + self.tail.len()
+            + self.lane_tail.as_ref().map_or(0, |lt| lt.len())
     }
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.base.is_empty() && self.chunks.is_empty() && self.tail.is_empty()
+        self.base.is_empty()
+            && self.chunks.is_empty()
+            && self.tail.is_empty()
+            && self.lane_tail.as_ref().is_none_or(|lt| lt.is_empty())
     }
     #[inline]
     pub fn get(&self, i: usize) -> Option<&T> {
@@ -100,18 +120,24 @@ impl<T: Clone> AppendVec<T> {
             return self.base.get(i);
         }
         let j = i - b;
-        let c = j >> APPEND_CHUNK_SHIFT;
         let n = self.chunks.len();
+        let c = j >> APPEND_CHUNK_SHIFT;
         if c < n {
-            self.chunks[c].get(j & APPEND_CHUNK_MASK)
-        } else if c == n {
-            self.tail.get(j & APPEND_CHUNK_MASK)
+            return self.chunks[c].get(j & APPEND_CHUNK_MASK);
+        }
+        let rem = j - (n << APPEND_CHUNK_SHIFT);
+        if rem < self.tail.len() {
+            Some(&self.tail[rem])
         } else {
-            None
+            self.lane_tail.as_ref().and_then(|lt| lt.get(rem - self.tail.len()))
         }
     }
     #[inline]
     pub fn push(&mut self, value: T) {
+        if let Some(lt) = &mut self.lane_tail {
+            lt.push(value);
+            return;
+        }
         self.tail.push(value);
         if self.tail.len() == APPEND_CHUNK_LEN {
             let full = std::mem::take(&mut self.tail);
@@ -121,7 +147,9 @@ impl<T: Clone> AppendVec<T> {
     /// Append items directly into the flat `base` vector when no snapshot shares it and no chunks exist yet;
     /// otherwise append into `tail`/`chunks` without copy-on-write cloning `base`.
     pub fn extend_base(&mut self, iter: impl IntoIterator<Item = T>) {
-        if self.chunks.is_empty() && self.tail.is_empty()
+        if self.lane_tail.is_none()
+            && self.chunks.is_empty()
+            && self.tail.is_empty()
             && let Some(base) = Rc::get_mut(&mut self.base.0)
         {
             base.extend(iter);
@@ -132,12 +160,25 @@ impl<T: Clone> AppendVec<T> {
         }
     }
     pub fn iter(&self) -> impl Iterator<Item = &T> {
-        self.base.iter().chain(self.chunks.iter().flat_map(|c| c.iter())).chain(self.tail.iter())
+        self.base
+            .iter()
+            .chain(self.chunks.iter().flat_map(|c| c.iter()))
+            .chain(self.tail.iter())
+            .chain(self.lane_tail.iter().flat_map(|lt| lt.iter()))
     }
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
-        self.base.iter_mut().chain(self.chunks.iter_mut().flat_map(|c| c.iter_mut())).chain(self.tail.iter_mut())
+        self.base
+            .iter_mut()
+            .chain(self.chunks.iter_mut().flat_map(|c| c.iter_mut()))
+            .chain(self.tail.iter_mut())
+            .chain(self.lane_tail.iter_mut().flat_map(|lt| lt.iter_mut()))
     }
     pub fn pop(&mut self) -> Option<T> {
+        if let Some(lt) = &mut self.lane_tail
+            && let Some(v) = lt.pop()
+        {
+            return Some(v);
+        }
         if let Some(v) = self.tail.pop() {
             return Some(v);
         }
@@ -151,6 +192,14 @@ impl<T: Clone> AppendVec<T> {
     pub fn truncate(&mut self, len: usize) {
         if len >= self.len() { return; }
         let b = self.base.len();
+        let frozen_len = b + (self.chunks.len() << APPEND_CHUNK_SHIFT) + self.tail.len();
+        if let Some(lt) = &mut self.lane_tail {
+            if len >= frozen_len {
+                lt.truncate(len - frozen_len);
+                return;
+            }
+            lt.clear();
+        }
         if len < b {
             self.base.truncate(len);
             self.chunks.clear();
@@ -191,11 +240,16 @@ impl<T: Clone> std::ops::IndexMut<usize> for AppendVec<T> {
             return &mut self.base[i];
         }
         let j = i - b;
+        let n = self.chunks.len();
         let c = j >> APPEND_CHUNK_SHIFT;
-        if c < self.chunks.len() {
-            &mut self.chunks[c][j & APPEND_CHUNK_MASK]
+        if c < n {
+            return &mut self.chunks[c][j & APPEND_CHUNK_MASK];
+        }
+        let rem = j - (n << APPEND_CHUNK_SHIFT);
+        if rem < self.tail.len() {
+            &mut self.tail[rem]
         } else {
-            &mut self.tail[j & APPEND_CHUNK_MASK]
+            &mut self.lane_tail.as_mut().expect("environment vector index")[rem - self.tail.len()]
         }
     }
 }
@@ -282,7 +336,7 @@ pub struct LayeredMap<K, V> {
 }
 
 #[inline]
-fn bloom_mask<K: std::hash::Hash>(key: &K) -> u64 {
+fn bloom_mask<K: std::hash::Hash + ?Sized>(key: &K) -> u64 {
     use std::hash::Hasher;
     let mut h = rustc_hash::FxHasher::default();
     key.hash(&mut h);
@@ -313,7 +367,10 @@ impl<K: Clone + Eq + std::hash::Hash, V: Clone> LayeredMap<K, V> {
     }
 
     #[inline]
-    pub fn get(&self, key: &K) -> Option<&V> {
+    pub fn get<Q: Eq + std::hash::Hash + ?Sized>(&self, key: &Q) -> Option<&V>
+    where
+        K: std::borrow::Borrow<Q>,
+    {
         if self.bloom == 0 { return self.base.get(key); }
         let mask = bloom_mask(key);
         if (self.bloom & mask) != mask { return self.base.get(key); }
@@ -322,7 +379,12 @@ impl<K: Clone + Eq + std::hash::Hash, V: Clone> LayeredMap<K, V> {
     }
 
     #[inline]
-    pub fn contains_key(&self, key: &K) -> bool { self.get(key).is_some() }
+    pub fn contains_key<Q: Eq + std::hash::Hash + ?Sized>(&self, key: &Q) -> bool
+    where
+        K: std::borrow::Borrow<Q>,
+    {
+        self.get(key).is_some()
+    }
 
     pub fn insert(&mut self, key: K, value: V) -> Option<V> {
         if !self.frozen && self.changes.is_empty() {
@@ -403,12 +465,19 @@ impl<K: Clone + Eq + std::hash::Hash, V: Clone> LayeredMap<K, V> {
 
     pub fn keys(&self) -> impl Iterator<Item = &K> { self.iter().map(|(key, _)| key) }
 
+    pub fn values(&self) -> impl Iterator<Item = &V> { self.iter().map(|(_, value)| value) }
+
     pub fn len(&self) -> usize { self.len }
 }
 
-impl<K: Clone + Eq + std::hash::Hash, V: Clone> std::ops::Index<&K> for LayeredMap<K, V> {
+impl<K, Q, V> std::ops::Index<&Q> for LayeredMap<K, V>
+where
+    K: Clone + Eq + std::hash::Hash + std::borrow::Borrow<Q>,
+    Q: Eq + std::hash::Hash + ?Sized,
+    V: Clone,
+{
     type Output = V;
-    fn index(&self, key: &K) -> &V { self.get(key).expect("environment metadata key") }
+    fn index(&self, key: &Q) -> &V { self.get(key).expect("environment metadata key") }
 }
 
 impl<K: Clone + Eq + std::hash::Hash + serde::Serialize, V: Clone + serde::Serialize> serde::Serialize for LayeredMap<K, V> {
@@ -515,6 +584,8 @@ impl<K: Clone + Eq + std::hash::Hash, V: Copy> LayeredCopyMap<K, V> {
         self.base.iter().filter(|(key, _)| !self.changes.contains_key(*key))
             .chain(self.changes.iter().filter_map(|(key, value)| value.as_ref().map(|value| (key, value))))
     }
+
+    pub fn values(&self) -> impl Iterator<Item = &V> { self.iter().map(|(_, value)| value) }
 }
 
 impl<K: Clone + Eq + Ord + std::hash::Hash + serde::Serialize, V: Copy + serde::Serialize> serde::Serialize for LayeredCopyMap<K, V> {
@@ -716,6 +787,30 @@ mod tests {
         let decoded: AppendVec<u32> = bincode::deserialize(&encoded).expect("bincode deserialize AppendVec");
         assert_eq!(decoded.iter().copied().collect::<Vec<_>>(), (0..2500u32).collect::<Vec<_>>());
     }
+    #[test]
+    fn append_vec_freeze_for_lane_preserves_inherited_tail() {
+        let mut base = AppendVec::default();
+        for i in 0..10u32 {
+            base.push(Rc::new(i));
+        }
+        let snap = base.clone();
+        base.freeze_for_lane();
+        base.push(Rc::new(10));
+        base.push(Rc::new(11));
+        // Inherited tail was not cloned or mutated.
+        assert!(Shared::ptr_eq(&base.tail, &snap.tail));
+        assert_eq!(snap.len(), 10);
+        assert_eq!(base.len(), 12);
+        assert_eq!(*base[9], 9);
+        assert_eq!(*base[10], 10);
+        assert_eq!(*base[11], 11);
+        assert_eq!(base.iter().map(|x| **x).collect::<Vec<_>>(), (0..12u32).collect::<Vec<_>>());
+        base.truncate(11);
+        assert_eq!(base.len(), 11);
+        assert_eq!(base.pop().map(|x| *x), Some(10));
+        assert_eq!(base.len(), 10);
+    }
+
 }
 
 /// Scratch tables retain ordinary declaration-sized storage; unusually large declarations release theirs
