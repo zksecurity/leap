@@ -274,19 +274,19 @@ axiom core.sync.atomic.Atomic (T : Type _) (Clause0_Storage : Type _) : Type
 @[rust_type "std::collections::hash::map::Keys"]
 axiom std.collections.hash.map.Keys (K : Type _) (V : Type _) : Type
 
-/-- [std::ffi::os_str::OsStr]
-    Source: '/rustc/library/std/src/ffi/os_str.rs', lines 115:0-115:16
-    Name pattern: [std::ffi::os_str::OsStr]
-    Visibility: public -/
-@[rust_type "std::ffi::os_str::OsStr"]
-axiom std.ffi.os_str.OsStr : Type
-
 /-- [std::ffi::os_str::OsString]
     Source: '/rustc/library/std/src/ffi/os_str.rs', lines 93:0-93:19
     Name pattern: [std::ffi::os_str::OsString]
     Visibility: public -/
 @[rust_type "std::ffi::os_str::OsString"]
 axiom std.ffi.os_str.OsString : Type
+
+/-- [std::ffi::os_str::OsStr]
+    Source: '/rustc/library/std/src/ffi/os_str.rs', lines 115:0-115:16
+    Name pattern: [std::ffi::os_str::OsStr]
+    Visibility: public -/
+@[rust_type "std::ffi::os_str::OsStr"]
+axiom std.ffi.os_str.OsStr : Type
 
 /-- [std::fs::File]
     Source: '/rustc/library/std/src/fs.rs', lines 135:0-135:15

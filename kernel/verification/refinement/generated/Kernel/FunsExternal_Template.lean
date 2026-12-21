@@ -617,18 +617,6 @@ axiom Pair.Insts.CoreFmtDebug.fmt
   (U × T) → core.fmt.Formatter → Result ((core.result.Result Unit
     core.fmt.Error) × core.fmt.Formatter)
 
-/-- [core::fmt::{impl core::fmt::Debug for (W, V, U, T)}::fmt]:
-    Source: '/rustc/library/core/src/fmt/mod.rs', lines 3094:16-3094:62; this code is generated from a macro invocation at: '/rustc/library/core/src/fmt/mod.rs', lines 3123:0-3123:46
-    Name pattern: [core::fmt::{core::fmt::Debug<(@W, @V, @U, @T)>}::fmt]
-    Visibility: public -/
-@[rust_fun "core::fmt::{core::fmt::Debug<(@W, @V, @U, @T)>}::fmt"]
-axiom TupleWVUT.Insts.CoreFmtDebug.fmt
-  {W : Type _} {V : Type _} {U : Type _} {T : Type _} (DebugInst :
-  core.fmt.Debug W) (DebugInst1 : core.fmt.Debug V) (DebugInst2 :
-  core.fmt.Debug U) (DebugInst3 : core.fmt.Debug T) :
-  (W × V × U × T) → core.fmt.Formatter → Result ((core.result.Result Unit
-    core.fmt.Error) × core.fmt.Formatter)
-
 /-- [core::fmt::{impl core::fmt::Debug for [T]}::fmt]:
     Source: '/rustc/library/core/src/fmt/mod.rs', lines 3127:4-3127:50
     Name pattern: [core::fmt::{core::fmt::Debug<[@T]>}::fmt]
@@ -5042,16 +5030,6 @@ axiom
   std.collections.hash.map.Keys K V → Result ((Option K) ×
     (std.collections.hash.map.Keys K V))
 
-/-- [std::env::var_os]:
-    Source: '/rustc/library/std/src/env.rs', lines 264:0-264:58
-    Name pattern: [std::env::var_os]
-    Visibility: public -/
-@[rust_fun "std::env::var_os"]
-axiom std.env.var_os
-  {K : Type _} (coreconvertAsRefKOsStrInst : core.convert.AsRef K
-  std.ffi.os_str.OsStr) :
-  K → Result (Option std.ffi.os_str.OsString)
-
 /-- [std::ffi::os_str::{std::ffi::os_str::OsString}::push]:
     Source: '/rustc/library/std/src/ffi/os_str.rs', lines 252:4-252:49
     Name pattern: [std::ffi::os_str::{std::ffi::os_str::OsString}::push]
@@ -5069,15 +5047,6 @@ axiom std.ffi.os_str.OsString.push
 @[rust_fun "std::ffi::os_str::{std::ffi::os_str::OsStr}::to_os_string"]
 axiom std.ffi.os_str.OsStr.to_os_string
   : std.ffi.os_str.OsStr → Result std.ffi.os_str.OsString
-
-/-- [std::ffi::os_str::{impl core::convert::AsRef<std::ffi::os_str::OsStr> for str}::as_ref]:
-    Source: '/rustc/library/std/src/ffi/os_str.rs', lines 1771:4-1771:30
-    Name pattern: [std::ffi::os_str::{core::convert::AsRef<str, std::ffi::os_str::OsStr>}::as_ref]
-    Visibility: public -/
-@[rust_fun
-  "std::ffi::os_str::{core::convert::AsRef<str, std::ffi::os_str::OsStr>}::as_ref"]
-axiom Str.Insts.CoreConvertAsRefOsStr.as_ref
-  : Str → Result std.ffi.os_str.OsStr
 
 /-- [std::ffi::os_str::{impl core::convert::AsRef<std::ffi::os_str::OsStr> for alloc::string::String}::as_ref]:
     Source: '/rustc/library/std/src/ffi/os_str.rs', lines 1779:4-1779:30
@@ -5203,13 +5172,6 @@ axiom std.fs.rename
   std.path.Path) (coreconvertAsRefQPathInst : core.convert.AsRef Q
   std.path.Path) :
   P1 → Q → Result (core.result.Result Unit core.io.error.Error)
-
-/-- [std::io::stdio::_eprint]:
-    Source: '/rustc/library/std/src/io/stdio.rs', lines 1326:0-1326:40
-    Name pattern: [std::io::stdio::_eprint]
-    Visibility: public -/
-@[rust_fun "std::io::stdio::_eprint"]
-axiom std.io.stdio._eprint : core.fmt.Arguments → Result Unit
 
 /-- [std::path::{impl core::convert::From<std::ffi::os_str::OsString> for std::path::PathBuf}::from]:
     Source: '/rustc/library/std/src/path.rs', lines 1999:4-1999:35
@@ -5851,7 +5813,7 @@ axiom parse.artifact.io.section_hash
   : Slice Std.U8 → Result (Array Std.U8 32#usize)
 
 /-- [leap_kernel::parse::catch_worker]:
-    Source: 'src/parse.rs', lines 3534:0-3536:1 -/
+    Source: 'src/parse.rs', lines 3507:0-3509:1 -/
 axiom parse.catch_worker
   {S : Type _} {O : Type _} {R : Type _} {F : Type _}
   (coreopsfunctionFnOnceFPairSMut0ORInst : core.ops.function.FnOnce F (S × O)

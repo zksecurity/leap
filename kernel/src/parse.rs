@@ -1026,33 +1026,6 @@ impl Input {
         if !metadata_seen {
             return Err("missing metadata".into());
         }
-        if std::env::var_os("KERNEL_INDEX_STATS").is_some() {
-            eprintln!(
-                "export index counts (dense / sparse): names {} / {}, levels {} / {}, expressions {} / {}",
-                self.names.len(),
-                self.names.sparse.len(),
-                self.levels.len(),
-                self.levels.sparse.len(),
-                self.exprs.len(),
-                self.exprs.sparse.len()
-            );
-            let (packed_alloc, side_alloc) = self.t.allocation_counts();
-            eprintln!(
-                "interned objects: nodes {}, levels {}, names {}, declarations {}; packed bytes {}",
-                self.t.node_len(),
-                self.t.u.levels.len(),
-                self.env.names().len(),
-                self.env.decls().len(),
-                std::mem::size_of::<crate::term::PackedNode>()
-            );
-            eprintln!(
-                "arena capacities (base / private): packed {:?}, side {:?}; mutable hint heads / collision links (base len/cap, private len/cap) {:?} / {:?}",
-                packed_alloc,
-                side_alloc,
-                self.t.hints.heads.allocation_counts(),
-                self.t.hints.previous.allocation_counts()
-            );
-        }
         // Release ingest-only scratch tables before spawning checking workers.
         self.expr_param_ok = NodeMemo::default();
         self.param_todo = Vec::new();
