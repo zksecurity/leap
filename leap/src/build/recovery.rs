@@ -11,6 +11,9 @@ use std::process::ExitStatus;
 use std::time::Duration;
 use crate::kernel::worker::{LOST_IDLE, LOST_IN_REQUEST};
 
+mod budget;
+pub(super) use budget::Loan;
+
 const RECOVERY: &str = "LEAP_BUILD_RECOVERY";
 
 /// The environment variables that make a build process a lane of another build (its stripe, the shared checkpoint
@@ -915,15 +918,6 @@ impl PoolSlot {
     }
 }
 
-/// Reserve actual free slots at the point of admission. Shorter modules
-/// that ran alongside this one may have finished since the fork. The
-/// supervisor and the readers use the same locks and release on exit.
-pub(super) fn proof_slots(limit: usize, count: usize) -> Vec<PoolSlot> {
-    let dir = crate::elab::lean_meta::cache_dir().join("lane-slots");
-    let mut next = std::process::id() as usize;
-    (0..count).map_while(|_| PoolSlot::acquire(&dir, limit, &mut next)).collect()
-}
-
 /// A lane's process, as its parent holds it: the lane's index, a pidfd readable once it exits, the read end of the
 /// pipe readable once it is done with its module (a byte) or ends otherwise (none), and scheduling metadata.
 struct LaneProcess {
@@ -934,12 +928,20 @@ struct LaneProcess {
     pidfd: std::os::fd::OwnedFd,
     done: Option<std::io::PipeReader>,
     slot: Option<PoolSlot>,
+    offer: Option<budget::Offer>,
     forked_at: std::time::Instant,
     was_concurrent: bool,
     solo: bool,
     oom_at_fork: Option<u64>,
     status_len: Option<u64>,
     trace_len: Option<u64>,
+}
+
+impl LaneProcess {
+    fn disarm_after_fork(&mut self) {
+        if let Some(slot) = &mut self.slot { slot.disarm(); }
+        if let Some(offer) = &mut self.offer { offer.disarm(); }
+    }
 }
 
 /// Share the scheduler's allocation between the module and its internal
@@ -971,6 +973,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     let total_mem = super::checkpoint::total_memory();
     let pool_cap = lanes::plan_count(cores, total_mem, usize::MAX).max(lanes.source_cap);
+    let lend = std::env::var("LEAP_TEST_PROOF_WORKERS").as_deref() == Ok("auto");
     let mut lane_pool = MachineLanePool::open(crate::elab::lean_meta::cache_dir().join("lane-slots"), pool_cap, cores, total_mem);
     let mut admission = AdmissionController::with_source_cap(lanes.count, lanes.source_cap);
     let works: Vec<PathBuf> = (0..lanes.count).map(|i| {
@@ -1029,6 +1032,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
         let trace_len = file_len_if_present(&lane_dir.join("trace.jsonl"));
         let oom_at_fork = oom_tracker.snapshot();
         let (done_read, done_write) = std::io::pipe().expect("a lane's pipe");
+        let (offer, loan) = (lend && !solo && width >= 3).then(budget::Offer::pair).unzip();
         super::memory::collapse_heap();
         crate::elab::lean_meta::report_zygote_profile::<crate::meta::Meta>();
         match fork_child("a lane") {
@@ -1038,6 +1042,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                     crate::elab::lean_meta::mark_externs_stale();
                 }
                 drop(done_read);
+                if let Some(loan) = loan { loan.install(); }
                 if let Some(s) = slot.as_mut() { s.disarm(); }
                 drop(slot);
                 *LANE_DONE.lock().unwrap_or_else(|e| e.into_inner()) = Some(done_write);
@@ -1076,6 +1081,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                     pidfd,
                     done: Some(done_read),
                     slot,
+                    offer,
                     forked_at: std::time::Instant::now(),
                     was_concurrent,
                     solo,
@@ -1179,7 +1185,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 let solo_slot = if solo_is_olean { None } else { lane_pool.try_acquire_slot(lane_pool.max_slots) };
                 if let Some(i) = fork(i, vec![k], solo_is_olean, zygote.olean_size(k), kernel, solo_slot, &failures, &mut lane_dirty[i], &mut lane_had_skips[i], externs_stale, true, threads, &mut oom_tracker, &mut running, &mut watch[i]) {
                     for p in running.values_mut().chain(leaving.values_mut()) {
-                        if let Some(s) = p.slot.as_mut() { s.disarm(); }
+                        p.disarm_after_fork();
                     }
                     running.clear();
                     leaving.clear();
@@ -1325,7 +1331,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 let width = if is_olean || acquired_slot.is_none() || active_builds > 1 { 1 } else { effective_slots.min(cores) };
                 if let Some(i) = fork(i, batch_modules, is_olean, batch_bytes, kernel, acquired_slot, &failures, &mut lane_dirty[i], &mut lane_had_skips[i], externs_stale, false, width, &mut oom_tracker, &mut running, &mut watch[i]) {
                     for p in running.values_mut().chain(leaving.values_mut()) {
-                        if let Some(s) = p.slot.as_mut() { s.disarm(); }
+                        p.disarm_after_fork();
                     }
                     running.clear();
                     leaving.clear();
@@ -1335,6 +1341,22 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 zygote.clear_kernel_lane_extra();
             }
             held_back = held_by_memory || held_by_slot;
+            if lend && round == 1 && running.values().any(|p| p.offer.as_ref().is_some_and(budget::Offer::pending)) {
+                let busy = running.len() + leaving.len();
+                let (remaining, longest) = zygote.remaining_work();
+                let ready = zygote.ready_count(|k| solo_retry_set.contains(&k));
+                let work = budget::Work { remaining, longest, ready };
+                let avail = avail_batch.unwrap_or_else(super::checkpoint::available_memory);
+                let reserve = admission.pending_reserve(batch_now, running.values().map(|p| (p.forked_at, p.is_olean)));
+                let width = if active_builds == 1 && admission.max_lanes == lanes.count {
+                    effective_slots.min(cores)
+                } else { 0 };
+                let offers = running.values_mut().filter_map(|p| {
+                    let k = p.modules[0];
+                    Some((zygote.chain(k), k, p.offer.as_mut()?))
+                }).collect();
+                budget::schedule(&mut lane_pool, width, avail.saturating_sub(reserve), busy, work, offers);
+            }
         }
         let wait_action = decide_loop_wait(
             install_paused,
@@ -1366,8 +1388,12 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
         // Wait for a lane to publish or end, or for the next sample tick, whichever comes first.
         use std::os::fd::AsRawFd;
         let dones: Vec<libc::pid_t> = running.iter().filter(|(_, p)| p.done.is_some()).map(|(&pid, _)| pid).collect();
+        let offers: Vec<_> = if lend {
+            running.iter().filter_map(|(&pid, p)| Some((pid, p.offer.as_ref()?.fd()))).collect()
+        } else { Vec::new() };
         let mut fds: Vec<libc::pollfd> = std::iter::once(zygote.watch())
             .chain(dones.iter().map(|pid| running[pid].done.as_ref().expect("a done pipe").as_raw_fd()))
+            .chain(offers.iter().map(|&(_, fd)| fd))
             .chain(running.values().chain(leaving.values()).map(|p| p.pidfd.as_raw_fd()))
             .chain(zygote.restage_pidfds().into_iter().flatten())
             .chain(zygote.repack_fds())
@@ -1382,10 +1408,18 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
             },
             LoopWaitAction::Finish | LoopWaitAction::ContinueImmediately => unreachable!(),
         };
+        let timeout = if lend && timeout < 0 && running.values().any(|p| p.offer.as_ref().is_some_and(budget::Offer::pending)) {
+            POOL_BUILD_POLL.as_millis() as libc::c_int
+        } else { timeout };
         if let Err(err) = leap_sys::process::poll_fds(&mut fds, timeout) {
             assert_eq!(err.kind(), std::io::ErrorKind::Interrupted, "wait for the lanes: {err}");
         }
         if fds.last().is_some_and(|fd| fd.revents != 0) { output::check(); }
+        for (k, &(pid, _)) in offers.iter().enumerate() {
+            if fds[1 + dones.len() + k].revents != 0 {
+                running.get_mut(&pid).unwrap().offer.as_mut().unwrap().update();
+            }
+        }
         // A lane done with its module: the zygote takes what it learned and ends its kernel session now, and the lane
         // forks again once its process is reaped, so that an exiting process's memory never adds to a new one's. A pipe
         // that ends without its byte is a process that ended otherwise, which its exit status tells.
@@ -1422,6 +1456,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 continue;
             }
             let process = running.remove(&pid).expect("a lane process");
+            drop(process.offer);
             let i = process.lane;
             lane_dirty[i] = true;
             watch[i].kill_kernel();
@@ -1548,7 +1583,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                     let replay_slot = if is_olean { None } else { process.slot };
                     if let Some(i) = fork(i, vec![k], is_olean, zygote.olean_size(k), kernel, replay_slot, &failures, &mut lane_dirty[i], &mut lane_had_skips[i], externs_stale, process.solo, 1, &mut oom_tracker, &mut running, &mut watch[i]) {
                         for p in running.values_mut().chain(leaving.values_mut()) {
-                            if let Some(s) = p.slot.as_mut() { s.disarm(); }
+                            p.disarm_after_fork();
                         }
                         running.clear();
                         leaving.clear();
@@ -1934,7 +1969,7 @@ mod tests {
         }).collect();
         fs::write(works[0].join("active.json"), serde_json::to_vec(&Position { module: "B".into(), phase: Phase::Build }).unwrap()).unwrap();
         let child = || std::process::Command::new("sleep").arg("600").spawn().unwrap().id() as libc::pid_t;
-        let process = |lane| LaneProcess { lane, modules: vec![1], is_olean: false, olean_bytes: 0, pidfd: fs::File::open("/dev/null").unwrap().into(), done: None, slot: None, forked_at: std::time::Instant::now(), was_concurrent: true, solo: false, oom_at_fork: None, status_len: None, trace_len: None };
+        let process = |lane| LaneProcess { lane, modules: vec![1], is_olean: false, olean_bytes: 0, pidfd: fs::File::open("/dev/null").unwrap().into(), done: None, slot: None, offer: None, forked_at: std::time::Instant::now(), was_concurrent: true, solo: false, oom_at_fork: None, status_len: None, trace_len: None };
         let (building, ending) = (child(), child());
         let mut running = rustc_hash::FxHashMap::default();
         running.insert(building, process(0));

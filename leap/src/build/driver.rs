@@ -3884,6 +3884,12 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             }
             break;
         }
+        // A ready importer or another build may need the slots. Return
+        // them only after the previous commands and readers have finished.
+        if pipeline.proofs.recalled(start, text.len()) {
+            flush_pending_lint!();
+            pipeline.proofs.close();
+        }
         // An ordinary linter can update an imported IO.Ref. Commands
         // that can observe linter effects wait for the checked reports.
         let candidate = !pipeline.proofs.unavailable && !reader_available && !profiling && stop_after.is_none()
@@ -3957,8 +3963,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                 }
                 Err(lint_worker::Decline::Capture(reason)) => {
                     eprintln!("proof reader: capture refused: {reason}");
-                    pipeline.proofs.slots.clear();
-                    pipeline.proofs.unavailable = true;
+                    pipeline.proofs.close();
                 }
                 Err(reason) => {
                     flush_pending_lint!();
@@ -4563,7 +4568,9 @@ struct Proofs {
     width: usize,
     admission: super::completion::ProofAdmission,
     lane: Option<std::rc::Rc<crate::elab::lean_meta::Lane>>,
-    slots: Vec<recovery::PoolSlot>,
+    // Fields drop in declaration order. Even on error, join readers
+    // before notifying the supervisor that the slots are free.
+    loan: Option<recovery::Loan>,
     pending: std::collections::VecDeque<ProofCommand>,
     order: crate::elab::lean_meta::ExportOrder,
     window: usize,
@@ -4576,7 +4583,10 @@ impl Proofs {
     fn new() -> Self {
         let mut proofs = Self::default();
         match std::env::var("LEAP_TEST_PROOF_WORKERS").as_deref() {
-            Ok("auto") => proofs.unavailable = recovery::module_width() < 3,
+            Ok("auto") => {
+                proofs.loan = recovery::Loan::take();
+                proofs.unavailable = proofs.loan.is_none();
+            }
             Err(_) => proofs.unavailable = true,
             Ok(n) => {
                 proofs.width = n.parse().expect("LEAP_TEST_PROOF_WORKERS is auto or a reader count");
@@ -4590,20 +4600,22 @@ impl Proofs {
         if let Some(lane) = &self.lane { return !lane.retired(); }
         if self.width != 0 { return true; }
         if !self.admission.ready(start, total) { return false; }
-        let limit = recovery::module_width();
-        let mut count = super::completion::proof_readers(limit, super::checkpoint::available_memory());
-        if recovery::in_lane() {
-            self.slots = recovery::proof_slots(limit, count);
-            count = self.slots.len();
-        }
-        // One reader still serializes the whole sequence of bodies.
+        let Some(count) = self.loan.as_mut().expect("automatic proof budget").request() else { return false; };
         self.admission.attempts.published(count >= 2);
-        if count < 2 {
-            self.slots.clear();
-            return false;
-        }
+        if count < 2 { return false; }
         self.width = count;
         true
+    }
+
+    fn recalled(&mut self, start: usize, total: usize) -> bool {
+        let Some(loan) = &mut self.loan else { return false; };
+        loan.recalled(self.lane.is_some() || self.admission.worth_starting(start, total))
+    }
+
+    fn close(&mut self) {
+        self.unavailable = true;
+        self.lane.take();
+        self.loan.take();
     }
 
     fn push(&mut self, command: ProofCommand) {
@@ -4622,9 +4634,7 @@ impl Proofs {
             let full = self.pending.len() >= self.window;
             let Some(front) = self.pending.front_mut() else {
                 if self.lane.as_ref().is_some_and(|lane| lane.retired()) {
-                    self.unavailable = true;
-                    self.lane.take();
-                    self.slots.clear();
+                    self.close();
                 }
                 return Ok(());
             };

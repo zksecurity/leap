@@ -102,7 +102,7 @@ impl ProofAdmission {
 
     /// The mean body must cover projection and collection per job.
     /// The estimated remaining work must also cover opening the readers.
-    pub(super) fn ready(&mut self, consumed: usize, total: usize) -> bool {
+    pub(super) fn worth_starting(&self, consumed: usize, total: usize) -> bool {
         const SAMPLE: usize = 64;
         const BODY: usize = 2 << 10;
         // The readers retain one view of the imported module each.
@@ -111,7 +111,10 @@ impl ProofAdmission {
         const BATCH: u128 = 2 << 20;
         self.bodies >= SAMPLE && self.nodes >= BODY * self.bodies && consumed != 0
             && self.nodes as u128 * total.saturating_sub(consumed) as u128 >= BATCH * consumed as u128
-            && self.attempts.probe()
+    }
+
+    pub(super) fn ready(&mut self, consumed: usize, total: usize) -> bool {
+        self.worth_starting(consumed, total) && self.attempts.probe()
     }
 }
 
