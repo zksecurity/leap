@@ -1907,7 +1907,8 @@ pub(super) mod tests {
 
     /// A workspace of the set's modules makes the set's snapshot itself and takes the producer's caches into it when its
     /// names are the producer's, and none when they are not; a get whose caches did not come makes the snapshot and leaves
-    /// the marker unwritten, and the next one takes the caches into it. A caches pack of another file is refused.
+    /// the marker unwritten, and the next one takes the caches into it. A caches pack of another file is refused. A
+    /// manifest naming no caches has the snapshot made all the same, and made again once the cache let it go.
     #[test]
     fn the_snapshot_is_made_here_with_its_caches() {
         let root = std::env::temp_dir().join(format!("leap-dependency-cache-made-{}", std::process::id()));
@@ -1922,12 +1923,12 @@ pub(super) mod tests {
         let plan = cache_files[0].file_name().unwrap().to_owned();
         let index: std::collections::BTreeMap<String, serde_json::Value> = [(crate::artifact::hex(&[1; 32]), entry(&hash))].into();
         // A manifest of key `n` naming the caches `caches`.
-        let publish = |n: u8, caches: &SnapshotCaches| {
-            let refs = DerivedRefs { set: crate::artifact::hex(&set.key), roots: vec!["B".into()], image: None, snapshot_caches: Some(caches.clone()) };
+        let publish = |n: u8, caches: Option<&SnapshotCaches>| {
+            let refs = DerivedRefs { set: crate::artifact::hex(&set.key), roots: vec!["B".into()], image: None, snapshot_caches: caches.cloned() };
             write_manifest(&[n; 32], &Manifest { packs: vec![id.clone()], index: index.clone(), derived: Some(refs) }, &out).unwrap();
             [n; 32]
         };
-        let key = publish(7, &caches);
+        let key = publish(7, Some(&caches));
         let server = serve(out.clone());
         let snapshot_name = super::super::cache::dependency_set(&set.key);
         let snapshot = |cache: &Path| cache.join("snapshots").join(&snapshot_name);
@@ -1966,11 +1967,21 @@ pub(super) mod tests {
         std::fs::create_dir_all(foreign.join("snapshots").join(&snapshot_name)).unwrap();
         std::fs::write(foreign.join(&foreign_files[0]), b"not a cache").unwrap();
         let foreign_caches = SnapshotCaches { pack: write_pack(&foreign, &foreign_files, &out, 2).unwrap().0, names: caches.names.clone() };
-        let foreign_key = publish(8, &foreign_caches);
+        let foreign_key = publish(8, Some(&foreign_caches));
         let e = get(&root.join("foreign"), &foreign_key, NAMES).map(|_| ()).unwrap_err();
         assert!(e.contains("data.bin is no cache a build adds"), "{e}");
         assert_eq!(std::fs::read(snapshot(&root.join("foreign")).join("data.bin")).unwrap(), b"a snapshot made here");
         assert!(derived_missing(&foreign_key, &root.join("foreign"), &set_graph()));
+        // A manifest naming no caches: the snapshot made here all the same, and had.
+        let bare_key = publish(9, None);
+        let bare = root.join("no-caches");
+        assert!(matches!(get(&bare, &bare_key, NAMES), Ok(Got::Unpacked { .. })));
+        assert!(super::super::cache::snapshot_complete(&snapshot(&bare), &snapshot_name) && !snapshot(&bare).join(&plan).exists());
+        assert!(!derived_missing(&bare_key, &bare, &set_graph()));
+        // Let go since: the next get makes it again.
+        std::fs::remove_dir_all(snapshot(&bare)).unwrap();
+        assert!(derived_missing(&bare_key, &bare, &set_graph()));
+        assert!(get(&bare, &bare_key, NAMES).is_ok() && snapshot(&bare).join("snapshot.json").is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
 

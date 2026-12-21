@@ -695,6 +695,46 @@ pub(super) mod tests {
             (Section::Module, br#"{"cold_entries_exts":["Lean.declRangeExt"]}"#), (Section::Kernel, b"kernel"), (Section::ColdEntries, cold)]).unwrap()
     }
 
+    /// A dependency set placed while an artifact was partial links its whole once the store has it complete; a set's
+    /// link of an artifact the store still has partial stays the prefix.
+    #[test]
+    fn a_set_links_the_whole_once_completed() {
+        use std::os::unix::fs::MetadataExt;
+        let root = std::env::temp_dir().join(format!("leap-partial-relink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = root.join("cache");
+        let store = cache.join("artifacts");
+        let (done, pending) = (artifact(&store, b"completed"), artifact(&store, b"still partial"));
+        let mut prefixes = Vec::new();
+        for hash in [done, pending] {
+            let path = crate::artifact::path(&store, &hash);
+            let whole = std::fs::read(&path).unwrap();
+            let at = cut(&Artifact::map(&path, &hash).unwrap()).unwrap();
+            let record = Record {
+                cut: at as u64, prefix: blake3::hash(&whole[..at]).to_hex().to_string(), suffix: blake3::hash(&whole[at..]).to_hex().to_string(),
+                deferred: Deferred { url: "http://127.0.0.1:1/pack".into(), frame_at: 0, frame: 1, offset: 0, len: (whole.len() - at) as u64 },
+                cold_exts: None,
+            };
+            write(&cache, &hash, &record).unwrap();
+            prefixes.push((hash, whole[..at].to_vec(), whole));
+        }
+        // The store has `done` whole and `pending` partial; a set links both prefixes.
+        std::fs::write(crate::artifact::path(&store, &pending), &prefixes[1].1).unwrap();
+        let set = cache.join("sets/k/artifacts");
+        for (hash, prefix, _) in &prefixes {
+            let link = crate::artifact::path(&set, hash);
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::fs::write(&link, prefix).unwrap();
+        }
+        assert_eq!(relink_completed(&cache, &[done, pending]).unwrap(), 1);
+        let (done_link, pending_link) = (crate::artifact::path(&set, &done), crate::artifact::path(&set, &pending));
+        assert_eq!(std::fs::read(&done_link).unwrap(), prefixes[0].2);
+        assert_eq!(std::fs::metadata(&done_link).unwrap().ino(), std::fs::metadata(crate::artifact::path(&store, &done)).unwrap().ino());
+        assert_eq!(std::fs::read(&pending_link).unwrap(), prefixes[1].1);
+        assert_eq!(relink_completed(&cache, &[done, pending]).unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Frames of a deferred pack each beginning where the one before ends make one run, fetched by one range request.
     #[test]
     fn adjacent_frames_run_together() {
