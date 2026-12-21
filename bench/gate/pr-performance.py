@@ -22,8 +22,7 @@ BOUNDS = {"wall": (10, 50), "memory": LIMITS["memory"]}
 # floor (BOUNDS). A comparison that finds a regression on a runner that varied more (one run several times slower than
 # the others) measures its four pairs again once, and the second set is judged.
 SPREAD = {"wall": 1.5, "memory": 1.25}
-# The warm build's peak memory takes one of two levels from trial to trial, whichever the arm (about 42 and 67 MiB, in
-# 28 of 60 runs' arms): it is reported, not judged.
+# The warm build's peak memory is informational: reported, not judged.
 UNJUDGED = {("warm", "memory")}
 
 
@@ -168,13 +167,13 @@ def report(samples, base, merge):
     lines += ["", "An edit changes Root.lean and rebuilds the executable. Warm repeats the same command unchanged. "
               "A first edit pair runs unscored: the first edit after the setup build is the slowest in both arms.",
               "", "Memory is the peak memory charged to the build's own cgroup (memory.peak): anonymous and shared memory, "
-              "the file pages it first touches and kernel memory, exact, with transparent huge pages off "
-              "(where they land moves with the binary's layout, not its code).",
+              "the file pages it first touches and kernel memory, exact. Wall time and memory are both measured with "
+              "transparent huge pages off: where they land moves with the binary's layout, not its code.",
               "", f"A comparison that finds a regression where an arm varied more than {SPREAD['wall']}× (wall) or "
               f"{SPREAD['memory']}× (memory) over its rounds, and by more than the metric's floor, measures its four pairs "
               "again once, and the second set is judged.",
               "", "A regression must exceed both limits in the medians and at least three pairs. "
-              "The warm build's memory is not judged: it takes one of two levels from trial to trial in either arm. "
+              "The warm build's memory is informational, not judged. "
               f"Wall time uses {BOUNDS['wall'][0]}% and {BOUNDS['wall'][1]} ms. "
               f"Memory uses {BOUNDS['memory'][0]}% and {BOUNDS['memory'][1] / MIB:g} MiB.",
               "", "<details><summary>Raw pairs (ms and bytes)</summary>", "", "```json",
