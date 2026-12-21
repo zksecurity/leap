@@ -25,8 +25,10 @@ fn structure<'a>(env: &'a Environment, d: &Decl, fields: usize) -> Option<&'a De
     else {
         return None;
     };
-    let [c] = ctors.as_slice() else { return None };
-    let ctor = safe(env, Some(*c))?;
+    if ctors.len() != 1 {
+        return None;
+    }
+    let ctor = safe(env, Some(ctors[0]))?;
     let Kind::Constructor { induct, params: 0, fields: count } = ctor.kind else {
         return None;
     };

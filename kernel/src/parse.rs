@@ -205,6 +205,18 @@ pub(crate) fn has_duplicates(names: &[Name]) -> bool {
     false
 }
 
+/// Consume a nonempty run of decimal digits without bounding the component's value.
+fn version_component(version: &[u8], start: usize) -> Result<usize> {
+    let mut end = start;
+    while end < version.len() && version[end].is_ascii_digit() {
+        end += 1;
+    }
+    if end == start {
+        return Err("invalid export format version".into());
+    }
+    Ok(end)
+}
+
 /// Check the initial record: format metadata and nothing else.
 fn metadata(record: Record) -> Result<()> {
     let Record::Other(v) = record else {
@@ -221,19 +233,15 @@ fn metadata(record: Record) -> Result<()> {
     let version = version.as_bytes();
     // Check the three decimal components before deciding whether to decline.
     // Versions are strings, so even a long patch component needs no integer conversion.
-    let mut dots = 0;
-    let mut digit = false;
-    for &b in version {
-        if b.is_ascii_digit() {
-            digit = true;
-        } else if b == b'.' && digit && dots < 2 {
-            dots += 1;
-            digit = false;
-        } else {
-            return Err("invalid export format version".into());
-        }
+    let major = version_component(version, 0)?;
+    if major == version.len() || version[major] != b'.' {
+        return Err("invalid export format version".into());
     }
-    if dots != 2 || !digit {
+    let minor = version_component(version, major + 1)?;
+    if minor == version.len() || version[minor] != b'.' {
+        return Err("invalid export format version".into());
+    }
+    if version_component(version, minor + 1)? != version.len() {
         return Err("invalid export format version".into());
     }
     if !version.starts_with(b"3.2.") {

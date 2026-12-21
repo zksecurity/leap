@@ -351,11 +351,9 @@ impl<'a> Encoder<'a> {
         if self.addresses.is_none() {
             return Ok(());
         }
-        let mut i = 0;
-        while i < names.len() {
-            let id = *self.input.env.name_map().get(names[i]).ok_or("missing literal support for kernel artifact")?;
+        for name in names {
+            let id = *self.input.env.name_map().get(*name).ok_or("missing literal support for kernel artifact")?;
             self.declaration(id)?;
-            i += 1;
         }
         Ok(())
     }

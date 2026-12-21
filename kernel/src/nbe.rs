@@ -3653,7 +3653,10 @@ impl<'a> Engine<'a> {
                 let n = self.t.nat_literal_at(p.unary()).clone();
                 self.nat(n)
             }
-            PackedKind::ByteArray => self.byte_array(self.t.byte_array_literal_at(p.unary()).clone()),
+            PackedKind::ByteArray => {
+                let bytes = self.t.byte_array_literal_at(p.unary()).clone();
+                self.byte_array(bytes)
+            }
             _ => self.push(Val::Str(e)),
         };
         self.insert_literal(e, v);
