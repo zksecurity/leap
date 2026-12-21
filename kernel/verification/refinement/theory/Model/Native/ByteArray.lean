@@ -277,45 +277,38 @@ theorem litU8List_typed (bs : List UInt8) :
   | nil => exact B.nilU8Ty
   | cons b tl ih => exact B.consU8_typed (B.u8OfNat_typed b.toNat) ih
 
-private theorem ba_field0_subst_eq {a : Expr ζ 0 0} (f : Fin (B.ι_ba.ctors B.s_ba B.c_ba).nfields) :
+private theorem ba_field0_subst_eq {n : Nat} {a : Expr ζ 0 n}
+    (f : Fin (B.ι_ba.ctors B.s_ba B.c_ba).nfields) :
     (((E.get B.η_ba).block.ctors B.s_ba B.c_ba).ordinary f).type{B.ls0}.subst
-      (Fin.append B.ps0 fun _ : Fin f.val => a) = B.arrU8 := by
+      (Fin.append B.ps0 fun _ : Fin f.val => a) = B.ArrU8 := by
   have hf : f = B.f0 := Fin.ext (by have := f.isLt; have := B.hnfields; simp [f0]; omega)
   subst hf
-  have hsub : (Fin.append (B.ps0 (ℓ := 0) (n := 0)) fun _ : Fin B.f0.val => a) =
-      fun (i : Var (B.ι_ba.nparams + 0)) => Fin.elim0 (i.cast (by rw [B.hparams])) := by
-    funext i; exact Fin.elim0 (i.cast (by simp [f0, B.hparams]))
-  dsimp only [f0, ls0] at hsub ⊢
-  rw [hsub]
-  exact B.hfield0_type
+  change _ = B.arrU8.wkClosed
+  rw [← Expr.subst_closed B.arrU8 (Fin.elim0 : Subst ζ 0 0 n), ← B.hfield0_type, Expr.subst_subst]
+  congr 1
+  funext i
+  exact Fin.elim0 (i.cast (by simp [f0, B.hparams]))
 
-theorem baMkApp_congr (hE : EnvWF E) {a₁ a₂ : Expr ζ 0 0}
-    (ha : E[(.nil : Ctx ζ 0 0 0)] ⊢ a₁ ≡ a₂ : B.arrU8) :
-    E[(.nil : Ctx ζ 0 0 0)] ⊢ B.baMkApp a₁ ≡ B.baMkApp a₂ : B.baTy := by
+theorem baMkAppN_congr {n : Nat} {Γ : Ctx ζ 0 0 n} (hE : EnvWF E) {a₁ a₂ : Expr ζ 0 n}
+    (ha : E[Γ] ⊢ a₁ ≡ a₂ : B.ArrU8) :
+    E[Γ] ⊢ B.baMkAppN a₁ ≡ B.baMkAppN a₂ : B.BA := by
   have hB := hE.inductiveWF B.η_ba
-  have hps : ∀ p, E[(.nil : Ctx ζ 0 0 0)] ⊢ B.ps0 p ≡ B.ps0 p :
+  have hps : ∀ p, E[Γ] ⊢ B.ps0 p ≡ B.ps0 p :
       (E.get B.η_ba).block.paramType B.ls0 B.ps0 p := fun p => Fin.elim0 (p.cast B.hparams)
-  have hf : ∀ f, E[(.nil : Ctx ζ 0 0 0)] ⊢ a₁ ≡ a₂ :
+  have hf : ∀ f, E[Γ] ⊢ a₁ ≡ a₂ :
       (((E.get B.η_ba).block.ctors B.s_ba B.c_ba).ordinary f).type{B.ls0}.subst
         (Fin.append B.ps0 fun _ : Fin f.val => a₁) := by
     intro f; rw [B.ba_field0_subst_eq]; exact ha
-  have hft : ∀ f, E[(.nil : Ctx ζ 0 0 0)] ⊢
+  have hft : ∀ f, E[Γ] ⊢
       ((E.get B.η_ba).block.ctors B.s_ba B.c_ba).ordinaryFieldExpr B.ls0 B.ps0 (fun _ => a₁) f ≡
       ((E.get B.η_ba).block.ctors B.s_ba B.c_ba).ordinaryFieldExpr B.ls0 B.ps0 (fun _ => a₂) f :
       .sort ((((E.get B.η_ba).block.ctors B.s_ba B.c_ba).ordinary f).level{B.ls0}) := by
     intro f
-    have h1 : (((E.get B.η_ba).block.ctors B.s_ba B.c_ba).ordinary f).level{B.ls0 (ℓ := 0)} = .succ .zero := by
-      have hf0 : f = B.f0 := Fin.ext (by have := f.isLt; have := B.hnfields; simp [f0]; omega)
-      subst hf0
-      dsimp only [f0]; rw [B.hfield0_level]; rfl
-    rw [h1]
-    simp only [Ctor.ordinaryFieldExpr]
-    rw [B.ba_field0_subst_eq, B.ba_field0_subst_eq]
-    exact B.arrU8Ty
-  have hti : ∀ fds : Fin (B.ι_ba.ctors B.s_ba B.c_ba).nfields → Expr ζ 0 0,
+    exact hB.ordinaryFieldExpr_congr B.s_ba B.c_ba f hps (fun g _ => hf g)
+  have hti : ∀ fds : Fin (B.ι_ba.ctors B.s_ba B.c_ba).nfields → Expr ζ 0 n,
       ((E.get B.η_ba).block.ctors B.s_ba B.c_ba).targetIndex B.ls0 B.ps0 fds =
         B.hstruct.no_indices.elim := fun _ => funext fun i => B.hstruct.no_indices.elim i
-  have ht : E[(.nil : Ctx ζ 0 0 0)] ⊢
+  have ht : E[Γ] ⊢
       .ind B.η_ba B.s_ba B.ls0 B.ps0 (((E.get B.η_ba).block.ctors B.s_ba B.c_ba).targetIndex B.ls0 B.ps0 (fun _ => a₁)) ≡
       .ind B.η_ba B.s_ba B.ls0 B.ps0 (((E.get B.η_ba).block.ctors B.s_ba B.c_ba).targetIndex B.ls0 B.ps0 (fun _ => a₂)) :
       .sort (E.get B.η_ba).block.level{B.ls0} := by
@@ -326,7 +319,20 @@ theorem baMkApp_congr (hE : EnvWF E) {a₁ a₂ : Expr ζ 0 0}
     (recFieldLevels := (B.hstruct.no_recursive B.s_ba B.c_ba).elim)
     hps hf (B.hstruct.no_recursive B.s_ba B.c_ba).elim hft
     (B.hstruct.no_recursive B.s_ba B.c_ba).elim ht
-  simpa [baMkApp, baTy, hti] using hc
+  have htEq : B.BA (n := n) = .ind B.η_ba B.s_ba B.ls0 B.ps0 B.hstruct.no_indices.elim := by
+    change B.baTy.wkClosed = _
+    rw [← Expr.subst_closed B.baTy (Fin.elim0 : Subst ζ 0 0 n)]
+    simp only [baTy, Expr.subst_ind]
+    congr 1
+    · funext p; exact Fin.elim0 (p.cast B.hparams)
+    · funext i; exact B.hstruct.no_indices.elim i
+  rw [htEq]
+  simpa only [baMkAppN, hti] using hc
+
+theorem baMkApp_congr (hE : EnvWF E) {a₁ a₂ : Expr ζ 0 0}
+    (ha : E[(.nil : Ctx ζ 0 0 0)] ⊢ a₁ ≡ a₂ : B.arrU8) :
+    E[(.nil : Ctx ζ 0 0 0)] ⊢ B.baMkApp a₁ ≡ B.baMkApp a₂ : B.baTy :=
+  B.baMkAppN_congr hE ha
 
 theorem baMkApp_typed (hE : EnvWF E) {a : Expr ζ 0 0}
     (ha : E[(.nil : Ctx ζ 0 0 0)] ⊢ a : B.arrU8) :
