@@ -192,7 +192,8 @@ The trees (`Name`, `ULevel`, `Term`, `Signature`, `Decl`) are defined in `theory
 |---|---|---|
 | `punitEnv` | the seed: the environment of one inductive type `PUnit` | `Metalean/Checker/Value/RawSound.lean` |
 | `RoleCoord` | an entry of the environment and one of its components: a constant; a type, constructor or recursor of an inductive block; one of the four quotient primitives | `theory/SessionTheory/Heads.lean` |
-| `IndBlockDecor` | per inductive block, the order of each constructor's fields as submitted (`ctorPerm`, `srcFields`) and whether its recursors eliminate into `Prop` only (`onlyProp`) | `theory/SessionTheory/Heads.lean` |
+| `IndBlockDecor` | per inductive block, the order of each constructor's fields as submitted (`ctorPerm`, `srcFields`) and the block's five checked flags (`onlyProp` for `!hasLargeElim`, `isImpredicative`, `isK`, `hasProjections`, `hasEta`) | `theory/SessionTheory/Heads.lean` |
+| `RecursorConvention.checked` | under checked admission, `Table` omits computation rules (`rules = []`) when `onlyProp = true` and requires the full constructor-indexed table otherwise, and `KMatches` pins `k = decor.isK` and requires the K-like shape whenever `k = true` | `theory/SessionTheory/RecursorConvention.lean` |
 | `LocalContext`, `toCtx`, `letSubst` | a local context whose entries are variables or `let` definitions, the context of its variables, and the substitution that unfolds its definitions | `theory/SessionTheory/Heads.lean` |
 | `HeadSpec`, `indHeadSpec`, `ctorHeadSpec`, `quotHeadSpec` | the closed λ-term and type of a type former, a constructor with its fields in submitted order, and a quotient primitive | `Metalean/Checker/Value/PartialHead.lean` |
 | `recrHeadSpecWithPerm` | the closed λ-term of a recursor, minors taking fields and induction hypotheses in submitted order | `theory/SessionTheory/Heads.lean` |
@@ -405,14 +406,20 @@ each type's constructors are that type's constructors in order with the submitte
 the generated recursors are the block's recursors: `T.rec` for each type `T`, and for a block with
 nested occurrences `T₀.rec_k` under the first type for the `k`-th auxiliary type. -/
 def BlockOK (E : Env ζ) (ρ : Roles E) (np : Nat) (types : List IndDecl) : Prop :=
-  ∃ (ι : IndSig) (η : Head ζ (.inductive ι)) (hs : types.length = ι.nsorts),
+  ∃ (ι : IndSig) (η : Head ζ (.inductive ι)) (hs : types.length = ι.nsorts)
+    (d : IndBlockDecor E η),
     ι.nparams = np ∧
-    (∃ d, ρ.indDecor η = some d) ∧
+    ρ.indDecor η = some d ∧
     (∀ i : Fin types.length,
       let t := types[i]
       let s : Fin ι.nsorts := i.cast hs
       ρ.coord t.sig.name = some (.ind η s) ∧
       ι.nindices s = t.indices ∧
+      t.isImpredicative = d.isImpredicative ∧
+      t.isK = d.isK ∧
+      t.hasProjections = d.hasProjections s ∧
+      t.hasEta = d.hasEta s ∧
+      t.hasLargeElim = !d.onlyProp ∧
       ρ.coord (.str t.sig.name "rec") = some (.recr η (.inl s)) ∧
       ∃ hc : t.ctors.length = ι.nctors s,
         ∀ j : Fin t.ctors.length,
@@ -528,7 +535,10 @@ def HandleInterp.readCtorDecl (m : HandleInterp) (c : Kernel.declaration.Constru
 def HandleInterp.readIndDecl (m : HandleInterp) (ind : Kernel.declaration.Inductive) : Option IndDecl := do
   let sig ← m.readSig ind.signature
   let ctors ← ind.constructors.val.mapM m.readCtorDecl
-  pure { sig, indices := ind.indices.val, ctors, unsafeFlag := ind.unsafe_ }
+  pure { sig, indices := ind.indices.val, ctors, unsafeFlag := ind.unsafe_,
+    isImpredicative := ind.is_impredicative, isK := ind.is_k,
+    hasProjections := ind.has_projections, hasEta := ind.has_eta,
+    hasLargeElim := ind.has_large_elim }
 
 def HandleInterp.readMutualDef (m : HandleInterp) (md : Kernel.declaration.MutualDefinition) : Option MutualDef := do
   let sig ← m.readSig md.signature
@@ -561,9 +571,9 @@ def HandleInterp.readKind (m : HandleInterp) : Kernel.env.Kind → Option Kind
   | .Axiom => some .axiom
   | .Definition v h => do pure (.definition (← m.term v) (HandleInterp.readHints h))
   | .Opaque => some .opaque
-  | .Inductive np ni ctors rec refl nst all res idx => do
-      pure (.former np.val ni.val (← ctors.val.mapM m.name) rec refl nst.val
-        (← all.val.mapM m.name) (← m.level res) (← m.level idx))
+  | .Inductive np ni ctors rec nst all res idx imp isK hasProj hasEta large => do
+      pure (.former np.val ni.val (← ctors.val.mapM m.name) rec nst.val
+        (← all.val.mapM m.name) (← m.level res) (← m.level idx) imp isK hasProj hasEta large)
   | .Constructor ind np nf => do pure (.ctor (← m.name ind) np.val nf.val)
   | .Recursor np ni nMot nMin rules kFlag ind => do
       pure (.recursor np.val ni.val nMot.val nMin.val (← rules.val.mapM m.readRule) kFlag (← m.name ind))
@@ -765,10 +775,12 @@ def RowMatchesEnv {ζ : Sigs} (E : Env ζ) (ρ : Roles E) (row : Row) (rc : Role
           TypedReads E ρ row.params .nil val v A ∧ (E[.nil] ⊢ h ≡ v : A)
     | .opaque =>
         ∃ η, rc = .const .opaque row.params.length η
-    | .former np ni ctors _ _ nst all _ _ =>
-        ∃ ι (η : Head ζ (.inductive ι)) s,
-          rc = .ind η s ∧ row.params.length = ι.nlevels ∧
+    | .former np ni ctors _ nst all _ _ imp isK hasProj hasEta large =>
+        ∃ ι (η : Head ζ (.inductive ι)) s (d : IndBlockDecor E η),
+          rc = .ind η s ∧ ρ.indDecor η = some d ∧ row.params.length = ι.nlevels ∧
           np = ι.nparams ∧ ni = ι.nindices s ∧ nst = ι.nnested ∧
+          imp = d.isImpredicative ∧ isK = d.isK ∧
+          hasProj = d.hasProjections s ∧ hasEta = d.hasEta s ∧ large = !d.onlyProp ∧
           ∃ hc : ctors.length = ι.nctors s,
             (∀ c : Fin ctors.length, ρ.coord ctors[c] = some (.ctor η s (c.cast hc))) ∧
           ∃ ha : all.length = ι.nsorts,
@@ -777,10 +789,15 @@ def RowMatchesEnv {ζ : Sigs} (E : Env ζ) (ρ : Roles E) (row : Row) (rc : Role
         ∃ ι (η : Head ζ (.inductive ι)) s c,
           rc = .ctor η s c ∧ ρ.coord indName = some (.ind η s) ∧
           row.params.length = ι.nlevels ∧ np = ι.nparams ∧ nf = ι.allCtorArity (.inl s) c
-    | .recursor np ni nMot nMin rules _ _ =>
+    | .recursor np ni nMot nMin rules k _ =>
         ∃ ι (η : Head ζ (.inductive ι)) (idx : ι.SortIdx) (decor : IndBlockDecor E η)
           (hps : row.params.length = if decor.onlyProp then ι.nlevels else ι.nlevels + 1),
           rc = .recr η idx ∧ ρ.indDecor η = some decor ∧
+          RecursorConvention.checked.KMatches decor.isK k
+            ((∀ ν, (E.get η).block.level.eval ν = 0) ∧
+              ι.nsorts = 1 ∧ ι.nnested = 0 ∧
+              ∃ (h0 : 0 < ι.nsorts), ι.nctors ⟨0, h0⟩ = 1 ∧
+                ∃ (hc0 : 0 < ι.nctors ⟨0, h0⟩), ι.allCtorArity (.inl ⟨0, h0⟩) ⟨0, hc0⟩ = 0) ∧
           np = ι.nparams ∧ ni = ι.allNindices idx ∧
           nMot = ι.nsorts + ι.nnested ∧
           nMin = Fin.sum ι.nctors + Fin.sum ι.auxNctors ∧
@@ -790,24 +807,25 @@ def RowMatchesEnv {ζ : Sigs} (E : Env ζ) (ρ : Roles E) (row : Row) (rc : Role
           let l : Level row.params.length :=
             if hop : decor.onlyProp then .zero else .param ⟨0, by omega⟩
           (E[.nil] ⊢ A ≡ (recrHeadSpecWithPerm E η idx ls l decor).type : .sort u) ∧
-          ∃ hr : rules.length = ι.allNctors idx,
-            ∀ c : Fin rules.length,
-              let rule := rules[c]
-              let c' : Fin (ι.allNctors idx) := c.cast hr
-              rule.nfields = ι.allCtorArity idx c' ∧
-              (match idx with
-               | .inl s => ρ.coord rule.ctor = some (.ctor η s c')
-               | .inr a =>
-                   let aux := (E.get η).block.auxSorts a
-                   ρ.coord rule.ctor = some (.ctor aux.head aux.sort (c'.cast aux.nctors_eq.symm))) ∧
-              RecursorRuleRhs ρ η decor row.params idx c' rule.rhs ∧
-              ∃ rhsExpr,
-                TypedReads E ρ row.params .nil rule.rhs rhsExpr
-                  (publicRuleRedexPiType E η ls l decor idx c') ∧
-                (E[publicRuleRedexCtx E η ls l decor idx c'] ⊢
-                  rhsExpr.wkClosed.apps (fun v => .var v) ≡
-                    publicRuleSaturatedRedex E η ls l decor idx c' :
-                  publicRuleRedexRet E η ls decor idx c')
+          RecursorConvention.checked.Table decor.onlyProp rules
+            (∃ hr : rules.length = ι.allNctors idx,
+              ∀ c : Fin rules.length,
+                let rule := rules[c]
+                let c' : Fin (ι.allNctors idx) := c.cast hr
+                rule.nfields = ι.allCtorArity idx c' ∧
+                (match idx with
+                 | .inl s => ρ.coord rule.ctor = some (.ctor η s c')
+                 | .inr a =>
+                     let aux := (E.get η).block.auxSorts a
+                     ρ.coord rule.ctor = some (.ctor aux.head aux.sort (c'.cast aux.nctors_eq.symm))) ∧
+                RecursorRuleRhs ρ η decor row.params idx c' rule.rhs ∧
+                ∃ rhsExpr,
+                  TypedReads E ρ row.params .nil rule.rhs rhsExpr
+                    (publicRuleRedexPiType E η ls l decor idx c') ∧
+                  (E[publicRuleRedexCtx E η ls l decor idx c'] ⊢
+                    rhsExpr.wkClosed.apps (fun v => .var v) ≡
+                      publicRuleSaturatedRedex E η ls l decor idx c' :
+                    publicRuleRedexRet E η ls l decor idx c'))
     | .quotient qk _ _ => ∃ (qr : QuotRule) (η : Head ζ (.quot qr)), rc = quotRole η qk
 
 /-- What a normally returning query establishes at its own post-state `(E, ρ)` and handle interpretation `m`. -/
