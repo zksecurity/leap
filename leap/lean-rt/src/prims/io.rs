@@ -2016,8 +2016,8 @@ crate::prim! {
     }
 }
 crate::prim! {
-    /// `IO.Process.exit (code)`: the process ends, its output flushed.
-    pub(crate) fn exit(rt, _t: Erased, code: u8, _w: Erased) -> Obj {
+    /// `IO.Process.exit (code) (gracePeriodMs)`: the process ends, its output flushed.
+    pub(crate) fn exit(rt, _t: Erased, code: u8, _grace_period_ms: u32, _w: Erased) -> Obj {
         let _ = std::io::stdout().flush();
         std::process::exit(code as i32)
     }

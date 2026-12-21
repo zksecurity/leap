@@ -5484,13 +5484,12 @@ lean_rt::prim! {
     }
 }
 lean_rt::prim! {
-    /// `Kernel.Environment.find? (env) (n)`.
-    fn kernel_find[C: Core](rt: H<C>, env: Obj, name: Obj) -> Obj {
-        let checked_env = Env::resolve(rt, env.borrow())?;
+    /// `Kernel.Environment.find? (env : @&) (n : @&)`.
+    fn kernel_find[C: Core](rt: H<C>, env: Ref, name: Ref) -> Obj {
+        let checked_env = Env::resolve(rt, env)?;
         if !checked_env.engine() {
             return rt.fallback_fn((env, name));
         }
-        let (env, name) = (env.borrow(), name.borrow());
         let n = super::syntax::native_name_ref(&mut rt.host, name);
         let has_extra = extra_constant(checked_env.constants(), n).is_some();
         let checked = if has_extra {
@@ -13419,12 +13418,12 @@ fn reverse_field_lookup_names<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, field: &
 }
 
 lean_rt::prim! {
-    /// `_private.Lean.Elab.App.0.Lean.Elab.Term.reverseFieldLookup (env) (fieldName)`:
+    /// `_private.Lean.Elab.App.0.Lean.Elab.Term.reverseFieldLookup (env : @&) (fieldName)`:
     /// non-internal constants in `env.constants` whose last component is `.str _ fieldName`,
     /// sorted by `Name.lt`, without materializing `SMap.map₁` (`imported_constant_map`).
-    fn reverse_field_lookup[C: Core](rt: H<C>, env: Obj, field_name: Obj) -> Obj {
+    fn reverse_field_lookup[C: Core](rt: H<C>, env: Ref, field_name: Obj) -> Obj {
         let field = field_name.borrow().str().to_owned();
-        let Some(matches) = reverse_field_lookup_names(rt, Env::of(env.borrow())?, &field)? else {
+        let Some(matches) = reverse_field_lookup_names(rt, Env::of(env)?, &field)? else {
             return rt.fallback_fn((env, field_name));
         };
         let items: Vec<Obj> = matches.into_iter().map(|n| super::syntax::lean_name_owned(&mut rt.host, n).erase()).collect();
@@ -14302,12 +14301,12 @@ pub(super) fn imported_partial_fixpoint_entry<C: Core>(rt: &mut Rt<H<C>>, c: Nam
 }
 
 lean_rt::prim! {
-    /// `TagDeclarationExtension.isTagged (ext : @&) (env) (declName) (asyncMode : @&)`.
-    fn tag_declaration_contains[C: Core](rt: H<C>, ext: Ref, env: Obj, name: Obj, async_mode: Ref) -> u8 {
+    /// `TagDeclarationExtension.isTagged (ext : @&) (env) (declName) (asyncMode : @&) (modIdx? : @&)`.
+    fn tag_declaration_contains[C: Core](rt: H<C>, ext: Ref, env: Obj, name: Obj, async_mode: Ref, mod_idx: Ref) -> u8 {
         let checked_env = Env::resolve(rt, env.borrow())?;
         let checked = checked_env;
         let (env, name) = (env.borrow(), name.borrow());
-        let a = lean_rt::typed::Args::words((ext, env, name, async_mode));
+        let a = lean_rt::typed::Args::words((ext, env, name, async_mode, mod_idx));
         Ok(kept_query::<_, u64>(rt, checked_env, 2, ext, name, 0, 0,
             |rt| imported_contains(rt, ext, checked_env, name, DeclarationKeys::Names), |rt| {
             // A `SimplePersistentEnvExtension`'s state is `(entries, state)`.
@@ -15458,8 +15457,8 @@ fn mk_cases_on<C: Core>(rt: &mut Rt<H<C>>, decl_name: Ref<'_>) -> R<Obj> {
 }
 
 lean_rt::prim! {
-    /// `evalCheckMeta (env) (constName)`: `Except.ok ()`; the meta layer runs whatever IR the environment has.
-    pub(super) fn eval_check_meta[C: Core](rt: H<C>, _env: Obj, _const_name: Obj) -> Obj {
+    /// `evalCheckMeta (env : @&) (constName : @&)`: `Except.ok ()`; the meta layer runs whatever IR the environment has.
+    pub(super) fn eval_check_meta[C: Core](rt: H<C>, _env: Ref, _const_name: Ref) -> Obj {
         Ok(Obj::ctor(1, [Obj::scalar(0)], 0))
     }
 }
@@ -16305,12 +16304,12 @@ lean_rt::prim! {
 }
 
 lean_rt::prim! {
-    /// `importModules (imports) (opts) (trustLevel) (plugins) (leakEnv) (loadExts) (level) (arts)` in a running program:
+    /// `importModules (imports) (opts) (trustLevel) (plugins) (leakEnv) (loadExts) (level) (arts) (loadCodegenIR)` in a running program:
     /// the environment of `imports` among the build's modules, a context of its own ([`realize::import_root_environment`]).
     /// There are no `.olean` files to load: plugins and import artifacts are refused, and no region is mapped, so
     /// `Environment.freeRegions` frees none.
     fn import_modules[C: Core](rt: H<C>, imports: Obj, opts: Obj, trust_level: u32, plugins: Obj, _leak_env: u8,
-        load_exts: u8, level: u8, arts: Obj, _w: Erased) -> Obj<lean_rt::view::IoResult<Any>> {
+        load_exts: u8, level: u8, arts: Obj, _load_codegen_ir: u8, _w: Erased) -> Obj<lean_rt::view::IoResult<Any>> {
         import_modules_in(rt, imports.borrow(), opts.borrow(), trust_level, plugins.borrow(), load_exts != 0, level, arts.borrow())
     }
 }

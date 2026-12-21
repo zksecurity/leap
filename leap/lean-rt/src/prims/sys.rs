@@ -416,9 +416,9 @@ crate::prim! {
     }
 }
 crate::prim! {
-    /// `isScalarObj (a : α)`: whether `a` is a boxed scalar.
-    pub(crate) fn is_scalar_obj(rt, _t: Erased, a: Obj) -> bool {
-        Ok(a.borrow().is_scalar())
+    /// `isScalarObj (a : @& α)`: whether `a` is a boxed scalar.
+    pub(crate) fn is_scalar_obj(rt, _t: Erased, a: Ref) -> bool {
+        Ok(a.is_scalar())
     }
 }
 

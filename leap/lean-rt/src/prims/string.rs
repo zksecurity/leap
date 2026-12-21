@@ -536,11 +536,11 @@ crate::prim! {
     }
 }
 crate::prim! {
-    /// `ByteArray.copySlice (src : @& ByteArray) (srcOff) (dest) (destOff) (len) (exact)`: `dest` with `len` bytes of
-    /// `src` from `srcOff` on written at `destOff`, both clamped to the arrays; `exact` asks for no spare capacity
-    /// when `dest` grows.
-    pub(crate) fn ba_copy_slice(rt, src: Ref<ByteArray>, src_off: Obj, dest: Obj<ByteArray>, dest_off: Obj, len: Obj, exact: u8) -> Obj<ByteArray> {
-        Ok(dest.copy_slice(src, src_off.borrow().index(), dest_off.borrow().index(), len.borrow().index(), exact != 0))
+    /// `ByteArray.copySlice (src : @& ByteArray) (srcOff : @& Nat) (dest) (destOff : @& Nat) (len : @& Nat) (exact)`:
+    /// `dest` with `len` bytes of `src` from `srcOff` on written at `destOff`, both clamped to the arrays; `exact` asks
+    /// for no spare capacity when `dest` grows.
+    pub(crate) fn ba_copy_slice(rt, src: Ref<ByteArray>, src_off: Ref, dest: Obj<ByteArray>, dest_off: Ref, len: Ref, exact: u8) -> Obj<ByteArray> {
+        Ok(dest.copy_slice(src, src_off.index(), dest_off.index(), len.index(), exact != 0))
     }
 }
 crate::prim! {
