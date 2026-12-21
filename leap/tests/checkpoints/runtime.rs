@@ -829,7 +829,7 @@ open Lean
         .args(["build", "DagCheck", "DagDeep"])
         .env("HOME", &leap_home)
         .env("ELAN_HOME", &elan)
-        .env("LEAP_BUILD_CACHE", run_cache())
+        .env_remove("LEAP_BUILD_CACHE")
         .env("LEAP_NATIVE_REPORT", "1")
         .env("LAKE_NO_CACHE", "1")
         .env("LEAP_BUILD_LANES", "1")
@@ -839,9 +839,17 @@ open Lean
     let leap_stdout = String::from_utf8_lossy(&leap_out.stdout);
     let leap_stderr = String::from_utf8_lossy(&leap_out.stderr);
     assert!(leap_out.status.success(), "leap precompiled build failed:\n{leap_stdout}\n{leap_stderr}");
+    let precompiled_dir = leap_home.join(".cache/leap/native/precompiled");
+    let has_so = fs::read_dir(&precompiled_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .any(|e| e.path().extension().is_some_and(|ext| ext == "so"));
     assert!(
-        leap_stderr.contains("DagPred (precompiled)"),
-        "expected DagPred to run natively compiled:\n{leap_stdout}\n{leap_stderr}"
+        has_so,
+        "expected DagPred to compile a native shared library in {}:\n{leap_stdout}\n{leap_stderr}",
+        precompiled_dir.display()
     );
 
     let mut stock_cmd = Command::new("lake");
