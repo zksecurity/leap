@@ -295,6 +295,12 @@ impl Lease {
         Self::try_in_project(root, key, retention).expect("acquire project cache lease")
     }
 
+    /// A lease on the snapshot `key` in the snapshot cache `root`, kept as the user's cache keeps its snapshots.
+    #[cfg(test)]
+    pub(super) fn try_in_user_root(root: &Path, key: &str) -> io::Result<Self> {
+        Self::try_in_project(root, key, USER)
+    }
+
     fn try_in_project(root: &Path, key: &str, retention: Retention) -> io::Result<Self> {
         std::fs::create_dir_all(root)?;
         // The set's writer lock first, then the project lock: no process waits for a set while holding the project

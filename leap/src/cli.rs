@@ -6528,6 +6528,7 @@ impl Workspace {
                         // home of another binary makes it when it has none.
                         let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
                         match staged.admit_derived(&cache, |refs| self.reconstruct_set(plan, native_keys, &package, refs, cfg),
+                            |set, snap| self.make_dependency_snapshot(set, snap),
                             || toolchain_startup_snapshots(&self.base, &home)) {
                             Some(Ok(bytes)) => log_line(cfg, &format!("downloaded what a build derived from {package}'s dependency set ({} MB) from the leap cache", bytes / 1_000_000)),
                             Some(Err(e)) => log_warn(cfg, &format!("warning: the leap cache: {package}: {e}")),
@@ -6563,6 +6564,38 @@ impl Workspace {
             }
         }
         got
+    }
+
+    /// The snapshot of the dependency set `set`, which a top package's manifest names its build derived from and this
+    /// workspace made of the artifacts its cache holds, made on a thread of its own as a build makes it
+    /// ([`crate::build::driver::deps_snapshot`]) and linked at `snap`: the set placed first over the toolchain's in the
+    /// user's cache, its modules' artifacts in its order, as a build places it. Refused when the placed set is not `set`
+    /// or the thread cannot start.
+    fn make_dependency_snapshot(&self, set: &crate::build::dependency_cache::VerifiedSet, snap: &Path)
+        -> Result<std::thread::JoinHandle<Result<crate::build::cache::Lease, String>>, String>
+    {
+        use crate::build::deps::{DependencySet, Layers};
+        let what = |e: String| format!("the snapshot: {e}");
+        let cache = crate::elab::lean_meta::cache_dir();
+        let base = load_set(&self.base);
+        let modules: Vec<(String, crate::artifact::Hash)> = set.modules[set.toolchain..].iter().map(|m| (m.name.clone(), m.artifact)).collect();
+        let mut dir_key = blake3::Hasher::new();
+        for hash in base.modules.iter().map(|m| &m.hash).chain(modules.iter().map(|(_, h)| h)) { dir_key.update(hash); }
+        dir_key.update(Layers::over(&base).text().as_bytes());
+        let dir = cache.join("sets").join(dir_key.finalize().to_hex().as_str());
+        if !DependencySet::is_complete(&dir) {
+            DependencySet::write(&dir, &base, &cache.join("artifacts"), &modules, &self.base.join("head.jsonl"), Some(Layers::over(&base))).map_err(what)?;
+        }
+        drop(base);
+        if DependencySet::read_key(&dir) != set.key { return Err(what("the set placed here is not the one the package's build derived from".into())); }
+        let (key, snap) = (set.key, snap.to_path_buf());
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(move || {
+            let placed = DependencySet::load(&dir);
+            if placed.key() != key || !placed.lossy_modules.is_empty() {
+                return Err(what("the set placed here is not the one the package's build derived from".into()));
+            }
+            crate::build::driver::deps_snapshot(&placed, &snap, &cache).map_err(|e| what(e.to_string()))
+        }).map_err(|e| what(e.to_string()))
     }
 
     /// The dependency set that `refs`, what the top package `top`'s manifest names its build derived from, is over, made
@@ -7482,14 +7515,15 @@ impl Workspace {
                 }
                 pack_of(staging, &packed)
             });
-            let snapshot = derived.snapshot.map(|files| pack_of(&root, &files));
-            with = match (image.is_some(), snapshot.is_some()) {
-                (true, true) => ", with the set's snapshot and kernel image",
+            let snapshot_caches = derived.snapshot_caches
+                .map(|(files, names)| crate::build::dependency_cache::SnapshotCaches { pack: pack_of(&root, &files), names });
+            with = match (image.is_some(), snapshot_caches.is_some()) {
+                (true, true) => ", with the set's kernel image and snapshot caches",
                 (true, false) => ", with the set's kernel image",
-                (false, true) => ", with the set's snapshot",
+                (false, true) => ", with the set's snapshot caches",
                 (false, false) => "",
             };
-            manifest.derived = Some(crate::build::dependency_cache::DerivedRefs { set: crate::artifact::hex(&set.key()), roots, image, snapshot });
+            manifest.derived = Some(crate::build::dependency_cache::DerivedRefs { set: crate::artifact::hex(&set.key()), roots, image, snapshot_caches });
         }
         let path = crate::build::dependency_cache::write_manifest(&key, &manifest, out).unwrap_or_else(|e| fail(&e));
         if omitted == 0 {

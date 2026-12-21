@@ -42,17 +42,20 @@ pack_file() { if [ -f "$dir/packs/$1" ]; then echo "$dir/packs/$1"; elif [ -f "$
 text=$(zstd -dcq "$dir/$manifest") || fail "$manifest does not decompress"
 # The manifest as the client reads it (leap/src/build/dependency_cache.rs's Manifest), one JSON document: its packs, at
 # least one, its index entries and what its build derived or null (DerivedRefs: the set's key, its roots, at least one,
-# and the packs of its kernel image and its snapshot, each or null), nothing else; the set's key (BLAKE3) and the pack
-# IDs (SHA-256) are 64 hex digits each, exactly.
+# the pack of its kernel image or null, and its snapshot's caches or null: their pack and the identity of the snapshot's
+# names), nothing else; the set's key and the names' identity (BLAKE3) and the pack IDs (SHA-256) are 64 hex digits
+# each, exactly.
 jq -se 'def hex: type == "string" and length == 64 and (explode | all((. >= 48 and . <= 57) or (. >= 97 and . <= 102)));
   length == 1 and (.[0] | type == "object" and (keys - ["derived", "index", "packs"] == []) and (.index | type == "object")
   and (.packs | type == "array" and length > 0 and all(hex))
-  and (.derived == null or (.derived | type == "object" and (keys == ["image", "roots", "set", "snapshot"])
+  and (.derived == null or (.derived | type == "object" and (keys == ["image", "roots", "set", "snapshot_caches"])
     and (.set | hex) and (.roots | type == "array" and length > 0 and all(type == "string" and length > 0))
-    and (.image == null or (.image | hex)) and (.snapshot == null or (.snapshot | hex)))))' <<< "$text" > /dev/null ||
+    and (.image == null or (.image | hex))
+    and (.snapshot_caches == null or (.snapshot_caches | type == "object" and (keys == ["names", "pack"])
+      and (.pack | hex) and (.names | hex))))))' <<< "$text" > /dev/null ||
   fail "$manifest is no manifest of packs, index entries and what its build derived"
 packs=$(jq -r '.packs[]' <<< "$text")
-derived=$(jq -r '.derived // {} | .image, .snapshot | values' <<< "$text")
+derived=$(jq -r '.derived // {} | .image, .snapshot_caches.pack | values' <<< "$text")
 [ "$(jq '.derived' <<< "$text")" = null ] || [ "$role" = top ] || fail "a dependency's manifest names what its build derived"
 [ "$role" != baseline ] || jq -e '.index == {}' <<< "$text" > /dev/null || fail "a baseline manifest holds index entries"
 named=()
