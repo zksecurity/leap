@@ -3,26 +3,25 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L001_7
 public import LeapRefinement.Host.ReadsWithin
-public import LeapRefinement.Host.Twin.Reads.L000_1
 public import LeapRefinement.Host.Twin.Reads.L000_10
 public import LeapRefinement.Host.Twin.Reads.L000_11
-public import LeapRefinement.Host.Twin.Reads.L000_7
 public import LeapRefinement.Host.Twin.Reads.L000_8
+public import LeapRefinement.Host.Twin.Reads.L000_9
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.scope_backend.Storage.image_prefix_all
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.scope_backend.Storage.level_args_at
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.scope_backend.Storage.mask_at
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.scope_backend.Storage.nodes_equal
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.scope_backend.Storage.same_packed
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.scope_backend.Storage.unpack_uncached
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.scope_backend.Storage.view_packed
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.scope_backend.StorageView.extra_at
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.scope_backend.StorageView.packed_ref
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.snapshot.Staged.rename
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.snapshot.encode.encode_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.snapshot.encode.new_hint_entries_loop0_loop0
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.snapshot.encode.write_hints_fresh_loop0
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.snapshot.thaw.Frozen.renew_pages
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.snapshot.thaw.Frozen.shared_page_bytes
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.synthetic.known.closure.Insts.CoreOpsFunctionFnMutTupleShared1StrOptionU32.call_mut
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.synthetic.require.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L001_7

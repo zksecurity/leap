@@ -110,7 +110,7 @@ SPECIFIED = {
     "KernelModel.FiniteMap.lookup": ("std.collections.hash.map.HashMap.get",
                                      "HelperRelations.lookup_by_get: hashMap_get_spec under EqSpec and identity borrow"),
 }
-UNUSED = {"core.str.iter.Chars.Insts.CoreIterTraitsIteratorIteratorChar.count"}
+UNUSED: set[str] = set()
 DERIVED = {
     "core.num.error.instDecidableEqParseIntError",
     "core.num.niche_types.instDecidableEqNonZeroUsizeInner",

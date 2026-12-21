@@ -108,7 +108,7 @@ def check_arc_reads(bodies):
             "storage.page_cache.Pages.is_shared": 1,
         },
         "alloc.sync.Arc.ptr_eq": {
-            "scope_backend.Storage.image_prefix_all": 5,
+            "scope_backend.Storage.image_prefix_all": 6,
             "scope_backend.Storage.image_prefix_all.closure.Insts."
             "CoreOpsFunctionFnOnceTupleShared0ArcHintIndexBool.call_once": 1,
             "snapshot.encode.shared_base_image": 4,

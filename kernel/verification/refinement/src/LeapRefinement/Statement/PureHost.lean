@@ -35,7 +35,7 @@ open Leap.Host.Generated (PageRecordKind)
 
 /-- Arena vectors whose allocated capacity a pure body reads. -/
 inductive PureVecKind where
-  | level | name | nameKey | packed | pair | levelArgs | wideMasks | nats | strs
+  | level | name | nameKey | packed | pair | levelArgs | wideMasks | nats | strs | byteArrays
 
 abbrev PureVecKind.Elem : PureVecKind → Type
   | .level => level_ast.Univ
@@ -47,6 +47,7 @@ abbrev PureVecKind.Elem : PureVecKind → Type
   | .wideMasks => U64
   | .nats => alloc.sync.Arc num_bigint.biguint.BigUint
   | .strs => alloc.sync.Arc String
+  | .byteArrays => alloc.sync.Arc (alloc.vec.Vec U8)
 
 /-- Hash maps whose allocated capacity a pure body reads. -/
 inductive PureMapKind where
@@ -64,7 +65,7 @@ abbrev PureMapKind.Val : PureMapKind → Type
 `page_cache::Cache` is omitted because the page cache is cut at `Pages::*`. -/
 inductive PureArcKind where
   | levelInterner | levelBase | nameBase | nameKeyBase | declMap | nameMap
-  | packedBase | pairBase | levelArgsBase | wideMasksBase | natsBase | strsBase | hintMap
+  | packedBase | pairBase | levelArgsBase | wideMasksBase | natsBase | strsBase | byteArraysBase | hintMap
   | flatLevel | flatDecl | flatName | flatU32 | flatNameKey | flatNativeModule | flatArtifact | flatCopies
 
 abbrev PureArcKind.Val : PureArcKind → Type
@@ -80,6 +81,7 @@ abbrev PureArcKind.Val : PureArcKind → Type
   | .wideMasksBase => storage.Base U64
   | .natsBase => storage.Base (alloc.sync.Arc num_bigint.biguint.BigUint)
   | .strsBase => storage.Base (alloc.sync.Arc String)
+  | .byteArraysBase => storage.Base (alloc.sync.Arc (alloc.vec.Vec U8))
   | .hintMap => storage.Map U32 U32
   | .flatLevel => storage.FlatMap level_ast.Univ U32
   | .flatDecl => storage.FlatMap U32 (alloc.sync.Arc env.Decl)

@@ -4,6 +4,8 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L003_5
 public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L001_4
+public import LeapRefinement.Host.Twin.Reads.L002_0
+public import LeapRefinement.Host.Twin.Reads.L002_3
 public import LeapRefinement.Host.Twin.Reads.L002_4
 public import LeapRefinement.Host.Twin.Reads.L002_5
 public import LeapRefinement.Host.Twin.Reads.L002_7
@@ -12,16 +14,16 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.parse.Input.byte_array_literal_support.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32.call
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.parse.Input.get_decl
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.parse.Input.in_root_view
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.parse.Input.level
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32.call
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.parse.Input.visible_operations_loop
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.parse.Input.visible_operations_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.parse.Input.visible_operations_loop1
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.parse.artifact.Module.resolve_imports
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.parse.artifact.arena.Encoder.declaration
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.parse.artifact.arena.Encoder.level_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.parse.artifact.io.bootstrap.read_module_loop0
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.parse.artifact.manifest.read_references
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.parse.check_level_masks
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.parse.pages.trim_decoded_pages
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_5 Kernel.parse.views.Input.artifact_has_copy_component
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L003_5

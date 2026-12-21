@@ -7,10 +7,10 @@ public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_0
 public import LeapRefinement.Host.Twin.Same.L001_1
 public import LeapRefinement.Host.Twin.Same.L001_2
-public import LeapRefinement.Host.Twin.Same.L001_6
+public import LeapRefinement.Host.Twin.Same.L001_7
 public import LeapRefinement.Host.Twin.Same.L002_6
 public import LeapRefinement.Host.Twin.Same.L003_1
-public import LeapRefinement.Host.Twin.Same.L005_5
+public import LeapRefinement.Host.Twin.Same.L005_6
 public import LeapRefinement.Host.Twin.Same.L006_1
 public import LeapRefinement.Host.Twin.Same.L007_0
 public import LeapRefinement.Host.Twin.Same.L007_1
@@ -27,8 +27,8 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.check_ct
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.declare
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.declare_checked_inductives
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.declare_constructors
+derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.declare_inductive_formers_as_axioms
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.declare_inductives
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.ind_app
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.may_have_nested_loop0
-derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.verify_rec.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared0RuleBool.call_once
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L008_0

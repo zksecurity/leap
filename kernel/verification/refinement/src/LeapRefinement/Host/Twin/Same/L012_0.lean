@@ -7,6 +7,7 @@ public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L002_6
 public import LeapRefinement.Host.Twin.Same.L003_7
 public import LeapRefinement.Host.Twin.Same.L005_0
+public import LeapRefinement.Host.Twin.Same.L008_1
 public import LeapRefinement.Host.Twin.Same.L011_0
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
@@ -24,7 +25,7 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.native.Verifier.ho
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.native.Verifier.konst
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.native.Verifier.lit
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.native.Verifier.prop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.nbe.Engine.impl.string_expansion_supported
-derive_same_for LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.nbe.canonical_string_package
-derive_same_for LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.parse.Input.node
+derive_same_for LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.nbe.Engine.congruent_chain
+derive_same_for LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.nbe.canonical_byte_array_package
+derive_same_for LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.nbe.string_schema.supported
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L012_0

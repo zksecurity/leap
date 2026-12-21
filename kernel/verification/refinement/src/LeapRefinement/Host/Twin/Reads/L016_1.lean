@@ -4,16 +4,19 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L016_1
 public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L001_2
+public import LeapRefinement.Host.Twin.Reads.L002_6
+public import LeapRefinement.Host.Twin.Reads.L004_2
+public import LeapRefinement.Host.Twin.Reads.L005_2
+public import LeapRefinement.Host.Twin.Reads.L012_1
 public import LeapRefinement.Host.Twin.Reads.L013_0
 public import LeapRefinement.Host.Twin.Reads.L014_0
 public import LeapRefinement.Host.Twin.Reads.L015_0
+public import LeapRefinement.Host.Twin.Reads.L015_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_1 Kernel.native.Verifier.eq
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_1 Kernel.native.Verifier.fuel_lemma
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_1 Kernel.native.Verifier.go
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_1 Kernel.native.Verifier.holds_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_1 Kernel.native.Verifier.impl.succ
@@ -22,6 +25,8 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_1 Kernel.native.Verif
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_1 Kernel.native.Verifier.pair
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_1 Kernel.native.Verifier.sig
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_1 Kernel.native.Verifier.step_abstraction
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_1 Kernel.nbe.Engine.check_telescope_inner
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_1 Kernel.nbe.Engine.check_value_binders_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_1 Kernel.native.literals.Verifier.bytes
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_1 Kernel.native.literals.Verifier.open_else_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_1 Kernel.native.literals.Verifier.pack_bytes
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_1 Kernel.nbe.Engine.check_telescope_inner_loop0
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L016_1

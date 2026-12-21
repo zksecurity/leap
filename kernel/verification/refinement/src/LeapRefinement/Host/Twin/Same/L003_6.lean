@@ -7,12 +7,15 @@ public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L002_0
 public import LeapRefinement.Host.Twin.Same.L002_4
 public import LeapRefinement.Host.Twin.Same.L002_5
-public import LeapRefinement.Host.Twin.Same.L002_6
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.parse.artifact.manifest.read_references
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.parse.check_level_masks
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.parse.pages.trim_decoded_pages
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.parse.views.Input.artifact_has_copy_component
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.parse.views.Input.get_dependency
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.parse.views.Input.refresh_context_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.parse.views.Input.register_unexposed_defs
@@ -21,8 +24,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.parse.views.Module
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.parse.views.ModuleViews.release_dependents_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.parse.views.ModuleViews.select_opaque_mask
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.parse.views.bootstrap.Input.bootstrap_layout_matches
-derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.parse.views.prop_cheap_loop0
-derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.parse.views.prop_cheap_loop1
-derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.parse.views.prop_cheap_loop2
-derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.quotient.family
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L003_6

@@ -6,6 +6,7 @@ public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L002_6
 public import LeapRefinement.Host.Twin.Reads.L003_7
 public import LeapRefinement.Host.Twin.Reads.L005_0
+public import LeapRefinement.Host.Twin.Reads.L008_1
 public import LeapRefinement.Host.Twin.Reads.L011_0
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
@@ -23,7 +24,7 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.native.Verif
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.native.Verifier.konst
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.native.Verifier.lit
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.native.Verifier.prop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.nbe.Engine.impl.string_expansion_supported
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.nbe.canonical_string_package
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.parse.Input.node
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.nbe.Engine.congruent_chain
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.nbe.canonical_byte_array_package
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.nbe.string_schema.supported
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L012_0

@@ -18,6 +18,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLo
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.vecCapacity_wideMasks
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.vecCapacity_nats
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.vecCapacity_strs
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.vecCapacity_byteArrays
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.mapCapacity_hintTail
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.mapCapacity_cache
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.storeSize
@@ -55,6 +56,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLo
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.arcGetMut_wideMasksBase
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.arcGetMut_natsBase
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.arcGetMut_strsBase
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.arcGetMut_byteArraysBase
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.arcGetMut_hintMap
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.arcGetMut_flatLevel
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.arcGetMut_flatDecl
@@ -88,6 +90,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLo
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesNew_ArcBigUint
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesNew_ArcStr
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesNew_ArcString
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesNew_ArcVecU8
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesNew_VecU32
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesNew_VecU64
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesNew_OptionArcStr
@@ -108,6 +111,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLo
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesGet_ArcBigUint
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesGet_ArcStr
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesGet_ArcString
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesGet_ArcVecU8
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesGet_VecU32
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesGet_VecU64
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesGet_OptionArcStr
@@ -128,6 +132,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLo
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesTrim_ArcBigUint
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesTrim_ArcStr
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesTrim_ArcString
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesTrim_ArcVecU8
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesTrim_VecU32
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesTrim_VecU64
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesTrim_OptionArcStr
@@ -148,6 +153,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLo
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesShare_ArcBigUint
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesShare_ArcStr
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesShare_ArcString
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesShare_ArcVecU8
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesShare_VecU32
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesShare_VecU64
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesShare_OptionArcStr
@@ -168,6 +174,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLo
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesRenewed_ArcBigUint
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesRenewed_ArcStr
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesRenewed_ArcString
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesRenewed_ArcVecU8
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesRenewed_VecU32
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesRenewed_VecU64
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesRenewed_OptionArcStr
@@ -188,6 +195,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLo
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesBytes_ArcBigUint
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesBytes_ArcStr
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesBytes_ArcString
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesBytes_ArcVecU8
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesBytes_VecU32
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesBytes_VecU64
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesBytes_OptionArcStr
@@ -208,6 +216,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLo
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesIsShared_ArcBigUint
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesIsShared_ArcStr
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesIsShared_ArcString
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesIsShared_ArcVecU8
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesIsShared_VecU32
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesIsShared_VecU64
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.TwinLower TwinLower.pagesIsShared_OptionArcStr

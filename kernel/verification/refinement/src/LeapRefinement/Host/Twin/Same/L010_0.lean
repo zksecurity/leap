@@ -5,12 +5,17 @@ public import LeapRefinement.Host.Twin.Bodies.L010_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_10
+public import LeapRefinement.Host.Twin.Same.L000_5
+public import LeapRefinement.Host.Twin.Same.L001_3
 public import LeapRefinement.Host.Twin.Same.L002_6
 public import LeapRefinement.Host.Twin.Same.L002_8
 public import LeapRefinement.Host.Twin.Same.L003_4
-public import LeapRefinement.Host.Twin.Same.L004_4
+public import LeapRefinement.Host.Twin.Same.L003_5
+public import LeapRefinement.Host.Twin.Same.L004_3
 public import LeapRefinement.Host.Twin.Same.L005_2
-public import LeapRefinement.Host.Twin.Same.L007_1
+public import LeapRefinement.Host.Twin.Same.L005_3
+public import LeapRefinement.Host.Twin.Same.L007_2
+public import LeapRefinement.Host.Twin.Same.L008_1
 public import LeapRefinement.Host.Twin.Same.L009_0
 public import LeapRefinement.Host.Twin.Same.L009_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -22,12 +27,12 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.declaration.identi
 derive_same_for LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.inductive.Nested.group_order
 derive_same_for LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.inductive.add_typed_loop0_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.inductive.zero_rank_scan_family_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.nbe.Engine.congruent_chain_loop0_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.nbe.Engine.same_opaque_atom
-derive_same_for LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.nbe.string_schema.matches_schema
+derive_same_for LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.nbe.string_schema.byte_shape
 derive_same_for LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.parse.Input.params_within_fast
-derive_same_for LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.parse.artifact.arena.Encoder.term
 derive_same_for LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.parse.artifact.decls.read_directory_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.parse.artifact.decls.write_decl_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.parse.views.ModuleViews.select_all
 derive_same_for LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.scope_backend.Storage.construct
-derive_same_for LeapRefinement.Host.Twin.Bodies.L010_0 Kernel.scope_backend.Storage.construct_artifact
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L010_0

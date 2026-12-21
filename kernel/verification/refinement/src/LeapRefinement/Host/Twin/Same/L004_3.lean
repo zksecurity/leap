@@ -4,27 +4,27 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L004_3
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L000_4
 public import LeapRefinement.Host.Twin.Same.L001_3
 public import LeapRefinement.Host.Twin.Same.L002_6
 public import LeapRefinement.Host.Twin.Same.L003_3
 public import LeapRefinement.Host.Twin.Same.L003_4
 public import LeapRefinement.Host.Twin.Same.L003_7
-public import LeapRefinement.Host.Twin.Same.L003_8
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.Engine.string_parts
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.Known.new
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.Store.for_context
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.Store.release_values
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.Store.reset_keeping_verdicts
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.Store.with_verdicts
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.View.peel_apps_from
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.diagnostic.build_diagnostic_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.string_schema.ground
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.string_schema.matches_schema.closure_10.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.string_schema.matches_schema.closure_10.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.string_schema.matches_schema.closure_11.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.string_schema.Syntax.applied.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.string_schema.Syntax.head
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.string_schema.byte_shape.closure_11.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.string_schema.byte_shape.closure_11.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.string_schema.byte_shape.closure_12.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.string_schema.byte_shape.closure_12.closure_1.closure_1'.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L004_3

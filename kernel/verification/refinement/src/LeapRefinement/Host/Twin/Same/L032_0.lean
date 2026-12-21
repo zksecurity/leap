@@ -4,15 +4,29 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L032_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L001_0
-public import LeapRefinement.Host.Twin.Same.L020_0
+public import LeapRefinement.Host.Twin.Same.L002_7
+public import LeapRefinement.Host.Twin.Same.L003_8
+public import LeapRefinement.Host.Twin.Same.L004_8
+public import LeapRefinement.Host.Twin.Same.L005_2
+public import LeapRefinement.Host.Twin.Same.L005_6
+public import LeapRefinement.Host.Twin.Same.L006_0
+public import LeapRefinement.Host.Twin.Same.L007_0
+public import LeapRefinement.Host.Twin.Same.L022_0
+public import LeapRefinement.Host.Twin.Same.L023_0
+public import LeapRefinement.Host.Twin.Same.L024_2
+public import LeapRefinement.Host.Twin.Same.L028_0
+public import LeapRefinement.Host.Twin.Same.L029_0
 public import LeapRefinement.Host.Twin.Same.L031_0
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.check.check_declaration
-derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.inductive.check_computation_rules
-derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.native.record
+derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.check.check_declaration_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.inductive.Nested.check_zero_rank
+derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.inductive.check_computation_rules_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.inductive.recursor_declarations
+derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.native.record_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.parse.Input.guarded0VecVecOptionPairU32Usizegenerate_innerclosure_5
+derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.parse.query.Input.query_loop0_loop0
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L032_0

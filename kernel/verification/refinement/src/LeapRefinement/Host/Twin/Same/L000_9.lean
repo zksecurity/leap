@@ -9,6 +9,10 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.free_variable
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.from_frozen
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.from_image_parts_loop1
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.has_free_at
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.image_prefix_all.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ArcHintIndexBool.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.intern_binary_loop0_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.intern_bound_loop0_loop0
@@ -17,8 +21,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Stor
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.loose_from_packed
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.mask_from_packed
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.nat_literal
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.nat_literal_at
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.nat_uncached
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.nodes_equal_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.packed_ref
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L000_9

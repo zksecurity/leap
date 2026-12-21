@@ -43,6 +43,7 @@ def pureDecodeUncached : (k : PageRecordKind) → (p : storage.page_cache.Pages 
   | .ArcBigUint, p, i => (BodyImplementation.mk (Leap.Host.Twin.Body.PureSource.decodeUncached_ArcBigUint p i) (Leap.Host.Twin.Body.PureSource.decodeUncached_ArcBigUint.recovers p i)).implementation
   | .ArcStr, p, i => (BodyImplementation.mk (Leap.Host.Twin.Body.PureSource.decodeUncached_ArcStr p i) (Leap.Host.Twin.Body.PureSource.decodeUncached_ArcStr.recovers p i)).implementation
   | .ArcString, p, i => (BodyImplementation.mk (Leap.Host.Twin.Body.PureSource.decodeUncached_ArcString p i) (Leap.Host.Twin.Body.PureSource.decodeUncached_ArcString.recovers p i)).implementation
+  | .ArcVecU8, p, i => (BodyImplementation.mk (Leap.Host.Twin.Body.PureSource.decodeUncached_ArcVecU8 p i) (Leap.Host.Twin.Body.PureSource.decodeUncached_ArcVecU8.recovers p i)).implementation
   | .VecU32, p, i => (BodyImplementation.mk (Leap.Host.Twin.Body.PureSource.decodeUncached_VecU32 p i) (Leap.Host.Twin.Body.PureSource.decodeUncached_VecU32.recovers p i)).implementation
   | .VecU64, p, i => (BodyImplementation.mk (Leap.Host.Twin.Body.PureSource.decodeUncached_VecU64 p i) (Leap.Host.Twin.Body.PureSource.decodeUncached_VecU64.recovers p i)).implementation
   | .OptionArcStr, p, i => (BodyImplementation.mk (Leap.Host.Twin.Body.PureSource.decodeUncached_OptionArcStr p i) (Leap.Host.Twin.Body.PureSource.decodeUncached_OptionArcStr.recovers p i)).implementation

@@ -9,7 +9,8 @@ public import LeapRefinement.Host.Twin.Reads.L003_1
 public import LeapRefinement.Host.Twin.Reads.L004_1
 public import LeapRefinement.Host.Twin.Reads.L005_0
 public import LeapRefinement.Host.Twin.Reads.L005_1
-public import LeapRefinement.Host.Twin.Reads.L005_5
+public import LeapRefinement.Host.Twin.Reads.L005_6
+public import LeapRefinement.Host.Twin.Reads.L005_7
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
@@ -23,8 +24,8 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.fi
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.fresh_universe
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.ind_app.closure_3.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.independent
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.init_k_target
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.may_have_nested_loop0_loop0_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.params_within
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.reject_block_nested_names
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.reject_omitted_reductions_loop
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L006_1

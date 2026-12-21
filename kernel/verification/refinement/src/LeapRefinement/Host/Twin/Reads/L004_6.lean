@@ -20,6 +20,7 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.artifact.decls.write_names_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.artifact.io.bootstrap.read_module
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.query.check_levels_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.transaction.Input.checkpoint_after_flush
@@ -31,5 +32,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.views.
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.views.Input.register_installed_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.views.Input.register_installed_loop1
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.views.Input.reject_copy_name
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.views.Input.relocate_minted_prefix
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L004_6

@@ -3,7 +3,6 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L002_4
 public import LeapRefinement.Host.ReadsWithin
-public import LeapRefinement.Host.Twin.Reads.L000_1
 public import LeapRefinement.Host.Twin.Reads.L000_6
 public import LeapRefinement.Host.Twin.Reads.L001_1
 public import LeapRefinement.Host.Twin.Reads.L001_3
@@ -15,6 +14,7 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_4 Kernel.parse.Input.mutual_definitions.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_4 Kernel.parse.Input.mutual_definitions.closure_3.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_4 Kernel.parse.artifact.InstalledRows.from_owned
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_4 Kernel.parse.artifact.ResolvedImports.new
@@ -26,5 +26,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_4 Kernel.parse.check_
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_4 Kernel.parse.ns_lex_order
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_4 Kernel.parse.pages.trim
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_4 Kernel.parse.query.check_levels_loop0_loop0
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_4 Kernel.parse.views.Input.check_dependency_visibility
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L002_4

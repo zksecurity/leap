@@ -11,13 +11,10 @@ public import LeapRefinement.Host.Twin.Reads.L002_2
 public import LeapRefinement.Host.Twin.Reads.L002_7
 public import LeapRefinement.Host.Twin.Reads.L003_0
 public import LeapRefinement.Host.Twin.Reads.L003_3
-public import LeapRefinement.Host.Twin.Reads.L003_5
 public import LeapRefinement.Host.Twin.Reads.L004_0
-public import LeapRefinement.Host.Twin.Reads.L004_5
 public import LeapRefinement.Host.Twin.Reads.L004_7
 public import LeapRefinement.Host.Twin.Reads.L005_0
 public import LeapRefinement.Host.Twin.Reads.L005_1
-public import LeapRefinement.Host.Twin.Reads.L005_3
 public import LeapRefinement.Host.Twin.Reads.L006_0
 public import LeapRefinement.Host.Twin.Reads.L008_0
 public import LeapRefinement.Host.Twin.Reads.L011_0
@@ -42,7 +39,7 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.inductive.ve
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.inductive.whnf_fields.closure.Insts.CoreOpsFunctionFnMutTupleMut1CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.native.Verifier.c
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.native.Verifier.c1
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.nbe.Engine.string_type
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.parse.Input.string_literal_support
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.parse.artifact.Input.rollback_module_artifact
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.nbe.Engine.byte_array_type
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.nbe.Engine.impl.string_shape_supported
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.nbe.canonical_string_package
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L013_0

@@ -5,7 +5,6 @@ public import LeapRefinement.Host.Twin.Bodies.L003_4
 public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L001_2
 public import LeapRefinement.Host.Twin.Reads.L001_3
-public import LeapRefinement.Host.Twin.Reads.L002_0
 public import LeapRefinement.Host.Twin.Reads.L002_2
 public import LeapRefinement.Host.Twin.Reads.L002_3
 public import LeapRefinement.Host.Twin.Reads.L002_6
@@ -19,12 +18,12 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.nbe.Store.cl
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.nbe.View.mask
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.nbe.View.peel_apps_from_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.nbe.View.quot_family
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.nbe.View.reduces_first
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.nbe.View.universe_args
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.nbe.View.view_node
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.nbe.string_schema.Syntax.bound
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.nbe.string_schema.matches_schema.closure_2.Insts.CoreOpsFunctionFnTupleShared3DeclBool.call
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.nbe.string_schema.matches_schema.closure_5.Insts.CoreOpsFunctionFnPairU32U32Bool.call
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.nbe.string_schema.Syntax.type_one
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.nbe.string_schema.byte_shape.closure_1.Insts.CoreOpsFunctionFnTupleShared3DeclBool.call
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.nbe.string_schema.byte_shape.closure_4.Insts.CoreOpsFunctionFnPairU32U32Bool.call
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.nbe.string_schema.of_list_shape_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.parse.Input.get_decl
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.parse.Input.in_root_view
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L003_4

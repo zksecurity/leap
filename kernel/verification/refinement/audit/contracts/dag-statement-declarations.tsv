@@ -6870,6 +6870,7 @@ LeapRefinement.Host.ActivationReplay	inductive	Leap.Host.Occurrence.BracketStep	
 LeapRefinement.Host.ArcCells	abbrev	Leap.Host.OpeningArc.Value	public
 LeapRefinement.Host.ArcCells	constructor	Leap.Host.ArcBorrow.mk	public
 LeapRefinement.Host.ArcCells	constructor	Leap.Host.ArcCell.mk	public
+LeapRefinement.Host.ArcCells	constructor	Leap.Host.OpeningArc.byteArraysBase	public
 LeapRefinement.Host.ArcCells	constructor	Leap.Host.OpeningArc.declMap	public
 LeapRefinement.Host.ArcCells	constructor	Leap.Host.OpeningArc.flatArtifact	public
 LeapRefinement.Host.ArcCells	constructor	Leap.Host.OpeningArc.flatCopies	public
@@ -9704,6 +9705,7 @@ LeapRefinement.Host.WorkerResources	abbrev	Leap.Host.ThreadStart	public
 LeapRefinement.Host.WorkerResources	abbrev	Leap.Host.WorkerHeap	public
 LeapRefinement.Host.WorkerResources	abbrev	Leap.Host.WorkerValue	public
 LeapRefinement.Host.WorkerResources	abbrev	Leap.Host.workerCells	public
+LeapRefinement.Host.WorkerResources	constructor	Leap.Host.ArenaVector.byteArrays	public
 LeapRefinement.Host.WorkerResources	constructor	Leap.Host.ArenaVector.level	public
 LeapRefinement.Host.WorkerResources	constructor	Leap.Host.ArenaVector.levelArgs	public
 LeapRefinement.Host.WorkerResources	constructor	Leap.Host.ArenaVector.name	public

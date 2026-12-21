@@ -9,7 +9,6 @@ public import LeapRefinement.Host.Twin.Same.L000_4
 public import LeapRefinement.Host.Twin.Same.L001_1
 public import LeapRefinement.Host.Twin.Same.L001_2
 public import LeapRefinement.Host.Twin.Same.L002_2
-public import LeapRefinement.Host.Twin.Same.L002_7
 public import LeapRefinement.Host.Twin.Same.L003_2
 public import LeapRefinement.Host.Twin.Same.L003_3
 public import LeapRefinement.Host.Twin.Same.L003_4
@@ -21,7 +20,7 @@ meta import LeapRefinement.Host.SameCores
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.inductive.verify_rec_loop0_loop1
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.inductive.zero_rank_peel_domains
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.native.Closure.of_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.native.Closure.roots_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.nbe.Engine.absent_arguments_loop1
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.nbe.Engine.binds_unused
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.nbe.Engine.check_constant
@@ -29,6 +28,6 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.nbe.Engine.check_t
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.nbe.Engine.const_levels
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.nbe.Engine.exact_vars_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.nbe.Engine.nat_constructor
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.nbe.Engine.positive_instance
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.nbe.Engine.same_closure
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.nbe.Known.new
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L004_2

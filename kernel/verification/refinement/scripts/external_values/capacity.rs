@@ -67,7 +67,7 @@ fn main() {
         nodes / 128,
     );
     let inp = parse::Input::new(std::num::NonZeroUsize::MIN);
-    let text = &b"{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n"[..];
+    let text = &b"{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}\n"[..];
     let output = std::thread::scope(|scope| {
         let (source, producer) = prefetch::channel();
         let reader = scope.spawn(move || producer.run(text));

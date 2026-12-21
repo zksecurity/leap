@@ -4,8 +4,6 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L003_7
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L000_10
-public import LeapRefinement.Host.Twin.Same.L000_12
 public import LeapRefinement.Host.Twin.Same.L001_6
 public import LeapRefinement.Host.Twin.Same.L002_0
 public import LeapRefinement.Host.Twin.Same.L002_6
@@ -14,6 +12,10 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.parse.views.prop_cheap_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.parse.views.prop_cheap_loop1
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.parse.views.prop_cheap_loop2
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.quotient.family
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.quotient.first_constructor
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.quotient.single_inductive
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.scope_backend.Storage.Insts.Leap_kernelScope_storeStore.may_contain_atom
@@ -22,8 +24,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.scope_backend.Stor
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.scope_backend.Storage.free_from_packed
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.scope_backend.Storage.meta_slow
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.scope_backend.Storage.push_binary_inline
-derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.scope_backend.Storage.rewind
-derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.scope_backend.Storage.try_view_node
-derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.scope_backend.Storage.unpack_packed
-derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.scope_backend.StorageView.decode_view
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L003_7

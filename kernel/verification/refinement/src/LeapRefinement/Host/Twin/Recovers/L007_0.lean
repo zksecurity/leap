@@ -6,13 +6,16 @@ public import LeapRefinement.Host.Twin.Recovers.L000_10
 public import LeapRefinement.Host.Twin.Recovers.L000_2
 public import LeapRefinement.Host.Twin.Recovers.L000_9
 public import LeapRefinement.Host.Twin.Recovers.L001_0
+public import LeapRefinement.Host.Twin.Recovers.L001_6
 public import LeapRefinement.Host.Twin.Recovers.L002_6
 public import LeapRefinement.Host.Twin.Recovers.L003_7
+public import LeapRefinement.Host.Twin.Recovers.L003_8
 public import LeapRefinement.Host.Twin.Recovers.L004_0
-public import LeapRefinement.Host.Twin.Recovers.L005_5
+public import LeapRefinement.Host.Twin.Recovers.L005_6
 public import LeapRefinement.Host.Twin.Recovers.L006_0
 public import LeapRefinement.Host.Twin.Recovers.L006_1
 public import LeapRefinement.Host.Twin.Recovers.L006_2
+public import LeapRefinement.Host.Twin.Recovers.L006_3
 public import LeapRefinement.Host.Twin.Recovers.L006_4
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.DeriveBodies

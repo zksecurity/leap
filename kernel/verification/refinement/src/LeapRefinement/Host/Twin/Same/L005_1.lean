@@ -6,7 +6,7 @@ public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_10
 public import LeapRefinement.Host.Twin.Same.L001_0
-public import LeapRefinement.Host.Twin.Same.L001_6
+public import LeapRefinement.Host.Twin.Same.L001_7
 public import LeapRefinement.Host.Twin.Same.L001_8
 public import LeapRefinement.Host.Twin.Same.L002_1
 public import LeapRefinement.Host.Twin.Same.L002_6
@@ -33,5 +33,5 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L005_1 Kernel.inductive.reject_b
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_1 Kernel.inductive.reserved_recursor_names
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_1 Kernel.inductive.signature_binder_origins
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_1 Kernel.inductive.unannotated
-derive_same_for LeapRefinement.Host.Twin.Bodies.L005_1 Kernel.native.Closure.of
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_1 Kernel.native.Closure.roots
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L005_1

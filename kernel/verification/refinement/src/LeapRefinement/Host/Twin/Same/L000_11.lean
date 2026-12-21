@@ -9,6 +9,10 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.scope_backend.Storage.trim_pass
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.scope_backend.Storage.unpack_uncached.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.scope_backend.Storage.unpack_uncached_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.scope_backend.Storage.wide_masks_uncached
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.scope_backend.TermHints.insert
@@ -16,9 +20,5 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.scope_backend.Ter
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.snapshot.STAGING_LOCK
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.snapshot.Staged.discard
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.snapshot.encode.write_hints_fresh_loop0_loop0
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.synthetic.is_protected
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.synthetic.is_spelling
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.synthetic.known.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32.call
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.synthetic.resolve
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.term.Universes.freeze
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.synthetic.Context.is_hidden_native_call
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L000_11
