@@ -2406,8 +2406,10 @@ mod group_order_tests {
         assert_eq!(gen_before, gen_after, "non-spelling Foo must leave context.generation unchanged");
 
         // Reuse the EXACT SAME `checks` store returned by `generate_inner` (same generation).
-        let lhs = input.t.node(Node::Lam(foo_c, input.t.node(Node::Lam(foo_c, b1))));
-        let rhs = input.t.node(Node::Lam(foo_c, input.t.node(Node::Lam(foo_c, b0))));
+        let lhs_inner = input.t.node(Node::Lam(foo_c, b1));
+        let lhs = input.t.node(Node::Lam(foo_c, lhs_inner));
+        let rhs_inner = input.t.node(Node::Lam(foo_c, b0));
+        let rhs = input.t.node(Node::Lam(foo_c, rhs_inner));
         let context = input.context();
         let store = input.stage_store(&mut checks, &context);
         let mut ck = Checker::new(
