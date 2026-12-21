@@ -4771,7 +4771,7 @@ impl<'a> Engine<'a> {
                 }
                 let slot = &self.s.vals[cur.0 as usize];
                 if slot.red == NONE
-                    && matches!(head, Head::Const(n, _, Class::Definition) if n == add)
+                    && matches!(head, Head::Const(n, ls, Class::Definition) if n == add && self.view().levels(ls).is_empty())
                     && self.view().spine_len(sp) == 2
                 {
                     let args = self.view().args(sp);
