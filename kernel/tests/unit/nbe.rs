@@ -3626,7 +3626,7 @@ mod tests {
         assert_eq!(en.is_unit_like(bad_v).ok(), Some(false));
 
         // 2. ReductionCheckpoint::restore rolls back both persistent boolean entries.
-        cp.restore(&mut en, good_v, bad_v);
+        cp.restore(&mut en, good_v, good_v);
         assert!(en.s.unit_like.is_empty());
         assert_eq!(en.lookup_unit_like(good_v), None);
         assert_eq!(en.lookup_unit_like(bad_v), None);
