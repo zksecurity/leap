@@ -1008,8 +1008,8 @@ fn scoped_evaluation_checks_imported_callees_in_a_lane() {
             let env = environment(rt, module).unwrap();
             let env = env.ref_handle();
             let decl = |rt: &mut Rt<H<Native>>, n: Ref<'_, lean::Name>| {
-                let d = lean_rt::calls::find_ir_decl(rt, env.to_owned(), n.to_owned()).unwrap();
-                d.borrow().get().unwrap().to_owned()
+                let d = lean_rt::calls::find_ir_decl(rt, env, n).unwrap();
+                d.borrow().get().unwrap().fst().to_owned()
             };
             let root = Obj::<lean::Name>::of_str("Lean.IR.collectUsedDecls").persist();
             let f = rt.fun_id_of(root);

@@ -351,7 +351,7 @@ pub(super) mod tests {
                 let env = meta::env::environment(rt, module).unwrap();
                 for id in [test, kind] {
                     let name = rt.fns[id as usize].name().to_owned();
-                    let decl = lean_rt::calls::find_ir_decl(rt, env.ref_handle().to_owned(), name).unwrap();
+                    let decl = lean_rt::calls::find_ir_decl(rt, env.ref_handle(), name.borrow()).unwrap();
                     assert!(decl.borrow().get().is_some());
                     let f = &mut rt.fns[id as usize];
                     assert!(matches!(f.kind, Kind::Ir) && !f.host);
