@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On long runs of independent theorems, `leap build` can elaborate proof bodies in parallel using spare CPUs and memory. Workers share the `-j` budget and return capacity when more modules are ready to build.
+
 ## 4.37-0.14
 
 - Support for Lean 4.37.0: elaborator, meta layer, runtime, verified kernel (including Lean 4.37 partial-application structure eta), Mathlib, and binary caches.

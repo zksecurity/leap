@@ -1185,3 +1185,50 @@ theorem consumer : (fun (_ : (⟨0, p0⟩ : Fin 1) = ⟨0, p0⟩) => True) (by d
     assert_eq!(statuses(&out, &log), ["Aeneas"], "{log}");
     assert!(log.contains("proof reader: completed="), "{log}");
 }
+
+/// Observe the trees through the same contexts, metavariable assignments
+/// and pretty printer available to a command linter.
+#[test]
+fn proof_info_trees_match_on_the_owner_and_readers() {
+    let source = r#"import Lean
+open Lean Elab Command
+
+#eval (addLinter { name := `proofTrees, run := fun stx => do
+  unless stx.isOfKind ``Lean.Parser.Command.declaration do return
+  for tree in ← getInfoTrees do
+    logInfoAt stx m!"{← tree.format}" } : IO Unit)
+
+theorem identityProof (p : Prop) (h : p) : p := by
+  exact h
+
+theorem useIdentity (p : Prop) : p → p := by
+  intro hp
+  have saved : p := by exact identityProof p hp
+  exact saved
+
+theorem nestedBranch (p q : Prop) (h : p ∨ q) : q ∨ p := by
+  cases h with
+  | inl hp => exact Or.inr (useIdentity p hp)
+  | inr hq => exact Or.inl (useIdentity q hq)
+"#;
+    let project = fixture(&[("CompPoly", source)]);
+    let run = |width: &str| {
+        let out = project.0.join(width);
+        let log = run_build(&project, &out, "CompPoly", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+        let row = rows(&out).remove(0);
+        assert_eq!(row["status"], "built", "{row}\n{log}");
+        let work = &row["proofReaders"];
+        assert_eq!(work["completed"], if width == "local" { 0 } else { 3 }, "{log}");
+        assert_eq!(work["resumed"], if width == "local" { 3 } else { 0 }, "{log}");
+        let messages = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
+        for probe in ["[Tactic]", "after no goals", "identityProof", "hp", "hq"] {
+            assert!(messages.contains(probe), "missing {probe}: {messages}");
+        }
+        assert!(!messages.contains("<context-not-available>"));
+        (messages, row["artifact"].clone(), row["selfDigests"].clone())
+    };
+    let expected = run("local");
+    for width in ["1", "2", "3"] {
+        assert_eq!(run(width), expected, "proof readers {width}");
+    }
+}

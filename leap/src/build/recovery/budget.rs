@@ -277,6 +277,7 @@ impl Offer {
 
 /// A free lock alone is insufficient. Every live frontend and its
 /// checker threads, and ready work that can use those CPUs, come first.
+#[derive(Clone, Copy)]
 pub(super) struct Capacity {
     pub(super) width: usize,
     pub(super) busy: usize,
@@ -288,8 +289,12 @@ pub(super) struct Capacity {
 
 pub(super) fn schedule(pool: &MachineLanePool, capacity: Capacity, mut offers: Vec<(u64, usize, &mut Offer)>) {
     let Capacity { width, busy, ready, headroom, now } = capacity;
+    // A disconnected lane cannot acknowledge a recall. Until reap,
+    // free capacity for a ready module by recalling other live loans.
+    let disconnected = offers.iter().filter(|(_, _, o)| o.state == State::Closed)
+        .map(|(_, _, o)| o.reserved()).sum::<usize>();
     // A ready module needs both a frontend and at least one checker.
-    let mut room = width.saturating_sub(busy.saturating_add(ready.saturating_mul(2)));
+    let mut room = width.saturating_sub(busy + disconnected).saturating_sub(ready.saturating_mul(2));
     if pool.build_lock.is_none() || headroom.is_none() { room = 0; }
     // Never preempt a module for a reader. Use the chain estimate only
     // to choose between simultaneous requests for otherwise idle CPUs.
@@ -409,6 +414,25 @@ mod tests {
     }
 
     #[test]
+    fn an_oom_during_an_edit_reclaims_readers_and_prevents_reopening() {
+        let test = TestPool::new("memory");
+        let events = test.0.dir.join("memory.events");
+        fs::write(&events, "oom_kill 4\n").unwrap();
+        let now = Instant::now();
+        let path = test.0.dir.join("standalone");
+        let mut edit = Standalone::new(MachineLanePool::open(path, 8, 8, 32 << 30), 8, 4);
+        edit.oom = super::super::OomTracker::from_path(events.clone());
+        assert_eq!(edit.acquire(now, u64::MAX), 3);
+        fs::write(&events, "oom_kill 5\n").unwrap();
+        assert!(edit.recalled(now + POOL_BUILD_POLL, || u64::MAX));
+        let mut loan = Loan { state: State::Active(3), source: Source::Standalone(edit) };
+        loan.release();
+        let Source::Standalone(edit) = &mut loan.source else { unreachable!() };
+        assert!(edit.readers.is_empty());
+        assert_eq!(edit.acquire(now + 2 * POOL_BUILD_POLL, u64::MAX), 0);
+    }
+
+    #[test]
     fn an_unread_grant_followed_by_recall_never_starts_workers() {
         let mut test = TestPool::new("late");
         let (mut offer, mut child) = request();
@@ -492,6 +516,26 @@ mod tests {
         assert_eq!(held.len(), 5);
         drop(offer);
         assert!(test.0.try_acquire_slot(8).is_some());
+    }
+
+    #[test]
+    fn a_disconnected_reader_cannot_delay_a_ready_module_when_another_can_yield() {
+        let test = TestPool::new("other");
+        let (mut lost, a) = request();
+        let (mut live, mut b) = request();
+        let cap = Capacity { width: 16, busy: 10, ..capacity(Instant::now()) };
+        schedule(&test.0, cap, vec![(3, 0, &mut lost), (5, 1, &mut live)]);
+        assert_eq!(lost.reserved() + live.reserved(), 6);
+        let Source::Supervisor(socket) = &a.source else { unreachable!() };
+        socket.shutdown(std::net::Shutdown::Both).unwrap();
+        lost.update();
+        assert!(!b.recalled(true));
+        schedule(&test.0, Capacity { ready: 1, ..cap },
+            vec![(3, 0, &mut lost), (5, 1, &mut live)]);
+        assert!(b.recalled(true));
+        b.release();
+        live.update();
+        assert_eq!(lost.reserved() + live.reserved(), 3);
     }
 
     #[test]

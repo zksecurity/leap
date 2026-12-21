@@ -1296,7 +1296,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                     task_width.saturating_sub(busy + readers)
                 };
                 if readers != 0 && available_cpus < 2 {
-                    held_back = true;
+                    held_by_slot = true;
                     break;
                 }
                 let now = std::time::Instant::now();

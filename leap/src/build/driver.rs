@@ -3912,16 +3912,18 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         let can_open = pipeline.proofs.admission.can_open(start);
         let needed = can_open
             || pipeline.readers.ordered && pipeline.lints.admission.worth_starting(start, text.len());
-        if pipeline.readers.recalled(needed) {
+        if pipeline.readers.must_close(needed, &mut pipeline.proofs.work) {
             if pipeline.readers.ordered {
                 flush_pending_lint!();
             } else if let Some(lane) = &pipeline.readers.lane {
                 // Join the physical jobs, keeping their immutable results
                 // until the same source-order boundary as on the owner.
                 lane.retire_proofs(e);
-            }
-            if pipeline.readers.loan.is_some() && pipeline.readers.lane.is_some() {
-                pipeline.proofs.work.recalls += 1;
+                // Return already published trees to the reader that owns
+                // their allocator before acknowledging the release.
+                if let Err(status) = pipeline.finish_lints(e, stages, &mut consts, &mut first_error, true) {
+                    return first_error.unwrap_or(status);
+                }
             }
             pipeline.readers.close();
         }
@@ -4559,6 +4561,13 @@ impl CommandPipeline {
         consts: &mut Vec<crate::env::Const>, first_error: &mut Option<Status>, barrier: bool,
     ) -> Result<(), Status> {
         self.proofs.finish_due(e, unloaded, stages, consts, &mut self.pending_lints, barrier)?;
+        self.finish_lints(e, stages, consts, first_error, barrier)
+    }
+
+    fn finish_lints(
+        &mut self, e: &mut crate::elab::Elab<crate::meta::Meta>, stages: &mut Stages,
+        consts: &mut Vec<crate::env::Const>, first_error: &mut Option<Status>, barrier: bool,
+    ) -> Result<(), Status> {
         // The same reader can compile this command. Queue a captured
         // earlier lint first so the reader's published prefix only
         // grows. Only the kernel receipt has to be ready to submit.
@@ -4604,17 +4613,21 @@ impl CommandReaders {
             ordered, verify: ordered || width != 0 || local }
     }
 
-    fn recalled(&mut self, needed: bool) -> bool {
+    fn must_close(&mut self, needed: bool, work: &mut ProofWork) -> bool {
         if self.closed { return false; }
-        let needed = self.lane.is_some() || needed;
-        self.lane.as_ref().is_some_and(|lane| lane.retired())
-            || self.loan.as_mut().is_some_and(|loan| loan.recalled(needed))
+        // A body that needs the owner also retires the pool. Only count
+        // a recall when the budget takes back an active loan.
+        if self.lane.as_ref().is_some_and(|lane| lane.retired()) { return true; }
+        let active = self.lane.is_some();
+        let close = self.loan.as_mut().is_some_and(|loan| loan.recalled(active || needed));
+        if close && active { work.recalls += 1; }
+        close
     }
 
     fn request(&mut self, attempts: &mut super::completion::Attempts) {
         if self.width != 0 { return; }
         let Some(count) = self.loan.as_mut().and_then(recovery::Loan::request) else { return; };
-        attempts.published(count >= 2);
+        attempts.published(count != 0);
         self.width = count;
     }
 
