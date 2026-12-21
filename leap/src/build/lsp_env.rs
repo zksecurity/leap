@@ -817,14 +817,13 @@ impl LspBase {
         }
         if learned.is_empty() && slots.is_empty() && tables.is_empty() { return; }
         let persisted: Vec<_> = learned.iter().map(|(n, _, c)| (n.clone(), *c)).collect();
-        let (_, prepared, _, _) = lean_meta::absorb_learned(&mut self.cx.e, &learned, &slots, &tables);
+        lean_meta::absorb_learned(&mut self.cx.e, &learned, &slots, &tables);
         if !persisted.is_empty() {
             lean_meta::merge_persisted_learned(&crate::artifact::hex(&self.base_key), &persisted);
-        }
-        drop((learned, slots, tables, persisted));
-        if prepared > 0 {
+            // Reading signatures and evaluating constants can fault in IR pages even without caching a body.
             lean_meta::release_ir_pages(&mut self.cx.e);
         }
+        drop((learned, slots, tables, persisted));
         lean_rt::obj::release_unused_small_objects();
         crate::elab::return_freed_memory();
     }
