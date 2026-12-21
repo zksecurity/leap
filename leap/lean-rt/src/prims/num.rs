@@ -606,7 +606,7 @@ crate::prim! {
         rt.observe_str(s.addr());
         let start = slice.borrow().field(1).index();
         let stop = slice.borrow().field(2).index();
-        let bytes = s.str_bytes();
+        let bytes = s.bytes();
         let slice_bytes = bytes.get(start..stop.min(bytes.len())).unwrap_or(&[]);
         Ok(match parse_decimal_digits(slice_bytes, true) {
             Some(n) => Obj::some(n),
@@ -617,7 +617,7 @@ crate::prim! {
 crate::prim! {
     /// `_private.Init.Data.Repr.0.Nat.bigToDecimal (n : @& Nat) : String`.
     pub(crate) fn nat_big_to_decimal(rt, n: Ref<Nat>) -> Obj<Str> {
-        Ok(Obj::string(&n.big().to_string()))
+        Ok(Obj::string_of(&n.big().to_string()))
     }
 }
 crate::prim! {

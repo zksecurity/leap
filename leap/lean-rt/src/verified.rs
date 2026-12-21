@@ -420,7 +420,7 @@ impl Shape for crate::view::Nat {
     fn shape<'a>(o: Ref<'a>, _: &mut Shapes<'a>) -> Result<(), String> {
         match Ctor::of(o) {
             Ctor::Scalar(_) => Ok(()),
-            Ctor::Other(SCALAR_ARRAY) if o.is_scalar_array_of(1) && (o.sarray_bytes().len() & 7) == 0 => Ok(()),
+            Ctor::Other(SCALAR_ARRAY) if o.is_scalar_array_of(1) && (o.scalar_array().1.len() & 7) == 0 => Ok(()),
             c => Err(bad_shape("a natural number", c)),
         }
     }

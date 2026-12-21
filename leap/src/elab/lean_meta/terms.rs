@@ -1221,7 +1221,7 @@ pub(super) fn eq_budgeted<'a, 'b, C: Core>(
                     }
                 }
                 lean_rt::obj::SCALAR_ARRAY => {
-                    let bytes = o.sarray_bytes().len().max(1);
+                    let bytes = o.scalar_array().1.len().max(1);
                     if !consume_n(rem, bytes) {
                         return false;
                     }
