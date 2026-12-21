@@ -39,6 +39,8 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.Sites SiteSource
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.Sites SiteSource.onceLockInit_ArcStr_page
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.Sites SiteSource.onceLockInit_ArcString_super
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.Sites SiteSource.onceLockInit_ArcString_page
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.Sites SiteSource.onceLockInit_ArcVecU8_super
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.Sites SiteSource.onceLockInit_ArcVecU8_page
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.Sites SiteSource.onceLockInit_VecU32_super
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.Sites SiteSource.onceLockInit_VecU32_page
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.Sites SiteSource.onceLockInit_VecU64_super

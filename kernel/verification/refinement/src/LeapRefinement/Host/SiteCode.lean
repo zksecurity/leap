@@ -53,6 +53,8 @@ def onceLockInitCode : (k : PageRecordKind) → (l : OnceLockLevel) → l.Closur
   | .ArcStr, .page, f => Leap.Host.Generated.Body.SiteSource.onceLockInit_ArcStr_page f
   | .ArcString, .super, f => Leap.Host.Generated.Body.SiteSource.onceLockInit_ArcString_super f
   | .ArcString, .page, f => Leap.Host.Generated.Body.SiteSource.onceLockInit_ArcString_page f
+  | .ArcVecU8, .super, f => Leap.Host.Generated.Body.SiteSource.onceLockInit_ArcVecU8_super f
+  | .ArcVecU8, .page, f => Leap.Host.Generated.Body.SiteSource.onceLockInit_ArcVecU8_page f
   | .VecU32, .super, f => Leap.Host.Generated.Body.SiteSource.onceLockInit_VecU32_super f
   | .VecU32, .page, f => Leap.Host.Generated.Body.SiteSource.onceLockInit_VecU32_page f
   | .VecU64, .super, f => Leap.Host.Generated.Body.SiteSource.onceLockInit_VecU64_super f

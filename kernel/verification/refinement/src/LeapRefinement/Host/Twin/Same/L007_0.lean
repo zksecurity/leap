@@ -8,13 +8,16 @@ public import LeapRefinement.Host.Twin.Same.L000_10
 public import LeapRefinement.Host.Twin.Same.L000_2
 public import LeapRefinement.Host.Twin.Same.L000_9
 public import LeapRefinement.Host.Twin.Same.L001_0
+public import LeapRefinement.Host.Twin.Same.L001_6
 public import LeapRefinement.Host.Twin.Same.L002_6
 public import LeapRefinement.Host.Twin.Same.L003_7
+public import LeapRefinement.Host.Twin.Same.L003_8
 public import LeapRefinement.Host.Twin.Same.L004_0
-public import LeapRefinement.Host.Twin.Same.L005_5
+public import LeapRefinement.Host.Twin.Same.L005_6
 public import LeapRefinement.Host.Twin.Same.L006_0
 public import LeapRefinement.Host.Twin.Same.L006_1
 public import LeapRefinement.Host.Twin.Same.L006_2
+public import LeapRefinement.Host.Twin.Same.L006_3
 public import LeapRefinement.Host.Twin.Same.L006_4
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores

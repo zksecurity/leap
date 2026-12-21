@@ -8,6 +8,11 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_12 Kernel.synthetic.is_protected
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_12 Kernel.synthetic.is_spelling
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_12 Kernel.synthetic.known.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32.call
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_12 Kernel.synthetic.resolve
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_12 Kernel.term.Universes.freeze
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_12 Kernel.verified_cache.Cache.release
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_12 Kernel.verified_level_scope.allowed
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_12 Kernel.verified_level_store.intern

@@ -6,15 +6,17 @@ public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L000_10
 public import LeapRefinement.Host.Twin.Reads.L000_2
 public import LeapRefinement.Host.Twin.Reads.L000_3
-public import LeapRefinement.Host.Twin.Reads.L000_4
+public import LeapRefinement.Host.Twin.Reads.L000_5
 public import LeapRefinement.Host.Twin.Reads.L000_9
 public import LeapRefinement.Host.Twin.Reads.L001_0
 public import LeapRefinement.Host.Twin.Reads.L001_1
 public import LeapRefinement.Host.Twin.Reads.L001_2
+public import LeapRefinement.Host.Twin.Reads.L001_6
 public import LeapRefinement.Host.Twin.Reads.L002_0
 public import LeapRefinement.Host.Twin.Reads.L002_7
 public import LeapRefinement.Host.Twin.Reads.L003_0
 public import LeapRefinement.Host.Twin.Reads.L003_7
+public import LeapRefinement.Host.Twin.Reads.L003_8
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 

@@ -5,6 +5,7 @@ public import LeapRefinement.Host.Twin.Bodies.L001_5
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_1
+public import LeapRefinement.Host.Twin.Same.L000_11
 public import LeapRefinement.Host.Twin.Same.L000_6
 public import LeapRefinement.Host.Twin.Same.L000_7
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -12,6 +13,9 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.level_mask_of
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.ns_lex_order.closure.Insts.CoreOpsFunctionFnOnceTuplePairUsizeShared0JobTupleU64Shared1StrUsize.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.pages.Budget.visit_input
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.Input.artifact_imports
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.Input.current_module_is
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.Input.resolve_unexposed_loop
@@ -21,7 +25,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.Module
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.ModuleViews.push_ready_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.ModuleViews.restore_partial_definitions_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.ModuleViews.select_partial_axioms_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.ModuleViews.visible
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.bootstrap.Input.bootstrap_layout_writable.closure.Insts.CoreOpsFunctionFnOnceTupleShared0PairU32ArrayU832Bool.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.bootstrap.Input.bootstrap_layout_writable.closure_1.Insts.CoreOpsFunctionFnOnceTuplePairUsizeShared0PairU32ArrayU832Bool.call_once
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L001_5

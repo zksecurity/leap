@@ -4,6 +4,7 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L001_5
 public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L000_1
+public import LeapRefinement.Host.Twin.Reads.L000_11
 public import LeapRefinement.Host.Twin.Reads.L000_6
 public import LeapRefinement.Host.Twin.Reads.L000_7
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -11,6 +12,9 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.level_mask_of
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.ns_lex_order.closure.Insts.CoreOpsFunctionFnOnceTuplePairUsizeShared0JobTupleU64Shared1StrUsize.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.pages.Budget.visit_input
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.Input.artifact_imports
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.Input.current_module_is
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.Input.resolve_unexposed_loop
@@ -20,7 +24,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.ModuleViews.push_ready_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.ModuleViews.restore_partial_definitions_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.ModuleViews.select_partial_axioms_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.ModuleViews.visible
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.bootstrap.Input.bootstrap_layout_writable.closure.Insts.CoreOpsFunctionFnOnceTupleShared0PairU32ArrayU832Bool.call_once
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.bootstrap.Input.bootstrap_layout_writable.closure_1.Insts.CoreOpsFunctionFnOnceTuplePairUsizeShared0PairU32ArrayU832Bool.call_once
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L001_5

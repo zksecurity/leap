@@ -7,7 +7,6 @@ public import LeapRefinement.Host.Twin.Reads.L000_10
 public import LeapRefinement.Host.Twin.Reads.L000_6
 public import LeapRefinement.Host.Twin.Reads.L001_4
 public import LeapRefinement.Host.Twin.Reads.L001_5
-public import LeapRefinement.Host.Twin.Reads.L002_4
 public import LeapRefinement.Host.Twin.Reads.L002_6
 public import LeapRefinement.Host.Twin.Reads.L003_0
 public import LeapRefinement.Host.Twin.Reads.L003_5
@@ -18,6 +17,7 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.Input.num_name
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.Input.params_within_fast.closure.Insts.CoreOpsFunctionFnOnceTupleShared4SliceU32TupleBoolBoolU128.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.Input.params_within_fast.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared4SliceU32TupleBoolBoolU128.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.Input.str_name
@@ -29,5 +29,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.artifa
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.artifact.arena.read_tables_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.artifact.decls.resolve_member
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.artifact.decls.valid_universes_loop1
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.artifact.decls.write_names_loop
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L004_5

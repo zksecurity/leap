@@ -25,6 +25,7 @@ def fineOp : (k : cutSignature.Site) → cutSignature.Arg k → Body Generated.s
   | .vecCapacity .wideMasks, v => Leap.Host.Generated.Body.TwinLower.vecCapacity_wideMasks v
   | .vecCapacity .nats, v => Leap.Host.Generated.Body.TwinLower.vecCapacity_nats v
   | .vecCapacity .strs, v => Leap.Host.Generated.Body.TwinLower.vecCapacity_strs v
+  | .vecCapacity .byteArrays, v => Leap.Host.Generated.Body.TwinLower.vecCapacity_byteArrays v
   | .mapCapacity .hintTail, m => Leap.Host.Generated.Body.TwinLower.mapCapacity_hintTail m
   | .mapCapacity .cache, m => Leap.Host.Generated.Body.TwinLower.mapCapacity_cache m
   | .storeSize, s => Leap.Host.Generated.Body.TwinLower.storeSize s
@@ -62,6 +63,7 @@ def fineOp : (k : cutSignature.Site) → cutSignature.Arg k → Body Generated.s
   | .arcGetMut .wideMasksBase, a => Leap.Host.Generated.Body.TwinLower.arcGetMut_wideMasksBase a
   | .arcGetMut .natsBase, a => Leap.Host.Generated.Body.TwinLower.arcGetMut_natsBase a
   | .arcGetMut .strsBase, a => Leap.Host.Generated.Body.TwinLower.arcGetMut_strsBase a
+  | .arcGetMut .byteArraysBase, a => Leap.Host.Generated.Body.TwinLower.arcGetMut_byteArraysBase a
   | .arcGetMut .hintMap, a => Leap.Host.Generated.Body.TwinLower.arcGetMut_hintMap a
   | .arcGetMut .flatLevel, a => Leap.Host.Generated.Body.TwinLower.arcGetMut_flatLevel a
   | .arcGetMut .flatDecl, a => Leap.Host.Generated.Body.TwinLower.arcGetMut_flatDecl a
@@ -95,6 +97,7 @@ def fineOp : (k : cutSignature.Site) → cutSignature.Arg k → Body Generated.s
   | .pagesNew .ArcBigUint, (img, len) => Leap.Host.Generated.Body.TwinLower.pagesNew_ArcBigUint img len
   | .pagesNew .ArcStr, (img, len) => Leap.Host.Generated.Body.TwinLower.pagesNew_ArcStr img len
   | .pagesNew .ArcString, (img, len) => Leap.Host.Generated.Body.TwinLower.pagesNew_ArcString img len
+  | .pagesNew .ArcVecU8, (img, len) => Leap.Host.Generated.Body.TwinLower.pagesNew_ArcVecU8 img len
   | .pagesNew .VecU32, (img, len) => Leap.Host.Generated.Body.TwinLower.pagesNew_VecU32 img len
   | .pagesNew .VecU64, (img, len) => Leap.Host.Generated.Body.TwinLower.pagesNew_VecU64 img len
   | .pagesNew .OptionArcStr, (img, len) => Leap.Host.Generated.Body.TwinLower.pagesNew_OptionArcStr img len
@@ -115,6 +118,7 @@ def fineOp : (k : cutSignature.Site) → cutSignature.Arg k → Body Generated.s
   | .pagesGet .ArcBigUint, (p, i) => Leap.Host.Generated.Body.TwinLower.pagesGet_ArcBigUint p i
   | .pagesGet .ArcStr, (p, i) => Leap.Host.Generated.Body.TwinLower.pagesGet_ArcStr p i
   | .pagesGet .ArcString, (p, i) => Leap.Host.Generated.Body.TwinLower.pagesGet_ArcString p i
+  | .pagesGet .ArcVecU8, (p, i) => Leap.Host.Generated.Body.TwinLower.pagesGet_ArcVecU8 p i
   | .pagesGet .VecU32, (p, i) => Leap.Host.Generated.Body.TwinLower.pagesGet_VecU32 p i
   | .pagesGet .VecU64, (p, i) => Leap.Host.Generated.Body.TwinLower.pagesGet_VecU64 p i
   | .pagesGet .OptionArcStr, (p, i) => Leap.Host.Generated.Body.TwinLower.pagesGet_OptionArcStr p i
@@ -135,6 +139,7 @@ def fineOp : (k : cutSignature.Site) → cutSignature.Arg k → Body Generated.s
   | .pagesTrim .ArcBigUint, (p, lim) => Leap.Host.Generated.Body.TwinLower.pagesTrim_ArcBigUint p lim
   | .pagesTrim .ArcStr, (p, lim) => Leap.Host.Generated.Body.TwinLower.pagesTrim_ArcStr p lim
   | .pagesTrim .ArcString, (p, lim) => Leap.Host.Generated.Body.TwinLower.pagesTrim_ArcString p lim
+  | .pagesTrim .ArcVecU8, (p, lim) => Leap.Host.Generated.Body.TwinLower.pagesTrim_ArcVecU8 p lim
   | .pagesTrim .VecU32, (p, lim) => Leap.Host.Generated.Body.TwinLower.pagesTrim_VecU32 p lim
   | .pagesTrim .VecU64, (p, lim) => Leap.Host.Generated.Body.TwinLower.pagesTrim_VecU64 p lim
   | .pagesTrim .OptionArcStr, (p, lim) => Leap.Host.Generated.Body.TwinLower.pagesTrim_OptionArcStr p lim
@@ -155,6 +160,7 @@ def fineOp : (k : cutSignature.Site) → cutSignature.Arg k → Body Generated.s
   | .pagesShare .ArcBigUint, p => Leap.Host.Generated.Body.TwinLower.pagesShare_ArcBigUint p
   | .pagesShare .ArcStr, p => Leap.Host.Generated.Body.TwinLower.pagesShare_ArcStr p
   | .pagesShare .ArcString, p => Leap.Host.Generated.Body.TwinLower.pagesShare_ArcString p
+  | .pagesShare .ArcVecU8, p => Leap.Host.Generated.Body.TwinLower.pagesShare_ArcVecU8 p
   | .pagesShare .VecU32, p => Leap.Host.Generated.Body.TwinLower.pagesShare_VecU32 p
   | .pagesShare .VecU64, p => Leap.Host.Generated.Body.TwinLower.pagesShare_VecU64 p
   | .pagesShare .OptionArcStr, p => Leap.Host.Generated.Body.TwinLower.pagesShare_OptionArcStr p
@@ -175,6 +181,7 @@ def fineOp : (k : cutSignature.Site) → cutSignature.Arg k → Body Generated.s
   | .pagesRenewed .ArcBigUint, p => Leap.Host.Generated.Body.TwinLower.pagesRenewed_ArcBigUint p
   | .pagesRenewed .ArcStr, p => Leap.Host.Generated.Body.TwinLower.pagesRenewed_ArcStr p
   | .pagesRenewed .ArcString, p => Leap.Host.Generated.Body.TwinLower.pagesRenewed_ArcString p
+  | .pagesRenewed .ArcVecU8, p => Leap.Host.Generated.Body.TwinLower.pagesRenewed_ArcVecU8 p
   | .pagesRenewed .VecU32, p => Leap.Host.Generated.Body.TwinLower.pagesRenewed_VecU32 p
   | .pagesRenewed .VecU64, p => Leap.Host.Generated.Body.TwinLower.pagesRenewed_VecU64 p
   | .pagesRenewed .OptionArcStr, p => Leap.Host.Generated.Body.TwinLower.pagesRenewed_OptionArcStr p
@@ -195,6 +202,7 @@ def fineOp : (k : cutSignature.Site) → cutSignature.Arg k → Body Generated.s
   | .pagesBytes .ArcBigUint, p => Leap.Host.Generated.Body.TwinLower.pagesBytes_ArcBigUint p
   | .pagesBytes .ArcStr, p => Leap.Host.Generated.Body.TwinLower.pagesBytes_ArcStr p
   | .pagesBytes .ArcString, p => Leap.Host.Generated.Body.TwinLower.pagesBytes_ArcString p
+  | .pagesBytes .ArcVecU8, p => Leap.Host.Generated.Body.TwinLower.pagesBytes_ArcVecU8 p
   | .pagesBytes .VecU32, p => Leap.Host.Generated.Body.TwinLower.pagesBytes_VecU32 p
   | .pagesBytes .VecU64, p => Leap.Host.Generated.Body.TwinLower.pagesBytes_VecU64 p
   | .pagesBytes .OptionArcStr, p => Leap.Host.Generated.Body.TwinLower.pagesBytes_OptionArcStr p
@@ -215,6 +223,7 @@ def fineOp : (k : cutSignature.Site) → cutSignature.Arg k → Body Generated.s
   | .pagesIsShared .ArcBigUint, p => Leap.Host.Generated.Body.TwinLower.pagesIsShared_ArcBigUint p
   | .pagesIsShared .ArcStr, p => Leap.Host.Generated.Body.TwinLower.pagesIsShared_ArcStr p
   | .pagesIsShared .ArcString, p => Leap.Host.Generated.Body.TwinLower.pagesIsShared_ArcString p
+  | .pagesIsShared .ArcVecU8, p => Leap.Host.Generated.Body.TwinLower.pagesIsShared_ArcVecU8 p
   | .pagesIsShared .VecU32, p => Leap.Host.Generated.Body.TwinLower.pagesIsShared_VecU32 p
   | .pagesIsShared .VecU64, p => Leap.Host.Generated.Body.TwinLower.pagesIsShared_VecU64 p
   | .pagesIsShared .OptionArcStr, p => Leap.Host.Generated.Body.TwinLower.pagesIsShared_OptionArcStr p
@@ -237,6 +246,7 @@ theorem fineOp.recovers : (k : cutSignature.Site) → (a : cutSignature.Arg k) �
   | .vecCapacity .wideMasks, v => Leap.Host.Generated.Body.TwinLower.vecCapacity_wideMasks.recovers v
   | .vecCapacity .nats, v => Leap.Host.Generated.Body.TwinLower.vecCapacity_nats.recovers v
   | .vecCapacity .strs, v => Leap.Host.Generated.Body.TwinLower.vecCapacity_strs.recovers v
+  | .vecCapacity .byteArrays, v => Leap.Host.Generated.Body.TwinLower.vecCapacity_byteArrays.recovers v
   | .mapCapacity .hintTail, m => Leap.Host.Generated.Body.TwinLower.mapCapacity_hintTail.recovers m
   | .mapCapacity .cache, m => Leap.Host.Generated.Body.TwinLower.mapCapacity_cache.recovers m
   | .storeSize, s => Leap.Host.Generated.Body.TwinLower.storeSize.recovers s
@@ -274,6 +284,7 @@ theorem fineOp.recovers : (k : cutSignature.Site) → (a : cutSignature.Arg k) �
   | .arcGetMut .wideMasksBase, a => Leap.Host.Generated.Body.TwinLower.arcGetMut_wideMasksBase.recovers a
   | .arcGetMut .natsBase, a => Leap.Host.Generated.Body.TwinLower.arcGetMut_natsBase.recovers a
   | .arcGetMut .strsBase, a => Leap.Host.Generated.Body.TwinLower.arcGetMut_strsBase.recovers a
+  | .arcGetMut .byteArraysBase, a => Leap.Host.Generated.Body.TwinLower.arcGetMut_byteArraysBase.recovers a
   | .arcGetMut .hintMap, a => Leap.Host.Generated.Body.TwinLower.arcGetMut_hintMap.recovers a
   | .arcGetMut .flatLevel, a => Leap.Host.Generated.Body.TwinLower.arcGetMut_flatLevel.recovers a
   | .arcGetMut .flatDecl, a => Leap.Host.Generated.Body.TwinLower.arcGetMut_flatDecl.recovers a
@@ -307,6 +318,7 @@ theorem fineOp.recovers : (k : cutSignature.Site) → (a : cutSignature.Arg k) �
   | .pagesNew .ArcBigUint, (img, len) => Leap.Host.Generated.Body.TwinLower.pagesNew_ArcBigUint.recovers img len
   | .pagesNew .ArcStr, (img, len) => Leap.Host.Generated.Body.TwinLower.pagesNew_ArcStr.recovers img len
   | .pagesNew .ArcString, (img, len) => Leap.Host.Generated.Body.TwinLower.pagesNew_ArcString.recovers img len
+  | .pagesNew .ArcVecU8, (img, len) => Leap.Host.Generated.Body.TwinLower.pagesNew_ArcVecU8.recovers img len
   | .pagesNew .VecU32, (img, len) => Leap.Host.Generated.Body.TwinLower.pagesNew_VecU32.recovers img len
   | .pagesNew .VecU64, (img, len) => Leap.Host.Generated.Body.TwinLower.pagesNew_VecU64.recovers img len
   | .pagesNew .OptionArcStr, (img, len) => Leap.Host.Generated.Body.TwinLower.pagesNew_OptionArcStr.recovers img len
@@ -327,6 +339,7 @@ theorem fineOp.recovers : (k : cutSignature.Site) → (a : cutSignature.Arg k) �
   | .pagesGet .ArcBigUint, (p, i) => Leap.Host.Generated.Body.TwinLower.pagesGet_ArcBigUint.recovers p i
   | .pagesGet .ArcStr, (p, i) => Leap.Host.Generated.Body.TwinLower.pagesGet_ArcStr.recovers p i
   | .pagesGet .ArcString, (p, i) => Leap.Host.Generated.Body.TwinLower.pagesGet_ArcString.recovers p i
+  | .pagesGet .ArcVecU8, (p, i) => Leap.Host.Generated.Body.TwinLower.pagesGet_ArcVecU8.recovers p i
   | .pagesGet .VecU32, (p, i) => Leap.Host.Generated.Body.TwinLower.pagesGet_VecU32.recovers p i
   | .pagesGet .VecU64, (p, i) => Leap.Host.Generated.Body.TwinLower.pagesGet_VecU64.recovers p i
   | .pagesGet .OptionArcStr, (p, i) => Leap.Host.Generated.Body.TwinLower.pagesGet_OptionArcStr.recovers p i
@@ -347,6 +360,7 @@ theorem fineOp.recovers : (k : cutSignature.Site) → (a : cutSignature.Arg k) �
   | .pagesTrim .ArcBigUint, (p, lim) => Leap.Host.Generated.Body.TwinLower.pagesTrim_ArcBigUint.recovers p lim
   | .pagesTrim .ArcStr, (p, lim) => Leap.Host.Generated.Body.TwinLower.pagesTrim_ArcStr.recovers p lim
   | .pagesTrim .ArcString, (p, lim) => Leap.Host.Generated.Body.TwinLower.pagesTrim_ArcString.recovers p lim
+  | .pagesTrim .ArcVecU8, (p, lim) => Leap.Host.Generated.Body.TwinLower.pagesTrim_ArcVecU8.recovers p lim
   | .pagesTrim .VecU32, (p, lim) => Leap.Host.Generated.Body.TwinLower.pagesTrim_VecU32.recovers p lim
   | .pagesTrim .VecU64, (p, lim) => Leap.Host.Generated.Body.TwinLower.pagesTrim_VecU64.recovers p lim
   | .pagesTrim .OptionArcStr, (p, lim) => Leap.Host.Generated.Body.TwinLower.pagesTrim_OptionArcStr.recovers p lim
@@ -367,6 +381,7 @@ theorem fineOp.recovers : (k : cutSignature.Site) → (a : cutSignature.Arg k) �
   | .pagesShare .ArcBigUint, p => Leap.Host.Generated.Body.TwinLower.pagesShare_ArcBigUint.recovers p
   | .pagesShare .ArcStr, p => Leap.Host.Generated.Body.TwinLower.pagesShare_ArcStr.recovers p
   | .pagesShare .ArcString, p => Leap.Host.Generated.Body.TwinLower.pagesShare_ArcString.recovers p
+  | .pagesShare .ArcVecU8, p => Leap.Host.Generated.Body.TwinLower.pagesShare_ArcVecU8.recovers p
   | .pagesShare .VecU32, p => Leap.Host.Generated.Body.TwinLower.pagesShare_VecU32.recovers p
   | .pagesShare .VecU64, p => Leap.Host.Generated.Body.TwinLower.pagesShare_VecU64.recovers p
   | .pagesShare .OptionArcStr, p => Leap.Host.Generated.Body.TwinLower.pagesShare_OptionArcStr.recovers p
@@ -387,6 +402,7 @@ theorem fineOp.recovers : (k : cutSignature.Site) → (a : cutSignature.Arg k) �
   | .pagesRenewed .ArcBigUint, p => Leap.Host.Generated.Body.TwinLower.pagesRenewed_ArcBigUint.recovers p
   | .pagesRenewed .ArcStr, p => Leap.Host.Generated.Body.TwinLower.pagesRenewed_ArcStr.recovers p
   | .pagesRenewed .ArcString, p => Leap.Host.Generated.Body.TwinLower.pagesRenewed_ArcString.recovers p
+  | .pagesRenewed .ArcVecU8, p => Leap.Host.Generated.Body.TwinLower.pagesRenewed_ArcVecU8.recovers p
   | .pagesRenewed .VecU32, p => Leap.Host.Generated.Body.TwinLower.pagesRenewed_VecU32.recovers p
   | .pagesRenewed .VecU64, p => Leap.Host.Generated.Body.TwinLower.pagesRenewed_VecU64.recovers p
   | .pagesRenewed .OptionArcStr, p => Leap.Host.Generated.Body.TwinLower.pagesRenewed_OptionArcStr.recovers p
@@ -407,6 +423,7 @@ theorem fineOp.recovers : (k : cutSignature.Site) → (a : cutSignature.Arg k) �
   | .pagesBytes .ArcBigUint, p => Leap.Host.Generated.Body.TwinLower.pagesBytes_ArcBigUint.recovers p
   | .pagesBytes .ArcStr, p => Leap.Host.Generated.Body.TwinLower.pagesBytes_ArcStr.recovers p
   | .pagesBytes .ArcString, p => Leap.Host.Generated.Body.TwinLower.pagesBytes_ArcString.recovers p
+  | .pagesBytes .ArcVecU8, p => Leap.Host.Generated.Body.TwinLower.pagesBytes_ArcVecU8.recovers p
   | .pagesBytes .VecU32, p => Leap.Host.Generated.Body.TwinLower.pagesBytes_VecU32.recovers p
   | .pagesBytes .VecU64, p => Leap.Host.Generated.Body.TwinLower.pagesBytes_VecU64.recovers p
   | .pagesBytes .OptionArcStr, p => Leap.Host.Generated.Body.TwinLower.pagesBytes_OptionArcStr.recovers p
@@ -427,6 +444,7 @@ theorem fineOp.recovers : (k : cutSignature.Site) → (a : cutSignature.Arg k) �
   | .pagesIsShared .ArcBigUint, p => Leap.Host.Generated.Body.TwinLower.pagesIsShared_ArcBigUint.recovers p
   | .pagesIsShared .ArcStr, p => Leap.Host.Generated.Body.TwinLower.pagesIsShared_ArcStr.recovers p
   | .pagesIsShared .ArcString, p => Leap.Host.Generated.Body.TwinLower.pagesIsShared_ArcString.recovers p
+  | .pagesIsShared .ArcVecU8, p => Leap.Host.Generated.Body.TwinLower.pagesIsShared_ArcVecU8.recovers p
   | .pagesIsShared .VecU32, p => Leap.Host.Generated.Body.TwinLower.pagesIsShared_VecU32.recovers p
   | .pagesIsShared .VecU64, p => Leap.Host.Generated.Body.TwinLower.pagesIsShared_VecU64.recovers p
   | .pagesIsShared .OptionArcStr, p => Leap.Host.Generated.Body.TwinLower.pagesIsShared_OptionArcStr.recovers p
@@ -603,6 +621,17 @@ theorem pagesIsShared_pure_ArcString (p : cutSignature.Arg (PureSite.pagesIsShar
 theorem pagesIsShared_fine_ArcString (p : cutSignature.Arg (PureSite.pagesIsShared .ArcString)) :
     fineOp (PureSite.pagesIsShared .ArcString) p =
       (Body.read (σ := Generated.signature) (.arcStrongCount (.cache .ArcString)) p.cache).bind
+        (fun (count : Usize) => Body.lift (ok (decide (count > 1#usize)))) := rfl
+
+theorem pagesIsShared_rule_ArcVecU8 (p : cutSignature.Arg (PureSite.pagesIsShared .ArcVecU8)) :
+    (Rule.pagesIsShared .ArcVecU8 p).body = Body.read (σ := cutSignature) (PureSite.pagesIsShared .ArcVecU8) p := rfl
+
+theorem pagesIsShared_pure_ArcVecU8 (p : cutSignature.Arg (PureSite.pagesIsShared .ArcVecU8)) :
+    pureOp (PureSite.pagesIsShared .ArcVecU8) p = Body.read (σ := cutSignature) (PureSite.pagesIsShared .ArcVecU8) p := rfl
+
+theorem pagesIsShared_fine_ArcVecU8 (p : cutSignature.Arg (PureSite.pagesIsShared .ArcVecU8)) :
+    fineOp (PureSite.pagesIsShared .ArcVecU8) p =
+      (Body.read (σ := Generated.signature) (.arcStrongCount (.cache .ArcVecU8)) p.cache).bind
         (fun (count : Usize) => Body.lift (ok (decide (count > 1#usize)))) := rfl
 
 theorem pagesIsShared_rule_VecU32 (p : cutSignature.Arg (PureSite.pagesIsShared .VecU32)) :

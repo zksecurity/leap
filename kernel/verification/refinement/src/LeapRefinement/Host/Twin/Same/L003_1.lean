@@ -8,12 +8,14 @@ public import LeapRefinement.Host.Twin.Same.L000_10
 public import LeapRefinement.Host.Twin.Same.L001_3
 public import LeapRefinement.Host.Twin.Same.L002_1
 public import LeapRefinement.Host.Twin.Same.L002_6
+public import LeapRefinement.Host.Twin.Same.L002_7
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.inductive.check_block_closed_loop1
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.inductive.check_large_elim
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.inductive.check_recursor_names
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.inductive.constructor_field_origins_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.inductive.declare_supplied
@@ -24,5 +26,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.inductive.has_recu
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.inductive.independent.closure.Insts.CoreOpsFunctionFnMutTupleShared0U32U32.call_mut
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.inductive.install_inductive_metadata
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.inductive.may_have_nested_loop0_loop1
-derive_same_for LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.inductive.params_within.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool.call_once
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L003_1

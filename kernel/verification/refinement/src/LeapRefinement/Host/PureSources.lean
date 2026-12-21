@@ -75,6 +75,10 @@ def decodeUncached_ArcStr (p : storage.page_cache.Pages (PageRecordKind.Elem .Ar
 def decodeUncached_ArcString (p : storage.page_cache.Pages (PageRecordKind.Elem .ArcString)) (i : Std.Usize) :=
   storage.page_cache.Pages.decode_uncached alloc.sync.ArcString.Insts.Leap_kernelStoragePageRecord p i
 
+/-- A `ArcVecU8` page cache's decode of a page. -/
+def decodeUncached_ArcVecU8 (p : storage.page_cache.Pages (PageRecordKind.Elem .ArcVecU8)) (i : Std.Usize) :=
+  storage.page_cache.Pages.decode_uncached alloc.sync.ArcVecU8.Insts.Leap_kernelStoragePageRecord p i
+
 /-- A `VecU32` page cache's decode of a page. -/
 def decodeUncached_VecU32 (p : storage.page_cache.Pages (PageRecordKind.Elem .VecU32)) (i : Std.Usize) :=
   storage.page_cache.Pages.decode_uncached alloc.vec.VecU32.Insts.Leap_kernelStoragePageRecord p i

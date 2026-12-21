@@ -4,17 +4,16 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L023_2
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L004_8
-public import LeapRefinement.Host.Twin.Same.L011_0
-public import LeapRefinement.Host.Twin.Same.L012_0
-public import LeapRefinement.Host.Twin.Same.L012_1
-public import LeapRefinement.Host.Twin.Same.L014_1
-public import LeapRefinement.Host.Twin.Same.L016_0
+public import LeapRefinement.Host.Twin.Same.L016_1
+public import LeapRefinement.Host.Twin.Same.L020_0
 public import LeapRefinement.Host.Twin.Same.L022_0
+public import LeapRefinement.Host.Twin.Same.L022_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L023_2 Kernel.quotient.check_quotient_type
+derive_same_for LeapRefinement.Host.Twin.Bodies.L023_2 Kernel.inductive.package_error
+derive_same_for LeapRefinement.Host.Twin.Bodies.L023_2 Kernel.native.Verifier.bits_lam
+derive_same_for LeapRefinement.Host.Twin.Bodies.L023_2 Kernel.native.Verifier.holds
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L023_2

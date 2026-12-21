@@ -3,6 +3,8 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L004_7
 public import LeapRefinement.Host.ReadsWithin
+public import LeapRefinement.Host.Twin.Reads.L000_1
+public import LeapRefinement.Host.Twin.Reads.L000_6
 public import LeapRefinement.Host.Twin.Reads.L001_1
 public import LeapRefinement.Host.Twin.Reads.L001_7
 public import LeapRefinement.Host.Twin.Reads.L002_0
@@ -17,6 +19,7 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_7 Kernel.parse.views.Input.relocate_minted_prefix
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_7 Kernel.parse.views.Input.screen_copy_names_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_7 Kernel.parse.views.Input.view_declaration_name_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_7 Kernel.parse.views.ModuleViews.release_dependents
@@ -28,5 +31,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_7 Kernel.scope_backen
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_7 Kernel.scope_backend.Storage.unpack
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_7 Kernel.scope_backend.StorageView.view_node
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_7 Kernel.snapshot.encode.order_hint_bucket
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_7 Kernel.term.Terms.new
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L004_7

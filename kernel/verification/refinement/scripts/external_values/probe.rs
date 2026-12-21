@@ -2653,7 +2653,7 @@ fn iterator_members_b() {
         let name = "core.ops.range.Range.Insts.CoreIterTraitsIteratorIterator.count";
         guard(name, format!("returns ({name} core.iter.range.StepU32 {{ start := {a}#u32, «end» := {b}#u32 }}) (· == {}#usize)", (a..b).count()));
     }
-    // str: Bytes::all, Chars::count
+    // str: Bytes::all
     for t in ["", "ab", "héllo", "z€y"] {
         for (n, bad) in [(128u8, 0u8), (200, 0xc3)] {
             let r = panicked(|| t.bytes().all(|b| { if b == bad && bad != 0 { panic!() } b < n }));

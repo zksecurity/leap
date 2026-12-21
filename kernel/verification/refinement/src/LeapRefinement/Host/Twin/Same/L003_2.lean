@@ -6,7 +6,7 @@ public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L001_0
 public import LeapRefinement.Host.Twin.Same.L001_1
-public import LeapRefinement.Host.Twin.Same.L001_6
+public import LeapRefinement.Host.Twin.Same.L001_7
 public import LeapRefinement.Host.Twin.Same.L002_1
 public import LeapRefinement.Host.Twin.Same.L002_6
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -14,6 +14,7 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_2 Kernel.inductive.params_within.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_2 Kernel.inductive.pi_arity_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_2 Kernel.inductive.reject_nested_names_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_2 Kernel.inductive.reserve_names
@@ -25,5 +26,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L003_2 Kernel.inductive.zero_ran
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_2 Kernel.inductive.zero_rank_peel_domains_loop1
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_2 Kernel.inductive.zero_rank_scan_field_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_2 Kernel.inductive.zero_rank_scan_field_loop1
-derive_same_for LeapRefinement.Host.Twin.Bodies.L003_2 Kernel.inductive.zero_rank_scan_field_loop2
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L003_2

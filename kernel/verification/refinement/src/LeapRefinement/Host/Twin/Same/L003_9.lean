@@ -4,7 +4,9 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L003_9
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L001_6
+public import LeapRefinement.Host.Twin.Same.L000_12
+public import LeapRefinement.Host.Twin.Same.L001_7
+public import LeapRefinement.Host.Twin.Same.L001_8
 public import LeapRefinement.Host.Twin.Same.L002_6
 public import LeapRefinement.Host.Twin.Same.L002_8
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -12,6 +14,10 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_9 Kernel.term.Universes.level_le
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_9 Kernel.term.Universes.param_levels
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_9 Kernel.verified_level_subst.substitute
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_9 Kernel.verified_structural.head_arity_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_9 Kernel.verified_structural.same
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_9 Kernel.verified_structural.spine_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_9 Kernel.verified_universe.equivalent

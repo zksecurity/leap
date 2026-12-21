@@ -13,16 +13,16 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.parse.views.ModuleViews.visible
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.parse.views.bootstrap.Input.bootstrap_layout_writable.closure.Insts.CoreOpsFunctionFnOnceTupleShared0PairU32ArrayU832Bool.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.parse.views.bootstrap.Input.bootstrap_layout_writable.closure_1.Insts.CoreOpsFunctionFnOnceTuplePairUsizeShared0PairU32ArrayU832Bool.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.parse.views.has_copy_component_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.quotient.prerequisite_of
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.Insts.Leap_kernelScope_storeStore.bound
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.byte_array_literal
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.fingerprint_packed
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.flush_free_tail
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.free_bound_lookup_base
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.free_bounds_prefix_below
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.from_image_parts
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.image_prefix_all
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.level_args_at
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.mask_at
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.nodes_equal
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L001_6

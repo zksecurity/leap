@@ -5,20 +5,25 @@ public import LeapRefinement.Host.Twin.Bodies.L007_3
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_11
-public import LeapRefinement.Host.Twin.Same.L000_6
-public import LeapRefinement.Host.Twin.Same.L001_5
+public import LeapRefinement.Host.Twin.Same.L000_7
+public import LeapRefinement.Host.Twin.Same.L001_6
 public import LeapRefinement.Host.Twin.Same.L001_7
 public import LeapRefinement.Host.Twin.Same.L002_0
 public import LeapRefinement.Host.Twin.Same.L003_5
 public import LeapRefinement.Host.Twin.Same.L004_6
-public import LeapRefinement.Host.Twin.Same.L005_5
+public import LeapRefinement.Host.Twin.Same.L005_6
 public import LeapRefinement.Host.Twin.Same.L006_3
 public import LeapRefinement.Host.Twin.Same.L006_4
+public import LeapRefinement.Host.Twin.Same.L006_5
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.artifact.io.bootstrap.decode_bootstrap_registry_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.reorder_jobs
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.views.Input.check_quotient_member
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.views.Input.check_quotient_members
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.views.Input.declaration_name
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.views.Input.register_installed
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.views.Input.replay_declaration_name
