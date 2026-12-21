@@ -102,6 +102,115 @@ class Ndjson:
         return ("\n".join(self.lines) + "\n").encode("utf-8")
 
 
+def raise_quot_438(data: bytes) -> bytes:
+    """Upgrade legacy 4.37 `Quot : Sort u` and `Quot.sound` (`Eq.{u}`) records in an
+    NDJSON export to the Lean 4.38 `Sort (max 1 u)` / `Eq.{max 1 u}` trees. No-op when
+    the export already carries the raised 4.38 trees."""
+    lines = data.decode("utf-8").splitlines()
+    names: dict[int, str] = {0: ""}
+    levels: dict[int, dict] = {0: {"zero": True}}
+    exprs: dict[int, dict] = {}
+    next_il = 1
+    next_ie = 0
+    for line in lines:
+        obj = json.loads(line)
+        if "il" in obj:
+            next_il = max(next_il, obj["il"] + 1)
+        if "ie" in obj:
+            next_ie = max(next_ie, obj["ie"] + 1)
+
+    out: list[str] = []
+
+    def emit_level(rec: dict) -> int:
+        nonlocal next_il
+        idx = next_il
+        next_il += 1
+        entry = {"il": idx, **rec}
+        levels[idx] = entry
+        out.append(_dump(entry))
+        return idx
+
+    def emit_expr(rec: dict) -> int:
+        nonlocal next_ie
+        idx = next_ie
+        next_ie += 1
+        entry = {"ie": idx, **rec}
+        exprs[idx] = entry
+        out.append(_dump(entry))
+        return idx
+
+    def is_raised_max(lvl_id: int, u_lvl: int) -> bool:
+        rec = levels.get(lvl_id, {})
+        pair = rec.get("max")
+        if not pair or pair[1] != u_lvl:
+            return False
+        return levels.get(pair[0], {}).get("succ") == 0
+
+    for line in lines:
+        obj = json.loads(line)
+        if "in" in obj:
+            idx = obj["in"]
+            if "str" in obj:
+                pre = names[obj["str"]["pre"]]
+                s = obj["str"]["str"]
+                names[idx] = f"{pre}.{s}" if pre else s
+            elif "num" in obj:
+                pre = names[obj["num"]["pre"]]
+                names[idx] = f"{pre}.{obj['num']['i']}" if pre else str(obj["num"]["i"])
+            out.append(line)
+        elif "il" in obj:
+            levels[obj["il"]] = obj
+            out.append(line)
+        elif "ie" in obj:
+            exprs[obj["ie"]] = obj
+            out.append(line)
+        elif "quot" in obj and obj["quot"].get("kind") == "type":
+            q = obj["quot"]
+            outer = exprs[q["type"]]["forallE"]
+            inner = exprs[outer["body"]]["forallE"]
+            u_lvl = exprs[outer["type"]]["sort"]
+            ret_lvl = exprs[inner["body"]]["sort"]
+            if not is_raised_max(ret_lvl, u_lvl):
+                l1 = emit_level({"succ": 0})
+                lmax = emit_level({"max": [l1, u_lvl]})
+                sort_max = emit_expr({"sort": lmax})
+                new_inner = emit_expr({"forallE": {**inner, "body": sort_max}})
+                new_outer = emit_expr({"forallE": {**outer, "body": new_inner}})
+                q = {**q, "type": new_outer}
+                obj = {"quot": q}
+            out.append(_dump(obj))
+        elif "axiom" in obj and names.get(obj["axiom"]["name"]) == "Quot.sound":
+            ax = obj["axiom"]
+            binders = []
+            cur = ax["type"]
+            for _ in range(5):
+                fe = exprs[cur]["forallE"]
+                binders.append(fe)
+                cur = fe["body"]
+            u_lvl = exprs[binders[0]["type"]]["sort"]
+            # cur = (((Eq.{el} q) qx) qy)
+            a3 = exprs[cur]["app"]
+            a2 = exprs[a3["fn"]]["app"]
+            a1 = exprs[a2["fn"]]["app"]
+            eq_const = exprs[a1["fn"]]["const"]
+            el = eq_const["us"][0]
+            if not is_raised_max(el, u_lvl):
+                l1 = emit_level({"succ": 0})
+                lmax = emit_level({"max": [l1, u_lvl]})
+                new_eq = emit_expr({"const": {**eq_const, "us": [lmax]}})
+                new_a1 = emit_expr({"app": {"fn": new_eq, "arg": a1["arg"]}})
+                new_a2 = emit_expr({"app": {"fn": new_a1, "arg": a2["arg"]}})
+                new_cur = emit_expr({"app": {"fn": new_a2, "arg": a3["arg"]}})
+                for fe in reversed(binders):
+                    new_cur = emit_expr({"forallE": {**fe, "body": new_cur}})
+                ax = {**ax, "type": new_cur}
+                obj = {"axiom": ax}
+            out.append(_dump(obj))
+        else:
+            out.append(line)
+    return ("\n".join(out) + "\n").encode("utf-8")
+
+
 def _write(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
@@ -362,9 +471,11 @@ def _quotient_unused(*, numeral: bool) -> bytes:
     quot = b.name("Quot")
     nat = b.name("Nat") if numeral else 0
     lu = b.level(param=u)
-    l1 = b.level(succ=0) if numeral else 0
+    l1 = b.level(succ=0)
+    lmax = b.level(max=[l1, lu])
     prop = b.expr(sort=0)
     sort_u = b.expr(sort=lu)
+    sort_max = b.expr(sort=lmax)
     b0 = b.expr(bvar=0)
     b1 = b.expr(bvar=1)
     rel_inner = b.expr(forallE={"name": 0, "type": b1, "body": prop, "binderInfo": "default"})
@@ -410,7 +521,7 @@ def _quotient_unused(*, numeral: bool) -> bytes:
             }
         }
     )
-    e13 = b.expr(forallE={"name": 0, "type": rel, "body": sort_u, "binderInfo": "default"})
+    e13 = b.expr(forallE={"name": 0, "type": rel, "body": sort_max, "binderInfo": "default"})
     quot_ty = b.expr(forallE={"name": 0, "type": sort_u, "body": e13, "binderInfo": "implicit"})
     if numeral:
         sort1 = b.expr(sort=l1)
@@ -574,9 +685,9 @@ def generate(root: Path) -> None:
     tests = root / "tests"
 
     # Valid Lean sources exported with stock Lean + leanexport.
-    _write(tests / "api/quotient.ndjson", export(SOURCES / "Quotient.lean", ["quotMkType"]))
+    _write(tests / "api/quotient.ndjson", raise_quot_438(export(SOURCES / "Quotient.lean", ["quotMkType"])))
     _write(tests / "conleche/nat_div_declined.ndjson", export(SOURCES / "NatDivDeclined.lean", ["t"]))
-    _write(tests / "reserved/prelude.ndjson", export(SOURCES / "Prelude.lean", PRELUDE_ROOTS))
+    _write(tests / "reserved/prelude.ndjson", raise_quot_438(export(SOURCES / "Prelude.lean", PRELUDE_ROOTS)))
     _write(tests / "unsafe-inductive/ml-list.ndjson", export(SOURCES / "MlList.lean", ["MLList"], unsafe=True))
     _write(
         tests / "unsafe-inductive/mutual-tree.ndjson",

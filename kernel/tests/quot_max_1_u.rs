@@ -463,9 +463,11 @@ fn quot_lift_and_ind_reduce_on_mk_and_lift_stays_stuck_on_neutral_prop_quot() {
     env.input.flush().expect("Quot.ind reduces on Quot.mk at u = 0");
 }
 
-/// Exact stock Lean v4.38.0-rc1 (4b0b4e960f) export trees from `quotient-rc1.ndjson`
+/// Exact stock Lean v4.38.0-rc1 (`4b0b4e960f`) `lean4export` trees from `Init.Prelude`
 /// replayed 1-to-1 through the public typed API (`Input::declare`): `Eq`, `Quot`,
 /// `Quot.mk`, `Quot.lift`, `Quot.ind`, and `Quot.sound`.
+/// (Direct `Quot.ind` reduction at both level 0 and positive levels is additionally
+/// exercised via `whnf_under` in `parse::artifact::tests::an_import_roots_quotients_reduce`.)
 #[test]
 fn stock_438_rc1_quotient_export_trees_accepted() {
     let mut input = Input::new(NonZeroUsize::MIN);
