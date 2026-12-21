@@ -4019,22 +4019,42 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                     None
                 }
             } else { None };
-            if compile && hscope.is_none() && !pipeline.lints.unavailable {
-                e.command_reader = pipeline.readers.lane.clone();
-            }
-            let mut finish = |e: &mut crate::elab::Elab<crate::meta::Meta>| {
+            let compiler = if compile && hscope.is_none() && !pipeline.lints.unavailable {
+                pipeline.readers.lane.clone()
+            } else { None };
+            let trace = pipeline.lints.trace;
+            let mut finish = |e: &mut crate::elab::Elab<crate::meta::Meta>, job: Option<crate::elab::lean_meta::compilation::Pending>| {
+                // Check the declarations while the reader compiles. An
+                // owner retry waits for the preceding linter's effects.
+                let check = if job.is_some() {
+                    if trace { eprintln!("compiler worker: {}:{}", m, k); }
+                    submit_declarations(&mut e.m, &cx.unloaded, stages)
+                } else { Ok(()) };
                 pipeline.finish_due(e, &cx.unloaded, stages, &mut consts, &mut first_error, true)
                     .map_err(|status| {
                         failed = Some(status);
                         crate::meta::Ex::abort()
-                    })
+                    })?;
+                let result = match job {
+                    Some(job) => job.finish(e),
+                    None => Ok(()),
+                };
+                if let Err(reason) = check {
+                    failed = Some(Status::Failed { stage: "check", command: Some(k), line: Some(cmd_line), kind: kind.clone(), reason });
+                    return Err(crate::meta::Ex::abort());
+                }
+                result
             };
-            let schedule = match readers {
-                Some(readers) => crate::elab::command::Schedule::Theorem { readers, finish: &mut finish },
-                None => crate::elab::command::Schedule::Ordered,
+            use crate::elab::command::{Compiler, Schedule};
+            let r = if let Some(readers) = readers {
+                e.run_handler_command(cmd, hscope, Schedule::Theorem { readers, finish: &mut |e| finish(e, None) })
+            } else if let Some(reader) = compiler {
+                e.run_handler_command(cmd, hscope, Schedule::Compiler(Compiler {
+                    reader, finish: &mut |e, job| finish(e, Some(job)),
+                }))
+            } else {
+                e.run_handler_command(cmd, hscope, Schedule::Ordered)
             };
-            let r = e.run_handler_command(cmd, hscope, schedule);
-            e.command_reader = None;
             if let Some(nodes) = e.proof_nodes.take() { pipeline.proofs.admission.observe(nodes); }
             if let Some(proof) = e.scheduled_proof.take() {
                 assert!(scheduled.is_none());
@@ -4048,21 +4068,6 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             cx.ps.put(ps_back);
             parser_entries = entries_back;
             if let Some(status) = failed { return first_error.unwrap_or(status); }
-            let r = if let Some(compilation) = e.compilation.take() {
-                if pipeline.lints.trace { eprintln!("compiler worker: {}:{}", m, k); }
-                // The checker consumes the declarations, independently of
-                // the compiler's extension writes and diagnostic snapshot.
-                let check = submit_declarations(&mut e.m, &cx.unloaded, stages);
-                // Every earlier linter is committed before an owner retry of
-                // this compiler, even when the reader retired during its job.
-                flush_pending_lint!();
-                let result = compilation.finish(e);
-                if let Err(reason) = check {
-                    flush_pending_lint!();
-                    return first_error.unwrap_or(Status::Failed { stage: "check", command: Some(k), line: Some(cmd_line), kind, reason });
-                }
-                r.and(result.map_err(crate::meta::Ex::error))
-            } else { r };
             let r = if todo.is_empty() && e.effects.commands.is_empty() {
                 let uses = e.record_used_syntax_kinds(&top_ref, &cx.ps.builtin.kinds);
                 r.and(uses)
@@ -6802,7 +6807,7 @@ mod tests {
         let head = root.join("head.jsonl");
         let parse = root.join("parse.jsonl");
         std::fs::write(&head, "").unwrap();
-        std::fs::write(&parse, "{\"builtin\":{\"tokens\":[\"t0\"]}}\n").unwrap();
+        std::fs::write(&parse, "{\"builtin\":{\"tokens\":[\"t0\"],\"inits\":[],\"kinds\":[]}}\n").unwrap();
 
         let make_art = |mod_name: &str, direct: Vec<DirectImport>, const_names: &[&str], recs: &[Record], parser_entries: serde_json::Value, renames: serde_json::Value, partial_axioms: serde_json::Value| {
             let mut st = Store::empty();
@@ -7391,9 +7396,11 @@ mod tests {
 
         let mut st = crate::env::Store::empty();
         let env = crate::env::Env::new(Vec::new());
+        let ns = st.names.of("MyScopedNs");
         let mut export = crate::parse::state::Export::default();
         let mut m = crate::parse::state::Module::default();
         m.entries.push((None, crate::parse::state::Entry::Token("my_ws_tok".into())));
+        m.entries.push((Some(ns), crate::parse::state::Entry::Token("my_scoped_tok".into())));
         export.add("WsMod".into(), m);
         export.omit_empty_dependencies(&["WsMod".to_owned()]);
 
@@ -7415,6 +7422,8 @@ mod tests {
         }
 
         let mut fresh_st = crate::env::Store::empty();
+        let ns_fresh = fresh_st.names.of("MyScopedNs");
+        assert_eq!(ns, ns_fresh);
         let mut loaded = crate::parse::cache::load(&path, &mut fresh_st).expect("load compiled parsers-base");
         assert!(loaded.has_compiled_module("WsMod"), "reloaded parsers-base must retain compiled modules");
 
@@ -7424,9 +7433,21 @@ mod tests {
             ns: &crate::parse::parsers::TopScope,
         };
         let mut src = crate::parse::parsers::Src::new(&mut tables, None);
-        let imports = [crate::parse::state::Import { module: "WsMod".into(), exported: true, all: false }];
-        let scope = loaded.scope_once(&mut src, &export, &imports, false);
-        assert!(scope.tokens.contains("my_ws_tok"), "scope_once must apply precompiled flat module entries");
+        let mut fe = crate::parse::module::Frontend {
+            file: crate::parse::module::File::new(""),
+            scopes: Vec::new(),
+            delimits_local: Vec::new(),
+            imports: vec![crate::parse::state::Import { module: "WsMod".into(), exported: true, all: false }],
+            is_module: false,
+        };
+        fe.start_once(&mut loaded, &mut src, &export);
+        assert!(fe.scope().tokens.contains("my_ws_tok"), "scope_once must apply precompiled flat global entries");
+        assert!(!fe.scope().tokens.contains("my_scoped_tok"), "scoped token must remain inactive before open");
+        assert!(fe.scope().deferred_scoped.contains_key(&ns_fresh), "scope_once must defer flat scoped entries");
+        assert!(!fe.scope().scoped.contains_key(&ns_fresh), "scope_once must not eagerly decode unopened flat scoped entries");
+        fe.activate_with(&mut loaded, &mut src, ns_fresh);
+        assert!(fe.scope().tokens.contains("my_scoped_tok"), "activate_with must materialize deferred flat scoped entries");
+        assert!(!fe.scope().deferred_scoped.contains_key(&ns_fresh));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
