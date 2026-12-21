@@ -982,3 +982,10 @@ fn decide_utf8_length_and_prefix() {
 fn whnf_caches_projection_targets_and_smart_unfolding_steps() {
     check_project(&[("CompPoly", include_str!("../fixtures/whnf_projection_cache.lean"))]);
 }
+
+/// A bare delayed metavariable survives `instantiateMVars` unchanged while Pass 1 still compresses its
+/// pending assignment back into `MetavarContext.eAssignment`.
+#[test]
+fn bare_delayed_pending_compression_normalizes_in_pass1() {
+    check_project(&[("CompPoly", include_str!("../fixtures/bare_delayed_pending_compression.lean"))]);
+}
