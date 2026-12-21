@@ -926,4 +926,41 @@ mod tests {
         assert_eq!(nat_op(huge.borrow(), zero.borrow(), nat_pow_fast, nat_pow_slow).unwrap().borrow().big(), BigInt::one());
         assert_eq!(nat_op(three.borrow(), four.borrow(), nat_pow_fast, nat_pow_slow).unwrap().borrow().big(), BigInt::from(81u64));
     }
+
+    #[test]
+    fn lean_438_wide_mul_div_decimal_and_bignum_byte_layout() {
+        // UInt64.mulHi & UInt64.divWide
+        assert_eq!((((u64::MAX as u128) * (u64::MAX as u128)) >> 64) as u64, u64::MAX - 1);
+        assert_eq!(((((1u64 as u128) << 64) | 0u128) / (3u64 as u128)) as u64, 0x5555_5555_5555_5555);
+
+        // parse_decimal_digits strict vs non-strict (decodeDecimalLit vs String.Slice.toNat?)
+        assert_eq!(parse_decimal_digits(b"0", true).unwrap().borrow().big(), BigInt::zero());
+        assert_eq!(parse_decimal_digits(b"1_000_000", true).unwrap().borrow().big(), BigInt::from(1_000_000u64));
+        assert!(parse_decimal_digits(b"", true).is_none());
+        assert!(parse_decimal_digits(b"_123", true).is_none());
+        assert!(parse_decimal_digits(b"123_", true).is_none());
+        assert!(parse_decimal_digits(b"12__34", true).is_none());
+        assert_eq!(parse_decimal_digits(b"", false).unwrap().borrow().big(), BigInt::zero());
+        assert_eq!(parse_decimal_digits(b"_12__34_", false).unwrap().borrow().big(), BigInt::from(1234u64));
+        let big_str = b"123456789012345678901234567890";
+        let big_val = parse_decimal_digits(big_str, true).unwrap();
+        assert_eq!(big_val.borrow().big().to_string(), "123456789012345678901234567890");
+        assert_eq!(parse_decimal_digits(b"1234567890_1234567890_1234567890", false).unwrap().borrow().big(), big_val.borrow().big());
+
+        // ByteArray bignum layout (tag = SCALAR_ARRAY, elem_size = 1, LE u64 limbs + trailing 1u8 when negative)
+        let big_pos = Obj::<Nat>::of_u64(1u64 << 63);
+        assert_eq!(big_pos.borrow().erase().tag(), SCALAR_ARRAY);
+        assert_eq!(big_pos.borrow().erase().scalar_array(), (1, &(1u64 << 63).to_le_bytes()[..]));
+        assert_eq!(big_pos.borrow().big(), BigInt::from(1u64 << 63));
+        assert_eq!(big_pos.borrow().to_u64(), Some(1u64 << 63));
+
+        let big_neg = Obj::<Int>::of_i64(-(1i64 << 31) - 1);
+        assert_eq!(big_neg.borrow().erase().tag(), SCALAR_ARRAY);
+        let (elem, bytes) = big_neg.borrow().erase().scalar_array();
+        assert_eq!(elem, 1);
+        assert_eq!(bytes.len(), 9);
+        assert_eq!(bytes[8], 1);
+        assert_eq!(&bytes[..8], &((1u64 << 31) + 1).to_le_bytes());
+        assert_eq!(big_neg.borrow().big(), BigInt::from(-(1i64 << 31) - 1));
+    }
 }

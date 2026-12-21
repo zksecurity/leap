@@ -750,3 +750,30 @@ crate::prim! {
         Ok(a.set(i, x))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn byte_array_shrink_and_le_roundtrip() {
+        let mut b = Obj::<ByteArray>::of_slice(&vec![0xabu8; 16]);
+        assert_eq!(b.borrow().len(), 16);
+        b.make_mut()[2..4].copy_from_slice(&0x1234u16.to_le_bytes());
+        b.make_mut()[4..8].copy_from_slice(&0x89ab_cdefu32.to_le_bytes());
+        b.make_mut()[8..16].copy_from_slice(&0x0123_4567_89ab_cdefu64.to_le_bytes());
+        assert_eq!(u16::from_le_bytes(b.borrow().as_slice()[2..4].try_into().unwrap()), 0x1234);
+        assert_eq!(u32::from_le_bytes(b.borrow().as_slice()[4..8].try_into().unwrap()), 0x89ab_cdef);
+        assert_eq!(u64::from_le_bytes(b.borrow().as_slice()[8..16].try_into().unwrap()), 0x0123_4567_89ab_cdef);
+
+        // Exclusive shrink keeps prefix in place; shared shrink copies prefix.
+        let shared = b.clone();
+        let shrunk_shared = b.shrink(8);
+        assert_eq!(shrunk_shared.borrow().len(), 8);
+        assert_eq!(shared.borrow().len(), 16);
+        let shrunk_excl = shrunk_shared.shrink(4);
+        assert_eq!(shrunk_excl.borrow().len(), 4);
+        assert_eq!(&shrunk_excl.borrow().as_slice()[2..4], &0x1234u16.to_le_bytes());
+        assert_eq!(shrunk_excl.shrink(99).borrow().len(), 4);
+    }
+}
