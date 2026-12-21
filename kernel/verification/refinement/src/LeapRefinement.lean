@@ -86,6 +86,7 @@ public import LeapRefinement.Reader.SessionDeclareComp
 public import LeapRefinement.Reader.SessionDeclareBackends
 public import LeapRefinement.Reader.SessionDeclareQuotient
 public import LeapRefinement.Reader.SessionDeclareInductive
+public import LeapRefinement.Reader.SessionFreezeBacking
 public import LeapRefinement.Host.Transfer.MapClone
 public import LeapRefinement.Host.Transfer.Exclusive
 public import LeapRefinement.Host.SiteCode

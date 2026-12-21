@@ -397,7 +397,7 @@ private theorem get_packed_lt_sealed_congr_sl {T : Type _} (inst : Kernel.storag
   simp only [hf1, hf2, core.option.Option.as_ref, Std.bind_ok, hng1, hng2, ↓reduceIte,
     hpref, hpages, hchunks]
 
-private theorem base_append_spec_sl (w64 : System.Platform.numBits = 64) {T : Type _}
+theorem base_append_spec_sl (w64 : System.Platform.numBits = 64) {T : Type _}
     {b b' : Kernel.storage.Base T} {tail tail' : alloc.vec.Vec T}
     (hbound : b.len.val + tail.val.length < 2 ^ 64)
     (h : Kernel.storage.Base.append b tail = .ok (b', tail')) :
