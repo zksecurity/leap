@@ -15,16 +15,9 @@ public import LeapRefinement.Reader.SessionDecl
 
 Lifts whole-`views` frame preservation across `Kernel.parse.Input.install` and
 `Kernel.declaration.Input.mutual_definition_block` into `SessionDeclareInv`, covering both inner
-`Ok` and inner `Err` returns, and instantiates the `install` and `mutual_definition_block` backend
+`Ok` and inner `Err` returns, and discharges the `install` and `mutual_definition_block` backend
 obligations of `parse_input_declare_inner_inv_of_backends` and
 `parse_input_declare_inv_of_backends`.
-
-Scope conditions:
-- `parse_input_declare_inner_inv_of_quot_ind` and `parse_input_declare_inv_of_quot_ind` remain
-  conditional on the explicit `quotient.declare` (`hquot`) and `inductive.add_typed` (`hind`)
-  backend obligations, which are not discharged in this module.
-- `parse_input_declare_inv_of_quot_ind` requires entry arena backing
-  `SessionArenaBackingWF self.env.names`.
 -/
 
 @[expose] public section
@@ -111,52 +104,5 @@ theorem mutual_definition_block_declare_inv
   obtain ⟨hcl, hna, hnk, hni, hcni, hns, hviews, hwr⟩ := mutual_definition_block_frame_eq h
   exact sessionDeclareInv_of_frame_eq hcore hinv hf hcl hna hnk hni hcni hns hviews hwr
 
-/-- `declaration.Input.declare_inner` composition with the `parse.Input.install` and
-`declaration.Input.mutual_definition_block` backends discharged, leaving only the explicit
-`quotient.declare` and `inductive.add_typed` backend obligations. -/
-theorem parse_input_declare_inner_inv_of_quot_ind
-    {self self' : Kernel.parse.Input} {decl : Kernel.declaration.Declaration}
-    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
-    {bounds niBounds : List Nat}
-    (hcore : SessionCoreWF self)
-    (hinv : SessionViewsCopiesInv self bounds)
-    (hf : SessionNameInternFrames self.env.name_intern niBounds)
-    (hquot : ∀ {d kind r1 self1},
-      Kernel.quotient.declare self d kind = .ok (r1, self1) →
-      SessionDeclareInv self self1 bounds niBounds)
-    (hind : ∀ {block r1 self1},
-      Kernel.inductive.add_typed self block = .ok (r1, self1) →
-      SessionDeclareInv self self1 bounds niBounds)
-    (h : Kernel.declaration.Input.declare_inner self decl = .ok (r, self')) :
-    SessionDeclareInv self self' bounds niBounds :=
-  parse_input_declare_inner_inv_of_backends hcore hinv hf
-    (fun hinst => parse_input_install_declare_inv hcore hinv hf hinst)
-    (fun hmut => mutual_definition_block_declare_inv hcore hinv hf hmut)
-    hquot hind h
-
-/-- End-to-end `declaration.Input.declare` composition with the `parse.Input.install` and
-`declaration.Input.mutual_definition_block` backends discharged, leaving only the explicit
-`quotient.declare` and `inductive.add_typed` backend obligations. -/
-theorem parse_input_declare_inv_of_quot_ind
-    (w64 : System.Platform.numBits = 64)
-    {self self' : Kernel.parse.Input} {decl : Kernel.declaration.Declaration}
-    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
-    {bounds niBounds : List Nat}
-    (hcore : SessionCoreWF self)
-    (hbN : SessionArenaBackingWF self.env.names)
-    (hinv : SessionViewsCopiesInv self bounds)
-    (hf : SessionNameInternFrames self.env.name_intern niBounds)
-    (hquot : ∀ {d kind r1 self1},
-      Kernel.quotient.declare self d kind = .ok (r1, self1) →
-      SessionDeclareInv self self1 bounds niBounds)
-    (hind : ∀ {block r1 self1},
-      Kernel.inductive.add_typed self block = .ok (r1, self1) →
-      SessionDeclareInv self self1 bounds niBounds)
-    (h : Kernel.declaration.Input.declare self decl = .ok (r, self')) :
-    SessionDeclareInv self self' bounds niBounds :=
-  parse_input_declare_inv_of_backends w64 hcore hbN hinv hf
-    (fun hinst => parse_input_install_declare_inv hcore hinv hf hinst)
-    (fun hmut => mutual_definition_block_declare_inv hcore hinv hf hmut)
-    hquot hind h
 
 end LeapRefinement.Reader

@@ -16,15 +16,8 @@ public import LeapRefinement.Reader.SessionDeclareBackends
 
 Proves `SessionDeclareInv` preservation across `Kernel.quotient.prerequisite` and
 `Kernel.quotient.declare` on every normal return (both inner `Ok` and every inner `Err`, including
-potentially mutated intermediate states), and discharges the `quotient.declare` backend obligation
-of `parse_input_declare_inner_inv_of_quot_ind` and `parse_input_declare_inv_of_quot_ind`.
-
-Scope conditions:
-- `parse_input_declare_inner_inv_of_ind` and `parse_input_declare_inv_of_ind` remain conditional on
-  the explicit `inductive.add_typed` (`hind`) backend obligation, which is not discharged in this
-  module.
-- `parse_input_declare_inv_of_ind` requires entry arena backing
-  `SessionArenaBackingWF self.env.names`.
+potentially mutated intermediate states), discharging the `quotient.declare` backend obligation of
+`parse_input_declare_inner_inv_of_backends` and `parse_input_declare_inv_of_backends`.
 -/
 
 @[expose] public section
@@ -73,8 +66,8 @@ theorem quotient_prerequisite_declare_inv
 /-- `SessionDeclareInv` preservation across `Kernel.quotient.declare` on every normal return
 (both inner `Ok` and every inner `Err`, including potentially mutated intermediate states after
 `display_name`, prerequisite interning, `check_primitive`, and `builtins.validate`), discharging
-the `quotient.declare` backend obligation of `parse_input_declare_inner_inv_of_quot_ind` and
-`parse_input_declare_inv_of_quot_ind`. -/
+the `quotient.declare` backend obligation of `parse_input_declare_inner_inv_of_backends` and
+`parse_input_declare_inv_of_backends`. -/
 theorem quotient_declare_declare_inv
     (w64 : System.Platform.numBits = 64)
     {input input' : Kernel.parse.Input} {d : Kernel.env.Decl} {kind : Str}
@@ -294,46 +287,5 @@ theorem quotient_declare_declare_inv
                         (sessionDeclareInv_of_frame_eq hinv7.1 hinv7.2.2.2.1 hinv7.2.2.2.2.1
                           hcl8 hna8 hnk8 hni8 hcni8 hns8 hviews8 hwr8)
 
-/-- `declaration.Input.declare_inner` composition with `parse.Input.install`,
-`declaration.Input.mutual_definition_block`, and `quotient.declare` discharged, leaving only the
-explicit `inductive.add_typed` backend obligation. -/
-theorem parse_input_declare_inner_inv_of_ind
-    (w64 : System.Platform.numBits = 64)
-    {self self' : Kernel.parse.Input} {decl : Kernel.declaration.Declaration}
-    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
-    {bounds niBounds : List Nat}
-    (hcore : SessionCoreWF self)
-    (hinv : SessionViewsCopiesInv self bounds)
-    (hf : SessionNameInternFrames self.env.name_intern niBounds)
-    (hind : ∀ {block r1 self1},
-      Kernel.inductive.add_typed self block = .ok (r1, self1) →
-      SessionDeclareInv self self1 bounds niBounds)
-    (h : Kernel.declaration.Input.declare_inner self decl = .ok (r, self')) :
-    SessionDeclareInv self self' bounds niBounds :=
-  parse_input_declare_inner_inv_of_quot_ind hcore hinv hf
-    (fun hq => quotient_declare_declare_inv w64 hcore hinv hf hq)
-    hind h
-
-/-- End-to-end `declaration.Input.declare` composition with `parse.Input.install`,
-`declaration.Input.mutual_definition_block`, and `quotient.declare` discharged, leaving only the
-explicit `inductive.add_typed` backend obligation while retaining `w64` and entry arena backing
-`SessionArenaBackingWF self.env.names`. -/
-theorem parse_input_declare_inv_of_ind
-    (w64 : System.Platform.numBits = 64)
-    {self self' : Kernel.parse.Input} {decl : Kernel.declaration.Declaration}
-    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
-    {bounds niBounds : List Nat}
-    (hcore : SessionCoreWF self)
-    (hbN : SessionArenaBackingWF self.env.names)
-    (hinv : SessionViewsCopiesInv self bounds)
-    (hf : SessionNameInternFrames self.env.name_intern niBounds)
-    (hind : ∀ {block r1 self1},
-      Kernel.inductive.add_typed self block = .ok (r1, self1) →
-      SessionDeclareInv self self1 bounds niBounds)
-    (h : Kernel.declaration.Input.declare self decl = .ok (r, self')) :
-    SessionDeclareInv self self' bounds niBounds :=
-  parse_input_declare_inv_of_quot_ind w64 hcore hbN hinv hf
-    (fun hq => quotient_declare_declare_inv w64 hcore hinv hf hq)
-    hind h
 
 end LeapRefinement.Reader
