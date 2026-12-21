@@ -1,7 +1,6 @@
 module
 
 public import LeapRefinement.Statement.Reading
-public import SessionTheory.RecursorConvention
 
 /-!
 # End-statement `QueryAnswerHolds`, `InspectAnswerHolds`, `RowMatchesEnv`, and `RecursorRuleRhs` (milestone 5.0, `kernel-end-statement-leap.md` §1.10)
