@@ -624,7 +624,9 @@ const MAX_OOM_RETRIES: u8 = 2;
 /// How long a newly forked lane carries a decaying working-set reservation while its private pages materialize in
 /// `memory.current`.
 const RAMP_WINDOW: Duration = Duration::from_secs(10);
-const LANE_RESERVE: u64 = 1280 << 20;
+pub(super) const LANE_RESERVE: u64 = 1280 << 20;
+/// The most source modules a lane's process builds one after another ([`Zygote::extend_source_batch`]).
+const SOURCE_BATCH_CAP: usize = 8;
 const OLEAN_LANE_RESERVE: u64 = 256 << 20;
 const ADMISSION_MARGIN: u64 = super::checkpoint::LANE_MEMORY;
 const HIGH_HEADROOM_POLL: Duration = Duration::from_millis(250);
@@ -1376,6 +1378,13 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                             |k| solo_retry_set.contains(&k) || failures.get(&lanes.names[k]).is_some(),
                         );
                     }
+                } else if !is_olean && ready_after > 0 {
+                    // A batch of source modules, one process building each in turn (`lab/ideas/lane-reuse.md`), leaving each
+                    // idle lane its share of the ready modules; a module being retried builds alone.
+                    let retried = |k: usize| solo_retry_set.contains(&k) || oom_retries.contains_key(&k) || failures.get(&lanes.names[k]).is_some();
+                    let other_idle = admission.max_lanes.saturating_sub(running.len() + leaving.len() + 1);
+                    let max_batch = (1 + ready_after / (other_idle + 1)).min(SOURCE_BATCH_CAP);
+                    zygote.extend_source_batch(i, max_batch, retried);
                 }
                 let batch_modules = zygote.modules_of(i).to_vec();
                 let batch_bytes: u64 = batch_modules.iter().map(|&mk| zygote.olean_size(mk)).sum();
@@ -1559,7 +1568,8 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
             };
             if oom_evidence {
                 let prior = oom_retries.get(&k).copied().unwrap_or(0);
-                match plan_oom_retry(process.was_concurrent || had_readers, prior) {
+                // A batch's earlier modules may have left the memory its module lacked: alone, it may fit.
+                match plan_oom_retry(process.was_concurrent || had_readers || process.modules.len() > 1, prior) {
                     OomAction::RetryReduced { attempt } | OomAction::RetrySolo { attempt } => {
                         let solo_next = attempt >= MAX_OOM_RETRIES;
                         oom_retries.insert(k, attempt);

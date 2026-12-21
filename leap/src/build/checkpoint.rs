@@ -5231,6 +5231,36 @@ impl<'a> Zygote<'a> {
 
     pub(super) fn chain(&self, k: usize) -> u64 { self.lane.priority[k] }
 
+    /// Extend a lane's newly claimed source module with up to `max_count - 1` further ready source modules, whose imports
+    /// are settled and none of which `skip` holds, for the lane's process to build one after another
+    /// (`lab/ideas/lane-reuse.md`): modules of a batch import none of one another, so each builds over what this process
+    /// installed, as a lane forked for it alone would.
+    pub(super) fn extend_source_batch(&mut self, lane: usize, max_count: usize, skip: impl Fn(usize) -> bool) {
+        if max_count <= 1 || self.lane_modules[lane].len() != 1 {
+            return;
+        }
+        let first = self.lane_modules[lane][0];
+        if self.has_olean(first) || skip(first) {
+            return;
+        }
+        let oleans = &self.layout.oleans;
+        while self.lane_modules[lane].len() < max_count {
+            let settled = &self.settled;
+            let Some(k) = self.lane.best_filtered(
+                &self.stripe,
+                |j| settled[j],
+                |k| skip(k) || oleans.get(k).is_some_and(Option::is_some),
+                0,
+            ).0 else {
+                break;
+            };
+            self.lane.claimed[k] = true;
+            if self.stripe.claim_for(k, lane) {
+                self.lane_modules[lane].push(k);
+            }
+        }
+    }
+
     /// How many selected unpublished unclaimed modules currently have all imports settled and are not skipped.
     pub(super) fn ready_count(&self, skip: impl Fn(usize) -> bool) -> usize {
         (self.layout.deps..self.layout.names.len())

@@ -1315,9 +1315,18 @@ fn build_with(
     } else {
         1
     };
+    // A lane's batch of source modules builds each in turn (`lab/ideas/lane-reuse.md`); a batch of conversions of stock
+    // `.olean` files ends at a module that needs its source.
+    let source_batch = lane_batch_len > 1 && std::env::var("LEAP_BUILD_MODULES").ok()
+        .and_then(|s| s.split(',').next()?.parse::<usize>().ok())
+        .is_some_and(|first| layout.oleans.get(first).is_none_or(Option::is_none));
     let mut lane_batch_done = 0usize;
     while let Some(k) = match (&stripe, &mut lane) { (Some(stripe), Some(lane)) => lane.next(stripe), _ => sequential.next() } {
         let batch_has_more = lane_batch_len > 1 && lane_batch_done + 1 < lane_batch_len;
+        // With less memory free than a lane's reserve, the batch ends here and the zygote takes back its other modules.
+        if source_batch && lane_batch_done > 0 && super::checkpoint::available_memory() < recovery::LANE_RESERVE {
+            break;
+        }
         let m = &layout.names[k];
         let project_imports = || layout.imports[k].iter().map(|&(j, _)| j).filter(|&j| j >= layout.deps);
         let blocker = project_imports().find(|&j| !held.present[j]);
@@ -1569,7 +1578,7 @@ fn build_with(
                             reason: "no up-to-date stock .olean (from-source build disabled)".into(),
                         },
                     }
-                } else if lane_batch_len > 1 && lane_batch_done > 0 {
+                } else if lane_batch_len > 1 && lane_batch_done > 0 && !source_batch {
                     break;
                 } else {
                 recovery.enter(m, Phase::Build);
@@ -1657,8 +1666,9 @@ fn build_with(
         }
         if let Some(reference) = &mut cx.reference { reference.visibility.remove(&layout.stock[k]); }
         // Completed module outputs and extension entries own their persistent terms. Discard the final
-        // command's scratch state before retaining the module or starting its successor.
-        if !(recovery::in_lane() && memory.is_none()) {
+        // command's scratch state before retaining the module or starting its successor: a lane's process skips it only
+        // after its last module, as it exits.
+        if !(recovery::in_lane() && memory.is_none() && !batch_has_more) {
             let meta0 = meta_instructions();
             let workers0 = (crate::instr::background(), crate::instr::tools());
             let i0 = crate::instr::raw();
@@ -1766,7 +1776,7 @@ fn build_with(
         recovery.leave();
         lane_batch_done += 1;
         if lane_batch_len > 1 {
-            if batch_has_more && from_olean_module {
+            if batch_has_more && (source_batch || from_olean_module) {
                 recovery.record_committed(out);
             } else {
                 break;
@@ -1848,7 +1858,7 @@ fn build_with(
         let (reserved, live) = lean_rt::obj::small_object_memory();
         eprintln!("runtime small objects: {reserved} bytes reserved, {live} bytes live");
     }
-    // A lane's process builds the one module its zygote claimed for it: the lane's next runs in a process forked afresh.
+    // A lane's process builds the modules its zygote claimed for it: the lane's next runs in a process forked afresh.
     if recovery::in_lane() { recovery::end_lane(recovery::NEXT_MODULE); }
     if in_process_single { Some(0) } else { None }
 }

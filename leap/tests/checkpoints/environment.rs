@@ -540,6 +540,45 @@ fn a_lane_that_ends_for_good_leaves_its_modules_to_the_others() {
     }
 }
 
+/// One lane's process builds three modules none of which imports another, one after another, and the second ends the
+/// process with a fault: the first stays built and is not built again, the second fails with its fault, and the third,
+/// which the zygote takes back, builds in a process of its own.
+#[test]
+fn a_fault_in_a_lane_batch_leaves_its_earlier_modules_built() {
+    let member = |name: &str| include_str!("../fixtures/lane_batch_member.lean").replace("MEMBER", name);
+    let (bias, lawful, bytes) = (member("Bias"), member("LawfulBEq"), member("Bytes"));
+    let project = fixture(&[
+        ("CompPoly.Data.Bytes.Bias", &bias),
+        ("CompPoly.Data.Classes.LawfulBEq", &lawful),
+        ("CompPoly.Bivariate.Bytes", &bytes),
+        ("CompPoly", include_str!("../fixtures/lane_batch_importer.lean")),
+    ]);
+    let out = project.0.join("out");
+    let batch = project.0.join("batch");
+    std::fs::create_dir(&batch).unwrap();
+    let result = build(&project, &out, "CompPoly", &[("LEAP_BUILD_LANES", "1".into()), ("LEAP_TEST_LANE_BATCH", batch.clone())]);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    let crashed = std::fs::read_to_string(batch.join("crashed")).unwrap_or_else(|_| panic!("no two modules built in one process\n{stderr}"));
+    let pid = |name: &str| std::fs::read_to_string(batch.join(format!("{name}.pid"))).unwrap();
+    let names = [("Bias", "CompPoly.Data.Bytes.Bias"), ("LawfulBEq", "CompPoly.Data.Classes.LawfulBEq"), ("Bytes", "CompPoly.Bivariate.Bytes")];
+    let module = |short: &str| names.iter().find(|(s, _)| *s == short).unwrap().1;
+    let rows = rows(&out);
+    let row_of = |m: &str| -> Vec<&serde_json::Value> { rows.iter().filter(|r| r["module"] == m).collect() };
+    let failed = row_of(module(&crashed));
+    assert_eq!(failed.len(), 1, "{rows:?}\n{stderr}");
+    assert_eq!((&failed[0]["status"], &failed[0]["stage"]), (&"failed".into(), &"build".into()), "{rows:?}\n{stderr}");
+    let units = trace(&out);
+    for (_, m) in names.iter().filter(|(s, _)| *s != crashed) {
+        let built = row_of(m);
+        assert_eq!(built.len(), 1, "{m}: {rows:?}\n{stderr}");
+        assert_eq!(built[0]["status"], "built", "{m}: {rows:?}\n{stderr}");
+        let elaborations = units.iter().filter(|u| u["unit"] == format!("{m}/elaborate")).count();
+        assert_eq!(elaborations, 1, "{m} elaborated {elaborations} times\n{stderr}");
+    }
+    assert!(names.iter().any(|(s, _)| *s != crashed && pid(s) == pid(&crashed)), "the fault was not in a batch\n{stderr}");
+    assert_eq!(row_of("CompPoly")[0]["status"], "blocked", "{rows:?}\n{stderr}");
+}
+
 #[test]
 fn fixture_header_reads_imports_after_comments() {
     let (is_module, imports) = header("/- Copyright /- nested -/ -/\nmodule\nprelude\n\
