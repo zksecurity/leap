@@ -984,6 +984,11 @@ private theorem allows_param (p : U32) : (emptyCtx [p]).Allows (Lvl.param p) :=
 private theorem allows_zero (ps : List U32) : (emptyCtx ps).Allows Lvl.zero :=
   fun _ _ _ => rfl
 
+private theorem allows_maxOneParam (p : U32) : (emptyCtx [p]).Allows (Lvl.zero.succ.max (Lvl.param p)) := by
+  intro φ₁ φ₂ h
+  simp only [Lvl.max, Lvl.succ, Lvl.zero, Lvl.param]
+  rw [h p (List.mem_singleton.mpr rfl)]
+
 private theorem allows_one (ps : List U32) : (emptyCtx ps).Allows Lvl.zero.succ :=
   fun _ _ _ => rfl
 
@@ -2499,6 +2504,8 @@ private def vec1 {α : Type} (x : α) : alloc.vec.Vec α :=
 def lZero : U32 := 0#u32
 def lParamU : U32 := 1#u32
 def lParamV : U32 := 2#u32
+def lOne : U32 := 3#u32
+def lMaxOneU : U32 := 4#u32
 def pU : U32 := 10#u32
 def pV : U32 := 11#u32
 
@@ -2535,8 +2542,8 @@ def eEqAAA : U32 := 11#u32        -- Eq.{u} #1 #0 #0
 def eEqReflPi1 : U32 := 12#u32    -- (a : #0) → Eq.{u} #1 #0 #0
 def eEqReflTy : U32 := 13#u32     -- (α : Sort u) → (a : #0) → Eq.{u} #1 #0 #0
 def eRelPi : U32 := 14#u32        -- #0 → (#1 → Prop)
-def eQuotPi1 : U32 := 15#u32      -- (r : #0 → #1 → Prop) → Sort u
-def eQuotTy : U32 := 16#u32       -- (α : Sort u) → (r : #0 → #1 → Prop) → Sort u
+def eQuotPi1 : U32 := 15#u32      -- (r : #0 → #1 → Prop) → Sort (max 1 u)
+def eQuotTy : U32 := 16#u32       -- (α : Sort u) → (r : #0 → #1 → Prop) → Sort (max 1 u)
 def eQuotConst : U32 := 17#u32    -- Quot.{u}
 def eQuotA : U32 := 18#u32        -- Quot.{u} #2
 def eQuotAR : U32 := 19#u32       -- Quot.{u} #2 #1
@@ -2586,17 +2593,22 @@ def eIndPi3 : U32 := 60#u32       -- (mk : ...) → (q : Quot.{u} α r) → β q
 def eIndPi2 : U32 := 61#u32       -- (β : Quot.{u} α r → Prop) → ...
 def eIndPi1 : U32 := 62#u32       -- (r : α → α → Prop) → ...
 def eQuotIndTy : U32 := 63#u32    -- (α : Sort u) → ...
+def eSortMaxOneU : U32 := 64#u32  -- Sort (max 1 u)
 
 def wSrcLevels : Nat → Option level_ast.Univ
   | 0 => some .Zero
   | 1 => some (.Param pU)
   | 2 => some (.Param pV)
+  | 3 => some (.Succ lZero)
+  | 4 => some (.Max lOne lParamU)
   | _ => none
 
 def wLevel (l : U32) : Option Lvl :=
   if l = lZero then some Lvl.zero
   else if l = lParamU then some (Lvl.param pU)
   else if l = lParamV then some (Lvl.param pV)
+  else if l = lOne then some Lvl.zero.succ
+  else if l = lMaxOneU then some (Lvl.zero.succ.max (Lvl.param pU))
   else none
 
 def wNodes : Nat → Option expr_ast.Node
@@ -2615,7 +2627,7 @@ def wNodes : Nat → Option expr_ast.Node
   | 12 => some (.Pi eB0 eEqAAA)
   | 13 => some (.Pi eSortU eEqReflPi1)
   | 14 => some (.Pi eB0 eEqPi2)
-  | 15 => some (.Pi eRelPi eSortU)
+  | 15 => some (.Pi eRelPi eSortMaxOneU)
   | 16 => some (.Pi eSortU eQuotPi1)
   | 17 => some (.Const nQuot (some (vec1 lParamU)))
   | 18 => some (.App eQuotConst eB2)
@@ -2664,6 +2676,7 @@ def wNodes : Nat → Option expr_ast.Node
   | 61 => some (.Pi eIndMotive eIndPi3)
   | 62 => some (.Pi eRelPi eIndPi2)
   | 63 => some (.Pi eSortU eIndPi1)
+  | 64 => some (.«Sort» lMaxOneU)
   | _ => none
 
 def dEq : DeclInfo :=
@@ -2737,7 +2750,11 @@ private theorem wLevel_eval (l : U32) (u : Lvl) (h : wLevel l = some u) :
     · next h1 => subst h1; cases h; exact .param rfl
     · split at h
       · next h2 => subst h2; cases h; exact .param rfl
-      · cases h
+      · split at h
+        · next h3 => subst h3; cases h; exact .succ rfl (.zero rfl)
+        · split at h
+          · next h4 => subst h4; cases h; exact .max rfl (.succ rfl (.zero rfl)) (.param rfl)
+          · cases h
 
 
 
@@ -3011,6 +3028,11 @@ private theorem allows_param (p : U32) : (emptyCtx [p]).Allows (Lvl.param p) :=
 private theorem allows_zero (ps : List U32) : (emptyCtx ps).Allows Lvl.zero :=
   fun _ _ _ => rfl
 
+private theorem allows_maxOneParam (p : U32) : (emptyCtx [p]).Allows (Lvl.zero.succ.max (Lvl.param p)) := by
+  intro φ₁ φ₂ h
+  simp only [Lvl.max, Lvl.succ, Lvl.zero, Lvl.param]
+  rw [h p (List.mem_singleton.mpr rfl)]
+
 private theorem cenv_empty_below (k : Nat) : CEnv.empty.Below k :=
   CEnv.Below.mk fun _ h => nomatch h
 
@@ -3088,7 +3110,7 @@ private theorem infer_eqTy :
 private theorem infer_quotTy :
     Derives S1.W (emptyCtx [pU])
       (.infer .full CEnv.empty eQuotTy
-        (.sort ((Lvl.param pU).succ.imax (((Lvl.param pU).imax ((Lvl.param pU).imax Lvl.zero.succ)).imax (Lvl.param pU).succ)))) := by
+        (.sort ((Lvl.param pU).succ.imax (((Lvl.param pU).imax ((Lvl.param pU).imax Lvl.zero.succ)).imax (Lvl.zero.succ.max (Lvl.param pU)).succ)))) := by
   let Δ := emptyCtx [pU]
   let σ₁ := CEnv.empty.push (.rigidVar 0 (.sort (Lvl.param pU)))
   have hEvRel : Derives S1.W Δ (.eval σ₁ eRelPi (.pi eB0 σ₁ eEqPi2)) :=
@@ -3096,10 +3118,11 @@ private theorem infer_quotTy :
   have hB1 : CEnv.Below 1 σ₁ :=
     cenv_push_below (cenv_empty_below 1) (.neutral (.rigid (by omega) .sort) fun _ h => nomatch h)
   have hVRelB : CVal.Below 1 (.pi eB0 σ₁ eEqPi2) := .pi hB1
-  have hInfSortU : Derives S1.W Δ (.infer .full (σ₁.push (.rigidVar 1 (.pi eB0 σ₁ eEqPi2))) eSortU (.sort (Lvl.param pU).succ)) :=
-    .inferSort (j := lParamU) (u := Lvl.param pU) rfl rfl (fun _ => ⟨allows_param pU, fun _ => .param rfl (List.mem_singleton.mpr rfl)⟩)
+  have hInfSortMaxOneU : Derives S1.W Δ (.infer .full (σ₁.push (.rigidVar 1 (.pi eB0 σ₁ eEqPi2))) eSortMaxOneU (.sort (Lvl.zero.succ.max (Lvl.param pU)).succ)) :=
+    .inferSort (j := lMaxOneU) (u := Lvl.zero.succ.max (Lvl.param pU)) rfl rfl
+      (fun _ => ⟨allows_maxOneParam pU, fun _ => .max rfl (.succ rfl (.zero rfl)) (.param rfl (List.mem_singleton.mpr rfl))⟩)
   have hPi1 := Derives.inferPi (W := S1.W) (e := eQuotPi1) rfl
-    (infer_relPi S1.W (fun _ => rfl) (fun _ => rfl) (fun _ => rfl) eRelPi rfl) .whnfRefl hEvRel hB1 hVRelB hInfSortU .whnfRefl
+    (infer_relPi S1.W (fun _ => rfl) (fun _ => rfl) (fun _ => rfl) eRelPi rfl) .whnfRefl hEvRel hB1 hVRelB hInfSortMaxOneU .whnfRefl
   exact .inferPi (W := S1.W) rfl
     (.inferSort (j := lParamU) (u := Lvl.param pU) rfl rfl (fun _ => ⟨allows_param pU, fun _ => .param rfl (List.mem_singleton.mpr rfl)⟩))
     .whnfRefl (.sort rfl rfl rfl) (cenv_empty_below 0) .sort hPi1 .whnfRefl
@@ -3107,7 +3130,7 @@ private theorem infer_quotTy :
 private theorem infer_quotMkTy :
     Derives S2.W (emptyCtx [pU])
       (.infer .full CEnv.empty eQuotMkTy
-        (.sort ((Lvl.param pU).succ.imax (((Lvl.param pU).imax ((Lvl.param pU).imax Lvl.zero.succ)).imax ((Lvl.param pU).imax (Lvl.param pU)))))) := by
+        (.sort ((Lvl.param pU).succ.imax (((Lvl.param pU).imax ((Lvl.param pU).imax Lvl.zero.succ)).imax ((Lvl.param pU).imax (Lvl.zero.succ.max (Lvl.param pU))))))) := by
   let Δ := emptyCtx [pU]
   have hNode : ∀ e, S2.W.node e = wNodes e.val := fun _ => rfl
   have hSrcLvl : ∀ l, S2.W.srcLevel l = wSrcLevels l.val := fun _ => rfl
@@ -3128,18 +3151,18 @@ private theorem infer_quotMkTy :
         (fun u hu => by simp [List.singleton] at hu; subst hu; exact allows_param pU),
         (fun _ j hj => by simp [UniverseArgs.toList, vec1] at hj; subst hj; exact .param rfl (by simp [Δ, emptyCtx]))⟩)
       (.constType hDeclQ rfl empty_isRoot_pU (.pi (hNode eQuotTy) ⟨rfl, fun _ _ => rfl⟩ ⟨rfl, fun _ _ h => h⟩))
-  have hInfQA : Derives S2.W Δ (.infer .full σ₃ eQuotA (.pi eRelPi σ₁ eSortU)) :=
+  have hInfQA : Derives S2.W Δ (.infer .full σ₃ eQuotA (.pi eRelPi σ₁ eSortMaxOneU)) :=
     .appFullUses (dir := true) (hNode eQuotA) hQConst .whnfRefl trivial
       (.domPi (.sort (hNode eSortU) (hLvl lParamU) rfl))
       (.inferBound (hNode eB2) rfl (.vNeutral .headRigid .spineNil))
       (fun _ => .convRefl) (fun h => by cases h) (.bound (hNode eB2) rfl)
       (.instPi (.pi (hNode eQuotPi1) ⟨rfl, fun _ _ => rfl⟩ ⟨rfl, fun _ _ h => h⟩))
-  have hInfQAR : Derives S2.W Δ (.infer .full σ₃ eQuotAR (.sort (Lvl.param pU))) :=
+  have hInfQAR : Derives S2.W Δ (.infer .full σ₃ eQuotAR (.sort (Lvl.zero.succ.max (Lvl.param pU)))) :=
     .appFullUses (dir := true) (hNode eQuotAR) hInfQA .whnfRefl trivial
       (.domPi (.pi (hNode eRelPi) ⟨rfl, fun _ _ => rfl⟩ ⟨rfl, fun _ _ h => h⟩))
       (.inferBound (hNode eB1) rfl (.vNeutral .headRigid .spineNil))
       (fun _ => .convRefl) (fun h => by cases h) (.bound (hNode eB1) rfl)
-      (.instPi (.sort (hNode eSortU) (hLvl lParamU) rfl))
+      (.instPi (.sort (hNode eSortMaxOneU) (hLvl lMaxOneU) rfl))
   have hB1 : CEnv.Below 1 σ₁ :=
     cenv_push_below (cenv_empty_below 1) (.neutral (.rigid (by omega) .sort) fun _ h => nomatch h)
   have hB2 : CEnv.Below 2 σ₂ :=
@@ -3147,12 +3170,12 @@ private theorem infer_quotMkTy :
       (.neutral (.rigid (by omega) .sort) fun _ h => nomatch h))
       (.neutral (.rigid (by omega) (.pi (cenv_push_below (cenv_empty_below 2) (.neutral (.rigid (by omega) .sort) fun _ h => nomatch h)))) fun _ h => nomatch h)
   have hVα2 : CVal.Below 2 vα := .neutral (.rigid (by omega) .sort) fun _ h => nomatch h
-  have hPi2 : Derives S2.W Δ (.infer .full σ₂ eQuotMkPi2 (.sort ((Lvl.param pU).imax (Lvl.param pU)))) :=
+  have hPi2 : Derives S2.W Δ (.infer .full σ₂ eQuotMkPi2 (.sort ((Lvl.param pU).imax (Lvl.zero.succ.max (Lvl.param pU))))) :=
     .inferPi (hNode eQuotMkPi2)
       (.inferBound (hNode eB1) rfl (.vNeutral .headRigid .spineNil)) .whnfRefl (.bound (hNode eB1) rfl)
       hB2 hVα2 hInfQAR .whnfRefl
   have hPi1 : Derives S2.W Δ (.infer .full σ₁ eQuotMkPi1
-      (.sort (((Lvl.param pU).imax ((Lvl.param pU).imax Lvl.zero.succ)).imax ((Lvl.param pU).imax (Lvl.param pU))))) :=
+      (.sort (((Lvl.param pU).imax ((Lvl.param pU).imax Lvl.zero.succ)).imax ((Lvl.param pU).imax (Lvl.zero.succ.max (Lvl.param pU)))))) :=
     .inferPi (hNode eQuotMkPi1)
       (infer_relPi S2.W hNode hSrcLvl hLvl eRelPi rfl) .whnfRefl
       (.pi (hNode eRelPi) ⟨rfl, fun _ _ => rfl⟩ ⟨rfl, fun _ _ h => h⟩)
@@ -3167,7 +3190,7 @@ private theorem infer_quotLiftTy :
         (.sort ((Lvl.param pU).succ.imax (((Lvl.param pU).imax ((Lvl.param pU).imax Lvl.zero.succ)).imax
           ((Lvl.param pV).succ.imax (((Lvl.param pU).imax (Lvl.param pV)).imax
             (((Lvl.param pU).imax ((Lvl.param pU).imax (Lvl.zero.imax Lvl.zero))).imax
-              ((Lvl.param pU).imax (Lvl.param pV))))))))) := by
+              ((Lvl.zero.succ.max (Lvl.param pU)).imax (Lvl.param pV))))))))) := by
   let Δ := emptyCtx [pU, pV]
   have hNode : ∀ e, S3.W.node e = wNodes e.val := fun _ => rfl
   have hSrcLvl : ∀ l, S3.W.srcLevel l = wSrcLevels l.val := fun _ => rfl
@@ -3353,18 +3376,18 @@ private theorem infer_quotLiftTy :
         (fun u hu => by simp at hu; subst hu; exact allows_mem hMemU),
         (fun _ j hj => by simp [UniverseArgs.toList, vec1] at hj; subst hj; exact .param rfl hMemU)⟩)
       (.constType hDeclQ rfl empty_isRoot_pU (.pi (hNode eQuotTy) ⟨rfl, fun _ _ => rfl⟩ ⟨rfl, fun _ _ h => h⟩))
-  have hInfQA5 : Derives S3.W Δ (.infer .full σ₅ eLiftQuotA (.pi eRelPi σ₁ eSortU)) :=
+  have hInfQA5 : Derives S3.W Δ (.infer .full σ₅ eLiftQuotA (.pi eRelPi σ₁ eSortMaxOneU)) :=
     .appFullUses (dir := true) (hNode eLiftQuotA) hQConst5 .whnfRefl trivial
       (.domPi (.sort (hNode eSortU) (hLvl lParamU) rfl))
       (.inferBound (hNode eB4) rfl (.vNeutral .headRigid .spineNil))
       (fun _ => .convRefl) (fun h => by cases h) (.bound (hNode eB4) rfl)
       (.instPi (.pi (hNode eQuotPi1) ⟨rfl, fun _ _ => rfl⟩ ⟨rfl, fun _ _ h => h⟩))
-  have hInfQAR5 : Derives S3.W Δ (.infer .full σ₅ eLiftQuotAR (.sort (Lvl.param pU))) :=
+  have hInfQAR5 : Derives S3.W Δ (.infer .full σ₅ eLiftQuotAR (.sort (Lvl.zero.succ.max (Lvl.param pU)))) :=
     .appFullUses (dir := true) (hNode eLiftQuotAR) hInfQA5 .whnfRefl trivial
       (.domPi (.pi (hNode eRelPi) ⟨rfl, fun _ _ => rfl⟩ ⟨rfl, fun _ _ h => h⟩))
       (.inferBound (hNode eB3) rfl (.vNeutral .headRigid .spineNil))
       (fun _ => .convRefl) (fun h => by cases h) (.bound (hNode eB3) rfl)
-      (.instPi (.sort (hNode eSortU) (hLvl lParamU) rfl))
+      (.instPi (.sort (hNode eSortMaxOneU) (hLvl lMaxOneU) rfl))
   have hEvQAR5 : Derives S3.W Δ (.eval σ₅ eLiftQuotAR vQ) :=
     .app (hNode eLiftQuotAR)
       (.app (hNode eLiftQuotA)
@@ -3380,15 +3403,15 @@ private theorem infer_quotLiftTy :
     rcases ha with rfl | rfl
     · exact .neutral (.rigid (by omega) .sort) fun _ h => nomatch h
     · exact .neutral (.rigid (by omega) (.pi (cenv_push_below (cenv_empty_below 5) (.neutral (.rigid (by omega) .sort) fun _ h => nomatch h)))) fun _ h => nomatch h)
-  have hPi5 : Derives S3.W Δ (.infer .full σ₅ eLiftPi5 (.sort ((Lvl.param pU).imax (Lvl.param pV)))) :=
+  have hPi5 : Derives S3.W Δ (.infer .full σ₅ eLiftPi5 (.sort ((Lvl.zero.succ.max (Lvl.param pU)).imax (Lvl.param pV)))) :=
     .inferPi (hNode eLiftPi5) hInfQAR5 .whnfRefl hEvQAR5 hB5 hVQ5
       (.inferBound (hNode eB3) rfl (.vNeutral .headRigid .spineNil)) .whnfRefl
   have hPi4 : Derives S3.W Δ (.infer .full σ₄ eLiftPi4
-      (.sort (((Lvl.param pU).imax ((Lvl.param pU).imax (Lvl.zero.imax Lvl.zero))).imax ((Lvl.param pU).imax (Lvl.param pV))))) :=
+      (.sort (((Lvl.param pU).imax ((Lvl.param pU).imax (Lvl.zero.imax Lvl.zero))).imax ((Lvl.zero.succ.max (Lvl.param pU)).imax (Lvl.param pV))))) :=
     .inferPi (hNode eLiftPi4) hInfCompat1 .whnfRefl
       (.pi (hNode eCompatPi1) ⟨rfl, fun _ _ => rfl⟩ ⟨rfl, fun _ _ h => h⟩) hB4 (.pi hB4) hPi5 .whnfRefl
   have hPi3 : Derives S3.W Δ (.infer .full σ₃ eLiftPi3
-      (.sort (((Lvl.param pU).imax (Lvl.param pV)).imax (((Lvl.param pU).imax ((Lvl.param pU).imax (Lvl.zero.imax Lvl.zero))).imax ((Lvl.param pU).imax (Lvl.param pV)))))) :=
+      (.sort (((Lvl.param pU).imax (Lvl.param pV)).imax (((Lvl.param pU).imax ((Lvl.param pU).imax (Lvl.zero.imax Lvl.zero))).imax ((Lvl.zero.succ.max (Lvl.param pU)).imax (Lvl.param pV)))))) :=
     .inferPi (hNode eLiftPi3) hInfLiftF .whnfRefl
       (.pi (hNode eLiftF) ⟨rfl, fun _ _ => rfl⟩ ⟨rfl, fun _ _ h => h⟩) hB3 (.pi hB3) hPi4 .whnfRefl
   have hPi2 : Derives S3.W Δ (.infer .full σ₂ eLiftPi2 _) :=
@@ -3406,8 +3429,8 @@ private theorem infer_quotIndTy :
     Derives S4.W (emptyCtx [pU])
       (.infer .full CEnv.empty eQuotIndTy
         (.sort ((Lvl.param pU).succ.imax (((Lvl.param pU).imax ((Lvl.param pU).imax Lvl.zero.succ)).imax
-          (((Lvl.param pU).imax Lvl.zero.succ).imax
-            (((Lvl.param pU).imax Lvl.zero).imax ((Lvl.param pU).imax Lvl.zero))))))) := by
+          (((Lvl.zero.succ.max (Lvl.param pU)).imax Lvl.zero.succ).imax
+            (((Lvl.param pU).imax Lvl.zero).imax ((Lvl.zero.succ.max (Lvl.param pU)).imax Lvl.zero))))))) := by
   let Δ := emptyCtx [pU]
   have hNode : ∀ e, S4.W.node e = wNodes e.val := fun _ => rfl
   have hSrcLvl : ∀ l, S4.W.srcLevel l = wSrcLevels l.val := fun _ => rfl
@@ -3461,7 +3484,7 @@ private theorem infer_quotIndTy :
         (fun u hu => by simp [hSub] at hu; subst hu; exact allows_param pU),
         (fun _ j hj => by simp [UniverseArgs.toList, vec1] at hj; subst hj; exact .param rfl (by simp [Δ, emptyCtx]))⟩)
       (.constType hDeclQ rfl (by simpa [dQuot, hSub, List.singleton] using empty_isRoot_pU) (.pi (hNode eQuotTy) ⟨rfl, fun _ _ => rfl⟩ ⟨rfl, fun _ _ h => h⟩))
-  have hInfQAR2 : Derives S4.W Δ (.infer .full σ₂ eIndQuotAR2 (.sort (Lvl.param pU))) :=
+  have hInfQAR2 : Derives S4.W Δ (.infer .full σ₂ eIndQuotAR2 (.sort (Lvl.zero.succ.max (Lvl.param pU)))) :=
     .appFullUses (dir := true) (hNode eIndQuotAR2)
       (.appFullUses (dir := true) (hNode eIndQuotA2) (hQConstOf σ₂ rfl) .whnfRefl trivial
         (.domPi (.sort (hNode eSortU) (hLvl lParamU) rfl))
@@ -3472,7 +3495,7 @@ private theorem infer_quotIndTy :
       (.domPi (.pi (hNode eRelPi) ⟨rfl, fun _ _ => rfl⟩ ⟨rfl, fun _ _ h => h⟩))
       (.inferBound (hNode eB0) rfl (.vNeutral .headRigid .spineNil))
       (fun _ => .convRefl) (fun h => by cases h) (.bound (hNode eB0) rfl)
-      (.instPi (.sort (hNode eSortU) (hLvl lParamU) rfl))
+      (.instPi (.sort (hNode eSortMaxOneU) (hLvl lMaxOneU) rfl))
   have hEvQAR2 : Derives S4.W Δ (.eval σ₂ eIndQuotAR2 vQ) :=
     .app (hNode eIndQuotAR2)
       (.app (hNode eIndQuotA2)
@@ -3488,7 +3511,7 @@ private theorem infer_quotIndTy :
     rcases ha with rfl | rfl
     · exact .neutral (.rigid (by omega) .sort) fun _ h => nomatch h
     · exact .neutral (.rigid (by omega) (.pi (cenv_push_below (cenv_empty_below 2) (.neutral (.rigid (by omega) .sort) fun _ h => nomatch h)))) fun _ h => nomatch h)
-  have hInfMotive : Derives S4.W Δ (.infer .full σ₂ eIndMotive (.sort ((Lvl.param pU).imax Lvl.zero.succ))) :=
+  have hInfMotive : Derives S4.W Δ (.infer .full σ₂ eIndMotive (.sort ((Lvl.zero.succ.max (Lvl.param pU)).imax Lvl.zero.succ))) :=
     .inferPi (hNode eIndMotive) hInfQAR2 .whnfRefl hEvQAR2 hB2 hVQ2
       (.inferSort (hNode eProp) (hLvl lZero) (fun _ => ⟨allows_zero (List.cons pU List.nil), fun _ => .zero (hSrcLvl lZero)⟩))
       .whnfRefl
@@ -3553,7 +3576,7 @@ private theorem infer_quotIndTy :
     .inferPi (hNode eIndMinor)
       (.inferBound (hNode eB2) rfl (.vNeutral .headRigid .spineNil)) .whnfRefl (.bound (hNode eB2) rfl)
       hB3 (.neutral (.rigid (by omega) .sort) fun _ h => nomatch h) hInfBetaMk .whnfRefl
-  have hInfQAR4 : Derives S4.W Δ (.infer .full σ₄ eIndQuotAR4 (.sort (Lvl.param pU))) :=
+  have hInfQAR4 : Derives S4.W Δ (.infer .full σ₄ eIndQuotAR4 (.sort (Lvl.zero.succ.max (Lvl.param pU)))) :=
     .appFullUses (dir := true) (hNode eIndQuotAR4)
       (.appFullUses (dir := true) (hNode eIndQuotA4) (hQConstOf σ₄ rfl) .whnfRefl trivial
         (.domPi (.sort (hNode eSortU) (hLvl lParamU) rfl))
@@ -3564,7 +3587,7 @@ private theorem infer_quotIndTy :
       (.domPi (.pi (hNode eRelPi) ⟨rfl, fun _ _ => rfl⟩ ⟨rfl, fun _ _ h => h⟩))
       (.inferBound (hNode eB2) rfl (.vNeutral .headRigid .spineNil))
       (fun _ => .convRefl) (fun h => by cases h) (.bound (hNode eB2) rfl)
-      (.instPi (.sort (hNode eSortU) (hLvl lParamU) rfl))
+      (.instPi (.sort (hNode eSortMaxOneU) (hLvl lMaxOneU) rfl))
   have hEvQAR4 : Derives S4.W Δ (.eval σ₄ eIndQuotAR4 vQ) :=
     .app (hNode eIndQuotAR4)
       (.app (hNode eIndQuotA4)
@@ -3587,10 +3610,10 @@ private theorem infer_quotIndTy :
       (.inferBound (hNode eB0) rfl (.vNeutral .headRigid .spineNil))
       (fun _ => .convRefl) (fun h => by cases h) (.bound (hNode eB0) rfl)
       (.instPi (.sort (hNode eProp) (hLvl lZero) rfl))
-  have hPi4 : Derives S4.W Δ (.infer .full σ₄ eIndPi4 (.sort ((Lvl.param pU).imax Lvl.zero))) :=
+  have hPi4 : Derives S4.W Δ (.infer .full σ₄ eIndPi4 (.sort ((Lvl.zero.succ.max (Lvl.param pU)).imax Lvl.zero))) :=
     .inferPi (hNode eIndPi4) hInfQAR4 .whnfRefl hEvQAR4 hB4 hVQ4 hInfBetaQ .whnfRefl
   have hPi3 : Derives S4.W Δ (.infer .full σ₃ eIndPi3
-      (.sort (((Lvl.param pU).imax Lvl.zero).imax ((Lvl.param pU).imax Lvl.zero)))) :=
+      (.sort (((Lvl.param pU).imax Lvl.zero).imax ((Lvl.zero.succ.max (Lvl.param pU)).imax Lvl.zero)))) :=
     .inferPi (hNode eIndPi3) hInfMinor .whnfRefl
       (.pi (hNode eIndMinor) ⟨rfl, fun _ _ => rfl⟩ ⟨rfl, fun _ _ h => h⟩) hB3 (.pi hB3) hPi4 .whnfRefl
   have hPi2 : Derives S4.W Δ (.infer .full σ₂ eIndPi2 _) :=
@@ -3700,6 +3723,42 @@ private theorem inv_denotes_sortU {L : LogicalWorld} {hps : (List.cons pU List.n
   inv_denotes_sortParam (j₀ := ⟨0, by decide⟩) hnd hsl
     (fun j _ => Fin.ext (by have := j.isLt; simp at this; dsimp; omega)) h
 
+private theorem inv_denotes_sortMaxOneU {L : LogicalWorld} {hps : (List.cons pU List.nil).Nodup}
+    {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ (List.cons pU List.nil).length n m} {φ : U32 → Option (Var n)}
+    {t : Expr L.ζ (List.cons pU List.nil).length n}
+    (hnd : L.nodes eSortMaxOneU.val = some (.«Sort» lMaxOneU))
+    (hslM : L.srcLevels lMaxOneU.val = some (.Max lOne lParamU))
+    (hsl1 : L.srcLevels lOne.val = some (.Succ lZero))
+    (hsl0 : L.srcLevels lZero.val = some .Zero)
+    (hslU : L.srcLevels lParamU.val = some (.Param pU))
+    (h : ExprDenotes L.E .all L.B L.nodes L.srcLevels (List.cons pU List.nil) hps Ξ φ eSortMaxOneU t) :
+    t = .sort (.max .one (.param 0)) := by
+  cases h with
+  | sort h1 hu =>
+    rw [hnd] at h1; cases h1
+    obtain ⟨lv, hlv, rfl⟩ := hu
+    cases hlv with
+    | max hm ha hb =>
+      rw [hslM] at hm; cases hm
+      cases ha with
+      | succ h1s hz =>
+        rw [hsl1] at h1s; cases h1s
+        cases hz with
+        | zero h0 =>
+          cases hb with
+          | param hp hj =>
+            rename_i j
+            rw [hslU] at hp; cases hp
+            have hjeq : j = (⟨0, by decide⟩ : Fin (List.cons pU List.nil).length) :=
+              Fin.ext (by have := j.isLt; simp at this; dsimp; omega)
+            subst hjeq; rfl
+          | zero hs | succ hs _ | max hs _ _ | imax hs _ _ => rw [hslU] at hs; cases hs
+        | param hs _ | succ hs _ | max hs _ _ | imax hs _ _ => rw [hsl0] at hs; cases hs
+      | zero hs | param hs _ | max hs _ _ | imax hs _ _ => rw [hsl1] at hs; cases hs
+    | zero hs | param hs _ | succ hs _ | imax hs _ _ => rw [hslM] at hs; cases hs
+  | bound _ h1 | free h1 _ | const h1 _ _ _ _ | app h1 _ _ | pi h1 _ _ | lam h1 _ _
+  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
+
 private theorem inv_denotes_prop {L : LogicalWorld} {ps : List U32} {hps : ps.Nodup}
     {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ ps.length n m} {φ : U32 → Option (Var n)}
     {t : Expr L.ζ ps.length n}
@@ -3719,7 +3778,7 @@ private theorem inv_denotes_prop {L : LogicalWorld} {ps : List U32} {hps : ps.No
 
 private theorem inv_denotes_quotConst {L : LogicalWorld} {ps : List U32} {hps : ps.Nodup}
     {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ ps.length n m} {φ : U32 → Option (Var n)}
-    {ηq : Head L.ζ (.quot .legacy)} {j₀ : Fin ps.length} {t : Expr L.ζ ps.length n}
+    {ηq : Head L.ζ (.quot .raised)} {j₀ : Fin ps.length} {t : Expr L.ζ ps.length n}
     (hnd : L.nodes eQuotConst.val = some (.Const nQuot (some (vec1 lParamU))))
     (hsl : L.srcLevels lParamU.val = some (.Param pU))
     (huniq : ∀ j : Fin ps.length, ps[j.val] = pU → j = j₀)
@@ -3788,7 +3847,7 @@ private theorem inv_denotes_eqConstV {L : LogicalWorld} {hps : (List.cons pU (Li
 
 private theorem inv_denotes_quotMkConst {L : LogicalWorld} {hps : (List.cons pU List.nil).Nodup}
     {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ (List.cons pU List.nil).length n m} {φ : U32 → Option (Var n)}
-    {ηq : Head L.ζ (.quot .legacy)} {t : Expr L.ζ (List.cons pU List.nil).length n}
+    {ηq : Head L.ζ (.quot .raised)} {t : Expr L.ζ (List.cons pU List.nil).length n}
     (hnd : L.nodes eQuotMkConst.val = some (.Const nQuotMk (some (vec1 lParamU))))
     (hsl : L.srcLevels lParamU.val = some (.Param pU))
     (hMkRes : L.B.resolve nQuotMk = some occQuotMk)
@@ -4229,14 +4288,14 @@ private theorem quot_inst {ζ : Sigs} {ℓ n : Nat} (l : Level ℓ) (α : Expr �
       .forallE (Quot.relType α) (.sort l) := by
   simp only [Expr.inst, Expr.subst_forallE, Expr.subst_var, Expr.subst_sort, Expr.wk_subst_lift, Subst.extend_last, Quot.relType, Expr.prop]
 
-private theorem mk_inst {ζ : Sigs} {ℓ n : Nat} (ηq : Head ζ (.quot .legacy)) (l : Level ℓ) (α : Expr ζ ℓ n) :
+private theorem mk_inst {ζ : Sigs} {ℓ n : Nat} (ηq : Head ζ (.quot .raised)) (l : Level ℓ) (α : Expr ζ ℓ n) :
     (Expr.forallE (Quot.relType (.var (Fin.last n)))
       (.forallE (.var (Fin.last n).castSucc) (.quot ηq l (.var (Fin.last n).castSucc.castSucc) (.var (Fin.last (n + 1)).castSucc)))).inst α =
     .forallE (Quot.relType α) (.forallE α.wk (.quot ηq l α.wk.wk (.var (Fin.last n).castSucc))) := by
   simp only [Expr.inst, Expr.subst_forallE, Expr.subst_var, Expr.subst_sort, Expr.subst_quot, Expr.wk_subst_lift, Quot.relType, Expr.prop, Subst.lift_castSucc, Subst.lift_last, Subst.extend_last]
   rw [Expr.var_wk]
 
-private theorem mk_inst_rel {ζ : Sigs} {ℓ n : Nat} (ηq : Head ζ (.quot .legacy)) (l : Level ℓ) (α r : Expr ζ ℓ n) :
+private theorem mk_inst_rel {ζ : Sigs} {ℓ n : Nat} (ηq : Head ζ (.quot .raised)) (l : Level ℓ) (α r : Expr ζ ℓ n) :
     (Expr.forallE α.wk (.quot ηq l α.wk.wk (.var (Fin.last n).castSucc))).inst r =
     .forallE α (.quot ηq l α.wk r.wk) := by
   simp only [Expr.inst, Expr.subst_forallE, Expr.subst_var, Expr.subst_quot, Expr.wk_subst_lift, Expr.wk_subst_extend,
@@ -4258,28 +4317,28 @@ private theorem wkClosed_eq_rename {ζ : Sigs} {ℓ : Nat} (e : Expr ζ ℓ 0) :
     simp only [Expr.wkClosed, wkClosed_eq_rename e (n := n), Expr.wk, Expr.wkFrom, Expr.rename_rename]
     congr 1; funext x; exact Fin.elim0 x
 
-private theorem sat_quot {L₀ : LogicalWorld} {ηq : Head L₀.ζ (.quot .legacy)} {ℓ n : Nat}
+private theorem sat_quot {L₀ : LogicalWorld} {ηq : Head L₀.ζ (.quot .raised)} {ℓ n : Nat}
     {Γ : Metalean.Ctx L₀.ζ ℓ 0 n} (hΓ : L₀.E[Γ] ⊢ ok) {l : Level ℓ}
     {α r : Expr L₀.ζ ℓ n}
     (hα : L₀.E[Γ] ⊢ α : .sort l) (hr : L₀.E[Γ] ⊢ r : Quot.relType α) :
     let Hq : HeadSpec L₀.ζ ℓ := {
       arity := 2, tele := #t[.sort l, Quot.relType (.var ⟨0, by decide⟩)],
-      body := .quot ηq l (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩), ret := .sort l }
-    L₀.E[Γ] ⊢ .quot ηq l α r ≡ .app (.app Hq.term.wkClosed α) r : .sort l := by
+      body := .quot ηq l (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩), ret := .sort (.max .one l) }
+    L₀.E[Γ] ⊢ .quot ηq l α r ≡ .app (.app Hq.term.wkClosed α) r : .sort (.max .one l) := by
   intro Hq
   have ⟨hQTele, hQBody⟩ := quotHeadSpec_wf (E := L₀.E) (η := ηq) (kind := .type) (ls := [l]) L₀.hE rfl
   have hHT0 := HeadSpec.term_hasType (Γ := Γ) Hq hQTele hQBody
   have hHT : L₀.E[Γ] ⊢ Hq.term.wkClosed :
-      .forallE (.sort l) (.forallE (Quot.relType (.var (Fin.last n))) (.sort l)) := by
+      .forallE (.sort l) (.forallE (Quot.relType (.var (Fin.last n))) (.sort (.max .one l))) := by
     have hT : Hq.type.wkClosed (n := n) =
-        .forallE (.sort l) (.forallE (Quot.relType (.var (Fin.last n))) (.sort l)) := by
+        .forallE (.sort l) (.forallE (Quot.relType (.var (Fin.last n))) (.sort (.max .one l))) := by
       rw [wkClosed_eq_rename, ← Expr.subst_vars]
       rfl
     rwa [hT] at hHT0
-  have hApp1 : L₀.E[Γ] ⊢ .app Hq.term.wkClosed α : .forallE (Quot.relType α) (.sort l) := by
+  have hApp1 : L₀.E[Γ] ⊢ .app Hq.term.wkClosed α : .forallE (Quot.relType α) (.sort (.max .one l)) := by
     have h := applied hHT hα
     rwa [quot_inst] at h
-  have hApp2 : L₀.E[Γ] ⊢ .app (.app Hq.term.wkClosed α) r : .sort l := by
+  have hApp2 : L₀.E[Γ] ⊢ .app (.app Hq.term.wkClosed α) r : .sort (.max .one l) := by
     exact applied hApp1 hr
   have hApps : Hq.term.wkClosed.apps ![α, r] = .app (.app Hq.term.wkClosed α) r := by
     rw [Expr.apps_last, Expr.apps_last, Expr.apps_zero]; rfl
@@ -4287,7 +4346,7 @@ private theorem sat_quot {L₀ : LogicalWorld} {ηq : Head L₀.ζ (.quot .legac
   rw [hApps] at hSat
   exact hSat
 
-private theorem sat_eq {L₀ : LogicalWorld} {ηq : Head L₀.ζ (.quot .legacy)} {ℓ n : Nat}
+private theorem sat_eq {L₀ : LogicalWorld} {ηq : Head L₀.ζ (.quot .raised)} {ℓ n : Nat}
     {Γ : Metalean.Ctx L₀.ζ ℓ 0 n} (hΓ : L₀.E[Γ] ⊢ ok) {l : Level ℓ}
     {β a b : Expr L₀.ζ ℓ n}
     (hβ : L₀.E[Γ] ⊢ β : .sort l) (ha : L₀.E[Γ] ⊢ a : β) (hb : L₀.E[Γ] ⊢ b : β) :
@@ -4332,7 +4391,7 @@ private theorem sat_eq {L₀ : LogicalWorld} {ηq : Head L₀.ζ (.quot .legacy)
   rw [hBod] at hSat
   exact hSat
 
-private theorem sat_quotMk {L₀ : LogicalWorld} {ηq : Head L₀.ζ (.quot .legacy)} {ℓ n : Nat}
+private theorem sat_quotMk {L₀ : LogicalWorld} {ηq : Head L₀.ζ (.quot .raised)} {ℓ n : Nat}
     {Γ : Metalean.Ctx L₀.ζ ℓ 0 n} (hΓ : L₀.E[Γ] ⊢ ok) {l : Level ℓ}
     {α r a : Expr L₀.ζ ℓ n}
     (hα : L₀.E[Γ] ⊢ α : .sort l) (hr : L₀.E[Γ] ⊢ r : Quot.relType α) (ha : L₀.E[Γ] ⊢ a : α) :
@@ -4381,15 +4440,15 @@ private theorem sat_quotMk {L₀ : LogicalWorld} {ηq : Head L₀.ζ (.quot .leg
   rw [hBod] at hSat
   exact hSat
 
-private def tr4_qTerm (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy)) (ℓ' : Nat) (l' : Level ℓ') :
+private def tr4_qTerm (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .raised)) (ℓ' : Nat) (l' : Level ℓ') :
     Expr L₀.ζ ℓ' 0 :=
   HeadSpec.term {
     arity := 2,
     tele := #t[.sort l', Quot.relType (.var ⟨0, by decide⟩)],
     body := .quot ηq l' (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩),
-    ret := .sort l' }
+    ret := .sort (.max .one l') }
 
-private theorem quotTerm_instL_one (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy))
+private theorem quotTerm_instL_one (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .raised))
     {ℓ : Nat} (l : Level ℓ) (n : Nat) :
     ((tr4_qTerm L₀ ηq 1 (.param ⟨0, by decide⟩)).wkClosed (n := n)){fun i : Fin 1 => (List.cons l List.nil : List (Level ℓ))[i.val]} = (tr4_qTerm L₀ ηq ℓ l).wkClosed (n := n) := by
   rw [wkClosed_eq_rename, wkClosed_eq_rename, Expr.instL_rename]
@@ -4412,27 +4471,27 @@ private def tr2 : RawOpTrace S0 S2 :=
         | nil =>
           refine ⟨_, rfl, ?_⟩
           let uP : Level dQuot.params.length := .param ⟨0, by decide⟩
-          let tyQ : Expr L₀.ζ dQuot.params.length 0 := .forallE (.sort uP) (.forallE (Quot.relType (.var ⟨0, by decide⟩)) (.sort uP))
+          let tyQ : Expr L₀.ζ dQuot.params.length 0 := .forallE (.sort uP) (.forallE (Quot.relType (.var ⟨0, by decide⟩)) (.sort (.max .one uP)))
           have hTyQEq : ty₀ = tyQ := by
             obtain ⟨d1, b1, rfl, hd1, hb1⟩ := inv_denotes_pi (d := eSortU) (b := eQuotPi1) (by rw [hnd]; rfl) htyD
-            obtain ⟨d2, b2, rfl, hd2, hb2⟩ := inv_denotes_pi (d := eRelPi) (b := eSortU) (by rw [hnd]; rfl) hb1
+            obtain ⟨d2, b2, rfl, hd2, hb2⟩ := inv_denotes_pi (d := eRelPi) (b := eSortMaxOneU) (by rw [hnd]; rfl) hb1
             obtain ⟨d3, b3, rfl, hd3, hb3⟩ := inv_denotes_pi (d := eB0) (b := eEqPi2) (by rw [hnd]; rfl) hd2
             obtain ⟨d4, b4, rfl, hd4, hb4⟩ := inv_denotes_pi (d := eB1) (b := eProp) (by rw [hnd]; rfl) hb3
             have hS1 := inv_denotes_sortU (by rw [hnd]; rfl) (by rw [hsl]; rfl) hd1
-            have hS2 := inv_denotes_sortU (by rw [hnd]; rfl) (by rw [hsl]; rfl) hb2
+            have hS2 := inv_denotes_sortMaxOneU (by rw [hnd]; rfl) (by rw [hsl]; rfl) (by rw [hsl]; rfl) (by rw [hsl]; rfl) (by rw [hsl]; rfl) hb2
             obtain ⟨_, hB3⟩ := inv_denotes_bound (idx := 0#u32) (by rw [hnd]; rfl) hd3
             obtain ⟨_, hB4⟩ := inv_denotes_bound (idx := 1#u32) (by rw [hnd]; rfl) hd4
             have hP := inv_denotes_prop (by rw [hnd]; rfl) (by rw [hsl]; rfl) hb4
             rw [hS1, hS2, hB3, hB4, hP]
             rfl
           subst hTyQEq
-          let E₁ := L₀.E.snoc (.quot (qr := .legacy) ηeq)
+          let E₁ := L₀.E.snoc (.quot (qr := .raised) ηeq)
           have h0 : E₁[(#t[.sort l] : Metalean.Ctx _ ℓ 0 1)] ⊢ ok := Tele.Forall.snoc .nil ⟨_, .sortDF⟩
           have hv0 : E₁[(#t[.sort l] : Metalean.Ctx _ ℓ 0 1)] ⊢ .var ⟨0, by decide⟩ : .sort l := by
             exact h0.var ⟨0, by decide⟩
           have hrel := Quot.relType_congr hv0
-          have hT : E₁[.nil] ⊢ .forallE (.sort l) (.forallE (Quot.relType (.var ⟨0, by decide⟩)) (.sort l)) :
-              .sort (.imax (.succ l) (.imax (.imax l (.imax l .one)) (.succ l))) :=
+          have hT : E₁[.nil] ⊢ .forallE (.sort l) (.forallE (Quot.relType (.var ⟨0, by decide⟩)) (.sort (.max .one l))) :
+              .sort (.imax (.succ l) (.imax (.imax l (.imax l .one)) (.succ (.max .one l)))) :=
             .forallEDF .sortDF (.forallEDF hrel .sortDF .sortDF) (.forallEDF hrel .sortDF .sortDF)
           exact Relation.TransGen.single ⟨_, hT⟩)
 
@@ -4505,7 +4564,7 @@ private def tr3 : RawOpTrace S0 S3 :=
           have hForall := DefeqR.forallEDF .sortDF
             (.forallEDF hrel (.forallEDF hvα2 hBodyEq hBodyEq) (.forallEDF hvα2 hBodyEq hBodyEq))
             (.forallEDF hrel (.forallEDF hvα2 hBodyEq hBodyEq) (.forallEDF hvα2 hBodyEq hBodyEq))
-          refine Relation.TransGen.single ⟨l.succ.imax ((l.imax (l.imax Level.one)).imax (l.imax l)), ?_⟩
+          refine Relation.TransGen.single ⟨l.succ.imax ((l.imax (l.imax Level.one)).imax (l.imax (.max .one l))), ?_⟩
           convert hForall using 1
           · rfl
           · refine congrArg₂ Expr.forallE rfl ?_
@@ -4514,7 +4573,7 @@ private def tr3 : RawOpTrace S0 S3 :=
             refine congrArg₂ Expr.app ?_ rfl
             exact congrArg₂ Expr.app (quotTerm_instL_one L₀ ηq l 3) rfl)
 
-private theorem tr4_eqTerm_instL (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy))
+private theorem tr4_eqTerm_instL (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .raised))
     {ℓ : Nat} (lu lv : Level ℓ) (n : Nat) :
     let lsF : Param 2 → Level ℓ := fun i => (List.cons lu (List.cons lv List.nil) : List (Level ℓ))[i.val]
     ((indHeadSpec L₀.E (L₀.E.get ηq).eqHead ⟨0, by decide⟩ (fun _ => (Level.param ⟨1, by decide⟩ : Level 2))).term.wkClosed (n := n)){lsF} =
@@ -4527,24 +4586,24 @@ private theorem tr4_eqTerm_instL (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quo
     InstLevel.inst, lsF, Level.inst]
   rfl
 
-private theorem tr4_qTerm_instL (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy))
+private theorem tr4_qTerm_instL (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .raised))
     {ℓ : Nat} (lu lv : Level ℓ) (n : Nat) :
     let lsF : Param 2 → Level ℓ := fun i => (List.cons lu (List.cons lv List.nil) : List (Level ℓ))[i.val]
     let qTerm (ℓ' : Nat) (l' : Level ℓ') := (HeadSpec.term {
       arity := 2,
       tele := #t[.sort l', Quot.relType (.var ⟨0, by decide⟩)],
       body := .quot ηq l' (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩),
-      ret := .sort l' })
+      ret := .sort (.max .one l') })
     ((qTerm 2 (.param ⟨0, by decide⟩)).wkClosed (n := n)){lsF} = (qTerm ℓ lu).wkClosed (n := n) := by
   intro lsF qTerm
   rw [wkClosed_eq_rename, wkClosed_eq_rename, Expr.instL_rename]
   congr 1
 
-private def tr4_eqTerm (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy)) (ℓ' : Nat) (l' : Level ℓ') :
+private def tr4_eqTerm (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .raised)) (ℓ' : Nat) (l' : Level ℓ') :
     Expr L₀.ζ ℓ' 0 :=
   (indHeadSpec L₀.E (L₀.E.get ηq).eqHead ⟨0, by decide⟩ (fun _ => l')).term
 
-private def tr4_tyCompat (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy)) (ℓ' : Nat) (l' : Level ℓ') :
+private def tr4_tyCompat (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .raised)) (ℓ' : Nat) (l' : Level ℓ') :
     Expr L₀.ζ ℓ' 4 :=
   .forallE (.var ⟨0, by decide⟩)
     (.forallE (.var ⟨0, by decide⟩)
@@ -4553,7 +4612,7 @@ private def tr4_tyCompat (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legac
           (.app (.var ⟨3, by decide⟩) (.var ⟨4, by decide⟩)))
           (.app (.var ⟨3, by decide⟩) (.var ⟨5, by decide⟩)))))
 
-private def tr4_tyLift (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy)) : Expr L₀.ζ 2 0 :=
+private def tr4_tyLift (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .raised)) : Expr L₀.ζ 2 0 :=
   .forallE (.sort (.param ⟨0, by decide⟩))
     (.forallE (Quot.relType (.var ⟨0, by decide⟩))
       (.forallE (.sort (.param ⟨1, by decide⟩))
@@ -4562,7 +4621,7 @@ private def tr4_tyLift (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy)
             (.forallE (.app (.app (tr4_qTerm L₀ ηq 2 (.param ⟨0, by decide⟩)).wkClosed (.var ⟨0, by decide⟩)) (.var ⟨1, by decide⟩))
               (.var ⟨2, by decide⟩))))))
 
-private theorem tr4_headTy_denote (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy))
+private theorem tr4_headTy_denote (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .raised))
     (hnd : L₀.nodes = S3.nodes) (hsl : L₀.srcLevels = S3.srcLevels)
     (hQRes : L₀.B.resolve nQuot = some occQuot)
     (hQCo : L₀.B.coord occQuot = some (.quotTy ηq))
@@ -4627,7 +4686,7 @@ private theorem tr4_headTy_denote (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.qu
     hFAf, hFAa, hFBf, hFBa, hQC, hQ2a, hQ1a, hRet]
   rfl
 
-private theorem tr4_headTy_rhs (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy))
+private theorem tr4_headTy_rhs (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .raised))
     {ℓ : Nat} (lu lv : Level ℓ) :
     (tr4_tyLift L₀ ηq){fun i : Fin 2 => (List.cons lu (List.cons lv List.nil) : List (Level ℓ))[i.val]} =
     Expr.forallE (.sort lu)
@@ -4652,7 +4711,7 @@ private theorem tr4_headTy_rhs (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot 
   refine congrArg₂ Expr.app ?_ rfl
   exact congrArg₂ Expr.app (tr4_qTerm_instL L₀ ηq lu lv 5) rfl
 
-private theorem tr4_headTy (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy))
+private theorem tr4_headTy (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .raised))
     (hnd : L₀.nodes = S3.nodes) (hsl : L₀.srcLevels = S3.srcLevels)
     (hQRes : L₀.B.resolve nQuot = some occQuot)
     (hQCo : L₀.B.coord occQuot = some (.quotTy ηq))
@@ -4744,7 +4803,7 @@ private theorem tr4_headTy (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .leg
   have hPi1 := DefeqR.forallEDF hrel1 hPi2 hPi2
   have hPi0 := DefeqR.forallEDF .sortDF hPi1 hPi1
   refine Relation.TransGen.single
-    ⟨lu.succ.imax ((lu.imax (lu.imax Level.one)).imax (lv.succ.imax ((lu.imax lv).imax ((lu.imax (lu.imax (Level.zero.imax Level.zero))).imax (lu.imax lv))))), ?_⟩
+    ⟨lu.succ.imax ((lu.imax (lu.imax Level.one)).imax (lv.succ.imax ((lu.imax lv).imax ((lu.imax (lu.imax (Level.zero.imax Level.zero))).imax ((Level.max Level.one lu).imax lv))))), ?_⟩
   convert hPi0 using 1
   · simp [HeadSpec.type, Ctx.pi, cL]
   · exact tr4_headTy_rhs L₀ ηq lu lv
@@ -4785,21 +4844,21 @@ private def tr4 : RawOpTrace S0 S4 :=
           | cons _ _ => cases hlen
           | nil => exact tr4_headTy L₀ ηq hnd hsl hQRes hQCo hERes hECo ty₀ htyD lu lv)
 
-private def tr5_qMkTerm (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy)) (ℓ' : Nat) (l' : Level ℓ') := (HeadSpec.term {
+private def tr5_qMkTerm (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .raised)) (ℓ' : Nat) (l' : Level ℓ') := (HeadSpec.term {
   arity := 3,
   tele := #t[.sort l', Quot.relType (.var ⟨0, by decide⟩), .var ⟨0, by decide⟩],
   body := .quotMk ηq l' (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩) (.var ⟨2, by decide⟩),
   ret := .quot ηq l' (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩) })
 
-private def tr5_tyMotR (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy)) (ℓ' : Nat) (l' : Level ℓ') : Expr L₀.ζ ℓ' 2 :=
+private def tr5_tyMotR (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .raised)) (ℓ' : Nat) (l' : Level ℓ') : Expr L₀.ζ ℓ' 2 :=
   .forallE (.app (.app (tr4_qTerm L₀ ηq ℓ' l').wkClosed (.var ⟨0, by decide⟩)) (.var ⟨1, by decide⟩)) (.sort .zero)
 
-private def tr5_tyMinR (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy)) (ℓ' : Nat) (l' : Level ℓ') : Expr L₀.ζ ℓ' 3 :=
+private def tr5_tyMinR (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .raised)) (ℓ' : Nat) (l' : Level ℓ') : Expr L₀.ζ ℓ' 3 :=
   .forallE (.var ⟨0, by decide⟩)
     (.app (.var ⟨2, by decide⟩)
       (.app (.app (.app (tr5_qMkTerm L₀ ηq ℓ' l').wkClosed (.var ⟨0, by decide⟩)) (.var ⟨1, by decide⟩)) (.var ⟨3, by decide⟩)))
 
-private def tr5_tyInd (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy)) {ℓ : Nat} (l : Level ℓ) : Expr L₀.ζ ℓ 0 :=
+private def tr5_tyInd (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .raised)) {ℓ : Nat} (l : Level ℓ) : Expr L₀.ζ ℓ 0 :=
   .forallE (.sort l)
     (.forallE (Quot.relType (.var ⟨0, by decide⟩))
       (.forallE (tr5_tyMotR L₀ ηq ℓ l)
@@ -4807,7 +4866,7 @@ private def tr5_tyInd (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy))
           (.forallE (.app (.app (tr4_qTerm L₀ ηq ℓ l).wkClosed (.var ⟨0, by decide⟩)) (.var ⟨1, by decide⟩))
             (.app (.var ⟨2, by decide⟩) (.var ⟨4, by decide⟩))))))
 
-private theorem tr5_headTy_denote (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy))
+private theorem tr5_headTy_denote (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .raised))
     (hnd : L₀.nodes = S4.nodes) (hsl : L₀.srcLevels = S4.srcLevels)
     (hQRes : L₀.B.resolve nQuot = some occQuot)
     (hQCo : L₀.B.coord occQuot = some (.quotTy ηq))
@@ -4860,7 +4919,7 @@ private theorem tr5_headTy_denote (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.qu
     hQC4, hQ42a, hQ41a, hBQf, hBQa]
   rfl
 
-private theorem tr5_minor (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy)) {ℓ : Nat} (l : Level ℓ) :
+private theorem tr5_minor (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .raised)) {ℓ : Nat} (l : Level ℓ) :
   let Γ₁ : Metalean.Ctx L₀.ζ ℓ 0 1 := #t[.sort l]
   let Γ₂ : Metalean.Ctx L₀.ζ ℓ 0 2 := Γ₁.snoc (Quot.relType (.var ⟨0, by decide⟩))
   let mL : Expr L₀.ζ ℓ 2 := Quot.motiveType ηq l (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩)
@@ -4887,7 +4946,7 @@ private theorem tr5_minor (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .lega
   have hBody := DefeqR.appDF hd hc hβ3a hMkSat (hc.inst_congr hMkSat)
   exact DefeqR.forallEDF hα3 hBody hBody
 
-private theorem tr5_result (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy)) {ℓ : Nat} (l : Level ℓ) :
+private theorem tr5_result (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .raised)) {ℓ : Nat} (l : Level ℓ) :
   let Γ₁ : Metalean.Ctx L₀.ζ ℓ 0 1 := #t[.sort l]
   let Γ₂ : Metalean.Ctx L₀.ζ ℓ 0 2 := Γ₁.snoc (Quot.relType (.var ⟨0, by decide⟩))
   let mL : Expr L₀.ζ ℓ 2 := Quot.motiveType ηq l (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩)
@@ -4899,7 +4958,7 @@ private theorem tr5_result (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .leg
     .forallE (.quot ηq l (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩))
       (.app (.var ⟨2, by decide⟩) (.var ⟨4, by decide⟩)) ≡
     .forallE (.app (.app (tr4_qTerm L₀ ηq ℓ l).wkClosed (.var ⟨0, by decide⟩)) (.var ⟨1, by decide⟩))
-      (.app (.var ⟨2, by decide⟩) (.var ⟨4, by decide⟩)) : .sort (l.imax .zero) := by
+      (.app (.var ⟨2, by decide⟩) (.var ⟨4, by decide⟩)) : .sort ((Level.max Level.one l).imax Level.zero) := by
   intro Γ₁ Γ₂ mL Γ₃ minL Γ₄ hΓ₄
   have hα4 : L₀.E[Γ₄] ⊢ .var ⟨0, by decide⟩ : .sort l := by
     exact hΓ₄.var ⟨0, by decide⟩
@@ -4916,13 +4975,13 @@ private theorem tr5_result (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .leg
     exact applied hβ5 hq5
   exact DefeqR.forallEDF hQSat4 hRet5 (hQSat4.snocConv hRet5)
 
-private theorem quotMkTerm_instL_one (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy))
+private theorem quotMkTerm_instL_one (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .raised))
     {ℓ : Nat} (l : Level ℓ) (n : Nat) :
     ((tr5_qMkTerm L₀ ηq 1 (.param ⟨0, by decide⟩)).wkClosed (n := n)){fun i : Fin 1 => (List.cons l List.nil : List (Level ℓ))[i.val]} = (tr5_qMkTerm L₀ ηq ℓ l).wkClosed (n := n) := by
   rw [wkClosed_eq_rename, wkClosed_eq_rename, Expr.instL_rename]
   congr 1
 
-private theorem tr5_instL (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy))
+private theorem tr5_instL (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .raised))
     {ℓ : Nat} (l : Level ℓ) :
     (tr5_tyInd (ℓ := 1) L₀ ηq (.param ⟨0, by decide⟩)){fun i : Fin 1 => (List.cons l List.nil : List (Level ℓ))[i.val]} =
       tr5_tyInd L₀ ηq l := by
@@ -4942,7 +5001,7 @@ private theorem tr5_instL (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .lega
   refine congrArg₂ Expr.app ?_ rfl
   exact congrArg₂ Expr.app (quotTerm_instL_one L₀ ηq l 4) rfl
 
-private theorem tr5_headTy_at (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy))
+private theorem tr5_headTy_at (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .raised))
     {ℓ : Nat} (l : Level ℓ) :
     ∃ H : HeadSpec L₀.ζ ℓ,
       quotHeadSpec L₀.E ηq .ind (List.cons l List.nil) = some H ∧
@@ -4966,7 +5025,7 @@ private theorem tr5_headTy_at (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .
   have hr2 : L₀.E[Γ₂] ⊢ .var ⟨1, by decide⟩ : Quot.relType (.var ⟨0, by decide⟩) := by
     exact hΓ₂.var ⟨1, by decide⟩
   have hQSat2 := sat_quot (L₀ := L₀) (ηq := ηq) hΓ₂ hα2 hr2
-  have hMotEq : L₀.E[Γ₂] ⊢ mL ≡ mR : .sort (l.imax .one) :=
+  have hMotEq : L₀.E[Γ₂] ⊢ mL ≡ mR : .sort ((Level.max Level.one l).imax Level.one) :=
     DefeqR.forallEDF hQSat2 .sortDF .sortDF
   have hΓ₃ : L₀.E[Γ₃] ⊢ ok := hΓ₂.snoc ⟨_, hMotEq.left⟩
   have hMinEq := tr5_minor L₀ ηq l hΓ₃
@@ -4976,7 +5035,7 @@ private theorem tr5_headTy_at (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .
   have hPi2 := DefeqR.forallEDF hMotEq hPi3 (hMotEq.snocConv hPi3)
   have hPi1 := DefeqR.forallEDF hrel1 hPi2 hPi2
   have hPi0 := DefeqR.forallEDF .sortDF hPi1 hPi1
-  refine Relation.TransGen.single ⟨l.succ.imax ((l.imax (l.imax Level.one)).imax ((l.imax Level.one).imax ((l.imax Level.zero).imax (l.imax Level.zero)))), ?_⟩
+  refine Relation.TransGen.single ⟨l.succ.imax ((l.imax (l.imax Level.one)).imax (((Level.max Level.one l).imax Level.one).imax ((l.imax Level.zero).imax ((Level.max Level.one l).imax Level.zero)))), ?_⟩
   exact hPi0
 
 private def tr5 : RawOpTrace S0 S5 :=
