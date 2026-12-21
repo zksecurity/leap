@@ -2006,14 +2006,16 @@ def nativeDoReader (m : Expr) (u v : Level) (muts : Array Do.MutVar) (blockType 
     continueCont := continueId.map fun id reader => runNativeDoAction id reader none
   }
   let controlInfoCache ← Do.ControlInfoCache.new
-  return { monadInfo := { m, u, v }
+  return {
+    monadInfo := { m, u, v }
     mutVars := muts
     mutVarDefs := muts.foldl (fun defs mutVar => defs.insert mutVar.getId mutVar) {}
     doBlockResultType := blockType
     contInfo := cont.toContInfoRef
     deadCode := liveness
     ops := ops.getD Do.DoOps.default.toDoOpsRef
-    controlInfoCache }
+    controlInfoCache
+  }
 
 def runDoAction (s : FrameSpec) (reader : Do.Context) (action : Do.DoElabM Expr) : IO (Out Expr) :=
   runFrame s do
