@@ -111,6 +111,12 @@ fn cheap(pid: u32, parent: Option<u32>) -> io::Result<Result<Cheap, Process>> {
     Ok(Ok(Cheap { row, anon, file_rss: file + shmem }))
 }
 
+/// Anonymous resident bytes without walking the process's page tables. An exiting lane
+/// can disappear or lose its memory fields while the parent is admitting new work.
+pub(super) fn resident_anon(pid: u32) -> Option<u64> {
+    kib(&fs::read_to_string(format!("/proc/{pid}/status")).ok()?, "RssAnon:")
+}
+
 fn kib(text: &str, key: &str) -> Option<u64> {
     text.lines().find_map(|l| l.strip_prefix(key)?.split_whitespace().next()?.parse::<u64>().ok()).map(|kib| kib * 1024)
 }
