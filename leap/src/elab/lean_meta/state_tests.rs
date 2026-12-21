@@ -75,7 +75,7 @@ fn context_maps_release_each_owned_reference_at_declaration_end() {
     sync.cache_context(nested.borrow(), Ctx(3));
     sync.locals.lctx_of.insert(3, nested.clone());
     assert_eq!(sync.converted_prefix(&[s]), Some((1, Ctx(3))));
-    sync.resume_command(caller);
+    sync.install_command(caller);
     assert!(inner_decl.is_exclusive());
     assert!(sync.locals.matched[&2].borrow().same(outer_decl.borrow()));
     assert!(nested.is_exclusive(), "the nested command releases both context maps");
@@ -429,7 +429,7 @@ fn declaration_indices_survive_partial_and_nested_projections() {
                 assert_eq!(small(c.mvar_counter()), 2);
                 assert_eq!(small(c.lmvar_counter()), 2);
                 drop(ctx);
-                rt.host.sync.resume(caller);
+                resume(rt, caller);
             }
             drop(outer);
             rt.elab().m.exit_depth(saved_level_depth);
@@ -454,7 +454,7 @@ fn read_only_writeback_follows_term_delayed_and_level_assignments_and_restores()
         let universe_id = match elab.m.st.lv.get(universe) { crate::level::LNode::MVar(i) => i, _ => unreachable!() };
         let sort = elab.m.st.sort(universe);
         layer.rt.with_test_elab(&mut elab, |rt| {
-            let universe_name = super::super::handles::lmvar_name(&mut rt.host, universe_id);
+            let universe_name = super::super::handles::level_name(&mut rt.host, universe_id);
             let mut all = roots.clone(); all.push(sort);
             let base = initial(rt, &all).unwrap();
             let version = rt.host.sync.versions.len() - 1;
@@ -506,7 +506,7 @@ fn lazy_native_terms_declare_reachable_universes_before_returning_to_lean() {
             let empty = initial(rt, &[]).unwrap();
             let u = rt.elab().m.new_lmvar();
             let sort = rt.elab().m.st.sort(u);
-            assert!(rt.host.hs.named_levels.log.is_empty());
+            assert!(rt.host.sync.inputs.ids.is_empty());
             let ctx = hand_over(rt, empty, &[sort]).unwrap();
             assert_eq!(rt.host.sync.versions.last().unwrap().lmvars.len(), 1);
             let returned = expr(&mut rt.host, sort);
@@ -931,6 +931,212 @@ fn callback_frames_continue_while_the_engine_grew() {
     }).unwrap().join().unwrap();
 }
 
+/// While a `simp` callback runs, its entry version stays pinned across `collect_versions()` even if Lean
+/// immediately derives a newer `MetavarContext` (dropping the entry object), saves that derived context,
+/// advances further, and later restores it; both non-empty and empty callback entry contexts preserve
+/// unprojected native metavariable assignments, and the entry version becomes collectible once the callback ends.
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn callback_checkpoint_pins_unprojected_state_across_version_collection() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("LEAP_LEAN_PATH");
+        let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        let prop = elab.m.st.prop();
+        let one = elab.m.st.lv.succ(crate::level::Level(0));
+        let ty = elab.m.st.sort(one);
+        let id_of = |el: &Elab<Native>, e: Expr| match el.m.st.get(e) { E::MVar(i) => i, _ => unreachable!() };
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            let add_lean_mvar = |rt: &mut Rt<MetaHost<Native>>, m: Obj<lean::MetavarContext>, name_str: &str, idx: usize| {
+                let lctx = lean_lctx(rt, Ctx(0)).unwrap();
+                let insts = lean_insts(rt, Ctx(0)).unwrap();
+                let lean_ty = super::super::boundary::lean_expr(&mut rt.host, ty);
+                let name = Obj::<lean::Name>::of_str(name_str);
+                let anon = super::super::syntax::lean_name_owned(&mut rt.host, crate::name::Name::ANON);
+                let decl = expr_decl(anon, lctx, insts, lean_ty, 0, 0, 1, idx);
+                let m = add_expr_decl(m, name.borrow(), decl);
+                with_counters(m, idx + 1, 0)
+            };
+
+            // Case 1: non-empty callback entry context (`projected` written back, `unprojected` purely native).
+            let outer_mv = rt.elab().m.new_mvar(ty, MKind::Natural);
+            let _entry = initial(rt, &[outer_mv]).unwrap();
+            run_entered(rt, 10);
+            let scope = rt.elab().m.enter_depth_scope();
+            let unprojected = rt.elab().m.new_mvar(ty, MKind::Natural);
+            let projected = rt.elab().m.new_mvar(ty, MKind::Natural);
+            let unprojected_id = id_of(rt.elab(), unprojected);
+            let projected_id = id_of(rt.elab(), projected);
+            rt.elab().m.assign(unprojected_id, prop);
+            rt.elab().m.assign(projected_id, prop);
+            let (cb_ctx, checkpoint) = run_callback_context(rt, 10, &[projected]).unwrap();
+            let cb_idx = rt.host.sync.versions.len() - 1;
+            // Lean derives `saved` and `later` from `cb_ctx` and drops `cb_ctx`.
+            let saved = add_lean_mvar(rt, cb_ctx, "_uniq.9001", 100);
+            let later = add_lean_mvar(rt, saved.clone(), "_uniq.9002", 101);
+            sync(rt, later.borrow()).unwrap();
+            rt.host.sync.collect_versions();
+            assert!(rt.host.sync.versions[cb_idx].obj.is_some(), "active callback entry must survive version collection");
+            // Lean restores `saved` (e.g., exiting `withoutModifyingElabMetaStateWithInfo`).
+            sync(rt, saved.borrow()).unwrap();
+            assert_eq!(rt.elab().m.assignment(unprojected_id), Some(prop), "unprojected native assignment must survive callback restore");
+            assert_eq!(rt.elab().m.assignment(projected_id), Some(prop));
+            run_callback_left(rt, 10, checkpoint, true);
+            drop((saved, later));
+            // Once the callback ends, its entry version is no longer pinned by the checkpoint.
+            let after = rt.elab().m.new_mvar(ty, MKind::Natural);
+            let _next = hand_over(rt, rt.host.sync.versions.last().unwrap().context().to_owned(), &[after]).unwrap();
+            rt.host.sync.collect_versions();
+            assert!(rt.host.sync.versions[cb_idx].obj.is_none(), "callback entry becomes collectible after run_callback_left");
+            drop(run_left(rt, 10));
+            rt.elab().m.exit_depth_scope(scope);
+            rt.host.sync.end_declaration();
+            rt.host.hs.end_declaration();
+
+            // Case 2: empty-map callback entry (`initial(rt, &[])`, `roots = &[]`) with unprojected native assignment.
+            let _empty_entry = initial(rt, &[]).unwrap();
+            run_entered(rt, 11);
+            let scope2 = rt.elab().m.enter_depth_scope();
+            let unproj2 = rt.elab().m.new_mvar(ty, MKind::Natural);
+            let unproj2_id = id_of(rt.elab(), unproj2);
+            rt.elab().m.assign(unproj2_id, prop);
+            let (cb_empty, checkpoint2) = run_callback_context(rt, 11, &[]).unwrap();
+            let cb_empty_idx = rt.host.sync.versions.len() - 1;
+            let saved2 = add_lean_mvar(rt, cb_empty, "_uniq.9101", 200);
+            let later2 = add_lean_mvar(rt, saved2.clone(), "_uniq.9102", 201);
+            sync(rt, later2.borrow()).unwrap();
+            rt.host.sync.collect_versions();
+            assert!(rt.host.sync.versions[cb_empty_idx].obj.is_some(), "empty-map callback entry must survive version collection");
+            sync(rt, saved2.borrow()).unwrap();
+            assert_eq!(rt.elab().m.assignment(unproj2_id), Some(prop), "unprojected native assignment must survive empty-map restore");
+            run_callback_left(rt, 11, checkpoint2, true);
+            drop((saved2, later2, run_left(rt, 11)));
+            rt.elab().m.exit_depth_scope(scope2);
+            rt.host.sync.end_declaration();
+            rt.host.hs.end_declaration();
+        });
+    }).unwrap().join().unwrap();
+}
+
+/// A simp callback can inspect local types and let values even if its argument contains only a free variable.
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn simp_callbacks_project_local_types_and_values() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        use super::super::phm::id_value;
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("LEAP_LEAN_PATH");
+        let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        let prop = elab.m.st.prop();
+        let one = elab.m.st.lv.succ(crate::level::Level(0));
+        let ty = elab.m.st.sort(one);
+        let mut hole = || {
+            let e = elab.m.new_mvar(ty, MKind::Natural);
+            let E::MVar(i) = elab.m.st.get(e) else { unreachable!() };
+            (e, i)
+        };
+        let (a, i) = hole();
+        let (b, j) = hole();
+        let (extra, k) = hole();
+        let (open, h) = hole();
+        elab.m.assign(i, prop);
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            let state = super::super::metam::testing::meta_state(rt, &[open]);
+            let entry = state.borrow().with_value(rt, |st| st.mctx().to_owned());
+            let outer = rt.elab().m.lctx();
+            run_entered(rt, 1);
+            let x = rt.elab().m.n("x");
+            let local = rt.elab().m.push_local(x, a, None, crate::expr::BI::Default, false);
+            let y = rt.elab().m.n("y");
+            let binding = rt.elab().m.push_local(y, ty, Some(b), crate::expr::BI::Default, false);
+            let names = [i, j, k].map(|idx| mvar_name(&mut rt.host, idx));
+            let saved = rt.elab().m.save();
+            rt.elab().m.assign(j, prop);
+            let mut projected = None;
+            for arg in [extra, local, local] {
+                let (context, checkpoint) = run_callback_context(rt, 1, &[arg]).unwrap();
+                for name in &names[..2] {
+                    assert!(id_value(context.borrow().decls(), name.borrow()).is_some());
+                    let value = id_value(context.borrow().e_assignment(), name.borrow()).unwrap();
+                    assert_eq!(to_expr(&mut rt.host, value.erase()).unwrap(), prop);
+                }
+                assert_eq!(id_value(context.borrow().decls(), names[2].borrow()).is_some(), arg == extra);
+                if arg == local {
+                    let held = projected.get_or_insert_with(|| context.clone());
+                    assert!(context.borrow().same(held.borrow()));
+                    // Extending a reused projection and restoring it must reach the same native save point.
+                    let index = rt.host.sync.versions.len() - 1;
+                    let seq = rt.host.sync.versions[index].seq;
+                    let child = with_depth(context.clone(), 1, 1);
+                    sync(rt, child.borrow()).unwrap();
+                    assert_eq!(rt.elab().m.mctx_depth(), 1);
+                    assert_eq!(rt.host.sync.versions.len(), index + 2);
+                    sync(rt, context.borrow()).unwrap();
+                    assert_eq!(rt.host.sync.versions.len(), index + 1);
+                    assert_eq!(rt.host.sync.versions[index].seq, seq);
+                    assert_eq!(rt.elab().m.mctx_depth(), 0);
+                    assert_eq!(rt.elab().m.assignment(j), Some(prop));
+                }
+                sync(rt, context.borrow()).unwrap();
+                run_callback_left(rt, 1, checkpoint, true);
+                rt.host.sync.collect_versions();
+            }
+            let previous = projected.as_ref().unwrap().borrow().addr();
+            drop(projected);
+            rt.elab().m.restore(saved);
+            let (context, checkpoint) = run_callback_context(rt, 1, &[local]).unwrap();
+            assert!(!rt.host.sync.held.contains_key(&previous), "a replaced projection retires with its last reader");
+            assert!(id_value(context.borrow().decls(), names[1].borrow()).is_some());
+            assert!(id_value(context.borrow().e_assignment(), names[1].borrow()).is_none());
+            assert!(id_value(context.borrow().e_assignment(), names[0].borrow()).is_some());
+            run_callback_left(rt, 1, checkpoint, true);
+            let E::FVar(y) = rt.elab().m.st.get(binding) else { unreachable!() };
+            rt.elab().m.set_local_type_value(y, ty, Some(extra));
+            let (changed, checkpoint) = run_callback_context(rt, 1, &[local]).unwrap();
+            assert!(id_value(changed.borrow().decls(), names[2].borrow()).is_some());
+            assert!(id_value(changed.borrow().decls(), names[1].borrow()).is_none());
+            let retained = context.borrow().addr();
+            assert!(rt.host.sync.held.contains_key(&retained), "a caller can still restore the old context");
+            drop(context);
+            rt.host.sync.release_held(retained);
+            assert!(!rt.host.sync.held.contains_key(&retained));
+            run_callback_left(rt, 1, checkpoint, true);
+            rt.elab().m.assign(h, prop);
+            let name = mvar_name(&mut rt.host, h);
+            let scope = rt.elab().m.enter_depth_scope();
+            let (inner, checkpoint) = run_callback_context(rt, 1, &[local]).unwrap();
+            assert_eq!(inner.borrow().depth().small(), Some(1));
+            assert_eq!(inner.borrow().level_assign_depth().small(), Some(1));
+            assert!(id_value(inner.borrow().decls(), names[2].borrow()).is_some());
+            assert!(id_value(inner.borrow().e_assignment(), name.borrow()).is_some(), "an outer assignment reaches the inner callback");
+            run_callback_left(rt, 1, checkpoint, true);
+            assert_eq!(rt.host.sync.depth, 0);
+            let (again, checkpoint) = run_callback_context(rt, 1, &[local]).unwrap();
+            assert!(inner.borrow().same(again.borrow()), "callbacks at the same depth reuse the projection");
+            assert_eq!(rt.host.sync.depth, 1);
+            run_callback_left(rt, 1, checkpoint, true);
+            let addr = inner.borrow().addr();
+            publish_context(rt, state.borrow(), again).unwrap();
+            drop(inner);
+            rt.elab().m.exit_depth_scope(scope);
+            let resumed = run_left(rt, 1);
+            assert!(resumed.borrow().same(entry.borrow()));
+            assert!(rt.host.sync.held.contains_key(&addr), "the state cell still holds the last callback context");
+            publish_context(rt, state.borrow(), resumed).unwrap();
+            assert!(!rt.host.sync.held.contains_key(&addr), "publishing the caller's context releases the projection");
+            run_entered(rt, 1);
+            rt.elab().m.set_lctx(outer);
+            let (context, checkpoint) = run_callback_context(rt, 1, &[prop]).unwrap();
+            assert!(names.iter().all(|n| id_value(context.borrow().decls(), n.borrow()).is_none()));
+            run_callback_left(rt, 1, checkpoint, true);
+            assert!(run_left(rt, 1).borrow().same(entry.borrow()));
+            rt.host.sync.end_declaration();
+        });
+    }).unwrap().join().unwrap();
+}
+
 /// An isolated context reads its caller's indices and numbers only the declarations past them, in an overlay of its
 /// own: the caller numbers its declarations afterwards as if the isolated context had not run.
 #[test]
@@ -1102,8 +1308,8 @@ fn instantiate_mvars_writes_compressed_assignments_back_to_mctx() {
             let mctx = initial(rt, &[a_expr, b_expr]).unwrap();
             let a_name = mvar_name(&mut rt.host, a_id);
             let b_name = mvar_name(&mut rt.host, b_id);
-            let u_name = super::super::handles::lmvar_name(&mut rt.host, u_id);
-            let v_name = super::super::handles::lmvar_name(&mut rt.host, v_id);
+            let u_name = super::super::handles::level_name(&mut rt.host, u_id);
+            let v_name = super::super::handles::level_name(&mut rt.host, v_id);
             let zero_l = super::super::handles::level(&mut rt.host, crate::level::Level(0));
             let v_l = super::super::handles::level(&mut rt.host, v_lv);
             let u_l = super::super::handles::level(&mut rt.host, u_lv);
@@ -1116,9 +1322,7 @@ fn instantiate_mvars_writes_compressed_assignments_back_to_mctx() {
 
             // Expression compression: instantiating `?a` rewrites `?a := Prop` in the returned mctx.
             let a_lean = super::super::terms::constructors::mk_mvar(a_name.clone());
-            let pair = super::super::boundary::instantiate_mvars_of(rt, mctx.borrow(), a_lean.borrow()).unwrap();
-            let out_mctx: Obj<lean::MetavarContext> = pair.borrow().fst().to_owned();
-            let out_expr: Obj<lean::Expr> = pair.borrow().snd().to_owned();
+            let (out_mctx, out_expr) = super::super::boundary::instantiate_mvars_of(rt, mctx.borrow(), a_lean.borrow()).unwrap();
             let prop_lean = super::super::boundary::lean_expr(&mut rt.host, prop);
             assert!(super::super::terms::eq(rt, out_expr.borrow(), prop_lean.borrow(), false).unwrap());
             let a_val = super::super::phm::id_value(out_mctx.borrow().e_assignment(), a_name.borrow())
@@ -1173,9 +1377,9 @@ fn instantiate_mvars_writes_compressed_assignments_back_to_mctx() {
             rt.elab().m.lassign_set(l3_id, crate::level::Level(0));
             let c1_name = mvar_name(&mut rt.host, c1_id);
             let c2_name = mvar_name(&mut rt.host, c2_id);
-            let l1_name = super::super::handles::lmvar_name(&mut rt.host, l1_id);
-            let l2_name = super::super::handles::lmvar_name(&mut rt.host, l2_id);
-            let l3_name = super::super::handles::lmvar_name(&mut rt.host, l3_id);
+            let l1_name = super::super::handles::level_name(&mut rt.host, l1_id);
+            let l2_name = super::super::handles::level_name(&mut rt.host, l2_id);
+            let l3_name = super::super::handles::level_name(&mut rt.host, l3_id);
             let l1_l = super::super::handles::level(&mut rt.host, l1);
             let l2_l = super::super::handles::level(&mut rt.host, l2);
             let l3_l = super::super::handles::level(&mut rt.host, l3);
@@ -1192,9 +1396,8 @@ fn instantiate_mvars_writes_compressed_assignments_back_to_mctx() {
             assert_eq!(rt.elab().m.instantiate_level(l1), crate::level::Level(0));
             let trail_after_precomp = rt.elab().m.trail_len();
             let c1_handle = super::super::boundary::lean_expr(&mut rt.host, c1);
-            let pair_p = super::super::boundary::instantiate_mvars_of(rt, prior_mc.borrow(), c1_handle.borrow()).unwrap();
+            let (out_p, _) = super::super::boundary::instantiate_mvars_of(rt, prior_mc.borrow(), c1_handle.borrow()).unwrap();
             assert_eq!(rt.elab().m.trail_len(), trail_after_precomp, "no new native trail entry during call");
-            let out_p: Obj<lean::MetavarContext> = pair_p.borrow().fst().to_owned();
             for (label, nm) in [("?c1", &c1_name), ("?c2", &c2_name)] {
                 let val = super::super::phm::id_value(out_p.borrow().e_assignment(), nm.borrow())
                     .expect("pre-compressed expression entry in eAssignment");
@@ -1238,8 +1441,7 @@ fn instantiate_mvars_writes_compressed_assignments_back_to_mctx() {
             rt.elab().m.assign(d3_id, prop);
             let stage2_mc = write_back(rt, stage1_mc.clone(), &[d3]).unwrap();
             let d1_handle = super::super::boundary::lean_expr(&mut rt.host, d1);
-            let pair_d = super::super::boundary::instantiate_mvars_of(rt, stage2_mc.borrow(), d1_handle.borrow()).unwrap();
-            let out_d: Obj<lean::MetavarContext> = pair_d.borrow().fst().to_owned();
+            let (out_d, _) = super::super::boundary::instantiate_mvars_of(rt, stage2_mc.borrow(), d1_handle.borrow()).unwrap();
             let prop_to_prop_lean = super::super::boundary::lean_expr(&mut rt.host, prop_to_prop);
             for (label, mid, nm) in [("?d1", d1_id, &d1_name), ("?d2", d2_id, &d2_name)] {
                 assert_eq!(
@@ -1273,9 +1475,9 @@ fn instantiate_mvars_writes_compressed_assignments_back_to_mctx() {
             let succ_zero = rt.elab().m.st().lv.succ(crate::level::Level(0));
             rt.elab().m.lassign_set(ul1_id, ul2);
             rt.elab().m.lassign_set(ul2_id, succ_ul3);
-            let ul1_name = super::super::handles::lmvar_name(&mut rt.host, ul1_id);
-            let ul2_name = super::super::handles::lmvar_name(&mut rt.host, ul2_id);
-            let ul3_name = super::super::handles::lmvar_name(&mut rt.host, ul3_id);
+            let ul1_name = super::super::handles::level_name(&mut rt.host, ul1_id);
+            let ul2_name = super::super::handles::level_name(&mut rt.host, ul2_id);
+            let ul3_name = super::super::handles::level_name(&mut rt.host, ul3_id);
             let ul1_l = super::super::handles::level(&mut rt.host, ul1);
             let ul2_l = super::super::handles::level(&mut rt.host, ul2);
             let succ_ul3_l = super::super::handles::level(&mut rt.host, succ_ul3);
@@ -1305,14 +1507,1072 @@ fn instantiate_mvars_writes_compressed_assignments_back_to_mctx() {
             }
 
             drop((
-                mctx, a_name, b_name, u_name, v_name, zero_l, u_l, a_lean, pair, out_mctx, out_expr,
+                mctx, a_name, b_name, u_name, v_name, zero_l, u_l, a_lean, out_mctx, out_expr,
                 prop_lean, lpair, out_mctx2, c1_name, c2_name, l1_name, l2_name, l3_name, l1_l,
-                prior_mc, c1_handle, pair_p, out_p, lpair_p, out_p2,
-                d1_name, d2_name, stage1_mc, stage2_mc, d1_handle, pair_d, out_d, prop_to_prop_lean,
+                prior_mc, c1_handle, out_p, lpair_p, out_p2,
+                d1_name, d2_name, stage1_mc, stage2_mc, d1_handle, out_d, prop_to_prop_lean,
                 ul1_name, ul2_name, ul3_name, ul1_l, lstage1_mc, lstage2_mc, lpair_d, out_d2,
             ));
             rt.host.sync.end_declaration();
             rt.host.hs.end_declaration();
         });
     }).unwrap().join().unwrap();
+}
+
+
+/// Pre-frame erase and replace outside `simp`: `initial` sets `base_floor`, and erasing or replacing
+/// a pre-frame assignment reconciles in place while keeping the original native metavariable ID.
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn pre_frame_erase_and_replace_outside_simp_preserve_native_id() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("LEAP_LEAN_PATH");
+        let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        let prop = elab.m.st.prop();
+        let one = elab.m.st.lv.succ(crate::level::Level(0));
+        let type0 = elab.m.st.sort(one);
+        let two = elab.m.st.lv.succ(one);
+        let type1 = elab.m.st.sort(two);
+        let mv = elab.m.new_mvar(type1, MKind::Natural);
+        let E::MVar(mv_id) = elab.m.st.get(mv) else { unreachable!() };
+        elab.m.assign(mv_id, prop);
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            let entry = initial(rt, &[mv]).unwrap();
+            let mv_name = mvar_name(&mut rt.host, mv_id);
+            // Replace pre-frame assignment in Lean context.
+            let lean_type0 = super::super::boundary::lean_expr(&mut rt.host, type0);
+            let replaced = assign_expr(entry.clone(), mv_name.borrow(), lean_type0);
+            sync_to(rt, replaced.borrow()).unwrap();
+            assert_eq!(rt.host.hs.mvar_bindings()[&NameRef(mv_name.borrow())], mv_id);
+            assert_eq!(rt.elab().m.assignment(mv_id), Some(type0));
+            // Erase pre-frame assignment in Lean context.
+            let erased = erase_field(replaced, mctx::EASSIGNMENT, mv_name.borrow());
+            sync_to(rt, erased.borrow()).unwrap();
+            assert_eq!(rt.host.hs.mvar_bindings()[&NameRef(mv_name.borrow())], mv_id);
+            assert_eq!(rt.elab().m.assignment(mv_id), None);
+            drop((entry, erased, mv_name));
+            rt.host.sync.end_declaration();
+            rt.host.hs.end_declaration();
+        });
+    }).unwrap().join().unwrap();
+}
+
+/// Equal rebuilt assignment (fresh constructor object) after a newer hidden native write keeps the hidden write
+/// AND sets `hs.lean_assigned_values`, while a binder-only change (`fun x => x` -> `fun y => y`) is NOT dropped.
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn equal_rebuilt_assignment_preserves_hidden_write_and_binder_change_is_applied() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("LEAP_LEAN_PATH");
+        let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        let prop = elab.m.st.prop();
+        let one = elab.m.st.lv.succ(crate::level::Level(0));
+        let type0 = elab.m.st.sort(one);
+        let nx = elab.m.st.names.str(crate::name::Name::ANON, "x");
+        let ny = elab.m.st.names.str(crate::name::Name::ANON, "y");
+        let b0 = elab.m.st.bvar(0);
+        let lam_x = elab.m.st.lam(nx, crate::expr::BI::Default, prop, b0);
+        let lam_y = elab.m.st.lam(ny, crate::expr::BI::Default, prop, b0);
+        let pi_ty = elab.m.st.pi(nx, crate::expr::BI::Default, prop, prop);
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            let m1 = rt.elab().m.new_mvar(pi_ty, MKind::Natural);
+            let E::MVar(m1_id) = rt.elab().m.st.get(m1) else { unreachable!() };
+            rt.elab().m.assign(m1_id, lam_x);
+            let entry = initial(rt, &[m1]).unwrap();
+            let m1_name = mvar_name(&mut rt.host, m1_id);
+            // Make a newer hidden native write not projected into `entry`.
+            let hidden = rt.elab().m.new_mvar(type0, MKind::Natural);
+            let E::MVar(hidden_id) = rt.elab().m.st.get(hidden) else { unreachable!() };
+            rt.elab().m.assign(hidden_id, prop);
+            assert!(!rt.host.hs.lean_assigned_values);
+
+            // Rebuild an EQUAL constructor `fun x : Prop => x` (not an external handle).
+            let lean_prop = super::super::boundary::lean_expr(&mut rt.host, prop);
+            let lean_b0 = super::super::terms::mk_bvar(rt, 0).unwrap();
+            let lean_nx = super::super::syntax::lean_name_owned(&mut rt.host, nx);
+            let lean_lam_x = super::super::terms::mk_binding(rt, 6, lean_nx, lean_prop.clone(), lean_b0.clone(), 0).unwrap();
+            assert!(!lean_lam_x.borrow().is_external());
+            let rebuilt = assign_expr(entry.clone(), m1_name.borrow(), lean_lam_x);
+            sync_to(rt, rebuilt.borrow()).unwrap();
+            // Hidden native write must survive AND `lean_assigned_values` must be flipped on!
+            assert_eq!(rt.elab().m.assignment(hidden_id), Some(prop), "equal rebuilt assignment must not roll back hidden native write");
+            assert!(rt.host.hs.lean_assigned_values, "equal constructor replacement must set lean_assigned_values");
+
+            // Now replace with binder-only change `fun y : Prop => x` (`lam_y`).
+            let lean_ny = super::super::syntax::lean_name_owned(&mut rt.host, ny);
+            let lean_lam_y = super::super::terms::mk_binding(rt, 6, lean_ny, lean_prop, lean_b0, 0).unwrap();
+            let renamed = assign_expr(rebuilt.clone(), m1_name.borrow(), lean_lam_y);
+            sync_to(rt, renamed.borrow()).unwrap();
+            assert_eq!(rt.elab().m.assignment(m1_id), Some(lam_y), "binder-only change must NOT be treated as equal");
+            drop((entry, rebuilt, renamed, m1_name));
+            rt.host.sync.end_declaration();
+            rt.host.hs.end_declaration();
+        });
+    }).unwrap().join().unwrap();
+}
+
+/// A held sibling created after a reused floor entry's `seq` (but BEFORE the callback started) must be
+/// blocked by the call watermark (`sync.seq` at call start), never restored below the callback's floor.
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn reused_floor_watermark_blocks_earlier_held_sibling() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("LEAP_LEAN_PATH");
+        let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        let prop = elab.m.st.prop();
+        let one = elab.m.st.lv.succ(crate::level::Level(0));
+        let type0 = elab.m.st.sort(one);
+        let two = elab.m.st.lv.succ(one);
+        let type1 = elab.m.st.sort(two);
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            let m0 = rt.elab().m.new_mvar(type1, MKind::Natural);
+            let E::MVar(m0_id) = rt.elab().m.st.get(m0) else { unreachable!() };
+            let v0 = initial(rt, &[m0]).unwrap();
+            let m0_name = mvar_name(&mut rt.host, m0_id);
+
+            // Create a sibling `sib` extending `v0` (seq > v0.seq), sync it, then roll back to `v0`
+            // so `sib` lands in `sync.held` with `sib.seq > v0.seq`.
+            let lean_prop = super::super::boundary::lean_expr(&mut rt.host, prop);
+            let sib = assign_expr(v0.clone(), m0_name.borrow(), lean_prop);
+            sync_to(rt, sib.borrow()).unwrap();
+            sync_to(rt, v0.borrow()).unwrap();
+            assert!(rt.host.sync.held.contains_key(&sib.borrow().addr()), "sibling must be in held");
+
+            // Now enter a simp run and start a callback that reuses `v0` at top (same point!).
+            run_entered(rt, 20);
+            let scope = rt.elab().m.enter_depth_scope();
+            let hidden = rt.elab().m.new_mvar(type1, MKind::Natural);
+            let E::MVar(hidden_id) = rt.elab().m.st.get(hidden) else { unreachable!() };
+            rt.elab().m.assign(hidden_id, type0);
+            let (cb_ctx, ckpt) = run_callback_context(rt, 20, &[]).unwrap();
+
+            // Inside the callback, Lean passes `sib` (from `held`, `sib.seq > floor.seq` but `< watermark`).
+            // It MUST NOT restore `sib` from `held` (which would wipe `hidden_id := type0`)!
+            sync_to(rt, sib.borrow()).unwrap();
+            assert!(rt.host.sync.versions.last().unwrap().clamped, "pre-call held sibling must be clamped");
+            assert_eq!(rt.elab().m.assignment(hidden_id), Some(type0), "watermark must block pre-call held sibling");
+            assert_eq!(rt.elab().m.assignment(m0_id), Some(prop), "sib's assignment must still be reconciled");
+            // Restoring back to `cb_ctx` releases the clamped sibling without colliding with the original entry in `held`.
+            sync_to(rt, cb_ctx.borrow()).unwrap();
+            assert!(rt.host.sync.held.contains_key(&sib.borrow().addr()));
+
+            run_callback_left(rt, 20, ckpt, true);
+            drop((cb_ctx, sib, v0, m0_name));
+            drop(run_left(rt, 20));
+            rt.elab().m.exit_depth_scope(scope);
+            rt.host.sync.end_declaration();
+            rt.host.hs.end_declaration();
+
+            // Floor at index 0 (`initial(rt, &[])`) with an earlier held sibling must also clamp and never collide in `held`.
+            let v_zero = initial(rt, &[]).unwrap();
+            let sib0 = with_depth(v_zero.clone(), 1, 1);
+            sync_to(rt, sib0.borrow()).unwrap();
+            sync_to(rt, v_zero.borrow()).unwrap();
+            assert!(rt.host.sync.held.contains_key(&sib0.borrow().addr()));
+            run_entered(rt, 22);
+            let (cb0, ckpt0) = run_callback_context(rt, 22, &[]).unwrap();
+            assert_eq!(rt.host.sync.floor().0, 0, "call floor sits at index 0");
+            sync_to(rt, sib0.borrow()).unwrap();
+            assert!(rt.host.sync.versions.last().unwrap().clamped, "pre-call held sibling over floor 0 must be clamped");
+            sync_to(rt, cb0.borrow()).unwrap();
+            assert!(rt.host.sync.held.contains_key(&sib0.borrow().addr()));
+            run_callback_left(rt, 22, ckpt0, true);
+            drop((cb0, sib0, v_zero));
+            drop(run_left(rt, 22));
+            rt.host.sync.end_declaration();
+            rt.host.hs.end_declaration();
+        });
+    }).unwrap().join().unwrap();
+}
+
+/// Detached `MetaM` runs (both completely empty and nonzero-counter) inside a map-empty-floor callback
+/// must preserve newer hidden native state, AND both the newer branch and the empty floor must remain restorable.
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn detached_metam_on_empty_floor_preserves_hidden_writes_and_restores_both_branches() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("LEAP_LEAN_PATH");
+        let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        let prop = elab.m.st.prop();
+        let one = elab.m.st.lv.succ(crate::level::Level(0));
+        let type0 = elab.m.st.sort(one);
+        let two = elab.m.st.lv.succ(one);
+        let type1 = elab.m.st.sort(two);
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            let add_lean_mvar = |rt: &mut Rt<MetaHost<Native>>, m: Obj<lean::MetavarContext>, name_str: &str, idx: usize| {
+                let lctx = lean_lctx(rt, Ctx(0)).unwrap();
+                let insts = lean_insts(rt, Ctx(0)).unwrap();
+                let lean_ty = super::super::boundary::lean_expr(&mut rt.host, type1);
+                let name = Obj::<lean::Name>::of_str(name_str);
+                let anon = super::super::syntax::lean_name_owned(&mut rt.host, crate::name::Name::ANON);
+                let decl = expr_decl(anon, lctx, insts, lean_ty, 0, 0, 1, idx);
+                let m = add_expr_decl(m, name.borrow(), decl);
+                with_counters(m, idx + 1, 0)
+            };
+
+            let _entry = initial(rt, &[]).unwrap();
+            run_entered(rt, 21);
+            let scope = rt.elab().m.enter_depth_scope();
+            let hidden = rt.elab().m.new_mvar(type1, MKind::Natural);
+            let E::MVar(hidden_id) = rt.elab().m.st.get(hidden) else { unreachable!() };
+            rt.elab().m.assign(hidden_id, prop);
+            let (cb_empty, ckpt) = run_callback_context(rt, 21, &[]).unwrap();
+
+            // Build a newer branch `branch` extending `cb_empty` with a new assignment `b_name := type0`.
+            let branch0 = add_lean_mvar(rt, cb_empty.clone(), "_uniq.7100", 10);
+            let b_name = Obj::<lean::Name>::of_str("_uniq.7100");
+            let lean_type0 = super::super::boundary::lean_expr(&mut rt.host, type0);
+            let branch = assign_expr(branch0, b_name.borrow(), lean_type0);
+            sync_to(rt, branch.borrow()).unwrap();
+            let b_id = rt.host.hs.mvar_bindings()[&NameRef(b_name.borrow())];
+            assert_eq!(rt.elab().m.assignment(b_id), Some(type0));
+            assert_eq!(rt.elab().m.assignment(hidden_id), Some(prop));
+
+            // Case A: detached `MetaM` with empty maps (fresh empty context).
+            let detached_empty = rt.host.sync.f.empty_mctx();
+            sync_to(rt, detached_empty.borrow()).unwrap();
+            assert_eq!(rt.elab().m.assignment(hidden_id), Some(prop), "detached empty MetaM must preserve hidden native write");
+
+            // Case B: detached `MetaM` with nonzero counters (fresh mvar from empty context).
+            let detached_nz = add_lean_mvar(rt, detached_empty.clone(), "_uniq.7200", 0);
+            sync_to(rt, detached_nz.borrow()).unwrap();
+            assert_eq!(rt.elab().m.assignment(hidden_id), Some(prop), "detached nonzero MetaM must preserve hidden native write");
+
+            // Restore the newer branch `branch`: its assignment AND hidden write must both be present!
+            sync_to(rt, branch.borrow()).unwrap();
+            assert_eq!(rt.elab().m.assignment(b_id), Some(type0), "newer branch must remain restorable after detached MetaM");
+            assert_eq!(rt.elab().m.assignment(hidden_id), Some(prop));
+
+            // Restore the empty floor `cb_empty`: `b_id` must be undone while `hidden_id` survives!
+            sync_to(rt, cb_empty.borrow()).unwrap();
+            assert_eq!(rt.elab().m.assignment(hidden_id), Some(prop), "empty floor restore must preserve hidden write");
+
+            run_callback_left(rt, 21, ckpt, true);
+            drop((cb_empty, branch, detached_empty, detached_nz, b_name));
+            drop(run_left(rt, 21));
+            rt.elab().m.exit_depth_scope(scope);
+            rt.host.sync.end_declaration();
+            rt.host.hs.end_declaration();
+        });
+    }).unwrap().join().unwrap();
+}
+
+/// Declaration removal (`decls.erase` + `lDecls.erase`) leaves both variables undeclared and unassignable,
+/// `write_back` / `add_levels` do not re-export them, and re-declaring restores assignability.
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn decl_removal_blocks_assign_and_writeback_until_redeclared() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("LEAP_LEAN_PATH");
+        let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        let one = elab.m.st.lv.succ(crate::level::Level(0));
+        let u = elab.m.new_lmvar();
+        let LNode::MVar(u_id) = elab.m.st.lv.get(u) else { unreachable!() };
+        let sort_u = elab.m.st.sort(u);
+        let mv = elab.m.new_mvar(sort_u, MKind::Natural);
+        let E::MVar(mv_id) = elab.m.st.get(mv) else { unreachable!() };
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            let entry = initial(rt, &[mv]).unwrap();
+            let mv_name = mvar_name(&mut rt.host, mv_id);
+            let u_name = super::super::handles::level_name(&mut rt.host, u_id);
+            let orig_decl = super::super::phm::id_value(entry.borrow().decls(), mv_name.borrow()).unwrap().to_owned();
+            let orig_ldecl = super::super::phm::id_value(entry.borrow().l_decls(), u_name.borrow()).unwrap().to_owned();
+
+            // Erase both declarations from the context.
+            let erased = erase_field(entry.clone(), mctx::DECLS, mv_name.borrow());
+            let erased = erase_field(erased, mctx::LDECLS, u_name.borrow());
+            sync_to(rt, erased.borrow()).unwrap();
+            assert!(!rt.elab().m.mdecl(mv_id).declared());
+            assert!(!rt.elab().m.is_assignable(mv_id));
+            assert!(!rt.elab().m.is_lassignable(u_id));
+            assert!(rt.elab().m.is_level_defeq(u, one).is_err());
+
+            // Calling `write_back` after another native allocation must NOT re-export erased `u` or `mv`.
+            let prop_ty = rt.elab().m.st.prop();
+            let other = rt.elab().m.new_mvar(prop_ty, MKind::Natural);
+            let wb = write_back(rt, erased.clone(), &[other]).unwrap();
+            assert!(super::super::phm::id_value(wb.borrow().decls(), mv_name.borrow()).is_none(), "write_back must not re-export erased expr mvar");
+            assert!(super::super::phm::id_value(wb.borrow().l_decls(), u_name.borrow()).is_none(), "write_back must not re-export erased level mvar");
+
+            // Re-declaring both restores native declaration and assignability.
+            let mut redecl = add_expr_decl(wb, mv_name.borrow(), orig_decl).into_mut();
+            redecl.update_l_decls(|map| insert_map(map, IdKeys, u_name.clone(), orig_ldecl));
+            let redecl = redecl.into_obj();
+            sync_to(rt, redecl.borrow()).unwrap();
+            assert!(rt.elab().m.mdecl(mv_id).declared());
+            assert!(rt.elab().m.is_assignable(mv_id));
+            assert!(rt.elab().m.is_lassignable(u_id));
+            assert!(rt.elab().m.is_level_defeq(u, one).unwrap());
+
+            drop((entry, erased, redecl, mv_name, u_name));
+            rt.host.sync.end_declaration();
+            rt.host.hs.end_declaration();
+        });
+    }).unwrap().join().unwrap();
+}
+
+/// When a callback's last synchronized context is a clamped pre-floor context (with no `write_back`),
+/// `run_callback_left` restores native depth & level floor AND prevents the clamped pre-floor address
+/// from escaping via `run_callback_left -> chain -> continue_version`, `stash_callback`, `Sync::fork`, or `write_back`.
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn clamped_pre_floor_last_state_restores_depth_and_never_escapes() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("LEAP_LEAN_PATH");
+        let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        let prop = elab.m.st.prop();
+        let one = elab.m.st.lv.succ(crate::level::Level(0));
+        let type0 = elab.m.st.sort(one);
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            let m0 = rt.elab().m.new_mvar(type0, MKind::Natural);
+            let pre_floor = initial(rt, &[m0]).unwrap();
+            let pre_floor_addr = pre_floor.borrow().addr();
+
+            run_entered(rt, 30);
+            let scope = rt.elab().m.enter_depth_scope();
+            assert_eq!(rt.elab().m.depth, 1);
+            let hidden = rt.elab().m.new_mvar(type0, MKind::Natural);
+            let E::MVar(hidden_id) = rt.elab().m.st.get(hidden) else { unreachable!() };
+            rt.elab().m.assign(hidden_id, prop);
+            let (cb_ctx, ckpt) = run_callback_context(rt, 30, &[]).unwrap();
+
+            // Synchronize `pre_floor` (depth 0!) as the callback's LAST state, with no `write_back`.
+            sync_to(rt, pre_floor.borrow()).unwrap();
+            assert_eq!(rt.elab().m.depth, 0);
+            assert!(rt.host.sync.versions.last().unwrap().clamped, "pre-floor sync inside callback must be marked clamped");
+            assert_eq!(rt.elab().m.assignment(hidden_id), Some(prop));
+
+            // Check `Sync::fork()` unclamps any cloned top.
+            let forked = rt.host.sync.fork();
+            let forked_last = forked.versions.last().unwrap();
+            assert!(!forked_last.clamped);
+            assert_ne!(forked_last.addr(), pre_floor_addr, "fork must not alias pre-floor address");
+
+            // Check `write_back` skips fast path when top is clamped and returns a fresh address.
+            let wb = write_back(rt, pre_floor.clone(), &[]).unwrap();
+            assert_ne!(wb.borrow().addr(), pre_floor_addr, "write_back must not return clamped pre-floor alias");
+
+            // Re-sync `pre_floor` so the callback exits with `clamped == true` on top.
+            sync_to(rt, pre_floor.borrow()).unwrap();
+            assert!(rt.host.sync.versions.last().unwrap().clamped);
+
+            // Exit callback with `keep = true`: native depth & level_floor must restore to 1,
+            // and the retained chain entry must NOT alias `pre_floor_addr`!
+            run_callback_left(rt, 30, ckpt, true);
+            assert_eq!(rt.elab().m.depth, 1, "run_callback_left must restore native depth");
+            assert!(rt.host.sync.floors.is_empty(), "run_callback_left must pop floor");
+            let returned = run_left(rt, 30);
+            assert_ne!(returned.borrow().addr(), pre_floor_addr, "clamped pre-floor must not escape from run_left");
+            assert!(!rt.host.sync.versions.last().unwrap().clamped, "top after run_left must not be clamped");
+
+            // Error exit (`keep = false`): verify floor truncation and depth restoration too.
+            run_entered(rt, 31);
+            let (_cb2, ckpt2) = run_callback_context(rt, 31, &[]).unwrap();
+            sync_to(rt, pre_floor.borrow()).unwrap();
+            assert_eq!(rt.elab().m.depth, 0);
+            run_callback_left(rt, 31, ckpt2, false);
+            assert_eq!(rt.elab().m.depth, 1, "error exit must restore native depth");
+            assert!(rt.host.sync.floors.is_empty(), "error exit must pop floor");
+            drop(run_left(rt, 31));
+
+            rt.elab().m.exit_depth_scope(scope);
+            assert_eq!(rt.elab().m.depth, 0);
+            drop((cb_ctx, wb, pre_floor));
+            rt.host.sync.end_declaration();
+            rt.host.hs.end_declaration();
+        });
+    }).unwrap().join().unwrap();
+}
+
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn restored_contexts_declare_only_the_universes_they_expose() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("LEAP_LEAN_PATH");
+        let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        let prop = elab.m.st.prop();
+        let root = elab.m.new_mvar(prop, MKind::Natural);
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            let base = initial(rt, &[root]).unwrap();
+            let u = rt.elab().m.new_lmvar();
+            let v = rt.elab().m.new_lmvar();
+            let crate::level::LNode::MVar(i) = rt.elab().m.st.lv.get(u) else { unreachable!() };
+            let crate::level::LNode::MVar(j) = rt.elab().m.st.lv.get(v) else { unreachable!() };
+            let left = rt.elab().m.st.sort(u);
+            let right = rt.elab().m.st.sort(v);
+            let first = hand_over(rt, base.clone(), &[left, right]).unwrap();
+            let top = rt.host.sync.versions.last().unwrap();
+            assert!(top.lmvars.contains(&i) && top.lmvars.contains(&j));
+            sync(rt, base.borrow()).unwrap();
+            let empty = hand_over(rt, base.clone(), &[]).unwrap();
+            assert_eq!(rt.host.sync.versions.last().unwrap().lmvars.len(), 0);
+            let other = hand_over(rt, empty, &[right]).unwrap();
+            let top = rt.host.sync.versions.last().unwrap();
+            assert!(top.lmvars.contains(&j) && !top.lmvars.contains(&i));
+            // Both retained versions can be revisited independently. A later assignment may
+            // expose a level from the other branch even without returning a new expression.
+            sync(rt, first.borrow()).unwrap();
+            assert_eq!(rt.host.sync.versions.last().unwrap().lmvars.len(), 2);
+            sync(rt, other.borrow()).unwrap();
+            assert_eq!(rt.host.sync.versions.last().unwrap().lmvars.len(), 1);
+            rt.elab().m.lassign_set(j, u);
+            let both = hand_over(rt, other, &[]).unwrap();
+            let top = rt.host.sync.versions.last().unwrap();
+            assert!(top.lmvars.contains(&i) && top.lmvars.contains(&j));
+            drop((base, first, both));
+            rt.host.sync.end_declaration();
+        });
+    }).unwrap().join().unwrap();
+}
+
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn restored_universes_follow_handle_projections_and_inputs() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        use super::super::{handles, phm};
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("LEAP_LEAN_PATH");
+        let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        let prop = elab.m.st.prop();
+        let root = elab.m.new_mvar(prop, MKind::Natural);
+        let u = elab.m.new_lmvar();
+        let v = elab.m.new_lmvar();
+        let succ = elab.m.st.lv.succ(v);
+        let crate::level::LNode::MVar(i) = elab.m.st.lv.get(u) else { unreachable!() };
+        let crate::level::LNode::MVar(j) = elab.m.st.lv.get(v) else { unreachable!() };
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            let base = initial(rt, &[root]).unwrap();
+            let cached = handles::level(&mut rt.host, u);
+            let input = handles::level(&mut rt.host, succ);
+            let hash = handles::level_data(rt, cached.borrow().erase()).unwrap();
+            assert!(rt.host.sync.inputs.ids.is_empty());
+            let name = handles::proj(rt, cached.borrow().erase(), 0).unwrap().to_owned();
+            assert!(cached.borrow().erase().external_field(0).is_none());
+            let id = name.borrow().downcast::<lean::Name>().unwrap();
+            let plain = lean_rt::calls::level_mvar(rt, id.to_owned()).unwrap();
+            assert!(!plain.borrow().erase().is_external());
+            let sort = rt.elab().m.st.sort(u);
+            let external = handles::term(&mut rt.host, sort);
+            let shared = lean_rt::calls::expr_sort(rt, cached.clone()).unwrap();
+            let keep = shared.clone();
+            assert!(!shared.borrow().erase().is_external());
+            assert_eq!(handles::to_expr(&mut rt.host, shared.borrow().erase()).unwrap(), sort);
+            let first = hand_over(rt, base.clone(), &[]).unwrap();
+            for path in ["project", "plain", "external", "handle", "memo"] {
+                sync(rt, base.borrow()).unwrap();
+                assert_eq!(hash, handles::level_data(rt, cached.borrow().erase()).unwrap());
+                assert_eq!(rt.elab().m.lassignment(i), None);
+                match path {
+                    "project" => assert!(handles::proj(rt, cached.borrow().erase(), 0).unwrap().same(name.borrow())),
+                    "plain" => assert_eq!(handles::to_level(&mut rt.host, plain.borrow().erase()).unwrap(), u),
+                    "external" => assert_eq!(handles::to_expr(&mut rt.host, external.borrow().erase()).unwrap(), sort),
+                    "handle" => assert_eq!(handles::expr_handle(&mut rt.host, external.borrow().erase()).unwrap(), Some(sort)),
+                    "memo" => assert_eq!(handles::to_expr(&mut rt.host, shared.borrow().erase()).unwrap(), sort),
+                    _ => unreachable!(),
+                }
+                rt.elab().m.lassign_set(i, crate::level::Level(0));
+                let out = hand_over(rt, base.clone(), &[]).unwrap();
+                assert!(phm::id_value(out.borrow().l_decls(), id).is_some(), "{path}");
+                assert!(phm::id_value(out.borrow().l_assignment(), id).is_some(), "{path}");
+            }
+            sync(rt, base.borrow()).unwrap();
+            // The input of a level comparison need never have exposed its name through a projection.
+            assert_eq!(handles::to_level(&mut rt.host, input.borrow().erase()).unwrap(), succ);
+            assert!(rt.elab().m.is_level_def_eq(v, crate::level::Level(0)).unwrap());
+            let third = hand_over(rt, base, &[]).unwrap();
+            let top = rt.host.sync.versions.last().unwrap();
+            assert!(!top.lmvars.contains(&i) && top.lmvars.contains(&j) && !top.lopen.contains(&j));
+            drop((first, third, cached, input, keep, shared, plain, external));
+            rt.host.sync.end_declaration();
+        });
+    }).unwrap().join().unwrap();
+}
+
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn restored_writeback_keeps_native_checkpoints_distinct() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("LEAP_LEAN_PATH");
+        let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        let prop = elab.m.st.prop();
+        let hidden = elab.m.new_mvar(prop, MKind::Natural);
+        let E::MVar(id) = elab.m.st.get(hidden) else { unreachable!() };
+        let u = elab.m.new_lmvar();
+        let v = elab.m.new_lmvar();
+        let left = elab.m.st.sort(u);
+        let right = elab.m.st.sort(v);
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            let base = initial(rt, &[left]).unwrap();
+            for callback in [false, true] {
+                let other = hand_over(rt, base.clone(), &[right]).unwrap();
+                sync(rt, base.borrow()).unwrap();
+                rt.elab().m.assign(id, prop);
+                let changed = if callback {
+                    hand_over(rt, base.clone(), &[left])
+                } else {
+                    write_back(rt, base.clone(), &[left])
+                }.unwrap();
+                assert!(!changed.borrow().same(base.borrow()));
+                assert_eq!(rt.elab().m.assignment(id), Some(prop));
+                sync(rt, base.borrow()).unwrap();
+                assert_eq!(rt.elab().m.assignment(id), None);
+                sync(rt, changed.borrow()).unwrap();
+                assert_eq!(rt.elab().m.assignment(id), Some(prop));
+                sync(rt, base.borrow()).unwrap();
+                drop((changed, other));
+            }
+            rt.host.sync.end_declaration();
+        });
+    }).unwrap().join().unwrap();
+}
+
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn restored_level_inputs_are_revisited_in_cached_contexts() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        use super::super::{handles, postponed, terms};
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("LEAP_LEAN_PATH");
+        let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        let prop = elab.m.st.prop();
+        let root = elab.m.new_mvar(prop, MKind::Natural);
+        let u = elab.m.new_lmvar();
+        let crate::level::LNode::MVar(i) = elab.m.st.lv.get(u) else { unreachable!() };
+        let root_u = elab.m.st.sort(u);
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            let state = super::super::metam::testing::meta_state(rt, &[root]);
+            let base = state.borrow().with_value(rt, |st| st.mctx().to_owned());
+            let level = handles::level(&mut rt.host, u);
+            let sort = lean_rt::calls::expr_sort(rt, level.clone()).unwrap();
+            let entry = Obj::<lean::PostponedEntry>::new(Obj::<lean::Syntax>::missing(), level,
+                Obj::<lean::Level>::zero_impl(), Obj::none());
+            let arr = Obj::array_of([entry].into_iter());
+            let postponed = lean_rt::calls::postponed_from_array(rt, arr.borrow()).unwrap();
+            state.borrow().modify(rt, |st| {
+                let mut st = st.into_mut();
+                st.set_postponed(postponed);
+                (st.into_obj(), ())
+            }).unwrap();
+            let id = Obj::<lean::Name>::of_str("x");
+            let ty = lean_rt::calls::expr_sort(rt, Obj::<lean::Level>::zero_impl()).unwrap();
+            let local = lctx_mk_let_decl(lctx_empty_obj(), id.clone(), id.clone(), ty.clone(), sort.clone(), false, 0);
+            let y = Obj::<lean::Name>::of_str("y");
+            let longer = lctx_mk_local_decl(local.clone(), y.clone(), y, ty.clone(), 0, 0);
+            let other = lctx_mk_let_decl(lctx_empty_obj(), id.clone(), id, ty, sort.clone(), false, 0);
+            // On a revisit, the held branch already declares the level. Warming the
+            // conversion there leaves no pending input to warn the restoring caller.
+            for revisit in [false, true] {
+                for source in ["live", "postponed", "context", "prefix", "declaration"] {
+                    let first = if revisit {
+                        let first = hand_over(rt, base.clone(), &[root_u]).unwrap();
+                        sync(rt, base.borrow()).unwrap();
+                        sync(rt, first.borrow()).unwrap();
+                        assert!(rt.host.sync.versions.last().unwrap().lmvars.contains(&i));
+                        first
+                    } else {
+                        base.clone()
+                    };
+                    for warm in [false, true] {
+                        let active = if warm { &base } else { &first };
+                        match source {
+                            "live" => { terms::instantiate_live_mvars_compress(rt, active.borrow(), sort.borrow(), &mut terms::Compressed::default()).unwrap(); }
+                            "postponed" => {
+                                let (_, entries) = postponed::read_state(rt, state.borrow()).unwrap();
+                                assert_eq!(entries[0].lhs, u);
+                            }
+                            "context" | "prefix" | "declaration" => {
+                                let ctx = match (warm, source) {
+                                    (true, "prefix") => &longer,
+                                    (false, "declaration") => &other,
+                                    _ => &local,
+                                };
+                                to_ctx_typed(rt, ctx.borrow()).unwrap();
+                            }
+                            _ => unreachable!(),
+                        }
+                        if revisit && !warm {
+                            assert!(rt.host.sync.inputs.ids.is_empty());
+                            sync(rt, base.borrow()).unwrap();
+                            let top = rt.host.sync.versions.last().unwrap();
+                            assert!(rt.host.sync.inputs.ids.is_empty());
+                            assert!(!top.lmvars.contains(&i));
+                            continue;
+                        }
+                        if warm { rt.elab().m.lassign_set(i, crate::level::Level(0)); }
+                        let out = hand_over(rt, base.clone(), &[]).unwrap();
+                        let top = rt.host.sync.versions.last().unwrap();
+                        assert!(top.lmvars.contains(&i), "{source} warm={warm} revisit={revisit}");
+                        assert_eq!(top.lopen.contains(&i), !warm, "{source}");
+                        sync(rt, base.borrow()).unwrap();
+                        assert_eq!(rt.elab().m.lassignment(i), None);
+                        drop(out);
+                    }
+                }
+            }
+            rt.host.sync.end_declaration();
+        });
+    }).unwrap().join().unwrap();
+}
+
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn level_rebinding_reinterprets_postponed_inputs() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        use super::super::postponed;
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("LEAP_LEAN_PATH");
+        let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        let prop = elab.m.st.prop();
+        let root = elab.m.new_mvar(prop, MKind::Natural);
+        let u = elab.m.new_lmvar();
+        let crate::level::LNode::MVar(i) = elab.m.st.lv.get(u) else { unreachable!() };
+        elab.m.lassign_set(i, crate::level::Level(0));
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            let name = Obj::<lean::Name>::of_str("u");
+            let key = NameKey::of(name.borrow());
+            rt.host.hs.lmvar_name.insert(i, key.clone());
+            rt.host.hs.bind_lean_mvar(key, i, true);
+            let state = super::super::metam::testing::meta_state(rt, &[root]);
+            let base = state.borrow().with_value(rt, |st| st.mctx().to_owned());
+            let level = lean_rt::calls::level_mvar(rt, name.clone()).unwrap();
+            let entry = Obj::<lean::PostponedEntry>::new(Obj::<lean::Syntax>::missing(), level,
+                Obj::<lean::Level>::zero_impl(), Obj::none());
+            let arr = Obj::array_of([entry].into_iter());
+            let pending = lean_rt::calls::postponed_from_array(rt, arr.borrow()).unwrap();
+            state.borrow().modify(rt, |st| {
+                let mut st = st.into_mut();
+                st.set_postponed(pending);
+                (st.into_obj(), ())
+            }).unwrap();
+            let (_, before) = postponed::read_state(rt, state.borrow()).unwrap();
+            assert_eq!(before[0].lhs, u);
+            let branch = add_level_decl(base.clone(), name.borrow(), 1, 0);
+            sync(rt, branch.borrow()).unwrap();
+            let j = rt.host.hs.lmvar_bindings()[&NameRef(name.borrow())];
+            assert_ne!(i, j);
+            let (_, current) = postponed::read_state(rt, state.borrow()).unwrap();
+            assert_eq!(current[0].lhs, rt.elab().m.st().lv.mvar(j));
+            sync(rt, base.borrow()).unwrap();
+            let (_, restored) = postponed::read_state(rt, state.borrow()).unwrap();
+            assert_eq!(restored[0].lhs, u);
+            // An action can read the same persistent postponed array while using
+            // an independent set of metavariable bindings.
+            isolated(rt, |rt| {
+                let (_, inner) = postponed::read_state(rt, state.borrow())?;
+                assert_ne!(inner[0].lhs, u);
+                Ok(())
+            }).unwrap();
+            let (_, outer) = postponed::read_state(rt, state.borrow()).unwrap();
+            assert_eq!(outer[0].lhs, u, "the isolated reader's binding escaped");
+            rt.host.sync.end_declaration();
+        });
+    }).unwrap().join().unwrap();
+}
+
+/// The inner frame may register a level directly from Lean's declaration map.
+/// Its caller must still see that input anew.
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn resumed_frames_publish_universes_from_nested_calls() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        use super::super::{handles, postponed};
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("LEAP_LEAN_PATH");
+        let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        let prop = elab.m.st.prop();
+        let root = elab.m.new_mvar(prop, MKind::Natural);
+        let u = elab.m.new_lmvar();
+        let crate::level::LNode::MVar(i) = elab.m.st.lv.get(u) else { unreachable!() };
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            let state = super::super::metam::testing::meta_state(rt, &[root]);
+            let base = state.borrow().with_value(rt, |st| st.mctx().to_owned());
+            for route in ["frame", "command", "callback", "truncate"] {
+                for cached in [false, true] {
+                    // This input still belongs to the caller when it resumes.
+                    handles::expose_mvar(&mut rt.host, i);
+                    assert_eq!(rt.host.sync.inputs.ids, [i]);
+                    let n = rt.host.sync.versions.len();
+                    let command = (route == "command").then(|| rt.host.sync.suspend_command());
+                    let caller = matches!(route, "frame" | "callback").then(|| rt.host.sync.suspend());
+                    let inner = if route == "truncate" { base.clone() } else { initial(rt, &[root]).unwrap() };
+                    let name = Obj::<lean::Name>::of_str(&format!("{route}{cached}"));
+                    let declared = add_level_decl(inner, name.borrow(), 0, 0);
+                    sync(rt, declared.borrow()).unwrap();
+                    let j = rt.host.hs.lmvar_bindings()[&NameRef(name.borrow())];
+                    let level = rt.elab().m.st.lv.mvar(j);
+                    let sort = rt.elab().m.st.sort(level);
+                    if cached {
+                        let lhs = lean_rt::calls::level_mvar(rt, name).unwrap();
+                        let entry = Obj::<lean::PostponedEntry>::new(Obj::<lean::Syntax>::missing(), lhs,
+                            Obj::<lean::Level>::zero_impl(), Obj::none());
+                        let arr = Obj::array_of([entry].into_iter());
+                        let pending = lean_rt::calls::postponed_from_array(rt, arr.borrow()).unwrap();
+                        state.borrow().modify(rt, |st| {
+                            let mut st = st.into_mut();
+                            st.set_postponed(pending);
+                            (st.into_obj(), ())
+                        }).unwrap();
+                        let (_, entries) = postponed::read_state(rt, state.borrow()).unwrap();
+                        assert_eq!(entries[0].lhs, level);
+                    }
+                    if route != "truncate" { assert!(rt.host.sync.inputs.ids.is_empty()); }
+                    match route {
+                        "frame" => resume(rt, caller.unwrap()),
+                        "command" => resume_command(rt, command.unwrap()),
+                        "callback" => stash_callback(rt, caller.unwrap()),
+                        _ => truncate(rt, n),
+                    }
+                    let roots = if cached {
+                        let (_, entries) = postponed::read_state(rt, state.borrow()).unwrap();
+                        assert_eq!(entries[0].lhs, level);
+                        &[][..]
+                    } else {
+                        std::slice::from_ref(&sort)
+                    };
+                    rt.elab().m.lassign_set(j, crate::level::Level(0));
+                    let out = hand_over(rt, base.clone(), roots).unwrap();
+                    let top = rt.host.sync.versions.last().unwrap();
+                    assert!(top.lmvars.contains(&i), "lost caller input on {route}");
+                    assert!(top.lmvars.contains(&j), "lost nested input on {route} (cached={cached})");
+                    assert!(!top.lopen.contains(&j));
+                    sync(rt, base.borrow()).unwrap();
+                    drop(out);
+                }
+            }
+            rt.host.sync.end_declaration();
+        });
+    }).unwrap().join().unwrap();
+}
+
+
+fn level_input_fixture(test: impl FnOnce(&mut Rt<MetaHost<crate::meta::Meta>>) + Send + 'static) {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("LEAP_LEAN_PATH");
+        let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            test(rt);
+            rt.host.sync.end_declaration();
+        });
+    }).unwrap().join().unwrap();
+}
+
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn level_inputs_of_nested_frames_stay_with_their_own_contexts() {
+    level_input_fixture(|rt| {
+        use super::super::handles;
+        let outer = rt.elab().m.new_lmvar();
+        let hidden = rt.elab().m.new_lmvar();
+        let hidden_sort = rt.elab().m.st.sort(hidden);
+        let crate::level::LNode::MVar(i) = rt.elab().m.st.lv.get(outer) else { unreachable!() };
+        let crate::level::LNode::MVar(j) = rt.elab().m.st.lv.get(hidden) else { unreachable!() };
+        let base = initial(rt, &[]).unwrap();
+        for route in ["frame", "command", "callback"] {
+            handles::expose_mvar(&mut rt.host, i);
+            let caller = (route != "command").then(|| rt.host.sync.suspend());
+            let command = (route == "command").then(|| rt.host.sync.suspend_command());
+            let _nested = initial(rt, &[hidden_sort]).unwrap();
+            assert!(rt.host.sync.versions.last().unwrap().lmvars.contains(&j));
+            match route {
+                "command" => resume_command(rt, command.unwrap()),
+                "callback" => stash_callback(rt, caller.unwrap()),
+                _ => resume(rt, caller.unwrap()),
+            }
+            let _out = hand_over(rt, base.clone(), &[]).unwrap();
+            let top = rt.host.sync.versions.last().unwrap();
+            assert!(top.lmvars.contains(&i), "{route} lost its caller's input");
+            assert!(!top.lmvars.contains(&j), "{route} exposed a private input");
+            sync(rt, base.borrow()).unwrap();
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn level_inputs_of_a_callback_do_not_extend_its_projection_or_entry() {
+    level_input_fixture(|rt| {
+        use super::super::handles;
+        let prop = rt.elab().m.st.prop();
+        let hole = rt.elab().m.new_mvar(prop, MKind::Natural);
+        let hidden = rt.elab().m.new_lmvar();
+        let sort = rt.elab().m.st.sort(hidden);
+        let crate::level::LNode::MVar(i) = rt.elab().m.st.lv.get(hidden) else { unreachable!() };
+        let caller = rt.elab().m.new_lmvar();
+        let crate::level::LNode::MVar(j) = rt.elab().m.st.lv.get(caller) else { unreachable!() };
+        let base = initial(rt, &[]).unwrap();
+        for local in [true, false] {
+            let outer = rt.elab().m.lctx();
+            if local {
+                let x = rt.elab().m.n("x");
+                rt.elab().m.push_local(x, hole, None, crate::expr::BI::Default, false);
+            }
+            run_entered(rt, 1);
+            handles::expose_mvar(&mut rt.host, j);
+            for arg in [true, false, true, false] {
+                let (m, ck) = run_callback_context(rt, 1, if arg { std::slice::from_ref(&sort) } else { &[] }).unwrap();
+                sync(rt, m.borrow()).unwrap();
+                let top = rt.host.sync.versions.last().unwrap();
+                assert_eq!(top.lmvars.contains(&i), arg, "callback input escaped, local={local}");
+                run_callback_left(rt, 1, ck, true);
+            }
+            let entry = run_left(rt, 1);
+            let _out = hand_over(rt, entry, &[]).unwrap();
+            let top = rt.host.sync.versions.last().unwrap();
+            assert!(!top.lmvars.contains(&i));
+            assert!(top.lmvars.contains(&j));
+            rt.elab().m.set_lctx(outer);
+            sync(rt, base.borrow()).unwrap();
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn level_inputs_of_a_detached_declaration_come_from_its_own_context() {
+    level_input_fixture(|rt| {
+        use super::super::{boundary, handles, phm};
+        let u = rt.elab().m.new_lmvar();
+        let crate::level::LNode::MVar(i) = rt.elab().m.st.lv.get(u) else { unreachable!() };
+        let sort = rt.elab().m.st.sort(u);
+        let root = rt.elab().m.new_mvar(sort, MKind::Natural);
+        let _outer = initial(rt, &[root]).unwrap();
+        assert!(rt.host.sync.versions.last().unwrap().lmvars.contains(&i));
+        let m = rt.host.sync.f.empty_mctx();
+        let name = Obj::<lean::Name>::of_str("_uniq.781");
+        let anon = super::super::syntax::lean_name_owned(&mut rt.host, crate::name::Name::ANON);
+        let lctx = lean_lctx(rt, Ctx(0)).unwrap();
+        let insts = lean_insts(rt, Ctx(0)).unwrap();
+        let ty = boundary::lean_expr(&mut rt.host, sort);
+        let decl = expr_decl(anon, lctx, insts, ty, 0, 0, 1, 0);
+        let detached = with_counters(add_expr_decl(m, name.borrow(), decl), 1, 0);
+        sync(rt, detached.borrow()).unwrap();
+        assert!(!rt.host.sync.versions.last().unwrap().lmvars.contains(&i));
+        rt.elab().m.lassign_set(i, crate::level::Level(0));
+        let out = hand_over(rt, detached, &[]).unwrap();
+        let key = handles::level_name(&mut rt.host, i);
+        assert!(phm::id_value(out.borrow().l_decls(), key.borrow()).is_some());
+        assert!(phm::id_value(out.borrow().l_assignment(), key.borrow()).is_some());
+    });
+}
+
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn level_inputs_rebind_lean_declared_handles_in_a_nested_frame() {
+    level_input_fixture(|rt| {
+        use super::super::{boundary, handles};
+        let base = initial(rt, &[]).unwrap();
+        let name = Obj::<lean::Name>::of_str("u");
+        let first = add_level_decl(base, name.borrow(), 0, 0);
+        sync(rt, first.borrow()).unwrap();
+        let i = rt.host.hs.lmvar_bindings()[&NameRef(name.borrow())];
+        let u = rt.elab().m.st.lv.mvar(i);
+        let sort = rt.elab().m.st.sort(u);
+        let handle = handles::level(&mut rt.host, u);
+        let expr = boundary::lean_expr(&mut rt.host, sort);
+        rt.elab().m.lassign_set(i, crate::level::Level(0));
+        let _out = hand_over(rt, first, &[]).unwrap();
+        let caller = rt.host.sync.suspend();
+        let base = initial(rt, &[]).unwrap();
+        // This request predates the new binding. A returned root and an
+        // earlier input must both name the level declared by the nested frame.
+        handles::expose_mvar(&mut rt.host, i);
+        let second = add_level_decl(base, name.borrow(), 1, 0);
+        sync(rt, second.borrow()).unwrap();
+        let j = rt.host.hs.lmvar_bindings()[&NameRef(name.borrow())];
+        assert_ne!(i, j);
+        assert_eq!(rt.elab().m.lmvar_depth(i), 0);
+        let v = rt.elab().m.st.lv.mvar(j);
+        assert_eq!(handles::to_level(&mut rt.host, handle.borrow().erase()).unwrap(), v);
+        assert_eq!(handles::to_expr(&mut rt.host, expr.borrow().erase()).unwrap(), rt.elab().m.st.sort(v));
+        handles::proj(rt, handle.borrow().erase(), 0).unwrap();
+        let out = hand_over(rt, second, &[sort]).unwrap();
+        let top = rt.host.sync.versions.last().unwrap();
+        assert!(top.lmvars.contains(&j) && !top.lmvars.contains(&i));
+        assert!(super::super::phm::id_value(out.borrow().l_assignment(), name.borrow()).is_none());
+        assert!(rt.host.sync.inputs.ids.is_empty());
+        resume(rt, caller);
+    });
+}
+
+fn postponed_level_input(rt: &mut Rt<MetaHost<crate::meta::Meta>>) -> (
+    crate::level::Level, Obj<lean::Name>, Obj<lean_rt::view::StRef<lean::MetaState>>,
+) {
+    let u = rt.elab().m.new_lmvar();
+    let crate::level::LNode::MVar(i) = rt.elab().m.st.lv.get(u) else { unreachable!() };
+    let name = super::super::handles::level_name(&mut rt.host, i);
+    let state = super::super::metam::testing::meta_state(rt, &[]);
+    let level = lean_rt::calls::level_mvar(rt, name.clone()).unwrap();
+    let entry = Obj::<lean::PostponedEntry>::new(Obj::<lean::Syntax>::missing(), level,
+        Obj::<lean::Level>::zero_impl(), Obj::none());
+    let arr = Obj::array_of([entry].into_iter());
+    let pending = lean_rt::calls::postponed_from_array(rt, arr.borrow()).unwrap();
+    state.borrow().modify(rt, |st| {
+        let mut st = st.into_mut();
+        st.set_postponed(pending);
+        (st.into_obj(), ())
+    }).unwrap();
+    (u, name, state)
+}
+
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn level_inputs_of_isolated_realizations_are_private() {
+    level_input_fixture(|rt| {
+        use super::super::postponed;
+        use super::super::handles;
+        let (u, _, state) = postponed_level_input(rt);
+        assert_eq!(postponed::read_state(rt, state.borrow()).unwrap().1[0].lhs, u);
+        let (el, sync) = rt.host.elab_and_sync();
+        let fresh = Sync::for_isolated_scope(sync.f, el.m.num_mvars(), el.m.num_lmvars());
+        let caller = std::mem::replace(sync, fresh);
+        let mut names = handles::Handles::default();
+        rt.host.hs.swap_context(&mut names);
+        let _inner = initial(rt, &[]).unwrap();
+        let isolated = postponed::read_state(rt, state.borrow()).unwrap().1[0].lhs;
+        assert_ne!(isolated, u);
+        rt.host.sync = caller;
+        rt.host.hs.swap_context(&mut names);
+        names.end_declaration();
+        assert_eq!(postponed::read_state(rt, state.borrow()).unwrap().1[0].lhs, u);
+    });
+}
+
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn level_inputs_resume_an_empty_command_with_fresh_conversions() {
+    level_input_fixture(|rt| {
+        use super::super::postponed;
+        let (_, name, state) = postponed_level_input(rt);
+        rt.host.sync.clear();
+        let ctx = lean_lctx(rt, Ctx(0)).unwrap();
+        rt.host.sync.cache_context(ctx.borrow(), Ctx(0));
+        assert!(!rt.host.sync.locals.ctx_of.is_empty());
+        let caller = rt.host.sync.suspend_command();
+        let v = rt.elab().m.new_lmvar();
+        let crate::level::LNode::MVar(j) = rt.elab().m.st.lv.get(v) else { unreachable!() };
+        bind_level(&mut rt.host, NameKey::of(name.borrow()), j);
+        assert_eq!(postponed::read_state(rt, state.borrow()).unwrap().1[0].lhs, v);
+        assert!(rt.host.sync.postponed_cache.is_some());
+        resume_command(rt, caller);
+        assert!(rt.host.sync.versions.is_empty());
+        assert!(rt.host.sync.postponed_cache.is_none());
+        assert!(rt.host.sync.locals.ctx_of.is_empty());
+    });
+}
+
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn level_inspection_compares_handles_without_declaring_them() {
+    level_input_fixture(|rt| {
+        use super::super::{handles, terms};
+        let u = rt.elab().m.new_lmvar();
+        let crate::level::LNode::MVar(i) = rt.elab().m.st.lv.get(u) else { unreachable!() };
+        let base = initial(rt, &[]).unwrap();
+        let handle = handles::level(&mut rt.host, u);
+        let zero = handles::level(&mut rt.host, crate::level::Level(0));
+        let id = handles::level_name(&mut rt.host, i);
+        let plain = lean_rt::calls::level_mvar(rt, id.clone()).unwrap();
+        let left = lean_rt::calls::expr_sort(rt, handle.clone()).unwrap();
+        let right = lean_rt::calls::expr_sort(rt, plain.clone()).unwrap();
+        // Comparing a candidate base's assignment can reject the candidate
+        // before synchronization has selected any declarations.
+        assert!(!terms::level_eq(rt, handle.borrow(), zero.borrow()).unwrap());
+        assert!(terms::level_eq(rt, handle.borrow(), plain.borrow()).unwrap());
+        assert!(!terms::lt(rt, left.borrow(), right.borrow(), false).unwrap());
+        let out = hand_over(rt, base, &[]).unwrap();
+        assert!(!rt.host.sync.versions.last().unwrap().lmvars.contains(&i));
+        let id = handles::level_name(&mut rt.host, i);
+        assert!(super::super::phm::id_value(out.borrow().l_decls(), id.borrow()).is_none());
+        // A later projection by Lean still requests the cached field.
+        assert!(handles::proj(rt, handle.borrow().erase(), 0).unwrap().same(id.borrow().erase()));
+        assert_eq!(rt.host.sync.inputs.ids, [i]);
+    });
+}
+
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn level_inspection_of_a_snapshot_leaves_live_inputs_alone() {
+    level_input_fixture(|rt| {
+        use super::super::{handles, terms};
+        let u = rt.elab().m.new_lmvar();
+        let crate::level::LNode::MVar(i) = rt.elab().m.st.lv.get(u) else { unreachable!() };
+        let base = initial(rt, &[]).unwrap();
+        let handle = handles::level(&mut rt.host, u);
+        let sort = lean_rt::calls::expr_sort(rt, handle.clone()).unwrap();
+        handles::expose_mvar(&mut rt.host, i);
+        rt.elab().m.lassign_set(i, crate::level::Level(0));
+        let frozen = hand_over(rt, base.clone(), &[]).unwrap();
+        sync(rt, base.borrow()).unwrap();
+        assert_eq!(rt.elab().m.lassignment(i), None);
+        let value = terms::levels::instantiate_frozen_level(rt, frozen.borrow(), handle.borrow()).unwrap();
+        assert!(matches!(value.borrow().view(rt).unwrap(), lean::LevelView::Zero));
+        assert!(rt.host.sync.inputs.ids.is_empty());
+        let text = terms::debug::to_string(rt, sort.borrow()).unwrap();
+        assert!(text.borrow().as_str().contains('?'));
+        let out = hand_over(rt, base, &[]).unwrap();
+        assert!(!rt.host.sync.versions.last().unwrap().lmvars.contains(&i));
+        let id = handles::level_name(&mut rt.host, i);
+        assert!(super::super::phm::id_value(out.borrow().l_decls(), id.borrow()).is_none());
+    });
+}
+
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn unassigned_leaves_do_not_switch_to_the_saved_context() {
+    level_input_fixture(|rt| {
+        use super::super::{boundary, handles, phm};
+        let u = rt.elab().m.new_lmvar();
+        let crate::level::LNode::MVar(i) = rt.elab().m.st.lv.get(u) else { unreachable!() };
+        let ty = rt.elab().m.st.sort(u);
+        let e = rt.elab().m.new_mvar(ty, MKind::Natural);
+        let E::MVar(j) = rt.elab().m.st.get(e) else { unreachable!() };
+        let saved = initial(rt, &[e]).unwrap();
+        let name = handles::mvar_name(&mut rt.host, j);
+        let id = handles::level_name(&mut rt.host, i);
+        assert!(phm::id_value(saved.borrow().decls(), name.borrow()).is_some());
+        assert!(phm::id_value(saved.borrow().l_decls(), id.borrow()).is_some());
+        let plain = lean_rt::calls::expr_mvar(rt, name).unwrap();
+        let level = lean_rt::calls::level_mvar(rt, id).unwrap();
+        let prop = rt.elab().m.st.prop();
+        let one = rt.elab().m.st.lv.one();
+        rt.elab().m.lassign_set(i, one);
+        rt.elab().m.assign(j, prop);
+        let assigned = hand_over(rt, saved.clone(), &[e]).unwrap();
+        assert!(rt.host.sync.versions.iter().any(|v| v.addr() == saved.borrow().addr()));
+        assert_ne!(saved.borrow().addr(), assigned.borrow().addr());
+        for leaf in [plain, boundary::lean_expr(&mut rt.host, e)] {
+            let (out, result) = boundary::instantiate_mvars_of(rt, saved.borrow(), leaf.borrow()).unwrap();
+            assert!(out.borrow().same(saved.borrow()) && result.borrow().same(leaf.borrow()));
+            assert_eq!(rt.host.sync.versions.last().unwrap().addr(), assigned.borrow().addr());
+        }
+        for leaf in [level, handles::level(&mut rt.host, u)] {
+            let pair = boundary::instantiate_lmvars_of(rt, saved.borrow(), leaf.borrow()).unwrap();
+            assert!(pair.borrow().fst().same(saved.borrow()) && pair.borrow().snd().same(leaf.borrow()));
+            assert_eq!(rt.host.sync.versions.last().unwrap().addr(), assigned.borrow().addr());
+        }
+        assert_eq!(rt.elab().m.assignment(j), Some(prop));
+        assert_eq!(rt.elab().m.lassignment(i), Some(one));
+    });
 }

@@ -5,7 +5,7 @@
 #![forbid(unsafe_code)]
 use crate::elab::lean_meta::lend::Lend as _;
 use super::MetaHost;
-use super::handles::term as expr;
+use super::handles::{inspect_level_id, term as expr};
 use crate::core::Core;
 use lean_rt::interp::{Host, R, Rt, Trap};
 use lean_rt::obj::*;
@@ -29,6 +29,7 @@ pub(super) mod debug;
 pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(super::lazy_value::fold_result::<C>());
     rt.over_sig(super::lazy_value::used_constants::<C>());
+    rt.over_sig(super::lazy_value::used_constants_as_set::<C>());
     levels::register(rt);
     constructors::register(rt);
     queries::register(rt);
@@ -790,33 +791,45 @@ fn abstract_go_ext<C: Core>(
 }
 
 
-/// The constructor index and fields of a level (scalar `zero`, handle or Lean's object): its level fields, or the
-/// name of a parameter or metavariable.
+/// A level's constructor index.
+fn level_kind(v: LevelView) -> usize {
+    match v {
+        LevelView::Zero => 0,
+        LevelView::Succ(_) => 1,
+        LevelView::Max(_) => 2,
+        LevelView::Imax(_) => 3,
+        LevelView::Param(_) => 4,
+        LevelView::Mvar(_) => 5,
+    }
+}
+
+/// Fields of a pair of levels are only needed once their constructors agree.
 enum LevelFields<'a> {
     Levels(smallvec::SmallVec<[Ref<'a, lean::Level>; 2]>),
     Name(Ref<'a, lean::Name>),
 }
 
-fn level_view<'a, C: Core>(rt: &mut Rt<H<C>>, l: Ref<'a, lean::Level>) -> R<(usize, LevelFields<'a>)> {
-    Ok(match l.view(rt)? {
-        LevelView::Zero => (0, LevelFields::Levels(smallvec::SmallVec::new())),
-        LevelView::Succ(v) => (1, LevelFields::Levels([v.field0(rt)?].into_iter().collect())),
-        LevelView::Max(v) => (2, LevelFields::Levels([v.field0(rt)?, v.field1(rt)?].into_iter().collect())),
-        LevelView::Imax(v) => (3, LevelFields::Levels([v.field0(rt)?, v.field1(rt)?].into_iter().collect())),
-        LevelView::Param(v) => (4, LevelFields::Name(v.field0(rt)?)),
-        LevelView::Mvar(v) => (5, LevelFields::Name(v.field0(rt)?)),
+fn level_fields<'a, C: Core>(rt: &mut Rt<H<C>>, l: LevelView<'a>) -> R<LevelFields<'a>> {
+    Ok(match l {
+        LevelView::Zero => LevelFields::Levels(smallvec::SmallVec::new()),
+        LevelView::Succ(v) => LevelFields::Levels([v.field0(rt)?].into_iter().collect()),
+        LevelView::Max(v) => LevelFields::Levels([v.field0(rt)?, v.field1(rt)?].into_iter().collect()),
+        LevelView::Imax(v) => LevelFields::Levels([v.field0(rt)?, v.field1(rt)?].into_iter().collect()),
+        LevelView::Param(v) => LevelFields::Name(v.field0(rt)?),
+        LevelView::Mvar(v) => LevelFields::Name(inspect_level_id(rt, v)?),
     })
 }
+
 pub fn level_eq<C: Core>(rt: &mut Rt<H<C>>, a: Ref<lean::Level>, b: Ref<lean::Level>) -> R<bool> {
     if a.same(b) {
         return Ok(true);
     }
-    let (ta, fa) = level_view(rt, a)?;
-    let (tb, fb) = level_view(rt, b)?;
+    let (va, vb) = (a.view(rt)?, b.view(rt)?);
+    let (ta, tb) = (level_kind(va), level_kind(vb));
     if ta != tb {
         return Ok(false);
     }
-    match (fa, fb) {
+    match (level_fields(rt, va)?, level_fields(rt, vb)?) {
         (LevelFields::Name(x), LevelFields::Name(y)) => Ok(lean_rt::name::eq(x, y)),
         (LevelFields::Levels(xs), LevelFields::Levels(ys)) => {
             for (x, y) in xs.into_iter().zip(ys) {
@@ -933,6 +946,16 @@ pub fn eq<'a, 'b, C: Core>(rt: &mut Rt<H<C>>, a: E<'a>, b: E<'b>, binders: bool)
     }
     let mut todo: smallvec::SmallVec<[(Ref<'a>, Ref<'b>); 16]> = smallvec::smallvec![(ra0, rb0)];
     let mut seen = SeenGuard(None);
+    // Inference compares growing applications against another sharing of the same
+    // term. An exact match on the preceding pair discharges only that subproblem.
+    // Metavariable projections depend on the active context, so omit them.
+    let deep = |r: Ref| {
+        if r.is_external() || r.obj_tag() != APP { return false; }
+        let data = r.scalar_field::<u64>(r.num_objs(), 0);
+        (data >> 32) as u8 == u8::MAX && data & (3 << 41) == 0
+    };
+    let remember = binders && deep(ra0) && deep(rb0);
+    let mut reused = false;
     let mut steps: usize = 0;
     while let Some((ra, rb)) = todo.pop() {
         if ra.same(rb) {
@@ -985,6 +1008,13 @@ pub fn eq<'a, 'b, C: Core>(rt: &mut Rt<H<C>>, a: E<'a>, b: E<'b>, binders: bool)
                     }
                 }
                 (5, [fa0, aa], [fb0, ab]) => {
+                    if remember && let Some((x, y)) = &rt.host.hs.equal_apps
+                        && ((ra.same(x.borrow().erase()) && rb.same(y.borrow().erase()))
+                            || (ra.same(y.borrow().erase()) && rb.same(x.borrow().erase())))
+                    {
+                        reused = true;
+                        continue;
+                    }
                     steps += 1;
                     if steps >= 16 && !seen.insert((ra.addr(), rb.addr())) {
                         continue;
@@ -1180,6 +1210,10 @@ pub fn eq<'a, 'b, C: Core>(rt: &mut Rt<H<C>>, a: E<'a>, b: E<'b>, binders: bool)
             _ => return Ok(false),
         }
     }
+    // Keep a pair only when it saved a walk or the walk needed a visited set.
+    if remember && (reused || seen.0.is_some()) {
+        rt.host.hs.equal_apps = Some((a.to_owned(), b.to_owned()));
+    }
     Ok(true)
 }
 
@@ -1223,12 +1257,12 @@ fn level_eq_native_lean<C: Core>(rt: &mut Rt<H<C>>, la: crate::level::Level, lb:
             if !rt.host.hs.is_retained_lmvar(n) {
                 return Ok(false);
             }
-            let vn = v.field0(rt)?.erase();
+            let vn = inspect_level_id(rt, v)?.erase();
             Ok(super::syntax::same_name(&rt.elab().m.st_ref().names, n, vn))
         }
         (LNode::MVar(i), LevelView::Mvar(v)) => {
-            let vn = v.field0(rt)?;
-            let n = super::handles::lmvar_name(&mut rt.host, i);
+            let vn = inspect_level_id(rt, v)?;
+            let n = super::handles::level_name(&mut rt.host, i);
             Ok(name_eq(n.borrow(), vn))
         }
         _ => Ok(false),
@@ -2039,8 +2073,8 @@ fn level_lt<C: Core>(rt: &mut Rt<H<C>>, a: Ref<lean::Level>, b: Ref<lean::Level>
     if da >> 40 != db >> 40 {
         return Ok(da >> 40 < db >> 40);
     }
-    let (ta, fa) = level_view(rt, a)?;
-    let (tb, fb) = level_view(rt, b)?;
+    let (va, vb) = (a.view(rt)?, b.view(rt)?);
+    let (ta, tb) = (level_kind(va), level_kind(vb));
     if ta != tb {
         return Ok(ta < tb);
     }
@@ -2050,7 +2084,7 @@ fn level_lt<C: Core>(rt: &mut Rt<H<C>>, a: Ref<lean::Level>, b: Ref<lean::Level>
     if level_eq(rt, a, b)? {
         return Ok(false);
     }
-    match (fa, fb) {
+    match (level_fields(rt, va)?, level_fields(rt, vb)?) {
         (LevelFields::Name(x), LevelFields::Name(y)) => Ok(name_cmp(x, y).is_lt()),
         (LevelFields::Levels(xs), LevelFields::Levels(ys)) => {
             for (x, y) in xs.into_iter().zip(ys) {
@@ -4192,6 +4226,19 @@ fn expr_lbr<C: Core>(rt: &mut Rt<H<C>>, e: E) -> R<u32> {
     }
 }
 
+/// Instantiate index `i` at or above the first substituted variable `s1`,
+/// lifting the argument over the `off` binders crossed during traversal.
+#[inline]
+pub(super) fn instantiate_bvar<C: Core>(rt: &mut Rt<H<C>>, i: u32, s1: u32, off: u32, subst: &[E], rev: bool) -> R<Obj<lean::Expr>> {
+    let k = (i - s1) as usize;
+    let n = subst.len();
+    if k >= n {
+        return mk_bvar(rt, i as usize - n);
+    }
+    let v = subst[if rev { n - 1 - k } else { k }];
+    if off == 0 { Ok(v.to_owned()) } else { lift(rt, v, 0, off) }
+}
+
 /// `instantiate e s subst`: a loose bound variable `s + i` becomes `subst[i]` (or `subst[n - 1 - i]` when
 /// `rev`), lifted under binders; those beyond are lowered by `n`.
 pub fn instantiate<C: Core>(rt: &mut Rt<H<C>>, e: E, s: u32, subst: &[E], rev: bool) -> R<Obj<lean::Expr>> {
@@ -4217,14 +4264,7 @@ fn instantiate_go<C: Core>(
         match e.view(rt)? {
             ExprView::Bvar(v) => {
                 if let Some(i) = v.de_bruijn_index(rt)?.to_machine::<u32>() && i >= s1 {
-                    let n = subst.len();
-                    let k = (i - s1) as usize;
-                    return Ok(Some(if k < n {
-                        let sv = if rev { subst[n - 1 - k] } else { subst[k] };
-                        if off == 0 { sv.to_owned() } else { lift(rt, sv, 0, off)? }
-                    } else {
-                        mk_bvar(rt, i as usize - n)?
-                    }));
+                    return Ok(Some(instantiate_bvar(rt, i, s1, off, subst, rev)?));
                 }
                 return Ok(None);
             }
@@ -4325,14 +4365,7 @@ fn instantiate_go<C: Core>(
     let r = match e.view(rt)? {
         ExprView::Bvar(v) => {
             if let Some(i) = v.de_bruijn_index(rt)?.to_machine::<u32>() && i >= s1 {
-                let n = subst.len();
-                let k = (i - s1) as usize;
-                Some(if k < n {
-                    let sv = if rev { subst[n - 1 - k] } else { subst[k] };
-                    if off == 0 { sv.to_owned() } else { lift(rt, sv, 0, off)? }
-                } else {
-                    mk_bvar(rt, i as usize - n)?
-                })
+                Some(instantiate_bvar(rt, i, s1, off, subst, rev)?)
             } else {
                 return Ok(None);
             }
@@ -5404,6 +5437,50 @@ mod tests {
     use lean_rt::interp::{Kind, Own};
 
     #[test]
+    #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+    fn deep_equality_reuses_only_strictly_equal_subterms() {
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            type Native = crate::meta::Meta;
+            super::super::set_imports(&["Lean".into()]);
+            let mut layer = super::super::Meta::<Native>::load().expect("meta image");
+            let rt = &mut layer.rt;
+            let ty = constructors::mk_sort(rt, Obj::<lean::Level>::zero_impl()).unwrap();
+            let var = mk_bvar(rt, 0).unwrap();
+            let x = mk_binding(rt, LAM, Obj::<lean::Name>::of_str("x"), ty.clone(), var.clone(), 0).unwrap();
+            let y = mk_binding(rt, LAM, Obj::<lean::Name>::of_str("y"), ty.clone(), var, 0).unwrap();
+            let mut a = ty.clone();
+            let mut b = ty.clone();
+            for _ in 0..300 {
+                a = mk_app(rt, a, ty.clone()).unwrap();
+                b = mk_app(rt, b, ty.clone()).unwrap();
+            }
+            assert!(eq(rt, a.borrow(), b.borrow(), true).unwrap());
+            let left = mk_app(rt, x.clone(), a).unwrap();
+            let right = mk_app(rt, y, b.clone()).unwrap();
+            // The equal arguments are visited before the different binder names.
+            assert!(eq(rt, left.borrow(), right.borrow(), false).unwrap());
+            assert!(!eq(rt, left.borrow(), right.borrow(), true).unwrap());
+            let same = mk_app(rt, x, b).unwrap();
+            assert!(eq(rt, same.borrow(), left.borrow(), true).unwrap());
+            let (cached, _) = rt.host.hs.equal_apps.as_ref().unwrap();
+            assert!(cached.borrow().same(same.borrow()));
+            let mut other = super::super::handles::Handles::default();
+            rt.host.hs.swap_metavariable_context(&mut other);
+            assert!(rt.host.hs.equal_apps.is_none() && other.equal_apps.is_none());
+            rt.host.hs.swap_metavariable_context(&mut other);
+            assert!(eq(rt, left.borrow(), same.borrow(), true).unwrap());
+            assert!(rt.host.hs.equal_apps.is_some());
+            rt.host.hs.release_conversions();
+            assert!(rt.host.hs.equal_apps.is_none());
+            let m = mk_mvar(Obj::<lean::Name>::of_str("m"));
+            let u = mk_app(rt, left, m.clone()).unwrap();
+            let v = mk_app(rt, same, m).unwrap();
+            assert!(eq(rt, u.borrow(), v.borrow(), true).unwrap());
+            assert!(rt.host.hs.equal_apps.is_none());
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
     fn name_order_compares_large_numerals() {
         let prefix = Obj::<lean::Name>::of_str("A.B");
         let big = Obj::<Nat>::of_big(u64::MAX.into());
@@ -6137,7 +6214,7 @@ mod tests {
                 let crate::level::LNode::MVar(ul_g_id) = rt.elab().m.st_ref().lv.get(ul_g) else { unreachable!() };
                 let sort_ul_nat = rt.elab().m.st().sort(ul_g);
                 let sort_ul_handle = super::super::boundary::lean_expr(&mut rt.host, sort_ul_nat);
-                let ul_g_name = super::super::handles::lmvar_name(&mut rt.host, ul_g_id);
+                let ul_g_name = super::super::handles::level_name(&mut rt.host, ul_g_id);
                 let l_one_g = constructors::mk_level_succ(rt, Obj::<lean::Level>::zero_impl()).unwrap();
                 let sort_one_g = constructors::mk_sort(rt, l_one_g.clone()).unwrap();
                 let mctx_5g_l = super::super::state::assign_level(mctx.clone(), ul_g_name.borrow(), l_one_g);
@@ -6893,7 +6970,7 @@ mod tests {
                     assert_eq!(rt.elab().m.assignment(p_18c_id), Some(p_wb_one));
 
                     let p_18c_name = super::super::handles::mvar_name(&mut rt.host, p_18c_id);
-                    let ul_18c_name = super::super::handles::lmvar_name(&mut rt.host, ul_18c_id);
+                    let ul_18c_name = super::super::handles::level_name(&mut rt.host, ul_18c_id);
                     let p_body_18c_handle = super::super::boundary::lean_expr(&mut rt.host, p_body_18c);
                     let p_18c_handle = super::super::boundary::lean_expr(&mut rt.host, p_18c);
                     let mctx_18c_base = add_e(mctx.clone(), p_18c_name, p_body_18c_handle);
