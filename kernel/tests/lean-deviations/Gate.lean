@@ -28,3 +28,14 @@ def GateQ : Prop := gateA = gateC
 opaque gateWitness : GateQ :=
   (gateRun_eq false _ _).trans (gateRun_eq false _ _).symm
 end Issue
+
+run_meta do
+  let env ← getEnv
+  unless (Kernel.isDefEq env {} (mkConst ``Issue.GateP) (mkConst ``Issue.GateQ)).toOption == some false do
+    throwError "expected distinct accessibility propositions"
+  let gate := Declaration.thmDecl {
+    name := `Issue.gateT, levelParams := [], type := mkConst ``Issue.GateP
+    value := mkConst ``Issue.gateWitness, all := [`Issue.gateT] }
+  match env.addDeclCore 0 0 gate none with
+  | .error (.declTypeMismatch ..) => pure ()
+  | _ => throwError "expected a type mismatch for Issue.gateT"

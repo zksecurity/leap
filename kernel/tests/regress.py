@@ -15,8 +15,8 @@
 - `reserved/`: declarations of the names with builtin meanings: `prelude.ndjson`, Init's canonical
   ones, must be accepted; the others declare a reserved name with the wrong kind or as unsafe or
   partial, and must be rejected.
-- `slices/`: standalone modular arithmetic, borrow and enumeration proofs exported from stock Lean.
-- `lean-deviations/`: conversion tests for accessibility recursion and numeral limits.
+- `slices/`: stock exports of byte literals and modular arithmetic, borrow and enumeration proofs.
+- `lean-deviations/`: comparisons with stock Lean on accessibility recursion, numeral limits and literal operations.
 
 A rejected input that declares unsafe or partial constants may be declined instead: this
 checker does not vouch for unsafe code, and declining does not accept it.
