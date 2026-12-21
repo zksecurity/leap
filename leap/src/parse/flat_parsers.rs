@@ -2053,7 +2053,7 @@ pub(super) fn write_parsers_with(
         let mut decl_keys: Vec<Name> = ct.decls.keys().copied().collect();
         decl_keys.sort_unstable();
         for d in decl_keys {
-            flat_cat_decls.push(FlatU32Kv { key: d.0, val: ct.decls[&d] });
+            flat_cat_decls.push(FlatU32Kv { key: d.0, val: *ct.decls.get(&d).expect("category decl") });
         }
         let decls_len = flat_cat_decls.len() as u32 - decls_start;
 

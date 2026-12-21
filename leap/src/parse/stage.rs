@@ -302,7 +302,7 @@ fn same_change(names: &crate::name::Names, a: &Rc<super::engine::Scope>, b: &Rc<
     }
     let mut ours: Change = BTreeMap::new();
     if !Rc::ptr_eq(a, b) {
-        for (c, cb) in &b.cats {
+        for (c, cb) in b.cats.iter() {
             let old = a.cats.get(c);
             let added: BTreeSet<String> = cb.decls.keys().filter(|d| old.is_none_or(|o| !o.decls.contains_key(*d))).map(|d| names.display(*d)).collect();
             let removed: BTreeSet<String> = old.map_or(BTreeSet::new(), |o| o.decls.keys().filter(|d| !cb.decls.contains_key(*d)).map(|d| names.display(*d)).collect());

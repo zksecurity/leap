@@ -585,6 +585,8 @@ impl<K: Clone + Eq + std::hash::Hash, V: Copy> LayeredCopyMap<K, V> {
             .chain(self.changes.iter().filter_map(|(key, value)| value.as_ref().map(|value| (key, value))))
     }
 
+    pub fn keys(&self) -> impl Iterator<Item = &K> { self.iter().map(|(key, _)| key) }
+
     pub fn values(&self) -> impl Iterator<Item = &V> { self.iter().map(|(_, value)| value) }
 }
 
