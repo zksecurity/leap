@@ -3823,11 +3823,12 @@ mod tests {
             let mut layer = super::super::Meta::<Native>::load().expect("meta image");
             let mut elab = crate::elab::Elab::new(Native::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default()));
             let (levels, terms) = {
+                let v = elab.m.new_lmvar();
+                let w = elab.m.new_lmvar();
                 let st = elab.m.st();
                 let name = st.names.of("DataTest.x");
                 let u = st.lv.param(name);
-                let v = st.lv.mvar(3);
-                let mut levels = vec![crate::level::LevelStore::ZERO, u, v];
+                let mut levels = vec![crate::level::LevelStore::ZERO, u, v, w];
                 levels.push(st.lv.succ(u));
                 levels.push(st.lv.max_raw(u, v));
                 levels.push(st.lv.imax_raw(u, v));
