@@ -1370,3 +1370,45 @@ theorem depEven_mutual_unfold_self :
     }
     assert!(found_lsdt2, "expected an LSDT0002 set-data.bin snapshot under {}", snaps.display());
 }
+
+/// A real run of tactics crosses the admission threshold partway
+/// through this file. Varying the available CPUs can change who runs
+/// the remaining bodies, but not where they detach or what they emit.
+#[test]
+fn automatic_proof_admission_is_independent_of_the_lane_budget() {
+    use std::fmt::Write;
+    let mut source = String::from("import Lean\n");
+    for k in 1..=40 {
+        writeln!(source, "theorem t{k} (x y : Nat) (h : x + {k} ≤ 2*y) : x ≤ 2*y + {k} := by omega").unwrap();
+    }
+    // Model the remaining source span without making the test pay for
+    // hundreds more proof elaborations.
+    source.push_str("#check t40\n-- ");
+    source.push_str(&" ".repeat(384 << 10));
+    let project = fixture(&[("Aeneas", &source)]);
+    let run = |lanes: &str| {
+        let out = project.0.join(format!("lanes-{lanes}"));
+        let log = run_build(&project, &out, "Aeneas", &[
+            ("LEAP_TEST_PROOF_WORKERS", "auto".into()), ("LEAP_BUILD_LANES", lanes.into()),
+        ]);
+        assert_eq!(statuses(&out, &log), ["Aeneas"], "{log}");
+        let row = rows(&out).remove(0);
+        let work = &row["proofReaders"];
+        let completed = work["completed"].as_u64().unwrap();
+        let count = completed + work["resumed"].as_u64().unwrap();
+        assert!((1..40).contains(&count), "{work}");
+        if lanes == "1" {
+            assert_eq!(work["width"], 0, "{work}");
+            assert_eq!(completed, 0, "{work}");
+        }
+        let outputs = ["Aeneas.jsonl", "Aeneas.bin", "Aeneas.messages"]
+            .map(|file| std::fs::read(out.join(file)).unwrap());
+        (count, row["selfDigests"].clone(), row["artifact"].clone(), outputs)
+    };
+    let (count, digests, artifact, outputs) = run("1");
+    let (other, other_digests, other_artifact, other_outputs) = run("8");
+    assert_eq!(other, count);
+    assert_eq!(other_digests, digests);
+    assert_eq!(other_artifact, artifact);
+    assert!(other_outputs == outputs);
+}
