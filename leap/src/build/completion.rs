@@ -84,15 +84,19 @@ impl ReaderAdmission {
 
 }
 
-/// Sample completed proof bodies, excluding their signatures. Only
-/// consecutive theorems can overlap. A non-theorem, including a module
-/// command or a declaration with side effects, ends the run.
+/// Logical publication stays in source order at the same distance
+/// from the signature on all executors.
+pub(super) const PROOF_WINDOW: usize = 4;
+
+/// Estimate the work two readers (the smallest loan) could overlap in
+/// this file. Only a run of independent theorem bodies can overlap.
 #[derive(Default)]
 pub(super) struct ProofAdmission {
     bodies: usize,
     next_command: usize,
-    previous: usize,
-    pairs: usize,
+    outstanding: usize,
+    publish_at: usize,
+    overlaps: usize,
     overlap: usize,
     largest: usize,
     lend_until: usize,
@@ -101,29 +105,34 @@ pub(super) struct ProofAdmission {
 
 impl ProofAdmission {
     pub(super) fn observe(&mut self, command: usize, nodes: usize) {
-        // The smaller body bounds what this pair can save. Discount
-        // per-job projection and collection, and limit how much a single
-        // tactic can contribute to the projection.
+        // At the next free reader, the other reader has 'outstanding'
+        // work left. A short proof can still leave room alongside a long
+        // one. A barrier or publication of that long proof ends the overlap.
+        if command != self.next_command || command >= self.publish_at || nodes == 0 {
+            self.outstanding = 0;
+        }
+        // Discount per-job projection and collection. Limit the influence
+        // of a single tactic on the estimated density of the remaining file.
         const TRANSPORT: usize = 512;
         const CAP: usize = 64 << 10;
-        if command == self.next_command {
-            let useful = nodes.min(self.previous).min(CAP).saturating_sub(TRANSPORT);
-            self.pairs += usize::from(useful > 0);
-            self.overlap += useful;
-            self.largest = self.largest.max(useful);
-        }
+        let work = nodes.min(CAP).saturating_sub(TRANSPORT);
+        let useful = work.min(self.outstanding);
+        if work > self.outstanding { self.publish_at = command + PROOF_WINDOW; }
+        self.outstanding = work.abs_diff(self.outstanding);
+        self.overlaps += usize::from(useful > 0);
+        self.overlap += useful;
+        self.largest = self.largest.max(useful);
         self.bodies += 1;
-        self.previous = nodes;
         self.next_command = command + 1;
     }
 
     /// Decide once from completed inline bodies. Exclude the largest
-    /// pair. Require twice the opening cost so a supervisor can reply
+    /// overlap. Require twice the opening cost so a supervisor can reply
     /// after more commands run. Once proofs detach, the sample ends:
     /// keep its measured density fixed while the remaining span shrinks.
     pub(super) fn admit(&mut self, consumed: usize, total: usize) -> bool {
         const OPEN: u128 = 1 << 19;
-        if self.pairs < 16 || self.pairs * 4 < self.bodies || consumed == 0 { return false; }
+        if self.overlaps < 16 || self.overlaps * 4 < self.bodies || consumed == 0 { return false; }
         let useful = (self.overlap - self.largest) as u128;
         let remaining = total.saturating_sub(consumed) as u128;
         if useful * remaining < 2 * OPEN * consumed as u128 { return false; }
@@ -204,9 +213,9 @@ mod tests {
     #[test]
     fn proof_admission_retries_while_enough_work_remains() {
         let mut a = ProofAdmission::default();
-        for k in 0..16 { a.observe(k, 8192); }
+        for k in 0..31 { a.observe(k, 8192); }
         assert!(!a.admit(1000, 16000));
-        a.observe(16, 8192);
+        a.observe(31, 8192);
         assert!(a.admit(1000, 16000));
         assert!(a.can_open(1000));
         assert!(a.can_open(2400));
@@ -216,7 +225,7 @@ mod tests {
     #[test]
     fn a_grant_is_still_useful_a_command_after_crossing_the_threshold() {
         let mut a = ProofAdmission::default();
-        for k in 0..17 { a.observe(k, 4608); }
+        for k in 0..32 { a.observe(k, 4608); }
         // Fifteen retained pairs of 4096. At this exact density a
         // one-byte advance would invalidate a fresh sample.
         assert!(a.admit(15, 271));
@@ -231,11 +240,37 @@ mod tests {
         for i in 0..256 { a.observe(2 * i, 1 << 22); }
         assert!(!a.admit(1000, 1 << 20));
         let mut a = ProofAdmission::default();
-        for i in 0..256 { a.observe(i, if i % 2 == 0 { 1 << 22 } else { 128 }); }
+        for i in 0..256 { a.observe(i, if i % PROOF_WINDOW == 0 { 1 << 22 } else { 128 }); }
         assert!(!a.admit(1000, 1 << 20));
         let mut a = ProofAdmission::default();
-        for i in 0..18 { a.observe(i, if i < 2 { 1 << 22 } else { 513 }); }
+        for i in 0..34 { a.observe(i, if i < 2 { 1 << 22 } else { 513 }); }
         assert!(!a.admit(1000, 1 << 20));
+    }
+
+    #[test]
+    fn estimated_overlap_matches_two_readers_with_ordered_publication() {
+        // Compare the constant-space estimate with a clock for each
+        // reader and a completion time for each pending command.
+        for mut code in 0..4usize.pow(8) {
+            let mut a = ProofAdmission::default();
+            let mut free = [0; 2];
+            let mut finished = [0; 8];
+            let mut serial = 0;
+            for k in 0..finished.len() {
+                let nodes = [0, 128, 1536, 8704][code % 4];
+                code /= 4;
+                a.observe(k, nodes);
+                let mut start = free[0];
+                if k >= PROOF_WINDOW { start = start.max(finished[k - PROOF_WINDOW]); }
+                if nodes == 0 { start = free[1]; }
+                let work = nodes.saturating_sub(512);
+                serial += work;
+                finished[k] = start + work;
+                free[0] = finished[k];
+                free.sort_unstable();
+                assert_eq!(a.overlap, serial - free[1]);
+            }
+        }
     }
 
     #[test]

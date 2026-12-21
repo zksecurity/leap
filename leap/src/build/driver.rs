@@ -4711,7 +4711,7 @@ impl Proofs {
     ) -> Result<(), Status> {
         // A later theorem can realize an auxiliary from an earlier
         // branch. Keep visibility independent of reader count and speed.
-        const PROOF_WINDOW: usize = 4;
+        use super::completion::PROOF_WINDOW;
         loop {
             // Attributes can force a proof to publish inside its command.
             // At that point it has left the pending signature index. Submit
