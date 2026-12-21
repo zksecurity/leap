@@ -249,6 +249,8 @@ enum Val {
     Nat(u32),
     /// A string literal: its literal term.
     Str(Expr),
+    /// Original or projected bytes, owned by the evaluation store.
+    ByteArray(u32),
     /// Stands for an argument the term it is bound in never mentions; never
     /// looked up, since term masks are exact.
     Unused,
@@ -565,6 +567,7 @@ pub(crate) struct Store {
     list2: Table<List>,
     list_ids: FxHashMap<Box<[Level]>, List>,
     nats: Vec<Arc<BigUint>>,
+    byte_arrays: Vec<Arc<Vec<u8>>>,
     nat_ids: FxHashMap<Arc<BigUint>, V>,
     substs: Vec<Subst>,
     locals: Vec<LocalInfo>,
@@ -650,6 +653,7 @@ impl Default for Store {
             list2: Default::default(),
             list_ids: Default::default(),
             nats: Default::default(),
+            byte_arrays: Default::default(),
             nat_ids: Default::default(),
             substs: Default::default(),
             locals: Default::default(),
@@ -721,6 +725,7 @@ impl Store {
             list2,
             list_ids,
             nats,
+            byte_arrays,
             nat_ids,
             substs,
             locals,
@@ -781,6 +786,7 @@ impl Store {
         list2.clear();
         list_ids.clear();
         nats.clear();
+        byte_arrays.clear();
         nat_ids.clear();
         substs.clear();
         locals.clear();
@@ -961,6 +967,7 @@ impl Store {
             list2,
             list_ids,
             nats,
+            byte_arrays,
             nat_ids,
             substs,
             locals,
@@ -1026,6 +1033,7 @@ impl Store {
             + table(list2)
             + map(list_ids)
             + vec(nats)
+            + vec(byte_arrays)
             + map(nat_ids)
             + vec(substs)
             + vec(locals)
@@ -1098,6 +1106,7 @@ impl Store {
             list2,
             list_ids,
             nats,
+            byte_arrays,
             nat_ids,
             substs,
             locals,
@@ -1159,6 +1168,7 @@ impl Store {
             + table(list2)
             + map(list_ids)
             + vec(nats)
+            + vec(byte_arrays)
             + map(nat_ids)
             + vec(substs)
             + vec(locals)
@@ -1197,6 +1207,10 @@ impl Store {
 
 mod string_schema;
 
+pub(crate) fn canonical_byte_array_package(t: &Terms, env: &Environment, known: Known) -> bool {
+    string_schema::byte_array(t, env, known)
+}
+
 /// Whether the string literal support names, as `known` resolves them, are declared in `env` with the
 /// signatures string literal expansion requires.
 pub(crate) fn canonical_string_package(t: &Terms, env: &Environment, known: Known) -> bool {
@@ -1218,6 +1232,12 @@ pub(crate) struct Known {
     pub(crate) list: Option<Name>,
     pub(crate) list_nil: Option<Name>,
     pub(crate) list_cons: Option<Name>,
+    pub(crate) array: Option<Name>,
+    pub(crate) array_mk: Option<Name>,
+    pub(crate) byte_array: Option<Name>,
+    pub(crate) byte_array_mk: Option<Name>,
+    pub(crate) uint8: Option<Name>,
+    pub(crate) uint8_of_nat: Option<Name>,
     pub(crate) bool_true: Option<Name>,
     pub(crate) bool_false: Option<Name>,
     pub(crate) eager_reduce: Option<Name>,
@@ -1225,8 +1245,14 @@ pub(crate) struct Known {
 }
 
 impl Known {
+    pub(crate) fn byte_array_names(self) -> [Option<Name>; 12] {
+        [self.byte_array, self.byte_array_mk, self.array, self.array_mk, self.uint8, self.uint8_of_nat,
+            self.list, self.list_nil, self.list_cons, self.nat, self.nat_zero, self.nat_succ]
+    }
+
     /// No builtin resolved.
     pub(crate) const NONE: Known = Known {
+        array: None, array_mk: None, byte_array: None, byte_array_mk: None, uint8: None, uint8_of_nat: None,
         nat: None, nat_zero: None, nat_succ: None, string: None, string_of_list: None, char_: None, char_of_nat: None,
         list: None, list_nil: None, list_cons: None, bool_true: None, bool_false: None, eager_reduce: None, and: None,
     };
@@ -1237,6 +1263,12 @@ impl Known {
     /// The builtins as `name` resolves their spellings.
     pub(crate) fn resolved(name: impl Fn(&str) -> Option<Name>) -> Self {
         Self {
+            array: name("Array"),
+            array_mk: name("Array.mk"),
+            byte_array: name("ByteArray"),
+            byte_array_mk: name("ByteArray.mk"),
+            uint8: name("UInt8"),
+            uint8_of_nat: name("UInt8.ofNat"),
             nat: name("Nat"),
             nat_zero: name("Nat.zero"),
             nat_succ: name("Nat.succ"),
@@ -1267,17 +1299,7 @@ pub(crate) fn recursor_dependency_names(known: Known) -> (
     )
 }
 
-/// Resolve the dependency slots for natural and string literals.
-pub(crate) fn literal_dependency_names(env: &Environment) -> ([Option<Name>; 3], [Option<Name>; 10]) {
-    let known = Known::new(env, &crate::synthetic::Context::LIVE);
-    (
-        [known.nat, known.nat_zero, known.nat_succ],
-        [known.string, known.string_of_list, known.char_, known.char_of_nat,
-            known.list, known.list_nil, known.list_cons, known.nat, known.nat_zero, known.nat_succ],
-    )
-}
-
-/// When an engine computes binary Nat operations natively. The verdicts are its store's (`Store::verdicts`), which
+/// When an engine uses verified native reductions. The verdicts are its store's (`Store::verdicts`), which
 /// only the engine's owner records: an engine never checks equation schemas itself, so the engine that checks them
 /// is not part of the evaluation it authorizes.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1292,7 +1314,7 @@ pub(crate) enum Native {
 }
 
 pub(crate) fn named_reduction(name: &str) -> bool {
-    name == EAGER_REDUCE_NAME || Op::of(name).is_some()
+    name == EAGER_REDUCE_NAME || crate::native::is_operation(name)
 }
 
 /// Stock charges one machine word for a scalar and whole 64-bit limbs otherwise.
@@ -1339,7 +1361,7 @@ pub(crate) struct Engine<'a> {
     known: Known,
     config: crate::limits::Config,
     /// The schema verdict for this engine's environment and terms.
-    string_expansion_supported: Option<bool>,
+    string_shape_supported: Option<bool>,
     /// Conversion may compute Nat arithmetic on terms with variables
     /// (an `eagerReduce` argument is being checked).
     eager: bool,
@@ -1705,7 +1727,7 @@ impl<'v, 'a> View<'v, 'a> {
         loop {
             match self.val(v) {
                 Val::Neutral(Head::Const(n, _, Class::Definition), sp) => {
-                    return !context.is_opaque_def(n) || (self.spine_len(sp) == 2 && context.is_hidden_native(n));
+                    return !context.is_opaque_def(n) || context.is_hidden_native_call(self.env, n, self.spine_len(sp) as usize);
                 }
                 Val::Neutral(Head::Const(_, _, c), _) => {
                     return matches!(c, Class::Recursor | Class::QuotLift | Class::QuotInd);
@@ -1728,7 +1750,7 @@ impl<'v, 'a> View<'v, 'a> {
 
     fn is_definition(self, context: &crate::synthetic::Context, v: V) -> bool {
         matches!(self.val(v), Val::Neutral(Head::Const(n, _, Class::Definition), sp)
-            if !context.is_opaque_def(n) || (self.spine_len(sp) == 2 && context.is_hidden_native(n)))
+            if !context.is_opaque_def(n) || context.is_hidden_native_call(self.env, n, self.spine_len(sp) as usize))
     }
 
     /// Whether `v` is an application of a recursor or a quotient eliminator.
@@ -1762,7 +1784,7 @@ impl<'v, 'a> View<'v, 'a> {
     fn is_type_or_literal(self, v: V) -> bool {
         matches!(
             self.val(v),
-            Val::Sort(_) | Val::Pi(..) | Val::LamType(..) | Val::Nat(_) | Val::Str(_)
+            Val::Sort(_) | Val::Pi(..) | Val::LamType(..) | Val::Nat(_) | Val::Str(_) | Val::ByteArray(_)
         )
     }
 
@@ -1940,7 +1962,7 @@ impl<'a> Engine<'a> {
             unsafe_,
             known,
             config,
-            string_expansion_supported: None,
+            string_shape_supported: None,
             eager: false,
             native: Native::Recorded,
             wanted: None,
@@ -1962,7 +1984,7 @@ impl<'a> Engine<'a> {
     }
 
     /// An engine owning the term storage `t` with a fresh store, checking closed terms without universe parameters
-    /// and with binary Nat operations never computing natively, within `heartbeats` and nesting depth `depth`: the
+    /// and with native reductions disabled, within `heartbeats` and nesting depth `depth`: the
     /// engine that checks the schemas authorizing native arithmetic (`native`).
     pub(crate) fn without_native(
         t: Terms,
@@ -3410,7 +3432,7 @@ impl<'a> Engine<'a> {
                 }
                 Ok(v)
             }
-            PackedKind::Nat | PackedKind::Str => Ok(self.literal(e)),
+            PackedKind::Nat | PackedKind::Str | PackedKind::ByteArray => Ok(self.literal(e)),
             _ => unreachable!("eval_leaf of a compound term"),
         }
     }
@@ -3623,6 +3645,7 @@ impl<'a> Engine<'a> {
                 let n = self.t.nat_literal_at(p.unary()).clone();
                 self.nat(n)
             }
+            PackedKind::ByteArray => self.byte_array(self.t.byte_array_literal_at(p.unary()).clone()),
             _ => self.push(Val::Str(e)),
         };
         self.insert_literal(e, v);
@@ -3698,7 +3721,7 @@ impl<'a> Engine<'a> {
     #[inline(never)]
     fn apply_stuck(&mut self, f: V, args: &[V]) -> Result<V> {
         match self.view().val(f) {
-            Val::Sort(_) | Val::Pi(..) | Val::Nat(_) | Val::Str(_) => {
+            Val::Sort(_) | Val::Pi(..) | Val::Nat(_) | Val::Str(_) | Val::ByteArray(_) => {
                 Ok(self.neutral_apply_head(Head::Stuck(f), args))
             }
             _ => Err(self.fail_str("application of an internal value")),
@@ -3936,15 +3959,24 @@ impl<'a> Engine<'a> {
     /// constant heads so undeclared receivers raise `UnknownConstant`.
     #[inline(always)]
     fn try_project(&mut self, s: V, n: Name, i: u32, check_opaque: bool) -> Result<Option<V>> {
-        let s = match self.view().val(s) {
-            Val::Str(_) => {
-                let Some(c) = self.string_constructor(s)? else {
+        match self.view().val(s) {
+            Val::Str(e) if Some(n) == self.known.string && i == 0 => {
+                if !self.string_shape_supported() {
                     return Ok(None);
-                };
-                self.whnf(c)?
+                }
+                let of_list = self.known(self.known.string_of_list, "String.ofList")?;
+                if !self.native_allowed(of_list)? {
+                    return Ok(None);
+                }
+                let bytes = self.view().str_literal(e).as_bytes().to_vec();
+                return Ok(Some(self.byte_array(Arc::new(bytes))));
             }
-            _ => s,
-        };
+            Val::ByteArray(idx) if Some(n) == self.known.byte_array && i == 0 => {
+                self.byte_array_type()?;
+                return self.byte_array_data(idx).map(Some);
+            }
+            _ => {}
+        }
         let Val::Neutral(head, sp) = self.view().val(s) else {
             return match self.view().val(s) {
                 Val::Unused | Val::LamType(..) => {
@@ -3987,7 +4019,7 @@ impl<'a> Engine<'a> {
         let s_red = self.whnf(s)?;
         if s_red == s {
             match self.view().val(s_red) {
-                Val::Str(_) => {}
+                Val::Str(_) | Val::ByteArray(_) => {}
                 Val::Neutral(Head::Const(c, _, Class::Opaque), _) => {
                     self.decl(c)?;
                     return Ok(None);
@@ -4111,60 +4143,51 @@ impl<'a> Engine<'a> {
 
     // ------------------------------------------------------------ literals
 
-    fn string_parts(&mut self) -> Result<(Name, Name, Name, Name, Name)> {
-        Ok((
-            self.known(self.known.char_, "Char")?,
-            self.known(self.known.list_nil, "List.nil")?,
-            self.known(self.known.list_cons, "List.cons")?,
-            self.known(self.known.char_of_nat, "Char.ofNat")?,
-            self.known(self.known.string_of_list, "String.ofList")?,
-        ))
+    fn byte_array(&mut self, bytes: Arc<Vec<u8>>) -> V {
+        let idx = id(self.s.byte_arrays.len());
+        self.s.byte_arrays.push(bytes);
+        self.push(Val::ByteArray(idx))
     }
 
-    /// The list of characters of a string literal, built from the tail.
-    fn string_list(&mut self, s: V) -> Result<V> {
-        let Val::Str(e) = self.view().val(s) else {
-            unreachable!("string_list of a non-string")
-        };
-        let chars: Vec<char> = self.view().str_literal(e).chars().collect();
-        let (char_, nil, cons, of_nat, _) = self.string_parts()?;
-        let char_ty = self.named(char_, &[]);
+    fn byte_array_type(&mut self) -> Result<V> {
+        if !canonical_byte_array_package(&self.t, self.env, self.known) {
+            return Err(self.fail_str("byte array literal requires the canonical ByteArray package"));
+        }
+        let name = self.known(self.known.byte_array, "ByteArray")?;
+        Ok(self.named(name, &[]))
+    }
+
+    /// The data field is an Array.mk over a list in byte order.
+    fn byte_array_data(&mut self, idx: u32) -> Result<V> {
+        let bytes = self.s.byte_arrays[idx as usize].clone();
+        let byte = self.known(self.known.uint8, "UInt8")?;
+        let of_nat = self.known(self.known.uint8_of_nat, "UInt8.ofNat")?;
+        let nil = self.known(self.known.list_nil, "List.nil")?;
+        let cons = self.known(self.known.list_cons, "List.cons")?;
+        let mk = self.known(self.known.array_mk, "Array.mk")?;
+        let ty = self.named(byte, &[]);
         let nil = self.named(nil, &[0]);
         let cons = self.named(cons, &[0]);
         let of_nat = self.named(of_nat, &[]);
-        let mut list = self.apply(nil, char_ty)?;
-        let cons = self.apply(cons, char_ty)?;
-        let mut i = chars.len();
+        let mut list = self.apply(nil, ty)?;
+        let cons = self.apply(cons, ty)?;
+        let mut i = bytes.len();
         while i > 0 {
             i -= 1;
-            let code = self.nat(BigUint::from(chars[i] as u32));
-            let ch = self.apply(of_nat, code)?;
-            let partial = self.apply(cons, ch)?;
-            list = self.apply(partial, list)?;
+            let code = self.nat(BigUint::from(bytes[i]));
+            let byte = self.apply(of_nat, code)?;
+            list = self.apply_many(cons, &[byte, list])?;
         }
-        Ok(list)
+        let mk = self.named(mk, &[0]);
+        self.apply_many(mk, &[ty, list])
     }
 
-    /// A string literal's constructor form `String.ofList [c₁, …]`, when
-    /// the resolved constants have the signatures required for expansion.
-    fn string_constructor(&mut self, s: V) -> Result<Option<V>> {
-        if !self.string_expansion_supported() {
-            return Ok(None);
-        }
-        let list = self.string_list(s)?;
-        let (.., of_list) = self.string_parts()?;
-        let of_list = self.named(of_list, &[]);
-        self.apply(of_list, list).map(Some)
-    }
-
-    /// Whether the resolved literal constants have the signatures
-    /// `string_schema` requires, decided once per engine.
-    fn string_expansion_supported(&mut self) -> bool {
-        match self.string_expansion_supported {
+    fn string_shape_supported(&mut self) -> bool {
+        match self.string_shape_supported {
             Some(supported) => supported,
             None => {
                 let supported = string_schema::supported(&self.t, self.env, self.known);
-                self.string_expansion_supported = Some(supported);
+                self.string_shape_supported = Some(supported);
                 supported
             }
         }
@@ -4172,7 +4195,7 @@ impl<'a> Engine<'a> {
 
     /// The type of a string literal in the canonical package.
     fn string_type(&mut self) -> Result<V> {
-        if !self.string_expansion_supported() {
+        if !self.string_shape_supported() {
             return Err(self.fail_str("string literal requires the canonical String package"));
         }
         let name = self.known(self.known.string, "String")?;
@@ -4577,7 +4600,7 @@ impl<'a> Engine<'a> {
         true
     }
 
-    /// The numerals the arguments of a native operation denote (`native_arithmetic`).
+    /// The numerals the arguments of a binary Nat operation denote.
     fn native_operands(&mut self, op: Op, n: Name, arg0: V, arg1: V, whnf: bool) -> Result<Option<(BigUint, BigUint)>> {
         let left = if op == Op::Add && whnf && self.probe.is_none()
             && matches!(self.view().val(arg0), Val::Neutral(Head::Const(_, _, Class::Recursor), _))
@@ -4590,29 +4613,61 @@ impl<'a> Engine<'a> {
         Ok(self.as_nat(arg1)?.map(|b| (a, b)))
     }
 
-    /// Binary Nat operations on numerals, computed with big integers when the
-    /// store records that the operation's definition satisfies its equation
-    /// schemas (`native::authorized`),
-    /// whenever both arguments reduce to numerals (`as_nat`), in weak head
-    /// normalization and conversion alike.
-    fn native_arithmetic(&mut self, n: Name, sp: u32, whnf: bool) -> Result<Option<V>> {
-        if self.native == Native::Off || self.view().spine_len(sp) != 2 {
-            return Ok(None);
+    /// On-demand checks restart with the verifier's verdict in the store.
+    fn native_allowed(&mut self, n: Name) -> Result<bool> {
+        if self.native == Native::Off {
+            return Ok(false);
         }
-        let Some(op) = Op::of(self.view().name(n)) else {
-            return Ok(None);
-        };
         match self.s.native.get(&n) {
-            Some(&true) => {}
-            Some(&false) => return Ok(None),
+            Some(&allowed) => Ok(allowed),
             None => {
                 if self.native == Native::OnDemand {
                     self.wanted = Some(n);
                     self.budget.stop();
                     self.heartbeat()?;
                 }
+                Ok(false)
+            }
+        }
+    }
+
+    fn native_arithmetic(&mut self, n: Name, sp: u32, whnf: bool) -> Result<Option<V>> {
+        let len = self.view().spine_len(sp);
+        if self.native == Native::Off || (len != 1 && len != 2) {
+            return Ok(None);
+        }
+        let name = self.view().name(n);
+        if (len == 1 && name == "ByteArray.size") || (len == 2 && name == "ByteArray.getAsNat!") {
+            if !self.native_allowed(n)? {
                 return Ok(None);
             }
+            let arg = self.view().args(sp)[0];
+            let recv = self.whnf(arg)?;
+            let Val::ByteArray(idx) = self.view().val(recv) else {
+                return Ok(None);
+            };
+            let result = if len == 1 {
+                self.s.byte_arrays[idx as usize].len()
+            } else {
+                let index = self.view().args(sp)[1];
+                let Some(i) = self.as_nat(index)? else { return Ok(None) };
+                let bytes = &self.s.byte_arrays[idx as usize];
+                i.to_usize().and_then(|i| bytes.get(i)).copied().unwrap_or(0) as usize
+            };
+            let result = BigUint::from(result);
+            if numeral_bytes(&result) > self.config.nat_max_size {
+                return Err(self.oversized_nat());
+            }
+            return Ok(Some(self.nat(result)));
+        }
+        if len != 2 {
+            return Ok(None);
+        }
+        let Some(op) = Op::of(name) else {
+            return Ok(None);
+        };
+        if !self.native_allowed(n)? {
+            return Ok(None);
         }
         let (arg0, arg1) = {
             let args = self.view().args(sp);
@@ -4858,19 +4913,8 @@ impl<'a> Engine<'a> {
                 major = self.whnf(major)?;
             }
         }
-        let mut string_major = false;
         major = match self.view().val(major) {
             Val::Nat(_) => self.nat_constructor(major)?,
-            Val::Str(_) => {
-                if k {
-                    return Ok(None);
-                }
-                string_major = true;
-                let Some(c) = self.string_constructor(major)? else {
-                    return Ok(None);
-                };
-                self.whnf(c)?
-            }
             _ if !self.view().is_constructor(major) => self.structure_eta(induct, major)?,
             _ => major,
         };
@@ -4888,8 +4932,7 @@ impl<'a> Engine<'a> {
         else {
             return Ok(None);
         };
-        if (string_major && ctor_params != 0)
-            || fields != rule.nfields
+        if fields != rule.nfields
             || self.view().spine_len(csp) as usize != add_arity(ctor_params, fields)
         {
             return Ok(None);
@@ -4906,9 +4949,6 @@ impl<'a> Engine<'a> {
             let sort = self.value_type(expected)?;
             let level = self.value_sort_level(sort, expected)?;
             let positive = self.s.u.positive(level);
-            if string_major && !positive {
-                return Ok(None);
-            }
             let inhabits = if positive {
                 // Outside propositions it suffices that the constructor's
                 // universe levels and parameters are the major premise's.
@@ -4972,15 +5012,17 @@ impl<'a> Engine<'a> {
 
     /// A `has_eta` structure's major premise as its constructor applied to projections.
     fn structure_eta(&mut self, induct: Name, major: V) -> Result<V> {
-        let Val::Neutral(major_head, _) = self.view().val(major) else {
-            return Ok(major);
+        let projected = match self.view().val(major) {
+            Val::Neutral(head, _) => matches!(head, Head::Proj(..)),
+            Val::ByteArray(_) | Val::Str(_) => false,
+            _ => return Ok(major),
         };
         if !self.view().nonrec_structure(induct) {
             return Ok(major);
         }
         // A major that projects gets its type by full inference: its
         // projections' typing is then checked rather than assumed.
-        let ty = if matches!(major_head, Head::Proj(..)) {
+        let ty = if projected {
             self.checked_type(major)?
         } else {
             self.value_type(major)?
@@ -5232,6 +5274,7 @@ impl<'a> Engine<'a> {
                 Ok(self.named(nat, &[]))
             }
             Val::Str(_) => self.string_type(),
+            Val::ByteArray(_) => self.byte_array_type(),
             Val::Pi(..) | Val::LamType(..) => {
                 let l = self.type_level(v)?;
                 Ok(self.sort(l))
@@ -5369,6 +5412,7 @@ impl<'a> Engine<'a> {
             }
             Val::Nat(_) => en.value_type(v),
             Val::Str(_) => en.string_type(),
+            Val::ByteArray(_) => en.byte_array_type(),
             Val::Lam(dom, env, body) => {
                 let dt = en.infer(true, env, dom)?;
                 en.source_sort_level(dt, env, dom)?;
@@ -5666,6 +5710,7 @@ impl<'a> Engine<'a> {
                 Ok(self.named(nat, &[]))
             }
             PackedKind::Str => self.string_type(),
+            PackedKind::ByteArray => self.byte_array_type(),
             _ => {
                 let p = *p;
                 let meta = p.meta();
@@ -6247,6 +6292,7 @@ impl<'a> Engine<'a> {
             (Val::Sort(_), Val::Sort(_))
                 | (Val::Nat(_), Val::Nat(_))
                 | (Val::Str(_), Val::Str(_))
+                | (Val::ByteArray(_), Val::ByteArray(_))
                 | (Val::Lam(..), Val::Lam(..))
         ) || (self.view().is_pi(x) && self.view().is_pi(y))
             || (self.view().has_nat_predecessor(x) && self.view().has_nat_predecessor(y))
@@ -6264,6 +6310,9 @@ impl<'a> Engine<'a> {
                 return Ok(Step::Done(
                     self.s.nats[a as usize] == self.s.nats[b as usize],
                 ));
+            }
+            (Val::ByteArray(a), Val::ByteArray(b)) => {
+                return Ok(Step::Done(self.s.byte_arrays[a as usize] == self.s.byte_arrays[b as usize]));
             }
             (Val::Str(a), Val::Str(b)) => {
                 return Ok(Step::Done(
@@ -6732,18 +6781,6 @@ impl<'a> Engine<'a> {
                 let c = self.nat_constructor(y)?;
                 return Ok(Step::Next(x, c));
             }
-            (Val::Str(_), Val::Neutral(..)) => {
-                if let Some(c) = self.string_constructor(x)? {
-                    let c = self.whnf(c)?;
-                    return Ok(Step::Next(c, y));
-                }
-            }
-            (Val::Neutral(..), Val::Str(_)) => {
-                if let Some(c) = self.string_constructor(y)? {
-                    let c = self.whnf(c)?;
-                    return Ok(Step::Next(x, c));
-                }
-            }
             _ => {}
         }
         if self.conv_structure_eta(x, y)? || self.conv_structure_eta(y, x)? {
@@ -7126,6 +7163,7 @@ impl<'a> Engine<'a> {
             }
             Val::Nat(i) => Ok(en.t.node(Node::Nat(en.s.nats[i as usize].clone()))),
             Val::Str(e) => Ok(e),
+            Val::ByteArray(i) => Ok(en.t.node(Node::ByteArray(en.s.byte_arrays[i as usize].clone()))),
             Val::Lam(..) | Val::Pi(..) | Val::LamType(..) => {
                 let dom = en.lam_domain(v)?;
                 let de = en.quote(dom)?;

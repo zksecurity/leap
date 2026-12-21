@@ -26,6 +26,7 @@ page_records! {
     u64 = decode_wide_mask;
     Arc<BigUint> = decode_nat;
     Arc<String> = decode_str;
+    Arc<Vec<u8>> = decode_byte_array;
     Univ = decode_level;
     (Univ, u32) = decode_level_entry;
     Arc<str> = decode_display;
@@ -99,6 +100,12 @@ pub(super) fn decode_packed_node(image: &Image, i: usize) -> PackedNode {
                 "nat literal index out of bounds"
             );
         }
+        PackedKind::ByteArray => {
+            assert!(
+                (node.unary() as usize) < image.records(BYTE_ARRAYS),
+                "byte array literal index out of bounds"
+            );
+        }
         PackedKind::Str => {
             assert!(
                 (node.unary() as usize) < image.records(STRS),
@@ -125,6 +132,11 @@ pub(super) fn decode_wide_mask(image: &Image, i: usize) -> u64 {
 pub(super) fn decode_nat(image: &Image, i: usize) -> Arc<BigUint> {
     let r = record(image, NATS, 3, i);
     Arc::new(BigUint::from_bytes_le(bytes(image, r[0], r[1], r[2])))
+}
+
+pub(super) fn decode_byte_array(image: &Image, i: usize) -> Arc<Vec<u8>> {
+    let r = record(image, BYTE_ARRAYS, 3, i);
+    Arc::new(bytes(image, r[0], r[1], r[2]).to_vec())
 }
 
 pub(super) fn decode_str(image: &Image, i: usize) -> Arc<String> {

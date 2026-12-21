@@ -18,4 +18,5 @@ pub enum Node {
     Proj(u32, u32, u32),
     Nat(Arc<BigUint>),
     Str(Arc<String>),
+    ByteArray(Arc<Vec<u8>>),
 }

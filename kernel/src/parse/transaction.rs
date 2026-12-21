@@ -22,6 +22,7 @@ pub struct Checkpoint {
     dependencies: usize,
     dependency_undo: usize,
     count: usize,
+    byte_array_package: bool,
     string_package: bool,
     views: super::views::ViewsMark,
 }
@@ -65,6 +66,7 @@ impl Input {
             dependencies: self.dependencies.len(),
             dependency_undo: self.dependency_undo.len(),
             count: self.count,
+            byte_array_package: self.byte_array_package,
             string_package: self.string_package,
             views,
         })
@@ -142,6 +144,7 @@ impl Input {
         self.recording_deps = false;
         self.level_masks.clear();
         self.count = checkpoint.count;
+        self.byte_array_package = checkpoint.byte_array_package;
         self.string_package = checkpoint.string_package;
         self.views.rollback(&self.t, &self.env, checkpoint.views);
         self.refresh_context(true);

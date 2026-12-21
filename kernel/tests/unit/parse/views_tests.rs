@@ -1985,3 +1985,36 @@ fn unexposed_unsafe_definition_keeps_axiom_safety() {
         }
     }
 }
+
+#[test]
+fn masked_byte_operations_compute_only_at_exact_arity() {
+    let mut i = Input::new(NonZeroUsize::MIN);
+    i.read(crate::fixtures::text!("verification/counterexamples/string-ordinary").as_bytes(), None).unwrap();
+    let size = i.env.name("ByteArray.size");
+    let get = i.env.name("ByteArray.getAsNat!");
+    i.base_modules(&[("Bytes".into(), vec![])]).unwrap();
+    i.base_owner(size, 0).unwrap();
+    i.base_owner(get, 0).unwrap();
+    i.register_unexposed_defs(0, &[size, get]).unwrap();
+    let cp = i.checkpoint().unwrap();
+    i.enter_module_view(1, "Consumer", &[0], &[], false, &[]).unwrap();
+    assert!(i.is_opaque_def(size) && i.is_opaque_def(get));
+    let size = i.t.constant(size, &[]);
+    let get = i.t.constant(get, &[]);
+    let bs = i.node(Node::ByteArray(Arc::new(vec![255])));
+    let idx = i.node(Node::Nat(Arc::new(num_bigint::BigUint::from(0u8))));
+    let size_call = i.t.app(size, bs);
+    let partial = i.t.app(get, bs);
+    let get_call = i.t.app(partial, idx);
+    for (call, expected) in [(size_call, 1u8), (get_call, 255)] {
+        let n = i.whnf_under(vec![], call, 0).unwrap();
+        assert!(matches!(i.t.unpack(n), Node::Nat(value) if *value == num_bigint::BigUint::from(expected)));
+    }
+    let extra_size = i.t.app(size_call, idx);
+    let extra_get = i.t.app(get_call, idx);
+    for term in [size, partial, extra_size, extra_get] {
+        let result = i.whnf_under(vec![], term, 0).unwrap();
+        assert!(i.t.same_structure(result, term));
+    }
+    i.rollback(cp).unwrap();
+}

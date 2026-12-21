@@ -336,6 +336,7 @@ mod tests {
                 Node::Proj(n, i, s) => NodeView::Proj(*n, *i, *s),
                 Node::Nat(_) => NodeView::Nat,
                 Node::Str(_) => NodeView::Str,
+                Node::ByteArray(_) => NodeView::ByteArray,
             }
         }
 

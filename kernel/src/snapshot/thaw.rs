@@ -154,6 +154,7 @@ pub(super) fn from_image(image: Arc<Image>, threads: NonZeroUsize) -> io::Result
     let level_args = Arena::from_base(base(image.clone(), image.records(LEVEL_ARGS)));
     let wide_masks = Arena::from_base(base(image.clone(), image.records(WIDE_MASKS)));
     let nats = Arena::from_base(base(image.clone(), image.records(NATS)));
+    let byte_arrays = Arena::from_base(base(image.clone(), image.records(BYTE_ARRAYS)));
     let strs = Arena::from_base(base(image.clone(), image.records(STRS)));
     let hints = crate::hint_index::HintIndex::new(image.clone());
     let levels = Arena::from_base(base(image.clone(), image.records(LEVELS)));
@@ -169,6 +170,7 @@ pub(super) fn from_image(image: Arc<Image>, threads: NonZeroUsize) -> io::Result
         wide_masks,
         nats,
         strs,
+        byte_arrays,
         hints,
         image.u32s(FREE_NAMES),
         image.u32s(FREE_BOUNDS),

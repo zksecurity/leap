@@ -5,7 +5,8 @@ impl Context {
 }
 
 /// The spellings checking resolves.
-pub(crate) const FIXED: [&str; 25] = [
+pub(crate) const FIXED: [&str; 31] = [
+    "Array", "Array.mk", "ByteArray", "ByteArray.mk", "UInt8", "UInt8.ofNat",
     // `nbe::Known`.
     "Nat", "Nat.zero", "Nat.succ", "String", "String.ofList", "Char", "Char.ofNat", "List", "List.nil", "List.cons",
     "Bool.true", "Bool.false", crate::nbe::EAGER_REDUCE_NAME, "And",
@@ -45,9 +46,10 @@ mod tests {
         assert_eq!(fixed, super::SPELLINGS);
     }
 
-    /// The names `fixed_artifact_name` accepts today, which the protected names are with the context spellings: 50
+    /// The names `fixed_artifact_name` accepts today, which the protected names are with the context spellings: 58
     /// in all. Each protected recursor's inductive is protected too.
-    const FIXED_ARTIFACT_NAMES: [&str; 45] = [
+    const FIXED_ARTIFACT_NAMES: [&str; 53] = [
+        "Array", "Array.mk", "ByteArray", "ByteArray.mk", "UInt8", "UInt8.ofNat", "ByteArray.size", "ByteArray.getAsNat!",
         "False", "True", "True.intro", "Eq", "Eq.refl", "Nat", "Nat.zero", "Nat.succ", "Bool", "Bool.false", "Bool.true",
         "Nonempty", "Nonempty.intro", "Iff", "Iff.intro", "propext", "Classical.choice", "Quot", "Quot.mk", "Quot.lift",
         "Quot.ind", "Quot.sound", "Lean.trustCompiler", "String", "String.ofList", "Char", "Char.ofNat", "List",
@@ -63,10 +65,10 @@ mod tests {
         assert!(fixed.iter().all(|name| crate::builtins::fixed_artifact_name(name)));
         assert!(SPELLINGS.iter().all(|s| crate::builtins::fixed_artifact_name(s) == fixed.contains(s)));
         let protected: rustc_hash::FxHashSet<&str> = SPELLINGS.iter().copied().chain(fixed).collect();
-        assert_eq!(protected.len(), 50);
+        assert_eq!(protected.len(), 58);
         let mut env = Environment::new();
         for &text in &protected {
-            assert!(text.len() <= 18, "tracked display length bound exceeded by {text}");
+            assert!(text.len() <= 19, "tracked display length bound exceeded by {text}");
             assert!(is_tracked_display(text), "{text}");
             let n = env.name(text);
             assert!(is_protected(&env, n), "{text}");

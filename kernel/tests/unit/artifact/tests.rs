@@ -1517,16 +1517,19 @@ fn a_term_table_literal_requires_its_support_package_even_when_no_root_reaches_i
     section.count(0).unwrap(); // levels
     section.count(0).unwrap(); // declaration blocks
     section.count(1).unwrap(); // terms
-    section.byte(9);
-    section.blob(b"orphan").unwrap();
-
-    let mut reader_input = input();
-    reader_input.name_native_module(module.index, module.name).unwrap();
-    let error = reader_input
-        .import_module_artifact(&module, &section.bytes, section_hash(&section.bytes))
-        .unwrap_err();
-    assert!(error.to_string().contains("missing literal support"), "{error}");
-    assert!(!reader_input.views.artifacts.contains_key(&module.index));
+    for tag in [9, 10] {
+        let start = section.bytes.len();
+        section.byte(tag);
+        section.blob(b"orphan").unwrap();
+        let mut reader_input = input();
+        reader_input.name_native_module(module.index, module.name).unwrap();
+        let error = reader_input
+            .import_module_artifact(&module, &section.bytes, section_hash(&section.bytes))
+            .unwrap_err();
+        assert!(error.to_string().contains("missing literal support"), "{error}");
+        assert!(!reader_input.views.artifacts.contains_key(&module.index));
+        section.bytes.truncate(start);
+    }
 }
 
 fn declare_pinned_add(input: &mut Input) {
@@ -1916,7 +1919,7 @@ fn a_bootstrap_image_has_its_golden_digest() {
     write_bootstrap(&replay, &file.0, &[(1, f.hash), (2, d.hash)], TOOLCHAIN).unwrap();
     let mut bytes = std::fs::read(&file.0).unwrap();
     bytes[40..48].fill(0);
-    assert_eq!(blake3::hash(&bytes).to_hex().as_str(), "a88c96c7bd9749c9471f9e38b2265f65a299ab18d92262617437b4f0f3ec82aa");
+    assert_eq!(blake3::hash(&bytes).to_hex().as_str(), "42841c9edf4a037b065997f426a994011b79edd30ec2c37abb9eab86ebcca01c");
 }
 
 /// The writer's layout check refuses an input with a module view entered, whatever else holds.
@@ -3146,17 +3149,17 @@ fn a_quot_has_its_primitives_from_its_own_module() {
     root.import_module_artifact(&c_module, &c.bytes, c.hash).unwrap();
 }
 
-/// Module wire v3 negative matrix for explicit inductive flags:
+/// Module wire v4 negative matrix for explicit inductive flags:
 /// - round-trip preserves disabled (`false`) and enabled (`true`) flags on an eligible 1-ctor structure;
 /// - mutating EVERY boolean byte singly to `2` on BOTH tag-3 records (`Kind::Inductive` and
 ///   `Identity::Inductive`, including retained `recursive` and `unsafe_`) is rejected at wire flag decode;
 /// - truncating the last wire flag byte on tag-3 `Identity` (with valid preceding fields) is rejected;
 /// - well-encoded (`0`/`1`) UNEQUAL `Kind::Inductive` vs `Identity::Inductive` flag pairs (each of
 ///   `recursive` and the 5 new flags singly) are rejected separately from invalid flag `2`;
-/// - off-diagonal module wire versions `2` and `4` are rejected separately from toolchain mismatch,
+/// - off-diagonal module wire versions `2` and `3` are rejected separately from toolchain mismatch,
 ///   while diagonal `3` succeeds.
 #[test]
-fn inductive_wire_v3_flags_strict_validation_and_version_matrix() {
+fn inductive_wire_v4_flags_strict_validation_and_version_matrix() {
     let mut producer = input();
     let m = module(1, "FlagWire", &[]);
     let cp = begin(&mut producer, &m);
@@ -3191,7 +3194,7 @@ fn inductive_wire_v3_flags_strict_validation_and_version_matrix() {
     producer.flush().unwrap();
     let section = producer.commit_module_artifact(cp, &m, Provenance::Source).unwrap();
 
-    // 1. Valid diagonal control (v3 -> v3) preserves all five flags including disabled false bits.
+    // 1. Valid diagonal control (v4 -> v4) preserves all five flags including disabled false bits.
     let mut consumer = input();
     import(&mut consumer, &m, &section);
     let imported = consumer.env.get(consumer.env.name_map()["BoxDisabled"]).unwrap();
@@ -3228,11 +3231,11 @@ fn inductive_wire_v3_flags_strict_validation_and_version_matrix() {
         lane.import_module_artifact(&m, bytes, hash)
     };
 
-    // 2. Off-diagonal module wire versions (2 and 4) rejected separately from toolchain mismatch.
+    // 2. Off-diagonal module wire versions (2 and 3) rejected separately from toolchain mismatch.
     let mlen = wire::MAGIC.len();
     assert_eq!(&section.bytes[0..mlen], wire::MAGIC);
-    assert_eq!(u32::from_le_bytes(section.bytes[mlen..mlen + 4].try_into().unwrap()), 3);
-    for bad_ver in [2u32, 4u32] {
+    assert_eq!(u32::from_le_bytes(section.bytes[mlen..mlen + 4].try_into().unwrap()), 4);
+    for bad_ver in [2u32, 3u32, 5u32] {
         let mut mutated = section.bytes.clone();
         mutated[mlen..mlen + 4].copy_from_slice(&bad_ver.to_le_bytes());
         let err = try_import(&mutated).unwrap_err().to_string();
@@ -3357,4 +3360,40 @@ fn inductive_wire_v3_flags_strict_validation_and_version_matrix() {
     let truncated = &section.bytes[..id_end - 1];
     let err = try_import(truncated).unwrap_err().to_string();
     assert!(err.contains("truncated kernel artifact"), "truncated last flag byte: {err}");
+}
+
+#[test]
+fn byte_array_wire_tag_and_raw_length_are_strict() {
+    fn decode(bytes: &[u8]) -> Result<Vec<u8>> {
+        let mut dest = input();
+        let mut rows = Rows::default();
+        let mut reader = Reader::new(bytes);
+        let (needs, literals) = arena::read_terms(&mut dest, &mut reader, &[], &mut rows, &[], &[])?;
+        reader.end()?;
+        assert!(literals.byte_array && needs[0].byte_array);
+        assert!(!literals.string && !literals.nat);
+        let Node::ByteArray(bs) = dest.t.unpack(rows.terms[0]) else { panic!("tag 10") };
+        Ok(bs.as_ref().clone())
+    }
+    for raw in [&[][..], &[0, 0x80, 0xff, 1]] {
+        let mut source = input();
+        let value = source.node(Node::ByteArray(Arc::new(raw.to_vec())));
+        let mut encoder = arena::Encoder::new(&source, Default::default(), 0);
+        encoder.term(value).unwrap();
+        let mut wire = Writer::default();
+        encoder.write_terms(&mut wire).unwrap();
+        let mut expected = vec![1, 0, 0, 0, 10, raw.len() as u8, 0, 0, 0];
+        expected.extend_from_slice(raw);
+        assert_eq!(wire.bytes, expected);
+        assert_eq!(decode(&wire.bytes).unwrap(), raw);
+        for n in 0..wire.bytes.len() {
+            assert!(decode(&wire.bytes[..n]).is_err(), "prefix {n}");
+        }
+        let mut bad = wire.bytes.clone();
+        bad[4] = 11;
+        assert!(decode(&bad).unwrap_err().to_string().contains("invalid kernel artifact term tag"));
+        bad[4] = 10;
+        bad[5..9].fill(0xff);
+        assert!(decode(&bad).unwrap_err().to_string().contains("count exceeds available bytes"));
+    }
 }

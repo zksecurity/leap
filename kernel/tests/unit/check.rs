@@ -31,6 +31,7 @@ impl<'a> Checker<'a> {
             Node::Let(a, v, b) => format!("(let {} := {}; {})", sub(a), sub(v), sub(b)),
             Node::Proj(n, i, a) => format!("{}.{}({})", self.en.env.names()[n as usize], i, sub(a)),
             Node::Nat(n) => n.to_string(),
+            Node::ByteArray(b) => format!("ByteArray {b:?}"),
             Node::Str(s) => format!("{s:?}"),
         }
     }

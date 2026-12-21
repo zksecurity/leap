@@ -381,6 +381,8 @@ pub struct Input {
     transaction: Option<u64>,
     dependency_undo: Vec<usize>,
     transaction_failed: bool,
+    /// Cached signature checks in the current view.
+    byte_array_package: bool,
     /// Whether the environment holds the canonical String package. Accepted
     /// declarations are never replaced, so the verdict is kept once it holds,
     /// until a rollback to a prefix before it.
@@ -747,6 +749,7 @@ impl Input {
             transaction: None,
             dependency_undo: Vec::new(),
             transaction_failed: false,
+            byte_array_package: false,
             string_package: false,
             clique: None,
             views: views::ModuleViews::default(),
@@ -2259,6 +2262,7 @@ impl Input {
                     todo.push(argument);
                 }
                 crate::term::NodeView::Nat => self.literal_dependencies(&NAT_LITERAL_NAMES)?,
+                crate::term::NodeView::ByteArray => self.byte_array_literal_support()?,
                 crate::term::NodeView::Str => self.string_literal_support()?,
                 crate::term::NodeView::Bound(_) | crate::term::NodeView::Free(_) => {}
             }
@@ -2421,6 +2425,7 @@ impl Input {
                     self.get_dependency(n)?;
                 }
                 crate::term::NodeView::Nat => self.literal_dependencies(&NAT_LITERAL_NAMES)?,
+                crate::term::NodeView::ByteArray => self.byte_array_literal_support()?,
                 crate::term::NodeView::Str => self.string_literal_support()?,
                 _ => {}
             }
@@ -2469,6 +2474,7 @@ impl Input {
                     self.get_dependency(n)?;
                 }
                 crate::term::NodeView::Nat => self.literal_dependencies(&NAT_LITERAL_NAMES)?,
+                crate::term::NodeView::ByteArray => self.byte_array_literal_support()?,
                 crate::term::NodeView::Str => self.string_literal_support()?,
                 _ => {}
             }
@@ -2485,6 +2491,7 @@ impl Input {
         self.dependencies.clear();
         self.recording_deps = false;
         self.stream_memo.deps_ok.clear();
+        self.byte_array_package = false;
         self.string_package = false;
     }
     fn literal_dependencies(&self, names: &[&str]) -> Result<()> {
@@ -2497,6 +2504,18 @@ impl Input {
         }
         Ok(())
     }
+    fn byte_array_literal_support(&mut self) -> Result<()> {
+        if self.byte_array_package {
+            return Ok(());
+        }
+        self.literal_dependencies(&BYTE_ARRAY_LITERAL_NAMES)?;
+        let known = crate::nbe::Known::resolved(|text| self.spelling(text));
+        if !crate::nbe::canonical_byte_array_package(&self.t, &self.env, known) {
+            return Err("byte array literal requires the canonical ByteArray package".into());
+        }
+        self.byte_array_package = true;
+        Ok(())
+    }
     /// A string literal requires the canonical String package: its support
     /// names are declared with Lean's signatures, as in every elaborated
     /// environment.
@@ -2504,16 +2523,19 @@ impl Input {
         if self.string_package {
             return Ok(());
         }
-        self.literal_dependencies(&STRING_LITERAL_NAMES)?;
+        // Diagnose missing character and list dependencies before checking
+        // the combined signature, which resolves all twelve byte dependencies too.
+        self.literal_dependencies(&STRING_CORE_NAMES)?;
         let known = crate::nbe::Known::resolved(|text| self.spelling(text));
         if !crate::nbe::canonical_string_package(&self.t, &self.env, known) {
             return Err("string literal requires the canonical String package".into());
         }
+        self.byte_array_package = true;
         self.string_package = true;
         Ok(())
     }
-    /// Check the string literals of `root` against [`Self::string_literal_support`].
-    pub(crate) fn check_string_literals(&mut self, root: Expr) -> Result<()> {
+    /// Checking a string also establishes support for every byte array literal.
+    pub(crate) fn check_literal_packages(&mut self, root: Expr) -> Result<()> {
         if self.string_package {
             return Ok(());
         }
@@ -2536,6 +2558,7 @@ impl Input {
                     todo.push(c);
                 }
                 crate::term::NodeView::Proj(_, _, a) => todo.push(a),
+                crate::term::NodeView::ByteArray => self.byte_array_literal_support()?,
                 crate::term::NodeView::Str => return self.string_literal_support(),
                 _ => {}
             }
@@ -2666,7 +2689,7 @@ impl Input {
     pub(crate) fn live_known(&self) -> crate::nbe::Known {
         crate::nbe::Known::new(&self.env, &crate::synthetic::Context::LIVE)
     }
-    /// The binary Nat operations the current view resolves a spelling to (`spelling`).
+    /// The native operations the current view resolves a spelling to (`spelling`).
     pub(crate) fn visible_operations(&self) -> Vec<Name> {
         let mut operations = Vec::new();
         let mut i = 0;
@@ -2675,6 +2698,11 @@ impl Input {
                 operations.push(n);
             }
             i += 1;
+        }
+        for name in crate::native::LITERAL_OPERATIONS {
+            if let Some(n) = self.spelling(name) {
+                operations.push(n);
+            }
         }
         operations
     }

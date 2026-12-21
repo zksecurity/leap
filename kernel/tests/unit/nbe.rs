@@ -303,7 +303,14 @@ mod tests {
         assert!(matches!(result, Ok(None)));
     }
 
-    fn string_iota_is_stuck(ctor_params: usize, positive: bool, k: bool, supported: bool) -> bool {
+    #[test]
+    fn string_iota_rejects_constructor_aliases() {
+        for (params, positive, k) in [(0, true, false), (1, true, false), (0, false, false), (0, false, true)] {
+            assert!(string_iota_is_stuck(params, positive, k));
+        }
+    }
+
+    fn string_iota_is_stuck(ctor_params: usize, positive: bool, k: bool) -> bool {
         use crate::parse::Input;
         use std::num::NonZeroUsize;
         let mut input = Input::new(NonZeroUsize::new(1).unwrap());
@@ -354,12 +361,6 @@ mod tests {
         let value = t.node(Node::Lam(list, body));
         d.kind = Kind::Definition { value, hints: Hints::Abbrev };
         env.decls_mut().insert(of_list, Arc::new(d));
-        if !supported {
-            let of_nat = env.name("Char.ofNat");
-            let mut d = env.get(of_nat).unwrap().clone();
-            d.params.push(env.name("extra"));
-            env.decls_mut().insert(of_nat, Arc::new(d));
-        }
         let literal = t.node(Node::Str(Arc::new(String::new())));
         let rec_expr = t.constant(rec, &[]);
         let call = t.app(rec_expr, literal);
@@ -369,36 +370,11 @@ mod tests {
         match en.iota(rec, ls, sp) {
             Ok(opt) => opt.is_none(),
             Err(_) => {
-                assert!(!supported, "unexpected iota error for supported String package");
+                assert!(matches!(en.take_failure(), Failure::Error(e)
+                    if e.to_string() == "string literal requires the canonical String package"));
                 true
             }
         }
-    }
-
-    #[test]
-    fn string_iota_requires_a_parameterless_constructor() {
-        assert!(string_iota_is_stuck(1, true, false, true));
-    }
-
-    #[test]
-    fn string_iota_requires_a_positive_major_level() {
-        assert!(string_iota_is_stuck(0, false, false, true));
-    }
-
-    #[test]
-    fn string_iota_fires_k_before_string_expansion_on_k_recursor() {
-        // Under Lean 4.38's `inductive_reduce_rec` order, K-reduction runs first when `rec.k` is true.
-        assert!(!string_iota_is_stuck(0, false, true, true));
-    }
-
-    #[test]
-    fn string_iota_fires_at_a_positive_parameterless_constructor() {
-        assert!(!string_iota_is_stuck(0, true, false, true));
-    }
-
-    #[test]
-    fn string_iota_declines_an_unsupported_expansion() {
-        assert!(string_iota_is_stuck(0, true, false, false));
     }
 
     #[test]
@@ -3424,3 +3400,6 @@ mod tests {
         assert_eq!(std::mem::size_of::<Result<()>>(), 1);
     }
 }
+
+#[path = "nbe/literals.rs"]
+mod literal_tests;

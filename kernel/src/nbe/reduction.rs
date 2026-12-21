@@ -50,6 +50,7 @@ pub(super) struct ReductionCheckpoint {
     complete_envs: Table<()>,
     sparse_bytes: usize,
     nats: usize,
+    byte_arrays: usize,
     nat_ids: FxHashMap<Arc<BigUint>, V>,
     substs: usize,
     locals: usize,
@@ -109,6 +110,7 @@ impl ReductionCheckpoint {
             list2: _,
             list_ids: _,
             nats,
+            byte_arrays,
             nat_ids,
             substs,
             locals,
@@ -163,6 +165,7 @@ impl ReductionCheckpoint {
             complete_envs: complete_envs.clone(),
             sparse_bytes: *sparse_bytes,
             nats: nats.len(),
+            byte_arrays: byte_arrays.len(),
             nat_ids: nat_ids.clone(),
             substs: substs.len(),
             locals: locals.len(),
@@ -230,6 +233,7 @@ impl ReductionCheckpoint {
         s.complete_envs = self.complete_envs;
         s.sparse_bytes = self.sparse_bytes;
         s.nats.truncate(self.nats);
+        s.byte_arrays.truncate(self.byte_arrays);
         s.nat_ids = self.nat_ids;
         s.substs.truncate(self.substs);
         s.locals.truncate(self.locals);
@@ -292,6 +296,7 @@ impl Engine<'_> {
             assert!(match slot.val {
                 // Check every slot, independently of who returned it or whether it is interned.
                 Val::Nat(i) => (i as usize) < s.nats.len(),
+                Val::ByteArray(i) => (i as usize) < s.byte_arrays.len(),
                 Val::Neutral(head, spine) =>
                     (spine as usize) < s.spines.len()
                         && match head {

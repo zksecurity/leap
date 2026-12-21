@@ -105,6 +105,8 @@ impl Equal {
                 }
                 (crate::term::NodeView::Nat, crate::term::NodeView::Nat)
                     if t.nat_literal(a) == t.nat_literal(b) => {}
+                (crate::term::NodeView::ByteArray, crate::term::NodeView::ByteArray)
+                    if t.byte_array_literal(a) == t.byte_array_literal(b) => {}
                 (crate::term::NodeView::Str, crate::term::NodeView::Str)
                     if t.str_literal(a) == t.str_literal(b) => {}
                 _ => return false,
@@ -327,6 +329,7 @@ impl Fingerprints {
                     absorb_wide(absorb(absorb_wide(absorb(SEED, 18), self.constant(input, n)?), i as u64), self.exprs[&a])
                 }
                 crate::term::NodeView::Nat => absorb_nat(absorb(SEED, 19), t.nat_literal(e)),
+                crate::term::NodeView::ByteArray => absorb_bytes(absorb(SEED, 21), t.byte_array_literal(e)),
                 crate::term::NodeView::Str => absorb_bytes(absorb(SEED, 20), t.str_literal(e).as_bytes()),
             };
             self.exprs.insert(e, h);
