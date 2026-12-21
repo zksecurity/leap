@@ -100,7 +100,7 @@ noncomputable def denoteCoord {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.
   | .quotLift η => (quotHeadSpec E η .lift us).map HeadSpec.term
   | .quotInd η => (quotHeadSpec E η .ind us).map HeadSpec.term
 
-/-! ### Named literal expansions `C`, `N`, `L`, `S` -/
+/-! ### Named literal expansions for constants, naturals, strings and byte arrays -/
 
 /-- `C(k, us)`: designated support-name head expansion in `Option`. -/
 noncomputable def litC {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
@@ -138,6 +138,30 @@ noncomputable def litS {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
   let ofL ← litC E B `String.ofList List.nil
   let l ← litL E B text.toList
   pure (.app ofL l)
+
+/-- The declared `List UInt8` constructors applied to the bytes in order. -/
+noncomputable def litU8List {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
+    (B : BindingTable E pre) {ℓ : Nat} : List UInt8 → Option (Expr ζ ℓ 0)
+  | [] => do
+    let nil_ ← litC E B `List.nil ([Level.zero])
+    let u8 ← litC E B `UInt8 List.nil
+    pure (.app nil_ u8)
+  | b :: bs => do
+    let cons_ ← litC E B `List.cons ([Level.zero])
+    let u8 ← litC E B `UInt8 List.nil
+    let ofNat ← litC E B `UInt8.ofNat List.nil
+    let n ← litN E B b.toNat
+    let tl ← litU8List E B bs
+    pure (.app (.app (.app cons_ u8) (.app ofNat n)) tl)
+
+/-- A byte array literal is `ByteArray.mk` applied to an array of the declared bytes. -/
+noncomputable def litB {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
+    (B : BindingTable E pre) {ℓ : Nat} (bs : List UInt8) : Option (Expr ζ ℓ 0) := do
+  let baMk ← litC E B `ByteArray.mk List.nil
+  let arrMk ← litC E B `Array.mk ([.zero])
+  let u8 ← litC E B `UInt8 List.nil
+  let l ← litU8List E B bs
+  pure (.app baMk (.app (.app arrMk u8) l))
 
 /-! ### `liftFree`, `StageOwnerOK`, `splitFields`, `ExprDenotes`, and `TypedRead` -/
 
@@ -196,6 +220,9 @@ inductive ExprDenotes {ζ : Sigs} (E : Env ζ) (K : HeadRuleSet ζ) {pre : punit
       ExprDenotes E K B nodes levels ps hnodup Ξ φ e t.wkClosed
   | strLit {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ e s t} :
       nodes e.val = some (.Str s) → litS E B s = some t →
+      ExprDenotes E K B nodes levels ps hnodup Ξ φ e t.wkClosed
+  | byteArrayLit {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ e bs t} :
+      nodes e.val = some (.ByteArray bs) → litB E B (bs.val.map fun b => UInt8.ofNat b.val) = some t →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ e t.wkClosed
   | proj {ι : IndSig} {η : Head ζ (.inductive ι)} {n m : Nat}
       {Ξ : LocalContext ζ ps.length n m} {φ e owner idx s s' occ sSort c hi ls v ps_raw fieldIdx d} :

@@ -87,6 +87,9 @@ inductive ExprTreeEq (a₁ a₂ : CapturedArenas) : U32 → U32 → Prop where
   | strLit {e₁ e₂ s₁ s₂} :
       a₁.nodes e₁.val = some (.Str s₁) → a₂.nodes e₂.val = some (.Str s₂) →
       s₁ = s₂ → ExprTreeEq a₁ a₂ e₁ e₂
+  | byteArrayLit {e₁ e₂ bs₁ bs₂} :
+      a₁.nodes e₁.val = some (.ByteArray bs₁) → a₂.nodes e₂.val = some (.ByteArray bs₂) →
+      bs₁.val = bs₂.val → ExprTreeEq a₁ a₂ e₁ e₂
 
 /-! ### Physical cut placements and exact `resolve` / `support` binding equations -/
 
@@ -498,6 +501,9 @@ inductive RawExprTreeDenotes (arenas : CapturedArenas) : U32 → RawExpr → Pro
   | strLit {e s} :
       arenas.nodes e.val = some (.Str s) →
       RawExprTreeDenotes arenas e (.strLit s)
+  | byteArrayLit {e bs} :
+      arenas.nodes e.val = some (.ByteArray bs) →
+      RawExprTreeDenotes arenas e (.byteArrayLit (bs.val.map fun b => UInt8.ofNat b.val))
 
 
 /-- A name key denotes at most one structural name. -/
@@ -591,6 +597,7 @@ theorem RawExprTreeDenotes.functional {arenas : CapturedArenas} {e : U32} {r₁ 
     | _ => simp_all
   | natLit hn => cases h₂ <;> simp_all
   | strLit hn => cases h₂ <;> simp_all
+  | byteArrayLit hn => cases h₂ <;> simp_all
 
 /-- A structural raw tree as a tree with the session's heads. -/
 def sessionTree : RawExpr → SessionTheory.DExpr SessionTheory.SessionHead
@@ -604,6 +611,7 @@ def sessionTree : RawExpr → SessionTheory.DExpr SessionTheory.SessionHead
   | .proj o i x => .proj (.name o) i (sessionTree x)
   | .natLit n => .natLit n
   | .strLit t => .strLit t
+  | .byteArrayLit bs => .byteArrayLit bs
 
 /-- The cell tree at `e` decodes to `d` at the session's heads. -/
 def SessionTreeAt (arenas : CapturedArenas) (e : U32) (d : SessionTheory.DExpr SessionTheory.SessionHead) : Prop :=
@@ -666,6 +674,8 @@ inductive SessionReadsIn {ζ : Sigs} (E : Env ζ) (K : HeadRuleSet ζ)
       litN E B k = some t → SessionReadsIn E K B HdAt psNames Ξ (.natLit k) t.wkClosed
   | strLit {n m} {Ξ : LocalContext ζ psNames.length n m} {s t} :
       litS E B s = some t → SessionReadsIn E K B HdAt psNames Ξ (.strLit s) t.wkClosed
+  | byteArrayLit {n m} {Ξ : LocalContext ζ psNames.length n m} {bs t} :
+      litB E B bs = some t → SessionReadsIn E K B HdAt psNames Ξ (.byteArrayLit bs) t.wkClosed
   | proj {ι : IndSig} {η : Head ζ (.inductive ι)} {n m}
       {Ξ : LocalContext ζ psNames.length n m}
       {o idx rs occ sSort c hi ls v ps_raw fieldIdx d es} :

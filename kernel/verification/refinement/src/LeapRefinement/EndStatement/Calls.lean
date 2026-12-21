@@ -442,6 +442,7 @@ def NodeHandlesLive (nameCount levelCount nodeCount : Nat) : Kernel.expr_ast.Nod
   | .Proj n _ s => n.val < nameCount ∧ s.val < nodeCount
   | .Nat _ => True
   | .Str _ => True
+  | .ByteArray _ => True
 
 /-- Check that every name/level handle embedded in a `Univ` lies in-range. -/
 def UnivHandlesLive (nameCount levelCount : Nat) : Kernel.level_ast.Univ → Prop
