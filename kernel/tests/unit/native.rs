@@ -68,6 +68,19 @@ mod tests {
         // equation with an arbitrary input list must detect this constant result.
         assert!(crate::nbe::canonical_string_package(&i.t, &i.env, Known::new(&i.env, &Context::LIVE)));
         assert!(!verdict(&mut i.t, &i.env, &Context::LIVE, name));
+
+        // Discard every store from checking the original declarations.
+        let cp = i.checkpoint().unwrap();
+        i.rollback(cp).unwrap();
+        assert!(i.pooled_verdicts(i.live_known()).is_empty());
+        let s = i.node(Node::Str(Arc::new("λ".into())));
+        let string = i.env.name("String");
+        let proj = i.node(Node::Proj(string, 0, s));
+        let ty = i.infer_under(vec![], proj, 0).unwrap();
+        let bytes = i.t.constant(i.env.name("ByteArray"), &[]);
+        assert!(i.t.same_structure(ty, bytes));
+        let stuck = i.whnf_under(vec![], proj, 0).unwrap();
+        assert!(i.t.same_structure(stuck, proj));
     }
 
     const OPERATIONS: [&str; 14] = [

@@ -303,6 +303,48 @@ mod tests {
         input.jobs.iter().find(|j| j.decl.name == name).unwrap()
     }
 
+    /// Checking the theorem forces the queued job to request both native verdicts in its captured context.
+    #[test]
+    fn queued_literal_equality_checks_the_projected_utf8_byte() {
+        use std::sync::Arc;
+        use crate::declaration::{Declaration, Signature};
+        for byte in [0xbbu8, 0xbc] {
+            let mut i = input_with(2);
+            i.read(crate::fixtures::text!("verification/counterexamples/string-ordinary").as_bytes(), None).unwrap();
+            i.clear_checking_stores();
+            assert!(i.pooled_verdicts(i.live_known()).is_empty());
+            let s = i.node(Node::Str(Arc::new("λ".into())));
+            let string = i.env.name("String");
+            let projected = i.node(Node::Proj(string, 0, s));
+            let raw = i.node(Node::ByteArray(Arc::new(vec![0xce, byte])));
+            let index = i.node(Node::Nat(Arc::new(1u32.into())));
+            let get = i.env.name("ByteArray.getAsNat!");
+            let op = i.t.constant(get, &[]);
+            let lhs = i.t.apps(op, &[projected, index]);
+            let rhs = i.t.apps(op, &[raw, index]);
+            let one = i.t.succ(0);
+            let nat = i.t.constant(i.env.name("Nat"), &[]);
+            let eq = i.t.constant(i.env.name("Eq"), &[one]);
+            let refl = i.t.constant(i.env.name("Eq.refl"), &[one]);
+            let ty = i.t.apps(eq, &[nat, lhs, rhs]);
+            let expected = i.node(Node::Nat(Arc::new(0xbbu32.into())));
+            let value = i.t.apps(refl, &[nat, expected]);
+            let name = i.env.name("projectedByte");
+            i.declare(Declaration::Theorem { signature: Signature { name, params: vec![], ty }, value }).unwrap();
+            assert!(!queued(&i, name).context.live());
+            assert!(i.pooled_verdicts(i.live_known()).is_empty());
+            if byte == 0xbb {
+                i.flush().unwrap();
+                let verdicts = i.pooled_verdicts(i.live_known());
+                assert_eq!(verdicts.get(&get), Some(&true));
+                assert_eq!(verdicts.get(&i.env.name("String.ofList")), Some(&true));
+            } else {
+                let err = i.flush().unwrap_err();
+                assert!(matches!(err.exception(), crate::error::KernelException::DeclTypeMismatch { .. }), "{err:?}");
+            }
+        }
+    }
+
     /// A job resolves spellings among the declarations installed before its own: a fresh `axiom eagerReduce : Prop`
     /// does not resolve its own name, the next declaration's job does, in a later context generation.
     #[test]

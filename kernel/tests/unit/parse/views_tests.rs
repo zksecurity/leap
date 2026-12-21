@@ -2018,3 +2018,45 @@ fn masked_byte_operations_compute_only_at_exact_arity() {
     }
     i.rollback(cp).unwrap();
 }
+
+#[test]
+fn denied_byte_operations_respect_the_import_mask() {
+    let mut i = Input::new(NonZeroUsize::MIN);
+    i.read(crate::fixtures::text!("verification/counterexamples/string-ordinary").as_bytes(), None).unwrap();
+    i.clear_checking_stores();
+    assert!(i.pooled_verdicts(i.live_known()).is_empty());
+    let size = i.env.name("ByteArray.size");
+    let get = i.env.name("ByteArray.getAsNat!");
+    let bytes = i.t.constant(i.env.name("ByteArray"), &[]);
+    let nat = i.t.constant(i.env.name("Nat"), &[]);
+    let sentinel = i.node(Node::Nat(Arc::new(999u32.into())));
+    let get_body = i.node(Node::Lam(nat, sentinel));
+    for (n, body) in [(size, sentinel), (get, get_body)] {
+        let mut d = (*i.env.decls()[&n]).clone();
+        let Kind::Definition { hints, .. } = d.kind else { panic!() };
+        d.kind = Kind::Definition { value: i.node(Node::Lam(bytes, body)), hints };
+        i.env.decls_mut().insert(n, Arc::new(d));
+        assert!(!crate::native::verdict(&mut i.t, &i.env, &crate::synthetic::Context::LIVE, n));
+    }
+    let bs = i.node(Node::ByteArray(Arc::new(vec![255])));
+    let idx = i.node(Node::Nat(Arc::new(0u32.into())));
+    let len = i.t.constant(size, &[]);
+    let read = i.t.constant(get, &[]);
+    let calls = [i.t.app(len, bs), i.t.apps(read, &[bs, idx])];
+    for call in calls {
+        let actual = i.whnf_under(vec![], call, 0).unwrap();
+        assert!(i.t.same_structure(actual, sentinel));
+    }
+    i.base_modules(&[("Bytes".into(), vec![])]).unwrap();
+    i.base_owner(size, 0).unwrap();
+    i.base_owner(get, 0).unwrap();
+    i.register_unexposed_defs(0, &[size, get]).unwrap();
+    let cp = i.checkpoint().unwrap();
+    i.enter_module_view(1, "Consumer", &[0], &[], false, &[]).unwrap();
+    assert!(i.is_opaque_def(size) && i.is_opaque_def(get));
+    for call in calls {
+        let actual = i.whnf_under(vec![], call, 0).unwrap();
+        assert!(i.t.same_structure(actual, call));
+    }
+    i.rollback(cp).unwrap();
+}
