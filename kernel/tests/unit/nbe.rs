@@ -424,6 +424,8 @@ mod tests {
         let inner = en.neutral_apply(partial, one);
         let root = en.push(recursor);
         en.set_red(root, inner.0);
+        // Cached recursor steps and the pending addition need no recursive unfold.
+        en.depth_limit = 0;
         for _ in 0..2 {
             let operands = en.native_operands(Op::Add, add, root, one, true).ok().flatten();
             assert_eq!(operands, Some((BigUint::one(), BigUint::one())));
