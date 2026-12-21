@@ -2362,13 +2362,15 @@ fn primitive(input: &mut Input, kind: crate::declaration::QuotientKind, quot: Na
     let quot = if matches!(kind, QuotientKind::Type) { name } else { quot };
     let (u, v) = (input.env.name("u"), input.env.name("v"));
     let (lu, lv) = (input.t.level(crate::term::Univ::Param(u)), input.t.level(crate::term::Univ::Param(v)));
-    let (su, sv) = (input.t.node(Node::Sort(lu)), input.t.node(Node::Sort(lv)));
+    let one = input.t.succ(0);
+    let lw = input.t.level(crate::term::Univ::Max(one, lu));
+    let (su, sv, sw) = (input.t.node(Node::Sort(lu)), input.t.node(Node::Sort(lv)), input.t.node(Node::Sort(lw)));
     let params = if matches!(kind, QuotientKind::Lift) { vec![u, v] } else { vec![u] };
     let prop = input.t.node(Node::Sort(0));
     let (b0, b1, b2, b3, b4) = (var(input, 0), var(input, 1), var(input, 2), var(input, 3), var(input, 4));
     let q = input.t.constant(quot, &[lu]);
     let ty = match kind {
-        QuotientKind::Type => alpha_r(input, su, su),
+        QuotientKind::Type => alpha_r(input, su, sw),
         QuotientKind::Constructor => {
             // `(a : α) → Quot α r`: under a, α #2, r #1.
             let q = apps(input, q, &[b2, b1]);
