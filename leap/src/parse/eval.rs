@@ -466,6 +466,7 @@ impl<'a, 'b> Eval<'a, 'b> {
             E::Nat(k) => Ok(V::Nat(k)),
             E::BigNat(_) => Err("big literal".into()),
             E::Str(i) => Ok(V::Str(self.src.ex().strs[i as usize].to_string().into())),
+            E::ByteArray(_) => Err("byte array literal".into()),
             E::Proj(_, i, s) => {
                 let i = i.small().ok_or("invalid projection index")?;
                 let v = self.eval(env, s)?;

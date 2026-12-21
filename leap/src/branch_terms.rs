@@ -26,6 +26,7 @@ enum LevelNode {
 #[derive(Debug, PartialEq, Eq)]
 enum Value {
     Str(Box<str>),
+    ByteArray(Box<[u8]>),
     Bool(bool),
     Name(u32),
     Nat(BigUint),
@@ -51,6 +52,7 @@ enum ExprNode {
     Nat(u64),
     BigNat(BigUint),
     Str(Box<str>),
+    ByteArray(Box<[u8]>),
     Proj(u32, Projection, u32),
     MData(Vec<(u32, Value)>, u32),
 }
@@ -247,6 +249,7 @@ impl<'a> Capture<'a> {
                 E::Nat(n) => ExprNode::Nat(n),
                 E::BigNat(i) => ExprNode::BigNat(self.st.ex.bignats[i as usize].clone()),
                 E::Str(i) => ExprNode::Str(self.st.ex.strs[i as usize].clone()),
+                E::ByteArray(i) => ExprNode::ByteArray(self.st.ex.byte_arrays[i as usize].clone()),
                 E::Proj(n, index, y) => {
                     let index = match index {
                         ProjIndex::Small(i) => Projection::Small(i),
@@ -350,6 +353,7 @@ impl BranchTerms {
                 ExprNode::Nat(n) => E::Nat(n),
                 ExprNode::BigNat(n) => E::BigNat(st.ex.bignats.intern(n)),
                 ExprNode::Str(s) => E::Str(st.ex.strs.intern(s)),
+                ExprNode::ByteArray(bs) => E::ByteArray(st.ex.byte_arrays.intern(bs)),
                 ExprNode::Proj(n, i, y) => {
                     let i = match i {
                         Projection::Small(i) => ProjIndex::Small(i),
