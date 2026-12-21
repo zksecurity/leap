@@ -394,6 +394,59 @@ mod tests {
     }
 
     #[test]
+    fn native_add_with_extra_universe_stays_stuck_and_fails_declaration_checking() {
+        use crate::declaration::{Declaration, Safety, Signature};
+        let mut i = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        i.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
+        let nat = i.t.constant(i.env.name("Nat"), &[]);
+        let add = i.t.constant(i.env.name("Nat.add"), &[0]);
+        let zero = i.node(Node::Nat(Arc::new(BigUint::zero())));
+        let call = i.t.apps(add, &[zero, zero]);
+        let reduced = i.whnf_under(vec![], call, 0).unwrap();
+        assert!(i.t.same_structure(reduced, call));
+
+        let name = i.env.name("badAdd");
+        i.declare(Declaration::Definition {
+            signature: Signature { name, params: vec![], ty: nat },
+            value: call,
+            hints: Hints::Abbrev,
+            safety: Safety::Safe,
+        }).unwrap();
+        let error = i.flush().unwrap_err().to_string();
+        assert!(error.contains("incorrect number of universe levels parameters for 'Nat.add'"), "{error}");
+    }
+
+    #[test]
+    fn pending_additions_leave_an_inner_add_with_extra_universe_stuck() {
+        let mut i = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        i.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
+        let add = i.env.name("Nat.add");
+        let rec = i.env.name("Nat.rec");
+        let ctx = &crate::synthetic::Context::LIVE;
+        let mut en = Engine::new(
+            crate::limits::Config::DEFAULT, std::mem::take(&mut i.t), None, &i.env, ctx,
+            Store::default(), vec![], false, false,
+        );
+        assert!(crate::native::authorized(&mut en.t, &i.env, ctx, &mut en.s.native, add));
+        // Model R x reducing to x in Nat.add (R (Nat.add.{0} (R 0) 1)) 1.
+        let recursor = Val::Neutral(Head::Const(rec, List(0), Class::Recursor), 0);
+        let zero = en.nat(BigUint::zero());
+        let one = en.nat(BigUint::one());
+        let child = en.push(recursor);
+        en.set_red(child, zero.0);
+        let bad = en.named(add, &[0]);
+        let partial = en.neutral_apply(bad, child);
+        let inner = en.neutral_apply(partial, one);
+        let root = en.push(recursor);
+        en.set_red(root, inner.0);
+        for _ in 0..2 {
+            assert!(matches!(en.native_operands(Op::Add, add, root, one, true), Ok(None)));
+            assert_eq!(en.s.vals[inner.0 as usize].red, STUCK);
+            assert_eq!(en.get_whnf(root), Some(inner));
+        }
+    }
+
+    #[test]
     fn pending_additions_force_the_shared_operand_after_the_left() {
         let mut environment = Environment::new();
         let add = environment.name("Nat.add");
