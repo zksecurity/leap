@@ -165,18 +165,6 @@ axiom Pair.Insts.CoreFmtDebug.fmt
   (U × T) → core.fmt.Formatter → Result ((core.result.Result Unit
     core.fmt.Error) × core.fmt.Formatter)
 
-/-- [core::fmt::{impl core::fmt::Debug for (W, V, U, T)}::fmt]:
-    Source: '/rustc/library/core/src/fmt/mod.rs', lines 3094:16-3094:62; this code is generated from a macro invocation at: '/rustc/library/core/src/fmt/mod.rs', lines 3123:0-3123:46
-    Name pattern: [core::fmt::{core::fmt::Debug<(@W, @V, @U, @T)>}::fmt]
-    Visibility: public -/
-@[rust_fun "core::fmt::{core::fmt::Debug<(@W, @V, @U, @T)>}::fmt"]
-axiom TupleWVUT.Insts.CoreFmtDebug.fmt
-  {W : Type _} {V : Type _} {U : Type _} {T : Type _} (DebugInst :
-  core.fmt.Debug W) (DebugInst1 : core.fmt.Debug V) (DebugInst2 :
-  core.fmt.Debug U) (DebugInst3 : core.fmt.Debug T) :
-  (W × V × U × T) → core.fmt.Formatter → Result ((core.result.Result Unit
-    core.fmt.Error) × core.fmt.Formatter)
-
 /-- [core::fmt::{impl core::fmt::Debug for [T]}::fmt]:
     Source: '/rustc/library/core/src/fmt/mod.rs', lines 3127:4-3127:50
     Name pattern: [core::fmt::{core::fmt::Debug<[@T]>}::fmt]
@@ -757,23 +745,6 @@ axiom
   S (K × V)) :
   std.collections.hash.map.Iter K V → Result S
 
-/-- [std::env::var_os]:
-    Source: '/rustc/library/std/src/env.rs', lines 264:0-264:58
-    Name pattern: [std::env::var_os]
-    Visibility: public -/
-@[rust_fun "std::env::var_os"]
-axiom std.env.var_os
-  {K : Type _} (coreconvertAsRefKOsStrInst : core.convert.AsRef K
-  std.ffi.os_str.OsStr) :
-  K → Result (Option std.ffi.os_str.OsString)
-
-/-- [std::io::stdio::_eprint]:
-    Source: '/rustc/library/std/src/io/stdio.rs', lines 1326:0-1326:40
-    Name pattern: [std::io::stdio::_eprint]
-    Visibility: public -/
-@[rust_fun "std::io::stdio::_eprint"]
-axiom std.io.stdio._eprint : core.fmt.Arguments → Result Unit
-
 /-- [std::sync::mpsc::sync_channel]:
     Source: '/rustc/library/std/src/sync/mpsc.rs', lines 576:0-576:68
     Name pattern: [std::sync::mpsc::sync_channel]
@@ -908,7 +879,7 @@ axiom alloc.sync.Arc.strong_count
   {T : Type _} (A : Type _) : alloc.sync.Arc T → Result Std.Usize
 
 /-- The ABI emitted by the stamped kernel's build script. -/
-def flat.fingerprint : Result Std.U64 := ok 0xf2eea2523b91bada#u64
+def flat.fingerprint : Result Std.U64 := ok 0x062c3759dc33ea3b#u64
 
 axiom flat.invalidDataError : Str → core.io.error.Error
 

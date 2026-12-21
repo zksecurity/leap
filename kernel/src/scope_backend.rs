@@ -1110,17 +1110,6 @@ impl Storage {
             || self.free_bounds.leased()
     }
 
-    pub(crate) fn allocation_counts(&self) -> ((usize, usize), (usize, usize)) {
-        let p = self.packed.allocation_counts();
-        let e = self.extra.allocation_counts();
-        let l = self.level_args.allocation_counts();
-        let w = self.wide_masks.allocation_counts();
-        let n = self.nats.allocation_counts();
-        let s = self.strs.allocation_counts();
-        let f = self.free_bounds.allocation_counts();
-        (p, (e.0 + l.0 + w.0 + n.0 + s.0 + f.0, e.1 + l.1 + w.1 + n.1 + s.1 + f.1))
-    }
-
     pub(crate) fn trim_pass(&mut self, budget: &mut crate::parse::pages::Budget) {
         budget.visit(&mut self.packed);
         budget.visit(&mut self.extra);
