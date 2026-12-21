@@ -567,6 +567,145 @@ lean_rt::prim! {
     }
 }
 
+/// Whether `name` is `hasAnyFVar.visit` / `hasAnyMVar.visit` or a compiler specialization of it (`spec_N`, optionally
+/// followed by `_redArg` / `_boxed`), excluding lifted closures or constants (`_lam_*`, `_closed_*`, `_jp_*`).
+fn is_visit_target(mut n: Ref<'_, lean::Name>) -> bool {
+    loop {
+        match n.view() {
+            lean::NameView::Str(s) => {
+                let b = s.str().bytes();
+                if b == b"_boxed" || b == b"_redArg" {
+                    n = s.pre();
+                    continue;
+                }
+                return b == b"visit"
+                    || b.strip_prefix(b"spec_")
+                        .is_some_and(|rest| !rest.is_empty() && rest.iter().all(u8::is_ascii_digit));
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// Generic DAG-memoized `Expr.hasAnyFVar.visit` (`MVAR = false`) and `Expr.hasAnyMVar.visit` (`MVAR = true`)
+/// for any compiler specialization. Traverses `e` in left-to-right pre-order, delegating each leaf `.fvar`/`.mvar`
+/// to `rt.fallback`, and memoizes subterms and variable ids only when the leaf/subtree evaluation is observed pure
+/// (`rt.pure_effect_epoch()` unchanged), preserving repeated `dbgTrace`/`panic!`/`unsafeBaseIO` effects.
+fn has_any_var_visit<C: Core, const MVAR: bool>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
+    let f = rt.current();
+    let (boxed, ok_sig) = match &rt.fns[f as usize].head {
+        Some(h) if !a.is_empty() && h.params.len() == a.len() => {
+            let boxed = h.ret_is_obj();
+            let ok_ret = boxed || matches!(h.ret, lean_rt::ir::Ty::U8);
+            (boxed, ok_ret && is_visit_target(rt.fns[f as usize].name()))
+        }
+        _ => (false, false),
+    };
+    if !ok_sig {
+        return rt.fallback(a);
+    }
+    let last = a.len() - 1;
+    let Some(root_any) = rt.object_arg(a, last) else { return rt.fallback(a); };
+    if root_any.is_scalar() {
+        return rt.fallback(a);
+    }
+    let Ok(root) = root_any.downcast::<lean::Expr>() else { return rt.fallback(a); };
+    let false_word = if boxed { Obj::scalar(0).into_raw() as u64 } else { 0 };
+    let has = if MVAR { has_mvar(rt, root)? } else { has_fvar(rt, root)? };
+    if !has {
+        return Ok(false_word);
+    }
+    let root_view = root.view(rt)?;
+    if (!MVAR && matches!(root_view, ExprView::Fvar(_))) || (MVAR && matches!(root_view, ExprView::Mvar(_))) {
+        return rt.fallback(a);
+    }
+    enum Frame<'a> {
+        Enter(E<'a>),
+        Exit(usize, (u64, u64, u64)),
+    }
+    let mut seen: FxHashSet<usize> = FxHashSet::default();
+    let mut pure_false_ids: FxHashSet<NameKey<'_>> = FxHashSet::default();
+    let mut leaf_args: smallvec::SmallVec<[u64; 8]> = a.into();
+    let mut todo: smallvec::SmallVec<[Frame<'_>; 64]> = smallvec::SmallVec::new();
+    let root_cs = children(rt, root_view)?;
+    if !root_cs.is_empty() {
+        todo.push(Frame::Exit(root.addr(), rt.pure_effect_epoch()));
+        for child in root_cs.into_iter().rev() {
+            todo.push(Frame::Enter(child));
+        }
+    }
+    while let Some(frame) = todo.pop() {
+        match frame {
+            Frame::Exit(addr, ep) => {
+                if rt.pure_effect_epoch() == ep {
+                    seen.insert(addr);
+                }
+            }
+            Frame::Enter(e) => {
+                let addr = e.addr();
+                if seen.contains(&addr) {
+                    continue;
+                }
+                let has = if MVAR { has_mvar(rt, e)? } else { has_fvar(rt, e)? };
+                if !has {
+                    seen.insert(addr);
+                    continue;
+                }
+                let v = e.view(rt)?;
+                let leaf_id = if MVAR {
+                    if let ExprView::Mvar(x) = v { Some(x.mvar_id(rt)?) } else { None }
+                } else {
+                    if let ExprView::Fvar(x) = v { Some(x.fvar_id(rt)?) } else { None }
+                };
+                if let Some(id) = leaf_id {
+                    if pure_false_ids.contains(&NameKey(id)) {
+                        seen.insert(addr);
+                        continue;
+                    }
+                    let owned_leaf = if e.erase().is_external() {
+                        Some(if MVAR { mk_mvar(id.to_owned()) } else { mk_fvar(id.to_owned()) })
+                    } else {
+                        None
+                    };
+                    leaf_args[last] = owned_leaf.as_ref().map_or(addr, |o| o.borrow().addr()) as u64;
+                    let ep = rt.pure_effect_epoch();
+                    let res = rt.fallback(&leaf_args)?;
+                    drop(owned_leaf);
+                    if res != false_word {
+                        return Ok(res);
+                    }
+                    if rt.pure_effect_epoch() == ep {
+                        pure_false_ids.insert(NameKey(id));
+                        seen.insert(addr);
+                    }
+                    continue;
+                }
+                let cs = children(rt, v)?;
+                if !cs.is_empty() {
+                    todo.push(Frame::Exit(addr, rt.pure_effect_epoch()));
+                    for child in cs.into_iter().rev() {
+                        todo.push(Frame::Enter(child));
+                    }
+                }
+            }
+        }
+    }
+    Ok(false_word)
+}
+
+fn has_any_fvar_visit<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
+    has_any_var_visit::<C, false>(rt, a)
+}
+
+fn has_any_mvar_visit<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
+    has_any_var_visit::<C, true>(rt, a)
+}
+
+fn observe_unsafe_base_io<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
+    rt.note_side_effect();
+    rt.fallback(a)
+}
+
 #[inline]
 fn level_normalized_native(lv: &crate::level::LevelStore, mut l: crate::level::Level) -> bool {
     loop {
@@ -1274,6 +1413,9 @@ pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(collect_deps::<C>());
     rt.over_sig(contains_fvar::<C>());
     rt.over_sig(contains_fvar_visit::<C>());
+    rt.over_specialized("_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit", has_any_fvar_visit::<C>, lean_rt::interp::Own::Borrow);
+    rt.over_specialized("_private.Lean.Expr.0.Lean.Expr.hasAnyMVar.visit", has_any_mvar_visit::<C>, lean_rt::interp::Own::Borrow);
+    rt.over_specialized("unsafeBaseIO", observe_unsafe_base_io::<C>, lean_rt::interp::Own::Borrow);
     rt.over_sig(grind_const_info::<C>());
     rt.over_sig(reducibility_search::<C>());
     rt.over_sig(name_quick_lt::<C>());
@@ -1643,5 +1785,30 @@ mod tests {
         let base_copy = lean_rt::name::mk_str(lean_rt::name::mk_num(anon.clone(), 5), "x");
         assert_eq!(name_tree_value(tree.borrow(), base_copy.borrow()).and_then(|v: Ref<'_, Nat>| v.small()), Some(11));
         assert!(name_tree_value(tree.borrow(), missing_collide.borrow()).is_none());
+    }
+
+    #[test]
+    fn is_visit_target_accepts_specializations_and_rejects_lifted_helpers() {
+        for ok in [
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit",
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._boxed",
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._at_.Aesop.hasUnknownFVar.spec_0",
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._at_.Foo.spec_12._redArg",
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._at_.Foo.spec_12._redArg._boxed",
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyMVar.visit._at_.Bar.spec_0._boxed",
+        ] {
+            let n = Obj::<lean::Name>::of_str(ok);
+            assert!(is_visit_target(n.borrow()), "expected accepted: {ok}");
+        }
+        for bad in [
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._at_.Foo.spec_0._lam_0",
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._at_.Foo.spec_0._closed_0",
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._at_.Foo.spec_0._jp_1",
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._at_.Foo.spec_0._lam_0._boxed",
+            "Lean.Expr.hasAnyFVar",
+        ] {
+            let n = Obj::<lean::Name>::of_str(bad);
+            assert!(!is_visit_target(n.borrow()), "expected rejected: {bad}");
+        }
     }
 }

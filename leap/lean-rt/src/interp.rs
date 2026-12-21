@@ -1630,6 +1630,8 @@ pub struct Rt<H: Host> {
     /// The enclosing probe scopes' `(local_context, log)`, innermost last, while a probe scope is nested in another.
     pub(crate) ref_undo_stack: Vec<(Option<(usize, usize)>, Option<RefUndoLog>)>,
     shared_refs: Option<(std::sync::Arc<SharedRefState>, SharedRefRole)>,
+    /// Monotonic counter incremented on external IO, debug traces, panics, `ST.Ref` access, and `unsafeBaseIO`.
+    side_effect_epoch: std::cell::Cell<u64>,
 }
 
 /// Undo log of pre-existing `ST.Ref` mutations during a single non-interference probe scope.
@@ -1670,7 +1672,7 @@ pub(crate) fn observe_str_capi(addr: usize) {
 
 impl<H: Host> Rt<H> {
     pub fn new(host: H) -> Self {
-        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), learning: None, directory_key: None, file_name_ptr: 0, file_name_observed: false, ref_undo_active: false, ref_undo_local_context: None, ref_undo: None, ref_undo_stack: Vec::new(), shared_refs: None }
+        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), learning: None, directory_key: None, file_name_ptr: 0, file_name_observed: false, ref_undo_active: false, ref_undo_local_context: None, ref_undo: None, ref_undo_stack: Vec::new(), shared_refs: None, side_effect_epoch: std::cell::Cell::new(0) }
     }
 
     /// Hide imported IR declarations and `@[export]` symbols belonging to images outside `in_scope`
@@ -1855,7 +1857,19 @@ impl<H: Host> Rt<H> {
         self.shared_refs.as_ref().is_some_and(|(state, _)| state.retired())
     }
 
+    #[inline(always)]
+    pub fn note_side_effect(&self) {
+        self.side_effect_epoch.set(self.side_effect_epoch.get().wrapping_add(1));
+    }
+
+    /// Monotonic tuple advancing on any runtime side effect, mutable-cell/thunk/task operation, or address inspection.
+    #[inline(always)]
+    pub fn pure_effect_epoch(&self) -> (u64, u64, u64) {
+        (self.side_effect_epoch.get(), crate::obj::impure_epoch(), crate::obj::addr_uses())
+    }
+
     pub fn check_reader_side_effect(&self) -> R<()> {
+        self.note_side_effect();
         if let Some((state, SharedRefRole::Reader)) = &self.shared_refs {
             state.retired.store(true, std::sync::atomic::Ordering::Release);
             return trap("command reader performed external IO");
@@ -1864,6 +1878,7 @@ impl<H: Host> Rt<H> {
     }
 
     pub(crate) fn check_shared_ref_read(&self, reference: Ref<'_>) -> R<()> {
+        self.note_side_effect();
         if reference.is_shared_cell()
             && let Some((state, SharedRefRole::Reader)) = &self.shared_refs
             && state.retired() && state.contains(reference.addr()) {
@@ -1873,6 +1888,7 @@ impl<H: Host> Rt<H> {
     }
 
     pub(crate) fn check_shared_ref_write(&mut self, reference: Ref<'_>) -> R<()> {
+        self.note_side_effect();
         if reference.is_shared_cell()
             && let Some((state, role)) = &self.shared_refs
             && !state.quiesced() && state.contains(reference.addr()) {
