@@ -3,6 +3,7 @@ module
 public import Metalean.Checker.Value.PartialHead
 public import Metalean.Checker.Value.Projection
 public import Metalean.Checker.Value.RawSound
+public import SessionTheory.RecursorConvention
 
 /-!
 # Slot-independent syntax of the end statement
