@@ -3497,7 +3497,7 @@ mod tests {
         assert!(en.is_unit_like(deep_v).is_err());
         let err = match en.take_failure() {
             Failure::Error(e) => e,
-            other => panic!("expected depth-limit Error, got {other:?}"),
+            Failure::Diagnostic(_) => panic!("expected depth-limit Error, got Diagnostic"),
         };
         assert!(matches!(err.exception(), KernelException::DeepRecursion), "{err:?}");
         assert_eq!(en.d, 0, "Engine::d must be restored on unit_like_fields depth-limit Err");
@@ -3581,10 +3581,20 @@ mod tests {
             .unwrap();
         input.flush().unwrap();
         let s_rec_n = input.env.str_name(s_n, "rec");
-        let s_rec_decl_ty = input.env.get(s_rec_n).unwrap().ty;
-        // Instantiate `S.rec.{1}`'s type at level `1` so `other` has the exact same type as `S.rec.{1}`.
-        let u_param = input.env.get(s_rec_n).unwrap().params[0];
-        let other_ty = input.t.subst_levels(s_rec_decl_ty, &[u_param], &[one]);
+        let s_rec_e = input.t.constant(s_rec_n, &[one]);
+        let other_ty = {
+            let mut ck = crate::check::Checker::new(
+                crate::limits::Config::DEFAULT,
+                std::mem::take(&mut input.t),
+                &input.env,
+                &crate::synthetic::Context::LIVE,
+                Store::default(),
+                vec![],
+            );
+            let ty = ck.infer(s_rec_e, true).unwrap();
+            input.t = ck.into_parts().0;
+            ty
+        };
         let other_n = input.env.name("otherRec");
         input
             .declare(crate::declaration::Declaration::Axiom {
@@ -3593,7 +3603,6 @@ mod tests {
             })
             .unwrap();
         input.flush().unwrap();
-        let s_rec_e = input.t.constant(s_rec_n, &[one]);
         let other_e = input.t.constant(other_n, &[]);
         let t = std::mem::take(&mut input.t);
         let mut en = Engine::new(
@@ -3614,7 +3623,7 @@ mod tests {
         assert!(en.conv_partial_recursor(other_v, s_rec_v).is_err());
         let err = match en.take_failure() {
             Failure::Error(e) => e,
-            other => panic!("expected depth-limit Error, got {other:?}"),
+            Failure::Diagnostic(_) => panic!("expected depth-limit Error, got Diagnostic"),
         };
         assert!(matches!(err.exception(), KernelException::DeepRecursion), "{err:?}");
         assert_eq!(en.d, 0, "Engine::d must be restored on conv_partial_recursor depth-limit Err");
