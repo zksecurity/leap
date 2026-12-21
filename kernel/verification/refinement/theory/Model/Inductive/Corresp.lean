@@ -1014,7 +1014,7 @@ theorem blockOf_ctorKind (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : Bl
 
 theorem blockOf_quotName (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs) :
-    ∀ r ∈ P.rows ++ rs, ∀ (η : Head (P.ζ.snoc (.inductive (blockSig P b syn bev))) (.quot .legacy)),
+    ∀ r ∈ P.rows ++ rs, ∀ (η : Head (P.ζ.snoc (.inductive (blockSig P b syn bev))) (.quot .raised)),
       ((blockRoles P b syn bev).coord r.name = some (.quotTy η) → ∃ eqName, r.kind = .quotient .type r.name eqName) ∧
       ((blockRoles P b syn bev).coord r.name = some (.quotMk η) →
         ∃ fam eqName, r.kind = .quotient .ctor fam eqName ∧ (blockRoles P b syn bev).coord fam = some (.quotTy η)) ∧
@@ -1118,7 +1118,7 @@ theorem blockOf_quotOne (P : Pred) {b : BlockDecl} {syn : BlockSyn b} {rs : List
 theorem blockOf_quotEq (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs) :
     ∀ r ∈ P.rows ++ rs, ∀ fam eqName
-      (ηQ : Head (P.ζ.snoc (.inductive (blockSig P b syn bev))) (.quot .legacy)),
+      (ηQ : Head (P.ζ.snoc (.inductive (blockSig P b syn bev))) (.quot .raised)),
       r.kind = .quotient .type fam eqName →
       (blockRoles P b syn bev).coord r.name = some (.quotTy ηQ) →
       (blockRoles P b syn bev).coord eqName =

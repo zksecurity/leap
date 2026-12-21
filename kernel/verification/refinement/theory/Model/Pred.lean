@@ -237,14 +237,14 @@ def RowReadsT {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
                 publicRuleSaturatedRedex E η ls l dec sSort c :
               publicRuleRedexRet E η ls dec sSort c)) ∧
     (∀ q fam eqName, d.kind = .quotient q fam eqName →
-      ∃ (η : Head ζ (.quot .legacy)),
+      ∃ (η : Head ζ (.quot .raised)),
         (q = .type → rc = .quotTy η) ∧ (q = .ctor → rc = .quotMk η) ∧
         (q = .lift → rc = .quotLift η) ∧ (q = .ind → rc = .quotInd η))
 
 /-! ### `RolesBound`, `ReservedRows`, `RowsDenote`, and `Pred` -/
 
 /-- Every public role of every head other than the private seed block is bound by `ρ`; the seed
-block has no decoration. Each installed quotient head uses the legacy formation rule. -/
+block has no decoration. Each installed quotient head uses the raised formation rule. -/
 def RolesBound {ζ : Sigs} (E : Env ζ) (pre : punitEnv.as ⟶ E.as) (ρ : Roles E pre) :
     (sig : Sig) → Head ζ sig → Prop
   | .const kind nl, η => ∃ n, ρ.coord n = some (.const kind nl η)
@@ -255,7 +255,7 @@ def RolesBound {ζ : Sigs} (E : Env ζ) (pre : punitEnv.as ⟶ E.as) (ρ : Roles
       (∃ d, ρ.indDecor η = some d) ∧ (∀ s : Fin ι.nsorts, ∃ n, ρ.coord n = some (.ind η s)) ∧
       (∀ (s : Fin ι.nsorts) (c : Fin (ι.nctors s)), ∃ n, ρ.coord n = some (.ctor η s c)) ∧
       (∀ s : ι.SortIdx, ∃ n, ρ.coord n = some (.recr η s))
-  | .quot qr, η => qr = .legacy ∧ ∃ n, ρ.coord n = some (.quotTy η)
+  | .quot qr, η => qr = .raised ∧ ∃ n, ρ.coord n = some (.quotTy η)
 
 /-- Reserved-type invariants maintained across every step, covering the seven reserved inductives
 (`Nat`, `Bool`, `Eq`, `Iff`, `Nonempty`, plus `False`/`True` checked by `ReservedOK`). -/
@@ -288,9 +288,9 @@ structure ReservedRows {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
     ∃ ηNe : Head ζ (.inductive Nonempty.sig),
       rc = .ind ηNe ⟨0, by decide⟩ ∧ (E.get ηNe).block = Nonempty.block
   quot : ∀ rc, ρ.coord `Quot = some rc →
-    ∃ ηQ : Head ζ (.quot .legacy), rc = .quotTy ηQ
+    ∃ ηQ : Head ζ (.quot .raised), rc = .quotTy ηQ
   quotMk : ∀ rc, ρ.coord `Quot.mk = some rc →
-    ∃ ηQ : Head ζ (.quot .legacy), rc = .quotMk ηQ ∧ ρ.coord `Quot = some (.quotTy ηQ)
+    ∃ ηQ : Head ζ (.quot .raised), rc = .quotMk ηQ ∧ ρ.coord `Quot = some (.quotTy ηQ)
 
 /-- What it means for a list of safe rows to denote a calculus environment `E` via `ρ`. -/
 structure RowsDenote {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
@@ -302,7 +302,7 @@ structure RowsDenote {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
   reads : ∀ r ∈ rows, RowReadsT E ρ r
   ctorKind : ∀ r ∈ rows, ∀ {ι} (η : Head ζ (.inductive ι)) s c,
     ρ.coord r.name = some (.ctor η s c) → ∃ parent np nf, r.kind = .ctor parent np nf
-  quotName : ∀ r ∈ rows, ∀ (η : Head ζ (.quot .legacy)),
+  quotName : ∀ r ∈ rows, ∀ (η : Head ζ (.quot .raised)),
     (ρ.coord r.name = some (.quotTy η) → ∃ eqName, r.kind = .quotient .type r.name eqName) ∧
     (ρ.coord r.name = some (.quotMk η) →
       ∃ fam eqName, r.kind = .quotient .ctor fam eqName ∧ ρ.coord fam = some (.quotTy η)) ∧
@@ -312,7 +312,7 @@ structure RowsDenote {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
       ∃ fam eqName, r.kind = .quotient .ind fam eqName ∧ ρ.coord fam = some (.quotTy η))
   quotOne : ∀ r₁ ∈ rows, ∀ r₂ ∈ rows, ∀ qk fam eq₁ eq₂,
     r₁.kind = .quotient qk fam eq₁ → r₂.kind = .quotient qk fam eq₂ → r₁.name = r₂.name
-  quotEq : ∀ r ∈ rows, ∀ fam eqName (ηQ : Head ζ (.quot .legacy)),
+  quotEq : ∀ r ∈ rows, ∀ fam eqName (ηQ : Head ζ (.quot .raised)),
     r.kind = .quotient .type fam eqName →
     ρ.coord r.name = some (.quotTy ηQ) →
     ρ.coord eqName = some (.ind (E.get ηQ).eqHead ⟨0, by decide⟩)
@@ -328,7 +328,7 @@ structure RowsDenote {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
 
 theorem RowsDenote.quotEq_head {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
     {ρ : Roles E pre} {rows : List Row} (h : RowsDenote E ρ rows)
-    {r : Row} (hr : r ∈ rows) {fam eqName : Name} {ηQ : Head ζ (.quot .legacy)}
+    {r : Row} (hr : r ∈ rows) {fam eqName : Name} {ηQ : Head ζ (.quot .raised)}
     {ηEq : Head ζ (.inductive Eq.sig)}
     (hk : r.kind = .quotient .type fam eqName)
     (hcoQ : ρ.coord r.name = some (.quotTy ηQ))
