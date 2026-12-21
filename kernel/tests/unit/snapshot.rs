@@ -1268,7 +1268,7 @@ mod tests {
         assert!(load_bootstrap_mapped(flat::owned(&bytes_b), &[], tc_a, NonZeroUsize::MIN).is_err());
     }
 
-    /// Snapshot v11 negative matrix (Phase 2 §4.2):
+    /// Snapshot v11 negative matrix for explicit inductive flags:
     /// - round-trip preserves disabled (`false`) and enabled (`true`) flags on both `Kind` and `Identity`;
     /// - off-diagonal versions 10 and 12 fail up front at `Image::load` as Format (separate from ABI/identity);
     /// - single-flag mutation to `2` on every tag-3 boolean word panics in `decode_decl_entry`;

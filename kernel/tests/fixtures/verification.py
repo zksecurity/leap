@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 
 from exporter import export
-from small import raise_quot_438
 
 INIT_ROOTS = [
     "False",
@@ -22,7 +21,7 @@ INIT_ROOTS = [
 
 
 def _load_init_rows():
-    raw = raise_quot_438(export("Init.Prelude", INIT_ROOTS))
+    raw = export("Init.Prelude", INIT_ROOTS)
     return [json.loads(line) for line in raw.decode("utf-8").splitlines() if line]
 
 

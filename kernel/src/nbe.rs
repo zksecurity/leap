@@ -7544,6 +7544,7 @@ impl<'a> Engine<'a> {
     }
 
     /// Whether `v` reduces to `Prop`.
+    #[cfg(test)]
     pub(crate) fn is_sort_zero(&mut self, v: V) -> crate::check::Result<bool> {
         let r = self.whnf(v);
         let w = diagnostic::verdict(self, r)?;
