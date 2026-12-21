@@ -4,7 +4,7 @@
 use super::*;
 use crate::{error::KernelException, json::Document};
 
-const PREFIX: &str = r#"{"meta":{"format":{"version":"3.1.0"}}}
+const PREFIX: &str = r#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":1,"str":{"pre":0,"str":"N"}}
 {"in":2,"str":{"pre":1,"str":"z"}}
 {"in":3,"str":{"pre":1,"str":"rec"}}

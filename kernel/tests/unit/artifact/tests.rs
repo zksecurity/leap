@@ -9,7 +9,7 @@ use std::num::NonZeroUsize;
 
 const TOOLCHAIN: Digest = [17; 32];
 
-const BOOTSTRAP_FOUNDATION: &str = r#"{"meta":{"format":{"version":"3.1.0"}}}
+const BOOTSTRAP_FOUNDATION: &str = r#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":1,"str":{"pre":0,"str":"Claim"}}
 {"in":2,"str":{"pre":1,"str":"proof"}}
 {"ie":0,"sort":0}
@@ -18,7 +18,7 @@ const BOOTSTRAP_FOUNDATION: &str = r#"{"meta":{"format":{"version":"3.1.0"}}}
 {"axiom":{"name":2,"levelParams":[],"type":1,"isUnsafe":false}}
 "#;
 
-const BOOTSTRAP_DEPENDENT: &str = r#"{"meta":{"format":{"version":"3.1.0"}}}
+const BOOTSTRAP_DEPENDENT: &str = r#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":1,"str":{"pre":0,"str":"Claim"}}
 {"in":2,"str":{"pre":1,"str":"proof"}}
 {"in":3,"str":{"pre":1,"str":"theorem"}}
@@ -310,13 +310,13 @@ fn bootstrap_fragments_use_local_indices_and_exact_imports() {
 
 #[test]
 fn bootstrap_scopes_independent_realizations() {
-    let realization = br#"{"meta":{"format":{"version":"3.1.0"}}}
+    let realization = br#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":1,"str":{"pre":0,"str":"Claim"}}
 {"in":2,"str":{"pre":1,"str":"realization"}}
 {"const":{"name":1,"us":[]},"ie":0}
 {"axiom":{"isUnsafe":false,"levelParams":[],"name":2,"type":0}}
 "#;
-    let use_realization = br#"{"meta":{"format":{"version":"3.1.0"}}}
+    let use_realization = br#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":1,"str":{"pre":0,"str":"Claim"}}
 {"in":2,"str":{"pre":1,"str":"realization"}}
 {"in":3,"str":{"pre":1,"str":"useRealization"}}
@@ -2018,7 +2018,7 @@ fn an_import_roots_input_declares_only_in_its_view_and_never_at_a_protected_key(
     assert!(file.enter_root_view(0, "Root", &[], &[], true, &[]).unwrap_err().to_string().contains("only an import root's input"));
 }
 
-const ROOT_EXTRA: &str = r#"{"meta":{"format":{"version":"3.1.0"}}}
+const ROOT_EXTRA: &str = r#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":1,"str":{"pre":0,"str":"And"}}
 {"in":2,"str":{"pre":0,"str":"Nat"}}
 {"in":3,"str":{"pre":2,"str":"add"}}

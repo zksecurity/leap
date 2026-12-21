@@ -456,7 +456,7 @@ fn only_declaration_name_makes_copy_names() {
     let (p, hp) = (b.p, b.hp);
     let error = module(&mut b.input, 0, &[], |input| theorem(input, copy, p, hp)).unwrap_err().to_string();
     assert!(error.contains("reserved component '_leap_copy'"), "{error}");
-    let ndjson = r#"{"meta":{"format":{"version":"3.1.0"}}}
+    let ndjson = r#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":1,"str":{"pre":0,"str":"x"}}
 {"in":2,"str":{"pre":1,"str":"_leap_copy"}}
 {"in":3,"num":{"pre":2,"i":1}}

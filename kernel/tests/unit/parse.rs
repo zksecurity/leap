@@ -1697,7 +1697,7 @@ mod tests {
         let untracked = ["u", "_nested", "User.Module.Thm", "Mathlib.Algebra.Order.LongName"];
 
         // Build one valid NDJSON export containing all 50 protected names and untracked names.
-        let mut ndjson = String::from("{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n");
+        let mut ndjson = String::from("{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}\n");
         let mut ids: FxHashMap<String, usize> = FxHashMap::default();
         let mut next_id = 1usize;
         let mut emit_name = |full: &str| {
@@ -1777,7 +1777,7 @@ mod tests {
     fn monotonic_deps_ok_and_ns_lex_order_behave_soundly() {
         // 1. Undeclared Const is rejected even in one-shot monotonic mode.
         let undeclared_const = "\
-{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}
+{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}
 {\"in\":1,\"str\":{\"pre\":0,\"str\":\"Missing\"}}
 {\"in\":2,\"str\":{\"pre\":0,\"str\":\"Bad\"}}
 {\"const\":{\"name\":1,\"us\":[]},\"ie\":0}
@@ -1788,7 +1788,7 @@ mod tests {
 
         // 2. Forward-referenced Const (node built before declaration, used after) is accepted via fallback.
         let forward_const = "\
-{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}
+{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}
 {\"in\":1,\"str\":{\"pre\":0,\"str\":\"A\"}}
 {\"in\":2,\"str\":{\"pre\":0,\"str\":\"B\"}}
 {\"ie\":0,\"sort\":0}
@@ -1802,7 +1802,7 @@ mod tests {
 
         // 3. Proj on undeclared typeName is rejected even when struct expr has deps_ok = true.
         let undeclared_proj = "\
-{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}
+{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}
 {\"in\":1,\"str\":{\"pre\":0,\"str\":\"NoStruct\"}}
 {\"in\":2,\"str\":{\"pre\":0,\"str\":\"Bad\"}}
 {\"ie\":0,\"sort\":0}
@@ -1814,7 +1814,7 @@ mod tests {
 
         // 4. Nat literal without Nat support is rejected (deps_ok stays false for literals).
         let missing_nat = "\
-{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}
+{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}
 {\"in\":1,\"str\":{\"pre\":0,\"str\":\"Bad\"}}
 {\"ie\":0,\"natVal\":\"7\"}
 {\"axiom\":{\"isUnsafe\":false,\"levelParams\":[],\"name\":1,\"type\":0}}
@@ -1878,7 +1878,7 @@ mod tests {
         assert!(mono.check_dependencies(bad_pi).is_err());
     }
 
-    const META: &[u8] = b"{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n";
+    const META: &[u8] = b"{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}\n";
 
     struct Blocks<'a>(&'a [&'a [u8]]);
 
@@ -1891,6 +1891,42 @@ mod tests {
             block.extend_from_slice(bytes);
             Ok(Some(block))
         }
+    }
+
+    #[test]
+    fn opaque_theorem_major_rejects_the_final_theorem() {
+        let stream = crate::fixtures::text!("tests/opaque-theorem-major");
+        let (prefix, _) = stream.trim_end().rsplit_once('\n').unwrap();
+        input_with(1).read(prefix.as_bytes(), None).unwrap();
+        let error = input_with(1).read(stream.as_bytes(), None).unwrap_err();
+        assert_eq!(error.exit_code(), 1);
+        assert!(error.to_string().contains("Issue.gateT"), "{error}");
+        assert!(matches!(error.exception(), crate::error::KernelException::DeclTypeMismatch { .. }), "{error}");
+    }
+
+    #[test]
+    fn inductive_export_requires_exact_boolean_flags() {
+        let stream = crate::fixtures::text!("tests/recursor/generated");
+        let read = |s: &str| input_with(1).read(s.as_bytes(), None);
+        read(stream).unwrap();
+        for field in [
+            r#""isRec":true"#,
+            r#""isImpredicative":false"#,
+            r#""isK":false"#,
+            r#""hasProjections":false"#,
+            r#""hasEta":false"#,
+            r#""hasLargeElim":true"#,
+        ] {
+            let key = field.split_once(':').unwrap().0;
+            assert!(stream.contains(field), "{field}");
+            let missing = stream.replacen(&format!("{field},"), "", 1);
+            let non_boolean = stream.replacen(field, &format!("{key}:0"), 1);
+            for bad in [missing, non_boolean] {
+                assert_eq!(read(&bad).unwrap_err().exit_code(), 1, "{field}");
+            }
+        }
+        let legacy = stream.replacen(r#""isRec":true"#, r#""isRec":true,"isReflexive":false"#, 1);
+        assert_eq!(read(&legacy).unwrap_err().exit_code(), 1);
     }
 
     #[test]
@@ -2135,12 +2171,12 @@ mod tests {
 
     #[test]
     fn json_records_preserve_all_written_keys() {
-        let metadata = "{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n";
+        let metadata = "{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}\n";
         let bad = [
             crate::fixtures::text!("verification/driver-cases/duplicate-record").to_owned(),
             crate::fixtures::text!("verification/driver-cases/duplicate-escaped-record").to_owned(),
-            "{\"meta\":{\"format\":{\"version\":\"3.1.bad\",\"version\":\"3.1.0\"}}}\n".to_owned(),
-            "{\"meta\":{\"format\":{\"version\":\"3.1.0\"},\"😀\":0,\"\\ud83d\\ude00\":1}}\n"
+            "{\"meta\":{\"format\":{\"version\":\"3.2.bad\",\"version\":\"3.2.0\"}}}\n".to_owned(),
+            "{\"meta\":{\"format\":{\"version\":\"3.2.0\"},\"😀\":0,\"\\ud83d\\ude00\":1}}\n"
                 .to_owned(),
             format!(
                 "{metadata}{{\"in\":{{\"$serde_json::private::Number\":\"1\"}},\"str\":{{\"pre\":0,\"str\":\"A\"}}}}\n"
@@ -2153,8 +2189,8 @@ mod tests {
             assert!(input_with(16).read(source.as_bytes(), None).is_err());
         }
         for source in [
-            "{\"meta\":{\"format\":{\"version\":\"3.1.0\"},\"left\":{\"shared\":0},\"right\":{\"shared\":1}}}\n".to_owned(),
-            "{\"meta\":{\"format\":{\"version\":\"3.1.0\"},\"text\":\"{\\\"x\\\":1,\\\"x\\\":2}\"}}\n".to_owned(),
+            "{\"meta\":{\"format\":{\"version\":\"3.2.0\"},\"left\":{\"shared\":0},\"right\":{\"shared\":1}}}\n".to_owned(),
+            "{\"meta\":{\"format\":{\"version\":\"3.2.0\"},\"text\":\"{\\\"x\\\":1,\\\"x\\\":2}\"}}\n".to_owned(),
             format!("{metadata}{{\"in\":1,\"str\":{{\"pre\":0,\"str\":\"$serde_json::private::Number\"}}}}\n"),
         ] {assert!(input_with(16).read(source.as_bytes(), None).is_ok());}
     }
@@ -2162,7 +2198,7 @@ mod tests {
     #[test]
     fn records_with_members_outside_the_format_are_malformed() {
         let prefix = concat!(
-            "{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n",
+            "{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}\n",
             "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"A\"}}\n",
             "{\"il\":1,\"succ\":0}\n",
             "{\"ie\":0,\"sort\":1}\n",
@@ -2429,7 +2465,7 @@ mod tests {
     }
     #[test]
     fn indices_and_numeric_name_components_are_unbounded_naturals() {
-        let source = r#"{"meta":{"format":{"version":"3.1.0"}}}
+        let source = r#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":184467440737095516160,"str":{"pre":0,"str":"test"}}
 {"in":2,"num":{"pre":184467440737095516160,"i":340282366920938463463374607431768211456}}
 {"ie":184467440737095516161,"sort":0}
@@ -2444,7 +2480,7 @@ mod tests {
 
     #[test]
     fn batches_do_not_allow_forward_references() {
-        let text = r#"{"meta":{"format":{"version":"3.1.0"}}}
+        let text = r#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":1,"str":{"pre":0,"str":"future"}}
 {"in":2,"str":{"pre":0,"str":"bad"}}
 {"ie":0,"sort":0}
@@ -2465,7 +2501,7 @@ mod tests {
     #[test]
     fn the_first_failing_declaration_is_reported_whatever_the_schedule() {
         let mut text = String::from(
-            "{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n{\"ie\":0,\"sort\":0}\n{\"il\":1,\"succ\":0}\n{\"ie\":1,\"sort\":1}\n",
+            "{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}\n{\"ie\":0,\"sort\":0}\n{\"il\":1,\"succ\":0}\n{\"ie\":1,\"sort\":1}\n",
         );
         // `Sort 0 : Sort 1` holds and `Sort 0 : Sort 0` fails, from the 1000th
         // declaration on at every 50th.
@@ -2491,7 +2527,7 @@ mod tests {
     #[test]
     fn later_ingest_or_duplicate_error_does_not_preempt_earlier_queued_type_error() {
         let mut prefix = String::from(
-            "{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n{\"ie\":0,\"sort\":0}\n{\"il\":1,\"succ\":0}\n{\"ie\":1,\"sort\":1}\n",
+            "{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}\n{\"ie\":0,\"sort\":0}\n{\"il\":1,\"succ\":0}\n{\"ie\":1,\"sort\":1}\n",
         );
         // Job 0 is ill-typed (`Sort 0 : Sort 0`), followed by valid definitions.
         prefix.push_str(

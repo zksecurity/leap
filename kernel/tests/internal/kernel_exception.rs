@@ -478,7 +478,7 @@ fn names_and_exit_classes_are_structured_without_changing_cli_text() {
 
 #[test]
 fn ndjson_exports_the_same_structured_expression_failures() {
-    let source = br#"{"meta":{"format":{"version":"3.1.0"}}}
+    let source = br#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":1,"str":{"pre":0,"str":"Bad"}}
 {"ie":0,"sort":0}
 {"ie":1,"app":{"fn":0,"arg":0}}
@@ -579,7 +579,7 @@ fn listn_invalid_occurrence_has_leans_constructor_and_argument_text_on_both_path
     assert_other(inductive(&mut input, name, former, 0, 1,
         vec![constructor(ctor, ctor_type, 1)]).unwrap_err(), expected);
 
-    let source = r#"{"meta":{"format":{"version":"3.1.0"}}}
+    let source = r#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":3,"str":{"pre":0,"str":"Aeneas"}}
 {"in":4,"str":{"pre":3,"str":"Data"}}
 {"in":5,"str":{"pre":4,"str":"ListN"}}
