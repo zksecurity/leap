@@ -549,6 +549,10 @@ impl<'a> Writer<'a> {
                 self.out.push(13);
                 self.str(&st.ex.strs[i as usize]);
             }
+            E::ByteArray(i) => {
+                self.out.push(22);
+                self.bytes(&st.ex.byte_arrays[i as usize]);
+            }
             E::Sort(l) => {
                 let l = self.level(l);
                 self.out.push(14);
@@ -742,7 +746,7 @@ impl<'a> Writer<'a> {
         let mut heads = heads.into_iter();
         self.nat(types.len() as u64);
         for (t, (all, cs)) in types.iter().zip(ty_fields) {
-            let Kind::Induct { nparams, nindices, nnested, is_rec, reflexive, .. } = &t.kind else { unreachable!() };
+            let Kind::Induct { nparams, nindices, nnested, is_rec, flags, .. } = &t.kind else { unreachable!() };
             self.raw(&heads.next().unwrap());
             self.nat(*nparams as u64);
             self.nat(*nindices as u64);
@@ -750,8 +754,12 @@ impl<'a> Writer<'a> {
             self.nats(&cs);
             self.nat(*nnested as u64);
             self.bool(*is_rec);
-            self.bool(*reflexive);
             self.bool(t.unsafe_);
+            self.bool(flags.is_impredicative);
+            self.bool(flags.is_k);
+            self.bool(flags.has_projections);
+            self.bool(flags.has_eta);
+            self.bool(flags.has_large_elim);
         }
         self.nat(ctors.len() as u64);
         for (c, induct) in ctors.iter().zip(ctor_fields) {

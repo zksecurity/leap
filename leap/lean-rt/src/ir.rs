@@ -19,7 +19,6 @@ fn lasting_str(value: Ref<'_, Str>) -> Ref<'static, Str> {
 }
 
 /// An IR byte-array literal made persistent: an instruction borrows it on every execution.
-#[allow(dead_code)] // wired up once Lean 4.38 views add `IrLitValView::ByteArray`
 fn lasting_byte_array(value: Ref<'_, ByteArray>) -> Ref<'static, ByteArray> {
     if value.is_persistent() || value.ref_count() > 0 {
         value.lasting()
@@ -743,6 +742,7 @@ impl<R: Resolve> Dec<'_, R> {
             IrExprView::Lit(x) => Expr::Lit(match x.v().view() {
                 IrLitValView::Num(n) => Lit::Num(lasting_nat(n.v())),
                 IrLitValView::Str(t) => Lit::Str(lasting_str(t.v())),
+                IrLitValView::ByteArray(b) => Lit::ByteArray(lasting_byte_array(b.v())),
             }),
             IrExprView::IsShared(x) => Expr::IsShared(self.var(x.x())),
         }

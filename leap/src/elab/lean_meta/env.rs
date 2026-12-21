@@ -3002,12 +3002,16 @@ fn encode_constant_terms<C: Core>(h: &mut H<C>, c: &Const, ty: Obj, value: Optio
             v.set_scalar_field::<u8>(1, 0, *k);
             (4, v)
         }
-        Kind::Induct { nparams, nindices, all, ctors, is_rec, reflexive, nnested } => {
+        Kind::Induct { nparams, nindices, all, ctors, is_rec, flags, nnested } => {
             let (all, ctors) = (names(h, all), names(h, ctors));
-            let mut v = Obj::ctor(0, [cv, nat(*nparams), nat(*nindices), all, ctors, nat(*nnested)], 3);
+            let mut v = Obj::ctor(0, [cv, nat(*nparams), nat(*nindices), all, ctors, nat(*nnested)], 7);
             v.set_scalar_field::<u8>(6, 0, *is_rec as u8);
             v.set_scalar_field::<u8>(6, 1, c.unsafe_ as u8);
-            v.set_scalar_field::<u8>(6, 2, *reflexive as u8);
+            v.set_scalar_field::<u8>(6, 2, flags.is_impredicative as u8);
+            v.set_scalar_field::<u8>(6, 3, flags.is_k as u8);
+            v.set_scalar_field::<u8>(6, 4, flags.has_projections as u8);
+            v.set_scalar_field::<u8>(6, 5, flags.has_eta as u8);
+            v.set_scalar_field::<u8>(6, 6, flags.has_large_elim as u8);
             (5, v)
         }
         Kind::Ctor { induct, cidx, nparams, nfields } => {
