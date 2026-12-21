@@ -687,31 +687,11 @@ fn dynamic_extern_links_imported_export_symbol() {
 }
 
 /// DAG-memoized `Expr.hasAnyFVar.visit` and `Expr.hasAnyMVar.visit` match stock Lean for both interpreted
-/// predicates (`check_project`) and precompiled native closures (including `dbgTrace` and an `unsafeBaseIO`
-/// `IO.Ref` counter).
+/// predicates (`DagInterp`) and precompiled native closures (`DagPred`, including `dbgTrace` and an
+/// `unsafeBaseIO` `IO.Ref` counter).
 #[test]
 fn has_any_var_dag_matches_stock_for_interpreted_and_precompiled_predicates() {
     use std::fs;
-
-    let interp = fixture(&[("AeneasMeta", include_str!("../fixtures/has_any_var_dag.lean"))]);
-    let interp_out = interp.0.join("out");
-    let interp_stderr = run_build(&interp, &interp_out, "AeneasMeta", &[]);
-    assert_eq!(statuses(&interp_out, &interp_stderr), vec!["AeneasMeta"], "{interp_stderr}");
-    for (tag, expected) in [
-        ("fvar shared", 2),
-        ("mvar shared", 2),
-        ("left-fvar", 1),
-        ("left-mvar", 1),
-        ("A_LEFT_TRACE", 2),
-        ("B_RIGHT_TRACE", 2),
-        ("UNREACHABLE", 0),
-    ] {
-        assert_eq!(
-            interp_stderr.matches(tag).count(),
-            expected,
-            "interpreted fixture count for {tag}:\n{interp_stderr}"
-        );
-    }
 
     let fixture = Project::temporary("has_any_var_dag_precompiled");
     let root = &fixture.0;
@@ -721,11 +701,14 @@ fn has_any_var_dag_matches_stock_for_interpreted_and_precompiled_predicates() {
         "name = \"dagpkg\"\n",
         "defaultTargets = [\"DagCheck\"]\n\n",
         "[[lean_lib]]\n",
+        "name = \"DagInterp\"\n\n",
+        "[[lean_lib]]\n",
         "name = \"DagPred\"\n",
         "precompileModules = true\n\n",
         "[[lean_lib]]\n",
         "name = \"DagCheck\"\n",
     );
+    let interp_src = include_str!("../fixtures/has_any_var_dag.lean");
     let pred_src = r#"import Lean
 
 open Lean
@@ -748,7 +731,8 @@ open Lean
       return (← ref.get) >= 3
   return (res, ← ref.get)
 "#;
-    let check_src = r#"import DagPred
+    let check_src = r#"import DagInterp
+import DagPred
 
 open Lean
 
@@ -779,6 +763,7 @@ open Lean
         fs::create_dir_all(ws).unwrap();
         fs::write(ws.join("lean-toolchain"), tc).unwrap();
         fs::write(ws.join("lakefile.toml"), lakefile).unwrap();
+        fs::write(ws.join("DagInterp.lean"), interp_src).unwrap();
         fs::write(ws.join("DagPred.lean"), pred_src).unwrap();
         fs::write(ws.join("DagCheck.lean"), check_src).unwrap();
     }
@@ -821,10 +806,21 @@ open Lean
     );
     let leap_all = format!("{leap_stdout}\n{leap_stderr}");
     let stock_all = format!("{stock_stdout}\n{stock_stderr}");
-    for tag in ["native-fvar:shared", "native-mvar:shared", "NATIVE_A_LEFT"] {
+    for (tag, expected) in [
+        ("fvar shared", 2),
+        ("mvar shared", 2),
+        ("left-fvar", 1),
+        ("left-mvar", 1),
+        ("A_LEFT_TRACE", 2),
+        ("B_RIGHT_TRACE", 2),
+        ("UNREACHABLE", 0),
+        ("native-fvar:shared", 2),
+        ("native-mvar:shared", 2),
+        ("NATIVE_A_LEFT", 2),
+    ] {
         let lc = leap_all.matches(tag).count();
         let sc = stock_all.matches(tag).count();
-        assert_eq!(lc, 2, "leap count for {tag} (stock={sc}):\n{leap_all}");
-        assert_eq!(sc, 2, "stock count for {tag}:\n{stock_all}");
+        assert_eq!(lc, expected, "leap count for {tag} (stock={sc}):\n{leap_all}");
+        assert_eq!(sc, expected, "stock count for {tag}:\n{stock_all}");
     }
 }
