@@ -899,6 +899,8 @@ private theorem refresh_context_frameEq {self self' : Kernel.parse.Input} {force
     obtain ⟨_, _, h⟩ := bind_eq_ok h
     obtain ⟨_, _, h⟩ := bind_eq_ok h
     obtain ⟨_, _, h⟩ := bind_eq_ok h
+    obtain ⟨_, _, h⟩ := bind_eq_ok h
+    obtain ⟨_, _, h⟩ := bind_eq_ok h
     have := Result.ok_injective h; subst this; exact sessionCoreFrameEq_refl _
   | false =>
     obtain ⟨_, _, h⟩ := bind_eq_ok h
@@ -906,6 +908,8 @@ private theorem refresh_context_frameEq {self self' : Kernel.parse.Input} {force
     cases b with
     | true => have := Result.ok_injective h; subst this; exact sessionCoreFrameEq_refl _
     | false =>
+      obtain ⟨_, _, h⟩ := bind_eq_ok h
+      obtain ⟨_, _, h⟩ := bind_eq_ok h
       obtain ⟨_, _, h⟩ := bind_eq_ok h
       obtain ⟨_, _, h⟩ := bind_eq_ok h
       obtain ⟨_, _, h⟩ := bind_eq_ok h
@@ -2118,6 +2122,7 @@ private theorem quotient_check_primitive_frameEq {config : Kernel.limits.Config}
         obtain ⟨s2, hs2, h⟩ := bind_eq_ok h
         cases s2 with
         | inl _ =>
+          obtain ⟨_, _, h⟩ := bind_eq_ok h
           obtain ⟨⟨_, _⟩, _, h⟩ := bind_eq_ok h
           obtain ⟨_, _, h⟩ := bind_eq_ok h
           obtain ⟨_, _, h⟩ := bind_eq_ok h
@@ -2212,6 +2217,7 @@ private theorem quotient_check_primitive_frameEq {config : Kernel.limits.Config}
                                         obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
                                         obtain ⟨⟨_, _⟩, _, hs2⟩ := bind_eq_ok hs2
                                         dsimp only [uncurry] at hs2
+                                        obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
                                         obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
                                         obtain ⟨⟨_, _⟩, _, hs2⟩ := bind_eq_ok hs2
                                         obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
@@ -2387,6 +2393,7 @@ theorem quotient_declare_session_wf (w64 : System.Platform.numBits = 64)
                           | Err _ => cases Result.ok_injective hs4
                           | Ok _ => exact (Sum.inl.inj (Result.ok_injective hs4)).symm
                     rw [hi7] at h
+                    obtain ⟨_, _, h⟩ := bind_eq_ok h
                     obtain ⟨⟨r4, t⟩, _, h⟩ := bind_eq_ok h
                     dsimp only [uncurry] at h
                     cases r4 with
@@ -4193,6 +4200,35 @@ private theorem parse_input_name_record_plain_sd (w64 : System.Platform.numBits 
   rw [hnr, Std.bind_ok]
   dsimp only [uncurry]
 
+private theorem module_views_default_local_empty_sd {mv : Kernel.parse.views.ModuleViews}
+    (hmv : Kernel.parse.views.ModuleViews.Insts.CoreDefaultDefault.default = .ok mv) :
+    mv.local.flat = none ∧ mv.local.local.contents.entries = [] := by
+  unfold Kernel.parse.views.ModuleViews.Insts.CoreDefaultDefault.default at hmv
+  obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+  obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+  obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+  obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+  obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+  obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+  obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+  obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+  obtain ⟨m7, hm7, hmv⟩ := bind_eq_ok hmv
+  obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+  obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+  obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+  obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+  obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+  obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+  have := Result.ok_injective hmv; subst this
+  unfold Kernel.storage.Map.Insts.CoreDefaultDefault.default at hm7
+  obtain ⟨hm, hhm, hm7⟩ := bind_eq_ok hm7
+  obtain ⟨_, _, hm7⟩ := bind_eq_ok hm7
+  have := Result.ok_injective hm7; subst this
+  unfold std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default at hhm
+  obtain ⟨_, _, hhm⟩ := bind_eq_ok hhm
+  have := Result.ok_injective hhm; subst this
+  exact ⟨rfl, rfl⟩
+
 private theorem parse_input_new_extra_sd (w64 : System.Platform.numBits = 64)
     {threads : core.num.nonzero.NonZero Std.Usize core.num.niche_types.NonZeroUsizeInner}
     {s0 : Kernel.parse.Input} (hnew : Kernel.parse.Input.new threads = .ok s0) :
@@ -4297,28 +4333,7 @@ private theorem parse_input_new_extra_sd (w64 : System.Platform.numBits = 64)
   obtain ⟨hn_id, hn_d, hn_s, hn_u⟩ := him_one himN
   obtain ⟨hl_id, hl_d, hl_s, hl_u⟩ := him_one himL
   obtain ⟨he_id, he_d, he_s, he_u⟩ := him_def himE
-  have hmv_empty : mv.local.flat = none ∧ mv.local.local.contents.entries = [] := by
-    unfold Kernel.parse.views.ModuleViews.Insts.CoreDefaultDefault.default at hmv
-    obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
-    obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
-    obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
-    obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
-    obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
-    obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
-    obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
-    obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
-    obtain ⟨m7, hm7, hmv⟩ := bind_eq_ok hmv
-    obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv; obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
-    obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
-    have := Result.ok_injective hmv; subst this
-    unfold Kernel.storage.Map.Insts.CoreDefaultDefault.default at hm7
-    obtain ⟨hm, hhm, hm7⟩ := bind_eq_ok hm7
-    obtain ⟨_, _, hm7⟩ := bind_eq_ok hm7
-    have := Result.ok_injective hm7; subst this
-    unfold std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default at hhm
-    obtain ⟨_, _, hhm⟩ := bind_eq_ok hhm
-    have := Result.ok_injective hhm; subst this
-    exact ⟨rfl, rfl⟩
+  have hmv_empty := module_views_default_local_empty_sd hmv
   have he_extra : e.names_ledger.holders.val = [] ∧
       e.name_map.deref.flat = none ∧ e.name_map.deref.undo = none ∧
       e.name_map.deref.local.contents.entries.length ≤ 1 ∧

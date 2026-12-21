@@ -8,8 +8,9 @@ use crate::elab::lean_meta::lend::Lend as _;
 use super::{syntax, MetaHost};
 use crate::core::Core;
 use crate::elab::{Elab, OpenDecl, Scope, command::OuterScope};
+use crate::shared::Shared;
 use crate::name::Name;
-use lean_rt::{interp::{R, Rt, trap}, obj::{Obj, Ref}, typed::Erased, view::{Array, List, Str}, views::{self as lean, OpenDeclView}};
+use lean_rt::{interp::{R, Rt}, obj::{Obj, Ref}, view::{Array, List, Str}, views::{self as lean, OpenDeclView}};
 
 type H<C> = MetaHost<C>;
 
@@ -66,7 +67,7 @@ fn to_lean<C: Core>(rt: &mut Rt<H<C>>, header: Name, scope: &Scope) -> R<Obj<lea
 
 /// The header of the native current scope.
 fn current_header<C: Core>(rt: &mut Rt<H<C>>) -> Name {
-    rt.elab().scopes.last().map_or(Name::ANON, |o| o.header)
+    rt.elab().command.scopes.last().map_or(Name::ANON, |o| o.header)
 }
 
 /// The current native scope's header as Lean has it.
@@ -80,8 +81,8 @@ pub(super) fn current_header_string<C: Core>(rt: &mut Rt<H<C>>) -> String {
 pub(super) fn outer<C: Core>(rt: &mut Rt<H<C>>) -> R<Obj<List<lean::CommandScope>>> {
     let keys: Vec<(u64, Name)> = {
         let e = rt.elab();
-        (0..e.scopes.len())
-            .map(|d| (e.scopes[d].id, if d == 0 { Name::ANON } else { e.scopes[d - 1].header }))
+        (0..e.command.scopes.len())
+            .map(|d| (e.command.scopes[d].id, if d == 0 { Name::ANON } else { e.command.scopes[d - 1].header }))
             .collect()
     };
     let keep = rt.host.outer_scopes.iter().zip(&keys).take_while(|(c, (id, header))| c.0 == *id && c.1 == *header).count();
@@ -89,9 +90,9 @@ pub(super) fn outer<C: Core>(rt: &mut Rt<H<C>>) -> R<Obj<List<lean::CommandScope
     if keep == keys.len() {
         return Ok(rt.host.outer_scopes.last().map_or_else(|| Obj::list_of(std::iter::empty()), |c| c.3.clone()));
     }
-    let tail_scopes: Vec<(u64, Name, Scope)> = {
+    let tail_scopes: Vec<(u64, Name, Shared<Scope>)> = {
         let e = rt.elab();
-        (keep..keys.len()).map(|d| (keys[d].0, keys[d].1, e.scopes[d].saved.clone())).collect()
+        (keep..keys.len()).map(|d| (keys[d].0, keys[d].1, e.command.scopes[d].saved.clone())).collect()
     };
     let mut l = rt.host.outer_scopes.last().map_or_else(|| Obj::list_of(std::iter::empty()), |c| c.3.clone());
     for (id, header, scope) in &tail_scopes {
@@ -105,7 +106,7 @@ pub(super) fn outer<C: Core>(rt: &mut Rt<H<C>>) -> R<Obj<List<lean::CommandScope
 /// Lean's `scopes` of the native stack, innermost first.
 pub(super) fn all<C: Core>(rt: &mut Rt<H<C>>) -> R<Obj<List<lean::CommandScope>>> {
     let header = current_header(rt);
-    let scope = rt.elab().scope.clone();
+    let scope = rt.elab().command.scope.clone();
     let current = to_lean(rt, header, &scope)?;
     let rest = outer(rt)?;
     Ok(Obj::<List<lean::CommandScope>>::cons(current, rest))
@@ -115,7 +116,7 @@ pub(super) fn all<C: Core>(rt: &mut Rt<H<C>>) -> R<Obj<List<lean::CommandScope>>
 /// temporarily, for example when a Verso code block uses its own `Command.State`.
 #[derive(Default)]
 pub(super) struct CommandFrame {
-    original: Option<(Scope, Vec<OuterScope>)>,
+    original: Option<(Shared<Scope>, Shared<Vec<OuterScope>>)>,
 }
 
 impl CommandFrame {
@@ -127,15 +128,21 @@ impl CommandFrame {
     /// environment's (`crate::elab::local_entries`), and leave with the layers Lean code drops.
     pub(super) fn restore<C: Core>(self, elab: &mut Elab<C>) {
         if let Some((mut current, mut outer)) = self.original {
-            let now: Vec<&Scope> = elab.scopes.iter().map(|o| &o.saved).chain(std::iter::once(&elab.scope)).collect();
-            for (d, scope) in outer.iter_mut().map(|o| &mut o.saved).chain(std::iter::once(&mut current)).enumerate() {
-                if let Some(now) = now.get(d) {
-                    scope.take_local_entries(now);
+            let saved = &elab.command;
+            let at = |d: usize| saved.scopes.get(d).map(|o| &o.saved)
+                .or_else(|| (d == saved.scopes.len()).then_some(&saved.scope));
+            if !Shared::ptr_eq(&outer, &saved.scopes) {
+                for d in 0..outer.len() {
+                    if let Some(now) = at(d) && !Shared::ptr_eq(&outer[d].saved, now) {
+                        outer[d].saved.take_local_entries(now);
+                    }
                 }
             }
-            elab.scope = current;
-            elab.scopes = outer;
-            elab.scope_generation += 1;
+            if let Some(now) = at(outer.len()) && !Shared::ptr_eq(&current, now) {
+                current.take_local_entries(now);
+            }
+            elab.command.scope = current;
+            elab.command.scopes = outer;
         }
     }
 }
@@ -151,14 +158,14 @@ pub(super) fn set_native<C: Core>(rt: &mut Rt<H<C>>, list: Ref<List<lean::Comman
     }
     lean.reverse();
     let outer_count = lean.len().saturating_sub(1);
-    let (old_outer, old_current): (Vec<OuterScope>, Scope) = {
+    let (old_outer, old_current) = {
         let e = rt.elab();
-        (e.scopes.clone(), e.scope.clone())
+        (e.command.scopes.clone(), e.command.scope.clone())
     };
-    let old_scope = |d: usize| -> Option<&Scope> {
+    let old_scope = |d: usize| -> Option<&Shared<Scope>> {
         if d < old_outer.len() { Some(&old_outer[d].saved) } else if d == old_outer.len() { Some(&old_current) } else { None }
     };
-    let mut stack: Vec<(Name, Scope, Option<u64>)> = Vec::with_capacity(lean.len());
+    let mut stack: Vec<(Name, Shared<Scope>, Option<u64>)> = Vec::with_capacity(lean.len());
     let mut new_outer_cache: Vec<(u64, Name, Obj<lean::CommandScope>, Obj<List<lean::CommandScope>>)> = Vec::with_capacity(outer_count);
     for (d, &(s, cell)) in lean.iter().enumerate() {
         if d < outer_count
@@ -172,18 +179,6 @@ pub(super) fn set_native<C: Core>(rt: &mut Rt<H<C>>, list: Ref<List<lean::Comman
             stack.push((header, old_outer[d].saved.clone(), Some(id)));
             continue;
         }
-        let out = lean_rt::calls::scope_parts(rt, base.clone(), s.to_owned(), Erased)?;
-        let p = match out.into_result() {
-            Ok(parts) => parts,
-            Err(error) => {
-                let message = lean_rt::calls::io_error_to_string(rt, error)?;
-                return trap(format!("building command scope failed: {}", message.borrow().as_str()));
-            }
-        };
-        let p = p.borrow();
-        let h = &mut rt.host;
-        let header = p.header().as_str().to_string();
-        let header = if header.is_empty() { Name::ANON } else { h.elab_held().m.st().names.str(Name::ANON, &header) };
         let mut scope = match old_scope(d) {
             Some(s) => s.clone(),
             None => {
@@ -192,14 +187,17 @@ pub(super) fn set_native<C: Core>(rt: &mut Rt<H<C>>, list: Ref<List<lean::Comman
                 s
             }
         };
-        let entries = p.changes().iter().map(|kv| (kv.fst().as_str().to_string(), kv.snd().as_str().to_string())).collect();
-        scope.options = super::ScopeOptions::forwarded(p.opts(), entries);
-        scope.ns = syntax::native_name_ref(h, p.curr_namespace());
-        if let Some((cached_opens, cached_lean)) = &h.open_decls_cache && cached_lean.borrow().same(p.open_decls()) {
+        scope.options.forward(rt, base.borrow(), s.opts())?;
+        scope.expose = lean_rt::calls::scope_exposes(rt, s.to_owned())?;
+        let h = &mut rt.host;
+        let header = s.header().as_str();
+        let header = if header.is_empty() { Name::ANON } else { h.elab_held().m.st().names.str(Name::ANON, header) };
+        scope.ns = syntax::native_name_ref(h, s.curr_namespace());
+        if let Some((cached_opens, cached_lean)) = &h.open_decls_cache && cached_lean.borrow().same(s.open_decls()) {
             scope.opens = cached_opens.clone();
         } else {
             let mut opens = Vec::new();
-            for o in p.open_decls().iter() {
+            for o in s.open_decls().iter() {
                 opens.push(match o.view() {
                     OpenDeclView::Simple(v) => OpenDecl::Simple(syntax::native_name_ref(h, v.ns()), names_of(h, v.except())),
                     OpenDeclView::Explicit(v) => OpenDecl::Explicit(syntax::native_name_ref(h, v.id_()), syntax::native_name_ref(h, v.decl_name())),
@@ -208,17 +206,17 @@ pub(super) fn set_native<C: Core>(rt: &mut Rt<H<C>>, list: Ref<List<lean::Comman
             opens.reverse();
             scope.opens = std::rc::Rc::new(opens);
             if d == outer_count {
-                h.open_decls_cache = Some((scope.opens.clone(), p.open_decls().to_owned()));
+                h.open_decls_cache = Some((scope.opens.clone(), s.open_decls().to_owned()));
             }
         }
-        let mut univs = names_of(h, p.level_names());
+        let mut univs = names_of(h, s.level_names());
         univs.reverse();
         scope.univs = univs;
         let same_vars = h.section_vars.as_ref().is_some_and(|(_, (ds, us))| {
             let ds = ds.borrow();
-            let pds = p.var_decls();
+            let pds = s.var_decls();
             (ds.same(pds) || (ds.len() == pds.len() && ds.iter().zip(pds.iter()).all(|(a, b)| a.same(b))))
-                && us.borrow().same(p.var_u_ids())
+                && us.borrow().same(s.var_u_ids())
         });
         if same_vars {
             let (cached_decls, cached_uids) = h.section_vars.as_ref().expect("checked").0.clone();
@@ -235,23 +233,22 @@ pub(super) fn set_native<C: Core>(rt: &mut Rt<H<C>>, list: Ref<List<lean::Comman
                 };
             }
         } else {
-            scope.var_decls = p.var_decls().iter().map(|v| syntax::of_lean(h, v.erase())).collect::<R<_>>()?;
-            scope.var_uids = p.var_u_ids().iter().map(|v| syntax::native_name_ref(h, v)).collect();
+            scope.var_decls = s.var_decls().iter().map(|v| syntax::of_lean(h, v.erase())).collect::<R<_>>()?;
+            scope.var_uids = s.var_u_ids().iter().map(|v| syntax::native_name_ref(h, v)).collect();
             let (decls, uids) = (scope.var_decls.clone(), scope.var_uids.clone());
             scope.vars = match h.elab_held().vars_of_decls(&decls, &uids) {
                 Ok(v) => v,
                 Err(e) => return Ok(Err(e)),
             };
             if d == outer_count {
-                h.section_vars = Some(((scope.var_decls.clone(), scope.var_uids.clone()), (p.var_decls().to_owned(), p.var_u_ids().to_owned())));
+                h.section_vars = Some(((scope.var_decls.clone(), scope.var_uids.clone()), (s.var_decls().to_owned(), s.var_u_ids().to_owned())));
             }
         }
-        scope.includes = names_of(h, p.included_vars());
-        scope.omits = names_of(h, p.omitted_vars());
-        scope.noncomputable = p.is_noncomputable();
-        scope.public = p.is_public();
-        scope.meta = p.is_meta();
-        scope.expose = p.expose();
+        scope.includes = names_of(h, s.included_vars());
+        scope.omits = names_of(h, s.omitted_vars());
+        scope.noncomputable = s.is_noncomputable();
+        scope.public = s.is_public();
+        scope.meta = s.is_meta();
         if d < outer_count {
             let id = h.elab_held().alloc_scope_id();
             new_outer_cache.push((id, header, s.to_owned(), cell.to_owned()));
@@ -270,8 +267,7 @@ pub(super) fn set_native<C: Core>(rt: &mut Rt<H<C>>, list: Ref<List<lean::Comman
         outer.push(OuterScope { id, header, saved: std::mem::replace(&mut current, scope) });
         current_id = next_id;
     }
-    let previous = (std::mem::replace(&mut e.scope, current), std::mem::replace(&mut e.scopes, outer));
-    e.scope_generation += 1;
+    let previous = (std::mem::replace(&mut e.command.scope, current), std::mem::replace(&mut e.command.scopes, outer.into()));
     if let Some(frame) = &mut rt.host.scope_frame {
         frame.original.get_or_insert(previous);
     }

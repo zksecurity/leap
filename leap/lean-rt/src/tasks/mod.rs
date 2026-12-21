@@ -81,13 +81,14 @@ struct Context {
     stack: crate::interp::Stack,
     frames: Vec<u32>,
     beats: u64,
+    import_thunks: bool,
     streams: [Option<Obj>; 3],
     host: HostState,
 }
 
 impl Context {
     fn new(stack: crate::interp::Stack) -> Context {
-        Context { stack, frames: Vec::new(), beats: 0, streams: [None, None, None], host: HostState::default() }
+        Context { stack, frames: Vec::new(), beats: 0, import_thunks: false, streams: [None, None, None], host: HostState::default() }
     }
 }
 
@@ -154,6 +155,15 @@ impl Tasks {
         tasks
     }
     pub fn owner_id(&self) -> usize { self.id }
+    /// Whether the scheduler still has queued, dependent, waiting, or suspended cooperative tasks.
+    pub fn has_pending(&self) -> bool {
+        self.ready.iter().any(|q| !q.is_empty())
+            || !self.dependents.is_empty()
+            || !self.event_completions.is_empty()
+            || !self.waiters.is_empty()
+            || !self.sched.runnable.is_empty()
+            || self.sched.fibers.iter().enumerate().any(|(i, f)| i != self.sched.current && i != 0 && f.is_some())
+    }
     /// Discard queued tasks and suspended fibers whose elaboration context is ending.
     pub fn end_declaration(&mut self) {
         for queue in &mut self.ready {
@@ -221,6 +231,7 @@ fn current<H: Host>(rt: &mut Rt<H>) -> usize {
 fn swap_context<H: Host>(rt: &mut Rt<H>, ctx: &mut Context) {
     std::mem::swap(&mut rt.stack, &mut ctx.stack);
     std::mem::swap(&mut rt.frames, &mut ctx.frames);
+    std::mem::swap(&mut rt.import_thunks, &mut ctx.import_thunks);
     let beats = H::heartbeats(rt);
     H::set_heartbeats(rt, ctx.beats);
     ctx.beats = beats;
@@ -1076,6 +1087,22 @@ mod tests {
         fn ext_tag(_: &mut Rt<Self>, _: Ref<'_>) -> R<usize> { unreachable!() }
         fn ext_proj<'a>(_: &mut Rt<Self>, _: Ref<'a>, _: usize) -> R<Ref<'a>> { unreachable!() }
         fn ext_sproj(_: &mut Rt<Self>, _: Ref<'_>, _: usize, _: usize) -> R<u64> { unreachable!() }
+    }
+
+    #[test]
+    fn import_thunk_ownership_is_local_to_the_constructing_fiber() {
+        let mut rt = Rt::new(NoHost);
+        rt.with_imported_thunks(|rt| {
+            let task = pending_task(rt, Obj::scalar(0));
+            let handle = task.clone();
+            spawn(rt, task.clone(), HostState::default(), move |rt| {
+                let inherited = rt.import_thunks;
+                complete(rt, handle.borrow(), Obj::scalar(inherited as usize))
+            });
+            assert_eq!(task_value(rt, task).unwrap().borrow().unbox(), 0);
+            assert!(rt.import_thunks);
+        });
+        assert!(!rt.import_thunks);
     }
 
     /// A lane forked from the zygote waits on a task of a runtime whose thread the fork did not copy; a runtime that

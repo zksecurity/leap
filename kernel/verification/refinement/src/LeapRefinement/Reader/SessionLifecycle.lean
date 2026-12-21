@@ -1738,10 +1738,13 @@ private theorem module_views_restore_partial_loop_eq_sl :
     rcases ih iter1 e1 e' h with ⟨g1, g2, g3, g4, g5⟩
     exact ⟨g1.trans h1, g2.trans h2, g3.trans h3, g4.trans h4, g5.trans h5⟩
 
-private theorem module_views_restore_partial_eq_sl
+/-- `parse.views.ModuleViews.restore_partial_definitions` preserves `views.{local, copies,
+copy_of, minted}` and `env.{names, name_keys, name_intern, compact_name_intern, written}`. -/
+theorem module_views_restore_partial_eq
     {mv mv' : Kernel.parse.views.ModuleViews} {e e' : Kernel.env.Environment}
     (h : Kernel.parse.views.ModuleViews.restore_partial_definitions mv e = .ok (mv', e')) :
     mv'.local = mv.local ∧ mv'.copies = mv.copies ∧
+    mv'.copy_of = mv.copy_of ∧ mv'.minted = mv.minted ∧
     e'.names = e.names ∧ e'.name_keys = e.name_keys ∧ e'.name_intern = e.name_intern ∧
     e'.compact_name_intern = e.compact_name_intern ∧ e'.written = e.written := by
   unfold Kernel.parse.views.ModuleViews.restore_partial_definitions at h
@@ -1749,7 +1752,7 @@ private theorem module_views_restore_partial_eq_sl
   rcases bind_eq_ok h with ⟨e2, hloop, h⟩
   rcases Prod.mk.inj (Result.ok_injective h) with ⟨rfl, rfl⟩
   rcases module_views_restore_partial_loop_eq_sl iter e e2 hloop with ⟨h1, h2, h3, h4, h5⟩
-  exact ⟨rfl, rfl, h1, h2, h3, h4, h5⟩
+  exact ⟨rfl, rfl, rfl, rfl, h1, h2, h3, h4, h5⟩
 
 private theorem refresh_context_frameEq_sl {self self' : Kernel.parse.Input} {force : Bool}
     (h : Kernel.parse.views.Input.refresh_context self force = .ok self') :
@@ -1764,6 +1767,8 @@ private theorem refresh_context_frameEq_sl {self self' : Kernel.parse.Input} {fo
     rcases bind_eq_ok h with ⟨_, _, h⟩
     rcases bind_eq_ok h with ⟨_, _, h⟩
     rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
     cases Result.ok_injective h
     exact sessionLifecycleFrameEq_refl self
   · rcases bind_eq_ok h with ⟨_, _, h⟩
@@ -1772,6 +1777,8 @@ private theorem refresh_context_frameEq_sl {self self' : Kernel.parse.Input} {fo
     · cases Result.ok_injective h
       exact sessionLifecycleFrameEq_refl self
     · rcases bind_eq_ok h with ⟨_, _, h⟩
+      rcases bind_eq_ok h with ⟨_, _, h⟩
+      rcases bind_eq_ok h with ⟨_, _, h⟩
       rcases bind_eq_ok h with ⟨_, _, h⟩
       rcases bind_eq_ok h with ⟨_, _, h⟩
       rcases bind_eq_ok h with ⟨_, _, h⟩
@@ -1801,7 +1808,7 @@ theorem parse_views_restore_partial_definitions_session_wf
   rcases bind_eq_ok h with ⟨_, _, h⟩
   split at h
   · rcases bind_eq_ok h with ⟨⟨mv, e⟩, hres, h⟩
-    rcases module_views_restore_partial_eq_sl hres with ⟨hl, _, h1, h2, h3, h4, h5⟩
+    rcases module_views_restore_partial_eq hres with ⟨hl, _, _, _, h1, h2, h3, h4, h5⟩
     have hf1 : SessionLifecycleFrameEq self { self with env := e, views := mv } :=
       ⟨h1, h2, h3, h4, h5, rfl, rfl, hl⟩
     unfold Kernel.parse.transaction.Input.clear_checking_stores_for_mask at h
@@ -1915,17 +1922,18 @@ private theorem add_module_local_copies_eq_sl
           rcases Prod.mk.inj (Result.ok_injective h1) with ⟨-, rfl⟩
           exact ⟨rfl, rfl⟩
 
-private theorem select_partial_axioms_loop0_eq_sl (cur : Std.U32) (s : Str) :
+private theorem select_partial_axioms_loop_eq_sl (cur : Std.U32) :
     ∀ (iter : core.slice.iter.Iter (Std.U32 × Std.U32))
       (mv : Kernel.parse.views.ModuleViews) (e : Kernel.env.Environment)
       (r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic))
       (mv' : Kernel.parse.views.ModuleViews) (e' : Kernel.env.Environment),
-      Kernel.parse.views.ModuleViews.select_partial_axioms_loop0 iter mv e cur s =
+      Kernel.parse.views.ModuleViews.select_partial_axioms_loop iter mv e cur =
         .ok (r, mv', e') →
       mv'.local = mv.local ∧ mv'.copies = mv.copies ∧
+      mv'.copy_of = mv.copy_of ∧ mv'.minted = mv.minted ∧
       e'.names = e.names ∧ e'.name_keys = e.name_keys ∧ e'.name_intern = e.name_intern ∧
       e'.compact_name_intern = e.compact_name_intern ∧ e'.written = e.written := by
-  partial_induct Kernel.parse.views.ModuleViews.select_partial_axioms_loop0
+  partial_induct Kernel.parse.views.ModuleViews.select_partial_axioms_loop
   intro loop ih iter mv e r mv' e' h
   dsimp only at h
   rcases bind_eq_ok h with ⟨⟨o, iter1⟩, _, h⟩
@@ -1933,7 +1941,7 @@ private theorem select_partial_axioms_loop0_eq_sl (cur : Std.U32) (s : Str) :
   | none =>
     rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, hrest⟩
     rcases Prod.mk.inj hrest with ⟨rfl, rfl⟩
-    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   | some p =>
     rcases p with ⟨mod0, disp0⟩
     rcases bind_eq_ok h with ⟨_, _, h⟩
@@ -1944,18 +1952,17 @@ private theorem select_partial_axioms_loop0_eq_sl (cur : Std.U32) (s : Str) :
       rcases bind_eq_ok h1 with ⟨_, _, h1⟩
       rcases Prod.mk.inj (Result.ok_injective h1) with ⟨-, hrest⟩
       rcases Prod.mk.inj hrest with ⟨rfl, rfl⟩
-      exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
     | Ok val =>
       dsimp only at h1
       split at h1
       · rcases bind_eq_ok h1 with ⟨_, _, h1⟩
         rcases Prod.mk.inj (Result.ok_injective h1) with ⟨-, hrest⟩
         rcases Prod.mk.inj hrest with ⟨rfl, rfl⟩
-        exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+        exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
       · rcases bind_eq_ok h1 with ⟨_, _, h1⟩
         split at h1
         · rcases bind_eq_ok h1 with ⟨_, _, h1⟩
-          rcases bind_eq_ok h1 with ⟨_, _, h1⟩
           rcases bind_eq_ok h1 with ⟨r1, _, h2⟩
           cases r1 with
           | Err _ =>
@@ -1963,7 +1970,7 @@ private theorem select_partial_axioms_loop0_eq_sl (cur : Std.U32) (s : Str) :
             rcases bind_eq_ok h2 with ⟨_, _, h2⟩
             rcases Prod.mk.inj (Result.ok_injective h2) with ⟨-, hrest⟩
             rcases Prod.mk.inj hrest with ⟨rfl, rfl⟩
-            exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+            exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
           | Ok val1 =>
             dsimp only at h2
             rcases bind_eq_ok h2 with ⟨_, _, h2⟩
@@ -1975,7 +1982,7 @@ private theorem select_partial_axioms_loop0_eq_sl (cur : Std.U32) (s : Str) :
               rcases bind_eq_ok h3 with ⟨_, _, h3⟩
               rcases Prod.mk.inj (Result.ok_injective h3) with ⟨-, hrest⟩
               rcases Prod.mk.inj hrest with ⟨rfl, rfl⟩
-              exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+              exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
             | Ok val2 =>
               dsimp only at h3
               rcases bind_eq_ok h3 with ⟨_, _, h3⟩
@@ -1988,16 +1995,54 @@ private theorem select_partial_axioms_loop0_eq_sl (cur : Std.U32) (s : Str) :
                 rcases bind_eq_ok h3 with ⟨_, _, h3⟩
                 rcases bind_eq_ok h3 with ⟨e2, hrep, h3⟩
                 rcases env_replace_view_declaration_eq_sl hrep with ⟨h1', h2', h3', h4', h5'⟩
-                rcases ih iter1 _ e2 r mv' e' h3 with ⟨g0, gc, g1, g2, g3, g4, g5⟩
-                exact ⟨g0, gc, g1.trans h1', g2.trans h2', g3.trans h3', g4.trans h4', g5.trans h5'⟩
+                rcases ih iter1 _ e2 r mv' e' h3 with ⟨g0, gc, gco, gm, g1, g2, g3, g4, g5⟩
+                exact ⟨g0, gc, gco, gm, g1.trans h1', g2.trans h2', g3.trans h3',
+                  g4.trans h4', g5.trans h5'⟩
               · rcases bind_eq_ok h3 with ⟨_, _, h3⟩
                 rcases Prod.mk.inj (Result.ok_injective h3) with ⟨-, hrest⟩
                 rcases Prod.mk.inj hrest with ⟨rfl, rfl⟩
-                exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+                exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
         · rcases bind_eq_ok h1 with ⟨_, _, h1⟩
           rcases Prod.mk.inj (Result.ok_injective h1) with ⟨-, hrest⟩
           rcases Prod.mk.inj hrest with ⟨rfl, rfl⟩
-          exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+          exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `parse.views.ModuleViews.select_partial_axioms` preserves `views.{local, copies, copy_of,
+minted}` and `env.{names, name_keys, name_intern, compact_name_intern, written}` on both inner
+`Ok` and inner `Err` returns. -/
+theorem module_views_select_partial_axioms_eq
+    {mv mv' : Kernel.parse.views.ModuleViews} {e e' : Kernel.env.Environment}
+    {axioms : Slice (Std.U32 × Std.U32)}
+    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.parse.views.ModuleViews.select_partial_axioms mv e axioms = .ok (r, mv', e')) :
+    mv'.local = mv.local ∧ mv'.copies = mv.copies ∧
+    mv'.copy_of = mv.copy_of ∧ mv'.minted = mv.minted ∧
+    e'.names = e.names ∧ e'.name_keys = e.name_keys ∧ e'.name_intern = e.name_intern ∧
+    e'.compact_name_intern = e.compact_name_intern ∧ e'.written = e.written := by
+  unfold Kernel.parse.views.ModuleViews.select_partial_axioms at h
+  rcases bind_eq_ok h with ⟨cur, _, h⟩
+  rcases bind_eq_ok h with ⟨iter, _, h⟩
+  exact select_partial_axioms_loop_eq_sl cur iter mv e r mv' e' h
+
+/-- `parse.views.ModuleViews.select_opaque_mask` preserves `views.{local, copies, copy_of,
+minted}` on both inner `Ok` and inner `Err` returns. -/
+theorem module_views_select_opaque_mask_eq
+    {mv mv' : Kernel.parse.views.ModuleViews} {expose_all : Bool}
+    {expose_private_of : Slice Std.U32}
+    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.parse.views.ModuleViews.select_opaque_mask mv expose_all expose_private_of =
+      .ok (r, mv')) :
+    mv'.local = mv.local ∧ mv'.copies = mv.copies ∧
+    mv'.copy_of = mv.copy_of ∧ mv'.minted = mv.minted := by
+  unfold Kernel.parse.views.ModuleViews.select_opaque_mask at h
+  rcases bind_eq_ok h with ⟨r0, _, h⟩
+  cases r0 with
+  | Ok _ =>
+    rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+    exact ⟨rfl, rfl, rfl, rfl⟩
+  | Err _ =>
+    rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+    exact ⟨rfl, rfl, rfl, rfl⟩
 
 private theorem remove_last_module_local_eq_sl
     {mv mv' : Kernel.parse.views.ModuleViews} {modId : Std.U32}
@@ -2019,12 +2064,13 @@ private theorem remove_last_module_local_eq_sl
 theorem parse_views_enter_module_view_session_wf
     {self self' : Kernel.parse.Input} {modId : Std.U32} {modName : Str}
     {imports : Slice Std.U32} {partial_axioms : Slice (Std.U32 × Std.U32)}
+    {expose_all : Bool} {expose_private_of : Slice Std.U32}
     {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
     (hwf : SessionCoreWF self)
     (hfn : SessionArenaFlatOK self.env.names) (hfk : SessionArenaFlatOK self.env.name_keys)
     (hcop : SessionCopiesValuesBounded self.views.copies (sessionArenaLen self.env.names))
-    (h : Kernel.parse.views.Input.enter_module_view self modId modName imports partial_axioms =
-      .ok (r, self')) :
+    (h : Kernel.parse.views.Input.enter_module_view self modId modName imports partial_axioms
+      expose_all expose_private_of = .ok (r, self')) :
     SessionCoreWF self' ∧
     SessionArenaFlatOK self'.env.names ∧ SessionArenaFlatOK self'.env.name_keys ∧
     self'.clique = self.clique ∧ self'.env.written = self.env.written := by
@@ -2055,115 +2101,173 @@ theorem parse_views_enter_module_view_session_wf
               rfl
         rw [hp]; exact ⟨hwf, hfn, hfk, rfl, rfl⟩
       | inl _ =>
-        rcases bind_eq_ok h with ⟨_, _, h⟩
-        rcases bind_eq_ok h with ⟨_, _, h⟩
-        split at h
-        · rcases bind_eq_ok h with ⟨_, _, h⟩
+        rcases bind_eq_ok h with ⟨s1, hs1, h⟩
+        cases s1 with
+        | inr p =>
           rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-          exact ⟨hwf, hfn, hfk, rfl, rfl⟩
-        · rcases bind_eq_ok h with ⟨⟨r0, mv⟩, hadd, h⟩
-          rcases add_module_local_copies_eq_sl hadd with ⟨hmvl, hmvc⟩
-          cases r0 with
-          | Err _ =>
+          have hp : p.2 = self := by
+            split at hs1
+            · cases Result.ok_injective hs1
+            · rcases bind_eq_ok hs1 with ⟨_, _, hs1⟩
+              rcases bind_eq_ok hs1 with ⟨_, _, hs1⟩
+              rcases bind_eq_ok hs1 with ⟨s2, hs2, hs1⟩
+              cases s2 with
+              | inl _ => cases Result.ok_injective hs1
+              | inr q =>
+                cases Sum.inr.inj (Result.ok_injective hs1)
+                split at hs2
+                · cases Result.ok_injective hs2
+                · rcases bind_eq_ok hs2 with ⟨_, _, hs2⟩
+                  split at hs2
+                  · cases Result.ok_injective hs2
+                  · rcases bind_eq_ok hs2 with ⟨_, _, hs2⟩
+                    cases Sum.inr.inj (Result.ok_injective hs2)
+                    rfl
+          rw [hp]; exact ⟨hwf, hfn, hfk, rfl, rfl⟩
+        | inl _ =>
+          rcases bind_eq_ok h with ⟨_, _, h⟩
+          rcases bind_eq_ok h with ⟨_, _, h⟩
+          split at h
+          · rcases bind_eq_ok h with ⟨_, _, h⟩
             rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-            have hf : SessionLifecycleFrameEq self { self with views := mv } :=
-              ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, hmvl⟩
-            exact ⟨sessionCoreWF_of_lifecycleFrameEq hwf hf, hfn, hfk, rfl, rfl⟩
-          | Ok val =>
-            rcases bind_eq_ok h with ⟨⟨r1, mv1, e⟩, hspa, h⟩
-            unfold Kernel.parse.views.ModuleViews.select_partial_axioms at hspa
-            rcases bind_eq_ok hspa with ⟨_, _, hspa⟩
-            rcases bind_eq_ok hspa with ⟨_, _, hspa⟩
-            rcases select_partial_axioms_loop0_eq_sl _ _ _ _ _ _ _ _ hspa with
-              ⟨hmv1l, hmv1c, he1, he2, he3, he4, he5⟩
-            rcases bind_eq_ok h with ⟨⟨selected, c⟩, hand, h⟩
-            have hmv2B : SessionMapValuesBounded c.2.2.local (sessionArenaLen e.names) := by
-              unfold Kernel.core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_1 at hand
-              rcases bind_eq_ok hand with ⟨⟨r_at, b_at, back⟩, hbr, hand⟩
-              have hc : c.2.2 = back := by
-                cases b_at with
-                | true =>
-                  rcases Prod.mk.inj (Result.ok_injective hand) with ⟨-, rfl⟩; rfl
-                | false =>
-                  rcases Prod.mk.inj (Result.ok_injective hand) with ⟨-, rfl⟩; rfl
-              rw [hc]
-              cases r1 with
-              | Err _ =>
-                rcases Prod.mk.inj (Result.ok_injective hbr) with ⟨-, hrest⟩
-                rcases Prod.mk.inj hrest with ⟨-, rfl⟩
-                rw [hmv1l, hmvl, he1]; exact hwf.2.2.2.2.2.2.1
-              | Ok _ =>
-                rcases bind_eq_ok hbr with ⟨⟨rsel, c1⟩, hcall, hbr⟩
-                rcases Prod.mk.inj (Result.ok_injective hbr) with ⟨-, hrest⟩
-                rcases Prod.mk.inj hrest with ⟨-, rfl⟩
-                unfold Kernel.parse.views.Input.enter_module_view.closure_1.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once at hcall
-                rcases bind_eq_ok hcall with ⟨⟨_, mv2⟩, hselall, hcall⟩
-                rcases Prod.mk.inj (Result.ok_injective hcall) with ⟨-, rfl⟩
-                exact parse_views_select_all_session_wf
-                  (by rw [hmv1l, hmvl, he1]; exact hwf.2.2.2.2.2.2.1)
-                  (by rw [hmv1c, hmvc, he1]; exact hcop) hselall
-            have hwfMid : SessionCoreWF { self with env := e, views := c.2.2 } := by
-              rcases hwf with ⟨hn, hk, hlen, hpos, hcl, him, _, hni, hcni⟩
-              refine ⟨he1 ▸ hn, he2 ▸ hk, ?_, ?_, ?_, ?_, hmv2B, ?_, ?_⟩
-              · rw [he2, he1]; exact hlen
-              · rw [he1]; exact hpos
-              · unfold SessionCliqueBoundsInv at hcl ⊢; dsimp only; rw [he1]; exact hcl
-              · rw [he1]; exact him
-              · rw [he3, he1]; exact hni
-              · rw [he4, he1]; exact hcni
-            have hfnE : SessionArenaFlatOK e.names := he1 ▸ hfn
-            have hfkE : SessionArenaFlatOK e.name_keys := he2 ▸ hfk
-            cases selected with
-            | Ok _ =>
-              rcases bind_eq_ok h with ⟨_, _, h⟩
-              rcases bind_eq_ok h with ⟨_, _, h⟩
-              rcases bind_eq_ok h with ⟨v, _, h⟩
-              rcases bind_eq_ok h with ⟨_, _, h⟩
-              have hwfV : SessionCoreWF
-                  { self with env := e, views := { c.2.2 with direct_imports := v } } :=
-                sessionCoreWF_of_lifecycleFrameEq hwfMid
-                  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-              split at h
-              · rcases bind_eq_ok h with ⟨self1, hcm, h⟩
-                rcases bind_eq_ok h with ⟨self2, hcd, h⟩
-                rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-                unfold Kernel.parse.transaction.Input.clear_checking_stores_for_mask at hcm
-                have hf := sessionLifecycleFrameEq_trans (refresh_context_frameEq_sl hcm)
-                  (clear_dependencies_frameEq_sl hcd)
-                obtain ⟨hfn', hfk'⟩ := sessionArenaFlatOK_of_lifecycleFrameEq hfnE hfkE hf
-                exact ⟨sessionCoreWF_of_lifecycleFrameEq hwfV hf, hfn', hfk',
-                  hf.2.2.2.2.2.1, hf.2.2.2.2.1.trans he5⟩
-              · rcases bind_eq_ok h with ⟨self1, hrc, h⟩
-                rcases bind_eq_ok h with ⟨self2, hcd, h⟩
-                rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-                have hf := sessionLifecycleFrameEq_trans (refresh_context_frameEq_sl hrc)
-                  (clear_dependencies_frameEq_sl hcd)
-                obtain ⟨hfn', hfk'⟩ := sessionArenaFlatOK_of_lifecycleFrameEq hfnE hfkE hf
-                exact ⟨sessionCoreWF_of_lifecycleFrameEq hwfV hf, hfn', hfk',
-                  hf.2.2.2.2.2.1, hf.2.2.2.2.1.trans he5⟩
+            exact ⟨hwf, hfn, hfk, rfl, rfl⟩
+          · rcases bind_eq_ok h with ⟨⟨r0, mv⟩, hadd, h⟩
+            rcases add_module_local_copies_eq_sl hadd with ⟨hmvl, hmvc⟩
+            cases r0 with
             | Err _ =>
-              rcases bind_eq_ok h with ⟨⟨mv3, e1⟩, hres, h⟩
-              rcases bind_eq_ok h with ⟨mv4, hrem, h⟩
               rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-              rcases module_views_restore_partial_eq_sl hres with ⟨hl3, _, g1, g2, g3, g4, g5⟩
-              have hl4 := remove_last_module_local_eq_sl hrem
-              have hf : SessionLifecycleFrameEq { self with env := e, views := c.2.2 }
-                  { self with env := e1, views := mv4 } :=
-                ⟨g1, g2, g3, g4, g5, rfl, rfl, hl4.trans hl3⟩
-              obtain ⟨hfn', hfk'⟩ := sessionArenaFlatOK_of_lifecycleFrameEq hfnE hfkE hf
-              exact ⟨sessionCoreWF_of_lifecycleFrameEq hwfMid hf, hfn', hfk', rfl, g5.trans he5⟩
+              have hf : SessionLifecycleFrameEq self { self with views := mv } :=
+                ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, hmvl⟩
+              exact ⟨sessionCoreWF_of_lifecycleFrameEq hwf hf, hfn, hfk, rfl, rfl⟩
+            | Ok val =>
+              rcases bind_eq_ok h with ⟨⟨r1, mv1, e⟩, hspa, h⟩
+              rcases module_views_select_partial_axioms_eq hspa with
+                ⟨hmv1l, hmv1c, _, _, he1, he2, he3, he4, he5⟩
+              rcases bind_eq_ok h with ⟨⟨r2, c0⟩, hand1, h⟩
+              have hmv2Eq : c0.1.local = mv1.local ∧ c0.1.copies = mv1.copies := by
+                unfold Kernel.core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_1 at hand1
+                rcases bind_eq_ok hand1 with ⟨⟨r_at, b_at, back⟩, hbr, hand1⟩
+                have hc0 : c0.1 = back := by
+                  cases b_at with
+                  | true =>
+                    rcases Prod.mk.inj (Result.ok_injective hand1) with ⟨-, rfl⟩; rfl
+                  | false =>
+                    rcases Prod.mk.inj (Result.ok_injective hand1) with ⟨-, rfl⟩; rfl
+                rw [hc0]
+                cases r1 with
+                | Err _ =>
+                  rcases Prod.mk.inj (Result.ok_injective hbr) with ⟨-, hrest⟩
+                  rcases Prod.mk.inj hrest with ⟨-, rfl⟩
+                  exact ⟨rfl, rfl⟩
+                | Ok _ =>
+                  rcases bind_eq_ok hbr with ⟨⟨_, c1⟩, hcall, hbr⟩
+                  rcases Prod.mk.inj (Result.ok_injective hbr) with ⟨-, hrest⟩
+                  rcases Prod.mk.inj hrest with ⟨-, rfl⟩
+                  unfold Kernel.parse.views.Input.enter_module_view.closure_1.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once at hcall
+                  rcases bind_eq_ok hcall with ⟨⟨_, mv2⟩, hom, hcall⟩
+                  rcases Prod.mk.inj (Result.ok_injective hcall) with ⟨-, rfl⟩
+                  rcases module_views_select_opaque_mask_eq hom with ⟨hl2, hc2, _, _⟩
+                  exact ⟨hl2, hc2⟩
+              rcases bind_eq_ok h with ⟨⟨selected, c⟩, hand, h⟩
+              have hmv3B : SessionMapValuesBounded c.2.2.local (sessionArenaLen e.names) := by
+                unfold Kernel.core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_2 at hand
+                rcases bind_eq_ok hand with ⟨⟨r_at, b_at, back⟩, hbr, hand⟩
+                have hc : c.2.2 = back := by
+                  cases b_at with
+                  | true =>
+                    rcases Prod.mk.inj (Result.ok_injective hand) with ⟨-, rfl⟩; rfl
+                  | false =>
+                    rcases Prod.mk.inj (Result.ok_injective hand) with ⟨-, rfl⟩; rfl
+                rw [hc]
+                cases r2 with
+                | Err _ =>
+                  rcases Prod.mk.inj (Result.ok_injective hbr) with ⟨-, hrest⟩
+                  rcases Prod.mk.inj hrest with ⟨-, rfl⟩
+                  rw [hmv2Eq.1, hmv1l, hmvl, he1]; exact hwf.2.2.2.2.2.2.1
+                | Ok _ =>
+                  rcases bind_eq_ok hbr with ⟨⟨rsel, c1⟩, hcall, hbr⟩
+                  rcases Prod.mk.inj (Result.ok_injective hbr) with ⟨-, hrest⟩
+                  rcases Prod.mk.inj hrest with ⟨-, rfl⟩
+                  unfold Kernel.parse.views.Input.enter_module_view.closure_2.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once at hcall
+                  rcases bind_eq_ok hcall with ⟨⟨_, mv3⟩, hselall, hcall⟩
+                  rcases Prod.mk.inj (Result.ok_injective hcall) with ⟨-, rfl⟩
+                  exact parse_views_select_all_session_wf
+                    (by rw [hmv2Eq.1, hmv1l, hmvl, he1]; exact hwf.2.2.2.2.2.2.1)
+                    (by rw [hmv2Eq.2, hmv1c, hmvc, he1]; exact hcop) hselall
+              have hwfMid : SessionCoreWF { self with env := e, views := c.2.2 } := by
+                rcases hwf with ⟨hn, hk, hlen, hpos, hcl, him, _, hni, hcni⟩
+                refine ⟨he1 ▸ hn, he2 ▸ hk, ?_, ?_, ?_, ?_, hmv3B, ?_, ?_⟩
+                · rw [he2, he1]; exact hlen
+                · rw [he1]; exact hpos
+                · unfold SessionCliqueBoundsInv at hcl ⊢; dsimp only; rw [he1]; exact hcl
+                · rw [he1]; exact him
+                · rw [he3, he1]; exact hni
+                · rw [he4, he1]; exact hcni
+              have hfnE : SessionArenaFlatOK e.names := he1 ▸ hfn
+              have hfkE : SessionArenaFlatOK e.name_keys := he2 ▸ hfk
+              cases selected with
+              | Ok _ =>
+                rcases bind_eq_ok h with ⟨_, _, h⟩
+                rcases bind_eq_ok h with ⟨_, _, h⟩
+                rcases bind_eq_ok h with ⟨v, _, h⟩
+                rcases bind_eq_ok h with ⟨_, _, h⟩
+                have hwfV : SessionCoreWF
+                    { self with env := e, views := { c.2.2 with direct_imports := v } } :=
+                  sessionCoreWF_of_lifecycleFrameEq hwfMid
+                    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+                split at h
+                · rcases bind_eq_ok h with ⟨self1, hcm, h⟩
+                  rcases bind_eq_ok h with ⟨self2, hcd, h⟩
+                  rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+                  unfold Kernel.parse.transaction.Input.clear_checking_stores_for_mask at hcm
+                  have hf := sessionLifecycleFrameEq_trans (refresh_context_frameEq_sl hcm)
+                    (clear_dependencies_frameEq_sl hcd)
+                  obtain ⟨hfn', hfk'⟩ := sessionArenaFlatOK_of_lifecycleFrameEq hfnE hfkE hf
+                  exact ⟨sessionCoreWF_of_lifecycleFrameEq hwfV hf, hfn', hfk',
+                    hf.2.2.2.2.2.1, hf.2.2.2.2.1.trans he5⟩
+                · change (if core.option.Option.is_some c.2.2.current_opaque = true then _ else _) = _ at h
+                  split at h
+                  · rcases bind_eq_ok h with ⟨self1, hcm, h⟩
+                    rcases bind_eq_ok h with ⟨self2, hcd, h⟩
+                    rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+                    unfold Kernel.parse.transaction.Input.clear_checking_stores_for_mask at hcm
+                    have hf := sessionLifecycleFrameEq_trans (refresh_context_frameEq_sl hcm)
+                      (clear_dependencies_frameEq_sl hcd)
+                    obtain ⟨hfn', hfk'⟩ := sessionArenaFlatOK_of_lifecycleFrameEq hfnE hfkE hf
+                    exact ⟨sessionCoreWF_of_lifecycleFrameEq hwfV hf, hfn', hfk',
+                      hf.2.2.2.2.2.1, hf.2.2.2.2.1.trans he5⟩
+                  · rcases bind_eq_ok h with ⟨self1, hrc, h⟩
+                    rcases bind_eq_ok h with ⟨self2, hcd, h⟩
+                    rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+                    have hf := sessionLifecycleFrameEq_trans (refresh_context_frameEq_sl hrc)
+                      (clear_dependencies_frameEq_sl hcd)
+                    obtain ⟨hfn', hfk'⟩ := sessionArenaFlatOK_of_lifecycleFrameEq hfnE hfkE hf
+                    exact ⟨sessionCoreWF_of_lifecycleFrameEq hwfV hf, hfn', hfk',
+                      hf.2.2.2.2.2.1, hf.2.2.2.2.1.trans he5⟩
+              | Err _ =>
+                rcases bind_eq_ok h with ⟨⟨mv3, e1⟩, hres, h⟩
+                rcases bind_eq_ok h with ⟨mv4, hrem, h⟩
+                rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+                rcases module_views_restore_partial_eq hres with ⟨hl3, _, _, _, g1, g2, g3, g4, g5⟩
+                have hl4 := remove_last_module_local_eq_sl hrem
+                have hf : SessionLifecycleFrameEq { self with env := e, views := c.2.2 }
+                    { self with env := e1, views := mv4 } :=
+                  ⟨g1, g2, g3, g4, g5, rfl, rfl, hl4.trans hl3⟩
+                obtain ⟨hfn', hfk'⟩ := sessionArenaFlatOK_of_lifecycleFrameEq hfnE hfkE hf
+                exact ⟨sessionCoreWF_of_lifecycleFrameEq hwfMid hf, hfn', hfk', rfl, g5.trans he5⟩
 
 /-- Normal-return preservation of `SessionCoreWF`, `SessionArenaFlatOK`, `clique`, and
 `env.written` across `parse.views.Input.enter_root_view` under `SessionCopiesValuesBounded`. -/
 theorem parse_views_enter_root_view_session_wf
     {self self' : Kernel.parse.Input} {modId : Std.U32} {modName : Str}
     {imports : Slice Std.U32} {partial_axioms : Slice (Std.U32 × Std.U32)}
+    {expose_all : Bool} {expose_private_of : Slice Std.U32}
     {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
     (hwf : SessionCoreWF self)
     (hfn : SessionArenaFlatOK self.env.names) (hfk : SessionArenaFlatOK self.env.name_keys)
     (hcop : SessionCopiesValuesBounded self.views.copies (sessionArenaLen self.env.names))
-    (h : Kernel.parse.views.Input.enter_root_view self modId modName imports partial_axioms =
-      .ok (r, self')) :
+    (h : Kernel.parse.views.Input.enter_root_view self modId modName imports partial_axioms
+      expose_all expose_private_of = .ok (r, self')) :
     SessionCoreWF self' ∧
     SessionArenaFlatOK self'.env.names ∧ SessionArenaFlatOK self'.env.name_keys ∧
     self'.clique = self.clique ∧ self'.env.written = self.env.written := by
@@ -3556,8 +3660,21 @@ private theorem module_views_begin_fields_sl
   rcases bind_eq_ok h with ⟨_, _, h⟩
   rcases bind_eq_ok h with ⟨_, _, h⟩
   rcases bind_eq_ok h with ⟨_, _, h⟩
+  rcases bind_eq_ok h with ⟨_, _, h⟩
   rcases Prod.mk.inj (Result.ok_injective h) with ⟨rfl, rfl⟩
   exact ⟨rfl, rfl⟩
+
+/-- `parse.views.ModuleViews.clear_unexposed_undo` preserves `views.{local, copies, copy_of,
+minted}`. -/
+theorem module_views_clear_unexposed_undo_eq
+    {mv mv' : Kernel.parse.views.ModuleViews}
+    (h : Kernel.parse.views.ModuleViews.clear_unexposed_undo mv = .ok mv') :
+    mv'.local = mv.local ∧ mv'.copies = mv.copies ∧
+    mv'.copy_of = mv.copy_of ∧ mv'.minted = mv.minted := by
+  unfold Kernel.parse.views.ModuleViews.clear_unexposed_undo at h
+  rcases bind_eq_ok h with ⟨_, _, h⟩
+  cases Result.ok_injective h
+  exact ⟨rfl, rfl, rfl, rfl⟩
 
 private theorem module_views_commit_values_bounded_sl
     {mv mv' : Kernel.parse.views.ModuleViews} {mark : Kernel.parse.views.ViewsMark} {bound : Nat}
@@ -3806,6 +3923,12 @@ theorem parse_transaction_commit_checkpoint_session_wf (w64 : System.Platform.nu
     exact ⟨hwf, hfn, hfk, rfl, rfl⟩
   | Ok _ =>
     rcases bind_eq_ok h with ⟨cm, _, h⟩
+    rcases bind_eq_ok h with ⟨⟨self0, _⟩, hho, h⟩
+    have hself0 : self = self0 := by
+      split at hho
+      · exact (Prod.mk.inj (Result.ok_injective hho)).1
+      · exact (Prod.mk.inj (Result.ok_injective hho)).1
+    subst hself0
     rcases bind_eq_ok h with ⟨s, hs, h⟩
     cases s with
     | inr p =>
@@ -3871,8 +3994,9 @@ theorem parse_transaction_commit_checkpoint_session_wf (w64 : System.Platform.nu
           dsimp only at h
           split at h
           · rcases bind_eq_ok h with ⟨_, _, h⟩
+            rcases bind_eq_ok h with ⟨mv1, hcuu, h⟩
             rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-            exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+            exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, (module_views_clear_unexposed_undo_eq hcuu).1⟩
           · rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
             exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
         obtain ⟨hfn', hfk'⟩ := sessionArenaFlatOK_of_lifecycleFrameEq hfn3 hfk3 hfEnd
@@ -3975,7 +4099,8 @@ theorem parse_views_module_views_rollback_session_wf
   rcases bind_eq_ok h with ⟨_, _, h⟩
   rcases bind_eq_ok h with ⟨_, _, h⟩
   rcases bind_eq_ok h with ⟨_, _, h⟩
-  rcases bind_eq_ok h with ⟨⟨_, _⟩, _, h⟩
+  rcases bind_eq_ok h with ⟨⟨_, _, _⟩, _, h⟩
+  rcases bind_eq_ok h with ⟨⟨_, _, _⟩, _, h⟩
   rcases bind_eq_ok h with ⟨self1, hclr, h⟩
   have hloc1 : SessionMapValuesBounded self1.local bound :=
     parse_views_clear_view_session_wf bound hclr
@@ -4425,6 +4550,10 @@ private theorem parse_input_new_meta_sl (w64 : System.Platform.numBits = 64)
     rcases bind_eq_ok hmv with ⟨_, _, hmv⟩
     rcases bind_eq_ok hmv with ⟨_, _, hmv⟩
     rcases bind_eq_ok hmv with ⟨o, ho, hmv⟩
+    rcases bind_eq_ok hmv with ⟨_, _, hmv⟩
+    rcases bind_eq_ok hmv with ⟨_, _, hmv⟩
+    rcases bind_eq_ok hmv with ⟨_, _, hmv⟩
+    rcases bind_eq_ok hmv with ⟨_, _, hmv⟩
     rcases bind_eq_ok hmv with ⟨_, _, hmv⟩
     rcases bind_eq_ok hmv with ⟨_, _, hmv⟩
     rcases bind_eq_ok hmv with ⟨_, _, hmv⟩

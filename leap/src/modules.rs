@@ -25,6 +25,34 @@ pub struct ModuleSet {
     id: u64,
 }
 
+/// The two tables read by `sees_entry`. A module closure and a module header
+/// can change independently. Weak identities track both without retaining either.
+#[derive(Default)]
+pub(crate) struct EntryView {
+    access: Option<crate::shared::Identity<Vec<u64>>>,
+    kinds: Option<crate::shared::Identity<Vec<bool>>>,
+}
+
+impl EntryView {
+    /// Update the identities and report whether an entry can have changed visibility.
+    pub(crate) fn update(&mut self, visible: Option<&ModuleSet>, modules: Option<&Modules>) -> bool {
+        use crate::shared::{Identity, Shared};
+        fn changed<T>(key: &mut Option<Identity<T>>, value: Option<&Shared<T>>) -> bool {
+            match (&*key, value) {
+                (Some(old), Some(current)) if old.is(current) => false,
+                (None, None) => false,
+                _ => {
+                    *key = value.map(Shared::identity);
+                    true
+                }
+            }
+        }
+        let access = changed(&mut self.access, visible.map(|v| &v.access));
+        let kinds = changed(&mut self.kinds, modules.map(|m| &m.is_module));
+        access || kinds
+    }
+}
+
 impl PartialEq for ModuleSet {
     fn eq(&self, other: &Self) -> bool {
         self.access == other.access && self.exported == other.exported
@@ -119,6 +147,26 @@ mod tests {
         for m in 0..edges.len() as u32 {
             assert_eq!(graph.visible(m), manual.visible(m), "module {m}");
         }
+    }
+
+    #[test]
+    fn body_visibility_agrees_with_private_imports() {
+        let edges = vec![
+            vec![],
+            vec![(0, true, true, false)],
+            vec![(1, true, false, false)],
+            vec![(2, false, true, false), (1, false, true, false)],
+            vec![(3, false, false, false)],
+        ];
+        let modules = Modules::from_import_graph(&edges, &[true, true, true, true, false]);
+        for m in 0..edges.len() as u32 {
+            let (all, owners) = modules.body_visibility(m);
+            let visible = modules.visible(m);
+            for n in 0..m {
+                assert_eq!(all || owners.contains(&n), visible.private(n), "module {m}, owner {n}");
+            }
+        }
+        assert_eq!(modules.body_visibility(4), (true, vec![]));
     }
 
     #[test]
@@ -2361,6 +2409,26 @@ impl Modules {
         let access = if self.is_module(m) { ImportAccess::All } else { ImportAccess::Legacy };
         self.import_closure(m, access, true)
     }
+    /// Legacy files import every private part. In a module, only paths of `import all`
+    /// edges expose bodies. Visit just those edges, including upgrades along a second path.
+    pub(crate) fn body_visibility(&self, root: u32) -> (bool, Vec<u32>) {
+        if !self.is_module(root) { return (true, Vec::new()); }
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut stack = vec![root];
+        let mut private = Vec::new();
+        while let Some(m) = stack.pop() {
+            for edge in &self.imports[m as usize] {
+                if ImportAccess::All.through(edge) == Some(ImportAccess::All)
+                    && edge.module != root && seen.insert(edge.module)
+                {
+                    private.push(edge.module);
+                    stack.push(edge.module);
+                }
+            }
+        }
+        (false, private)
+    }
+
     /// Like [`Modules::visible`], without retaining the result in `self.closures` (used during startup planning).
     pub fn visible_uncached(&self, m: u32) -> ModuleSet {
         let access = if self.is_module(m) { ImportAccess::All } else { ImportAccess::Legacy };

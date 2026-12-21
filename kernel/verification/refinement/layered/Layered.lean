@@ -147,7 +147,6 @@ import Layered.Session.Names
 import Layered.Session.Reach
 import Layered.Session.Rollback
 import Layered.Session.Transactions
-import Layered.Check.FingerprintSpec
 import Layered.Check.QueryRetry
 import Layered.Check.PoolRelease
 import Layered.Check.PoolSeed

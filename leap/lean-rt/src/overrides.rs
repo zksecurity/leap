@@ -1930,6 +1930,19 @@ impl Signature for LeapCommitMessages {
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), ) }
 }
 
+/// `Leap.deferInfoReport : BaseIO (Option Lean.Message) → BaseIO Unit`
+pub enum LeapDeferInfoReport {}
+
+impl ParamAt<0> for LeapDeferInfoReport { type T = Any; }
+impl Signature for LeapDeferInfoReport {
+    const NAME: &'static str = "Leap.deferInfoReport";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<Any> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<Any> as Give>::PASS };
+    type Params<'a> = (Obj<Any>, Erased, );
+    type Result = Obj<Any>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), ) }
+}
+
 /// `Leap.commitSnapshotTasks : Array (Lean.Language.SnapshotTask Lean.Language.SnapshotTree) → Array (Lean.Language.SnapshotTask Lean.Language.SnapshotTree) → BaseIO Unit`
 pub enum LeapCommitSnapshotTasks {}
 
@@ -6091,6 +6104,19 @@ impl Signature for ExprUsedConstants {
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), ) }
 }
 
+/// `Lean.Expr.getUsedConstantsAsSet : Lean.Expr → Lean.NameSet`
+pub enum ExprUsedConstantsAsSet {}
+
+impl ParamAt<0> for ExprUsedConstantsAsSet { type T = Expr; }
+impl Signature for ExprUsedConstantsAsSet {
+    const NAME: &'static str = "Lean.Expr.getUsedConstantsAsSet";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<Expr> as Param>::PASS], result: <Obj<TreeImpl<Name, Any>> as Give>::PASS };
+    type Params<'a> = (Obj<Expr>, );
+    type Result = Obj<TreeImpl<Name, Any>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), ) }
+}
+
 /// `Lean.parseImports' : String → String → IO Lean.ModuleHeader`
 pub enum ParseImports {}
 
@@ -6245,5 +6271,72 @@ impl Signature for FormatPretty {
     type Result = Obj<Str>;
     #[inline(always)]
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), ) }
+}
+
+/// `Lean.Syntax.find? : Lean.Syntax → (Lean.Syntax → Bool) → Option Lean.Syntax`
+pub enum SyntaxFind {}
+
+impl ParamAt<0> for SyntaxFind { type T = Syntax; }
+impl ParamAt<1> for SyntaxFind { type T = Any; }
+impl Signature for SyntaxFind {
+    const NAME: &'static str = "Lean.Syntax.find?";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<Syntax> as Param>::PASS, <Obj<Any> as Param>::PASS], result: <Obj<Opt<Syntax>> as Give>::PASS };
+    type Params<'a> = (Obj<Syntax>, Obj<Any>, );
+    type Result = Obj<Opt<Syntax>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), ) }
+}
+
+/// `Lean.Elab.InfoTree.substitute : Lean.Elab.InfoTree → Lean.PersistentHashMap Lean.MVarId Lean.Elab.InfoTree → Lean.Elab.InfoTree`
+pub enum InfoTreeSubstitute {}
+
+impl ParamAt<0> for InfoTreeSubstitute { type T = InfoTree; }
+impl ParamAt<1> for InfoTreeSubstitute { type T = PhmNode<Name, InfoTree>; }
+impl Signature for InfoTreeSubstitute {
+    const NAME: &'static str = "Lean.Elab.InfoTree.substitute";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<InfoTree> as Param>::PASS, <Ref<'static, PhmNode<Name, InfoTree>> as Param>::PASS], result: <Obj<InfoTree> as Give>::PASS };
+    type Params<'a> = (Obj<InfoTree>, Ref<'a, PhmNode<Name, InfoTree>>, );
+    type Result = Obj<InfoTree>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), ) }
+}
+
+/// `Lean.Elab.Tactic.GuardMsgs.revealTrailingWhitespace : String → String`
+pub enum GuardReveal {}
+
+impl ParamAt<0> for GuardReveal { type T = Str; }
+impl Signature for GuardReveal {
+    const NAME: &'static str = "Lean.Elab.Tactic.GuardMsgs.revealTrailingWhitespace";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<Str> as Param>::PASS], result: <Obj<Str> as Give>::PASS };
+    type Params<'a> = (Obj<Str>, );
+    type Result = Obj<Str>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), ) }
+}
+
+/// `Lean.Elab.Tactic.GuardMsgs.removeTrailingWhitespaceMarker : String → String`
+pub enum GuardRemove {}
+
+impl ParamAt<0> for GuardRemove { type T = Str; }
+impl Signature for GuardRemove {
+    const NAME: &'static str = "Lean.Elab.Tactic.GuardMsgs.removeTrailingWhitespaceMarker";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<Str> as Param>::PASS], result: <Obj<Str> as Give>::PASS };
+    type Params<'a> = (Obj<Str>, );
+    type Result = Obj<Str>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), ) }
+}
+
+/// `Lean.Elab.Tactic.GuardMsgs.WhitespaceMode.apply : Lean.Elab.Tactic.GuardMsgs.WhitespaceMode → String → String`
+pub enum GuardWhitespace {}
+
+impl ParamAt<1> for GuardWhitespace { type T = Str; }
+impl Signature for GuardWhitespace {
+    const NAME: &'static str = "Lean.Elab.Tactic.GuardMsgs.WhitespaceMode.apply";
+    const SIG: &'static Sig = &Sig { params: &[<u8 as Param>::PASS, <Obj<Str> as Param>::PASS], result: <Obj<Str> as Give>::PASS };
+    type Params<'a> = (u8, Obj<Str>, );
+    type Result = Obj<Str>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), ) }
 }
 

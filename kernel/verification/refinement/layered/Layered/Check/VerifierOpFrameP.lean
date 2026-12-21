@@ -72,6 +72,34 @@ theorem fix_common {rows Δ} {self out : native.Verifier} {c : native.Closure} {
   vstartP Twin.Body.Kernel.native.Verifier.fix_common.eq_body
   vrunP
 
+def bitwiseProofName (takesM : Bool) : Str :=
+  if takesM then toStr "Nat.bitwise._unary._proof_1" else toStr "Nat.bitwise_rec_lemma"
+
+/-- The closure lookup selects the two-argument `Nat.bitwise_rec_lemma` first and falls back to the
+three-argument `Nat.bitwise._unary._proof_1` only when absent, returning the chosen handle and shape
+once. When neither is in the closure, the verifier is unchanged and declines this operation. -/
+theorem bitwiseProofGet (v : native.Verifier) (c : native.Closure)
+    {o3 : Option U32}
+    {s : Sum (native.Verifier × U32 × Bool) (Option Unit × native.Verifier)}
+    (lookup : (match o3 with
+      | none => do
+        let o4 ← native.Closure.get c (toStr "Nat.bitwise._unary._proof_1")
+        match o4 with
+        | some id => Result.ok (Sum.inl (v, id, true))
+        | none => Result.ok (Sum.inr (none, v))
+      | some id => Result.ok (Sum.inl (v, id, false))) = Result.ok s)
+    (hrec : native.Closure.get c (toStr "Nat.bitwise_rec_lemma") = Result.ok o3) :
+    s = .inr (none, v) ∨
+    (∃ id takesM, native.Closure.get c (bitwiseProofName takesM) = Result.ok (some id) ∧
+      s = .inl (v, id, takesM)) := by
+  cases o3 with
+  | some id => exact .inr ⟨id, false, hrec, (Result.ok_injective lookup).symm⟩
+  | none =>
+    obtain ⟨o4, ho4, hret⟩ := bind_eq_ok lookup
+    cases o4 with
+    | none => exact .inl (Result.ok_injective hret).symm
+    | some id => exact .inr ⟨id, true, ho4, (Result.ok_injective hret).symm⟩
+
 theorem bitwise {rows Δ} {self out : native.Verifier} {op : Std.U32} {env1 : env.Environment} {c : native.Closure} {values : Array Bool 4#usize} {res : Option Unit} {o : Option InputId} {q rest : Cursor pureSignature}
     (hv : VS rows Δ self) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q := by assumption)
     (call : (Twin.Body.Kernel.native.Verifier.bitwise self op env1 c values).eval (Twin.Body.Kernel.native.Verifier.bitwise self op env1 c values).entry q = Result.ok ((res, out), rest))
@@ -92,7 +120,12 @@ theorem bitwise {rows Δ} {self out : native.Verifier} {op : Std.U32} {env1 : en
     have he0 := h_env1.lift g0
     obtain ⟨o1, _, call⟩ := body_bind_lift_ok call; cases o1 with | none => obtain ⟨h, _⟩ := body_lift_ok call; obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h); exact ⟨g0, fun hc => by cases hc⟩ | some v1 =>
     obtain ⟨o2, _, call⟩ := body_bind_lift_ok call; cases o2 with | none => obtain ⟨h, _⟩ := body_lift_ok call; obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h); exact ⟨g0, fun hc => by cases hc⟩ | some v2 =>
-    obtain ⟨o3, _, call⟩ := body_bind_lift_ok call; cases o3 with | none => obtain ⟨h, _⟩ := body_lift_ok call; obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h); exact ⟨g0, fun hc => by cases hc⟩ | some v3 =>
+    obtain ⟨o3, hrec, call⟩ := body_bind_lift_ok call
+    obtain ⟨s, pick, call⟩ := body_bind_lift_ok call
+    rcases bitwiseProofGet w0 c pick hrec with rfl | ⟨_, _, _, rfl⟩
+    · obtain ⟨h, _⟩ := body_lift_ok call
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      exact ⟨g0, fun hc => by cases hc⟩
     obtain ⟨o4, _, call⟩ := body_bind_lift_ok call; cases o4 with | none => obtain ⟨h, _⟩ := body_lift_ok call; obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h); exact ⟨g0, fun hc => by cases hc⟩ | some v4 =>
     obtain ⟨o5, _, call⟩ := body_bind_lift_ok call; cases o5 with | none => obtain ⟨h, _⟩ := body_lift_ok call; obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h); exact ⟨g0, fun hc => by cases hc⟩ | some v5 =>
     obtain ⟨o6, _, call⟩ := body_bind_lift_ok call; cases o6 with | none => obtain ⟨h, _⟩ := body_lift_ok call; obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h); exact ⟨g0, fun hc => by cases hc⟩ | some v6 =>
@@ -179,7 +212,7 @@ end Layered.Check.VFP
 namespace Layered.Check
 
 /-- The verifier engine state built by `Twin.Body.Kernel.nbe.Engine.without_native`,
-keeping the actual runtime budget. -/
+keeping the runtime budget and resolving spellings as in the caller, with all bodies available for verification. -/
 theorem verifier_state_newP {t : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {kn : nbe.Known} {hb : U64} {depth : U32} {en : nbe.Engine} {rows : U32 → Option env.Decl}
     {o : Option InputId} {q rest : Cursor pureSignature}
@@ -187,13 +220,15 @@ theorem verifier_state_newP {t : term.Terms} {ev : env.Environment} {ctx : synth
     (inst : InstOK t) (envOK : EnvOK t ev ctx rows) (known : nbe.Known.new ev ctx = Result.ok kn)
     (resolutions : KnownResolutions ev ctx kn)
     (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : (Twin.Body.Kernel.nbe.Engine.without_native t ev ctx hb depth).eval
-      (Twin.Body.Kernel.nbe.Engine.without_native t ev ctx hb depth).entry q = Result.ok (en, rest)) :
+    (run : (Twin.Body.Kernel.nbe.Engine.without_native t ev { ctx with «opaque» := none } hb depth).eval
+      (Twin.Body.Kernel.nbe.Engine.without_native t ev { ctx with «opaque» := none } hb depth).entry q = Result.ok (en, rest)) :
     ∃ G Δ, VerifierState rows G Δ en ∧ Δ.params = [] ∧ Δ.unsafe_ = false ∧ Δ.partial_ = false ∧
-      Δ.depth = 0 ∧ Δ.context = 0 ∧ en.t = t ∧ en.env = ev ∧ en.context = ctx ∧ en.known = kn := by
+      Δ.depth = 0 ∧ Δ.context = 0 ∧ en.t = t ∧ en.env = ev ∧ en.context = { ctx with «opaque» := none } ∧ en.known = kn := by
   have source := engine_without_native_normalized_src envOK.nameMapFlat legal run
   obtain ⟨G, Δ, st, hp, hu, hpa, hdep, hctx0, het, heenv, hect, hkn⟩ :=
-    verifier_state_new store levels inst envOK known resolutions source
+    verifier_state_new store levels inst
+      (show EnvOK t ev { ctx with «opaque» := none } rows from { envOK with reservedNamed := envOK.reservedNamed })
+      known resolutions source
   refine ⟨G, Δ, ⟨st.inv.with_budget en.budget, st.store, st.levels, st.inst, st.envOK, st.known,
     st.declMeta, st.noNodes, st.noLocals⟩, hp, hu, hpa, hdep, hctx0, het, heenv, hect, hkn⟩
 

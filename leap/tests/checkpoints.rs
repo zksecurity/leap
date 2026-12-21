@@ -76,14 +76,18 @@ impl Drop for Project {
     }
 }
 
-fn extra_mod_use_modules(source: &str) -> Vec<String> {
+fn exported_mod_uses(source: &str) -> Vec<String> {
     let project = check_project(&[("CompPoly", source)]);
     let metadata = std::fs::read_to_string(project.0.join("out/CompPoly.jsonl")).unwrap();
-    let mut modules: Vec<String> = metadata.lines()
+    metadata.lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .filter_map(|record| record["extraModUse"].as_array().map(|name| {
             name.iter().map(|part| part.as_str().unwrap()).collect::<Vec<_>>().join(".")
-        })).collect();
+        })).collect()
+}
+
+fn extra_mod_use_modules(source: &str) -> Vec<String> {
+    let mut modules = exported_mod_uses(source);
     modules.sort_unstable();
     modules
 }
@@ -375,10 +379,9 @@ fn fixture_failing(files: &[(&str, &str)]) -> Project {
     project
 }
 
-/// A project of the fixture modules `files`, in import order, whose last module is expected to fail
-/// (e.g. an import conflict across siblings or behind a private import that `leapexport`'s `importAll`
-/// cannot export together), staging headers without requesting stock exports.
-fn fixture_failing_importer(files: &[(&str, &str)]) -> Project {
+/// Stage headers for modules that `leapexport` cannot load together. Its `import all`
+/// can expose conflicting bodies even when ordinary imports agree on the export.
+fn fixture_header_references(files: &[(&str, &str)]) -> Project {
     let project = Project::temporary(pinned_project(files[0].0));
     for &(name, source) in files {
         let path = project.0.join(name.replace('.', "/")).with_extension("lean");

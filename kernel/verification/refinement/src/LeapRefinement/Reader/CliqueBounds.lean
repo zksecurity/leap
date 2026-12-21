@@ -594,6 +594,8 @@ private theorem refresh_context_preserves {self self' : Kernel.parse.Input} {for
     obtain ⟨_, _, h⟩ := bind_eq_ok h
     obtain ⟨_, _, h⟩ := bind_eq_ok h
     obtain ⟨_, _, h⟩ := bind_eq_ok h
+    obtain ⟨_, _, h⟩ := bind_eq_ok h
+    obtain ⟨_, _, h⟩ := bind_eq_ok h
     have := Result.ok_injective h; subst this; exact preservesCliqueFields_refl _
   | false =>
     obtain ⟨_, _, h⟩ := bind_eq_ok h
@@ -601,6 +603,8 @@ private theorem refresh_context_preserves {self self' : Kernel.parse.Input} {for
     cases b with
     | true => have := Result.ok_injective h; subst this; exact preservesCliqueFields_refl _
     | false =>
+      obtain ⟨_, _, h⟩ := bind_eq_ok h
+      obtain ⟨_, _, h⟩ := bind_eq_ok h
       obtain ⟨_, _, h⟩ := bind_eq_ok h
       obtain ⟨_, _, h⟩ := bind_eq_ok h
       obtain ⟨_, _, h⟩ := bind_eq_ok h

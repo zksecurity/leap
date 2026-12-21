@@ -1802,8 +1802,7 @@ fn emit_meta_traces<C: Core>(rt: &mut Rt<H<C>>, core: Ref<'_, lean::CoreContext>
         return Ok(());
     }
     let reference = lean_rt::calls::core_reference(rt, core)?;
-    let reference = super::syntax::of_lean(&mut rt.host, reference.borrow().erase())?;
-    super::traces::emit_meta(rt, &reference, events)?;
+    super::traces::emit_meta(rt, reference.borrow(), events)?;
     Ok(())
 }
 
@@ -2361,14 +2360,29 @@ fn find_of<C: Core>(rt: &mut Rt<H<C>>, p: Ref<'_>, e: Ref<'_, lean::Expr>, ext: 
     // the native store (whose handles match their projections).
     if !matches!(handles::kind_of(e.erase()), Some((handles::K_EXPR, _))) {
         if let Some(pred) = fast_pred {
-            return super::terms::find_fast_lean(rt, e, p, pred);
+            return super::terms::find_fast_lean(rt, e, pred);
         }
         return terms::find(rt, e, p, ext);
     }
-    let e = to_expr(&mut rt.host, e.erase())?;
+    let e_native = to_expr(&mut rt.host, e.erase())?;
     if let Some(pred) = fast_pred {
-        return find_fast_kexpr(rt, p, e, pred);
+        let bit = 1u16 << (pred as u8);
+        let shared = e.is_shared();
+        if shared && !rt.host.find_neg_cache.is_empty() && rt.host.find_neg_cache.get(&e.addr()).is_some_and(|(_, m)| m & bit != 0) {
+            return Ok(Obj::none());
+        }
+        let res = find_fast_kexpr(rt, e_native, pred)?;
+        if shared && res.borrow().obj_tag() == 0 {
+            let addr = e.addr();
+            if let Some((_, m)) = rt.host.find_neg_cache.get_mut(&addr) {
+                *m |= bit;
+            } else if rt.host.find_neg_cache.len() < super::terms::FIND_NEG_CACHE_CAP {
+                rt.host.find_neg_cache.insert(addr, (e.to_owned(), bit));
+            }
+        }
+        return Ok(res);
     }
+    let e = e_native;
     let mut seen = rustc_hash::FxHashSet::default();
     let mut todo = vec![e];
     while let Some(x) = todo.pop() {
@@ -2402,7 +2416,7 @@ fn find_of<C: Core>(rt: &mut Rt<H<C>>, p: Ref<'_>, e: Ref<'_, lean::Expr>, ext: 
 }
 
 
-pub(super) fn find_fast_kexpr<C: Core>(rt: &mut Rt<H<C>>, p: Ref<'_>, root: Expr, pred: super::terms::FindPred) -> R<Obj<Opt<lean::Expr>>> {
+pub(super) fn find_fast_kexpr<C: Core>(rt: &mut Rt<H<C>>, root: Expr, pred: super::terms::FindPred) -> R<Obj<Opt<lean::Expr>>> {
     use super::terms::FindPred;
     let req_flag: u32 = match pred {
         FindPred::IsMData => crate::expr::F_MDATA,
@@ -2450,15 +2464,13 @@ pub(super) fn find_fast_kexpr<C: Core>(rt: &mut Rt<H<C>>, p: Ref<'_>, root: Expr
                 matches!(node, E::Const(c, _) if c == tn)
             }
             FindPred::IsEtaReducible => {
-                if matches!(node, E::Lam(..)) {
-                    let h = lean_expr(&mut rt.host, x);
-                    let step: Obj = rt.apply_obj(p.to_owned(), [h.clone().erase()])?;
-                    if step.borrow().unbox() != 0 {
-                        return Ok(Obj::some(h));
-                    }
-                }
-                false
+                matches!(node, E::Lam(..)) && super::terms::is_eta_reducible_native(st, x)
             }
+            FindPred::IsUnnormalizedLevel => match node {
+                E::Sort(u) => !super::terms::native_level_already_normalized_cheap(&st.lv, u),
+                E::Const(_, us) => st.lv.list_get(us).iter().any(|&u| !super::terms::native_level_already_normalized_cheap(&st.lv, u)),
+                _ => false,
+            },
         };
         if matched {
             return Ok(Obj::some(lean_expr(&mut rt.host, x)));
@@ -2969,7 +2981,7 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     let enabled = rt.elab().info.enabled;
     let outer_info = std::mem::take(&mut rt.elab().info);
     rt.elab().info.enabled = enabled;
-    let outer_scope_options = rt.elab().scope.options.clone();
+    let outer_scope_options = rt.elab().command.scope.options.clone();
     let r = forwarded_command(rt, syntax, cctx, csref, &stx, entry);
     rt.elab().info = outer_info;
     rt.elab().m.engine().restore_command_settings(outer_meta_settings);
@@ -2983,12 +2995,12 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     rt.elab().check_deprecated = outer_check_deprecated;
     state::replace_projection_counters(rt, outer_indices);
     rt.elab().m.replace_core_budget(outer_budget);
-    rt.host.sync.resume_command(outer);
+    state::resume_command(rt, outer);
     // The scopes the elaborator leaves are the caller's.
     let scopes = super::scopes::all(rt);
     // `forwarded_command`'s `with_native_from` restored `m.opts()` to the outer command's; restore
     // `scope.options` so `options::caller(rt)` stays in sync with `m.opts()`.
-    rt.elab().scope.options = outer_scope_options;
+    rt.elab().command.scope.options = outer_scope_options;
     let (scopes, set) = match scopes {
         Ok(l) => (Ok(()), Some(l)),
         Err(e) => (Err(e), None),
@@ -3071,7 +3083,11 @@ fn forwarded_command<C: Core>(rt: &mut Rt<H<C>>, _syntax: Ref<'_, lean::Syntax>,
                         }
                         match entry {
                             CommandEntry::Command => el.with_ref(&stx.to_syntax(), |el| el.log_command_exception(ex))?,
-                            CommandEntry::Declaration => return Err(ex),
+                            CommandEntry::Declaration => {
+                                // A compiler abort leaves the declarations added before it threw.
+                                if ex.is_abort() { el.report_command_kernel_refusals(consts0)?; }
+                                return Err(ex);
+                            }
                         }
                     }
                     el.report_command_kernel_refusals(consts0)?;
@@ -3568,12 +3584,12 @@ fn mk_app_m_of<C: Core>(rt: &mut Rt<H<C>>, head: AppHead<'_>, lean_xs: Ref<'_, A
         Ok(Outcome::Mismatch(f, x, mut ctx)) => {
             // Outer variables are read-only at a new depth. Extend the caller's persistent
             // context with the builder's private bindings only for the throwing action.
-            ctx.exprs.retain(|(_, d, _, _)| d.depth >= ctx.depth);
-            ctx.levels.retain(|(_, depth, _)| *depth >= ctx.depth);
+            ctx.variables.exprs.retain(|(_, d, _, _)| d.depth >= ctx.variables.depth);
+            ctx.variables.levels.retain(|(_, depth, _)| *depth >= ctx.variables.depth);
             // Normal write-back numbers the private variables without exporting them.
             leave(rt, old, &[])?;
             let caller = m.sref.get_owned();
-            let local = state::extend_captured_context(rt, caller.borrow().mctx().to_owned(), &ctx)?;
+            let local = state::extend_captured_context(rt, caller.borrow().mctx().to_owned(), &ctx.variables)?;
             let mut st = caller.into_mut();
             st.set_mctx(local);
             let temporary = rt.new_ref(st.into_obj());
@@ -4580,6 +4596,7 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(saved_state_restore::<C>());
     terms::register(rt);
     rt.over_sig(super::messages::commit_prim::<C>());
+    rt.over_sig(super::messages::defer_info_report_prim::<C>());
     rt.over_sig(super::messages::commit_snapshot_tasks_prim::<C>());
     let ps: &[(&str, Typed<H<C>>)] = &[
         ("Leap.currentMessages", super::messages::current_prim::<C>()),
@@ -5044,7 +5061,7 @@ mod expression_tests {
                 }).unwrap();
                 // Assignments changed, but the engine still has all the declarations.
                 assert!(m.cheap_whnf_sync(rt));
-                rt.host.sync.resume(saved);
+                state::resume(rt, saved);
                 // The engine reserves all the indices, but only the reachable declarations
                 // need importing. Count differences in the maps, even at matching counters.
                 assert!(rt.host.sync.cheap_whnf_sync(prefix.borrow()));

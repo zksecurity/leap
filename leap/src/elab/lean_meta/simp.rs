@@ -719,6 +719,38 @@ fn closure_of<C: Core>(rt: &Rt<H<C>>, c: Ref<'_>, fixed: usize) -> Option<String
     Some(rt.name_of(c.fun_id()))
 }
 
+/// Cbv imports the complete simproc tree. Keep the keys that native simp
+/// declines when selecting its own subset, including arbitrary natural literals.
+pub(super) fn cbv_key<C: Core>(rt: &mut Rt<H<C>>, k: Ref<'_, lean::DiscrKey>) -> Result<Key, String> {
+    match k.view() {
+        DiscrKeyView::Fvar(x) => {
+            let id = x.field0();
+            let arity = x.field1().to_machine().ok_or("key arity")?;
+            let var = match rt.host.hs.fvar_of.get(&NameRef(id)) {
+                Some(&i) => i,
+                None => {
+                    let e = super::handles::undeclared_fvar(&mut rt.host, id);
+                    rt.elab().m.fvar_id(e)
+                }
+            };
+            return Ok(Key::FVar(rt.elab().m.st_ref().fvar_root(var), arity));
+        }
+        DiscrKeyView::Lit(x) => {
+            if let LiteralView::NatVal(v) = x.field0().view() {
+                if let Some(n) = v.val().to_machine() {
+                    return Ok(Key::Lit(n));
+                }
+                let n = v.val().big().to_biguint().expect("a natural literal");
+                let table = &mut *rt.elab().m.info_mut().big_lits;
+                let next = table.len() as u32;
+                return Ok(Key::BigLit(*table.entry(n).or_insert(next)));
+            }
+        }
+        _ => {}
+    }
+    native_key(rt, k)
+}
+
 /// Lean's `DiscrTree.Key` as the native one.
 fn native_key<C: Core>(rt: &mut Rt<H<C>>, k: Ref<'_, lean::DiscrKey>) -> Result<Key, String> {
     use DiscrKeyView as K;
@@ -1529,6 +1561,12 @@ fn main_core_in<C: Core>(rt: &mut Rt<H<C>>, args: &MainCore<'_>) -> R<MainOut> {
                 RecordedKind::Full(rec) => lean_rt::calls::simp_state_with(rt, args.s.clone(), rec.used.borrow(), rec.used_counts.borrow(), rec.tried_counts.borrow(),
                     rec.congr_counts.borrow(), rec.bad_keys.borrow(), rec.steps)?,
             };
+            // `mainCore` records the accumulated state in the caller's environment. Its local and
+            // checked updates must follow earlier writes even when the checked task is pending.
+            let uses = lean_rt::calls::record_simp_uses(rt, state.borrow(), refs.ctx, refs.sref, refs.cctx, refs.csref, Erased)?;
+            if let Err(ex) = uses.into_result() {
+                return Ok(MainOut::error(ex));
+            }
             // The run's caches are the returned state's, kept here under its identity (a reference-counted state's
             // address is its own while held): its Lean `cache`, `dsimpCache` and `congrCache` stay as the run was
             // handed them. Persistent values belong to their image and are not keys.
@@ -1713,10 +1751,7 @@ fn native_simp<C: Core>(rt: &mut Rt<H<C>>, m: &mut Mapped, senv: &Rc<SimpEnv>, e
     m.ctx.lean_env = Some(LeanEnv { run: senv.clone(), initial_locals: m.ctx.local.len() });
     let e = to_expr(&mut rt.host, e.erase())
         .map_err(|e| crate::meta::Ex::error(format!("meta layer: {}", e.0)))?;
-    let r = rt.elab().simp_catching_runtime(&mut m.ctx, e)?;
-    // `mainCore`'s `recordSimpUses`.
-    rt.elab().record_simp_uses(&m.ctx)?;
-    Ok(r)
+    rt.elab().simp_catching_runtime(&mut m.ctx, e)
 }
 
 /// A `Simp.Result`.
@@ -3094,6 +3129,42 @@ mod tests {
             "partially applied builtin with identical fixed args matches");
         assert!(!same_simproc_callback(inr(c_norm_b).borrow(), inr(c_norm_a).borrow()),
             "partially applied closure with different fixed args must not match");
+    }
+
+    #[test]
+    #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+    fn cbv_simproc_keys_round_trip_by_constructor() {
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            type Native = crate::meta::Meta;
+            type K = Obj<lean::DiscrKey>;
+            super::super::set_imports(&["Lean".into()]);
+            let mut layer = super::super::Meta::<Native>::load().expect("meta image");
+            let mut elab = crate::elab::Elab::new(Native::new(
+                crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default(),
+            ));
+            layer.rt.with_test_elab(&mut elab, |rt| {
+                let name = Obj::<lean::Name>::str(Obj::<lean::Name>::of_str("Root"), Obj::string_of("q.α"));
+                let n = Obj::<Nat>::small;
+                let big = num_bigint::BigUint::from(1u8) << 100usize;
+                let lit = |x| K::lit(Obj::<lean::Literal>::nat_val(x));
+                let var = Obj::<lean::Name>::of_str("x");
+                let keys = [
+                    K::star(), K::other(), K::arrow(),
+                    K::const_(name.clone(), n(3)), K::proj(name, n(2), n(4)),
+                    K::fvar(var, n(1)), lit(n(0)), lit(Obj::<Nat>::of_u64(u64::MAX)),
+                    lit(Obj::<Nat>::of_big(big.clone().into())),
+                    K::lit(Obj::<lean::Literal>::str_val(Obj::string_of(""))),
+                    K::lit(Obj::<lean::Literal>::str_val(Obj::string_of(" s:β\n"))),
+                ];
+                for key in &keys {
+                    let decoded = cbv_key(rt, key.borrow()).unwrap();
+                    assert_eq!(cbv_key(rt, key.borrow()).unwrap(), decoded);
+                    let roundtrip = lean_discr_key(rt, decoded);
+                    assert!(key_eq(roundtrip.borrow(), key.borrow()), "{decoded:?}");
+                }
+                assert!(rt.elab().m.info().big_lits.contains_key(&big));
+            });
+        }).unwrap().join().unwrap();
     }
 
     #[test]

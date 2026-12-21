@@ -1163,6 +1163,7 @@ impl<'a> ConstSection<'a> {
         let mut out = Vec::new();
         let mut stack = vec![root];
         while let Some(i) = stack.pop() {
+            crate::units::unit(crate::units::Path::Traverse);
             if !nodes.insert(i) { continue; }
             let n = match self.expr_node(i).view() {
                 E::Const(n, _) => n,
@@ -1246,6 +1247,38 @@ impl<'a> ConstSection<'a> {
     pub(crate) fn const_type_and_flags(&self, idx: usize) -> (u32, u32) {
         let head = self.record_head(idx);
         (head.ty, head.flags)
+    }
+
+    /// Whether constant `idx` is a non-partial definition (`Kind::Def` with `!partial`).
+    #[inline]
+    pub(crate) fn is_non_partial_def(&self, idx: usize) -> bool {
+        let flags = self.record_head(idx).flags;
+        (flags & 0xff) == 1 && (flags & (1 << 9)) == 0
+    }
+
+    /// Decode name node `id` into a [`crate::kernel::worker::WireName`] without interning into `Names`.
+    fn decode_wire_name(&self, id: u32) -> crate::kernel::worker::WireName {
+        let mut chain = Vec::new();
+        let mut cur = id;
+        while cur != 0 {
+            let ln = self.name_node(cur);
+            if ln.num == 0 {
+                chain.push(crate::kernel::worker::Component::Str(self.sym_str(ln.val as u32).to_owned()));
+            } else {
+                chain.push(crate::kernel::worker::Component::Num(ln.val));
+            }
+            cur = ln.pre;
+        }
+        chain.reverse();
+        chain
+    }
+
+    /// Structural names of non-partial definitions in this section that appear in `visibility["axioms"]`,
+    /// reading only constant record headers (no types, bodies, or proofs decoded).
+    pub(crate) fn unexposed_defs(&self, visibility: &serde_json::Value) -> Vec<crate::kernel::worker::WireName> {
+        super::artifacts::unexposed_names(visibility, (0..self.num_consts)
+            .filter(|&idx| self.is_non_partial_def(idx))
+            .map(|idx| self.decode_wire_name(self.record_head(idx).name)))
     }
 
     /// View expression node `id` in place without decoding into a [`Store`].
@@ -1602,7 +1635,13 @@ mod tests {
         let Kind::Thm { value, .. } = sec.decode_const(0, Some(0), &mut sink, &mut memo).kind else { unreachable!() };
         let root = value.source().unwrap().1;
         let before = reader.ex.persisted_len();
-        assert_eq!(sec.used_constants(root, &mut sink, &mut memo), expected);
+        // Six distinct nodes and one hit on the shared projection, on both cold and warm name tables.
+        for _ in 0..2 {
+            let visits = || crate::units::by_path()[crate::units::Path::Traverse as usize];
+            let start = visits();
+            assert_eq!(sec.used_constants(root, &mut sink, &mut memo), expected);
+            assert_eq!(visits() - start, 7);
+        }
         assert_eq!(reader.ex.persisted_len(), before);
     }
 

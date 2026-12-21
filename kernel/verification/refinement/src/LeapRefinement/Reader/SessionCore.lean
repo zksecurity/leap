@@ -1724,6 +1724,10 @@ theorem parse_input_new_session_wf (w64 : System.Platform.numBits = 64)
     obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
     obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
     obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+    obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+    obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+    obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
+    obtain ⟨_, _, hmv⟩ := bind_eq_ok hmv
     have hmv' := Result.ok_injective hmv; subst hmv'
     exact map_default_bounded_sc hm7
   refine ⟨⟨hnames_wf, hkeys_wf, by rw [hklen1, hlen1], by rw [hlen1]; exact Nat.zero_lt_one,

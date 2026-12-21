@@ -355,6 +355,8 @@ private theorem refresh_context_frameEq {self self' : Kernel.parse.Input} {force
     obtain ⟨_, _, h⟩ := bind_eq_ok h
     obtain ⟨_, _, h⟩ := bind_eq_ok h
     obtain ⟨_, _, h⟩ := bind_eq_ok h
+    obtain ⟨_, _, h⟩ := bind_eq_ok h
+    obtain ⟨_, _, h⟩ := bind_eq_ok h
     have := Result.ok_injective h; subst this; exact sessionCoreFrameEq_refl _
   | false =>
     obtain ⟨_, _, h⟩ := bind_eq_ok h
@@ -362,6 +364,8 @@ private theorem refresh_context_frameEq {self self' : Kernel.parse.Input} {force
     cases b with
     | true => have := Result.ok_injective h; subst this; exact sessionCoreFrameEq_refl _
     | false =>
+      obtain ⟨_, _, h⟩ := bind_eq_ok h
+      obtain ⟨_, _, h⟩ := bind_eq_ok h
       obtain ⟨_, _, h⟩ := bind_eq_ok h
       obtain ⟨_, _, h⟩ := bind_eq_ok h
       obtain ⟨_, _, h⟩ := bind_eq_ok h

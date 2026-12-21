@@ -36,6 +36,10 @@ pub struct Root {
     pub imports: Vec<u32>,
     /// The imported partial definitions the root sees as axioms.
     pub partial_axioms: Vec<(u32, crate::kernel::worker::WireName)>,
+    /// Whether the root sees all imported unexposed definitions (non-`module` root).
+    pub expose_all: bool,
+    /// Imported module indices whose unexposed definitions this root exposes (`import all`).
+    pub expose_private_of: Vec<u32>,
     /// The imported sections of the root's import closure, each with the partial axioms its module sees.
     pub sections: Vec<(crate::kernel::worker::NativeModule, crate::kernel::worker::SectionAt)>,
     /// The environment's length when the root was made: the root's own constants are at and after it.
@@ -59,7 +63,7 @@ impl RootKernels {
         }
         let root = key.expect("the module's kernel waits while a root's runs");
         let parent_pid = self.waiting.get(&None).and_then(|k| k.worker_pid());
-        let Root { name, imports, partial_axioms, sections, own_from } = &self.roots[&root];
+        let Root { name, imports, partial_axioms, expose_all, expose_private_of, sections, own_from } = &self.roots[&root];
         crate::kernel::worker::BuildKernel::open_root_with(
             || match parent_pid {
                 Some(pid) => crate::kernel::worker::BuildKernel::open_session_on(pid),
@@ -71,6 +75,8 @@ impl RootKernels {
             name,
             imports,
             partial_axioms,
+            *expose_all,
+            expose_private_of,
             *own_from,
         )
         .unwrap_or_else(|e| panic!("the kernel of import root {name}: {e}"))
@@ -125,6 +131,8 @@ pub struct Checkpoint {
     generation: u64,
     entries_version: u64,
     tables: std::rc::Rc<Tables>,
+    /// Searches can populate both answer indexes between checkpoints that share their tables.
+    xcache_stored: u64,
     active: Vec<Name>,
     unification_hint_scope: UnificationHintScopes,
     hint_overlay: Option<std::rc::Rc<super::unification_hint::Overlay>>,
@@ -229,6 +237,7 @@ impl Meta {
         Checkpoint {
             exporting: self.exporting, revision: self.env.revision(), generation: self.environment_generation,
             entries_version: self.entries_version, tables,
+            xcache_stored: self.xcache_stored(),
             active: self.active_ns.clone(), instances: self.local_insts.clone(), erased: self.erased_insts.clone(),
             unification_hint_scope: self.unification_hint_scope.clone(),
             hint_overlay: self.hint_overlay.clone(),
@@ -307,7 +316,7 @@ impl Meta {
         self.local = saved.tables.local.environment();
         if keep_xcache {
             self.xcache.keep_older_than(self.env.len());
-            self.xcache.keep_stored_by(saved.tables.xcache.stored);
+            self.xcache.keep_stored_by(saved.xcache_stored);
         } else {
             self.xcache = saved.tables.xcache.environment();
         }
@@ -454,6 +463,10 @@ impl Meta {
         let memos = self.realization_memos.pop();
         let mut inner = Meta::with_known_memos(empty, empty_env, env.info.clone(), self.k.clone(), memos, false);
         Self::swap_realization_data(self, &mut inner);
+        if inner.assign_epoch <= self.assign_epoch {
+            inner.assign_epoch = self.assign_epoch + 1;
+        }
+        inner.last_lassign_change = inner.imv_epoch();
         // An import root's environment checks with the root's kernel, the others with the module's.
         let (from, to) = (inner.root_kernels.key(self.modules.as_ref()), inner.root_kernels.key(env.modules.as_ref()));
         let kernels = (from != to && inner.kernel.is_some()).then(|| {
@@ -533,10 +546,19 @@ impl Meta {
         self.realization_stores.push(inner.st);
         self.realization_envs.push(inner.env);
         if self.realization_memos.len() < 2 {
+            let imv_epoch = inner.assign_epoch.wrapping_add(inner.delayed_wb_epoch);
+            let (assign_epoch, undo_epoch) = if imv_epoch < u64::MAX - 1 && inner.undo_epoch < u64::MAX - 1 {
+                (imv_epoch.max(inner.assign_epoch) + 1, inner.undo_epoch + 1)
+            } else {
+                (1, 1)
+            };
+            inner.whnf_memo.clear();
+            inner.infer_memo.clear();
+            inner.imv_memo.clear(assign_epoch, undo_epoch);
             self.realization_memos.push(super::RealizationMemos {
                 imv_memo: inner.imv_memo,
-                assign_epoch: inner.assign_epoch,
-                undo_epoch: inner.undo_epoch,
+                assign_epoch,
+                undo_epoch,
                 whnf_memo: inner.whnf_memo,
                 infer_memo: inner.infer_memo,
             });
@@ -547,7 +569,12 @@ impl Meta {
         macro_rules! shared { ($($field:ident),* $(,)?) => { $(std::mem::swap(&mut a.$field, &mut b.$field);)* } }
         // Native variable IDs are unique within the shared term store. Each fresh context allocates after
         // the existing IDs, while the Lean name maps determine which of them its context can reach.
-        shared!(st, env, kernel, root_kernels, fvars, ctx_nodes, custom_inst_ctxs, mvars, massign, dassign, lmvars, lassign, realization_stores, realization_envs, realization_memos, membership_pool);
+        shared!(
+            st, env, kernel, root_kernels, fvars, ctx_nodes, custom_inst_ctxs,
+            mvars, massign, massign_epoch, dassign, lmvars, lassign, lassign_epoch,
+            delayed_wb_epoch, delayed_wb_prev, wb_prev_undo, compressed_from,
+            realization_stores, realization_envs, realization_memos, membership_pool
+        );
         std::mem::swap(&mut a.st.fvar_alias, &mut b.st.fvar_alias);
         std::mem::swap(&mut a.st.aliased_roots, &mut b.st.aliased_roots);
         std::mem::swap(&mut a.st.fvar_alias_ver, &mut b.st.fvar_alias_ver);
@@ -564,10 +591,10 @@ mod tests {
     fn a_root_index_taken_again_does_not_inherit_the_forgotten_roots_kernel() {
         use crate::kernel::worker::BuildKernel;
         let mut roots = RootKernels::default();
-        roots.add_root(5, Root { name: "_leap_import_root_1".into(), imports: vec![1], partial_axioms: Vec::new(), sections: Vec::new(), own_from: 0 });
+        roots.add_root(5, Root { name: "_leap_import_root_1".into(), imports: vec![1], partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), sections: Vec::new(), own_from: 0 });
         roots.waiting.insert(Some(5), BuildKernel::Local(crate::kernel::Kernel::empty(std::num::NonZeroUsize::MIN)));
         roots.waiting.insert(None, BuildKernel::Local(crate::kernel::Kernel::empty(std::num::NonZeroUsize::MIN)));
-        roots.add_root(5, Root { name: "_leap_import_root_2".into(), imports: vec![2], partial_axioms: Vec::new(), sections: Vec::new(), own_from: 0 });
+        roots.add_root(5, Root { name: "_leap_import_root_2".into(), imports: vec![2], partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), sections: Vec::new(), own_from: 0 });
         assert!(!roots.waiting.contains_key(&Some(5)));
         assert!(roots.waiting.contains_key(&None));
         assert_eq!(roots.roots[&5].imports, [2]);
@@ -588,6 +615,58 @@ mod tests {
         crate::core::Core::info_mut(&mut m);
         let d = m.environment_checkpoint();
         assert!(!std::rc::Rc::ptr_eq(&c.tables, &d.tables));
+    }
+
+    #[test]
+    fn checkpoints_sharing_tables_keep_their_own_instance_answers() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Info::default());
+        let write = |m: &mut Meta, class: Name| {
+            let goal = m.st.cnst(class, &[]);
+            let key = m.xkey(goal, &[], true).unwrap();
+            let mut deps = crate::meta::synth::SynthDeps::default();
+            deps.classes.push(class);
+            m.xcache_put_sized(key, &None, 1, 0, &deps);
+            m.xcache_put_relevant(goal, &[], &None, 1, 0, &deps).unwrap();
+            goal
+        };
+        let check = |m: &mut Meta, goal, present| {
+            let key = m.xkey(goal, &[], true).unwrap();
+            assert_eq!(m.xcache_get(&key).is_some(), present);
+            assert_eq!(m.xcache_get_relevant(goal, &[]).unwrap().is_some(), present);
+        };
+        let (a, b) = (m.n("A"), m.n("B"));
+        let before = m.environment_checkpoint();
+        let first = write(&mut m, a);
+        let after = m.environment_checkpoint();
+        assert!(std::rc::Rc::ptr_eq(&before.tables, &after.tables));
+        m.entries_changed();
+        let second = write(&mut m, b);
+
+        assert!(m.restore_environment(&after));
+        check(&mut m, first, true);
+        check(&mut m, second, false);
+        assert!(m.restore_environment(&before));
+        check(&mut m, first, false);
+    }
+
+    #[test]
+    fn restoring_a_cache_cannot_reuse_a_checkpoints_write_numbers() {
+        use crate::core::Core;
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Info::default());
+        let class = m.n("Class");
+        let goal = m.st.cnst(class, &[]);
+        let outer = m.stash_xcache();
+        let inner_key = m.xkey(goal, &[], true).unwrap();
+        m.xcache_put(inner_key, &None);
+        let inner = m.environment_checkpoint();
+
+        m.restore_xcache(outer);
+        m.entries_changed();
+        let key = m.xkey(goal, &[], true).unwrap();
+        m.xcache_put(key, &None);
+        assert!(m.restore_environment(&inner));
+        let key = m.xkey(goal, &[], true).unwrap();
+        assert!(m.xcache_get(&key).is_none());
     }
 
     #[test]
@@ -806,5 +885,29 @@ mod tests {
         assert_eq!(inner2.infer_memo.slots_ptr(), infer_ptr);
         assert_eq!(inner2.instantiate_mvars(mv), prop);
         m.restore_realization(inner2);
+    }
+
+    #[test]
+    fn restore_realization_releases_oversized_memos_immediately() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Info::default());
+        let env = m.realization_environment(false);
+        let mut inner = m.fork_realization(&env);
+        for k in 0..5000u64 {
+            inner.whnf_memo.put(k, (k as u32, k));
+            inner.infer_memo.put(k, (k as u32, k));
+        }
+        let imv_ep = inner.assign_epoch;
+        let uep = inner.undo_epoch;
+        for k in 0..9000u32 {
+            inner.imv_memo.put(k, k, imv_ep, uep, false);
+        }
+        assert!(inner.whnf_memo.slots_len() > (1 << 12));
+        assert!(inner.infer_memo.slots_len() > (1 << 12));
+        assert!(inner.imv_memo.slots_len() > (1 << 13));
+        m.restore_realization(inner);
+        let pooled = &m.realization_memos[0];
+        assert_eq!(pooled.whnf_memo.slots_len(), 0);
+        assert_eq!(pooled.infer_memo.slots_len(), 0);
+        assert_eq!(pooled.imv_memo.slots_len(), 0);
     }
 }
