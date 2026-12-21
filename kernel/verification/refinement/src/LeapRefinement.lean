@@ -69,10 +69,14 @@ public import LeapRefinement.Reader.CliqueBounds
 public import LeapRefinement.Reader.IndexInsert
 public import LeapRefinement.Reader.IndexFresh
 public import LeapRefinement.Reader.CounterValid
+public import LeapRefinement.Reader.FastBlock
 public import LeapRefinement.Reader.SessionCore
 public import LeapRefinement.Reader.SessionDecl
 public import LeapRefinement.Reader.SessionInductive
 public import LeapRefinement.Reader.SessionLifecycle
+public import LeapRefinement.Reader.IndexRollback
+public import LeapRefinement.Reader.SessionIndexRollback
+public import LeapRefinement.Reader.SessionFastBlock
 public import LeapRefinement.Reader.SessionFinishRead
 public import LeapRefinement.Reader.SessionCopies
 public import LeapRefinement.Reader.SessionNameIntern
