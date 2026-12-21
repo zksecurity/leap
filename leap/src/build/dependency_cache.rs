@@ -464,6 +464,8 @@ impl Staged {
         let root = cache.join("snapshots");
         let mut bytes = 0;
         let mut failed = Vec::new();
+        // The toolchain image the set's image is slim over, leased before the snapshot's making prunes the cache.
+        let toolchain = fetch.image.is_some().then(|| toolchain_image(&root, &set.toolchain_artifacts)).flatten();
         let snap = self.staging.join("snap");
         let making = match snapshot {
             SnapshotWork::MakeWithCaches => match make_snapshot(&set, &snap) {
@@ -473,7 +475,7 @@ impl Staged {
             SnapshotWork::None | SnapshotWork::Caches => None,
         };
         if let Some(image) = fetch.image() {
-            match image.and_then(|b| install_image(&self.staging.join("image"), &set, &root, make_toolchain_image).map(|()| b)) {
+            match image.and_then(|b| install_image(&self.staging.join("image"), &set, &root, toolchain, make_toolchain_image).map(|()| b)) {
                 Ok(b) => bytes += b,
                 Err(e) => failed.push(e),
             }
@@ -531,8 +533,11 @@ fn snapshot_present(root: &Path, set: &Hash) -> bool {
 /// image of the set `set`, sealed here under the name this binary computes for it: when its section order replays each
 /// of the set's modules once, by its kernel section, it is made from its slim form over this binary's toolchain image
 /// ([`toolchain_image`], which `make_toolchain_image` makes in the cache when it has none), loads as a replay of those
-/// sections over this binary's toolchain, and its manifest, when it has one, is of the set's toolchain and modules.
-fn install_image(dir: &Path, set: &VerifiedSet, root: &Path, make_toolchain_image: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+/// sections over this binary's toolchain, and its manifest, when it has one, is of the set's toolchain and modules. The
+/// toolchain image `toolchain` its caller found, leased, if any.
+fn install_image(dir: &Path, set: &VerifiedSet, root: &Path, toolchain: Option<(PathBuf, Option<std::fs::File>)>,
+    make_toolchain_image: impl FnOnce() -> Result<(), String>) -> Result<(), String>
+{
     let what = |e: String| format!("the kernel image: {e}");
     let read = |name: &str| std::fs::read(dir.join(name)).map_err(|e| what(format!("{name}: {e}")));
     let sections = super::driver::decode_kernel_sections(&read(super::driver::KERNEL_SECTIONS_FILE)?)
@@ -543,7 +548,7 @@ fn install_image(dir: &Path, set: &VerifiedSet, root: &Path, make_toolchain_imag
         slot < seen.len() && !std::mem::replace(&mut seen[slot], true) && set.modules[slot].kernel == hash
     });
     if !replays { return Err(what("its sections are not the set's modules', each once".into())); }
-    let (base, _lease) = match toolchain_image(root, &set.toolchain_artifacts) {
+    let (base, _lease) = match toolchain {
         Some(found) => found,
         None => {
             make_toolchain_image().map_err(what)?;

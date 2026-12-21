@@ -210,12 +210,17 @@ print(f'{sum(whole(h) for h in hashes)} of {len(hashes)}')
 PY
 }
 
+# dep_snapshot: the directory of the snapshot of the set whose modules hold Dep, the dependency set's; nothing when the
+# cache has none.
+dep_snapshot() { local m; m=$(grep -lx Dep "$HOME"/.cache/leap/snapshots/*/modules.txt 2> /dev/null | head -1); [ -z "$m" ] || dirname "$m"; }
+
 # 1. The shipped image: a build that reads no proof fetches nothing. The get made the set's snapshot itself and took
 # into it the visibility cache and parser import plan the producer's build added to its own, which this build reads
 # rather than makes.
 consumer image
-ls "$HOME"/.cache/leap/snapshots/*/module-visibility.bin > /dev/null 2>&1 || fail "image: the get made the snapshot without the visibility cache"
-ls "$HOME"/.cache/leap/snapshots/*/parser-plan-*.bin > /dev/null 2>&1 || fail "image: the get made the snapshot without the parser import plan"
+[ -n "$(dep_snapshot)" ] || fail "image: the get did not make the dependency set's snapshot"
+[ -f "$(dep_snapshot)/module-visibility.bin" ] || fail "image: the get made the snapshot without the visibility cache"
+ls "$(dep_snapshot)"/parser-plan-*.bin > /dev/null 2>&1 || fail "image: the get made the snapshot without the parser import plan"
 before=$(partial)
 stop
 leap build Root > "$work/image.log" 2>&1 || { cat "$work/image.log" >&2; fail "image: the build over the shipped image failed with the server down"; }
@@ -323,8 +328,8 @@ for how in extra-file other-set-file; do
   grep -q "warning: the leap cache: dep: .*the snapshot's caches: " "$work/snapshot-$how-get.log" \
     || { cat "$work/snapshot-$how-get.log" >&2; fail "snapshot-$how: a get took the caches or told of no failure"; }
   ls "$HOME"/.cache/leap/snapshots/"$(derived_set)"-image-*/kernel.image > /dev/null 2>&1 || fail "snapshot-$how: the image did not install beside the refused caches"
-  ls "$HOME"/.cache/leap/snapshots/*/snapshot.json | grep -qv -- -image- || fail "snapshot-$how: the get did not make the snapshot"
-  ! ls "$HOME"/.cache/leap/snapshots/*/module-visibility.bin > /dev/null 2>&1 || fail "snapshot-$how: the get took a refused visibility cache"
+  [ -n "$(dep_snapshot)" ] || fail "snapshot-$how: the get did not make the snapshot"
+  [ ! -e "$(dep_snapshot)/module-visibility.bin" ] || fail "snapshot-$how: the get took a refused visibility cache"
   ! ls "$HOME"/.cache/leap/downloads/*.derived > /dev/null 2>&1 || fail "snapshot-$how: a get with refused caches recorded the derived files as had"
   leap build Root > "$work/snapshot-$how.log" 2>&1 || { cat "$work/snapshot-$how.log" >&2; fail "snapshot-$how: the build without the caches failed"; }
   untamper
@@ -334,7 +339,8 @@ tamper other-names
 consumer snapshot-other-names
 ! grep -q "warning: the leap cache: dep: " "$work/snapshot-other-names-get.log" \
   || { cat "$work/snapshot-other-names-get.log" >&2; fail "snapshot-other-names: a get told of a failure"; }
-! ls "$HOME"/.cache/leap/snapshots/*/module-visibility.bin > /dev/null 2>&1 || fail "snapshot-other-names: the get took caches of other names"
+[ -n "$(dep_snapshot)" ] || fail "snapshot-other-names: the get did not make the snapshot"
+[ ! -e "$(dep_snapshot)/module-visibility.bin" ] || fail "snapshot-other-names: the get took caches of other names"
 ls "$HOME"/.cache/leap/downloads/*.derived > /dev/null 2>&1 || fail "snapshot-other-names: the get did not record the derived files as had"
 leap build Root > "$work/snapshot-other-names.log" 2>&1 || { cat "$work/snapshot-other-names.log" >&2; fail "snapshot-other-names: the build without the caches failed"; }
 untamper
@@ -345,7 +351,7 @@ tamper junk-parser-plan
 consumer snapshot-junk-parser-plan
 ! grep -q "warning: the leap cache: dep: .*the snapshot" "$work/snapshot-junk-parser-plan-get.log" \
   || { cat "$work/snapshot-junk-parser-plan-get.log" >&2; fail "junk-parser-plan: a get refused the caches"; }
-plan=$(grep -lx junk "$HOME"/.cache/leap/snapshots/*/parser-plan-*.bin || true)
+plan=$(grep -lx junk "$(dep_snapshot)"/parser-plan-*.bin || true)
 [ -n "$plan" ] || fail "junk-parser-plan: the get did not take the plan as the pack holds it"
 leap build Root > "$work/snapshot-junk-parser-plan.log" 2>&1 || { cat "$work/snapshot-junk-parser-plan.log" >&2; fail "junk-parser-plan: the build over a junk parser plan failed"; }
 [ "$(head -c 8 "$plan")" = LEAPEXP1 ] || fail "junk-parser-plan: the build did not make the plan again"
