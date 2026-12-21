@@ -2,10 +2,10 @@
 //! (`#16896`, stock `type_checker::is_unit_like` / `is_def_eq_unit_like`).
 
 use leap_kernel::{
-    Declaration, Inductive, InductiveBlock, Input, Node, Safety, Signature, Univ,
-    declaration::Constructor,
+    declaration::{Constructor, Declaration, Inductive, InductiveBlock, Safety, Signature},
     env::Hints,
-    term::{Expr, Name, universe_args},
+    parse::Input,
+    term::{Expr, Name, Node, Univ, universe_args},
 };
 use std::num::NonZeroUsize;
 
