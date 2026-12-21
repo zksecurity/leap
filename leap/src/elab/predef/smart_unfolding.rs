@@ -81,20 +81,21 @@ impl<C: Core> Elab<C> {
                 let saved = self.m.lctx();
                 let r = (|| {
                     let mut xs = Vec::new();
-                    let mut ids = Vec::new();
                     let mut cur = e;
                     while let E::Let(n, t, v, b, nd) = self.m.st_ref().get(cur) {
                         let t = self.m.st().instantiate_rev(t, &xs);
                         let v = self.m.st().instantiate_rev(v, &xs);
                         let v = self.sunfold_visit(rec_fns, v)?;
                         let x = self.m.push_local(n, t, Some(v), crate::expr::BI::Default, nd);
-                        ids.push(self.m.fvar_id(x));
                         xs.push(x);
                         cur = b;
                     }
-                    let b = self.m.st().instantiate_rev(cur, &xs);
-                    let b = self.sunfold_visit(rec_fns, b)?;
-                    self.m.mk_binding_ext(true, &ids, b, false, true, false)
+                    let mut r = self.m.st().instantiate_rev(cur, &xs);
+                    r = self.sunfold_visit(rec_fns, r)?;
+                    for &x in xs.iter().rev() {
+                        r = self.let_close(x, r, true)?;
+                    }
+                    Ok(r)
                 })();
                 self.m.set_lctx(saved);
                 r

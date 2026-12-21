@@ -37,9 +37,10 @@ struct StrLitChain {
 impl<C: Core> Elab<C> {
     /// Lean 4.38's `getStrLit?`: a `String` or `ByteArray` literal.
     fn get_str_or_byte_lit(&self, e: Expr) -> Option<StrOrByteLit> {
-        match self.m.st_ref().get(e) {
-            E::Str(s) => Some(StrOrByteLit::Str(s.to_string())),
-            E::ByteArray(b) => Some(StrOrByteLit::ByteArray(b.to_vec())),
+        let st = self.m.st_ref();
+        match st.get(e) {
+            E::Str(i) => Some(StrOrByteLit::Str(st.ex.strs[i as usize].to_string())),
+            E::ByteArray(i) => Some(StrOrByteLit::ByteArray(st.ex.byte_arrays[i as usize].to_vec())),
             _ => None,
         }
     }
@@ -47,7 +48,10 @@ impl<C: Core> Elab<C> {
     fn mk_str_or_byte_lit(&mut self, lit: &StrOrByteLit) -> Expr {
         match lit {
             StrOrByteLit::Str(s) => self.mk_str_lit(s),
-            StrOrByteLit::ByteArray(b) => self.m.st().mk(E::ByteArray(b.clone().into())),
+            StrOrByteLit::ByteArray(b) => {
+                let i = self.m.st().ex.byte_arrays.intern(b.clone().into_boxed_slice());
+                self.m.st().mk(E::ByteArray(i))
+            }
         }
     }
 

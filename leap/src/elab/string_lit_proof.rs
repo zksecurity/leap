@@ -38,8 +38,10 @@ impl<C: Core> Elab<C> {
 
     /// Lean 4.38's `mkByteArrayLitNeProof a b`: proof of `a ≠ b` for distinct byte array literals.
     pub(super) fn mk_byte_array_lit_ne_proof(&mut self, ba: &[u8], bb: &[u8]) -> Expr {
-        let a = self.m.st().mk(E::ByteArray(ba.to_vec().into()));
-        let b = self.m.st().mk(E::ByteArray(bb.to_vec().into()));
+        let ia = self.m.st().ex.byte_arrays.intern(ba.to_vec().into_boxed_slice());
+        let ib = self.m.st().ex.byte_arrays.intern(bb.to_vec().into_boxed_slice());
+        let a = self.m.st().mk(E::ByteArray(ia));
+        let b = self.m.st().mk(E::ByteArray(ib));
         self.mk_lit_ne_proof(
             "ByteArray.Internal.ne_of_size_beq_false",
             "ByteArray.Internal.ne_of_getAsNat!_beq_false",
