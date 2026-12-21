@@ -31,6 +31,7 @@ inductive NodeView (H : Type) where
   | proj (owner : H) (field : Nat) (subject : H)
   | natLit (value : Nat)
   | strLit (text : String)
+  | byteArrayLit (bytes : List UInt8)
 
 inductive KeyView (H : Type) where
   | root

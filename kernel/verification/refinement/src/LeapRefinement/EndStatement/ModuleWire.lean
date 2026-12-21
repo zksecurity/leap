@@ -8,9 +8,9 @@ resolved nor range-checked here. State-dependent checks
 and partial-recheck guards) belong to `ReceiverAt`.
 
 Every guard `decodeSection` enforces is checked by the Rust section reader
-(`kernel/src/artifact/{wire,manifest,arena,decls,mod}.rs` at `f7b82d7bdb`), with no narrowing
+(`kernel/src/artifact/{wire,manifest,arena,decls,mod}.rs`), with no narrowing
 beyond what the reader checks:
-- magic `"leap-kernel-section"` and version `3` (`manifest.rs:63`, `wire.rs:3-4`);
+- magic `"leap-kernel-section"` and version `4` (`manifest.rs:63`, `wire.rs:3-4`);
 - strict boolean flags (`0`/`1`) and valid UTF-8 text (`wire.rs:54-60,80-82`);
 - strict discriminant tags for provenance (`manifest.rs:69-74`), names/levels/terms (`arena.rs`),
   block groups (`decls.rs:31-40`), hints, quotient kinds (`"type"|"ctor"|"lift"|"ind"`),
@@ -92,6 +92,7 @@ inductive TermRec where
   | proj (owner : WireRow) (field : Nat) (subject : WireRow)
   | natLit (limbs : List Nat)
   | strLit (text : String)
+  | byteArrayLit (bytes : List UInt8)
   deriving DecidableEq
 
 inductive BlockGroup where
@@ -201,6 +202,10 @@ def readVec {α : Type} (minWidth : Nat) (f : Field α) : Field (List α) := do
   let n ← readCount minWidth
   readMany n f
 
+def readBytes : Field (List UInt8) := do
+  let n ← readCount 1
+  takeBytes n
+
 def readText : Field String := do
   let n ← readCount 1
   let bytes ← takeBytes n
@@ -249,7 +254,7 @@ def readProvenance : Field Provenance := do
 def readManifestPrefix : Field Manifest := do
   let magic ← takeBytes 19
   guard (magic = "leap-kernel-section".toUTF8.data.toList)
-  guard ((← readU32) = 3)
+  guard ((← readU32) = 4)
   let toolchain ← readDigest
   let tag ← readProvenance
   let name ← readText
@@ -310,6 +315,7 @@ def readTerm : Field TermRec := do
   | 7 => pure (.proj (← readRow) (← readU32) (← readRow))
   | 8 => pure (.natLit (← readBig))
   | 9 => pure (.strLit (← readText))
+  | 10 => pure (.byteArrayLit (← readBytes))
   | _ => failure
 
 def readHint : Field DefHint := do

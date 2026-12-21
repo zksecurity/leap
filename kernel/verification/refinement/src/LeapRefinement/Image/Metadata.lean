@@ -50,6 +50,7 @@ inductive Tree where
   | proj (owner field : Nat) (subject : Tree)
   | natLit (value : Nat)
   | strLit (text : String)
+  | byteArrayLit (bytes : List UInt8)
 
 /-- Node `i` of `nodes` unfolds to the tree `t`. -/
 inductive Unfolds (nodes : Array (NodeView Nat)) : Nat → Tree → Prop where
@@ -69,6 +70,7 @@ inductive Unfolds (nodes : Array (NodeView Nat)) : Nat → Tree → Prop where
       Unfolds nodes i (.proj o f ts)
   | natLit {i n} : nodes[i]? = some (.natLit n) → Unfolds nodes i (.natLit n)
   | strLit {i s} : nodes[i]? = some (.strLit s) → Unfolds nodes i (.strLit s)
+  | byteArrayLit {i bs} : nodes[i]? = some (.byteArrayLit bs) → Unfolds nodes i (.byteArrayLit bs)
 
 /-- One more than the largest loose index, `0` if closed. -/
 def Tree.looseBound : Tree → Nat

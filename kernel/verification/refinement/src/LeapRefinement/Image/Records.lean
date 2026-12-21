@@ -9,12 +9,12 @@ public import SessionTheory.Views
 The record layouts of a flat image's sections, and one decoder per record. Pool references are `(offset, length)`
 word pairs into `WORDS`, or `(lo, hi, length)` triples into `BYTES` at byte offset `lo + hi * 2^32`.
 - A packed node (`PACKED_NODES`) is four `u32` words `[a, b, u, metaWord]`, combining payload and inline metadata:
-  `kind = metaWord % 256` (tags 0–10: bound, free, sort, const, app, lam, pi, let, proj, nat literal, string literal),
+  `kind = metaWord % 256` (tags 0–11: bound, free, sort, const, app, lam, pi, let, proj, nat literal, string literal, byte array literal),
   `flags = metaWord / 256 % 256` (polymorphic bit at bit 0 and 7-bit saturated free-variable bound in bits 1–7, with
   `127` resolved by lookup in `FREE_BOUNDS`), and `rng = metaWord / 65536` (loose-variable bound saturated at
-  `2^16 - 1`). Unary kinds (`0, 1, 2, 9, 10`) require `b = 0`; `let` and `proj` index a `[u32; 2]` pair in `EXTRA`;
+  `2^16 - 1`). Unary kinds (`0, 1, 2, 9, 10, 11`) require `b = 0`; `let` and `proj` index a `[u32; 2]` pair in `EXTRA`;
   `const` encodes empty (`b = 0`), single inline (`b` with bit 31 set), or length-prefixed pooled levels in
-  `LEVEL_ARGS` at `b - 1`; `nat` and `str` index `NATS` and `STRS` (`[lo, hi, len]` triples into `BYTES`, UTF-8 for
+  `LEVEL_ARGS` at `b - 1`; `nat`, `str` and `byteArray` index `NATS`, `STRS` and `BYTE_ARRAYS` (`[lo, hi, len]` triples into `BYTES`, UTF-8 for
   `STRS`). The metadata regime `(u, rng)` is `WideBound` (`rng = 2^16 - 1`, `u` indexing `WIDE_MASKS` with bit 31 set
   and `u ≠ 2^32 - 1`, value `≥ 2^16 - 1`, mask `2^64 - 1`), `AllShort` (`rng < 2^16 - 1`, `u = 2^32 - 1`, mask
   `2^64 - 1`), `Inline` (`rng < 2^16 - 1`, bit 31 of `u` clear), or `WideMask` (`rng ≤ 64`, `u` indexing `WIDE_MASKS`
@@ -27,7 +27,7 @@ word pairs into `WORDS`, or `(lo, hi, length)` triples into `BYTES` at byte offs
   identity suffix.
 
 A decoder is partial: it fails on an index outside its section, an unknown tag, an invalid escape or flag word,
-or bytes that are not UTF-8. The correspondence with the kernel's decoder is the agreement lemma's.
+or invalid UTF-8 in a text field. The correspondence with the kernel's decoder is the agreement lemma's.
 
 This file defines the record format that the end statement's external-bytes premise reads.
 It is statement text: a change to it is an interface change and needs both reviewers' signatures.
@@ -84,7 +84,7 @@ def uAll : Nat := 2 ^ 32 - 1
 def u16Max : Nat := 2 ^ 16 - 1
 def freeSat : Nat := 127
 
-/-- A validated v10 packed node record `[a, b, u, metaWord]` of `PACKED_NODES`. -/
+/-- A validated v12 packed node record `[a, b, u, metaWord]` of `PACKED_NODES`. -/
 structure PackedRecord where
   a : Nat
   b : Nat
@@ -104,6 +104,11 @@ def decodeStr (b : ByteArray) (d : Directory) (i : Nat) : Option String := do
   let r ← record b d STRS 3 i
   utf8 (← poolBytes b d (← idx r 0) (← idx r 1) (← idx r 2))
 
+/-- A `BYTE_ARRAYS` record refers to raw bytes in `BYTES`. -/
+def decodeByteArray (b : ByteArray) (d : Directory) (i : Nat) : Option (List UInt8) := do
+  let r ← record b d BYTE_ARRAYS 3 i
+  poolBytes b d (← idx r 0) (← idx r 1) (← idx r 2)
+
 /-- The `(nodeId, freeBound)` pairs of the `FREE_BOUNDS` records, in record order. -/
 def freeBoundPairs (b : ByteArray) (d : Directory) : Option (List (Nat × Nat)) :=
   (List.range (d.countOf FREE_BOUNDS)).mapM fun j => do
@@ -120,10 +125,10 @@ def decodePacked (b : ByteArray) (d : Directory) (i : Nat) : Option PackedRecord
   let kind := metaWord % 256
   let flags := metaWord / 256 % 256
   let rng := metaWord / 65536
-  if kind > 10 then none
+  if kind > 11 then none
   if rng = u16Max ∧ (u / wideBit % 2 = 0 ∨ u = uAll) then none
   match kind with
-  | 0 | 1 | 2 | 9 | 10 => if b' ≠ 0 then none
+  | 0 | 1 | 2 | 9 | 10 | 11 => if b' ≠ 0 then none
   | _ => pure ()
   if rng = u16Max then
     let w ← u64At b d WIDE_MASKS (u % wideBit)
@@ -151,10 +156,12 @@ def decodePacked (b : ByteArray) (d : Directory) (i : Nat) : Option PackedRecord
     if a ≥ d.countOf NATS then none
   | 10 =>
     if a ≥ d.countOf STRS then none
+  | 11 =>
+    if a ≥ d.countOf BYTE_ARRAYS then none
   | _ => pure ()
   pure ⟨a, b', u, kind, flags, rng⟩
 
-/-- `decode_node`: v10 packed node at `PACKED_NODES[i]` projected to `NodeView Nat`. -/
+/-- `decode_node`: v12 packed node at `PACKED_NODES[i]` projected to `NodeView Nat`. -/
 def decodeNode (b : ByteArray) (d : Directory) (i : Nat) : Option (NodeView Nat) := do
   let p ← decodePacked b d i
   match p.kind with
@@ -180,6 +187,7 @@ def decodeNode (b : ByteArray) (d : Directory) (i : Nat) : Option (NodeView Nat)
     pure (.proj (← idx e 0) (← idx e 1) p.a)
   | 9 => do pure (.natLit (← decodeNat b d p.a))
   | 10 => do pure (.strLit (← decodeStr b d p.a))
+  | 11 => do pure (.byteArrayLit (← decodeByteArray b d p.a))
   | _ => none
 
 /-- Term metadata on the wire: loose-variable bound, dependency mask, free-variable field and
@@ -191,7 +199,7 @@ structure WireMeta where
   poly : Bool
   deriving DecidableEq, Repr
 
-/-- `decode_meta`: v10 metadata decoded from `PACKED_NODES[i]`, resolving `WIDE_MASKS` and
+/-- `decode_meta`: v12 metadata decoded from `PACKED_NODES[i]`, resolving `WIDE_MASKS` and
 `FREE_BOUNDS` (`scope_backend.rs::meta_from_packed`, `meta_slow`). -/
 def decodeMeta (b : ByteArray) (d : Directory) (i : Nat) : Option WireMeta := do
   let p ← decodePacked b d i
