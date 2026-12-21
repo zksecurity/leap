@@ -685,3 +685,185 @@ fn nat_shift_left_and_pow_fast_paths() {
 fn dynamic_extern_links_imported_export_symbol() {
     check_project(&[("Aeneas", include_str!("../fixtures/export_extern_link.lean"))]);
 }
+
+/// DAG-memoized `Expr.hasAnyFVar.visit` and `Expr.hasAnyMVar.visit` match stock Lean for both interpreted
+/// predicates (`DagInterp`) and precompiled native closures (`DagPred`, including `dbgTrace` and an
+/// `unsafeBaseIO` `IO.Ref` counter), and memoize depth-35 pure shared DAGs in linear time.
+#[test]
+fn has_any_var_dag_matches_stock_for_interpreted_and_precompiled_predicates() {
+    use std::fs;
+
+    let fixture = Project::temporary("has_any_var_dag_precompiled");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let tc = concat!(env!("LEAN_TOOLCHAIN"), "\n");
+    let lakefile = concat!(
+        "name = \"dagpkg\"\n",
+        "defaultTargets = [\"DagCheck\"]\n\n",
+        "[[lean_lib]]\n",
+        "name = \"DagInterp\"\n\n",
+        "[[lean_lib]]\n",
+        "name = \"DagPred\"\n",
+        "precompileModules = true\n\n",
+        "[[lean_lib]]\n",
+        "name = \"DagCheck\"\n\n",
+        "[[lean_lib]]\n",
+        "name = \"DagDeep\"\n",
+    );
+    let interp_src = include_str!("../fixtures/has_any_var_dag.lean");
+    let pred_src = r#"import Lean
+
+open Lean
+
+@[noinline] def nativeDbgPred (id : FVarId) : Bool :=
+  dbgTrace s!"native-fvar:{id.name}" fun _ => false
+
+@[noinline] def nativeMVarDbgPred (id : MVarId) : Bool :=
+  dbgTrace s!"native-mvar:{id.name}" fun _ => false
+
+@[noinline] def nativeCompoundLeftPred (id : FVarId) : Bool :=
+  if id.name == `a then dbgTrace "NATIVE_A_LEFT" fun _ => false else false
+
+@[noinline] def nativePureFVarEq (target : Name) (id : FVarId) : Bool :=
+  id.name == target
+
+@[noinline] def nativePureMVarEq (target : Name) (id : MVarId) : Bool :=
+  id.name == target
+
+@[noinline] unsafe def nativeUnsafeCounterPred (ref : IO.Ref Nat) (_ : FVarId) : Bool :=
+  unsafeBaseIO do
+    ref.modify (· + 1)
+    return (← ref.get) >= 3
+"#;
+    let check_src = r#"import DagInterp
+import DagPred
+
+open Lean
+
+@[noinline] def runNativeDbg (e : Expr) : Bool :=
+  e.hasAnyFVar nativeDbgPred
+
+@[noinline] def runNativeMVarDbg (e : Expr) : Bool :=
+  e.hasAnyMVar nativeMVarDbgPred
+
+@[noinline] def runNativeCompoundLeft (e : Expr) : Bool :=
+  e.hasAnyFVar nativeCompoundLeftPred
+
+@[noinline] unsafe def runNativeUnsafeCounter (e : Expr) : IO (Bool × Nat) := do
+  let ref ← IO.mkRef (0 : Nat)
+  let res := e.hasAnyFVar (nativeUnsafeCounterPred ref)
+  return (res, ← ref.get)
+
+/--
+info: native-fvar:shared
+native-fvar:shared
+native-mvar:shared
+native-mvar:shared
+NATIVE_A_LEFT
+NATIVE_A_LEFT
+---
+info: (false, false, false)
+-/
+#guard_msgs in
+#eval do
+  let fv := Expr.fvar ⟨`shared⟩
+  let mv := Expr.mvar ⟨`shared⟩
+  let a := Expr.fvar ⟨`a⟩
+  let b := Expr.fvar ⟨`b⟩
+  let t := mkApp a b
+  return (
+    runNativeDbg (mkApp fv fv),
+    runNativeMVarDbg (mkApp mv mv),
+    runNativeCompoundLeft (mkApp t t)
+  )
+
+/-- info: (true, 3) -/
+#guard_msgs in
+#eval do
+  let fv := Expr.fvar ⟨`cnt⟩
+  let t := mkApp (mkApp fv fv) (mkApp fv fv)
+  unsafe runNativeUnsafeCounter t
+"#;
+    let deep_src = r#"import DagInterp
+import DagPred
+
+open Lean
+
+@[noinline] def runNativePureFVar (target : Name) (e : Expr) : Bool :=
+  e.hasAnyFVar (nativePureFVarEq target)
+
+@[noinline] def runNativePureMVar (target : Name) (e : Expr) : Bool :=
+  e.hasAnyMVar (nativePureMVarEq target)
+
+/-- info: (false, true, false, true, false, true, false, true) -/
+#guard_msgs in
+#eval do
+  let fd := mkSharedDag (Expr.fvar ⟨`deep⟩) 35
+  let md := mkSharedDag (Expr.mvar ⟨`deep⟩) 35
+  return (
+    interpPureFVarEq `other fd,
+    interpPureFVarEq `deep fd,
+    interpPureMVarEq `other md,
+    interpPureMVarEq `deep md,
+    runNativePureFVar `other fd,
+    runNativePureFVar `deep fd,
+    runNativePureMVar `other md,
+    runNativePureMVar `deep md
+  )
+"#;
+    let ws_leap = root.join("ws_leap");
+    let ws_stock = root.join("ws_stock");
+    for ws in [&ws_leap, &ws_stock] {
+        fs::create_dir_all(ws).unwrap();
+        fs::write(ws.join("lean-toolchain"), tc).unwrap();
+        fs::write(ws.join("lakefile.toml"), lakefile).unwrap();
+        fs::write(ws.join("DagInterp.lean"), interp_src).unwrap();
+        fs::write(ws.join("DagPred.lean"), pred_src).unwrap();
+        fs::write(ws.join("DagCheck.lean"), check_src).unwrap();
+        fs::write(ws.join("DagDeep.lean"), deep_src).unwrap();
+    }
+
+    let mut leap_cmd = Command::new(&leap);
+    leap_cmd
+        .current_dir(&ws_leap)
+        .args(["build", "DagCheck", "DagDeep"])
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env_remove("LEAP_BUILD_CACHE")
+        .env("LAKE_NO_CACHE", "1")
+        .env("LEAP_BUILD_LANES", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let leap_out = run_fixture_command(&mut leap_cmd);
+    let leap_stdout = String::from_utf8_lossy(&leap_out.stdout);
+    let leap_stderr = String::from_utf8_lossy(&leap_out.stderr);
+    assert!(leap_out.status.success(), "leap precompiled build failed:\n{leap_stdout}\n{leap_stderr}");
+    let precompiled_dir = leap_home.join(".cache/leap/native/precompiled");
+    let has_so = fs::read_dir(&precompiled_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .any(|e| e.path().extension().is_some_and(|ext| ext == "so"));
+    assert!(
+        has_so,
+        "expected DagPred to compile a native shared library in {}:\n{leap_stdout}\n{leap_stderr}",
+        precompiled_dir.display()
+    );
+
+    let mut stock_cmd = Command::new("lake");
+    stock_cmd
+        .current_dir(&ws_stock)
+        .args(["build", "DagCheck"])
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let stock_out = run_fixture_command(&mut stock_cmd);
+    let stock_stdout = String::from_utf8_lossy(&stock_out.stdout);
+    let stock_stderr = String::from_utf8_lossy(&stock_out.stderr);
+    assert!(
+        stock_out.status.success(),
+        "stock precompiled build failed:\n{stock_stdout}\n{stock_stderr}",
+    );
+}

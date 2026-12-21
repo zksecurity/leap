@@ -1080,6 +1080,7 @@ pub fn sleep<H: Host>(rt: &mut Rt<H>, ms: u64) -> R<()> {
 crate::prim! {
     /// `dbgSleep (ms) (f)`: `IO.sleep`'s implementation; the task sleeps, the others run.
     pub(crate) fn dbg_sleep(rt, _t: Erased, ms: u32, f: Obj) -> Obj {
+        rt.note_side_effect();
         sleep(rt, ms as u64)?;
         rt.apply_obj(f, [Obj::scalar(0)])
     }

@@ -496,7 +496,7 @@ lean_rt::prim! {
 }
 
 /// The children of a term, in Lean's order of fields.
-pub(in crate::elab::lean_meta) fn children<'a, C: Core>(rt: &mut Rt<H<C>>, v: ExprView<'a>) -> R<smallvec::SmallVec<[E<'a>; 3]>> {
+pub(in crate::elab::lean_meta) fn children<'a, HostT: lean_rt::interp::Host>(rt: &mut Rt<HostT>, v: ExprView<'a>) -> R<smallvec::SmallVec<[E<'a>; 3]>> {
     Ok(match v {
         ExprView::App(a) => [a.fn_(rt)?, a.arg(rt)?].into_iter().collect(),
         ExprView::Lam(b) => [b.binder_type(rt)?, b.body(rt)?].into_iter().collect(),
@@ -565,6 +565,195 @@ lean_rt::prim! {
     fn contains_fvar_visit[C: Core](rt: H<C>) for lean_rt::overrides::ExprExprHasAnyFVarVisitAtSpec0 => (fvar, e) -> bool {
         contains_fvar_of(rt, e, fvar)
     }
+}
+
+/// Whether `name` is `hasAnyFVar.visit` / `hasAnyMVar.visit` or a compiler specialization of it (`._at_.*.spec_N`,
+/// optionally followed by `_redArg` / `_boxed`), excluding lifted helpers (`_lam_*`, `_closed_*`, `_jp_*`) and any
+/// further specialization of a lifted helper.
+fn is_visit_target(mut n: Ref<'_, lean::Name>) -> bool {
+    enum Part<'a> {
+        Str(&'a [u8]),
+        Num,
+    }
+    let mut rev: smallvec::SmallVec<[Part<'_>; 16]> = smallvec::SmallVec::new();
+    loop {
+        match n.view() {
+            lean::NameView::Anonymous => break,
+            lean::NameView::Str(s) => {
+                rev.push(Part::Str(s.str().bytes()));
+                n = s.pre();
+            }
+            lean::NameView::Num(num) => {
+                rev.push(Part::Num);
+                n = num.pre();
+            }
+        }
+    }
+    rev.reverse();
+    let is_spec = |b: &[u8]| b.strip_prefix(b"spec_").is_some_and(|rest| !rest.is_empty() && rest.iter().all(u8::is_ascii_digit));
+    let Some(visit_idx) = rev.windows(2).position(|w| {
+        matches!(w[0], Part::Str(b"hasAnyFVar") | Part::Str(b"hasAnyMVar")) && matches!(w[1], Part::Str(b"visit"))
+    }) else {
+        return false;
+    };
+    let rest = &rev[visit_idx + 2..];
+    // Balanced `_at_ ... spec_N` chains, followed by optional `_redArg` and optional `_boxed`.
+    // At depth 0 (after `visit` or a completed `spec_N`), only `_at_`, `_redArg`, or `_boxed` may appear;
+    // any lifted helper (`_lam_*`, `_closed_*`, `_jp_*`, ...) is rejected even if later specialized.
+    let mut at_depth: usize = 0;
+    let mut saw_red_arg = false;
+    let mut saw_boxed = false;
+    for part in rest {
+        if saw_boxed {
+            return false;
+        }
+        if at_depth == 0 {
+            match part {
+                Part::Str(b"_at_") if !saw_red_arg => at_depth = 1,
+                Part::Str(b"_redArg") if !saw_red_arg => saw_red_arg = true,
+                Part::Str(b"_boxed") => saw_boxed = true,
+                _ => return false,
+            }
+        } else {
+            match part {
+                Part::Str(b"_at_") => at_depth += 1,
+                Part::Str(b) if is_spec(b) => at_depth -= 1,
+                _ => {}
+            }
+        }
+    }
+    at_depth == 0
+}
+
+fn has_any_var_visit_with<HostT: lean_rt::interp::Host, const MVAR: bool>(
+    rt: &mut Rt<HostT>,
+    a: &[u64],
+    mut has_var: impl FnMut(&mut Rt<HostT>, E) -> R<bool>,
+    mut fallback: impl FnMut(&mut Rt<HostT>, &[u64]) -> R<u64>,
+) -> R<u64> {
+    let f = rt.current();
+    let (boxed, ok_sig) = match &rt.fns[f as usize].head {
+        Some(h) if !a.is_empty() && h.params.len() == a.len() => {
+            let boxed = h.ret_is_obj();
+            let ok_ret = boxed || matches!(h.ret, lean_rt::ir::Ty::U8);
+            (boxed, ok_ret && is_visit_target(rt.fns[f as usize].name()))
+        }
+        _ => (false, false),
+    };
+    if !ok_sig {
+        return fallback(rt, a);
+    }
+    let last = a.len() - 1;
+    let Some(root_any) = rt.object_arg(a, last) else { return fallback(rt, a); };
+    if root_any.is_scalar() {
+        return fallback(rt, a);
+    }
+    let Ok(root) = root_any.downcast::<lean::Expr>() else { return fallback(rt, a); };
+    let false_word = if boxed { Obj::scalar(0).into_raw() as u64 } else { 0 };
+    if !has_var(rt, root)? {
+        return Ok(false_word);
+    }
+    let root_view = root.view(rt)?;
+    if (!MVAR && matches!(root_view, ExprView::Fvar(_))) || (MVAR && matches!(root_view, ExprView::Mvar(_))) {
+        return fallback(rt, a);
+    }
+    enum Frame<'a> {
+        Enter(E<'a>),
+        Exit(usize, (u64, u64, u64)),
+    }
+    let mut seen: FxHashSet<usize> = FxHashSet::default();
+    let mut pure_false_ids: FxHashSet<NameKey<'_>> = FxHashSet::default();
+    let mut leaf_args: smallvec::SmallVec<[u64; 8]> = a.into();
+    let mut todo: smallvec::SmallVec<[Frame<'_>; 64]> = smallvec::SmallVec::new();
+    let root_cs = children(rt, root_view)?;
+    if !root_cs.is_empty() {
+        todo.push(Frame::Exit(root.addr(), rt.pure_effect_epoch()));
+        for child in root_cs.into_iter().rev() {
+            todo.push(Frame::Enter(child));
+        }
+    }
+    while let Some(frame) = todo.pop() {
+        match frame {
+            Frame::Exit(addr, ep) => {
+                if rt.pure_effect_epoch() == ep {
+                    seen.insert(addr);
+                }
+            }
+            Frame::Enter(e) => {
+                let addr = e.addr();
+                if seen.contains(&addr) {
+                    continue;
+                }
+                if !has_var(rt, e)? {
+                    seen.insert(addr);
+                    continue;
+                }
+                let v = e.view(rt)?;
+                let leaf_id = if MVAR {
+                    if let ExprView::Mvar(x) = v { Some(x.mvar_id(rt)?) } else { None }
+                } else {
+                    if let ExprView::Fvar(x) = v { Some(x.fvar_id(rt)?) } else { None }
+                };
+                if let Some(id) = leaf_id {
+                    if pure_false_ids.contains(&NameKey(id)) {
+                        seen.insert(addr);
+                        continue;
+                    }
+                    let owned_leaf = if e.erase().is_external() {
+                        Some(if MVAR { mk_mvar(id.to_owned()) } else { mk_fvar(id.to_owned()) })
+                    } else {
+                        None
+                    };
+                    leaf_args[last] = owned_leaf.as_ref().map_or(addr, |o| o.borrow().addr()) as u64;
+                    let ep = rt.pure_effect_epoch();
+                    let res = fallback(rt, &leaf_args)?;
+                    drop(owned_leaf);
+                    if res != false_word {
+                        return Ok(res);
+                    }
+                    if rt.pure_effect_epoch() == ep {
+                        pure_false_ids.insert(NameKey(id));
+                        seen.insert(addr);
+                    }
+                    continue;
+                }
+                let cs = children(rt, v)?;
+                if !cs.is_empty() {
+                    todo.push(Frame::Exit(addr, rt.pure_effect_epoch()));
+                    for child in cs.into_iter().rev() {
+                        todo.push(Frame::Enter(child));
+                    }
+                }
+            }
+        }
+    }
+    Ok(false_word)
+}
+
+/// Generic DAG-memoized `Expr.hasAnyFVar.visit` (`MVAR = false`) and `Expr.hasAnyMVar.visit` (`MVAR = true`)
+/// for any compiler specialization. Traverses `e` in left-to-right pre-order, delegating each leaf `.fvar`/`.mvar`
+/// to `rt.fallback`, and memoizes subterms and variable ids only when the leaf/subtree evaluation is observed pure
+/// (`rt.pure_effect_epoch()` unchanged), preserving repeated `dbgTrace`/`panic!`/`unsafeBaseIO` effects.
+fn has_any_var_visit<C: Core, const MVAR: bool>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
+    has_any_var_visit_with::<H<C>, MVAR>(
+        rt,
+        a,
+        |rt, e| if MVAR { has_mvar(rt, e) } else { has_fvar(rt, e) },
+        |rt, args| rt.fallback(args),
+    )
+}
+
+fn has_any_fvar_visit<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
+    has_any_var_visit::<C, false>(rt, a)
+}
+
+fn has_any_mvar_visit<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
+    has_any_var_visit::<C, true>(rt, a)
+}
+
+fn observe_unsafe_base_io<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
+    rt.note_side_effect();
+    rt.fallback(a)
 }
 
 #[inline]
@@ -1274,6 +1463,9 @@ pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(collect_deps::<C>());
     rt.over_sig(contains_fvar::<C>());
     rt.over_sig(contains_fvar_visit::<C>());
+    rt.over_specialized("_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit", has_any_fvar_visit::<C>, lean_rt::interp::Own::Borrow);
+    rt.over_specialized("_private.Lean.Expr.0.Lean.Expr.hasAnyMVar.visit", has_any_mvar_visit::<C>, lean_rt::interp::Own::Borrow);
+    rt.over_specialized("unsafeBaseIO", observe_unsafe_base_io::<C>, lean_rt::interp::Own::Borrow);
     rt.over_sig(grind_const_info::<C>());
     rt.over_sig(reducibility_search::<C>());
     rt.over_sig(name_quick_lt::<C>());
@@ -1643,5 +1835,150 @@ mod tests {
         let base_copy = lean_rt::name::mk_str(lean_rt::name::mk_num(anon.clone(), 5), "x");
         assert_eq!(name_tree_value(tree.borrow(), base_copy.borrow()).and_then(|v: Ref<'_, Nat>| v.small()), Some(11));
         assert!(name_tree_value(tree.borrow(), missing_collide.borrow()).is_none());
+    }
+
+    #[test]
+    fn is_visit_target_accepts_specializations_and_rejects_lifted_helpers() {
+        for ok in [
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit",
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._boxed",
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._at_.Aesop.hasUnknownFVar.spec_0",
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._at_.Foo.spec_12._redArg",
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._at_.Foo.spec_12._redArg._boxed",
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._at_.Foo._at_.Bar.spec_0.spec_1._redArg",
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._at_.Foo.spec_0._at_.Bar.spec_2",
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyMVar.visit._at_.Bar.spec_0._boxed",
+        ] {
+            let n = Obj::<lean::Name>::of_str(ok);
+            assert!(is_visit_target(n.borrow()), "expected accepted: {ok}");
+        }
+        for bad in [
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._lam_0",
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._lam_0._at_.Bar.spec_2",
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._at_.Foo.spec_0._lam_0",
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._at_.Foo.spec_0._lam_0._at_.Bar.spec_2",
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._at_.Foo.spec_0._closed_0",
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._at_.Foo.spec_0._jp_1",
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._at_.Foo.spec_0._lam_0._boxed",
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._at_.Foo.spec_0._boxed._at_.Bar.spec_1",
+            "_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._at_.Foo",
+            "Lean.Expr.hasAnyFVar",
+        ] {
+            let n = Obj::<lean::Name>::of_str(bad);
+            assert!(!is_visit_target(n.borrow()), "expected rejected: {bad}");
+        }
+    }
+
+    #[test]
+    fn has_any_var_visit_traversal_respects_purity_short_circuit_and_dag_sharing() {
+        use lean_rt::interp::{Host, Kind, Own};
+        use lean_rt::ir::{DeclHead, Head, Param as IrParam, Ty};
+
+        const F_FVAR: u64 = 1 << 40;
+        const F_MVAR: u64 = 1 << 41;
+
+        struct VisitHost {
+            hit: Option<&'static str>,
+            side_effect_on: Option<&'static str>,
+            addr_use_on: Option<&'static str>,
+            boxed: bool,
+            visits: Vec<String>,
+        }
+        impl Host for VisitHost {
+            fn can_hold_local_handles(&self) -> bool { false }
+            fn ext_tag(_: &mut Rt<Self>, _: Ref<'_>) -> R<usize> { unreachable!() }
+            fn ext_proj<'a>(_: &mut Rt<Self>, _: Ref<'a>, _: usize) -> R<Ref<'a>> { unreachable!() }
+            fn ext_sproj(_: &mut Rt<Self>, _: Ref<'_>, _: usize, _: usize) -> R<u64> { unreachable!() }
+        }
+
+        fn run_visit<const MVAR: bool>(rt: &mut Rt<VisitHost>, a: &[u64]) -> R<u64> {
+            let mask = if MVAR { F_MVAR } else { F_FVAR };
+            has_any_var_visit_with::<VisitHost, MVAR>(
+                rt,
+                a,
+                |_rt, e| {
+                    let o = e.erase();
+                    Ok(o.scalar_field::<u64>(o.num_objs(), 0) & mask != 0)
+                },
+                |rt, args| {
+                    let leaf = rt.object_arg(args, 0).unwrap().downcast::<lean::Expr>().unwrap();
+                    let name = if MVAR {
+                        let ExprView::Mvar(v) = leaf.view(rt)? else { panic!("expected mvar") };
+                        v.mvar_id(rt)?.to_string()
+                    } else {
+                        let ExprView::Fvar(v) = leaf.view(rt)? else { panic!("expected fvar") };
+                        v.fvar_id(rt)?.to_string()
+                    };
+                    rt.host.visits.push(name.clone());
+                    if rt.host.side_effect_on == Some(name.as_str()) {
+                        rt.note_side_effect();
+                    }
+                    if rt.host.addr_use_on == Some(name.as_str()) {
+                        lean_rt::obj::note_addr_use();
+                    }
+                    let matched = rt.host.hit == Some(name.as_str());
+                    Ok(if rt.host.boxed {
+                        Obj::scalar(usize::from(matched)).into_raw() as u64
+                    } else {
+                        u64::from(matched)
+                    })
+                },
+            )
+        }
+
+        let fvar_expr = |s: &str| Obj::<lean::Expr>::fvar_impl(F_FVAR, Obj::<lean::Name>::of_str(s));
+        let mvar_expr = |s: &str| Obj::<lean::Expr>::mvar_impl(F_MVAR, Obj::<lean::Name>::of_str(s));
+        let app_expr = |f: Obj<lean::Expr>, a: Obj<lean::Expr>| {
+            let df = f.borrow().erase().scalar_field::<u64>(f.borrow().erase().num_objs(), 0);
+            let da = a.borrow().erase().scalar_field::<u64>(a.borrow().erase().num_objs(), 0);
+            Obj::<lean::Expr>::app_impl((df | da) & (F_FVAR | F_MVAR), f, a)
+        };
+        let mk_rt = |fn_name: &str, mvar: bool, boxed: bool| {
+            let mut rt = Rt::new(VisitHost { hit: None, side_effect_on: None, addr_use_on: None, boxed, visits: Vec::new() });
+            let name = Obj::<lean::Name>::of_str(fn_name).persist();
+            let id = rt.fun_id_of(name);
+            rt.fns[id as usize].head = Some(Head::from(DeclHead::new(
+                name,
+                vec![IrParam { x: 0, borrow: true, ty: Ty::Object }],
+                if boxed { Ty::Object } else { Ty::U8 },
+                None,
+            )));
+            rt.fns[id as usize].kind = Kind::prim(if mvar { run_visit::<true> } else { run_visit::<false> }, Own::Borrow);
+            (rt, id)
+        };
+
+        // 1. Pure depth-30 binary DAG: single leaf visited once, not 2^30 times.
+        let (mut rt, f_id) = mk_rt("_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._at_.UnitTest.spec_0", false, false);
+        let mut dag = fvar_expr("leaf");
+        for _ in 0..30 {
+            dag = app_expr(dag.clone(), dag);
+        }
+        assert_eq!(rt.call(f_id, &[dag.borrow().addr() as u64]).unwrap(), 0);
+        assert_eq!(rt.host.visits, vec!["leaf"]);
+
+        // 2. Left-to-right short-circuit skips right child.
+        rt.host.visits.clear();
+        rt.host.hit = Some("hit");
+        let tree = app_expr(fvar_expr("hit"), fvar_expr("never"));
+        assert_eq!(rt.call(f_id, &[tree.borrow().addr() as u64]).unwrap(), 1);
+        assert_eq!(rt.host.visits, vec!["hit"]);
+
+        // 3. Compound node `let t := app a b; app t t` where only `a` has a side effect:
+        //    `a` runs twice (side effect prevents memoizing `a` and `t`), while pure `b` is memoized.
+        rt.host.visits.clear();
+        rt.host.hit = None;
+        rt.host.side_effect_on = Some("impure_a");
+        let compound = app_expr(fvar_expr("impure_a"), fvar_expr("pure_b"));
+        let root = app_expr(compound.clone(), compound);
+        assert_eq!(rt.call(f_id, &[root.borrow().addr() as u64]).unwrap(), 0);
+        assert_eq!(rt.host.visits, vec!["impure_a", "pure_b", "impure_a"]);
+
+        // 4. Boxed `hasAnyMVar.visit` + `addr_uses` bump prevents memoization of a shared leaf.
+        let (mut rt_m, m_id) = mk_rt("_private.Lean.Expr.0.Lean.Expr.hasAnyMVar.visit._at_.UnitTest.spec_0._boxed", true, true);
+        rt_m.host.addr_use_on = Some("m_shared");
+        let m = mvar_expr("m_shared");
+        let m_root = app_expr(m.clone(), m);
+        assert_eq!(rt_m.call(m_id, &[m_root.borrow().addr() as u64]).unwrap(), Obj::scalar(0).into_raw() as u64);
+        assert_eq!(rt_m.host.visits, vec!["m_shared", "m_shared"]);
     }
 }
