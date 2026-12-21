@@ -2005,6 +2005,7 @@ def nativeDoReader (m : Expr) (u v : Level) (muts : Array Do.MutVar) (blockType 
     breakCont := breakId.map fun id reader => runNativeDoAction id reader none
     continueCont := continueId.map fun id reader => runNativeDoAction id reader none
   }
+  let controlInfoCache ← Do.ControlInfoCache.new
   return { monadInfo := { m, u, v }
     mutVars := muts
     mutVarDefs := muts.foldl (fun defs mutVar => defs.insert mutVar.getId mutVar) {}
@@ -2012,7 +2013,7 @@ def nativeDoReader (m : Expr) (u v : Level) (muts : Array Do.MutVar) (blockType 
     contInfo := cont.toContInfoRef
     deadCode := liveness
     ops := ops.getD Do.DoOps.default.toDoOpsRef
-    controlInfoCache := ← Do.ControlInfoCache.new }
+    controlInfoCache }
 
 def runDoAction (s : FrameSpec) (reader : Do.Context) (action : Do.DoElabM Expr) : IO (Out Expr) :=
   runFrame s do
@@ -2038,7 +2039,8 @@ def doIsPure (ops : Do.DoOpsRef) (value : Expr) : Option Expr :=
 abbrev DoBuiltinTable := KeyedDeclsAttribute.Table Do.DoElab
 
 def doElemBuiltinTable : IO DoBuiltinTable := do
-  return (← Do.doElemElabAttribute.builtinsRef.get).reverse.foldl KeyedDeclsAttribute.Table.insert {}
+  return (← Do.doElemElabAttribute.builtinsRef.get).reverse.foldl (init := {}) fun table v =>
+    table.insert v.key (v :: table.findD v.key [])
 
 private def isDoBuiltin (builtins : DoBuiltinTable) (kind decl : Name) : Bool :=
   (builtins.findD kind []).any (·.declName == decl)
