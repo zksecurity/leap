@@ -53,7 +53,12 @@ fn arbitrary_bytes_project_read_back_and_index_without_narrowing() {
         assert!(matches!(i.t.unpack(len), Node::Nat(x) if *x == BigUint::from(raw.len())));
         for j in (0..=raw.len())
             .map(BigUint::from)
-            .chain([BigUint::from(1u8) << 64, BigUint::from(1u8) << 140])
+            .chain([
+                BigUint::from(1u8) << 32,
+                BigUint::from(u64::MAX),
+                BigUint::from(1u8) << 64,
+                BigUint::from(1u8) << 140,
+            ])
         {
             let idx = i.node(Node::Nat(Arc::new(j.clone())));
             let call = i.t.apps(get, &[bs, idx]);

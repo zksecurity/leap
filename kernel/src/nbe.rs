@@ -4676,12 +4676,15 @@ impl<'a> Engine<'a> {
                 return Ok(None);
             };
             let result = if len == 1 {
-                self.s.byte_arrays[idx as usize].len()
+                self.s.byte_arrays[idx as usize].len() as u64
             } else {
                 let index = self.view().args(sp)[1];
                 let Some(i) = self.as_nat(index)? else { return Ok(None) };
                 let bytes = &self.s.byte_arrays[idx as usize];
-                i.to_usize().and_then(|i| bytes.get(i)).copied().unwrap_or(0) as usize
+                match i.to_u64() {
+                    Some(i) if i < bytes.len() as u64 => bytes[i as usize] as u64,
+                    _ => 0,
+                }
             };
             return Ok(Some(self.nat(BigUint::from(result))));
         }
