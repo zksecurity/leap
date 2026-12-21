@@ -55,6 +55,7 @@ fn go<C: Core>(m: &C, e: Expr, depth: u32, s: &mut String) {
         E::Nat(k) => s.push_str(&k.to_string()),
         E::BigNat(i) => s.push_str(&m.st_ref().ex.bignats[i as usize].to_string()),
         E::Str(i) => s.push_str(&format!("{:?}", m.st_ref().ex.strs[i as usize])),
+        E::ByteArray(i) => s.push_str(&format!("b{:?}", &*m.st_ref().ex.byte_arrays[i as usize])),
         E::Proj(_, i, x) => {
             go(m, x, depth - 1, s);
             let fields = &m.st_ref().ex;

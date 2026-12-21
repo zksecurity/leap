@@ -756,6 +756,12 @@ impl<'a> ConstHasher<'a> {
                     h.update(&(bs.len() as u64).to_le_bytes());
                     h.update(bs);
                 }
+                E::ByteArray(i) => {
+                    let bs = &self.st.ex.byte_arrays[i as usize];
+                    h.update(&[12]);
+                    h.update(&(bs.len() as u64).to_le_bytes());
+                    h.update(bs);
+                }
                 E::Proj(s, idx, y) => {
                     let sh = self.name_hash(s);
                     h.update(&[10]);
@@ -863,8 +869,8 @@ impl<'a> ConstHasher<'a> {
                     self.hash_block(&mut h, all);
                 }
                 Kind::Quot(k) => { h.update(&[4, *k]); }
-                Kind::Induct { nparams, nindices, all, ctors, is_rec, reflexive, nnested } => {
-                    h.update(&[5, u8::from(*is_rec), u8::from(*reflexive)]);
+                Kind::Induct { nparams, nindices, all, ctors, is_rec, flags, nnested } => {
+                    h.update(&[5, u8::from(*is_rec), flags.to_bits()]);
                     h.update(&nparams.to_le_bytes());
                     h.update(&nindices.to_le_bytes());
                     h.update(&nnested.to_le_bytes());
@@ -1216,7 +1222,7 @@ fn collect_expr_consts(st: &Store, root: Expr, out: &mut FxHashSet<Name>, seen: 
                 stack.push(b);
             }
             E::MData(_, y) => stack.push(y),
-            E::BVar(_) | E::FVar(_) | E::MVar(_) | E::Sort(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) => {}
+            E::BVar(_) | E::FVar(_) | E::MVar(_) | E::Sort(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) => {}
         }
     }
 }

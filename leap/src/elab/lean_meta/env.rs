@@ -4409,11 +4409,11 @@ fn in_environments_view<C: Core, T>(rt: &mut Rt<H<C>>, f: impl FnOnce(&mut Rt<H<
 
 fn environment_entry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) -> R<(Option<Constant>, Option<usize>)> {
     if !env.engine() {
-        let name = name.downcast::<lean::Name>().map_err(Trap)?.to_owned();
+        let name = name.downcast::<lean::Name>().map_err(Trap)?;
         let found = if !env.full() {
-            lean_rt::calls::kernel_environment_find(rt, env.kernel().downcast::<lean::KernelEnvironment>().map_err(Trap)?.to_owned(), name)?
+            lean_rt::calls::kernel_environment_find(rt, env.kernel().downcast::<lean::KernelEnvironment>().map_err(Trap)?, name)?
         } else {
-            lean_rt::calls::environment_find(rt, env.get().to_owned(), name, false)?
+            lean_rt::calls::environment_find(rt, env.get().to_owned(), name.to_owned(), false)?
         };
         return Ok((found.borrow().get().map(|c| Constant::of(c.erase())), None));
     }
@@ -11807,7 +11807,7 @@ fn collect_expr_axioms<C: Core>(
     let res: R<bool> = loop {
         if let Some(e) = cur.take() {
             let (e_ax, e_pure) = match rt.elab().m.st_ref().get(e) {
-                E::BVar(_) | E::Sort(_) | E::FVar(_) | E::MVar(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) => {
+                E::BVar(_) | E::Sort(_) | E::FVar(_) | E::MVar(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) => {
                     (AxSet::empty(), true)
                 }
                 E::Const(n, _) => match axioms_of(rt, ctx, n) {
@@ -14514,8 +14514,8 @@ fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Nam
     let module = rt.elab().module;
     let module_env = environment(rt, module)?;
     let find = |rt: &mut Rt<H<C>>, env: Ref<'_>, m: Ref<'_, lean::Name>| -> R<Option<Obj<lean::IrDecl>>> {
-        let d = lean_rt::calls::find_ir_decl(rt, env.to_owned(), m.to_owned())?;
-        Ok(d.borrow().get().map(Ref::to_owned))
+        let d = lean_rt::calls::find_ir_decl(rt, env, m)?;
+        Ok(d.borrow().get().map(|pair| pair.fst().to_owned()))
     };
     let mut seen: rustc_hash::FxHashSet<u32> = Default::default();
     let mut own: Vec<Obj<lean::IrDecl>> = Vec::new();
@@ -14734,7 +14734,7 @@ fn eval_const_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Name
             }
         }
     } else {
-        let dep = lean_rt::calls::ir_get_sorry_dep(rt, env.to_owned(), n.to_owned())?;
+        let dep = lean_rt::calls::ir_get_sorry_dep(rt, env, n)?;
         if let Some(culprit) = dep.borrow().get() {
             return Ok(except_error(&format!("cannot evaluate code because '{}' uses 'sorry' and/or contains errors", culprit.to_string())));
         }
@@ -15173,7 +15173,7 @@ fn run_init_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, decl: Ref<'_, lean::Nam
 /// elaborator: the kernel declares the block, whose types, constructors and recursors are the module's constants.
 /// An `inductDecl` (borrowed): its universe parameters, parameter count, types with their constructors, and whether
 /// it is unsafe.
-type InductDecl = (Vec<Name>, InductParams, Vec<(Name, crate::expr::Expr, Vec<(Name, crate::expr::Expr)>)>, bool);
+type InductDecl = (Vec<Name>, InductParams, Vec<(Name, crate::expr::Expr, Vec<(Name, crate::expr::Expr)>, crate::env::InductFlags)>, bool);
 
 /// An `inductDecl`'s parameter count: an index of the kernel's, or wide, beyond the kernel's index range (`small` when
 /// it is still a scalar `Nat`, stock's `is_small`).
@@ -15209,7 +15209,14 @@ fn decode_inductive<C: Core>(rt: &mut Rt<H<C>>, d: Ref<'_>) -> R<InductDecl> {
             let cn = super::syntax::native_name_ref(&mut rt.host, k.field(0));
             ctors.push((cn, super::handles::to_expr(&mut rt.host, k.field(1))?));
         }
-        types.push((name, ty, ctors));
+        let flags = crate::env::InductFlags {
+            is_impredicative: t.scalar_field::<u8>(3, 0) != 0,
+            is_k: t.scalar_field::<u8>(3, 1) != 0,
+            has_projections: t.scalar_field::<u8>(3, 2) != 0,
+            has_eta: t.scalar_field::<u8>(3, 3) != 0,
+            has_large_elim: t.scalar_field::<u8>(3, 4) != 0,
+        };
+        types.push((name, ty, ctors, flags));
     }
     Ok((lparams, nparams, types, unsafe_))
 }
@@ -15479,7 +15486,8 @@ struct AddDecl<'a> {
 /// borrowed), in a snapshot task where `addDecl` checks in a task (`Leap.addDeclWarnIfUsesSorry`): the exception's
 /// result when it throws.
 fn warn_if_uses_sorry<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, marker_id: u64) -> R<Result<bool, Obj>> {
-    let r = lean_rt::calls::add_decl_warn_if_uses_sorry(rt, Obj::<lean_rt::view::Nat>::of_u64(marker_id), call.decl.to_owned(), call.ctx, call.state, Erased)?;
+    let marker_id = Obj::<lean_rt::view::Nat>::of_u64(marker_id);
+    let r = lean_rt::calls::add_decl_warn_if_uses_sorry(rt, marker_id.borrow(), call.decl.to_owned(), call.ctx, call.state, Erased)?;
     if r.borrow().obj_tag() != 0 {
         return Ok(Err(r.erase()));
     }
@@ -15839,7 +15847,8 @@ fn add_decl_active<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, opts: Ref<'_, 
                 let inherited = if !had_sorry_task {
                     let log = state.take_with(rt, |rt, st| {
                         let log = super::messages::LeanMessageLog(lean_rt::calls::core_state_messages(rt, st.borrow())?);
-                        Ok((lean_rt::calls::push_core_kernel_check_marker(rt, Obj::<lean_rt::view::Nat>::of_u64(id), st)?, log))
+                        let id_obj = Obj::<lean_rt::view::Nat>::of_u64(id);
+Ok((lean_rt::calls::push_core_kernel_check_marker(rt, id_obj.borrow(), st)?, log))
                     })?;
                     Some(log)
                 } else {
@@ -15866,7 +15875,8 @@ fn add_decl_active<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, opts: Ref<'_, 
             let inherited = if !had_sorry_task {
                 let log = state.take_with(rt, |rt, st| {
                     let log = super::messages::LeanMessageLog(lean_rt::calls::core_state_messages(rt, st.borrow())?);
-                    Ok((lean_rt::calls::push_core_kernel_check_marker(rt, Obj::<lean_rt::view::Nat>::of_u64(id), st)?, log))
+                    let id_obj = Obj::<lean_rt::view::Nat>::of_u64(id);
+Ok((lean_rt::calls::push_core_kernel_check_marker(rt, id_obj.borrow(), st)?, log))
                 })?;
                 Some(log)
             } else {
@@ -15942,7 +15952,8 @@ fn add_decl_active<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, opts: Ref<'_, 
             let inherited = if !already_marked {
                 let log = call.state.take_with(rt, |rt, st| {
                     let log = super::messages::LeanMessageLog(lean_rt::calls::core_state_messages(rt, st.borrow())?);
-                    Ok((lean_rt::calls::push_core_kernel_check_marker(rt, Obj::<lean_rt::view::Nat>::of_u64(id), st)?, log))
+                    let id_obj = Obj::<lean_rt::view::Nat>::of_u64(id);
+Ok((lean_rt::calls::push_core_kernel_check_marker(rt, id_obj.borrow(), st)?, log))
                 })?;
                 Some(log)
             } else {
@@ -15961,7 +15972,7 @@ fn add_decl_active<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, opts: Ref<'_, 
             let lean_reserved = if needs_reservation {
                 let env = call.state.get_owned().borrow().env().to_owned();
                 let name = super::syntax::lean_name_owned(&mut rt.host, x.name);
-                lean_rt::calls::is_reserved_name(rt, env, name)?
+                lean_rt::calls::is_reserved_name(rt, env.borrow(), name.borrow())?
             } else {
                 false
             };

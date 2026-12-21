@@ -224,7 +224,7 @@ fn meta_entry<C: Core>(
     let class = Obj::<lean_rt::views::Name>::of_str(event.class.name());
     let (start, stop) = (Obj::<lean_rt::view::Nat>::of_u64(event.start), Obj::<lean_rt::view::Nat>::of_u64(event.stop));
     let outcome = Obj::<lean_rt::view::Nat>::small(event.outcome as usize);
-    let entry = lean_rt::calls::native_meta_trace(rt, reference.to_owned(), class, data, outcome.borrow(), start, stop, event.heartbeats, children)?;
+    let entry = lean_rt::calls::native_meta_trace(rt, reference.to_owned(), class, data, outcome.borrow(), start.borrow(), stop.borrow(), event.heartbeats, children)?;
     env::retain_value(rt, entry.borrow())
 }
 

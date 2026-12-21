@@ -1390,17 +1390,11 @@ fn records_of(module: &str, from: usize) -> im::Vector<std::rc::Rc<Logged>> {
 /// `PersistentHashMap`) from syntax kind to a list of `AttributeEntry { key, declName; value }`: the syntax kind and
 /// the declaration.
 fn builtin_entries<H: Host>(rt: &mut Rt<H>, attr: Obj<lean_rt::views::KeyedDeclsAttribute<Any>>) -> Vec<(NameKey, u32)> {
-    let table = attr.borrow().table_ref().get_owned();
-    let table = table.borrow();
-    let mut kvs = simp::hashmap_entries(table.field1());
-    phm::phm_all(table.field2(), &mut kvs);
+    let entries = attr.borrow().builtins_ref().get_owned();
     let mut out = Vec::new();
-    for (k, l) in kvs {
-        // The table's names are the attribute's, which its `[builtin_init]` keeps for the run.
-        let key = NameKey::of(k);
-        for e in l.iter() {
-            out.push((key.clone(), rt.fun_id_of(e.to_o_lean_entry().decl_name())));
-        }
+    for e in entries.borrow().iter() {
+        let entry = e.to_o_lean_entry();
+        out.push((NameKey::of(entry.key()), rt.fun_id_of(entry.decl_name())));
     }
     out
 }
@@ -9306,7 +9300,8 @@ impl<C: Core> Elab<C> {
         let rt = &mut meta.rt;
         let result = env::environment(rt, module).and_then(|env| {
             let name = syntax::lean_name_owned(&mut rt.host, n);
-            lean_rt::calls::is_marked_meta(rt, env.into_obj(), name)
+            let none_mod: Obj<lean_rt::view::Opt<lean_rt::view::Nat>> = Obj::none();
+            lean_rt::calls::is_marked_meta(rt, env.into_obj(), name, none_mod.borrow())
         });
         drop(meta);
         result.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))
@@ -9446,10 +9441,10 @@ impl<C: Core> Elab<C> {
     /// whatever its parameter count: each type and then its constructors free of metavariables (`declHasMVars`),
     /// free variables (`declHasFVars`) and loose bound variables, and of `_nested` names (`check_no_nested_aux`). The
     /// first refusal.
-    pub(super) fn inductive_term_refusal(&mut self, types: &[(Name, crate::expr::Expr, Vec<(Name, crate::expr::Expr)>)]) -> Option<InductRefusal> {
+    pub(super) fn inductive_term_refusal(&mut self, types: &[(Name, crate::expr::Expr, Vec<(Name, crate::expr::Expr)>, crate::env::InductFlags)]) -> Option<InductRefusal> {
         let nested = self.m.st().names.of("_nested");
         let st = self.m.st_ref();
-        let terms = types.iter().flat_map(|(n, t, cs)| std::iter::once((*n, *t)).chain(cs.iter().copied()));
+        let terms = types.iter().flat_map(|(n, t, cs, _)| std::iter::once((*n, *t)).chain(cs.iter().copied()));
         for (name, e) in terms {
             if st.ex.has_any_mvar(e) {
                 return Some(InductRefusal::Term(3, name, e));
@@ -9470,7 +9465,7 @@ impl<C: Core> Elab<C> {
     /// Lean's `addDecl` of an inductive block from a dependency's command elaborator: types `(name, type, ctors)` of
     /// `nparams` parameters, declared by the kernel as the native inductive elaborator declares a block, its names'
     /// namespaces registered. The block's constants, its recursors among them.
-    pub(super) fn add_lean_inductive(&mut self, lparams: Vec<crate::name::Name>, nparams: u32, types: Vec<(crate::name::Name, crate::expr::Expr, Vec<(crate::name::Name, crate::expr::Expr)>)>, unsafe_: bool) -> R<Vec<crate::name::Name>> {
+    pub(super) fn add_lean_inductive(&mut self, lparams: Vec<crate::name::Name>, nparams: u32, types: Vec<(crate::name::Name, crate::expr::Expr, Vec<(crate::name::Name, crate::expr::Expr)>, crate::env::InductFlags)>, unsafe_: bool) -> R<Vec<crate::name::Name>> {
         use crate::env::{Const, Kind};
         let binders = |me: &Self, mut t: crate::expr::Expr| {
             let mut k = 0u32;
@@ -9483,7 +9478,7 @@ impl<C: Core> Elab<C> {
         let all: Vec<crate::name::Name> = types.iter().map(|t| t.0).collect();
         let mut block = Vec::new();
         let mut ctor_consts = Vec::new();
-        for (name, ty, ctors) in &types {
+        for (name, ty, ctors, flags) in &types {
             let nindices = binders(self, *ty).saturating_sub(nparams);
             for (cidx, &(cn, ct)) in ctors.iter().enumerate() {
                 let nfields = binders(self, ct).saturating_sub(nparams);
@@ -9491,7 +9486,7 @@ impl<C: Core> Elab<C> {
             }
             block.push(Const {
                 name: *name, lparams: lparams.clone(), ty: *ty,
-                kind: Kind::Induct { nparams, nindices, all: all.clone(), ctors: ctors.iter().map(|c| c.0).collect(), is_rec: false, reflexive: false, nnested: 0 },
+                kind: Kind::Induct { nparams, nindices, all: all.clone(), ctors: ctors.iter().map(|c| c.0).collect(), is_rec: false, flags: *flags, nnested: 0 },
                 unsafe_,
             });
         }
@@ -9529,7 +9524,7 @@ impl<C: Core> Elab<C> {
     /// which no application has as many arguments as (the first occurrence in `for_each`'s order); a type at all, then
     /// the parameters of the first type, which has fewer binders (`elim_nested_inductive_fn`). The kernel exception's
     /// message.
-    pub(super) fn wide_inductive_refusal(&mut self, small: bool, types: &[(Name, crate::expr::Expr, Vec<(Name, crate::expr::Expr)>)]) -> String {
+    pub(super) fn wide_inductive_refusal(&mut self, small: bool, types: &[(Name, crate::expr::Expr, Vec<(Name, crate::expr::Expr)>, crate::env::InductFlags)]) -> String {
         if !small {
             return "invalid inductive datatype, number of parameters is too big".into();
         }
@@ -9763,7 +9758,7 @@ impl<C: Core> Elab<C> {
         let rt = &mut meta.rt;
         let result = env::environment(rt, module).and_then(|env| {
             let n = syntax::lean_name_owned(&mut rt.host, name);
-            lean_rt::calls::is_reserved_name(rt, env.into_obj(), n)
+            lean_rt::calls::is_reserved_name(rt, env.into_obj().borrow(), n.borrow())
         });
         drop(meta);
         result.map_err(|Trap(t)| crate::meta::Ex::error(t))

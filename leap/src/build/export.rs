@@ -310,6 +310,7 @@ enum Class {
     Let(u32, u32, u32),
     Nat(u32),
     Str(u32),
+    ByteArray(u32),
     Proj(Name, ProjIndex, u32),
 }
 
@@ -324,6 +325,7 @@ struct Exporter<'a, 'w> {
     classes: FxHashMap<Class, u32>,
     nats: FxHashMap<BigUint, u32>,
     strs: FxHashMap<Box<str>, u32>,
+    byte_arrays: FxHashMap<Box<[u8]>, u32>,
     visited: FxHashSet<Name>,
 }
 
@@ -336,7 +338,7 @@ impl<'a, 'w> Exporter<'a, 'w> {
         Exporter {
             env, opts, out: std::io::BufWriter::with_capacity(1 << 20, out), names, levels, exprs: FxHashMap::default(),
             class_of: FxHashMap::default(), classes: FxHashMap::default(), nats: FxHashMap::default(), strs: FxHashMap::default(),
-            visited: FxHashSet::default(),
+            byte_arrays: FxHashMap::default(), visited: FxHashSet::default(),
         }
     }
 
@@ -413,6 +415,11 @@ impl<'a, 'w> Exporter<'a, 'w> {
                 let next = self.strs.len() as u32;
                 Class::Str(*self.strs.entry(s).or_insert(next))
             }
+            E::ByteArray(b) => {
+                let b: Box<[u8]> = self.env.st.ex.byte_arrays[b as usize].clone();
+                let next = self.byte_arrays.len() as u32;
+                Class::ByteArray(*self.byte_arrays.entry(b).or_insert(next))
+            }
             E::Proj(n, i, b) => Class::Proj(n, i, self.class(b)),
         };
         let next = self.classes.len() as u32;
@@ -446,6 +453,15 @@ impl<'a, 'w> Exporter<'a, 'w> {
             E::Str(s) => {
                 self.str_deps()?;
                 (String::new(), format!(",\"strVal\":{}", json_str(&self.env.st.ex.strs[s as usize])))
+            }
+            E::ByteArray(b) => {
+                let bs = &self.env.st.ex.byte_arrays[b as usize];
+                let mut hex = String::with_capacity(bs.len() * 2);
+                for &byte in bs.iter() {
+                    use std::fmt::Write;
+                    let _ = write!(&mut hex, "{byte:02x}");
+                }
+                (String::new(), format!(",\"byteArrayVal\":\"{hex}\""))
             }
             E::Sort(l) => (String::new(), format!(",\"sort\":{}", self.level(l)?)),
             E::Const(n, ls) => {
@@ -661,13 +677,13 @@ impl<'a, 'w> Exporter<'a, 'w> {
         }
         let mut tj = Vec::new();
         for t in &types {
-            let Kind::Induct { nparams, nindices, all, ctors, is_rec, reflexive, nnested } = &t.kind else { unreachable!() };
+            let Kind::Induct { nparams, nindices, all, ctors, is_rec, flags, nnested } = &t.kind else { unreachable!() };
             let name = self.name(t.name)?;
             let lps = self.uparams(&t.lparams)?;
             let ty = self.expr(t.ty)?;
             let all = self.name_list(all)?;
             let cs = self.name_list(ctors)?;
-            tj.push(format!("{{\"all\":{all},\"ctors\":{cs},\"isRec\":{is_rec},\"isReflexive\":{reflexive},\"isUnsafe\":{},\"levelParams\":{lps},\"name\":{name},\"numIndices\":{nindices},\"numNested\":{nnested},\"numParams\":{nparams},\"type\":{ty}}}", t.unsafe_));
+            tj.push(format!("{{\"all\":{all},\"ctors\":{cs},\"hasEta\":{},\"hasLargeElim\":{},\"hasProjections\":{},\"isImpredicative\":{},\"isK\":{},\"isRec\":{is_rec},\"isUnsafe\":{},\"levelParams\":{lps},\"name\":{name},\"numIndices\":{nindices},\"numNested\":{nnested},\"numParams\":{nparams},\"type\":{ty}}}", flags.has_eta, flags.has_large_elim, flags.has_projections, flags.is_impredicative, flags.is_k, t.unsafe_));
         }
         let mut cj = Vec::new();
         for c in &ctors {

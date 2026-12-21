@@ -434,8 +434,8 @@ pub fn build(dir: &std::path::Path, snap: &std::path::Path) -> (Store, Env, Vec<
             st.ex.len(),
             st.ex.bignats.len(),
             st.ex.strs.len(),
-            st.ex.byte_arrays.len(),
             b.consts.len(),
+            st.ex.byte_arrays.len(),
         ];
         recs.push(ModuleRec { hash: hashes[i], bounds: bounds.map(|x| x as u32), _pad: 0 });
     }

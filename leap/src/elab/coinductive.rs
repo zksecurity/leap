@@ -55,8 +55,8 @@ impl<C: Core> Elab<C> {
             let mut out = Vec::new();
             for (t, &b) in types.iter().zip(&bodies) {
                 let ty = self.m.mk_forall(&new_params, b)?;
-                let Kind::Induct { nparams, nindices, all, ctors, is_rec, reflexive, nnested } = t.kind.clone() else { unreachable!() };
-                out.push(Const { name: t.name, lparams: t.lparams.clone(), ty, kind: Kind::Induct { nparams: nparams + n as u32, nindices, all, ctors, is_rec, reflexive, nnested }, unsafe_: t.unsafe_ });
+                let Kind::Induct { nparams, nindices, all, ctors, is_rec, flags, nnested } = t.kind.clone() else { unreachable!() };
+                out.push(Const { name: t.name, lparams: t.lparams.clone(), ty, kind: Kind::Induct { nparams: nparams + n as u32, nindices, all, ctors, is_rec, flags, nnested }, unsafe_: t.unsafe_ });
             }
             for c in block.iter().filter(|c| matches!(c.kind, Kind::Ctor { .. })) {
                 let Kind::Ctor { induct, cidx, nparams, nfields } = c.kind.clone() else { unreachable!() };

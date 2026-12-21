@@ -101,7 +101,6 @@ impl LazyExpr {
     }
 }
 
-#[derive(Clone, Debug)]
 /// The five inductive-type properties Lean 4.38 records on `InductiveType` and `InductiveVal`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct InductFlags {
@@ -132,6 +131,7 @@ impl InductFlags {
     }
 }
 
+#[derive(Clone, Debug)]
 pub enum Kind {
     Axiom,
     /// `partial`: Lean's `DefinitionSafety.partial` (the constant is then not `unsafe_`).
@@ -2168,7 +2168,7 @@ pub fn read_modules(dir: &Path) -> Vec<ModuleRec> {
 /// The snapshot state after the modules whose last record has `bounds`: the snapshot in `dir` up to them, with hash
 /// tables of their own, and their constants.
 pub fn load_prefix(dir: &Path, bounds: &[u32; 9]) -> (Store, Vec<Const>) {
-    let [names, syms, levels, lists, nodes, nbig, nstr, nbyte_arrays, nconsts] = bounds.map(|x| x as usize);
+    let [names, syms, levels, lists, nodes, nbig, nstr, nconsts, nbyte_arrays] = bounds.map(|x| x as usize);
     let data = std::fs::read(dir.join("env.bin")).expect("env.bin");
     let mut r = R(&data, 0);
     r.u32();
@@ -2574,7 +2574,7 @@ pub fn try_read_lazy_deps_raw(dir: &Path, expected_modules: &[(crate::artifact::
     if mod_recs_bytes.len() % rec_sz != 0 || mod_recs_bytes.len() / rec_sz != expected_modules.len() {
         return None;
     }
-    let mut module_recs = vec![ModuleRec { hash: 0, bounds: [0; 8] }; mod_recs_bytes.len() / rec_sz];
+    let mut module_recs = vec![ModuleRec { hash: 0, bounds: [0; 9], _pad: 0 }; mod_recs_bytes.len() / rec_sz];
     bytemuck::cast_slice_mut::<ModuleRec, u8>(&mut module_recs).copy_from_slice(&mod_recs_bytes);
 
     let data = std::fs::read(dir.join(LAZY_DEPS_FILE)).ok()?;
@@ -2688,7 +2688,7 @@ pub fn try_read_lazy_deps_raw(dir: &Path, expected_modules: &[(crate::artifact::
     // Validate module boundaries (`module_recs`) and per-module constant ownership/ordering.
     let mut mod_start = 0usize;
     for (k, rec) in module_recs.iter().enumerate() {
-        if rec.bounds[..7].iter().any(|&b| b != 0) {
+        if rec.bounds[..7].iter().any(|&b| b != 0) || rec.bounds[8] != 0 {
             return None;
         }
         let mod_end = rec.bounds[7] as usize;

@@ -213,6 +213,10 @@ impl Meta {
                 let n = self.k.string;
                 Ok(self.st.cnst(n, &[]))
             }
+            E::ByteArray(_) => {
+                let n = self.st.names.of("ByteArray");
+                Ok(self.st.cnst(n, &[]))
+            }
             E::Const(c, us) => match self.instantiate_type(c, us) {
                 Some(t) => Ok(t),
                 None => err(format!("unknown constant {}", self.st.names.display(c))),
@@ -928,7 +932,7 @@ impl Meta {
     }
     fn is_prop_quick_sub(&mut self, e: Expr, sub: &LSub) -> LB3 {
         match self.st.get(e) {
-            E::Nat(_) | E::BigNat(_) | E::Str(_) | E::Sort(_) | E::Lam(..) => LB3::False,
+            E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) | E::Sort(_) | E::Lam(..) => LB3::False,
             E::Let(_, _, _, b, _) | E::Pi(_, _, _, b) => self.is_prop_quick_sub(b, sub),
             E::Const(..) | E::FVar(_) | E::MVar(_) => {
                 let e = self.sub_head(e, sub);
@@ -1006,7 +1010,7 @@ impl Meta {
     pub fn is_proof_quick(&mut self, e: Expr) -> LB3 {
         match self.st.get(e) {
             E::BVar(_) | E::Proj(..) => LB3::Undef,
-            E::Nat(_) | E::BigNat(_) | E::Str(_) | E::Sort(_) | E::Pi(..) => LB3::False,
+            E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) | E::Sort(_) | E::Pi(..) => LB3::False,
             E::Lam(_, _, _, b) | E::Let(_, _, _, b, _) => self.is_proof_quick(b),
             E::Const(..) | E::FVar(_) | E::MVar(_) => match self.quick_head_type(e) {
                 Some((t, s2)) => self.is_arrow_proposition(t, 0, &s2).unwrap_or(LB3::Undef),

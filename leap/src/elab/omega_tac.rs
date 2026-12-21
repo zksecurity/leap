@@ -436,7 +436,7 @@ impl<C: Core> Elab<C> {
             h.finish()
         }
         let key = match self.m.st_ref().get(e) {
-            E::Sort(..) | E::FVar(_) | E::BVar(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) => leaf((0u8, e)),
+            E::Sort(..) | E::FVar(_) | E::BVar(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) => leaf((0u8, e)),
             E::Const(n, _) => leaf((1u8, n)),
             E::MVar(_) => {
                 let e2 = self.m.instantiate_mvars(e);

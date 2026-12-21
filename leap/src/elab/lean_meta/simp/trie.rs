@@ -88,8 +88,11 @@ pub(in crate::elab::lean_meta) fn key_cmp_typed(a: Ref<lean_rt::views::DiscrKey>
         (DiscrKeyView::Lit(a), DiscrKeyView::Lit(b)) => match (a.field0().view(), b.field0().view()) {
             (LiteralView::NatVal(a), LiteralView::NatVal(b)) => nat_cmp_ref(a.val(), b.val()),
             (LiteralView::StrVal(a), LiteralView::StrVal(b)) => a.val().bytes().cmp(b.val().bytes()),
-            (LiteralView::NatVal(_), LiteralView::StrVal(_)) => std::cmp::Ordering::Less,
-            (LiteralView::StrVal(_), LiteralView::NatVal(_)) => std::cmp::Ordering::Greater,
+            (LiteralView::ByteArrayVal(a), LiteralView::ByteArrayVal(b)) => a.val().as_slice().cmp(b.val().as_slice()),
+            (LiteralView::NatVal(_), LiteralView::StrVal(_) | LiteralView::ByteArrayVal(_))
+            | (LiteralView::StrVal(_), LiteralView::ByteArrayVal(_)) => std::cmp::Ordering::Less,
+            (LiteralView::StrVal(_) | LiteralView::ByteArrayVal(_), LiteralView::NatVal(_))
+            | (LiteralView::ByteArrayVal(_), LiteralView::StrVal(_)) => std::cmp::Ordering::Greater,
         },
         (DiscrKeyView::Fvar(a), DiscrKeyView::Fvar(b)) => {
             name_quick_cmp(a.field0(), b.field0()).then_with(|| nat_cmp_ref(a.field1(), b.field1()))
@@ -120,6 +123,7 @@ pub(in crate::elab::lean_meta) fn key_eq_typed(a: Ref<lean_rt::views::DiscrKey>,
         (DiscrKeyView::Lit(a), DiscrKeyView::Lit(b)) => match (a.field0().view(), b.field0().view()) {
             (LiteralView::NatVal(a), LiteralView::NatVal(b)) => nat_eq_ref(a.val(), b.val()),
             (LiteralView::StrVal(a), LiteralView::StrVal(b)) => a.val().bytes() == b.val().bytes(),
+            (LiteralView::ByteArrayVal(a), LiteralView::ByteArrayVal(b)) => a.val().as_slice() == b.val().as_slice(),
             _ => false,
         },
         _ => true,

@@ -272,11 +272,11 @@ lean_rt::prim! {
         if !rt.host.formatting_message {
             return reserved_in(rt, env, lname);
         }
-        let key = (env.borrow().addr(), state_of(rt.elab()), lean_rt::name::NameKey::of(lname.borrow()));
+        let key = (env.addr(), state_of(rt.elab()), lean_rt::name::NameKey::of(lname));
         if let Some(&r) = rt.host.reserved_in_format.answers.get(&key) {
             return Ok(r);
         }
-        let held = env.clone().erase();
+        let held = env.to_owned().erase();
         let r = reserved_in(rt, env, lname)?;
         let memo = &mut rt.host.reserved_in_format;
         memo.envs.entry(key.0).or_insert(held);
@@ -526,15 +526,15 @@ fn only_builtin_reserved_predicates<C: Core>(rt: &mut Rt<MetaHost<C>>, env: Ref<
 }
 
 /// `isReservedName env name`: a name the native elaborator reserves, or one Lean's registered predicates reserve.
-fn reserved_in<C: Core>(rt: &mut Rt<MetaHost<C>>, env: Obj<Any>, lname: Obj<lean_rt::views::Name>) -> R<bool> {
-    if !could_match_builtin_reserved_name(lname.borrow())
-        && only_builtin_reserved_predicates(rt, env.borrow())?
+fn reserved_in<C: Core>(rt: &mut Rt<MetaHost<C>>, env: Ref<'_, Any>, lname: Ref<'_, lean_rt::views::Name>) -> R<bool> {
+    if !could_match_builtin_reserved_name(lname)
+        && only_builtin_reserved_predicates(rt, env)?
     {
         return Ok(false);
     }
-    let name = native_name_ref(&mut rt.host, lname.borrow());
+    let name = native_name_ref(&mut rt.host, lname);
     let parent = rt.elab().m.st_ref().names.prefix(name);
-    if rt.elab().reserved_name(name).is_some() && !super::env::hidden(rt, super::env::Env::of(env.borrow())?, parent) {
+    if rt.elab().reserved_name(name).is_some() && !super::env::hidden(rt, super::env::Env::of(env)?, parent) {
         return Ok(true);
     }
     rt.fallback_fn((env, lname))

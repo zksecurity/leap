@@ -542,6 +542,7 @@ pub(in crate::elab::lean_meta) fn children<'a, C: Core>(rt: &mut Rt<H<C>>, v: Ex
 lean_rt::prim! {
     /// `FunInfo.collectDeps` returns the sorted indices of free variables occurring in the expression.
     fn collect_deps[C: Core](rt: H<C>) for lean_rt::overrides::FunInfoCollectDeps => (fvars, root) -> Obj<Array<Nat>> {
+        let root = root.borrow();
         if !has_fvar(rt, root)? { return Ok(Obj::<Array<Nat>>::array_of(std::iter::empty())); }
         let mut indices = FxHashMap::default();
         for (i, e) in fvars.iter().enumerate() {

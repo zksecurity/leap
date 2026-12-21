@@ -515,7 +515,7 @@ impl<C: Core> Elab<C> {
                 Ok(true)
             }
             E::Proj(..) => err("unexpected kernel projection term during unification/matching\npre-process and fold them as projection applications"),
-            E::MVar(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) => {
+            E::MVar(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) => {
                 if p == e || self.u_check_let_var(s, u, p, e)? {
                     return Ok(true);
                 }

@@ -254,7 +254,15 @@ impl<C: Core> Elab<C> {
                 name,
                 lparams: ctx.lparams.clone(),
                 ty,
-                kind: Kind::Induct { nparams, nindices, all: ctx.below_names.clone(), ctors, is_rec: false, reflexive: false, nnested: 0 },
+                kind: Kind::Induct {
+                    nparams,
+                    nindices,
+                    all: ctx.below_names.clone(),
+                    ctors,
+                    is_rec: false,
+                    flags: crate::env::InductFlags { is_impredicative: true, ..Default::default() },
+                    nnested: 0,
+                },
                 unsafe_: false,
             });
         }

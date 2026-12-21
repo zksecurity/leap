@@ -261,7 +261,7 @@ fn encode_reader<C: Core>(rt: &mut Rt<MetaHost<C>>, ctx: &DoCtx<C>) -> RuntimeRe
     let ops = ctx.ops.clone().map_or_else(Obj::none, Obj::some);
     let (m, u, v) = (handles::term(h, ctx.mi.m), handles::level(h, ctx.mi.u), handles::level(h, ctx.mi.v));
     let (result, ret) = (handles::term(h, ctx.block_ty), handles::term(h, ctx.ci.ret.ty));
-    calls::native_do_reader(rt, m, u, v, Obj::array_of(muts.into_iter()), result, ret, return_id, break_id, continue_id, liveness, ops.borrow())
+    calls::native_do_reader(rt, m, u, v, Obj::array_of(muts.into_iter()), result, ret, return_id, break_id, continue_id, liveness, ops, Erased)
 }
 
 /// Decode the reader after entering the caller's Meta and Term contexts, so local declarations

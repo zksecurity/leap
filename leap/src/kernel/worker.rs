@@ -2519,9 +2519,9 @@ fn same(st: &Store, a: &Const, b: &Const) -> bool {
         }
         (Kind::Quot(qa), Kind::Quot(qb)) => qa == qb,
         (
-            Kind::Induct { nparams: pa, nindices: ia, all: aa, ctors: ca, is_rec: ra, reflexive: xa, nnested: na },
-            Kind::Induct { nparams: pb, nindices: ib, all: ab, ctors: cb, is_rec: rb, reflexive: xb, nnested: nb },
-        ) => pa == pb && ia == ib && aa == ab && ca == cb && ra == rb && xa == xb && na == nb,
+            Kind::Induct { nparams: pa, nindices: ia, all: aa, ctors: ca, is_rec: ra, flags: fa, nnested: na },
+            Kind::Induct { nparams: pb, nindices: ib, all: ab, ctors: cb, is_rec: rb, flags: fb, nnested: nb },
+        ) => pa == pb && ia == ib && aa == ab && ca == cb && ra == rb && fa == fb && na == nb,
         (
             Kind::Ctor { induct: ia, cidx: ca, nparams: pa, nfields: fa },
             Kind::Ctor { induct: ib, cidx: cb, nparams: pb, nfields: fb },

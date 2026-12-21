@@ -272,6 +272,10 @@ impl<'a> Writer<'a> {
         self.nat(s.len() as u64);
         self.out.extend_from_slice(s.as_bytes());
     }
+    fn bytes(&mut self, bs: &[u8]) {
+        self.nat(bs.len() as u64);
+        self.out.extend_from_slice(bs);
+    }
     fn bool(&mut self, b: bool) {
         self.out.push(b as u8);
     }

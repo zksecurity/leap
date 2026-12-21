@@ -597,7 +597,7 @@ impl<'a, 'e> ToImpureCtx<'a, 'e> {
                     self.consts.tobject(rt)
                 }
             }
-            LcnfLitValueView::Str(_) => self.consts.object(rt),
+            LcnfLitValueView::Str(_) | LcnfLitValueView::ByteArray(_) => self.consts.object(rt),
             LcnfLitValueView::Uint8(_) => self.consts.uint8(rt),
             LcnfLitValueView::Uint16(_) => self.consts.uint16(rt),
             LcnfLitValueView::Uint32(_) => self.consts.uint32(rt),
@@ -1687,7 +1687,7 @@ impl TopoCtx {
             self.visit_const(rt, n.borrow())?;
         } else {
             let init_opt2 =
-                lean_rt::calls::lcnf_get_init_fn_name_for(rt, self.env_obj.clone(), dname)?;
+                lean_rt::calls::lcnf_get_init_fn_name_for(rt, self.env_obj.borrow(), dname.borrow())?;
             if let Some(init_name) = init_opt2.borrow().get() {
                 let n = init_name.to_owned();
                 self.visit_const(rt, n.borrow())?;
@@ -2006,7 +2006,7 @@ impl<'a> ExplicitBoxingCtx<'a> {
                         Ok(cur_ty.to_owned())
                     }
                 }
-                LcnfLitValueView::Str(_) => Ok(self.consts.object(rt)?),
+                LcnfLitValueView::Str(_) | LcnfLitValueView::ByteArray(_) => Ok(self.consts.object(rt)?),
                 _ => Ok(cur_ty.to_owned()),
             },
             LcnfLetValueView::Ctor(c) => {

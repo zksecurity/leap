@@ -2135,7 +2135,7 @@ fn load_snapshot(base_dir: &Path, prefix: &[SnapshotModule]) -> Option<LoadedBas
             let num_struct = u32::from_le_bytes(hdr[20..24].try_into().unwrap());
             let mod_start = if k == 0 { 0 } else { raw.module_recs[k - 1].bounds[7] as usize };
             let mod_consts = raw.module_recs[k].bounds[7] as usize - mod_start;
-            ver == 1
+            ver == super::const_section::VERSION
                 && mod_consts == num_consts
                 && max_wf.is_none_or(|w| w < num_wf)
                 && max_st.is_none_or(|s| s < num_struct)
@@ -2523,7 +2523,7 @@ fn deps_snapshot_with_hook(
                     let name = sec.decode_name(sec.structural_name_id(i), &mut sink, &mut memo);
                     structural_map.insert(name, (k as u32, i as u32, k as u32));
                 }
-                module_recs.push(crate::env::ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, lazy_consts.len() as u32] });
+                module_recs.push(crate::env::ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, lazy_consts.len() as u32, 0], _pad: 0 });
                 info.load_bytes(&mut st.names, &rec_bytes, k as u32, &module.header.module);
             }
         }

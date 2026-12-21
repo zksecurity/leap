@@ -18,6 +18,8 @@ pub enum Key {
     BigLit(u32),
     /// The literal text interned as one name component, including dots and the empty string.
     Str(Name),
+    /// A byte array literal: its index in `Info::byte_array_lits`.
+    ByteArray(u32),
     Const(Name, u32),
     FVar(u32, u32),
     Proj(Name, u32, u32),
@@ -36,7 +38,7 @@ pub struct KeyRec {
 impl KeyRec {
     #[inline]
     pub(crate) fn is_valid(self) -> bool {
-        self.tag <= 8
+        self.tag <= 9
     }
 }
 
@@ -53,6 +55,7 @@ impl Key {
             Key::Const(n, a) => r(6, n.0, a, 0),
             Key::FVar(x, a) => r(7, x, a, 0),
             Key::Proj(n, i, a) => r(8, n.0, i, a),
+            Key::ByteArray(i) => r(9, i, 0, 0),
         }
     }
     #[inline]
@@ -67,6 +70,7 @@ impl Key {
             6 => Key::Const(Name(r.a), r.b),
             7 => Key::FVar(r.a, r.b),
             8 => Key::Proj(Name(r.a), r.b, r.c),
+            9 => Key::ByteArray(r.a),
             _ => unreachable!("bad key record"),
         }
     }
@@ -2068,7 +2072,7 @@ impl Meta {
                 Some(e2) => {
                     if root {
                         let f = self.st.app_fn(e2);
-                        let bad = !matches!(self.st.get(f), E::Nat(_) | E::BigNat(_) | E::Str(_) | E::Const(..) | E::FVar(_) | E::Proj(..) | E::Pi(..));
+                        let bad = !matches!(self.st.get(f), E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) | E::Const(..) | E::FVar(_) | E::Proj(..) | E::Pi(..));
                         if bad {
                             return self.eta_strict_reduce(e1, root);
                         }
@@ -2180,6 +2184,12 @@ impl Meta {
             E::Nat(k) => Ok((Key::Lit(k), Vec::new())),
             E::BigNat(i) => Ok((self.big_lit_key(i), Vec::new())),
             E::Str(i) => Ok((Key::string_expr(&mut self.st, i), Vec::new())),
+            E::ByteArray(i) => {
+                let bs = self.st.ex.byte_arrays[i as usize].clone();
+                let n = self.info.byte_array_lits.len() as u32;
+                let id = *self.info.byte_array_lits.entry(bs).or_insert(n);
+                Ok((Key::ByteArray(id), Vec::new()))
+            }
             E::Const(c, _) => {
                 if self.cfg.stuck_ex && self.st.has_mvar(e) {
                     if self.info.red(c) == crate::info::Red::Reducible {
@@ -2514,7 +2524,7 @@ impl Meta {
             match k {
                 Key::Star => 0,
                 Key::Other => 1,
-                Key::Lit(_) | Key::BigLit(_) | Key::Str(_) => 2,
+                Key::Lit(_) | Key::BigLit(_) | Key::Str(_) | Key::ByteArray(_) => 2,
                 Key::FVar(..) => 3,
                 Key::Const(..) => 4,
                 Key::Arrow => 5,
@@ -2529,8 +2539,12 @@ impl Meta {
         match (a, b) {
             (Key::Lit(x), Key::Lit(y)) => x.cmp(&y),
             (Key::Str(x), Key::Str(y)) => names.last_str(x).unwrap().cmp(names.last_str(y).unwrap()),
-            (Key::Lit(_), Key::BigLit(_) | Key::Str(_)) | (Key::BigLit(_), Key::Str(_)) => Ordering::Less,
-            (Key::Str(_) | Key::BigLit(_), Key::Lit(_)) | (Key::Str(_), Key::BigLit(_)) => Ordering::Greater,
+            (Key::Lit(_), Key::BigLit(_) | Key::Str(_) | Key::ByteArray(_))
+            | (Key::BigLit(_), Key::Str(_) | Key::ByteArray(_))
+            | (Key::Str(_), Key::ByteArray(_)) => Ordering::Less,
+            (Key::ByteArray(_) | Key::Str(_) | Key::BigLit(_), Key::Lit(_))
+            | (Key::ByteArray(_) | Key::Str(_), Key::BigLit(_))
+            | (Key::ByteArray(_), Key::Str(_)) => Ordering::Greater,
             (Key::FVar(x, i), Key::FVar(y, j)) => x.cmp(&y).then(i.cmp(&j)),
             (Key::Const(x, i), Key::Const(y, j)) => quick(x, y).then(i.cmp(&j)),
             (Key::Proj(x, i, k), Key::Proj(y, j, l)) => quick(x, y).then(i.cmp(&j)).then(k.cmp(&l)),

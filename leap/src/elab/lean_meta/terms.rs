@@ -1375,6 +1375,21 @@ pub(super) fn eq_budgeted<'a, 'b, C: Core>(
                             }
                         }
                     }
+                    (lean::LiteralView::ByteArrayVal(bx), lean::LiteralView::ByteArrayVal(by)) => {
+                        let (ba, bb) = (bx.val(), by.val());
+                        if !ba.same(bb) {
+                            let (sx, sy) = (ba.as_slice(), bb.as_slice());
+                            if sx.len() != sy.len() {
+                                return Ok(0);
+                            }
+                            if !consume_n(&mut remaining, sx.len()) {
+                                return Ok(2);
+                            }
+                            if sx != sy {
+                                return Ok(0);
+                            }
+                        }
+                    }
                     _ => return Ok(0),
                 }
                 continue;
@@ -1660,6 +1675,13 @@ pub(super) fn eq_native_lean<'b, C: Core>(rt: &mut Rt<H<C>>, ea: crate::expr::Ex
                 };
                 if !ok { return Ok(false); }
             }
+            (NE::ByteArray(idx), ExprView::Lit(v)) => {
+                let ok = match v.field0(rt)?.view() {
+                    LiteralView::ByteArrayVal(bv) => bv.val().as_slice() == &*rt.elab().m.st_ref().ex.byte_arrays[idx as usize],
+                    _ => false,
+                };
+                if !ok { return Ok(false); }
+            }
             (NE::MData(kv, body), ExprView::Mdata(v)) => {
                 let data = v.data(rt)?;
                 let lean_kv = super::handles::kv_of(&mut rt.host, data.erase())?;
@@ -1690,6 +1712,7 @@ fn lit_eq(x: Ref<lean::Literal>, y: Ref<lean::Literal>) -> bool {
     match (x.view(), y.view()) {
         (LiteralView::NatVal(a), LiteralView::NatVal(b)) => a.val().big() == b.val().big(),
         (LiteralView::StrVal(a), LiteralView::StrVal(b)) => a.val().bytes() == b.val().bytes(),
+        (LiteralView::ByteArrayVal(a), LiteralView::ByteArrayVal(b)) => a.val().as_slice() == b.val().as_slice(),
         _ => false,
     }
 }
@@ -2189,13 +2212,16 @@ pub fn lt<C: Core>(rt: &mut Rt<H<C>>, a: E, b: E, hash: bool) -> R<bool> {
             }
             Ok(x.idx(rt)?.lt(y.idx(rt)?))
         }
-        // Literals: `natVal` before `strVal`, then by value.
+        // Literals: `natVal` before `strVal` before `byteArrayVal`, then by value.
         (ExprView::Lit(x), ExprView::Lit(y)) => {
             Ok(match (x.field0(rt)?.view(), y.field0(rt)?.view()) {
                 (LiteralView::NatVal(m), LiteralView::NatVal(n)) => m.val().lt(n.val()),
                 (LiteralView::StrVal(s), LiteralView::StrVal(t)) => s.val().bytes() < t.val().bytes(),
-                (LiteralView::NatVal(_), LiteralView::StrVal(_)) => true,
-                (LiteralView::StrVal(_), LiteralView::NatVal(_)) => false,
+                (LiteralView::ByteArrayVal(a), LiteralView::ByteArrayVal(b)) => a.val().as_slice() < b.val().as_slice(),
+                (LiteralView::NatVal(_), LiteralView::StrVal(_) | LiteralView::ByteArrayVal(_))
+                | (LiteralView::StrVal(_), LiteralView::ByteArrayVal(_)) => true,
+                (LiteralView::StrVal(_) | LiteralView::ByteArrayVal(_), LiteralView::NatVal(_))
+                | (LiteralView::ByteArrayVal(_), LiteralView::StrVal(_)) => false,
             })
         }
         _ => unreachable!("terms of one constructor"),
@@ -3106,7 +3132,7 @@ fn native_covers_mctx_bounded<C: Core>(
                         EN::MData(_, x) | EN::Proj(_, _, x) => {
                             push_e(x, bound, &memo, &mut seen_e, &mut todo_e);
                         }
-                        EN::BVar(_) | EN::FVar(_) | EN::Nat(_) | EN::BigNat(_) | EN::Str(_) => {}
+                        EN::BVar(_) | EN::FVar(_) | EN::Nat(_) | EN::BigNat(_) | EN::Str(_) | EN::ByteArray(_) => {}
                     }
                 }
                 while let Some((mid, bound)) = todo_m.pop() {

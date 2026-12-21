@@ -54,6 +54,7 @@ fn shape_hash(st: &crate::env::Store, e: Expr, shapes: &mut rustc_hash::FxHashMa
         E::Nat(v) => (9u8, v).hash(&mut s),
         E::BigNat(_) => 10u8.hash(&mut s),
         E::Str(_) => 11u8.hash(&mut s),
+        E::ByteArray(_) => 14u8.hash(&mut s),
         E::Proj(n, _, x) => (12u8, n, shape_hash(st, x, shapes)).hash(&mut s),
         E::MData(_, x) => (13u8, shape_hash(st, x, shapes)).hash(&mut s),
     }

@@ -790,12 +790,12 @@ fn log_refused_exponents_to<C: Core>(
         let r = match w {
             crate::meta::SafeOpWarning::Exponent(n) => {
                 let n = Obj::<Nat>::of_big(num_bigint::BigInt::from(n));
-                lean_rt::calls::warn_exponent(rt, n, cctx, csref, Erased)?
+                lean_rt::calls::warn_exponent(rt, n.borrow(), cctx, csref, Erased)?
             }
             crate::meta::SafeOpWarning::ShiftLeft(a, n) => {
                 let a = Obj::<Nat>::of_big(num_bigint::BigInt::from(a));
                 let n = Obj::<Nat>::of_big(num_bigint::BigInt::from(n));
-                lean_rt::calls::warn_shift_left(rt, a.borrow(), n, cctx, csref, Erased)?
+                lean_rt::calls::warn_shift_left(rt, a.borrow(), n.borrow(), cctx, csref, Erased)?
             }
         };
         if r.borrow().tag() != 0 { return trap("logging an exponent/shift warning threw an exception"); }
@@ -1533,6 +1533,7 @@ fn infer_type_of<C: Core>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>, view: ExprV
             let name = match v.field0(rt)?.view() {
                 lean::LiteralView::NatVal(_) => Obj::<lean::Name>::of_str("Nat"),
                 lean::LiteralView::StrVal(_) => Obj::<lean::Name>::of_str("String"),
+                lean::LiteralView::ByteArrayVal(_) => Obj::<lean::Name>::of_str("ByteArray"),
             };
             Some(super::terms::constructors::mk_const(rt, name, Obj::list_of(std::iter::empty()))?)
         }
@@ -1606,7 +1607,7 @@ fn native_grind_decidable<C: Core>(m: &mut C, ty: Expr) -> crate::meta::R<Option
         return Ok(None);
     };
     match m.st_ref().get(ty) {
-        E::Sort(_) | E::Pi(..) | E::Lam(..) | E::Nat(_) | E::BigNat(_) | E::Str(_) => return Ok(None),
+        E::Sort(_) | E::Pi(..) | E::Lam(..) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) => return Ok(None),
         E::App(f, p) => {
             if let E::Const(c, us) = m.st_ref().get(f)
                 && c == decidable
@@ -4081,7 +4082,7 @@ lean_rt::prim! {
 lean_rt::prim! {
     /// `inferType (e)` in `MetaM`.
     pub(super) fn infer_type[C: Core](rt: H<C>) for lean_rt::overrides::MetaInferType => (e, ctx, sref, cctx, csref, w) -> Obj<IoResult<lean::Expr>> {
-        let m = MetaRefs::of(&ctx, &sref, &cctx, &csref);
+        let m = MetaRefs { ctx, sref, cctx, csref };
         let Some(view) = native_infer_view(rt, e.borrow(), m)? else {
             return rt.fallback_fn((e, ctx, sref, cctx, csref, w));
         };
@@ -4104,27 +4105,29 @@ lean_rt::prim! {
 lean_rt::prim! {
     /// `isLevelDefEqAux (u v)` in `MetaM`.
     pub(super) fn is_level_def_eq[C: Core](rt: H<C>) for lean_rt::overrides::MetaIsLevelDefEqAux => (u, v, ctx, sref, cctx, csref, w) -> Obj<IoResult<Any>> {
-        if !MetaRefs::of(&ctx, &sref, &cctx, &csref).native(rt) {
+        let m = MetaRefs { ctx, sref, cctx, csref };
+        if !m.native(rt) {
             return rt.fallback_fn((u, v, ctx, sref, cctx, csref, w));
         }
-        is_level_def_eq_of(rt, u.borrow(), v.borrow(), MetaRefs::of(&ctx, &sref, &cctx, &csref))
+        is_level_def_eq_of(rt, u.borrow(), v.borrow(), m)
     }
 }
 
 lean_rt::prim! {
     /// `synthPending (mvarId)` in `MetaM`.
     pub(super) fn synth_pending[C: Core](rt: H<C>) for lean_rt::overrides::MetaSynthPending => (mvar, ctx, sref, cctx, csref, w) -> Obj<IoResult<Any>> {
-        if !MetaRefs::of(&ctx, &sref, &cctx, &csref).native(rt) {
+        let m = MetaRefs { ctx, sref, cctx, csref };
+        if !m.native(rt) {
             return rt.fallback_fn((mvar, ctx, sref, cctx, csref, w));
         }
-        synth_pending_of(rt, mvar.borrow(), MetaRefs::of(&ctx, &sref, &cctx, &csref))
+        synth_pending_of(rt, mvar.borrow(), m)
     }
 }
 
 lean_rt::prim! {
     /// `whnf (e)` in `MetaM`.
     pub(super) fn whnf[C: Core](rt: H<C>) for lean_rt::overrides::MetaWhnf => (e, ctx, sref, cctx, csref, w) -> Obj<IoResult<lean::Expr>> {
-        let m = MetaRefs::of(&ctx, &sref, &cctx, &csref);
+        let m = MetaRefs { ctx, sref, cctx, csref };
         match whnf_of(rt, e, m, m.ctx.keyed_config().config().transparency())? {
             Ok(value) => Ok(value),
             Err(e) => rt.fallback_fn((e, ctx, sref, cctx, csref, w)),
@@ -4287,10 +4290,11 @@ lean_rt::prim! {
 lean_rt::prim! {
     /// `Match.getEquationsForImpl (matchDeclName)` in `MetaM`.
     fn get_match_equations[C: Core](rt: H<C>) for lean_rt::overrides::MatchGetEquationsForImpl => (name, ctx, sref, cctx, csref, w) -> Obj<IoResult<lean::MetaMatchMatchEqns>> {
-        if !MetaRefs::of(&ctx, &sref, &cctx, &csref).native(rt) {
+        let m = MetaRefs { ctx, sref, cctx, csref };
+        if !m.native(rt) {
             return rt.fallback_fn((name, ctx, sref, cctx, csref, w));
         }
-        get_match_equations_of(rt, name.borrow(), MetaRefs::of(&ctx, &sref, &cctx, &csref))
+        get_match_equations_of(rt, name.borrow(), m)
     }
 }
 

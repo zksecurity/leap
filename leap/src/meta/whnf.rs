@@ -220,7 +220,7 @@ impl Meta {
 
     pub fn whnf_core(&mut self, e: Expr) -> R<Expr> {
         match self.st.get(e) {
-            E::Pi(..) | E::Lam(..) | E::Sort(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::BVar(_) | E::Const(..) => Ok(e),
+            E::Pi(..) | E::Lam(..) | E::Sort(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) | E::BVar(_) | E::Const(..) => Ok(e),
             E::FVar(x) => match self.unfold_let_value(x) {
                 Some(v) => self.whnf_core(v),
                 None => Ok(e),
@@ -422,27 +422,25 @@ impl Meta {
                 let s = self.st.cnst(s, &[]);
                 Ok(self.st.app(s, p))
             }
-            // `String.ofList [Char.ofNat c, …]` in weak head normal form.
-            E::Str(i) => {
+            // Lean 4.38: `String.ofByteArray e.0 e.1` and `ByteArray.mk e.0`.
+            E::Str(_) => {
                 if self.cfg.no_string_lit_to_ctor {
                     return Err(Ex::string_lit_to_ctor());
                 }
-                let cs: Vec<u32> = self.st.ex.strs[i as usize].chars().map(|c| c as u32).collect();
-                let z = crate::level::LevelStore::ZERO;
-                let [nc, nof, ncons, nnil, nlist] = ["Char", "Char.ofNat", "List.cons", "List.nil", "String.ofList"].map(|n| self.st.names.of(n));
-                let char_ty = self.st.cnst(nc, &[]);
-                let of_nat = self.st.cnst(nof, &[]);
-                let cons = self.st.cnst(ncons, &[z]);
-                let nil = self.st.cnst(nnil, &[z]);
-                let mut l = self.st.app(nil, char_ty);
-                for &c in cs.iter().rev() {
-                    let lit = self.st.nat_lit(c as u64);
-                    let ch = self.st.app(of_nat, lit);
-                    l = self.st.apps(cons, &[char_ty, ch, l]);
+                let [ns, nof] = ["String", "String.ofByteArray"].map(|n| self.st.names.of(n));
+                let p0 = self.st.proj(ns, 0, e);
+                let p1 = self.st.proj(ns, 1, e);
+                let of_ba = self.st.cnst(nof, &[]);
+                Ok(self.st.apps(of_ba, &[p0, p1]))
+            }
+            E::ByteArray(_) => {
+                if self.cfg.no_string_lit_to_ctor {
+                    return Err(Ex::string_lit_to_ctor());
                 }
-                let of_list = self.st.cnst(nlist, &[]);
-                let s = self.st.app(of_list, l);
-                self.whnf(s)
+                let [nb, nmk] = ["ByteArray", "ByteArray.mk"].map(|n| self.st.names.of(n));
+                let p0 = self.st.proj(nb, 0, e);
+                let mk = self.st.cnst(nmk, &[]);
+                Ok(self.st.app(mk, p0))
             }
             _ => Ok(e),
         }
@@ -1868,7 +1866,7 @@ impl Meta {
         }
         let r = loop {
             e = match self.st.get(e) {
-                E::Pi(..) | E::Lam(..) | E::Sort(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::BVar(_) => break Ok(e),
+                E::Pi(..) | E::Lam(..) | E::Sort(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) | E::BVar(_) => break Ok(e),
                 E::MData(_, body) => body,
                 E::FVar(x) => match self.unfold_let_value(x) {
                     Some(v) => v,

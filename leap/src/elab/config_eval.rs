@@ -982,22 +982,91 @@ impl<C: Core> Elab<C> {
         Ok(plan)
     }
 
+    /// Lean 4.38's `Lean.Meta.RecursorInfo.isReflexive`: whether any constructor in the mutual block has a
+    /// higher-order argument (`Pi`) mentioning one of the inductive types in `all`.
+    fn is_induct_reflexive(&mut self, all: &[Name]) -> R<bool> {
+        let saved = self.m.lctx();
+        let res = (|| -> R<bool> {
+            for &ind_name in all {
+                let ctors = match self.m.find(ind_name).map(|c| &c.kind) {
+                    Some(crate::env::Kind::Induct { ctors, .. }) => ctors.clone(),
+                    _ => continue,
+                };
+                for ctor_name in ctors {
+                    let Some(cty) = self.m.find(ctor_name).map(|c| c.ty) else { continue };
+                    let lctx_c = self.m.lctx();
+                    let (xs, _) = self.m.forall_telescope(cty);
+                    let mut found = false;
+                    for x in xs {
+                        let xty = self.m.infer(x)?;
+                        let arg_ty = self.m.whnf(xty)?;
+                        if matches!(self.m.st_ref().get(arg_ty), E::Pi(..))
+                            && self.expr_uses_any_const(arg_ty, all)
+                        {
+                            found = true;
+                            break;
+                        }
+                    }
+                    self.m.set_lctx(lctx_c);
+                    if found {
+                        return Ok(true);
+                    }
+                }
+            }
+            Ok(false)
+        })();
+        self.m.set_lctx(saved);
+        res
+    }
+
+    fn expr_uses_any_const(&self, root: Expr, targets: &[Name]) -> bool {
+        let st = self.m.st_ref();
+        let mut stack = vec![root];
+        let mut seen = rustc_hash::FxHashSet::default();
+        while let Some(e) = stack.pop() {
+            if !seen.insert(e) {
+                continue;
+            }
+            match st.get(e) {
+                E::Const(n, _) if targets.contains(&n) => return true,
+                E::App(f, a) => {
+                    stack.push(a);
+                    stack.push(f);
+                }
+                E::Lam(_, _, t, b) | E::Pi(_, _, t, b) => {
+                    stack.push(b);
+                    stack.push(t);
+                }
+                E::Let(_, t, v, b, _) => {
+                    stack.push(b);
+                    stack.push(v);
+                    stack.push(t);
+                }
+                E::Proj(_, _, y) | E::MData(_, y) => stack.push(y),
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// `getIndType`: the inductive type `ty` names, without universes, parameters or indices, and not nested or
     /// reflexive; with its constructors.
     fn eval_ind_type(&mut self, ty: Expr) -> R<(Name, Vec<Name>)> {
         let w = self.m.with_transparency(Transparency::Reducible, |m| m.whnf(ty))?;
         let E::Const(n, _) = self.m.st_ref().get(w) else { return err("not a constant") };
         let Some(c) = self.m.find(n) else { return err("unknown constant") };
-        let crate::env::Kind::Induct { nparams, nindices, ctors, reflexive, nnested, .. } = &c.kind else {
+        let crate::env::Kind::Induct { nparams, nindices, all, ctors, nnested, .. } = &c.kind else {
             return err("not an inductive type");
         };
         if !c.lparams.is_empty() || *nparams != 0 || *nindices != 0 {
             return err("has universe parameters, parameters, or indices");
         }
-        if *reflexive || *nnested > 0 {
+        let all = all.clone();
+        let ctors = ctors.clone();
+        if *nnested > 0 || self.is_induct_reflexive(&all)? {
             return err("has unsupported recursion");
         }
-        Ok((n, ctors.clone()))
+        Ok((n, ctors))
     }
 
     /// `useCtor`.

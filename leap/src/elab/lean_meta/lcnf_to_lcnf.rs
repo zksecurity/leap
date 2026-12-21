@@ -2754,7 +2754,7 @@ lean_rt::prim! {
             }
         };
         if lean_rt::calls::is_extern(rt, env_obj.clone(), decl_name.clone())?
-            || lean_rt::calls::lcnf_has_init_attr(rt, env_obj.clone(), decl_name.clone())?
+            || lean_rt::calls::lcnf_has_init_attr(rt, env_obj.borrow(), decl_name.borrow())?
             || lean_rt::calls::lcnf_is_export(rt, env_obj.clone(), decl_name.clone())?
         {
             return rt.fallback_fn((decl_name_arg, c_ctx, c_st, core_ctx, core_st, w));

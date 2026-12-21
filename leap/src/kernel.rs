@@ -334,6 +334,7 @@ impl ToKernel {
             E::Nat(n) => Node::Nat(std::sync::Arc::new(n.into())),
             E::BigNat(i) => Node::Nat(std::sync::Arc::new(st.ex.bignats[i as usize].clone())),
             E::Str(i) => Node::Str(std::sync::Arc::new(st.ex.strs[i as usize].to_string())),
+            E::ByteArray(_) => panic!("4.38 ByteArray literal kernel conversion awaits coordinated kernel switch"),
             E::FVar(_) | E::MVar(_) => panic!("free or meta variable in a term for the kernel"),
         };
         let h = k.node(n);
@@ -459,6 +460,7 @@ impl ToKernel {
                 E::Nat(n) => Node::Nat(std::sync::Arc::new(n.into())),
                 E::BigNat(i) => Node::Nat(std::sync::Arc::new(st.ex.bignats[i as usize].clone())),
                 E::Str(i) => Node::Str(std::sync::Arc::new(st.ex.strs[i as usize].to_string())),
+            E::ByteArray(_) => panic!("4.38 ByteArray literal kernel conversion awaits coordinated kernel switch"),
                 E::FVar(_) | E::MVar(_) => panic!("free or meta variable in a term for the kernel"),
             };
             let h = k.node(n);
@@ -1284,10 +1286,10 @@ impl Kernel {
             let h = self.to.name(st, &mut self.input, t.name);
             let h = self.input.visible_constant(h);
             let d = self.input.get_decl(h).map_err(|e| e.to_string())?;
-            let leap_kernel::env::Kind::Inductive { recursive, reflexive, nested: n, .. } = d.kind else { unreachable!() };
+            let leap_kernel::env::Kind::Inductive { recursive, nested: n, .. } = d.kind else { unreachable!() };
             nested = n;
-            let Kind::Induct { nparams, nindices, all, ctors, .. } = t.kind.clone() else { unreachable!() };
-            let kind = Kind::Induct { nparams, nindices, all, ctors, is_rec: recursive, reflexive, nnested: n as u32 };
+            let Kind::Induct { nparams, nindices, all, ctors, flags, .. } = t.kind.clone() else { unreachable!() };
+            let kind = Kind::Induct { nparams, nindices, all, ctors, is_rec: recursive, flags, nnested: n as u32 };
             out.push(Const { kind, ..(*t).clone() });
         }
         out.extend(block.iter().filter(|c| matches!(c.kind, Kind::Ctor { .. })).cloned());

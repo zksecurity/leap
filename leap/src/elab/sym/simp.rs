@@ -168,7 +168,7 @@ impl<C: Core> Elab<C> {
     /// Lean's `simpStep`: congruence on the parts of `e`.
     fn sym_simp_step(&mut self, cx: &mut SimpCx<'_, C>, e: Expr) -> R<SymRes> {
         match self.m.st_ref().get(e) {
-            E::Nat(_) | E::BigNat(_) | E::Str(_) | E::Sort(_) | E::BVar(_) | E::Const(..) | E::FVar(_) | E::MVar(_) => Ok(SymRes::RFL),
+            E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) | E::Sort(_) | E::BVar(_) | E::Const(..) | E::FVar(_) | E::MVar(_) => Ok(SymRes::RFL),
             E::Proj(..) => err("unexpected kernel projection term during simplification\npre-process and fold them as projection applications"),
             E::MData(kv, b) => match self.sym_simp(cx, b)? {
                 SymRes::Rfl { cd, .. } => Ok(SymRes::rfl_cd(cd)),

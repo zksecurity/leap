@@ -3966,7 +3966,7 @@ impl<C: Core> Elab<C> {
             E::MVar(_) => 2,
             E::Sort(_) => 3,
             E::Const(..) => 4,
-            E::Nat(_) | E::BigNat(_) | E::Str(_) => 5,
+            E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) => 5,
             E::MData(..) => 6,
             E::Proj(..) => 7,
             E::App(..) => 8,

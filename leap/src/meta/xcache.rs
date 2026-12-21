@@ -935,7 +935,7 @@ impl Meta {
             E::Pi(x, bi, t, b) => (7, if alpha { [0, 0] } else { [x.0, bi_code(bi)] }, smallvec::smallvec![t, b]),
             E::Let(x, t, v, b, nd) => (8, if alpha { [0, nd as u32] } else { [x.0, nd as u32] }, smallvec::smallvec![t, v, b]),
             E::Proj(s, i, x) if let Some(i) = i.small() => (12, [s.0, i], smallvec::smallvec![x]),
-            E::Proj(..) | E::BigNat(_) | E::Str(_) | E::MData(..) => {
+            E::Proj(..) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) | E::MData(..) => {
                 self.xcache.shape_toks = toks;
                 return None;
             }
@@ -1056,7 +1056,7 @@ impl Meta {
                 out.extend([12, s.0, i.small()?]);
                 self.ser(x, out, vars, lvars, max)?;
             }
-            E::BigNat(_) | E::Str(_) | E::MData(..) => return None,
+            E::BigNat(_) | E::Str(_) | E::ByteArray(_) | E::MData(..) => return None,
         }
         Some(())
     }
@@ -1132,7 +1132,7 @@ impl Meta {
                 out.extend([12, s.0, i.small()?]);
                 self.ser_answer(x, out, vars, lvars, max, seen, next_id)?;
             }
-            E::BigNat(_) | E::Str(_) | E::MData(..) => return None,
+            E::BigNat(_) | E::Str(_) | E::ByteArray(_) | E::MData(..) => return None,
         }
         if is_compound {
             let id = *next_id;

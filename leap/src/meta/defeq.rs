@@ -1605,7 +1605,7 @@ impl Meta {
         let t = self.consume_let(t);
         let s = self.consume_let(s);
         match (self.st.get(t), self.st.get(s)) {
-            (a @ (E::Nat(_) | E::BigNat(_) | E::Str(_)), b @ (E::Nat(_) | E::BigNat(_) | E::Str(_))) => {
+            (a @ (E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_)), b @ (E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_))) => {
                 Ok(lb(self.st.same_leaf(a, b)))
             }
             (E::Sort(u), E::Sort(v)) => Ok(lb(self.is_level_defeq(u, v)?)),
@@ -2205,7 +2205,7 @@ impl Meta {
     }
     fn is_simple(&self, e: Expr, allow_app: bool) -> bool {
         match self.st.get(e) {
-            E::BVar(_) | E::Sort(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::FVar(_) | E::MVar(_) => true,
+            E::BVar(_) | E::Sort(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) | E::FVar(_) | E::MVar(_) => true,
             E::App(f, a) => self.is_simple(a, false) && self.is_simple(f, allow_app),
             E::Proj(_, _, b) => self.is_simple(b, false),
             E::MData(_, b) => self.is_simple(b, allow_app),

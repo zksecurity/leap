@@ -1888,7 +1888,7 @@ impl<C: Core> Elab<C> {
                     stack.push(t);
                 }
                 E::MData(_, b) | E::Proj(_, _, b) => stack.push(b),
-                E::BVar(_) | E::FVar(_) | E::MVar(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) => {}
+                E::BVar(_) | E::FVar(_) | E::MVar(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) => {}
             }
         }
         out
