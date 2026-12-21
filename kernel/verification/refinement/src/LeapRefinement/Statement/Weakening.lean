@@ -104,7 +104,7 @@ theorem ulevelDenotes_list_det {ps : List Name} (hnd : ps.Nodup) :
 equivalent substitutions.
 Proof idea: induction on `h1` generalizing `Γ, Ξ₂, sub₁, sub₂, e₂, T`; invert `h2`:
 - `bound`: `SubstEquiv` + `Defeq.retype`.
-- `sort`/`const`/`natLit`/`strLit`: `ULevel.Denotes.det` / `list_det` + determinism of `ρ.head`/`litN`/`litS`.
+- `sort`/`const`/`natLit`/`strLit`/`byteArrayLit`: `ULevel.Denotes.det` / `list_det` + determinism of `ρ.head`/`litN`/`litS`/`litB`.
 - `app`: `Defeq.app_inv` + `app_typed_congr` + `Defeq.retype`.
 - `lam`/`pi`: `Defeq.lam_inv` / `forallE_inv`, `Defeq.subst_congr_or_eq`, `substEquiv_lift`, `Defeq.lamDF`/`forallEDF`.
 - `letE`: `Defeq.letE_inv`, `subst_lift_inst`, `substEquiv_extend`, `Defeq.zeta`.
@@ -152,6 +152,11 @@ theorem Reads.coherent_gen {ζ : Sigs} {E : Env ζ} {ρ : Roles E} {ps : List Na
   | strLit hh =>
     cases h2 with
     | strLit hh' =>
+      rw [hh] at hh'; cases hh'
+      simpa [Expr.wkClosed_subst] using hty
+  | byteArrayLit hh =>
+    cases h2 with
+    | byteArrayLit hh' =>
       rw [hh] at hh'; cases hh'
       simpa [Expr.wkClosed_subst] using hty
   | app _ _ ihf iha =>
@@ -373,11 +378,11 @@ theorem BlockOK.map {ζ₀ ζ₁ : Sigs} {E₀ : Env ζ₀} {ρ₀ : Roles E₀}
     (h : BlockOK E₀ ρ₀ np types) :
     BlockOK E₁ ρ₁ np types := by
   obtain ⟨ext, -, hcoord, hdec⟩ := hext
-  obtain ⟨ι, η, d, hs, hnp, hd, htypes, hnested⟩ := h
-  refine ⟨ι, η.map ext.sigs, d.map ext, hs, hnp, hdec η d hd, fun i => ?_,
+  obtain ⟨ι, η, hs, d, hnp, hd, htypes, hnested⟩ := h
+  refine ⟨ι, η.map ext.sigs, hs, d.map ext, hnp, hdec η d hd, fun i => ?_,
     fun t₀ ht₀ a => hcoord _ _ (hnested t₀ ht₀ a)⟩
-  obtain ⟨h1, h2, h3, himp, hisK, hproj, heta, hlarge, hc, hctors⟩ := htypes i
-  exact ⟨hcoord _ _ h1, h2, hcoord _ _ h3, himp, hisK, hproj, heta, hlarge,
+  obtain ⟨h1, h2, himp, hisK, hproj, heta, hlarge, h3, hc, hctors⟩ := htypes i
+  exact ⟨hcoord _ _ h1, h2, himp, hisK, hproj, heta, hlarge, hcoord _ _ h3,
     hc, fun j => ⟨hcoord _ _ (hctors j).1, (hctors j).2⟩⟩
 
 /-- `KindOK` is preserved under `EnvExtends`.

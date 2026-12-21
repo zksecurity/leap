@@ -63,6 +63,7 @@ def nodeView : Kernel.expr_ast.Node → Option (NodeView Nat)
   | .Proj s i a => some (.proj s.val i.val a.val)
   | .Nat n => some (.natLit n.val)
   | .Str s => some (.strLit s)
+  | .ByteArray bs => some (.byteArrayLit (bs.val.map fun b => UInt8.ofNat b.val))
 
 /-- A display string as text. -/
 def displayView (s : Str) : Option String := String.fromUTF8? ⟨(s.val.map (·.val.toUInt8)).toArray⟩

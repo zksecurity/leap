@@ -94,7 +94,7 @@ theorem bytes_sub (A X B : List U8) (o n : Nat) (h : o + n ≤ X.length)
 
 /-- Section `j` of a finished stream, between its prefix and the rest. -/
 theorem stream_split (fp : U64) (source : U64 × U64) (c : U64) (secs : List (List U8))
-    (h20 : secs.length = 20) (j : Nat) (hj : j < 20) :
+    (h21 : secs.length = 21) (j : Nat) (hj : j < 21) :
     ∃ A B, streamOf fp source c secs = A ++ secs[j] ++ B ∧ A.length = natOff secs j := by
   have hj' : j < secs.length := by omega
   have e : secs = secs.take j ++ secs[j] :: secs.drop (j + 1) := by
@@ -108,39 +108,39 @@ theorem stream_split (fp : U64) (source : U64 × U64) (c : U64) (secs : List (Li
     unfold streamOf writerBody
     rw [e2]
     simp [padTo8, List.append_assoc]
-  · rw [List.length_append, headerBytes_length _ _ _ _ (by simp [secLens, h20]), natOff]
+  · rw [List.length_append, headerBytes_length _ _ _ _ (by simp [secLens, h21]), natOff]
 
-theorem streamDir_lo (c : Nat) (secs : List (List U8)) (id : Nat) (h1 : 1 ≤ id) (h20 : id ≤ 20) :
+theorem streamDir_lo (c : Nat) (secs : List (List U8)) (id : Nat) (h1 : 1 ≤ id) (h21 : id ≤ 21) :
     (streamDir c secs).lo id = natOff secs (id - 1) := by
   simp [Directory.lo, Directory.rangeOf, streamDir, List.getD,
-    show id - 1 < 20 by omega]
+    show id - 1 < 21 by omega]
 
-theorem streamDir_count (c : Nat) (secs : List (List U8)) (id : Nat) (h1 : 1 ≤ id) (h20 : id ≤ 20) :
+theorem streamDir_count (c : Nat) (secs : List (List U8)) (id : Nat) (h1 : 1 ≤ id) (h21 : id ≤ 21) :
     (streamDir c secs).countOf id = (secs.getD (id - 1) List.nil).length / widths.getD (id - 1) 0 := by
   simp [Directory.countOf, streamDir, List.getD,
-    show id - 1 < 20 by omega]
+    show id - 1 < 21 by omega]
 
-theorem streamDir_hi (c : Nat) (secs : List (List U8)) (id : Nat) (h1 : 1 ≤ id) (h20 : id ≤ 20)
+theorem streamDir_hi (c : Nat) (secs : List (List U8)) (id : Nat) (h1 : 1 ≤ id) (h21 : id ≤ 21)
     (hdiv : (secs.getD (id - 1) List.nil).length % widths.getD (id - 1) 0 = 0) :
     (streamDir c secs).hi id = natOff secs (id - 1) + (secs.getD (id - 1) List.nil).length := by
   have hlo : (streamDir c secs).offsets.getD (id - 1) 0 = natOff secs (id - 1) := by
-    simp [streamDir, List.getD, show id - 1 < 20 by omega]
+    simp [streamDir, List.getD, show id - 1 < 21 by omega]
   simp only [Directory.hi, Directory.rangeOf]
-  rw [hlo, streamDir_count c secs id h1 h20, Nat.div_mul_cancel (Nat.dvd_of_mod_eq_zero hdiv)]
+  rw [hlo, streamDir_count c secs id h1 h21, Nat.div_mul_cancel (Nat.dvd_of_mod_eq_zero hdiv)]
 
 
 section sections
 variable {fp : U64} {source : U64 × U64} {c : U64} {secs : List (List U8)}
 
 /-- A `u32` section of a finished stream reads back word by word. -/
-theorem u32At_sec (h20 : secs.length = 20) (hmax : (streamOf fp source c secs).length ≤ Usize.max)
-    {id : Nat} (h1 : 1 ≤ id) (hid : id ≤ 20) {ws : List U32} (hsec : secs.getD (id - 1) List.nil = leBytes32 ws)
+theorem u32At_sec (h21 : secs.length = 21) (hmax : (streamOf fp source c secs).length ≤ Usize.max)
+    {id : Nat} (h1 : 1 ≤ id) (hid : id ≤ 21) {ws : List U32} (hsec : secs.getD (id - 1) List.nil = leBytes32 ws)
     (hdiv : (leBytes32 ws).length % widths.getD (id - 1) 0 = 0) {j : Nat} (hj : j < ws.length) :
     u32At (bytesOfL (streamOf fp source c secs)) (streamDir c.val secs) id j = some ws[j].val := by
   unfold u32At wordAt
   rw [streamDir_lo _ _ _ h1 hid, streamDir_hi _ _ _ h1 hid (by rw [hsec]; exact hdiv), hsec, leBytes32_length,
     ite_eq_left (by omega)]
-  obtain ⟨A, B, hst, hA⟩ := stream_split fp source c secs h20 (id - 1) (by omega)
+  obtain ⟨A, B, hst, hA⟩ := stream_split fp source c secs h21 (id - 1) (by omega)
   have hget : secs[id - 1]'(by omega) = leBytes32 ws := by
     rw [← hsec]; simp [List.getD, List.getElem?_eq_getElem (show id - 1 < secs.length by omega)]
   rw [hget] at hst
@@ -148,8 +148,8 @@ theorem u32At_sec (h20 : secs.length = 20) (hmax : (streamOf fp source c secs).l
   rw [← hA]
   exact word32_in A B ws j hj hmax
 
-theorem u32Slice_sec (h20 : secs.length = 20) (hmax : (streamOf fp source c secs).length ≤ Usize.max)
-    {id : Nat} (h1 : 1 ≤ id) (hid : id ≤ 20) {ws : List U32} (hsec : secs.getD (id - 1) List.nil = leBytes32 ws)
+theorem u32Slice_sec (h21 : secs.length = 21) (hmax : (streamOf fp source c secs).length ≤ Usize.max)
+    {id : Nat} (h1 : 1 ≤ id) (hid : id ≤ 21) {ws : List U32} (hsec : secs.getD (id - 1) List.nil = leBytes32 ws)
     (hdiv : (leBytes32 ws).length % widths.getD (id - 1) 0 = 0) {st n : Nat} (hn : st + n ≤ ws.length) :
     u32Slice (bytesOfL (streamOf fp source c secs)) (streamDir c.val secs) id st n =
       some (wordsN ((ws.drop st).take n)) := by
@@ -164,16 +164,16 @@ theorem u32Slice_sec (h20 : secs.length = 20) (hmax : (streamOf fp source c secs
     simp [wordsN, List.getD, List.getElem?_eq_getElem (show st + k < ws.length by omega)]
   · intro k hk
     have hk' : st + k < ws.length := by simp at hk; omega
-    rw [u32At_sec h20 hmax h1 hid hsec hdiv hk']
+    rw [u32At_sec h21 hmax h1 hid hsec hdiv hk']
     simp [List.getD, List.getElem?_eq_getElem hk']
 
 /-- A byte section of a finished stream reads back as its bytes. -/
-theorem bytesAt_sec (h20 : secs.length = 20) (hmax : (streamOf fp source c secs).length ≤ Usize.max)
-    {id : Nat} (hid : id - 1 < 20) {X : List U8} (hsec : secs.getD (id - 1) List.nil = X) {o n : Nat}
+theorem bytesAt_sec (h21 : secs.length = 21) (hmax : (streamOf fp source c secs).length ≤ Usize.max)
+    {id : Nat} (hid : id - 1 < 21) {X : List U8} (hsec : secs.getD (id - 1) List.nil = X) {o n : Nat}
     (h : o + n ≤ X.length) :
     bytesAt (bytesOfL (streamOf fp source c secs)) (natOff secs (id - 1) + o) n =
       some (u8s ((X.drop o).take n)) := by
-  obtain ⟨A, B, hst, hA⟩ := stream_split fp source c secs h20 (id - 1) hid
+  obtain ⟨A, B, hst, hA⟩ := stream_split fp source c secs h21 (id - 1) hid
   have hget : secs[id - 1]'(by omega) = X := by
     rw [← hsec]; simp [List.getD, List.getElem?_eq_getElem (show id - 1 < secs.length by omega)]
   rw [hget] at hst
@@ -182,7 +182,7 @@ theorem bytesAt_sec (h20 : secs.length = 20) (hmax : (streamOf fp source c secs)
   exact bytes_sub A X B o n h hmax
 
 /-- A stream whose `WORDS` and `BYTES` sections hold a pool's words and bytes reads back that pool. -/
-theorem stream_poolReads (h20 : secs.length = 20) (hmax : (streamOf fp source c secs).length ≤ Usize.max)
+theorem stream_poolReads (h21 : secs.length = 21) (hmax : (streamOf fp source c secs).length ≤ Usize.max)
     {Wl : List U32} {Bl : List U8} (hW : secs.getD (WORDS - 1) List.nil = leBytes32 Wl)
     (hB : secs.getD (BYTES - 1) List.nil = Bl) :
     PoolReads (bytesOfL (streamOf fp source c secs)) (streamDir c.val secs) (wordsN Wl) (bytesN Bl) := by
@@ -191,7 +191,7 @@ theorem stream_poolReads (h20 : secs.length = 20) (hmax : (streamOf fp source c 
   constructor
   · intro off len hl
     unfold poolWords
-    rw [u32Slice_sec h20 hmax (by decide) (by decide) hW hdivW (by simpa [wordsN] using hl)]
+    rw [u32Slice_sec h21 hmax (by decide) (by decide) hW hdivW (by simpa [wordsN] using hl)]
     simp [wordsN, List.map_drop, List.map_take]
   · intro lo hi len hl
     unfold poolBytes
@@ -200,7 +200,7 @@ theorem stream_poolReads (h20 : secs.length = 20) (hmax : (streamOf fp source c 
     have hlen : (bytesN Bl).length = Bl.length := by simp [bytesN]
     rw [streamDir_lo _ _ _ (by decide) (by decide), streamDir_hi _ _ _ (by decide) (by decide) hdivB, hB,
       ite_eq_left (by omega)]
-    rw [bytesAt_sec h20 hmax (by decide) hB (by omega)]
+    rw [bytesAt_sec h21 hmax (by decide) hB (by omega)]
     simp [u8s, bytesN, List.map_drop, List.map_take]
 
 end sections

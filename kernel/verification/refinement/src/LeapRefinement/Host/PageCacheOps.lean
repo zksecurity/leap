@@ -1108,6 +1108,7 @@ def isOnceLockNewSite (k : PageRecordKind) (lv : OnceLockLevel) : Generated.Site
        | .PairU32U32, .PairU32U32 | .PairU32VecU32, .PairU32VecU32
        | .PairUnivU32, .PairUnivU32 | .U32, .U32 | .U64, .U64
        | .ArcBigUint, .ArcBigUint | .ArcStr, .ArcStr | .ArcString, .ArcString
+       | .ArcVecU8, .ArcVecU8
        | .VecU32, .VecU32 | .VecU64, .VecU64 | .OptionArcStr, .OptionArcStr
        | .NameKey, .NameKey | .Univ, .Univ | .PackedNode, .PackedNode => true
        | _, _ => false) &&
