@@ -1870,6 +1870,27 @@ impl<'v, 'a> View<'v, 'a> {
         }
     }
 
+    /// Expose a wrapper before unfolding a regular definition it is applied to.
+    /// The arguments may differ, so this only chooses which side to step.
+    fn unfolding_rank(self, context: &crate::synthetic::Context, v: V, other: V) -> (u8, u32) {
+        let rank = self.delta_rank(context, v);
+        if rank.0 == 1
+            && self.delta_rank(context, other).0 == 1
+            && let Val::Neutral(Head::Const(n, _, _), sp) = self.val(v)
+            && let Val::Neutral(Head::Const(m, _, _), ms) = self.val(other)
+            && n != m
+        {
+            for &arg in self.args(sp) {
+                if let Val::Neutral(Head::Const(a, _, _), args) = self.val(arg)
+                    && a == m && self.spine_len(args) == self.spine_len(ms)
+                {
+                    return (2, 0);
+                }
+            }
+        }
+        rank
+    }
+
     /// Whether `a` is `eagerReduce _ x`.
     #[inline(always)]
     fn is_eager_argument(self, a: Expr) -> bool {
@@ -6679,7 +6700,10 @@ impl<'a> Engine<'a> {
         }
         match (self.view().is_definition(self.context, x), self.view().is_definition(self.context, y)) {
             (true, true) => {
-                let (rx, ry) = (self.view().delta_rank(self.context, x), self.view().delta_rank(self.context, y));
+                let (rx, ry) = (
+                    self.view().unfolding_rank(self.context, x, y),
+                    self.view().unfolding_rank(self.context, y, x),
+                );
                 let (sx, sy) = if self.same_head(x, y) || rx == ry {
                     (self.step(x, false)?, self.step(y, false)?)
                 } else if rx > ry {
