@@ -236,6 +236,7 @@ import Layered.Stateful.NativeBackingP
 import Layered.Stateful.ModuleCheckpoint
 import Layered.Stateful.ModuleEncode
 import Layered.Stateful.ModuleBegin
+import Layered.Stateful.ModuleArtifactDrawInv
 import Layered.Stateful.ModuleCommit
 import Layered.Stateful.WorkerSoundP
 import Layered.Stateful.WorkerVerdictPhysP
@@ -256,6 +257,8 @@ import Layered.Stateful.EvalPollSimInductive
 import Layered.Stateful.EvalPollSimArbitrary
 import Layered.Stateful.DagWitnessEval
 import Layered.Stateful.DagNonVacuous
+import Layered.Stateful.DagCheckpointInv
+import Layered.Stateful.DagArtifactInv
 
 /-!
 # Layered Verification Root Target

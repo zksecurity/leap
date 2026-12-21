@@ -149,6 +149,48 @@ theorem parse_transaction_rollback_artifact_inv (w64 : System.Platform.numBits =
 
 /-! ## Section 3: Transaction and View Bridges -/
 
+private theorem checkpoint_after_flush_len_index_eq_sal (w64 : System.Platform.numBits = 64)
+    {self self' : Kernel.parse.Input} {owner : Option Std.U64}
+    {r : core.result.Result Kernel.parse.transaction.Checkpoint
+      (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (hwf : SessionCoreWF self)
+    (hfn : SessionArenaFlatOK self.env.names) (hfk : SessionArenaFlatOK self.env.name_keys)
+    (h : Kernel.parse.transaction.Input.checkpoint_after_flush self owner = .ok (r, self')) :
+    sessionArenaLen self'.env.names = sessionArenaLen self.env.names ∧
+    sessionArenaLen self'.env.name_keys = sessionArenaLen self.env.name_keys ∧
+    L self'.names = L self.names ∧ logicalGet self'.names = logicalGet self.names ∧
+    L self'.levels = L self.levels ∧ logicalGet self'.levels = logicalGet self.levels ∧
+    L self'.exprs = L self.exprs ∧ logicalGet self'.exprs = logicalGet self.exprs := by
+  unfold Kernel.parse.transaction.Input.checkpoint_after_flush at h
+  rcases bind_eq_ok h with ⟨ro, _, h⟩
+  cases ro with
+  | Err _ =>
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  | Ok _ =>
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨⟨r2, e⟩, hbt, h⟩
+    obtain ⟨_, _, _, _, hlenN2, hlenK2, _, _, _, _⟩ :=
+      env_begin_transaction_session_wf w64 hwf.1 hwf.2.1 hfn hfk hwf.2.2.2.2.2.2.2.1 hbt
+    cases r2 with
+    | Err _ =>
+      rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+      exact ⟨hlenN2, hlenK2, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    | Ok _ =>
+      rcases bind_eq_ok h with ⟨im, himN, h⟩
+      rcases bind_eq_ok h with ⟨im1, himL, h⟩
+      rcases bind_eq_ok h with ⟨im2, himE, h⟩
+      rcases bind_eq_ok h with ⟨⟨_, _⟩, _, h⟩
+      rcases bind_eq_ok h with ⟨⟨_, _⟩, _, h⟩
+      rcases bind_eq_ok h with ⟨_, _, h⟩
+      rcases bind_eq_ok h with ⟨_, _, h⟩
+      rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+      exact ⟨hlenN2, hlenK2,
+        indexMap_begin_L_eq_sal himN, logicalGet_begin himN,
+        indexMap_begin_L_eq_sal himL, logicalGet_begin himL,
+        indexMap_begin_L_eq_sal himE, logicalGet_begin himE⟩
+
 /-- `parse.transaction.Input.checkpoint` preserves `sessionArenaLen` on both name arenas and
 preserves `L` and `logicalGet` on all three index maps (`names`, `levels`, `exprs`) across both
 `Ok` and `Err` returns. -/
@@ -180,45 +222,13 @@ theorem parse_transaction_checkpoint_len_index_eq (w64 : System.Platform.numBits
       congrArg L him1.2.2.symm, congrArg logicalGet him1.2.2.symm⟩
   | Ok _ =>
     rcases bind_eq_ok h with ⟨_, _, h⟩
-    rcases bind_eq_ok h with ⟨o, _, h⟩
-    unfold Kernel.parse.transaction.Input.checkpoint_after_flush at h
-    rcases bind_eq_ok h with ⟨ro, _, h⟩
-    cases ro with
-    | Err _ =>
-      rcases bind_eq_ok h with ⟨_, _, h⟩
-      rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-      exact ⟨hlenN1, hlenK1,
-        congrArg L him1.1.symm, congrArg logicalGet him1.1.symm,
-        congrArg L him1.2.1.symm, congrArg logicalGet him1.2.1.symm,
-        congrArg L him1.2.2.symm, congrArg logicalGet him1.2.2.symm⟩
-    | Ok _ =>
-      rcases bind_eq_ok h with ⟨_, _, h⟩
-      rcases bind_eq_ok h with ⟨⟨r2, e⟩, hbt, h⟩
-      obtain ⟨_, _, _, _, hlenN2, hlenK2, _, _, _, _⟩ :=
-        env_begin_transaction_session_wf w64 hwf1.1 hwf1.2.1 hfn1 hfk1 hwf1.2.2.2.2.2.2.2.1 hbt
-      cases r2 with
-      | Err _ =>
-        rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-        exact ⟨hlenN2.trans hlenN1, hlenK2.trans hlenK1,
-          congrArg L him1.1.symm, congrArg logicalGet him1.1.symm,
-          congrArg L him1.2.1.symm, congrArg logicalGet him1.2.1.symm,
-          congrArg L him1.2.2.symm, congrArg logicalGet him1.2.2.symm⟩
-      | Ok _ =>
-        rcases bind_eq_ok h with ⟨im, himN, h⟩
-        rcases bind_eq_ok h with ⟨im1, himL, h⟩
-        rcases bind_eq_ok h with ⟨im2, himE, h⟩
-        rcases bind_eq_ok h with ⟨⟨_, _⟩, _, h⟩
-        rcases bind_eq_ok h with ⟨⟨_, _⟩, _, h⟩
-        rcases bind_eq_ok h with ⟨_, _, h⟩
-        rcases bind_eq_ok h with ⟨_, _, h⟩
-        rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-        exact ⟨hlenN2.trans hlenN1, hlenK2.trans hlenK1,
-          (indexMap_begin_L_eq_sal himN).trans (congrArg L him1.1.symm),
-          (logicalGet_begin himN).trans (congrArg logicalGet him1.1.symm),
-          (indexMap_begin_L_eq_sal himL).trans (congrArg L him1.2.1.symm),
-          (logicalGet_begin himL).trans (congrArg logicalGet him1.2.1.symm),
-          (indexMap_begin_L_eq_sal himE).trans (congrArg L him1.2.2.symm),
-          (logicalGet_begin himE).trans (congrArg logicalGet him1.2.2.symm)⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    obtain ⟨hlenN2, hlenK2, hLN2, hlogN2, hLL2, hlogL2, hLE2, hlogE2⟩ :=
+      checkpoint_after_flush_len_index_eq_sal w64 hwf1 hfn1 hfk1 h
+    exact ⟨hlenN2.trans hlenN1, hlenK2.trans hlenK1,
+      hLN2.trans (congrArg L him1.1.symm), hlogN2.trans (congrArg logicalGet him1.1.symm),
+      hLL2.trans (congrArg L him1.2.1.symm), hlogL2.trans (congrArg logicalGet him1.2.1.symm),
+      hLE2.trans (congrArg L him1.2.2.symm), hlogE2.trans (congrArg logicalGet him1.2.2.symm)⟩
 
 /-- `parse.transaction.Input.commit_checkpoint` preserves `sessionArenaLen` on both `env.names` and
 `env.name_keys` across both `Ok` and `Err` returns, transporting any handle bound strictly below
@@ -652,48 +662,104 @@ theorem parse_artifact_rollback_module_artifact_inv (w64 : System.Platform.numBi
     subst hself'
     exact Or.inr ⟨hinv1, hlen1, hclq1, hLN1, hlogN1, hLL1, hlogL1, hLE1, hlogE1⟩
 
-private theorem parse_transaction_checkpoint_artifact_inv_sal (w64 : System.Platform.numBits = 64)
-    {self self' : Kernel.parse.Input}
+/-- Uniform normal-return postcondition of a `flush` + `checkpoint_after_flush` checkpoint step
+under `SessionArtifactInv` with independent copies (`bs`), name-intern (`niBs`), and index-map
+snapshot (`snaps`) stacks. -/
+def CheckpointArtifactPost (self self' : Kernel.parse.Input)
+    (r : core.result.Result Kernel.parse.transaction.Checkpoint
+      (Kernel.error_ast.Error Kernel.error.Diagnostic))
+    (bs niBs : List Nat) (snaps : SessionIndexSnaps) : Prop :=
+  sessionArenaLen self'.env.names = sessionArenaLen self.env.names ∧
+  sessionArenaLen self'.env.name_keys = sessionArenaLen self.env.name_keys ∧
+  self'.clique = self.clique ∧
+  self'.env.written = self.env.written ∧
+  L self'.names = L self.names ∧ logicalGet self'.names = logicalGet self.names ∧
+  L self'.levels = L self.levels ∧ logicalGet self'.levels = logicalGet self.levels ∧
+  L self'.exprs = L self.exprs ∧ logicalGet self'.exprs = logicalGet self.exprs ∧
+  (∀ cp, r = .Ok cp →
+    cp.names.val = sessionArenaLen self.env.names ∧
+    0 < cp.names.val ∧
+    self'.env.compact_name_intern = none ∧
+    SessionArtifactInv self' (bs ++ [cp.names.val]) (niBs ++ [cp.names.val])
+      ⟨snaps.names ++ [(L self.names, logicalGet self.names)],
+       snaps.levels ++ [(L self.levels, logicalGet self.levels)],
+       snaps.exprs ++ [(L self.exprs, logicalGet self.exprs)]⟩ ∧
+    ∀ idx v, logicalGet self.names idx = some v → v.val < cp.names.val) ∧
+  (∀ e, r = .Err e →
+    self'.env.compact_name_intern = self.env.compact_name_intern ∧
+    SessionArtifactInv self' bs niBs snaps)
+
+/-- Uniform normal-return postcondition of `open_module_artifact` / `openModuleArtifactWith`
+under `SessionArtifactInv` with independent copies (`bs`), name-intern (`niBs`), and index-map
+snapshot (`snaps`) stacks, matching `parse_artifact_open_module_artifact_inv` verbatim. -/
+def OpenModuleArtifactPost (self self' : Kernel.parse.Input)
+    (r : core.result.Result Kernel.parse.artifact.ModuleCheckpoint
+      (Kernel.error_ast.Error Kernel.error.Diagnostic))
+    (bs niBs : List Nat) (snaps : SessionIndexSnaps) : Prop :=
+  sessionArenaLen self'.env.names = sessionArenaLen self.env.names ∧
+  sessionArenaLen self'.env.name_keys = sessionArenaLen self.env.name_keys ∧
+  self'.env.written = self.env.written ∧
+  (∀ mcp, r = .Ok mcp →
+    mcp.publication.names.val = sessionArenaLen self.env.names ∧
+    mcp.module.names.val = sessionArenaLen self.env.names ∧
+    0 < mcp.publication.names.val ∧
+    self'.clique = self.clique ∧
+    self'.env.compact_name_intern = none ∧
+    SessionArtifactInv self'
+      (bs ++ [mcp.publication.names.val, mcp.module.names.val])
+      (niBs ++ [mcp.publication.names.val, mcp.module.names.val])
+      ⟨snaps.names ++ [(L self.names, logicalGet self.names),
+                       (L self.names, logicalGet self.names)],
+       snaps.levels ++ [(L self.levels, logicalGet self.levels),
+                        (L self.levels, logicalGet self.levels)],
+       snaps.exprs ++ [(L self.exprs, logicalGet self.exprs),
+                       (L self.exprs, logicalGet self.exprs)]⟩ ∧
+    ∀ idx v, logicalGet self.names idx = some v → v.val < mcp.publication.names.val) ∧
+  (∀ e, r = .Err e →
+    SessionArtifactInv self' bs niBs snaps ∨
+    (self'.env.compact_name_intern = none ∧
+     SessionArtifactInv self'
+       (bs ++ [sessionArenaLen self.env.names])
+       (niBs ++ [sessionArenaLen self.env.names])
+       ⟨snaps.names ++ [(L self.names, logicalGet self.names)],
+        snaps.levels ++ [(L self.levels, logicalGet self.levels)],
+        snaps.exprs ++ [(L self.exprs, logicalGet self.exprs)]⟩) ∨
+    (self'.env.compact_name_intern = none ∧
+     SessionArtifactInv self'
+       (bs ++ [sessionArenaLen self.env.names, sessionArenaLen self.env.names])
+       (niBs ++ [sessionArenaLen self.env.names, sessionArenaLen self.env.names])
+       ⟨snaps.names ++ [(L self.names, logicalGet self.names),
+                        (L self.names, logicalGet self.names)],
+        snaps.levels ++ [(L self.levels, logicalGet self.levels),
+                         (L self.levels, logicalGet self.levels)],
+        snaps.exprs ++ [(L self.exprs, logicalGet self.exprs),
+                        (L self.exprs, logicalGet self.exprs)]⟩))
+
+private theorem parse_transaction_checkpoint_after_flush_artifact_inv_sal
+    (w64 : System.Platform.numBits = 64)
+    {self self' : Kernel.parse.Input} {owner : Option Std.U64}
     {r : core.result.Result Kernel.parse.transaction.Checkpoint
       (Kernel.error_ast.Error Kernel.error.Diagnostic)}
     {bs niBs : List Nat} {snaps : SessionIndexSnaps}
     (hinv : SessionArtifactInv self bs niBs snaps)
-    (h : Kernel.parse.transaction.Input.checkpoint self = .ok (r, self')) :
-    sessionArenaLen self'.env.names = sessionArenaLen self.env.names ∧
-    sessionArenaLen self'.env.name_keys = sessionArenaLen self.env.name_keys ∧
-    self'.clique = self.clique ∧
-    self'.env.written = self.env.written ∧
-    L self'.names = L self.names ∧ logicalGet self'.names = logicalGet self.names ∧
-    L self'.levels = L self.levels ∧ logicalGet self'.levels = logicalGet self.levels ∧
-    L self'.exprs = L self.exprs ∧ logicalGet self'.exprs = logicalGet self.exprs ∧
-    (∀ cp, r = .Ok cp →
-      cp.names.val = sessionArenaLen self.env.names ∧
-      0 < cp.names.val ∧
-      self'.env.compact_name_intern = none ∧
-      SessionArtifactInv self' (bs ++ [cp.names.val]) (niBs ++ [cp.names.val])
-        ⟨snaps.names ++ [(L self.names, logicalGet self.names)],
-         snaps.levels ++ [(L self.levels, logicalGet self.levels)],
-         snaps.exprs ++ [(L self.exprs, logicalGet self.exprs)]⟩ ∧
-      ∀ idx v, logicalGet self.names idx = some v → v.val < cp.names.val) ∧
-    (∀ e, r = .Err e →
-      self'.env.compact_name_intern = self.env.compact_name_intern ∧
-      SessionArtifactInv self' bs niBs snaps) := by
+    (h : Kernel.parse.transaction.Input.checkpoint_after_flush self owner = .ok (r, self')) :
+    CheckpointArtifactPost self self' r bs niBs snaps := by
   rcases hinv with ⟨hwf, hfn, hfk, hbN, hbK, hcop, hniF, hidx⟩
   obtain ⟨hwf', hfn', hfk', hclq', hwr', hcopOk, hcopErr⟩ :=
-    parse_transaction_checkpoint_copies_inv w64 hwf hfn hfk hcop h
+    parse_transaction_checkpoint_after_flush_copies_inv w64 hwf hfn hfk hcop h
   obtain ⟨_, _, _, _, _, hniOk, hniErr⟩ :=
-    parse_transaction_checkpoint_name_intern_inv w64 hwf hfn hfk hniF h
+    parse_transaction_checkpoint_after_flush_name_intern_inv w64 hwf hfn hfk hniF h
   obtain ⟨hbN', hbK'⟩ :=
-    parse_transaction_checkpoint_arena_backing_wf w64 hwf.1.1 hwf.2.1.1 hbN hbK h
-  obtain ⟨hidxOk, hidxErr⟩ :=
-    parse_transaction_checkpoint_index_nested_wf hidx h
-  have hsaved := parse_transaction_checkpoint_saved_bound w64 hwf hfn hfk hidx h
+    parse_transaction_checkpoint_after_flush_arena_backing_wf w64 hwf.1.1 hwf.2.1.1 hbN hbK h
+  obtain ⟨_, hidxErr⟩ :=
+    parse_transaction_checkpoint_after_flush_index_nested_wf hidx h
+  have hsaved := parse_transaction_checkpoint_after_flush_saved_bound w64 hwf hfn hfk hidx h
   obtain ⟨hlenN, hlenK, hLN, hlogN, hLL, hlogL, hLE, hlogE⟩ :=
-    parse_transaction_checkpoint_len_index_eq w64 hwf hfn hfk h
+    checkpoint_after_flush_len_index_eq_sal w64 hwf hfn hfk h
   refine ⟨hlenN, hlenK, hclq', hwr', hLN, hlogN, hLL, hlogL, hLE, hlogE, ?_, ?_⟩
   · intro cp hok
-    obtain ⟨hcpLen, hpos, hcni', _, _, hcop'⟩ := hcopOk cp hok
-    obtain ⟨_, _, _, _, _, hniF'⟩ := hniOk cp hok
+    obtain ⟨hcpLen, hpos, hcni', _, _, _, hcop'⟩ := hcopOk cp hok
+    obtain ⟨_, _, _, _, _, _, hniF'⟩ := hniOk cp hok
     obtain ⟨hidx', hbound⟩ := hsaved cp hok
     exact ⟨hcpLen.trans hlenN, hpos, hcni',
       ⟨hwf', hfn', hfk', hbN', hbK', hcop', hniF', hidx'⟩, hbound⟩
@@ -702,65 +768,212 @@ private theorem parse_transaction_checkpoint_artifact_inv_sal (w64 : System.Plat
     obtain ⟨_, hidx'⟩ := hidxErr e herr
     exact ⟨hcni', ⟨hwf', hfn', hfk', hbN', hbK', hcopErr e herr, hniF', hidx'⟩⟩
 
-/-- Normal-return preservation across `parse.artifact.Input.open_module_artifact`:
-- Unconditionally preserves `sessionArenaLen` on both name arenas and `env.written`.
-- On `Ok mcp`, pushes two nested checkpoints (`mcp.publication` then `mcp.module`) with
-  `mcp.publication.names.val = sessionArenaLen self.env.names`,
-  `mcp.module.names.val = sessionArenaLen self.env.names`, `0 < mcp.publication.names.val`,
-  `self'.clique = self.clique`, `self'.env.compact_name_intern = none`, `SessionArtifactInv` at
-  the double-pushed frame stacks (with identical saved index snapshots matching `self`), and the
-  saved index-map handle bound `∀ idx v, logicalGet self.names idx = some v → v.val < mcp.publication.names.val`.
-- On `Err _`, leaves `0`, `1`, or `2` extra frames (all bounded by `sessionArenaLen self.env.names`
-  with saved index snapshot matching `self`) on `bs`, `niBs`, and `snaps`, matching the guard /
-  first-checkpoint / second-checkpoint-rollback / `enter_module_view`-rollback failure exits. -/
-theorem parse_artifact_open_module_artifact_inv (w64 : System.Platform.numBits = 64)
+/-- Normal-return `CheckpointArtifactPost` for any `flush` followed by `checkpoint_after_flush`
+with an arbitrary `owner : Option Std.U64` (covering both extracted `checkpoint` and host
+`checkpointWithDraw draw` with no `CHECKPOINTS`/`next_checkpoint` hypothesis). -/
+theorem parse_transaction_flush_checkpoint_artifact_inv (w64 : System.Platform.numBits = 64)
+    {self self1 self' : Kernel.parse.Input}
+    {r_fl : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    {r : core.result.Result Kernel.parse.transaction.Checkpoint
+      (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    {bs niBs : List Nat} {snaps : SessionIndexSnaps}
+    (hinv : SessionArtifactInv self bs niBs snaps)
+    (hfl : Kernel.parse.Input.flush self = .ok (r_fl, self1))
+    (herr : ∀ e, r_fl = .Err e → r = .Err e ∧ self' = self1)
+    (hok : r_fl = .Ok () → ∃ owner : Option Std.U64,
+      Kernel.parse.transaction.Input.checkpoint_after_flush self1 owner = .ok (r, self')) :
+    CheckpointArtifactPost self self' r bs niBs snaps := by
+  rcases hinv with ⟨hwf, hfn, hfk, hbN, hbK, hcop, hniF, hidx⟩
+  obtain ⟨hwf1, hfn1, hfk1, hclq1, hwr1⟩ := parse_input_flush_session_wf w64 hwf hfn hfk hfl
+  obtain ⟨hviews1, hlenN1, hni1, hcni1⟩ :=
+    parse_input_flush_with_order_views_len w64 hwf hfn hfk hfl
+  have hlenK1 : sessionArenaLen self1.env.name_keys = sessionArenaLen self.env.name_keys := by
+    rw [hwf1.2.2.1, hlenN1, ← hwf.2.2.1]
+  obtain ⟨hbN1, hbK1, _, _, _⟩ :=
+    parse_input_flush_arena_backing_wf w64 hwf.1.1 hwf.2.1.1 hbN hbK hfl
+  have him1 : IndexMapsEq self self1 := flush_indexMapsEq hfl
+  have hcop1 : SessionViewsCopiesInv self1 bs := by
+    unfold SessionViewsCopiesInv at hcop ⊢
+    rw [hviews1, hlenN1]
+    exact hcop
+  have hniF1 : SessionNameInternFrames self1.env.name_intern niBs := by
+    rw [hni1]
+    exact hniF
+  have hidx1 : SessionIndexNestedWF self1 snaps := sessionIndexNestedWF_of_eq hidx him1
+  have hinv1 : SessionArtifactInv self1 bs niBs snaps :=
+    ⟨hwf1, hfn1, hfk1, hbN1, hbK1, hcop1, hniF1, hidx1⟩
+  cases r_fl with
+  | Err e =>
+    obtain ⟨rfl, rfl⟩ := herr e rfl
+    exact ⟨hlenN1, hlenK1, hclq1, hwr1,
+      congrArg L him1.1.symm, congrArg logicalGet him1.1.symm,
+      congrArg L him1.2.1.symm, congrArg logicalGet him1.2.1.symm,
+      congrArg L him1.2.2.symm, congrArg logicalGet him1.2.2.symm,
+      (fun _ hcp => by cases hcp), fun _ _ => ⟨hcni1, hinv1⟩⟩
+  | Ok u =>
+    cases u
+    obtain ⟨owner, hcaf⟩ := hok rfl
+    obtain ⟨hlenN2, hlenK2, hclq2, hwr2, hLN2, hlogN2, hLL2, hlogL2, hLE2, hlogE2,
+      hcafOk, hcafErr⟩ := parse_transaction_checkpoint_after_flush_artifact_inv_sal w64 hinv1 hcaf
+    refine ⟨hlenN2.trans hlenN1, hlenK2.trans hlenK1, hclq2.trans hclq1, hwr2.trans hwr1,
+      hLN2.trans (congrArg L him1.1.symm), hlogN2.trans (congrArg logicalGet him1.1.symm),
+      hLL2.trans (congrArg L him1.2.1.symm), hlogL2.trans (congrArg logicalGet him1.2.1.symm),
+      hLE2.trans (congrArg L him1.2.2.symm), hlogE2.trans (congrArg logicalGet him1.2.2.symm),
+      ?_, ?_⟩
+    · intro cp hcp
+      obtain ⟨hcpLen, hpos, hcni', hinv', hbound⟩ := hcafOk cp hcp
+      refine ⟨hcpLen.trans hlenN1, hpos, hcni', ?_, ?_⟩
+      · simpa only [him1.1, him1.2.1, him1.2.2] using hinv'
+      · intro idx v hv
+        exact hbound idx v (by rw [← him1.1]; exact hv)
+    · intro e he
+      obtain ⟨hcni', hinv'⟩ := hcafErr e he
+      exact ⟨hcni'.trans hcni1, hinv'⟩
+
+private theorem parse_transaction_checkpoint_artifact_inv_sal (w64 : System.Platform.numBits = 64)
+    {self self' : Kernel.parse.Input}
+    {r : core.result.Result Kernel.parse.transaction.Checkpoint
+      (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    {bs niBs : List Nat} {snaps : SessionIndexSnaps}
+    (hinv : SessionArtifactInv self bs niBs snaps)
+    (h : Kernel.parse.transaction.Input.checkpoint self = .ok (r, self')) :
+    CheckpointArtifactPost self self' r bs niBs snaps := by
+  unfold Kernel.parse.transaction.Input.checkpoint at h
+  rcases bind_eq_ok h with ⟨⟨r_fl, self1⟩, hfl, h⟩
+  refine parse_transaction_flush_checkpoint_artifact_inv w64 hinv hfl ?_ ?_
+  · intro e he
+    rw [he] at h
+    rcases Prod.mk.inj (Result.ok_injective h) with ⟨rfl, rfl⟩
+    exact ⟨rfl, rfl⟩
+  · intro hok
+    rw [hok] at h
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨o, _, h⟩
+    exact ⟨o, h⟩
+
+/-- Step-parametric `open_module_artifact` replacing only its two checkpoint calls with two
+independent checkpoint steps `cp1` (outer `publication`) and `cp2` (inner `module`), keeping all
+four pre-checkpoint guards and every continuation inside. -/
+noncomputable def openModuleArtifactWith
+    (cp1 cp2 : Kernel.parse.Input →
+      Result ((core.result.Result Kernel.parse.transaction.Checkpoint
+        (Kernel.error_ast.Error Kernel.error.Diagnostic)) × Kernel.parse.Input))
+    (self : Kernel.parse.Input) (module : Kernel.parse.artifact.Module)
+    (imports : Kernel.parse.artifact.ResolvedImports) :
+    Result ((core.result.Result Kernel.parse.artifact.ModuleCheckpoint
+      (Kernel.error_ast.Error Kernel.error.Diagnostic)) × Kernel.parse.Input) := do
+  let r ← parse.transaction.Input.transaction_ready self
+  match r with
+  | core.result.Result.Ok _ =>
+    let b ← parse.views.Input.in_module self
+    if b
+    then
+      let e ←
+        core.convert.IntoFrom.into
+          error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
+          "kernel artifact entry requires no active module")
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+    else
+      let o ← parse.views.Input.native_module_name self module.index
+      let b1 ←
+        core.cmp.PartialEq.ne.trait_default
+          (core.option.Option.Insts.CoreCmpPartialEqOption
+          (core.cmp.PartialEqShared Str.Insts.CoreCmpPartialEqStr)) o (some
+          module.name)
+      if b1
+      then
+        let e ←
+          core.convert.IntoFrom.into
+            error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
+            "kernel artifact entry requires its registered module name")
+        _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+      else
+        let b2 ← parse.views.Input.has_unowned_declarations self
+        if b2
+        then
+          let e ←
+            core.convert.IntoFrom.into
+              error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
+              "kernel artifact input contains unowned declarations; import a bootstrap section first")
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+        else
+          let (r1, self1) ← cp1 self
+          match r1 with
+          | core.result.Result.Ok val =>
+            let (r2, self2) ← cp2 self1
+            match r2 with
+            | core.result.Result.Ok checkpoint =>
+              let s := alloc.vec.Vec.deref imports.direct
+              let (r3, self3) ←
+                parse.views.Input.enter_module_view self2 module.index
+                  module.name s module.partial_axioms module.expose_all
+                  module.expose_private_of
+              match r3 with
+              | core.result.Result.Ok _ =>
+                _root_.Aeneas.Std.Result.ok (core.result.Result.Ok
+                  {
+                    module := checkpoint,
+                    publication := val,
+                    toolchain := module.toolchain
+                  }, self3)
+              | core.result.Result.Err error1 =>
+                let (r4, self4) ←
+                  parse.artifact.Input.rollback_module_artifact self3
+                    {
+                      module := checkpoint,
+                      publication := val,
+                      toolchain := module.toolchain
+                    }
+                match r4 with
+                | core.result.Result.Ok _ =>
+                  _root_.Aeneas.Std.Result.ok (core.result.Result.Err error1,
+                    self4)
+                | core.result.Result.Err e =>
+                  _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self4)
+            | core.result.Result.Err error1 =>
+              let (r3, self3) ← parse.transaction.Input.rollback self2 val
+              match r3 with
+              | core.result.Result.Ok _ =>
+                _root_.Aeneas.Std.Result.ok (core.result.Result.Err error1,
+                  self3)
+              | core.result.Result.Err e =>
+                _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self3)
+          | core.result.Result.Err e =>
+            _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1)
+  | core.result.Result.Err e =>
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+
+private theorem parse_artifact_open_module_artifact_eq_with_sal
+    (self : Kernel.parse.Input) (module : Kernel.parse.artifact.Module)
+    (imports : Kernel.parse.artifact.ResolvedImports) :
+    Kernel.parse.artifact.Input.open_module_artifact self module imports =
+      openModuleArtifactWith Kernel.parse.transaction.Input.checkpoint
+        Kernel.parse.transaction.Input.checkpoint self module imports := rfl
+
+/-- Normal-return `OpenModuleArtifactPost` across `openModuleArtifactWith cp1 cp2` for any two
+independent checkpoint steps `cp1` and `cp2` satisfying `CheckpointArtifactPost`. -/
+theorem parse_artifact_open_module_artifact_with_inv (w64 : System.Platform.numBits = 64)
+    {cp1 cp2 : Kernel.parse.Input →
+      Result ((core.result.Result Kernel.parse.transaction.Checkpoint
+        (Kernel.error_ast.Error Kernel.error.Diagnostic)) × Kernel.parse.Input)}
     {self self' : Kernel.parse.Input}
     {module : Kernel.parse.artifact.Module}
     {imports : Kernel.parse.artifact.ResolvedImports}
     {r : core.result.Result Kernel.parse.artifact.ModuleCheckpoint
       (Kernel.error_ast.Error Kernel.error.Diagnostic)}
     {bs niBs : List Nat} {snaps : SessionIndexSnaps}
+    (hcp1 : ∀ {s s' r1 bs1 niBs1 snaps1},
+      SessionArtifactInv s bs1 niBs1 snaps1 →
+      cp1 s = .ok (r1, s') →
+      CheckpointArtifactPost s s' r1 bs1 niBs1 snaps1)
+    (hcp2 : ∀ {s s' r2 bs2 niBs2 snaps2},
+      SessionArtifactInv s bs2 niBs2 snaps2 →
+      cp2 s = .ok (r2, s') →
+      CheckpointArtifactPost s s' r2 bs2 niBs2 snaps2)
     (hinv : SessionArtifactInv self bs niBs snaps)
-    (h : Kernel.parse.artifact.Input.open_module_artifact self module imports = .ok (r, self')) :
-    sessionArenaLen self'.env.names = sessionArenaLen self.env.names ∧
-    sessionArenaLen self'.env.name_keys = sessionArenaLen self.env.name_keys ∧
-    self'.env.written = self.env.written ∧
-    (∀ mcp, r = .Ok mcp →
-      mcp.publication.names.val = sessionArenaLen self.env.names ∧
-      mcp.module.names.val = sessionArenaLen self.env.names ∧
-      0 < mcp.publication.names.val ∧
-      self'.clique = self.clique ∧
-      self'.env.compact_name_intern = none ∧
-      SessionArtifactInv self'
-        (bs ++ [mcp.publication.names.val, mcp.module.names.val])
-        (niBs ++ [mcp.publication.names.val, mcp.module.names.val])
-        ⟨snaps.names ++ [(L self.names, logicalGet self.names),
-                         (L self.names, logicalGet self.names)],
-         snaps.levels ++ [(L self.levels, logicalGet self.levels),
-                          (L self.levels, logicalGet self.levels)],
-         snaps.exprs ++ [(L self.exprs, logicalGet self.exprs),
-                         (L self.exprs, logicalGet self.exprs)]⟩ ∧
-      ∀ idx v, logicalGet self.names idx = some v → v.val < mcp.publication.names.val) ∧
-    (∀ e, r = .Err e →
-      SessionArtifactInv self' bs niBs snaps ∨
-      (self'.env.compact_name_intern = none ∧
-       SessionArtifactInv self'
-         (bs ++ [sessionArenaLen self.env.names])
-         (niBs ++ [sessionArenaLen self.env.names])
-         ⟨snaps.names ++ [(L self.names, logicalGet self.names)],
-          snaps.levels ++ [(L self.levels, logicalGet self.levels)],
-          snaps.exprs ++ [(L self.exprs, logicalGet self.exprs)]⟩) ∨
-      (self'.env.compact_name_intern = none ∧
-       SessionArtifactInv self'
-         (bs ++ [sessionArenaLen self.env.names, sessionArenaLen self.env.names])
-         (niBs ++ [sessionArenaLen self.env.names, sessionArenaLen self.env.names])
-         ⟨snaps.names ++ [(L self.names, logicalGet self.names),
-                          (L self.names, logicalGet self.names)],
-          snaps.levels ++ [(L self.levels, logicalGet self.levels),
-                           (L self.levels, logicalGet self.levels)],
-          snaps.exprs ++ [(L self.exprs, logicalGet self.exprs),
-                          (L self.exprs, logicalGet self.exprs)]⟩)) := by
-  unfold Kernel.parse.artifact.Input.open_module_artifact at h
+    (h : openModuleArtifactWith cp1 cp2 self module imports = .ok (r, self')) :
+    OpenModuleArtifactPost self self' r bs niBs snaps := by
+  unfold openModuleArtifactWith at h
   rcases bind_eq_ok h with ⟨r0, _, h⟩
   cases r0 with
   | Err _ =>
@@ -783,9 +996,9 @@ theorem parse_artifact_open_module_artifact_inv (w64 : System.Platform.numBits =
         · rcases bind_eq_ok h with ⟨_, _, h⟩
           rcases Prod.mk.inj (Result.ok_injective h) with ⟨rfl, rfl⟩
           exact ⟨rfl, rfl, rfl, (fun _ hok => by cases hok), fun _ _ => Or.inl hinv⟩
-        · rcases bind_eq_ok h with ⟨⟨r1, self1⟩, hcp1, h⟩
+        · rcases bind_eq_ok h with ⟨⟨r1, self1⟩, hcp1_eq, h⟩
           obtain ⟨hlenN1, hlenK1, hclq1, hwr1, hLN1, hlogN1, hLL1, hlogL1, hLE1, hlogE1,
-            hcp1Ok, hcp1Err⟩ := parse_transaction_checkpoint_artifact_inv_sal w64 hinv hcp1
+            hcp1Ok, hcp1Err⟩ := hcp1 hinv hcp1_eq
           cases r1 with
           | Err e1 =>
             rcases Prod.mk.inj (Result.ok_injective h) with ⟨rfl, rfl⟩
@@ -793,9 +1006,9 @@ theorem parse_artifact_open_module_artifact_inv (w64 : System.Platform.numBits =
               fun _ _ => Or.inl (hcp1Err e1 rfl).2⟩
           | Ok val =>
             obtain ⟨hvalLen, hvalPos, hcni1, hinv1, hbound⟩ := hcp1Ok val rfl
-            rcases bind_eq_ok h with ⟨⟨r2, self2⟩, hcp2, h⟩
+            rcases bind_eq_ok h with ⟨⟨r2, self2⟩, hcp2_eq, h⟩
             obtain ⟨hlenN2, hlenK2, hclq2, hwr2, hLN2, hlogN2, hLL2, hlogL2, hLE2, hlogE2,
-              hcp2Ok, hcp2Err⟩ := parse_transaction_checkpoint_artifact_inv_sal w64 hinv1 hcp2
+              hcp2Ok, hcp2Err⟩ := hcp2 hinv1 hcp2_eq
             cases r2 with
             | Err e2 =>
               obtain ⟨hcni2, hinv2⟩ := hcp2Err e2 rfl
@@ -954,5 +1167,317 @@ theorem parse_artifact_open_module_artifact_inv (w64 : System.Platform.numBits =
                     exact ⟨hlenN4, hlenK4, hwr4.trans (hwr3.trans (hwr2.trans hwr1)),
                       (fun _ hok => by cases hok),
                       fun _ _ => Or.inr (Or.inl ⟨hcni4_none, hinv4'⟩)⟩
+
+/-- Normal-return preservation across `parse.artifact.Input.open_module_artifact`:
+- Unconditionally preserves `sessionArenaLen` on both name arenas and `env.written`.
+- On `Ok mcp`, pushes two nested checkpoints (`mcp.publication` then `mcp.module`) with
+  `mcp.publication.names.val = sessionArenaLen self.env.names`,
+  `mcp.module.names.val = sessionArenaLen self.env.names`, `0 < mcp.publication.names.val`,
+  `self'.clique = self.clique`, `self'.env.compact_name_intern = none`, `SessionArtifactInv` at
+  the double-pushed frame stacks (with identical saved index snapshots matching `self`), and the
+  saved index-map handle bound `∀ idx v, logicalGet self.names idx = some v → v.val < mcp.publication.names.val`.
+- On `Err _`, leaves `0`, `1`, or `2` extra frames (all bounded by `sessionArenaLen self.env.names`
+  with saved index snapshot matching `self`) on `bs`, `niBs`, and `snaps`, matching the guard /
+  first-checkpoint / second-checkpoint-rollback / `enter_module_view`-rollback failure exits. -/
+theorem parse_artifact_open_module_artifact_inv (w64 : System.Platform.numBits = 64)
+    {self self' : Kernel.parse.Input}
+    {module : Kernel.parse.artifact.Module}
+    {imports : Kernel.parse.artifact.ResolvedImports}
+    {r : core.result.Result Kernel.parse.artifact.ModuleCheckpoint
+      (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    {bs niBs : List Nat} {snaps : SessionIndexSnaps}
+    (hinv : SessionArtifactInv self bs niBs snaps)
+    (h : Kernel.parse.artifact.Input.open_module_artifact self module imports = .ok (r, self')) :
+    sessionArenaLen self'.env.names = sessionArenaLen self.env.names ∧
+    sessionArenaLen self'.env.name_keys = sessionArenaLen self.env.name_keys ∧
+    self'.env.written = self.env.written ∧
+    (∀ mcp, r = .Ok mcp →
+      mcp.publication.names.val = sessionArenaLen self.env.names ∧
+      mcp.module.names.val = sessionArenaLen self.env.names ∧
+      0 < mcp.publication.names.val ∧
+      self'.clique = self.clique ∧
+      self'.env.compact_name_intern = none ∧
+      SessionArtifactInv self'
+        (bs ++ [mcp.publication.names.val, mcp.module.names.val])
+        (niBs ++ [mcp.publication.names.val, mcp.module.names.val])
+        ⟨snaps.names ++ [(L self.names, logicalGet self.names),
+                         (L self.names, logicalGet self.names)],
+         snaps.levels ++ [(L self.levels, logicalGet self.levels),
+                          (L self.levels, logicalGet self.levels)],
+         snaps.exprs ++ [(L self.exprs, logicalGet self.exprs),
+                         (L self.exprs, logicalGet self.exprs)]⟩ ∧
+      ∀ idx v, logicalGet self.names idx = some v → v.val < mcp.publication.names.val) ∧
+    (∀ e, r = .Err e →
+      SessionArtifactInv self' bs niBs snaps ∨
+      (self'.env.compact_name_intern = none ∧
+       SessionArtifactInv self'
+         (bs ++ [sessionArenaLen self.env.names])
+         (niBs ++ [sessionArenaLen self.env.names])
+         ⟨snaps.names ++ [(L self.names, logicalGet self.names)],
+          snaps.levels ++ [(L self.levels, logicalGet self.levels)],
+          snaps.exprs ++ [(L self.exprs, logicalGet self.exprs)]⟩) ∨
+      (self'.env.compact_name_intern = none ∧
+       SessionArtifactInv self'
+         (bs ++ [sessionArenaLen self.env.names, sessionArenaLen self.env.names])
+         (niBs ++ [sessionArenaLen self.env.names, sessionArenaLen self.env.names])
+         ⟨snaps.names ++ [(L self.names, logicalGet self.names),
+                          (L self.names, logicalGet self.names)],
+          snaps.levels ++ [(L self.levels, logicalGet self.levels),
+                           (L self.levels, logicalGet self.levels)],
+          snaps.exprs ++ [(L self.exprs, logicalGet self.exprs),
+                          (L self.exprs, logicalGet self.exprs)]⟩)) := by
+  rw [parse_artifact_open_module_artifact_eq_with_sal] at h
+  exact parse_artifact_open_module_artifact_with_inv w64
+    (fun hinv' h' => parse_transaction_checkpoint_artifact_inv_sal w64 hinv' h')
+    (fun hinv' h' => parse_transaction_checkpoint_artifact_inv_sal w64 hinv' h')
+    hinv h
+
+/-! ## Section 5: Transaction Ownership, Refusal, and Plain Commit Bridges -/
+
+private theorem owns_checkpoint_ok_iff_sal
+    {self : Kernel.parse.Input} {cp : Kernel.parse.transaction.Checkpoint}
+    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.parse.transaction.Input.owns_checkpoint self cp = .ok r) :
+    r = .Ok () ↔ self.transaction = some cp.owner := by
+  unfold Kernel.parse.transaction.Input.owns_checkpoint at h
+  rcases bind_eq_ok h with ⟨b, hb, h⟩
+  have hbt : b = true ↔ self.transaction = some cp.owner := by
+    cases ht : self.transaction with
+    | none =>
+      rw [ht] at hb
+      simp only [core.option.Option.Insts.CoreCmpPartialEqOption.eq] at hb
+      cases Result.ok_injective hb
+      simp
+    | some o =>
+      rw [ht] at hb
+      simp only [core.option.Option.Insts.CoreCmpPartialEqOption.eq, liftFun2,
+        core.cmp.impls.PartialEqU64.eq] at hb
+      cases Result.ok_injective hb
+      simp
+  split at h
+  · rename_i yes
+    cases Result.ok_injective h
+    exact iff_of_true rfl (hbt.mp yes)
+  · rename_i no
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    cases Result.ok_injective h
+    exact iff_of_false (by simp) (fun htx => no (hbt.mpr htx))
+
+/-- When `self.transaction ≠ some cp.owner`, `parse.transaction.Input.owns_checkpoint` refuses
+with `.Err e`. -/
+theorem parse_transaction_owns_checkpoint_mismatch
+    {self : Kernel.parse.Input} {cp : Kernel.parse.transaction.Checkpoint}
+    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (hmis : self.transaction ≠ some cp.owner)
+    (h : Kernel.parse.transaction.Input.owns_checkpoint self cp = .ok r) :
+    ∃ e, r = .Err e := by
+  have hiff := owns_checkpoint_ok_iff_sal h
+  cases r with
+  | Ok u =>
+    cases u
+    exact (hmis (hiff.mp rfl)).elim
+  | Err e =>
+    exact ⟨e, rfl⟩
+
+/-- Transaction-owner and parent-link update across `parse.transaction.Input.checkpoint_after_flush`:
+on `Ok cp`, `cp.parent = self.transaction` and `self'.transaction = some cp.owner`; on `Err e`,
+`self'.transaction = self.transaction`. -/
+theorem parse_transaction_checkpoint_after_flush_tx
+    {self self' : Kernel.parse.Input} {owner : Option Std.U64}
+    {r : core.result.Result Kernel.parse.transaction.Checkpoint
+      (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.parse.transaction.Input.checkpoint_after_flush self owner = .ok (r, self')) :
+    (∀ cp, r = .Ok cp →
+      cp.parent = self.transaction ∧ self'.transaction = some cp.owner) ∧
+    (∀ e, r = .Err e → self'.transaction = self.transaction) := by
+  unfold Kernel.parse.transaction.Input.checkpoint_after_flush at h
+  rcases bind_eq_ok h with ⟨ro, hro, h⟩
+  cases owner with
+  | none =>
+    simp only [core.option.Option.ok_or, Result.ok.injEq] at hro
+    subst hro
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases Prod.mk.inj (Result.ok_injective h) with ⟨rfl, rfl⟩
+    exact ⟨(fun _ hok => by cases hok), fun _ _ => rfl⟩
+  | some o =>
+    simp only [core.option.Option.ok_or, Result.ok.injEq] at hro
+    subst hro
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨⟨r1, e⟩, _, h⟩
+    cases r1 with
+    | Err e1 =>
+      rcases Prod.mk.inj (Result.ok_injective h) with ⟨rfl, rfl⟩
+      exact ⟨(fun _ hok => by cases hok), fun _ _ => rfl⟩
+    | Ok val1 =>
+      rcases bind_eq_ok h with ⟨_, _, h⟩
+      rcases bind_eq_ok h with ⟨_, _, h⟩
+      rcases bind_eq_ok h with ⟨_, _, h⟩
+      rcases bind_eq_ok h with ⟨⟨_, _⟩, _, h⟩
+      rcases bind_eq_ok h with ⟨⟨parent, o'⟩, hrep, h⟩
+      simp only [core.option.Option.replace, Result.ok.injEq, Prod.mk.injEq] at hrep
+      obtain ⟨rfl, rfl⟩ := hrep
+      rcases bind_eq_ok h with ⟨_, _, h⟩
+      rcases bind_eq_ok h with ⟨_, _, h⟩
+      rcases Prod.mk.inj (Result.ok_injective h) with ⟨rfl, rfl⟩
+      exact ⟨fun cp hok => by cases core.result.Result.Ok.inj hok; exact ⟨rfl, rfl⟩,
+        fun _ herr => by cases herr⟩
+
+/-- When `self.transaction ≠ some cp.owner`, `parse.transaction.Input.commit_checkpoint` refuses
+immediately with `.Err e` and leaves `self` unchanged (at arbitrary checkpoint stack depth). -/
+theorem parse_transaction_commit_checkpoint_mismatch
+    {self self' : Kernel.parse.Input} {cp : Kernel.parse.transaction.Checkpoint}
+    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (hmis : self.transaction ≠ some cp.owner)
+    (h : Kernel.parse.transaction.Input.commit_checkpoint self cp = .ok (r, self')) :
+    self' = self ∧ ∃ e, r = .Err e := by
+  unfold Kernel.parse.transaction.Input.commit_checkpoint at h
+  rcases bind_eq_ok h with ⟨ro, hro, h⟩
+  obtain ⟨e, rfl⟩ := parse_transaction_owns_checkpoint_mismatch hmis hro
+  rcases Prod.mk.inj (Result.ok_injective h) with ⟨rfl, rfl⟩
+  exact ⟨rfl, e, rfl⟩
+
+/-- Exact owner-branch behavior of `parse.transaction.Input.rollback` (at arbitrary stack depth):
+on owner match (`self.transaction = some cp.owner`), every normal return is `Ok ()` with
+`self'.transaction = cp.parent`; on owner mismatch (`self.transaction ≠ some cp.owner`), it
+refuses with `.Err e` and leaves `self` unchanged. -/
+theorem parse_transaction_rollback_tx
+    {self self' : Kernel.parse.Input} {cp : Kernel.parse.transaction.Checkpoint}
+    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.parse.transaction.Input.rollback self cp = .ok (r, self')) :
+    (self.transaction = some cp.owner → r = .Ok () ∧ self'.transaction = cp.parent) ∧
+    (self.transaction ≠ some cp.owner → self' = self ∧ ∃ e, r = .Err e) := by
+  unfold Kernel.parse.transaction.Input.rollback at h
+  rcases bind_eq_ok h with ⟨ro, hro, h⟩
+  refine ⟨fun hown => ?_, fun hmis => ?_⟩
+  · have hro_ok : ro = .Ok () := (owns_checkpoint_ok_iff_sal hro).mpr hown
+    subst hro_ok
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨⟨_, _⟩, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases Prod.mk.inj (Result.ok_injective h) with ⟨rfl, rfl⟩
+    exact ⟨rfl, rfl⟩
+  · obtain ⟨e, rfl⟩ := parse_transaction_owns_checkpoint_mismatch hmis hro
+    rcases Prod.mk.inj (Result.ok_injective h) with ⟨rfl, rfl⟩
+    exact ⟨rfl, e, rfl⟩
+
+private theorem commit_checkpoint_ok_tx_sal
+    {self self' : Kernel.parse.Input} {cp : Kernel.parse.transaction.Checkpoint}
+    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.parse.transaction.Input.commit_checkpoint self cp = .ok (r, self'))
+    (hok : r = .Ok ()) :
+    self'.transaction = cp.parent := by
+  unfold Kernel.parse.transaction.Input.commit_checkpoint at h
+  rcases bind_eq_ok h with ⟨ro, _, h⟩
+  cases ro with
+  | Err _ =>
+    rcases Prod.mk.inj (Result.ok_injective h) with ⟨rfl, -⟩
+    cases hok
+  | Ok _ =>
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨⟨_, _⟩, _, h⟩
+    rcases bind_eq_ok h with ⟨s, hs, h⟩
+    cases s with
+    | inr p =>
+      have hp1 : p.1 = r := congrArg Prod.fst (Result.ok_injective h)
+      have herr : ∃ e, p.1 = .Err e := by
+        split at hs
+        · rcases bind_eq_ok hs with ⟨_, _, hs⟩
+          split at hs
+          · rcases bind_eq_ok hs with ⟨e, _, hs⟩
+            cases Sum.inr.inj (Result.ok_injective hs); exact ⟨e, rfl⟩
+          · cases Result.ok_injective hs
+        · cases Result.ok_injective hs
+      obtain ⟨e, he⟩ := herr
+      rw [← hp1, he] at hok
+      cases hok
+    | inl _ =>
+      rcases bind_eq_ok h with ⟨⟨r1, _⟩, _, h⟩
+      cases r1 with
+      | Err _ =>
+        rcases Prod.mk.inj (Result.ok_injective h) with ⟨rfl, -⟩
+        cases hok
+      | Ok _ =>
+        rcases bind_eq_ok h with ⟨_, _, h⟩
+        rcases bind_eq_ok h with ⟨_, _, h⟩
+        rcases bind_eq_ok h with ⟨_, _, h⟩
+        rcases bind_eq_ok h with ⟨_, _, h⟩
+        rcases bind_eq_ok h with ⟨_, _, h⟩
+        rcases bind_eq_ok h with ⟨_, _, h⟩
+        rcases bind_eq_ok h with ⟨_, _, h⟩
+        dsimp only at h
+        rcases if_eq_ok_sal h with ⟨_, h⟩ | ⟨_, h⟩
+        · rcases bind_eq_ok h with ⟨_, _, h⟩
+          rcases bind_eq_ok h with ⟨_, _, h⟩
+          rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+          rfl
+        · rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+          rfl
+
+/-- Normal-return `SessionArtifactInv` preservation across plain
+`parse.transaction.Input.commit_checkpoint` (with no rollback premises):
+- Unconditionally preserves `sessionArenaLen` on both name arenas, `clique`, `env.written`, and
+  `env.compact_name_intern`.
+- On `Ok ()`, restores `self'.transaction = cp.parent`, pops the top checkpoint frame from `bs`,
+  `niBs`, and `snaps`, and preserves `L` and `logicalGet` on all three index maps.
+- On `Err e`, keeps the top checkpoint frame unpopped and preserves `IndexMapsEq self self'`. -/
+theorem parse_transaction_commit_checkpoint_artifact_inv (w64 : System.Platform.numBits = 64)
+    {self self' : Kernel.parse.Input} {cp : Kernel.parse.transaction.Checkpoint}
+    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    {bs niBs : List Nat} {b_top ni_top : Nat}
+    {snapsN snapsL snapsE : List (Nat × (Kernel.ingest.Index → Option Std.U32))}
+    {topN topL topE : Nat × (Kernel.ingest.Index → Option Std.U32)}
+    (hinv : SessionArtifactInv self (bs ++ [b_top]) (niBs ++ [ni_top])
+      ⟨snapsN ++ [topN], snapsL ++ [topL], snapsE ++ [topE]⟩)
+    (h : Kernel.parse.transaction.Input.commit_checkpoint self cp = .ok (r, self')) :
+    sessionArenaLen self'.env.names = sessionArenaLen self.env.names ∧
+    sessionArenaLen self'.env.name_keys = sessionArenaLen self.env.name_keys ∧
+    self'.clique = self.clique ∧
+    self'.env.written = self.env.written ∧
+    self'.env.compact_name_intern = self.env.compact_name_intern ∧
+    (r = .Ok () →
+      self'.transaction = cp.parent ∧
+      SessionArtifactInv self' bs niBs ⟨snapsN, snapsL, snapsE⟩ ∧
+      L self'.names = L self.names ∧ logicalGet self'.names = logicalGet self.names ∧
+      L self'.levels = L self.levels ∧ logicalGet self'.levels = logicalGet self.levels ∧
+      L self'.exprs = L self.exprs ∧ logicalGet self'.exprs = logicalGet self.exprs) ∧
+    (∀ e, r = .Err e →
+      SessionArtifactInv self' (bs ++ [b_top]) (niBs ++ [ni_top])
+        ⟨snapsN ++ [topN], snapsL ++ [topL], snapsE ++ [topE]⟩ ∧
+      IndexMapsEq self self') := by
+  rcases hinv with ⟨hwf, hfn, hfk, hbN, hbK, hcop, hniF, hidx⟩
+  obtain ⟨hwf', hfn', hfk', hclq', hwr', hcopOk, hcopErr⟩ :=
+    parse_transaction_commit_checkpoint_copies_inv w64 hwf hfn hfk hcop h
+  obtain ⟨_, _, _, _, _, hcni', hniOk, hniErr⟩ :=
+    parse_transaction_commit_checkpoint_name_intern_inv w64 hwf hfn hfk hniF h
+  obtain ⟨hbN', hbK'⟩ :=
+    parse_transaction_commit_checkpoint_arena_backing_wf w64 hwf.1.1 hwf.2.1.1 hbN hbK h
+  obtain ⟨hidxOk, hidxErr⟩ :=
+    parse_transaction_commit_checkpoint_index_nested_wf hidx h
+  obtain ⟨hlenN', hlenK'⟩ :=
+    parse_transaction_commit_checkpoint_arena_len_eq w64 hwf hfn hfk h
+  refine ⟨hlenN', hlenK', hclq', hwr', hcni', ?_, ?_⟩
+  · intro hok
+    obtain ⟨hidx', hLN', hlogN', hLL', hlogL', hLE', hlogE'⟩ := hidxOk hok
+    exact ⟨commit_checkpoint_ok_tx_sal h hok,
+      ⟨hwf', hfn', hfk', hbN', hbK', hcopOk hok, hniOk hok, hidx'⟩,
+      hLN', hlogN', hLL', hlogL', hLE', hlogE'⟩
+  · intro e herr
+    obtain ⟨him', hidx'⟩ := hidxErr e herr
+    exact ⟨⟨hwf', hfn', hfk', hbN', hbK', hcopErr e herr, hniErr e herr, hidx'⟩, him'⟩
 
 end LeapRefinement.Reader

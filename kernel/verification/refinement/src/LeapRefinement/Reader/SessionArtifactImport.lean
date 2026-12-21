@@ -221,26 +221,121 @@ theorem parse_artifact_import_source_bounds_through_commits (w64 : System.Platfo
 
 /-! ## Section 3: Top-Level `import_hashed_artifact` and `import_module_artifact` -/
 
-/-- Normal-return preservation across `parse.artifact.Input.import_hashed_artifact` for any
-`SectionHasher H`:
-- Unconditionally preserves `self.env.written = none → self'.env.written = none` and
-  `sessionArenaLen self.env.names ≤ sessionArenaLen self'.env.names`.
-- On `Ok prov`, closes both nested artifact checkpoints back to the caller's original stacks
-  (`SessionArtifactInv self' bs niBs snaps`), preserves `self'.clique = self.clique`, and leaves
-  `self'.env.compact_name_intern = none`. Makes no claim about packed entries persisted inside
-  `self'.views.artifacts`.
-- On `Err _`, leaves `0`, `1`, or `2` extra frames (all bounded by `sessionArenaLen self.env.names`
-  with saved index snapshot matching `self`) on `bs`, `niBs`, and `snaps`:
-  - `0` extra frames with `sessionArenaLen self'.env.names = sessionArenaLen self.env.names`
-    (pre-open guard failure, clean `open_module_artifact` error, or successful rollback after
-    `replay`, module commit, or publication commit failure);
-  - `1` extra frame with `self'.env.compact_name_intern = none` (`open_module_artifact` 1-frame
-    error, `replay` partial rollback failure, module-commit single-rollback failure, or
-    publication-commit fallback rollback failure);
-  - `2` extra frames with `self'.env.compact_name_intern = none` (`open_module_artifact` 2-frame
-    error, `replay` inner rollback failure, or module-commit double-rollback failure). -/
-theorem parse_artifact_import_hashed_artifact_inv (w64 : System.Platform.numBits = 64)
+/-- Step-parametric `import_hashed_artifact` for any `SectionHasher H`, replacing only its
+`open_module_artifact` call with `openStep`, keeping all three pre-open guards and the entire
+post-open continuation inside. -/
+noncomputable def importHashedArtifactWith {H : Type _}
+    (SectionHasherInst : Kernel.parse.artifact.SectionHasher H)
+    (openStep : Kernel.parse.Input → Kernel.parse.artifact.Module →
+      Kernel.parse.artifact.ResolvedImports →
+      Result ((core.result.Result Kernel.parse.artifact.ModuleCheckpoint
+        (Kernel.error_ast.Error Kernel.error.Diagnostic)) × Kernel.parse.Input))
+    (self : Kernel.parse.Input) (module : Kernel.parse.artifact.Module)
+    (bytes : Slice Std.U8) (expected_hash : Array Std.U8 32#usize) (hasher : H) :
+    Result ((core.result.Result Kernel.parse.artifact.manifest.Provenance
+      (Kernel.error_ast.Error Kernel.error.Diagnostic)) × Kernel.parse.Input) := do
+  let a ← SectionHasherInst.hash hasher bytes
+  let b ←
+    core.array.equality.PartialEqArray.ne core.cmp.PartialEqU8 a expected_hash
+  if b
+  then
+    let e ←
+      core.convert.IntoFrom.into
+        error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str (toStr
+        "kernel artifact section hash mismatch")
+    _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+  else
+    let r ← parse.artifact.Module.resolve_imports module self
+    match r with
+    | core.result.Result.Ok val =>
+      let reader ← parse.artifact.wire.Reader.new bytes
+      let s := alloc.vec.Vec.deref val.modules
+      let (r1, reader1) ← parse.artifact.manifest.read reader module s
+      match r1 with
+      | core.result.Result.Ok val1 =>
+        let (r2, self1) ← openStep self module val
+        match r2 with
+        | core.result.Result.Ok val2 =>
+          let (result, self2) ← parse.artifact.replay self1 reader1 module val1
+          match result with
+          | core.result.Result.Ok result1 =>
+            let (rows, addresses) := result1
+            let (r3, self3) ←
+              parse.artifact.Input.commit_artifact_checkpoint self2 val2.module
+            match r3 with
+            | core.result.Result.Ok _ =>
+              let s1 := alloc.vec.Vec.deref addresses
+              let installed_rows ←
+                parse.artifact.InstalledRows.from_owned self3 rows s1
+              let a1 ←
+                alloc.sync.ArcStr.Insts.CoreConvertFromShared0Str.from
+                  module.name
+              let a2 ←
+                lift (alloc.sync.Arc.new
+                  ({
+                     «name» := a1,
+                     hash := expected_hash,
+                     toolchain := module.toolchain,
+                     provenance := val1,
+                     direct := val.direct,
+                     rows := installed_rows
+                   } : parse.artifact.Installed))
+              let m ←
+                storage.Map.insert U32.Insts.CoreHashHash core.cmp.EqU32
+                  U32.Insts.Leap_kernelStorageStableHash core.clone.CloneU32
+                  PairU32ArcInstalled.Insts.Leap_kernelStoragePageRecord
+                  self3.views.artifacts module.index a2
+              let (r4, self4) ←
+                parse.artifact.Input.commit_artifact_checkpoint
+                  { self3 with views := { self3.views with artifacts := m } }
+                  val2.publication
+              match r4 with
+              | core.result.Result.Ok _ =>
+                _root_.Aeneas.Std.Result.ok (r1, self4)
+              | core.result.Result.Err e =>
+                _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self4)
+            | core.result.Result.Err error1 =>
+              let (r4, self4) ←
+                parse.transaction.Input.rollback self3 val2.publication
+              match r4 with
+              | core.result.Result.Ok _ =>
+                _root_.Aeneas.Std.Result.ok (core.result.Result.Err error1,
+                  self4)
+              | core.result.Result.Err e =>
+                _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self4)
+          | core.result.Result.Err error1 =>
+            let (r3, self3) ←
+              parse.artifact.Input.rollback_module_artifact self2 val2
+            match r3 with
+            | core.result.Result.Ok _ =>
+              _root_.Aeneas.Std.Result.ok (core.result.Result.Err error1,
+                self3)
+            | core.result.Result.Err e =>
+              _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self3)
+        | core.result.Result.Err e =>
+          _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self1)
+      | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r1, self)
+    | core.result.Result.Err e =>
+      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, self)
+
+private theorem parse_artifact_import_hashed_artifact_eq_with_sai {H : Type _}
+    (SectionHasherInst : Kernel.parse.artifact.SectionHasher H)
+    (self : Kernel.parse.Input) (module : Kernel.parse.artifact.Module)
+    (bytes : Slice Std.U8) (expected_hash : Array Std.U8 32#usize) (hasher : H) :
+    Kernel.parse.artifact.Input.import_hashed_artifact SectionHasherInst self module bytes
+      expected_hash hasher =
+      importHashedArtifactWith SectionHasherInst Kernel.parse.artifact.Input.open_module_artifact
+        self module bytes expected_hash hasher := rfl
+
+/-- Normal-return preservation across `importHashedArtifactWith SectionHasherInst openStep` for
+any `SectionHasher H` and any `openStep` satisfying `OpenModuleArtifactPost`, matching the exact
+conclusion of `parse_artifact_import_hashed_artifact_inv`. -/
+theorem parse_artifact_import_hashed_artifact_with_inv (w64 : System.Platform.numBits = 64)
     {H : Type _} {SectionHasherInst : Kernel.parse.artifact.SectionHasher H}
+    {openStep : Kernel.parse.Input → Kernel.parse.artifact.Module →
+      Kernel.parse.artifact.ResolvedImports →
+      Result ((core.result.Result Kernel.parse.artifact.ModuleCheckpoint
+        (Kernel.error_ast.Error Kernel.error.Diagnostic)) × Kernel.parse.Input)}
     {self self' : Kernel.parse.Input}
     {module : Kernel.parse.artifact.Module}
     {bytes : Slice Std.U8}
@@ -249,9 +344,13 @@ theorem parse_artifact_import_hashed_artifact_inv (w64 : System.Platform.numBits
     {r : core.result.Result Kernel.parse.artifact.manifest.Provenance
       (Kernel.error_ast.Error Kernel.error.Diagnostic)}
     {bs niBs : List Nat} {snaps : SessionIndexSnaps}
+    (hopen : ∀ {s s' m imps r' bs' niBs' snaps'},
+      SessionArtifactInv s bs' niBs' snaps' →
+      openStep s m imps = .ok (r', s') →
+      OpenModuleArtifactPost s s' r' bs' niBs' snaps')
     (hinv : SessionArtifactInv self bs niBs snaps)
-    (h : Kernel.parse.artifact.Input.import_hashed_artifact SectionHasherInst self module bytes
-      expected_hash hasher = .ok (r, self')) :
+    (h : importHashedArtifactWith SectionHasherInst openStep self module bytes expected_hash hasher =
+      .ok (r, self')) :
     (self.env.written = none → self'.env.written = none) ∧
     sessionArenaLen self.env.names ≤ sessionArenaLen self'.env.names ∧
     (∀ prov, r = .Ok prov →
@@ -278,7 +377,7 @@ theorem parse_artifact_import_hashed_artifact_inv (w64 : System.Platform.numBits
                            (L self.levels, logicalGet self.levels)],
           snaps.exprs ++ [(L self.exprs, logicalGet self.exprs),
                           (L self.exprs, logicalGet self.exprs)]⟩)) := by
-  unfold Kernel.parse.artifact.Input.import_hashed_artifact at h
+  unfold importHashedArtifactWith at h
   rcases bind_eq_ok h with ⟨_, _, h⟩
   rcases bind_eq_ok h with ⟨b, _, h⟩
   cases b with
@@ -302,9 +401,8 @@ theorem parse_artifact_import_hashed_artifact_inv (w64 : System.Platform.numBits
         rcases Prod.mk.inj (Result.ok_injective h) with ⟨rfl, rfl⟩
         exact ⟨id, Nat.le_refl _, (fun _ hok => by cases hok), fun _ _ => Or.inl ⟨hinv, rfl⟩⟩
       | Ok val1 =>
-        rcases bind_eq_ok h with ⟨⟨r2, self1⟩, hopen, h⟩
-        obtain ⟨hlenN1, _, hwr1, hopenOk, hopenErr⟩ :=
-          parse_artifact_open_module_artifact_inv w64 hinv hopen
+        rcases bind_eq_ok h with ⟨⟨r2, self1⟩, hopen_eq, h⟩
+        obtain ⟨hlenN1, _, hwr1, hopenOk, hopenErr⟩ := hopen hinv hopen_eq
         cases r2 with
         | Err e2 =>
           rcases Prod.mk.inj (Result.ok_injective h) with ⟨rfl, rfl⟩
@@ -557,6 +655,67 @@ theorem parse_artifact_import_hashed_artifact_inv (w64 : System.Platform.numBits
                     simpa only [hpubLen] using hinv4_1
                   exact ⟨hwr4', hlen4_ge, (fun _ hok => by cases hok),
                     fun _ _ => Or.inr (Or.inl ⟨hcni4_none, hinv4_1'⟩)⟩
+
+/-- Normal-return preservation across `parse.artifact.Input.import_hashed_artifact` for any
+`SectionHasher H`:
+- Unconditionally preserves `self.env.written = none → self'.env.written = none` and
+  `sessionArenaLen self.env.names ≤ sessionArenaLen self'.env.names`.
+- On `Ok prov`, closes both nested artifact checkpoints back to the caller's original stacks
+  (`SessionArtifactInv self' bs niBs snaps`), preserves `self'.clique = self.clique`, and leaves
+  `self'.env.compact_name_intern = none`. Makes no claim about packed entries persisted inside
+  `self'.views.artifacts`.
+- On `Err _`, leaves `0`, `1`, or `2` extra frames (all bounded by `sessionArenaLen self.env.names`
+  with saved index snapshot matching `self`) on `bs`, `niBs`, and `snaps`:
+  - `0` extra frames with `sessionArenaLen self'.env.names = sessionArenaLen self.env.names`
+    (pre-open guard failure, clean `open_module_artifact` error, or successful rollback after
+    `replay`, module commit, or publication commit failure);
+  - `1` extra frame with `self'.env.compact_name_intern = none` (`open_module_artifact` 1-frame
+    error, `replay` partial rollback failure, module-commit single-rollback failure, or
+    publication-commit fallback rollback failure);
+  - `2` extra frames with `self'.env.compact_name_intern = none` (`open_module_artifact` 2-frame
+    error, `replay` inner rollback failure, or module-commit double-rollback failure). -/
+theorem parse_artifact_import_hashed_artifact_inv (w64 : System.Platform.numBits = 64)
+    {H : Type _} {SectionHasherInst : Kernel.parse.artifact.SectionHasher H}
+    {self self' : Kernel.parse.Input}
+    {module : Kernel.parse.artifact.Module}
+    {bytes : Slice Std.U8}
+    {expected_hash : Array Std.U8 32#usize}
+    {hasher : H}
+    {r : core.result.Result Kernel.parse.artifact.manifest.Provenance
+      (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    {bs niBs : List Nat} {snaps : SessionIndexSnaps}
+    (hinv : SessionArtifactInv self bs niBs snaps)
+    (h : Kernel.parse.artifact.Input.import_hashed_artifact SectionHasherInst self module bytes
+      expected_hash hasher = .ok (r, self')) :
+    (self.env.written = none → self'.env.written = none) ∧
+    sessionArenaLen self.env.names ≤ sessionArenaLen self'.env.names ∧
+    (∀ prov, r = .Ok prov →
+      SessionArtifactInv self' bs niBs snaps ∧
+      self'.clique = self.clique ∧
+      self'.env.compact_name_intern = none) ∧
+    (∀ e, r = .Err e →
+      (SessionArtifactInv self' bs niBs snaps ∧
+       sessionArenaLen self'.env.names = sessionArenaLen self.env.names) ∨
+      (self'.env.compact_name_intern = none ∧
+       SessionArtifactInv self'
+         (bs ++ [sessionArenaLen self.env.names])
+         (niBs ++ [sessionArenaLen self.env.names])
+         ⟨snaps.names ++ [(L self.names, logicalGet self.names)],
+          snaps.levels ++ [(L self.levels, logicalGet self.levels)],
+          snaps.exprs ++ [(L self.exprs, logicalGet self.exprs)]⟩) ∨
+      (self'.env.compact_name_intern = none ∧
+       SessionArtifactInv self'
+         (bs ++ [sessionArenaLen self.env.names, sessionArenaLen self.env.names])
+         (niBs ++ [sessionArenaLen self.env.names, sessionArenaLen self.env.names])
+         ⟨snaps.names ++ [(L self.names, logicalGet self.names),
+                          (L self.names, logicalGet self.names)],
+          snaps.levels ++ [(L self.levels, logicalGet self.levels),
+                           (L self.levels, logicalGet self.levels)],
+          snaps.exprs ++ [(L self.exprs, logicalGet self.exprs),
+                          (L self.exprs, logicalGet self.exprs)]⟩)) := by
+  rw [parse_artifact_import_hashed_artifact_eq_with_sai] at h
+  exact parse_artifact_import_hashed_artifact_with_inv w64
+    (fun hinv' h' => parse_artifact_open_module_artifact_inv w64 hinv' h') hinv h
 
 /-- Normal-return preservation across `parse.artifact.io.Input.import_module_artifact`,
 specializing `parse_artifact_import_hashed_artifact_inv` to the Blake3 section hasher. -/

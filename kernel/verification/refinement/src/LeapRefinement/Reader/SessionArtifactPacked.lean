@@ -77,7 +77,9 @@ theorem try_from_u32_expect_val {n : Std.Usize} {msg : Str}
       exact absurd hexp Leap.Image.fail_ne_ok
   exact Leap.Image.narrow_val hnar
 
-private theorem from_owned_loop0_spec_sap :
+/-- Exact byte-output specification for `storage.packed.MappedArtifactRows.from_owned_loop0`:
+appends `Leap.Image.leBytes32` of the remaining slice elements to `buf`. -/
+theorem mapped_artifact_rows_from_owned_loop0_spec :
     ∀ (k : Nat) (iter : core.slice.iter.Iter Std.U32) (buf buf' : alloc.vec.Vec Std.U8),
       iter.slice.val.length - iter.i = k →
       Kernel.storage.packed.MappedArtifactRows.from_owned_loop0 iter buf = .ok buf' →
@@ -249,7 +251,9 @@ theorem artifact_id_of_prefix (w : Std.U32) (row : Slice Std.U8) (rest : List St
     · simp [xs] at hk1; omega
   rw [harr, Leap.Image.u32_le_value]
 
-private theorem u32_cast_usize_val_sap (w : Std.U32) :
+/-- Widening cast from `Std.U32` to `Std.Usize` preserves `.val` on every target where
+`2 ^ 32 ≤ Usize.size`. -/
+theorem u32_cast_usize_val_native (w : Std.U32) :
     (UScalar.cast .Usize w).val = w.val := by
   rw [UScalar.cast_val_eq]
   have hlt : w.val < 2 ^ 32 := by
@@ -312,7 +316,7 @@ theorem storage_packed_mapped_artifact_rows_from_owned_names_table
   subst hiter_eq
   rcases bind_eq_ok h with ⟨buf2, hbuf2, h⟩
   have hbuf2_val : buf2.val = (core.num.U32.to_le_bytes i5).val ++ Leap.Image.leBytes32 names.val := by
-    have h0 := from_owned_loop0_spec_sap names.val.length { slice := names, i := 0 } buf1 buf2
+    have h0 := mapped_artifact_rows_from_owned_loop0_spec names.val.length { slice := names, i := 0 } buf1 buf2
       (by simp) hbuf2
     simpa [hbuf1_val] using h0
   have hbuf2_len : (alloc.vec.Vec.len buf2).val = 4 + 4 * names.val.length := by
@@ -508,7 +512,7 @@ theorem storage_packed_mapped_artifact_rows_name_eq
     rw [artifact_id_of_prefix (names[index.val]'h) row ([] : List Std.U8) (by simpa using hrow_val),
       Std.bind_ok, lift, Std.bind_ok, core.bool.Bool.then_some, List.getElem?_eq_getElem h]
     congr 1
-    have hcast := u32_cast_usize_val_sap (names[index.val]'h)
+    have hcast := u32_cast_usize_val_native (names[index.val]'h)
     by_cases hb : (names[index.val]'h).val < mar.name_bound.val
     · have hb' : UScalar.cast .Usize (names[index.val]'h) < mar.name_bound := by
         change (UScalar.cast .Usize (names[index.val]'h)).val < mar.name_bound.val

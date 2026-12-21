@@ -70,7 +70,8 @@ private theorem vec_extend_u8_val_sapd {v v' : alloc.vec.Vec Std.U8} {s : Slice 
     v'.val = v.val ++ s.val :=
   vec_extend_from_slice_val clone_u8_eq_sapd h
 
-private theorem massert_ok_sapd {P : Prop} [Decidable P] {u : Unit}
+/-- Normal return of `massert P` establishes `P`. -/
+theorem packed_massert_ok {P : Prop} [Decidable P] {u : Unit}
     (h : massert P = .ok u) : P := by
   unfold massert at h
   split at h
@@ -84,7 +85,8 @@ private theorem packedDeclRowBytes_length_sapd (decl display : Std.U32)
   simp only [List.length_append, (core.num.U32.to_le_bytes _).property, addr.1.property]
   rfl
 
-private theorem flatMap_const_length_sapd {α : Type} (l : List α) (f : α → List Std.U8) (w : Nat)
+/-- Length of `l.flatMap f` when every element maps to a constant-width byte list of length `w`. -/
+theorem flatMap_const_length {α : Type} (l : List α) (f : α → List Std.U8) (w : Nat)
     (hf : ∀ x ∈ l, (f x).length = w) :
     (l.flatMap f).length = w * l.length := by
   induction l with
@@ -95,12 +97,14 @@ private theorem flatMap_const_length_sapd {α : Type} (l : List α) (f : α → 
       Nat.mul_add, Nat.mul_one]
     omega
 
-private theorem packedDeclRowsBytes_length_sapd
+/-- Total byte length of `packedDeclRowsBytes decls displays addrs` when all three lists have
+equal length. -/
+theorem packedDeclRowsBytes_length
     (decls displays : List Std.U32) (addrs : List (Array Std.U8 32#usize × Std.U32))
     (h1 : decls.length = displays.length) (h2 : decls.length = addrs.length) :
     (packedDeclRowsBytes decls displays addrs).length = 44 * decls.length := by
   unfold packedDeclRowsBytes
-  rw [flatMap_const_length_sapd _ _ 44 (fun e _ => packedDeclRowBytes_length_sapd e.1.1 e.1.2 e.2)]
+  rw [flatMap_const_length _ _ 44 (fun e _ => packedDeclRowBytes_length_sapd e.1.1 e.1.2 e.2)]
   rw [List.length_zip, List.length_zip, ← h1, ← h2, Nat.min_self, Nat.min_self]
 
 private theorem packedDeclRowsBytes_split_sapd
@@ -138,7 +142,9 @@ private theorem packedDeclRowsBytes_split_sapd
   rw [hz_split, List.flatMap_append, List.flatMap_append, List.flatMap_singleton,
     htake, hdrop', hzk]
 
-private theorem from_owned_loop3_spec_sapd :
+/-- Exact byte-output specification for `storage.packed.MappedArtifactRows.from_owned_loop3` on
+synchronized equal-length slice iterators. -/
+theorem mapped_artifact_rows_from_owned_loop3_spec :
     ∀ (k : Nat) (decls displays : Slice Std.U32)
       (addrs : Slice (Array Std.U8 32#usize × Std.U32))
       (idx : Nat) (buf buf' : alloc.vec.Vec Std.U8),
@@ -348,10 +354,10 @@ theorem storage_packed_mapped_artifact_rows_from_owned_decls_table
   rcases bind_eq_ok h with ⟨_, hm2, h⟩
   rcases bind_eq_ok h with ⟨_, hm3, h⟩
   have hlen1 : declarations.val.length = display_names.val.length := by
-    have hEq := massert_ok_sapd hm2
+    have hEq := packed_massert_ok hm2
     exact congrArg UScalar.val hEq
   have hlen2 : declarations.val.length = addresses.val.length := by
-    have hEq := massert_ok_sapd hm3
+    have hEq := packed_massert_ok hm3
     exact congrArg UScalar.val hEq
   rcases bind_eq_ok h with ⟨_, _, h⟩
   rcases bind_eq_ok h with ⟨_, _, h⟩
@@ -429,7 +435,7 @@ theorem storage_packed_mapped_artifact_rows_from_owned_decls_table
   have hbuf8_val : buf8.val =
       buf6.val ++ (core.num.U32.to_le_bytes i15).val ++
         packedDeclRowsBytes declarations.val display_names.val addresses.val := by
-    have h3 := from_owned_loop3_spec_sapd declarations.val.length declarations display_names
+    have h3 := mapped_artifact_rows_from_owned_loop3_spec declarations.val.length declarations display_names
       addresses 0 buf7 buf8 hlen1 hlen2 (by omega) hbuf8
     simpa [hbuf7_val] using h3
   have hbuf8_len : (alloc.vec.Vec.len buf8).val =
@@ -437,7 +443,7 @@ theorem storage_packed_mapped_artifact_rows_from_owned_decls_table
     change buf8.val.length = buf6.val.length + 4 + 44 * declarations.val.length
     rw [hbuf8_val, List.length_append, List.length_append,
       (core.num.U32.to_le_bytes i15).property,
-      packedDeclRowsBytes_length_sapd _ _ _ hlen1 hlen2]
+      packedDeclRowsBytes_length _ _ _ hlen1 hlen2]
     rfl
   have ha4_deref : a4.deref = buf8 := by
     have := (Result.ok_injective ha4).symm
@@ -462,7 +468,7 @@ theorem storage_packed_mapped_artifact_rows_declaration_count_eq
     (core.num.U32.to_le_bytes count0).property
   have hraw_len : raw.deref.val.length = pre.length + 4 + 44 * decls.length := by
     rw [hraw, List.length_append, List.length_append, h4len,
-      packedDeclRowsBytes_length_sapd _ _ _ h1 h2]
+      packedDeclRowsBytes_length _ _ _ h1 h2]
   have hraw_max : raw.deref.val.length ≤ Usize.max := raw.deref.property
   have hbound_pow : pre.length + 4 + 44 * decls.length < 2 ^ UScalarTy.Usize.numBits := by
     have hlt_pow : Usize.max < 2 ^ UScalarTy.Usize.numBits := by
@@ -516,7 +522,7 @@ theorem storage_packed_mapped_artifact_rows_row_decls
     (core.num.U32.to_le_bytes count).property
   have hraw_len : raw.deref.val.length = pre.length + 4 + 44 * decls.length := by
     rw [hraw, List.length_append, List.length_append, h4len,
-      packedDeclRowsBytes_length_sapd _ _ _ h1 h2]
+      packedDeclRowsBytes_length _ _ _ h1 h2]
   have hraw_max : raw.deref.val.length ≤ Usize.max := raw.deref.property
   have hbound_pow : pre.length + 4 + 44 * decls.length < 2 ^ UScalarTy.Usize.numBits := by
     have hlt_pow : Usize.max < 2 ^ UScalarTy.Usize.numBits := by
@@ -593,7 +599,7 @@ theorem storage_packed_mapped_artifact_rows_row_decls
           packedDeclRowsBytes (decls.take index.val) (displays.take index.val)
             (addrs.take index.val)).length = pre.length + 4 + 44 * index.val := by
         rw [List.length_append, List.length_append, h4len,
-          packedDeclRowsBytes_length_sapd _ _ _ ht1 ht2, List.length_take,
+          packedDeclRowsBytes_length _ _ _ ht1 ht2, List.length_take,
           Nat.min_eq_left (by omega)]
       have hrow_len : (packedDeclRowBytes (decls[index.val]'hlt) (displays[index.val]'(h1 ▸ hlt))
           (addrs[index.val]'(h2 ▸ hlt))).length = 44 :=
@@ -690,7 +696,7 @@ theorem storage_packed_mapped_artifact_rows_encoded_tables_eq
     (core.num.U32.to_le_bytes count).property
   have hraw_len : raw.deref.val.length = pre.length + 4 + 44 * decls.length := by
     rw [hraw, List.length_append, List.length_append, h4len,
-      packedDeclRowsBytes_length_sapd _ _ _ h1 h2]
+      packedDeclRowsBytes_length _ _ _ h1 h2]
   have hwsub : (Std.Usize.wrapping_sub mar.names.start 4#usize).val = 0 := by
     rw [Usize.wrapping_sub_val_eq, hnames_start]
     have h4 : (4#usize : Std.Usize).val = 4 := rfl

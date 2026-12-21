@@ -41,9 +41,11 @@ namespace LeapRefinement.Reader
 open Aeneas Aeneas.Std
 open Leap.Refinement.Fixpoint
 
-/-! ## Section 1: Private Helpers -/
+/-! ## Section 1: Numeric name construction -/
 
-private theorem env_num_name_declare_inv_saa (w64 : System.Platform.numBits = 64)
+/-- Numeric name construction preserves the declaration invariant and the write log.
+The returned handle is strictly below the resulting names arena length. -/
+theorem env_num_name_declare_inv (w64 : System.Platform.numBits = 64)
     {self : Kernel.parse.Input} {e : Kernel.env.Environment} {pre out : Std.U32}
     {num : num_bigint.biguint.BigUint} {bounds niBounds : List Nat}
     (hcore : SessionCoreWF self)
@@ -764,7 +766,7 @@ private theorem read_tables_loop0_inv_saa (w64 : System.Platform.numBits = 64)
                         obtain ⟨⟨nm, e⟩, hnum, hs3'⟩ := bind_eq_ok hs3'
                         cases Sum.inl.inj (Result.ok_injective hs3')
                         obtain ⟨hdi, hwr, hnm⟩ :=
-                          env_num_name_declare_inv_saa w64 hcore hinv hf hnum
+                          env_num_name_declare_inv w64 hcore hinv hf hnum
                         exact ⟨hdi, rfl, rfl, hwr, hnm⟩
             cases s2 with
             | inl _ =>
