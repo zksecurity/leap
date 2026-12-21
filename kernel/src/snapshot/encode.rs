@@ -76,11 +76,15 @@ fn encode_decl_record(name: u32, d: &Decl, pool: &mut Pools) -> [u32; 8] {
             indices,
             ctors,
             recursive,
-            reflexive,
             nested,
             all,
             result,
             index,
+            is_impredicative,
+            is_k,
+            has_projections,
+            has_eta,
+            has_large_elim,
         } => {
             let (cs, ncs) = pool.words(ctors);
             let (all, nall) = pool.words(all);
@@ -94,10 +98,14 @@ fn encode_decl_record(name: u32, d: &Decl, pool: &mut Pools) -> [u32; 8] {
                     ncs,
                     all,
                     nall,
-                    *reflexive as u32,
                     narrow(*nested),
                     *result,
                     *index,
+                    *is_impredicative as u32,
+                    *is_k as u32,
+                    *has_projections as u32,
+                    *has_eta as u32,
+                    *has_large_elim as u32,
                 ],
             )
         }
@@ -143,11 +151,39 @@ fn encode_decl_record(name: u32, d: &Decl, pool: &mut Pools) -> [u32; 8] {
         Some(Identity::Theorem { fingerprint }) => payload.extend_from_slice(&[
             5, (fingerprint >> 96) as u32, (fingerprint >> 64) as u32, (fingerprint >> 32) as u32, *fingerprint as u32,
         ]),
-        Some(Identity::Inductive { params, indices, ctors, all, nested, recursive, reflexive, unsafe_ }) => {
+        Some(Identity::Inductive {
+            params,
+            indices,
+            ctors,
+            all,
+            nested,
+            recursive,
+            unsafe_,
+            is_impredicative,
+            is_k,
+            has_projections,
+            has_eta,
+            has_large_elim,
+        }) => {
             let (cs, ncs) = pool.words(ctors);
             let (all, nall) = pool.words(all);
-            payload.extend_from_slice(&[3, narrow(*params), narrow(*indices), narrow(*nested),
-                *recursive as u32, *reflexive as u32, cs, ncs, all, nall, *unsafe_ as u32]);
+            payload.extend_from_slice(&[
+                3,
+                narrow(*params),
+                narrow(*indices),
+                narrow(*nested),
+                *recursive as u32,
+                cs,
+                ncs,
+                all,
+                nall,
+                *unsafe_ as u32,
+                *is_impredicative as u32,
+                *is_k as u32,
+                *has_projections as u32,
+                *has_eta as u32,
+                *has_large_elim as u32,
+            ]);
         }
         Some(Identity::Constructor { induct, params, fields, unsafe_ }) =>
             payload.extend_from_slice(&[4, *induct, narrow(*params), narrow(*fields), *unsafe_ as u32]),

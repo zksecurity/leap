@@ -2871,6 +2871,17 @@ impl Input {
         }
         r
     }
+    /// Run `f` against a saved declaration, write-log, and spelling state, unconditionally
+    /// restoring all three on both `Ok` and `Err` (including partial insertion failure inside `f`).
+    pub(crate) fn with_restored_decls<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let saved = self.env.save_decls();
+        let saved_written = self.env.written_len();
+        let r = self.guarded(f);
+        self.env.restore_decls(saved);
+        self.env.truncate_writes(saved_written);
+        self.refresh_context(false);
+        r
+    }
     /// `f` with the input standing failed until it returns, `Ok` or `Err` alike, when the earlier state is back: an
     /// unwind out of `f` leaves the input failed, a return leaves the decision to the caller.
     fn guarded<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {

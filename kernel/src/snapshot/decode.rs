@@ -186,17 +186,27 @@ pub(super) fn decode_decl_entry(image: &Image, i: usize) -> (u32, Arc<Decl>) {
             },
         },
         2 => Kind::Opaque,
-        3 => Kind::Inductive {
-            params: p[0] as usize,
-            indices: p[1] as usize,
-            recursive: p[2] != 0,
-            reflexive: p[7] != 0,
-            nested: p[8] as usize,
-            ctors: words(image, p[3], p[4]).to_vec(),
-            all: words(image, p[5], p[6]).to_vec(),
-            result: p[9],
-            index: p[10],
-        },
+        3 => {
+            let strict_flag = |w: u32| {
+                assert!(w <= 1, "invalid base boolean flag");
+                w != 0
+            };
+            Kind::Inductive {
+                params: p[0] as usize,
+                indices: p[1] as usize,
+                recursive: strict_flag(p[2]),
+                ctors: words(image, p[3], p[4]).to_vec(),
+                all: words(image, p[5], p[6]).to_vec(),
+                nested: p[7] as usize,
+                result: p[8],
+                index: p[9],
+                is_impredicative: strict_flag(p[10]),
+                is_k: strict_flag(p[11]),
+                has_projections: strict_flag(p[12]),
+                has_eta: strict_flag(p[13]),
+                has_large_elim: strict_flag(p[14]),
+            }
+        }
         4 => Kind::Constructor {
             induct: p[0],
             params: p[1] as usize,
@@ -233,7 +243,7 @@ pub(super) fn decode_decl_entry(image: &Image, i: usize) -> (u32, Arc<Decl>) {
         ),
         _ => panic!("invalid base declaration tag"),
     };
-    let prefix = match r[4] { 0 | 2 => 0, 1 | 4 | 6 => 3, 3 => 11, 5 => 8, _ => unreachable!() };
+    let prefix = match r[4] { 0 | 2 => 0, 1 | 4 | 6 => 3, 3 => 15, 5 => 8, _ => unreachable!() };
     let identity = &p[prefix..];
     let identity = match identity[0] {
         0 => None,
@@ -241,13 +251,26 @@ pub(super) fn decode_decl_entry(image: &Image, i: usize) -> (u32, Arc<Decl>) {
         5 => Some(Arc::new(Identity::Theorem {
             fingerprint: identity[1..5].iter().fold(0u128, |f, &w| f << 32 | w as u128),
         })),
-        3 => Some(Arc::new(Identity::Inductive {
-            params: identity[1] as usize, indices: identity[2] as usize,
-            nested: identity[3] as usize, recursive: identity[4] != 0, reflexive: identity[5] != 0,
-            ctors: words(image, identity[6], identity[7]).to_vec(),
-            all: words(image, identity[8], identity[9]).to_vec(),
-            unsafe_: identity[10] != 0,
-        })),
+        3 => {
+            let strict_flag = |w: u32| {
+                assert!(w <= 1, "invalid base boolean flag");
+                w != 0
+            };
+            Some(Arc::new(Identity::Inductive {
+                params: identity[1] as usize,
+                indices: identity[2] as usize,
+                nested: identity[3] as usize,
+                recursive: strict_flag(identity[4]),
+                ctors: words(image, identity[5], identity[6]).to_vec(),
+                all: words(image, identity[7], identity[8]).to_vec(),
+                unsafe_: strict_flag(identity[9]),
+                is_impredicative: strict_flag(identity[10]),
+                is_k: strict_flag(identity[11]),
+                has_projections: strict_flag(identity[12]),
+                has_eta: strict_flag(identity[13]),
+                has_large_elim: strict_flag(identity[14]),
+            }))
+        }
         4 => Some(Arc::new(Identity::Constructor {
             induct: identity[1], params: identity[2] as usize, fields: identity[3] as usize, unsafe_: identity[4] != 0,
         })),

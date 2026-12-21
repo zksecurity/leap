@@ -4809,65 +4809,58 @@ impl<'a> Engine<'a> {
         if d.params.len() != self.view().levels(levels).len() {
             return Ok(None);
         }
+        if rules.is_empty() {
+            return Ok(None);
+        }
+        let Kind::Inductive { has_large_elim, .. } = self.decl(induct)?.kind else {
+            return Ok(None);
+        };
+        if !has_large_elim {
+            return Ok(None);
+        }
         let major_index = add_arity(add_arity(add_arity(params, motives), minors), indices);
         if (self.view().spine_len(sp) as usize) <= major_index {
             return Ok(None);
         }
         let mut major = self.view().args(sp)[major_index];
-        // A K-like recursor reduces on the constructor its major premise's
-        // type forces. When the type forces none, the application is stuck:
-        // a constructor the major premise reduced to would have that type,
-        // and the major premise, a proof, need not have a weak head normal form.
+        // Stock Lean 4.38 major preparation order (`inductive.h:88-98`):
+        // 1. K-reduction (leaving `major` unchanged if `to_cnstr_when_K` does not fire);
+        // 2. WHNF only when the major premise is not a proof;
+        // 3. `Nat` literal expansion, or structure eta gated on `has_eta`.
         if k {
-            if matches!(self.view().val(major), Val::Str(_)) {
-                return Ok(None);
-            }
-            match self.k_constructor(induct, params, major)? {
-                Some(c) => major = c,
-                None => return Ok(None),
+            if let Some(c) = self.k_constructor(induct, params, major)? {
+                major = c;
             }
         }
-        // A structure's major premise is expanded into its projections before
-        // it is reduced: the result is the same (eta holds for structures),
-        // and a major premise without a weak head normal form needs none.
-        if !self.view().is_constructor(major) {
-            major = self.structure_eta(induct, major, rules.len() == 1)?;
-        }
-        // Skip folding a fitting `Nat.succ (Val::Nat(n))` to `Val::Nat(n + 1)` only to
-        // unfold it right back to `Nat.succ (Val::Nat(n))` in `nat_constructor` below.
-        let already_succ_lit = if let Val::Neutral(Head::Const(c, _, Class::Constructor), msp) =
-            self.view().val(major)
-        {
-            if Some(c) == self.known.nat_succ && self.view().spine_len(msp) == 1 {
-                let pred = self.view().args(msp)[0];
-                match self.view().nat_value(pred) {
-                    Some(num) => numeral_bytes(num).saturating_add(8) <= self.config.nat_max_size,
-                    None => false,
+        let major_ty = self.value_type(major)?;
+        let major_is_prop = self.is_prop_type(major_ty)?;
+        if !major_is_prop {
+            // Skip folding a fitting `Nat.succ (Val::Nat(n))` to `Val::Nat(n + 1)` only to
+            // unfold it right back to `Nat.succ (Val::Nat(n))` in `nat_constructor` below.
+            let already_succ_lit = if let Val::Neutral(Head::Const(c, _, Class::Constructor), msp) =
+                self.view().val(major)
+            {
+                if Some(c) == self.known.nat_succ && self.view().spine_len(msp) == 1 {
+                    let pred = self.view().args(msp)[0];
+                    match self.view().nat_value(pred) {
+                        Some(num) => numeral_bytes(num).saturating_add(8) <= self.config.nat_max_size,
+                        None => false,
+                    }
+                } else {
+                    false
                 }
             } else {
                 false
+            };
+            if !already_succ_lit {
+                major = self.whnf(major)?;
             }
-        } else {
-            false
-        };
-        if !already_succ_lit {
-            major = self.whnf(major)?;
         }
-        let mut string_major = false;
-        major = match self.view().val(major) {
-            Val::Nat(_) => self.nat_constructor(major)?,
-            Val::Str(_) => {
-                if k {
-                    return Ok(None);
-                }
-                string_major = true;
-                let Some(c) = self.string_constructor(major)? else {
-                    return Ok(None);
-                };
-                self.whnf(c)?
-            }
-            _ => major,
-        };
+        if matches!(self.view().val(major), Val::Nat(_)) {
+            major = self.nat_constructor(major)?;
+        } else if !self.view().is_constructor(major) {
+            major = self.structure_eta(induct, major)?;
+        }
         let Val::Neutral(Head::Const(c, clevels, Class::Constructor), csp) = self.view().val(major) else {
             return Ok(None);
         };
@@ -4882,8 +4875,7 @@ impl<'a> Engine<'a> {
         else {
             return Ok(None);
         };
-        if (string_major && ctor_params != 0)
-            || fields != rule.nfields
+        if fields != rule.nfields
             || self.view().spine_len(csp) as usize != add_arity(ctor_params, fields)
         {
             return Ok(None);
@@ -4900,9 +4892,6 @@ impl<'a> Engine<'a> {
             let sort = self.value_type(expected)?;
             let level = self.value_sort_level(sort, expected)?;
             let positive = self.s.u.positive(level);
-            if string_major && !positive {
-                return Ok(None);
-            }
             let inhabits = if positive {
                 // Outside propositions it suffices that the constructor's
                 // universe levels and parameters are the major premise's.
@@ -4964,41 +4953,8 @@ impl<'a> Engine<'a> {
         })
     }
 
-    /// Whether the term-storage level `l` over the universe parameters `params` is positive at
-    /// every valuation once each parameter is replaced by the corresponding level of `levels`:
-    /// `positive` of the substituted level, decided without building it. A list of another
-    /// length substitutes nothing, so it decides `l` itself.
-    fn positive_instance(&self, l: Level, params: &[Name], levels: List) -> bool {
-        let args = self.view().levels(levels).to_vec();
-        if params.len() != args.len() {
-            return self.t.positive(l);
-        }
-        self.positive_under(l, params, &args)
-    }
-
-    /// `positive_instance` below a node of the term-storage level.
-    fn positive_under(&self, l: Level, params: &[Name], args: &[Level]) -> bool {
-        match self.t.u.levels[l as usize] {
-            Univ::Zero => false,
-            Univ::Succ(_) => true,
-            Univ::Max(a, b) => self.positive_under(a, params, args) || self.positive_under(b, params, args),
-            Univ::IMax(_, b) => self.positive_under(b, params, args),
-            Univ::Param(p) => {
-                let mut i = 0;
-                while i < params.len() {
-                    if params[i] == p {
-                        return self.s.u.positive(args[i]);
-                    }
-                    i += 1;
-                }
-                false
-            }
-        }
-    }
-
-    /// A structure's major premise as its constructor applied to projections.
-    /// For propositions, this expansion requires the two proof slots of `And`.
-    fn structure_eta(&mut self, induct: Name, major: V, single_rule: bool) -> Result<V> {
+    /// A `has_eta` structure's major premise as its constructor applied to projections.
+    fn structure_eta(&mut self, induct: Name, major: V) -> Result<V> {
         let Val::Neutral(major_head, _) = self.view().val(major) else {
             return Ok(major);
         };
@@ -5019,46 +4975,26 @@ impl<'a> Engine<'a> {
         if i != induct {
             return Ok(major);
         }
-        let is_prop = self.is_prop_type(ty)?;
         let declaration = self.decl(induct)?;
         let Kind::Inductive {
             params,
             ref ctors,
-            result,
+            has_eta,
             ..
         } = declaration.kind
         else {
             return Ok(major);
         };
-        // A data expansion needs the instance's result level to be positive, as con-leche's
-        // eta needs a never-zero result sort: a level that can be zero can be a proposition.
-        // A stored level that is identically zero is zero at every instance.
-        if !is_prop && self.t.level_eq(result, 0) {
-            return Ok(major);
-        }
-        if !is_prop && !self.t.positive(result) && !self.positive_instance(result, &declaration.params, ls) {
+        if !has_eta {
             return Ok(major);
         }
         let ctor = ctors[0];
         let constructor = self.decl(ctor)?;
-        let Kind::Constructor { fields, params: ctor_params, induct: parent } = constructor.kind else {
+        let Kind::Constructor { fields, .. } = constructor.kind else {
             return Ok(major);
         };
         let sp_len = self.view().spine_len(sp) as usize;
-        if sp_len < params {
-            return Ok(major);
-        }
-        if is_prop
-            && (!single_rule
-                || self.known.and != Some(induct)
-                || !self.t.level_eq(result, 0)
-                || parent != induct
-                || fields != 2
-                || ctor_params != params
-                || sp_len != params
-                || self.view().levels(ls).len() != constructor.params.len()
-                || !self.proof_only_structure(induct, ls, sp)?)
-        {
+        if sp_len != params {
             return Ok(major);
         }
         let c = self.constant(ctor, ls);
@@ -5069,48 +5005,6 @@ impl<'a> Engine<'a> {
             ctor_args.push(p);
         }
         self.apply_many(c, &ctor_args)
-    }
-
-    /// Proof irrelevance permits replacing a proof-only structure by its
-    /// projections. Data fields in Prop cannot be projected.
-    fn proof_only_structure(&mut self, induct: Name, ls: List, sp: u32) -> Result<bool> {
-        let Kind::Inductive {
-            params, ref ctors, ..
-        } = self.decl(induct)?.kind
-        else {
-            return Ok(false);
-        };
-        let mut ty = self.const_type(ctors[0], ls)?;
-        let start = self.s.spines[sp as usize].start as usize;
-        for i in 0..params {
-            let a = self.s.spine_args[start + i];
-            let p = self.whnf(ty)?;
-            if !self.view().is_pi(p) {
-                return Ok(false);
-            }
-            ty = self.instantiate(p, a)?;
-        }
-        self.fields_are_proofs(ty)
-    }
-
-    /// Whether every binder of the telescope `ty` has a proposition as its type,
-    /// ending in an inductive family application.
-    fn fields_are_proofs(&mut self, ty: V) -> Result<bool> {
-        let p = self.whnf(ty)?;
-        if !self.view().is_pi(p) {
-            return Ok(matches!(
-                self.view().val(p),
-                Val::Neutral(Head::Const(_, _, Class::Inductive), _)
-            ));
-        }
-        let dom = self.lam_domain(p)?;
-        if !self.is_prop_type(dom)? {
-            return Ok(false);
-        }
-        self.under(dom, |en, x| {
-            let body = en.instantiate(p, x)?;
-            en.fields_are_proofs(body)
-        })
     }
 
     /// The type of the major premise of recursor (or quotient eliminator) `n`
@@ -5627,7 +5521,7 @@ impl<'a> Engine<'a> {
             params,
             indices,
             ref ctors,
-            result,
+            has_projections,
             ..
         } = d.kind
         else {
@@ -5636,12 +5530,9 @@ impl<'a> Engine<'a> {
         if indices != 0 {
             return Err(self.projection_error(s, n, i, "projection from an indexed family"));
         }
-        if ctors.len() != 1 || self.view().spine_len(sp) as usize != params {
+        if !has_projections || ctors.len() != 1 || self.view().spine_len(sp) as usize != params {
             return Err(self.projection_error(s, n, i, "invalid structure projection"));
         }
-        // An owner declared in `Prop` projects as a proposition at every
-        // instance; otherwise the instance's own sort decides.
-        let prop = check && (self.t.level_eq(result, 0) || self.is_prop_type(st)?);
         let mut ty = Ty::Value(self.const_type(ctors[0], ls)?);
         let start = self.s.spines[sp as usize].start as usize;
         for idx in 0..params {
@@ -5656,17 +5547,6 @@ impl<'a> Engine<'a> {
                 return Err(self.projection_error(s, n, i, "invalid structure projection"));
             };
             let field = if self.pi_uses_binder(pi) {
-                if prop {
-                    let dom = self.pi_domain(pi)?;
-                    if !self.is_prop_type(dom)? {
-                        return Err(self.projection_error(
-                            s,
-                            n,
-                            i,
-                            "projection depends on data in Prop",
-                        ));
-                    }
-                }
                 self.project(s, n, f)?
             } else {
                 UNUSED
@@ -5677,9 +5557,6 @@ impl<'a> Engine<'a> {
             return Err(self.projection_error(s, n, i, "invalid structure projection"));
         };
         let r = self.pi_domain(pi)?;
-        if prop && !self.is_prop_type(r)? {
-            return Err(self.projection_error(s, n, i, "data projection out of Prop"));
-        }
         Ok(r)
     }
 

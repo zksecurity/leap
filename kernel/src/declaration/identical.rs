@@ -533,16 +533,26 @@ impl Input {
             ctors,
             all,
             unsafe_,
+            is_impredicative,
+            is_k,
+            has_projections,
+            has_eta,
+            has_large_elim,
             ..
         }) = old.identity.as_deref()
         else {
             return Err("conflicting duplicate inductive kind".into());
         };
-        // Identical signatures and block structure determine the computed metadata.
+        // Identical signatures, block structure, and all five explicit flags determine the block.
         if *params != block_params as usize
             || *indices != i.indices as usize
             || all != names
             || *unsafe_ != i.unsafe_
+            || *is_impredicative != i.is_impredicative
+            || *is_k != i.is_k
+            || *has_projections != i.has_projections
+            || *has_eta != i.has_eta
+            || *has_large_elim != i.has_large_elim
             || ctors.len() != i.constructors.len()
         {
             return Err("conflicting duplicate inductive metadata".into());
