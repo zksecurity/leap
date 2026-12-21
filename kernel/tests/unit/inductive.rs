@@ -2334,14 +2334,9 @@ mod group_order_tests {
         assert_eq!(input.context().get("And"), None, "spelling context must be restored after rollback");
     }
 
-    /// Sensitivity regression for the unconditional `checks.reset_keeping_verdicts()` at the
-    /// `#16649` temporary-axiom → inductive boundary (`inductive.rs:1420`) on a non-spelling `Foo`:
-    /// `context.generation` does NOT change because `Foo` is not in `SPELLINGS`. During `check_ctors`,
-    /// `Foo` is evaluated in `checks` as `Kind::Axiom` (`Class::Opaque`). Immediately after
-    /// `generate_inner`, reusing the EXACT SAME `checks` store at the unchanged generation MUST
-    /// see `Foo` as `Class::Inductive` (not stale `Class::Opaque`) so `conv_unit` succeeds.
-    /// Removing `checks.reset_keeping_verdicts()` leaves `Foo` cached as `Class::Opaque` in `checks`
-    /// and causes this test to fail.
+    /// Post-install control: after `generate_inner` succeeds on non-spelling `Foo`, `context.generation`
+    /// is unchanged and reusing the returned `checks` store sees `Foo` as `Class::Inductive` (not the
+    /// temporary `Kind::Axiom`).
     #[test]
     fn non_spelling_foo_temp_axiom_reset_clears_same_generation_package_store() {
         let mut input = Input::new(NonZeroUsize::MIN);
@@ -2420,13 +2415,109 @@ mod group_order_tests {
             store,
             vec![],
         );
-        // Without `checks.reset_keeping_verdicts()`, `foo_c` stays cached in `checks.consts`
-        // as `Class::Opaque` (from temporary `Kind::Axiom`), causing `conv_unit` to return `false`!
         assert!(
             ck.defeq(lhs, rhs).unwrap(),
-            "same-generation store after generate_inner must see Foo as Class::Inductive (not stale Axiom)"
+            "same-generation store after generate_inner must see Foo as Class::Inductive"
         );
         (input.t, _) = ck.into_parts();
+    }
+
+    /// Boundary control directly sensitive to the reset right after `with_restored_decls`
+    /// (before `install_rules` runs): drive `generate_inner` on non-spelling `Foo` with
+    /// `Foo.mk : ((fun (_ : Type) => Prop) Foo) → Foo` and deliberately wrong `ctor.fields = 0`
+    /// (actual fields = 1) so `check_ctors` evaluates temporary `Foo` (`Kind::Axiom`) in `checks`
+    /// and then fails at `"constructor metadata mismatch"`.
+    /// On return (before `install_rules`), `context.generation` is unchanged, temporary `Foo` is
+    /// rolled back from `input.env.decls()`, `provisional_constants()` retains `[Foo]`, and
+    /// `checks.live_size()` equals `Store::default().live_size()`.
+    #[test]
+    fn temp_axiom_boundary_resets_same_generation_store_before_install_rules() {
+        let mut input = Input::new(NonZeroUsize::MIN);
+        let one = input.t.succ(0);
+        let prop = input.t.node(Node::Sort(0));
+        let type0 = input.t.node(Node::Sort(one));
+        let foo = input.env.name("Foo");
+        let foo_mk = input.env.str_name(foo, "mk");
+        let foo_rec = input.env.str_name(foo, "rec");
+        let foo_c = input.t.constant(foo, &[]);
+        // Field type `((fun (_ : Type) => Prop) Foo)` reduces to `Prop : Type 0` while evaluating
+        // temporary axiom `Foo` directly into `checks`.
+        let const_prop = input.t.node(Node::Lam(type0, prop));
+        let field_ty = input.t.node(Node::App(const_prop, foo_c));
+        let ctor_ty = input.t.node(Node::Pi(field_ty, foo_c));
+
+        let ind = Ind {
+            d: Decl {
+                name: foo,
+                params: vec![],
+                ty: type0,
+                kind: Kind::Axiom,
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            },
+            params: 0,
+            indices: 0,
+            ctors: vec![foo_mk],
+            nested: 0,
+            recursive: false,
+            all: vec![foo],
+            is_impredicative: false,
+            is_k: false,
+            has_projections: false,
+            has_eta: false,
+            has_large_elim: true,
+        };
+        let bad_ctor = Ctor {
+            d: Decl {
+                name: foo_mk,
+                params: vec![],
+                ty: ctor_ty,
+                kind: Kind::Axiom,
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            },
+            induct: foo,
+            index: 0,
+            params: 0,
+            // Deliberately wrong: `ctor_ty` has 1 field, so `check_ctors` evaluates temporary
+            // axiom `Foo` in `checks` and then rejects with `"constructor metadata mismatch"`,
+            // returning before `install_rules`.
+            fields: 0,
+        };
+        let gen_before = input.context().generation;
+        let mut checks = Store::default();
+        let err = generate_inner(
+            &mut input,
+            crate::limits::Config::DEFAULT,
+            &mut checks,
+            &[ind],
+            &[bad_ctor],
+            &[foo_rec],
+        )
+        .unwrap_err();
+        let gen_after = input.context().generation;
+        assert_eq!(gen_before, gen_after, "non-spelling Foo must leave context.generation unchanged");
+        assert!(
+            input.env.decls().get(&foo).is_none(),
+            "temporary axiom Foo must be removed on constructor metadata failure"
+        );
+        assert!(
+            err.to_string().contains("constructor metadata mismatch"),
+            "unexpected error: {err}"
+        );
+        let prov_names: Vec<_> = err.provisional_constants().iter().map(|c| c.name).collect();
+        assert_eq!(
+            prov_names,
+            vec![foo],
+            "provisional_constants must preserve temporary Foo former"
+        );
+        assert_eq!(
+            checks.live_size(),
+            Store::default().live_size(),
+            "checks must be reset right after with_restored_decls before returning Err"
+        );
     }
 
     /// Direct helper controls for block-wide `check_eta_certified_shape`:
