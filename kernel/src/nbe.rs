@@ -609,6 +609,7 @@ pub(crate) struct Store {
     types: FxHashMap<V, V>,
     checked: Table<V>,
     props: FxHashMap<V, bool>,
+    unit_like: FxHashMap<V, bool>,
     /// Closedness of immutable value graphs, computed only when queried.
     closed: Vec<Option<bool>>,
     /// Conversion verdicts by ordered pair, for lazy and eager comparison.
@@ -678,6 +679,7 @@ impl Default for Store {
             types: Default::default(),
             checked: Default::default(),
             props: Default::default(),
+            unit_like: Default::default(),
             closed: Default::default(),
             equal: Default::default(),
             unequal: Default::default(),
@@ -749,6 +751,7 @@ impl Store {
             types,
             checked,
             props,
+            unit_like,
             closed,
             equal,
             unequal,
@@ -809,6 +812,7 @@ impl Store {
         types.clear();
         checked.clear();
         props.clear();
+        unit_like.clear();
         closed.clear();
         equal[0].clear();
         equal[1].clear();
@@ -989,6 +993,7 @@ impl Store {
             types,
             checked,
             props,
+            unit_like,
             closed,
             equal,
             unequal,
@@ -1052,6 +1057,7 @@ impl Store {
             + map(types)
             + table(checked)
             + map(props)
+            + map(unit_like)
             + vec(closed)
             + equal
                 .iter()
@@ -1126,6 +1132,7 @@ impl Store {
             types,
             checked,
             props,
+            unit_like,
             closed,
             equal,
             unequal,
@@ -1184,6 +1191,7 @@ impl Store {
             + map(types)
             + table(checked)
             + map(props)
+            + map(unit_like)
             + vec(closed)
             + equal
                 .iter()
@@ -6746,6 +6754,9 @@ impl<'a> Engine<'a> {
             }
             _ => {}
         }
+        if self.conv_partial_recursor(x, y)? || self.conv_partial_recursor(y, x)? {
+            return Ok(Step::Done(true));
+        }
         if self.conv_structure_eta(x, y)? || self.conv_structure_eta(y, x)? {
             return Ok(Step::Done(true));
         }
@@ -7084,34 +7095,191 @@ impl<'a> Engine<'a> {
         Ok(true)
     }
 
-    /// Terms of a field-free, index-free, non-recursive structure are equal.
+    /// Partial recursor eta-expansion + iota (`#12520`, stock `eta_expand_iota_reduce_recursor`):
+    /// when `s` is an under-applied recursor of a K-like or eta-expandable inductive whose
+    /// restored container allows large elimination, eta-expand `s` and `other` together through
+    /// `s`'s remaining arguments up to and including its major premise, check domain conversion
+    /// at each binder before applying to a shared fresh variable, fire `iota` on the saturated
+    /// recursor, and compare the result against `other`.
+    fn conv_partial_recursor(&mut self, other: V, s: V) -> Result<bool> {
+        let Val::Neutral(Head::Const(n, ls, Class::Recursor), sp) = self.view().val(s) else {
+            return Ok(false);
+        };
+        if self.view().is_type(other) {
+            return Ok(false);
+        }
+        let d = self.decl(n)?;
+        let Kind::Recursor {
+            params,
+            indices,
+            motives,
+            minors,
+            ref rules,
+            k,
+            induct,
+        } = d.kind
+        else {
+            return Ok(false);
+        };
+        if rules.is_empty() {
+            return Ok(false);
+        }
+        let Kind::Inductive { has_large_elim, .. } = self.decl(induct)?.kind else {
+            return Ok(false);
+        };
+        if !has_large_elim {
+            return Ok(false);
+        }
+        let major_idx = add_arity(add_arity(add_arity(params, motives), minors), indices);
+        let applied = self.view().spine_len(sp) as usize;
+        if applied > major_idx {
+            return Ok(false);
+        }
+        if !k && !self.view().nonrec_structure(induct) {
+            return Ok(false);
+        }
+        let remaining = major_idx + 1 - applied;
+        let s_ty = self.value_type(s)?;
+        let o_ty = self.value_type(other)?;
+        self.conv_partial_recursor_step(other, o_ty, s, s_ty, remaining, n, ls)
+    }
+
+    fn conv_partial_recursor_step(
+        &mut self,
+        other: V,
+        o_ty: V,
+        s: V,
+        s_ty: V,
+        remaining: usize,
+        n: Name,
+        ls: List,
+    ) -> Result<bool> {
+        self.guarded(|en| {
+            if remaining == 0 {
+                let Val::Neutral(Head::Const(sn, sls, Class::Recursor), sp) = en.view().val(s)
+                else {
+                    return Ok(false);
+                };
+                if sn != n || sls != ls {
+                    return Ok(false);
+                }
+                let Some(r) = en.iota(n, ls, sp)? else {
+                    return Ok(false);
+                };
+                return en.conv(other, r);
+            }
+            let s_ty = en.whnf(s_ty)?;
+            if !en.view().is_pi(s_ty) {
+                return Ok(false);
+            }
+            let o_ty = en.whnf(o_ty)?;
+            if !en.view().is_pi(o_ty) {
+                return Ok(false);
+            }
+            let dom_s = en.lam_domain(s_ty)?;
+            let dom_o = en.lam_domain(o_ty)?;
+            if !en.conv(dom_o, dom_s)? {
+                return Ok(false);
+            }
+            en.under(dom_s, |en, x| {
+                let next_s = en.apply(s, x)?;
+                let next_o = en.apply(other, x)?;
+                let s_body = en.instantiate(s_ty, x)?;
+                let next_s_ty = en.whnf(s_body)?;
+                let o_body = en.instantiate(o_ty, x)?;
+                let next_o_ty = en.whnf(o_body)?;
+                en.conv_partial_recursor_step(
+                    next_o,
+                    next_o_ty,
+                    next_s,
+                    next_s_ty,
+                    remaining - 1,
+                    n,
+                    ls,
+                )
+            })
+        })
+    }
+
+    /// Whether type `ty` is unit-like: a dependent arrow whose codomain is unit-like,
+    /// or an eta-expandable 1-constructor structure whose constructor fields are all
+    /// propositions or unit-like types (`#16896`, stock `is_unit_like`).
+    fn is_unit_like(&mut self, ty: V) -> Result<bool> {
+        let ty = self.whnf(ty)?;
+        if let Some(r) = self.lookup_unit_like(ty) {
+            return Ok(r);
+        }
+        let r = self.guarded(|en| en.is_unit_like_core(ty))?;
+        self.insert_unit_like(ty, r);
+        Ok(r)
+    }
+
+    fn is_unit_like_core(&mut self, ty: V) -> Result<bool> {
+        match self.view().val(ty) {
+            Val::Pi(..) | Val::LamType(..) => {
+                let dom = self.lam_domain(ty)?;
+                self.under(dom, |en, x| {
+                    let body = en.instantiate(ty, x)?;
+                    en.is_unit_like(body)
+                })
+            }
+            Val::Neutral(Head::Const(induct, ls, _), sp) => {
+                if !self.view().nonrec_structure(induct) {
+                    return Ok(false);
+                }
+                let Kind::Inductive { params, ref ctors, .. } = self.decl(induct)?.kind else {
+                    return Ok(false);
+                };
+                if ctors.len() != 1 || self.view().spine_len(sp) as usize != params {
+                    return Ok(false);
+                }
+                let ctor = ctors[0];
+                let mut cty = self.const_type(ctor, ls)?;
+                let args: SmallVec<[V; 16]> = SmallVec::from_slice(self.view().args(sp));
+                for a in args {
+                    cty = self.whnf(cty)?;
+                    if !self.view().is_pi(cty) {
+                        return Ok(false);
+                    }
+                    cty = self.instantiate(cty, a)?;
+                }
+                self.unit_like_fields(cty)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn unit_like_fields(&mut self, ty: V) -> Result<bool> {
+        self.guarded(|en| {
+            let cur = en.whnf(ty)?;
+            if en.view().is_pi(cur) {
+                let dom = en.lam_domain(cur)?;
+                if !en.is_prop_type(dom)? && !en.is_unit_like(dom)? {
+                    return Ok(false);
+                }
+                return en.under(dom, |en, x| {
+                    let body = en.instantiate(cur, x)?;
+                    en.unit_like_fields(body)
+                });
+            }
+            Ok(matches!(
+                en.view().val(cur),
+                Val::Neutral(Head::Const(_, _, Class::Inductive), _)
+            ))
+        })
+    }
+
+    /// Terms of a generalized dependent unit-like type are definitionally equal.
     fn conv_unit(&mut self, x: V, y: V) -> Result<bool> {
         if self.view().is_type(x) || self.view().is_type(y) {
             return Ok(false);
         }
-        let t = self.value_type(x)?;
-        let t = self.whnf(t)?;
-        let Val::Neutral(Head::Const(i, _, Class::Inductive), sp) = self.view().val(t) else {
-            return Ok(false);
-        };
-        if !self.view().nonrec_structure(i) {
-            return Ok(false);
-        }
-        let Kind::Inductive { params, ref ctors, .. } = self.decl(i)?.kind else {
-            return Ok(false);
-        };
-        // The structure type is applied to exactly its parameters.
-        if self.view().spine_len(sp) as usize != params {
-            return Ok(false);
-        }
-        if !matches!(
-            self.decl(ctors[0])?.kind,
-            Kind::Constructor { fields: 0, .. }
-        ) {
+        let tx = self.value_type(x)?;
+        if !self.is_unit_like(tx)? {
             return Ok(false);
         }
         let ty = self.value_type(y)?;
-        self.conv_types(t, ty)
+        self.conv_types(tx, ty)
     }
 
     // ------------------------------------------------------------ read-back

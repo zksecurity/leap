@@ -27,6 +27,7 @@ pub(super) struct ScratchTables {
     pub(super) types: FxHashMap<V, V>,
     pub(super) checked: Table<V>,
     pub(super) props: FxHashMap<V, bool>,
+    pub(super) unit_like: FxHashMap<V, bool>,
     pub(super) equal: [Table<()>; 2],
     pub(super) unequal: [Table<()>; 2],
     pub(super) incongruent: [Table<()>; 2],
@@ -54,6 +55,7 @@ impl ScratchTables {
         self.types.clear();
         self.checked.clear();
         self.props.clear();
+        self.unit_like.clear();
         self.equal[0].clear();
         self.equal[1].clear();
         self.unequal[0].clear();
@@ -1216,6 +1218,28 @@ impl Engine<'_> {
     }
 
     #[inline]
+    pub(super) fn lookup_unit_like(&self, ty: V) -> Option<bool> {
+        if let Some(&r) = self.s.unit_like.get(&ty) {
+            return Some(r);
+        }
+        if let Some(f) = &self.region {
+            if let Some(&r) = f.scratch.unit_like.get(&ty) {
+                return Some(r);
+            }
+        }
+        None
+    }
+
+    #[inline]
+    pub(super) fn insert_unit_like(&mut self, ty: V, r: bool) {
+        if let Some(f) = &mut self.region {
+            f.scratch.unit_like.insert(ty, r);
+        } else {
+            self.s.unit_like.insert(ty, r);
+        }
+    }
+
+    #[inline]
     pub(super) fn is_equal(&self, eager: usize, key: u64) -> bool {
         if let Some(f) = &self.region {
             if ((key >> 32) as usize) >= f.vals_mark || ((key as u32) as usize) >= f.vals_mark {
@@ -1574,6 +1598,7 @@ impl Engine<'_> {
             assert!(fr.scratch.types.iter().all(|(&v, &t)| fv(v) && fv(t)));
             assert!(fr.scratch.checked.all_entries(|v, _, t| fv(V(v)) && fv(t)));
             assert!(fr.scratch.props.keys().all(|&ty| fv(ty)));
+            assert!(fr.scratch.unit_like.keys().all(|&ty| fv(ty)));
             for eager in 0..2 {
                 assert!(fr.scratch.equal[eager].all_entries(|a, b, ()| fv(V(a)) && fv(V(b))));
                 assert!(fr.scratch.unequal[eager].all_entries(|a, b, ()| fv(V(a)) && fv(V(b))));

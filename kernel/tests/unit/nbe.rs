@@ -3415,6 +3415,217 @@ mod tests {
         }
     }
 
+    /// Phase 3A depth-limit & error-cleanup control (Astra + Fable catch):
+    /// `unit_like_fields` must enforce `depth_limit` via `guarded(...)` even when every
+    /// field is a `Prop` (where `is_prop_type` returns immediately), must restore `en.d`
+    /// on error, and must NOT insert a bogus entry into `s.unit_like` on `Err`.
+    #[test]
+    fn unit_like_fields_enforces_depth_limit_restores_d_and_does_not_cache_err() {
+        let mut t = Terms::new();
+        let mut env = Environment::new();
+        let one = t.succ(0);
+        let prop = t.node(Node::Sort(0));
+        let type0 = t.node(Node::Sort(one));
+        let p_n = env.name("P");
+        env.insert(Decl {
+            name: p_n,
+            params: vec![],
+            ty: prop,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let p_e = t.constant(p_n, &[]);
+        // Structure `DeepProps : Type` with 20 `Prop` fields (`has_eta = true`).
+        let deep = env.name("DeepProps");
+        let deep_mk = env.str_name(deep, "mk");
+        let deep_e = t.constant(deep, &[]);
+        let mut ctor_ty = deep_e;
+        for _ in 0..20 {
+            ctor_ty = t.node(Node::Pi(p_e, ctor_ty));
+        }
+        env.insert(Decl {
+            name: deep,
+            params: vec![],
+            ty: type0,
+            kind: Kind::Inductive {
+                params: 0,
+                indices: 0,
+                ctors: vec![deep_mk],
+                recursive: false,
+                nested: 0,
+                all: vec![deep],
+                result: one,
+                index: 0,
+                is_impredicative: false,
+                is_k: false,
+                has_projections: true,
+                has_eta: true,
+                has_large_elim: true,
+            },
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        env.insert(Decl {
+            name: deep_mk,
+            params: vec![],
+            ty: ctor_ty,
+            kind: Kind::Constructor { induct: deep, params: 0, fields: 20 },
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let mut en = Engine::new(
+            crate::limits::Config::DEFAULT,
+            t,
+            None,
+            &env,
+            &crate::synthetic::Context::LIVE,
+            Store::default(),
+            vec![],
+            false,
+            false,
+        );
+        let deep_v = en.eval_term(deep_e).unwrap();
+        // Depth limit 8 < 20 fields must fail with DeepRecursion, restore d == 0, and leave unit_like uncached.
+        en.limit_recursion(8);
+        assert!(en.is_unit_like(deep_v).is_err());
+        let err = match en.take_failure() {
+            Failure::Error(e) => e,
+            other => panic!("expected depth-limit Error, got {other:?}"),
+        };
+        assert!(matches!(err.exception(), KernelException::DeepRecursion), "{err:?}");
+        assert_eq!(en.d, 0, "Engine::d must be restored on unit_like_fields depth-limit Err");
+        assert!(en.s.unit_like.is_empty(), "Err must not insert into Store::unit_like");
+
+        // Raising the depth limit succeeds and populates the cache.
+        en.limit_recursion(64);
+        assert!(en.is_unit_like(deep_v).ok().unwrap());
+        assert_eq!(en.d, 0);
+        assert_eq!(en.s.unit_like.get(&deep_v), Some(&true));
+    }
+
+    /// Phase 3B depth-limit & error-cleanup control:
+    /// `conv_partial_recursor_step` must enforce `depth_limit` via `guarded(...)` and restore
+    /// `en.d == 0` on depth-limit `Err`; raising the limit then succeeds.
+    #[test]
+    fn conv_partial_recursor_enforces_depth_limit_and_restores_d() {
+        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        let one = input.t.succ(0);
+        let type0 = input.t.node(Node::Sort(one));
+        let punit = input.env.name("PUnit");
+        let punit_mk = input.env.str_name(punit, "mk");
+        let punit_c = input.t.constant(punit, &[]);
+        // 5-parameter structure `S (a0 a1 a2 a3 a4 : Type) : Type | mk : S a0 a1 a2 a3 a4`
+        // `S.rec.{1}` with 0 args applied is 8 binders short of major (5 params + motive + minor + major).
+        let s_n = input.env.name("S");
+        let s_mk = input.env.str_name(s_n, "mk");
+        let mut s_ty = type0;
+        for _ in 0..5 {
+            s_ty = input.t.node(Node::Pi(type0, s_ty));
+        }
+        let s_c = input.t.constant(s_n, &[]);
+        let mut s_ret = s_c;
+        for i in (0..5).rev() {
+            let bi = input.t.node(Node::Bound(i));
+            s_ret = input.t.app(s_ret, bi);
+        }
+        let mut s_mk_ty = s_ret;
+        for _ in 0..5 {
+            s_mk_ty = input.t.node(Node::Pi(type0, s_mk_ty));
+        }
+        input
+            .declare(crate::declaration::Declaration::Inductive(crate::declaration::InductiveBlock {
+                params: 0,
+                types: vec![crate::declaration::Inductive {
+                    signature: crate::declaration::Signature { name: punit, params: vec![], ty: type0 },
+                    indices: 0,
+                    constructors: vec![crate::declaration::Constructor {
+                        signature: crate::declaration::Signature { name: punit_mk, params: vec![], ty: punit_c },
+                        fields: 0,
+                        unsafe_: false,
+                    }],
+                    unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: true,
+                    has_eta: true,
+                    has_large_elim: true,
+                }],
+            }))
+            .unwrap();
+        input
+            .declare(crate::declaration::Declaration::Inductive(crate::declaration::InductiveBlock {
+                params: 5,
+                types: vec![crate::declaration::Inductive {
+                    signature: crate::declaration::Signature { name: s_n, params: vec![], ty: s_ty },
+                    indices: 0,
+                    constructors: vec![crate::declaration::Constructor {
+                        signature: crate::declaration::Signature { name: s_mk, params: vec![], ty: s_mk_ty },
+                        fields: 0,
+                        unsafe_: false,
+                    }],
+                    unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: true,
+                    has_eta: true,
+                    has_large_elim: true,
+                }],
+            }))
+            .unwrap();
+        input.flush().unwrap();
+        let s_rec_n = input.env.str_name(s_n, "rec");
+        let s_rec_decl_ty = input.env.get(s_rec_n).unwrap().ty;
+        // Instantiate `S.rec.{1}`'s type at level `1` so `other` has the exact same type as `S.rec.{1}`.
+        let u_param = input.env.get(s_rec_n).unwrap().params[0];
+        let other_ty = input.t.subst_levels(s_rec_decl_ty, &[u_param], &[one]);
+        let other_n = input.env.name("otherRec");
+        input
+            .declare(crate::declaration::Declaration::Axiom {
+                signature: crate::declaration::Signature { name: other_n, params: vec![], ty: other_ty },
+                unsafe_: false,
+            })
+            .unwrap();
+        input.flush().unwrap();
+        let s_rec_e = input.t.constant(s_rec_n, &[one]);
+        let other_e = input.t.constant(other_n, &[]);
+        let t = std::mem::take(&mut input.t);
+        let mut en = Engine::new(
+            crate::limits::Config::DEFAULT,
+            t,
+            None,
+            &input.env,
+            &crate::synthetic::Context::LIVE,
+            Store::default(),
+            vec![],
+            false,
+            false,
+        );
+        let s_rec_v = en.eval_term(s_rec_e).unwrap();
+        let other_v = en.eval_term(other_e).unwrap();
+        // Depth limit 4 < 8 remaining binders must fail with DeepRecursion and restore en.d == 0.
+        en.limit_recursion(4);
+        assert!(en.conv_partial_recursor(other_v, s_rec_v).is_err());
+        let err = match en.take_failure() {
+            Failure::Error(e) => e,
+            other => panic!("expected depth-limit Error, got {other:?}"),
+        };
+        assert!(matches!(err.exception(), KernelException::DeepRecursion), "{err:?}");
+        assert_eq!(en.d, 0, "Engine::d must be restored on conv_partial_recursor depth-limit Err");
+
+        // With sufficient depth limit, `conv_partial_recursor` cleanly returns `Ok(false)` (other != minor)
+        // and leaves `en.d == 0`.
+        en.limit_recursion(64);
+        assert!(!en.conv_partial_recursor(other_v, s_rec_v).ok().unwrap());
+        assert_eq!(en.d, 0);
+    }
+
     #[test]
     fn nbe_result_stays_compact() {
         assert_eq!(std::mem::size_of::<Fail>(), 0);
