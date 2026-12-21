@@ -341,18 +341,21 @@ fn byte_operations_do_not_charge_the_result_against_the_numeral_limit() {
 }
 
 #[test]
-fn native_heads_with_spurious_universe_arguments_stay_stuck() {
+fn native_heads_compute_with_spurious_universe_arguments_in_direct_queries() {
     let mut i = init();
     let bs = bytes(&mut i, &[17, 18]);
     let zero = i.node(Node::Nat(Arc::new(0u32.into())));
-    for (name, args) in [
-        ("ByteArray.size", &[bs][..]),
-        ("ByteArray.getAsNat!", &[bs, zero][..]),
-        ("Nat.add", &[zero, zero][..]),
+    for (name, args, expected) in [
+        ("ByteArray.size", &[bs][..], 2u32),
+        ("ByteArray.getAsNat!", &[bs, zero][..], 17),
+        ("Nat.add", &[zero, zero][..], 0),
     ] {
         let f = i.t.constant(i.env.name(name), &[0]);
         let call = i.t.apps(f, args);
         let result = i.whnf_under(vec![], call, 0).unwrap();
-        assert!(i.t.same_structure(result, call), "{name}");
+        let literal = i.node(Node::Nat(Arc::new(expected.into())));
+        assert!(i.t.same_structure(result, literal), "{name}");
+        let err = i.infer_under(vec![], call, 0).unwrap_err().to_string();
+        assert!(err.contains(&format!("incorrect number of universe levels parameters for '{name}'")), "{err}");
     }
 }

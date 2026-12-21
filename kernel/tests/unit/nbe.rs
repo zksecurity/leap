@@ -379,7 +379,7 @@ mod tests {
     }
 
     #[test]
-    fn native_add_with_extra_universe_stays_stuck_and_fails_declaration_checking() {
+    fn native_add_with_extra_universe_computes_but_fails_declaration_checking() {
         use crate::declaration::{Declaration, Safety, Signature};
         let mut i = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
         i.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
@@ -388,7 +388,7 @@ mod tests {
         let zero = i.node(Node::Nat(Arc::new(BigUint::zero())));
         let call = i.t.apps(add, &[zero, zero]);
         let reduced = i.whnf_under(vec![], call, 0).unwrap();
-        assert!(i.t.same_structure(reduced, call));
+        assert!(i.t.same_structure(reduced, zero));
 
         let name = i.env.name("badAdd");
         i.declare(Declaration::Definition {
@@ -402,7 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_additions_leave_an_inner_add_with_extra_universe_stuck() {
+    fn pending_additions_compute_an_inner_add_with_extra_universe() {
         let mut i = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
         i.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
         let add = i.env.name("Nat.add");
@@ -425,9 +425,11 @@ mod tests {
         let root = en.push(recursor);
         en.set_red(root, inner.0);
         for _ in 0..2 {
-            assert!(matches!(en.native_operands(Op::Add, add, root, one, true), Ok(None)));
-            assert_eq!(en.s.vals[inner.0 as usize].red, STUCK);
-            assert_eq!(en.get_whnf(root), Some(inner));
+            let operands = en.native_operands(Op::Add, add, root, one, true).ok().flatten();
+            assert_eq!(operands, Some((BigUint::one(), BigUint::one())));
+            let result = en.get_whnf(root).unwrap();
+            assert_eq!(en.s.vals[inner.0 as usize].red, result.0);
+            assert_eq!(en.view().nat_value(result), Some(&BigUint::one()));
         }
     }
 

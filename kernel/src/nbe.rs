@@ -4545,11 +4545,8 @@ impl<'a> Engine<'a> {
     }
 
     fn unfold(&mut self, n: Name, levels: List, sp: u32, whnf: bool) -> Result<Option<V>> {
-        // Native arithmetic recognizes monomorphic heads only, even in unchecked WHNF queries.
-        if self.view().levels(levels).is_empty() {
-            if let Some(r) = self.native_arithmetic(n, sp, whnf)? {
-                return Ok(Some(r));
-            }
+        if let Some(r) = self.native_arithmetic(n, sp, whnf)? {
+            return Ok(Some(r));
         }
         self.unfold_body(n, levels, sp)
     }
@@ -4779,7 +4776,7 @@ impl<'a> Engine<'a> {
                 }
                 let slot = &self.s.vals[cur.0 as usize];
                 if slot.red == NONE
-                    && matches!(head, Head::Const(n, ls, Class::Definition) if n == add && self.view().levels(ls).is_empty())
+                    && matches!(head, Head::Const(n, _, Class::Definition) if n == add)
                     && self.view().spine_len(sp) == 2
                 {
                     let args = self.view().args(sp);

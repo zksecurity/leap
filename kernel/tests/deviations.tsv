@@ -95,3 +95,4 @@ lean-deviations/fake-get.ndjson	reject	stock reduces ByteArray.getAsNat! at inde
 # query-ill-typed/proj-out-of-range-whnf: whnf (proj Box 1 (Box.mk 3 Nat.zero)) -> stock Lean returns Nat.zero, Leap returns stuck proj Box 1 (Box.mk 3 Nat.zero).
 # query-ill-typed/proj-under-applied-defeq-right: isDefEq 3 (proj Pair 0 (Pair.mk 3)) -> stock Lean returns true, Leap returns false.
 # query-ill-typed/non-fun-app-beta-defeq: isDefEq (3 ((fun x => x) Nat.zero)) (3 Nat.zero) (both argument orders) -> stock Lean raises FunExpected, Leap returns true.
+# query-ill-typed/native-universes: In ill-typed direct queries only, Leap's native computation and numeral recognition ignore universe arguments on known constants. Stock checks the full heads, so it can leave an operation stuck or reject a malformed numeral used as a byte index. Declaration checking rejects the wrong universe arity in both kernels. See tests/lean-deviations/Queries.lean and tests/unit/parse/query.rs.
