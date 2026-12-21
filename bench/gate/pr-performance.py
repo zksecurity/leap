@@ -17,6 +17,9 @@ MIB = 1024 * 1024
 ROUNDS = 4
 # Use a noise floor for elapsed time and validation’s limits for memory.
 BOUNDS = {"wall": (10, 50), "memory": LIMITS["memory"]}
+# The warm build's peak memory takes one of two levels from trial to trial, whichever the arm (about 42 and 67 MiB):
+# it is reported, not judged.
+UNJUDGED = {("warm", "memory")}
 
 
 def check_modules(rows, edit):
@@ -90,7 +93,7 @@ def metrics(samples):
         for metric in BOUNDS:
             pairs = [(r["base"][case][metric], r["merge"][case][metric]) for r in samples]
             a, b, hits, failed = compare(pairs, metric)
-            yield case, metric, a, b, hits, failed
+            yield case, metric, a, b, hits, failed and (case, metric) not in UNJUDGED
 
 
 def report(samples, base, merge):
@@ -104,7 +107,7 @@ def report(samples, base, merge):
         unit, scale = ("ms", 1) if metric == "wall" else ("MiB", MIB)
         delta = f"{(b / a - 1) * 100:+.1f}%"
         lines.append(f"{case} | {metric} ({unit}) | {a/scale:.1f} | {b/scale:.1f} | {delta} | "
-                     f"{hits}/{ROUNDS} | {'Regression' if failed else 'Pass'}")
+                     f"{hits}/{ROUNDS} | {'Regression' if failed else 'Not judged' if (case, metric) in UNJUDGED else 'Pass'}")
         if failed:
             errors.append(f"{case} {metric} grew from {a/scale:.1f} to {b/scale:.1f} {unit} ({delta}). "
                           f"Exceeded both {percent}% and {floor/scale:g} {unit} in {hits} pairs.")

@@ -5,7 +5,7 @@ Open a pull request against `main`. When the PR's branch is in this repository, 
 - **Leap / Internal CI** runs the landing guards and compilation check on the PR's head. In the merge queue it also runs the [CI gate's shards](bench/gate) on the merge it lands: Lean core, Lean tests, Rust tests and selected CompPoly, CompStark and Aeneas modules with their imports. A failed check identifies the failing stage or tests.
 - **Leap / CLI smoke and performance** runs in the merge queue, on the merge it lands (the PR's head shows it as such). It tests native calls and invalidation, then measures `leap build` on a [small project](bench/leap-build/root) after an edit and again with no changes. Four pairs alternate the base and proposed merge on one VM, with separate caches. The check shows the changes in median elapsed time and peak anonymous and shared memory.
 
-A performance regression fails the second check when both the medians and at least three pairs exceed both thresholds. Wall time must grow by more than 10% and 50 ms. Memory must grow by more than 3% and 16 MiB. Ask the maintainer for the raw measurements or additional failure diagnostics.
+A performance regression fails the second check when both the medians and at least three pairs exceed both thresholds. Wall time must grow by more than 10% and 50 ms. The edited build's memory must grow by more than 3% and 16 MiB. The unchanged build's memory is reported but not judged: it takes one of two levels from trial to trial. Ask the maintainer for the raw measurements or additional failure diagnostics.
 
 [POLICIES.md](POLICIES.md) covers how leap is versioned and branched and what compatibility with Lean means for a change.
 

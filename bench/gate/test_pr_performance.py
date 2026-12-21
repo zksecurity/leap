@@ -46,11 +46,13 @@ class Comparison(unittest.TestCase):
     def test_summary_names_each_regression(self):
         baseline = dict(wall=500, memory=200 * MIB)
         row = dict(base=dict(edit=baseline, warm=baseline),
-                   merge=dict(edit=dict(baseline, wall=750), warm=dict(baseline, memory=250 * MIB)))
+                   merge=dict(edit=dict(baseline, wall=750, memory=250 * MIB), warm=dict(baseline, memory=250 * MIB)))
         summary, errors = report([row] * 4, "abc", "def")
         self.assertEqual(len(errors), 2)
         self.assertIn("edit wall grew from 500.0 to 750.0 ms", errors[0])
-        self.assertIn("warm memory grew from 200.0 to 250.0 MiB", errors[1])
+        self.assertIn("edit memory grew from 200.0 to 250.0 MiB", errors[1])
+        # The warm build's memory is reported, not judged.
+        self.assertIn("| Not judged", summary)
         self.assertIn("4/4 | Regression", summary)
         self.assertIn("0/4 | Pass", summary)
 
