@@ -94,8 +94,8 @@ open Leap.Refinement.Fixpoint
 
 /-! ## Section 1: Frame-Equality Predicate and Declaration / Install Helpers -/
 
-/-- Exact equality of all fields observed by `SessionCoreWF` and full `views`, plus
-`env.written = none` preservation. -/
+/-- Exact equality of all fields observed by `SessionCoreWF`, full `views`, `levels`, and `exprs`,
+plus `env.written = none` preservation. -/
 private def SessionCoreFrameEq (a b : Kernel.parse.Input) : Prop :=
   b.clique = a.clique ∧
   b.env.names = a.env.names ∧
@@ -104,19 +104,21 @@ private def SessionCoreFrameEq (a b : Kernel.parse.Input) : Prop :=
   b.env.compact_name_intern = a.env.compact_name_intern ∧
   b.names = a.names ∧
   b.views = a.views ∧
-  (a.env.written = none → b.env.written = none)
+  (a.env.written = none → b.env.written = none) ∧
+  b.levels = a.levels ∧
+  b.exprs = a.exprs
 
 private theorem sessionCoreFrameEq_refl (a : Kernel.parse.Input) :
     SessionCoreFrameEq a a :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, id⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, id, rfl, rfl⟩
 
 private theorem sessionCoreFrameEq_trans {a b c : Kernel.parse.Input}
     (h1 : SessionCoreFrameEq a b) (h2 : SessionCoreFrameEq b c) :
-    SessionCoreFrameEq a c :=
-  ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.1.trans h1.2.2.1,
-   h2.2.2.2.1.trans h1.2.2.2.1, h2.2.2.2.2.1.trans h1.2.2.2.2.1,
-   h2.2.2.2.2.2.1.trans h1.2.2.2.2.2.1, h2.2.2.2.2.2.2.1.trans h1.2.2.2.2.2.2.1,
-   fun hw => h2.2.2.2.2.2.2.2 (h1.2.2.2.2.2.2.2 hw)⟩
+    SessionCoreFrameEq a c := by
+  obtain ⟨c1, n1, k1, i1, ci1, ns1, v1, w1, l1, e1⟩ := h1
+  obtain ⟨c2, n2, k2, i2, ci2, ns2, v2, w2, l2, e2⟩ := h2
+  exact ⟨c2.trans c1, n2.trans n1, k2.trans k1, i2.trans i1, ci2.trans ci1,
+    ns2.trans ns1, v2.trans v1, fun hw => w2 (w1 hw), l2.trans l1, e2.trans e1⟩
 
 private theorem ite_true_ok {γ : Type _} {t e : Result γ} {y : γ}
     (h : (if (true = true) then t else e) = .ok y) : t = .ok y := by simpa using h
@@ -128,7 +130,7 @@ private theorem sessionCoreWF_of_frameEq {a b : Kernel.parse.Input}
     (hwf : SessionCoreWF a) (hfe : SessionCoreFrameEq a b) :
     SessionCoreWF b ∧ b.clique = a.clique ∧ (a.env.written = none → b.env.written = none) := by
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := hwf
-  obtain ⟨hcl, hna, hnk, hni, hcni, hns, hviews, hwr⟩ := hfe
+  obtain ⟨hcl, hna, hnk, hni, hcni, hns, hviews, hwr, _, _⟩ := hfe
   have hlen : sessionArenaLen b.env.names = sessionArenaLen a.env.names := by
     unfold sessionArenaLen; rw [hna]
   have hlenk : sessionArenaLen b.env.name_keys = sessionArenaLen a.env.name_keys := by
@@ -1056,7 +1058,7 @@ private theorem insert_decl_arc_frameEq {self self' : Kernel.parse.Input}
   obtain ⟨⟨r1, e⟩, hins, h⟩ := bind_eq_ok h
   have he := env_insert_arc_frameEq hins
   have hmid : SessionCoreFrameEq self { self with env := e } :=
-    ⟨rfl, he.1, he.2.1, he.2.2.1, he.2.2.2.1, rfl, rfl, he.2.2.2.2⟩
+    ⟨rfl, he.1, he.2.1, he.2.2.1, he.2.2.2.1, rfl, rfl, he.2.2.2.2, rfl, rfl⟩
   cases r1 with
   | Err _ => have := Result.ok_injective h; cases this; exact hmid
   | Ok _ =>
@@ -1091,8 +1093,20 @@ theorem parse_input_insert_decl_frame_eq
     self'.env.compact_name_intern = self.env.compact_name_intern ∧
     self'.names = self.names ∧
     self'.views = self.views ∧
-    (self.env.written = none → self'.env.written = none) :=
-  insert_decl_frameEq h
+    (self.env.written = none → self'.env.written = none) := by
+  obtain ⟨hcl, hna, hnk, hni, hcni, hns, hviews, hwr, _, _⟩ := insert_decl_frameEq h
+  exact ⟨hcl, hna, hnk, hni, hcni, hns, hviews, hwr⟩
+
+/-- Unconditional index-map equality across `Kernel.parse.Input.insert_decl` on every normal
+return (`Ok` and all inner `Err` exits), definitionally equal to
+`SessionIndexRollback.IndexMapsEq self self'`. -/
+theorem parse_input_insert_decl_index_maps_eq
+    {self self' : Kernel.parse.Input} {d : Kernel.env.Decl}
+    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.parse.Input.insert_decl self d = .ok (r, self')) :
+    self.names = self'.names ∧ self.levels = self'.levels ∧ self.exprs = self'.exprs := by
+  obtain ⟨_, _, _, _, _, hns, _, _, hlv, hex⟩ := insert_decl_frameEq h
+  exact ⟨hns.symm, hlv.symm, hex.symm⟩
 
 private theorem parse_input_install_frameEq {self self' : Kernel.parse.Input} {d : Kernel.env.Decl}
     {value : Option Std.U32} {isThm fingerprinted : Bool}
@@ -1290,8 +1304,21 @@ theorem parse_input_install_frame_eq
     self'.env.compact_name_intern = self.env.compact_name_intern ∧
     self'.names = self.names ∧
     self'.views = self.views ∧
-    (self.env.written = none → self'.env.written = none) :=
-  parse_input_install_frameEq h
+    (self.env.written = none → self'.env.written = none) := by
+  obtain ⟨hcl, hna, hnk, hni, hcni, hns, hviews, hwr, _, _⟩ := parse_input_install_frameEq h
+  exact ⟨hcl, hna, hnk, hni, hcni, hns, hviews, hwr⟩
+
+/-- Unconditional index-map equality across `Kernel.parse.Input.install` on every normal return
+(`Ok` and all inner `Err` exits), definitionally equal to
+`SessionIndexRollback.IndexMapsEq self self'`. -/
+theorem parse_input_install_index_maps_eq
+    {self self' : Kernel.parse.Input} {d : Kernel.env.Decl}
+    {value : Option Std.U32} {isThm fingerprinted : Bool}
+    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.parse.Input.install self d value isThm fingerprinted = .ok (r, self')) :
+    self.names = self'.names ∧ self.levels = self'.levels ∧ self.exprs = self'.exprs := by
+  obtain ⟨_, _, _, _, _, hns, _, _, hlv, hex⟩ := parse_input_install_frameEq h
+  exact ⟨hns.symm, hlv.symm, hex.symm⟩
 
 /-- Normal-return preservation of `SessionCoreWF`, `self.clique`, and `env.written = none`
 across `Kernel.parse.Input.install`. -/
@@ -2296,8 +2323,22 @@ theorem quotient_check_primitive_frame_eq
     input'.env.compact_name_intern = input.env.compact_name_intern ∧
     input'.names = input.names ∧
     input'.views = input.views ∧
-    (input.env.written = none → input'.env.written = none) :=
-  quotient_check_primitive_frameEq h
+    (input.env.written = none → input'.env.written = none) := by
+  obtain ⟨hcl, hna, hnk, hni, hcni, hns, hviews, hwr, _, _⟩ := quotient_check_primitive_frameEq h
+  exact ⟨hcl, hna, hnk, hni, hcni, hns, hviews, hwr⟩
+
+/-- Unconditional index-map equality across `Kernel.quotient.check_primitive` on every normal
+return (`Ok` and all inner `Err` exits), definitionally equal to
+`SessionIndexRollback.IndexMapsEq input input'`. -/
+theorem quotient_check_primitive_index_maps_eq
+    {config : Kernel.limits.Config}
+    {input input' : Kernel.parse.Input} {d : Kernel.env.Decl} {kind : Str}
+    {quot mk : Std.U32} {eq : Option Std.U32}
+    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.quotient.check_primitive config input d kind quot mk eq = .ok (r, input')) :
+    input.names = input'.names ∧ input.levels = input'.levels ∧ input.exprs = input'.exprs := by
+  obtain ⟨_, _, _, _, _, hns, _, _, hlv, hex⟩ := quotient_check_primitive_frameEq h
+  exact ⟨hns.symm, hlv.symm, hex.symm⟩
 
 /-- Normal-return preservation of `SessionCoreWF`, `self.clique`, and `env.written = none`
 across `Kernel.quotient.declare`. -/

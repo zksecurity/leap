@@ -88,7 +88,15 @@ public import LeapRefinement.Reader.SessionDeclareQuotient
 public import LeapRefinement.Reader.SessionDeclareInductive
 public import LeapRefinement.Reader.SessionArtifactDecls
 public import LeapRefinement.Reader.SessionArtifactArena
+public import LeapRefinement.Reader.SessionArtifactLifecycle
+public import LeapRefinement.Reader.SessionArtifactImport
+public import LeapRefinement.Reader.SessionArtifactCommit
+public import LeapRefinement.Reader.SessionDeclareArtifact
+public import LeapRefinement.Reader.SessionArtifactPacked
+public import LeapRefinement.Reader.SessionArtifactPackedDecls
 public import LeapRefinement.Reader.SessionFreezeBacking
+public import LeapRefinement.Reader.SessionSnapshotBacking
+public import LeapRefinement.Reader.SessionImageBacking
 public import LeapRefinement.Host.Transfer.MapClone
 public import LeapRefinement.Host.Transfer.Exclusive
 public import LeapRefinement.Host.SiteCode

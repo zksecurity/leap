@@ -52,7 +52,7 @@ open Leap.Refinement.Fixpoint
 /-! ## Section 1: Core Preservation Predicates and Environment / Input Helpers -/
 
 /-- Exact equality of all fields observed by `SessionCoreWF` and full `views`, plus
-`env.written = none` preservation. -/
+`env.written = none` preservation and index-map (`levels`, `exprs`) equality. -/
 private def SessionCoreFrameEq (a b : Kernel.parse.Input) : Prop :=
   b.clique = a.clique ∧
   b.env.names = a.env.names ∧
@@ -61,23 +61,25 @@ private def SessionCoreFrameEq (a b : Kernel.parse.Input) : Prop :=
   b.env.compact_name_intern = a.env.compact_name_intern ∧
   b.names = a.names ∧
   b.views = a.views ∧
-  (a.env.written = none → b.env.written = none)
+  (a.env.written = none → b.env.written = none) ∧
+  b.levels = a.levels ∧
+  b.exprs = a.exprs
 
 private theorem sessionCoreFrameEq_refl (a : Kernel.parse.Input) :
     SessionCoreFrameEq a a :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, id⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, id, rfl, rfl⟩
 
 private theorem sessionCoreFrameEq_trans {a b c : Kernel.parse.Input}
     (h1 : SessionCoreFrameEq a b) (h2 : SessionCoreFrameEq b c) :
-    SessionCoreFrameEq a c :=
-  ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.1.trans h1.2.2.1,
-   h2.2.2.2.1.trans h1.2.2.2.1, h2.2.2.2.2.1.trans h1.2.2.2.2.1,
-   h2.2.2.2.2.2.1.trans h1.2.2.2.2.2.1, h2.2.2.2.2.2.2.1.trans h1.2.2.2.2.2.2.1,
-   fun hw => h2.2.2.2.2.2.2.2 (h1.2.2.2.2.2.2.2 hw)⟩
+    SessionCoreFrameEq a c := by
+  obtain ⟨c1, n1, k1, i1, ci1, ns1, v1, w1, l1, e1⟩ := h1
+  obtain ⟨c2, n2, k2, i2, ci2, ns2, v2, w2, l2, e2⟩ := h2
+  exact ⟨c2.trans c1, n2.trans n1, k2.trans k1, i2.trans i1, ci2.trans ci1,
+    ns2.trans ns1, v2.trans v1, fun hw => w2 (w1 hw), l2.trans l1, e2.trans e1⟩
 
 /-- Uniform transition contract on `parse.Input` keeping the core-only projection independent of
 copies and interner-frame premises while carrying whole-`views`, arena-`.base`,
-`SessionNameInternFrames`, and `compact_name_intern = none` preservation. -/
+`SessionNameInternFrames`, `compact_name_intern = none`, and index-map preservation. -/
 private def InputPres (a b : Kernel.parse.Input) : Prop :=
   (SessionCoreWF a →
     SessionCoreWF b ∧ b.clique = a.clique ∧
@@ -88,37 +90,43 @@ private def InputPres (a b : Kernel.parse.Input) : Prop :=
   b.env.name_keys.base = a.env.name_keys.base ∧
   (∀ niBounds, SessionNameInternFrames a.env.name_intern niBounds →
     SessionNameInternFrames b.env.name_intern niBounds ∧
-    (a.env.compact_name_intern = none → b.env.compact_name_intern = none))
+    (a.env.compact_name_intern = none → b.env.compact_name_intern = none)) ∧
+  b.names = a.names ∧
+  b.levels = a.levels ∧
+  b.exprs = a.exprs
 
 private theorem sessionCoreFrameEq_with_t (a : Kernel.parse.Input) (t : Kernel.term.Terms) :
     SessionCoreFrameEq a { a with t } :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, id⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, id, rfl, rfl⟩
 
 private theorem inputPres_refl (a : Kernel.parse.Input) : InputPres a a :=
-  ⟨fun hwf => ⟨hwf, rfl, id, Nat.le_refl _⟩, rfl, rfl, rfl, fun _ hf => ⟨hf, id⟩⟩
+  ⟨fun hwf => ⟨hwf, rfl, id, Nat.le_refl _⟩, rfl, rfl, rfl, fun _ hf => ⟨hf, id⟩, rfl, rfl, rfl⟩
 
 private theorem inputPres_trans {a b c : Kernel.parse.Input}
     (h1 : InputPres a b) (h2 : InputPres b c) : InputPres a c := by
-  refine ⟨?_, h2.2.1.trans h1.2.1, h2.2.2.1.trans h1.2.2.1, h2.2.2.2.1.trans h1.2.2.2.1, ?_⟩
+  obtain ⟨hc1, hv1, hbn1, hbk1, hni1, hns1, hlv1, hex1⟩ := h1
+  obtain ⟨hc2, hv2, hbn2, hbk2, hni2, hns2, hlv2, hex2⟩ := h2
+  refine ⟨?_, hv2.trans hv1, hbn2.trans hbn1, hbk2.trans hbk1, ?_,
+    hns2.trans hns1, hlv2.trans hlv1, hex2.trans hex1⟩
   · intro hwf
-    obtain ⟨hwf1, hcl1, hwr1, hle1⟩ := h1.1 hwf
-    obtain ⟨hwf2, hcl2, hwr2, hle2⟩ := h2.1 hwf1
+    obtain ⟨hwf1, hcl1, hwr1, hle1⟩ := hc1 hwf
+    obtain ⟨hwf2, hcl2, hwr2, hle2⟩ := hc2 hwf1
     exact ⟨hwf2, hcl2.trans hcl1, fun hw => hwr2 (hwr1 hw), Nat.le_trans hle1 hle2⟩
   · intro niBounds hf
-    obtain ⟨hf1, hc1⟩ := h1.2.2.2.2 niBounds hf
-    obtain ⟨hf2, hc2⟩ := h2.2.2.2.2 niBounds hf1
-    exact ⟨hf2, fun h0 => hc2 (hc1 h0)⟩
+    obtain ⟨hf1, hcn1⟩ := hni1 niBounds hf
+    obtain ⟨hf2, hcn2⟩ := hni2 niBounds hf1
+    exact ⟨hf2, fun h0 => hcn2 (hcn1 h0)⟩
 
 private theorem inputPres_of_frameEq {a b : Kernel.parse.Input}
     (hfe : SessionCoreFrameEq a b) : InputPres a b := by
-  obtain ⟨hcl, hna, hnk, hni, hcni, hns, hviews, hwr⟩ := hfe
+  obtain ⟨hcl, hna, hnk, hni, hcni, hns, hviews, hwr, hlv, hex⟩ := hfe
   have hlen : sessionArenaLen b.env.names = sessionArenaLen a.env.names := by
     unfold sessionArenaLen; rw [hna]
   have hlenk : sessionArenaLen b.env.name_keys = sessionArenaLen a.env.name_keys := by
     unfold sessionArenaLen; rw [hnk]
   refine ⟨?_, hviews, congrArg Kernel.verified_arena.Arena.base hna,
     congrArg Kernel.verified_arena.Arena.base hnk,
-    fun _ hf => ⟨hni.symm ▸ hf, fun h0 => hcni.trans h0⟩⟩
+    fun _ hf => ⟨hni.symm ▸ hf, fun h0 => hcni.trans h0⟩, hns, hlv, hex⟩
   intro hwf
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := hwf
   refine ⟨⟨hna ▸ h1, hnk ▸ h2, by rw [hlenk, hlen, h3], hlen.symm ▸ h4, ?_, ?_, ?_, ?_, ?_⟩,
@@ -155,7 +163,7 @@ private theorem inputPres_of_env_step {self : Kernel.parse.Input} {e' : Kernel.e
       SessionNameInternFrames e'.name_intern niBounds ∧
       (self.env.compact_name_intern = none → e'.compact_name_intern = none)) :
     InputPres self { self with env := e' } := by
-  refine ⟨?_, rfl, hbase.1, hbase.2, hni_step⟩
+  refine ⟨?_, rfl, hbase.1, hbase.2, hni_step, rfl, rfl, rfl⟩
   intro hwf
   obtain ⟨hnames, hkeys, heqLen, hpos, hcl, him, hvis, hni, hcni⟩ := hwf
   obtain ⟨hle, heqLen', hnames', hkeys', hni', hcni', hwr'⟩ :=
@@ -503,7 +511,7 @@ private theorem insert_decl_arc_frameEq {self self' : Kernel.parse.Input}
   obtain ⟨⟨r1, e⟩, hins, h⟩ := bind_eq_ok h
   have he := env_insert_arc_frameEq hins
   have hmid : SessionCoreFrameEq self { self with env := e } :=
-    ⟨rfl, he.1, he.2.1, he.2.2.1, he.2.2.2.1, rfl, rfl, he.2.2.2.2⟩
+    ⟨rfl, he.1, he.2.1, he.2.2.1, he.2.2.2.1, rfl, rfl, he.2.2.2.2, rfl, rfl⟩
   cases r1 with
   | Err _ => have := Result.ok_injective h; cases this; exact hmid
   | Ok _ =>
@@ -980,7 +988,7 @@ private theorem inductive_replace_frameEq {input input' : Kernel.parse.Input} {d
   obtain ⟨e, hput, h⟩ := bind_eq_ok h
   have := Result.ok_injective h; subst this
   have hp := env_put_frameEq hput
-  exact ⟨rfl, hp.1, hp.2.1, hp.2.2.1, hp.2.2.2.1, rfl, rfl, hp.2.2.2.2⟩
+  exact ⟨rfl, hp.1, hp.2.1, hp.2.2.1, hp.2.2.2.1, rfl, rfl, hp.2.2.2.2, rfl, rfl⟩
 
 private theorem install_inductive_metadata_loop_frameEq
     (recursive reflexive : Bool) (nested : Std.Usize) (result : Std.U32) :
@@ -2409,9 +2417,9 @@ private theorem parse_input_guarded0_generate_nested_pres (w64 : System.Platform
   rcases bind_eq_ok h with ⟨⟨_, _, self1⟩, hcall, h⟩
   have := Result.ok_injective h; cases this
   have hfe1 : SessionCoreFrameEq self { self with transaction_failed := true } :=
-    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, id⟩
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, id, rfl, rfl⟩
   have hfe2 : SessionCoreFrameEq self1 { self1 with transaction_failed := self.transaction_failed } :=
-    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, id⟩
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, id, rfl, rfl⟩
   exact inputPres_trans (inputPres_of_frameEq hfe1)
     (inputPres_trans (generate_nested_closure_1_pres w64 hcall) (inputPres_of_frameEq hfe2))
 
@@ -2428,7 +2436,7 @@ private theorem parse_input_with_saved_decls0_generate_nested_pres (w64 : System
   rcases bind_eq_ok h with ⟨⟨saved, e⟩, hsave, h⟩
   have hfe_save : SessionCoreFrameEq self { self with env := e } := by
     have hs := env_save_decls_frameEq hsave
-    exact ⟨rfl, hs.1, hs.2.1, hs.2.2.1, hs.2.2.2.1, rfl, rfl, fun hw => hs.2.2.2.2.trans hw⟩
+    exact ⟨rfl, hs.1, hs.2.1, hs.2.2.1, hs.2.2.2.1, rfl, rfl, fun hw => hs.2.2.2.2.trans hw, rfl, rfl⟩
   rcases bind_eq_ok h with ⟨⟨r0, self1, c1⟩, hguard, h⟩
   have hp1 := inputPres_trans (inputPres_of_frameEq hfe_save)
     (parse_input_guarded0_generate_nested_pres w64 hguard)
@@ -2439,7 +2447,7 @@ private theorem parse_input_with_saved_decls0_generate_nested_pres (w64 : System
     have := Result.ok_injective h; cases this
     have hfe_rest : SessionCoreFrameEq self1 { self1 with env := e1 } := by
       have hr := env_restore_decls_frameEq hrest
-      exact ⟨rfl, hr.1, hr.2.1, hr.2.2.1, hr.2.2.2.1, rfl, rfl, fun hw => hr.2.2.2.2.trans hw⟩
+      exact ⟨rfl, hr.1, hr.2.1, hr.2.2.1, hr.2.2.2.1, rfl, rfl, fun hw => hr.2.2.2.2.trans hw, rfl, rfl⟩
     exact inputPres_trans hp1
       (inputPres_of_frameEq (sessionCoreFrameEq_trans hfe_rest (refresh_context_frameEq href)))
   | Err _ =>
@@ -2447,7 +2455,7 @@ private theorem parse_input_with_saved_decls0_generate_nested_pres (w64 : System
     have := Result.ok_injective h; cases this
     have hfe_disc : SessionCoreFrameEq self1 { self1 with env := e1 } := by
       have hd := env_discard_decls_frameEq hdisc
-      exact ⟨rfl, hd.1, hd.2.1, hd.2.2.1, hd.2.2.2.1, rfl, rfl, fun hw => hd.2.2.2.2.trans hw⟩
+      exact ⟨rfl, hd.1, hd.2.1, hd.2.2.1, hd.2.2.2.1, rfl, rfl, fun hw => hd.2.2.2.2.trans hw, rfl, rfl⟩
     exact inputPres_trans hp1 (inputPres_of_frameEq hfe_disc)
 
 private theorem nested_check_original_ctors_frameEq
@@ -4089,7 +4097,8 @@ private theorem inductive_verify_recs_frameEq
       have := Result.ok_injective h; cases this
       have hback := env_decls_mut_frameEq hdm decls1
       exact sessionCoreFrameEq_trans hf2
-        ⟨rfl, hback.1, hback.2.1, hback.2.2.1, hback.2.2.2.1, rfl, rfl, fun hw => hback.2.2.2.2.trans hw⟩
+        ⟨rfl, hback.1, hback.2.1, hback.2.2.1, hback.2.2.2.1, rfl, rfl,
+          fun hw => hback.2.2.2.2.trans hw, rfl, rfl⟩
 
 private theorem inductive_validate_all_loop0_loop0_frameEq
     (nm : Std.U32) (iter1 : std.collections.hash.set.IntoIter Std.U32 alloc.alloc.Global)
@@ -4703,6 +4712,18 @@ private theorem inductive_add_typed_loop0_pres (w64 : System.Platform.numBits = 
       | inl v1 =>
         exact ih iter1 inds1 v1 res h
 
+private theorem inductive_add_typed_pres_aux (w64 : System.Platform.numBits = 64)
+    {input input' : Kernel.parse.Input} {block : Kernel.declaration.InductiveBlock}
+    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.inductive.add_typed input block = .ok (r, input')) :
+    InputPres input input' := by
+  unfold Kernel.inductive.add_typed at h
+  rcases bind_eq_ok h with ⟨_, _, h⟩
+  rcases bind_eq_ok h with ⟨_, _, h⟩
+  rcases bind_eq_ok h with ⟨_, _, h⟩
+  rcases bind_eq_ok h with ⟨_, _, h⟩
+  exact inductive_add_typed_loop0_pres w64 _ _ _ (r, input') h
+
 /-- Normal-return preservation across `Kernel.inductive.add_typed` (both inner `Ok` and every
 inner `Err`): core-only `SessionCoreWF`, `clique`, `env.written = none`, and `env.names` length
 monotonicity (requiring no copies or interner-frame premises), together with whole-`views`,
@@ -4721,12 +4742,20 @@ theorem inductive_add_typed_pres (w64 : System.Platform.numBits = 64)
     (∀ niBounds, SessionNameInternFrames input.env.name_intern niBounds →
       SessionNameInternFrames input'.env.name_intern niBounds ∧
       (input.env.compact_name_intern = none → input'.env.compact_name_intern = none)) := by
-  unfold Kernel.inductive.add_typed at h
-  rcases bind_eq_ok h with ⟨_, _, h⟩
-  rcases bind_eq_ok h with ⟨_, _, h⟩
-  rcases bind_eq_ok h with ⟨_, _, h⟩
-  rcases bind_eq_ok h with ⟨_, _, h⟩
-  exact inductive_add_typed_loop0_pres w64 _ _ _ (r, input') h
+  obtain ⟨h1, h2, h3, h4, h5, _, _, _⟩ := inductive_add_typed_pres_aux w64 h
+  exact ⟨h1, h2, h3, h4, h5⟩
+
+/-- Normal-return index-map equality across `Kernel.inductive.add_typed` (both inner `Ok` and
+every inner `Err`), reusing `SessionInductive`'s `InputPres` frame machinery under `w64` with no
+session-invariant premises; definitionally equal to
+`SessionIndexRollback.IndexMapsEq input input'`. -/
+theorem inductive_add_typed_index_maps_eq (w64 : System.Platform.numBits = 64)
+    {input input' : Kernel.parse.Input} {block : Kernel.declaration.InductiveBlock}
+    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.inductive.add_typed input block = .ok (r, input')) :
+    input.names = input'.names ∧ input.levels = input'.levels ∧ input.exprs = input'.exprs := by
+  obtain ⟨_, _, _, _, _, hns, hlv, hex⟩ := inductive_add_typed_pres_aux w64 h
+  exact ⟨hns.symm, hlv.symm, hex.symm⟩
 
 /-- Unconditional normal-return preservation of `SessionCoreWF` across `Kernel.parse.Input.record`,
 covering declarations, inductive blocks, quotients, and closed-clique transitions. -/

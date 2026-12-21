@@ -112,7 +112,9 @@ private theorem read_terms_loop_frame_eq_saa
         rows'.names = rows.names ∧
         rows'.levels = rows.levels ∧
         rows'.level_parameters = rows.level_parameters ∧
-        rows'.declarations = rows.declarations
+        rows'.declarations = rows.declarations ∧
+        input'.levels = input.levels ∧
+        input'.exprs = input.exprs
       | .inr (_, _, input', _, rows') =>
         input'.env = input.env ∧
         input'.names = input.names ∧
@@ -121,7 +123,9 @@ private theorem read_terms_loop_frame_eq_saa
         rows'.names = rows.names ∧
         rows'.levels = rows.levels ∧
         rows'.level_parameters = rows.level_parameters ∧
-        rows'.declarations = rows.declarations := by
+        rows'.declarations = rows.declarations ∧
+        input'.levels = input.levels ∧
+        input'.exprs = input.exprs := by
   partial_induct Kernel.parse.artifact.arena.read_terms_loop
   intro _ ih input reader rows needs literals count i res hloop
   dsimp only at hloop
@@ -135,7 +139,9 @@ private theorem read_terms_loop_frame_eq_saa
           input1.env = input.env ∧
           input1.names = input.names ∧
           input1.clique = input.clique ∧
-          input1.views = input.views
+          input1.views = input.views ∧
+          input1.levels = input.levels ∧
+          input1.exprs = input.exprs
         | .inr (input1, _, rows1, _, _, _, _) =>
           input1.env = input.env ∧
           input1.names = input.names ∧
@@ -144,12 +150,14 @@ private theorem read_terms_loop_frame_eq_saa
           rows1.names = rows.names ∧
           rows1.levels = rows.levels ∧
           rows1.level_parameters = rows.level_parameters ∧
-          rows1.declarations = rows.declarations := by
+          rows1.declarations = rows.declarations ∧
+          input1.levels = input.levels ∧
+          input1.exprs = input.exprs := by
       clear ih
       cases r with
       | Err _ =>
         cases Result.ok_injective hs
-        exact ⟨rfl, rfl, rfl, rfl⟩
+        exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
       | Ok val =>
         obtain ⟨required, _, hs⟩ := bind_eq_ok hs
         obtain ⟨s1, hs1, hs⟩ := bind_eq_ok hs
@@ -313,7 +321,7 @@ private theorem read_terms_loop_frame_eq_saa
           rcases t with ⟨_, input1, _⟩
           have heq : input1 = input := hs1_eq
           subst heq
-          exact ⟨rfl, rfl, rfl, rfl⟩
+          exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
         | inl t =>
           rcases t with ⟨input1, _, _, _, _, _⟩
           have heq : input1 = input := hs1_eq
@@ -324,33 +332,73 @@ private theorem read_terms_loop_frame_eq_saa
           | Err _ =>
             obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
             cases Result.ok_injective hs2
-            exact ⟨rfl, rfl, rfl, rfl⟩
+            exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
           | Ok _ =>
             obtain ⟨v, _, hs2⟩ := bind_eq_ok hs2
             obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
             obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
             cases Result.ok_injective hs2
-            exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+            exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
     cases s with
     | inl t =>
       cases Result.ok_injective hloop
-      exact ⟨hs_eq.1, hs_eq.2.1, hs_eq.2.2.1, hs_eq.2.2.2, rfl, rfl, rfl, rfl⟩
+      exact ⟨hs_eq.1, hs_eq.2.1, hs_eq.2.2.1, hs_eq.2.2.2.1, rfl, rfl, rfl, rfl,
+        hs_eq.2.2.2.2.1, hs_eq.2.2.2.2.2⟩
     | inr t =>
       rcases t with ⟨input1, reader1, rows1, needs1, literals1, count1, i1⟩
-      obtain ⟨he1, hn1, hc1, hv1, hrn1, hrl1, hrlp1, hrd1⟩ := hs_eq
+      obtain ⟨he1, hn1, hc1, hv1, hrn1, hrl1, hrlp1, hrd1, hlv1, hex1⟩ := hs_eq
       have hrec := ih input1 reader1 rows1 needs1 literals1 count1 i1 res hloop
       cases res with
       | inl _ =>
-        obtain ⟨he2, hn2, hc2, hv2, hrn2, hrl2, hrlp2, hrd2⟩ := hrec
+        obtain ⟨he2, hn2, hc2, hv2, hrn2, hrl2, hrlp2, hrd2, hlv2, hex2⟩ := hrec
         exact ⟨he2.trans he1, hn2.trans hn1, hc2.trans hc1, hv2.trans hv1,
-          hrn2.trans hrn1, hrl2.trans hrl1, hrlp2.trans hrlp1, hrd2.trans hrd1⟩
+          hrn2.trans hrn1, hrl2.trans hrl1, hrlp2.trans hrlp1, hrd2.trans hrd1,
+          hlv2.trans hlv1, hex2.trans hex1⟩
       | inr _ =>
-        obtain ⟨he2, hn2, hc2, hv2, hrn2, hrl2, hrlp2, hrd2⟩ := hrec
+        obtain ⟨he2, hn2, hc2, hv2, hrn2, hrl2, hrlp2, hrd2, hlv2, hex2⟩ := hrec
         exact ⟨he2.trans he1, hn2.trans hn1, hc2.trans hc1, hv2.trans hv1,
-          hrn2.trans hrn1, hrl2.trans hrl1, hrlp2.trans hrlp1, hrd2.trans hrd1⟩
+          hrn2.trans hrn1, hrl2.trans hrl1, hrlp2.trans hrlp1, hrd2.trans hrd1,
+          hlv2.trans hlv1, hex2.trans hex1⟩
   · rw [ite_eq_right hlt] at hloop
     cases Result.ok_injective hloop
-    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+private theorem read_terms_frame_eq_saa
+    {input input' : Kernel.parse.Input}
+    {reader reader' : Kernel.parse.artifact.wire.Reader}
+    {imported : Slice Kernel.parse.artifact.InstalledRows}
+    {rows rows' : Kernel.parse.artifact.arena.Rows}
+    {declaration_blocks : Slice Std.U32}
+    {declaration_arities : Slice Std.Usize}
+    {r : core.result.Result
+      (alloc.vec.Vec Kernel.parse.artifact.arena.Needs × Kernel.parse.artifact.arena.Needs)
+      (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.parse.artifact.arena.read_terms input reader imported rows
+      declaration_blocks declaration_arities = .ok (r, input', reader', rows')) :
+    input'.env = input.env ∧
+    input'.names = input.names ∧
+    input'.clique = input.clique ∧
+    input'.views = input.views ∧
+    rows'.names = rows.names ∧
+    rows'.levels = rows.levels ∧
+    rows'.level_parameters = rows.level_parameters ∧
+    rows'.declarations = rows.declarations ∧
+    input'.levels = input.levels ∧
+    input'.exprs = input.exprs := by
+  unfold Kernel.parse.artifact.arena.read_terms at h
+  obtain ⟨literals, _, h⟩ := bind_eq_ok h
+  obtain ⟨⟨r0, reader1⟩, _, h⟩ := bind_eq_ok h
+  cases r0 with
+  | Err _ =>
+    cases Result.ok_injective h
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  | Ok val =>
+    obtain ⟨s, hs, h⟩ := bind_eq_ok h
+    have hloop := read_terms_loop_frame_eq_saa input reader1 rows
+      (alloc.vec.Vec.new Kernel.parse.artifact.arena.Needs) literals val 0#usize s hs
+    cases s with
+    | inl _ => cases Result.ok_injective h; exact hloop
+    | inr _ => cases Result.ok_injective h; exact hloop
 
 /-- Unconditional frame preservation across `Kernel.parse.artifact.arena.read_terms` on every
 normal return (`Ok` and all inner `Err` exits, including `construct_artifact = none`): `input.env`,
@@ -376,20 +424,24 @@ theorem parse_artifact_arena_read_terms_frame_eq
     rows'.levels = rows.levels ∧
     rows'.level_parameters = rows.level_parameters ∧
     rows'.declarations = rows.declarations := by
-  unfold Kernel.parse.artifact.arena.read_terms at h
-  obtain ⟨literals, _, h⟩ := bind_eq_ok h
-  obtain ⟨⟨r0, reader1⟩, _, h⟩ := bind_eq_ok h
-  cases r0 with
-  | Err _ =>
-    cases Result.ok_injective h
-    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  | Ok val =>
-    obtain ⟨s, hs, h⟩ := bind_eq_ok h
-    have hloop := read_terms_loop_frame_eq_saa input reader1 rows
-      (alloc.vec.Vec.new Kernel.parse.artifact.arena.Needs) literals val 0#usize s hs
-    cases s with
-    | inl _ => cases Result.ok_injective h; exact hloop
-    | inr _ => cases Result.ok_injective h; exact hloop
+  obtain ⟨he, hn, hc, hv, hrn, hrl, hrlp, hrd, _, _⟩ := read_terms_frame_eq_saa h
+  exact ⟨he, hn, hc, hv, hrn, hrl, hrlp, hrd⟩
+
+private theorem read_terms_index_maps_eq_saa
+    {input input' : Kernel.parse.Input}
+    {reader reader' : Kernel.parse.artifact.wire.Reader}
+    {imported : Slice Kernel.parse.artifact.InstalledRows}
+    {rows rows' : Kernel.parse.artifact.arena.Rows}
+    {declaration_blocks : Slice Std.U32}
+    {declaration_arities : Slice Std.Usize}
+    {r : core.result.Result
+      (alloc.vec.Vec Kernel.parse.artifact.arena.Needs × Kernel.parse.artifact.arena.Needs)
+      (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.parse.artifact.arena.read_terms input reader imported rows
+      declaration_blocks declaration_arities = .ok (r, input', reader', rows')) :
+    SessionIndexRollback.IndexMapsEq input input' := by
+  obtain ⟨_, hn, _, _, _, _, _, _, hlv, hex⟩ := read_terms_frame_eq_saa h
+  exact ⟨hn.symm, hlv.symm, hex.symm⟩
 
 /-- `SessionDeclareInv` preservation across `Kernel.parse.artifact.arena.read_terms` on every
 normal return (`Ok` and `Err`), bridging `read_directory` to `read_blocks`. Callers obtain the
@@ -432,7 +484,9 @@ private theorem read_tables_loop0_loop0_frame_eq_saa
         input'.views = input.views ∧
         rows'.names = rows.names ∧
         rows'.terms = rows.terms ∧
-        rows'.declarations = rows.declarations
+        rows'.declarations = rows.declarations ∧
+        input'.levels = input.levels ∧
+        input'.exprs = input.exprs
       | .inr (input', _, rows') =>
         input'.env = input.env ∧
         input'.names = input.names ∧
@@ -440,7 +494,9 @@ private theorem read_tables_loop0_loop0_frame_eq_saa
         input'.views = input.views ∧
         rows'.names = rows.names ∧
         rows'.terms = rows.terms ∧
-        rows'.declarations = rows.declarations := by
+        rows'.declarations = rows.declarations ∧
+        input'.levels = input.levels ∧
+        input'.exprs = input.exprs := by
   partial_induct Kernel.parse.artifact.arena.read_tables_loop0_loop0
   intro _ ih input reader rows count i count1 s res hloop
   dsimp only at hloop
@@ -454,7 +510,9 @@ private theorem read_tables_loop0_loop0_frame_eq_saa
           input1.env = input.env ∧
           input1.names = input.names ∧
           input1.clique = input.clique ∧
-          input1.views = input.views
+          input1.views = input.views ∧
+          input1.levels = input.levels ∧
+          input1.exprs = input.exprs
         | .inr (input1, _, rows1, _, _, _, _) =>
           input1.env = input.env ∧
           input1.names = input.names ∧
@@ -462,12 +520,14 @@ private theorem read_tables_loop0_loop0_frame_eq_saa
           input1.views = input.views ∧
           rows1.names = rows.names ∧
           rows1.terms = rows.terms ∧
-          rows1.declarations = rows.declarations := by
+          rows1.declarations = rows.declarations ∧
+          input1.levels = input.levels ∧
+          input1.exprs = input.exprs := by
       clear ih
       cases r with
       | Err _ =>
         cases Result.ok_injective hs1
-        exact ⟨rfl, rfl, rfl, rfl⟩
+        exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
       | Ok _ =>
         obtain ⟨s2, _, hs1⟩ := bind_eq_ok hs1
         obtain ⟨s3, hs3, hs1⟩ := bind_eq_ok hs1
@@ -475,7 +535,7 @@ private theorem read_tables_loop0_loop0_frame_eq_saa
         | inr _ =>
           cases Result.ok_injective hs3
           cases Result.ok_injective hs1
-          exact ⟨rfl, rfl, rfl, rfl⟩
+          exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
         | inl _ =>
           obtain ⟨⟨o, a, i1⟩, _, hs3⟩ := bind_eq_ok hs3
           obtain ⟨r1, _, hs3⟩ := bind_eq_ok hs3
@@ -484,34 +544,37 @@ private theorem read_tables_loop0_loop0_frame_eq_saa
             obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
             cases Result.ok_injective hs3
             cases Result.ok_injective hs1
-            exact ⟨rfl, rfl, rfl, rfl⟩
+            exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
           | Ok _ =>
             obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
             obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
             obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
             cases Result.ok_injective hs3
             cases Result.ok_injective hs1
-            exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+            exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
     cases s1 with
     | inl _ =>
       cases Result.ok_injective hloop
-      exact ⟨hs1_eq.1, hs1_eq.2.1, hs1_eq.2.2.1, hs1_eq.2.2.2, rfl, rfl, rfl⟩
+      exact ⟨hs1_eq.1, hs1_eq.2.1, hs1_eq.2.2.1, hs1_eq.2.2.2.1, rfl, rfl, rfl,
+        hs1_eq.2.2.2.2.1, hs1_eq.2.2.2.2.2⟩
     | inr t =>
       rcases t with ⟨input1, reader1, rows1, count', i', count1', s'⟩
-      obtain ⟨he1, hn1, hc1, hv1, hrn1, hrt1, hrd1⟩ := hs1_eq
+      obtain ⟨he1, hn1, hc1, hv1, hrn1, hrt1, hrd1, hlv1, hex1⟩ := hs1_eq
       have hrec := ih input1 reader1 rows1 count' i' count1' s' res hloop
       cases res with
       | inl _ =>
-        obtain ⟨he2, hn2, hc2, hv2, hrn2, hrt2, hrd2⟩ := hrec
+        obtain ⟨he2, hn2, hc2, hv2, hrn2, hrt2, hrd2, hlv2, hex2⟩ := hrec
         exact ⟨he2.trans he1, hn2.trans hn1, hc2.trans hc1, hv2.trans hv1,
-          hrn2.trans hrn1, hrt2.trans hrt1, hrd2.trans hrd1⟩
+          hrn2.trans hrn1, hrt2.trans hrt1, hrd2.trans hrd1,
+          hlv2.trans hlv1, hex2.trans hex1⟩
       | inr _ =>
-        obtain ⟨he2, hn2, hc2, hv2, hrn2, hrt2, hrd2⟩ := hrec
+        obtain ⟨he2, hn2, hc2, hv2, hrn2, hrt2, hrd2, hlv2, hex2⟩ := hrec
         exact ⟨he2.trans he1, hn2.trans hn1, hc2.trans hc1, hv2.trans hv1,
-          hrn2.trans hrn1, hrt2.trans hrt1, hrd2.trans hrd1⟩
+          hrn2.trans hrn1, hrt2.trans hrt1, hrd2.trans hrd1,
+          hlv2.trans hlv1, hex2.trans hex1⟩
   · rw [ite_eq_right hlt] at hloop
     cases Result.ok_injective hloop
-    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 private def ReadTablesS1Inv (input : Kernel.parse.Input) (bounds niBounds : List Nat)
     (s1 : _root_.Sum
@@ -770,14 +833,14 @@ private theorem read_tables_loop0_inv_saa (w64 : System.Platform.numBits = 64)
         reader.remaining s1 hs1
       cases s1 with
       | inl _ =>
-        obtain ⟨henv, hnames, hclique, hviews, hrn, hrt, hrd⟩ := hll
+        obtain ⟨henv, hnames, hclique, hviews, hrn, hrt, hrd, _, _⟩ := hll
         refine ⟨sessionDeclareInv_of_frame_eq hcore hinv hf hclique
           (by rw [henv]) (by rw [henv]) (by rw [henv]) (by rw [henv])
           hnames hviews (fun hw => by rw [henv]; exact hw),
           hviews, hnames, by rw [henv], hrd, hrt, ?_⟩
         rw [hrn, henv]; exact hrows_names
       | inr _ =>
-        obtain ⟨henv, hnames, hclique, hviews, hrn, hrt, hrd⟩ := hll
+        obtain ⟨henv, hnames, hclique, hviews, hrn, hrt, hrd, _, _⟩ := hll
         refine ⟨sessionDeclareInv_of_frame_eq hcore hinv hf hclique
           (by rw [henv]) (by rw [henv]) (by rw [henv]) (by rw [henv])
           hnames hviews (fun hw => by rw [henv]; exact hw),
@@ -961,5 +1024,262 @@ theorem parse_artifact_replay_inv (w64 : System.Platform.numBits = 64)
                   refine ⟨hdi1234, fun _ _ hok => ?_⟩
                   rcases Prod.mk.inj (core.result.Result.Ok.inj hok) with ⟨rfl, _⟩
                   exact ⟨hrows3_decls_bd, hrows3_names_bd⟩
+
+/-! ## Section 6: Unconditional `IndexMapsEq` Preservation (`parse.artifact.replay`) -/
+
+private theorem read_tables_loop0_index_maps_eq_saa
+    {imported : Slice Kernel.parse.artifact.InstalledRows} :
+    ∀ input reader rows count i res,
+      Kernel.parse.artifact.arena.read_tables_loop0 imported input reader rows count i = .ok res →
+      match res with
+      | .inl (_, input', _, _) => SessionIndexRollback.IndexMapsEq input input'
+      | .inr (input', _, _) => SessionIndexRollback.IndexMapsEq input input' := by
+  partial_induct Kernel.parse.artifact.arena.read_tables_loop0
+  intro _ ih input reader rows count i res hloop
+  dsimp only at hloop
+  by_cases hlt : i < count
+  · rw [ite_eq_left hlt] at hloop
+    obtain ⟨⟨r, reader1⟩, _, hloop⟩ := bind_eq_ok hloop
+    obtain ⟨s, hs, hloop⟩ := bind_eq_ok hloop
+    have hs_eq :
+        match s with
+        | .inl (_, input1, _) => SessionIndexRollback.IndexMapsEq input input1
+        | .inr (input1, _, _, _, _) => SessionIndexRollback.IndexMapsEq input input1 := by
+      clear ih
+      cases r with
+      | Err _ => cases Result.ok_injective hs; exact ⟨rfl, rfl, rfl⟩
+      | Ok _ =>
+        obtain ⟨s1, hs1, hs⟩ := bind_eq_ok hs
+        have hs1_eq :
+            match s1 with
+            | .inl (input1, _, _) => SessionIndexRollback.IndexMapsEq input input1
+            | .inr (_, input1, _) => SessionIndexRollback.IndexMapsEq input input1 := by
+          split at hs1
+          · cases Result.ok_injective hs1; exact ⟨rfl, rfl, rfl⟩
+          · obtain ⟨⟨r1, _⟩, _, hs1a⟩ := bind_eq_ok hs1
+            obtain ⟨s2, hs2, hs1b⟩ := bind_eq_ok hs1a
+            obtain ⟨s3, hs3, hs1c⟩ := bind_eq_ok hs1b
+            have hs2_eq :
+                match s2 with
+                | .inl _ => True
+                | .inr (.inl (_, input1, _)) => SessionIndexRollback.IndexMapsEq input input1
+                | .inr (.inr (input1, _, _)) => SessionIndexRollback.IndexMapsEq input input1 := by
+              cases r1 with
+              | Err _ => cases Result.ok_injective hs2; trivial
+              | Ok _ =>
+                obtain ⟨r2, _, hs2⟩ := bind_eq_ok hs2
+                cases r2 with
+                | Err _ => cases Result.ok_injective hs2; trivial
+                | Ok _ =>
+                  obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
+                  obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
+                  obtain ⟨r3, _, hs2⟩ := bind_eq_ok hs2
+                  cases r3 with
+                  | Err _ => cases Result.ok_injective hs2; exact ⟨rfl, rfl, rfl⟩
+                  | Ok _ =>
+                    obtain ⟨s3', hs3', hs2⟩ := bind_eq_ok hs2
+                    obtain ⟨s4, hs4, hs2⟩ := bind_eq_ok hs2
+                    cases s3' with
+                    | inr _ =>
+                      cases Result.ok_injective hs4
+                      cases Result.ok_injective hs2
+                      exact ⟨rfl, rfl, rfl⟩
+                    | inl _ =>
+                      cases Result.ok_injective hs4
+                      cases Result.ok_injective hs2
+                      rw [ite_eq_left (by decide)] at hs3'
+                      obtain ⟨⟨r4, _⟩, _, hs3'⟩ := bind_eq_ok hs3'
+                      cases r4 with
+                      | Err _ => cases Result.ok_injective hs3'
+                      | Ok _ =>
+                        obtain ⟨⟨_, _⟩, _, hs3'⟩ := bind_eq_ok hs3'
+                        cases Sum.inl.inj (Result.ok_injective hs3')
+                        exact ⟨rfl, rfl, rfl⟩
+            cases s2 with
+            | inl _ =>
+              cases Result.ok_injective hs3
+              cases Result.ok_injective hs1c
+              exact ⟨rfl, rfl, rfl⟩
+            | inr _ =>
+              cases Result.ok_injective hs3
+              cases s3 <;> (cases Result.ok_injective hs1c; exact hs2_eq)
+          · obtain ⟨⟨r1, _⟩, _, hs1a⟩ := bind_eq_ok hs1
+            obtain ⟨s2, hs2, hs1b⟩ := bind_eq_ok hs1a
+            obtain ⟨s3, hs3, hs1c⟩ := bind_eq_ok hs1b
+            have hs2_eq :
+                match s2 with
+                | .inl _ => True
+                | .inr (.inl (_, input1, _)) => SessionIndexRollback.IndexMapsEq input input1
+                | .inr (.inr (input1, _, _)) => SessionIndexRollback.IndexMapsEq input input1 := by
+              cases r1 with
+              | Err _ => cases Result.ok_injective hs2; trivial
+              | Ok _ =>
+                obtain ⟨r2, _, hs2⟩ := bind_eq_ok hs2
+                cases r2 with
+                | Err _ => cases Result.ok_injective hs2; trivial
+                | Ok _ =>
+                  obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
+                  obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
+                  obtain ⟨r3, _, hs2⟩ := bind_eq_ok hs2
+                  cases r3 with
+                  | Err _ => cases Result.ok_injective hs2; exact ⟨rfl, rfl, rfl⟩
+                  | Ok _ =>
+                    obtain ⟨s3', hs3', hs2⟩ := bind_eq_ok hs2
+                    obtain ⟨s4, hs4, hs2⟩ := bind_eq_ok hs2
+                    cases s3' with
+                    | inr _ =>
+                      cases Result.ok_injective hs4
+                      cases Result.ok_injective hs2
+                      exact ⟨rfl, rfl, rfl⟩
+                    | inl _ =>
+                      cases Result.ok_injective hs4
+                      cases Result.ok_injective hs2
+                      rw [ite_eq_right (by decide)] at hs3'
+                      obtain ⟨⟨r4, _⟩, _, hs3'⟩ := bind_eq_ok hs3'
+                      cases r4 with
+                      | Err _ => cases Result.ok_injective hs3'
+                      | Ok _ =>
+                        obtain ⟨⟨_, _⟩, _, hs3'⟩ := bind_eq_ok hs3'
+                        cases Sum.inl.inj (Result.ok_injective hs3')
+                        exact ⟨rfl, rfl, rfl⟩
+            cases s2 with
+            | inl _ =>
+              cases Result.ok_injective hs3
+              cases Result.ok_injective hs1c
+              exact ⟨rfl, rfl, rfl⟩
+            | inr _ =>
+              cases Result.ok_injective hs3
+              cases s3 <;> (cases Result.ok_injective hs1c; exact hs2_eq)
+          · obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
+            cases Result.ok_injective hs1
+            exact ⟨rfl, rfl, rfl⟩
+        obtain ⟨s2, hs2, hs⟩ := bind_eq_ok hs
+        have hs2_eq : s2 = s := by cases s2 <;> exact Result.ok_injective hs
+        subst hs2_eq
+        cases s1 with
+        | inr _ => cases Result.ok_injective hs2; exact hs1_eq
+        | inl _ =>
+          obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
+          obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
+          cases Result.ok_injective hs2
+          exact hs1_eq
+    cases s with
+    | inl _ => cases Result.ok_injective hloop; exact hs_eq
+    | inr t =>
+      rcases t with ⟨input1, reader1, rows1, count1, i1⟩
+      have hrec := ih input1 reader1 rows1 count1 i1 res hloop
+      cases res with
+      | inl _ => exact SessionIndexRollback.indexMapsEq_trans hs_eq hrec
+      | inr _ => exact SessionIndexRollback.indexMapsEq_trans hs_eq hrec
+  · rw [ite_eq_right hlt] at hloop
+    obtain ⟨⟨r, reader1⟩, _, hloop⟩ := bind_eq_ok hloop
+    obtain ⟨s, hs, hloop⟩ := bind_eq_ok hloop
+    have hs_eq : s = res := by cases s <;> exact Result.ok_injective hloop
+    subst hs_eq
+    cases r with
+    | Err _ => cases Result.ok_injective hs; exact ⟨rfl, rfl, rfl⟩
+    | Ok val =>
+      obtain ⟨s1, hs1, hs⟩ := bind_eq_ok hs
+      have hs1_eq : s1 = s := by cases s1 <;> exact Result.ok_injective hs
+      subst hs1_eq
+      have hll := read_tables_loop0_loop0_frame_eq_saa input reader1 rows count 0#usize val
+        reader.remaining s1 hs1
+      cases s1 with
+      | inl _ =>
+        obtain ⟨_, hn, _, _, _, _, _, hlv, hex⟩ := hll
+        exact ⟨hn.symm, hlv.symm, hex.symm⟩
+      | inr _ =>
+        obtain ⟨_, hn, _, _, _, _, _, hlv, hex⟩ := hll
+        exact ⟨hn.symm, hlv.symm, hex.symm⟩
+
+private theorem read_tables_index_maps_eq_saa
+    {input input' : Kernel.parse.Input}
+    {reader reader' : Kernel.parse.artifact.wire.Reader}
+    {imported : Slice Kernel.parse.artifact.InstalledRows}
+    {rows rows' : Kernel.parse.artifact.arena.Rows}
+    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.parse.artifact.arena.read_tables input reader imported rows =
+      .ok (r, input', reader', rows')) :
+    SessionIndexRollback.IndexMapsEq input input' := by
+  unfold Kernel.parse.artifact.arena.read_tables at h
+  obtain ⟨⟨r0, reader1⟩, _, h⟩ := bind_eq_ok h
+  cases r0 with
+  | Err _ => cases Result.ok_injective h; exact ⟨rfl, rfl, rfl⟩
+  | Ok val =>
+    obtain ⟨s, hs, h⟩ := bind_eq_ok h
+    have hloop := read_tables_loop0_index_maps_eq_saa input reader1 rows val 0#usize s hs
+    cases s with
+    | inl _ => cases Result.ok_injective h; exact hloop
+    | inr _ => cases Result.ok_injective h; exact hloop
+
+/-- Unconditional `IndexMapsEq` preservation across `Kernel.parse.artifact.replay` on every normal
+return (`Ok` and all partial `Err` exits across `read_references`, `read_tables`,
+`read_directory`, `read_terms`, `read_blocks`, `Reader.end`, and `literal_dependencies`). -/
+theorem parse_artifact_replay_index_maps_eq
+    {input input' : Kernel.parse.Input}
+    {reader : Kernel.parse.artifact.wire.Reader}
+    {module : Kernel.parse.artifact.Module}
+    {provenance : Kernel.parse.artifact.manifest.Provenance}
+    {r : core.result.Result
+      (Kernel.parse.artifact.arena.Rows × alloc.vec.Vec (Array Std.U8 32#usize × Std.U32))
+      (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.parse.artifact.replay input reader module provenance = .ok (r, input')) :
+    SessionIndexRollback.IndexMapsEq input input' := by
+  unfold Kernel.parse.artifact.replay at h
+  obtain ⟨⟨r0, reader1⟩, _, h⟩ := bind_eq_ok h
+  cases r0 with
+  | Err _ => cases Result.ok_injective h; exact ⟨rfl, rfl, rfl⟩
+  | Ok _ =>
+    obtain ⟨_, _, h⟩ := bind_eq_ok h
+    obtain ⟨_, _, h⟩ := bind_eq_ok h
+    obtain ⟨⟨r1, input1, reader2, rows1⟩, htables, h⟩ := bind_eq_ok h
+    have h1 := read_tables_index_maps_eq_saa htables
+    cases r1 with
+    | Err _ => cases Result.ok_injective h; exact h1
+    | Ok _ =>
+      obtain ⟨⟨r2, input2, reader3, rows2⟩, hdir, h⟩ := bind_eq_ok h
+      have h12 := SessionIndexRollback.indexMapsEq_trans h1
+        (parse_artifact_decls_read_directory_index_maps_eq hdir)
+      cases r2 with
+      | Err _ => cases Result.ok_injective h; exact h12
+      | Ok _ =>
+        obtain ⟨⟨r3, input3, reader4, rows3⟩, hterms, h⟩ := bind_eq_ok h
+        have h123 := SessionIndexRollback.indexMapsEq_trans h12
+          (read_terms_index_maps_eq_saa hterms)
+        cases r3 with
+        | Err _ => cases Result.ok_injective h; exact h123
+        | Ok val2 =>
+          rcases val2 with ⟨_, literals⟩
+          obtain ⟨⟨r4, input4, _⟩, hblks, h⟩ := bind_eq_ok h
+          have h1234 := SessionIndexRollback.indexMapsEq_trans h123
+            (parse_artifact_decls_read_blocks_index_maps_eq hblks)
+          cases r4 with
+          | Err _ => cases Result.ok_injective h; exact h1234
+          | Ok _ =>
+            obtain ⟨r5, _, h⟩ := bind_eq_ok h
+            cases r5 with
+            | Err _ => cases Result.ok_injective h; exact h1234
+            | Ok _ =>
+              cases hls : literals.string with
+              | true =>
+                simp only [hls, ↓reduceIte] at h
+                obtain ⟨_, _, h⟩ := bind_eq_ok h
+                obtain ⟨r6, _, h⟩ := bind_eq_ok h
+                cases r6 with
+                | Err _ => cases Result.ok_injective h; exact h1234
+                | Ok _ => cases Result.ok_injective h; exact h1234
+              | false =>
+                simp only [hls, Bool.false_eq_true, ↓reduceIte] at h
+                cases hln : literals.nat with
+                | true =>
+                  simp only [hln, ↓reduceIte] at h
+                  obtain ⟨_, _, h⟩ := bind_eq_ok h
+                  obtain ⟨r6, _, h⟩ := bind_eq_ok h
+                  cases r6 with
+                  | Err _ => cases Result.ok_injective h; exact h1234
+                  | Ok _ => cases Result.ok_injective h; exact h1234
+                | false =>
+                  simp only [hln, Bool.false_eq_true, ↓reduceIte] at h
+                  cases Result.ok_injective h; exact h1234
 
 end LeapRefinement.Reader

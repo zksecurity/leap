@@ -2482,4 +2482,448 @@ theorem env_retire_snapshot_arena_backing_wf
   exact ⟨(arena_retire_backing_wf hbN ha).2,
          (arena_retire_backing_wf hbK ha1).2⟩
 
+/-! ## Unconditional index-map equality for replay view helpers -/
+
+private theorem refresh_context_index_maps_eq_svb {self self' : Kernel.parse.Input} {force : Bool}
+    (h : Kernel.parse.views.Input.refresh_context self force = .ok self') :
+    self.names = self'.names ∧ self.levels = self'.levels ∧ self.exprs = self'.exprs := by
+  unfold Kernel.parse.views.Input.refresh_context at h
+  rcases bind_eq_ok h with ⟨_, _, h⟩
+  rcases bind_eq_ok h with ⟨_, _, h⟩
+  rcases bind_eq_ok h with ⟨_, _, h⟩
+  rcases bind_eq_ok h with ⟨_, _, h⟩
+  split at h
+  · rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    cases Result.ok_injective h
+    exact ⟨rfl, rfl, rfl⟩
+  · rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    split at h
+    · cases Result.ok_injective h
+      exact ⟨rfl, rfl, rfl⟩
+    · rcases bind_eq_ok h with ⟨_, _, h⟩
+      rcases bind_eq_ok h with ⟨_, _, h⟩
+      rcases bind_eq_ok h with ⟨_, _, h⟩
+      rcases bind_eq_ok h with ⟨_, _, h⟩
+      rcases bind_eq_ok h with ⟨_, _, h⟩
+      rcases bind_eq_ok h with ⟨_, _, h⟩
+      cases Result.ok_injective h
+      exact ⟨rfl, rfl, rfl⟩
+
+private theorem relocate_minted_prefix_index_maps_eq_svb (self : Kernel.parse.Input) :
+    ∀ (n : Std.U32) (o : Option Std.U32) (self' : Kernel.parse.Input),
+      Kernel.parse.views.Input.relocate_minted_prefix self n = .ok (o, self') →
+      self.names = self'.names ∧ self.levels = self'.levels ∧ self.exprs = self'.exprs := by
+  partial_induct Kernel.parse.views.Input.relocate_minted_prefix
+  intro _ ih n o self' h
+  dsimp only at h
+  rcases bind_eq_ok h with ⟨nk, _, h⟩
+  rcases bind_eq_ok h with ⟨nk1, _, h⟩
+  cases nk1 with
+  | Root =>
+    rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+    exact ⟨rfl, rfl, rfl⟩
+  | Str pre s =>
+    rcases bind_eq_ok h with ⟨o0, _, h⟩
+    rcases bind_eq_ok h with ⟨s1, hs1, h⟩
+    cases s1 with
+    | inl _ =>
+      rcases bind_eq_ok h with ⟨⟨o1, self1⟩, hrec, h⟩
+      have h1 := ih pre o1 self1 hrec
+      cases o1 with
+      | none =>
+        rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+        exact h1
+      | some val =>
+        rcases bind_eq_ok h with ⟨_, _, h⟩
+        rcases bind_eq_ok h with ⟨⟨_, _⟩, _, h⟩
+        rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+        exact h1
+    | inr p =>
+      cases Result.ok_injective h
+      cases o0 with
+      | none => cases Result.ok_injective hs1
+      | some copy =>
+        rcases bind_eq_ok hs1 with ⟨b, _, hs1⟩
+        rcases if_eq_ok_svb hs1 with ⟨_, hs1⟩ | ⟨_, hs1⟩
+        · rcases bind_eq_ok hs1 with ⟨_, _, hs1⟩
+          rcases bind_eq_ok hs1 with ⟨⟨_, _⟩, _, hs1⟩
+          rcases Prod.mk.inj (Sum.inr.inj (Result.ok_injective hs1)) with ⟨-, rfl⟩
+          exact ⟨rfl, rfl, rfl⟩
+        · cases Result.ok_injective hs1
+  | Num pre i =>
+    rcases bind_eq_ok h with ⟨o0, _, h⟩
+    rcases bind_eq_ok h with ⟨s1, hs1, h⟩
+    cases s1 with
+    | inl _ =>
+      rcases bind_eq_ok h with ⟨⟨o1, self1⟩, hrec, h⟩
+      have h1 := ih pre o1 self1 hrec
+      cases o1 with
+      | none =>
+        rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+        exact h1
+      | some val =>
+        rcases bind_eq_ok h with ⟨⟨_, _⟩, _, h⟩
+        rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+        exact h1
+    | inr p =>
+      cases Result.ok_injective h
+      cases o0 with
+      | none => cases Result.ok_injective hs1
+      | some copy =>
+        rcases bind_eq_ok hs1 with ⟨b, _, hs1⟩
+        rcases if_eq_ok_svb hs1 with ⟨_, hs1⟩ | ⟨_, hs1⟩
+        · rcases bind_eq_ok hs1 with ⟨⟨_, _⟩, _, hs1⟩
+          rcases Prod.mk.inj (Sum.inr.inj (Result.ok_injective hs1)) with ⟨-, rfl⟩
+          exact ⟨rfl, rfl, rfl⟩
+        · cases Result.ok_injective hs1
+
+private theorem minted_prefix_index_maps_eq_svb
+    {self self' : Kernel.parse.Input} {n : Std.U32} {o : Option Std.U32}
+    (h : Kernel.parse.views.Input.minted_prefix self n = .ok (o, self')) :
+    self.names = self'.names ∧ self.levels = self'.levels ∧ self.exprs = self'.exprs := by
+  unfold Kernel.parse.views.Input.minted_prefix at h
+  rcases bind_eq_ok h with ⟨i, _, h⟩
+  rcases if_eq_ok_svb h with ⟨_, h⟩ | ⟨_, h⟩
+  · rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+    exact ⟨rfl, rfl, rfl⟩
+  · exact relocate_minted_prefix_index_maps_eq_svb self n o self' h
+
+private theorem view_declaration_name_loop_index_maps_eq_svb (marker : Std.U32) :
+    ∀ (i : Kernel.parse.Input) (k : Std.U32) (i' : Kernel.parse.Input) (copy : Std.U32),
+      Kernel.parse.views.Input.view_declaration_name_loop i marker k = .ok (i', copy) →
+      i.names = i'.names ∧ i.levels = i'.levels ∧ i.exprs = i'.exprs := by
+  partial_induct Kernel.parse.views.Input.view_declaration_name_loop
+  intro _ ih i k i' copy h
+  dsimp only at h
+  rcases bind_eq_ok h with ⟨bu, _, h⟩
+  rcases bind_eq_ok h with ⟨⟨c, e⟩, _, h⟩
+  rcases bind_eq_ok h with ⟨b, _, h⟩
+  rcases bind_eq_ok h with ⟨s, hs, h⟩
+  cases s with
+  | inl mv =>
+    rcases bind_eq_ok h with ⟨k1, _, h⟩
+    exact ih { i with env := e, views := mv } k1 i' copy h
+  | inr p =>
+    cases Result.ok_injective h
+    rcases if_eq_ok_svb hs with ⟨_, hs⟩ | ⟨_, hs⟩
+    · cases Result.ok_injective hs
+    · rcases bind_eq_ok hs with ⟨b1, _, hs⟩
+      rcases if_eq_ok_svb hs with ⟨_, hs⟩ | ⟨_, hs⟩
+      · cases Result.ok_injective hs
+      · rcases Prod.mk.inj (Sum.inr.inj (Result.ok_injective hs)) with ⟨rfl, -⟩
+        exact ⟨rfl, rfl, rfl⟩
+
+private theorem view_declaration_name_index_maps_eq_svb
+    {self self' : Kernel.parse.Input} {n out : Std.U32} {protect : Bool}
+    (h : Kernel.parse.views.Input.view_declaration_name self n protect = .ok (out, self')) :
+    self.names = self'.names ∧ self.levels = self'.levels ∧ self.exprs = self'.exprs := by
+  unfold Kernel.parse.views.Input.view_declaration_name at h
+  dsimp only at h
+  rcases if_eq_ok_svb h with ⟨_, h⟩ | ⟨_, h⟩
+  · rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+    exact ⟨rfl, rfl, rfl⟩
+  · rcases bind_eq_ok h with ⟨o, _, h⟩
+    cases o with
+    | some c =>
+      rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+      exact ⟨rfl, rfl, rfl⟩
+    | none =>
+      rcases bind_eq_ok h with ⟨b1, _, h⟩
+      rcases bind_eq_ok h with ⟨s, hs, h⟩
+      cases s with
+      | inr p =>
+        cases Result.ok_injective h
+        rcases if_eq_ok_svb hs with ⟨_, hs⟩ | ⟨_, hs⟩
+        · rcases bind_eq_ok hs with ⟨b2, _, hs⟩
+          rcases if_eq_ok_svb hs with ⟨_, hs⟩ | ⟨_, hs⟩
+          · rcases Prod.mk.inj (Sum.inr.inj (Result.ok_injective hs)) with ⟨-, rfl⟩
+            exact ⟨rfl, rfl, rfl⟩
+          · cases Result.ok_injective hs
+        · cases Result.ok_injective hs
+      | inl _ =>
+        rcases bind_eq_ok h with ⟨b2, _, h⟩
+        rcases bind_eq_ok h with ⟨pRel, hrel, h⟩
+        rcases pRel with ⟨self1, relocated⟩
+        have h1 : self.names = self1.names ∧ self.levels = self1.levels ∧ self.exprs = self1.exprs := by
+          rcases if_eq_ok_svb hrel with ⟨_, hrel⟩ | ⟨_, hrel⟩
+          · rcases Prod.mk.inj (Result.ok_injective hrel) with ⟨rfl, -⟩
+            exact ⟨rfl, rfl, rfl⟩
+          · rcases bind_eq_ok hrel with ⟨⟨rel1, self2⟩, hmp, hrel⟩
+            rcases Prod.mk.inj (Result.ok_injective hrel) with ⟨rfl, -⟩
+            exact minted_prefix_index_maps_eq_svb hmp
+        rcases bind_eq_ok h with ⟨⟨self2, exact⟩, hexact, h⟩
+        have hself2 : self2 = self1 := by
+          rcases if_eq_ok_svb hexact with ⟨_, hexact⟩ | ⟨_, hexact⟩
+          · rcases bind_eq_ok hexact with ⟨b4, _, hexact⟩
+            rcases if_eq_ok_svb hexact with ⟨_, hexact⟩ | ⟨_, hexact⟩
+            · exact (Prod.mk.inj (Result.ok_injective hexact)).1.symm
+            · rcases bind_eq_ok hexact with ⟨_, _, hexact⟩
+              exact (Prod.mk.inj (Result.ok_injective hexact)).1.symm
+          · exact (Prod.mk.inj (Result.ok_injective hexact)).1.symm
+        rw [hself2] at h
+        rcases if_eq_ok_svb h with ⟨_, h⟩ | ⟨_, h⟩
+        · rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+          exact h1
+        · rcases bind_eq_ok h with ⟨s1, hs1, h⟩
+          have hs1_eq :
+              match s1 with
+              | .inl (self3, _) =>
+                self1.names = self3.names ∧ self1.levels = self3.levels ∧ self1.exprs = self3.exprs
+              | .inr (_, self3) =>
+                self1.names = self3.names ∧ self1.levels = self3.levels ∧ self1.exprs = self3.exprs := by
+            cases relocated with
+            | none =>
+              cases Result.ok_injective hs1
+              exact ⟨rfl, rfl, rfl⟩
+            | some candidate =>
+              rcases bind_eq_ok hs1 with ⟨b4, _, hs1⟩
+              rcases bind_eq_ok hs1 with ⟨s2, hs2, hs1⟩
+              cases s2 with
+              | inl mv =>
+                cases Result.ok_injective hs1
+                exact ⟨rfl, rfl, rfl⟩
+              | inr p =>
+                cases Result.ok_injective hs1
+                rcases if_eq_ok_svb hs2 with ⟨_, hs2⟩ | ⟨_, hs2⟩
+                · cases Result.ok_injective hs2
+                · rcases bind_eq_ok hs2 with ⟨b5, _, hs2⟩
+                  rcases if_eq_ok_svb hs2 with ⟨_, hs2⟩ | ⟨_, hs2⟩
+                  · cases Result.ok_injective hs2
+                  · rcases bind_eq_ok hs2 with ⟨_, _, hs2⟩
+                    rcases bind_eq_ok hs2 with ⟨_, _, hs2⟩
+                    rcases bind_eq_ok hs2 with ⟨_, _, hs2⟩
+                    rcases bind_eq_ok hs2 with ⟨_, _, hs2⟩
+                    rcases bind_eq_ok hs2 with ⟨self3, href, hs2⟩
+                    rcases Prod.mk.inj (Sum.inr.inj (Result.ok_injective hs2)) with ⟨-, rfl⟩
+                    have href_eq := refresh_context_index_maps_eq_svb href
+                    exact href_eq
+          cases s1 with
+          | inr p =>
+            cases Result.ok_injective h
+            exact ⟨h1.1.trans hs1_eq.1, h1.2.1.trans hs1_eq.2.1, h1.2.2.trans hs1_eq.2.2⟩
+          | inl p =>
+            rcases p with ⟨self3, relocated1⟩
+            rcases bind_eq_ok h with ⟨_, _, h⟩
+            rcases bind_eq_ok h with ⟨⟨marker, e⟩, _, h⟩
+            rcases bind_eq_ok h with ⟨⟨i, copy⟩, hloop, h⟩
+            have hloop_eq := view_declaration_name_loop_index_maps_eq_svb marker
+              { self3 with env := e } 1#u32 i copy hloop
+            rcases bind_eq_ok h with ⟨_, _, h⟩
+            rcases bind_eq_ok h with ⟨_, _, h⟩
+            rcases bind_eq_ok h with ⟨_, _, h⟩
+            rcases bind_eq_ok h with ⟨_, _, h⟩
+            rcases bind_eq_ok h with ⟨self4, href, h⟩
+            rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+            have href_eq := refresh_context_index_maps_eq_svb href
+            exact ⟨(h1.1.trans hs1_eq.1).trans (hloop_eq.1.trans href_eq.1),
+                   (h1.2.1.trans hs1_eq.2.1).trans (hloop_eq.2.1.trans href_eq.2.1),
+                   (h1.2.2.trans hs1_eq.2.2).trans (hloop_eq.2.2.trans href_eq.2.2)⟩
+
+/-- Unconditional index-map equality across `Kernel.parse.views.Input.replay_declaration_name`,
+definitionally equal to `SessionIndexRollback.IndexMapsEq self self'`. -/
+theorem parse_views_replay_declaration_name_index_maps_eq
+    {self self' : Kernel.parse.Input} {n out : Std.U32}
+    (h : Kernel.parse.views.Input.replay_declaration_name self n = .ok (out, self')) :
+    self.names = self'.names ∧ self.levels = self'.levels ∧ self.exprs = self'.exprs := by
+  unfold Kernel.parse.views.Input.replay_declaration_name at h
+  exact view_declaration_name_index_maps_eq_svb h
+
+/-- Unconditional index-map equality across
+`Kernel.parse.views.Input.register_artifact_declaration`, definitionally equal to
+`SessionIndexRollback.IndexMapsEq self self'`. -/
+theorem parse_views_register_artifact_declaration_index_maps_eq
+    {self self' : Kernel.parse.Input} {declName display : Std.U32}
+    (h : Kernel.parse.views.Input.register_artifact_declaration self declName display = .ok self') :
+    self.names = self'.names ∧ self.levels = self'.levels ∧ self.exprs = self'.exprs := by
+  unfold Kernel.parse.views.Input.register_artifact_declaration at h
+  rcases bind_eq_ok h with ⟨⟨b, mv⟩, _, h⟩
+  rcases if_eq_ok_svb h with ⟨_, h⟩ | ⟨_, h⟩
+  · exact refresh_context_index_maps_eq_svb (self := { self with views := mv }) h
+  · cases Result.ok_injective h
+    exact ⟨rfl, rfl, rfl⟩
+
+/-- Transport `SessionArenaFlatOK` across an unchanged arena `base`. -/
+theorem sessionArenaFlatOK_of_base_eq {T : Type _}
+    {a a' : Kernel.verified_arena.Arena T}
+    (hf : SessionArenaFlatOK a) (heq : a'.base = a.base) :
+    SessionArenaFlatOK a' := by
+  unfold SessionArenaFlatOK at hf ⊢
+  rw [heq]
+  exact hf
+
+/-- Transport `SessionArenaBackingWF` across an unchanged arena `base`. -/
+theorem sessionArenaBackingWF_of_base_eq {T : Type _}
+    {a a' : Kernel.verified_arena.Arena T}
+    (hb : SessionArenaBackingWF a) (heq : a'.base = a.base) :
+    SessionArenaBackingWF a' := by
+  unfold SessionArenaBackingWF at hb ⊢
+  rw [heq]
+  exact hb
+
+private theorem parse_views_display_index_maps_eq_svb (self : Kernel.parse.Input) :
+    ∀ n d self',
+      Kernel.parse.views.Input.display self n = .ok (d, self') →
+      self.names = self'.names ∧ self.levels = self'.levels ∧ self.exprs = self'.exprs := by
+  partial_induct Kernel.parse.views.Input.display
+  intro _ ih n d self' h
+  rcases bind_eq_ok h with ⟨o, _, h⟩
+  rcases bind_eq_ok h with ⟨o1, _, h⟩
+  cases o1 with
+  | some _ =>
+    rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+    exact ⟨rfl, rfl, rfl⟩
+  | none =>
+    rcases bind_eq_ok h with ⟨nk, _, h⟩
+    rcases bind_eq_ok h with ⟨nk1, _, h⟩
+    cases nk1 with
+    | Root =>
+      rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+      exact ⟨rfl, rfl, rfl⟩
+    | Str pre s =>
+      rcases bind_eq_ok h with ⟨⟨p, self1⟩, hrec, h⟩
+      have h1 := ih pre p self1 hrec
+      rcases if_eq_ok_svb h with ⟨_, h⟩ | ⟨_, h⟩
+      · rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+        exact h1
+      · rcases bind_eq_ok h with ⟨_, _, h⟩
+        rcases bind_eq_ok h with ⟨⟨_, e⟩, _, h⟩
+        rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+        exact h1
+    | Num pre i =>
+      rcases bind_eq_ok h with ⟨⟨p, self1⟩, hrec, h⟩
+      have h1 := ih pre p self1 hrec
+      rcases if_eq_ok_svb h with ⟨_, h⟩ | ⟨_, h⟩
+      · rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+        exact h1
+      · rcases bind_eq_ok h with ⟨⟨_, e⟩, _, h⟩
+        rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+        exact h1
+
+/-- Unconditional index-map equality across `Kernel.parse.views.Input.display_name`,
+definitionally equal to `SessionIndexRollback.IndexMapsEq self self'`. -/
+theorem parse_views_display_name_index_maps_eq
+    {self self' : Kernel.parse.Input} {n d : Std.U32}
+    (h : Kernel.parse.views.Input.display_name self n = .ok (d, self')) :
+    self.names = self'.names ∧ self.levels = self'.levels ∧ self.exprs = self'.exprs := by
+  unfold Kernel.parse.views.Input.display_name at h
+  rcases bind_eq_ok h with ⟨_, _, h⟩
+  rcases if_eq_ok_svb h with ⟨_, h⟩ | ⟨_, h⟩
+  · rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases if_eq_ok_svb h with ⟨_, h⟩ | ⟨_, h⟩
+    · rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+      exact ⟨rfl, rfl, rfl⟩
+    · exact parse_views_display_index_maps_eq_svb self n d self' h
+  · exact parse_views_display_index_maps_eq_svb self n d self' h
+
+private theorem parse_views_register_installed_loop0_index_maps_eq_svb (types : Slice Std.U32) :
+    ∀ self installed i self' installed' i',
+      Kernel.parse.views.Input.register_installed_loop0 types self installed i =
+        .ok (self', installed', i') →
+      self.names = self'.names ∧ self.levels = self'.levels ∧ self.exprs = self'.exprs := by
+  partial_induct Kernel.parse.views.Input.register_installed_loop0
+  intro _ ih self installed i self' installed' i' h
+  rcases if_eq_ok_svb h with ⟨_, h⟩ | ⟨_, h⟩
+  · rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨⟨_, e⟩, _, h⟩
+    rcases bind_eq_ok h with ⟨installed1, _, h⟩
+    rcases bind_eq_ok h with ⟨i4, _, h⟩
+    exact ih { self with env := e } installed1 i4 self' installed' i' h
+  · rcases Prod.mk.inj (Result.ok_injective h) with ⟨rfl, -⟩
+    exact ⟨rfl, rfl, rfl⟩
+
+private theorem parse_views_register_installed_loop1_index_maps_eq_svb
+    (i1 : Std.Usize) (first first1 : Std.U32) (nested : Std.Usize) :
+    ∀ inp installed k inp' installed',
+      Kernel.parse.views.Input.register_installed_loop1 inp installed i1 first first1 nested k =
+        .ok (inp', installed') →
+      inp.names = inp'.names ∧ inp.levels = inp'.levels ∧ inp.exprs = inp'.exprs := by
+  partial_induct Kernel.parse.views.Input.register_installed_loop1
+  intro _ ih inp installed k inp' installed' h
+  rcases if_eq_ok_svb h with ⟨_, h⟩ | ⟨_, h⟩
+  · rcases bind_eq_ok h with ⟨k1, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨⟨_, e⟩, _, h⟩
+    rcases bind_eq_ok h with ⟨installed1, _, h⟩
+    exact ih { inp with env := e } installed1 k1 inp' installed' h
+  · rcases Prod.mk.inj (Result.ok_injective h) with ⟨rfl, -⟩
+    exact ⟨rfl, rfl, rfl⟩
+
+private theorem parse_views_register_installed_loop2_index_maps_eq_svb
+    (installed : alloc.vec.Vec Std.U32) :
+    ∀ self changed i self' changed',
+      Kernel.parse.views.Input.register_installed_loop2 self installed changed i =
+        .ok (self', changed') →
+      self.names = self'.names ∧ self.levels = self'.levels ∧ self.exprs = self'.exprs := by
+  partial_induct Kernel.parse.views.Input.register_installed_loop2
+  intro _ ih self changed i self' changed' h
+  rcases if_eq_ok_svb h with ⟨_, h⟩ | ⟨_, h⟩
+  · rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨i2, _, h⟩
+    rcases bind_eq_ok h with ⟨⟨_, self1⟩, hdn, h⟩
+    have h1 := parse_views_display_name_index_maps_eq hdn
+    rcases bind_eq_ok h with ⟨⟨b, mv⟩, _, h⟩
+    have h2 := ih { self1 with views := mv } (changed || b) i2 self' changed' h
+    exact ⟨h1.1.trans h2.1, h1.2.1.trans h2.2.1, h1.2.2.trans h2.2.2⟩
+  · rcases Prod.mk.inj (Result.ok_injective h) with ⟨rfl, -⟩
+    exact ⟨rfl, rfl, rfl⟩
+
+/-- Unconditional index-map equality across `Kernel.parse.views.Input.register_installed`,
+definitionally equal to `SessionIndexRollback.IndexMapsEq self self'`. -/
+theorem parse_views_register_installed_index_maps_eq
+    {self self' : Kernel.parse.Input} {names types : Slice Std.U32}
+    (h : Kernel.parse.views.Input.register_installed self names types = .ok self') :
+    self.names = self'.names ∧ self.levels = self'.levels ∧ self.exprs = self'.exprs := by
+  unfold Kernel.parse.views.Input.register_installed at h
+  rcases bind_eq_ok h with ⟨installed, _, h⟩
+  rcases bind_eq_ok h with ⟨⟨self1, installed1, i⟩, hloop0, h⟩
+  have h1 := parse_views_register_installed_loop0_index_maps_eq_svb types self installed 0#usize
+    self1 installed1 i hloop0
+  rcases bind_eq_ok h with ⟨o, _, h⟩
+  rcases bind_eq_ok h with ⟨⟨self2, installed2⟩, hstep2, h⟩
+  have h2 : self1.names = self2.names ∧ self1.levels = self2.levels ∧ self1.exprs = self2.exprs := by
+    cases o with
+    | none =>
+      rcases Prod.mk.inj (Result.ok_injective hstep2) with ⟨rfl, -⟩
+      exact ⟨rfl, rfl, rfl⟩
+    | some first =>
+      rcases bind_eq_ok hstep2 with ⟨r, _, hstep2⟩
+      cases r with
+      | Err _ => simp at hstep2
+      | Ok d =>
+        cases hd : d.kind with
+        | Inductive _ _ _ _ _ nested _ _ _ =>
+          simp only [hd] at hstep2
+          exact parse_views_register_installed_loop1_index_maps_eq_svb i first first nested
+            self1 installed1 0#usize self2 installed2 hstep2
+        | _ => simp only [hd] at hstep2; simp at hstep2
+  rcases bind_eq_ok h with ⟨⟨self3, changed⟩, hloop2, h⟩
+  have h3 := parse_views_register_installed_loop2_index_maps_eq_svb installed2 self2 false 0#usize
+    self3 changed hloop2
+  rcases bind_eq_ok h with ⟨self4, hstep4, h⟩
+  have h4 : self3.names = self4.names ∧ self3.levels = self4.levels ∧ self3.exprs = self4.exprs := by
+    rcases if_eq_ok_svb hstep4 with ⟨_, hstep4⟩ | ⟨_, hstep4⟩
+    · exact refresh_context_index_maps_eq_svb hstep4
+    · cases Result.ok_injective hstep4
+      exact ⟨rfl, rfl, rfl⟩
+  rcases bind_eq_ok h with ⟨_, _, h⟩
+  have h5 : self4.names = self'.names ∧ self4.levels = self'.levels ∧ self4.exprs = self'.exprs := by
+    rcases if_eq_ok_svb h with ⟨_, h⟩ | ⟨_, h⟩
+    · rcases bind_eq_ok h with ⟨_, _, h⟩
+      cases Result.ok_injective h
+      exact ⟨rfl, rfl, rfl⟩
+    · cases Result.ok_injective h
+      exact ⟨rfl, rfl, rfl⟩
+  exact ⟨(((h1.1.trans h2.1).trans h3.1).trans h4.1).trans h5.1,
+         (((h1.2.1.trans h2.2.1).trans h3.2.1).trans h4.2.1).trans h5.2.1,
+         (((h1.2.2.trans h2.2.2).trans h3.2.2).trans h4.2.2).trans h5.2.2⟩
+
 end LeapRefinement.Reader

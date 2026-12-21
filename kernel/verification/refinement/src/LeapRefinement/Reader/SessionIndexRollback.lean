@@ -1193,11 +1193,11 @@ theorem parse_input_commit_term_index_nested_wf (w64 : System.Platform.numBits =
 def IndexMapsEq (a b : parse.Input) : Prop :=
   a.names = b.names ∧ a.levels = b.levels ∧ a.exprs = b.exprs
 
-private theorem indexMapsEq_trans {a b c : parse.Input}
+theorem indexMapsEq_trans {a b c : parse.Input}
     (h1 : IndexMapsEq a b) (h2 : IndexMapsEq b c) : IndexMapsEq a c :=
   ⟨h1.1.trans h2.1, h1.2.1.trans h2.2.1, h1.2.2.trans h2.2.2⟩
 
-private theorem sessionIndexNestedWF_of_eq {a b : parse.Input} {snaps : SessionIndexSnaps}
+theorem sessionIndexNestedWF_of_eq {a b : parse.Input} {snaps : SessionIndexSnaps}
     (hwf : SessionIndexNestedWF a snaps) (heq : IndexMapsEq a b) :
     SessionIndexNestedWF b snaps := by
   unfold SessionIndexNestedWF at hwf ⊢
@@ -1485,7 +1485,7 @@ private theorem check_queued_with_order_indexMapsEq {self self' : parse.Input}
       have hsbF := settle_batch_indexMapsEq hcall
       exact indexMapsEq_trans hf2 (indexMapsEq_trans hsbF ⟨rfl, rfl, rfl⟩)
 
-private theorem flush_indexMapsEq {self self' : parse.Input}
+theorem flush_indexMapsEq {self self' : parse.Input}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (h : parse.Input.flush self = .ok (r, self')) : IndexMapsEq self self' := by
   unfold parse.Input.flush parse.Input.flush_with_order at h
@@ -1502,14 +1502,14 @@ private theorem flush_indexMapsEq {self self' : parse.Input}
     rcases bind_eq_ok h with ⟨_, _, h⟩
     split at h <;> (rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩; exact hf1)
 
-private theorem clear_dependencies_indexMapsEq {self self' : parse.Input}
+theorem clear_dependencies_indexMapsEq {self self' : parse.Input}
     (h : parse.Input.clear_dependencies self = .ok self') : IndexMapsEq self self' := by
   unfold parse.Input.clear_dependencies at h
   rcases bind_eq_ok h with ⟨_, _, h⟩
   rcases bind_eq_ok h with ⟨_, _, h⟩
   cases Result.ok_injective h; exact ⟨rfl, rfl, rfl⟩
 
-private theorem refresh_context_indexMapsEq {self self' : parse.Input} {force : Bool}
+theorem refresh_context_indexMapsEq {self self' : parse.Input} {force : Bool}
     (h : parse.views.Input.refresh_context self force = .ok self') : IndexMapsEq self self' := by
   unfold parse.views.Input.refresh_context at h
   rcases bind_eq_ok h with ⟨_, _, h⟩

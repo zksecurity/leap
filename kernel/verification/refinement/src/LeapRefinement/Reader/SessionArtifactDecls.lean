@@ -12,6 +12,7 @@ public import LeapRefinement.Reader.SessionViewBounds
 public import LeapRefinement.Reader.SessionInputBacking
 public import LeapRefinement.Reader.SessionDeclareComp
 public import LeapRefinement.Reader.SessionDeclareBackends
+public import LeapRefinement.Reader.SessionIndexRollback
 import all Aeneas.Std.Alloc.Vec.IntoIter
 
 /-!
@@ -261,14 +262,6 @@ private theorem enumerate_into_iter_next_some_sad {T : Type}
       rcases Prod.mk.inj (Result.ok_injective hinner) with ⟨ha, rfl⟩
       cases ha
       simpa [alloc.vec.Vec.from_val] using hval
-
-private theorem sessionArenaBackingWF_of_base_eq_sad {T : Type _}
-    {a a' : Kernel.verified_arena.Arena T}
-    (hb : SessionArenaBackingWF a) (heq : a'.base = a.base) :
-    SessionArenaBackingWF a' := by
-  unfold SessionArenaBackingWF at hb ⊢
-  rw [heq]
-  exact hb
 
 private theorem usize_wrapping_add_one_lt_sad {i n : Std.Usize} (hlt : i < n) :
     (Std.Usize.wrapping_add i 1#usize).val = i.val + 1 := by
@@ -901,7 +894,7 @@ private theorem directory_read_block_loop_inv_sad (w64 : System.Platform.numBits
           hb', hp', hv', hv1', hv2', hst', hg', hs', hs1'⟩ := hstep
         rw [hb', hp', hv', hv1', hv2', hst', hg', hs', hs1'] at hloop
         have hb1 : SessionArenaBackingWF input1.env.name_keys :=
-          sessionArenaBackingWF_of_base_eq_sad hb hdi1.2.2.1
+          sessionArenaBackingWF_of_base_eq hb hdi1.2.2.1
         have hrec := ih d1 input1 reader4 r1' reserved1 index1 res
           hdi1.1 hb1 hdi1.2.2.2.1 hdi1.2.2.2.2.1 hrb1 hgs1 hsum1 hle1 hlen1 hloop
         cases res with
@@ -1092,7 +1085,7 @@ private theorem read_directory_loop_inv_sad (w64 : System.Platform.numBits = 64)
       | Ok _ =>
         cases Result.ok_injective hs
         have hb1 : SessionArenaBackingWF input1.env.name_keys :=
-          sessionArenaBackingWF_of_base_eq_sad hb hdi1.2.2.1
+          sessionArenaBackingWF_of_base_eq hb hdi1.2.2.1
         have hrec := ih input1 reader1 rows1 directory1 reserved1 block1 res
           hdi1.1 hb1 hdi1.2.2.2.1 hdi1.2.2.2.2.1 (hok1 rfl) hloop
         cases res with
@@ -2463,5 +2456,890 @@ theorem parse_artifact_decls_read_blocks_inv (w64 : System.Platform.numBits = 64
   unfold Kernel.parse.artifact.decls.read_blocks at h
   exact read_blocks_loop_inv_sad w64 input reader 0#usize 0#usize r input' reader'
     hcore hinv hf hrows h
+
+/-! ## Section 6: Unconditional `IndexMapsEq` Preservation (`read_directory`, `read_blocks`) -/
+
+private theorem directory_read_block_s5_index_eq_sad
+    {d : Kernel.parse.artifact.decls.Directory}
+    {input : Kernel.parse.Input}
+    {reader2 : Kernel.parse.artifact.wire.Reader}
+    {r : Kernel.parse.artifact.arena.Rows}
+    {reserved : std.collections.hash.set.HashSet Std.U32
+      Kernel.rustc_hash.FxBuildHasher alloc.alloc.Global}
+    {start index : Std.Usize} {val4 : Std.U32} {val5 : Bool}
+    {s5 : _root_.Sum (Kernel.parse.Input × Kernel.parse.artifact.wire.Reader × Std.U32)
+      ((core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)) ×
+        (alloc.vec.Vec Std.U32) × (alloc.vec.Vec Std.Usize) × (alloc.vec.Vec Std.U32) ×
+        (alloc.vec.Vec Bool) × Kernel.parse.Input × Kernel.parse.artifact.wire.Reader ×
+        (alloc.vec.Vec Std.U32) × (std.collections.hash.set.HashSet Std.U32
+          Kernel.rustc_hash.FxBuildHasher alloc.alloc.Global))}
+    (hs5 :
+      (if val5 then
+        Kernel.parse.artifact.wire.Reader.u32 reader2 >>= fun (r5, reader3) =>
+          (match r5 with
+          | core.result.Result.Ok val6 =>
+            lift (UScalar.cast .Usize val6) >>= fun parent =>
+              if parent >= index then
+                core.convert.IntoFrom.into
+                  Kernel.error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str
+                  (toStr "kernel artifact name parent must precede its child") >>= fun e =>
+                Result.ok (Sum.inl (core.result.Result.Err e, reader3))
+              else
+                lift (Std.Usize.wrapping_add start parent) >>= fun i1 =>
+                alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32)
+                  r.declarations i1 >>= fun actual_parent =>
+                lift (Std.Usize.wrapping_add start parent) >>= fun i2 =>
+                alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32)
+                  d.display i2 >>= fun display_parent =>
+                Kernel.env.Environment.name_key input.env val4 >>= fun nk =>
+                Kernel.env.NameKey.Insts.CoreCloneClone.clone nk >>= fun nk1 =>
+                (match nk1 with
+                | Kernel.env.NameKey.Str «prefix» suffix =>
+                  if «prefix» = display_parent then
+                    lift (alloc.sync.Arc.deref suffix) >>= fun s8 =>
+                    Kernel.env.Environment.str_name input.env actual_parent s8 >>= fun («name», e) =>
+                    Result.ok (Sum.inr ({ input with env := e }, reader3, «name»))
+                  else Result.ok (Sum.inl reader3)
+                | _ => Result.ok (Sum.inl reader3)) >>= fun s7 =>
+                match s7 with
+                | Sum.inl reader4 =>
+                  core.convert.IntoFrom.into
+                    Kernel.error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str
+                    (toStr "kernel artifact generated name does not extend its parent") >>= fun e =>
+                  Result.ok (Sum.inl (core.result.Result.Err e, reader4))
+                | Sum.inr t => Result.ok (Sum.inr t)
+          | core.result.Result.Err e =>
+            Result.ok (Sum.inl (core.result.Result.Err e, reader3))) >>= fun s6 =>
+          match s6 with
+          | Sum.inl p =>
+            let (r6, reader4) := p
+            Result.ok (Sum.inr (r6, d.blocks, d.arities, d.display, d.generated,
+              input, reader4, r.declarations, reserved))
+          | Sum.inr t => Result.ok (Sum.inl t)
+      else
+        Kernel.parse.views.Input.replay_declaration_name input val4 >>= fun («name», input1) =>
+        Result.ok (Sum.inl (input1, reader2, «name»))) = .ok s5) :
+    match s5 with
+    | .inl (input1, _, _) => SessionIndexRollback.IndexMapsEq input input1
+    | .inr (_, _, _, _, _, input1, _, _, _) => SessionIndexRollback.IndexMapsEq input input1 := by
+  cases val5 with
+  | false =>
+    obtain ⟨⟨_, input1⟩, hrep, hs5⟩ := bind_eq_ok hs5
+    cases Result.ok_injective hs5
+    exact parse_views_replay_declaration_name_index_maps_eq hrep
+  | true =>
+    obtain ⟨⟨r5, _⟩, _, hs5⟩ := bind_eq_ok hs5
+    obtain ⟨s6, hs6, hs5⟩ := bind_eq_ok hs5
+    cases s6 with
+    | inl _ =>
+      cases Result.ok_injective hs5
+      exact ⟨rfl, rfl, rfl⟩
+    | inr _ =>
+      cases Result.ok_injective hs5
+      cases r5 with
+      | Err _ => cases Result.ok_injective hs6
+      | Ok _ =>
+        obtain ⟨parent, _, hs6⟩ := bind_eq_ok hs6
+        dsimp only at hs6
+        by_cases hge : parent ≥ index
+        · rw [ite_eq_left hge] at hs6
+          obtain ⟨_, _, hs6⟩ := bind_eq_ok hs6
+          cases Result.ok_injective hs6
+        · rw [ite_eq_right hge] at hs6
+          obtain ⟨_, _, hs6⟩ := bind_eq_ok hs6
+          obtain ⟨_, _, hs6⟩ := bind_eq_ok hs6
+          obtain ⟨_, _, hs6⟩ := bind_eq_ok hs6
+          obtain ⟨display_parent, _, hs6⟩ := bind_eq_ok hs6
+          obtain ⟨_, _, hs6⟩ := bind_eq_ok hs6
+          obtain ⟨nk1, _, hs6⟩ := bind_eq_ok hs6
+          obtain ⟨s7, hs7, hs6⟩ := bind_eq_ok hs6
+          cases s7 with
+          | inl _ =>
+            obtain ⟨_, _, hs6⟩ := bind_eq_ok hs6
+            cases Result.ok_injective hs6
+          | inr _ =>
+            cases Sum.inr.inj (Result.ok_injective hs6)
+            cases nk1 with
+            | Root => cases Result.ok_injective hs7
+            | Num _ _ => cases Result.ok_injective hs7
+            | Str pre _ =>
+              dsimp only at hs7
+              by_cases hpre : pre = display_parent
+              · rw [ite_eq_left hpre] at hs7
+                obtain ⟨_, _, hs7⟩ := bind_eq_ok hs7
+                obtain ⟨⟨_, _⟩, _, hs7⟩ := bind_eq_ok hs7
+                cases Sum.inr.inj (Result.ok_injective hs7)
+                exact ⟨rfl, rfl, rfl⟩
+              · rw [ite_eq_right hpre] at hs7
+                cases Result.ok_injective hs7
+
+private theorem directory_read_block_s6_index_eq_sad
+    {d : Kernel.parse.artifact.decls.Directory}
+    {input input1 : Kernel.parse.Input}
+    {reader3 : Kernel.parse.artifact.wire.Reader}
+    {r : Kernel.parse.artifact.arena.Rows}
+    {reserved : std.collections.hash.set.HashSet Std.U32
+      Kernel.rustc_hash.FxBuildHasher alloc.alloc.Global}
+    {block : Std.U32} {provenance : Kernel.parse.artifact.manifest.Provenance}
+    {val g : Kernel.parse.artifact.decls.Group}
+    {val1 start index : Std.Usize} {val2 : Array Std.U8 32#usize}
+    {s s1 : Slice Std.U8} {val4 nm : Std.U32} {val5 : Bool}
+    (h1 : SessionIndexRollback.IndexMapsEq input input1)
+    {s6 : _root_.Sum
+      ((core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)) ×
+        (alloc.vec.Vec Std.U32) × (alloc.vec.Vec Std.Usize) × (alloc.vec.Vec Std.U32) ×
+        (alloc.vec.Vec Bool) × Kernel.parse.Input × Kernel.parse.artifact.wire.Reader ×
+        (alloc.vec.Vec Std.U32) × (std.collections.hash.set.HashSet Std.U32
+          Kernel.rustc_hash.FxBuildHasher alloc.alloc.Global))
+      (Kernel.parse.artifact.decls.Directory × Kernel.parse.Input ×
+        Kernel.parse.artifact.wire.Reader × Kernel.parse.artifact.arena.Rows ×
+        (std.collections.hash.set.HashSet Std.U32 Kernel.rustc_hash.FxBuildHasher
+          alloc.alloc.Global) × Std.U32 × Kernel.parse.artifact.manifest.Provenance ×
+        Kernel.parse.artifact.decls.Group × Std.Usize × (Array Std.U8 32#usize) ×
+        Std.Usize × Std.Usize × Kernel.parse.artifact.decls.Group × (Slice Std.U8) ×
+        (Slice Std.U8))}
+    (hs6 :
+      (Kernel.parse.artifact.decls.check_relocation input1 val4 nm >>= fun r5 =>
+        match r5 with
+        | core.result.Result.Ok _ =>
+          Kernel.env.Environment.impl.decls input1.env >>= fun m =>
+          Kernel.storage.Map.contains_key Kernel.U32.Insts.CoreHashHash
+            core.cmp.EqU32
+            Kernel.U32.Insts.Leap_kernelStorageStableHash
+            Kernel.U32.Insts.CoreHashHash core.cmp.EqU32
+            Kernel.U32.Insts.Leap_kernelStorageStableHash
+            (Kernel.core.borrow.Borrow.Blanket Std.U32)
+            Kernel.PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord
+            m nm >>= fun b1 =>
+          (if b1 then
+            Result.ok (Sum.inl reserved)
+          else
+            std.collections.hash.set.HashSet.insert
+              core.cmp.EqU32 Kernel.U32.Insts.CoreHashHash
+              Kernel.rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+              reserved nm >>= fun (b2, reserved1) =>
+            if b2 then
+              alloc.vec.Vec.push r.declarations nm >>= fun v =>
+              alloc.vec.Vec.push d.display val4 >>= fun v1 =>
+              alloc.vec.Vec.push d.generated val5 >>= fun v2 =>
+              alloc.vec.Vec.push d.blocks block >>= fun v3 =>
+              Kernel.parse.artifact.wire.Reader.u32 reader3 >>= fun (r6, reader4) =>
+              match r6 with
+              | core.result.Result.Ok val6 =>
+                lift (UScalar.cast .Usize val6) >>= fun i1 =>
+                alloc.vec.Vec.push d.arities i1 >>= fun v4 =>
+                Kernel.parse.artifact.wire.index32 index >>= fun r7 =>
+                match r7 with
+                | core.result.Result.Ok val7 =>
+                  alloc.vec.Vec.push d.addresses (val2, val7) >>= fun v5 =>
+                  lift (Std.Usize.wrapping_add index 1#usize) >>= fun index1 =>
+                  Result.ok (Sum.inr (Sum.inl
+                    ({ groups := d.groups, sizes := d.sizes, blocks := v3, arities := v4,
+                       addresses := v5, display := v1, generated := v2 },
+                      input1, reader4, { r with declarations := v },
+                      reserved1, block, provenance, val, val1, val2, start, index1, g, s, s1)))
+                | core.result.Result.Err e =>
+                  Result.ok (Sum.inr (Sum.inr (core.result.Result.Err e, v3, v4, v1, v2,
+                    input1, reader4, v, reserved1)))
+              | core.result.Result.Err e =>
+                Result.ok (Sum.inr (Sum.inr (core.result.Result.Err e, v3, d.arities, v1, v2,
+                  input1, reader4, v, reserved1)))
+            else
+              Result.ok (Sum.inl reserved1)) >>= fun s7 =>
+          match s7 with
+          | Sum.inl reserved1 =>
+            core.convert.IntoFrom.into
+              Kernel.error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str
+              (toStr "duplicate kernel artifact declaration") >>= fun e =>
+            Result.ok (Sum.inl (core.result.Result.Err e, d.blocks, d.arities, d.display,
+              d.generated, input1, reader3, r.declarations, reserved1))
+          | Sum.inr s8 =>
+            match s8 with
+            | Sum.inl t1 => Result.ok (Sum.inr t1)
+            | Sum.inr t1 => Result.ok (Sum.inl t1)
+        | core.result.Result.Err _ =>
+          Result.ok (Sum.inl (r5, d.blocks, d.arities, d.display, d.generated,
+            input1, reader3, r.declarations, reserved))) = .ok s6) :
+    match s6 with
+    | .inl (_, _, _, _, _, input', _, _, _) => SessionIndexRollback.IndexMapsEq input input'
+    | .inr (_, input', _, _, _, b', p', v', v1', v2', st', _, g', s', s1') =>
+      SessionIndexRollback.IndexMapsEq input input' ∧
+      b' = block ∧ p' = provenance ∧ v' = val ∧ v1' = val1 ∧ v2' = val2 ∧
+      st' = start ∧ g' = g ∧ s' = s ∧ s1' = s1 := by
+  obtain ⟨r5, _, hs6⟩ := bind_eq_ok hs6
+  cases r5 with
+  | Err _ => cases Result.ok_injective hs6; exact h1
+  | Ok _ =>
+    obtain ⟨_, _, hs6⟩ := bind_eq_ok hs6
+    obtain ⟨b1, _, hs6⟩ := bind_eq_ok hs6
+    obtain ⟨s7, hs7, hs6⟩ := bind_eq_ok hs6
+    cases s7 with
+    | inl _ =>
+      obtain ⟨_, _, hs6⟩ := bind_eq_ok hs6
+      cases Result.ok_injective hs6; exact h1
+    | inr s8 =>
+      cases b1 with
+      | true => cases Result.ok_injective hs7
+      | false =>
+        obtain ⟨⟨b2, _⟩, _, hs7⟩ := bind_eq_ok hs7
+        cases b2 with
+        | false => cases Result.ok_injective hs7
+        | true =>
+          obtain ⟨_, _, hs7⟩ := bind_eq_ok hs7
+          obtain ⟨_, _, hs7⟩ := bind_eq_ok hs7
+          obtain ⟨_, _, hs7⟩ := bind_eq_ok hs7
+          obtain ⟨_, _, hs7⟩ := bind_eq_ok hs7
+          obtain ⟨⟨r6, _⟩, _, hs7⟩ := bind_eq_ok hs7
+          cases r6 with
+          | Err _ =>
+            cases Sum.inr.inj (Result.ok_injective hs7)
+            cases Result.ok_injective hs6; exact h1
+          | Ok _ =>
+            obtain ⟨_, _, hs7⟩ := bind_eq_ok hs7
+            obtain ⟨_, _, hs7⟩ := bind_eq_ok hs7
+            obtain ⟨r7, _, hs7⟩ := bind_eq_ok hs7
+            cases r7 with
+            | Err _ =>
+              cases Sum.inr.inj (Result.ok_injective hs7)
+              cases Result.ok_injective hs6; exact h1
+            | Ok _ =>
+              obtain ⟨_, _, hs7⟩ := bind_eq_ok hs7
+              obtain ⟨_, _, hs7⟩ := bind_eq_ok hs7
+              cases Sum.inr.inj (Result.ok_injective hs7)
+              cases Result.ok_injective hs6
+              exact ⟨h1, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+private def DirReadBlockS2IndexEq (input : Kernel.parse.Input)
+    (block : Std.U32) (provenance : Kernel.parse.artifact.manifest.Provenance)
+    (val g : Kernel.parse.artifact.decls.Group)
+    (val1 start : Std.Usize) (val2 : Array Std.U8 32#usize)
+    (s s1 : Slice Std.U8)
+    (s2 : _root_.Sum
+      ((core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)) ×
+        Kernel.parse.artifact.wire.Reader)
+      (_root_.Sum
+        (Kernel.parse.artifact.decls.Directory × Kernel.parse.Input ×
+          Kernel.parse.artifact.wire.Reader × Kernel.parse.artifact.arena.Rows ×
+          (std.collections.hash.set.HashSet Std.U32 Kernel.rustc_hash.FxBuildHasher
+            alloc.alloc.Global) × Std.U32 × Kernel.parse.artifact.manifest.Provenance ×
+          Kernel.parse.artifact.decls.Group × Std.Usize × (Array Std.U8 32#usize) ×
+          Std.Usize × Std.Usize × Kernel.parse.artifact.decls.Group × (Slice Std.U8) ×
+          (Slice Std.U8))
+        ((core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)) ×
+          (alloc.vec.Vec Std.U32) × (alloc.vec.Vec Std.Usize) × (alloc.vec.Vec Std.U32) ×
+          (alloc.vec.Vec Bool) × Kernel.parse.Input × Kernel.parse.artifact.wire.Reader ×
+          (alloc.vec.Vec Std.U32) × (std.collections.hash.set.HashSet Std.U32
+            Kernel.rustc_hash.FxBuildHasher alloc.alloc.Global)))) : Prop :=
+  match s2 with
+  | .inl _ => True
+  | .inr (.inl (_, input1, _, _, _, b', p', v', v1', v2', st', _, g', s', s1')) =>
+    SessionIndexRollback.IndexMapsEq input input1 ∧
+    b' = block ∧ p' = provenance ∧ v' = val ∧ v1' = val1 ∧ v2' = val2 ∧
+    st' = start ∧ g' = g ∧ s' = s ∧ s1' = s1
+  | .inr (.inr (_, _, _, _, _, input1, _, _, _)) =>
+    SessionIndexRollback.IndexMapsEq input input1
+
+private theorem directory_read_block_loop_index_maps_eq_sad
+    {imported : Slice Kernel.parse.artifact.InstalledRows}
+    {block : Std.U32} {provenance : Kernel.parse.artifact.manifest.Provenance}
+    {val g : Kernel.parse.artifact.decls.Group}
+    {val1 start : Std.Usize} {val2 : Array Std.U8 32#usize}
+    {s s1 : Slice Std.U8} :
+    ∀ d input reader r reserved index res,
+      Kernel.parse.artifact.decls.Directory.read_block_loop imported d input reader r reserved
+        block provenance val val1 val2 start index g s s1 = .ok res →
+      match res with
+      | .inl (_, _, input', _, _, _) => SessionIndexRollback.IndexMapsEq input input'
+      | .inr (_, input', _, _, _) => SessionIndexRollback.IndexMapsEq input input' := by
+  partial_induct Kernel.parse.artifact.decls.Directory.read_block_loop
+  intro _ ih d input reader r reserved index res hloop
+  dsimp only at hloop
+  by_cases hlt : index < val1
+  · rw [ite_eq_left hlt] at hloop
+    obtain ⟨⟨r1, reader1⟩, _, hloop⟩ := bind_eq_ok hloop
+    obtain ⟨s2, hs2, hloop⟩ := bind_eq_ok hloop
+    obtain ⟨s3, hs3, hloop⟩ := bind_eq_ok hloop
+    have hstep : DirReadBlockS2IndexEq input block provenance val g val1 start val2 s s1 s2 := by
+      clear hloop hs3 ih
+      cases r1 with
+      | Err _ => cases Result.ok_injective hs2; trivial
+      | Ok val3 =>
+        obtain ⟨r2, _, hs2⟩ := bind_eq_ok hs2
+        cases r2 with
+        | Err _ => cases Result.ok_injective hs2; trivial
+        | Ok val4 =>
+          obtain ⟨s3a, hs3a, hs2⟩ := bind_eq_ok hs2
+          cases s3a with
+          | inl _ =>
+            obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
+            cases Result.ok_injective hs2
+            exact ⟨rfl, rfl, rfl⟩
+          | inr _ =>
+            cases Result.ok_injective hs2
+            by_cases hz : val4 = 0#u32
+            · rw [ite_eq_left hz] at hs3a; cases Result.ok_injective hs3a
+            · rw [ite_eq_right hz] at hs3a
+              obtain ⟨b, _, hs3a⟩ := bind_eq_ok hs3a
+              cases b with
+              | true => cases Result.ok_injective hs3a
+              | false =>
+                obtain ⟨_, _, hs3a⟩ := bind_eq_ok hs3a
+                obtain ⟨_, _, hs3a⟩ := bind_eq_ok hs3a
+                obtain ⟨r3, _, hs3a⟩ := bind_eq_ok hs3a
+                cases r3 with
+                | Err _ =>
+                  cases Result.ok_injective hs3a
+                  exact ⟨rfl, rfl, rfl⟩
+                | Ok _ =>
+                  obtain ⟨⟨r4, reader2⟩, _, hs3a⟩ := bind_eq_ok hs3a
+                  obtain ⟨s4', hs4', hs3a⟩ := bind_eq_ok hs3a
+                  cases r4 with
+                  | Err _ =>
+                    cases Result.ok_injective hs4'
+                    cases Result.ok_injective hs3a
+                    exact ⟨rfl, rfl, rfl⟩
+                  | Ok val5 =>
+                    obtain ⟨s5, hs5, hs4'⟩ := bind_eq_ok hs4'
+                    have hs5_eq := directory_read_block_s5_index_eq_sad hs5
+                    obtain ⟨s6, hs6, hs4'⟩ := bind_eq_ok hs4'
+                    cases s5 with
+                    | inr _ =>
+                      cases Result.ok_injective hs6
+                      cases Result.ok_injective hs4'
+                      cases Result.ok_injective hs3a
+                      exact hs5_eq
+                    | inl t =>
+                      rcases t with ⟨input1, reader3, nm⟩
+                      have hs6_eq := directory_read_block_s6_index_eq_sad hs5_eq hs6
+                      cases s6 with
+                      | inl _ =>
+                        cases Result.ok_injective hs4'
+                        cases Result.ok_injective hs3a
+                        exact hs6_eq
+                      | inr _ =>
+                        cases Result.ok_injective hs4'
+                        cases Result.ok_injective hs3a
+                        exact hs6_eq
+    cases s2 with
+    | inl _ =>
+      cases Result.ok_injective hs3
+      cases Result.ok_injective hloop
+      exact ⟨rfl, rfl, rfl⟩
+    | inr s4 =>
+      cases s4 with
+      | inl t =>
+        cases Result.ok_injective hs3
+        clear hs2
+        rcases t with ⟨d1, input1, reader4, r1', reserved1, b', p', v', v1', v2', st', index1, g', s', s1'⟩
+        obtain ⟨h1, hb', hp', hv', hv1', hv2', hst', hg', hs', hs1'⟩ := hstep
+        rw [hb', hp', hv', hv1', hv2', hst', hg', hs', hs1'] at hloop
+        have hrec := ih d1 input1 reader4 r1' reserved1 index1 res hloop
+        cases res with
+        | inl _ => exact SessionIndexRollback.indexMapsEq_trans h1 hrec
+        | inr _ => exact SessionIndexRollback.indexMapsEq_trans h1 hrec
+      | inr _ =>
+        cases Result.ok_injective hs3
+        cases Result.ok_injective hloop
+        exact hstep
+  · rw [ite_eq_right hlt] at hloop
+    cases Result.ok_injective hloop
+    exact ⟨rfl, rfl, rfl⟩
+
+private theorem directory_read_block_index_maps_eq_sad
+    {dir dir' : Kernel.parse.artifact.decls.Directory}
+    {input input' : Kernel.parse.Input}
+    {reader reader' : Kernel.parse.artifact.wire.Reader}
+    {imported : Slice Kernel.parse.artifact.InstalledRows}
+    {rows rows' : Kernel.parse.artifact.arena.Rows}
+    {reserved reserved' : std.collections.hash.set.HashSet Std.U32
+      Kernel.rustc_hash.FxBuildHasher alloc.alloc.Global}
+    {block : Std.U32}
+    {provenance : Kernel.parse.artifact.manifest.Provenance}
+    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.parse.artifact.decls.Directory.read_block dir input reader imported rows
+      reserved block provenance = .ok (r, dir', input', reader', rows', reserved')) :
+    SessionIndexRollback.IndexMapsEq input input' := by
+  unfold Kernel.parse.artifact.decls.Directory.read_block at h
+  obtain ⟨⟨r0, reader1⟩, _, h⟩ := bind_eq_ok h
+  cases r0 with
+  | Err _ => cases Result.ok_injective h; exact ⟨rfl, rfl, rfl⟩
+  | Ok val =>
+    obtain ⟨⟨r1, reader2⟩, _, h⟩ := bind_eq_ok h
+    cases r1 with
+    | Err _ => cases Result.ok_injective h; exact ⟨rfl, rfl, rfl⟩
+    | Ok val1 =>
+      change (if val1 = 0#usize then _ else _) = _ at h
+      by_cases hz : val1 = 0#usize
+      · rw [ite_eq_left hz] at h
+        obtain ⟨_, _, h⟩ := bind_eq_ok h
+        cases Result.ok_injective h; exact ⟨rfl, rfl, rfl⟩
+      · rw [ite_eq_right hz] at h
+        obtain ⟨b, _, h⟩ := bind_eq_ok h
+        obtain ⟨s, hs, h⟩ := bind_eq_ok h
+        cases s with
+        | inr _ =>
+          cases Result.ok_injective h
+          cases b with
+          | false => cases Result.ok_injective hs
+          | true =>
+            by_cases hne1 : (val1 != 1#usize) = true
+            · rw [ite_eq_left hne1] at hs
+              obtain ⟨_, _, hs⟩ := bind_eq_ok hs
+              cases Sum.inr.inj (Result.ok_injective hs)
+              exact ⟨rfl, rfl, rfl⟩
+            · rw [ite_eq_right hne1] at hs; cases Result.ok_injective hs
+        | inl _ =>
+          obtain ⟨⟨r2, reader4⟩, _, h⟩ := bind_eq_ok h
+          cases r2 with
+          | Err _ => cases Result.ok_injective h; exact ⟨rfl, rfl, rfl⟩
+          | Ok _ =>
+            obtain ⟨_, _, h⟩ := bind_eq_ok h
+            obtain ⟨r4, _, h⟩ := bind_eq_ok h
+            cases r4 with
+            | Err _ =>
+              obtain ⟨_, _, h⟩ := bind_eq_ok h
+              cases Result.ok_injective h; exact ⟨rfl, rfl, rfl⟩
+            | Ok _ =>
+              obtain ⟨v, _, h⟩ := bind_eq_ok h
+              obtain ⟨v1, _, h⟩ := bind_eq_ok h
+              obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
+              have hloop := directory_read_block_loop_index_maps_eq_sad
+                { dir with groups := v, sizes := v1 } input reader4 rows reserved 0#usize s1 hs1
+              cases s1 with
+              | inl _ => cases Result.ok_injective h; exact hloop
+              | inr _ => cases Result.ok_injective h; exact hloop
+
+private theorem read_directory_loop_index_maps_eq_sad
+    {imported : Slice Kernel.parse.artifact.InstalledRows}
+    {provenance : Kernel.parse.artifact.manifest.Provenance}
+    {count : Std.Usize} :
+    ∀ input reader rows directory reserved block res,
+      Kernel.parse.artifact.decls.read_directory_loop imported input reader rows provenance count
+        directory reserved block = .ok res →
+      match res with
+      | .inl (_, input', _, _) => SessionIndexRollback.IndexMapsEq input input'
+      | .inr (_, input', _, _) => SessionIndexRollback.IndexMapsEq input input' := by
+  partial_induct Kernel.parse.artifact.decls.read_directory_loop
+  intro _ ih input reader rows directory reserved block res hloop
+  dsimp only at hloop
+  by_cases hlt : block < count
+  · rw [ite_eq_left hlt] at hloop
+    obtain ⟨block1, _, hloop⟩ := bind_eq_ok hloop
+    obtain ⟨r, _, hloop⟩ := bind_eq_ok hloop
+    obtain ⟨s, hs, hloop⟩ := bind_eq_ok hloop
+    cases r with
+    | Err _ =>
+      cases Result.ok_injective hs
+      cases Result.ok_injective hloop
+      exact ⟨rfl, rfl, rfl⟩
+    | Ok _ =>
+      obtain ⟨⟨r1, dir1, input1, reader1, rows1, reserved1⟩, hblk, hs⟩ := bind_eq_ok hs
+      have h1 := directory_read_block_index_maps_eq_sad hblk
+      cases r1 with
+      | Err _ =>
+        cases Result.ok_injective hs
+        cases Result.ok_injective hloop
+        exact h1
+      | Ok _ =>
+        cases Result.ok_injective hs
+        have hrec := ih input1 reader1 rows1 dir1 reserved1 block1 res hloop
+        cases res with
+        | inl _ => exact SessionIndexRollback.indexMapsEq_trans h1 hrec
+        | inr _ => exact SessionIndexRollback.indexMapsEq_trans h1 hrec
+  · rw [ite_eq_right hlt] at hloop
+    cases Result.ok_injective hloop
+    exact ⟨rfl, rfl, rfl⟩
+
+/-- Unconditional `IndexMapsEq` preservation across `Kernel.parse.artifact.decls.read_directory`
+on every normal return (`Ok` and all partial `Err` exits). -/
+theorem parse_artifact_decls_read_directory_index_maps_eq
+    {input input' : Kernel.parse.Input}
+    {reader reader' : Kernel.parse.artifact.wire.Reader}
+    {imported : Slice Kernel.parse.artifact.InstalledRows}
+    {rows rows' : Kernel.parse.artifact.arena.Rows}
+    {provenance : Kernel.parse.artifact.manifest.Provenance}
+    {r : core.result.Result Kernel.parse.artifact.decls.Directory
+      (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.parse.artifact.decls.read_directory input reader imported rows provenance =
+      .ok (r, input', reader', rows')) :
+    SessionIndexRollback.IndexMapsEq input input' := by
+  unfold Kernel.parse.artifact.decls.read_directory at h
+  obtain ⟨⟨r0, reader1⟩, _, h⟩ := bind_eq_ok h
+  cases r0 with
+  | Err _ => cases Result.ok_injective h; exact ⟨rfl, rfl, rfl⟩
+  | Ok count =>
+    obtain ⟨reserved, _, h⟩ := bind_eq_ok h
+    obtain ⟨s, hs, h⟩ := bind_eq_ok h
+    have hloop := read_directory_loop_index_maps_eq_sad input reader1 rows _ reserved 0#usize s hs
+    cases s with
+    | inl _ => cases Result.ok_injective h; exact hloop
+    | inr _ => cases Result.ok_injective h; exact hloop
+
+private theorem quotient_check_replayed_index_maps_eq_sad
+    {input input' : Kernel.parse.Input}
+    {d : Kernel.env.Decl} {display : Std.U32}
+    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.quotient.check_replayed input d display = .ok (r, input')) :
+    SessionIndexRollback.IndexMapsEq input input' := by
+  unfold Kernel.quotient.check_replayed at h
+  cases hdk : d.kind with
+  | Axiom => simp only [hdk] at h; simp at h
+  | Definition _ _ => simp only [hdk] at h; simp at h
+  | Opaque => simp only [hdk] at h; simp at h
+  | Inductive _ _ _ _ _ _ _ _ _ => simp only [hdk] at h; simp at h
+  | Constructor _ _ _ => simp only [hdk] at h; simp at h
+  | Recursor _ _ _ _ _ _ _ => simp only [hdk] at h; simp at h
+  | Quot kind =>
+    simp only [hdk] at h
+    obtain ⟨_, _, h⟩ := bind_eq_ok h
+    obtain ⟨_, _, h⟩ := bind_eq_ok h
+    obtain ⟨_, _, h⟩ := bind_eq_ok h
+    obtain ⟨_, _, h⟩ := bind_eq_ok h
+    obtain ⟨_, _, h⟩ := bind_eq_ok h
+    obtain ⟨_, _, h⟩ := bind_eq_ok h
+    obtain ⟨r0, _, h⟩ := bind_eq_ok h
+    cases r0 with
+    | Err _ => cases Result.ok_injective h; exact ⟨rfl, rfl, rfl⟩
+    | Ok _ =>
+      obtain ⟨b, _, h⟩ := bind_eq_ok h
+      cases b with
+      | true =>
+        obtain ⟨_, _, h⟩ := bind_eq_ok h
+        cases Result.ok_injective h; exact ⟨rfl, rfl, rfl⟩
+      | false =>
+        obtain ⟨_, _, h⟩ := bind_eq_ok h
+        obtain ⟨r1, _, h⟩ := bind_eq_ok h
+        cases r1 with
+        | Err _ =>
+          obtain ⟨_, _, h⟩ := bind_eq_ok h
+          cases Result.ok_injective h; exact ⟨rfl, rfl, rfl⟩
+        | Ok _ =>
+          obtain ⟨_, _, h⟩ := bind_eq_ok h
+          obtain ⟨_, _, h⟩ := bind_eq_ok h
+          obtain ⟨b2, _, h⟩ := bind_eq_ok h
+          obtain ⟨s3, hs3, h⟩ := bind_eq_ok h
+          cases s3 with
+          | inr _ =>
+            cases Result.ok_injective h
+            cases b2 with
+            | false => cases Result.ok_injective hs3
+            | true =>
+              obtain ⟨⟨_, _⟩, _, hs3⟩ := bind_eq_ok hs3
+              obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
+              obtain ⟨r2, _, hs3⟩ := bind_eq_ok hs3
+              cases r2 with
+              | Ok _ => cases Result.ok_injective hs3
+              | Err _ =>
+                obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
+                cases Sum.inr.inj (Result.ok_injective hs3)
+                exact ⟨rfl, rfl, rfl⟩
+          | inl p =>
+            rcases p with ⟨e, _⟩
+            obtain ⟨b3, _, h⟩ := bind_eq_ok h
+            obtain ⟨s4, hs4, h⟩ := bind_eq_ok h
+            cases s4 with
+            | inr _ =>
+              cases Result.ok_injective h
+              cases b3 with
+              | false => cases Result.ok_injective hs4
+              | true =>
+                obtain ⟨_, _, hs4⟩ := bind_eq_ok hs4
+                obtain ⟨r2, _, hs4⟩ := bind_eq_ok hs4
+                cases r2 with
+                | Ok _ => cases Result.ok_injective hs4
+                | Err _ =>
+                  obtain ⟨_, _, hs4⟩ := bind_eq_ok hs4
+                  cases Sum.inr.inj (Result.ok_injective hs4)
+                  exact ⟨rfl, rfl, rfl⟩
+            | inl _ =>
+              obtain ⟨_, _, h⟩ := bind_eq_ok h
+              obtain ⟨_, _, h⟩ := bind_eq_ok h
+              obtain ⟨⟨r2, input1⟩, hcp, h⟩ := bind_eq_ok h
+              obtain ⟨hns, hlv, hex⟩ := quotient_check_primitive_index_maps_eq hcp
+              have hcp_eq : SessionIndexRollback.IndexMapsEq input input1 := ⟨hns, hlv, hex⟩
+              cases r2 with
+              | Err _ => cases Result.ok_injective h; exact hcp_eq
+              | Ok _ =>
+                obtain ⟨b4, _, h⟩ := bind_eq_ok h
+                cases b4 with
+                | false => cases Result.ok_injective h; exact hcp_eq
+                | true =>
+                  obtain ⟨b5, _, h⟩ := bind_eq_ok h
+                  cases b5 with
+                  | false => cases Result.ok_injective h; exact hcp_eq
+                  | true =>
+                    obtain ⟨_, _, h⟩ := bind_eq_ok h
+                    obtain ⟨r3, _, h⟩ := bind_eq_ok h
+                    cases r3 with
+                    | Ok _ => cases Result.ok_injective h; exact hcp_eq
+                    | Err _ => cases Result.ok_injective h; exact hcp_eq
+
+private theorem read_block_loop0_loop0_index_maps_eq_sad
+    {self : Kernel.parse.artifact.decls.BlockReader}
+    {i : Std.U32} {group g : Kernel.parse.artifact.decls.Group}
+    {size start i1 : Std.Usize} {reader : Kernel.parse.artifact.wire.Reader} :
+    ∀ iter input input' reader',
+      Kernel.parse.artifact.decls.BlockReader.read_block_loop0_loop0 self iter i input reader
+        group size start i1 g = .ok (input', reader') →
+      SessionIndexRollback.IndexMapsEq input input' := by
+  partial_induct Kernel.parse.artifact.decls.BlockReader.read_block_loop0_loop0
+  intro _ ih iter input input' reader' hloop
+  dsimp only at hloop
+  obtain ⟨⟨o, iter1⟩, _, hloop⟩ := bind_eq_ok hloop
+  cases o with
+  | none =>
+    cases Result.ok_injective hloop
+    exact ⟨rfl, rfl, rfl⟩
+  | some p =>
+    obtain ⟨_, _, hloop⟩ := bind_eq_ok hloop
+    obtain ⟨_, _, hloop⟩ := bind_eq_ok hloop
+    obtain ⟨input1, hreg, hloop⟩ := bind_eq_ok hloop
+    exact SessionIndexRollback.indexMapsEq_trans
+      (parse_views_register_artifact_declaration_index_maps_eq hreg)
+      (ih iter1 input1 input' reader' hloop)
+
+private theorem read_block_loop0_loop1_index_maps_eq_sad
+    {d : Kernel.parse.artifact.decls.Directory}
+    {reader : Kernel.parse.artifact.wire.Reader} {start : Std.Usize} :
+    ∀ declarations input i res,
+      Kernel.parse.artifact.decls.BlockReader.read_block_loop0_loop1 d declarations input reader
+        start i = .ok res →
+      match res with
+      | .inl (input', _) => SessionIndexRollback.IndexMapsEq input input'
+      | .inr (_, input', _) => SessionIndexRollback.IndexMapsEq input input' := by
+  partial_induct Kernel.parse.artifact.decls.BlockReader.read_block_loop0_loop1
+  intro _ ih declarations input i res hloop
+  dsimp only at hloop
+  obtain ⟨⟨o, declarations1⟩, _, hloop⟩ := bind_eq_ok hloop
+  cases o with
+  | none =>
+    cases Result.ok_injective hloop
+    exact ⟨rfl, rfl, rfl⟩
+  | some decl =>
+    obtain ⟨⟨r1, input1⟩, hins, hloop⟩ := bind_eq_ok hloop
+    have h1 : SessionIndexRollback.IndexMapsEq input input1 :=
+      parse_input_insert_decl_index_maps_eq hins
+    cases r1 with
+    | Err _ =>
+      cases Result.ok_injective hloop
+      exact h1
+    | Ok _ =>
+      obtain ⟨_, _, hloop⟩ := bind_eq_ok hloop
+      obtain ⟨_, _, hloop⟩ := bind_eq_ok hloop
+      obtain ⟨input2, hreg, hloop⟩ := bind_eq_ok hloop
+      obtain ⟨i3, _, hloop⟩ := bind_eq_ok hloop
+      have h12 := SessionIndexRollback.indexMapsEq_trans h1
+        (parse_views_register_artifact_declaration_index_maps_eq hreg)
+      have hrec := ih declarations1 input2 i3 res hloop
+      cases res with
+      | inl _ => exact SessionIndexRollback.indexMapsEq_trans h12 hrec
+      | inr _ => exact SessionIndexRollback.indexMapsEq_trans h12 hrec
+
+private theorem read_block_loop0_index_maps_eq_sad
+    {self : Kernel.parse.artifact.decls.BlockReader}
+    {i : Std.U32} {group : Kernel.parse.artifact.decls.Group}
+    {size start : Std.Usize} {input : Kernel.parse.Input} :
+    ∀ reader declarations i1 r input' reader',
+      Kernel.parse.artifact.decls.BlockReader.read_block_loop0 self i input reader group size start
+        declarations i1 = .ok (r, input', reader') →
+      SessionIndexRollback.IndexMapsEq input input' := by
+  partial_induct Kernel.parse.artifact.decls.BlockReader.read_block_loop0
+  intro _ ih reader declarations i1 r input' reader' hloop
+  dsimp only at hloop
+  by_cases hlt : i1 < size
+  · rw [ite_eq_left hlt] at hloop
+    obtain ⟨_, _, hloop⟩ := bind_eq_ok hloop
+    obtain ⟨⟨rd, reader1⟩, _, hloop⟩ := bind_eq_ok hloop
+    cases rd with
+    | Err _ => cases Result.ok_injective hloop; exact ⟨rfl, rfl, rfl⟩
+    | Ok val =>
+      obtain ⟨declarations1, _, hloop⟩ := bind_eq_ok hloop
+      obtain ⟨i3, _, hloop⟩ := bind_eq_ok hloop
+      exact ih reader1 declarations1 i3 r input' reader' hloop
+  · rw [ite_eq_right hlt] at hloop
+    obtain ⟨b, _, hloop⟩ := bind_eq_ok hloop
+    obtain ⟨s, hs, hloop⟩ := bind_eq_ok hloop
+    cases s with
+    | inr _ =>
+      cases Result.ok_injective hloop
+      cases b with
+      | false => cases Result.ok_injective hs
+      | true =>
+        obtain ⟨b1, _, hs⟩ := bind_eq_ok hs
+        cases b1 with
+        | false => cases Result.ok_injective hs
+        | true =>
+          obtain ⟨_, _, hs⟩ := bind_eq_ok hs
+          obtain ⟨_, _, hs⟩ := bind_eq_ok hs
+          obtain ⟨_, _, hs⟩ := bind_eq_ok hs
+          obtain ⟨_, _, hs⟩ := bind_eq_ok hs
+          obtain ⟨_, _, hs⟩ := bind_eq_ok hs
+          obtain ⟨_, _, hs⟩ := bind_eq_ok hs
+          obtain ⟨⟨rm, input1⟩, hmd, hs⟩ := bind_eq_ok hs
+          have h1 : SessionIndexRollback.IndexMapsEq input input1 :=
+            parse_input_mutual_definitions_index_maps_eq hmd
+          cases rm with
+          | Err _ =>
+            cases Sum.inr.inj (Result.ok_injective hs)
+            exact h1
+          | Ok _ =>
+            obtain ⟨_, _, hs⟩ := bind_eq_ok hs
+            obtain ⟨_, _, hs⟩ := bind_eq_ok hs
+            obtain ⟨⟨_, _⟩, hloop0, hs⟩ := bind_eq_ok hs
+            cases Sum.inr.inj (Result.ok_injective hs)
+            exact SessionIndexRollback.indexMapsEq_trans h1
+              (read_block_loop0_loop0_index_maps_eq_sad _ input1 input' reader' hloop0)
+    | inl _ =>
+      obtain ⟨b1, _, hloop⟩ := bind_eq_ok hloop
+      obtain ⟨s1, hs1, hloop⟩ := bind_eq_ok hloop
+      cases s1 with
+      | inr _ =>
+        cases Result.ok_injective hloop
+        cases b1 with
+        | false => cases Result.ok_injective hs1
+        | true =>
+          obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
+          obtain ⟨b2, _, hs1⟩ := bind_eq_ok hs1
+          cases b2 with
+          | false =>
+            obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
+            cases Sum.inr.inj (Result.ok_injective hs1); exact ⟨rfl, rfl, rfl⟩
+          | true =>
+            obtain ⟨rq, _, hs1⟩ := bind_eq_ok hs1
+            cases rq with
+            | Ok _ => cases Result.ok_injective hs1
+            | Err _ => cases Sum.inr.inj (Result.ok_injective hs1); exact ⟨rfl, rfl, rfl⟩
+      | inl _ =>
+        obtain ⟨b2, _, hloop⟩ := bind_eq_ok hloop
+        obtain ⟨s2, hs2, hloop⟩ := bind_eq_ok hloop
+        cases s2 with
+        | inr _ =>
+          cases Result.ok_injective hloop
+          cases b2 with
+          | false => cases Result.ok_injective hs2
+          | true =>
+            obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
+            obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
+            obtain ⟨b3, _, hs2⟩ := bind_eq_ok hs2
+            cases b3 with
+            | true => cases Result.ok_injective hs2
+            | false =>
+              obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
+              cases Sum.inr.inj (Result.ok_injective hs2); exact ⟨rfl, rfl, rfl⟩
+        | inl _ =>
+          obtain ⟨b3, _, hloop⟩ := bind_eq_ok hloop
+          obtain ⟨s3, hs3, hloop⟩ := bind_eq_ok hloop
+          have hs3_eq :
+              match s3 with
+              | .inl (_, input1) => SessionIndexRollback.IndexMapsEq input input1
+              | .inr (_, input1, _) => SessionIndexRollback.IndexMapsEq input input1 := by
+            cases b3 with
+            | false => cases Result.ok_injective hs3; exact ⟨rfl, rfl, rfl⟩
+            | true =>
+              obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
+              obtain ⟨b4, _, hs3⟩ := bind_eq_ok hs3
+              obtain ⟨s4, hs4, hs3⟩ := bind_eq_ok hs3
+              have hs4_eq : s4 = s3 := by cases s4 <;> exact Result.ok_injective hs3
+              subst hs4_eq
+              cases b4 with
+              | false => cases Result.ok_injective hs4; exact ⟨rfl, rfl, rfl⟩
+              | true =>
+                obtain ⟨_, _, hs4⟩ := bind_eq_ok hs4
+                obtain ⟨_, _, hs4⟩ := bind_eq_ok hs4
+                obtain ⟨⟨rq, input1⟩, hqr, hs4⟩ := bind_eq_ok hs4
+                have hq := quotient_check_replayed_index_maps_eq_sad hqr
+                cases rq with
+                | Ok _ => cases Result.ok_injective hs4; exact hq
+                | Err _ => cases Result.ok_injective hs4; exact hq
+          cases s3 with
+          | inr _ => cases Result.ok_injective hloop; exact hs3_eq
+          | inl p =>
+            rcases p with ⟨_, input1⟩
+            obtain ⟨_, _, hloop⟩ := bind_eq_ok hloop
+            obtain ⟨_, _, hloop⟩ := bind_eq_ok hloop
+            obtain ⟨_, _, hloop⟩ := bind_eq_ok hloop
+            obtain ⟨rc, _, hloop⟩ := bind_eq_ok hloop
+            cases rc with
+            | Err _ =>
+              obtain ⟨_, _, hloop⟩ := bind_eq_ok hloop
+              cases Result.ok_injective hloop
+              exact hs3_eq
+            | Ok val =>
+              obtain ⟨⟨_, _⟩, _, hloop⟩ := bind_eq_ok hloop
+              obtain ⟨_, _, hloop⟩ := bind_eq_ok hloop
+              obtain ⟨s6, hs6, hloop⟩ := bind_eq_ok hloop
+              have hloop1 := read_block_loop0_loop1_index_maps_eq_sad _
+                { input1 with count := val } 0#usize s6 hs6
+              cases s6 with
+              | inl _ =>
+                cases Result.ok_injective hloop
+                exact SessionIndexRollback.indexMapsEq_trans hs3_eq hloop1
+              | inr _ =>
+                cases Result.ok_injective hloop
+                exact SessionIndexRollback.indexMapsEq_trans hs3_eq hloop1
+
+private theorem block_reader_read_block_index_maps_eq_sad
+    {self : Kernel.parse.artifact.decls.BlockReader}
+    {input input' : Kernel.parse.Input}
+    {reader reader' : Kernel.parse.artifact.wire.Reader}
+    {group : Kernel.parse.artifact.decls.Group}
+    {size start : Std.Usize}
+    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.parse.artifact.decls.BlockReader.read_block self input reader group size start =
+      .ok (r, input', reader')) :
+    SessionIndexRollback.IndexMapsEq input input' := by
+  unfold Kernel.parse.artifact.decls.BlockReader.read_block at h
+  exact read_block_loop0_index_maps_eq_sad reader (alloc.vec.Vec.new Kernel.env.Decl) 0#usize
+    r input' reader' h
+
+private theorem read_blocks_loop_index_maps_eq_sad
+    {imported : Slice Kernel.parse.artifact.InstalledRows}
+    {needs : Slice Kernel.parse.artifact.arena.Needs}
+    {rows : Kernel.parse.artifact.arena.Rows}
+    {directory : Kernel.parse.artifact.decls.Directory} :
+    ∀ input reader index block r input' reader',
+      Kernel.parse.artifact.decls.read_blocks_loop imported needs input reader rows directory index
+        block = .ok (r, input', reader') →
+      SessionIndexRollback.IndexMapsEq input input' := by
+  partial_induct Kernel.parse.artifact.decls.read_blocks_loop
+  intro _ ih input reader index block r input' reader' hloop
+  dsimp only at hloop
+  by_cases hlt : block < alloc.vec.Vec.len directory.groups
+  · rw [ite_eq_left hlt] at hloop
+    obtain ⟨_, _, hloop⟩ := bind_eq_ok hloop
+    obtain ⟨_, _, hloop⟩ := bind_eq_ok hloop
+    obtain ⟨_, _, hloop⟩ := bind_eq_ok hloop
+    obtain ⟨ri, _, hloop⟩ := bind_eq_ok hloop
+    cases ri with
+    | Err _ => cases Result.ok_injective hloop; exact ⟨rfl, rfl, rfl⟩
+    | Ok _ =>
+      obtain ⟨⟨r1, input1, reader1⟩, hblk, hloop⟩ := bind_eq_ok hloop
+      have h1 := block_reader_read_block_index_maps_eq_sad hblk
+      cases r1 with
+      | Err _ => cases Result.ok_injective hloop; exact h1
+      | Ok _ =>
+        obtain ⟨index1, _, hloop⟩ := bind_eq_ok hloop
+        obtain ⟨block1, _, hloop⟩ := bind_eq_ok hloop
+        exact SessionIndexRollback.indexMapsEq_trans h1
+          (ih input1 reader1 index1 block1 r input' reader' hloop)
+  · rw [ite_eq_right hlt] at hloop
+    cases Result.ok_injective hloop
+    exact ⟨rfl, rfl, rfl⟩
+
+/-- Unconditional `IndexMapsEq` preservation across `Kernel.parse.artifact.decls.read_blocks` on
+every normal return (`Ok` and all partial `Err` exits). -/
+theorem parse_artifact_decls_read_blocks_index_maps_eq
+    {input input' : Kernel.parse.Input}
+    {reader reader' : Kernel.parse.artifact.wire.Reader}
+    {imported : Slice Kernel.parse.artifact.InstalledRows}
+    {rows : Kernel.parse.artifact.arena.Rows}
+    {directory : Kernel.parse.artifact.decls.Directory}
+    {needs : Slice Kernel.parse.artifact.arena.Needs}
+    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.parse.artifact.decls.read_blocks input reader imported rows directory needs =
+      .ok (r, input', reader')) :
+    SessionIndexRollback.IndexMapsEq input input' := by
+  unfold Kernel.parse.artifact.decls.read_blocks at h
+  exact read_blocks_loop_index_maps_eq_sad input reader 0#usize 0#usize r input' reader' h
 
 end LeapRefinement.Reader

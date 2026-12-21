@@ -299,8 +299,8 @@ theorem parse_input_constant_names_bounded (w64 : System.Platform.numBits = 64)
         exact parse_input_constant_names_loop_bounded hvis _ 0#usize res hraw hloop
 
 /-- Internal field-preservation predicate for `mutual_definition_block` and its helpers.
-Preserves all `SessionCoreWF` fields and full `views` identically, and preserves
-`env.written = none`. -/
+Preserves all `SessionCoreWF` fields, full `views`, `levels`, and `exprs` identically, and
+preserves `env.written = none`. -/
 private def PreservesCliqueFields (self self' : Kernel.parse.Input) : Prop :=
   self'.clique = self.clique ∧
   self'.env.names = self.env.names ∧
@@ -309,25 +309,27 @@ private def PreservesCliqueFields (self self' : Kernel.parse.Input) : Prop :=
   self'.env.compact_name_intern = self.env.compact_name_intern ∧
   self'.names = self.names ∧
   self'.views = self.views ∧
-  (self.env.written = none → self'.env.written = none)
+  (self.env.written = none → self'.env.written = none) ∧
+  self'.levels = self.levels ∧
+  self'.exprs = self.exprs
 
 private theorem preservesCliqueFields_refl (self : Kernel.parse.Input) :
     PreservesCliqueFields self self :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, id⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, id, rfl, rfl⟩
 
 private theorem preservesCliqueFields_trans {a b c : Kernel.parse.Input}
     (h1 : PreservesCliqueFields a b) (h2 : PreservesCliqueFields b c) :
-    PreservesCliqueFields a c :=
-  ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.1.trans h1.2.2.1,
-   h2.2.2.2.1.trans h1.2.2.2.1, h2.2.2.2.2.1.trans h1.2.2.2.2.1,
-   h2.2.2.2.2.2.1.trans h1.2.2.2.2.2.1, h2.2.2.2.2.2.2.1.trans h1.2.2.2.2.2.2.1,
-   fun hw => h2.2.2.2.2.2.2.2 (h1.2.2.2.2.2.2.2 hw)⟩
+    PreservesCliqueFields a c := by
+  obtain ⟨c1, n1, k1, i1, ci1, ns1, v1, w1, l1, e1⟩ := h1
+  obtain ⟨c2, n2, k2, i2, ci2, ns2, v2, w2, l2, e2⟩ := h2
+  exact ⟨c2.trans c1, n2.trans n1, k2.trans k1, i2.trans i1, ci2.trans ci1,
+    ns2.trans ns1, v2.trans v1, fun hw => w2 (w1 hw), l2.trans l1, e2.trans e1⟩
 
 private theorem sessionCoreWF_of_preserves {self self' : Kernel.parse.Input}
     (hwf : SessionCoreWF self) (hp : PreservesCliqueFields self self') :
     SessionCoreWF self' ∧ (self.env.written = none → self'.env.written = none) := by
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := hwf
-  obtain ⟨hcl, hna, hnk, hni, hcni, hns, hviews, hwr⟩ := hp
+  obtain ⟨hcl, hna, hnk, hni, hcni, hns, hviews, hwr, _, _⟩ := hp
   have hlen : sessionArenaLen self'.env.names = sessionArenaLen self.env.names := by
     unfold sessionArenaLen; rw [hna]
   have hlenk : sessionArenaLen self'.env.name_keys = sessionArenaLen self.env.name_keys := by
@@ -753,7 +755,7 @@ private theorem insert_decl_preserves {self self' : Kernel.parse.Input} {d : Ker
   obtain ⟨⟨r1, e⟩, hins, h⟩ := bind_eq_ok h
   have he := env_insert_arc_preserves hins
   have hmid : PreservesCliqueFields self { self with env := e } :=
-    ⟨rfl, he.1, he.2.1, he.2.2.1, he.2.2.2.1, rfl, rfl, he.2.2.2.2⟩
+    ⟨rfl, he.1, he.2.1, he.2.2.1, he.2.2.2.1, rfl, rfl, he.2.2.2.2, rfl, rfl⟩
   cases r1 with
   | Err _ => have := Result.ok_injective h; cases this; exact hmid
   | Ok _ =>
@@ -868,23 +870,12 @@ private theorem mutual_definitions_loop0_preserves :
       exact preservesCliqueFields_trans hs1_pres
         (ih self' decls' names' scope' iter' res hloop)
 
-/-- Exact frame preservation across `Kernel.parse.Input.mutual_definitions` on every normal
-return (both inner `Ok` and inner `Err`): `clique`, `env.names`, `env.name_keys`,
-`env.name_intern`, `env.compact_name_intern`, `names`, and `views` are unchanged, and
-`env.written = none` is preserved. -/
-theorem parse_input_mutual_definitions_frame_eq
+private theorem mutual_definitions_preserves
     {self self' : Kernel.parse.Input}
     {decls : alloc.vec.Vec (Kernel.env.Decl × Std.U32)}
     {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
     (h : Kernel.parse.Input.mutual_definitions self decls = .ok (r, self')) :
-    self'.clique = self.clique ∧
-    self'.env.names = self.env.names ∧
-    self'.env.name_keys = self.env.name_keys ∧
-    self'.env.name_intern = self.env.name_intern ∧
-    self'.env.compact_name_intern = self.env.compact_name_intern ∧
-    self'.names = self.names ∧
-    self'.views = self.views ∧
-    (self.env.written = none → self'.env.written = none) := by
+    PreservesCliqueFields self self' := by
   unfold Kernel.parse.Input.mutual_definitions at h
   obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨_, _, h⟩ := bind_eq_ok h
@@ -905,6 +896,38 @@ theorem parse_input_mutual_definitions_frame_eq
     | inl p1 => have := Result.ok_injective h; cases this; exact hp
     | inr s' => have := Result.ok_injective h; cases this; exact hp
 
+/-- Exact frame preservation across `Kernel.parse.Input.mutual_definitions` on every normal
+return (both inner `Ok` and inner `Err`): `clique`, `env.names`, `env.name_keys`,
+`env.name_intern`, `env.compact_name_intern`, `names`, and `views` are unchanged, and
+`env.written = none` is preserved. -/
+theorem parse_input_mutual_definitions_frame_eq
+    {self self' : Kernel.parse.Input}
+    {decls : alloc.vec.Vec (Kernel.env.Decl × Std.U32)}
+    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.parse.Input.mutual_definitions self decls = .ok (r, self')) :
+    self'.clique = self.clique ∧
+    self'.env.names = self.env.names ∧
+    self'.env.name_keys = self.env.name_keys ∧
+    self'.env.name_intern = self.env.name_intern ∧
+    self'.env.compact_name_intern = self.env.compact_name_intern ∧
+    self'.names = self.names ∧
+    self'.views = self.views ∧
+    (self.env.written = none → self'.env.written = none) := by
+  obtain ⟨hcl, hna, hnk, hni, hcni, hns, hviews, hwr, _, _⟩ := mutual_definitions_preserves h
+  exact ⟨hcl, hna, hnk, hni, hcni, hns, hviews, hwr⟩
+
+/-- Unconditional index-map equality across `Kernel.parse.Input.mutual_definitions` on every
+normal return (`Ok` and all inner `Err` exits), definitionally equal to
+`SessionIndexRollback.IndexMapsEq self self'`. -/
+theorem parse_input_mutual_definitions_index_maps_eq
+    {self self' : Kernel.parse.Input}
+    {decls : alloc.vec.Vec (Kernel.env.Decl × Std.U32)}
+    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.parse.Input.mutual_definitions self decls = .ok (r, self')) :
+    self.names = self'.names ∧ self.levels = self'.levels ∧ self.exprs = self'.exprs := by
+  obtain ⟨_, _, _, _, _, hns, _, _, hlv, hex⟩ := mutual_definitions_preserves h
+  exact ⟨hns.symm, hlv.symm, hex.symm⟩
+
 private theorem mutual_definition_block_loop_preserves :
     ∀ iter self safety u p decls res,
       Kernel.declaration.Input.mutual_definition_block_loop iter self safety u p decls = .ok res →
@@ -917,7 +940,7 @@ private theorem mutual_definition_block_loop_preserves :
   | none =>
     obtain ⟨⟨r, self1⟩, hmd, hloop⟩ := bind_eq_ok hloop
     have := Result.ok_injective hloop; subst this
-    exact parse_input_mutual_definitions_frame_eq hmd
+    exact mutual_definitions_preserves hmd
   | some d =>
     obtain ⟨r, _, hloop⟩ := bind_eq_ok hloop
     obtain ⟨s, hs, hloop⟩ := bind_eq_ok hloop
@@ -988,8 +1011,23 @@ theorem mutual_definition_block_frame_eq
     self'.env.compact_name_intern = self.env.compact_name_intern ∧
     self'.names = self.names ∧
     self'.views = self.views ∧
-    (self.env.written = none → self'.env.written = none) :=
-  mutual_definition_block_preserves_fields h
+    (self.env.written = none → self'.env.written = none) := by
+  obtain ⟨hcl, hna, hnk, hni, hcni, hns, hviews, hwr, _, _⟩ :=
+    mutual_definition_block_preserves_fields h
+  exact ⟨hcl, hna, hnk, hni, hcni, hns, hviews, hwr⟩
+
+/-- Unconditional index-map equality across `Kernel.declaration.Input.mutual_definition_block` on
+every normal return (`Ok` and all inner `Err` exits), definitionally equal to
+`SessionIndexRollback.IndexMapsEq self self'`. -/
+theorem declaration_input_mutual_definition_block_index_maps_eq
+    {self self' : Kernel.parse.Input}
+    {defs : alloc.vec.Vec Kernel.declaration.MutualDefinition}
+    {safety : Kernel.declaration.Safety}
+    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.declaration.Input.mutual_definition_block self defs safety = .ok (r, self')) :
+    self.names = self'.names ∧ self.levels = self'.levels ∧ self.exprs = self'.exprs := by
+  obtain ⟨_, _, _, _, _, hns, _, _, hlv, hex⟩ := mutual_definition_block_preserves_fields h
+  exact ⟨hns.symm, hlv.symm, hex.symm⟩
 
 /-- `declaration.Input.mutual_definition_block` preserves `self.clique = none` unconditionally
 (for any `env.written` and any compact-interning state). -/
