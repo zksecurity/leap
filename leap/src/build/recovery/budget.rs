@@ -415,7 +415,7 @@ mod tests {
 
     #[test]
     fn an_oom_during_an_edit_reclaims_readers_and_prevents_reopening() {
-        let test = TestPool::new("memory");
+        let test = TestPool::new("oom");
         let events = test.0.dir.join("memory.events");
         fs::write(&events, "oom_kill 4\n").unwrap();
         let now = Instant::now();
