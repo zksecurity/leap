@@ -564,32 +564,39 @@ fn shared_proof_versions_match_owner_messages_and_checked_output() {
     let source = include_str!("../fixtures/published_proofs.lean");
     let project = fixture(&[("CompPoly", source)]);
     let owner = project.0.join("owner");
-    let workers = project.0.join("readers");
-    let run = |out: &std::path::Path, width: &str| {
-        let stderr = run_build(&project, out, "CompPoly", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+    let run = |out: &std::path::Path, width: &str, ordered: bool| {
+        let mut env = vec![("LEAP_TEST_PROOF_WORKERS", width.into())];
+        if ordered { env.push(("LEAP_TEST_LINT_MODE", "worker".into())); }
+        let stderr = run_build(&project, out, "CompPoly", &env);
         assert_eq!(statuses(out, &stderr), ["CompPoly"], "{stderr}");
         (stderr, rows(out).remove(0))
     };
-    let (_, reference) = run(&owner, "0");
-    let (stderr, actual) = run(&workers, "2");
-    for key in ["irCompatible", "irDifference"] {
-        assert_eq!(actual[key], reference[key], "{key}: {stderr}");
-    }
-    assert!(stderr.contains("proof reader: completed=15 "), "{stderr}");
+    let (_, reference) = run(&owner, "0", false);
     let messages = |out: &std::path::Path| std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
     let expected = messages(&owner);
     assert!(expected.contains("from the proof"), "{expected}");
     assert_eq!(expected.matches("is not explicitly referenced").count(), 1, "{expected}");
-    assert_eq!(messages(&workers), expected);
-    for filename in ["CompPoly.jsonl", "CompPoly.bin"] {
-        let a = std::fs::read(owner.join(filename)).unwrap();
-        let b = std::fs::read(workers.join(filename)).unwrap();
-        if a != b {
-            let at = a.iter().zip(b.iter()).position(|(x, y)| x != y).unwrap_or(a.len());
-            panic!("different {filename} from byte {at} out of {} and {}: {stderr}", a.len(), b.len());
+    for (mode, ordered) in [("proofs", false), ("shared", true)] {
+        let workers = project.0.join(mode);
+        let (stderr, actual) = run(&workers, "2", ordered);
+        assert!(stderr.contains("proof reader: completed=15 "), "{stderr}");
+        if ordered {
+            assert!(stderr.contains("compiler worker: CompPoly:"), "{stderr}");
+            assert!(stderr.contains("linter worker: CompPoly:"), "{stderr}");
+        }
+        assert_eq!(messages(&workers), expected);
+        for filename in ["CompPoly.jsonl", "CompPoly.bin"] {
+            let a = std::fs::read(owner.join(filename)).unwrap();
+            let b = std::fs::read(workers.join(filename)).unwrap();
+            if a != b {
+                let at = a.iter().zip(b.iter()).position(|(x, y)| x != y).unwrap_or(a.len());
+                panic!("different {filename} from byte {at} out of {} and {}: {stderr}", a.len(), b.len());
+            }
+        }
+        for key in ["irCompatible", "irDifference", "selfDigests"] {
+            assert_eq!(actual[key], reference[key], "{key}: {stderr}");
         }
     }
-    assert_eq!(actual["selfDigests"], reference["selfDigests"]);
 }
 
 /// A proof can run user-defined metaprograms. Its writes are visible

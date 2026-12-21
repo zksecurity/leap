@@ -293,10 +293,6 @@ impl<T> Reply<T> {
 impl Lane {
     pub(crate) fn retired(&self) -> bool { self.shared_refs.retired() }
 
-    pub(crate) fn start(e: &mut Elab<NativeMeta>) -> Result<Self, Decline> {
-        Self::pool(e, 1)
-    }
-
     pub(crate) fn pool(e: &mut Elab<NativeMeta>, width: usize) -> Result<Self, Decline> {
         assert!(width > 0);
         let runtime = CommandRuntime::capture(e).map_err(Decline::Capture)?;
@@ -345,7 +341,9 @@ impl Lane {
         input: Prepared,
         work: impl FnOnce(&mut Elab<NativeMeta>, Vec<Obj>) -> Result<T, Decline> + Send + 'static,
     ) -> Result<Reply<T>, Decline> {
-        self.submit_then(input, work, |_| {})
+        // The compiler and linters form one FIFO, including while
+        // independent proofs use the same set of runtimes.
+        self.workers[0].submit(input, work, |_| {})
     }
 
     /// Publish the proof value only after the runtime has checked the
@@ -358,14 +356,25 @@ impl Lane {
     ) -> Result<Reply<T>, Decline> {
         let worker = self.workers.iter().min_by_key(|w| w.outstanding.load(Ordering::Relaxed))
             .expect("live command reader");
-        worker.outstanding.fetch_add(1, Ordering::Relaxed);
-        let count = JobCount(Arc::clone(&worker.outstanding));
-        worker.thread.submit(move |reader| {
+        worker.submit(input, work, finish)
+    }
+}
+
+impl Worker {
+    fn submit<T: Send + 'static>(
+        &self,
+        input: Prepared,
+        work: impl FnOnce(&mut Elab<NativeMeta>, Vec<Obj>) -> Result<T, Decline> + Send + 'static,
+        finish: impl FnOnce(&mut Result<T, Decline>) + Send + 'static,
+    ) -> Result<Reply<T>, Decline> {
+        self.outstanding.fetch_add(1, Ordering::Relaxed);
+        let count = JobCount(Arc::clone(&self.outstanding));
+        self.thread.submit(move |reader| {
             let _count = count;
             let (observed, mut result) = reader.run(input, work);
             finish(&mut result);
             (observed, result)
-        }).map(|ticket| Reply(ticket, worker.release.clone())).map_err(Decline::Unexpected)
+        }).map(|ticket| Reply(ticket, self.release.clone())).map_err(Decline::Unexpected)
     }
 }
 
