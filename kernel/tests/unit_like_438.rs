@@ -47,9 +47,12 @@ fn declare_eq(input: &mut Input) -> (Name, Name) {
     let b0 = bvar(input, 0);
     let b1 = bvar(input, 1);
     let eq_c = c(input, eq, &[lu]);
-    let eq_ty = pi(input, sort_u, pi(input, b0, pi(input, b1, prop)));
+    let eq_ty_2 = pi(input, b1, prop);
+    let eq_ty_1 = pi(input, b0, eq_ty_2);
+    let eq_ty = pi(input, sort_u, eq_ty_1);
     let refl_ret = apps(input, eq_c, &[b1, b0, b0]);
-    let refl_ty = pi(input, sort_u, pi(input, b0, refl_ret));
+    let refl_ty_1 = pi(input, b0, refl_ret);
+    let refl_ty = pi(input, sort_u, refl_ty_1);
     input
         .declare(Declaration::Inductive(InductiveBlock {
             params: 2,
@@ -162,7 +165,8 @@ fn dependent_structures_and_arrows_into_unit_like_are_convertible() {
     let subu_mk = input.str_name(subu, "mk");
     let subu_c = c(&mut input, subu, &[]);
     let pred_b0 = app(&mut input, pred_c, b0);
-    let subu_mk_ty = pi(&mut input, punit_c, pi(&mut input, pred_b0, subu_c));
+    let subu_mk_ty_1 = pi(&mut input, pred_b0, subu_c);
+    let subu_mk_ty = pi(&mut input, punit_c, subu_mk_ty_1);
     input
         .declare(Declaration::Inductive(InductiveBlock {
             params: 0,
@@ -201,7 +205,9 @@ fn dependent_structures_and_arrows_into_unit_like_are_convertible() {
     let nested = input.str_name(0, "NestedU");
     let nested_mk = input.str_name(nested, "mk");
     let nested_c = c(&mut input, nested, &[]);
-    let nested_mk_ty = pi(&mut input, piu_c, pi(&mut input, p_c, pi(&mut input, punit_c, nested_c)));
+    let nested_mk_ty_2 = pi(&mut input, punit_c, nested_c);
+    let nested_mk_ty_1 = pi(&mut input, p_c, nested_mk_ty_2);
+    let nested_mk_ty = pi(&mut input, piu_c, nested_mk_ty_1);
     input
         .declare(Declaration::Inductive(InductiveBlock {
             params: 0,

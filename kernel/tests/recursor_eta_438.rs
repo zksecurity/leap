@@ -47,9 +47,12 @@ fn declare_eq(input: &mut Input) -> (Name, Name) {
     let b0 = bvar(input, 0);
     let b1 = bvar(input, 1);
     let eq_c = c(input, eq, &[lu]);
-    let eq_ty = pi(input, sort_u, pi(input, b0, pi(input, b1, prop)));
+    let eq_ty_2 = pi(input, b1, prop);
+    let eq_ty_1 = pi(input, b0, eq_ty_2);
+    let eq_ty = pi(input, sort_u, eq_ty_1);
     let refl_ret = apps(input, eq_c, &[b1, b0, b0]);
-    let refl_ty = pi(input, sort_u, pi(input, b0, refl_ret));
+    let refl_ty_1 = pi(input, b0, refl_ret);
+    let refl_ty = pi(input, sort_u, refl_ty_1);
     input
         .declare(Declaration::Inductive(InductiveBlock {
             params: 2,
@@ -131,13 +134,15 @@ fn partial_recursor_eta_iota_structure_and_k_in_both_orientations() {
         }))
         .unwrap();
     let punit_mk_c = c(&mut input, punit_mk, &[]);
-    let punit_rec = c(&mut input, input.str_name(punit, "rec"), &[one]);
+    let punit_rec_n = input.str_name(punit, "rec");
+    let punit_rec = c(&mut input, punit_rec_n, &[one]);
 
-    // `Pair : Type | mk : A → A → Pair` (`has_eta = true`)
+    // `Pair : Type | mk : A → A → Pair` (`has_eta = true`, non-unit)
     let pair = input.str_name(0, "Pair");
     let pair_mk = input.str_name(pair, "mk");
     let pair_c = c(&mut input, pair, &[]);
-    let pair_mk_ty = pi(&mut input, a_ty, pi(&mut input, a_ty, pair_c));
+    let pair_mk_ty_1 = pi(&mut input, a_ty, pair_c);
+    let pair_mk_ty = pi(&mut input, a_ty, pair_mk_ty_1);
     input
         .declare(Declaration::Inductive(InductiveBlock {
             params: 0,
@@ -154,7 +159,9 @@ fn partial_recursor_eta_iota_structure_and_k_in_both_orientations() {
             }],
         }))
         .unwrap();
-    let pair_rec = c(&mut input, input.str_name(pair, "rec"), &[one]);
+    let pair_mk_c = c(&mut input, pair_mk, &[]);
+    let pair_rec_n = input.str_name(pair, "rec");
+    let pair_rec = c(&mut input, pair_rec_n, &[one]);
 
     // `True2 : Prop | intro : True2` (`is_k = true, has_eta = false, has_large_elim = true`)
     let true2 = input.str_name(0, "True2");
@@ -176,7 +183,9 @@ fn partial_recursor_eta_iota_structure_and_k_in_both_orientations() {
             }],
         }))
         .unwrap();
-    let true2_rec = c(&mut input, input.str_name(true2, "rec"), &[one]);
+    let true2_mk_c = c(&mut input, true2_mk, &[]);
+    let true2_rec_n = input.str_name(true2, "rec");
+    let true2_rec = c(&mut input, true2_rec_n, &[one]);
 
     // Neutral function axioms (NOT lambdas!) for non-lambda orientation testing.
     let f_u_n = input.str_name(0, "f_u");
@@ -185,10 +194,22 @@ fn partial_recursor_eta_iota_structure_and_k_in_both_orientations() {
     let f_u = c(&mut input, f_u_n, &[]);
 
     let g_2_n = input.str_name(0, "g_2");
-    let minor_ty = pi(&mut input, a_ty, pi(&mut input, a_ty, punit_c));
-    let g_2_ty = pi(&mut input, minor_ty, pi(&mut input, pair_c, punit_c));
+    let minor_ty_1 = pi(&mut input, a_ty, punit_c);
+    let minor_ty = pi(&mut input, a_ty, minor_ty_1);
+    let g_2_ty_1 = pi(&mut input, pair_c, punit_c);
+    let g_2_ty = pi(&mut input, minor_ty, g_2_ty_1);
     input.declare(Declaration::Axiom { signature: sig(g_2_n, vec![], g_2_ty), unsafe_: false }).unwrap();
     let g_2 = c(&mut input, g_2_n, &[]);
+
+    let f_pair_n = input.str_name(0, "f_pair");
+    let pair_to_a = pi(&mut input, pair_c, a_ty);
+    input.declare(Declaration::Axiom { signature: sig(f_pair_n, vec![], pair_to_a), unsafe_: false }).unwrap();
+    let f_pair = c(&mut input, f_pair_n, &[]);
+
+    let f_true2_n = input.str_name(0, "f_true2");
+    let true2_to_a = pi(&mut input, true2_c, a_ty);
+    input.declare(Declaration::Axiom { signature: sig(f_true2_n, vec![], true2_to_a), unsafe_: false }).unwrap();
+    let f_true2 = c(&mut input, f_true2_n, &[]);
 
     let f_eq_n = input.str_name(0, "f_eq");
     let eq_c = c(&mut input, eq, &[one]);
@@ -210,45 +231,55 @@ fn partial_recursor_eta_iota_structure_and_k_in_both_orientations() {
     assert!(input.is_def_eq_under(vec![], g_2, rec_pair_2, 0).unwrap());
     assert!(input.is_def_eq_under(vec![], rec_pair_2, g_2, 0).unwrap());
 
-    // Case 3: Non-unit codomain `A`! Two distinct partial `Pair.rec` terms (neither is a lambda):
-    // `Pair.rec (fun _ => A) (fun x y => x)` vs `Pair.rec (fun _ => A) (fun x y => idA x)` -> TRUE
-    // `Pair.rec (fun _ => A) (fun x y => x)` vs `Pair.rec (fun _ => A) (fun x y => y)` -> FALSE
+    // Case 3: Genuine non-unit codomain `A`, non-lambda, distinct heads!
+    // Neutral axiom `f_pair : Pair → A` vs partial `Pair.rec (fun _ => A) (fun x y => f_pair (Pair.mk x y))`:
+    // `conv_spine` fails (distinct heads `f_pair` vs `Pair.rec`), `conv_unit` fails (`A` not unit-like),
+    // `conv_eta` does not fire (neither is `Lam`); ONLY partial recursor eta-iota + structure eta succeeds!
     let pair_a_motive = lam(&mut input, pair_c, a_ty);
-    let minor_fst = lam(&mut input, a_ty, lam(&mut input, a_ty, b1));
-    let id_b1 = app(&mut input, id_a, b1);
-    let minor_id_fst = lam(&mut input, a_ty, lam(&mut input, a_ty, id_b1));
-    let minor_snd = lam(&mut input, a_ty, lam(&mut input, a_ty, b0));
-    let rec_fst = apps(&mut input, pair_rec, &[pair_a_motive, minor_fst]);
-    let rec_id_fst = apps(&mut input, pair_rec, &[pair_a_motive, minor_id_fst]);
-    let rec_snd = apps(&mut input, pair_rec, &[pair_a_motive, minor_snd]);
-    assert!(input.is_def_eq_under(vec![], rec_fst, rec_id_fst, 0).unwrap());
-    assert!(input.is_def_eq_under(vec![], rec_id_fst, rec_fst, 0).unwrap());
-    assert!(!input.is_def_eq_under(vec![], rec_fst, rec_snd, 0).unwrap());
-    assert!(!input.is_def_eq_under(vec![], rec_snd, rec_fst, 0).unwrap());
+    let pair_mk_xy = apps(&mut input, pair_mk_c, &[b1, b0]);
+    let f_pair_mk_xy = app(&mut input, f_pair, pair_mk_xy);
+    let minor_f_pair_1 = lam(&mut input, a_ty, f_pair_mk_xy);
+    let minor_f_pair = lam(&mut input, a_ty, minor_f_pair_1);
+    let rec_f_pair = apps(&mut input, pair_rec, &[pair_a_motive, minor_f_pair]);
+    assert!(input.is_def_eq_under(vec![], f_pair, rec_f_pair, 0).unwrap());
+    assert!(input.is_def_eq_under(vec![], rec_f_pair, f_pair, 0).unwrap());
 
-    // Checked theorem via `Eq.refl` on `rec_fst = rec_id_fst` (worker path).
-    let pair_to_a = pi(&mut input, pair_c, a_ty);
+    // Negative control on same non-unit codomain `A`: `f_pair` vs `Pair.rec (fun _ => A) (fun _ _ => a0)` -> FALSE.
+    let minor_const_a0_1 = lam(&mut input, a_ty, a0);
+    let minor_const_a0 = lam(&mut input, a_ty, minor_const_a0_1);
+    let rec_const_a0 = apps(&mut input, pair_rec, &[pair_a_motive, minor_const_a0]);
+    assert!(!input.is_def_eq_under(vec![], f_pair, rec_const_a0, 0).unwrap());
+    assert!(!input.is_def_eq_under(vec![], rec_const_a0, f_pair, 0).unwrap());
+
+    // Checked theorem via `Eq.refl` on `f_pair = rec_f_pair` (worker path).
     let refl_c = c(&mut input, refl, &[one]);
-    let thm_ty = apps(&mut input, eq_c, &[pair_to_a, rec_fst, rec_id_fst]);
-    let thm_val = apps(&mut input, refl_c, &[pair_to_a, rec_fst]);
+    let thm_ty = apps(&mut input, eq_c, &[pair_to_a, f_pair, rec_f_pair]);
+    let thm_val = apps(&mut input, refl_c, &[pair_to_a, f_pair]);
     let thm_name = input.str_name(0, "pair_rec_partial_eq");
     input
         .declare(Declaration::Theorem { signature: sig(thm_name, vec![], thm_ty), value: thm_val })
         .and_then(|()| input.flush())
         .unwrap();
 
-    // Case 4: K-like partial recursor (`True2.rec` with `is_k = true, has_eta = false`) on non-unit `A`!
-    // `True2.rec (fun _ => A) a0` vs `True2.rec (fun _ => A) (idA a0)` -> TRUE (neither is Lam, `has_eta = false`!)
+    // Case 4: K-like partial recursor (`True2.rec`, `is_k = true, has_eta = false`) on non-unit `A`,
+    // distinct heads, non-lambda! Neutral axiom `f_true2 : True2 → A` vs
+    // `True2.rec (fun _ => A) (f_true2 True2.intro)`: opens `t : True2`, iota reduces to
+    // `f_true2 True2.intro`, and `f_true2 t =?= f_true2 True2.intro` succeeds by proof irrelevance on `True2`!
     let true2_motive = lam(&mut input, true2_c, a_ty);
-    let id_a0 = app(&mut input, id_a, a0);
-    let k_rec_1 = apps(&mut input, true2_rec, &[true2_motive, a0]);
-    let k_rec_2 = apps(&mut input, true2_rec, &[true2_motive, id_a0]);
-    assert!(input.is_def_eq_under(vec![], k_rec_1, k_rec_2, 0).unwrap());
-    assert!(input.is_def_eq_under(vec![], k_rec_2, k_rec_1, 0).unwrap());
+    let f_true2_intro = app(&mut input, f_true2, true2_mk_c);
+    let k_rec_f = apps(&mut input, true2_rec, &[true2_motive, f_true2_intro]);
+    let k_rec_a0 = apps(&mut input, true2_rec, &[true2_motive, a0]);
+    assert!(input.is_def_eq_under(vec![], f_true2, k_rec_f, 0).unwrap());
+    assert!(input.is_def_eq_under(vec![], k_rec_f, f_true2, 0).unwrap());
+    assert!(!input.is_def_eq_under(vec![], f_true2, k_rec_a0, 0).unwrap());
+    assert!(!input.is_def_eq_under(vec![], k_rec_a0, f_true2, 0).unwrap());
+    let _ = id_a;
 
     // Case 5: K-like `Eq.rec` (1 binder short: major `h : Eq A a0 a0`) vs neutral `f_eq`, BOTH orientations.
-    let eq_rec = c(&mut input, input.str_name(eq, "rec"), &[one, one]);
-    let eq_motive_inner = lam(&mut input, apps(&mut input, eq_c, &[a_ty, a0, b0]), punit_c);
+    let eq_rec_n = input.str_name(eq, "rec");
+    let eq_rec = c(&mut input, eq_rec_n, &[one, one]);
+    let eq_a0_b0 = apps(&mut input, eq_c, &[a_ty, a0, b0]);
+    let eq_motive_inner = lam(&mut input, eq_a0_b0, punit_c);
     let eq_motive = lam(&mut input, a_ty, eq_motive_inner);
     let eq_rec_partial = apps(&mut input, eq_rec, &[a_ty, a0, eq_motive, punit_mk_c, a0]);
     assert!(input.is_def_eq_under(vec![], f_eq, eq_rec_partial, 0).unwrap());
@@ -314,7 +345,8 @@ fn partial_recursor_rejects_mismatched_domains_else_if_and_disabled_flags() {
         }))
         .unwrap();
     let punit_mk_c = c(&mut input, punit_mk, &[]);
-    let punit_rec = c(&mut input, input.str_name(punit, "rec"), &[one]);
+    let punit_rec_n = input.str_name(punit, "rec");
+    let punit_rec = c(&mut input, punit_rec_n, &[one]);
 
     // `NoEta : Type | mk : NoEta` (`has_projections = true, has_eta = false, has_large_elim = true`)
     let no_eta = input.str_name(0, "NoEta");
@@ -336,7 +368,8 @@ fn partial_recursor_rejects_mismatched_domains_else_if_and_disabled_flags() {
             }],
         }))
         .unwrap();
-    let no_eta_rec = c(&mut input, input.str_name(no_eta, "rec"), &[one]);
+    let no_eta_rec_n = input.str_name(no_eta, "rec");
+    let no_eta_rec = c(&mut input, no_eta_rec_n, &[one]);
 
     // `NoLarge : Type | mk : NoLarge` (`has_eta = true, has_large_elim = false` -> rule-less rec)
     let no_large = input.str_name(0, "NoLarge");
@@ -358,7 +391,8 @@ fn partial_recursor_rejects_mismatched_domains_else_if_and_disabled_flags() {
             }],
         }))
         .unwrap();
-    let no_large_rec = c(&mut input, input.str_name(no_large, "rec"), &[]);
+    let no_large_rec_n = input.str_name(no_large, "rec");
+    let no_large_rec = c(&mut input, no_large_rec_n, &[]);
 
     // Axioms `t_bool : Bool → PUnit`, `f_no_eta : NoEta → PUnit`, `A : Type`, `a0 : A`, `idA : A → A := fun x => x`, `P : Prop`, `hp : P`.
     let t_bool_n = input.str_name(0, "t_bool");
@@ -435,4 +469,153 @@ fn partial_recursor_rejects_mismatched_domains_else_if_and_disabled_flags() {
     assert!(!input.is_def_eq_under(vec![], f_no_eta_a, no_eta_rec_1, 0).unwrap());
     assert!(!input.is_def_eq_under(vec![], no_eta_rec_1, f_no_eta_a, 0).unwrap());
     let _ = id_a;
+}
+
+/// Nested auxiliary recursor container gate vs generated rule count:
+/// - `BoxNoLarge (α : Type) | mk : α → BoxNoLarge α` has `has_eta = true, has_large_elim = false`;
+///   `TreeBad | leaf : TreeBad | node : BoxNoLarge TreeBad → TreeBad` has `has_large_elim = true`,
+///   so `TreeBad.rec_1` has NON-EMPTY `rules` (`[BoxNoLarge.mk]`) while its restored container
+///   `rec.induct = BoxNoLarge` has `has_large_elim = false`. Partial recursor eta-iota MUST NOT
+///   fire on `TreeBad.rec_1` (matching stock `inductive.h:83`).
+/// - Contrast `BoxLarge` (`has_eta = true, has_large_elim = true`) with `TreeGood`: `TreeGood.rec_1`
+///   has BOTH non-empty `rules` AND `BoxLarge.has_large_elim = true`, so partial recursor eta-iota
+///   fires cleanly in both orientations.
+#[test]
+fn nested_aux_recursor_container_has_large_elim_gate_vs_rules() {
+    use leap_kernel::env::Kind;
+
+    let mut input = Input::new(NonZeroUsize::MIN);
+    let one = input.level(Univ::Succ(0));
+    let type0 = input.node(Node::Sort(one));
+    let b0 = bvar(&mut input, 0);
+    let b1 = bvar(&mut input, 1);
+
+    // `A : Type`, `a0 : A`
+    let a_n = input.str_name(0, "A");
+    let a0_n = input.str_name(0, "a0");
+    input.declare(Declaration::Axiom { signature: sig(a_n, vec![], type0), unsafe_: false }).unwrap();
+    let a_c = c(&mut input, a_n, &[]);
+    input.declare(Declaration::Axiom { signature: sig(a0_n, vec![], a_c), unsafe_: false }).unwrap();
+    let a0 = c(&mut input, a0_n, &[]);
+
+    let declare_box_and_tree = |input: &mut Input, box_str: &str, tree_str: &str, box_large: bool| {
+        let box_n = input.str_name(0, box_str);
+        let box_mk = input.str_name(box_n, "mk");
+        let box_c = c(input, box_n, &[]);
+        let box_ty = pi(input, type0, type0);
+        let box_b1 = app(input, box_c, b1);
+        let box_mk_inner = pi(input, b0, box_b1);
+        let box_mk_ty = pi(input, type0, box_mk_inner);
+        input
+            .declare(Declaration::Inductive(InductiveBlock {
+                params: 1,
+                types: vec![Inductive {
+                    signature: sig(box_n, vec![], box_ty),
+                    indices: 0,
+                    constructors: vec![Constructor {
+                        signature: sig(box_mk, vec![], box_mk_ty),
+                        fields: 1,
+                        unsafe_: false,
+                    }],
+                    unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: true,
+                    has_eta: true,
+                    has_large_elim: box_large,
+                }],
+            }))
+            .unwrap();
+
+        let tree_n = input.str_name(0, tree_str);
+        let tree_leaf = input.str_name(tree_n, "leaf");
+        let tree_node = input.str_name(tree_n, "node");
+        let tree_c = c(input, tree_n, &[]);
+        let box_tree = app(input, box_c, tree_c);
+        let tree_node_ty = pi(input, box_tree, tree_c);
+        input
+            .declare(Declaration::Inductive(InductiveBlock {
+                params: 0,
+                types: vec![Inductive {
+                    signature: sig(tree_n, vec![], type0),
+                    indices: 0,
+                    constructors: vec![
+                        Constructor { signature: sig(tree_leaf, vec![], tree_c), fields: 0, unsafe_: false },
+                        Constructor { signature: sig(tree_node, vec![], tree_node_ty), fields: 1, unsafe_: false },
+                    ],
+                    unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: false,
+                    has_eta: false,
+                    has_large_elim: true,
+                }],
+            }))
+            .unwrap();
+        let rec1_n = input.str_name(tree_n, "rec_1");
+        (box_n, box_mk, box_tree, tree_c, rec1_n)
+    };
+
+    let (box_bad, box_bad_mk, box_bad_tree, tree_bad_c, rec1_bad_n) =
+        declare_box_and_tree(&mut input, "BoxNoLarge", "TreeBad", false);
+    let (box_good, box_good_mk, box_good_tree, tree_good_c, rec1_good_n) =
+        declare_box_and_tree(&mut input, "BoxLarge", "TreeGood", true);
+    input.flush().unwrap();
+
+    // Confirm BOTH `TreeBad.rec_1` and `TreeGood.rec_1` have non-empty `rules` and restored `induct = Box*`.
+    match &input.get_decl(rec1_bad_n).unwrap().kind {
+        Kind::Recursor { rules, induct, .. } => {
+            assert!(!rules.is_empty(), "TreeBad.rec_1 must have generated rules");
+            assert_eq!(*induct, box_bad);
+        }
+        other => panic!("expected Recursor for TreeBad.rec_1, got {other:?}"),
+    }
+    match &input.get_decl(rec1_good_n).unwrap().kind {
+        Kind::Recursor { rules, induct, .. } => {
+            assert!(!rules.is_empty(), "TreeGood.rec_1 must have generated rules");
+            assert_eq!(*induct, box_good);
+        }
+        other => panic!("expected Recursor for TreeGood.rec_1, got {other:?}"),
+    }
+
+    // Build neutral `f : Box Tree → A` and compare against partial `Tree.rec_1 m1 m2 leaf_m node_m mk_m`
+    // where `mk_m := fun (t : Tree) (_ : A) => f (Box.mk Tree t)`:
+    // - On `TreeGood.rec_1` (`BoxLarge.has_large_elim = true`): expands major `x : BoxLarge TreeGood`,
+    //   reduces to `f (BoxLarge.mk TreeGood x.0)`, and `f x =?= f (BoxLarge.mk TreeGood x.0)` -> TRUE!
+    // - On `TreeBad.rec_1` (`BoxNoLarge.has_large_elim = false`): container gate blocks partial recursor
+    //   eta-iota -> FALSE in both orientations!
+    for (label, box_mk, box_tree, tree_c, rec1_n, expected) in [
+        ("bad", box_bad_mk, box_bad_tree, tree_bad_c, rec1_bad_n, false),
+        ("good", box_good_mk, box_good_tree, tree_good_c, rec1_good_n, true),
+    ] {
+        let f_n = input.str_name(0, &format!("f_{label}"));
+        let f_ty = pi(&mut input, box_tree, a_c);
+        input.declare(Declaration::Axiom { signature: sig(f_n, vec![], f_ty), unsafe_: false }).unwrap();
+        let f_c = c(&mut input, f_n, &[]);
+        input.flush().unwrap();
+
+        let rec1_c = c(&mut input, rec1_n, &[one]);
+        let m1 = lam(&mut input, tree_c, a_c);
+        let m2 = lam(&mut input, box_tree, a_c);
+        let leaf_m = a0;
+        let node_m_inner = lam(&mut input, a_c, a0);
+        let node_m = lam(&mut input, box_tree, node_m_inner);
+        let box_mk_c = c(&mut input, box_mk, &[]);
+        let mk_arg = apps(&mut input, box_mk_c, &[tree_c, b1]);
+        let f_mk_arg = app(&mut input, f_c, mk_arg);
+        let mk_m_inner = lam(&mut input, a_c, f_mk_arg);
+        let mk_m = lam(&mut input, tree_c, mk_m_inner);
+        let partial_rec1 = apps(&mut input, rec1_c, &[m1, m2, leaf_m, node_m, mk_m]);
+
+        assert_eq!(
+            input.is_def_eq_under(vec![], f_c, partial_rec1, 0).unwrap(),
+            expected,
+            "{label}: forward orientation mismatch"
+        );
+        assert_eq!(
+            input.is_def_eq_under(vec![], partial_rec1, f_c, 0).unwrap(),
+            expected,
+            "{label}: reverse orientation mismatch"
+        );
+    }
 }
