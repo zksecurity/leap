@@ -3,7 +3,7 @@
 //! forks a process per module; each one's first calls resolve declarations and prepare code that every later process
 //! would repeat. The zygote takes what its processes learned ([`Rt::absorb`]) between forks, so that the processes it
 //! forks after inherit it: declarations in a file the zygote mapped (an image or an artifact's region, which the
-//! host's `inherited` test checks), prepared code for every function the zygote has the declaration of, and the decoded
+//! host's `inherited` test checks), code for functions the workers prepared, and the decoded
 //! signatures of the functions they called, whose lazy decoding would otherwise write the directory page they share,
 //! and the values of the constants they computed, which every process would compute again into its entry table.
 //! It also takes the slots of native code they resolved to imported functions ([`Rt::absorb_slots`]), which the
@@ -49,13 +49,43 @@ pub(crate) fn note_decoded<'a>(decl: impl FnOnce() -> Ref<'a, IrDecl>) {
     }
 }
 
-/// A function a process learned: its encoded name, the address of the declaration it added (0 for none), and whether
-/// it computed the function's value (a constant).
-pub type Learned = (Vec<u8>, usize, bool);
+/// Work a lane did beyond resolving a signature. A constant's value and a reusable
+/// function body are independent: evaluating a constant can use a temporary program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "u8")]
+pub struct Usage(u8);
+
+impl Usage {
+    pub const SIGNATURE: Self = Self(0);
+    pub const COMPUTED: Self = Self(1);
+    pub const CODE: Self = Self(2);
+
+    fn from_flags(flags: u8) -> Self {
+        Self(flags & (Self::COMPUTED.0 | Self::CODE.0))
+    }
+
+    pub fn merge(&mut self, other: Self) -> bool {
+        let before = *self;
+        self.0 |= other.0;
+        *self != before
+    }
+}
+
+impl TryFrom<u8> for Usage {
+    type Error = &'static str;
+
+    fn try_from(flags: u8) -> Result<Self, Self::Error> {
+        let usage = Self::from_flags(flags);
+        if usage.0 == flags { Ok(usage) } else { Err("invalid learned function flags") }
+    }
+}
+
+/// Encoded name, address of the declaration added (0 for none), and work to share.
+pub type Learned = (Vec<u8>, usize, Usage);
 
 /// Union of lane reports for one runtime. Function ids stay fixed in its directory.
 /// Keep encoded names only until the runtime can identify them, including declarations
-/// that only a lane has seen. A name match must be exact before carrying over a computed bit.
+/// that only a lane has seen. A name match must be exact before carrying over usage.
 #[derive(Default)]
 pub struct LearnedSet {
     by_id: Vec<u8>,
@@ -63,11 +93,10 @@ pub struct LearnedSet {
 }
 
 impl LearnedSet {
-    const SEEN: u8 = 1;
-    const COMPUTED: u8 = 2;
-    const DECL: u8 = 4;
+    const SEEN: u8 = 4;
+    const DECL: u8 = 8;
 
-    /// Leave each new fact in report order, with the cumulative computed flag used by `absorb`.
+    /// Leave each new fact in report order, with the cumulative usage used by `absorb`.
     pub fn retain_new<H: Host>(&mut self, rt: &Rt<H>, rows: &mut Vec<Learned>) {
         // Absorbing a report can register a declaration that no later lane reports.
         // Match only the newly assigned ids, leaving the imported directory untouched.
@@ -80,17 +109,16 @@ impl LearnedSet {
                 self.by_id[id] = flags;
             }
         }
-        rows.retain_mut(|(name, addr, computed)| {
+        rows.retain_mut(|(name, addr, usage)| {
             let flags = if let Some(id) = rt.find_encoded(name) {
                 &mut self.by_id[id as usize]
             } else {
                 self.unresolved.entry_ref(name.as_slice()).or_default()
             };
-            let need = Self::SEEN | if *computed { Self::COMPUTED } else { 0 }
-                | if *addr != 0 { Self::DECL } else { 0 };
+            let need = Self::SEEN | usage.0 | if *addr != 0 { Self::DECL } else { 0 };
             if *flags & need == need { return false; }
             *flags |= need;
-            *computed = *flags & Self::COMPUTED != 0;
+            *usage = Usage::from_flags(*flags);
             true
         });
     }
@@ -99,10 +127,10 @@ impl LearnedSet {
     pub(crate) fn unresolved_len(&self) -> usize { self.unresolved.len() }
 
     /// The process-independent rows, including names still unknown to the parent.
-    pub fn persisted<H: Host>(&self, rt: &Rt<H>) -> Vec<(Vec<u8>, bool)> {
+    pub fn persisted<H: Host>(&self, rt: &Rt<H>) -> Vec<(Vec<u8>, Usage)> {
         let known = self.by_id.iter().enumerate().filter(|&(_, &flags)| flags != 0)
-            .map(|(i, &flags)| (encode_name(rt.fns.imported_name(i)), flags & Self::COMPUTED != 0));
-        known.chain(self.unresolved.iter().map(|(name, &flags)| (name.clone(), flags & Self::COMPUTED != 0))).collect()
+            .map(|(i, &flags)| (encode_name(rt.fns.imported_name(i)), Usage::from_flags(flags)));
+        known.chain(self.unresolved.iter().map(|(name, &flags)| (name.clone(), Usage::from_flags(flags)))).collect()
     }
 }
 
@@ -146,20 +174,26 @@ impl<H: Host> Rt<H> {
     /// it computed (address 0).
     pub fn learned(&self) -> Vec<Learned> {
         let Some(l) = &self.learning else { return Vec::new() };
-        let computed: rustc_hash::FxHashSet<u32> = l.computed.iter().copied().collect();
-        let mut seen = rustc_hash::FxHashSet::default();
-        let mut out = Vec::new();
-        for &(f, d) in &l.decls {
-            let name = encode_name(self.fns[f as usize].name());
-            if seen.insert(name.clone()) { out.push((name, d, computed.contains(&f))); }
+        let mut positions = rustc_hash::FxHashMap::<Vec<u8>, usize>::default();
+        let mut out: Vec<Learned> = Vec::new();
+        // One row per name, in declaration order first, even when its use was recorded later.
+        let mut record = |name: Vec<u8>, addr, usage| {
+            if let Some(&i) = positions.get(&name) {
+                out[i].2.merge(usage);
+            } else {
+                positions.insert(name.clone(), out.len());
+                out.push((name, addr, usage));
+            }
+        };
+        let name = |f: u32| encode_name(self.fns[f as usize].name());
+        for &(f, addr) in &l.decls { record(name(f), addr, Usage::SIGNATURE); }
+        for &f in &l.coded {
+            if self.preparable(f) { record(name(f), 0, Usage::CODE); }
         }
-        for &f in l.coded.iter().filter(|&&f| self.preparable(f)).chain(&l.computed) {
-            let name = encode_name(self.fns[f as usize].name());
-            if seen.insert(name.clone()) { out.push((name, 0, computed.contains(&f))); }
-        }
+        for &f in &l.computed { record(name(f), 0, Usage::COMPUTED); }
         let decoded = std::mem::take(&mut *DECODED.lock().unwrap());
         for name in decoded {
-            if seen.insert(name.clone()) { out.push((name, 0, false)); }
+            record(name, 0, Usage::SIGNATURE);
         }
         out
     }
@@ -173,13 +207,13 @@ impl<H: Host> Rt<H> {
     /// Take what forked processes learned: add each declaration at the address a process kept (in an image or build
     /// region it inherited from this one at its fork, so the same object here: this process never unmaps either) whose
     /// name is the one learned, decode each function's
-    /// signature, prepare the code of each function with a declaration and no code yet, and compute each constant
+    /// signature, prepare the bodies that lanes cached, and compute each constant
     /// without an initializer that a process computed: one that fails is left to the processes, as before. A constant
     /// no process computed stays uncomputed, as Lean's interpreter computes a constant at its first use: a closed term
     /// of a function never called may not terminate. Returns the declarations added and the functions prepared.
     pub fn absorb(&mut self, learned: &[Learned]) -> (usize, usize) {
         let (mut added, mut prepared) = (0, 0);
-        for (name, addr, computed) in learned {
+        for (name, addr, usage) in learned {
             let f = if *addr != 0
                 // SAFETY: `save_learned` keeps only addresses in images or build regions inherited from this process at fork.
                 && let Ok(decl) = unsafe { Ref::from_word(*addr as u64) }.downcast::<IrDecl>()
@@ -198,11 +232,11 @@ impl<H: Host> Rt<H> {
             };
             // Decode the signature (`Head`'s `Deref`) here, before the fork, rather than in each process.
             if let Some(h) = &self.fns[f as usize].head { let _: &crate::ir::DeclHead = h; }
-            if self.fns[f as usize].code.is_none() && self.preparable(f) {
+            if usage.0 & Usage::CODE.0 != 0 && self.fns[f as usize].code.is_none() && self.preparable(f) {
                 self.code_of(f);
                 prepared += 1;
             }
-            if *computed && !self.fns[f as usize].const_failed && self.computable(f) {
+            if usage.0 & Usage::COMPUTED.0 != 0 && !self.fns[f as usize].const_failed && self.computable(f) {
                 // A constant's value is persistent, or shared with a reference for each use.
                 match self.constant(f) {
                     Ok(v) => self.release_constant_use(f, v),

@@ -816,7 +816,7 @@ impl LspBase {
             tables.extend(init_tables);
         }
         if learned.is_empty() && slots.is_empty() && tables.is_empty() { return; }
-        let persisted: Vec<(Vec<u8>, bool)> = learned.iter().map(|(n, _, c)| (n.clone(), *c)).collect();
+        let persisted: Vec<_> = learned.iter().map(|(n, _, c)| (n.clone(), *c)).collect();
         let (_, prepared, _, _) = lean_meta::absorb_learned(&mut self.cx.e, &learned, &slots, &tables);
         if !persisted.is_empty() {
             lean_meta::merge_persisted_learned(&crate::artifact::hex(&self.base_key), &persisted);

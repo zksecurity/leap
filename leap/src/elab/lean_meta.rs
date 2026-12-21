@@ -3945,44 +3945,39 @@ pub fn externs_unchanged_since_fork<C: Core>() -> bool {
     Meta::<C>::enter_alone().is_some_and(|meta| meta.rt.externs_reached.len() == inherited)
 }
 
-/// Load the process-independent learned function set `(encoded_name, computed)` persisted for `key`
+/// Load the process-independent learned function set `(encoded_name, usage)` persisted for `key`
 /// in `cache_dir()/learned/{key}.bin`, so a new `lsp-template` can resolve signatures, prepared code,
 /// and pure constants before its first fork.
 pub fn load_persisted_learned(key: &str) -> Vec<lean_rt::learned::Learned> {
     let path = cache_dir().join("learned").join(format!("{key}.bin"));
     let Ok(bytes) = std::fs::read(&path) else { return Vec::new() };
-    let Ok(rows) = bincode::deserialize::<Vec<(Vec<u8>, bool)>>(&bytes) else { return Vec::new() };
+    let Ok(rows) = bincode::deserialize::<Vec<(Vec<u8>, lean_rt::learned::Usage)>>(&bytes) else { return Vec::new() };
     rows.into_iter().map(|(n, c)| (n, 0, c)).collect()
 }
 
-/// Merge process-independent `(encoded_name, computed)` entries into `cache_dir()/learned/{key}.bin`
-/// (atomically replaced) when any new name or computed flag is learned.
-pub fn merge_persisted_learned(key: &str, rows: &[(Vec<u8>, bool)]) {
+/// Merge process-independent `(encoded_name, usage)` entries into `cache_dir()/learned/{key}.bin`
+/// (atomically replaced) when any new name or usage flag is learned.
+pub fn merge_persisted_learned(key: &str, rows: &[(Vec<u8>, lean_rt::learned::Usage)]) {
     if rows.is_empty() { return; }
     let dir = cache_dir().join("learned");
     let path = dir.join(format!("{key}.bin"));
-    let mut map: rustc_hash::FxHashMap<Vec<u8>, bool> = std::fs::read(&path)
+    let mut map: rustc_hash::FxHashMap<Vec<u8>, lean_rt::learned::Usage> = std::fs::read(&path)
         .ok()
-        .and_then(|b| bincode::deserialize::<Vec<(Vec<u8>, bool)>>(&b).ok())
+        .and_then(|b| bincode::deserialize::<Vec<(Vec<u8>, lean_rt::learned::Usage)>>(&b).ok())
         .map(|v| v.into_iter().collect())
         .unwrap_or_default();
     let mut gained = false;
-    for (name, computed) in rows {
+    for (name, usage) in rows {
         match map.get_mut(name) {
-            Some(c) => {
-                if *computed && !*c {
-                    *c = true;
-                    gained = true;
-                }
-            }
+            Some(old) => gained |= old.merge(*usage),
             None => {
-                map.insert(name.clone(), *computed);
+                map.insert(name.clone(), *usage);
                 gained = true;
             }
         }
     }
     if !gained { return; }
-    let mut out: Vec<(Vec<u8>, bool)> = map.into_iter().collect();
+    let mut out: Vec<(Vec<u8>, lean_rt::learned::Usage)> = map.into_iter().collect();
     out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     let Ok(bytes) = bincode::serialize(&out) else { return };
     if std::fs::create_dir_all(&dir).is_err() { return; }

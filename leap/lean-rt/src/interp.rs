@@ -4047,6 +4047,7 @@ mod tests {
 
     #[test]
     fn learned_flags_follow_names_into_the_runtime_directory() {
+        use crate::learned::Usage;
         let mut rt = Rt::new(TestHost);
         let mut set = crate::learned::LearnedSet::default();
         let name = |s| Obj::<crate::views::Name>::of_str(s).persist();
@@ -4057,28 +4058,77 @@ mod tests {
         rt.compact_imported_index();
         let [f_bytes, g_bytes, h_bytes, imported] = [f, g, h, imported].map(crate::native::encode_name);
         let mut first = vec![
-            (f_bytes.clone(), 0, true), (f_bytes.clone(), 0, false), (g_bytes.clone(), 0, false),
-            (h_bytes.clone(), 1, false), (imported.clone(), 0, true),
+            (f_bytes.clone(), 0, Usage::COMPUTED), (f_bytes.clone(), 0, Usage::SIGNATURE), (g_bytes.clone(), 0, Usage::SIGNATURE),
+            (h_bytes.clone(), 1, Usage::SIGNATURE), (imported.clone(), 0, Usage::COMPUTED),
         ];
         set.retain_new(&rt, &mut first);
         assert_eq!(first, [
-            (f_bytes.clone(), 0, true), (g_bytes.clone(), 0, false),
-            (h_bytes.clone(), 1, false), (imported.clone(), 0, true),
+            (f_bytes.clone(), 0, Usage::COMPUTED), (g_bytes.clone(), 0, Usage::SIGNATURE),
+            (h_bytes.clone(), 1, Usage::SIGNATURE), (imported.clone(), 0, Usage::COMPUTED),
         ]);
         rt.fun_id_of(f);
         rt.fun_id_of(h);
         let mut next = vec![
-            (f_bytes.clone(), 0, false), (f_bytes.clone(), 1, false), (f_bytes.clone(), 1, true),
-            (imported.clone(), 0, false),
+            (f_bytes.clone(), 0, Usage::SIGNATURE), (f_bytes.clone(), 1, Usage::SIGNATURE), (f_bytes.clone(), 1, Usage::COMPUTED),
+            (imported.clone(), 0, Usage::SIGNATURE),
         ];
         set.retain_new(&rt, &mut next);
-        assert_eq!(next, [(f_bytes.clone(), 1, true)]);
+        assert_eq!(next, [(f_bytes.clone(), 1, Usage::COMPUTED)]);
         assert_eq!(set.unresolved_len(), 1, "only Test.g is still unknown");
+        let mut upgrade = vec![(h_bytes.clone(), 0, Usage::CODE), (h_bytes.clone(), 0, Usage::SIGNATURE)];
+        set.retain_new(&rt, &mut upgrade);
+        assert_eq!(upgrade, [(h_bytes.clone(), 0, Usage::CODE)]);
         let mut saved = set.persisted(&rt);
         saved.sort();
-        let mut expected = [(f_bytes, true), (g_bytes, false), (h_bytes, false), (imported, true)];
+        let mut expected = [(f_bytes, Usage::COMPUTED), (g_bytes, Usage::SIGNATURE), (h_bytes, Usage::CODE), (imported, Usage::COMPUTED)];
         expected.sort();
         assert_eq!(saved, expected);
+        let bytes = bincode::serialize(&saved).unwrap();
+        assert_eq!(bincode::deserialize::<Vec<(Vec<u8>, Usage)>>(&bytes).unwrap(), saved);
+    }
+
+    #[test]
+    fn absorbed_signatures_only_prepare_programs_that_lanes_cached() {
+        use crate::learned::{Learning, Usage};
+        use crate::views::{IrArg, IrDecl, IrDeclInfo, IrFnBody, IrParam, IrType, Name};
+
+        let mut parent = Rt::new(TestHost);
+        let mut lane = Rt::new(TestHost);
+        lane.learning = Some(Box::new(Learning::default()));
+        let mut ids = Vec::new();
+        for (text, arity) in [("Test.constant", 0), ("Test.function", 1)] {
+            let name = Obj::<Name>::of_str(text);
+            let params = Obj::array_of((0..arity).map(|x| Obj::<IrParam>::new(Obj::small(x), false, Obj::<IrType>::object())));
+            let decl = Obj::<IrDecl>::fdecl(
+                name.clone(), params, Obj::<IrType>::object(), Obj::<IrFnBody>::ret(Obj::<IrArg>::erased()),
+                Obj::<IrDeclInfo>::new(Obj::none(), Obj::small(0), Obj::small(0)),
+            );
+            parent.add_ir_decl(decl.borrow());
+            lane.add_ir_decl(decl.borrow());
+            let f = parent.fun_id_of(name.borrow());
+            assert_eq!(lane.fun_id_of(name.borrow()), f);
+            ids.push(f);
+        }
+        let (constant, function) = (ids[0], ids[1]);
+        let report = lane.learned();
+        assert_eq!(report.len(), 2);
+        assert!(report.iter().all(|row| row.2 == Usage::SIGNATURE));
+        assert_eq!(parent.absorb(&report), (0, 0));
+        assert!(!parent.is_constant(constant));
+        assert!(parent.fns[function as usize].code.is_none());
+
+        assert_eq!(lane.constant(constant).unwrap(), bx(0) as u64);
+        lane.code_of(function);
+        let report = lane.learned();
+        assert_eq!(report.len(), 2);
+        assert_eq!(report[0].2, Usage::COMPUTED);
+        assert_eq!(report[1].2, Usage::CODE);
+        assert_eq!(parent.absorb(&report), (0, 1));
+        assert!(parent.is_constant(constant));
+        assert!(parent.fns[constant as usize].code.is_none());
+        assert!(parent.fns[function as usize].code.is_some());
+        assert_eq!(parent.call(function, &[bx(1) as u64]).unwrap(), bx(0) as u64);
+        assert_eq!(parent.absorb(&report), (0, 0));
     }
 
     #[test]
