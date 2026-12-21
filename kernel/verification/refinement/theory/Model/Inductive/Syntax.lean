@@ -402,7 +402,7 @@ structure BlockSyn (b : BlockDecl) : Type where
   elim : ULevel
   kFlag : Bool
   recursive : Bool
-  reflexive : Bool
+  isImpredicative : Bool
   resultLevel : ULevel
   indexLevels : List ULevel
   unaryGadgets : List Name
@@ -570,7 +570,7 @@ def BlockSyn.rename {b : BlockDecl} (ν : Renaming) (syn : BlockSyn b) : BlockSy
     elim := syn.elim
     kFlag := syn.kFlag
     recursive := syn.recursive
-    reflexive := syn.reflexive
+    isImpredicative := syn.isImpredicative
     resultLevel := syn.resultLevel
     indexLevels := syn.indexLevels
     unaryGadgets := syn.unaryGadgets.map ν.f

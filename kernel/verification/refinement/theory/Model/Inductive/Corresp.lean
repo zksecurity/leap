@@ -151,16 +151,23 @@ private theorem pkgRecName_rowNames {b : BlockDecl} {syn : BlockSyn b}
     (hrestPkg : RestoreViewsT syn.registry.isEmpty syn.genP (restoreMaps b syn ctorNames).template
       (restoreMaps b syn ctorNames).recName (restoreMaps b syn ctorNames).ownerName
       (restoreMaps b syn ctorNames).ctorLabel
-      (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
-        (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag) = some pkg)
+      (selectTables .checked syn.onlyProp
+        (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
+          (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag)) = some pkg)
     (i : Nat) (hi : i < memberCountT b syn.registry) (hp : i < pkg.length) :
     (pkg[i]).name =
       if hlt : i < b.types.length then .name (.str (b.types[i]).sig.name "rec")
       else .name (.str (b.types[0]'h0lt).sig.name s!"rec_{i - b.types.length + 1}") := by
-  have hG : i < (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
+  have hG0 : i < (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
       (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag).length := by
     rw [generateViewsT_length_rowNames]; exact hi
-  rw [restoreViewsT_name_rowNames hrestPkg i hG hp, generateViewsT_name_rowNames _ _ _ _ _ _ _ i hG hi]
+  have hG : i < (selectTables .checked syn.onlyProp
+      (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
+        (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag)).length := by
+    rw [selectTables_length]; exact hG0
+  rw [restoreViewsT_name_rowNames hrestPkg i hG hp,
+    selectTables_get _ i hG, GeneratedMemberG.selectRules,
+    generateViewsT_name_rowNames _ _ _ _ _ _ _ i hG0 hi]
   have hgsI := hrecHead ⟨i, hi⟩
   by_cases hilt : i < b.types.length
   · rw [recHead, dite_eq_left hilt, Option.some.injEq] at hgsI
@@ -188,8 +195,9 @@ private theorem recNames_rowNames {b : BlockDecl} {syn : BlockSyn b} {rs : List 
     (hrestPkg : RestoreViewsT syn.registry.isEmpty syn.genP (restoreMaps b syn ctorNames).template
       (restoreMaps b syn ctorNames).recName (restoreMaps b syn ctorNames).ownerName
       (restoreMaps b syn ctorNames).ctorLabel
-      (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
-        (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag) = some pkg)
+      (selectTables .checked syn.onlyProp
+        (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
+          (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag)) = some pkg)
     (htoMem : pkg.mapM GeneratedMemberG.toMemberT? = some syn.restored)
     (hinst : ∀ j : Fin syn.restored.length, ∃ r,
       rs[b.types.length + totalCtorsT b + j.val]? = some r ∧ r.name = (syn.restored[j]).name) :
@@ -199,7 +207,10 @@ private theorem recNames_rowNames {b : BlockDecl} {syn : BlockSyn b} {rs : List 
         Lean.Name.str (b.types[0]'h0lt).sig.name s!"rec_{a.val + 1}" := by
   have hrestLen : pkg.length = memberCountT b syn.registry := by
     rw [← generateViewsT_length_rowNames syn.genP syn.genSorts (syn.universes.map ULevel.param)
-      (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag]
+      (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag,
+      ← selectTables_length (conv := .checked) (onlyProp := syn.onlyProp)
+        (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
+          (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag)]
     cases hemp : syn.registry.isEmpty
     · rw [hemp] at hrestPkg
       simp only [RestoreViewsT, Bool.false_eq_true, ↓reduceIte] at hrestPkg
@@ -657,10 +668,10 @@ theorem blockOf_former_rowReadsT (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (
   refine ⟨.ind .here s, hnd, ty₀, u, hcoord, hMain.1, hMain.2.1, hMain.2.2.1, hMain.2.2.2.1,
     ?_, ?_, ?_, ?_, ?_⟩
   · intro _ _ hk; rw [hrKind] at hk; cases hk
-  · intro np ni ctors rec refl nst all res idx hk
+  · intro np ni ctors rec nst all res idx imp isK hasProj hasEta large hk
     rw [hrKind] at hk; cases hk
     refine ⟨ι, .here, s, dec, rfl, blockRoles_indDecor_here P b syn bev, bev.np_eq.symm, ?_,
-      by dsimp only [ι, blockSig]; simp, ?_, ?_, ?_, ?_, hMain.2.2.2.2⟩
+      by dsimp only [ι, blockSig]; simp, rfl, rfl, rfl, rfl, rfl, ?_, ?_, ?_, ?_, hMain.2.2.2.2⟩
     · have ha := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 s).1
       have hd := bev.dims_idx j
       change (b.types[s]).indices = bev.fe.nidx j
@@ -809,7 +820,7 @@ theorem blockOf_ctor_rowReadsT (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (be
   refine ⟨.ctor .here s c, hnd, ty₀, u, hcoord, hMain.1, hMain.2.1, hMain.2.2.1, hMain.2.2.2.1,
     ?_, ?_, ?_, ?_, ?_⟩
   · intro _ _ hk; rw [hrKind] at hk; cases hk
-  · intro _ _ _ _ _ _ _ _ _ hk; rw [hrKind] at hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; rw [hrKind] at hk; cases hk
   · intro ind np nf hk
     rw [hrKind] at hk; cases hk
     exact ⟨ι, .here, s, c, rfl, hcoordInd, bev.np_eq.symm,
@@ -985,9 +996,10 @@ theorem blockOf_ctorKind (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : Bl
       have hgen : GenRestoreOK P.rows b syn rs :=
         hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
       obtain ⟨_, _, _, _, pkg, hrestPkg, htoMem, hinst⟩ := hgen
-      have hGlen : (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
-          (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag).length =
-          memberCountT b syn.registry := by simp [GenerateViewsT]
+      have hGlen : (selectTables .checked syn.onlyProp
+          (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
+            (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag)).length =
+          memberCountT b syn.registry := by rw [selectTables_length]; simp [GenerateViewsT]
       have hpkgLen : pkg.length = memberCountT b syn.registry := by
         simp only [RestoreViewsT] at hrestPkg
         split at hrestPkg
@@ -1078,9 +1090,10 @@ private theorem blockLayoutPos_not_quot {rows₀ : List Row} {b : BlockDecl} {sy
   · have hgen : GenRestoreOK rows₀ b syn rs :=
       hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
     obtain ⟨_, _, _, _, pkg, hrestPkg, htoMem, hinst⟩ := hgen
-    have hGlen : (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
-        (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag).length =
-        memberCountT b syn.registry := by simp [GenerateViewsT]
+    have hGlen : (selectTables .checked syn.onlyProp
+        (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
+          (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag)).length =
+        memberCountT b syn.registry := by rw [selectTables_length]; simp [GenerateViewsT]
     have hpkgLen : pkg.length = memberCountT b syn.registry := by
       simp only [RestoreViewsT] at hrestPkg
       split at hrestPkg
@@ -2075,8 +2088,9 @@ private theorem blockLayoutPos_row_shape {rows₀ : List Row} {b : BlockDecl} {s
     (∃ (s : Fin b.types.length) (idxL : ULevel),
       SigEq (b.types[s]).sig r ∧
       r.kind = .former b.params (b.types[s]).indices ((b.types[s]).ctors.map (·.sig.name))
-        syn.recursive syn.reflexive syn.registry.length (b.types.map (·.sig.name))
-        syn.resultLevel idxL) ∨
+        syn.recursive syn.registry.length (b.types.map (·.sig.name))
+        syn.resultLevel idxL syn.isImpredicative syn.kFlag
+        (b.types[s]).hasProjections (b.types[s]).hasEta (!syn.onlyProp)) ∨
     (∃ (s : Fin b.types.length) (c : Fin (b.types[s]).ctors.length),
       SigEq ((b.types[s]).ctors[c]).sig r ∧
       r.kind = .ctor (b.types[s]).sig.name b.params ((b.types[s]).ctors[c]).fields) ∨
@@ -2504,13 +2518,13 @@ theorem eq_block_canon {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
     ∃ bev' : BlockEv P b syn,
       ∃ hsig : blockSig P b syn bev' = Eq.sig,
         hsig ▸ blockOf P b syn bev' = @Eq.block P.ζ := by
-  obtain ⟨rEq, rRefl, hrEq, hrRefl, hEqNm, hEqPLen, ⟨recF, reflF, resF, idxF, hEqK⟩,
+  obtain ⟨rEq, rRefl, hrEq, hrRefl, hEqNm, hEqPLen, ⟨recF, resF, idxF, _, _, _, _, _, hEqK⟩,
     hReflPLen, hReflK, hEqTy, hReflTy⟩ := heq
   -- Classify `rEq` and `rRefl` inside `rs`.
   have hclEq := blockLayoutPos_row_shape hlay hrEq
   rcases hclEq with ⟨sEq, idxL, hEqSig, hEqK2⟩ | ⟨_, _, _, hK⟩ | ⟨_, _, _, _, _, _, _, hK⟩
   · rw [hEqK] at hEqK2
-    injection hEqK2 with hnp_eq hni_eq hctors_eq _ _ hreg0 hall_eq _ _
+    injection hEqK2 with hnp_eq hni_eq hctors_eq _ hreg0 hall_eq _ _ _ _ _ _ _
     have hbLen : b.types.length = 1 := by
       have := congrArg List.length hall_eq.symm; simpa using this
     have hreg : syn.registry = [] := List.eq_nil_of_length_eq_zero hreg0.symm
@@ -3001,10 +3015,10 @@ private theorem iff_block_shape {rows₀ : List Row} {b : BlockDecl} {syn : Bloc
         ((b.types[0]'(by omega)).ctors[0]'(by omega)).fields = 2 := by
   have hokIff := hres rIff hrIff
   simp [-Bool.exists_bool, -List.length_eq_zero_iff, ReservedOK, hIffNm] at hokIff
-  obtain ⟨_, _, hIffPLen, ⟨_, _, _, _, hIffK⟩, hIffTy⟩ := hokIff
+  obtain ⟨_, _, hIffPLen, ⟨_, _, _, _, _, _, _, _, hIffK⟩, hIffTy⟩ := hokIff
   rcases blockLayoutPos_row_shape hlay hrIff with ⟨sIff, _, hIffSig, hIffK2⟩ | ⟨_, _, _, hK⟩ | ⟨_, _, _, _, _, _, _, hK⟩
   · rw [hIffK] at hIffK2
-    injection hIffK2 with hnp_eq hni_eq hctors_eq _ _ hreg0 hall_eq _ _
+    injection hIffK2 with hnp_eq hni_eq hctors_eq _ hreg0 hall_eq _ _ _ _ _ _ _
     have hbLen : b.types.length = 1 := by
       have := congrArg List.length hall_eq.symm; simpa using this
     have hreg : syn.registry = [] := List.eq_nil_of_length_eq_zero hreg0.symm
@@ -3649,7 +3663,8 @@ private theorem nonempty_former_reads {ζ : Sigs} {E : Env ζ} {pre : punitEnv.a
 private theorem nonempty_canon_reservedOK {rows : List Row} {r : Row}
     (h : ReservedOK rows r) (hn : r.name = `Nonempty) :
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 1 ∧
-    (∃ rec refl res idx, r.kind = .former 1 0 ([`Nonempty.intro]) rec refl 0 ([`Nonempty]) res idx) ∧
+    (∃ rec res idx imp isK hasProj hasEta large,
+      r.kind = .former 1 0 ([`Nonempty.intro]) rec 0 ([`Nonempty]) res idx imp isK hasProj hasEta large) ∧
     r.type = expectedType `Nonempty r.params := by
   unfold ReservedOK at h; rw [hn] at h; simpa [-List.length_eq_zero_iff] using h
 
@@ -4003,11 +4018,11 @@ theorem nonempty_block_canon {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
     ∃ bev' : BlockEv P b syn,
       ∃ hsig : blockSig P b syn bev' = Nonempty.sig,
         hsig ▸ blockOf P b syn bev' = @Nonempty.block P.ζ := by
-  obtain ⟨_, _, hNePLen, ⟨recF, reflF, resF, idxF, hNeK⟩, hNeTy⟩ :=
+  obtain ⟨_, _, hNePLen, ⟨recF, resF, idxF, _, _, _, _, _, hNeK⟩, hNeTy⟩ :=
     nonempty_canon_reservedOK (hres rNe hrNe) hNeNm
   rcases blockLayoutPos_row_shape hlay hrNe with ⟨sNe, idxL, hNeSig, hNeK2⟩ | ⟨_, _, _, hK⟩ | ⟨_, _, _, _, _, _, _, hK⟩
   · rw [hNeK] at hNeK2
-    injection hNeK2 with hnp_eq hni_eq hctors_eq _ _ hreg0 hall_eq _ _
+    injection hNeK2 with hnp_eq hni_eq hctors_eq _ hreg0 hall_eq _ _ _ _ _ _ _
     have hbLen : b.types.length = 1 := by
       have := congrArg List.length hall_eq.symm; simpa using this
     have hreg : syn.registry = [] := List.eq_nil_of_length_eq_zero hreg0.symm
@@ -4161,10 +4176,10 @@ noncomputable def canonBlockEv (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
 private theorem canon_eq_dims {rows₀ : List Row} {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
     (hlay : BlockLayoutPos rows₀ b syn rs) {eqName : Name} (heq : HasCanonicalEqAt eqName rs) :
     b.params = 2 ∧ syn.registry = [] ∧ ∃ h0 : 0 < b.types.length, (b.types[0]'h0).indices = 1 := by
-  obtain ⟨rEq, _, hrEq, _, _, _, ⟨_, _, _, _, hEqK⟩, _, _, _, _⟩ := heq
+  obtain ⟨rEq, _, hrEq, _, _, _, ⟨_, _, _, _, _, _, _, _, hEqK⟩, _, _, _, _⟩ := heq
   rcases blockLayoutPos_row_shape hlay hrEq with ⟨sEq, _, _, hK2⟩ | ⟨_, _, _, hK2⟩ | ⟨_, _, _, _, _, _, _, hK2⟩
   · rw [hEqK] at hK2
-    injection hK2 with hnp hni _ _ _ hreg hall _ _
+    injection hK2 with hnp hni _ _ hreg hall _ _ _ _ _ _ _
     have hbLen : b.types.length = 1 := by have := congrArg List.length hall.symm; simpa using this
     have hs0 : sEq = ⟨0, by omega⟩ := Fin.ext (by have := sEq.isLt; omega)
     rw [hs0] at hni
@@ -4178,10 +4193,10 @@ private theorem canon_iff_dims {rows₀ : List Row} {b : BlockDecl} {syn : Block
     {r : Row} (hr : r ∈ rs) (hnm : r.name = `Iff) :
     b.params = 2 ∧ syn.registry = [] ∧ ∃ h0 : 0 < b.types.length, (b.types[0]'h0).indices = 0 := by
   have hok := hres r hr; simp [-Bool.exists_bool, -List.length_eq_zero_iff, ReservedOK, hnm] at hok
-  obtain ⟨_, _, _, ⟨_, _, _, _, hK⟩, _⟩ := hok
+  obtain ⟨_, _, _, ⟨_, _, _, _, _, _, _, _, hK⟩, _⟩ := hok
   rcases blockLayoutPos_row_shape hlay hr with ⟨s, _, _, hK2⟩ | ⟨_, _, _, hK2⟩ | ⟨_, _, _, _, _, _, _, hK2⟩
   · rw [hK] at hK2
-    injection hK2 with hnp hni _ _ _ hreg hall _ _
+    injection hK2 with hnp hni _ _ hreg hall _ _ _ _ _ _ _
     have hbLen : b.types.length = 1 := by have := congrArg List.length hall.symm; simpa using this
     have hs0 : s = ⟨0, by omega⟩ := Fin.ext (by have := s.isLt; omega)
     rw [hs0] at hni
@@ -4195,10 +4210,10 @@ private theorem canon_nonempty_dims {rows₀ : List Row} {b : BlockDecl} {syn : 
     {r : Row} (hr : r ∈ rs) (hnm : r.name = `Nonempty) :
     b.params = 1 ∧ syn.registry = [] ∧ ∃ h0 : 0 < b.types.length, (b.types[0]'h0).indices = 0 := by
   have hok := hres r hr; simp [-Bool.exists_bool, -List.length_eq_zero_iff, ReservedOK, hnm] at hok
-  obtain ⟨_, _, _, ⟨_, _, _, _, hK⟩, _⟩ := hok
+  obtain ⟨_, _, _, ⟨_, _, _, _, _, _, _, _, hK⟩, _⟩ := hok
   rcases blockLayoutPos_row_shape hlay hr with ⟨s, _, _, hK2⟩ | ⟨_, _, _, hK2⟩ | ⟨_, _, _, _, _, _, _, hK2⟩
   · rw [hK] at hK2
-    injection hK2 with hnp hni _ _ _ hreg hall _ _
+    injection hK2 with hnp hni _ _ hreg hall _ _ _ _ _ _ _
     have hbLen : b.types.length = 1 := by have := congrArg List.length hall.symm; simpa using this
     have hs0 : s = ⟨0, by omega⟩ := Fin.ext (by have := s.isLt; omega)
     rw [hs0] at hni
@@ -4276,12 +4291,12 @@ theorem blockOf_canonicalEq (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
         (blockRoles P b syn bev').coord eqName = some (.ind ηEq ⟨0, by decide⟩) ∧
         ((P.E.snoc (.inductive (blockOf P b syn bev'))).get ηEq).block = Eq.block := by
   intro bev' eqName heq
-  obtain ⟨rEq, rRefl, hrEq, hrRefl, hEqNm, hEqPLen, ⟨recF, reflF, resF, idxF, hEqK⟩,
+  obtain ⟨rEq, rRefl, hrEq, hrRefl, hEqNm, hEqPLen, ⟨recF, resF, idxF, impF, isKF, hasProjF, hasEtaF, largeF, hEqK⟩,
     hReflPLen, hReflK, hEqTy, hReflTy⟩ := heq
   rcases List.mem_append.mp hrEq with hrEqOld | hrEqNew
   · rcases List.mem_append.mp hrRefl with hrReflOld | hrReflNew
     · have heqOld : HasCanonicalEqAt eqName P.rows :=
-        ⟨rEq, rRefl, hrEqOld, hrReflOld, hEqNm, hEqPLen, ⟨recF, reflF, resF, idxF, hEqK⟩,
+        ⟨rEq, rRefl, hrEqOld, hrReflOld, hEqNm, hEqPLen, ⟨recF, resF, idxF, impF, isKF, hasProjF, hasEtaF, largeF, hEqK⟩,
           hReflPLen, hReflK, hEqTy, hReflTy⟩
       obtain ⟨ηEq, hco, hblk⟩ := P.denotes.canonicalEq eqName heqOld
       have hco' := (blockRoles_extends P b syn bev').coord_mono eqName _ hco
@@ -4304,7 +4319,7 @@ theorem blockOf_canonicalEq (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
   · rcases List.mem_append.mp hrRefl with hrReflOld | hrReflNew
     · -- Contradiction: `rEq ∈ rs` has ctor `rRefl.name`, so it's in `rs`, clashing with `rRefl ∈ P.rows`.
       rcases blockLayoutPos_row_shape hlay hrEqNew with ⟨s, _, _, hK⟩ | ⟨_, _, _, hK⟩ | ⟨_, _, _, _, _, _, _, hK⟩
-      · rw [hEqK] at hK; injection hK with _ _ hctors _ _ _ _ _ _
+      · rw [hEqK] at hK; injection hK with _ _ hctors _ _ _ _ _ _ _ _ _ _
         have hctLen : (b.types[s]).ctors.length = 1 := by
           have := congrArg List.length hctors.symm; simpa using this
         obtain ⟨_, _, rC, hrCGet, hCSig, _⟩ := blockLayoutPos_ctorRow_of hlay s ⟨0, by omega⟩
@@ -4319,11 +4334,11 @@ theorem blockOf_canonicalEq (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
       · rw [hEqK] at hK; cases hK
       · rw [hEqK] at hK; cases hK
     · have heqNew : HasCanonicalEqAt eqName rs :=
-        ⟨rEq, rRefl, hrEqNew, hrReflNew, hEqNm, hEqPLen, ⟨recF, reflF, resF, idxF, hEqK⟩,
+        ⟨rEq, rRefl, hrEqNew, hrReflNew, hEqNm, hEqPLen, ⟨recF, resF, idxF, impF, isKF, hasProjF, hasEtaF, largeF, hEqK⟩,
           hReflPLen, hReflK, hEqTy, hReflTy⟩
       obtain ⟨hsig, hblk⟩ := canonBlockEv_eq_block P b syn hlay hres bev heqNew
       rcases blockLayoutPos_row_shape hlay hrEqNew with ⟨sEq, _, hEqSig, hEqK2⟩ | ⟨_, _, _, hK⟩ | ⟨_, _, _, _, _, _, _, hK⟩
-      · rw [hEqK] at hEqK2; injection hEqK2 with _ _ _ _ _ _ hall _ _
+      · rw [hEqK] at hEqK2; injection hEqK2 with _ _ _ _ _ hall _ _ _ _ _ _ _
         have hbLen : b.types.length = 1 := by have := congrArg List.length hall.symm; simpa using this
         have hs0 : sEq = ⟨0, by omega⟩ := Fin.ext (by have := sEq.isLt; omega)
         have hco : (blockRoles P b syn bev').coord eqName = some (.ind .here sEq) := by
@@ -4408,7 +4423,8 @@ private theorem rowReadsT_pi_const_nil_typed {ζ : Sigs} {E : Env ζ} {pre : pun
 /-- `ReservedOK` at a row named `Nat`. -/
 private theorem reservedRows_ok_nat {rows : List Row} {r : Row} (h : ReservedOK rows r) (hn : r.name = `Nat) :
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 0 ∧
-    (∃ rec refl res idx, r.kind = .former 0 0 ([`Nat.zero, `Nat.succ]) rec refl 0 ([`Nat]) res idx) ∧
+    (∃ rec res idx imp isK hasProj hasEta large,
+      r.kind = .former 0 0 ([`Nat.zero, `Nat.succ]) rec 0 ([`Nat]) res idx imp isK hasProj hasEta large) ∧
     r.type = expectedType `Nat r.params := by
   unfold ReservedOK at h; rw [hn] at h; simpa [-List.length_eq_zero_iff] using h
 
@@ -4429,7 +4445,8 @@ private theorem reservedRows_ok_nat_succ {rows : List Row} {r : Row} (h : Reserv
 /-- `ReservedOK` at a row named `Bool`. -/
 private theorem reservedRows_ok_bool {rows : List Row} {r : Row} (h : ReservedOK rows r) (hn : r.name = `Bool) :
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 0 ∧
-    (∃ rec refl res idx, r.kind = .former 0 0 ([`Bool.false, `Bool.true]) rec refl 0 ([`Bool]) res idx) ∧
+    (∃ rec res idx imp isK hasProj hasEta large,
+      r.kind = .former 0 0 ([`Bool.false, `Bool.true]) rec 0 ([`Bool]) res idx imp isK hasProj hasEta large) ∧
     r.type = expectedType `Bool r.params := by
   unfold ReservedOK at h; rw [hn] at h; simpa [-List.length_eq_zero_iff] using h
 
@@ -4450,7 +4467,8 @@ private theorem reservedRows_ok_bool_true {rows : List Row} {r : Row} (h : Reser
 /-- `ReservedOK` at a row named `Eq`. -/
 private theorem reservedRows_ok_eq {rows : List Row} {r : Row} (h : ReservedOK rows r) (hn : r.name = `Eq) :
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 1 ∧
-    (∃ rec refl res idx, r.kind = .former 2 1 ([`Eq.refl]) rec refl 0 ([`Eq]) res idx) ∧
+    (∃ rec res idx imp isK hasProj hasEta large,
+      r.kind = .former 2 1 ([`Eq.refl]) rec 0 ([`Eq]) res idx imp isK hasProj hasEta large) ∧
     r.type = expectedType `Eq r.params := by
   unfold ReservedOK at h; rw [hn] at h; simpa [-List.length_eq_zero_iff] using h
 
@@ -4464,7 +4482,8 @@ private theorem reservedRows_ok_eq_refl {rows : List Row} {r : Row} (h : Reserve
 /-- `ReservedOK` at a row named `Iff`. -/
 private theorem reservedRows_ok_iff {rows : List Row} {r : Row} (h : ReservedOK rows r) (hn : r.name = `Iff) :
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 0 ∧
-    (∃ rec refl res idx, r.kind = .former 2 0 ([`Iff.intro]) rec refl 0 ([`Iff]) res idx) ∧
+    (∃ rec res idx imp isK hasProj hasEta large,
+      r.kind = .former 2 0 ([`Iff.intro]) rec 0 ([`Iff]) res idx imp isK hasProj hasEta large) ∧
     r.type = expectedType `Iff r.params := by
   unfold ReservedOK at h; rw [hn] at h; simpa [-List.length_eq_zero_iff] using h
 
@@ -4510,9 +4529,9 @@ private theorem blockOf_reservedRows_nat (P : Pred) (b : BlockDecl) (syn : Block
         exact h⟩
   · have hreadsAll := blockOf_reads_all P b syn bev hlay
     obtain ⟨rNat, hrNat, hNatNm⟩ := List.mem_map.mp hNew
-    obtain ⟨_, _, _, ⟨_, _, _, _, hNatK⟩, _⟩ := reservedRows_ok_nat (hres rNat hrNat) hNatNm
+    obtain ⟨_, _, _, ⟨_, _, _, _, _, _, _, _, hNatK⟩, _⟩ := reservedRows_ok_nat (hres rNat hrNat) hNatNm
     rcases blockLayoutPos_row_shape hlay hrNat with ⟨s, _, _, hK2⟩ | ⟨_, _, _, hK2⟩ | ⟨_, _, _, _, _, _, _, hK2⟩
-    · rw [hNatK] at hK2; injection hK2 with _ _ hctors _ _ _ _ _ _
+    · rw [hNatK] at hK2; injection hK2 with _ _ hctors _ _ _ _ _ _ _ _ _ _
       have hctLen : (b.types[s]).ctors.length = 2 := by have := congrArg List.length hctors.symm; simpa using this
       obtain ⟨_, _, rZ, hrZGet, hZSig, _⟩ := blockLayoutPos_ctorRow_of hlay s ⟨0, by omega⟩
       obtain ⟨_, _, rS, hrSGet, hSSig, _⟩ := blockLayoutPos_ctorRow_of hlay s ⟨1, by omega⟩
@@ -4560,9 +4579,9 @@ private theorem blockOf_reservedRows_bool (P : Pred) (b : BlockDecl) (syn : Bloc
       by simpa [Ctx.map] using Defeq.map preStep hFt⟩
   · have hreadsAll := blockOf_reads_all P b syn bev hlay
     obtain ⟨rB, hrB, hBNm⟩ := List.mem_map.mp hNew
-    obtain ⟨_, _, _, ⟨_, _, _, _, hBK⟩, _⟩ := reservedRows_ok_bool (hres rB hrB) hBNm
+    obtain ⟨_, _, _, ⟨_, _, _, _, _, _, _, _, hBK⟩, _⟩ := reservedRows_ok_bool (hres rB hrB) hBNm
     rcases blockLayoutPos_row_shape hlay hrB with ⟨s, _, _, hK2⟩ | ⟨_, _, _, hK2⟩ | ⟨_, _, _, _, _, _, _, hK2⟩
-    · rw [hBK] at hK2; injection hK2 with _ _ hctors _ _ _ _ _ _
+    · rw [hBK] at hK2; injection hK2 with _ _ hctors _ _ _ _ _ _ _ _ _ _
       have hctLen : (b.types[s]).ctors.length = 2 := by have := congrArg List.length hctors.symm; simpa using this
       obtain ⟨_, _, rF, hrFGet, hFSig, _⟩ := blockLayoutPos_ctorRow_of hlay s ⟨0, by omega⟩
       obtain ⟨_, _, rT, hrTGet, hTSig, _⟩ := blockLayoutPos_ctorRow_of hlay s ⟨1, by omega⟩
@@ -4612,9 +4631,9 @@ private theorem blockOf_reservedRows_eq (P : Pred) (b : BlockDecl) (syn : BlockS
       simp only [hget, Metalean.Entry.block] at hblk
       simp only [Metalean.Entry.map, Metalean.Entry.block, hblk, Eq.block_map]
   · obtain ⟨rEq, hrEq, hEqNm⟩ := List.mem_map.mp hNew
-    obtain ⟨_, _, hEqPLen, ⟨recF, reflF, resF, idxF, hEqK⟩, hEqTy⟩ := reservedRows_ok_eq (hres rEq hrEq) hEqNm
+    obtain ⟨_, _, hEqPLen, ⟨recF, resF, idxF, impF, isKF, hasProjF, hasEtaF, largeF, hEqK⟩, hEqTy⟩ := reservedRows_ok_eq (hres rEq hrEq) hEqNm
     rcases blockLayoutPos_row_shape hlay hrEq with ⟨s, _, _, hK2⟩ | ⟨_, _, _, hK2⟩ | ⟨_, _, _, _, _, _, _, hK2⟩
-    · rw [hEqK] at hK2; injection hK2 with _ _ hctors _ _ _ _ _ _
+    · rw [hEqK] at hK2; injection hK2 with _ _ hctors _ _ _ _ _ _ _ _ _ _
       have hctLen : (b.types[s]).ctors.length = 1 := by have := congrArg List.length hctors.symm; simpa using this
       obtain ⟨_, _, rRefl, hrRGet, hRSig, _⟩ := blockLayoutPos_ctorRow_of hlay s ⟨0, by omega⟩
       have hrRMem : rRefl ∈ rs := List.mem_of_getElem? hrRGet
@@ -4627,7 +4646,7 @@ private theorem blockOf_reservedRows_eq (P : Pred) (b : BlockDecl) (syn : BlockS
       obtain ⟨_, _, hRPLen, hRK, hRTy⟩ := reservedRows_ok_eq_refl (hres rRefl hrRMem) hRNm
       have heqAt : HasCanonicalEqAt `Eq (P.rows ++ rs) := by
         refine ⟨rEq, rRefl, List.mem_append_right _ hrEq, List.mem_append_right _ hrRMem,
-          hEqNm, hEqPLen, ⟨recF, reflF, resF, idxF, hRNm ▸ hEqK⟩, hRPLen, hRK, ?_, ?_⟩
+          hEqNm, hEqPLen, ⟨recF, resF, idxF, impF, isKF, hasProjF, hasEtaF, largeF, hRNm ▸ hEqK⟩, hRPLen, hRK, ?_, ?_⟩
         · obtain ⟨u, hu⟩ := list_len_one_eq hEqPLen; rw [hEqTy, hu]; rfl
         · obtain ⟨u, hu⟩ := list_len_one_eq hRPLen; rw [hRTy, hu]; rfl
       subst hbev'
@@ -4663,9 +4682,9 @@ private theorem blockOf_reservedRows_iff (P : Pred) (b : BlockDecl) (syn : Block
   · obtain ⟨rIff, hrIff, hIffNm⟩ := List.mem_map.mp hNew
     subst hbev'
     obtain ⟨hsig, hblk⟩ := canonBlockEv_iff_block P b syn hlay hres bev hrIff hIffNm
-    obtain ⟨_, _, _, ⟨_, _, _, _, hIffK⟩, _⟩ := reservedRows_ok_iff (hres rIff hrIff) hIffNm
+    obtain ⟨_, _, _, ⟨_, _, _, _, _, _, _, _, hIffK⟩, _⟩ := reservedRows_ok_iff (hres rIff hrIff) hIffNm
     rcases blockLayoutPos_row_shape hlay hrIff with ⟨sIff, _, hIffSig, hK2⟩ | ⟨_, _, _, hK2⟩ | ⟨_, _, _, _, _, _, _, hK2⟩
-    · rw [hIffK] at hK2; injection hK2 with _ _ _ _ _ _ hall _ _
+    · rw [hIffK] at hK2; injection hK2 with _ _ _ _ _ hall _ _ _ _ _ _ _
       have hbLen : b.types.length = 1 := by have := congrArg List.length hall.symm; simpa using this
       have hs0 : sIff = ⟨0, by omega⟩ := Fin.ext (by have := sIff.isLt; omega)
       have hcoIff : (blockRoles P b syn (canonBlockEv P b syn hlay hres bev)).coord `Iff = some (.ind .here sIff) := by
@@ -4704,9 +4723,9 @@ private theorem blockOf_reservedRows_nonempty (P : Pred) (b : BlockDecl) (syn : 
   · obtain ⟨rNe, hrNe, hNeNm⟩ := List.mem_map.mp hNew
     subst hbev'
     obtain ⟨hsig, hblk⟩ := canonBlockEv_nonempty_block P b syn hlay hres bev hrNe hNeNm
-    obtain ⟨_, _, _, ⟨_, _, _, _, hNeK⟩, _⟩ := nonempty_canon_reservedOK (hres rNe hrNe) hNeNm
+    obtain ⟨_, _, _, ⟨_, _, _, _, _, _, _, _, hNeK⟩, _⟩ := nonempty_canon_reservedOK (hres rNe hrNe) hNeNm
     rcases blockLayoutPos_row_shape hlay hrNe with ⟨sNe, _, hNeSig, hK2⟩ | ⟨_, _, _, hK2⟩ | ⟨_, _, _, _, _, _, _, hK2⟩
-    · rw [hNeK] at hK2; injection hK2 with _ _ _ _ _ _ hall _ _
+    · rw [hNeK] at hK2; injection hK2 with _ _ _ _ _ hall _ _ _ _ _ _ _
       have hbLen : b.types.length = 1 := by have := congrArg List.length hall.symm; simpa using this
       have hs0 : sNe = ⟨0, by omega⟩ := Fin.ext (by have := sNe.isLt; omega)
       have hcoNe : (blockRoles P b syn (canonBlockEv P b syn hlay hres bev)).coord `Nonempty = some (.ind .here sNe) := by

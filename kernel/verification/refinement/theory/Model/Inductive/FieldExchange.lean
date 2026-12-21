@@ -101,12 +101,17 @@ private theorem blockRowNames_restored_name {rows₀ : List Row} {b : BlockDecl}
   obtain ⟨_, _, hgenSorts, _, pkg, hrest, htoMem, _⟩ := hgen
   have hbtPos : 0 < b.types.length := List.length_pos_of_ne_nil hbtNe
   have h0some : b.types[0]? = some (b.types[0]'hbtPos) := List.getElem?_eq_getElem hbtPos
-  let G0 := GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
-    (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag
-  have hG0Len : G0.length = memberCountT b syn.registry := by simp [G0, GenerateViewsT]
+  let G0 := selectTables .checked syn.onlyProp
+    (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
+      (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag)
+  have hG0Len : G0.length = memberCountT b syn.registry := by
+    simp only [G0, selectTables]
+    split <;> simp [GenerateViewsT]
   have hG0Name : ∀ j : Fin (memberCountT b syn.registry),
       (G0[j.val]'(by rw [hG0Len]; exact j.isLt)).name = (syn.genSorts j).recName := by
-    intro j; simp [G0, GenerateViewsT]
+    intro j
+    simp only [G0, selectTables]
+    split <;> simp [GeneratedMemberG.selectRules, GenerateViewsT]
   have hPkg : ∃ hlen : pkg.length = memberCountT b syn.registry,
       ∀ j : Fin (memberCountT b syn.registry),
         (pkg[j.val]'(by rw [hlen]; exact j.isLt)).name =

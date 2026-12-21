@@ -384,7 +384,7 @@ theorem rowReadsT_new_quot {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
     rcases hkq with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;>
       simp [Roles.denote, hH]
   · intro _ _ hk; rw [hKind] at hk; cases hk
-  · intro _ _ _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
   · intro q' _ _ hk; rw [hKind] at hk; cases hk; exact ⟨η, hqRole⟩

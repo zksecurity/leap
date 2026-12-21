@@ -10,7 +10,7 @@ and partial-recheck guards) belong to `ReceiverAt`.
 Every guard `decodeSection` enforces is checked by the Rust section reader
 (`kernel/src/artifact/{wire,manifest,arena,decls,mod}.rs` at `f7b82d7bdb`), with no narrowing
 beyond what the reader checks:
-- magic `"leap-kernel-section"` and version `2` (`manifest.rs:63`, `wire.rs:3-4`);
+- magic `"leap-kernel-section"` and version `3` (`manifest.rs:63`, `wire.rs:3-4`);
 - strict boolean flags (`0`/`1`) and valid UTF-8 text (`wire.rs:54-60,80-82`);
 - strict discriminant tags for provenance (`manifest.rs:69-74`), names/levels/terms (`arena.rs`),
   block groups (`decls.rs:31-40`), hints, quotient kinds (`"type"|"ctor"|"lift"|"ind"`),
@@ -132,8 +132,9 @@ inductive KindRec where
   | axiom
   | definition (value : WireRow) (hint : DefHint)
   | opaque
-  | inductive (params indices : Nat) (ctors : List WireRow) (recursive reflexive : Bool)
+  | inductive (params indices : Nat) (ctors : List WireRow) (recursive : Bool)
       (nested : Nat) (all : List WireRow) (resultLevel indexLevel : WireRow)
+      (isImpredicative isK hasProjections hasEta hasLargeElim : Bool)
   | ctor (owner : WireRow) (params fields : Nat)
   | recursor (params indices motives minors : Nat) (k : Bool) (owner : WireRow)
       (rules : List RuleRec)
@@ -145,7 +146,7 @@ inductive IdentityRec where
   | opaqueBody (body : WireRow)
   | theoremFingerprint (fingerprint : Nat)
   | former (params indices : Nat) (ctors all : List WireRow) (nested : Nat)
-      (recursive reflexive unsafeFlag : Bool)
+      (recursive unsafeFlag isImpredicative isK hasProjections hasEta hasLargeElim : Bool)
   | ctor (parent : WireRow) (params fields : Nat) (unsafeFlag : Bool)
   deriving DecidableEq
 
@@ -248,7 +249,7 @@ def readProvenance : Field Provenance := do
 def readManifestPrefix : Field Manifest := do
   let magic ← takeBytes 19
   guard (magic = "leap-kernel-section".toUTF8.data.toList)
-  guard ((← readU32) = 2)
+  guard ((← readU32) = 3)
   let toolchain ← readDigest
   let tag ← readProvenance
   let name ← readText
@@ -335,7 +336,8 @@ def readKind : Field KindRec := do
   | 1 => pure (.definition (← readRow) (← readHint))
   | 2 => pure .opaque
   | 3 => pure (.inductive (← readU32) (← readU32) (← readVec 8 readRow)
-      (← readFlag) (← readFlag) (← readU32) (← readVec 8 readRow) (← readRow) (← readRow))
+      (← readFlag) (← readU32) (← readVec 8 readRow) (← readRow) (← readRow)
+      (← readFlag) (← readFlag) (← readFlag) (← readFlag) (← readFlag))
   | 4 => pure (.ctor (← readRow) (← readU32) (← readU32))
   | 5 => pure (.recursor (← readU32) (← readU32) (← readU32) (← readU32)
       (← readFlag) (← readRow) (← readVec 20 readRule))
@@ -348,7 +350,8 @@ def readIdentity : Field IdentityRec := do
   | 1 => pure (.opaqueBody (← readRow))
   | 2 => pure (.theoremFingerprint (leValue (← takeBytes 16)))
   | 3 => pure (.former (← readU32) (← readU32) (← readVec 8 readRow) (← readVec 8 readRow)
-      (← readU32) (← readFlag) (← readFlag) (← readFlag))
+      (← readU32) (← readFlag) (← readFlag)
+      (← readFlag) (← readFlag) (← readFlag) (← readFlag) (← readFlag))
   | 4 => pure (.ctor (← readRow) (← readU32) (← readU32) (← readFlag))
   | _ => failure
 

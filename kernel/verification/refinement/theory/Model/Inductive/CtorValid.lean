@@ -2489,15 +2489,15 @@ theorem replaceQueueAt_catalogue_regAllocInv {rows : List Row} {names containers
       | some _ => exact (List.getElem?_eq_some_iff.mp h).1
     have hj1' : j < ci₁.nsorts := by rw [← hc₁.2.1]; exact hj1
     have hj2' : j < ci₂.nsorts := by rw [← hc₂.2.1]; exact hj2
-    obtain ⟨_, _, r₁, hr₁, hrnm₁, _, _, _, _, _, _, _, _, _, _, hk₁, _⟩ := hc₁.2.2.2.2.2.2.2 ⟨j, hj1'⟩
-    obtain ⟨_, _, r₂, hr₂, hrnm₂, _, _, _, _, _, _, _, _, _, _, hk₂, _⟩ := hc₂.2.2.2.2.2.2.2 ⟨j, hj2'⟩
+    obtain ⟨_, _, r₁, hr₁, hrnm₁, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hk₁, _⟩ := hc₁.2.2.2.2.2.2.2 ⟨j, hj1'⟩
+    obtain ⟨_, _, r₂, hr₂, hrnm₂, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hk₂, _⟩ := hc₂.2.2.2.2.2.2.2 ⟨j, hj2'⟩
     have hget1' : ci₁.siblingOccs[j]'hj1 = ci₂.siblingOccs[j]'hj2 := by
       rw [List.getElem?_eq_getElem hj1] at hget1
       exact Option.some.inj hget1
     have hrEq : r₁ = r₂ := row_eq_of_name_eq_cv hnd hr₁ hr₂ (by rw [hrnm₁, hrnm₂, hget1'])
     rw [hrEq] at hk₁
     rw [hk₁] at hk₂
-    injection hk₂ with _ _ _ _ _ _ hsibs _ _
+    injection hk₂ with _ _ _ _ _ hsibs _ _ _ _ _ _ _
 
 /-- Distinct registry keys and sibling-allocation provenance for any `BlockLayoutPos` over a
 nodup predecessor `P`. -/
@@ -2636,15 +2636,15 @@ resume_proof entry_installed_ctor_link_aux := by
   dsimp only at hper
   rw [hgetE] at hper
   obtain ⟨hkeyA, hspecF2⟩ := hper
-  obtain ⟨hsibJ, hctJ, rSib, hrSib, hrSibNm, hrSibParams, _, _, niS, csS, recS, reflS, nstS, resS, idxS,
-    hkSib, hcsLen, hctRows⟩ := hci.2.2.2.2.2.2.2 ⟨jE, hjE_ns⟩
+  obtain ⟨hsibJ, hctJ, rSib, hrSib, hrSibNm, hrSibParams, _, _, niS, csS, recS, nstS, resS, idxS,
+    impS, isKS, hasProjS, hasEtaS, largeS, hkSib, hcsLen, hctRows⟩ := hci.2.2.2.2.2.2.2 ⟨jE, hjE_ns⟩
   have hoccSib : rSib.name = rK.name := by
     have hkOcc : (syn.registry[a]).key.containerOcc = ci.siblingOccs[jE]'hsibJ :=
       congrArg AuxKeyAt.containerOcc hkeyA
     rw [hrSibNm, ← hkOcc, hoccEq, hsigK.1]
   have hrSibEq : rSib = rK := row_eq_of_name_eq_cv P.denotes.nodup hrSib hrK_mem hoccSib
   rw [hrSibEq, hkindK] at hkSib
-  injection hkSib with hnpEq hniEq hcsEq _ _ _ hsibOccsEq _ _
+  injection hkSib with hnpEq hniEq hcsEq _ _ hsibOccsEq _ _ _ _ _ _ _
   have hparamsEq : ci.levelParams = synK.universes := by
     rw [← hrSibParams, hrSibEq, ← hsigK.2.1]
     exact (layoutK.2.1 (bK.types[s_K]) (List.getElem_mem s_K.isLt)).2.1
@@ -6773,7 +6773,7 @@ private theorem replaceQueueAt_reg_mentions_primary {rows : List Row} {b : Block
     obtain ⟨n, _, hmem⟩ := containerFn_mem_containers hci
     have hspec := hcat.2.2.1 (n, ci) hmem
     obtain ⟨j, hj, rfl⟩ := List.mem_iff_getElem.mp hcs
-    obtain ⟨_, hctJ, _, _, _, _, _, _, _, csS, _, _, _, _, _, _, hcsLen, hctRows⟩ :=
+    obtain ⟨_, hctJ, _, _, _, _, _, _, _, csS, _, _, _, _, _, _, _, _, _, _, hcsLen, hctRows⟩ :=
       hspec.2.2.2.2.2.2.2 ⟨j, by omega⟩
     obtain ⟨k, hk, rfl⟩ := List.mem_iff_getElem.mp hc
     obtain ⟨rc, _, _, _, _, _, _, _, hrcDExpr⟩ := hctRows ⟨k, by dsimp only at hcsLen; omega⟩
@@ -8050,19 +8050,20 @@ with `all[containerSort]? = some containerOcc` and `abstractedParams.length = np
 private theorem reg_entry_former_row {P : Pred} {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
     (hlay : BlockLayoutPos P.rows b syn rs) (bev : BlockEv P b syn) (k : Fin syn.registry.length) :
     ∃ r ∈ P.rows, r.name = (syn.registry[k]).key.containerOcc ∧
-      ∃ np ni cs rec refl nst all res idx,
-        r.kind = .former np ni cs rec refl nst all res idx ∧
+      ∃ np ni cs rec nst all res idx imp isK hasProj hasEta large,
+        r.kind = .former np ni cs rec nst all res idx imp isK hasProj hasEta large ∧
         all[(syn.registry[k]).key.containerSort]? = some (syn.registry[k]).key.containerOcc ∧
         (syn.registry[k]).key.abstractedParams.length = np := by
   obtain ⟨gp, _, _, _⟩ := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
-  obtain ⟨r, hr, hnm, _, _, np, ni, cs, rec, refl, res, idx, hkind, _, _⟩ := gp.entriesOK k
+  obtain ⟨r, hr, hnm, _, _, np, ni, cs, rec, res, idx, imp, isK, hasProj, hasEta, large, hkind, _, _⟩ := gp.entriesOK k
   have hocc := gp.occ k
   have hnp : (syn.registry[k]).key.abstractedParams.length = np := by
     obtain ⟨hcoE, _, hargsLen, _⟩ := bev.reads.2.2.2.2.2.1 k
     have hdsLen : (syn.registry[k]).key.abstractedParams.length = (bev.entry k).J.nparams := by
       simpa [List.length_map] using hargsLen
     obtain ⟨rc, _, _, _, hcoR, _, _, _, _, _, hform, _⟩ := P.denotes.reads r hr
-    obtain ⟨ι, η, sSort, _, rfl, _, hnpEq, _, _, _, _, _, _⟩ := hform np ni cs rec refl _ _ res idx hkind
+    obtain ⟨ι, η, sSort, _, rfl, _, hnpEq, _⟩ :=
+      hform np ni cs rec _ _ res idx imp isK hasProj hasEta large hkind
     rw [hnm] at hcoR
     rw [hcoE] at hcoR
     injection hcoR with hrcEq
@@ -8070,8 +8071,8 @@ private theorem reg_entry_former_row {P : Pred} {b : BlockDecl} {syn : BlockSyn 
       cases hrcEq; rfl
     rw [hJEq] at hdsLen
     omega
-  exact ⟨r, hr, hnm, np, ni, cs, rec, refl, gp.groupNested (gp.groupOf k), gp.groupSibs (gp.groupOf k),
-    res, idx, hkind, hocc, hnp⟩
+  exact ⟨r, hr, hnm, np, ni, cs, rec, gp.groupNested (gp.groupOf k), gp.groupSibs (gp.groupOf k),
+    res, idx, imp, isK, hasProj, hasEta, large, hkind, hocc, hnp⟩
 
 private theorem head_position_lt_cv : ∀ {ζ : Sigs} {sig : Sig} (η : Head ζ sig), η.position < ζ.length
   | .snoc _ _, _, .here => Nat.lt_succ_self _
@@ -8087,12 +8088,13 @@ private theorem head_sig_eq_of_position_cv :
 
 /-- The sibling list `all` of any former row in `P.rows` has unique names (under `P.Provenance`). -/
 private theorem former_all_getElem?_inj {P : Pred} (hprov : P.Provenance)
-    {r : Row} (hr : r ∈ P.rows) {np ni cs rec refl nst all res idx}
-    (hk : r.kind = .former np ni cs rec refl nst all res idx)
+    {r : Row} (hr : r ∈ P.rows) {np ni cs rec nst all res idx imp isK hasProj hasEta large}
+    (hk : r.kind = .former np ni cs rec nst all res idx imp isK hasProj hasEta large)
     {j₁ j₂ : Nat} {nm : Name}
     (h1 : all[j₁]? = some nm) (h2 : all[j₂]? = some nm) : j₁ = j₂ := by
   obtain ⟨rc, _, _, _, hcoR, _, _, _, _, _, hform, _⟩ := P.denotes.reads r hr
-  obtain ⟨ι, η, sSort, _, rfl, _, _, _, hallLen, _, _, _, _⟩ := hform np ni cs rec refl nst all res idx hk
+  obtain ⟨ι, η, sSort, _, rfl, _, _, _, hallLen, _⟩ :=
+    hform np ni cs rec nst all res idx imp isK hasProj hasEta large hk
   have hj1 : j₁ < all.length := by
     cases h : all[j₁]? with
     | none => rw [h] at h1; cases h1
@@ -8566,8 +8568,8 @@ start_proof aux_recField_case1_key
 
   clear * - hlay bev hprov layoutK rows_subK habsLenA hargsEq hoccEq' hlsEq
 finish_proof aux_recField_case1_key := by
-  obtain ⟨r_k', hr_k', hnm_k', np_k', ni_k', cs_k', rec_k', refl_k', nst_k', all_k', res_k', idx_k',
-    hkind_k', hsort_k', hnp_k'⟩ := reg_entry_former_row hlay bev k'
+  obtain ⟨r_k', hr_k', hnm_k', np_k', ni_k', cs_k', rec_k', nst_k', all_k', res_k', idx_k',
+    imp_k', isK_k', hasProj_k', hasEta_k', large_k', hkind_k', hsort_k', hnp_k'⟩ := reg_entry_former_row hlay bev k'
   obtain ⟨r_s', hrs_s', hsig_s', _, _, hkind_s'⟩ := layoutK.2.2.2.2.2.2.2.2.2.2.1 s'_K
   have hr_s'_mem : r_s' ∈ P.rows := rows_subK r_s' (List.mem_append_right _ (List.mem_of_getElem? hrs_s'))
   have hrEq : r_k' = r_s' :=
@@ -8646,8 +8648,8 @@ start_proof aux_recField_case2_key
     (syn.registry.get k').key.rawLevels = ls' ∧
     (syn.registry.get k').key.abstractedParams = ps' := by
   let tk := (synK.registry.get a₁_K).key
-  obtain ⟨r_tk, hr_tk0, hnm_tk, np_tk, ni_tk, cs_tk, rec_tk, refl_tk, nst_tk, all_tk, res_tk, idx_tk,
-    hkind_tk, hsort_tk, hnp_tk⟩ := reg_entry_former_row layoutK bevK a₁_K
+  obtain ⟨r_tk, hr_tk0, hnm_tk, np_tk, ni_tk, cs_tk, rec_tk, nst_tk, all_tk, res_tk, idx_tk,
+    imp_tk, isK_tk, hasProj_tk, hasEta_tk, large_tk, hkind_tk, hsort_tk, hnp_tk⟩ := reg_entry_former_row layoutK bevK a₁_K
   have hr_tk_mem : r_tk ∈ P.rows := hsubRows r_tk hr_tk0
   have hzsSp2 : z_s.spine = (.const (.name (syn.registry.get k').key.containerOcc)
       ((syn.registry.get k').key.rawLevels.map ULevel.ofRaw),
@@ -8663,8 +8665,8 @@ start_proof aux_recField_case2_key
   clear * - hlay bev hprov habsLenA hps'Spec hnm_tk hkind_tk hsort_tk hnp_tk hr_tk_mem hargsEq hoccEq' hlsEq
     layoutK bevK a₁_K
 resume_proof aux_recField_case2_key := by
-  obtain ⟨r_k', hr_k', hnm_k', np_k', ni_k', cs_k', rec_k', refl_k', nst_k', all_k', res_k', idx_k',
-    hkind_k', hsort_k', hnp_k'⟩ := reg_entry_former_row hlay bev k'
+  obtain ⟨r_k', hr_k', hnm_k', np_k', ni_k', cs_k', rec_k', nst_k', all_k', res_k', idx_k',
+    imp_k', isK_k', hasProj_k', hasEta_k', large_k', hkind_k', hsort_k', hnp_k'⟩ := reg_entry_former_row hlay bev k'
   have hrEq : r_k' = r_tk :=
     row_former_unique_cv P.denotes.nodup hr_k' hr_tk_mem (hnm_k'.trans (hoccEq'.trans hnm_tk.symm))
   rw [hrEq, hkind_tk] at hkind_k'
@@ -8959,7 +8961,7 @@ resume_proof aux_recField_isRec_unpacked := by
   have hregFormer_b : ∀ a' : Fin syn.registry.length,
       ∃ r ∈ P.rows, r.name = (syn.registry[a']).key.containerOcc ∧ r.kind.isFormer = true := by
     intro a'
-    obtain ⟨r, hr, hnm, _, _, _, _, _, _, _, _, _, hkind, _, _⟩ := reg_entry_former_row hlay bev a'
+    obtain ⟨r, hr, hnm, _, _, _, _, _, _, _, _, _, _, _, _, _, hkind, _, _⟩ := reg_entry_former_row hlay bev a'
     exact ⟨r, hr, hnm, by rw [hkind]; rfl⟩
   have hps_closed : ∀ p ∈ ps, p.ClosedAt 0 := by
     intro p hp
@@ -9098,7 +9100,7 @@ finish_proof aux_recField_isRec_unpacked := by
   obtain ⟨rest_K, rest_s, _, hzsSp, _⟩ :=
     SpecOrigin.head_priv (a₁ := a₁_K) hspecZ (Prod.ext hspHdK rfl)
   let tk := (synK.registry.get a₁_K).key
-  obtain ⟨r_tk, hr_tk0, hnm_tk, _, _, _, _, _, _, _, _, _, hkind_tk, _, _⟩ :=
+  obtain ⟨r_tk, hr_tk0, hnm_tk, _, _, _, _, _, _, _, _, _, _, _, _, _, hkind_tk, _, _⟩ :=
     reg_entry_former_row layoutK bevK a₁_K
   have hr_tk_mem : r_tk ∈ P.rows := hsubRows r_tk hr_tk0
   rcases partialRepl_spine_constName hprZ hzsSp with
@@ -9541,7 +9543,7 @@ resume_proof aux_ordField_spec_walk_parts := by
   have hregFormer_b : ∀ a' : Fin syn.registry.length,
       ∃ r ∈ P.rows, r.name = (syn.registry[a']).key.containerOcc ∧ r.kind.isFormer = true := by
     intro a'
-    obtain ⟨r, hr, hnm, _, _, _, _, _, _, _, _, _, hkind, _, _⟩ := reg_entry_former_row hlay bev a'
+    obtain ⟨r, hr, hnm, _, _, _, _, _, _, _, _, _, _, _, _, _, hkind, _, _⟩ := reg_entry_former_row hlay bev a'
     exact ⟨r, hr, hnm, by rw [hkind]; rfl⟩
   have hps_closed : ∀ p ∈ ps, p.ClosedAt 0 := by
     intro p hp

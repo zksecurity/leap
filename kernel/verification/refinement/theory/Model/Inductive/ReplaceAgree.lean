@@ -555,8 +555,8 @@ theorem row_eq_of_name {rows : List Row} (hnd : (rows.map (·.name)).Nodup) {r�
 /-- Two catalogue entries at one name, over nested row lists with distinct names, are equal. -/
 theorem catalogue_entry_eq {rows₁ rows₂ : List Row} (hsub : ∀ r ∈ rows₁, r ∈ rows₂)
     (hnd : (rows₂.map (·.name)).Nodup)
-    (hallnd : ∀ r ∈ rows₂, ∀ np ni cs rec refl nst all res idx,
-      r.kind = .former np ni cs rec refl nst all res idx → all.Nodup)
+    (hallnd : ∀ r ∈ rows₂, ∀ np ni cs rec nst all res idx imp isK hasProj hasEta large,
+      r.kind = .former np ni cs rec nst all res idx imp isK hasProj hasEta large → all.Nodup)
     {prim₁ prim₂ : List Name} {cont₁ cont₂ : List (Name × ContainerAt SessionHead Name)}
     {seeds₁ seeds₂ : List (List (DExpr SessionHead))}
     (h₁ : ContainerCatalogueT rows₁ prim₁ cont₁ seeds₁) (h₂ : ContainerCatalogueT rows₂ prim₂ cont₂ seeds₂)
@@ -565,17 +565,17 @@ theorem catalogue_entry_eq {rows₁ rows₂ : List Row} (hsub : ∀ r ∈ rows�
   have hc₁ := h₁.2.2.1 _ hm₁
   have hc₂ := h₂.2.2.1 _ hm₂
   dsimp only at hc₁ hc₂
-  obtain ⟨ho₁, hso₁, hsc₁, hlp₁, hsi₁, hself₁, ⟨r₁, hr₁, hn₁, hp₁, _, _, ni₁, cs₁, rc₁, rf₁, nst₁, res₁, id₁, hk₁⟩,
+  obtain ⟨ho₁, hso₁, hsc₁, hlp₁, hsi₁, hself₁, ⟨r₁, hr₁, hn₁, hp₁, _, _, ni₁, cs₁, rc₁, nst₁, res₁, id₁, imp₁, isK₁, hp1, he1, lg1, hk₁⟩,
     hsib₁⟩ := hc₁
-  obtain ⟨ho₂, hso₂, hsc₂, hlp₂, hsi₂, hself₂, ⟨r₂, hr₂, hn₂, hp₂, _, _, ni₂, cs₂, rc₂, rf₂, nst₂, res₂, id₂, hk₂⟩,
+  obtain ⟨ho₂, hso₂, hsc₂, hlp₂, hsi₂, hself₂, ⟨r₂, hr₂, hn₂, hp₂, _, _, ni₂, cs₂, rc₂, nst₂, res₂, id₂, imp₂, isK₂, hp2, he2, lg2, hk₂⟩,
     hsib₂⟩ := hc₂
   have hrr : r₁ = r₂ := row_eq_of_name hnd (hsub _ hr₁) hr₂ (hn₁.trans hn₂.symm)
   subst hrr
   rw [hk₁] at hk₂
   simp only [Kind.former.injEq] at hk₂
-  obtain ⟨hnp, -, -, -, -, -, hocc, -, -⟩ := hk₂
+  obtain ⟨hnp, -, -, -, -, hocc, -⟩ := hk₂
   have hlev : ci₁.levelParams = ci₂.levelParams := hp₁.symm.trans hp₂
-  have hallNd := hallnd _ (hsub _ hr₁) _ _ _ _ _ _ _ _ _ hk₁
+  have hallNd := hallnd _ (hsub _ hr₁) _ _ _ _ _ _ _ _ _ _ _ _ _ hk₁
   have hsort : ci₁.sortIdx = ci₂.sortIdx := by
     have e₁ := List.getElem?_eq_some_iff.mp hself₁
     have e₂ := List.getElem?_eq_some_iff.mp hself₂
@@ -588,9 +588,9 @@ theorem catalogue_entry_eq {rows₁ rows₂ : List Row} (hsub : ∀ r ∈ rows�
   have hctors : ci₁.siblingCtors = ci₂.siblingCtors := by
     apply List.ext_getElem (by rw [hsc₁, hsc₂, hns])
     intro j hj₁ hj₂
-    obtain ⟨hsb₁, hct₁, rs₁, hrs₁, hrsn₁, _, _, _, ni₁', cs₁', _, _, _, _, _, hrk₁, hcl₁, hcs₁⟩ :=
+    obtain ⟨hsb₁, hct₁, rs₁, hrs₁, hrsn₁, _, _, _, ni₁', cs₁', _, _, _, _, _, _, _, _, _, hrk₁, hcl₁, hcs₁⟩ :=
       hsib₁ ⟨j, by omega⟩
-    obtain ⟨hsb₂, hct₂, rs₂, hrs₂, hrsn₂, _, _, _, ni₂', cs₂', _, _, _, _, _, hrk₂, hcl₂, hcs₂⟩ :=
+    obtain ⟨hsb₂, hct₂, rs₂, hrs₂, hrsn₂, _, _, _, ni₂', cs₂', _, _, _, _, _, _, _, _, _, hrk₂, hcl₂, hcs₂⟩ :=
       hsib₂ ⟨j, by omega⟩
     have hsibEq : rs₁ = rs₂ := row_eq_of_name hnd (hsub _ hrs₁) hrs₂ (by
       rw [hrsn₁, hrsn₂]; simp only [hocc])
@@ -617,8 +617,8 @@ theorem catalogue_entry_eq {rows₁ rows₂ : List Row} (hsub : ∀ r ∈ rows�
 name both query. -/
 theorem catalogue_find_agree {rows₁ rows₂ : List Row} (hsub : ∀ r ∈ rows₁, r ∈ rows₂)
     (hnd : (rows₂.map (·.name)).Nodup)
-    (hallnd : ∀ r ∈ rows₂, ∀ np ni cs rec refl nst all res idx,
-      r.kind = .former np ni cs rec refl nst all res idx → all.Nodup)
+    (hallnd : ∀ r ∈ rows₂, ∀ np ni cs rec nst all res idx imp isK hasProj hasEta large,
+      r.kind = .former np ni cs rec nst all res idx imp isK hasProj hasEta large → all.Nodup)
     {prim : List Name} {cont₁ cont₂ : List (Name × ContainerAt SessionHead Name)}
     {seeds₁ seeds₂ : List (List (DExpr SessionHead))}
     (h₁ : ContainerCatalogueT rows₁ prim cont₁ seeds₁) (h₂ : ContainerCatalogueT rows₂ prim cont₂ seeds₂)
@@ -636,7 +636,7 @@ theorem catalogue_find_agree {rows₁ rows₂ : List Row} (hsub : ∀ r ∈ rows
     obtain ⟨r, hr, hrn, hrk⟩ := h₂.2.2.2 _ hq₂ hnp hk₂
     have hc₁ := h₁.2.2.1 _ hm₁
     dsimp only at hc₁
-    obtain ⟨_, _, _, _, _, _, ⟨r₁, hr₁, hn₁, _, _, _, _, _, _, _, _, _, _, hk₁'⟩, _⟩ := hc₁
+    obtain ⟨_, _, _, _, _, _, ⟨r₁, hr₁, hn₁, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hk₁'⟩, _⟩ := hc₁
     have hrr := row_eq_of_name hnd (hsub _ hr₁) hr (hn₁.trans hrn.symm)
     subst hrr
     rw [hk₁'] at hrk; cases hrk
@@ -646,7 +646,7 @@ theorem catalogue_find_agree {rows₁ rows₂ : List Row} (hsub : ∀ r ∈ rows
     obtain ⟨r, hr, hrn, hrk⟩ := h₁.2.2.2 _ hq₁ hnp hk₁
     have hc₂ := h₂.2.2.1 _ hm₂
     dsimp only at hc₂
-    obtain ⟨_, _, _, _, _, _, ⟨r₂, hr₂, hn₂, _, _, _, _, _, _, _, _, _, _, hk₂'⟩, _⟩ := hc₂
+    obtain ⟨_, _, _, _, _, _, ⟨r₂, hr₂, hn₂, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hk₂'⟩, _⟩ := hc₂
     have hrr := row_eq_of_name hnd (hsub _ hr) hr₂ (hrn.trans hn₂.symm)
     subst hrr
     rw [hk₂'] at hrk; cases hrk

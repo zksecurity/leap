@@ -1,6 +1,7 @@
 module
 
 public import Model.Inductive.Syntax
+public import SessionTheory.RecursorConvention
 
 /-!
 # Recursor generation and restoration
@@ -505,6 +506,16 @@ def InstalledPackageT (rs : List Row) (p totalCtors : Nat) (G : GeneratedPackage
         ∀ n ls, ri.rhs.HasConst n ls → n ∈ G.map (·.name) → ls = r.params.map ULevel.param)
         rules G[j].rules
 
+/-- The public telescope, motives and minors do not depend on the computation table. -/
+def GeneratedMemberG.selectRules (conv : Leap.EndStatement.RecursorConvention) (onlyProp : Bool)
+    (m : GeneratedMemberG) : GeneratedMemberG :=
+  { m with rules := conv.select onlyProp m.rules }
+
+/-- The selected rows, in the same order as the generated sorts. -/
+def selectTables (conv : Leap.EndStatement.RecursorConvention) (onlyProp : Bool)
+    (G : List GeneratedMemberG) : List GeneratedMemberG :=
+  if conv.restricted onlyProp then G.map (GeneratedMemberG.selectRules conv onlyProp) else G
+
 def famHead (b : BlockDecl) (syn : BlockSyn b) (j : Nat) : Option GenHead :=
   (memberHeadT b syn.registry j).map SessionHead.toGen
 
@@ -522,8 +533,8 @@ def GenRestoreOK (rows₀ : List Row) (b : BlockDecl) (syn : BlockSyn b) (rs : L
   let memberHead : Nat → Option GenTerm := fun t => (famHead b syn t).map (.const · blockLevels)
   ∃ ctorNames : Fin syn.registry.length → List Name,
     (∀ a, ∃ row ∈ rows₀, row.name = (syn.registry[a]).key.containerOcc ∧
-      ∃ np ni rec refl nst all res idx,
-        row.kind = .former np ni (ctorNames a) rec refl nst all res idx) ∧
+      ∃ np ni rec nst all res idx imp isK hasProj hasEta large,
+        row.kind = .former np ni (ctorNames a) rec nst all res idx imp isK hasProj hasEta large) ∧
     (∀ j : Fin (memberCountT b syn.registry),
       some (syn.genSorts j).family = famHead b syn j.val ∧
       some (syn.genSorts j).recName = recHead b syn j.val ∧
@@ -554,7 +565,8 @@ def GenRestoreOK (rows₀ : List Row) (b : BlockDecl) (syn : BlockSyn b) (rs : L
     let M := restoreMaps b syn ctorNames
     ∃ pkg : List GeneratedMemberG,
       RestoreViewsT syn.registry.isEmpty syn.genP M.template M.recName M.ownerName M.ctorLabel
-        (GenerateViewsT syn.genP syn.genSorts blockLevels recLevels syn.recUniverses syn.elim syn.kFlag) =
+        (selectTables .checked syn.onlyProp
+          (GenerateViewsT syn.genP syn.genSorts blockLevels recLevels syn.recUniverses syn.elim syn.kFlag)) =
           some pkg ∧
       pkg.mapM GeneratedMemberG.toMemberT? = some syn.restored ∧
       InstalledPackageT rs b.types.length (totalCtorsT b) syn.restored

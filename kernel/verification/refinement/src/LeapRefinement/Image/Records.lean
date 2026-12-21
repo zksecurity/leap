@@ -254,11 +254,24 @@ def decodeKind (b : ByteArray) (d : Directory) (tag : Nat) (p : List Nat) :
     let np ← idx p 0
     let ni ← idx p 1
     let recursive ← idx p 2
-    let reflexive ← idx p 7
-    let nested ← idx p 8
+    if recursive > 1 then none
     let ctors ← poolWords b d (← idx p 3) (← idx p 4)
     let all ← poolWords b d (← idx p 5) (← idx p 6)
-    pure (.former np ni ctors (recursive ≠ 0) (reflexive ≠ 0) nested all (← idx p 9) (← idx p 10))
+    let nested ← idx p 7
+    let result ← idx p 8
+    let index ← idx p 9
+    let isImpredicative ← idx p 10
+    if isImpredicative > 1 then none
+    let isK ← idx p 11
+    if isK > 1 then none
+    let hasProjections ← idx p 12
+    if hasProjections > 1 then none
+    let hasEta ← idx p 13
+    if hasEta > 1 then none
+    let hasLargeElim ← idx p 14
+    if hasLargeElim > 1 then none
+    pure (.former np ni ctors (recursive ≠ 0) nested all result index
+      (isImpredicative ≠ 0) (isK ≠ 0) (hasProjections ≠ 0) (hasEta ≠ 0) (hasLargeElim ≠ 0))
   | 4 => do pure (.ctor (← idx p 0) (← idx p 1) (← idx p 2))
   | 5 => do
     let n ← idx p 7
@@ -289,10 +302,23 @@ def decodeIdentity (b : ByteArray) (d : Directory) (q : List Nat) :
     let ni ← idx q 2
     let nested ← idx q 3
     let recursive ← idx q 4
-    let reflexive ← idx q 5
-    let ctors ← poolWords b d (← idx q 6) (← idx q 7)
-    let all ← poolWords b d (← idx q 8) (← idx q 9)
-    pure (some (.former np ni ctors all nested (recursive ≠ 0) (reflexive ≠ 0) ((← idx q 10) ≠ 0)))
+    if recursive > 1 then none
+    let ctors ← poolWords b d (← idx q 5) (← idx q 6)
+    let all ← poolWords b d (← idx q 7) (← idx q 8)
+    let unsafeFlag ← idx q 9
+    if unsafeFlag > 1 then none
+    let isImpredicative ← idx q 10
+    if isImpredicative > 1 then none
+    let isK ← idx q 11
+    if isK > 1 then none
+    let hasProjections ← idx q 12
+    if hasProjections > 1 then none
+    let hasEta ← idx q 13
+    if hasEta > 1 then none
+    let hasLargeElim ← idx q 14
+    if hasLargeElim > 1 then none
+    pure (some (.former np ni ctors all nested (recursive ≠ 0) (unsafeFlag ≠ 0)
+      (isImpredicative ≠ 0) (isK ≠ 0) (hasProjections ≠ 0) (hasEta ≠ 0) (hasLargeElim ≠ 0)))
   | 4 => do pure (some (.ctor (← idx q 1) (← idx q 2) (← idx q 3) ((← idx q 4) ≠ 0)))
   | _ => none
 
@@ -301,7 +327,7 @@ unknown kind tag has already failed in `decodeKind`. -/
 def identityPrefix : Nat → Nat
   | 0 | 2 => 0
   | 1 | 4 | 6 => 3
-  | 3 => 11
+  | 3 => 15
   | 5 => 8
   | _ => 8
 

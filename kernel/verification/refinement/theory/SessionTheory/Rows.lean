@@ -220,6 +220,10 @@ def _root_.Leap.EndStatement.IndBlockDecor.mapHead {ζ₁ ζ₂ : Sigs} {E₁ : 
   ctorPerm := d.ctorPerm
   srcFields := fun s c => (d.srcFields s c).mapHead r
   onlyProp := d.onlyProp
+  isImpredicative := d.isImpredicative
+  isK := d.isK
+  hasProjections := d.hasProjections
+  hasEta := d.hasEta
 
 /-- The projection motive of every written field of a level-zero, index-free, single-constructor
 member of the block at `η` with decoration `dec` is typed at its positional field's sort, given

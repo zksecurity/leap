@@ -183,8 +183,9 @@ private theorem installed_former_row_eq_unpacked {P P₀ : Pred} {b : BlockDecl}
     ∃ r₀, rs[s.val]? = some r₀ ∧ SigEq (b.types[s]).sig r₀ ∧
       (∃ idxL, syn.indexLevels[s.val]? = some idxL ∧
         r₀.kind = .former b.params (b.types[s]).indices ((b.types[s]).ctors.map (·.sig.name))
-          syn.recursive syn.reflexive syn.registry.length (b.types.map (·.sig.name))
-          syn.resultLevel idxL) ∧
+          syn.recursive syn.registry.length (b.types.map (·.sig.name))
+          syn.resultLevel idxL syn.isImpredicative syn.kFlag
+          (b.types[s]).hasProjections (b.types[s]).hasEta (!syn.onlyProp)) ∧
       r = r₀ := by
   have hform := layout.2.2.2.2.2.2.2.2.2.2.1 s
   obtain ⟨r₀, hrs0, hsig0, hidx0⟩ := hform
@@ -201,7 +202,8 @@ private theorem installed_former_row_eq_unpacked {P P₀ : Pred} {b : BlockDecl}
 /-- D1: the nested count in a former row of the block is the block's. -/
 theorem InstalledBlock.nested_count {P : Pred} {ι : IndSig} {η : Head P.ζ (.inductive ι)}
     (i : InstalledBlock P η) {r : Row} (hr : r ∈ P.rows)
-    {np ni cs rec refl nst all res idx} (hk : r.kind = .former np ni cs rec refl nst all res idx)
+    {np ni cs rec nst all res idx imp isK hasProj hasEta large}
+    (hk : r.kind = .former np ni cs rec nst all res idx imp isK hasProj hasEta large)
     {s : Fin ι.nsorts} (hc : P.ρ.coord r.name = some (.ind η s)) : nst = ι.nnested := by
   rcases i with ⟨P₀, b, syn, rs, bev, ext, rfl, layout, rows_sub, rfl, roles⟩
   obtain ⟨r₀, _, _, ⟨_, _, hk0⟩, rfl⟩ :=
@@ -213,7 +215,8 @@ theorem InstalledBlock.nested_count {P : Pred} {ι : IndSig} {η : Head P.ζ (.i
 /-- D2: the names in a former row's sibling list are the block's sorts, in order. -/
 theorem InstalledBlock.sibling_coords {P : Pred} {ι : IndSig} {η : Head P.ζ (.inductive ι)}
     (i : InstalledBlock P η) {r : Row} (hr : r ∈ P.rows)
-    {np ni cs rec refl nst all res idx} (hk : r.kind = .former np ni cs rec refl nst all res idx)
+    {np ni cs rec nst all res idx imp isK hasProj hasEta large}
+    (hk : r.kind = .former np ni cs rec nst all res idx imp isK hasProj hasEta large)
     {s : Fin ι.nsorts} (hc : P.ρ.coord r.name = some (.ind η s)) :
     ∃ hlen : all.length = ι.nsorts,
       ∀ j : Fin ι.nsorts, P.ρ.coord (all[j.val]'(by rw [hlen]; exact j.isLt)) = some (.ind η j) := by

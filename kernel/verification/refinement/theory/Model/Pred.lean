@@ -3,6 +3,7 @@ module
 public import Model.Reads
 public import SessionTheory.Lift
 public import SessionTheory.PropProj
+public import SessionTheory.RecursorConvention
 public import Metalean.SetSemantics.Consistency.Extension
 public import Metalean.Builtin.Env
 
@@ -139,13 +140,16 @@ def RowReadsT {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
           (t : Expr ζ ℓ 0),
           let lsFun : Param d.params.length → Level ℓ := fun i => ls[i.val]'(by omega)
           ρ.denote rc ls = some t → (E[.nil] ⊢ t ≡ v₀{lsFun} : ty₀{lsFun})) ∧
-    (∀ np ni ctors rec refl nst all res idx,
-      d.kind = .former np ni ctors rec refl nst all res idx →
+    (∀ np ni ctors rec nst all res idx imp isK hasProj hasEta large,
+      d.kind = .former np ni ctors rec nst all res idx imp isK hasProj hasEta large →
       ∃ (ι : IndSig) (η : Head ζ (.inductive ι)) (sSort : Fin ι.nsorts)
         (dec : IndBlockDecor E η),
         rc = .ind η sSort ∧ ρ.indDecor η = some dec ∧
         np = ι.nparams ∧ ni = ι.nindices sSort ∧
         all.length = ι.nsorts ∧
+        imp = dec.isImpredicative ∧ isK = dec.isK ∧
+        hasProj = dec.hasProjections sSort ∧ hasEta = dec.hasEta sSort ∧
+        large = !dec.onlyProp ∧
         (∃ hct : ctors.length = ι.nctors sSort,
           ∀ (j : Nat) (hj : j < ctors.length),
             ρ.coord (ctors[j]'hj) = some (.ctor η sSort ⟨j, hct ▸ hj⟩)) ∧
@@ -187,11 +191,11 @@ def RowReadsT {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
         np = ι.nparams ∧ ni = ι.allNindices sSort ∧
         nm = ι.nsorts + ι.nnested ∧
         nmin = Fin.sum ι.nctors + Fin.sum ι.auxNctors ∧
-        (k = true →
-          (∀ ν, (E.get η).block.level.eval ν = 0) ∧
-          ι.nsorts = 1 ∧ ι.nnested = 0 ∧
-          ∃ (h0 : 0 < ι.nsorts), ι.nctors ⟨0, h0⟩ = 1 ∧
-            ∃ (hc0 : 0 < ι.nctors ⟨0, h0⟩), ι.allCtorArity (.inl ⟨0, h0⟩) ⟨0, hc0⟩ = 0) ∧
+        RecursorConvention.checked.KMatches dec.isK k
+          ((∀ ν, (E.get η).block.level.eval ν = 0) ∧
+            ι.nsorts = 1 ∧ ι.nnested = 0 ∧
+            ∃ (h0 : 0 < ι.nsorts), ι.nctors ⟨0, h0⟩ = 1 ∧
+              ∃ (hc0 : 0 < ι.nctors ⟨0, h0⟩), ι.allCtorArity (.inl ⟨0, h0⟩) ⟨0, hc0⟩ = 0) ∧
         let ls : Fin ι.nlevels → Level d.params.length := fun j =>
           if hop : dec.onlyProp then
             .param ⟨j.val, by have := j.isLt; simp [hop] at hpsLen; omega⟩
@@ -482,12 +486,14 @@ theorem rowReadsT_lift {ζ₀ ζ₁ : Sigs} {E₀ : Env ζ₀} {E₁ : Env ζ₁
     rw [hdt] at hdt₁; cases hdt₁
     have hEq := (hunf ls hlen t₀ hdt₀).map ext
     rwa [Expr.map_instL, Expr.map_instL] at hEq
-  · intro np ni ctors rec refl nst all res idx hk
-    obtain ⟨ι, η, sSort, dec, rfl, hdec, hnp, hni, hall, ⟨hct, hctors⟩, hnorec, hfx, hnonprop,
-      ⟨hEq, hlvD⟩⟩ := hind np ni ctors rec refl nst all res idx hk
+  · intro np ni ctors rec nst all res idx imp isK hasProj hasEta large hk
+    obtain ⟨ι, η, sSort, dec, rfl, hdec, hnp, hni, hall, himp, hisK, hproj, heta, hlarge,
+      ⟨hct, hctors⟩, hnorec, hfx, hnonprop, ⟨hEq, hlvD⟩⟩ :=
+      hind np ni ctors rec nst all res idx imp isK hasProj hasEta large hk
     have hblk := block_map ext η
     refine ⟨ι, η.map ext.sigs, sSort, dec.map ext, rfl,
       hext.indDecor_mono η dec hdec, hnp, hni, hall,
+      himp, hisK, hproj, heta, hlarge,
       ⟨hct, fun j hj => by simpa [RoleCoord.map] using hext.coord_mono _ _ (hctors j hj)⟩,
       hnorec, fun c => rowFieldExchange_map ext (hfx c), ?_,
       ⟨hEq, by simpa [hblk, Inductive.map] using hlvD⟩⟩
@@ -534,8 +540,7 @@ theorem rowReadsT_lift {ζ₀ ζ₁ : Sigs} {E₀ : Env ζ₀} {E₁ : Env ζ₁
         change ρ₁.coord ind = some (.ind ((E₁.get (η.map ext.sigs)).block.auxSorts a).head
           ((E₁.get (η.map ext.sigs)).block.auxSorts a).sort)
         rw [hblk]; exact hco'
-    · intro hk'
-      simpa [hblk, Inductive.map] using hk_prop hk'
+    · exact ⟨hk_prop.1, fun hk' => by simpa [hblk, Inductive.map] using hk_prop.2 hk'⟩
     · dsimp only
       intro r hr
       obtain ⟨c, rhs₀, hnf, hctorCo, hrhsD, hrhsP, hrhsTy, hrhsBeta⟩ := hrules r hr

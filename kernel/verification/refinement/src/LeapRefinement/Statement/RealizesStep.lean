@@ -816,7 +816,7 @@ theorem extendBlock_realizes (P : Pred) {es : List Entry}
     cases hc : P.ρ.coord s.name with
     | none => exact hc
     | some rc => exact absurd ((P.denotes.dom s.name).mp ⟨rc, hc⟩) (hrsOut _ (hsubRs s hs))
-  · obtain ⟨ι, I, ρ', heq, hExt, hnp, hdec, ⟨hs, htypes⟩, hnested, hnew⟩ :=
+  · obtain ⟨ι, I, ρ', heq, hExt, hnp, ⟨d, hdec, hs, htypes⟩, hnested, hnew⟩ :=
       Model.extendBlock_safe_shape P hrows ev hprov hsafe
     suffices H : Realizes (P.E.snoc (.inductive I)) (Roles.ofModel ρ')
         (es.map (·.decl) ++ [.inductive b.params b.types]) by
@@ -849,12 +849,12 @@ theorem extendBlock_realizes (P : Pred) {es : List Entry}
       simp only [Decl.sigs, List.mem_flatMap, List.mem_cons] at hs
       obtain ⟨t, ht, rfl | hs⟩ := hs
       · obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem ht
-        obtain ⟨hco, -, -, ⟨r, hr, h1, h2, h3, hu, hp⟩, -⟩ := htypes ⟨i, hi⟩
+        obtain ⟨hco, -, -, -, -, -, -, -, ⟨r, hr, h1, h2, h3, hu, hp⟩, -⟩ := htypes ⟨i, hi⟩
         exact ⟨hdeclNew r hr hu hp _ h1 h2 h3, _, hco, rfl⟩
       · obtain ⟨c, hc, rfl⟩ := List.mem_map.mp hs
         obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem ht
         obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hc
-        obtain ⟨-, -, -, -, hcs, hctors⟩ := htypes ⟨i, hi⟩
+        obtain ⟨-, -, -, -, -, -, -, -, -, hcs, hctors⟩ := htypes ⟨i, hi⟩
         obtain ⟨hco, -, r, hr, h1, h2, h3, hu, hp⟩ := hctors ⟨j, hj⟩
         exact ⟨hdeclNew r hr hu hp _ h1 h2 h3, _, hco, rfl⟩
     have hsafeOf : ∀ d', Decl.addsEntry d' = true → Decl.safe d' = true := by
@@ -905,9 +905,10 @@ theorem extendBlock_realizes (P : Pred) {es : List Entry}
       · exact KindOK.map hext (hreal.kinds d' h hs')
       · simp only [List.mem_singleton] at h
         subst h
-        refine ⟨ι, .here, hs, hnp, hdec, fun i => ?_, hnested⟩
-        obtain ⟨h1, h2, h3, -, hc, hctors⟩ := htypes i
-        exact ⟨h1, h2, h3, hc, fun j => ⟨(hctors j).1, (hctors j).2.1⟩⟩
+        refine ⟨ι, .here, d, hs, hnp, hdec, fun i => ?_, hnested⟩
+        obtain ⟨h1, h2, h3, himp, hisK, hproj, heta, hlarge, -, hc, hctors⟩ := htypes i
+        exact ⟨h1, h2, h3, himp, hisK, hproj, heta, hlarge, hc,
+          fun j => ⟨(hctors j).1, (hctors j).2.1⟩⟩
     · rw [hfilt, List.length_append, List.length_singleton]
       have := hreal.entryCount
       simp only [Sigs.length]

@@ -49,6 +49,10 @@ structure IndBlockDecor {ζ : Sigs} (E : Env ζ) {ι : IndSig} (η : Head ζ (.i
   srcFields : (s : ι.SortIdx) → (c : Fin (ι.allNctors s)) →
               Ctx ζ ι.nlevels ι.nparams (ι.nparams + ι.allCtorArity s c)
   onlyProp : Bool
+  isImpredicative : Bool
+  isK : Bool
+  hasProjections : Fin ι.nsorts → Bool
+  hasEta : Fin ι.nsorts → Bool
 
 /-- Transport a `RoleCoord` along a signature prefix morphism `pre : ζ₁ ⟶ ζ₂`. -/
 def RoleCoord.map {ζ₁ ζ₂ : Sigs} (pre : ζ₁ ⟶ ζ₂) : RoleCoord (ζ := ζ₁) → RoleCoord (ζ := ζ₂)
@@ -68,6 +72,10 @@ def IndBlockDecor.map {ζ₁ ζ₂ : Sigs} {E₁ : Env ζ₁} {E₂ : Env ζ₂}
   ctorPerm := d.ctorPerm
   srcFields := fun s c => (d.srcFields s c).map pre.sigs
   onlyProp := d.onlyProp
+  isImpredicative := d.isImpredicative
+  isK := d.isK
+  hasProjections := d.hasProjections
+  hasEta := d.hasEta
 
 /-! ### Let-bearing local telescopes (`LocalTele`), `denoteCoord`, literals, `ExprDenotes` -/
 

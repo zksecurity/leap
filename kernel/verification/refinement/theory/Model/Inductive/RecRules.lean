@@ -66,23 +66,28 @@ theorem blockRoles_safe_shape {rs : List Row} (hlay : BlockLayoutPos P.rows b sy
     let ρ' := blockRoles P b syn bev
     Roles.Extends P.ρ ρ' (Env.Prefix.step .refl) ∧
     ι.nparams = b.params ∧
-    (∃ d, ρ'.indDecor Head.here = some d) ∧
-    (∃ hs : b.types.length = ι.nsorts,
-      ∀ i : Fin b.types.length,
-        let t := b.types[i]
-        let s : Fin ι.nsorts := i.cast hs
-        ρ'.coord t.sig.name = some (.ind Head.here s) ∧
-        ι.nindices s = t.indices ∧
-        ρ'.coord (.str t.sig.name "rec") = some (.recr Head.here (.inl s)) ∧
-        (∃ r ∈ rs, r.name = t.sig.name ∧ r.params = t.sig.params ∧ r.type = t.sig.type ∧
-          r.unsafeFlag = false ∧ r.partialFlag = false) ∧
-        ∃ hc : t.ctors.length = ι.nctors s,
-          ∀ j : Fin t.ctors.length,
-            let c := t.ctors[j]
-            ρ'.coord c.sig.name = some (.ctor Head.here s (j.cast hc)) ∧
-            ι.allCtorArity (.inl s) (j.cast hc) = c.fields ∧
-            ∃ r ∈ rs, r.name = c.sig.name ∧ r.params = c.sig.params ∧ r.type = c.sig.type ∧
-              r.unsafeFlag = false ∧ r.partialFlag = false) ∧
+    (∃ d, ρ'.indDecor Head.here = some d ∧
+      ∃ hs : b.types.length = ι.nsorts,
+        ∀ i : Fin b.types.length,
+          let t := b.types[i]
+          let s : Fin ι.nsorts := i.cast hs
+          ρ'.coord t.sig.name = some (.ind Head.here s) ∧
+          ι.nindices s = t.indices ∧
+          ρ'.coord (.str t.sig.name "rec") = some (.recr Head.here (.inl s)) ∧
+          t.isImpredicative = d.isImpredicative ∧
+          t.isK = d.isK ∧
+          t.hasProjections = d.hasProjections s ∧
+          t.hasEta = d.hasEta s ∧
+          t.hasLargeElim = !d.onlyProp ∧
+          (∃ r ∈ rs, r.name = t.sig.name ∧ r.params = t.sig.params ∧ r.type = t.sig.type ∧
+            r.unsafeFlag = false ∧ r.partialFlag = false) ∧
+          ∃ hc : t.ctors.length = ι.nctors s,
+            ∀ j : Fin t.ctors.length,
+              let c := t.ctors[j]
+              ρ'.coord c.sig.name = some (.ctor Head.here s (j.cast hc)) ∧
+              ι.allCtorArity (.inl s) (j.cast hc) = c.fields ∧
+              ∃ r ∈ rs, r.name = c.sig.name ∧ r.params = c.sig.params ∧ r.type = c.sig.type ∧
+                r.unsafeFlag = false ∧ r.partialFlag = false) ∧
     (∀ t₀, b.types.head? = some t₀ → ∀ a : Fin ι.nnested,
       ρ'.coord (.str t₀.sig.name s!"rec_{a.val + 1}") = some (.recr Head.here (.inr a))) ∧
     (∀ n rc, ρ'.coord n = some rc →
@@ -92,13 +97,15 @@ theorem blockRoles_safe_shape {rs : List Row} (hlay : BlockLayoutPos P.rows b sy
          ∃ s : ι.SortIdx, rc = .recr Head.here s))) := by
   intro ι ρ'
   have hnames := blockRowNames_eq_rs_map hlay
+  have hflAll := hlay.2.2.2.2.2.2.1.2
   have hflags : ∀ r ∈ rs, r.unsafeFlag = false ∧ r.partialFlag = false := hlay.2.2.2.2.2.2.2.2.1
   have hformRs := hlay.2.2.2.2.2.2.2.2.2.2.1
   have hctorRs := hlay.2.2.2.2.2.2.2.2.2.2.2.1
   have hprimF := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
   have hpubOpen := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
-  refine ⟨blockRoles_extends P b syn bev, bev.np_eq, ⟨_, rfl⟩, ⟨rfl, fun i => ?_⟩, ?_, ?_⟩
-  · refine ⟨?_, ?_, ?_, ?_, rfl, fun j => ⟨?_, ?_, ?_⟩⟩
+  refine ⟨blockRoles_extends P b syn bev, bev.np_eq, ⟨blockDecor P b syn bev, rfl, rfl, fun i => ?_⟩, ?_, ?_⟩
+  · have hfl := hflAll (b.types[i]) (List.getElem_mem i.isLt)
+    refine ⟨?_, ?_, ?_, hfl.1, hfl.2.1, rfl, rfl, hfl.2.2, ?_, rfl, fun j => ⟨?_, ?_, ?_⟩⟩
     · apply blockRoles_coord_of_mem P b syn bev hlay
       dsimp only [blockCoords]
       simp only [List.mem_append, List.mem_ofFn]
@@ -1743,7 +1750,7 @@ start_proof blockOf_recursor_rules_parts (P : Pred) (b : BlockDecl) (syn : Block
     let sSort := toSortIdx b.types.length syn.registry.length j
     let E₁ := P.E.snoc (.inductive (blockOf P b syn bev))
     let ρ₁ := blockRoles P b syn bev
-    RecursorConvention.legacy.Table syn.onlyProp rules (∃ hlen : rules.length = ι.allNctors sSort,
+    RecursorConvention.checked.Table syn.onlyProp rules (∃ hlen : rules.length = ι.allNctors sSort,
       ∀ c : Fin rules.length,
         let rule := rules[c]
         let c' : Fin (ι.allNctors sSort) := c.cast hlen
@@ -1759,7 +1766,7 @@ start_proof blockOf_recursor_rules_parts (P : Pred) (b : BlockDecl) (syn : Block
   have hgen : GenRestoreOK P.rows b syn rs :=
     hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
   obtain ⟨ctorNames, hctorRows, hgenSorts, -, pkg, hrestPkg, htoMem, hinst⟩ := hgen
-  obtain ⟨hpkgLen, hpkgSpec⟩ := restoreViewsT_unify .legacy P b syn bev hlay ctorNames pkg hrestPkg
+  obtain ⟨hpkgLen, hpkgSpec⟩ := restoreViewsT_unify .checked P b syn bev hlay ctorNames pkg hrestPkg
   let M := restoreMaps b syn ctorNames
   let G := GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
     (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag
@@ -1772,7 +1779,7 @@ start_proof blockOf_recursor_rules_parts (P : Pred) (b : BlockDecl) (syn : Block
       (M.recName (syn.genSorts t).recName).getD (syn.genSorts t).recName = .name n ∧
       n ∈ syn.restored.map (·.name) := by
     intro t
-    obtain ⟨hn, -, -, -, -, -, -, -, -, -, -⟩ := hpkgSpec t
+    obtain ⟨hn, -, -, -, -, -, -, -, -, -⟩ := hpkgSpec t
     obtain ⟨rt, hrt, hrtName, -⟩ := hinst.2 ⟨t.val, by rw [hrestLen']; exact t.isLt⟩
     have hpmt := hrestGet t.val (by omega) (by omega)
     obtain ⟨pmName, _, hpmN, _, _, _, _, _, hrmEq⟩ := GeneratedMemberG.toMemberT?_parts hpmt
@@ -1963,7 +1970,7 @@ theorem blockOf_recursor_rules (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (be
     let sSort := toSortIdx b.types.length syn.registry.length j
     let E₁ := P.E.snoc (.inductive (blockOf P b syn bev))
     let ρ₁ := blockRoles P b syn bev
-    RecursorConvention.legacy.Table syn.onlyProp rules (∃ hlen : rules.length = ι.allNctors sSort,
+    RecursorConvention.checked.Table syn.onlyProp rules (∃ hlen : rules.length = ι.allNctors sSort,
       ∀ c : Fin rules.length,
         let rule := rules[c]
         let c' : Fin (ι.allNctors sSort) := c.cast hlen
@@ -2016,7 +2023,7 @@ theorem InstalledBlock.recursor_rules_oriented {P : Pred} {ι : IndSig} {η : He
     (hk : r.kind = .recursor np ni nm nmin rules kf ind)
     {idx : ι.SortIdx} {dec : IndBlockDecor P.E η}
     (hc : P.ρ.coord r.name = some (.recr η idx)) (hdec : P.ρ.indDecor η = some dec) :
-    RecursorConvention.legacy.Table dec.onlyProp rules (∃ hlen : rules.length = ι.allNctors idx,
+    RecursorConvention.checked.Table dec.onlyProp rules (∃ hlen : rules.length = ι.allNctors idx,
       ∀ c : Fin rules.length,
         let rule := rules[c]
         let c' : Fin (ι.allNctors idx) := c.cast hlen
@@ -2076,14 +2083,16 @@ theorem Pred.installed_of_indDecor {P : Pred} (hprov : P.Provenance) {ι : IndSi
 /-- Exported wrapper of D1 and D2: every safe `.former` row reports `nst = ι.nnested` and lists all
 sorts of `η` in order. -/
 theorem Provenance.former_extra {P : Pred} (hprov : P.Provenance) {r : Row} (hr : r ∈ P.rows)
-    {np ni cs rec refl nst all res idx} (hk : r.kind = .former np ni cs rec refl nst all res idx)
+    {np ni cs rec nst all res idx imp isK hasProj hasEta large}
+    (hk : r.kind = .former np ni cs rec nst all res idx imp isK hasProj hasEta large)
     {ι : IndSig} {η : Head P.ζ (.inductive ι)} {s : Fin ι.nsorts}
     (hc : P.ρ.coord r.name = some (.ind η s)) :
     nst = ι.nnested ∧
     ∃ hlen : all.length = ι.nsorts,
       ∀ s' : Fin all.length, P.ρ.coord all[s'] = some (.ind η (s'.cast hlen)) := by
   obtain ⟨rc, _, _, _, hrc, _, _, _, _, _, hform, _, _, _⟩ := P.denotes.reads r hr
-  obtain ⟨ι', η', s', dec, hrcEq, hdec, _⟩ := hform np ni cs rec refl nst all res idx hk
+  obtain ⟨ι', η', s', dec, hrcEq, hdec, _⟩ :=
+    hform np ni cs rec nst all res idx imp isK hasProj hasEta large hk
   rw [hc, hrcEq] at hrc
   cases hrc
   obtain ⟨i⟩ := Pred.installed_of_indDecor hprov hdec
@@ -2097,7 +2106,7 @@ theorem Provenance.recursor_rules_oriented {P : Pred} (hprov : P.Provenance) {r 
     (hk : r.kind = .recursor np ni nm nmin rules kf ind)
     {ι : IndSig} {η : Head P.ζ (.inductive ι)} {idx : ι.SortIdx} {dec : IndBlockDecor P.E η}
     (hc : P.ρ.coord r.name = some (.recr η idx)) (hdec : P.ρ.indDecor η = some dec) :
-    RecursorConvention.legacy.Table dec.onlyProp rules (∃ hlen : rules.length = ι.allNctors idx,
+    RecursorConvention.checked.Table dec.onlyProp rules (∃ hlen : rules.length = ι.allNctors idx,
       ∀ c : Fin rules.length,
         let rule := rules[c]
         let c' : Fin (ι.allNctors idx) := c.cast hlen
