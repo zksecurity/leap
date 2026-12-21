@@ -29,10 +29,6 @@ fn pi(input: &mut Input, dom: Expr, body: Expr) -> Expr {
     input.node(Node::Pi(dom, body))
 }
 
-fn lam(input: &mut Input, dom: Expr, body: Expr) -> Expr {
-    input.node(Node::Lam(dom, body))
-}
-
 fn bvar(input: &mut Input, i: u32) -> Expr {
     input.node(Node::Bound(i))
 }
