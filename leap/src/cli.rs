@@ -4430,12 +4430,12 @@ impl Workspace {
         if !cfg.no_cache && !cfg.olean_only {
             if dep_count == 0 {
                 // A workspace that imports none of its dependency packages yet has them ready for when it does.
-                self.admit_archives(plan, &native_keys, download_archives(self.archive_keys(plan), dependency_graph(plan), cfg), cfg);
+                self.admit_archives(plan, &native_keys, download_archives(self.archive_keys(plan), dependency_graph(plan), cfg), true, cfg);
             } else if !matches!(dep_match, DependencySetMatch::Complete(_)) {
                 let dep_mods = plan.dependencies();
                 let what = dependencies_label(&dep_mods);
                 drop(dep_mods);
-                match self.admit_archives(plan, &native_keys, download_archives(self.archive_keys(plan), dependency_graph(plan), cfg), cfg) {
+                match self.admit_archives(plan, &native_keys, download_archives(self.archive_keys(plan), dependency_graph(plan), cfg), true, cfg) {
                     crate::build::dependency_cache::Got::Missing => log_line(cfg, &format!("{what} not in the leap cache")),
                     crate::build::dependency_cache::Got::Had => {}
                     crate::build::dependency_cache::Got::Unpacked { .. } => {
@@ -6494,9 +6494,12 @@ impl Workspace {
     /// its artifacts of its package's modules alone and its index entries under the keys of those modules
     /// ([`Workspace::package_index_keys`]), saying what came: `Unpacked` when an archive came, `Had` when none did but the
     /// user's cache had one, `Missing` when none was there. An archive with an artifact of another module, or an entry
-    /// under another key, is refused, with a warning.
+    /// under another key, is refused, with a warning. With `snapshot`, the top package's admission makes the dependency
+    /// set's snapshot ([`Workspace::make_dependency_snapshot`]); without, a build makes it, over a set it places after
+    /// `leap cache get --full` completed the artifacts, whose links are then the wholes.
     fn admit_archives(&self, plan: &Plan, native_keys: &std::collections::HashMap<String, String>,
-        downloads: impl IntoIterator<Item = (String, crate::build::dependency_cache::Fetched)>, cfg: BuildCfg) -> crate::build::dependency_cache::Got
+        downloads: impl IntoIterator<Item = (String, crate::build::dependency_cache::Fetched)>, snapshot: bool, cfg: BuildCfg)
+        -> crate::build::dependency_cache::Got
     {
         use crate::build::dependency_cache::{Fetched, Got};
         let cache = crate::elab::lean_meta::cache_dir();
@@ -6528,7 +6531,10 @@ impl Workspace {
                         // home of another binary makes it when it has none.
                         let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
                         match staged.admit_derived(&cache, |refs| self.reconstruct_set(plan, native_keys, &package, refs, cfg),
-                            |set, snap| self.make_dependency_snapshot(set, snap),
+                            |set, snap| match snapshot {
+                                true => self.make_dependency_snapshot(set, snap).map(Some),
+                                false => Ok(None),
+                            },
                             || toolchain_startup_snapshots(&self.base, &home)) {
                             Some(Ok(bytes)) => log_line(cfg, &format!("downloaded what a build derived from {package}'s dependency set ({} MB) from the leap cache", bytes / 1_000_000)),
                             Some(Err(e)) => log_warn(cfg, &format!("warning: the leap cache: {package}: {e}")),
@@ -7007,7 +7013,7 @@ impl Workspace {
             std::fs::remove_file(&selection).unwrap_or_else(|e| fail(&format!("{}: {e}", selection.display())));
             log_line(cfg, "the workspace's baseline is deselected: its builds use their own dependencies again");
         }
-        let status = self.get_dependencies(cfg);
+        let status = self.get_dependencies(full, cfg);
         if status != 0 || !full { return status; }
         self.complete_dependencies(cfg)
     }
@@ -7381,8 +7387,8 @@ impl Workspace {
         (hits.into_iter().map(|(_, _, entry, _)| entry.artifact).collect(), dependencies.len())
     }
 
-    /// `leap cache get`'s download: the exit status.
-    fn get_dependencies(&self, cfg: BuildCfg) -> i32 {
+    /// `leap cache get`'s download, `full` for `leap cache get --full`, whose completion comes after: the exit status.
+    fn get_dependencies(&self, full: bool, cfg: BuildCfg) -> i32 {
         let mut plan = self.plan(&[], cfg);
         let (rows, verified) = self.available_natives(&plan);
         let native_keys = plan.native_fingerprints(&rows, &verified);
@@ -7396,7 +7402,7 @@ impl Workspace {
             let top: Vec<_> = self.archive_keys(&plan).into_iter()
                 .filter(|(_, key, top)| *top && crate::build::dependency_cache::derived_missing(key, &cache, &graph)).collect();
             if !top.is_empty() {
-                self.admit_archives(&plan, &native_keys, download_archives(top, graph, cfg), cfg);
+                self.admit_archives(&plan, &native_keys, download_archives(top, graph, cfg), !full, cfg);
             }
             return 0;
         }
@@ -7411,7 +7417,7 @@ impl Workspace {
         if pinned { self.natives(&plan, cfg); }
         // The archives enter the user's cache under the keys of their modules, which take the native libraries'.
         let (rows, verified) = self.available_natives(&plan);
-        let got = self.admit_archives(&plan, &plan.native_fingerprints(&rows, &verified), downloads, cfg);
+        let got = self.admit_archives(&plan, &plan.native_fingerprints(&rows, &verified), downloads, !full, cfg);
         match got {
             crate::build::dependency_cache::Got::Unpacked { .. } => 0,
             crate::build::dependency_cache::Got::Had => {

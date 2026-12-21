@@ -439,12 +439,12 @@ impl Staged {
     /// package's ([`DownloadedSet`]), its kernel image sealed under the name this binary computes for that set and loaded
     /// once against the set's modules. The set's snapshot, when it is of the workspace's set and the cache lacks it,
     /// `make_snapshot` makes on a thread of its own (its caller places the set), linking it at the path it is given, while
-    /// the image downloads and installs; the caches the producer's build added to it go into it after, when its names are
-    /// the producer's ([`SnapshotCaches`]). The size of what came, or why it did not, which leaves the package's admission
+    /// the image downloads and installs, or leaves to a build (none); the caches the producer's build added to it go into
+    /// it after, when its names are the producer's ([`SnapshotCaches`]). The size of what came, or why it did not, which leaves the package's admission
     /// as it is; none when it was not asked for or the manifest names none. Once each part is in the cache,
     /// `downloads/KEY.derived` names them.
     pub(crate) fn admit_derived(&mut self, cache: &Path, reconstruct: impl FnOnce(&DerivedRefs) -> Result<VerifiedSet, String>,
-        make_snapshot: impl FnOnce(&VerifiedSet, &Path) -> Result<std::thread::JoinHandle<Result<super::cache::Lease, String>>, String>,
+        make_snapshot: impl FnOnce(&VerifiedSet, &Path) -> Result<Option<std::thread::JoinHandle<Result<super::cache::Lease, String>>>, String>,
         make_toolchain_image: impl FnOnce() -> Result<(), String>) -> Option<Result<u64, String>>
     {
         let (refs, mut fetch, snapshot, marker) = match std::mem::replace(&mut self.derived, DerivedDownload::NotAsked) {
@@ -469,7 +469,7 @@ impl Staged {
         let snap = self.staging.join("snap");
         let making = match snapshot {
             SnapshotWork::MakeWithCaches => match make_snapshot(&set, &snap) {
-                Ok(making) => Some(making),
+                Ok(making) => making,
                 Err(e) => { failed.push(e); None }
             },
             SnapshotWork::None | SnapshotWork::Caches => None,
@@ -1422,7 +1422,7 @@ pub(super) mod tests {
     fn get_with(server: &str, key: &Hash, cache: &Path, graph: Option<&DependencyGraph>,
         reconstruct: impl FnOnce(&DerivedRefs) -> Result<VerifiedSet, String>, downloading: impl FnOnce()) -> Result<Got, String>
     {
-        get_making(server, key, cache, graph, reconstruct, |set, snap| Ok(make_snapshot(cache, &set.key, NAMES, snap)),
+        get_making(server, key, cache, graph, reconstruct, |set, snap| Ok(Some(make_snapshot(cache, &set.key, NAMES, snap))),
             || panic!("a toolchain image made"), downloading)
     }
 
@@ -1455,7 +1455,7 @@ pub(super) mod tests {
     /// when an image to install needs it.
     fn get_making(server: &str, key: &Hash, cache: &Path, graph: Option<&DependencyGraph>,
         reconstruct: impl FnOnce(&DerivedRefs) -> Result<VerifiedSet, String>,
-        make_snapshot: impl FnOnce(&VerifiedSet, &Path) -> Result<std::thread::JoinHandle<Result<super::super::cache::Lease, String>>, String>,
+        make_snapshot: impl FnOnce(&VerifiedSet, &Path) -> Result<Option<std::thread::JoinHandle<Result<super::super::cache::Lease, String>>>, String>,
         make_toolchain_image: impl FnOnce() -> Result<(), String>, downloading: impl FnOnce()) -> Result<Got, String>
     {
         match download_from(server, key, cache, graph, false, downloading)? {
@@ -1767,7 +1767,7 @@ pub(super) mod tests {
         // and a failure to make it refuses the image, while the package and the snapshot's own admission stand.
         let bare = root.join("bare");
         let make = || { made.set(made.get() + 1); Err("no toolchain here".to_string()) };
-        let snapshot_in = |cache: PathBuf| move |set: &VerifiedSet, snap: &Path| Ok(make_snapshot(&cache, &set.key, NAMES, snap));
+        let snapshot_in = |cache: PathBuf| move |set: &VerifiedSet, snap: &Path| Ok(Some(make_snapshot(&cache, &set.key, NAMES, snap)));
         let e = get_making(&server, &key, &bare, Some(&set_graph()), |_| Ok(fixture_set()), snapshot_in(bare.clone()), make, || {}).map(|_| ()).unwrap_err();
         assert!(e.contains("the kernel image: no toolchain here") && !e.contains("the snapshot"), "{e}");
         assert_eq!(made.get(), 1);
@@ -1934,7 +1934,7 @@ pub(super) mod tests {
         let get = |cache: &Path, key: &Hash, names: &'static [u8]| {
             let made = cache.to_path_buf();
             get_making(&server, key, cache, Some(&set_graph()), |_| Ok(fixture_set()),
-                move |set, snap| Ok(make_snapshot(&made, &set.key, names, snap)), || panic!("a toolchain image made"), || {})
+                move |set, snap| Ok(Some(make_snapshot(&made, &set.key, names, snap))), || panic!("a toolchain image made"), || {})
         };
         // Made here, with the producer's caches in it, and had after.
         let made = root.join("made");
