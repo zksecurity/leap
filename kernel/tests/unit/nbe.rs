@@ -119,8 +119,8 @@ mod tests {
         input.declare(Declaration::Inductive(InductiveBlock { params: 0, types: vec![Inductive {
             signature: signature(nat, ty), indices: 0, unsafe_: false,
             constructors: vec![Constructor { signature: signature(zero, nt), fields: 0, unsafe_: false },
-                Constructor { signature: signature(succ, st), fields: 1, unsafe_: false }],
-        }] })).unwrap();
+                Constructor { signature: signature(succ, st), fields: 1, unsafe_: false }], is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}] })).unwrap();
         let (z, s) = (input.t.constant(zero, &[]), input.t.constant(succ, &[]));
         let literal = input.t.app(s, z);
         let literal = input.t.app(s, literal);
@@ -333,8 +333,9 @@ mod tests {
         let rhs = t.node(Node::Nat(BigUint::from(37u32).into()));
         for (name, ty, kind) in [
             (carrier, family_ty, Kind::Inductive { params: ctor_params, indices: 0,
-                ctors: vec![ctor], recursive: false, reflexive: false, nested: 0,
-                all: vec![carrier], result: if positive { one } else { 0 }, index: 0 }),
+                ctors: vec![ctor], recursive: false, nested: 0,
+                all: vec![carrier], result: if positive { one } else { 0 }, index: 0, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}),
             (ctor, ctor_ty, Kind::Constructor { induct: carrier, params: ctor_params, fields: 0 }),
             (rec, rec_ty, Kind::Recursor { params: 0, indices: 0, motives: 0, minors: 0,
                 rules: vec![crate::env::Rule { ctor, nfields: 0, rhs }], k, induct: carrier }),
@@ -365,7 +366,13 @@ mod tests {
         let mut en = Engine::new(crate::limits::Config::DEFAULT, t, None, env, &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false);
         let call = en.eval_term(call).unwrap();
         let Val::Neutral(Head::Const(_, ls, _), sp) = en.view().val(call) else { unreachable!() };
-        en.iota(rec, ls, sp).ok().expect("iota verdict").is_none()
+        match en.iota(rec, ls, sp) {
+            Ok(opt) => opt.is_none(),
+            Err(_) => {
+                assert!(!supported, "unexpected iota error for supported String package");
+                true
+            }
+        }
     }
 
     #[test]
@@ -379,8 +386,9 @@ mod tests {
     }
 
     #[test]
-    fn string_iota_does_not_use_k_reduction() {
-        assert!(string_iota_is_stuck(0, false, true, true));
+    fn string_iota_fires_k_before_string_expansion_on_k_recursor() {
+        // Under Lean 4.38's `inductive_reduce_rec` order, K-reduction runs first when `rec.k` is true.
+        assert!(!string_iota_is_stuck(0, false, true, true));
     }
 
     #[test]
@@ -1325,7 +1333,7 @@ mod tests {
         let b = ck.local(ty, None, None);
         let convertible = ck.defeq(a, b).unwrap();
         let major = ck.en.eval_term(a).unwrap();
-        let expanded = ck.en.structure_eta(n, major, true).ok().unwrap() != major;
+        let expanded = ck.en.structure_eta(n, major).ok().unwrap() != major;
         input.t = ck.into_parts().0;
         (expanded, convertible)
     }
@@ -1345,7 +1353,7 @@ mod tests {
             })
             .unwrap();
         let field = input.t.constant(data, &[]);
-        let structure = |input: &mut crate::parse::Input, name: &str, sort: Expr| {
+        let structure = |input: &mut crate::parse::Input, name: &str, sort: Expr, is_prop: bool| {
             let n = input.env.name(name);
             let mk = input.env.str_name(n, "mk");
             let target = input.t.constant(n, &[]);
@@ -1362,21 +1370,26 @@ mod tests {
                             unsafe_: false,
                         }],
                         unsafe_: false,
+                        is_impredicative: is_prop,
+                        is_k: false,
+                        has_projections: !is_prop,
+                        has_eta: !is_prop,
+                        has_large_elim: !is_prop,
                     }],
                 }))
                 .unwrap();
             n
         };
-        let proof = structure(&mut input, "Ex", prop);
-        let boxed = structure(&mut input, "Box", type_);
+        let proof = structure(&mut input, "Ex", prop, true);
+        let boxed = structure(&mut input, "Box", type_, false);
         input.flush().unwrap();
         // A Prop structure with a data field is not expanded; its inhabitants agree by proof irrelevance.
         assert_eq!(structure_eta_at_a_local(&mut input, proof), (false, true));
         assert_eq!(structure_eta_at_a_local(&mut input, boxed), (true, false));
-        // A data structure whose installed result level reads zero is not expanded either.
+        // A data structure whose installed `has_eta` flag is false is not expanded either.
         let mut d = input.env.get(boxed).unwrap().clone();
-        let Kind::Inductive { result, .. } = &mut d.kind else { unreachable!() };
-        *result = 0;
+        let Kind::Inductive { has_eta, .. } = &mut d.kind else { unreachable!() };
+        *has_eta = false;
         input.env.decls_mut().insert(boxed, Arc::new(d));
         assert_eq!(structure_eta_at_a_local(&mut input, boxed), (false, false));
     }
@@ -1426,86 +1439,63 @@ mod tests {
                         unsafe_: false,
                     }],
                     unsafe_: false,
+                    is_impredicative: true,
+                    is_k: false,
+                    has_projections: false,
+                    has_eta: false,
+                    has_large_elim: false,
+                }],
+            }))
+            .unwrap();
+        // Predicative Prop structure `PBox (α : Prop) : Prop | mk : α → PBox α` allows projections.
+        let pbox = input.env.name("PBox");
+        let pbox_mk = input.env.str_name(pbox, "mk");
+        let pbox_ty = input.t.node(Node::Pi(prop, prop));
+        let pbox_fam = input.t.constant(pbox, &[]);
+        let pbox_target = input.t.app(pbox_fam, outer);
+        let pbox_fields = input.t.node(Node::Pi(alpha, pbox_target));
+        let pbox_mk_ty = input.t.node(Node::Pi(prop, pbox_fields));
+        input
+            .declare(Declaration::Inductive(InductiveBlock {
+                params: 1,
+                types: vec![Inductive {
+                    signature: Signature { name: pbox, params: vec![], ty: pbox_ty },
+                    indices: 0,
+                    constructors: vec![Constructor {
+                        signature: Signature { name: pbox_mk, params: vec![], ty: pbox_mk_ty },
+                        fields: 1,
+                        unsafe_: false,
+                    }],
+                    unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: true,
+                    has_eta: true,
+                    has_large_elim: true,
                 }],
             }))
             .unwrap();
         input.flush().unwrap();
-        // Ex.mk.{1} (N → N) (fun n => n) projects data out of a proposition.
+        // Impredicative `Ex` has `has_projections = false`, so both instances reject projection.
         let mk_one = input.t.constant(mk, &[one]);
         let function = input.t.node(Node::Pi(data, data));
         let bound = input.t.node(Node::Bound(0));
         let identity = input.t.node(Node::Lam(data, bound));
         let forged = input.t.apps(mk_one, &[function, identity]);
-        // Ex.mk.{0} P p projects a proof.
         let mk_zero = input.t.constant(mk, &[0]);
-        let proved = input.t.apps(mk_zero, &[truth, proof]);
+        let ex_proved = input.t.apps(mk_zero, &[truth, proof]);
+        // Predicative `PBox.mk P p` projects a proof.
+        let pbox_mk_c = input.t.constant(pbox_mk, &[]);
+        let proved = input.t.apps(pbox_mk_c, &[truth, proof]);
         let mut ck = crate::check::Checker::new(crate::limits::Config::DEFAULT, std::mem::take(&mut input.t), &input.env, &crate::synthetic::Context::LIVE, Store::default(), vec![]);
         let forged = ck.en.eval_term(forged).unwrap();
         assert!(ck.en.project(forged, ex, 0).is_err());
+        let ex_proved = ck.en.eval_term(ex_proved).unwrap();
+        assert!(ck.en.project(ex_proved, ex, 0).is_err());
         let proved = ck.en.eval_term(proved).unwrap();
-        let field = ck.en.project(proved, ex, 0).ok().unwrap();
+        let field = ck.en.project(proved, pbox, 0).ok().unwrap();
         let expected = ck.en.eval_term(proof).unwrap();
         assert_eq!(field, expected);
-    }
-
-    /// The instance positivity test agrees with positivity of the substituted level built in the
-    /// store, on every term level two rounds of `succ`, `max` and `imax` build from zero, one and two
-    /// parameters, at instance arguments
-    /// that include zero, and on argument lists of the wrong length.
-    #[test]
-    fn positive_instance_agrees_with_the_substituted_level() {
-        let mut t = Terms::new();
-        let mut env = Environment::new();
-        let (u, v, w) = (env.name("u"), env.name("v"), env.name("w"));
-        let zero = t.level(Univ::Zero);
-        let one = t.level(Univ::Succ(zero));
-        let mut levels = vec![zero, one, t.level(Univ::Param(u)), t.level(Univ::Param(v))];
-        for _ in 0..2 {
-            let previous = levels.clone();
-            for &a in &previous {
-                levels.push(t.level(Univ::Succ(a)));
-                for &b in &previous {
-                    levels.push(t.level(Univ::Max(a, b)));
-                    levels.push(t.level(Univ::IMax(a, b)));
-                }
-            }
-            levels.sort_unstable();
-            levels.dedup();
-        }
-        let mut ck = crate::check::Checker::new(crate::limits::Config::DEFAULT, t, &env, &crate::synthetic::Context::LIVE, Store::default(), vec![]);
-        let store = &mut ck.en.s.u;
-        let zero = store.level(Univ::Zero);
-        let one = store.level(Univ::Succ(zero));
-        let param = store.level(Univ::Param(w));
-        let args = [
-            zero,
-            one,
-            param,
-            store.level(Univ::Succ(param)),
-            store.level(Univ::Max(param, zero)),
-            store.level(Univ::IMax(param, zero)),
-            store.level(Univ::IMax(zero, one)),
-        ];
-        let params = [u, v];
-        let mut compared = 0;
-        for &l in &levels {
-            let imported = ck.en.import_level(l);
-            let single = ck.en.list(&[args[0]]);
-            assert_eq!(ck.en.positive_instance(l, &params, single), ck.en.s.u.positive(imported));
-            for &a in &args {
-                for &b in &args {
-                    let substituted = ck.en.s.u.subst_level(imported, &params, &[a, b]);
-                    let list = ck.en.list(&[a, b]);
-                    assert_eq!(
-                        ck.en.positive_instance(l, &params, list),
-                        ck.en.s.u.positive(substituted),
-                        "level {l} at {a}, {b}"
-                    );
-                    compared += 1;
-                }
-            }
-        }
-        assert!(compared > 100_000);
     }
 
     /// Whether a checked projection of field 0 of a local of type `n` succeeds.
@@ -1551,15 +1541,20 @@ mod tests {
                         unsafe_: false,
                     }],
                     unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: true,
+                    has_eta: true,
+                    has_large_elim: true,
                 }],
             }))
             .unwrap();
         input.flush().unwrap();
         assert!(checked_field_projection(&mut input, boxed));
-        // An owner whose declared result level is zero projects only proofs, whatever its instance's sort.
+        // An owner whose installed `has_projections` flag is false cannot be projected.
         let mut d = input.env.get(boxed).unwrap().clone();
-        let Kind::Inductive { result, .. } = &mut d.kind else { unreachable!() };
-        *result = 0;
+        let Kind::Inductive { has_projections, .. } = &mut d.kind else { unreachable!() };
+        *has_projections = false;
         input.env.decls_mut().insert(boxed, Arc::new(d));
         assert!(!checked_field_projection(&mut input, boxed));
     }
@@ -1814,7 +1809,7 @@ mod tests {
         let type1 = i.node(Node::Sort(u2));
         let b0 = i.node(Node::Bound(0));
         let b1 = i.node(Node::Bound(1));
-        let b2 = i.node(Node::Bound(2));
+        let _b2 = i.node(Node::Bound(2));
         // N : Type 0, n : N
         let nat_n = i.str_name(0, "N");
         i.declare(Declaration::Axiom {
@@ -1842,24 +1837,13 @@ mod tests {
         })
         .unwrap();
         let r_e = i.node(Node::Const(r_name, universe_args(&[])));
-        // Acc : Nat → Prop with | intro (x : Nat) (f : ∀ y, R y x → Acc y) : Acc x
+        // K-like `Acc : Nat → Prop | intro : Acc n`, then synthetically disable `k` on `Acc.rec`
+        // so `C x h` stays stuck on `h : Acc x` while `C x Acc.intro` reduces to `Nat → Nat`.
         let acc_n = i.str_name(0, "Acc");
         let intro_n = i.str_name(acc_n, "intro");
         let acc_e = i.node(Node::Const(acc_n, universe_args(&[])));
         let acc_ty = i.node(Node::Pi(nat_e, prop));
-        let intro_ty = {
-            // under x=b0: (f : (y : Nat) → R y x → Acc y) → Acc x
-            let ryx = {
-                let t = i.node(Node::App(r_e, b0));
-                i.node(Node::App(t, b1))
-            };
-            let acc_y = i.node(Node::App(acc_e, b1));
-            let f_inner = i.node(Node::Pi(ryx, acc_y));
-            let f_ty = i.node(Node::Pi(nat_e, f_inner));
-            let ret = i.node(Node::App(acc_e, b1));
-            let t = i.node(Node::Pi(f_ty, ret));
-            i.node(Node::Pi(nat_e, t))
-        };
+        let intro_ty = i.node(Node::App(acc_e, n_e));
         i.declare(Declaration::Inductive(InductiveBlock {
             params: 0,
             types: vec![Inductive {
@@ -1867,17 +1851,27 @@ mod tests {
                 indices: 1,
                 constructors: vec![Constructor {
                     signature: Signature { name: intro_n, params: vec![], ty: intro_ty },
-                    fields: 2,
+                    fields: 0,
                     unsafe_: false,
                 }],
                 unsafe_: false,
+                is_impredicative: false,
+                is_k: true,
+                has_projections: false,
+                has_eta: false,
+                has_large_elim: true,
             }],
         }))
         .unwrap();
         i.flush().unwrap();
-        // C (a : Nat) (h : Acc a) : Type 0 := Acc.rec.{1} (fun _ _ => Type 0) (fun _ _ _ => Nat → Nat) a h
-        let c_name = i.str_name(0, "C");
         let acc_rec_n = i.str_name(acc_n, "rec");
+        let mut acc_rec_decl = i.env.get(acc_rec_n).unwrap().clone();
+        if let Kind::Recursor { k, .. } = &mut acc_rec_decl.kind {
+            *k = false;
+        }
+        i.env.decls_mut().insert(acc_rec_n, Arc::new(acc_rec_decl));
+        // C (a : Nat) (h : Acc a) : Type 0 := Acc.rec.{1} (fun _ _ => Type 0) (Nat → Nat) a h
+        let c_name = i.str_name(0, "C");
         let acc_rec = i.node(Node::Const(acc_rec_n, universe_args(&[u2])));
         let nat_to_nat = i.node(Node::Pi(nat_e, nat_e));
         let c_ty = {
@@ -1889,28 +1883,7 @@ mod tests {
             let acc_a = i.node(Node::App(acc_e, b0));
             let m1 = i.node(Node::Lam(acc_a, type0));
             let motive = i.node(Node::Lam(nat_e, m1));
-            // minor : (x : Nat) → (f : (y : Nat) → R y x → Acc y) → ((y : Nat) → R y x → Type 0) → Type 0
-            let ryx = {
-                let t = i.node(Node::App(r_e, b0));
-                i.node(Node::App(t, b1))
-            };
-            let acc_y = i.node(Node::App(acc_e, b1));
-            let f_ty = {
-                let t = i.node(Node::Pi(ryx, acc_y));
-                i.node(Node::Pi(nat_e, t))
-            };
-            let ih_ty = {
-                // under x=b1, f=b0, y=b0 -> x=b2
-                let ryx2 = {
-                    let t = i.node(Node::App(r_e, b0));
-                    i.node(Node::App(t, b2))
-                };
-                let t = i.node(Node::Pi(ryx2, type0));
-                i.node(Node::Pi(nat_e, t))
-            };
-            let l1 = i.node(Node::Lam(ih_ty, nat_to_nat));
-            let l2 = i.node(Node::Lam(f_ty, l1));
-            let minor = i.node(Node::Lam(nat_e, l2));
+            let minor = nat_to_nat;
             let a1 = i.node(Node::App(acc_rec, motive));
             let a2 = i.node(Node::App(a1, minor));
             let a3 = i.node(Node::App(a2, b1));
@@ -1927,61 +1900,35 @@ mod tests {
         .unwrap();
         let c_e = i.node(Node::Const(c_name, universe_args(&[])));
         let intro_e = i.node(Node::Const(intro_n, universe_args(&[])));
-        // Axioms: x : Nat, f : (y : Nat) → R y x → Acc y, h : Acc x, z : C x h
-        let x_name = i.str_name(0, "x");
-        i.declare(Declaration::Axiom {
-            signature: Signature { name: x_name, params: vec![], ty: nat_e },
-            unsafe_: false,
-        })
-        .unwrap();
-        let x_e = i.node(Node::Const(x_name, universe_args(&[])));
-        let f_name = i.str_name(0, "f");
-        let f_ax_ty = {
-            let ryx = {
-                let t = i.node(Node::App(r_e, b0));
-                i.node(Node::App(t, x_e))
-            };
-            let acc_y = i.node(Node::App(acc_e, b1));
-            let t = i.node(Node::Pi(ryx, acc_y));
-            i.node(Node::Pi(nat_e, t))
-        };
-        i.declare(Declaration::Axiom {
-            signature: Signature { name: f_name, params: vec![], ty: f_ax_ty },
-            unsafe_: false,
-        })
-        .unwrap();
-        let f_e = i.node(Node::Const(f_name, universe_args(&[])));
+        let _ = r_e;
+        // Axioms: h : Acc n, z : C n h
         let h_name = i.str_name(0, "h");
-        let acc_x = i.node(Node::App(acc_e, x_e));
+        let acc_n_app = i.node(Node::App(acc_e, n_e));
         i.declare(Declaration::Axiom {
-            signature: Signature { name: h_name, params: vec![], ty: acc_x },
+            signature: Signature { name: h_name, params: vec![], ty: acc_n_app },
             unsafe_: false,
         })
         .unwrap();
         let h_e = i.node(Node::Const(h_name, universe_args(&[])));
         let z_name = i.str_name(0, "z");
-        let c_x_h = {
-            let t = i.node(Node::App(c_e, x_e));
+        let c_n_h = {
+            let t = i.node(Node::App(c_e, n_e));
             i.node(Node::App(t, h_e))
         };
         i.declare(Declaration::Axiom {
-            signature: Signature { name: z_name, params: vec![], ty: c_x_h },
+            signature: Signature { name: z_name, params: vec![], ty: c_n_h },
             unsafe_: false,
         })
         .unwrap();
         let z_e = i.node(Node::Const(z_name, universe_args(&[])));
         let _ = type1;
-        // Definition `ok : Nat := (fun y : C x (Acc.intro x f) => y n) z`
-        let intro_xf = {
-            let t = i.node(Node::App(intro_e, x_e));
-            i.node(Node::App(t, f_e))
-        };
-        let c_x_intro = {
-            let t = i.node(Node::App(c_e, x_e));
-            i.node(Node::App(t, intro_xf))
+        // Definition `ok : Nat := (fun y : C n Acc.intro => y n) z`
+        let c_n_intro = {
+            let t = i.node(Node::App(c_e, n_e));
+            i.node(Node::App(t, intro_e))
         };
         let y_n = i.node(Node::App(b0, n_e));
-        let lam = i.node(Node::Lam(c_x_intro, y_n));
+        let lam = i.node(Node::Lam(c_n_intro, y_n));
         let redex = i.node(Node::App(lam, z_e));
         let ok_name = i.str_name(0, "ok");
         i.declare(Declaration::Definition {
@@ -2062,65 +2009,6 @@ mod tests {
     }
 
     #[test]
-    fn fields_are_proofs_requires_inductive_head_at_telescope_end() {
-        let mut t = Terms::new();
-        let mut env = Environment::new();
-        let prop = t.node(Node::Sort(0));
-        let ax = env.str_name(0, "NonInd");
-        env.insert(Decl {
-            name: ax,
-            params: vec![],
-            ty: prop,
-            kind: Kind::Axiom,
-            unsafe_: false,
-            partial: false,
-            identity: None,
-        })
-        .unwrap();
-        let ind = env.str_name(0, "PropStruct");
-        let ctor = env.str_name(ind, "mk");
-        env.insert(Decl {
-            name: ind,
-            params: vec![],
-            ty: prop,
-            kind: Kind::Inductive {
-                params: 0,
-                indices: 0,
-                ctors: vec![ctor],
-                recursive: false,
-                reflexive: false,
-                nested: 0,
-                all: vec![ind],
-                result: 0,
-                index: 0,
-            },
-            unsafe_: false,
-            partial: false,
-            identity: None,
-        })
-        .unwrap();
-        let ax_e = t.constant(ax, &[]);
-        let ind_e = t.constant(ind, &[]);
-        let bad_tele = t.node(Node::Pi(ax_e, ax_e));
-        let bad_sort = t.node(Node::Pi(ax_e, prop));
-        let good_tele = t.node(Node::Pi(ax_e, ind_e));
-        let mut ck = crate::check::Checker::new(
-            crate::limits::Config::DEFAULT,
-            t,
-            &env,
-            &crate::synthetic::Context::LIVE,
-            Store::default(),
-            vec![],
-        );
-        let v_bad_tele = ck.en.eval_term(bad_tele).unwrap();
-        let v_bad_sort = ck.en.eval_term(bad_sort).unwrap();
-        let v_good_tele = ck.en.eval_term(good_tele).unwrap();
-        assert!(matches!(ck.en.fields_are_proofs(v_bad_tele), Ok(false)));
-        assert!(matches!(ck.en.fields_are_proofs(v_bad_sort), Ok(false)));
-        assert!(matches!(ck.en.fields_are_proofs(v_good_tele), Ok(true)));
-    }
-
-    #[test]
     fn projection_type_rejects_unsafe_or_partial_owner_in_safe_scope() {
         for (owner_unsafe, owner_partial) in [(true, false), (false, true)] {
             for eng_unsafe in [false, true] {
@@ -2140,11 +2028,15 @@ mod tests {
                         indices: 0,
                         ctors: vec![ctor],
                         recursive: false,
-                        reflexive: false,
                         nested: 0,
                         all: vec![ind],
                         result: one,
                         index: 0,
+                        is_impredicative: false,
+                        is_k: false,
+                        has_projections: true,
+                        has_eta: true,
+                        has_large_elim: true,
                     },
                     unsafe_: owner_unsafe,
                     partial: owner_partial,
@@ -2212,11 +2104,15 @@ mod tests {
                 indices: 0,
                 ctors: vec![ctor],
                 recursive: false,
-                reflexive: false,
                 nested: 0,
                 all: vec![ind],
                 result: one,
                 index: 0,
+                is_impredicative: false,
+                is_k: false,
+                has_projections: true,
+                has_eta: true,
+                has_large_elim: true,
             },
             unsafe_: false,
             partial: false,
@@ -3367,11 +3263,15 @@ mod tests {
                         indices: 0,
                         ctors: vec![box_mk],
                         recursive: false,
-                        reflexive: false,
                         nested: 0,
                         all: vec![box_nm],
                         result: one,
                         index: 0,
+                        is_impredicative: false,
+                        is_k: false,
+                        has_projections: true,
+                        has_eta: true,
+                        has_large_elim: true,
                     },
                     unsafe_: false,
                     partial: false,

@@ -313,7 +313,11 @@ def _nested_reserved_member_name() -> bytes:
                         "numNested": 0,
                         "isRec": False,
                         "isUnsafe": False,
-                        "isReflexive": False,
+                        "isImpredicative": False,
+                        "isK": False,
+                        "hasProjections": False,
+                        "hasEta": False,
+                        "hasLargeElim": True,
                     }
                 ],
                 "ctors": [],
@@ -441,7 +445,11 @@ def _inductive_free_local() -> bytes:
                         "numNested": 0,
                         "isRec": False,
                         "isUnsafe": False,
-                        "isReflexive": False,
+                        "isImpredicative": False,
+                        "isK": False,
+                        "hasProjections": False,
+                        "hasEta": False,
+                        "hasLargeElim": True,
                     }
                 ],
                 "ctors": [
@@ -502,7 +510,11 @@ def _quotient_unused(*, numeral: bool) -> bytes:
                         "numNested": 0,
                         "isRec": False,
                         "isUnsafe": False,
-                        "isReflexive": False,
+                        "isImpredicative": False,
+                        "isK": True,
+                        "hasProjections": False,
+                        "hasEta": False,
+                        "hasLargeElim": True,
                     }
                 ],
                 "ctors": [
@@ -611,7 +623,11 @@ def _inductive_literal_negative() -> bytes:
                         "numNested": 0,
                         "isRec": True,
                         "isUnsafe": False,
-                        "isReflexive": False,
+                        "isImpredicative": False,
+                        "isK": False,
+                        "hasProjections": False,
+                        "hasEta": False,
+                        "hasLargeElim": True,
                     }
                 ],
                 "ctors": [
@@ -638,7 +654,11 @@ def _inductive_literal_negative() -> bytes:
                         "numNested": 0,
                         "isRec": False,
                         "isUnsafe": False,
-                        "isReflexive": False,
+                        "isImpredicative": False,
+                        "isK": False,
+                        "hasProjections": False,
+                        "hasEta": False,
+                        "hasLargeElim": True,
                     }
                 ],
                 "ctors": [],
@@ -667,7 +687,11 @@ def _inductive_literal_negative() -> bytes:
                         "numNested": 0,
                         "isRec": False,
                         "isUnsafe": False,
-                        "isReflexive": False,
+                        "isImpredicative": False,
+                        "isK": False,
+                        "hasProjections": True,
+                        "hasEta": True,
+                        "hasLargeElim": True,
                     }
                 ],
                 "ctors": [

@@ -25,6 +25,11 @@ fn inductive(name: Name, ty: Expr, indices: u32, constructors: Vec<Constructor>)
         indices,
         constructors,
         unsafe_: false,
+        is_impredicative: false,
+        is_k: false,
+        has_projections: false,
+        has_eta: false,
+        has_large_elim: true,
     }
 }
 fn constructor(name: Name, ty: Expr, fields: u32) -> Constructor {

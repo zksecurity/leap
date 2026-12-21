@@ -138,8 +138,8 @@ mod tests {
                 signature: sig(nm, tp),
                 indices: 0,
                 constructors: vec![ct(zero_nm, nat, 0), ct(succ_nm, nat_to_nat, 1)],
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         }))
         .unwrap();
         let box_ty = k.node(c(box_nm));
@@ -151,6 +151,11 @@ mod tests {
                 indices: 0,
                 constructors: vec![ct(box_mk_nm, box_mk_ty, 1)],
                 unsafe_: false,
+                is_impredicative: false,
+                is_k: false,
+                has_projections: true,
+                has_eta: true,
+                has_large_elim: true,
             }],
         }))
         .unwrap();
@@ -180,6 +185,11 @@ mod tests {
                 indices: 0,
                 constructors: vec![ct(pair_mk_nm, pair_mk_ty, 2)],
                 unsafe_: false,
+                is_impredicative: false,
+                is_k: false,
+                has_projections: true,
+                has_eta: true,
+                has_large_elim: true,
             }],
         }))
         .unwrap();

@@ -64,8 +64,8 @@ mod tests {
                     fields: 1,
                     unsafe_: false,
                 }],
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         })).unwrap();
         i.flush().unwrap();
         let (old, var) = (0..i.t.node_len()).find_map(|index| {
@@ -203,8 +203,8 @@ mod tests {
                     fields: 0,
                     unsafe_: false,
                 }],
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         };
         i.declare(Declaration::Inductive(block)).unwrap();
         let bad = i.env.name("Bad");
@@ -400,8 +400,8 @@ mod tests {
                     fields: 0,
                     unsafe_: false,
                 }],
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         })).unwrap();
         i.commit_checkpoint(&block).unwrap();
         let query = i.checkpoint().unwrap();
@@ -447,8 +447,8 @@ mod tests {
                     Constructor { signature: Signature { name: zero, params: vec![], ty: nat_t }, fields: 0, unsafe_: false },
                     Constructor { signature: Signature { name: succ, params: vec![], ty: succ_t }, fields: 1, unsafe_: false },
                 ],
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         })).unwrap();
         i.check_dependencies(literal).unwrap();
         assert!(i.dependencies.get(literal as usize));

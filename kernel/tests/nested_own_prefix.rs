@@ -122,6 +122,7 @@ impl World {
             &params.iter().map(|(x, _)| v(x)).collect::<Vec<_>>(),
         );
         let mut cty = fields.iter().rev().fold(result, |b, f| arrow(f.clone(), b));
+        let has_large_elim = !matches!(sort, E::Sort(0));
         let mut ity = sort;
         for (x, a) in params.iter().rev() {
             cty = pi(x, a.clone(), cty);
@@ -148,6 +149,11 @@ impl World {
                     unsafe_: false,
                 }],
                 unsafe_: false,
+                is_impredicative: false,
+                is_k: false,
+                has_projections: false,
+                has_eta: false,
+                has_large_elim,
             }],
         }));
         r.and_then(|()| self.input.flush())

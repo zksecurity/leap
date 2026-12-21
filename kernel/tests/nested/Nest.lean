@@ -79,7 +79,7 @@ def block (lps : List Name) (np : Nat) (types : List (Name × Expr × List (Name
   let mut cs := #[]
   for (n, ty, ctors) in types do
     let tyI ← ex ty
-    ts := ts.push s!"\{\"name\":{← nm n},\"levelParams\":{lpsS},\"type\":{tyI},\"numParams\":{np},\"numIndices\":0,\"all\":{all},\"ctors\":{← ids (ctors.map (·.1))},\"numNested\":{nested},\"isRec\":{isRec},\"isUnsafe\":false,\"isReflexive\":false}"
+    ts := ts.push s!"\{\"name\":{← nm n},\"levelParams\":{lpsS},\"type\":{tyI},\"numParams\":{np},\"numIndices\":0,\"all\":{all},\"ctors\":{← ids (ctors.map (·.1))},\"numNested\":{nested},\"isRec\":{isRec},\"isUnsafe\":false,\"isImpredicative\":false,\"isK\":false,\"hasProjections\":false,\"hasEta\":false,\"hasLargeElim\":true}"
     let mut idx := 0
     for (c, cty, nf) in ctors do
       let ctyI ← ex cty
@@ -134,7 +134,8 @@ def constructorCase (f : Expr) : InductiveType :=
   { name := `T, type := ty1, ctors := [
     { name := `T.z, type := tT },
     { name := `T.s, type := .forallE `t tT tT .default },
-    { name := `T.mk, type := .forallE `a (mkAppN (mkConst ``C) #[tT, f]) tT .default }] }
+    { name := `T.mk, type := .forallE `a (mkAppN (mkConst ``C) #[tT, f]) tT .default }],
+    isImpredicative := false, isK := false, hasProjections := false, hasEta := false, hasLargeElim := true }
 
 def arrowBinder : Name :=
   .num (.str (.str (.str (.str .anonymous "a") "_@") "_internal") "_hyg") 0

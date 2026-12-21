@@ -52,7 +52,7 @@ mod tests {
             r#"{"ie":14,"forallE":{"name":10,"type":5,"body":13,"binderInfo":"implicit"}}"#,
             r#"{"ie":15,"lam":{"name":12,"type":8,"body":10,"binderInfo":"default"}}"#,
             r#"{"ie":16,"lam":{"name":10,"type":5,"body":15,"binderInfo":"implicit"}}"#,
-            r#"{"inductive":{"ctors":[{"cidx":0,"induct":4,"isUnsafe":false,"levelParams":[5,6],"name":7,"numFields":0,"numParams":0,"type":3}],"recs":[{"all":[4],"isUnsafe":false,"k":false,"levelParams":[9,5,6],"name":8,"numIndices":0,"numMinors":1,"numMotives":1,"numParams":0,"rules":[{"ctor":7,"nfields":0,"rhs":16}],"type":14}],"types":[{"all":[4],"ctors":[7],"isRec":false,"isReflexive":false,"isUnsafe":false,"levelParams":[5,6],"name":4,"numIndices":0,"numNested":0,"numParams":0,"type":2}]}}"#,
+            r#"{"inductive":{"ctors":[{"cidx":0,"induct":4,"isUnsafe":false,"levelParams":[5,6],"name":7,"numFields":0,"numParams":0,"type":3}],"recs":[{"all":[4],"isUnsafe":false,"k":false,"levelParams":[9,5,6],"name":8,"numIndices":0,"numMinors":1,"numMotives":1,"numParams":0,"rules":[{"ctor":7,"nfields":0,"rhs":16}],"type":14}],"types":[{"all":[4],"ctors":[7],"isRec":false,"isUnsafe":false,"isImpredicative":false,"isK":false,"hasProjections":true,"hasEta":true,"hasLargeElim":true,"levelParams":[5,6],"name":4,"numIndices":0,"numNested":0,"numParams":0,"type":2}]}}"#,
             r#"{"il":8,"succ":0}"#,
         ].join("\n") + "\n";
         let mut input = Input::new(NonZeroUsize::MIN);
@@ -85,7 +85,7 @@ mod tests {
             r#"{"ie":20,"forallE":{"name":5,"type":1,"body":19,"binderInfo":"default"}}"#,
             r#"{"ie":21,"forallE":{"name":4,"type":0,"body":20,"binderInfo":"default"}}"#,
             r#"{"ie":22,"forallE":{"name":8,"type":13,"body":21,"binderInfo":"implicit"}}"#,
-            r#"{"inductive":{"ctors":[],"recs":[{"all":[1],"isUnsafe":false,"k":false,"levelParams":[7,2,3],"name":6,"numIndices":2,"numMinors":0,"numMotives":1,"numParams":0,"rules":[],"type":22}],"types":[{"all":[1],"ctors":[],"isRec":false,"isReflexive":false,"isUnsafe":false,"levelParams":[2,3],"name":1,"numIndices":2,"numNested":0,"numParams":0,"type":4}]}}"#,
+            r#"{"inductive":{"ctors":[],"recs":[{"all":[1],"isUnsafe":false,"k":false,"levelParams":[7,2,3],"name":6,"numIndices":2,"numMinors":0,"numMotives":1,"numParams":0,"rules":[],"type":22}],"types":[{"all":[1],"ctors":[],"isRec":false,"isUnsafe":false,"isImpredicative":false,"isK":false,"hasProjections":false,"hasEta":false,"hasLargeElim":true,"levelParams":[2,3],"name":1,"numIndices":2,"numNested":0,"numParams":0,"type":4}]}}"#,
             r#"{"il":4,"succ":0}"#,
         ].join("\n") + "\n";
         let mut input = Input::new(NonZeroUsize::MIN);
@@ -111,8 +111,12 @@ mod tests {
             ctors: vec![],
             nested: 0,
             recursive: false,
-            reflexive: false,
             all: vec![name],
+            is_impredicative: false,
+            is_k: false,
+            has_projections: false,
+            has_eta: false,
+            has_large_elim: true,
         }];
 
         let error = declare_checked_inductives(&mut input, &inds, &[], &[name], false, u32::MAX, &[0])
@@ -154,8 +158,8 @@ mod tests {
                 signature: signature(family, alias_ref),
                 indices: 1,
                 constructors: vec![],
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         })).unwrap();
         input.flush().unwrap();
         let rec = input.env.str_name(family, "rec");
@@ -189,8 +193,8 @@ mod tests {
                     fields: 1,
                     unsafe_,
                 }],
-                unsafe_,
-            }],
+                unsafe_, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         }
     }
 
@@ -385,7 +389,7 @@ mod tests {
 {"ie":1,"const":{"name":1,"us":[]}}
 {"in":4,"str":{"pre":1,"str":"rec"}}
 {"ie":2,"forallE":{"name":0,"type":1,"body":1,"binderInfo":"default"}}
-{"inductive":{"types":[{"name":1,"levelParams":[],"type":0,"numParams":0,"numIndices":0,"all":[1],"ctors":[2,3],"numNested":0,"isRec":true,"isUnsafe":false,"isReflexive":false}],"ctors":[{"name":2,"levelParams":[],"type":1,"induct":1,"cidx":0,"numParams":0,"numFields":0,"isUnsafe":false},{"name":3,"levelParams":[],"type":2,"induct":1,"cidx":1,"numParams":0,"numFields":1,"isUnsafe":false}],"recs":[{"name":4,"levelParams":[],"type":0,"numParams":0,"numIndices":0,"numMotives":1,"numMinors":2,"all":[1],"k":false,"rules":[],"isUnsafe":false}]}}
+{"inductive":{"types":[{"name":1,"levelParams":[],"type":0,"numParams":0,"numIndices":0,"all":[1],"ctors":[2,3],"numNested":0,"isRec":true,"isUnsafe":false,"isImpredicative":false,"isK":false,"hasProjections":false,"hasEta":false,"hasLargeElim":true}],"ctors":[{"name":2,"levelParams":[],"type":1,"induct":1,"cidx":0,"numParams":0,"numFields":0,"isUnsafe":false},{"name":3,"levelParams":[],"type":2,"induct":1,"cidx":1,"numParams":0,"numFields":1,"isUnsafe":false}],"recs":[{"name":4,"levelParams":[],"type":0,"numParams":0,"numIndices":0,"numMotives":1,"numMinors":2,"all":[1],"k":false,"rules":[],"isUnsafe":false}]}}
 "#;
 
     #[test]
@@ -475,7 +479,7 @@ mod tests {
 {"ie":0,"sort":1}
 {"ie":1,"const":{"name":1,"us":[]}}
 {"ie":2,"forallE":{"name":0,"type":1,"body":1,"binderInfo":"default"}}
-{"inductive":{"types":[{"name":1,"levelParams":[],"type":0,"numParams":0,"numIndices":0,"all":[1],"ctors":[2,3],"numNested":0,"isRec":true,"isUnsafe":false,"isReflexive":false}],"ctors":[{"name":2,"levelParams":[],"type":1,"induct":1,"cidx":0,"numParams":0,"numFields":0,"isUnsafe":false},{"name":3,"levelParams":[],"type":2,"induct":1,"cidx":1,"numParams":0,"numFields":1,"isUnsafe":false}],"recs":[]}}
+{"inductive":{"types":[{"name":1,"levelParams":[],"type":0,"numParams":0,"numIndices":0,"all":[1],"ctors":[2,3],"numNested":0,"isRec":true,"isUnsafe":false,"isImpredicative":false,"isK":false,"hasProjections":false,"hasEta":false,"hasLargeElim":true}],"ctors":[{"name":2,"levelParams":[],"type":1,"induct":1,"cidx":0,"numParams":0,"numFields":0,"isUnsafe":false},{"name":3,"levelParams":[],"type":2,"induct":1,"cidx":1,"numParams":0,"numFields":1,"isUnsafe":false}],"recs":[]}}
 {"in":4,"str":{"pre":1,"str":"rec"}}
 {"in":5,"str":{"pre":0,"str":"f"}}
 {"il":2,"succ":1}
@@ -581,8 +585,12 @@ mod tests {
             ctors: vec![input.env.name_map()["N.z"], input.env.name_map()["N.s"]],
             nested: 0,
             recursive: true,
-            reflexive: false,
             all: vec![n],
+            is_impredicative: false,
+            is_k: false,
+            has_projections: false,
+            has_eta: false,
+            has_large_elim: true,
         }
     }
 
@@ -660,8 +668,8 @@ mod tests {
                     signature: Signature { name: n, params: vec![], ty: self.type_ },
                     indices: 0,
                     constructors: vec![Constructor { signature: Signature { name: mk, params: vec![], ty }, fields: fields.len() as u32, unsafe_: false }],
-                    unsafe_: false,
-                }],
+                    unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
             };
             self.input.declare(Declaration::Inductive(block)).and_then(|()| self.input.flush())?;
             let rec = self.input.env.str_name(n, "rec");
@@ -752,8 +760,8 @@ mod tests {
                 signature: Signature { name: b, params: vec![], ty: w.type_ },
                 indices: 0,
                 constructors: [bt, bf].map(|name| Constructor { signature: Signature { name, params: vec![], ty: bty }, fields: 0, unsafe_: false }).to_vec(),
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         };
         w.input.declare(Declaration::Inductive(block)).unwrap();
         w.input.flush().unwrap();
@@ -840,8 +848,12 @@ mod tests {
                     ctors: vec![],
                     nested: 0,
                     recursive: false,
-                    reflexive: false,
                     all: vec![nm],
+                    is_impredicative: true,
+                    is_k: false,
+                    has_projections: false,
+                    has_eta: false,
+                    has_large_elim: true,
                 };
                 let family = input.t.constant(nm, &[]);
                 let field = input.t.node(Node::Pi(literal, prop));
@@ -892,8 +904,8 @@ mod tests {
                     signature: Signature { name: c, params: vec![u], ty },
                     indices: 1,
                     constructors: vec![],
-                    unsafe_: false,
-                }],
+                    unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
             })).unwrap();
             let mut container = input.env.get(c).unwrap().clone();
             let Kind::Inductive { index, .. } = &mut container.kind else {
@@ -924,8 +936,8 @@ mod tests {
                         fields: 1,
                         unsafe_: false,
                     }],
-                    unsafe_: false,
-                }],
+                    unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
             }));
             if corrupt {
                 let error = checked.unwrap_err().to_string();
@@ -970,8 +982,8 @@ mod tests {
                 signature: Signature { name: l, params: vec![], ty: former },
                 indices: 0,
                 constructors,
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         })).unwrap();
         // Tree : Type with node : L Tree → Tree is accepted.
         let tree = input.env.name("Tree");
@@ -985,8 +997,8 @@ mod tests {
                 signature: Signature { name: tree, params: vec![], ty },
                 indices: 0,
                 constructors,
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         })).unwrap();
         assert!(input.env.name_map().contains_key("Tree.rec_1"));
         // The restored check accepts the nested field that positivity rejects,
@@ -999,8 +1011,12 @@ mod tests {
             ctors: vec![node_name],
             nested: 0,
             recursive: false,
-            reflexive: false,
             all: vec![tree],
+            is_impredicative: false,
+            is_k: false,
+            has_projections: false,
+            has_eta: false,
+            has_large_elim: true,
         };
         let big = input.t.node(Node::Pi(ty, tc));
         let original = |ty| Ctor {
@@ -1013,7 +1029,7 @@ mod tests {
         let mut ck = Checker::new(crate::limits::Config::DEFAULT, std::mem::take(&mut input.t), &input.env, &crate::synthetic::Context::LIVE, Store::default(), vec![]);
         let inds = [ind];
         let check = |ck: &mut Checker<'_>, ty, fields| {
-            check_ctors(ck, &[original(ty)], &inds, &[], &[], one, &[tree], fields).map(|_| ())
+            check_ctors(ck, &[original(ty)], &inds, &[], &[], one, false, fields).map(|_| ())
         };
         let error = check(&mut ck, node, Fields::Positive).unwrap_err().to_string();
         assert!(error.contains("non valid occurrence of the datatypes being declared"), "{error}");
@@ -1050,8 +1066,8 @@ mod tests {
                     fields: 1,
                     unsafe_: false,
                 }],
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         };
         input.declare(Declaration::Inductive(block)).unwrap();
         input.flush().unwrap();
@@ -1078,8 +1094,8 @@ mod tests {
                     fields: 2,
                     unsafe_: false,
                 }],
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         };
         input.declare(Declaration::Inductive(block)).unwrap();
         input.flush().unwrap();
@@ -1169,8 +1185,8 @@ mod tests {
                     fields: 0,
                     unsafe_: false,
                 }],
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         };
         let error = input.declare(Declaration::Inductive(block)).unwrap_err().to_string();
         assert!(error.contains("partially present inductive block"), "{error}");
@@ -1194,10 +1210,14 @@ mod tests {
                     all: vec![u],
                     ctors: vec![u_mk],
                     recursive: false,
-                    reflexive: false,
                     nested: 0,
                     result: 0,
                     index: 0,
+                    is_impredicative: false,
+                    is_k: true,
+                    has_projections: false,
+                    has_eta: false,
+                    has_large_elim: true,
                 },
                 unsafe_: false,
                 partial: false,
@@ -1209,7 +1229,12 @@ mod tests {
             ctors: vec![u_mk],
             nested: 0,
             recursive: false,
-            reflexive: false,
+            is_impredicative: false,
+            is_k: true,
+            has_projections: false,
+            has_eta: false,
+            has_large_elim: true,
+            
         }];
         let ctors = vec![Ctor {
             d: Decl {
@@ -1267,6 +1292,11 @@ mod tests {
                         unsafe_: false,
                     }],
                     unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: true,
+                    has_eta: true,
+                    has_large_elim: true,
                 }],
             };
             input.declare(Declaration::Inductive(block)).unwrap();
@@ -1389,8 +1419,8 @@ mod group_order_tests {
                         fields: nf,
                         unsafe_: false,
                     }],
-                    unsafe_: false,
-                }],
+                    unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
             }
         }
         /// Declare the block, returning its nested count.
@@ -1424,8 +1454,12 @@ mod group_order_tests {
                 ctors: ctor_names,
                 nested: 0,
                 recursive: false,
-                reflexive: false,
                 all: vec![name],
+                is_impredicative: false,
+                is_k: false,
+                has_projections: false,
+                has_eta: false,
+                has_large_elim: true,
             };
             let c = i.constructors.into_iter().next().unwrap();
             let ctor = Ctor {
@@ -1546,8 +1580,8 @@ mod group_order_tests {
                     signature: Signature { name: nn, params: ps.clone(), ty: ity },
                     indices: 0,
                     constructors: vec![Constructor { signature: Signature { name: mk, params: ps, ty: cty }, fields: 1, unsafe_: false }],
-                    unsafe_: false,
-                }],
+                    unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
             }))
             .and_then(|()| input.flush())
             .unwrap();
@@ -1575,8 +1609,8 @@ mod group_order_tests {
                     signature: Signature { name: tn, params: ps.clone(), ty },
                     indices: 0,
                     constructors: vec![Constructor { signature: Signature { name: mk, params: ps, ty: cty }, fields: fs.len() as u32, unsafe_: false }],
-                    unsafe_: false,
-                }],
+                    unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
             }))
             .and_then(|()| input.flush())
             .unwrap();
@@ -1656,8 +1690,8 @@ mod group_order_tests {
                     signature: Signature { name: dn, params: vec![un], ty: ity },
                     indices: 0,
                     constructors: vec![Constructor { signature: Signature { name: dmk, params: vec![un], ty: cty }, fields: 2, unsafe_: false }],
-                    unsafe_: false,
-                }],
+                    unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
             }))
             .and_then(|()| input.flush())
             .unwrap();
@@ -1780,6 +1814,11 @@ mod group_order_tests {
                         Constructor { signature: Signature { name: cons, params: vec![], ty: cons_ty }, fields: 2, unsafe_: false },
                     ],
                     unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: false,
+                    has_eta: false,
+                    has_large_elim: false,
                 }],
             }))
             .and_then(|()| input.flush())
@@ -1818,6 +1857,11 @@ mod group_order_tests {
                         Constructor { signature: Signature { name: node, params: vec![], ty: node_ty }, fields: 2, unsafe_: false },
                     ],
                     unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: false,
+                    has_eta: false,
+                    has_large_elim: false,
                 }],
             }))
             .and_then(|()| input.flush())
@@ -1853,6 +1897,11 @@ mod group_order_tests {
                         unsafe_: false,
                     }],
                     unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: false,
+                    has_eta: false,
+                    has_large_elim: false,
                 }],
             }))
             .and_then(|()| input.flush())
@@ -1885,6 +1934,11 @@ mod group_order_tests {
                         unsafe_: false,
                     }],
                     unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: false,
+                    has_eta: false,
+                    has_large_elim: false,
                 }],
             }))
             .and_then(|()| input.flush())
@@ -1931,6 +1985,11 @@ mod group_order_tests {
                         unsafe_: false,
                     }],
                     unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: false,
+                    has_eta: false,
+                    has_large_elim: false,
                 }],
             }))
             .and_then(|()| input.flush())
@@ -1969,8 +2028,8 @@ mod group_order_tests {
                         fields: 1,
                         unsafe_: false,
                     }],
-                    unsafe_: false,
-                }],
+                    unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
             }))
             .and_then(|()| input.flush())
             .unwrap();
@@ -1998,8 +2057,8 @@ mod group_order_tests {
                         fields: 2,
                         unsafe_: false,
                     }],
-                    unsafe_: false,
-                }],
+                    unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
             }))
             .and_then(|()| input.flush())
             .unwrap();
@@ -2027,8 +2086,12 @@ mod group_order_tests {
                 ctors: vec![t_mk],
                 nested: nested_flag,
                 recursive: false,
-                reflexive: false,
                 all: vec![t_n],
+                is_impredicative: false,
+                is_k: false,
+                has_projections: false,
+                has_eta: false,
+                has_large_elim: true,
             };
             let ctor = Ctor {
                 d: Decl {
@@ -2136,8 +2199,8 @@ mod group_order_tests {
                         fields: 1,
                         unsafe_: false,
                     }],
-                    unsafe_: false,
-                }],
+                    unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
             }))
             .and_then(|()| input.flush())
             .unwrap();
@@ -2149,8 +2212,12 @@ mod group_order_tests {
             ctors: vec![d_mk],
             nested: 0,
             recursive: false,
-            reflexive: false,
             all: vec![d_n],
+            is_impredicative: false,
+            is_k: false,
+            has_projections: false,
+            has_eta: false,
+            has_large_elim: true,
         };
         let ctor = Ctor {
             d: input.env.get(d_mk).unwrap().clone(),
@@ -2189,5 +2256,88 @@ mod group_order_tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("Outside") && err.contains("outside its block dependency closure"), "{err}");
+    }
+
+    /// Direct helper test for partial temporary-axiom insertion failure inside `with_restored_decls`:
+    /// former 0 is a tracked spelling (`And`) and former 1 collides with an existing declaration.
+    /// The error captures the partially inserted temporary former in `provisional_constants()`,
+    /// while `with_restored_decls` restores `decls`, `written_len`, and the spelling `context`,
+    /// and `checks.reset_keeping_verdicts()` clears temporary-axiom-era caches.
+    #[test]
+    fn partial_temp_axiom_insertion_restores_decls_writes_context_and_captures_provisional() {
+        let mut input = Input::new(NonZeroUsize::MIN);
+        let prop = input.t.node(Node::Sort(0));
+        let existing = input.env.name("Existing");
+        input
+            .declare(Declaration::Axiom {
+                signature: Signature { name: existing, params: vec![], ty: prop },
+                unsafe_: false,
+            })
+            .unwrap();
+        input.flush().unwrap();
+
+        let and_name = input.env.name("And");
+        assert_eq!(input.context().get("And"), None);
+        let before_decls_len = input.env.decls().len();
+        let before_written_len = input.env.written_len();
+
+        let mk_ind = |name: Name| Ind {
+            d: Decl {
+                name,
+                params: vec![],
+                ty: prop,
+                kind: Kind::Axiom,
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            },
+            params: 0,
+            indices: 0,
+            ctors: vec![],
+            nested: 0,
+            recursive: false,
+            all: vec![and_name, existing],
+            is_impredicative: false,
+            is_k: false,
+            has_projections: false,
+            has_eta: false,
+            has_large_elim: false,
+        };
+        let inds = [mk_ind(and_name), mk_ind(existing)];
+        let empty_size = Store::default().live_size();
+        let mut checks = Store::default();
+        // Seed `checks` via a real `Checker` evaluation so `checks` has live cached values before rollback.
+        {
+            let context = input.context();
+            let mut ck = Checker::new(
+                crate::limits::Config::DEFAULT,
+                std::mem::take(&mut input.t),
+                &input.env,
+                &context,
+                std::mem::take(&mut checks),
+                vec![],
+            );
+            assert!(!ck.is_prop(prop).unwrap());
+            (input.t, checks) = ck.into_parts();
+        }
+        assert!(checks.live_size() > empty_size);
+
+        let err = input
+            .with_restored_decls(|input| {
+                declare_inductive_formers_as_axioms(input, &inds)
+                    .map_err(|error| generation_error(input, &inds, &[], &[], error))
+            })
+            .unwrap_err();
+        checks.reset_keeping_verdicts();
+
+        assert!(err.to_string().contains("duplicate declaration Existing"), "{err}");
+        let provisional = err.provisional_constants();
+        let names: Vec<_> = provisional.iter().map(|d| d.name).collect();
+        assert_eq!(names, vec![and_name, existing]);
+        assert!(input.env.decls().get(&and_name).is_none(), "temporary spelling former must be rolled back");
+        assert_eq!(input.env.decls().len(), before_decls_len);
+        assert_eq!(input.env.written_len(), before_written_len);
+        assert_eq!(input.context().get("And"), None, "spelling context must be restored after rollback");
+        assert_eq!(checks.live_size(), empty_size, "reset_keeping_verdicts must clear temporary-axiom-era caches");
     }
 }

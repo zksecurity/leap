@@ -1812,8 +1812,10 @@ impl<'v, 'a> View<'v, 'a> {
         if !self.decl_meta.is_empty() {
             return self.decl_meta.get(n as usize).is_some_and(|m| m.flags & 2 != 0);
         }
-        matches!(&self.env.decls().get(&n).map(|d| &d.kind),
-            Some(Kind::Inductive { indices: 0, ctors, recursive: false, .. }) if ctors.len() == 1)
+        matches!(
+            self.env.decls().get(&n).map(|d| &d.kind),
+            Some(Kind::Inductive { has_eta: true, .. })
+        )
     }
 
     #[inline(always)]
@@ -4856,11 +4858,22 @@ impl<'a> Engine<'a> {
                 major = self.whnf(major)?;
             }
         }
-        if matches!(self.view().val(major), Val::Nat(_)) {
-            major = self.nat_constructor(major)?;
-        } else if !self.view().is_constructor(major) {
-            major = self.structure_eta(induct, major)?;
-        }
+        let mut string_major = false;
+        major = match self.view().val(major) {
+            Val::Nat(_) => self.nat_constructor(major)?,
+            Val::Str(_) => {
+                if k {
+                    return Ok(None);
+                }
+                string_major = true;
+                let Some(c) = self.string_constructor(major)? else {
+                    return Ok(None);
+                };
+                self.whnf(c)?
+            }
+            _ if !self.view().is_constructor(major) => self.structure_eta(induct, major)?,
+            _ => major,
+        };
         let Val::Neutral(Head::Const(c, clevels, Class::Constructor), csp) = self.view().val(major) else {
             return Ok(None);
         };
@@ -4875,7 +4888,8 @@ impl<'a> Engine<'a> {
         else {
             return Ok(None);
         };
-        if fields != rule.nfields
+        if (string_major && ctor_params != 0)
+            || fields != rule.nfields
             || self.view().spine_len(csp) as usize != add_arity(ctor_params, fields)
         {
             return Ok(None);
@@ -4892,6 +4906,9 @@ impl<'a> Engine<'a> {
             let sort = self.value_type(expected)?;
             let level = self.value_sort_level(sort, expected)?;
             let positive = self.s.u.positive(level);
+            if string_major && !positive {
+                return Ok(None);
+            }
             let inhabits = if positive {
                 // Outside propositions it suffices that the constructor's
                 // universe levels and parameters are the major premise's.

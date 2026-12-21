@@ -594,6 +594,7 @@ impl BlockReader<'_> {
             }
             (
                 Kind::Inductive {
+                    recursive: k_rec,
                     is_impredicative: k_imp,
                     is_k: k_k,
                     has_projections: k_projs,
@@ -602,6 +603,7 @@ impl BlockReader<'_> {
                     ..
                 },
                 Some(Identity::Inductive {
+                    recursive: i_rec,
                     is_impredicative: i_imp,
                     is_k: i_k,
                     has_projections: i_projs,
@@ -612,6 +614,7 @@ impl BlockReader<'_> {
             ) => {
                 group == Group::Inductive
                     && !partial
+                    && k_rec == i_rec
                     && k_imp == i_imp
                     && k_k == i_k
                     && k_projs == i_projs

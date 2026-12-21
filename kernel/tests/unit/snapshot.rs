@@ -141,7 +141,7 @@ mod tests {
     fn the_fixture_image_has_its_golden_digest() {
         let mut bytes = encode(&fixture(), b"registry", (3, 4), io::Cursor::new(Vec::new())).unwrap().into_inner();
         bytes[40..48].fill(0);
-        assert_eq!(blake3::hash(&bytes).to_hex().as_str(), "6fb4ea308b8707d43fefc43a8f24d637b8738bc10841eb9b69c8abf51e52ae0f");
+        assert_eq!(blake3::hash(&bytes).to_hex().as_str(), "84bae0055c068ac85de7dd1d11ec6542060e56f8abe3f5f1898239b442b5a3e4");
     }
 
     /// An input loaded from an image encodes to the image's own bytes.
@@ -231,11 +231,15 @@ mod tests {
                 indices: 3,
                 ctors: vec![prefix],
                 recursive: true,
-                reflexive: true,
                 nested: 7,
                 all: vec![prefix],
                 result: 1,
                 index: 0,
+                is_impredicative: false,
+                is_k: true,
+                has_projections: false,
+                has_eta: true,
+                has_large_elim: false,
             },
             Kind::Constructor {
                 induct: prefix,
@@ -1262,6 +1266,219 @@ mod tests {
         assert!(load_bootstrap_mapped(flat::owned(&bytes_a), &[], tc_b, NonZeroUsize::MIN).is_err());
         assert!(load_bootstrap_mapped(flat::owned(&bytes_b), &[], tc_b, NonZeroUsize::MIN).is_ok());
         assert!(load_bootstrap_mapped(flat::owned(&bytes_b), &[], tc_a, NonZeroUsize::MIN).is_err());
+    }
+
+    /// Snapshot v11 negative matrix (Phase 2 §4.2):
+    /// - round-trip preserves disabled (`false`) and enabled (`true`) flags on both `Kind` and `Identity`;
+    /// - off-diagonal versions 10 and 12 fail up front at `Image::load` as Format (separate from ABI/identity);
+    /// - single-flag mutation to `2` on every tag-3 boolean word panics in `decode_decl_entry`;
+    /// - `DECLS r[7]` length matrix: `14` (short kind), `15` (missing identity tag), `16` (`p[15]=0` control),
+    ///   `29` (`p[15]=3` short identity), `30` (complete pair);
+    /// - cold page reads of bad row 63 and valid neighbor 62 panic, good page 64 succeeds, and direct
+    ///   `decode_uncached` of 62 succeeds while 63 panics.
+    #[test]
+    fn snapshot_v11_inductive_flags_malformed_lengths_cold_pages_and_versions() {
+        use crate::storage::page_cache::Pages;
+
+        // Build an input with 65 declarations where row 63 (last row of page 0) is a tag-3
+        // `Kind::Inductive` + `Identity::Inductive` pair with mixed true/false flags.
+        let mut input = Input::new(NonZeroUsize::MIN);
+        let one = input.t.succ(0);
+        let sort0 = input.t.node(Node::Sort(0));
+        let sort1 = input.t.node(Node::Sort(one));
+        // Insert 63 axioms first, then inductive at row 63, then axiom at row 64 (page 1).
+        for i in 0..63 {
+            let name = input.env.name(&format!("a_{i:02}"));
+            input.env.insert(Decl {
+                name,
+                params: vec![],
+                ty: sort0,
+                kind: Kind::Axiom,
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            }).unwrap();
+            input.count += 1;
+        }
+        let ind_name = input.env.name("ind_63");
+        let ctor_name = input.env.str_name(ind_name, "mk");
+        input.env.insert(Decl {
+            name: ind_name,
+            params: vec![],
+            ty: sort1,
+            kind: Kind::Inductive {
+                params: 0,
+                indices: 0,
+                ctors: vec![ctor_name],
+                recursive: false,
+                nested: 0,
+                all: vec![ind_name],
+                result: one,
+                index: 0,
+                is_impredicative: false,
+                is_k: false,
+                has_projections: false,
+                has_eta: false,
+                has_large_elim: true,
+            },
+            unsafe_: false,
+            partial: false,
+            identity: Some(Arc::new(Identity::Inductive {
+                params: 0,
+                indices: 0,
+                ctors: vec![ctor_name],
+                all: vec![ind_name],
+                nested: 0,
+                recursive: false,
+                unsafe_: false,
+                is_impredicative: false,
+                is_k: false,
+                has_projections: false,
+                has_eta: false,
+                has_large_elim: true,
+            })),
+        }).unwrap();
+        input.count += 1;
+        let tail_name = input.env.name("z_64");
+        input.env.insert(Decl {
+            name: tail_name,
+            params: vec![],
+            ty: sort0,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        }).unwrap();
+        input.count += 1;
+
+        let raw = encode(&input, &[], (7, 9), io::Cursor::new(Vec::new())).unwrap().into_inner();
+        let img = Image::load(flat::owned(&raw), (7, 9)).unwrap();
+
+        // 1. Round-trip preserves disabled `false` flags and enabled `true` flags on both records.
+        let loaded = from_image(Arc::clone(&img), NonZeroUsize::MIN).unwrap();
+        let d = loaded.env.get(ind_name).unwrap();
+        assert!(matches!(
+            d.kind,
+            Kind::Inductive {
+                recursive: false,
+                is_impredicative: false,
+                is_k: false,
+                has_projections: false,
+                has_eta: false,
+                has_large_elim: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            d.identity.as_deref(),
+            Some(Identity::Inductive {
+                recursive: false,
+                unsafe_: false,
+                is_impredicative: false,
+                is_k: false,
+                has_projections: false,
+                has_eta: false,
+                has_large_elim: true,
+                ..
+            })
+        ));
+
+        // 2. Off-diagonal snapshot versions (10 and 12) fail up front at `Image::load` as Format,
+        //    separately from ABI/hash mismatch and export identity mismatch.
+        for bad_version in [10u64, 12u64] {
+            let mut mutated = raw.clone();
+            mutated[8..16].copy_from_slice(&bad_version.to_le_bytes());
+            let err = Image::load(flat::owned(&mutated), (7, 9)).err().expect("bad version must fail");
+            assert_eq!(err.to_string(), "unsupported kernel base format", "version={bad_version}");
+        }
+        // Control: wrong ABI fingerprint gives HashOrAbi, wrong source gives Identity.
+        {
+            let mut bad_abi = raw.clone();
+            bad_abi[40] ^= 1;
+            let err = Image::load(flat::owned(&bad_abi), (7, 9)).err().unwrap();
+            assert_eq!(err.to_string(), "kernel base hash or ABI mismatch");
+            let err = Image::load(flat::owned(&raw), (8, 9)).err().unwrap();
+            assert_eq!(err.to_string(), "kernel base export identity mismatch");
+        }
+
+        // Locate row 63 (`ind_63`) in `DECLS` and its payload in `DECL_WORDS`.
+        let fp = u64::from_le_bytes(raw[40..48].try_into().unwrap());
+        let layout = flat::read_directory(&raw, (7, 9), fp).unwrap();
+        let decls_start = layout.starts[DECLS - 1];
+        let decl_words_start = layout.starts[WORDS - 1];
+        let decl_words = img.u32s(DECLS);
+        let row63_idx = (0..img.records(DECLS))
+            .find(|&i| decl_words[i * 8] == ind_name)
+            .expect("ind_63 row");
+        assert_eq!(row63_idx, 63, "ind_63 must sit at row 63 (end of page 0)");
+        let row63 = &decl_words[63 * 8..64 * 8];
+        assert_eq!(row63[4], 3, "Kind::Inductive tag");
+        assert_eq!(row63[7], 30, "complete Kind(15) + Identity(15) pair");
+        let payload_start = row63[6] as usize;
+
+        let patch_u32 = |bytes: &mut [u8], byte_offset: usize, value: u32| {
+            bytes[byte_offset..byte_offset + 4].copy_from_slice(&value.to_le_bytes());
+        };
+
+        // 3. Mutate EVERY tag-3 boolean word singly to `2` (Kind: recursive=2, flags=10..15;
+        //    Identity: recursive=15+4, unsafe_=15+9, flags=15+10..15+15) -> decode panics.
+        for word_off in [2usize, 10, 11, 12, 13, 14, 15 + 4, 15 + 9, 15 + 10, 15 + 11, 15 + 12, 15 + 13, 15 + 14] {
+            let mut mutated = raw.clone();
+            patch_u32(&mut mutated, decl_words_start + (payload_start + word_off) * 4, 2);
+            // Image::load still succeeds (lazy page validation); first decode panics.
+            let bad_img = Image::load(flat::owned(&mutated), (7, 9)).unwrap();
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = decode_decl_entry(&bad_img, 63);
+            }));
+            assert!(panicked.is_err(), "boolean word offset {word_off}=2 must panic in decode_decl_entry");
+        }
+
+        // 4. `DECLS r[7]` length matrix with valid offsets: 14, 15, 16 (p[15]=0), 29 (p[15]=3), 30.
+        let r7_off = decls_start + 63 * 32 + 7 * 4;
+        for (len, p15_override, should_succeed) in [
+            (14u32, None, false),       // short kind
+            (15u32, None, false),       // complete kind, missing identity tag
+            (16u32, Some(0u32), true),  // decoder control: complete kind + Identity::None
+            (29u32, Some(3u32), false), // short identity
+            (30u32, Some(3u32), true),  // complete pair
+        ] {
+            let mut mutated = raw.clone();
+            patch_u32(&mut mutated, r7_off, len);
+            if let Some(tag) = p15_override {
+                patch_u32(&mut mutated, decl_words_start + (payload_start + 15) * 4, tag);
+            }
+            let img_len = Image::load(flat::owned(&mutated), (7, 9)).unwrap();
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                decode_decl_entry(&img_len, 63)
+            }));
+            assert_eq!(res.is_ok(), should_succeed, "DECLS r[7]={len} p15={p15_override:?}");
+        }
+
+        // 5. Cold page reads (PAGE=64): bad row 63 and valid neighbor 62 both panic on cold page 0,
+        //    good page 1 row 64 succeeds, and direct `decode_uncached` reads only its own row.
+        let mut bad_page_raw = raw.clone();
+        patch_u32(&mut bad_page_raw, decl_words_start + (payload_start + 10) * 4, 2);
+        let bad_img = Image::load(flat::owned(&bad_page_raw), (7, 9)).unwrap();
+        let cache = Pages::<(u32, Arc<Decl>)>::new(Arc::clone(&bad_img), bad_img.records(DECLS));
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = cache.get(64);
+        })).is_ok(), "good different page (row 64) must succeed");
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = cache.decode_uncached(62);
+        })).is_ok(), "decode_uncached on valid neighbor 62 must succeed");
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = cache.decode_uncached(63);
+        })).is_err(), "decode_uncached on bad row 63 must panic");
+        // Cold page 0 read via valid neighbor 62 panics because page 0 decodes rows 0..64 including 63.
+        let cache_neighbor = Pages::<(u32, Arc<Decl>)>::new(Arc::clone(&bad_img), bad_img.records(DECLS));
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = cache_neighbor.get(62);
+        })).is_err(), "cold page 0 read via neighbor 62 must panic on bad row 63");
+        // Cold page 0 read via bad row 63 itself also panics.
+        let cache_bad = Pages::<(u32, Arc<Decl>)>::new(Arc::clone(&bad_img), bad_img.records(DECLS));
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = cache_bad.get(63);
+        })).is_err(), "cold page 0 read via bad row 63 must panic");
     }
 
     /// A panic while `STAGING_LOCK` is held poisons the mutex, and a subsequent `write_bootstrap`

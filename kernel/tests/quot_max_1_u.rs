@@ -53,6 +53,11 @@ impl Env {
                         unsafe_: false,
                     }],
                     unsafe_: false,
+                    is_impredicative: false,
+                    is_k: true,
+                    has_projections: false,
+                    has_eta: false,
+                    has_large_elim: true,
                 }],
             }))
             .expect("declare Eq");
@@ -543,6 +548,11 @@ fn stock_438_rc1_quotient_export_trees_accepted() {
                 unsafe_: false,
             }],
             unsafe_: false,
+            is_impredicative: false,
+            is_k: true,
+            has_projections: false,
+            has_eta: false,
+            has_large_elim: true,
         }],
     })).expect("declare stock Eq");
     assert_eq!(names.len(), 15); names.push(input.str_name(names[0], "Quot"));

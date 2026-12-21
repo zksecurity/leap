@@ -36,7 +36,7 @@ fn rejected(record: &str, name: &str) {
 
 fn block(former: u32, ctor: u32, recs: &str) -> String {
     format!(
-        r#"{{"inductive":{{"types":[{{"name":1,"levelParams":[],"type":{former},"numParams":0,"numIndices":0,"all":[1],"ctors":[2],"numNested":0,"isRec":false,"isUnsafe":false,"isReflexive":false}}],"ctors":[{{"name":2,"levelParams":[],"type":{ctor},"induct":1,"cidx":0,"numParams":0,"numFields":0,"isUnsafe":false}}],"recs":[{recs}]}}}}"#
+        r#"{{"inductive":{{"types":[{{"name":1,"levelParams":[],"type":{former},"numParams":0,"numIndices":0,"all":[1],"ctors":[2],"numNested":0,"isRec":false,"isUnsafe":false,"isImpredicative":false,"isK":false,"hasProjections":false,"hasEta":false,"hasLargeElim":true}}],"ctors":[{{"name":2,"levelParams":[],"type":{ctor},"induct":1,"cidx":0,"numParams":0,"numFields":0,"isUnsafe":false}}],"recs":[{recs}]}}}}"#
     )
 }
 fn rec(ty: u32, rhs: u32) -> String {

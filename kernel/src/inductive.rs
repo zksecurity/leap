@@ -1646,7 +1646,6 @@ fn ctors_of(ctors: &[Ctor], induct: Name) -> Vec<Name> {
     }
     names
 }
-/// Check the constructors' types. Returns whether one is reflexive.
 /// For each field of a constructor, whether it is recursive and if so its
 /// reduced type: the Π telescope over the parameters, the earlier fields and
 /// the field's own arguments, ending in the application of a block type.

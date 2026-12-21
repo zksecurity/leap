@@ -1176,7 +1176,7 @@ mod tests {
     fn lease_operations_are_called_only_from_the_reviewed_owners() {
         const OPS: [&str; 9] = ["fork_leased", "retire", "retire_snapshot", "snapshot_for_checking", "save_decls",
             "restore_decls", "discard_decls", "shared_base", "arc_exclusive_mut"];
-        const REVIEWED: [(&str, &str, &str, usize); 31] = [
+        const REVIEWED: [(&str, &str, &str, usize); 33] = [
             ("env.rs", "begin_transaction", "arc_exclusive_mut", 2), ("env.rs", "commit_transaction", "arc_exclusive_mut", 2),
             ("env.rs", "replace_view_declaration", "arc_exclusive_mut", 1), ("env.rs", "retire_snapshot", "retire", 2),
             ("env.rs", "rollback_transaction", "arc_exclusive_mut", 2), ("env.rs", "snapshot_for_checking", "fork_leased", 2),
@@ -1184,7 +1184,9 @@ mod tests {
             ("parse.rs", "dispatch", "retire", 1), ("parse.rs", "dispatch_batch", "snapshot_for_checking", 1),
             ("parse.rs", "join_abandoned", "retire", 1), ("parse.rs", "recheck", "fork_leased", 1),
             ("parse.rs", "recheck", "retire", 1), ("parse.rs", "release_batch", "retire_snapshot", 1),
-            ("parse.rs", "settle_batch", "retire", 1), ("parse.rs", "with_saved_decls", "discard_decls", 1),
+            ("parse.rs", "settle_batch", "retire", 1),
+            ("parse.rs", "with_restored_decls", "restore_decls", 1), ("parse.rs", "with_restored_decls", "save_decls", 1),
+            ("parse.rs", "with_saved_decls", "discard_decls", 1),
             ("parse.rs", "with_saved_decls", "restore_decls", 1), ("parse.rs", "with_saved_decls", "save_decls", 1),
             ("scope_backend.rs", "fork_leased", "fork_leased", 10),
             ("scope_backend.rs", "frozen_bases", "shared_base", 2),
@@ -2542,7 +2544,7 @@ mod tests {
             "{\"ie\":1000014,\"app\":{\"fn\":1000013,\"arg\":1000011}}\n",
             "{\"ie\":1000015,\"app\":{\"fn\":1000014,\"arg\":1000008}}\n",
             "{\"in\":1000001,\"str\":{\"pre\":0,\"str\":\"DeclineInd\"}}\n",
-            "{\"inductive\":{\"types\":[{\"name\":1000001,\"levelParams\":[],\"type\":1000015,\"numParams\":0,\"numIndices\":0,\"all\":[1000001],\"ctors\":[],\"numNested\":0,\"isRec\":false,\"isReflexive\":false,\"isUnsafe\":false}],\"ctors\":[],\"recs\":[]}}\n",
+            "{\"inductive\":{\"types\":[{\"name\":1000001,\"levelParams\":[],\"type\":1000015,\"numParams\":0,\"numIndices\":0,\"all\":[1000001],\"ctors\":[],\"numNested\":0,\"isRec\":false,\"isUnsafe\":false,\"isImpredicative\":false,\"isK\":false,\"hasProjections\":false,\"hasEta\":false,\"hasLargeElim\":true}],\"ctors\":[],\"recs\":[]}}\n",
         )
         .replace("$Nat$", &crate::fixtures::name_id(nat_ref, "Nat").to_string())
         .replace("$Nat.rec$", &crate::fixtures::name_id(nat_ref, "Nat.rec").to_string())

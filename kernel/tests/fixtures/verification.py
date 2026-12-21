@@ -329,7 +329,8 @@ def _string_witness(init_rows, out: Path, with_support=False, primitive="String"
             "types": [{
                 "name": sn, "levelParams": [], "type": type_, "isUnsafe": False,
                 "numParams": 0, "numIndices": 0, "ctors": [], "all": [sn],
-                "numNested": 0, "isRec": False, "isReflexive": False,
+                "numNested": 0, "isRec": False,
+                "isImpredicative": False, "isK": False, "hasProjections": False, "hasEta": False, "hasLargeElim": True,
             }],
             "ctors": [],
             "recs": [{
@@ -685,7 +686,8 @@ def _excluded_definition_cases(init_rows, out: Path):
                     "type": rec_ty,
                 }],
                 "types": [{
-                    "all": [t_id], "ctors": [mk_id], "isRec": False, "isReflexive": False,
+                    "all": [t_id], "ctors": [mk_id], "isRec": False,
+                    "isImpredicative": False, "isK": False, "hasProjections": True, "hasEta": True, "hasLargeElim": True,
                     "isUnsafe": False, "levelParams": [], "name": t_id, "numIndices": 0,
                     "numNested": 0, "numParams": 0, "type": type_,
                 }],
@@ -729,7 +731,8 @@ def _excluded_definition_cases(init_rows, out: Path):
                 "type": rec_ty,
             }],
             "types": [{
-                "all": [t_id], "ctors": [mk_id], "isRec": False, "isReflexive": False,
+                "all": [t_id], "ctors": [mk_id], "isRec": False,
+                "isImpredicative": False, "isK": False, "hasProjections": True, "hasEta": True, "hasLargeElim": True,
                 "isUnsafe": False, "levelParams": [], "name": t_id, "numIndices": 0,
                 "numNested": 0, "numParams": 0, "type": type_,
             }],
@@ -783,7 +786,8 @@ def _excluded_definition_cases(init_rows, out: Path):
                     "type": rec_ty,
                 }],
                 "types": [{
-                    "all": [t_id], "ctors": [mk_id], "isRec": False, "isReflexive": False,
+                    "all": [t_id], "ctors": [mk_id], "isRec": False,
+                    "isImpredicative": False, "isK": False, "hasProjections": False, "hasEta": False, "hasLargeElim": True,
                     "isUnsafe": False, "levelParams": [], "name": t_id, "numIndices": 1,
                     "numNested": 0, "numParams": 0, "type": ind_ty,
                 }],

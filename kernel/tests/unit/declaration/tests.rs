@@ -442,6 +442,11 @@ fn typed_record(input: &mut Input, v: crate::json::Value<'_>) -> Result<()> {
                 indices: crate::parse::uint(i, "numIndices")? as u32,
                 constructors,
                 unsafe_: crate::parse::flag(i, "isUnsafe")?,
+                is_impredicative: crate::parse::flag(i, "isImpredicative")?,
+                is_k: crate::parse::flag(i, "isK")?,
+                has_projections: crate::parse::flag(i, "hasProjections")?,
+                has_eta: crate::parse::flag(i, "hasEta")?,
+                has_large_elim: crate::parse::flag(i, "hasLargeElim")?,
             });
         }
         let first = v.field("types")?.elements()?.next().unwrap();
@@ -591,6 +596,11 @@ fn ind(signature: Signature, constructors: Vec<Constructor>) -> Inductive {
         indices: 0,
         constructors,
         unsafe_: false,
+        is_impredicative: false,
+        is_k: false,
+        has_projections: false,
+        has_eta: false,
+        has_large_elim: true,
     }
 }
 fn nat_block(input: &mut Input) -> (InductiveBlock, Name, Name, Name, Expr) {
@@ -622,7 +632,7 @@ fn generated_recursors_and_their_terms_survive_and_reduce() {
     input.declare(Declaration::Inductive(block)).unwrap();
     input.flush().unwrap();
     assert!(matches!(input.env.get(n).unwrap().kind,
-        Kind::Inductive { recursive: true, reflexive: false, nested: 0, .. }));
+        Kind::Inductive { recursive: true,  nested: 0, .. }));
     let rec = input.env.str_name(n, "rec");
     assert!(matches!(
         input.env.get(rec).unwrap().kind,
@@ -836,7 +846,7 @@ fn nested_inductives_retain_auxiliary_recursors() {
         .unwrap();
     input.flush().unwrap();
     assert!(matches!(input.env.get(tree).unwrap().kind,
-        Kind::Inductive { recursive: true, reflexive: false, nested: 1, .. }));
+        Kind::Inductive { recursive: true,  nested: 1, .. }));
     for suffix in ["rec", "rec_1"] {
         let rec = input.env.str_name(tree, suffix);
         assert!(matches!(
@@ -1189,7 +1199,6 @@ fn typed_metadata_is_computed_and_export_metadata_is_validated() {
     for (from, to, error) in [
         (r#""numNested":0"#, r#""numNested":1"#, "nested inductive count mismatch"),
         (r#""isRec":false"#, r#""isRec":true"#, "recursion metadata mismatch"),
-        (r#""isReflexive":false"#, r#""isReflexive":true"#, "recursion metadata mismatch"),
     ] {
         assert!(source.contains(from));
         let modified = source.replace(from, to);
@@ -1206,7 +1215,7 @@ fn typed_metadata_is_computed_and_export_metadata_is_validated() {
         typed.flush().unwrap();
         let eq = typed.env.name_map()["Eq"];
         assert!(matches!(typed.env.get(eq).unwrap().kind,
-            Kind::Inductive { recursive: false, reflexive: false, nested: 0, .. }));
+            Kind::Inductive { recursive: false,  nested: 0, .. }));
     }
 }
 
@@ -1609,25 +1618,31 @@ fn tree_over_stuck_parameter(nested: bool, applied: bool) -> (i32, String) {
     let qt = input.t.constant(q, &[]);
     let q_ty = input.t.node(Node::Pi(ut, prop));
     let q_n = input.t.app(qt, b0);
-    let q_mk_ty = input.t.node(Node::Pi(ut, q_n));
-    let mut q_ind = ind(sig(q, &[], q_ty), vec![ctor(q_mk, &[], q_mk_ty, 1)]);
+    let q_u = input.t.app(qt, u_mk);
+    let mut q_ind = ind(sig(q, &[], q_ty), vec![ctor(q_mk, &[], q_u, 0)]);
     q_ind.indices = 1;
+    q_ind.is_k = true;
     input.declare(block(0, vec![q_ind])).unwrap();
     input.flush().unwrap();
     let q_rec = input.env.str_name(q, "rec");
+    // Synthetically disable K on `Q.rec` so `G q` stays stuck on local `q : Q U.u`
+    // while `G Q.mk` still reduces to `Type → Type`.
+    let mut q_rec_decl = input.env.get(q_rec).unwrap().clone();
+    if let Kind::Recursor { k, .. } = &mut q_rec_decl.kind {
+        *k = false;
+    }
+    input.env.decls_mut().insert(q_rec, std::sync::Arc::new(q_rec_decl));
     assert!(matches!(
         input.env.get(q_rec).unwrap().kind,
         Kind::Recursor { k: false, .. }
     ));
     let q_rec = input.t.constant(q_rec, &[three]);
-    let q_mk = input.t.constant(q_mk, &[]);
-    let q_u = input.t.app(qt, u_mk);
-    let proof = input.t.app(q_mk, u_mk);
+    let proof = input.t.constant(q_mk, &[]);
 
     let motive = input.t.node(Node::Lam(q_n, ty1));
     let motive = input.t.node(Node::Lam(ut, motive));
     let arrow = input.t.node(Node::Pi(ty, ty));
-    let minor = input.t.node(Node::Lam(ut, arrow));
+    let minor = arrow;
     let g_value = input.t.apps(q_rec, &[motive, minor, u_mk, b0]);
     let g_value = input.t.node(Node::Lam(q_u, g_value));
     let g_ty = input.t.node(Node::Pi(q_u, ty1));

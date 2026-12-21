@@ -40,8 +40,8 @@ fn string_alias_prefix(extra_constructor_universe: bool) -> StringAliasPrefix {
                 fields: 0,
                 unsafe_: false,
             }],
-            unsafe_: false,
-        }],
+            unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
     })).unwrap();
     let star_value = input.t.constant(star, &[]);
     let char_ = input.env.str_name(0, "Char");
@@ -94,8 +94,8 @@ fn string_alias_prefix(extra_constructor_universe: bool) -> StringAliasPrefix {
                     unsafe_: false,
                 },
             ],
-            unsafe_: false,
-        }],
+            unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
     })).unwrap();
     input.flush().unwrap();
     StringAliasPrefix {
@@ -179,8 +179,8 @@ fn literal_in_an_inductive_field_over_the_regression_prefix_is_rejected() {
                 fields: 1,
                 unsafe_: false,
             }],
-            unsafe_: false,
-        }],
+            unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
     })).expect_err("inductive literal over a noncanonical String package");
     assert!(error.to_string().contains(CANONICAL), "{error}");
 }

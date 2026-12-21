@@ -149,7 +149,7 @@ mod tests {
             .collect();
         input.declare(Declaration::Inductive(InductiveBlock {
             params,
-            types: vec![Inductive { signature: Signature { name, params: vec![], ty }, indices: 0, constructors, unsafe_: false }],
+            types: vec![Inductive { signature: Signature { name, params: vec![], ty }, indices: 0, constructors, unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true }],
         }))?;
         input.flush()
     }
