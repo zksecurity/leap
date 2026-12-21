@@ -72,26 +72,11 @@ fn spec_with<C: Core>(rt: &mut Rt<H<C>>, input: FrameIn, mctx_of: fn(&mut Rt<H<C
     let opens = rt.elab().command.scope.opens.clone();
     let opens = super::scopes::open_decls_cached(&mut rt.host, &opens);
     let (curr, next) = scope.current_and_next();
-    // Diagnostic/linter frames use a disjoint run-ID space so whether they run in-place or deferred
-    // never shifts elaboration `rt.host.runs` (and thus `_uniq` IDs persisted in extensions like Verso docstrings).
     let lmvars = rt.elab().m.num_lmvars() as u32;
-    let run_id = if rt.host.in_diagnostic_run > 0 {
-        rt.host.diagnostic_runs += 1;
-        let id = DIAGNOSTIC_RUN_BASE + rt.host.diagnostic_runs;
-        assert!(id < DIAGNOSTIC_RUN_LIMIT, "diagnostic Lean run counter overflow");
-        rt.host.diagnostic_run_lmvar_counts.push(lmvars);
-        id
-    } else {
-        rt.host.runs += 1;
-        assert!(rt.host.runs < DIAGNOSTIC_RUN_BASE, "elaboration Lean run counter overflow");
-        rt.host.run_lmvar_counts.push(lmvars);
-        rt.host.runs
-    };
-    // Lean code names what it makes `_uniq.N`, as Lean's one `NameGenerator` does: each run from an index of its own,
-    // `RUN_NAMES` per run, which also tells the run that made a name (`handles::lmvar_order`).
+    let first_name = rt.host.runs.start(rt.host.in_diagnostic_run != 0, lmvars) * RUN_NAMES;
     let uniq = rt.elab().m.st().names.str(crate::name::Name::ANON, "_uniq");
     let prefix = syntax::lean_name_owned(&mut rt.host, uniq);
-    let first_name = run_id * RUN_NAMES;
+    let prefix = branch_prefix(prefix, rt.host.runs.branch);
     let config_key = rt.elab().m.meta_config_key();
     let decl_name = match rt.elab().decl_name {
         crate::name::Name::ANON => Obj::none(),
@@ -239,10 +224,63 @@ impl<T> Ran<T> {
 
 /// The `_uniq` indices of each Lean run: run `R` names from `R * RUN_NAMES`.
 pub(super) const RUN_NAMES: usize = 1 << 32;
-/// Disjoint run-ID range `[DIAGNOSTIC_RUN_BASE + 1, DIAGNOSTIC_RUN_LIMIT)` for diagnostic/linter frames,
-/// keeping `(id * RUN_NAMES)` strictly above elaboration runs (`< 2^60`) and below info-conversion names (`>= 2^62`).
+/// In the root generator, elaboration uses indices below 2^60,
+/// diagnostics use [2^60, 2^61), proof prefixes use [2^61, 2^62),
+/// and the info converter uses indices from 2^62.
 pub(super) const DIAGNOSTIC_RUN_BASE: usize = 1 << 28;
-const DIAGNOSTIC_RUN_LIMIT: usize = 1 << 30;
+const PROOF_PREFIX: u64 = 1 << 61;
+
+pub(super) fn branch_prefix(prefix: Obj<lean::Name>, branch: Option<u64>) -> Obj<lean::Name> {
+    match branch {
+        Some(i) => lean_rt::name::mk_num(prefix, i),
+        None => prefix,
+    }
+}
+
+/// One count per Lean frame. The count gives the universe metavariables
+/// already in scope when the frame began issuing names.
+#[derive(Default)]
+pub(super) struct Runs {
+    pub(super) branch: Option<u64>,
+    /// Native callbacks can convert more trees inside a proof. Those
+    /// conversions draw names from that proof alone, on every executor.
+    pub(super) info_epoch: usize,
+    pub(super) elaboration: Vec<u32>,
+    pub(super) diagnostics: Vec<u32>,
+}
+
+impl Runs {
+    pub(super) fn clear(&mut self) {
+        self.branch = None;
+        self.info_epoch = 0;
+        self.elaboration.clear();
+        self.diagnostics.clear();
+    }
+
+    fn start(&mut self, diagnostic: bool, lmvars: u32) -> usize {
+        let (base, counts) = if diagnostic {
+            (DIAGNOSTIC_RUN_BASE, &mut self.diagnostics)
+        } else {
+            (0, &mut self.elaboration)
+        };
+        counts.push(lmvars);
+        assert!(counts.len() < DIAGNOSTIC_RUN_BASE, "Lean run counter overflow");
+        base + counts.len()
+    }
+}
+
+/// A task's generator is a child of the header's generator. Neither
+/// reader reuse nor demand during another command can change its names.
+pub(super) fn with_proof_runs<C: Core, T>(rt: &mut Rt<H<C>>, epoch: usize, run: impl FnOnce(&mut Rt<H<C>>) -> T) -> T {
+    assert!((epoch as u64) < PROOF_PREFIX);
+    let runs = Runs { branch: Some(PROOF_PREFIX + epoch as u64), ..Runs::default() };
+    let outer = std::mem::replace(&mut rt.host.runs, runs);
+    let diagnostics = std::mem::take(&mut rt.host.in_diagnostic_run);
+    let result = run(rt);
+    rt.host.runs = outer;
+    rt.host.in_diagnostic_run = diagnostics;
+    result
+}
 
 /// Share `Core.State.nextMacroScope` with the native elaborator across a callback.
 pub(super) fn take_macro_scope(state: Ref<'_, lean_rt::view::StRef<lean::CoreState>>) -> R<()> {

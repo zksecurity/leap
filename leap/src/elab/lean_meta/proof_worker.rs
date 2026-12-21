@@ -35,14 +35,28 @@ struct Frame {
     parser: Option<crate::elab::syntax_cmds::elab_host::ParserView>,
     messages: LogRoots,
     frozen: usize,
-    info_epoch: usize,
+    info_epoch: info::Epoch,
+}
+
+/// The declaration owns its branch independently of where it runs.
+pub(crate) struct Executor {
+    lane: Option<Rc<super::Lane>>,
+    file: Arc<command_runtime::File>,
+}
+
+impl Executor {
+    pub(crate) fn new(e: &Elab<Native>, lane: Option<Rc<super::Lane>>) -> Self {
+        let file = lane.as_ref().map_or_else(|| Arc::new(command_runtime::File::capture(e)), |l| l.file.clone());
+        Self { lane, file }
+    }
+
+    pub(in crate::elab) fn verify(&self) -> bool { self.lane.as_ref().is_some_and(|l| l.verify) }
 }
 
 pub(in crate::elab) struct Input {
-    version: command_runtime::Prepared,
+    version: Option<(command_runtime::Prepared, options::PublishedOptions)>,
     roots: Vec<env::State>,
     frame: Frame,
-    options: options::PublishedOptions,
     tasks_before: usize,
 }
 
@@ -112,6 +126,15 @@ struct Check {
     seq: u64,
     msg_pos: usize,
     inherited: Option<usize>,
+}
+
+/// Conversion already gives these trees declaration-independent terms.
+/// On the owner their contexts can share the entire environment, which
+/// must not be walked again for every theorem.
+struct Captured {
+    output: Output,
+    roots: env::reader::Roots,
+    trees: Vec<crate::elab::info_tree::LeanTree>,
 }
 
 struct Output {
@@ -615,9 +638,11 @@ impl Input {
         let suppress = e.suppress_elab_errors;
         let parser = e.parser_view.clone();
         let quotation = hygiene::save_quot_scope();
+        let executor = e.proof_readers.as_ref().unwrap();
+        let remote = executor.lane.is_some();
+        let verify = executor.verify();
         let mut layer = Meta::<C>::enter(e).ok_or("no proof runtime")?;
         let rt = &mut layer.rt;
-        let options = options::SavedOptions::capture().publish(rt).map_err(|Trap(t)| t)?;
         let frozen = env::freeze_current(rt, module).map_err(|Trap(t)| t)?;
         let frame = Frame {
             command, opts, position, scope, quotation, reference, suppress, parser,
@@ -625,14 +650,30 @@ impl Input {
             frozen: roots.add(frozen.borrow()),
             info_epoch: info::reserve_epoch(rt),
         };
-        let version = command_runtime::Version::capture(rt, frozen.borrow(), &mut roots)?.prepare(rt)?;
-        Ok(Self { version, roots: roots.into_values(), frame, options, tasks_before })
+        // The frame and the proof's child generators are selected before
+        // transport. A refusal changes the executor, never the declaration.
+        let publish = || -> Result<_> {
+            let options = options::SavedOptions::capture().publish(rt).map_err(|Trap(t)| t)?;
+            let prepared = command_runtime::Version::capture(rt, frozen.borrow(), &mut roots)?.prepare(rt)?;
+            Ok((prepared, options))
+        };
+        let version = remote.then(publish).and_then(|result| match result {
+            Ok(version) => Some(version),
+            Err(reason) => {
+                if verify { eprintln!("proof reader: command capture refused: {reason}"); }
+                None
+            }
+        });
+        Ok(Self { version, roots: roots.into_values(), frame, tasks_before })
     }
 
     pub(in crate::elab) fn submit<C: Core>(
         self, e: &mut Elab<C>, body: ProofBody, index: usize, name: Name,
     ) -> Result<(Proof, Pending)> {
-        let lane = e.proof_readers.clone().expect("proof pool");
+        let executor = e.proof_readers.as_ref().expect("proof executor");
+        let file = executor.file.clone();
+        let verify = executor.verify();
+        let lane = executor.lane.clone();
         let (proof, writer) = Proof::channel();
         let limit = crate::kernel::worker::Limits::from_options(e.m.opts()).check_limit();
         let kernel_position = e.m.engine().kernel_pending.len();
@@ -641,18 +682,23 @@ impl Input {
         let epoch = self.frame.info_epoch;
         let job = Arc::new(Job { frame: self.frame, body });
         let options = options::SavedOptions::capture();
-        let reader = Arc::clone(&job);
-        let result = lane.submit_then(self.version, move |e, values| {
-            reader.read(e, values, self.options.install())
-        }, move |response| match response {
-            Ok((output, _)) => writer.finish(output.take_proof()),
-            Err(command_runtime::Decline::Retired(_) | command_runtime::Decline::Capture(_)) => writer.request_owner(),
-            Err(_) => drop(writer),
-        }).map_err(|d| d.to_string())?;
+        let reply = if let Some((version, published)) = self.version {
+            let reader = Arc::clone(&job);
+            Some(lane.unwrap().submit_then(version, move |e, values| {
+                reader.read(e, values, published.install())
+            }, move |response| match response {
+                Ok((output, _)) => writer.finish(output.take_proof()),
+                Err(command_runtime::Decline::Retired(_) | command_runtime::Decline::Capture(_)) => writer.request_owner(),
+                Err(_) => drop(writer),
+            }).map_err(|d| d.to_string())?)
+        } else {
+            writer.request_owner();
+            None
+        };
         let owner = Rc::new(Owner {
-            name, index, limit, job, file: Arc::clone(&lane.file), roots: self.roots, proof: proof.clone(), verify: lane.verify,
+            name, index, limit, job, file, roots: self.roots, proof: proof.clone(), verify,
             header: e.m.engine().kernel_pending.clone(), options, completed: RefCell::default(),
-            reply: RefCell::new(Some(result)),
+            reply: RefCell::new(reply),
         });
         let mut layer = Meta::<C>::enter(e).ok_or("no proof runtime")?;
         layer.rt.host.proofs.add(&owner);
@@ -695,14 +741,19 @@ impl Job {
         let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
         env::with_reader_context(&mut layer.rt, values[self.frame.frozen].borrow(),
             |rt| {
-                let (out, roots) = self.run(rt, &options).map_err(Trap)?;
+                let Captured { mut output, mut roots, trees } = self.run(rt, &options).map_err(Trap)?;
+                output.trees = trees.iter().map(|t| roots.add(t.0.borrow().erase())).collect();
                 let data = env::reader::Returned::capture(rt, &roots, &values, self.frame.frozen);
-                Ok(data.map(|v| (out, v)).map_err(command_runtime::Decline::Capture))
+                Ok(data.map(|v| (output, v)).map_err(command_runtime::Decline::Capture))
             },
         ).map_err(|Trap(t)| t)?
     }
 
-    fn run(&self, rt: &mut Runtime, options: &options::SavedOptions) -> Result<(Output, env::reader::Roots)> {
+    fn run(&self, rt: &mut Runtime, options: &options::SavedOptions) -> Result<Captured> {
+        super::frame::with_proof_runs(rt, self.frame.info_epoch.index, |rt| self.run_here(rt, options))
+    }
+
+    fn run_here(&self, rt: &mut Runtime, options: &options::SavedOptions) -> Result<Captured> {
         let position = Obj::<Nat>::small(self.frame.position as usize);
         drop(lean_rt::calls::set_command_pos(rt, position, Erased).map_err(|Trap(t)| t)?);
         hygiene::with_quot_scope(self.frame.quotation, || options.with(|| {
@@ -718,7 +769,8 @@ impl Job {
                 }
             }
             let main = proof.as_ref().map_or(e.aux_decls.len(), |p| p.aux_before);
-            let (mut output, roots) = Output::capture(e, self.frame.info_epoch, main)?;
+            let mut captured = Output::capture(e, self.frame.info_epoch, main)?;
+            let output = &mut captured.output;
             if let Some(proof) = proof {
                 output.goals_accomplished = self.frame.opts.in_server && !e.task_had_err_or_sorry
                     && !e.has_sorry(proof.ty) && !e.has_sorry(proof.value);
@@ -727,7 +779,7 @@ impl Job {
                     exprs: vec![value], ..Default::default()
                 }));
             }
-            Ok((output, roots))
+            Ok(captured)
         }))
     }
 }
@@ -821,25 +873,24 @@ impl Owner {
     fn run(&self, rt: &mut Runtime) -> Result<(Output, Vec<Obj>)> {
         // An initialized cell cannot change until the speculative
         // readers, including jobs awaiting this proof, have released it.
-        let (gate, _) = rt.shared_ref_state().ok_or("proof outside its reader pool")?;
-        let gate = Arc::clone(gate);
-        let active = rt.tasks.is_active();
-        rt.tasks.set_active(false);
-        gate.retire_and_wait();
-        rt.tasks.set_active(active);
+        if let Some((gate, _)) = rt.shared_ref_state() {
+            let gate = Arc::clone(gate);
+            let active = rt.tasks.is_active();
+            rt.tasks.set_active(false);
+            gate.retire_and_wait();
+            rt.tasks.set_active(active);
+        }
         let values = self.roots.iter().map(|s| s.ref_handle().to_owned()).collect::<Vec<_>>();
         with_owner_context(rt, &self.file, values[self.job.frame.frozen].borrow(), &self.header, |rt| {
-            // This proof can perform synchronous kernel work before
-            // the driver returns to its publication queue.
-            Owners::submit_prefix(rt)?;
             self.job.setup(rt.elab(), &values).map_err(Trap)?;
-            let (out, roots) = self.job.run(rt, &self.options).map_err(Trap)?;
-            // Promote every root before closing the proof's handle
-            // frame. Retain the graph as a unit to preserve sharing.
+            let Captured { mut output, roots, trees } = self.job.run(rt, &self.options).map_err(Trap)?;
+            // Retain the unfrozen roots together to preserve sharing.
             let roots = Obj::array(roots.into_values().into_iter().map(env::State::into_obj));
             let roots = env::retain_value(rt, roots.borrow())?;
-            let values = (0..roots.borrow().array_size()).map(|i| roots.borrow().array_get(i).to_owned()).collect();
-            Ok((out, values))
+            let mut values: Vec<_> = (0..roots.borrow().array_size()).map(|i| roots.borrow().array_get(i).to_owned()).collect();
+            output.trees = (values.len()..values.len() + trees.len()).collect();
+            values.extend(trees.into_iter().map(|t| t.0.erase()));
+            Ok((output, values))
         })
     }
 }
@@ -859,6 +910,13 @@ pub(super) fn with_owner_context<T>(
 ) -> Result<T> {
     let position = command_position(rt)?;
     let hb = rt.elab().m.enter_realization_heartbeats();
+    // The persistent environment is shared, but a resumed proof has
+    // independent variables, projections and assignment history.
+    let projection = rt.host.info_projection.take();
+    let history = std::mem::take(&mut rt.host.info_history);
+    let inst = rt.host.live_inst_cache.take();
+    let assigned = std::mem::take(&mut rt.host.hs.lean_assigned_values);
+    rt.host.hs.forget_local_projections();
     let result = env::with_command_context(rt, frozen,
         |e, outer| {
             e.m.independent_proof_locals(&mut outer.m);
@@ -870,6 +928,11 @@ pub(super) fn with_owner_context<T>(
         run,
         |_, _| {},
     );
+    rt.host.hs.forget_local_projections();
+    rt.host.hs.lean_assigned_values = assigned;
+    rt.host.live_inst_cache = inst;
+    rt.host.info_history = history;
+    rt.host.info_projection = projection;
     rt.elab().m.leave_realization_heartbeats(hb);
     drop(lean_rt::calls::set_command_pos(rt, position, Erased).map_err(|Trap(t)| t)?);
     result.map_err(|Trap(t)| t)
@@ -884,6 +947,14 @@ pub(super) struct Owners {
 }
 
 enum Demand { Kernel, Effects }
+
+/// A module can still have unpublished results after the last physical
+/// reader goes away. Forget the weak references at the end of the module.
+pub(crate) fn end_module() {
+    if let Some(mut layer) = Meta::<Native>::enter_alone() {
+        layer.rt.host.proofs = Owners::default();
+    }
+}
 
 pub(in crate::elab) fn resolve_nested<C: Core>(e: &mut Elab<C>, n: Name) {
     if !e.m.env().has_pending_theorems() || e.m.st_ref().names.is_reader()
@@ -983,7 +1054,7 @@ impl Output {
         Some(crate::env::ProofValue { value, nested })
     }
 
-    fn capture(e: &mut Elab<Native>, info_epoch: usize, main: usize) -> Result<(Self, env::reader::Roots)> {
+    fn capture(e: &mut Elab<Native>, info_epoch: info::Epoch, main: usize) -> Result<Captured> {
         e.freeze_diagnostics();
         let mut roots = env::reader::Roots::default();
         let effects = Effects::capture(e, main, &mut roots)?;
@@ -995,15 +1066,24 @@ impl Output {
         // A binder in the header and its uses in the body have one Lean
         // variable id. The two halves convert in the same command epoch.
         let trees = info::convert_keeping(&mut layer.rt, &trees, &holes, None, info_epoch).map_err(|Trap(t)| t)?;
-        let trees = trees.iter().map(|t| roots.add(t.0.borrow().erase())).collect();
-        Ok((Self { value: None, goals_accomplished: false, trees, messages, effects }, roots))
+        let output = Self { value: None, goals_accomplished: false, trees: Vec::new(), messages, effects };
+        Ok(Captured { output, roots, trees })
     }
 }
 
 impl Pending {
-    pub(crate) fn ready(&mut self) -> bool {
-        self.owner.reply.borrow_mut().as_mut().is_none_or(|r| r.ready())
+    /// A body can allocate auxiliaries in the module's store. Its
+    /// signature owns a slot before any of those allocations occur.
+    pub(in crate::elab) fn installed<C: Core>(&self, e: &mut Elab<C>) -> Result<()> {
+        if self.owner.reply.borrow().is_none() {
+            let mut layer = Meta::<C>::enter(e).ok_or("no proof runtime")?;
+            let rt = (&mut layer.rt as &mut dyn std::any::Any).downcast_mut::<Runtime>().expect("native proof owner");
+            Owners::advance(rt, Demand::Effects)?;
+        }
+        Ok(())
     }
+
+    pub(crate) fn published(&self) -> bool { self.installed.is_some() }
 
     pub(in crate::elab) fn before_attributes<C: Core>(self, e: &mut Elab<C>) -> Result<Self> {
         let e = (e as &mut dyn std::any::Any).downcast_mut::<Elab<Native>>().expect("native proof owner");
@@ -1018,14 +1098,16 @@ impl Pending {
     /// entries. Otherwise update the command's frozen view as well.
     fn publish(&self, e: &mut Elab<Native>, lint: Option<&mut PendingCommandLint>) -> Result<Report> {
         let owner = &*self.owner;
-        let reply = owner.reply.take().expect("one publication per proof");
-        let release = reply.release();
-        let response = reply.finish(e);
+        let reply = owner.reply.take();
+        let release = reply.as_ref().map(command_runtime::Reply::release);
+        let response = reply.map(|r| r.finish(e)).transpose();
         let refused_result = matches!(response, Err(command_runtime::Decline::Capture(_)));
         let (output, returned) = match response {
-            Ok((output, values)) => (output, Values::Reader(values)),
-            Err(command_runtime::Decline::Retired(_) | command_runtime::Decline::Capture(_))
-                if !refused_result || !owner.verify => {
+            Ok(Some((output, values))) => (output, Values::Reader(values)),
+            Err(d @ command_runtime::Decline::Capture(_)) if owner.verify => {
+                return Err(format!("proof of {}: {d}", e.m.st.names.display(owner.name)));
+            }
+            Ok(None) | Err(command_runtime::Decline::Retired(_) | command_runtime::Decline::Capture(_)) => {
                 let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
                 // The driver publishes only the front command. Its
                 // successors cannot query the kernel until this check
@@ -1040,7 +1122,7 @@ impl Pending {
         let (published, values, shared) = output.effects.install(e, lint, self.index, owner, owner.limit, returned)?;
         let tasks = output.messages.read(&values)?.snapshot_tasks;
         let trees = output.trees.into_iter().map(|i| values[i].clone().downcast()).collect::<Result<Vec<_>>>()?;
-        let recycle = shared.map(|roots| Recycle { release, roots: Some(roots) });
+        let recycle = shared.zip(release).map(|(roots, release)| Recycle { release, roots: Some(roots) });
         Ok(Report { finished: Finished { published, recycle, refused_result }, tasks, trees, goals_accomplished: output.goals_accomplished })
     }
 

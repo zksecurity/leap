@@ -512,7 +512,7 @@ pub struct Elab<C: Core> {
     /// The `elab_command`s running, which report the task logs started inside them.
     commands_running: usize,
     /// Available only while the driver elaborates a top-level theorem.
-    pub(crate) proof_readers: Option<std::rc::Rc<lean_meta::Lane>>,
+    pub(crate) proof_readers: Option<lean_meta::proof_worker::Executor>,
     pub(crate) scheduled_proof: Option<lean_meta::proof_worker::Pending>,
     /// Native expressions created by the current inline proof, when sampling its cost.
     pub(crate) proof_nodes: Option<usize>,

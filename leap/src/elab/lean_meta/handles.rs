@@ -358,6 +358,19 @@ impl Handles {
             "fvarNames": self.fvar_name.len(), "mvarNames": self.mvar_name.len(), "levelNames": self.lmvar_name.len(),
             "literalValues": self.lits.len(), "levelLists": self.lists.len()})
     }
+    /// Independent proofs reuse native variable indices in the same store.
+    /// A handle can already have lent a field containing the old Lean name.
+    /// Leave the slot and those fields alive for its borrowers, but look up
+    /// new handles and their name-dependent hashes in the new context.
+    pub(super) fn forget_local_projections(&mut self) {
+        self.applications.clear();
+        self.term_front.clear();
+        self.local.clear();
+        self.local_lv.clear();
+        self.expr_data_cache.clear();
+        self.level_data_cache.clear();
+    }
+
     pub(crate) fn swap_context(&mut self, other: &mut Self) {
         self.swap_metavariable_context(other);
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(std::mem::swap(&mut self.$f, &mut other.$f);)* } }
@@ -2880,14 +2893,17 @@ pub fn to_level<C: Core>(h: &mut MetaHost<C>, o: Ref) -> R<Level> {
     })
 }
 
-fn lmvar_run_of(names: &crate::name::Names, lean_name: crate::name::Name) -> Option<usize> {
+fn lmvar_run_of(names: &crate::name::Names, lean_name: crate::name::Name, branch: Option<u64>) -> Option<usize> {
+    use crate::name::Part;
     let parts = names.parts(lean_name);
-    match parts.as_slice() {
-        [crate::name::Part::Str(root), crate::name::Part::Num(n), ..] if names.sym_str(*root) == "_uniq" => {
-            Some(*n as usize / super::frame::RUN_NAMES)
-        }
-        _ => None,
-    }
+    let [Part::Str(root), rest @ ..] = parts.as_slice() else { return None };
+    if names.sym_str(*root) != "_uniq" { return None; }
+    let n = match (branch, rest) {
+        (None, [Part::Num(n), ..]) => *n,
+        (Some(branch), [Part::Num(prefix), Part::Num(n), ..]) if *prefix == branch => *n,
+        _ => return None,
+    };
+    Some(n as usize / super::frame::RUN_NAMES)
 }
 
 fn lmvar_created_after(
@@ -2912,11 +2928,12 @@ fn lmvar_created_after(
 /// its range of indices (`frame::RUN_NAMES`), comes after the engine's metavariables made before the run started;
 /// another one after all of them.
 pub(super) fn lmvar_order<C: Core>(h: &mut MetaHost<C>, lean_name: crate::name::Name) -> crate::meta::LMVarOrder {
+    let branch = h.runs.branch;
     let (run, fallback) = {
         let elab = h.elab_held();
-        (lmvar_run_of(&elab.m.st_ref().names, lean_name), elab.m.num_lmvars() as u32)
+        (lmvar_run_of(&elab.m.st_ref().names, lean_name, branch), elab.m.num_lmvars() as u32)
     };
-    let created_after = lmvar_created_after(run, &h.run_lmvar_counts, &h.diagnostic_run_lmvar_counts, fallback);
+    let created_after = lmvar_created_after(run, &h.runs.elaboration, &h.runs.diagnostics, fallback);
     crate::meta::LMVarOrder { created_after, lean_name }
 }
 
@@ -2939,15 +2956,21 @@ mod tests {
         let diag1_b = names.num(uniq, ((super::super::frame::DIAGNOSTIC_RUN_BASE + 1) * super::super::frame::RUN_NAMES + 9) as u64);
         let diag2 = names.num(uniq, ((super::super::frame::DIAGNOSTIC_RUN_BASE + 2) * super::super::frame::RUN_NAMES + 1) as u64);
         let info_name = names.num(uniq, (1u64 << 62) + 1);
+        let branch = (1u64 << 61) + 28;
+        let prefix = names.num(uniq, branch);
+        let nested = names.num(prefix, (super::super::frame::RUN_NAMES + 17) as u64);
+        assert_eq!(lmvar_run_of(&names, nested, Some(branch)), Some(1));
+        assert_eq!(lmvar_run_of(&names, nested, Some(branch + 1)), None);
+        assert_eq!(lmvar_run_of(&names, elab_name, Some(branch)), None);
 
         let run_counts = [4, 7];
         let diag_counts = [10, 12];
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, elab_name), &run_counts, &diag_counts, 99), 4);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, elab_name, None), &run_counts, &diag_counts, 99), 4);
         // Multiple universe metavariables from one diagnostic run share their run's `created_after` even as `fallback` grows.
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag1_a), &run_counts, &diag_counts, 20), 10);
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag1_b), &run_counts, &diag_counts, 21), 10);
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag2), &run_counts, &diag_counts, 22), 12);
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, info_name), &run_counts, &diag_counts, 99), 99);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag1_a, None), &run_counts, &diag_counts, 20), 10);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag1_b, None), &run_counts, &diag_counts, 21), 10);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag2, None), &run_counts, &diag_counts, 22), 12);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, info_name, None), &run_counts, &diag_counts, 99), 99);
     }
 
     #[test]
@@ -3054,6 +3077,36 @@ mod tests {
         // The caller's reference and the lasting slot's.
         assert_eq!(child.borrow().ref_count(), 2);
         assert!(h.retired.is_empty());
+    }
+
+    #[test]
+    fn a_proof_can_reuse_a_variable_index_while_the_caller_borrows_a_name() {
+        let mut h = Handles::default();
+        let term = local(&mut h, K_EXPR, 7);
+        let level = local(&mut h, K_LEVEL, 9);
+        let outer = h.local[&7];
+        let universe = h.local_lv[&9];
+        h.entry_mut(outer).set_field(0, name("caller").erase());
+        let borrowed = h.entry(outer).field_of(term.borrow(), 0).unwrap();
+        h.expr_data_cache.put(7, 42);
+        h.level_data_cache.insert(9, 43);
+        h.forget_local_projections();
+        assert!(h.term_front.get(7).is_none());
+        assert!(h.local.is_empty() && h.local_lv.is_empty());
+        assert!(h.expr_data_cache.get(7).is_none() && h.level_data_cache.is_empty());
+        let proof = local(&mut h, K_EXPR, 7);
+        let other_level = local(&mut h, K_LEVEL, 9);
+        let inner = h.local[&7];
+        h.entry_mut(inner).set_field(0, name("proof").erase());
+        assert_ne!(outer, inner);
+        assert_ne!(universe, h.local_lv[&9]);
+        assert!(!other_level.borrow().same(level.borrow()));
+        assert!(!proof.borrow().same(term.borrow()));
+        h.collect_unused();
+        assert!(h.entry(outer).field_of(term.borrow(), 0).unwrap().same(borrowed));
+        h.end_declaration();
+        assert_eq!(kind_of(term.borrow()).map(|(k, _)| k), Some(K_DEAD));
+        assert_eq!(kind_of(proof.borrow()).map(|(k, _)| k), Some(K_DEAD));
     }
 
     #[test]
@@ -3770,11 +3823,12 @@ mod tests {
             let mut layer = super::super::Meta::<Native>::load().expect("meta image");
             let mut elab = crate::elab::Elab::new(Native::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default()));
             let (levels, terms) = {
+                let v = elab.m.new_lmvar();
+                let w = elab.m.new_lmvar();
                 let st = elab.m.st();
                 let name = st.names.of("DataTest.x");
                 let u = st.lv.param(name);
-                let v = st.lv.mvar(3);
-                let mut levels = vec![crate::level::LevelStore::ZERO, u, v];
+                let mut levels = vec![crate::level::LevelStore::ZERO, u, v, w];
                 levels.push(st.lv.succ(u));
                 levels.push(st.lv.max_raw(u, v));
                 levels.push(st.lv.imax_raw(u, v));

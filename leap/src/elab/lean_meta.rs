@@ -183,10 +183,8 @@ pub struct MetaHost<C: Core> {
     /// before.
     prefix_refs: Option<usize>,
     diagnostic_file: Option<Obj<messages::DiagnosticFile>>,
-    /// The LeapMeta functions building Lean's info trees, and the number of info tree conversions so far.
     /// The term primitives' Lean functions, resolved at load.
     term_fns: Option<terms::Fns>,
-    info_epoch: usize,
     /// Cached persistent empty `MetavarContext` for info tree conversion.
     info_empty_mctx: Option<Obj<lean_rt::views::MetavarContext>>,
     info_body_name: Option<Obj<lean_rt::views::Name>>,
@@ -253,17 +251,11 @@ pub struct MetaHost<C: Core> {
     /// Cached `simp::closest(&simp_bases, t)` answers for the current `simp_bases_cache`, keyed by `t.addr()`.
     simp_closest_cache: FxHashMap<usize, (Obj<lean_rt::views::MetaSimpTheorems>, Option<usize>)>,
     simproc_bases_cache: Option<(Obj, Obj, env::BuiltStateStamp, Vec<(usize, Option<usize>)>, std::rc::Rc<Vec<(Obj<lean_rt::views::Name>, Obj<lean_rt::views::MetaSimpSimprocs>)>>)>,
-    /// Lean tactics run, numbering the prefixes of their fresh names.
-    runs: usize,
-    /// Disjoint run counter for read-only diagnostic/linter frames so sync vs deferred timing cannot shift `runs`.
-    diagnostic_runs: usize,
+    /// The current name generator and level metavariable order. A proof
+    /// starts a branch under the epoch reserved by its header.
+    runs: frame::Runs,
     /// Nesting depth of read-only diagnostic/linter frames (inherited by tasks they spawn).
     in_diagnostic_run: usize,
-    /// The engine's universe metavariable count when each Lean run started, for the order of the metavariables the
-    /// run names (`LMVarOrder`).
-    run_lmvar_counts: Vec<u32>,
-    /// The engine's universe metavariable count when each diagnostic/linter Lean run started (`LMVarOrder`).
-    diagnostic_run_lmvar_counts: Vec<u32>,
     /// The images the interpreter's objects live in.
     im: Images,
     /// `Simp.mainCore` calls on the native simp, and those that ran from IR by reason.
@@ -2555,7 +2547,6 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         prefix_refs: None,
         diagnostic_file: None,
         term_fns: None,
-        info_epoch: 0,
         info_empty_mctx: None,
         info_body_name: None,
         info_elab_ext_indices: None,
@@ -2601,11 +2592,8 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         simp_bases_cache: None,
         simp_closest_cache: FxHashMap::default(),
         simproc_bases_cache: None,
-        runs: 0,
-        diagnostic_runs: 0,
+        runs: frame::Runs::default(),
         in_diagnostic_run: 0,
-        run_lmvar_counts: Vec::new(),
-        diagnostic_run_lmvar_counts: Vec::new(),
         im: Images::new(Vec::new()),
         simp_counts: simp::Counts::default(),
         simp_runs: Vec::new(),
@@ -4930,12 +4918,8 @@ pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: 
     }
     let rt = &mut meta.rt;
     rt.clear_shared_refs();
-    rt.host.runs = 0;
-    rt.host.diagnostic_runs = 0;
+    rt.host.runs.clear();
     rt.host.in_diagnostic_run = 0;
-    rt.host.run_lmvar_counts.clear();
-    rt.host.diagnostic_run_lmvar_counts.clear();
-    rt.host.info_epoch = 0;
     rt.host.frozen_mctxs.clear();
     rt.host.reducible_target_cache = None;
     rt.host.unfold_reducible_caches.clear();
@@ -4992,12 +4976,8 @@ pub fn begin_stand_in_module<C: Core>(
         return Ok(());
     };
     let rt = &mut meta.rt;
-    rt.host.runs = 0;
-    rt.host.diagnostic_runs = 0;
+    rt.host.runs.clear();
     rt.host.in_diagnostic_run = 0;
-    rt.host.run_lmvar_counts.clear();
-    rt.host.diagnostic_run_lmvar_counts.clear();
-    rt.host.info_epoch = 0;
     rt.host.frozen_mctxs.clear();
     rt.host.reducible_target_cache = None;
     rt.host.unfold_reducible_caches.clear();
@@ -6963,8 +6943,8 @@ pub fn take_compile_instructions() -> CompileInstructions {
 pub fn in_file_build() -> bool {
     file_build()
 }
-/// Run a read-only diagnostic/linter closure in the disjoint `diagnostic_runs` ID space so its Lean frames
-/// (and any tasks they spawn) never shift elaboration `rt.host.runs`.
+/// Diagnostic frames and their tasks have a separate range so they cannot
+/// shift the names produced during elaboration.
 pub(in crate::elab::lean_meta) fn with_diagnostic_run<C: Core, T>(
     rt: &mut Rt<MetaHost<C>>,
     f: impl FnOnce(&mut Rt<MetaHost<C>>) -> T,

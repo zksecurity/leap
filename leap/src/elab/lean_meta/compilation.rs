@@ -250,7 +250,15 @@ impl Pending {
                     let mut meta = Meta::<Native>::enter(e).ok_or("no command runtime")
                         .map_err(crate::meta::Ex::error)?;
                     let records = meta.run_lean_command_impl(
-                        |rt| enter_frame(rt, self.spec),
+                        |rt| {
+                            // A preceding task can complete between capture and
+                            // retry. Preserve the command's name generator but
+                            // compile against the owner's current installation.
+                            let module = rt.elab().module;
+                            let mut frame = self.spec.into_mut();
+                            frame.set_env(env::environment(rt, module)?.into_obj());
+                            enter_frame(rt, frame.into_obj())
+                        },
                         |rt, spec| lean_rt::calls::run_command(rt, spec, self.action.clone(), Obj::<Syntax>::missing(), Erased),
                         |rt, before, after, parser| super::take_up_environment(rt, before, after, Some(parser)),
                     ).map_err(crate::meta::Ex::error)?.ok_or("compileDecls: unsupported syntax")

@@ -70,48 +70,91 @@ impl ReaderAdmission {
 
     /// Require a substantial eligible prefix and at least as much
     /// projected work in the rest of the module.
-    fn worth_starting(&self, consumed: usize, total: usize) -> bool {
+    pub(super) fn worth_starting(&self, consumed: usize, total: usize) -> bool {
+        if self.admitted { return true; }
         const WORK: usize = 32 << 10;
         self.local >= WORK && consumed != 0
             && self.local as u128 * total.saturating_sub(consumed) as u128 >= WORK as u128 * consumed as u128
     }
 
     pub(super) fn admit(&mut self, consumed: usize, total: usize) -> bool {
-        self.admitted = self.admitted || self.worth_starting(consumed, total);
+        self.admitted = self.worth_starting(consumed, total);
         self.admitted
     }
 
 }
 
-/// The number of expression nodes produced between the theorem's
-/// signature and its proof result measures work independently of CPU
-/// contention. A long statement can still have a one-token proof.
+/// Logical publication stays in source order at the same distance
+/// from the signature on all executors.
+pub(super) const PROOF_WINDOW: usize = 4;
+
+/// Estimate the work two readers (the smallest loan) could overlap in
+/// this file. Only a run of independent theorem bodies can overlap.
 #[derive(Default)]
 pub(super) struct ProofAdmission {
     bodies: usize,
-    nodes: usize,
+    discounted_bytes: usize,
+    next_command: usize,
+    outstanding: usize,
+    publish_at: usize,
+    overlaps: usize,
+    overlap: usize,
+    largest: usize,
+    lend_until: usize,
     pub(super) attempts: Attempts,
 }
 
 impl ProofAdmission {
-    pub(super) fn observe(&mut self, nodes: usize) {
-        // A single large tactic invocation need not predict another.
-        self.nodes += nodes.min(16 << 10);
+    // Express both costs in native nodes. Capturing a proof and
+    // installing its result costs about a thousand nodes even when
+    // the owner runs it. Cap each contribution at one team startup.
+    const TRANSFER: usize = 1 << 10;
+    const OPEN: usize = 1 << 19;
+
+    pub(super) fn observe(&mut self, command: usize, start: usize, nodes: usize) {
+        // Long files can end in a dense section of proofs after a cheap
+        // preamble. After the first sample, give recent commands more
+        // weight by discounting older work and its source span together.
+        const SAMPLE: usize = 32;
+        if self.bodies >= SAMPLE {
+            self.discounted_bytes += start.saturating_sub(self.discounted_bytes) / SAMPLE;
+            self.overlap -= self.overlap / SAMPLE;
+            self.largest -= self.largest / SAMPLE;
+        }
+        // At the next free reader, the other reader has 'outstanding'
+        // work left. A short proof can still leave room alongside a long
+        // one. A barrier or publication of that long proof ends the overlap.
+        if command != self.next_command || command >= self.publish_at || nodes == 0 {
+            self.outstanding = 0;
+        }
+        let work = nodes.min(Self::OPEN).saturating_sub(Self::TRANSFER);
+        let useful = work.min(self.outstanding);
+        if work > self.outstanding { self.publish_at = command + PROOF_WINDOW; }
+        self.outstanding = work.abs_diff(self.outstanding);
+        self.overlaps += usize::from(useful > 0);
+        self.overlap += useful;
+        self.largest = self.largest.max(useful);
         self.bodies += 1;
+        self.next_command = command + 1;
     }
 
-    /// The mean body must cover projection and collection per job.
-    /// The estimated remaining work must also cover opening the readers.
-    pub(super) fn ready(&mut self, consumed: usize, total: usize) -> bool {
-        const SAMPLE: usize = 64;
-        const BODY: usize = 2 << 10;
-        // The readers retain one view of the imported module each.
-        // Leave enough work after the sample to amortize linking and
-        // releasing all of those views, even in a late run of proofs.
-        const BATCH: u128 = 2 << 20;
-        self.bodies >= SAMPLE && self.nodes >= BODY * self.bodies && consumed != 0
-            && self.nodes as u128 * total.saturating_sub(consumed) as u128 >= BATCH * consumed as u128
-            && self.attempts.probe()
+    /// Decide once from completed inline bodies. Exclude the largest
+    /// overlap. Require twice the opening cost so a supervisor can reply
+    /// after more commands run. Once proofs detach, the sample ends:
+    /// keep its measured density fixed while the remaining span shrinks.
+    pub(super) fn admit(&mut self, consumed: usize, total: usize) -> bool {
+        let span = consumed.saturating_sub(self.discounted_bytes);
+        if self.overlaps < 16 || self.overlaps * 4 < self.bodies || span == 0 { return false; }
+        let useful = (self.overlap - self.largest) as u128;
+        let remaining = total.saturating_sub(consumed) as u128;
+        let opening = Self::OPEN as u128 * span as u128;
+        if useful * remaining < 2 * opening { return false; }
+        self.lend_until = total - opening.div_ceil(useful) as usize;
+        true
+    }
+
+    pub(super) fn can_open(&self, consumed: usize) -> bool {
+        self.lend_until != 0 && consumed <= self.lend_until
     }
 }
 
@@ -136,27 +179,36 @@ impl Attempts {
     }
 }
 
-/// Keep the frontend on one CPU and leave room for the module's own
-/// working set. Limit how many private Lean heaps a module can retain.
-pub(super) fn proof_readers(width: usize, available: u64) -> usize {
-    const READER_RESERVE: u64 = 256 << 20;
-    let memory = available.saturating_sub(super::checkpoint::LANE_MEMORY) / READER_RESERVE;
-    width.saturating_sub(1).min(3).min(memory as usize)
+/// Budget every private heap, including ones whose first job has not
+/// started. Keep at least one source lane's working set in reserve.
+pub(super) const READER_RESERVE: u64 = 256 << 20;
+pub(super) const READERS_PER_MODULE: usize = 3;
+
+/// Test overrides exercise inline elaboration, detached owner execution
+/// and exact reader widths. Ordinary builds request spare capacity.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProofMode {
+    Auto,
+    Local,
+    Fixed(usize),
+}
+
+impl ProofMode {
+    pub(super) fn configured() -> Self {
+        match std::env::var("LEAP_TEST_PROOF_WORKERS").as_deref() {
+            Ok("auto") => Self::Auto,
+            Ok("local") => Self::Local,
+            Ok(n) => Self::Fixed(n.parse().expect("LEAP_TEST_PROOF_WORKERS is auto, local or a reader count")),
+            // The linter and compiler tests can force just the ordered reader.
+            Err(_) if std::env::var_os("LEAP_TEST_LINT_MODE").is_some() => Self::Fixed(0),
+            Err(_) => Self::Auto,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_source_lane_and_its_readers_share_one_budget() {
-        let lane = super::super::checkpoint::LANE_MEMORY;
-        assert_eq!(proof_readers(1, u64::MAX), 0);
-        assert_eq!(proof_readers(8, lane), 0);
-        assert_eq!(proof_readers(8, lane + (256 << 20)), 1);
-        assert_eq!(proof_readers(2, u64::MAX), 1);
-        assert_eq!(proof_readers(16, u64::MAX), 3);
-    }
 
     #[test]
     fn opening_a_reader_needs_work_on_both_sides_of_the_boundary() {
@@ -174,26 +226,82 @@ mod tests {
     #[test]
     fn proof_admission_retries_while_enough_work_remains() {
         let mut a = ProofAdmission::default();
-        for _ in 0..63 { a.observe(4096); }
-        assert!(!a.ready(1000, 16000));
-        a.observe(4096);
-        assert!(a.ready(1000, 16000));
-        a.attempts.published(false);
-        assert!(!a.ready(1100, 16000));
-        assert!(a.ready(1200, 16000));
-        a.attempts.published(false);
-        assert!(!a.ready(1300, 16000));
-        assert!(!a.ready(1400, 16000));
-        // A probe is due, but the remaining work cannot pay for the pool.
-        assert!(!a.ready(2400, 16000));
+        for k in 0..31 { a.observe(k, 0, 8192); }
+        assert!(!a.admit(1000, 16000));
+        a.observe(31, 0, 8192);
+        assert!(a.admit(1000, 16000));
+        assert!(a.can_open(1000));
+        assert!(a.can_open(2400));
+        assert!(!a.can_open(15999));
     }
 
     #[test]
-    fn one_heavy_proof_does_not_open_a_pool_for_short_proofs() {
+    fn a_grant_is_still_useful_a_command_after_crossing_the_threshold() {
         let mut a = ProofAdmission::default();
-        a.observe(1 << 22);
-        for _ in 0..256 { a.observe(256); }
-        assert!(!a.ready(1000, 1 << 20));
+        for k in 0..32 { a.observe(k, 0, ProofAdmission::TRANSFER + 4096); }
+        // Fifteen retained pairs of 4096. At this exact density a
+        // one-byte advance would invalidate a fresh sample.
+        assert!(a.admit(15, 271));
+        assert!(a.can_open(16));
+        assert!(a.can_open(143));
+        assert!(!a.can_open(144));
+    }
+
+    #[test]
+    fn large_isolated_bodies_and_one_expensive_pair_do_not_open_a_pool() {
+        let mut a = ProofAdmission::default();
+        for i in 0..256 { a.observe(2 * i, 0, 1 << 22); }
+        assert!(!a.admit(1000, 1 << 20));
+        let mut a = ProofAdmission::default();
+        for i in 0..256 { a.observe(i, 0, if i % PROOF_WINDOW == 0 { 1 << 22 } else { 128 }); }
+        assert!(!a.admit(1000, 1 << 20));
+        let mut a = ProofAdmission::default();
+        for i in 0..34 { a.observe(i, 0, if i < 2 { 1 << 22 } else { ProofAdmission::TRANSFER + 1 }); }
+        assert!(!a.admit(1000, 1 << 20));
+    }
+
+    #[test]
+    fn capture_cost_can_exhaust_a_long_run_of_small_bodies() {
+        let mut a = ProofAdmission::default();
+        for k in 0..96 { a.observe(k, k * 100, ProofAdmission::TRANSFER); }
+        assert!(!a.admit(9600, 1 << 20));
+        assert_eq!(a.overlap, 0);
+    }
+
+    #[test]
+    fn a_late_run_of_heavy_proofs_can_pay_for_opening() {
+        let mut a = ProofAdmission::default();
+        for i in 0..96 { a.observe(i, i * 1000, 2048); }
+        assert!(!a.admit(96000, 108000));
+        for i in 96..112 { a.observe(i, 96000 + (i - 96) * 100, ProofAdmission::OPEN); }
+        assert!(a.admit(97600, 108000));
+        assert!(!a.can_open(108000));
+    }
+
+    #[test]
+    fn estimated_overlap_matches_two_readers_with_ordered_publication() {
+        // Compare the constant-space estimate with a clock for each
+        // reader and a completion time for each pending command.
+        for mut code in 0..4usize.pow(8) {
+            let mut a = ProofAdmission::default();
+            let mut free = [0; 2];
+            let mut finished = [0; 8];
+            let mut serial = 0;
+            for k in 0..finished.len() {
+                let nodes = [0, 128, 1536, 8704][code % 4];
+                code /= 4;
+                a.observe(k, 0, nodes);
+                let mut start = free[0];
+                if k >= PROOF_WINDOW { start = start.max(finished[k - PROOF_WINDOW]); }
+                if nodes == 0 { start = free[1]; }
+                let work = nodes.saturating_sub(ProofAdmission::TRANSFER);
+                serial += work;
+                finished[k] = start + work;
+                free[0] = finished[k];
+                free.sort_unstable();
+                assert_eq!(a.overlap, serial - free[1]);
+            }
+        }
     }
 
     #[test]

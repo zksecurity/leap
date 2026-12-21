@@ -5229,6 +5229,8 @@ impl<'a> Zygote<'a> {
         }
     }
 
+    pub(super) fn chain(&self, k: usize) -> u64 { self.lane.priority[k] }
+
     /// How many selected unpublished unclaimed modules currently have all imports settled and are not skipped.
     pub(super) fn ready_count(&self, skip: impl Fn(usize) -> bool) -> usize {
         (self.layout.deps..self.layout.names.len())

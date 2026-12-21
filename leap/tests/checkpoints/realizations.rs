@@ -564,32 +564,45 @@ fn shared_proof_versions_match_owner_messages_and_checked_output() {
     let source = include_str!("../fixtures/published_proofs.lean");
     let project = fixture(&[("CompPoly", source)]);
     let owner = project.0.join("owner");
-    let workers = project.0.join("readers");
-    let run = |out: &std::path::Path, width: &str| {
-        let stderr = run_build(&project, out, "CompPoly", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+    let run = |out: &std::path::Path, width: &str, ordered: bool| {
+        let mut env = vec![("LEAP_TEST_PROOF_WORKERS", width.into())];
+        if ordered { env.push(("LEAP_TEST_LINT_MODE", "worker".into())); }
+        let stderr = run_build(&project, out, "CompPoly", &env);
         assert_eq!(statuses(out, &stderr), ["CompPoly"], "{stderr}");
         (stderr, rows(out).remove(0))
     };
-    let (_, reference) = run(&owner, "0");
-    let (stderr, actual) = run(&workers, "2");
-    for key in ["irCompatible", "irDifference"] {
-        assert_eq!(actual[key], reference[key], "{key}: {stderr}");
-    }
-    assert!(stderr.contains("proof reader: completed=15 "), "{stderr}");
+    let (_, reference) = run(&owner, "0", false);
+    assert!(reference.get("proofReaders").is_none());
     let messages = |out: &std::path::Path| std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
     let expected = messages(&owner);
     assert!(expected.contains("from the proof"), "{expected}");
     assert_eq!(expected.matches("is not explicitly referenced").count(), 1, "{expected}");
-    assert_eq!(messages(&workers), expected);
-    for filename in ["CompPoly.jsonl", "CompPoly.bin"] {
-        let a = std::fs::read(owner.join(filename)).unwrap();
-        let b = std::fs::read(workers.join(filename)).unwrap();
-        if a != b {
-            let at = a.iter().zip(b.iter()).position(|(x, y)| x != y).unwrap_or(a.len());
-            panic!("different {filename} from byte {at} out of {} and {}: {stderr}", a.len(), b.len());
+    for (mode, width, ordered) in [
+        ("local", 0, false), ("one", 1, false), ("two", 2, false), ("three", 3, false), ("shared", 2, true),
+    ] {
+        let workers = project.0.join(mode);
+        let setting = if width == 0 { "local".to_owned() } else { width.to_string() };
+        let (stderr, actual) = run(&workers, &setting, ordered);
+        assert_eq!(actual["proofReaders"]["width"], width, "{stderr}");
+        assert_eq!(actual["proofReaders"]["completed"], if width == 0 { 0 } else { 15 }, "{stderr}");
+        assert_eq!(actual["proofReaders"]["resumed"], if width == 0 { 15 } else { 0 }, "{stderr}");
+        if ordered {
+            assert!(stderr.contains("compiler worker: CompPoly:"), "{stderr}");
+            assert!(stderr.contains("linter worker: CompPoly:"), "{stderr}");
+        }
+        assert_eq!(messages(&workers), expected);
+        for filename in ["CompPoly.jsonl", "CompPoly.bin"] {
+            let a = std::fs::read(owner.join(filename)).unwrap();
+            let b = std::fs::read(workers.join(filename)).unwrap();
+            if a != b {
+                let at = a.iter().zip(b.iter()).position(|(x, y)| x != y).unwrap_or(a.len());
+                panic!("different {filename} from byte {at} out of {} and {}: {stderr}", a.len(), b.len());
+            }
+        }
+        for key in ["irCompatible", "irDifference", "selfDigests", "artifact"] {
+            assert_eq!(actual[key], reference[key], "{key}: {stderr}");
         }
     }
-    assert_eq!(actual["selfDigests"], reference["selfDigests"]);
 }
 
 /// A proof can run user-defined metaprograms. Its writes are visible
@@ -1173,6 +1186,66 @@ theorem consumer : (fun (_ : (⟨0, p0⟩ : Fin 1) = ⟨0, p0⟩) => True) (by d
     assert!(log.contains("proof reader: completed="), "{log}");
 }
 
+/// Observe the trees through the same contexts, metavariable assignments
+/// and pretty printer available to a command linter. A callback that
+/// converts trees during a proof must not advance the next task's names.
+#[test]
+fn proof_info_trees_match_on_the_owner_and_readers() {
+    let source = r#"import Lean
+open Lean Elab Command
+
+elab "recordTask" : tactic => do
+  logInfo m!"task prefix {toString (← mkFreshId)}"
+  let _ ← Term.elabTerm (← `(id True.intro)) none
+  pure ()
+
+#eval (addLinter { name := `proofTrees, run := fun stx => do
+  unless stx.isOfKind ``Lean.Parser.Command.declaration do return
+  for tree in ← getInfoTrees do
+    logInfoAt stx m!"{← tree.format}" } : IO Unit)
+
+theorem identityProof (p : Prop) (h : p) : p := by
+  recordTask
+  exact h
+
+theorem useIdentity (p : Prop) : p → p := by
+  recordTask
+  intro hp
+  have saved : p := by exact identityProof p hp
+  exact saved
+
+theorem nestedBranch (p q : Prop) (h : p ∨ q) : q ∨ p := by
+  recordTask
+  cases h with
+  | inl hp => exact Or.inr (useIdentity p hp)
+  | inr hq => exact Or.inl (useIdentity q hq)
+"#;
+    let project = fixture(&[("Aeneas", source)]);
+    let run = |width: &str| {
+        let out = project.0.join(width);
+        let log = run_build(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+        let row = rows(&out).remove(0);
+        assert_eq!(row["status"], "built", "{row}\n{log}");
+        let work = &row["proofReaders"];
+        assert_eq!(work["completed"], if width == "local" { 0 } else { 3 }, "{log}");
+        assert_eq!(work["resumed"], if width == "local" { 3 } else { 0 }, "{log}");
+        let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap();
+        let names: std::collections::BTreeSet<_> = messages.lines()
+            .filter_map(|line| line.split_once("info: task prefix ").map(|(_, id)| id)).collect();
+        assert_eq!(names.len(), 3, "{messages}");
+        assert_eq!(messages.matches("[Term] id True.intro : True @").count(), 3, "{messages}");
+        for probe in ["[Tactic]", "after no goals", "identityProof", "hp", "hq"] {
+            assert!(messages.contains(probe), "missing {probe}: {messages}");
+        }
+        assert!(!messages.contains("<context-not-available>"));
+        (messages, row["artifact"].clone(), row["selfDigests"].clone())
+    };
+    let expected = run("local");
+    for width in ["1", "2", "3"] {
+        assert_eq!(run(width), expected, "proof readers {width}");
+    }
+}
+
 /// Functional induction and `mutual_induct` on recursive functions defined in a dependency package
 /// resolve through the dependency snapshot's lazy `set-data.bin` (`LSDT0002`) recursion index,
 /// matching stock Lean.
@@ -1296,4 +1369,46 @@ theorem depEven_mutual_unfold_self :
         }
     }
     assert!(found_lsdt2, "expected an LSDT0002 set-data.bin snapshot under {}", snaps.display());
+}
+
+/// A real run of tactics crosses the admission threshold partway
+/// through this file. Varying the available CPUs can change who runs
+/// the remaining bodies, but not where they detach or what they emit.
+#[test]
+fn automatic_proof_admission_is_independent_of_the_lane_budget() {
+    use std::fmt::Write;
+    let mut source = String::from("import Lean\n");
+    for k in 1..=40 {
+        writeln!(source, "theorem t{k} (x y z u : Nat) (h : x + {k} ≤ 2*y) (h₂ : y + {k} ≤ 3*z) (h₃ : z + {k} ≤ 2*u) : x ≤ 12*u := by omega").unwrap();
+    }
+    // Model the remaining source span without making the test pay for
+    // hundreds more proof elaborations.
+    source.push_str("#check t40\n-- ");
+    source.push_str(&" ".repeat(384 << 10));
+    let project = fixture(&[("Aeneas", &source)]);
+    let run = |lanes: &str| {
+        let out = project.0.join(format!("lanes-{lanes}"));
+        let log = run_build(&project, &out, "Aeneas", &[
+            ("LEAP_TEST_PROOF_WORKERS", "auto".into()), ("LEAP_BUILD_LANES", lanes.into()),
+        ]);
+        assert_eq!(statuses(&out, &log), ["Aeneas"], "{log}");
+        let row = rows(&out).remove(0);
+        let work = &row["proofReaders"];
+        let completed = work["completed"].as_u64().unwrap();
+        let count = completed + work["resumed"].as_u64().unwrap();
+        assert!((1..40).contains(&count), "{work}");
+        if lanes == "1" {
+            assert_eq!(work["width"], 0, "{work}");
+            assert_eq!(completed, 0, "{work}");
+        }
+        let outputs = ["Aeneas.jsonl", "Aeneas.bin", "Aeneas.messages"]
+            .map(|file| std::fs::read(out.join(file)).unwrap());
+        (count, row["selfDigests"].clone(), row["artifact"].clone(), outputs)
+    };
+    let (count, digests, artifact, outputs) = run("1");
+    let (other, other_digests, other_artifact, other_outputs) = run("8");
+    assert_eq!(other, count);
+    assert_eq!(other_digests, digests);
+    assert_eq!(other_artifact, artifact);
+    assert!(other_outputs == outputs);
 }

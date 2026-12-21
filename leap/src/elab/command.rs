@@ -193,9 +193,15 @@ pub(crate) enum Schedule<'a, C: Core> {
     Ordered,
     Compiler(Compiler<'a, C>),
     Theorem {
-        readers: std::rc::Rc<super::lean_meta::Lane>,
+        readers: super::lean_meta::proof_worker::Executor,
         finish: &'a mut dyn FnMut(&mut Elab<C>) -> R<()>,
     },
+}
+
+/// A declaration attribute may need the proof it is attached to. Such
+/// commands are barriers on both sides of the proof.
+pub(crate) fn proof_has_attributes(stx: &Stx) -> bool {
+    stx.args()[0].args().get(1).is_some_and(|attrs| !attrs.args().is_empty())
 }
 
 /// Submitting to the checker can overlap the last compilation of a
@@ -828,7 +834,7 @@ impl<C: Core> Elab<C> {
             Schedule::Theorem { readers, finish } if stx.node_kind() == Some(self.k.declaration) => {
                 // An attribute can synchronously add a declaration that
                 // refers to any earlier theorem, including a private one.
-                if stx.args()[0].args().get(1).is_some_and(|attrs| !attrs.args().is_empty()) {
+                if proof_has_attributes(stx) {
                     finish(self)?;
                 }
                 Some(readers)
@@ -1339,6 +1345,7 @@ impl<C: Core> Elab<C> {
                 assert_eq!(index, pending.index);
                 self.effects.consts.push(self.m.env().at_eager(index).clone());
                 self.m.set_hidden(&[]);
+                pending.installed(self).map_err(Ex::error)?;
                 self.scheduled_proof = Some(if group.members.iter().any(|(_, attrs)| !attrs.is_empty()) {
                     pending.before_attributes(self).map_err(Ex::error)?
                 } else { pending });

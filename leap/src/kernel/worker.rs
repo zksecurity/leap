@@ -5912,9 +5912,9 @@ fn load_bootstrap_image(path: &std::path::Path, sections: &[(u32, crate::artifac
     load_bootstrap_image_with(path, sections, memmap2::Advice::Random)
 }
 
-fn bootstrap_threads() -> std::num::NonZeroUsize {
-    let n = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).clamp(1, 4);
-    std::num::NonZeroUsize::new(n).unwrap()
+pub(crate) fn bootstrap_threads() -> std::num::NonZeroUsize {
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    std::num::NonZeroUsize::new(crate::build::recovery::bootstrap_width(cores)).unwrap()
 }
 
 fn load_bootstrap_image_with(
