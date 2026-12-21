@@ -6711,10 +6711,15 @@ impl<'a> Engine<'a> {
                             Err(e) => Err(e),
                         };
                         self.probe = None;
-                        if std::mem::take(&mut self.aborted) {
-                            self.failure = None;
-                        } else if attempt? {
-                            return Ok(Step::Done(true));
+                        self.aborted = false;
+                        match attempt {
+                            Ok(true) => return Ok(Step::Done(true)),
+                            Ok(false) => {}
+                            // Preserve cancellation, heartbeat exhaustion and native
+                            // authorization requests. Other failures belong to the
+                            // speculative path, which ordinary unfolding may avoid.
+                            Err(e) if self.budget.spent() => return Err(e),
+                            Err(_) => self.failure = None,
                         }
                     }
                 }

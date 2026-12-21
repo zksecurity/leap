@@ -24,7 +24,7 @@ def generate(root: Path):
     slices.mkdir()
     for module, name in (("Trace", "trace_chain"), ("Borrow", "borrow_eq_one_iff"),
                          ("Enumeration", "resolve_max_zero"), ("ByteLiteral", "rawBytes"),
-                         ("Wrapper", "recursiveWrapper")):
+                         ("Wrapper", "recursiveWrapper"), ("Wrapper", "cheapWrapper")):
         source = KERNEL / "tests" / "slices" / (module + ".lean")
         (slices / (name + ".ndjson")).write_bytes(export(source, [name]))
     gate = KERNEL / "tests" / "lean-deviations" / "Gate.lean"

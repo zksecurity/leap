@@ -9,3 +9,10 @@ def iterateInspect : Nat → Nat
 
 /-- Unfolding the higher definition once suffices. Evaluating the match first forces the recursive call. -/
 theorem recursiveWrapper : iterateInspect 1000000 = inspectNat (iterateInspect 999999) := rfl
+
+def outerInspect (x : Nat) : Nat := inspectNat x
+
+/-- The wrapper can force a native operation that ordinary unfolding never needs. -/
+theorem cheapWrapper :
+    outerInspect (outerInspect (Nat.pow 2 4294967296)) =
+      inspectNat (outerInspect (Nat.pow 2 4294967296)) := rfl
