@@ -277,22 +277,13 @@ def recrHeadSpecWithPerm {ζ : Sigs} (E : Env ζ) {ι : IndSig} (η : Head ζ (.
       (.var (IndSig.RecrBinder.major (s := s)).resolve)
     ret := ι.recrBody s }
 
-/-- The 25 reserved structural spellings consulted by `BindingTable.support`: the kernel's one spelling registry
-`synthetic::SPELLINGS` (`synthetic.rs:16-33` at `f7b82d7bdb`; `Layered.Check.fixedSpellings_registry`), the 14
-`nbe::Known` slots, the 7 remaining reserved-signature and quotient prerequisites and the 4 binder annotation
-gadgets. Independent of which names are installed. -/
+/-- The structural names consulted by `BindingTable.support`, in the order of the kernel's
+`synthetic::SPELLINGS` registry, independent of which names are installed. -/
 def fixedSpellings : List Lean.Name :=
-  -- 14 `nbe::Known` slots:
-  [ `Nat, `Nat.zero, `Nat.succ,
-    `String, `String.ofList,
-    `Char, `Char.ofNat,
-    `List, `List.nil, `List.cons,
-    `Bool.true, `Bool.false,
-    `eagerReduce, `And,
-  -- 7 remaining reserved-signature / quotient prerequisites (`synthetic.rs` `FIXED`):
-    `True, `Bool, `Eq, `Nonempty, `Iff, `Quot, `Quot.mk,
-  -- 4 binder annotation gadgets (`inductive::Gadgets`):
-    `outParam, `semiOutParam, `optParam, `autoParam ]
+  [`And, `Array, `Array.mk, `Bool, `Bool.false, `Bool.true, `ByteArray, `ByteArray.mk,
+    `Char, `Char.ofNat, `Eq, `Iff, `List, `List.cons,
+    `List.nil, `Nat, `Nat.succ, `Nat.zero, `Nonempty, `Quot, `Quot.mk, `String, `String.ofList,
+    `True, `UInt8, `UInt8.ofNat, `autoParam, `eagerReduce, `optParam, `outParam, `semiOutParam]
 
 /-- Public-order symbolic redex context `P, M, m, f` for recursor rule `(t, c)`. -/
 def publicRuleRedexCtx {ζ : Sigs} (E : Env ζ) {ι : IndSig} (η : Head ζ (.inductive ι))
