@@ -936,7 +936,7 @@ theorem declare_inner_fresh_ok_names_lt
 
 /-! ## Section 4: `SessionDeclareInv` Algebra and End-to-End Composition -/
 
-private theorem sessionDeclareInv_refl
+theorem sessionDeclareInv_refl
     {self : Kernel.parse.Input} {bounds niBounds : List Nat}
     (hcore : SessionCoreWF self)
     (hinv : SessionViewsCopiesInv self bounds)
@@ -944,7 +944,7 @@ private theorem sessionDeclareInv_refl
     SessionDeclareInv self self bounds niBounds :=
   ⟨hcore, rfl, rfl, hinv, hf, id, rfl, id, Nat.le_refl _⟩
 
-private theorem sessionDeclareInv_trans
+theorem sessionDeclareInv_trans
     {a b c : Kernel.parse.Input} {bounds niBounds : List Nat}
     (h1 : SessionDeclareInv a b bounds niBounds)
     (h2 : SessionDeclareInv b c bounds niBounds) :
