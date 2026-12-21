@@ -4144,9 +4144,9 @@ mod tests {
             t.node(Node::App(e1, gb))
         };
         let partial_c_d = t.node(Node::App(c_c, d_c));
-        // Over-64-arity control: `c65` takes 65 arguments (returning `z`), applied to 65 args
-        // differing only in slot 0 (which IS marked absent by `absent_arguments`), yet
-        // `spine_len(sx) == 65 > 64` must cause `absent_pair` to return `false`.
+        // Width 64 vs 65 control: `c65` takes 65 arguments (returning `z`), differing only in
+        // slot 0 (syntactically absent). Width 64 must be accepted by `absent_pair` when visible
+        // and width 65 must be declined (`spine_len(sx) > 64`).
         let mut c65_ty = a_ty;
         let mut c65_body = z_c;
         for _ in 0..65 {
@@ -4165,12 +4165,33 @@ mod tests {
         })
         .unwrap();
         let c65_c = t.constant(c65_n, &[]);
-        let mut c65_l = t.node(Node::App(c65_c, a_c));
-        let mut c65_r = t.node(Node::App(c65_c, b_c));
-        for _ in 1..65 {
-            c65_l = t.node(Node::App(c65_l, d_c));
-            c65_r = t.node(Node::App(c65_r, d_c));
+        let mut c64_l = t.node(Node::App(c65_c, a_c));
+        let mut c64_r = t.node(Node::App(c65_c, b_c));
+        for _ in 1..64 {
+            c64_l = t.node(Node::App(c64_l, d_c));
+            c64_r = t.node(Node::App(c64_r, d_c));
         }
+        let c65_l = t.node(Node::App(c64_l, d_c));
+        let c65_r = t.node(Node::App(c64_r, d_c));
+        // Two-differing-children controls in BOTH orientations (distinguishes keeping only the
+        // first vs only the second differing child): one child is the valid 3000-deep chain, the
+        // other is distinct axioms `a` vs `b`.
+        let two_first_l = {
+            let e1 = t.node(Node::App(f_c, deep_ok_l));
+            t.node(Node::App(e1, a_c))
+        };
+        let two_first_r = {
+            let e1 = t.node(Node::App(f_c, deep_ok_r));
+            t.node(Node::App(e1, b_c))
+        };
+        let two_second_l = {
+            let e1 = t.node(Node::App(f_c, a_c));
+            t.node(Node::App(e1, deep_ok_l))
+        };
+        let two_second_r = {
+            let e1 = t.node(Node::App(f_c, b_c));
+            t.node(Node::App(e1, deep_ok_r))
+        };
         t.freeze();
 
         let make_engine = |t: Terms| {
@@ -4244,35 +4265,55 @@ mod tests {
             assert!(!en.absent_pair(v_uns_l, v_uns_r));
             assert!(!en.absent_pair(v_par_l, v_par_r));
 
-            // Negative 5: two differing non-absent arguments at one level (`next.is_some()`).
+            // Negative 5: two differing non-absent arguments at one level (`next.is_some()`),
+            // tested in BOTH orientations (`(deep_ok, a)` vs `(deep_ok, b)` AND `(a, deep_ok)` vs
+            // `(b, deep_ok)`) so keeping either child alone would falsely return `true`.
             let v_2l = en.eval(ROOT, two_diff_l).ok().unwrap();
             let v_2r = en.eval(ROOT, two_diff_r).ok().unwrap();
             assert!(!en.congruent_chain(v_2l, v_2r));
+            let v_tf_l = en.eval(ROOT, two_first_l).ok().unwrap();
+            let v_tf_r = en.eval(ROOT, two_first_r).ok().unwrap();
+            let v_ts_l = en.eval(ROOT, two_second_l).ok().unwrap();
+            let v_ts_r = en.eval(ROOT, two_second_r).ok().unwrap();
+            assert!(!en.congruent_chain(v_tf_l, v_tf_r));
+            assert!(!en.congruent_chain(v_ts_l, v_ts_r));
 
-            // Negative 6: differing base leaf `a` vs `b` at depth 3000.
+            // Negative 6: differing base leaf `a` vs `b` at depth 3000; miss records no negative verdict.
             let v_bl = en.eval(ROOT, deep_bad_base_l).ok().unwrap();
             let v_br = en.eval(ROOT, deep_bad_base_r).ok().unwrap();
             assert!(!en.congruent_chain(v_bl, v_br));
+            let bad_key = if v_bl < v_br { pack(v_bl.0, v_br.0) } else { pack(v_br.0, v_bl.0) };
+            assert!(!en.is_unequal(0, bad_key), "congruent_chain miss must not record a negative verdict");
 
-            // Negative 7: opaque head / differing arity / differing head / >64-arg spine.
+            // Negative 7: opaque head / differing arity / differing head / differing Proj receiver /
+            // width 64 accepted vs width 65 declined.
             let v_ga = en.eval(ROOT, ga).ok().unwrap();
             let v_gb = en.eval(ROOT, gb).ok().unwrap();
             let v_cd = en.eval(ROOT, partial_c_d).ok().unwrap();
             let v_cda = en.eval(ROOT, c_da).ok().unwrap();
+            let v_a = en.eval(ROOT, a_c).ok().unwrap();
+            let v_b = en.eval(ROOT, b_c).ok().unwrap();
+            let proj_a = en.push(Val::Neutral(Head::Proj(c_n, 0, v_a), 0));
+            let proj_b = en.push(Val::Neutral(Head::Proj(c_n, 0, v_b), 0));
+            assert!(!en.congruent_chain(proj_a, proj_b));
+            let v_c64_l = en.eval(ROOT, c64_l).ok().unwrap();
+            let v_c64_r = en.eval(ROOT, c64_r).ok().unwrap();
             let v_c65_l = en.eval(ROOT, c65_l).ok().unwrap();
             let v_c65_r = en.eval(ROOT, c65_r).ok().unwrap();
             assert!(!en.absent_pair(v_ga, v_gb));
             assert!(!en.absent_pair(v_cd, v_cda));
             assert!(!en.congruent_chain(v_ga, v_cda));
             assert_ne!(en.absent_arguments(c65_n) & 1, 0, "c65 slot 0 is syntactically absent");
+            assert!(en.absent_pair(v_c64_l, v_c64_r), "absent_pair must accept width-64 absent difference");
             assert!(!en.absent_pair(v_c65_l, v_c65_r), "absent_pair must decline spines with >64 arguments");
             t = en.t;
         }
 
-        // Negative 3: masked/opaque `c` via `Context::live_with_opaque` -> `absent == 0`.
+        // Negative 3: masked/opaque `c` and `c65` via `Context::live_with_opaque` -> `absent == 0`.
         {
             let mut unexposed_owner = vec![0u32; env.names().len()];
             unexposed_owner[c_n as usize] = 1;
+            unexposed_owner[c65_n as usize] = 1;
             let mask = Arc::new(crate::synthetic::OpaqueMask {
                 unexposed_owner: Arc::new(unexposed_owner),
                 unexposed_native: vec![],
@@ -4295,6 +4336,9 @@ mod tests {
             let v_cda = en.eval(ROOT, c_da).ok().unwrap();
             let v_cdb = en.eval(ROOT, c_db).ok().unwrap();
             assert!(!en.absent_pair(v_cda, v_cdb));
+            let v_c64_l = en.eval(ROOT, c64_l).ok().unwrap();
+            let v_c64_r = en.eval(ROOT, c64_r).ok().unwrap();
+            assert!(!en.absent_pair(v_c64_l, v_c64_r), "masked width-64 def must be declined");
             let vl = en.eval(ROOT, deep_ok_l).ok().unwrap();
             let vr = en.eval(ROOT, deep_ok_r).ok().unwrap();
             assert!(!en.congruent_chain(vl, vr));
@@ -4314,10 +4358,18 @@ mod tests {
             t = en.t;
         }
 
-        // Guard 2 (`!unfolded`): unfolding `wrap_l` / `wrap_r` sets `unfolded = true`, so
-        // `congruent_chain` does not rescan after unfolding.
+        // Guard 2 (`!unfolded`): both direct `conv_delta(..., true)` and unfolding `wrap_l`/`wrap_r`
+        // prevent `congruent_chain` from rescanning after unfolding.
         {
             let mut en = make_engine(t);
+            let vl_direct = en.eval(ROOT, deep_ok_l).ok().unwrap();
+            let vr_direct = en.eval(ROOT, deep_ok_r).ok().unwrap();
+            en.budget = crate::limits::Budget::fixed(1);
+            assert!(
+                en.conv_delta(vl_direct, vr_direct, true).is_err(),
+                "!unfolded must skip congruent_chain on conv_delta(..., true)"
+            );
+            en.failure = None;
             let vl = en.eval(ROOT, wrap_l_c).ok().unwrap();
             let vr = en.eval(ROOT, wrap_r_c).ok().unwrap();
             en.budget = crate::limits::Budget::fixed(10);
