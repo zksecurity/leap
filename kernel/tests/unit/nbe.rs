@@ -3492,8 +3492,9 @@ mod tests {
             false,
         );
         let deep_v = en.eval_term(deep_e).unwrap();
-        // Depth limit 8 < 20 fields must fail with DeepRecursion, restore d == 0, and leave unit_like uncached.
-        en.limit_recursion(8);
+        // Depth limit 8 < 20 fields must fail with DeepRecursion, restore d == 0 and depth == 0,
+        // and leave unit_like uncached.
+        en.depth_limit = 8;
         assert!(en.is_unit_like(deep_v).is_err());
         let err = match en.take_failure() {
             Failure::Error(e) => e,
@@ -3501,12 +3502,14 @@ mod tests {
         };
         assert!(matches!(err.exception(), KernelException::DeepRecursion), "{err:?}");
         assert_eq!(en.d, 0, "Engine::d must be restored on unit_like_fields depth-limit Err");
+        assert_eq!(en.depth, 0, "Engine::depth must be restored on unit_like_fields depth-limit Err");
         assert!(en.s.unit_like.is_empty(), "Err must not insert into Store::unit_like");
 
         // Raising the depth limit succeeds and populates the cache.
-        en.limit_recursion(64);
+        en.depth_limit = 64;
         assert!(en.is_unit_like(deep_v).ok().unwrap());
         assert_eq!(en.d, 0);
+        assert_eq!(en.depth, 0);
         assert_eq!(en.s.unit_like.get(&deep_v), Some(&true));
     }
 
@@ -3618,8 +3621,8 @@ mod tests {
         );
         let s_rec_v = en.eval_term(s_rec_e).unwrap();
         let other_v = en.eval_term(other_e).unwrap();
-        // Depth limit 4 < 8 remaining binders must fail with DeepRecursion and restore en.d == 0.
-        en.limit_recursion(4);
+        // Depth limit 4 < 8 remaining binders must fail with DeepRecursion and restore en.d == 0 / en.depth == 0.
+        en.depth_limit = 4;
         assert!(en.conv_partial_recursor(other_v, s_rec_v).is_err());
         let err = match en.take_failure() {
             Failure::Error(e) => e,
@@ -3627,12 +3630,14 @@ mod tests {
         };
         assert!(matches!(err.exception(), KernelException::DeepRecursion), "{err:?}");
         assert_eq!(en.d, 0, "Engine::d must be restored on conv_partial_recursor depth-limit Err");
+        assert_eq!(en.depth, 0, "Engine::depth must be restored on conv_partial_recursor depth-limit Err");
 
         // With sufficient depth limit, `conv_partial_recursor` cleanly returns `Ok(false)` (other != minor)
-        // and leaves `en.d == 0`.
-        en.limit_recursion(64);
+        // and leaves `en.d == 0` / `en.depth == 0`.
+        en.depth_limit = 64;
         assert!(!en.conv_partial_recursor(other_v, s_rec_v).ok().unwrap());
         assert_eq!(en.d, 0);
+        assert_eq!(en.depth, 0);
     }
 
     #[test]
