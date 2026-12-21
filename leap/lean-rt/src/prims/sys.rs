@@ -173,7 +173,6 @@ crate::prim! {
 crate::prim! {
     /// `IO.getRandomBytes (n)`: deterministic bytes (they seed `IO.stdGenRef`), so that runs repeat.
     pub(crate) fn random_bytes(rt, n: usize, _w: Erased) -> Obj {
-        rt.note_side_effect();
         let bytes: Vec<u8> = (0..n).map(|i| (i as u8).wrapping_mul(151).wrapping_add(17)).collect();
         Ok(io_ok(Obj::<ByteArray>::of_slice(&bytes).erase()))
     }
@@ -226,13 +225,11 @@ crate::prim! {
 // `IO`.
 crate::prim! {
     pub(crate) fn heartbeats(rt, _w: Erased) -> Obj {
-        rt.note_side_effect();
         Ok(Obj::<Nat>::of_u64(H::heartbeats(rt)).erase())
     }
 }
 crate::prim! {
     pub(crate) fn set_heartbeats(rt, n: Obj, _w: Erased) -> Obj {
-        rt.note_side_effect();
         let n = n.borrow();
         H::set_heartbeats(rt, if n.is_scalar() { n.unbox() as u64 } else { u64::MAX });
         Ok(Obj::scalar(0))
@@ -246,13 +243,11 @@ pub fn nanos() -> u64 {
 }
 crate::prim! {
     pub(crate) fn mono_nanos(rt, _w: Erased) -> Obj {
-        rt.note_side_effect();
         Ok(Obj::<Nat>::of_u64(nanos()).erase())
     }
 }
 crate::prim! {
     pub(crate) fn mono_ms(rt, _w: Erased) -> Obj {
-        rt.note_side_effect();
         Ok(Obj::<Nat>::of_u64(nanos() / 1_000_000).erase())
     }
 }

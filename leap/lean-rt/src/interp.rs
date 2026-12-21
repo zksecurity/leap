@@ -1630,7 +1630,9 @@ pub struct Rt<H: Host> {
     /// The enclosing probe scopes' `(local_context, log)`, innermost last, while a probe scope is nested in another.
     pub(crate) ref_undo_stack: Vec<(Option<(usize, usize)>, Option<RefUndoLog>)>,
     shared_refs: Option<(std::sync::Arc<SharedRefState>, SharedRefRole)>,
-    /// Monotonic counter incremented on external IO, debug traces, panics, `ST.Ref` access, and `unsafeBaseIO`.
+    /// Monotonic counter incremented at the entry points that can perform observable effects from pure-typed code:
+    /// `unsafeBaseIO` (via its host override), debug/panic primitives (`check_reader_side_effect`, `panic_fn`,
+    /// `dbg_sleep`), and `Kind::Foreign` C calls.
     side_effect_epoch: std::cell::Cell<u64>,
 }
 
@@ -1862,7 +1864,17 @@ impl<H: Host> Rt<H> {
         self.side_effect_epoch.set(self.side_effect_epoch.get().wrapping_add(1));
     }
 
-    /// Monotonic tuple advancing on any runtime side effect, mutable-cell/thunk/task operation, or address inspection.
+    /// Monotonic tuple tracking whether a pure-typed Lean callback (such as `FVarId → Bool` or `MVarId → Bool`)
+    /// could have observed mutable state or produced an observable effect:
+    /// - `side_effect_epoch`: `unsafeBaseIO` override, `check_reader_side_effect` (`dbgTrace`, `dbgTraceIfShared`,
+    ///   `dbgStackTrace`, panic/OOB messages), `panic_fn`, `dbg_sleep`, and `Kind::Foreign` C calls.
+    /// - `impure_epoch`: thunk/task/promise reads and mutable-cell (`ST.Ref`) allocation (including native `RefMk`).
+    /// - `addr_uses`: `ptrAddrUnsafe` (prim and native inline).
+    ///
+    /// Soundness relies on `unsafeBaseIO` staying `@[noinline]` in the toolchain and indirect in compiled native
+    /// code (its host override places it in `lean-native`'s `indirect` set and native libraries are keyed by the
+    /// binary), so pure-typed code cannot reach IO or a pre-existing `ST.Ref` without passing through one of these
+    /// entry points.
     #[inline(always)]
     pub fn pure_effect_epoch(&self) -> (u64, u64, u64) {
         (self.side_effect_epoch.get(), crate::obj::impure_epoch(), crate::obj::addr_uses())
@@ -1878,7 +1890,6 @@ impl<H: Host> Rt<H> {
     }
 
     pub(crate) fn check_shared_ref_read(&self, reference: Ref<'_>) -> R<()> {
-        self.note_side_effect();
         if reference.is_shared_cell()
             && let Some((state, SharedRefRole::Reader)) = &self.shared_refs
             && state.retired() && state.contains(reference.addr()) {
@@ -1888,7 +1899,6 @@ impl<H: Host> Rt<H> {
     }
 
     pub(crate) fn check_shared_ref_write(&mut self, reference: Ref<'_>) -> R<()> {
-        self.note_side_effect();
         if reference.is_shared_cell()
             && let Some((state, role)) = &self.shared_refs
             && !state.quiesced() && state.contains(reference.addr()) {
@@ -3365,6 +3375,7 @@ impl<H: Host> Rt<H> {
                 r
             }
             Kind::Foreign(p) => {
+                self.note_side_effect();
                 let p = *p;
                 self.call_foreign(f, p, args)
             }

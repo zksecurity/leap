@@ -685,3 +685,146 @@ fn nat_shift_left_and_pow_fast_paths() {
 fn dynamic_extern_links_imported_export_symbol() {
     check_project(&[("Aeneas", include_str!("../fixtures/export_extern_link.lean"))]);
 }
+
+/// DAG-memoized `Expr.hasAnyFVar.visit` and `Expr.hasAnyMVar.visit` match stock Lean for both interpreted
+/// predicates (`check_project`) and precompiled native closures (including `dbgTrace` and an `unsafeBaseIO`
+/// `IO.Ref` counter).
+#[test]
+fn has_any_var_dag_matches_stock_for_interpreted_and_precompiled_predicates() {
+    use std::fs;
+
+    let interp = fixture(&[("CompPoly", include_str!("../fixtures/has_any_var_dag.lean"))]);
+    let interp_out = interp.0.join("out");
+    let interp_stderr = run_build(&interp, &interp_out, "CompPoly", &[]);
+    assert_eq!(statuses(&interp_out, &interp_stderr), vec!["CompPoly"], "{interp_stderr}");
+    for (tag, expected) in [
+        ("fvar shared", 2),
+        ("mvar shared", 2),
+        ("left-fvar", 1),
+        ("left-mvar", 1),
+        ("A_LEFT_TRACE", 2),
+        ("B_RIGHT_TRACE", 2),
+        ("UNREACHABLE", 0),
+    ] {
+        assert_eq!(
+            interp_stderr.matches(tag).count(),
+            expected,
+            "interpreted fixture count for {tag}:\n{interp_stderr}"
+        );
+    }
+
+    let fixture = Project::temporary("has_any_var_dag_precompiled");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let tc = concat!(env!("LEAN_TOOLCHAIN"), "\n");
+    let lakefile = concat!(
+        "name = \"dagpkg\"\n",
+        "defaultTargets = [\"DagCheck\"]\n\n",
+        "[[lean_lib]]\n",
+        "name = \"DagPred\"\n",
+        "precompileModules = true\n\n",
+        "[[lean_lib]]\n",
+        "name = \"DagCheck\"\n",
+    );
+    let pred_src = r#"import Lean
+
+open Lean
+
+@[noinline] def checkSharedDbgTrace (e : Expr) : Bool :=
+  e.hasAnyFVar fun id => dbgTrace s!"native-fvar:{id.name}" fun _ => false
+
+@[noinline] def checkSharedMVarDbgTrace (e : Expr) : Bool :=
+  e.hasAnyMVar fun id => dbgTrace s!"native-mvar:{id.name}" fun _ => false
+
+@[noinline] def checkCompoundLeftTrace (e : Expr) : Bool :=
+  e.hasAnyFVar fun id =>
+    if id.name == `a then dbgTrace "NATIVE_A_LEFT" fun _ => false else false
+
+@[noinline] unsafe def checkSharedUnsafeCounter (e : Expr) : IO (Bool × Nat) := do
+  let ref ← IO.mkRef (0 : Nat)
+  let res := e.hasAnyFVar fun _ =>
+    unsafeBaseIO do
+      ref.modify (· + 1)
+      return (← ref.get) >= 3
+  return (res, ← ref.get)
+"#;
+    let check_src = r#"import DagPred
+
+open Lean
+
+/-- info: (false, false, false) -/
+#guard_msgs in
+#eval do
+  let fv := Expr.fvar ⟨`shared⟩
+  let mv := Expr.mvar ⟨`shared⟩
+  let a := Expr.fvar ⟨`a⟩
+  let b := Expr.fvar ⟨`b⟩
+  let t := mkApp a b
+  return (
+    checkSharedDbgTrace (mkApp fv fv),
+    checkSharedMVarDbgTrace (mkApp mv mv),
+    checkCompoundLeftTrace (mkApp t t)
+  )
+
+/-- info: (true, 3) -/
+#guard_msgs in
+#eval do
+  let fv := Expr.fvar ⟨`cnt⟩
+  let t := mkApp (mkApp fv fv) (mkApp fv fv)
+  unsafe checkSharedUnsafeCounter t
+"#;
+    let ws_leap = root.join("ws_leap");
+    let ws_stock = root.join("ws_stock");
+    for ws in [&ws_leap, &ws_stock] {
+        fs::create_dir_all(ws).unwrap();
+        fs::write(ws.join("lean-toolchain"), tc).unwrap();
+        fs::write(ws.join("lakefile.toml"), lakefile).unwrap();
+        fs::write(ws.join("DagPred.lean"), pred_src).unwrap();
+        fs::write(ws.join("DagCheck.lean"), check_src).unwrap();
+    }
+
+    let mut leap_cmd = Command::new(&leap);
+    leap_cmd
+        .current_dir(&ws_leap)
+        .args(["build", "DagCheck"])
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env("LEAP_NATIVE_REPORT", "1")
+        .env("LAKE_NO_CACHE", "1")
+        .env("LEAP_BUILD_LANES", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let leap_out = run_fixture_command(&mut leap_cmd);
+    let leap_stdout = String::from_utf8_lossy(&leap_out.stdout);
+    let leap_stderr = String::from_utf8_lossy(&leap_out.stderr);
+    assert!(leap_out.status.success(), "leap precompiled build failed:\n{leap_stdout}\n{leap_stderr}");
+    assert!(
+        leap_stderr.contains("DagPred (precompiled)"),
+        "expected DagPred to run natively compiled:\n{leap_stdout}\n{leap_stderr}"
+    );
+
+    let mut stock_cmd = Command::new("lake");
+    stock_cmd
+        .current_dir(&ws_stock)
+        .args(["build", "DagCheck"])
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let stock_out = run_fixture_command(&mut stock_cmd);
+    let stock_stdout = String::from_utf8_lossy(&stock_out.stdout);
+    let stock_stderr = String::from_utf8_lossy(&stock_out.stderr);
+    assert!(
+        stock_out.status.success(),
+        "stock precompiled build failed:\n{stock_stdout}\n{stock_stderr}",
+    );
+    let leap_all = format!("{leap_stdout}\n{leap_stderr}");
+    let stock_all = format!("{stock_stdout}\n{stock_stderr}");
+    for tag in ["native-fvar:shared", "native-mvar:shared", "NATIVE_A_LEFT"] {
+        let lc = leap_all.matches(tag).count();
+        let sc = stock_all.matches(tag).count();
+        assert_eq!(lc, 2, "leap count for {tag} (stock={sc}):\n{leap_all}");
+        assert_eq!(sc, 2, "stock count for {tag}:\n{stock_all}");
+    }
+}

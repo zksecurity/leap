@@ -994,7 +994,6 @@ macro_rules! stream {
 
 crate::prim! {
     pub(crate) fn app_path(rt, _w: Erased) -> Obj {
-        rt.note_side_effect();
         let p = rt.io.app_path.clone();
         ok(Obj::string(&p))
     }
@@ -1867,7 +1866,6 @@ fn cwd() -> Option<Vec<u8>> {
 crate::prim! {
     /// `IO.currentDir`.
     pub(crate) fn current_dir(rt, _w: Erased) -> Obj {
-        rt.note_side_effect();
         observe(rt, |o| o.cwd = true);
         match cwd() {
             Some(d) => ok(string_bytes(&d)),
@@ -1896,7 +1894,6 @@ crate::prim! {
 }
 crate::prim! {
     pub(crate) fn get_env(rt, name: Ref, _w: Erased) -> Obj {
-        rt.note_side_effect();
         if name.str().as_bytes().contains(&0) {
             return Ok(Obj::scalar(0));
         }
@@ -1923,7 +1920,6 @@ crate::prim! {
 
 crate::prim! {
     pub(crate) fn get_pid(rt, _w: Erased) -> u32 {
-        rt.note_side_effect();
         Ok(std::process::id())
     }
 }

@@ -16,10 +16,30 @@ fn registrations_bind_toolchain_functions() {
         // Two namespaces have no image here: `leap.macro`, the host's own functions it creates as the image loads
         // (`macro_methods`), and `LeapServer`, the language server's adapter, which leap's language server builds.
         let names: Vec<String> = super::toolchain_images(&path).into_iter().map(|(n, _)| n).collect();
-        let (rt, _) = super::load_rt::<crate::meta::Meta>(super::load_images(&path, names), None);
+        let (mut rt, mut im) = super::load_rt::<crate::meta::Meta>(super::load_images(&path, names), None);
         let unbound: Vec<&str> = rt.unbound_registrations().into_iter()
             .filter(|n| !n.starts_with("leap.macro.") && !n.starts_with("LeapServer.")).collect();
         assert!(unbound.is_empty(), "registered names that no toolchain function has:\n{}", unbound.join("\n"));
+        // `pure_effect_epoch` relies on `unsafeBaseIO` staying bound (covered by `unbound_registrations` above),
+        // overridden (so `lean-native` keeps it in `indirect` and native code cannot direct-call it), and marked
+        // `@[noinline]` in the toolchain (`Lean.Compiler.inlineAttrs`, `InlineAttributeKind.noinline` = 1).
+        let unsafe_base_io = lean_rt::obj::Obj::<lean_rt::views::Name>::of_str("unsafeBaseIO");
+        assert!(!rt.runs_from_ir(unsafe_base_io.borrow()), "unsafeBaseIO must stay overridden/indirect for pure_effect_epoch");
+        let mut unsafe_base_io_noinline = false;
+        for i in 0..im.modules().len() {
+            let Ok(parts) = im.olean(i) else { continue };
+            for part in parts {
+                let Some(entries) = lean_rt::images::Images::entries(part.root(), "Lean.Compiler.inlineAttrs") else { continue };
+                for k in 0..entries.array_size() {
+                    let entry = entries.array_get(k);
+                    if entry.field(0).downcast::<lean_rt::views::Name>().is_ok_and(|n| n.eq(unsafe_base_io.borrow())) {
+                        assert_eq!(entry.field(1).unbox(), 1, "unsafeBaseIO inline attribute is no longer @[noinline]");
+                        unsafe_base_io_noinline = true;
+                    }
+                }
+            }
+        }
+        assert!(unsafe_base_io_noinline, "unsafeBaseIO is missing @[noinline] in Lean.Compiler.inlineAttrs");
         let specializations: Vec<&str> = rt.registered_names().into_iter()
             .filter(|n| n.split('.').any(|c| c == "_at_" || c.strip_prefix("spec_").is_some_and(|i| i.parse::<u32>().is_ok())))
             .collect();
