@@ -1081,7 +1081,7 @@ impl<C: Core> Elab<C> {
                     if let crate::meta::whnf::Matcher::Reduced(r) = self.m.reduce_matcher(e)? {
                         return Ok(Step::Done(SRes::same(r)));
                     }
-                    let mi = self.m.info().matchers.get(&app.matcher_name).cloned();
+                    let mi = self.m.info().matchers.get(&app.matcher_name).map(|m| m.to_owned());
                     return Ok(match self.try_match_equations(ctx, e, app.matcher_name, mi.as_ref(), app.remaining.len())? {
                         Some(r) => Step::Done(r),
                         None => Step::Continue(None),
@@ -1099,7 +1099,7 @@ impl<C: Core> Elab<C> {
                     let old = self.m.transparency();
                     self.m.set_transparency(T::Reducible);
                     let extra = self.m.st_ref().app_args(e).1.len().saturating_sub(arity);
-                    let mi = self.m.info().matchers.get(&matcher).cloned();
+                    let mi = self.m.info().matchers.get(&matcher).map(|m| m.to_owned());
                     let r = self.try_match_equation(ctx, e, eqn, mi.as_ref(), extra);
                     self.m.set_transparency(old);
                     return Ok(match r? {
