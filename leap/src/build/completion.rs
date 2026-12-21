@@ -93,6 +93,7 @@ pub(super) const PROOF_WINDOW: usize = 4;
 #[derive(Default)]
 pub(super) struct ProofAdmission {
     bodies: usize,
+    discounted_bytes: usize,
     next_command: usize,
     outstanding: usize,
     publish_at: usize,
@@ -104,18 +105,29 @@ pub(super) struct ProofAdmission {
 }
 
 impl ProofAdmission {
-    pub(super) fn observe(&mut self, command: usize, nodes: usize) {
+    // Express both costs in native nodes. Capturing a proof and
+    // installing its result costs about a thousand nodes even when
+    // the owner runs it. Cap each contribution at one team startup.
+    const TRANSFER: usize = 1 << 10;
+    const OPEN: usize = 1 << 19;
+
+    pub(super) fn observe(&mut self, command: usize, start: usize, nodes: usize) {
+        // Long files can end in a dense section of proofs after a cheap
+        // preamble. After the first sample, give recent commands more
+        // weight by discounting older work and its source span together.
+        const SAMPLE: usize = 32;
+        if self.bodies >= SAMPLE {
+            self.discounted_bytes += start.saturating_sub(self.discounted_bytes) / SAMPLE;
+            self.overlap -= self.overlap / SAMPLE;
+            self.largest -= self.largest / SAMPLE;
+        }
         // At the next free reader, the other reader has 'outstanding'
         // work left. A short proof can still leave room alongside a long
         // one. A barrier or publication of that long proof ends the overlap.
         if command != self.next_command || command >= self.publish_at || nodes == 0 {
             self.outstanding = 0;
         }
-        // Discount per-job projection and collection. Limit the influence
-        // of a single tactic on the estimated density of the remaining file.
-        const TRANSPORT: usize = 512;
-        const CAP: usize = 64 << 10;
-        let work = nodes.min(CAP).saturating_sub(TRANSPORT);
+        let work = nodes.min(Self::OPEN).saturating_sub(Self::TRANSFER);
         let useful = work.min(self.outstanding);
         if work > self.outstanding { self.publish_at = command + PROOF_WINDOW; }
         self.outstanding = work.abs_diff(self.outstanding);
@@ -131,12 +143,13 @@ impl ProofAdmission {
     /// after more commands run. Once proofs detach, the sample ends:
     /// keep its measured density fixed while the remaining span shrinks.
     pub(super) fn admit(&mut self, consumed: usize, total: usize) -> bool {
-        const OPEN: u128 = 1 << 19;
-        if self.overlaps < 16 || self.overlaps * 4 < self.bodies || consumed == 0 { return false; }
+        let span = consumed.saturating_sub(self.discounted_bytes);
+        if self.overlaps < 16 || self.overlaps * 4 < self.bodies || span == 0 { return false; }
         let useful = (self.overlap - self.largest) as u128;
         let remaining = total.saturating_sub(consumed) as u128;
-        if useful * remaining < 2 * OPEN * consumed as u128 { return false; }
-        self.lend_until = total - (OPEN * consumed as u128).div_ceil(useful) as usize;
+        let opening = Self::OPEN as u128 * span as u128;
+        if useful * remaining < 2 * opening { return false; }
+        self.lend_until = total - opening.div_ceil(useful) as usize;
         true
     }
 
@@ -213,9 +226,9 @@ mod tests {
     #[test]
     fn proof_admission_retries_while_enough_work_remains() {
         let mut a = ProofAdmission::default();
-        for k in 0..31 { a.observe(k, 8192); }
+        for k in 0..31 { a.observe(k, 0, 8192); }
         assert!(!a.admit(1000, 16000));
-        a.observe(31, 8192);
+        a.observe(31, 0, 8192);
         assert!(a.admit(1000, 16000));
         assert!(a.can_open(1000));
         assert!(a.can_open(2400));
@@ -225,7 +238,7 @@ mod tests {
     #[test]
     fn a_grant_is_still_useful_a_command_after_crossing_the_threshold() {
         let mut a = ProofAdmission::default();
-        for k in 0..32 { a.observe(k, 4608); }
+        for k in 0..32 { a.observe(k, 0, ProofAdmission::TRANSFER + 4096); }
         // Fifteen retained pairs of 4096. At this exact density a
         // one-byte advance would invalidate a fresh sample.
         assert!(a.admit(15, 271));
@@ -237,14 +250,32 @@ mod tests {
     #[test]
     fn large_isolated_bodies_and_one_expensive_pair_do_not_open_a_pool() {
         let mut a = ProofAdmission::default();
-        for i in 0..256 { a.observe(2 * i, 1 << 22); }
+        for i in 0..256 { a.observe(2 * i, 0, 1 << 22); }
         assert!(!a.admit(1000, 1 << 20));
         let mut a = ProofAdmission::default();
-        for i in 0..256 { a.observe(i, if i % PROOF_WINDOW == 0 { 1 << 22 } else { 128 }); }
+        for i in 0..256 { a.observe(i, 0, if i % PROOF_WINDOW == 0 { 1 << 22 } else { 128 }); }
         assert!(!a.admit(1000, 1 << 20));
         let mut a = ProofAdmission::default();
-        for i in 0..34 { a.observe(i, if i < 2 { 1 << 22 } else { 513 }); }
+        for i in 0..34 { a.observe(i, 0, if i < 2 { 1 << 22 } else { ProofAdmission::TRANSFER + 1 }); }
         assert!(!a.admit(1000, 1 << 20));
+    }
+
+    #[test]
+    fn capture_cost_can_exhaust_a_long_run_of_small_bodies() {
+        let mut a = ProofAdmission::default();
+        for k in 0..96 { a.observe(k, k * 100, ProofAdmission::TRANSFER); }
+        assert!(!a.admit(9600, 1 << 20));
+        assert_eq!(a.overlap, 0);
+    }
+
+    #[test]
+    fn a_late_run_of_heavy_proofs_can_pay_for_opening() {
+        let mut a = ProofAdmission::default();
+        for i in 0..96 { a.observe(i, i * 1000, 2048); }
+        assert!(!a.admit(96000, 108000));
+        for i in 96..112 { a.observe(i, 96000 + (i - 96) * 100, ProofAdmission::OPEN); }
+        assert!(a.admit(97600, 108000));
+        assert!(!a.can_open(108000));
     }
 
     #[test]
@@ -259,11 +290,11 @@ mod tests {
             for k in 0..finished.len() {
                 let nodes = [0, 128, 1536, 8704][code % 4];
                 code /= 4;
-                a.observe(k, nodes);
+                a.observe(k, 0, nodes);
                 let mut start = free[0];
                 if k >= PROOF_WINDOW { start = start.max(finished[k - PROOF_WINDOW]); }
                 if nodes == 0 { start = free[1]; }
-                let work = nodes.saturating_sub(512);
+                let work = nodes.saturating_sub(ProofAdmission::TRANSFER);
                 serial += work;
                 finished[k] = start + work;
                 free[0] = finished[k];

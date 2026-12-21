@@ -1379,7 +1379,7 @@ fn automatic_proof_admission_is_independent_of_the_lane_budget() {
     use std::fmt::Write;
     let mut source = String::from("import Lean\n");
     for k in 1..=40 {
-        writeln!(source, "theorem t{k} (x y : Nat) (h : x + {k} ≤ 2*y) : x ≤ 2*y + {k} := by omega").unwrap();
+        writeln!(source, "theorem t{k} (x y z u : Nat) (h : x + {k} ≤ 2*y) (h₂ : y + {k} ≤ 3*z) (h₃ : z + {k} ≤ 2*u) : x ≤ 12*u := by omega").unwrap();
     }
     // Model the remaining source span without making the test pay for
     // hundreds more proof elaborations.

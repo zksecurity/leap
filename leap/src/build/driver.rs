@@ -4099,7 +4099,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                 e.run_handler_command(cmd, hscope, Schedule::Ordered)
             };
             if let Some(nodes) = e.proof_nodes.take() {
-                pipeline.proofs.admission.observe(k, if independent { nodes } else { 0 });
+                pipeline.proofs.admission.observe(k, start, if independent { nodes } else { 0 });
             }
             if let Some(proof) = e.scheduled_proof.take() {
                 assert!(scheduled.is_none());
