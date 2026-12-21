@@ -148,6 +148,14 @@ impl std::fmt::Debug for LazyBody {
     }
 }
 
+/// Each conversion has a range of variable names in the generator that
+/// reserved it. Both halves of a theorem use the same reservation.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Epoch {
+    pub(super) branch: Option<u64>,
+    pub(super) index: usize,
+}
+
 /// `InfoState`: the trees of the node being recorded, and the trees of holes filled in.
 #[derive(Clone, Debug)]
 pub struct State {
@@ -156,7 +164,7 @@ pub struct State {
     /// The proof trees of the asynchronous theorems whose holes the frozen trees have, filled once read.
     pub lazy: Vec<LazyBody>,
     /// Reserved by the command that split this tree at a theorem signature.
-    pub(super) proof_epoch: Option<usize>,
+    pub(super) proof_epoch: Option<Epoch>,
     pub trees: Vec<Tree>,
     /// The trees of the enclosing nodes being recorded, set aside for their children's.
     pub frames: Vec<Vec<Tree>>,

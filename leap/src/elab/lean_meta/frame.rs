@@ -85,10 +85,7 @@ fn spec_with<C: Core>(rt: &mut Rt<H<C>>, input: FrameIn, mctx_of: fn(&mut Rt<H<C
     let first_name = rt.host.runs.start(rt.host.in_diagnostic_run != 0, lmvars) * RUN_NAMES;
     let uniq = rt.elab().m.st().names.str(crate::name::Name::ANON, "_uniq");
     let prefix = syntax::lean_name_owned(&mut rt.host, uniq);
-    let prefix = match rt.host.runs.branch {
-        Some(i) => lean_rt::name::mk_num(prefix, i),
-        None => prefix,
-    };
+    let prefix = branch_prefix(prefix, rt.host.runs.branch);
     let config_key = rt.elab().m.meta_config_key();
     let decl_name = match rt.elab().decl_name {
         crate::name::Name::ANON => Obj::none(),
@@ -242,11 +239,21 @@ pub(super) const RUN_NAMES: usize = 1 << 32;
 pub(super) const DIAGNOSTIC_RUN_BASE: usize = 1 << 28;
 const PROOF_PREFIX: u64 = 1 << 61;
 
+pub(super) fn branch_prefix(prefix: Obj<lean::Name>, branch: Option<u64>) -> Obj<lean::Name> {
+    match branch {
+        Some(i) => lean_rt::name::mk_num(prefix, i),
+        None => prefix,
+    }
+}
+
 /// One count per Lean frame. The count gives the universe metavariables
 /// already in scope when the frame began issuing names.
 #[derive(Default)]
 pub(super) struct Runs {
     pub(super) branch: Option<u64>,
+    /// Native callbacks can convert more trees inside a proof. Those
+    /// conversions draw names from that proof alone, on every executor.
+    pub(super) info_epoch: usize,
     pub(super) elaboration: Vec<u32>,
     pub(super) diagnostics: Vec<u32>,
 }
@@ -254,6 +261,7 @@ pub(super) struct Runs {
 impl Runs {
     pub(super) fn clear(&mut self) {
         self.branch = None;
+        self.info_epoch = 0;
         self.elaboration.clear();
         self.diagnostics.clear();
     }

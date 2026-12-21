@@ -35,7 +35,7 @@ struct Frame {
     parser: Option<crate::elab::syntax_cmds::elab_host::ParserView>,
     messages: LogRoots,
     frozen: usize,
-    info_epoch: usize,
+    info_epoch: info::Epoch,
 }
 
 /// The declaration owns its branch independently of where it runs.
@@ -750,7 +750,7 @@ impl Job {
     }
 
     fn run(&self, rt: &mut Runtime, options: &options::SavedOptions) -> Result<Captured> {
-        super::frame::with_proof_runs(rt, self.frame.info_epoch, |rt| self.run_here(rt, options))
+        super::frame::with_proof_runs(rt, self.frame.info_epoch.index, |rt| self.run_here(rt, options))
     }
 
     fn run_here(&self, rt: &mut Runtime, options: &options::SavedOptions) -> Result<Captured> {
@@ -1042,7 +1042,7 @@ impl Output {
         Some(crate::env::ProofValue { value, nested })
     }
 
-    fn capture(e: &mut Elab<Native>, info_epoch: usize, main: usize) -> Result<Captured> {
+    fn capture(e: &mut Elab<Native>, info_epoch: info::Epoch, main: usize) -> Result<Captured> {
         e.freeze_diagnostics();
         let mut roots = env::reader::Roots::default();
         let effects = Effects::capture(e, main, &mut roots)?;

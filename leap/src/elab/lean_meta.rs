@@ -183,10 +183,8 @@ pub struct MetaHost<C: Core> {
     /// before.
     prefix_refs: Option<usize>,
     diagnostic_file: Option<Obj<messages::DiagnosticFile>>,
-    /// The LeapMeta functions building Lean's info trees, and the number of info tree conversions so far.
     /// The term primitives' Lean functions, resolved at load.
     term_fns: Option<terms::Fns>,
-    info_epoch: usize,
     /// Cached persistent empty `MetavarContext` for info tree conversion.
     info_empty_mctx: Option<Obj<lean_rt::views::MetavarContext>>,
     info_body_name: Option<Obj<lean_rt::views::Name>>,
@@ -2513,7 +2511,6 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         prefix_refs: None,
         diagnostic_file: None,
         term_fns: None,
-        info_epoch: 0,
         info_empty_mctx: None,
         info_body_name: None,
         info_elab_ext_indices: None,
@@ -4887,7 +4884,6 @@ pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: 
     rt.clear_shared_refs();
     rt.host.runs.clear();
     rt.host.in_diagnostic_run = 0;
-    rt.host.info_epoch = 0;
     rt.host.frozen_mctxs.clear();
     rt.host.reducible_target_cache = None;
     rt.host.unfold_reducible_caches.clear();
@@ -4946,7 +4942,6 @@ pub fn begin_stand_in_module<C: Core>(
     let rt = &mut meta.rt;
     rt.host.runs.clear();
     rt.host.in_diagnostic_run = 0;
-    rt.host.info_epoch = 0;
     rt.host.frozen_mctxs.clear();
     rt.host.reducible_target_cache = None;
     rt.host.unfold_reducible_caches.clear();

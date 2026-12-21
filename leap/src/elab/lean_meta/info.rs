@@ -7,6 +7,7 @@
 use crate::elab::lean_meta::lend::Lend as _;
 use super::{MetaHost, boundary, env, handles, parser, state, syntax};
 use crate::core::Core;
+pub(super) use crate::elab::info_tree::Epoch;
 use crate::elab::info_tree::{Context, Elaborator, Info, InfoAssignment, LeanContext, LeanTree, TacticState, Tree};
 use crate::expr::{E, Expr};
 use crate::level::{LNode, Level};
@@ -1896,9 +1897,10 @@ pub(super) fn snapshot_command_context<C: Core>(rt: &mut Rt<H<C>>) -> R<LeanCont
 /// A command split at a theorem signature reserves a conversion epoch
 /// before its attributes can trigger further elaboration. The variable
 /// names in the header and proof must agree even after nested conversions.
-pub(super) fn reserve_epoch<C: Core>(rt: &mut Rt<H<C>>) -> usize {
-    rt.host.info_epoch += 1;
-    rt.host.info_epoch
+pub(super) fn reserve_epoch<C: Core>(rt: &mut Rt<H<C>>) -> Epoch {
+    let runs = &mut rt.host.runs;
+    runs.info_epoch += 1;
+    Epoch { branch: runs.branch, index: runs.info_epoch }
 }
 
 /// The trees `ts` of the current declaration as Lean's, their holes, also those of the trees Lean code recorded,
@@ -1916,7 +1918,7 @@ pub(super) fn convert_lazy<C: Core>(rt: &mut Rt<H<C>>, ts: &[Tree], holes: &Info
     convert_keeping(rt, ts, holes, Some(lazy), epoch)
 }
 
-pub(super) fn convert_keeping<C: Core>(rt: &mut Rt<H<C>>, ts: &[Tree], holes: &InfoAssignment, lazy: Option<&mut Vec<(Obj<lean::Name>, Obj<lean::InfoTree>)>>, epoch: usize) -> R<Vec<LeanTree>> {
+pub(super) fn convert_keeping<C: Core>(rt: &mut Rt<H<C>>, ts: &[Tree], holes: &InfoAssignment, lazy: Option<&mut Vec<(Obj<lean::Name>, Obj<lean::InfoTree>)>>, epoch: Epoch) -> R<Vec<LeanTree>> {
     // Already frozen trees have their own context. They need no conversion
     // environment, metavariable projection or declaration walk.
     if ts.iter().all(|t| matches!(t, Tree::Frozen(_))) {
@@ -1938,19 +1940,20 @@ pub(super) fn convert_keeping<C: Core>(rt: &mut Rt<H<C>>, ts: &[Tree], holes: &I
     r
 }
 
-fn convert_with<C: Core>(rt: &mut Rt<H<C>>, ts: &[Tree], holes: &InfoAssignment, mctx: Obj<MetavarContext>, mctx_shell: Option<Shell>, live: bool, lazy: Option<&mut Vec<(Obj<lean::Name>, Obj<lean::InfoTree>)>>, epoch: usize) -> R<Vec<LeanTree>> {
+fn convert_with<C: Core>(rt: &mut Rt<H<C>>, ts: &[Tree], holes: &InfoAssignment, mctx: Obj<MetavarContext>, mctx_shell: Option<Shell>, live: bool, lazy: Option<&mut Vec<(Obj<lean::Name>, Obj<lean::InfoTree>)>>, epoch: Epoch) -> R<Vec<LeanTree>> {
     let module = rt.elab().module;
     let env = env::environment(rt, module)?.into_obj();
     // The variables' names are Lean's `_uniq.n`, each kind of each conversion numbered in a range of 2^32 of its own,
     // above the ranges of Lean code's runs (`frame::RUN_NAMES`); Lean code's name generator in the trees' contexts
     // takes a prefix of its own.
-    let uniq = Obj::<lean::Name>::of_str("_uniq");
-    let base = |kind: u64| (1u64 << 62) | (kind << 60) | ((epoch as u64 & ((1 << 28) - 1)) << 32);
-    let ngen = lean_rt::name::mk_num(Obj::<lean::Name>::of_str("_leap_info_uniq"), epoch as u64);
+    let prefix = |name| super::frame::branch_prefix(Obj::<lean::Name>::of_str(name), epoch.branch);
+    let uniq = prefix("_uniq");
+    let base = |kind: u64| (1u64 << 62) | (kind << 60) | ((epoch.index as u64 & ((1 << 28) - 1)) << 32);
+    let ngen = lean_rt::name::mk_num(prefix("_leap_info_uniq"), epoch.index as u64);
     let mut conv = Box::new(Conv::new([uniq.clone(), uniq.clone(), uniq, ngen], [base(0), base(1), base(2)], env, Some(mctx), mctx_shell, live, false));
     if lazy.is_some() {
         conv.lazy_bodies = Some(Vec::new());
-        conv.lazy_prefix = lean_rt::name::mk_num(Obj::<lean::Name>::of_str("_leap_async_body"), epoch as u64);
+        conv.lazy_prefix = lean_rt::name::mk_num(prefix("_leap_async_body"), epoch.index as u64);
     }
     // A live conversion continues the declaration's last tactic context and projection history: it names the
     // variables by their handles, so each context shares the unchanged entries of the one before, as Lean's tactic

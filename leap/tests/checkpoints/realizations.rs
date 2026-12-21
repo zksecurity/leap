@@ -1187,11 +1187,17 @@ theorem consumer : (fun (_ : (⟨0, p0⟩ : Fin 1) = ⟨0, p0⟩) => True) (by d
 }
 
 /// Observe the trees through the same contexts, metavariable assignments
-/// and pretty printer available to a command linter.
+/// and pretty printer available to a command linter. A callback that
+/// converts trees during a proof must not advance the next task's names.
 #[test]
 fn proof_info_trees_match_on_the_owner_and_readers() {
     let source = r#"import Lean
 open Lean Elab Command
+
+elab "recordTask" : tactic => do
+  logInfo m!"task prefix {toString (← mkFreshId)}"
+  let _ ← Term.elabTerm (← `(id True.intro)) none
+  pure ()
 
 #eval (addLinter { name := `proofTrees, run := fun stx => do
   unless stx.isOfKind ``Lean.Parser.Command.declaration do return
@@ -1199,14 +1205,17 @@ open Lean Elab Command
     logInfoAt stx m!"{← tree.format}" } : IO Unit)
 
 theorem identityProof (p : Prop) (h : p) : p := by
+  recordTask
   exact h
 
 theorem useIdentity (p : Prop) : p → p := by
+  recordTask
   intro hp
   have saved : p := by exact identityProof p hp
   exact saved
 
 theorem nestedBranch (p q : Prop) (h : p ∨ q) : q ∨ p := by
+  recordTask
   cases h with
   | inl hp => exact Or.inr (useIdentity p hp)
   | inr hq => exact Or.inl (useIdentity q hq)
@@ -1221,6 +1230,9 @@ theorem nestedBranch (p q : Prop) (h : p ∨ q) : q ∨ p := by
         assert_eq!(work["completed"], if width == "local" { 0 } else { 3 }, "{log}");
         assert_eq!(work["resumed"], if width == "local" { 3 } else { 0 }, "{log}");
         let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap();
+        let names: std::collections::BTreeSet<_> = messages.lines()
+            .filter_map(|line| line.split_once("info: task prefix ").map(|(_, id)| id)).collect();
+        assert_eq!(names.len(), 3, "{messages}");
         for probe in ["[Tactic]", "after no goals", "identityProof", "hp", "hq"] {
             assert!(messages.contains(probe), "missing {probe}: {messages}");
         }
