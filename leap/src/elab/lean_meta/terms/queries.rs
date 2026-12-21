@@ -1872,7 +1872,7 @@ mod tests {
     #[test]
     fn has_any_var_visit_traversal_respects_purity_short_circuit_and_dag_sharing() {
         use lean_rt::interp::{Host, Kind, Own};
-        use lean_rt::ir::{Head, Param as IrParam, Ty};
+        use lean_rt::ir::{DeclHead, Head, Param as IrParam, Ty};
 
         const F_FVAR: u64 = 1 << 40;
         const F_MVAR: u64 = 1 << 41;
@@ -1935,12 +1935,14 @@ mod tests {
         };
         let mk_rt = |fn_name: &str, mvar: bool, boxed: bool| {
             let mut rt = Rt::new(VisitHost { hit: None, side_effect_on: None, addr_use_on: None, boxed, visits: Vec::new() });
-            let id = rt.fun_id_of(Obj::<lean::Name>::of_str(fn_name).borrow());
-            rt.fns[id as usize].head = Some(Head {
-                params: vec![IrParam { var: 0, borrow: true, ty: Ty::Object }],
-                ret: if boxed { Ty::Object } else { Ty::U8 },
-                externs: Vec::new(),
-            });
+            let name = Obj::<lean::Name>::of_str(fn_name).persist();
+            let id = rt.fun_id_of(name);
+            rt.fns[id as usize].head = Some(Head::from(DeclHead::new(
+                name,
+                vec![IrParam { x: 0, borrow: true, ty: Ty::Object }],
+                if boxed { Ty::Object } else { Ty::U8 },
+                None,
+            )));
             rt.fns[id as usize].kind = Kind::prim(if mvar { run_visit::<true> } else { run_visit::<false> }, Own::Borrow);
             (rt, id)
         };
