@@ -3262,6 +3262,12 @@ mod tests {
     }
 
     #[test]
+    fn inspecting_a_recursive_argument_falls_back_to_height_order() {
+        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        input.read(crate::fixtures::text!("tests/slices/recursiveWrapper").as_bytes(), None).unwrap();
+    }
+
+    #[test]
     fn conversion_exposes_wrappers_before_unfolding_their_arguments() {
         for swap in [false, true] {
             let mut t = Terms::new();

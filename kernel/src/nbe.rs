@@ -1870,25 +1870,22 @@ impl<'v, 'a> View<'v, 'a> {
         }
     }
 
-    /// Expose a wrapper before unfolding a regular definition it is applied to.
-    /// The arguments may differ, so this only chooses which side to step.
-    fn unfolding_rank(self, context: &crate::synthetic::Context, v: V, other: V) -> (u8, u32) {
-        let rank = self.delta_rank(context, v);
-        if rank.0 == 1
-            && self.delta_rank(context, other).0 == 1
-            && let Val::Neutral(Head::Const(n, _, _), sp) = self.val(v)
-            && let Val::Neutral(Head::Const(m, _, _), ms) = self.val(other)
-            && n != m
-        {
-            for &arg in self.args(sp) {
-                if let Val::Neutral(Head::Const(a, _, _), args) = self.val(arg)
-                    && a == m && self.spine_len(args) == self.spine_len(ms)
-                {
-                    return (2, 0);
-                }
+    /// A direct argument with the other definition's head and arity suggests
+    /// that reducing the wrapper could expose a common application.
+    fn wraps(self, v: V, other: V) -> bool {
+        let (Head::Const(n, _, _), sp) = self.spine(v) else { return false };
+        let (Head::Const(m, _, _), ms) = self.spine(other) else { return false };
+        if n == m {
+            return false;
+        }
+        for &arg in self.args(sp) {
+            if let Val::Neutral(Head::Const(a, _, _), args) = self.val(arg)
+                && a == m && self.spine_len(args) == self.spine_len(ms)
+            {
+                return true;
             }
         }
-        rank
+        false
     }
 
     /// Whether `a` is `eagerReduce _ x`.
@@ -6700,10 +6697,27 @@ impl<'a> Engine<'a> {
         }
         match (self.view().is_definition(self.context, x), self.view().is_definition(self.context, y)) {
             (true, true) => {
-                let (rx, ry) = (
-                    self.view().unfolding_rank(self.context, x, y),
-                    self.view().unfolding_rank(self.context, y, x),
-                );
+                let (rx, ry) = (self.view().delta_rank(self.context, x), self.view().delta_rank(self.context, y));
+                // A lower wrapper may expose the higher application without
+                // forcing it. It may also inspect a recursive call, so budget
+                // the step and the entire comparison before falling back.
+                if self.probe.is_none() && rx.0 == 1 && ry.0 == 1 && rx != ry {
+                    let (wrapper, other) = if rx > ry { (y, x) } else { (x, y) };
+                    if self.view().wraps(wrapper, other) {
+                        self.probe = Some(PROBE_BUDGET);
+                        let attempt = match self.step(wrapper, false) {
+                            Ok(Some(v)) => self.conv(v, other),
+                            Ok(None) => Ok(false),
+                            Err(e) => Err(e),
+                        };
+                        self.probe = None;
+                        if std::mem::take(&mut self.aborted) {
+                            self.failure = None;
+                        } else if attempt? {
+                            return Ok(Step::Done(true));
+                        }
+                    }
+                }
                 let (sx, sy) = if self.same_head(x, y) || rx == ry {
                     (self.step(x, false)?, self.step(y, false)?)
                 } else if rx > ry {
