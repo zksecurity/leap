@@ -95,6 +95,7 @@ pub(super) struct Stages {
     compile_meta: [u64; 2],
     /// The kernel check's, its worker threads' included.
     check: u64,
+    proof_readers: ProofWork,
 }
 
 /// `trace.jsonl`: the build's work units for the span simulator (`bench/span.py`). Each module's `elaborate`,
@@ -1719,6 +1720,9 @@ fn build_with(
         line["instructions"] = json!({"load": stages.load, "parse": stages.parse, "elaborate": stages.elaborate, "compile": stages.compile, "check": stages.check, "write": stages.write, "compare": stages.compare, "standIn": stages.stand_in, "standInCheck": stages.stand_in_check,
             "total": crate::instr::count_with_workers() - module_start});
         line["instructionParts"] = InstructionParts::now().since(&parts_start);
+        if stages.proof_readers.width != 0 {
+            line["proofReaders"] = json!(stages.proof_readers);
+        }
         // The outermost runs of Lean's own elaborators, tactics and commands on the meta layer in the module, each with
         // every instruction of its run, nested work included: `{kind: [runs, instructions]}`.
         line["coreTactics"] = crate::elab::lean_meta::core_tactics_json(&crate::elab::lean_meta::take_core_tactics::<crate::meta::Meta>());
@@ -3811,7 +3815,9 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     let lint_mode = std::env::var("LEAP_TEST_LINT_MODE");
     let reader_available = matches!(lint_mode.as_deref(), Ok("worker"));
     let mut pipeline = CommandPipeline {
-        readers: CommandReaders::new(reader_available), proofs: Proofs::default(),
+        // A cache probe can precede the real build in the same lane.
+        readers: if stop_after.is_some() || profiling { CommandReaders::default() } else { CommandReaders::new(reader_available) },
+        proofs: Proofs::default(),
         pending_lints: Default::default(), lints: LintResults::default(),
     };
     pipeline.lints.trace = reader_available;
@@ -4282,7 +4288,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             let at = consts.iter().rposition(|c| matches!(c.kind, crate::env::Kind::Thm { value: crate::env::LazyExpr::Pending(_), .. }))
                 .expect("published theorem");
             e.reserve_deferred_messages();
-            pipeline.proofs.push(ProofCommand { proof, lint, at, records: proof_records, heap_start, kernel: std::mem::take(&mut e.m.kernel_pending) });
+            pipeline.proofs.push(pipeline.readers.width, ProofCommand { proof, lint, at, records: proof_records, heap_start, kernel: std::mem::take(&mut e.m.kernel_pending) });
         } else if let Some(captured) = captured_lint {
             if let Err(reason) = submit_declarations(&mut e.m, &cx.unloaded, stages) {
                 flush_pending_lint!();
@@ -4329,6 +4335,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     if stop_after.is_some() {
         return first_error.unwrap_or(Status::Failed { stage: "verify", command: None, line: None, kind: None, reason: "the module ends before the command to stop after".into() });
     }
+    stages.proof_readers = pipeline.proofs.work;
     let mut order = std::mem::take(&mut pipeline.proofs.order);
     drop(pipeline);
     let meta0 = meta_instructions();
@@ -4543,6 +4550,7 @@ impl CommandPipeline {
 /// One group of readers owns the initialized-reference gate for this
 /// module. Proofs may run on any reader. Commands whose effects are
 /// ordered (compilation and linting) share the group's first queue.
+#[derive(Default)]
 struct CommandReaders {
     // Drop in this order on every exit. The supervisor can reassign
     // the slots only after all readers have been joined.
@@ -4610,6 +4618,15 @@ struct Proofs {
     admission: super::completion::ProofAdmission,
     pending: std::collections::VecDeque<ProofCommand>,
     order: crate::elab::lean_meta::ExportOrder,
+    work: ProofWork,
+}
+
+/// Count committed jobs separately from proofs resumed on the owner.
+/// A loan can be recalled before the module finishes.
+#[derive(Clone, Copy, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProofWork {
+    width: usize,
     max_pending: usize,
     completed: usize,
     resumed: usize,
@@ -4617,9 +4634,10 @@ struct Proofs {
 }
 
 impl Proofs {
-    fn push(&mut self, command: ProofCommand) {
+    fn push(&mut self, width: usize, command: ProofCommand) {
         self.pending.push_back(command);
-        self.max_pending = self.max_pending.max(self.pending.len());
+        self.work.width = width;
+        self.work.max_pending = self.work.max_pending.max(self.pending.len());
     }
 
     /// Proofs produce declarations and task logs. Only the owner submits
@@ -4645,8 +4663,8 @@ impl Proofs {
             let before = crate::elab::lean_meta::record_revision();
             let finished = proof.finish(e, &mut lint.lint).map_err(|reason| lint.report.failure(reason))?;
             self.order.proof(header, before, crate::elab::lean_meta::record_revision());
-            self.resumed += usize::from(finished.recycle.is_none());
-            self.refused_results += usize::from(finished.refused_result);
+            let resumed = finished.recycle.is_none();
+            self.work.refused_results += usize::from(finished.refused_result);
             let mut result = finished.published;
             lint.recycle = finished.recycle;
             e.module_records.append(&mut result.records);
@@ -4697,7 +4715,7 @@ impl Proofs {
                 stage: "check", command: None, line: None, kind: None, reason,
             })?;
             e.m.kernel_pending = outer;
-            self.completed += 1;
+            if resumed { self.work.resumed += 1; } else { self.work.completed += 1; }
             lints.push(e.m.kernel.as_ref(), heap_start, lint);
         }
     }
@@ -4705,10 +4723,10 @@ impl Proofs {
 
 impl Drop for CommandPipeline {
     fn drop(&mut self) {
-        let proofs = &self.proofs;
-        if self.readers.verify && proofs.completed != 0 {
+        let proofs = &self.proofs.work;
+        if self.readers.verify && proofs.width != 0 {
             eprintln!("proof reader: completed={} resumed={} max_pending={} result_refused={}",
-                proofs.completed.saturating_sub(proofs.resumed), proofs.resumed, proofs.max_pending, proofs.refused_results);
+                proofs.completed, proofs.resumed, proofs.max_pending, proofs.refused_results);
         }
     }
 }

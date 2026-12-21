@@ -4,10 +4,11 @@
 //! slots after joining its readers.
 #![forbid(unsafe_code)]
 
-use super::{MachineLanePool, PoolSlot};
+use super::{MachineLanePool, POOL_BUILD_POLL, PoolSlot};
 use super::super::completion::{reader_budget, READERS_PER_MODULE};
 use std::io::ErrorKind;
 use std::os::unix::net::UnixDatagram;
+use std::time::Instant;
 
 // Each direction sends at most two one-byte datagrams per fork. A lane
 // requests a pool once and acknowledges release once. The supervisor
@@ -45,7 +46,7 @@ pub(in crate::build) struct Loan {
 
 enum Source {
     Supervisor(UnixDatagram),
-    Standalone(Option<Reservation>),
+    Standalone { width: usize, holding: Option<Reservation> },
 }
 
 /// An edit with just one file to build has no supervisor. Include its
@@ -57,7 +58,7 @@ struct Reservation {
 
 impl Reservation {
     fn acquire(mut pool: MachineLanePool, width: usize, available: u64) -> Option<Self> {
-        if pool.build_lock.is_none() || pool.active_builds(std::time::Instant::now()) > 1 { return None; }
+        if pool.build_lock.is_none() || pool.active_builds(Instant::now()) > 1 { return None; }
         let count = reader_budget(width, available).min(READERS_PER_MODULE);
         if count < 2 { return None; }
         let slots: Vec<_> = (0..=count).map_while(|_| pool.try_acquire_slot(width)).collect();
@@ -65,6 +66,15 @@ impl Reservation {
     }
 
     fn width(&self) -> usize { self.slots.len() - 1 }
+
+    fn recalled(&mut self, now: Instant, available: impl FnOnce() -> u64) -> bool {
+        // Poll peer registrations and memory together, off the hot path
+        // of a command in the middle of a long series of proofs.
+        if self.pool.cached_builds.is_some_and(|(at, _)| now.duration_since(at) < POOL_BUILD_POLL) {
+            return false;
+        }
+        self.pool.active_builds(now) > 1 || reader_budget(self.pool.cores, available()) < self.width()
+    }
 }
 
 impl Loan {
@@ -76,7 +86,8 @@ impl Loan {
         if super::in_lane() {
             LANE.lock().unwrap().take()
         } else {
-            (super::module_width() >= 3).then_some(Self { source: Source::Standalone(None), state: State::Idle })
+            let width = super::task_width(std::thread::available_parallelism().map_or(1, |n| n.get()));
+            (width >= 3).then_some(Self { source: Source::Standalone { width, holding: None }, state: State::Idle })
         }
     }
 
@@ -88,8 +99,8 @@ impl Loan {
                 Source::Supervisor(socket) => {
                     self.state = if socket.send(&[REQUEST]).is_ok() { State::Waiting } else { State::Released };
                 }
-                Source::Standalone(holding) => {
-                    let width = super::module_width();
+                Source::Standalone { width, holding } => {
+                    let width = *width;
                     let dir = crate::elab::lean_meta::cache_dir().join("lane-slots");
                     let pool = MachineLanePool::open(dir, width, width, super::super::checkpoint::total_memory());
                     let Some(reservation) = Reservation::acquire(pool, width, super::super::checkpoint::available_memory()) else {
@@ -118,8 +129,8 @@ impl Loan {
                 }
                 self.state == State::Released
             }
-            Source::Standalone(Some(held)) => held.pool.active_builds(std::time::Instant::now()) > 1,
-            Source::Standalone(None) => false,
+            Source::Standalone { holding: Some(held), .. } => held.recalled(Instant::now(), super::super::checkpoint::available_memory),
+            Source::Standalone { holding: None, .. } => false,
         }
     }
 }
@@ -267,9 +278,12 @@ mod tests {
         let mut held = Reservation::acquire(open(), 4, u64::MAX).unwrap();
         assert_eq!(held.width(), 3);
         assert!(held.pool.try_acquire_slot(4).is_none());
+        let registered = held.pool.cached_builds.unwrap().0;
+        assert!(!held.recalled(registered, || panic!("polled again")));
+        assert!(held.recalled(registered + POOL_BUILD_POLL, || super::super::ADMISSION_MARGIN));
         let peer = open();
         held.pool.cached_builds = None;
-        let mut job = Loan { state: State::Active(3), source: Source::Standalone(Some(held)) };
+        let mut job = Loan { state: State::Active(3), source: Source::Standalone { width: 4, holding: Some(held) } };
         assert!(job.recalled(true));
         drop(job);
         assert!(Reservation::acquire(open(), 4, u64::MAX).is_none());

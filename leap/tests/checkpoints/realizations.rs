@@ -572,6 +572,7 @@ fn shared_proof_versions_match_owner_messages_and_checked_output() {
         (stderr, rows(out).remove(0))
     };
     let (_, reference) = run(&owner, "0", false);
+    assert!(reference.get("proofReaders").is_none());
     let messages = |out: &std::path::Path| std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
     let expected = messages(&owner);
     assert!(expected.contains("from the proof"), "{expected}");
@@ -580,6 +581,9 @@ fn shared_proof_versions_match_owner_messages_and_checked_output() {
         let workers = project.0.join(mode);
         let (stderr, actual) = run(&workers, "2", ordered);
         assert!(stderr.contains("proof reader: completed=15 "), "{stderr}");
+        assert_eq!(actual["proofReaders"]["width"], 2);
+        assert_eq!(actual["proofReaders"]["completed"], 15);
+        assert_eq!(actual["proofReaders"]["resumed"], 0);
         if ordered {
             assert!(stderr.contains("compiler worker: CompPoly:"), "{stderr}");
             assert!(stderr.contains("linter worker: CompPoly:"), "{stderr}");
