@@ -94,8 +94,8 @@ open Leap.Refinement.Fixpoint
 
 /-! ## Section 1: Frame-Equality Predicate and Declaration / Install Helpers -/
 
-/-- Exact equality of all fields observed by `SessionCoreWF`, plus `env.written = none`
-preservation. -/
+/-- Exact equality of all fields observed by `SessionCoreWF` and full `views`, plus
+`env.written = none` preservation. -/
 private def SessionCoreFrameEq (a b : Kernel.parse.Input) : Prop :=
   b.clique = a.clique ∧
   b.env.names = a.env.names ∧
@@ -103,7 +103,7 @@ private def SessionCoreFrameEq (a b : Kernel.parse.Input) : Prop :=
   b.env.name_intern = a.env.name_intern ∧
   b.env.compact_name_intern = a.env.compact_name_intern ∧
   b.names = a.names ∧
-  b.views.local = a.views.local ∧
+  b.views = a.views ∧
   (a.env.written = none → b.env.written = none)
 
 private theorem sessionCoreFrameEq_refl (a : Kernel.parse.Input) :
@@ -128,7 +128,7 @@ private theorem sessionCoreWF_of_frameEq {a b : Kernel.parse.Input}
     (hwf : SessionCoreWF a) (hfe : SessionCoreFrameEq a b) :
     SessionCoreWF b ∧ b.clique = a.clique ∧ (a.env.written = none → b.env.written = none) := by
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := hwf
-  obtain ⟨hcl, hna, hnk, hni, hcni, hns, hloc, hwr⟩ := hfe
+  obtain ⟨hcl, hna, hnk, hni, hcni, hns, hviews, hwr⟩ := hfe
   have hlen : sessionArenaLen b.env.names = sessionArenaLen a.env.names := by
     unfold sessionArenaLen; rw [hna]
   have hlenk : sessionArenaLen b.env.name_keys = sessionArenaLen a.env.name_keys := by
@@ -143,7 +143,7 @@ private theorem sessionCoreWF_of_frameEq {a b : Kernel.parse.Input}
       rw [ha] at h5
       exact ⟨h5.1, fun n hn => hlen.symm ▸ h5.2 n hn⟩
   · rw [hlen, hns]; exact h6
-  · rw [hlen, hloc]; exact h7
+  · rw [hlen, hviews]; exact h7
   · rw [hlen, hni]; exact h8
   · rw [hlen, hcni]; exact h9
 
@@ -1251,6 +1251,25 @@ private theorem parse_input_install_frameEq {self self' : Kernel.parse.Input} {d
                       obtain ⟨_, _, h⟩ := bind_eq_ok h
                       rw [Std.bind_ok] at h
                       have := Result.ok_injective h; cases this; exact hp3
+
+/-- Exact frame preservation across `Kernel.parse.Input.install` on every normal return (both
+inner `Ok` and inner `Err`): `clique`, `env.names`, `env.name_keys`, `env.name_intern`,
+`env.compact_name_intern`, `names`, and `views` are unchanged, and `env.written = none` is
+preserved. -/
+theorem parse_input_install_frame_eq
+    {self self' : Kernel.parse.Input} {d : Kernel.env.Decl}
+    {value : Option Std.U32} {isThm fingerprinted : Bool}
+    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.parse.Input.install self d value isThm fingerprinted = .ok (r, self')) :
+    self'.clique = self.clique ∧
+    self'.env.names = self.env.names ∧
+    self'.env.name_keys = self.env.name_keys ∧
+    self'.env.name_intern = self.env.name_intern ∧
+    self'.env.compact_name_intern = self.env.compact_name_intern ∧
+    self'.names = self.names ∧
+    self'.views = self.views ∧
+    (self.env.written = none → self'.env.written = none) :=
+  parse_input_install_frameEq h
 
 /-- Normal-return preservation of `SessionCoreWF`, `self.clique`, and `env.written = none`
 across `Kernel.parse.Input.install`. -/
