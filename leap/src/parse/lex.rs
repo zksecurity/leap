@@ -12,6 +12,7 @@ pub enum Kind {
     Scientific,
     Str,
     Char,
+    ByteStr,
     Name,
 }
 
@@ -156,6 +157,9 @@ impl<'a> Lexer<'a> {
         } else if c == 'r' && self.is_raw_str_start(i + 1) {
             let stop = self.raw_str(i)?;
             self.mk(Kind::Str, i, stop)
+        } else if c == 'b' && self.get_next(i) == Some('"') {
+            let stop = self.byte_str_lit(i + 2, i)?;
+            self.mk(Kind::ByteStr, i, stop)
         } else {
             let tk = self.tokens.longest_match(self.src.as_bytes(), i);
             if is_id_first(c) || c == ID_BEGIN_ESCAPE {
@@ -278,6 +282,27 @@ impl<'a> Lexer<'a> {
                 return Ok(i);
             } else if c == '\\' {
                 i = self.quoted_char(i, true)?;
+            }
+        }
+    }
+    /// A byte string literal's rest from `i`, after its opening `b"` at `start` (Lean's `byteStrLitFnAux`).
+    /// Only ASCII characters are allowed, and the escapes are those of string literals except for `\u`.
+    fn byte_str_lit(&self, mut i: usize, start: usize) -> R<usize> {
+        loop {
+            let Some(c) = self.get(i) else { return Self::err(start, "unterminated byte string literal") };
+            if c == '"' {
+                return Ok(i + 1);
+            } else if c == '\\' {
+                let j = i + 1;
+                match self.get(j) {
+                    None => return Self::err(j, "unexpected end of input"),
+                    Some('u') => return Self::err(j, "invalid escape sequence in byte string literal"),
+                    Some(_) => i = self.quoted_char(j, true)?,
+                }
+            } else if (c as u32) >= 128 {
+                return Self::err(i, "non-ASCII character in byte string literal, use `\\x` escapes");
+            } else {
+                i += 1;
             }
         }
     }
@@ -412,5 +437,39 @@ mod tests {
         assert_eq!(token.kind, Kind::Ident);
         assert_eq!(token.stop, "if.α.«x.y»".len());
         assert_eq!(parts.iter().map(|&(a, b)| &src[a..b]).collect::<Vec<_>>(), ["if", "α", "x.y"]);
+    }
+
+    #[test]
+    fn byte_string_literals_match_lean_438_rules() {
+        let tokens = TokenTable::default();
+        let tok = Lexer::new(r#"b"hi\x00\n\\" "#, &tokens).token(0).unwrap();
+        assert_eq!(tok.kind, Kind::ByteStr);
+        assert_eq!(tok.start, 0);
+        assert_eq!(tok.stop, r#"b"hi\x00\n\\""#.len());
+        assert_eq!(tok.trail, tok.stop + 1);
+
+        // Plain identifier starting with `b` not followed by `"` stays an identifier.
+        let id = Lexer::new("bar", &tokens).token(0).unwrap();
+        assert_eq!(id.kind, Kind::Ident);
+
+        // `\u` escape is rejected at the `u`.
+        let err_u = Lexer::new(r#"b"\u0041""#, &tokens).token(0).unwrap_err();
+        assert_eq!(err_u.msg, "invalid escape sequence in byte string literal");
+        assert_eq!(err_u.pos, 3);
+
+        // Non-ASCII character is rejected at its byte offset.
+        let err_non_ascii = Lexer::new("b\"aλ\"", &tokens).token(0).unwrap_err();
+        assert_eq!(err_non_ascii.msg, "non-ASCII character in byte string literal, use `\\x` escapes");
+        assert_eq!(err_non_ascii.pos, 3);
+
+        // Unterminated literal reports at the opening `b`.
+        let err_unterm = Lexer::new("b\"abc", &tokens).token(0).unwrap_err();
+        assert_eq!(err_unterm.msg, "unterminated byte string literal");
+        assert_eq!(err_unterm.pos, 0);
+
+        // Trailing backslash at EOF reports EOI after `\`.
+        let err_eoi = Lexer::new("b\"\\", &tokens).token(0).unwrap_err();
+        assert_eq!(err_eoi.msg, "unexpected end of input");
+        assert_eq!(err_eoi.pos, 3);
     }
 }

@@ -288,6 +288,7 @@ pub struct Kinds {
     pub scientific: Name,
     pub str: Name,
     pub char: Name,
+    pub byte_str: Name,
     pub name: Name,
     pub field_idx: Name,
     pub hexnum: Name,
@@ -318,6 +319,7 @@ impl Kinds {
             scientific: n.str(a, "scientific"),
             str: n.str(a, "str"),
             char: n.str(a, "char"),
+            byte_str: n.str(a, "byteStr"),
             name: n.str(a, "name"),
             field_idx: n.str(a, "fieldIdx"),
             hexnum: n.str(a, "hexnum"),
@@ -3240,6 +3242,7 @@ impl<'a> Engine<'a> {
                     Kind::Scientific => self.lit(self.k.scientific, t),
                     Kind::Str => self.lit(self.k.str, t),
                     Kind::Char => self.lit(self.k.char, t),
+                    Kind::ByteStr => self.lit(self.k.byte_str, t),
                     Kind::Name => self.lit(self.k.name, t),
                 };
                 s.pos = t.trail as u32;
