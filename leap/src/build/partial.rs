@@ -451,6 +451,41 @@ fn complete_locked<F: AsRef<[u8]>>(cache: &Path, hash: &Hash, prefix_from: &Path
     Ok(path)
 }
 
+/// The dependency sets of the user's cache `cache` (`sets/KEY`) that link the prefix of an artifact among `hashes` whose
+/// whole its store now has, each such link replaced by one of the whole: a set placed before its artifacts were
+/// completed (a get places the workspace's set to make its snapshot) reads them as they are now. How many links it
+/// replaced.
+pub(crate) fn relink_completed(cache: &Path, hashes: &[Hash]) -> Result<usize, String> {
+    let store = cache.join("artifacts");
+    let mut completed = Vec::new();
+    for hash in hashes {
+        let Some(record) = record(cache, hash)? else { continue };
+        let whole = crate::artifact::path(&store, hash);
+        if std::fs::metadata(&whole).is_ok_and(|m| m.len() != record.cut) { completed.push((*hash, whole, record.cut)); }
+    }
+    let mut relinked = 0;
+    let sets = match std::fs::read_dir(cache.join("sets")) {
+        Ok(sets) => sets,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(format!("{}: {e}", cache.join("sets").display())),
+    };
+    for set in sets.flatten() {
+        if !set.file_type().is_ok_and(|t| t.is_dir()) { continue; }
+        let artifacts = set.path().join("artifacts");
+        for (hash, whole, cut) in &completed {
+            let link = crate::artifact::path(&artifacts, hash);
+            if !std::fs::metadata(&link).is_ok_and(|m| m.len() == *cut) { continue; }
+            let staged = temp(link.parent().expect("an artifact's directory"), "relink", hash);
+            std::fs::hard_link(whole, &staged).and_then(|()| std::fs::rename(&staged, &link)).map_err(|e| {
+                let _ = std::fs::remove_file(&staged);
+                format!("{}: {e}", link.display())
+            })?;
+            relinked += 1;
+        }
+    }
+    Ok(relinked)
+}
+
 /// Complete the partial artifacts among `hashes` in the user's cache `cache` (`leap cache get --full`, a workspace's
 /// dependency set's, the sections a kernel image is written from): the frames of the deferred packs their records name
 /// downloaded once each, a run of frames adjacent in a pack by one range request, one run after another, each frame
