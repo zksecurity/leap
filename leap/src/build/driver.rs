@@ -3899,14 +3899,15 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             && e.proof_candidate(&stx);
         // Decide the signature boundary from the file alone. The grant
         // changes which runtime evaluates the body, even mid-module.
-        if candidate && !pipeline.readers.detached && pipeline.proofs.admission.worth_starting(start, text.len()) {
+        if candidate && !pipeline.readers.detached && pipeline.proofs.admission.admit(start, text.len()) {
             pipeline.readers.detached = true;
         }
         let proof_command = candidate && pipeline.readers.detached;
         if proof_command && let Some(lane) = &pipeline.readers.lane && !lane.retired() {
             lane.wait_for_place();
         }
-        let needed = pipeline.readers.detached && pipeline.proofs.admission.worth_starting(start, text.len())
+        let can_open = pipeline.proofs.admission.can_open(start);
+        let needed = can_open
             || pipeline.readers.ordered && pipeline.lints.admission.worth_starting(start, text.len());
         if pipeline.readers.recalled(needed) {
             if pipeline.readers.ordered {
@@ -3922,7 +3923,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             pipeline.readers.close();
         }
         if proof_command && pipeline.readers.width == 0 && !pipeline.readers.closed
-            && pipeline.readers.loan.is_some() && pipeline.proofs.admission.ready(start, text.len())
+            && pipeline.readers.loan.is_some() && can_open && pipeline.proofs.admission.attempts.probe()
         {
             pipeline.readers.request(&mut pipeline.proofs.admission.attempts);
         }
@@ -4588,18 +4589,13 @@ struct CommandReaders {
 
 impl CommandReaders {
     fn new(ordered: bool, standalone: bool) -> Self {
-        let mode = std::env::var("LEAP_TEST_PROOF_WORKERS");
-        let local = mode.as_deref() == Ok("local");
-        let (width, loan, proofs, ordered) = match mode.as_deref() {
-            Ok("local") => (0, None, true, false),
-            Ok("auto") => {
-                let loan = recovery::Loan::take(standalone);
-                (0, loan, true, ordered)
-            }
-            mode => {
-                let width = mode.ok().map_or(0, |s| s.parse::<usize>().expect("LEAP_TEST_PROOF_WORKERS is auto or a reader count"));
-                (width.max(usize::from(ordered)), None, width != 0, ordered)
-            }
+        use super::completion::ProofMode;
+        let mode = ProofMode::configured();
+        let local = mode == ProofMode::Local;
+        let (width, loan, proofs, ordered) = match mode {
+            ProofMode::Local => (0, None, true, false),
+            ProofMode::Auto => (0, recovery::Loan::take(standalone), true, ordered),
+            ProofMode::Fixed(width) => (width.max(usize::from(ordered)), None, width != 0, ordered),
         };
         Self { lane: None, width, loan, proofs, detached: local || proofs && width != 0, closed: false,
             ordered, verify: ordered || width != 0 || local }

@@ -962,6 +962,19 @@ pub(crate) fn task_width(cores: usize) -> usize {
     cores.min(requested).max(1)
 }
 
+/// In a narrow phase count the frontend before filling its share with
+/// kernel threads. A single source can use the same split on an edit
+/// and in a fork. Keep the last checker even in a one-lane build.
+fn kernel_share(width: usize, demand: usize, reserve_readers: bool) -> usize {
+    let spare = if reserve_readers && demand == 1 { super::completion::READERS_PER_MODULE } else { 0 };
+    (width / demand).saturating_sub(1 + spare).max(1)
+}
+
+pub(crate) fn bootstrap_width(cores: usize) -> usize {
+    let auto = super::completion::ProofMode::configured() == super::completion::ProofMode::Auto;
+    kernel_share(task_width(cores), 1, auto).min(4)
+}
+
 /// Whether this process is a lane forked by [`fork_lanes`].
 pub(crate) fn in_lane() -> bool { IN_LANE.load(std::sync::atomic::Ordering::Relaxed) }
 
@@ -982,7 +995,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     let total_mem = super::checkpoint::total_memory();
     let pool_cap = lanes::plan_count(cores, total_mem, usize::MAX).max(lanes.source_cap);
-    let lend = std::env::var("LEAP_TEST_PROOF_WORKERS").as_deref() == Ok("auto");
+    let lend = super::completion::ProofMode::configured() == super::completion::ProofMode::Auto;
     let task_width = task_width(cores);
     let mut lane_pool = MachineLanePool::open(crate::elab::lean_meta::cache_dir().join("lane-slots"), pool_cap, cores, total_mem);
     let mut admission = AdmissionController::with_source_cap(lanes.count, lanes.source_cap);
@@ -1372,10 +1385,9 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 // Keep one CPU for this frontend. A narrow, single-source
                 // phase can also use its spare CPUs to elaborate proofs.
                 let threads = if lend {
-                    let spare = if allow_readers && demand == 1 && !oom_tracker.lending_disabled() {
-                        super::completion::READERS_PER_MODULE
-                    } else { 0 };
-                    threads.min(available_cpus.saturating_sub(1 + spare).max(1))
+                    let reserve_readers = allow_readers && !oom_tracker.lending_disabled();
+                    threads.min(kernel_share(task_width, demand, reserve_readers))
+                        .min(available_cpus.saturating_sub(1).max(1))
                 } else { threads };
                 let kernel = match zygote.fork_kernel(i, threads) {
                     Ok(kernel) => kernel,
@@ -2117,6 +2129,12 @@ mod tests {
         assert_eq!(mix.max_source_lanes, 4);
 
         // Dynamic kernel thread sizing: wide phases stay 1 thread, narrow/tail/solo phases use idle cores up to 8.
+        assert_eq!(kernel_share(1, 1, true), 1);
+        assert_eq!(kernel_share(4, 1, true), 1);
+        assert_eq!(kernel_share(8, 1, true), 4);
+        assert_eq!(kernel_share(8, 2, true), 3);
+        assert_eq!(kernel_share(8, 8, true), 1);
+        assert_eq!(kernel_share(8, 1, false), 7);
         assert_eq!(kernel_threads_for_lane(16, 15, 50, false), 1);
         assert_eq!(kernel_threads_for_lane(16, 7, 0, false), 2);
         assert_eq!(kernel_threads_for_lane(16, 3, 0, false), 4);

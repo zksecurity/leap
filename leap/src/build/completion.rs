@@ -95,6 +95,7 @@ pub(super) struct ProofAdmission {
     pairs: usize,
     overlap: usize,
     largest: usize,
+    lend_until: usize,
     pub(super) attempts: Attempts,
 }
 
@@ -116,17 +117,22 @@ impl ProofAdmission {
         self.next_command = command + 1;
     }
 
-    /// Require recurring opportunities and enough work beyond the sample
-    /// to pay for opening the runtimes. Exclude the most expensive pair.
-    pub(super) fn worth_starting(&self, consumed: usize, total: usize) -> bool {
-        const OPEN: u128 = 1 << 20;
-        self.pairs >= 16 && self.pairs * 4 >= self.bodies && consumed != 0
-            && (self.overlap - self.largest) as u128 * total.saturating_sub(consumed) as u128
-                >= OPEN * consumed as u128
+    /// Decide once from completed inline bodies. Exclude the largest
+    /// pair. Require twice the opening cost so a supervisor can reply
+    /// after more commands run. Once proofs detach, the sample ends:
+    /// keep its measured density fixed while the remaining span shrinks.
+    pub(super) fn admit(&mut self, consumed: usize, total: usize) -> bool {
+        const OPEN: u128 = 1 << 19;
+        if self.pairs < 16 || self.pairs * 4 < self.bodies || consumed == 0 { return false; }
+        let useful = (self.overlap - self.largest) as u128;
+        let remaining = total.saturating_sub(consumed) as u128;
+        if useful * remaining < 2 * OPEN * consumed as u128 { return false; }
+        self.lend_until = total - (OPEN * consumed as u128).div_ceil(useful) as usize;
+        true
     }
 
-    pub(super) fn ready(&mut self, consumed: usize, total: usize) -> bool {
-        self.worth_starting(consumed, total) && self.attempts.probe()
+    pub(super) fn can_open(&self, consumed: usize) -> bool {
+        self.lend_until != 0 && consumed <= self.lend_until
     }
 }
 
@@ -156,6 +162,28 @@ impl Attempts {
 pub(super) const READER_RESERVE: u64 = 256 << 20;
 pub(super) const READERS_PER_MODULE: usize = 3;
 
+/// Test overrides exercise inline elaboration, detached owner execution
+/// and exact reader widths. Ordinary builds request spare capacity.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProofMode {
+    Auto,
+    Local,
+    Fixed(usize),
+}
+
+impl ProofMode {
+    pub(super) fn configured() -> Self {
+        match std::env::var("LEAP_TEST_PROOF_WORKERS").as_deref() {
+            Ok("auto") => Self::Auto,
+            Ok("local") => Self::Local,
+            Ok(n) => Self::Fixed(n.parse().expect("LEAP_TEST_PROOF_WORKERS is auto, local or a reader count")),
+            // The linter and compiler tests can force just the ordered reader.
+            Err(_) if std::env::var_os("LEAP_TEST_LINT_MODE").is_some() => Self::Fixed(0),
+            Err(_) => Self::Auto,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,29 +205,37 @@ mod tests {
     fn proof_admission_retries_while_enough_work_remains() {
         let mut a = ProofAdmission::default();
         for k in 0..16 { a.observe(k, 8192); }
-        assert!(!a.ready(1000, 16000));
+        assert!(!a.admit(1000, 16000));
         a.observe(16, 8192);
-        assert!(a.ready(1000, 16000));
-        a.attempts.published(false);
-        assert!(!a.ready(1100, 16000));
-        assert!(a.ready(1200, 16000));
-        a.attempts.published(false);
-        assert!(!a.ready(1300, 16000));
-        assert!(!a.ready(1400, 16000));
-        assert!(!a.ready(2400, 16000));
+        assert!(a.admit(1000, 16000));
+        assert!(a.can_open(1000));
+        assert!(a.can_open(2400));
+        assert!(!a.can_open(15999));
+    }
+
+    #[test]
+    fn a_grant_is_still_useful_a_command_after_crossing_the_threshold() {
+        let mut a = ProofAdmission::default();
+        for k in 0..17 { a.observe(k, 4608); }
+        // Fifteen retained pairs of 4096. At this exact density a
+        // one-byte advance would invalidate a fresh sample.
+        assert!(a.admit(15, 271));
+        assert!(a.can_open(16));
+        assert!(a.can_open(143));
+        assert!(!a.can_open(144));
     }
 
     #[test]
     fn large_isolated_bodies_and_one_expensive_pair_do_not_open_a_pool() {
         let mut a = ProofAdmission::default();
         for i in 0..256 { a.observe(2 * i, 1 << 22); }
-        assert!(!a.worth_starting(1000, 1 << 20));
+        assert!(!a.admit(1000, 1 << 20));
         let mut a = ProofAdmission::default();
         for i in 0..256 { a.observe(i, if i % 2 == 0 { 1 << 22 } else { 128 }); }
-        assert!(!a.worth_starting(1000, 1 << 20));
+        assert!(!a.admit(1000, 1 << 20));
         let mut a = ProofAdmission::default();
         for i in 0..18 { a.observe(i, if i < 2 { 1 << 22 } else { 513 }); }
-        assert!(!a.worth_starting(1000, 1 << 20));
+        assert!(!a.admit(1000, 1 << 20));
     }
 
     #[test]
