@@ -1437,10 +1437,22 @@ fn quotient_primitives_require_the_primitive_quot_type() {
     // An ordinary constant named `Quot` with the canonical type must not let
     // `Quot.mk` and the eliminators in: with `Quot` an inductive that has
     // other inhabitants, `Quot.ind` over an empty `α` would prove anything.
-    let source = crate::fixtures::text!("tests/api/quotient").replace(
-        r#"{"quot":{"kind":"type","levelParams":[11],"name":15,"type":43}}"#,
-        r#"{"axiom":{"isUnsafe":false,"levelParams":[11],"name":15,"type":43}}"#,
-    );
+    let original = crate::fixtures::text!("tests/api/quotient");
+    let mut replaced = 0usize;
+    let source = original
+        .lines()
+        .map(|line| {
+            if line.starts_with(r#"{"quot":{"kind":"type","#) {
+                replaced += 1;
+                line.replacen(r#"{"quot":{"kind":"type","#, r#"{"axiom":{"isUnsafe":false,"#, 1)
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    assert_eq!(replaced, 1, "expected exactly one Quot type record rewrite");
     let mut input = input();
     let error = input.read(source.as_bytes(), None).unwrap_err();
     assert!(format!("{error:?}").contains("reserved quotient name is not a quotient declaration"), "{error:?}");
