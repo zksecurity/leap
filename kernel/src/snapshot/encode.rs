@@ -325,8 +325,8 @@ pub(super) fn encode<W: Write + Seek>(input: &Input, bootstrap: &[u8], source: (
     if let Some(img) = base_img {
         out.put(BYTE_ARRAYS, img.section_bytes(BYTE_ARRAYS))?;
     }
-    for rec in byte_ranges {
-        out.u32s(BYTE_ARRAYS, &rec)?;
+    for byte_range in byte_ranges {
+        out.u32s(BYTE_ARRAYS, &byte_range)?;
     }
     out.finish(input.count, source)
 }
