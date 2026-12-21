@@ -6491,7 +6491,7 @@ mod rewrite_tests {
                 name: ops_n,
                 lparams: vec![],
                 ty: type1,
-                kind: Kind::Induct { nparams: 0, nindices: 0, all: vec![ops_n], ctors: vec![ops_mk_n], is_rec: false, flags: crate::env::InductFlags::default(), nnested: 0 },
+                kind: Kind::Induct { nparams: 0, nindices: 0, all: vec![ops_n], ctors: vec![ops_mk_n], is_rec: false, flags: crate::env::InductFlags { has_projections: true, ..Default::default() }, nnested: 0 },
                 unsafe_: false,
             },
             Const {

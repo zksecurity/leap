@@ -2465,10 +2465,10 @@ pub struct LazyDepsSpec<'a> {
 pub fn save_lazy_deps(dir: &Path, names: &Names, env_names: u32, spec: &LazyDepsSpec<'_>) -> std::io::Result<u64> {
     std::fs::create_dir_all(dir)?;
     let stamp = save_names(dir, names)?;
-    // Minimal env.bin: env_names plus zero levels, level lists, bignats, strs, kvs.
-    let mut env_w = W(Vec::with_capacity(24));
+    // Minimal env.bin: env_names plus zero levels, level lists, bignats, strs, byte_arrays, kvs.
+    let mut env_w = W(Vec::with_capacity(28));
     env_w.u32(env_names);
-    for _ in 0..5 { env_w.u32(0); }
+    for _ in 0..6 { env_w.u32(0); }
     replace(&dir.join("env.bin"), &env_w.0)?;
     // Empty base term tables: `load_exprs` yields 0 base nodes and skips building `~/.cache/leap/term-index`.
     for empty in ["nodes.bin", "info.bin", "table.bin"] {
@@ -2552,12 +2552,12 @@ pub struct RawLazyDeps {
 /// Returns `None` if `dir` is not a lazy snapshot or any file is missing, truncated, or inconsistent.
 pub fn try_read_lazy_deps_raw(dir: &Path, expected_modules: &[(crate::artifact::Hash, u64, u64)]) -> Option<RawLazyDeps> {
     let env_bytes = std::fs::read(dir.join("env.bin")).ok()?;
-    if env_bytes.len() != 24 {
+    if env_bytes.len() != 28 {
         return None;
     }
     let env_names = u32::from_le_bytes(env_bytes[0..4].try_into().ok()?);
-    // Lazy snapshots write zero levels, level lists, bignats, strs, and kvs.
-    if env_names == 0 || env_bytes[4..24].iter().any(|&b| b != 0) {
+    // Lazy snapshots write zero levels, level lists, bignats, strs, byte_arrays, and kvs.
+    if env_names == 0 || env_bytes[4..28].iter().any(|&b| b != 0) {
         return None;
     }
     let stamp_bytes = std::fs::read(dir.join("stamp.bin")).ok()?;
