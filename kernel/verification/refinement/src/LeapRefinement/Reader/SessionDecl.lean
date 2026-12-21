@@ -1072,6 +1072,24 @@ private theorem insert_decl_frameEq {self self' : Kernel.parse.Input} {d : Kerne
   dsimp only [lift] at h; rw [Std.bind_ok] at h
   exact insert_decl_arc_frameEq h
 
+/-- Exact frame preservation across `Kernel.parse.Input.insert_decl` on every normal return
+(both inner `Ok` and inner `Err`): `clique`, `env.names`, `env.name_keys`, `env.name_intern`,
+`env.compact_name_intern`, `names`, and `views` are unchanged, and `env.written = none` is
+preserved. -/
+theorem parse_input_insert_decl_frame_eq
+    {self self' : Kernel.parse.Input} {d : Kernel.env.Decl}
+    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.parse.Input.insert_decl self d = .ok (r, self')) :
+    self'.clique = self.clique ∧
+    self'.env.names = self.env.names ∧
+    self'.env.name_keys = self.env.name_keys ∧
+    self'.env.name_intern = self.env.name_intern ∧
+    self'.env.compact_name_intern = self.env.compact_name_intern ∧
+    self'.names = self.names ∧
+    self'.views = self.views ∧
+    (self.env.written = none → self'.env.written = none) :=
+  insert_decl_frameEq h
+
 private theorem parse_input_install_frameEq {self self' : Kernel.parse.Input} {d : Kernel.env.Decl}
     {value : Option Std.U32} {isThm fingerprinted : Bool}
     {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
@@ -2254,6 +2272,26 @@ private theorem quotient_check_primitive_frameEq {config : Kernel.limits.Config}
                 obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
                 have hin := (Prod.mk.inj (Sum.inr.inj (Result.ok_injective hs2))).2
                 rw [← hin]; exact sessionCoreFrameEq_refl _
+
+/-- Exact frame preservation across `Kernel.quotient.check_primitive` on every normal return
+(both inner `Ok` and inner `Err`): `clique`, `env.names`, `env.name_keys`, `env.name_intern`,
+`env.compact_name_intern`, `names`, and `views` are unchanged, and `env.written = none` is
+preserved. -/
+theorem quotient_check_primitive_frame_eq
+    {config : Kernel.limits.Config}
+    {input input' : Kernel.parse.Input} {d : Kernel.env.Decl} {kind : Str}
+    {quot mk : Std.U32} {eq : Option Std.U32}
+    {r : core.result.Result Unit (Kernel.error_ast.Error Kernel.error.Diagnostic)}
+    (h : Kernel.quotient.check_primitive config input d kind quot mk eq = .ok (r, input')) :
+    input'.clique = input.clique ∧
+    input'.env.names = input.env.names ∧
+    input'.env.name_keys = input.env.name_keys ∧
+    input'.env.name_intern = input.env.name_intern ∧
+    input'.env.compact_name_intern = input.env.compact_name_intern ∧
+    input'.names = input.names ∧
+    input'.views = input.views ∧
+    (input.env.written = none → input'.env.written = none) :=
+  quotient_check_primitive_frameEq h
 
 /-- Normal-return preservation of `SessionCoreWF`, `self.clique`, and `env.written = none`
 across `Kernel.quotient.declare`. -/
