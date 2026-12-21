@@ -3415,7 +3415,7 @@ mod tests {
         }
     }
 
-    /// Phase 3A depth-limit & error-cleanup control (Astra + Fable catch):
+    /// Depth-limit & error-cleanup control for `unit_like_fields`:
     /// `unit_like_fields` must enforce `depth_limit` via `guarded(...)` even when every
     /// field is a `Prop` (where `is_prop_type` returns immediately), must restore `en.d`
     /// on error, and must NOT insert a bogus entry into `s.unit_like` on `Err`.
@@ -3510,7 +3510,7 @@ mod tests {
         assert_eq!(en.s.unit_like.get(&deep_v), Some(&true));
     }
 
-    /// Phase 3B depth-limit & error-cleanup control:
+    /// Depth-limit & error-cleanup control for `conv_partial_recursor_step`:
     /// `conv_partial_recursor_step` must enforce `depth_limit` via `guarded(...)` and restore
     /// `en.d == 0` on depth-limit `Err`; raising the limit then succeeds.
     #[test]

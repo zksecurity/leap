@@ -1,4 +1,4 @@
-//! Phase 3B differential & soundness tests for partial recursor eta-expansion + iota
+//! Differential & soundness tests for partial recursor eta-expansion + iota
 //! (`#12520`, stock `type_checker::eta_expand_iota_reduce_recursor` / `try_eta_expansion_core`).
 
 use leap_kernel::{

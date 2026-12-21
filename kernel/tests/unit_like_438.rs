@@ -1,4 +1,4 @@
-//! Phase 3A differential & soundness tests for generalized dependent unit-like conversion
+//! Differential & soundness tests for generalized dependent unit-like conversion
 //! (`#16896`, stock `type_checker::is_unit_like` / `is_def_eq_unit_like`).
 
 use leap_kernel::{
