@@ -5,12 +5,16 @@ public import LeapRefinement.Reader.SessionLifecycle
 /-!
 # Session Finish-Read Preservation
 
-Normal-return preservation of `SessionCoreWF`, `SessionArenaFlatOK`, `clique`, `env.written`,
-`views` (including `views.copies`, `views.copy_of`, and `views.minted`), and
-`sessionArenaLen env.names` across `Kernel.parse.Input.finish_read`.
+Generic environment-predicate preservation across `Kernel.parse.Input.check_queued_with_order`,
+`parse.Input.flush_with_order`, `parse.Input.flush`, and `parse.Input.finish_read`, together with
+arena-equality helpers for `env.Environment.drop_intern_for_checking` and
+`parse.Input.release_ingest_tables`.
 
-Also exposes the views, `sessionArenaLen env.names`, and name-interner (`env.name_intern` and
-`env.compact_name_intern`) preservation helpers across `parse.Input.check_queued_with_order` and
+Also exposes normal-return preservation of `SessionCoreWF`, `SessionArenaFlatOK`, `clique`,
+`env.written`, `views` (including `views.copies`, `views.copy_of`, and `views.minted`), and
+`sessionArenaLen env.names` across `Kernel.parse.Input.finish_read`, the views,
+`sessionArenaLen env.names`, and name-interner (`env.name_intern` and `env.compact_name_intern`)
+preservation helpers across `parse.Input.check_queued_with_order` and
 `parse.Input.flush_with_order`, the views and `env.names` equality helper across
 `parse.Input.release_ingest_tables`, and the explicit projection preserving `views.copies`,
 `views.copy_of`, `views.minted`, and nondecreasing `sessionArenaLen env.names`.
@@ -149,38 +153,28 @@ private theorem dispatch_viewsEnvEq {T0 : Type}
   unfold parse.Input.dispatch at h
   exact dispatch_loop_viewsEnvEq inst _ self work _ r self' h
 
-private theorem release_batch_views_len {self self' : parse.Input} {batch : parse.Batch}
-    (hn : SessionArenaWF alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord self.env.names)
-    (hk : SessionArenaWF env.NameKey.Insts.Leap_kernelStoragePageRecord self.env.name_keys)
-    (hfn : SessionArenaFlatOK self.env.names) (hfk : SessionArenaFlatOK self.env.name_keys)
+private theorem release_batch_env_pred {P : env.Environment → Prop}
+    {self self' : parse.Input} {batch : parse.Batch}
+    (hret : ∀ {e e' lease}, P e → env.Environment.retire_snapshot e lease = .ok e' → P e')
+    (hP : P self.env)
     (h : parse.Input.release_batch self batch = .ok self') :
-    self'.views = self.views ∧
-    sessionArenaLen self'.env.names = sessionArenaLen self.env.names ∧
-    self'.env.name_intern = self.env.name_intern ∧
-    self'.env.compact_name_intern = self.env.compact_name_intern := by
+    P self'.env ∧ self'.views = self.views := by
   unfold parse.Input.release_batch at h
   rcases bind_eq_ok h with ⟨_, _, h⟩
   rcases bind_eq_ok h with ⟨e, he, h⟩
   cases Result.ok_injective h
-  rcases env_retire_snapshot_session_wf hn hk hfn hfk he with
-    ⟨_, _, _, _, hln', _, hni', hcni', _⟩
-  exact ⟨rfl, hln', hni', hcni'⟩
+  exact ⟨hret hP he, rfl⟩
 
-private theorem dispatch_batch_views_len (w64 : System.Platform.numBits = 64)
+private theorem dispatch_batch_env_pred {P : env.Environment → Prop}
     {self self' : parse.Input} {p : Std.Usize × Std.Usize} {use_ns_lex : Bool}
     {r : core.result.Result ((alloc.vec.Vec parse.Dispatched) × parse.Batch)
       (error_ast.Error error.Diagnostic)}
-    (hn : SessionArenaWF alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord self.env.names)
-    (hk : SessionArenaWF env.NameKey.Insts.Leap_kernelStoragePageRecord self.env.name_keys)
-    (hfn : SessionArenaFlatOK self.env.names) (hfk : SessionArenaFlatOK self.env.name_keys)
+    (hsnap : ∀ {e e' snap lease}, P e →
+      env.Environment.snapshot_for_checking e = .ok ((snap, lease), e') → P e')
+    (hret : ∀ {e e' lease}, P e → env.Environment.retire_snapshot e lease = .ok e' → P e')
+    (hP : P self.env)
     (h : parse.Input.dispatch_batch self p use_ns_lex = .ok (r, self')) :
-    SessionArenaWF alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord self'.env.names ∧
-    SessionArenaWF env.NameKey.Insts.Leap_kernelStoragePageRecord self'.env.name_keys ∧
-    SessionArenaFlatOK self'.env.names ∧ SessionArenaFlatOK self'.env.name_keys ∧
-    self'.views = self.views ∧
-    sessionArenaLen self'.env.names = sessionArenaLen self.env.names ∧
-    self'.env.name_intern = self.env.name_intern ∧
-    self'.env.compact_name_intern = self.env.compact_name_intern := by
+    P self'.env ∧ self'.views = self.views := by
   unfold parse.Input.dispatch_batch at h
   rcases bind_eq_ok h with ⟨_, _, h⟩
   rcases bind_eq_ok h with ⟨⟨_, _⟩, _, h⟩
@@ -189,7 +183,7 @@ private theorem dispatch_batch_views_len (w64 : System.Platform.numBits = 64)
   rcases bind_eq_ok h with ⟨_, _, h⟩
   rcases bind_eq_ok h with ⟨⟨_, _⟩, _, h⟩
   rcases bind_eq_ok h with ⟨_, _, h⟩
-  rcases bind_eq_ok h with ⟨⟨⟨_, _⟩, e⟩, hsnap, h⟩
+  rcases bind_eq_ok h with ⟨⟨⟨_, _⟩, e⟩, hs, h⟩
   rcases bind_eq_ok h with ⟨_, _, h⟩
   rcases bind_eq_ok h with ⟨_, _, h⟩
   rcases bind_eq_ok h with ⟨_, _, h⟩
@@ -197,8 +191,7 @@ private theorem dispatch_batch_views_len (w64 : System.Platform.numBits = 64)
   rcases bind_eq_ok h with ⟨_, _, h⟩
   rcases bind_eq_ok h with ⟨_, _, h⟩
   rcases bind_eq_ok h with ⟨⟨self1, dispatched⟩, hdisp, h⟩
-  rcases env_snapshot_for_checking_session_wf w64 hn hk hfn hfk hsnap with
-    ⟨hn1, hk1, hfn1, hfk1, hln1, _, hni1, hcni1, _⟩
+  have hPe : P e := hsnap hP hs
   have hf1 : ViewsEnvEq { self with env := e } self1 := by
     split at hdisp
     · rcases bind_eq_ok hdisp with ⟨⟨_, self2⟩, hd, hdisp⟩
@@ -213,37 +206,17 @@ private theorem dispatch_batch_views_len (w64 : System.Platform.numBits = 64)
       have hdF := dispatch_viewsEnvEq hd
       exact viewsEnvEq_trans ⟨rfl, rfl⟩ hdF
   rcases hf1 with ⟨hv1, he1⟩
+  have hP1 : P self1.env := by rw [he1]; exact hPe
   cases dispatched with
   | Ok _ =>
     rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-    refine ⟨?_, ?_, ?_, ?_, hv1, ?_, ?_, ?_⟩
-    · rw [he1]; exact hn1
-    · rw [he1]; exact hk1
-    · rw [he1]; exact hfn1
-    · rw [he1]; exact hfk1
-    · rw [he1]; exact hln1
-    · rw [he1]; exact hni1
-    · rw [he1]; exact hcni1
+    exact ⟨hP1, hv1⟩
   | Err _ =>
     rcases bind_eq_ok h with ⟨self2, hrel, h⟩
     rcases bind_eq_ok h with ⟨_, _, h⟩
     rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-    have hn1' : SessionArenaWF alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord self1.env.names := by
-      rw [he1]; exact hn1
-    have hk1' : SessionArenaWF env.NameKey.Insts.Leap_kernelStoragePageRecord self1.env.name_keys := by
-      rw [he1]; exact hk1
-    have hfn1' : SessionArenaFlatOK self1.env.names := by rw [he1]; exact hfn1
-    have hfk1' : SessionArenaFlatOK self1.env.name_keys := by rw [he1]; exact hfk1
-    unfold parse.Input.release_batch at hrel
-    rcases bind_eq_ok hrel with ⟨_, _, hrel⟩
-    rcases bind_eq_ok hrel with ⟨e2, he2, hrel⟩
-    cases Result.ok_injective hrel
-    rcases env_retire_snapshot_session_wf hn1' hk1' hfn1' hfk1' he2 with
-      ⟨hn2, hk2, hfn2, hfk2, hln2, _, hni2, hcni2, _⟩
-    refine ⟨hn2, hk2, hfn2, hfk2, hv1, ?_, ?_, ?_⟩
-    · rw [hln2, he1]; exact hln1
-    · rw [hni2, he1]; exact hni1
-    · rw [hcni2, he1]; exact hcni1
+    obtain ⟨hP2, hv2⟩ := release_batch_env_pred hret hP1 hrel
+    exact ⟨hP2, hv2.trans hv1⟩
 
 private theorem settle_batch_loop_viewsEnvEq (b : parse.Batch) :
     ∀ (iter : alloc.vec.into_iter.IntoIter parse.Dispatched)
@@ -304,17 +277,14 @@ private theorem recheck_viewsEnvEq {self self' : parse.Input} {batch : parse.Bat
     rcases bind_eq_ok h with ⟨_, _, h⟩
     rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩; exact hf1
 
-private theorem settle_batch_views_len {self self' : parse.Input}
+private theorem settle_batch_env_pred {P : env.Environment → Prop}
+    {self self' : parse.Input}
     {dispatched : alloc.vec.Vec parse.Dispatched} {batch : parse.Batch}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
-    (hn : SessionArenaWF alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord self.env.names)
-    (hk : SessionArenaWF env.NameKey.Insts.Leap_kernelStoragePageRecord self.env.name_keys)
-    (hfn : SessionArenaFlatOK self.env.names) (hfk : SessionArenaFlatOK self.env.name_keys)
+    (hret : ∀ {e e' lease}, P e → env.Environment.retire_snapshot e lease = .ok e' → P e')
+    (hP : P self.env)
     (h : parse.Input.settle_batch self dispatched batch = .ok (r, self')) :
-    self'.views = self.views ∧
-    sessionArenaLen self'.env.names = sessionArenaLen self.env.names ∧
-    self'.env.name_intern = self.env.name_intern ∧
-    self'.env.compact_name_intern = self.env.compact_name_intern := by
+    P self'.env ∧ self'.views = self.views := by
   unfold parse.Input.settle_batch at h
   rcases bind_eq_ok h with ⟨_, _, h⟩
   rcases bind_eq_ok h with ⟨_, _, h⟩
@@ -329,23 +299,15 @@ private theorem settle_batch_views_len {self self' : parse.Input}
           core.result.Result.map_errT0ErrorDiagnosticErrorDiagnosticsettle_batchclosure_1
             res self2.t
         Result.ok (r0, { self2 with t := c })) = .ok (r, self') →
-      self'.views = self.views ∧
-      sessionArenaLen self'.env.names = sessionArenaLen self.env.names ∧
-      self'.env.name_intern = self.env.name_intern ∧
-      self'.env.compact_name_intern = self.env.compact_name_intern := by
+      P self'.env ∧ self'.views = self.views := by
     intro s hr _ hm
     rcases bind_eq_ok hm with ⟨self2, hrel, hm⟩
     rcases bind_eq_ok hm with ⟨⟨_, _⟩, _, hm⟩
     rcases Prod.mk.inj (Result.ok_injective hm) with ⟨-, rfl⟩
     rcases viewsEnvEq_trans hf1 hr with ⟨hvS, heS⟩
-    have hnS : SessionArenaWF alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord s.env.names := by
-      rw [heS]; exact hn
-    have hkS : SessionArenaWF env.NameKey.Insts.Leap_kernelStoragePageRecord s.env.name_keys := by
-      rw [heS]; exact hk
-    have hfnS : SessionArenaFlatOK s.env.names := by rw [heS]; exact hfn
-    have hfkS : SessionArenaFlatOK s.env.name_keys := by rw [heS]; exact hfk
-    obtain ⟨hv2, hln2, hni2, hcni2⟩ := release_batch_views_len hnS hkS hfnS hfkS hrel
-    exact ⟨hv2.trans hvS, by rw [hln2, heS], by rw [hni2, heS], by rw [hcni2, heS]⟩
+    have hPS : P s.env := by rw [heS]; exact hP
+    obtain ⟨hP2, hv2⟩ := release_batch_env_pred hret hPS hrel
+    exact ⟨hP2, hv2.trans hvS⟩
   cases pan with
   | some _ => exact finish self1 (viewsEnvEq_refl self1) _ h1
   | none =>
@@ -375,10 +337,10 @@ private theorem settle_batch_views_len {self self' : parse.Input}
         · exact finish self1 (viewsEnvEq_refl self1) _ h1
       · exact finish self1 (viewsEnvEq_refl self1) _ h1
 
-/-- `parse.Input.release_ingest_tables` preserves `views` and `env.names` identically. -/
-theorem parse_input_release_ingest_tables_views_eq {self self' : parse.Input}
+private theorem release_ingest_tables_drop_bridge {self self' : parse.Input}
     (h : parse.Input.release_ingest_tables self = .ok self') :
-    self'.views = self.views ∧ self'.env.names = self.env.names := by
+    self'.views = self.views ∧
+    env.Environment.drop_intern_for_checking self.env = .ok self'.env := by
   unfold parse.Input.release_ingest_tables at h
   rcases bind_eq_ok h with ⟨_, _, h⟩
   rcases bind_eq_ok h with ⟨_, _, h⟩
@@ -391,10 +353,287 @@ theorem parse_input_release_ingest_tables_views_eq {self self' : parse.Input}
   rcases bind_eq_ok h with ⟨_, _, h⟩
   rcases bind_eq_ok h with ⟨e, he, h⟩
   cases Result.ok_injective h
-  unfold env.Environment.drop_intern_for_checking at he
-  rcases bind_eq_ok he with ⟨_, _, he⟩
-  cases Result.ok_injective he
+  exact ⟨rfl, he⟩
+
+/-- `env.Environment.drop_intern_for_checking` leaves `names` and `name_keys` identically
+unchanged. -/
+theorem env_drop_intern_for_checking_arenas_eq {e e' : env.Environment}
+    (h : env.Environment.drop_intern_for_checking e = .ok e') :
+    e'.names = e.names ∧ e'.name_keys = e.name_keys := by
+  unfold env.Environment.drop_intern_for_checking at h
+  rcases bind_eq_ok h with ⟨_, _, h⟩
+  cases Result.ok_injective h
   exact ⟨rfl, rfl⟩
+
+/-- `parse.Input.release_ingest_tables` preserves `views`, `env.names`, and `env.name_keys`
+identically. -/
+theorem parse_input_release_ingest_tables_env_arenas_eq {self self' : parse.Input}
+    (h : parse.Input.release_ingest_tables self = .ok self') :
+    self'.views = self.views ∧
+    self'.env.names = self.env.names ∧
+    self'.env.name_keys = self.env.name_keys := by
+  obtain ⟨hv, hdrop⟩ := release_ingest_tables_drop_bridge h
+  obtain ⟨hn, hk⟩ := env_drop_intern_for_checking_arenas_eq hdrop
+  exact ⟨hv, hn, hk⟩
+
+/-- `parse.Input.release_ingest_tables` preserves `views` and `env.names` identically. -/
+theorem parse_input_release_ingest_tables_views_eq {self self' : parse.Input}
+    (h : parse.Input.release_ingest_tables self = .ok self') :
+    self'.views = self.views ∧ self'.env.names = self.env.names := by
+  obtain ⟨hv, hn, _⟩ := parse_input_release_ingest_tables_env_arenas_eq h
+  exact ⟨hv, hn⟩
+
+private theorem dispatch_batch_env_pred_of_same
+    {P : env.Environment → Prop}
+    {self self0 self' : parse.Input} {budget : Std.Usize × Std.Usize} {use_ns_lex : Bool}
+    {r : core.result.Result ((alloc.vec.Vec parse.Dispatched) × parse.Batch)
+      (error_ast.Error error.Diagnostic)}
+    (h : parse.Input.dispatch_batch self0 budget use_ns_lex = .ok (r, self'))
+    (hsnap : ∀ {e e' snap lease}, P e →
+      env.Environment.snapshot_for_checking e = .ok ((snap, lease), e') → P e')
+    (hret : ∀ {e e' lease}, P e →
+      env.Environment.retire_snapshot e lease = .ok e' → P e')
+    (hP : P self.env)
+    (he : self0.env = self.env) (hv : self0.views = self.views) :
+    P self'.env ∧ self'.views = self.views := by
+  have hP0 : P self0.env := by rw [he]; exact hP
+  obtain ⟨hP', hv'⟩ := dispatch_batch_env_pred hsnap hret hP0 h
+  exact ⟨hP', hv'.trans hv⟩
+
+/-- Generic environment-predicate preservation across `parse.Input.check_queued_with_order`, on
+either inner reply. Any predicate `P : env.Environment → Prop` closed under
+`snapshot_for_checking` and `retire_snapshot` is preserved together with `self'.views = self.views`. -/
+theorem parse_input_check_queued_with_order_env_pred
+    {P : env.Environment → Prop}
+    {self self' : parse.Input} {budget : Std.Usize × Std.Usize} {use_ns_lex : Bool}
+    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    (hsnap : ∀ {e e' snap lease}, P e →
+      env.Environment.snapshot_for_checking e = .ok ((snap, lease), e') → P e')
+    (hret : ∀ {e e' lease}, P e →
+      env.Environment.retire_snapshot e lease = .ok e' → P e')
+    (hP : P self.env)
+    (h : parse.Input.check_queued_with_order self budget use_ns_lex = .ok (r, self')) :
+    P self'.env ∧ self'.views = self.views := by
+  unfold parse.Input.check_queued_with_order at h
+  rcases bind_eq_ok h with ⟨_, _, h⟩
+  split at h
+  · rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩; exact ⟨hP, rfl⟩
+  · unfold parse.Input.guarded at h
+    rcases bind_eq_ok h with ⟨⟨_, self1⟩, hcall, h⟩
+    rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+    unfold parse.Input.check_queued_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleMut2InputResultTupleErrorDiagnostic
+      parse.Input.check_queued_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleMut2InputResultTupleErrorDiagnostic.call_once at hcall
+    dsimp only at hcall
+    rcases bind_eq_ok hcall with ⟨⟨rd, self2⟩, hdb, hcall⟩
+    obtain ⟨hP2, hv2⟩ := dispatch_batch_env_pred_of_same hdb hsnap hret hP rfl rfl
+    cases rd with
+    | Err _ =>
+      rcases Prod.mk.inj (Result.ok_injective hcall) with ⟨-, rfl⟩
+      exact ⟨hP2, hv2⟩
+    | Ok _ =>
+      obtain ⟨hP3, hv3⟩ := settle_batch_env_pred hret hP2 hcall
+      exact ⟨hP3, hv3.trans hv2⟩
+
+/-- Generic environment-predicate preservation across `parse.Input.flush_with_order`, on either
+inner reply. -/
+theorem parse_input_flush_with_order_env_pred
+    {P : env.Environment → Prop}
+    {self self' : parse.Input} {use_ns_lex : Bool}
+    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    (hsnap : ∀ {e e' snap lease}, P e →
+      env.Environment.snapshot_for_checking e = .ok ((snap, lease), e') → P e')
+    (hret : ∀ {e e' lease}, P e →
+      env.Environment.retire_snapshot e lease = .ok e' → P e')
+    (hP : P self.env)
+    (h : parse.Input.flush_with_order self use_ns_lex = .ok (r, self')) :
+    P self'.env ∧ self'.views = self.views := by
+  unfold parse.Input.flush_with_order at h
+  rcases bind_eq_ok h with ⟨rt, _, h⟩
+  cases rt with
+  | Err _ => rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩; exact ⟨hP, rfl⟩
+  | Ok _ =>
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨⟨_, self1⟩, hcq, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    obtain ⟨hP1, hv1⟩ := parse_input_check_queued_with_order_env_pred hsnap hret hP hcq
+    unfold parse.transaction.Input.transaction_result at h
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    split at h <;> (rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩; exact ⟨hP1, hv1⟩)
+
+/-- Generic environment-predicate preservation across `parse.Input.flush`, on either inner reply. -/
+theorem parse_input_flush_env_pred
+    {P : env.Environment → Prop}
+    {self self' : parse.Input}
+    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    (hsnap : ∀ {e e' snap lease}, P e →
+      env.Environment.snapshot_for_checking e = .ok ((snap, lease), e') → P e')
+    (hret : ∀ {e e' lease}, P e →
+      env.Environment.retire_snapshot e lease = .ok e' → P e')
+    (hP : P self.env)
+    (h : parse.Input.flush self = .ok (r, self')) :
+    P self'.env ∧ self'.views = self.views := by
+  unfold parse.Input.flush at h
+  exact parse_input_flush_with_order_env_pred hsnap hret hP h
+
+private theorem release_ingest_tables_env_pred_of_same
+    {P : env.Environment → Prop} {self self0 self1 : parse.Input}
+    (hrel : parse.Input.release_ingest_tables self0 = .ok self1)
+    (hdrop : ∀ {e e'}, P e → env.Environment.drop_intern_for_checking e = .ok e' → P e')
+    (hP : P self.env)
+    (he : self0.env = self.env) (hv : self0.views = self.views) :
+    P self1.env ∧ self1.views = self.views := by
+  have hP0 : P self0.env := by rw [he]; exact hP
+  obtain ⟨hv1, hd1⟩ := release_ingest_tables_drop_bridge hrel
+  exact ⟨hdrop hP0 hd1, hv1.trans hv⟩
+
+private theorem flush_with_order_env_pred_of_same
+    {P : env.Environment → Prop} {self self0 self' : parse.Input} {monotonic_deps : Bool}
+    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    (h : parse.Input.flush_with_order self0 monotonic_deps = .ok (r, self'))
+    (hsnap : ∀ {e e' snap lease}, P e →
+      env.Environment.snapshot_for_checking e = .ok ((snap, lease), e') → P e')
+    (hret : ∀ {e e' lease}, P e →
+      env.Environment.retire_snapshot e lease = .ok e' → P e')
+    (hP : P self.env)
+    (he : self0.env = self.env) (hv : self0.views = self.views) :
+    P self'.env ∧ self'.views = self.views := by
+  have hP0 : P self0.env := by rw [he]; exact hP
+  obtain ⟨hP', hv'⟩ := parse_input_flush_with_order_env_pred hsnap hret hP0 h
+  exact ⟨hP', hv'.trans hv⟩
+
+private theorem finish_read_ok_env_pred
+    {P : env.Environment → Prop}
+    {self self' : parse.Input}
+    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    {metadata_seen drop_ingest prev_import_hints monotonic_deps : Bool}
+    (hsnap : ∀ {e e' snap lease}, P e →
+      env.Environment.snapshot_for_checking e = .ok ((snap, lease), e') → P e')
+    (hret : ∀ {e e' lease}, P e →
+      env.Environment.retire_snapshot e lease = .ok e' → P e')
+    (hdrop : ∀ {e e'}, P e →
+      env.Environment.drop_intern_for_checking e = .ok e' → P e')
+    (hP : P self.env)
+    (h : parse.Input.finish_read self (.Ok ()) metadata_seen drop_ingest
+      prev_import_hints monotonic_deps = .ok (r, self')) :
+    P self'.env ∧ self'.views = self.views := by
+  cases metadata_seen with
+  | true =>
+    unfold parse.Input.finish_read at h
+    simp only [↓reduceIte] at h
+    rcases bind_eq_ok h with ⟨nm, _, h⟩
+    cases drop_ingest with
+    | true =>
+      simp only [↓reduceIte] at h
+      rcases bind_eq_ok h with ⟨self1, hrel, h⟩
+      obtain ⟨hP1, hv1⟩ := release_ingest_tables_env_pred_of_same hrel hdrop hP rfl rfl
+      obtain ⟨hP', hv'⟩ := parse_input_flush_with_order_env_pred hsnap hret hP1 h
+      exact ⟨hP', hv'.trans hv1⟩
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte] at h
+      exact flush_with_order_env_pred_of_same h hsnap hret hP rfl rfl
+  | false =>
+    unfold parse.Input.finish_read at h
+    simp only [Bool.false_eq_true, ↓reduceIte] at h
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+    exact ⟨hP, rfl⟩
+
+private theorem finish_read_err_env_pred
+    {P : env.Environment → Prop}
+    {self self' : parse.Input} {err : error_ast.Error error.Diagnostic}
+    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    {metadata_seen drop_ingest prev_import_hints monotonic_deps : Bool}
+    (hsnap : ∀ {e e' snap lease}, P e →
+      env.Environment.snapshot_for_checking e = .ok ((snap, lease), e') → P e')
+    (hret : ∀ {e e' lease}, P e →
+      env.Environment.retire_snapshot e lease = .ok e' → P e')
+    (hdrop : ∀ {e e'}, P e →
+      env.Environment.drop_intern_for_checking e = .ok e' → P e')
+    (hP : P self.env)
+    (h : parse.Input.finish_read self (.Err err) metadata_seen drop_ingest
+      prev_import_hints monotonic_deps = .ok (r, self')) :
+    P self'.env ∧ self'.views = self.views := by
+  unfold parse.Input.finish_read at h
+  rcases bind_eq_ok h with ⟨sm, _, h⟩
+  rcases bind_eq_ok h with ⟨b, _, h⟩
+  split at h
+  · rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+    exact ⟨hP, rfl⟩
+  · rcases bind_eq_ok h with ⟨self1, hself1, h⟩
+    have h1 : P self1.env ∧ self1.views = self.views := by
+      cases drop_ingest with
+      | true =>
+        simp only [↓reduceIte] at hself1
+        exact release_ingest_tables_env_pred_of_same hself1 hdrop hP rfl rfl
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte] at hself1
+        cases Result.ok_injective hself1
+        exact ⟨hP, rfl⟩
+    rcases h1 with ⟨hP1, hv1⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨_, _, h⟩
+    rcases bind_eq_ok h with ⟨⟨r1, self2⟩, hcq, h⟩
+    obtain ⟨hP2, hv2⟩ := parse_input_check_queued_with_order_env_pred hsnap hret hP1 hcq
+    cases r1 with
+    | Ok _ =>
+      rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+      exact ⟨hP2, hv2.trans hv1⟩
+    | Err _ =>
+      rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+      exact ⟨hP2, hv2.trans hv1⟩
+
+/-- Generic environment-predicate preservation across `parse.Input.finish_read`, on either inner
+reply. Any predicate `P : env.Environment → Prop` closed under `snapshot_for_checking`,
+`retire_snapshot`, and `drop_intern_for_checking` is preserved together with
+`self'.views = self.views`. -/
+theorem parse_input_finish_read_env_pred
+    {P : env.Environment → Prop}
+    {self self' : parse.Input}
+    {read_result r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    {metadata_seen drop_ingest prev_import_hints monotonic_deps : Bool}
+    (hsnap : ∀ {e e' snap lease}, P e →
+      env.Environment.snapshot_for_checking e = .ok ((snap, lease), e') → P e')
+    (hret : ∀ {e e' lease}, P e →
+      env.Environment.retire_snapshot e lease = .ok e' → P e')
+    (hdrop : ∀ {e e'}, P e →
+      env.Environment.drop_intern_for_checking e = .ok e' → P e')
+    (hP : P self.env)
+    (h : parse.Input.finish_read self read_result metadata_seen drop_ingest
+      prev_import_hints monotonic_deps = .ok (r, self')) :
+    P self'.env ∧ self'.views = self.views := by
+  cases read_result with
+  | Ok u =>
+    cases u
+    exact finish_read_ok_env_pred hsnap hret hdrop hP h
+  | Err _ =>
+    exact finish_read_err_env_pred hsnap hret hdrop hP h
+
+private def QueueEnvInv (e0 e : env.Environment) : Prop :=
+  SessionArenaWF alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord e.names ∧
+  SessionArenaWF env.NameKey.Insts.Leap_kernelStoragePageRecord e.name_keys ∧
+  SessionArenaFlatOK e.names ∧ SessionArenaFlatOK e.name_keys ∧
+  sessionArenaLen e.names = sessionArenaLen e0.names ∧
+  e.name_intern = e0.name_intern ∧ e.compact_name_intern = e0.compact_name_intern
+
+private theorem queueEnvInv_snap (w64 : System.Platform.numBits = 64) {e0 e e' : env.Environment}
+    {snap : alloc.sync.Arc env.Environment} {lease : env.SnapshotLease}
+    (hP : QueueEnvInv e0 e)
+    (h : env.Environment.snapshot_for_checking e = .ok ((snap, lease), e')) :
+    QueueEnvInv e0 e' := by
+  rcases hP with ⟨hn, hk, hfn, hfk, hln, hni, hcni⟩
+  rcases env_snapshot_for_checking_session_wf w64 hn hk hfn hfk h with
+    ⟨hn', hk', hfn', hfk', hln', _, hni', hcni', _⟩
+  exact ⟨hn', hk', hfn', hfk', hln'.trans hln, hni'.trans hni, hcni'.trans hcni⟩
+
+private theorem queueEnvInv_ret {e0 e e' : env.Environment} {lease : env.SnapshotLease}
+    (hP : QueueEnvInv e0 e)
+    (h : env.Environment.retire_snapshot e lease = .ok e') :
+    QueueEnvInv e0 e' := by
+  rcases hP with ⟨hn, hk, hfn, hfk, hln, hni, hcni⟩
+  rcases env_retire_snapshot_session_wf hn hk hfn hfk h with
+    ⟨hn', hk', hfn', hfk', hln', _, hni', hcni', _⟩
+  exact ⟨hn', hk', hfn', hfk', hln'.trans hln, hni'.trans hni, hcni'.trans hcni⟩
 
 /-- `parse.Input.check_queued_with_order` preserves `views`, `sessionArenaLen env.names`,
 `env.name_intern`, and `env.compact_name_intern` on either inner reply. -/
@@ -408,28 +647,11 @@ theorem parse_input_check_queued_with_order_views_len (w64 : System.Platform.num
     sessionArenaLen self'.env.names = sessionArenaLen self.env.names ∧
     self'.env.name_intern = self.env.name_intern ∧
     self'.env.compact_name_intern = self.env.compact_name_intern := by
-  unfold parse.Input.check_queued_with_order at h
-  rcases bind_eq_ok h with ⟨_, _, h⟩
-  split at h
-  · rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩; exact ⟨rfl, rfl, rfl, rfl⟩
-  · unfold parse.Input.guarded at h
-    rcases bind_eq_ok h with ⟨⟨_, self1⟩, hcall, h⟩
-    rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
-    unfold parse.Input.check_queued_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleMut2InputResultTupleErrorDiagnostic
-      parse.Input.check_queued_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleMut2InputResultTupleErrorDiagnostic.call_once at hcall
-    dsimp only at hcall
-    rcases bind_eq_ok hcall with ⟨⟨rd, self2⟩, hdb, hcall⟩
-    have hwf0 : SessionCoreWF { self with transaction_failed := true } :=
-      sessionCoreWF_of_same_fields hwf rfl rfl rfl rfl
-    obtain ⟨hn2, hk2, hfn2, hfk2, hv2, hln2, hni2, hcni2⟩ :=
-      dispatch_batch_views_len w64 hwf0.1 hwf0.2.1 hfn hfk hdb
-    cases rd with
-    | Err _ =>
-      rcases Prod.mk.inj (Result.ok_injective hcall) with ⟨-, rfl⟩
-      exact ⟨hv2, hln2, hni2, hcni2⟩
-    | Ok _ =>
-      obtain ⟨hv3, hln3, hni3, hcni3⟩ := settle_batch_views_len hn2 hk2 hfn2 hfk2 hcall
-      exact ⟨hv3.trans hv2, hln3.trans hln2, hni3.trans hni2, hcni3.trans hcni2⟩
+  have hP0 : QueueEnvInv self.env self.env := ⟨hwf.1, hwf.2.1, hfn, hfk, rfl, rfl, rfl⟩
+  obtain ⟨⟨_, _, _, _, hln, hni, hcni⟩, hv⟩ :=
+    parse_input_check_queued_with_order_env_pred (P := QueueEnvInv self.env)
+      (queueEnvInv_snap w64) queueEnvInv_ret hP0 h
+  exact ⟨hv, hln, hni, hcni⟩
 
 /-- `parse.Input.flush_with_order` preserves `views`, `sessionArenaLen env.names`,
 `env.name_intern`, and `env.compact_name_intern` on either inner reply. -/
@@ -443,21 +665,11 @@ theorem parse_input_flush_with_order_views_len (w64 : System.Platform.numBits = 
     sessionArenaLen self'.env.names = sessionArenaLen self.env.names ∧
     self'.env.name_intern = self.env.name_intern ∧
     self'.env.compact_name_intern = self.env.compact_name_intern := by
-  unfold parse.Input.flush_with_order at h
-  rcases bind_eq_ok h with ⟨rt, _, h⟩
-  cases rt with
-  | Err _ => rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩; exact ⟨rfl, rfl, rfl, rfl⟩
-  | Ok _ =>
-    rcases bind_eq_ok h with ⟨_, _, h⟩
-    rcases bind_eq_ok h with ⟨_, _, h⟩
-    rcases bind_eq_ok h with ⟨⟨_, self1⟩, hcq, h⟩
-    rcases bind_eq_ok h with ⟨_, _, h⟩
-    obtain ⟨hv1, hln1, hni1, hcni1⟩ :=
-      parse_input_check_queued_with_order_views_len w64 hwf hfn hfk hcq
-    unfold parse.transaction.Input.transaction_result at h
-    rcases bind_eq_ok h with ⟨_, _, h⟩
-    split at h <;>
-      (rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩; exact ⟨hv1, hln1, hni1, hcni1⟩)
+  have hP0 : QueueEnvInv self.env self.env := ⟨hwf.1, hwf.2.1, hfn, hfk, rfl, rfl, rfl⟩
+  obtain ⟨⟨_, _, _, _, hln, hni, hcni⟩, hv⟩ :=
+    parse_input_flush_with_order_env_pred (P := QueueEnvInv self.env)
+      (queueEnvInv_snap w64) queueEnvInv_ret hP0 h
+  exact ⟨hv, hln, hni, hcni⟩
 
 private theorem release_ingest_tables_of_same_fields {self self0 self1 : parse.Input}
     (hrel : parse.Input.release_ingest_tables self0 = .ok self1)
