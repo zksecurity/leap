@@ -5,7 +5,7 @@ use super::decl::{AuxDecl, AuxKind};
 use super::{err, CompileErrors, Elab, R};
 use crate::core::Core;
 use crate::env::Kind;
-use crate::expr::{Expr, E};
+use crate::expr::{Expr, E, VisitedExprs};
 use crate::info::Red;
 use crate::meta::{Ex, MKind, Transparency as T};
 use crate::name::Name;
@@ -234,9 +234,6 @@ impl<C: Core> Elab<C> {
         // `setInlineAttribute unsafeFn .alwaysInline`, `compileDecls #[unsafeFn]`.
         self.set_inline(name, 4);
         self.compile_later(&[name]);
-        if self.m.opts().elab_async {
-            self.aux_name_idx += 1;
-        }
         // `mkOfNonempty`: `Classical.ofNonempty` of the type.
         let u = self.m.get_level(c.ty)?;
         let nonempty = self.m.n("Nonempty");
@@ -257,7 +254,7 @@ impl<C: Core> Elab<C> {
 
     /// Whether `e` mentions an unsafe constant (`Environment.hasUnsafe`).
     pub(super) fn mentions_unsafe(&self, e: Expr) -> bool {
-        let mut seen = rustc_hash::FxHashSet::default();
+        let mut seen = VisitedExprs::default();
         let mut stack = vec![e];
         while let Some(e) = stack.pop() {
             if !seen.insert(e) {
@@ -294,7 +291,7 @@ impl<C: Core> Elab<C> {
         self.set_exporting(self.exporting() && expose);
         let exported = self.aux_export(name, kind);
         self.add_aux_decl(AuxDecl { name, lparams: c.level_params.clone(), ty: c.ty, value: c.value, kind, exported, unsafe_: false, partial: false, check_limit: None, kernel_replacement: None, all: crate::env::Block::Alone }, None, Some(red))?;
-        self.fork_on_add(kind, true);
+        self.fork_on_add(kind, false);
         self.queue_compile(vec![name], errors);
         self.set_exporting(exporting);
         let f = self.m.st().cnst(name, &c.level_args);

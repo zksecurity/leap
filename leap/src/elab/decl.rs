@@ -2,7 +2,7 @@
 use crate::core::Core;
 use super::{Elab, OpenDecl, Postpone};
 use super::predef::ComputeKind;
-use crate::expr::{E, Expr, BI};
+use crate::expr::{E, Expr, BI, VisitedExprs};
 use crate::info::Red;
 use crate::level::{LNode, Level};
 use crate::meta::{Ex, R, err};
@@ -2499,15 +2499,27 @@ impl<C: Core> Elab<C> {
 
     /// Compile `names` once the command has added its constants, at the current reference, as Lean compiles them.
     pub(in crate::elab) fn queue_compile(&mut self, names: Vec<Name>, errors: super::CompileErrors) {
-        let reference = self.reference.clone();
-        self.compile_queue.push(super::CompileGroup { names, errors, reference, realized_for: None });
+        self.enqueue_compilation(names, errors, None);
     }
 
     /// `queue_compile` of the constants a realization for `for_const` made (`realizeConst` compiles them in the
     /// environment `enableRealizationsForConst` saved for it).
     pub(in crate::elab) fn queue_realization_compile(&mut self, names: Vec<Name>, errors: super::CompileErrors, for_const: Name) {
+        self.enqueue_compilation(names, errors, Some(for_const));
+    }
+
+    /// Reserve the same child as `compileDecls`'s `wrapAsyncAsSnapshot` at
+    /// the call site. The command can leave this scope before compilation.
+    fn enqueue_compilation(&mut self, names: Vec<Name>, errors: super::CompileErrors, realized_for: Option<Name>) {
         let reference = self.reference.clone();
-        self.compile_queue.push(super::CompileGroup { names, errors, reference, realized_for: Some(for_const) });
+        let generator = self.m.opts().elab_async.then(|| {
+            let generator = super::CompileGenerator {
+                prefix: self.aux_name_base, idx: self.aux_name_idx, parents: self.aux_name_parents.clone(),
+            };
+            self.aux_name_idx += 1;
+            generator
+        });
+        self.compile_queue.push(super::CompileGroup { names, errors, reference, realized_for, generator });
     }
 
     /// The forks of the declaration name generator when a declaration of `kind` is added under `Elab.async`:
@@ -2870,7 +2882,7 @@ impl<C: Core> Elab<C> {
     pub fn fvars_of(&mut self, e: Expr) -> Vec<u32> {
         let e = self.m.instantiate_mvars(e);
         let mut out = Vec::new();
-        let mut seen = rustc_hash::FxHashSet::default();
+        let mut seen = VisitedExprs::default();
         let mut todo = vec![e];
         while let Some(e) = todo.pop() {
             if !self.m.st().has_fvar(e) || !seen.insert(e) {
@@ -2923,8 +2935,9 @@ impl<C: Core> Elab<C> {
     /// error for the last declared of `user` that `es` do not use and that is not one of the `scope`'s.
     pub(super) fn sort_level_params(&mut self, scope: &[Name], user: &[Name], es: &[Expr]) -> R<Vec<Name>> {
         let mut used: Vec<Name> = Vec::new();
+        let mut seen = VisitedExprs::default();
         for &e in es {
-            self.collect_lparams(e, &mut used, &mut rustc_hash::FxHashSet::default());
+            self.collect_lparams(e, &mut used, &mut seen);
         }
         if let Some(&u) = user.iter().rev().find(|u| !used.contains(u) && !scope.contains(u)) {
             return err(format!("unused universe parameter '{}'", self.m.st_ref().names.display(u)));
@@ -2945,9 +2958,9 @@ impl<C: Core> Elab<C> {
         Ok(out)
     }
     pub fn collect_lparams_pub(&self, e: Expr, out: &mut Vec<Name>) {
-        self.collect_lparams(e, out, &mut rustc_hash::FxHashSet::default());
+        self.collect_lparams(e, out, &mut VisitedExprs::default());
     }
-    fn collect_lparams(&self, e: Expr, out: &mut Vec<Name>, seen: &mut rustc_hash::FxHashSet<Expr>) {
+    fn collect_lparams(&self, e: Expr, out: &mut Vec<Name>, seen: &mut VisitedExprs) {
         if !self.m.st_ref().ex.has_lparam(e) || !seen.insert(e) {
             return;
         }

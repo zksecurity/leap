@@ -275,6 +275,7 @@ pub struct MetaHost<C: Core> {
     /// state back (grind's simp calls): the engine terms they hold live until the declaration ends.
     simp_state_caches: Option<(Obj<lean_rt::views::MetaSimpState>, crate::elab::simp::SimpCaches)>,
     grind_simprocs: grind::Simprocs,
+    grind_parents: FxHashMap<usize, grind::ParentIndex>,
     /// Instructions synchronizing the engine and Lean's metavariable contexts in the declaration.
     sync_instr: u64,
     /// The parsing calls in progress and `LeapMeta`'s parser helpers.
@@ -2569,6 +2570,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         simp_congr_cache: None,
         simp_state_caches: None,
         grind_simprocs: grind::Simprocs::default(),
+        grind_parents: FxHashMap::default(),
         sync_instr: 0,
         core_state: Default::default(),
         overlays: Default::default(),
@@ -6970,6 +6972,7 @@ pub fn forget_terms<C: Core>() {
         m.rt.host.simp_bases_cache = None;
         m.rt.host.simp_closest_cache.clear();
         m.rt.host.simproc_bases_cache = None;
+        crate::shared::clear_map(&mut m.rt.host.grind_parents);
         // Retire declaration handles after all host tables above have released their references.
         m.rt.host.hs.end_declaration();
     }
@@ -7124,11 +7127,12 @@ pub(super) enum CompileAt<'a> {
 
 /// `Leap.compileDeclarations`' arguments: the `@[inline]`-family marks (declaration, kind, whether an attribute set it), the
 /// `implemented_by` pairs, and the groups to compile (their declarations, error mode, reference, and the declaration
-/// a realization compiles them for).
+/// a realization compiles them for, and the declaration generator at the task's fork).
 type CompileArguments = (
     Obj<lean_rt::view::Array<lean_rt::view::Prod<lean_rt::views::Name, lean_rt::view::Prod<lean_rt::view::Nat, Any>>>>,
     Obj<lean_rt::view::Array<lean_rt::view::Prod<lean_rt::views::Name, lean_rt::views::Name>>>,
-    Obj<lean_rt::view::Array<lean_rt::view::Prod<lean_rt::view::Array<lean_rt::views::Name>, lean_rt::view::Prod<Any, lean_rt::view::Prod<lean_rt::views::Syntax, lean_rt::view::Opt<lean_rt::views::Name>>>>>>,
+    Obj<lean_rt::view::Array<lean_rt::view::Prod<lean_rt::view::Array<lean_rt::views::Name>, lean_rt::view::Prod<Any, lean_rt::view::Prod<lean_rt::views::Syntax,
+        lean_rt::view::Prod<lean_rt::view::Opt<lean_rt::views::Name>, lean_rt::view::Opt<lean_rt::views::DeclNameGenerator>>>>>>>,
 );
 
 fn compile_arguments<C: Core>(rt: &mut Rt<MetaHost<C>>, groups: &[super::CompileGroup],
@@ -7139,7 +7143,11 @@ fn compile_arguments<C: Core>(rt: &mut Rt<MetaHost<C>>, groups: &[super::Compile
         let names: Vec<_> = group.names.iter().map(|&n| syntax::lean_name_owned(h, n)).collect();
         let reference = syntax::to_lean_owned(h, &group.reference);
         let realized_for = group.realized_for.map_or_else(Obj::none, |n| Obj::some(syntax::lean_name_owned(h, n)));
-        Obj::pair(Obj::array_of(names.into_iter()), Obj::pair(Obj::scalar(group.errors as usize), Obj::pair(reference, realized_for)))
+        let generator = group.generator.as_ref().map_or_else(Obj::none, |g| {
+            Obj::some(boundary::decl_generator(h, g.prefix, g.idx, &g.parents))
+        });
+        Obj::pair(Obj::array_of(names.into_iter()), Obj::pair(Obj::scalar(group.errors as usize),
+            Obj::pair(reference, Obj::pair(realized_for, generator))))
     }).collect();
     let inlines: Vec<_> = inlines.iter().map(|&(n, k, attr)| {
         Obj::pair(syntax::lean_name_owned(h, n), Obj::pair(Obj::<lean_rt::view::Nat>::small(k as usize), Obj::scalar(attr as usize)))
@@ -7502,7 +7510,7 @@ impl<C: Core> Elab<C> {
 
     /// Compile a published declaration group before elaborating its dependents.
     pub(super) fn compile_published(&mut self, names: &[Name]) -> R<()> {
-        let group = super::CompileGroup { names: names.to_vec(), errors: super::CompileErrors::Report, reference: self.reference.clone(), realized_for: None };
+        let group = super::CompileGroup { names: names.to_vec(), errors: super::CompileErrors::Report, reference: self.reference.clone(), realized_for: None, generator: None };
         self.compile_batch(&[group], &[], &[], CompileAt::Use)
     }
 

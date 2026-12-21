@@ -6,7 +6,7 @@ use super::Elab;
 use super::lean_meta::traces::Part;
 use crate::core::Core;
 use crate::env::{Block, Const, Hints, Kind};
-use crate::expr::{E, Expr};
+use crate::expr::{E, Expr, VisitedExprs};
 use crate::meta::{Ctx, R, err};
 use crate::name::Name;
 use crate::syntax::Syntax;
@@ -651,22 +651,21 @@ impl<C: Core> Elab<C> {
         let st = self.m.st_ref();
         let compiled = compile && p.kind != DeclKind::Theorem && p.modifiers.compute_kind != ComputeKind::Noncomputable
             && !st.ex.has_any_mvar(p.ty) && !st.ex.has_any_mvar(p.value);
-        if compiled {
-            self.compile_predefinition(&[p.name]);
-        }
         // `addNonRec`'s `addDecl`, at the pre-definition.
         let decl = AuxDecl { name: p.name, lparams: p.lparams, ty: p.ty, value: p.value, kind, exported: self.aux_export(p.name, kind), unsafe_: p.modifiers.unsafe_, partial: false, check_limit: None, kernel_replacement: None, all };
         self.warn_if_uses_sorry(&p.ref_, &[&decl.constant()])?;
+        self.fork_on_add(kind, false);
+        if compiled {
+            self.compile_predefinition(&[p.name]);
+        }
         if p.name == target {
             let target = self.stage_target_predefinition(decl, p.kind);
-            self.fork_on_add(kind, compiled);
             return Ok(Some(target));
         }
         let (name, compute_kind) = (p.name, p.modifiers.compute_kind);
         self.push_aux_decl(decl, None, None);
         // `addNonRec`'s compute kind: a `meta` or `noncomputable` clique's auxiliary functions (`_unary`) are too.
         self.mark_compute_kind(name, compute_kind);
-        self.fork_on_add(kind, compiled);
         Ok(None)
     }
 
@@ -824,7 +823,7 @@ impl<C: Core> Elab<C> {
 
     fn contains_expr(&self, e: Expr, mut p: impl FnMut(E) -> bool) -> bool {
         let st = self.m.st_ref();
-        let mut seen = rustc_hash::FxHashSet::default();
+        let mut seen = VisitedExprs::default();
         let mut stack = vec![e];
         while let Some(e) = stack.pop() {
             if !seen.insert(e) {
@@ -847,7 +846,7 @@ impl<C: Core> Elab<C> {
     /// binder domains before bodies, functions before arguments).
     fn used_among(&self, e: Expr, names: &[Name]) -> Vec<Name> {
         let st = self.m.st_ref();
-        let mut seen = rustc_hash::FxHashSet::default();
+        let mut seen = VisitedExprs::default();
         let mut out: Vec<Name> = Vec::new();
         let mut stack = vec![e];
         while let Some(e) = stack.pop() {
