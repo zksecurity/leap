@@ -4203,7 +4203,7 @@ impl<'a> Engine<'a> {
         let mut i = bytes.len();
         while i > 0 {
             i -= 1;
-            let code = self.nat(BigUint::from(bytes[i]));
+            let code = self.nat(BigUint::from(bytes[i] as u32));
             let byte = self.apply(of_nat, code)?;
             list = self.apply_many(cons, &[byte, list])?;
         }
