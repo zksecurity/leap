@@ -1953,6 +1953,48 @@ impl Meta {
         }
     }
 
+    /// Lean 4.38's `etaReduceRecursor?`: partial recursor applications of k-like or eta-structure types
+    /// eta-expanded and iota-reduced.
+    fn eta_reduce_recursor(&mut self, a: Expr) -> R<Option<Expr>> {
+        let (afn, args) = self.st.app_args(a);
+        let E::Const(a_name, us) = self.st.get(afn) else { return Ok(None) };
+        let Some(ci) = self.find(a_name) else { return Ok(None) };
+        let Kind::Rec { nparams, nindices, nmotives, nminors, k, .. } = ci.kind else { return Ok(None) };
+        let major_idx = (nparams + nmotives + nminors + nindices) as usize;
+        if args.len() > major_idx {
+            return Ok(None);
+        }
+        let induct = self.rec_major_induct(ci.ty, major_idx);
+        let has_eta = induct.is_some_and(|ind| matches!(self.find(ind).map(|c| &c.kind), Some(Kind::Induct { flags, .. }) if flags.has_eta));
+        if !k && !has_eta {
+            return Ok(None);
+        }
+        let n_exps = major_idx + 1 - args.len();
+        let a_ty = self.infer(a)?;
+        self.with_transparency(T::Default, |me| {
+            let saved = me.lctx;
+            let res = (|| -> R<Option<Expr>> {
+                let mut xs = SmallVec::<[Expr; 8]>::with_capacity(n_exps);
+                let mut cur = a_ty;
+                for _ in 0..n_exps {
+                    cur = me.whnf(cur)?;
+                    let E::Pi(n, bi, d, b) = me.st.get(cur) else { return Ok(None) };
+                    let x = me.push_local(n, d, None, bi, false);
+                    xs.push(x);
+                    cur = me.st.instantiate1(b, x);
+                }
+                let mut full_args = args;
+                full_args.extend_from_slice(&xs);
+                if let Some(reduced) = me.reduce_rec::<true>(a_name, us, &full_args)? {
+                    return Ok(Some(me.mk_lambda(&xs, reduced)?));
+                }
+                Ok(None)
+            })();
+            me.lctx = saved;
+            res
+        })
+    }
+
     fn defeq_eta(&mut self, a: Expr, b: Expr) -> R<LB> {
         if matches!(self.st.get(a), E::Lam(..)) && !matches!(self.st.get(b), E::Lam(..)) {
             let bt = self.infer(b)?;
@@ -1964,6 +2006,8 @@ impl Meta {
                 let b2 = self.st.lam(n, bi, d, body);
                 return Ok(lb(self.defeq(a, b2)?));
             }
+        } else if let Some(b2) = self.eta_reduce_recursor(b)? {
+            return Ok(lb(self.defeq(a, b2)?));
         }
         Ok(LB::Undef)
     }
@@ -2529,7 +2573,7 @@ impl Meta {
         if bargs.len() > (nparams + nfields) as usize {
             return Ok(false);
         }
-        if self.is_structure_like(induct).is_none() {
+        if !matches!(self.find(induct).map(|c| &c.kind), Some(Kind::Induct { flags, .. }) if flags.has_eta) {
             return Ok(false);
         }
         // As Lean's `isDefEqEtaStruct`, through the full `isDefEq`: a failed comparison leaves no assignment.
@@ -2830,10 +2874,6 @@ impl Meta {
             if t2.is_some() || s2.is_some() {
                 return Ok(lb(self.defeq(t2.unwrap_or(t), s2.unwrap_or(s))?));
             }
-        }
-        match self.defeq_string_lit(t, s)? {
-            LB::Undef => {}
-            r => return Ok(r),
         }
         Ok(if self.unit_like(t, s)? { LB::True } else { LB::Undef })
     }

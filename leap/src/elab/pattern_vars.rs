@@ -59,7 +59,7 @@ impl<C: Core> Elab<C> {
             }
             return Ok(stx.set_arg(1, Syntax::node(self.k.null, elems)));
         }
-        if k == kk.dot_ident || k == kk.inaccessible || k == kk.str || k == kk.num || k == kk.char_lit || k == kk.scientific
+        if k == kk.dot_ident || k == kk.inaccessible || k == kk.str || k == kk.num || k == kk.char_lit || k == kk.byte_str || k == kk.scientific
             || k == kk.quoted_name || k == kk.double_quoted_name
         {
             return Ok(stx.clone());

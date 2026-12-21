@@ -729,8 +729,8 @@ impl Meta {
         };
         let Some(i) = i.small() else { return Err(invalid(self)) };
         let E::Const(c, us) = self.st.get(tf) else { return Err(invalid(self)) };
-        let Some(Kind::Induct { nparams, nindices, .. }) = self.const_kind(c) else { return Err(invalid(self)) };
-        if s != c || targs.len() != *nparams as usize + *nindices as usize {
+        let Some(Kind::Induct { nparams, nindices, flags, .. }) = self.const_kind(c) else { return Err(invalid(self)) };
+        if s != c || !flags.has_projections || targs.len() != *nparams as usize + *nindices as usize {
             return Err(invalid(self));
         }
         let Some((ctor, nparams, _)) = self.one_ctor_induct(c) else { return Err(invalid(self)) };

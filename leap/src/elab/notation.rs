@@ -212,6 +212,13 @@ impl<C: Core> Elab<C> {
             let n = self.m.st().mk(E::Nat(c as u64));
             return Ok(self.m.st().app(f, n));
         }
+        if k == kk.byte_str {
+            // Lean 4.38's `elabByteStrLit`: `.lit (.byteArrayVal val)`.
+            let src = stx.arg(0).atom_val().unwrap_or("").to_string();
+            let Some(bs) = super::syntax_cmds::decode_byte_str_lit(&src) else { return err("ill-formed syntax") };
+            let i = self.m.st().ex.byte_arrays.intern(bs.into_boxed_slice());
+            return Ok(self.m.st().mk(E::ByteArray(i)));
+        }
         if k == kk.type_ {
             let l = if stx.arg(1).nargs() > 0 { self.elab_level(&stx.arg(1).arg(0))? } else { Level(0) };
             let l = self.m.st().lv.succ(l);

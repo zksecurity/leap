@@ -273,6 +273,7 @@ kinds! {
     named_pattern = "Lean.Parser.Term.namedPattern",
     let_decl = "Lean.Parser.Term.letDecl",
     char_lit = "char",
+    byte_str = "byteStr",
     scientific = "scientific",
     tactic_assumption = "Lean.Parser.Tactic.assumption",
     by_tactic_ = "Lean.Parser.Term.byTactic'",

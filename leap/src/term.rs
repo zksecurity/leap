@@ -214,8 +214,18 @@ impl Store {
             _ => None,
         }
     }
+    /// Lean 4.38's `smartUnfoldingMatchInputs?`: `Some(None)` for `sunfoldMatch := true` (mask 0),
+    /// `Some(Some(inputs))` for `sunfoldMatchInputs := inputs`, else `None`.
+    pub fn smart_unfolding_match_inputs(&self, kv: KV) -> Option<Option<&num_bigint::BigUint>> {
+        match self.kv_entries(kv) {
+            [(key, KVal::Bool(true))] if self.names.prefix(*key).is_anon() && self.names.last_str(*key) == Some("sunfoldMatch") => Some(None),
+            [(key, KVal::Nat(inputs))] if self.names.prefix(*key).is_anon() && self.names.last_str(*key) == Some("sunfoldMatchInputs") => Some(Some(inputs)),
+            _ => None,
+        }
+    }
     pub fn is_exported_mdata(&self, kv: KV) -> bool {
         matches!(self.annotation_key(kv), Some("borrowed" | "noindex" | "sunfoldMatch" | "sunfoldMatchAlt" | "_inaccessible"))
+            || self.smart_unfolding_match_inputs(kv).is_some()
     }
     /// Whether `kv` is the compiler's `borrowed` annotation (`@&`), as Lean's `isMarkedBorrowed` reads it.
     pub fn is_borrowed(&self, kv: KV) -> bool {

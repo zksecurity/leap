@@ -26,7 +26,6 @@ enum LevelNode {
 #[derive(Debug, PartialEq, Eq)]
 enum Value {
     Str(Box<str>),
-    ByteArray(Box<[u8]>),
     Bool(bool),
     Name(u32),
     Nat(BigUint),
