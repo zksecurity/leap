@@ -1211,16 +1211,16 @@ theorem nestedBranch (p q : Prop) (h : p ∨ q) : q ∨ p := by
   | inl hp => exact Or.inr (useIdentity p hp)
   | inr hq => exact Or.inl (useIdentity q hq)
 "#;
-    let project = fixture(&[("CompPoly", source)]);
+    let project = fixture(&[("Aeneas", source)]);
     let run = |width: &str| {
         let out = project.0.join(width);
-        let log = run_build(&project, &out, "CompPoly", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+        let log = run_build(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
         let row = rows(&out).remove(0);
         assert_eq!(row["status"], "built", "{row}\n{log}");
         let work = &row["proofReaders"];
         assert_eq!(work["completed"], if width == "local" { 0 } else { 3 }, "{log}");
         assert_eq!(work["resumed"], if width == "local" { 3 } else { 0 }, "{log}");
-        let messages = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
+        let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap();
         for probe in ["[Tactic]", "after no goals", "identityProof", "hp", "hq"] {
             assert!(messages.contains(probe), "missing {probe}: {messages}");
         }
