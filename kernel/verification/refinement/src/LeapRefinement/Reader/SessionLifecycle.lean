@@ -397,7 +397,7 @@ private theorem get_packed_lt_sealed_congr_sl {T : Type _} (inst : Kernel.storag
   simp only [hf1, hf2, core.option.Option.as_ref, Std.bind_ok, hng1, hng2, ↓reduceIte,
     hpref, hpages, hchunks]
 
-private theorem base_append_spec_sl (w64 : System.Platform.numBits = 64) {T : Type _}
+theorem base_append_spec_sl (w64 : System.Platform.numBits = 64) {T : Type _}
     {b b' : Kernel.storage.Base T} {tail tail' : alloc.vec.Vec T}
     (hbound : b.len.val + tail.val.length < 2 ^ 64)
     (h : Kernel.storage.Base.append b tail = .ok (b', tail')) :
@@ -474,6 +474,40 @@ private theorem base_append_spec_sl (w64 : System.Platform.numBits = 64) {T : Ty
       · rcases Prod.mk.inj (Result.ok_injective happ) with ⟨rfl, rfl⟩
         exact ⟨hlen', rfl, .inr ⟨fl, _, rfl, rfl, rfl, by simp [alloc.vec.Vec.from_val]⟩⟩
       · simp at happ
+
+/-- `Arena.freeze` preserves `sessionArenaLen` on both `true` and `false` returns, assuming `w64`
+and `sessionArenaLen a < 2 ^ 64` so `Base.append` does not wrap. -/
+theorem session_arena_freeze_len_eq (w64 : System.Platform.numBits = 64) {T : Type _}
+    {a a' : Kernel.verified_arena.Arena T} {b : Bool}
+    (hlen : sessionArenaLen a < 2 ^ 64)
+    (h : Kernel.verified_arena.Arena.freeze a = .ok (b, a')) :
+    sessionArenaLen a' = sessionArenaLen a := by
+  unfold Kernel.verified_arena.Arena.freeze at h
+  rcases bind_eq_ok h with ⟨isEmp, hisEmp, h⟩
+  by_cases he : isEmp = true
+  · simp only [he, ↓reduceIte] at h
+    rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩; rfl
+  have hne : isEmp = false := Bool.eq_false_iff.mpr he
+  simp only [hne, Bool.false_eq_true, ↓reduceIte] at h
+  by_cases hpriv : a.private = true
+  · simp only [hpriv, ↓reduceIte] at h
+    rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩; rfl
+  have hprivF : a.private = false := Bool.eq_false_iff.mpr hpriv
+  simp only [hprivF, Bool.false_eq_true, ↓reduceIte] at h
+  by_cases hlease : a.leases > 0#usize
+  · simp only [hlease, ↓reduceIte] at h
+    rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩; rfl
+  simp only [hlease, ↓reduceIte] at h
+  rcases bind_eq_ok h with ⟨⟨base0, back⟩, hex, h⟩
+  rcases arc_exclusive_mut_ok_sl hex with ⟨rfl, hback⟩
+  rcases bind_eq_ok h with ⟨⟨b1, v1⟩, happ, h⟩
+  rcases Prod.mk.inj (Result.ok_injective h) with ⟨-, rfl⟩
+  simp only [hback]
+  have hbound : (alloc.sync.Arc.deref a.base).len.val + a.tail.val.length < 2 ^ 64 := by
+    simpa [sessionArenaLen] using hlen
+  rcases base_append_spec_sl w64 hbound happ with ⟨hl1, hv1, _⟩
+  simp only [sessionArenaLen, alloc.sync.Arc.deref, hl1, hv1, List.length_nil]
+  omega
 
 /-- Normal-return preservation of `SessionArenaWF`, `SessionArenaFlatOK`, and `sessionArenaLen`
 across `verified_arena.Arena.freeze` when it succeeds (`true`). -/
