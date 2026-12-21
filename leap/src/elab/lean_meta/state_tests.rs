@@ -2767,5 +2767,89 @@ fn unsynced_instantiate_mvars_avoids_sync_and_falls_back_on_undeclared() {
                 "{label} must be compressed to 0 even when engine compressed it earlier",
             );
         }
+
+        // Two-stage compression: a pre-compressed metavariable is compressed FURTHER in the
+        // same call, and its stale chain member must also compress (never rolling the engine
+        // back to the older pre-compressed value).
+        let d1 = rt.elab().m.new_mvar(ty, MKind::Natural);
+        let d2 = rt.elab().m.new_mvar(ty, MKind::Natural);
+        let d3 = rt.elab().m.new_mvar(ty, MKind::Natural);
+        let (d1_id, d2_id, d3_id) = (id_of(d1, rt), id_of(d2, rt), id_of(d3, rt));
+        let anon = crate::name::Name::ANON;
+        let d3_to_prop = rt.elab().m.st().pi(anon, crate::expr::BI::Default, d3, prop);
+        let prop_to_prop = rt.elab().m.st().pi(anon, crate::expr::BI::Default, prop, prop);
+        rt.elab().m.assign(d1_id, d2);
+        rt.elab().m.assign(d2_id, d3_to_prop);
+        let d1_name = mvar_name(&mut rt.host, d1_id);
+        let d2_name = mvar_name(&mut rt.host, d2_id);
+        let stage1_mc = write_back(rt, out_p2.clone(), &[d1, d2, d3]).unwrap();
+        sync(rt, stage1_mc.borrow()).unwrap();
+        assert_eq!(rt.elab().m.instantiate_mvars(d1), d3_to_prop);
+        rt.elab().m.assign(d3_id, prop);
+        let stage2_mc = write_back(rt, stage1_mc.clone(), &[d3]).unwrap();
+        let d1_handle = boundary::lean_expr(&mut rt.host, d1);
+        let (out_d, _) = boundary::instantiate_mvars_of(rt, stage2_mc.borrow(), d1_handle.borrow()).unwrap();
+        let prop_to_prop_lean = boundary::lean_expr(&mut rt.host, prop_to_prop);
+        for (label, mid, nm) in [("?d1", d1_id, &d1_name), ("?d2", d2_id, &d2_name)] {
+            assert_eq!(
+                rt.elab().m.assignment(mid),
+                Some(prop_to_prop),
+                "{label} engine assignment must advance to (Prop -> Prop) and not roll back",
+            );
+            let val = phm::id_value(out_d.borrow().e_assignment(), nm.borrow())
+                .expect("two-stage compressed expression entry in eAssignment");
+            assert!(
+                super::super::terms::eq(rt, val, prop_to_prop_lean.borrow(), false).unwrap(),
+                "{label} mctx assignment must advance to (Prop -> Prop)",
+            );
+        }
+
+        // Same two-stage compression for universe levels.
+        let ul1 = rt.elab().m.new_lmvar();
+        let ul2 = rt.elab().m.new_lmvar();
+        let ul3 = rt.elab().m.new_lmvar();
+        let (ul1_id, ul2_id, ul3_id) = match (
+            rt.elab().m.st.lv.get(ul1),
+            rt.elab().m.st.lv.get(ul2),
+            rt.elab().m.st.lv.get(ul3),
+        ) {
+            (crate::level::LNode::MVar(a), crate::level::LNode::MVar(b), crate::level::LNode::MVar(c)) => (a, b, c),
+            _ => unreachable!(),
+        };
+        let succ_ul3 = rt.elab().m.st().lv.succ(ul3);
+        let succ_zero = rt.elab().m.st().lv.succ(crate::level::Level(0));
+        rt.elab().m.lassign_set(ul1_id, ul2);
+        rt.elab().m.lassign_set(ul2_id, succ_ul3);
+        let ul1_name = handles::level_name(&mut rt.host, ul1_id);
+        let ul2_name = handles::level_name(&mut rt.host, ul2_id);
+        let ul3_name = handles::level_name(&mut rt.host, ul3_id);
+        let ul1_l = handles::level(&mut rt.host, ul1);
+        let ul2_l = handles::level(&mut rt.host, ul2);
+        let succ_ul3_l = handles::level(&mut rt.host, succ_ul3);
+        let zero_l2 = handles::level(&mut rt.host, crate::level::Level(0));
+        let lstage1_mc = add_level_decl(out_d.clone(), ul1_name.borrow(), 0, 5);
+        let lstage1_mc = add_level_decl(lstage1_mc, ul2_name.borrow(), 0, 6);
+        let lstage1_mc = add_level_decl(lstage1_mc, ul3_name.borrow(), 0, 7);
+        let lstage1_mc = assign_level(lstage1_mc, ul1_name.borrow(), ul2_l);
+        let lstage1_mc = assign_level(lstage1_mc, ul2_name.borrow(), succ_ul3_l);
+        sync(rt, lstage1_mc.borrow()).unwrap();
+        assert_eq!(rt.elab().m.instantiate_level(ul1), succ_ul3);
+        let lstage2_mc = assign_level(lstage1_mc.clone(), ul3_name.borrow(), zero_l2);
+        let lpair_d = boundary::instantiate_lmvars_of(rt, lstage2_mc.borrow(), ul1_l.borrow()).unwrap();
+        let out_d2: Obj<lean::MetavarContext> = lpair_d.borrow().fst().to_owned();
+        for (label, mid, nm) in [("?ul1", ul1_id, &ul1_name), ("?ul2", ul2_id, &ul2_name)] {
+            assert_eq!(
+                rt.elab().m.lassignment(mid),
+                Some(succ_zero),
+                "{label} engine lassignment must advance to succ 0 and not roll back",
+            );
+            let val = phm::id_value(out_d2.borrow().l_assignment(), nm.borrow())
+                .expect("two-stage compressed level entry in lAssignment");
+            assert_eq!(
+                handles::to_level(&mut rt.host, val.erase()).unwrap(),
+                succ_zero,
+                "{label} mctx lassignment must advance to succ 0",
+            );
+        }
     });
 }
