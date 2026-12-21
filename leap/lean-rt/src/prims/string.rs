@@ -1,7 +1,7 @@
 //! `String`, `Char` lists and `ByteArray`: `runtime/object.cpp`'s string functions and `lean.h`'s inline
 //! ones. Positions are byte offsets.
 use crate::containers::{ByteArray, Float, FloatArray};
-use crate::interp::R;
+use crate::interp::{Host, R, Rt};
 use crate::name::string_hash;
 use crate::obj::*;
 use crate::typed::Erased;

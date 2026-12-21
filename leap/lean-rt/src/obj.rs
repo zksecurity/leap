@@ -5,7 +5,6 @@
 //! start with Lean's header; a reference count of 0 marks a persistent object (from an image, or a
 //! cached constant), which reference counting never touches.
 use num_bigint::BigInt;
-use num_traits::ToPrimitive;
 use std::alloc::{Layout, alloc, dealloc};
 use std::ptr;
 use std::sync::atomic::{AtomicU16, AtomicI32, AtomicPtr, AtomicUsize, Ordering};
