@@ -398,6 +398,19 @@ impl Handles {
             "fvarNames": self.fvar_name.len(), "mvarNames": self.mvar_name.len(), "levelNames": self.lmvar_name.len(),
             "literalValues": self.lits.len(), "levelLists": self.lists.len()})
     }
+    /// Independent proofs reuse native variable indices in the same store.
+    /// A handle can already have lent a field containing the old Lean name.
+    /// Leave the slot and those fields alive for its borrowers, but look up
+    /// new handles and their name-dependent hashes in the new context.
+    pub(super) fn forget_local_projections(&mut self) {
+        self.applications.clear();
+        self.term_front.clear();
+        self.local.clear();
+        self.local_lv.clear();
+        self.expr_data_cache.clear();
+        self.level_data_cache.clear();
+    }
+
     pub(crate) fn swap_context(&mut self, other: &mut Self) {
         self.swap_metavariable_context(other);
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(std::mem::swap(&mut self.$f, &mut other.$f);)* } }
@@ -3000,6 +3013,36 @@ mod tests {
         // The caller's reference and the lasting slot's.
         assert_eq!(child.borrow().ref_count(), 2);
         assert!(h.retired.is_empty());
+    }
+
+    #[test]
+    fn a_proof_can_reuse_a_variable_index_while_the_caller_borrows_a_name() {
+        let mut h = Handles::default();
+        let term = local(&mut h, K_EXPR, 7);
+        let level = local(&mut h, K_LEVEL, 9);
+        let outer = h.local[&7];
+        let universe = h.local_lv[&9];
+        h.entry_mut(outer).set_field(0, name("caller").erase());
+        let borrowed = h.entry(outer).field_of(term.borrow(), 0).unwrap();
+        h.expr_data_cache.put(7, 42);
+        h.level_data_cache.insert(9, 43);
+        h.forget_local_projections();
+        assert!(h.term_front.get(7).is_none());
+        assert!(h.local.is_empty() && h.local_lv.is_empty());
+        assert!(h.expr_data_cache.get(7).is_none() && h.level_data_cache.is_empty());
+        let proof = local(&mut h, K_EXPR, 7);
+        let other_level = local(&mut h, K_LEVEL, 9);
+        let inner = h.local[&7];
+        h.entry_mut(inner).set_field(0, name("proof").erase());
+        assert_ne!(outer, inner);
+        assert_ne!(universe, h.local_lv[&9]);
+        assert!(!other_level.borrow().same(level.borrow()));
+        assert!(!proof.borrow().same(term.borrow()));
+        h.collect_unused();
+        assert!(h.entry(outer).field_of(term.borrow(), 0).unwrap().same(borrowed));
+        h.end_declaration();
+        assert_eq!(kind_of(term.borrow()).map(|(k, _)| k), Some(K_DEAD));
+        assert_eq!(kind_of(proof.borrow()).map(|(k, _)| k), Some(K_DEAD));
     }
 
     #[test]

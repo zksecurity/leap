@@ -1233,6 +1233,7 @@ theorem nestedBranch (p q : Prop) (h : p ∨ q) : q ∨ p := by
         let names: std::collections::BTreeSet<_> = messages.lines()
             .filter_map(|line| line.split_once("info: task prefix ").map(|(_, id)| id)).collect();
         assert_eq!(names.len(), 3, "{messages}");
+        assert_eq!(messages.matches("[Term] id True.intro : True @").count(), 3, "{messages}");
         for probe in ["[Tactic]", "after no goals", "identityProof", "hp", "hq"] {
             assert!(messages.contains(probe), "missing {probe}: {messages}");
         }

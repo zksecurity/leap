@@ -910,6 +910,13 @@ pub(super) fn with_owner_context<T>(
 ) -> Result<T> {
     let position = command_position(rt)?;
     let hb = rt.elab().m.enter_realization_heartbeats();
+    // The persistent environment is shared, but a resumed proof has
+    // independent variables, projections and assignment history.
+    let projection = rt.host.info_projection.take();
+    let history = std::mem::take(&mut rt.host.info_history);
+    let inst = rt.host.live_inst_cache.take();
+    let assigned = std::mem::take(&mut rt.host.hs.lean_assigned_values);
+    rt.host.hs.forget_local_projections();
     let result = env::with_command_context(rt, frozen,
         |e, outer| {
             e.m.independent_proof_locals(&mut outer.m);
@@ -921,6 +928,11 @@ pub(super) fn with_owner_context<T>(
         run,
         |_, _| {},
     );
+    rt.host.hs.forget_local_projections();
+    rt.host.hs.lean_assigned_values = assigned;
+    rt.host.live_inst_cache = inst;
+    rt.host.info_history = history;
+    rt.host.info_projection = projection;
     rt.elab().m.leave_realization_heartbeats(hb);
     drop(lean_rt::calls::set_command_pos(rt, position, Erased).map_err(|Trap(t)| t)?);
     result.map_err(|Trap(t)| t)
