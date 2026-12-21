@@ -443,7 +443,7 @@ fn issue_16649_constructor_sees_former_only_as_axiom() {
         .unwrap_err();
     // Require the precise Let type mismatch (not an UnknownConstant on a missing ctor) and exact Bad signature.
     assert!(
-        matches!(err.exception(), leap_kernel::KernelException::LetTypeMismatch { .. }),
+        matches!(err.exception(), leap_kernel::error::KernelException::LetTypeMismatch { .. }),
         "expected LetTypeMismatch against temporary axiom Bad, got: {err:?}: {err}"
     );
     let provisional = err.provisional_constants();
@@ -486,7 +486,7 @@ fn issue_16649_constructor_sees_former_only_as_axiom() {
         }))
         .unwrap_err();
     assert!(
-        matches!(err2.exception(), leap_kernel::KernelException::InvalidProj { .. })
+        matches!(err2.exception(), leap_kernel::error::KernelException::InvalidProj { .. })
             || err2.to_string().contains("projection"),
         "expected projection rejection on BadProj.0, got: {err2:?}: {err2}"
     );
