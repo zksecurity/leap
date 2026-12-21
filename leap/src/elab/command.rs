@@ -198,6 +198,12 @@ pub(crate) enum Schedule<'a, C: Core> {
     },
 }
 
+/// A declaration attribute may need the proof it is attached to. Such
+/// commands are barriers on both sides of the proof.
+pub(crate) fn proof_has_attributes(stx: &Stx) -> bool {
+    stx.args()[0].args().get(1).is_some_and(|attrs| !attrs.args().is_empty())
+}
+
 /// Submitting to the checker can overlap the last compilation of a
 /// top-level declaration. Its reply is consumed in the declaration's
 /// scope, before the enclosing command reports traces and output.
@@ -828,7 +834,7 @@ impl<C: Core> Elab<C> {
             Schedule::Theorem { readers, finish } if stx.node_kind() == Some(self.k.declaration) => {
                 // An attribute can synchronously add a declaration that
                 // refers to any earlier theorem, including a private one.
-                if stx.args()[0].args().get(1).is_some_and(|attrs| !attrs.args().is_empty()) {
+                if proof_has_attributes(stx) {
                     finish(self)?;
                 }
                 Some(readers)

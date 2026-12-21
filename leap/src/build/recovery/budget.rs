@@ -115,9 +115,9 @@ impl Loan {
         if super::in_lane() {
             return LANE.lock().unwrap().take();
         }
+        if !standalone || std::env::var_os(super::HELPER_BUILD).is_some() { return None; }
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let width = super::task_width(cores);
-        if !standalone || std::env::var_os(super::HELPER_BUILD).is_some() { return None; }
         let dir = crate::elab::lean_meta::cache_dir().join("lane-slots");
         let pool = MachineLanePool::open(dir, width, cores, super::super::checkpoint::total_memory());
         let kernel = crate::kernel::worker::bootstrap_threads().get();

@@ -3907,12 +3907,16 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         let candidate = pipeline.readers.proofs && !profiling && stop_after.is_none()
             && e.m.kernel.is_some() && !crate::tactic_dump::enabled() && !e.lints_in_place()
             && e.proof_candidate(&stx);
+        // An attribute serializes both sides of the command. Count it
+        // in the sample with zero overlap. Forced readers also exercise
+        // publication before attributes.
+        let independent = candidate && (pipeline.readers.verify || !crate::elab::command::proof_has_attributes(&stx));
         // Decide the signature boundary from the file alone. The grant
         // changes which runtime evaluates the body, even mid-module.
-        if candidate && !pipeline.readers.detached && pipeline.proofs.admission.admit(start, text.len()) {
+        if independent && !pipeline.readers.detached && pipeline.proofs.admission.admit(start, text.len()) {
             pipeline.readers.detached = true;
         }
-        let proof_command = candidate && pipeline.readers.detached;
+        let proof_command = independent && pipeline.readers.detached;
         if proof_command && let Some(lane) = &pipeline.readers.lane && !lane.retired() {
             lane.wait_for_place();
         }
@@ -4054,7 +4058,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                     Some(crate::elab::lean_meta::proof_worker::Executor::new(e, pipeline.readers.lane.clone()))
                 }
                 else {
-                    if pipeline.readers.width == 0 { e.proof_nodes = Some(0); }
+                    if !pipeline.readers.detached { e.proof_nodes = Some(0); }
                     None
                 }
             } else { None };
@@ -4094,7 +4098,9 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             } else {
                 e.run_handler_command(cmd, hscope, Schedule::Ordered)
             };
-            if let Some(nodes) = e.proof_nodes.take() { pipeline.proofs.admission.observe(k, nodes); }
+            if let Some(nodes) = e.proof_nodes.take() {
+                pipeline.proofs.admission.observe(k, if independent { nodes } else { 0 });
+            }
             if let Some(proof) = e.scheduled_proof.take() {
                 assert!(scheduled.is_none());
                 scheduled = Some(proof);
