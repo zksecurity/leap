@@ -9,7 +9,7 @@ Provides the operational strengthening and closure foundation for Part II of the
 theorem:
 
 - `maskWorld W S_drop`, `maskKnown W S_drop`, `dropNatKnownWorld W S_drop`;
-- `preErasureClosed_worldSubClosed`: establishes all twelve fields of
+- `preErasureClosed_worldSubClosed`: establishes all fields of
   `WorldSubClosed (maskWorld W S_drop) W S_drop` directly from pre-erasure `CRowEdge` and term
   cleanliness;
 - `localsSubClosed_maskLocal`: constructs the masked open local frame `Δ₀` using
@@ -17,7 +17,7 @@ theorem:
 - `derives_swap_nat_known` & `derives_strengthen_cond`: usage-conditional `KnownClean`
   generalization of `derives_strengthen_stage1` — `KnownClean` (`Nat`, `Nat.zero`, `Nat.succ`,
   `Bool.true`, `Bool.false`) is required only when kept rows or checked inputs actually use
-  `.Nat` literals, `.Str` literals (`stringFullSchema`), or authorized native `Nat` operations;
+  `.Nat` literals, string or byte-array literals, or authorized native `Nat` operations;
 - `declCertificate_strengthen_cond` & `quotTypeDerives_strengthen_cond`: direct strengthening
   wrappers for declaration and quotient-type checking certificates.
 -/
@@ -32,7 +32,7 @@ namespace Layered.Check
 /-! ### 1. World Masking, `preErasureClosed_worldSubClosed`, and Masked Open Locals -/
 
 /-- Mask the five `Nat`/`Bool` builtin slots of `W.known` on dropped names (`S_drop n = true`),
-leaving the seven string/char/list slots and `eager_reduce`/`and` untouched. -/
+leaving the string and byte-array slots and `eager_reduce`/`and` untouched. -/
 def maskKnown (W : World) (S_drop : U32 → Bool) : nbe.Known :=
   { W.known with
     nat := W.known.nat.filter (fun n => !S_drop n)
@@ -62,6 +62,9 @@ theorem knownClean_dropNatKnownWorld (W : World) (S_drop : U32 → Bool) :
 theorem stringKnownClean_maskWorld {W : World} {S_drop : U32 → Bool} :
     StringKnownClean (maskWorld W S_drop) S_drop ↔ StringKnownClean W S_drop := Iff.rfl
 
+theorem byteArrayKnownClean_dropNatKnown {W : World} {S_drop : U32 → Bool} :
+    ByteArrayKnownClean (dropNatKnownWorld W S_drop) S_drop ↔ ByteArrayKnownClean W S_drop := Iff.rfl
+
 theorem stringKnownClean_dropNatKnown {W : World} {S_drop : U32 → Bool} :
     StringKnownClean (dropNatKnownWorld W S_drop) S_drop ↔ StringKnownClean W S_drop := Iff.rfl
 
@@ -89,7 +92,7 @@ theorem cRowEdge_maskWorld_imp {W : World} {S_drop : U32 → Bool} {n m : U32}
   | indCtor hd hk hc => exact .indCtor (hdecl hd) hk hc
   | indAll hd hk hm => exact .indAll (hdecl hd) hk hm
 
-/-- **Pre-erasure closure yields all twelve fields of `WorldSubClosed (maskWorld W S_drop) W S_drop`**. -/
+/-- **Pre-erasure closure yields all fields of `WorldSubClosed (maskWorld W S_drop) W S_drop`**. -/
 theorem preErasureClosed_worldSubClosed {W : World} {S_drop : U32 → Bool}
     (hRow : ∀ n d m, W.decl n = some d → S_drop n = false → CRowEdge W n m → S_drop m = false)
     (hTy : ∀ n d, W.decl n = some d → S_drop n = false → CleanTerm W S_drop (fun _ => False) d.ty)
@@ -104,6 +107,7 @@ theorem preErasureClosed_worldSubClosed {W : World} {S_drop : U32 → Bool}
   level_eq := rfl
   known_eq := rfl
   natOp_eq := rfl
+  byteOp_eq := rfl
   authorized_clean := fun _ _ => Iff.rfl
   decl_clean n hfn := by simp [maskWorld, hfn]
   decl_new n htn := by simp [maskWorld, htn]
@@ -152,6 +156,7 @@ theorem worldSubClosed_dropNatKnown {W' W : World} {S_drop : U32 → Bool}
   level_eq := hSub.level_eq
   known_eq := by simp [dropNatKnownWorld, maskKnown, hSub.known_eq]
   natOp_eq := hSub.natOp_eq
+  byteOp_eq := hSub.byteOp_eq
   authorized_clean := hSub.authorized_clean
   decl_clean := hSub.decl_clean
   decl_new := hSub.decl_new
@@ -186,7 +191,7 @@ private theorem cleanVal_dropNatKnown_iff (W : World) (S_drop : U32 → Bool) (F
           (fun _ => not_congr (avoids_world_eq (W₁ := dropNatKnownWorld W S_drop) (W₂ := W) rfl)) 0 cs)
   | .sort _ => Iff.rfl
   | .nat _ => Iff.rfl
-  | .str _ => Iff.rfl
+  | .str _ | .byteArray _ => Iff.rfl
   | .unused => Iff.rfl
 
 private theorem cleanHead_dropNatKnown_iff (W : World) (S_drop : U32 → Bool) (F_ok : Nat → Prop) :
@@ -212,8 +217,8 @@ private theorem cleanCells_dropNatKnown_iff (W : World) (S_drop : U32 → Bool) 
       (cleanCells_dropNatKnown_iff W S_drop F_ok P₁ P₂ hP (k + 1) rest)
 end
 
-/-- `CleanHead`/`CleanVal`/`CleanSpine`/`CleanCellsFor` only depend on `W.node` and the seven
-string/char/list slots of `W.known`, so erasing the five `Nat`/`Bool` slots leaves them identical. -/
+/-- `CleanHead`/`CleanVal`/`CleanSpine`/`CleanCellsFor` only depend on `W.node` and the
+string and byte-array slots of `W.known`, so erasing the five `Nat`/`Bool` slots leaves them identical. -/
 theorem clean_dropNatKnown_iff (W : World) (S_drop : U32 → Bool) (F_ok : Nat → Prop) :
     (∀ v, CleanVal (dropNatKnownWorld W S_drop) S_drop F_ok v ↔ CleanVal W S_drop F_ok v) ∧
     (∀ h, CleanHead (dropNatKnownWorld W S_drop) S_drop F_ok h ↔ CleanHead W S_drop F_ok h) ∧
@@ -238,7 +243,7 @@ private theorem maskVal_dropNatKnown_eq (W : World) (S_drop : U32 → Bool) (F_o
       maskCells_dropNatKnown_eq W S_drop F_ok cs]
   | .sort _ => rfl
   | .nat _ => rfl
-  | .str _ => rfl
+  | .str _ | .byteArray _ => rfl
   | .unused => rfl
 
 private theorem maskHead_dropNatKnown_eq (W : World) (S_drop : U32 → Bool) (F_ok : Nat → Prop) :
@@ -296,7 +301,7 @@ theorem cleanInputs_dropNatKnown_iff (W : World) (S_drop : U32 → Bool) (F_ok :
   have hce : ∀ e σ, CleanEnvFor (dropNatKnownWorld W S_drop) S_drop F_ok e σ ↔ CleanEnvFor W S_drop F_ok e σ := by
     intro e σ
     simp only [cleanEnvFor_iff, avoids_world_eq (W₁ := dropNatKnownWorld W S_drop) (W₂ := W) rfl, hv]
-  cases f <;> simp only [CleanInputs, hv, hh, hsp, hce, cleanTerm_dropNatKnown, stringKnownClean_dropNatKnown]
+  cases f <;> simp only [CleanInputs, hv, hh, hsp, hce, cleanTerm_dropNatKnown, byteArrayKnownClean_dropNatKnown]
 
 theorem cleanOutputs_dropNatKnown_iff (W : World) (S_drop : U32 → Bool) (F_ok : Nat → Prop) (f : Form) :
     CleanOutputs (dropNatKnownWorld W S_drop) S_drop F_ok f ↔ CleanOutputs W S_drop F_ok f := by
@@ -357,9 +362,9 @@ inductive CTermHasNat (node : U32 → Option expr_ast.Node) : U32 → Prop where
 def CTermHasAuthNatOp (W : World) (e : U32) : Prop :=
   ∃ c, CTermNames W.node e c ∧ W.natOp c ≠ none ∧ W.authorized c
 
-/-- A term DAG is free of `.Nat` literals, `.Str` literals, and authorized native `Nat` ops. -/
+/-- A term DAG is free of `.Nat` literals, string and byte-array literals, and authorized native `Nat` ops. -/
 def NoNatTerm (W : World) (e : U32) : Prop :=
-  ¬ CTermHasNat W.node e ∧ ¬ CTermHasStr W.node e ∧ ¬ CTermHasAuthNatOp W e
+  ¬ CTermHasNat W.node e ∧ (∀ ⦃kind⦄, ¬ CTermHasLiteral W.node e kind) ∧ ¬ CTermHasAuthNatOp W e
 
 /-- Combined cleanliness and `NoNatTerm` predicate. -/
 def CleanNoNatTerm (W : World) (S_drop : U32 → Bool) (F_ok : Nat → Prop) (e : U32) : Prop :=
@@ -397,7 +402,7 @@ def NoNatVal (W : World) (S_drop : U32 → Bool) (F_ok : Nat → Prop) : CVal �
       NoNatEnvForBody W S_drop F_ok b σ
   | .sort _ => True
   | .nat _ => NatKnownClean W S_drop
-  | .str _ => False
+  | .str _ | .byteArray _ => False
   | .unused => True
 
 def NoNatSpine (W : World) (S_drop : U32 → Bool) (F_ok : Nat → Prop) : List CVal → Prop
@@ -628,113 +633,113 @@ theorem noNatVal_snocApp {W : World} {S_drop : U32 → Bool} {F_ok : Nat → Pro
 
 theorem noNatTerm_appL {W : World} {e f a : U32} (h1 : W.node e = some (.App f a)) (h : NoNatTerm W e) :
     NoNatTerm W f :=
-  ⟨fun ht => h.1 (.appL h1 ht), fun hs => h.2.1 (.appL h1 hs),
+  ⟨fun ht => h.1 (.appL h1 ht), fun {_} hs => h.2.1 (.appL h1 hs),
    fun ⟨c, hc, ho, ha⟩ => h.2.2 ⟨c, .appL h1 hc, ho, ha⟩⟩
 
 theorem noNatTerm_appR {W : World} {e f a : U32} (h1 : W.node e = some (.App f a)) (h : NoNatTerm W e) :
     NoNatTerm W a :=
-  ⟨fun ht => h.1 (.appR h1 ht), fun hs => h.2.1 (.appR h1 hs),
+  ⟨fun ht => h.1 (.appR h1 ht), fun {_} hs => h.2.1 (.appR h1 hs),
    fun ⟨c, hc, ho, ha⟩ => h.2.2 ⟨c, .appR h1 hc, ho, ha⟩⟩
 
 theorem noNatTerm_lamDom {W : World} {e d b : U32} (h1 : W.node e = some (.Lam d b)) (h : NoNatTerm W e) :
     NoNatTerm W d :=
-  ⟨fun ht => h.1 (.lamDom h1 ht), fun hs => h.2.1 (.lamDom h1 hs),
+  ⟨fun ht => h.1 (.lamDom h1 ht), fun {_} hs => h.2.1 (.lamDom h1 hs),
    fun ⟨c, hc, ho, ha⟩ => h.2.2 ⟨c, .lamDom h1 hc, ho, ha⟩⟩
 
 theorem noNatTerm_lamBody {W : World} {e d b : U32} (h1 : W.node e = some (.Lam d b)) (h : NoNatTerm W e) :
     NoNatTerm W b :=
-  ⟨fun ht => h.1 (.lamBody h1 ht), fun hs => h.2.1 (.lamBody h1 hs),
+  ⟨fun ht => h.1 (.lamBody h1 ht), fun {_} hs => h.2.1 (.lamBody h1 hs),
    fun ⟨c, hc, ho, ha⟩ => h.2.2 ⟨c, .lamBody h1 hc, ho, ha⟩⟩
 
 theorem noNatTerm_piDom {W : World} {e d b : U32} (h1 : W.node e = some (.Pi d b)) (h : NoNatTerm W e) :
     NoNatTerm W d :=
-  ⟨fun ht => h.1 (.piDom h1 ht), fun hs => h.2.1 (.piDom h1 hs),
+  ⟨fun ht => h.1 (.piDom h1 ht), fun {_} hs => h.2.1 (.piDom h1 hs),
    fun ⟨c, hc, ho, ha⟩ => h.2.2 ⟨c, .piDom h1 hc, ho, ha⟩⟩
 
 theorem noNatTerm_piBody {W : World} {e d b : U32} (h1 : W.node e = some (.Pi d b)) (h : NoNatTerm W e) :
     NoNatTerm W b :=
-  ⟨fun ht => h.1 (.piBody h1 ht), fun hs => h.2.1 (.piBody h1 hs),
+  ⟨fun ht => h.1 (.piBody h1 ht), fun {_} hs => h.2.1 (.piBody h1 hs),
    fun ⟨c, hc, ho, ha⟩ => h.2.2 ⟨c, .piBody h1 hc, ho, ha⟩⟩
 
 theorem noNatTerm_letTy {W : World} {e t v b : U32} (h1 : W.node e = some (.Let t v b)) (h : NoNatTerm W e) :
     NoNatTerm W t :=
-  ⟨fun ht => h.1 (.letTy h1 ht), fun hs => h.2.1 (.letTy h1 hs),
+  ⟨fun ht => h.1 (.letTy h1 ht), fun {_} hs => h.2.1 (.letTy h1 hs),
    fun ⟨c, hc, ho, ha⟩ => h.2.2 ⟨c, .letTy h1 hc, ho, ha⟩⟩
 
 theorem noNatTerm_letVal {W : World} {e t v b : U32} (h1 : W.node e = some (.Let t v b)) (h : NoNatTerm W e) :
     NoNatTerm W v :=
-  ⟨fun ht => h.1 (.letVal h1 ht), fun hs => h.2.1 (.letVal h1 hs),
+  ⟨fun ht => h.1 (.letVal h1 ht), fun {_} hs => h.2.1 (.letVal h1 hs),
    fun ⟨c, hc, ho, ha⟩ => h.2.2 ⟨c, .letVal h1 hc, ho, ha⟩⟩
 
 theorem noNatTerm_letBody {W : World} {e t v b : U32} (h1 : W.node e = some (.Let t v b)) (h : NoNatTerm W e) :
     NoNatTerm W b :=
-  ⟨fun ht => h.1 (.letBody h1 ht), fun hs => h.2.1 (.letBody h1 hs),
+  ⟨fun ht => h.1 (.letBody h1 ht), fun {_} hs => h.2.1 (.letBody h1 hs),
    fun ⟨c, hc, ho, ha⟩ => h.2.2 ⟨c, .letBody h1 hc, ho, ha⟩⟩
 
 theorem noNatTerm_projRecv {W : World} {e o i s : U32} (h1 : W.node e = some (.Proj o i s)) (h : NoNatTerm W e) :
     NoNatTerm W s :=
-  ⟨fun ht => h.1 (.projRecv h1 ht), fun hs => h.2.1 (.projRecv h1 hs),
+  ⟨fun ht => h.1 (.projRecv h1 ht), fun {_} hs => h.2.1 (.projRecv h1 hs),
    fun ⟨c, hc, ho, ha⟩ => h.2.2 ⟨c, .projRecv h1 hc, ho, ha⟩⟩
 
 theorem cleanNoNatTerm_appL {W : World} {S_drop : U32 → Bool} {F_ok : Nat → Prop} {e f a : U32}
     (h1 : W.node e = some (.App f a)) (h : CleanNoNatTerm W S_drop F_ok e) :
     CleanNoNatTerm W S_drop F_ok f :=
   ⟨⟨fun c hc => h.1.1 c (.appL h1 hc), fun i hi => h.1.2.1 i (.appL h1 hi),
-    fun hs => h.1.2.2 (.appL h1 hs)⟩, noNatTerm_appL h1 h.2⟩
+    fun {_} hs => h.1.2.2 (.appL h1 hs)⟩, noNatTerm_appL h1 h.2⟩
 
 theorem cleanNoNatTerm_appR {W : World} {S_drop : U32 → Bool} {F_ok : Nat → Prop} {e f a : U32}
     (h1 : W.node e = some (.App f a)) (h : CleanNoNatTerm W S_drop F_ok e) :
     CleanNoNatTerm W S_drop F_ok a :=
   ⟨⟨fun c hc => h.1.1 c (.appR h1 hc), fun i hi => h.1.2.1 i (.appR h1 hi),
-    fun hs => h.1.2.2 (.appR h1 hs)⟩, noNatTerm_appR h1 h.2⟩
+    fun {_} hs => h.1.2.2 (.appR h1 hs)⟩, noNatTerm_appR h1 h.2⟩
 
 theorem cleanNoNatTerm_lamDom {W : World} {S_drop : U32 → Bool} {F_ok : Nat → Prop} {e d b : U32}
     (h1 : W.node e = some (.Lam d b)) (h : CleanNoNatTerm W S_drop F_ok e) :
     CleanNoNatTerm W S_drop F_ok d :=
   ⟨⟨fun c hc => h.1.1 c (.lamDom h1 hc), fun i hi => h.1.2.1 i (.lamDom h1 hi),
-    fun hs => h.1.2.2 (.lamDom h1 hs)⟩, noNatTerm_lamDom h1 h.2⟩
+    fun {_} hs => h.1.2.2 (.lamDom h1 hs)⟩, noNatTerm_lamDom h1 h.2⟩
 
 theorem cleanNoNatTerm_lamBody {W : World} {S_drop : U32 → Bool} {F_ok : Nat → Prop} {e d b : U32}
     (h1 : W.node e = some (.Lam d b)) (h : CleanNoNatTerm W S_drop F_ok e) :
     CleanNoNatTerm W S_drop F_ok b :=
   ⟨⟨fun c hc => h.1.1 c (.lamBody h1 hc), fun i hi => h.1.2.1 i (.lamBody h1 hi),
-    fun hs => h.1.2.2 (.lamBody h1 hs)⟩, noNatTerm_lamBody h1 h.2⟩
+    fun {_} hs => h.1.2.2 (.lamBody h1 hs)⟩, noNatTerm_lamBody h1 h.2⟩
 
 theorem cleanNoNatTerm_piDom {W : World} {S_drop : U32 → Bool} {F_ok : Nat → Prop} {e d b : U32}
     (h1 : W.node e = some (.Pi d b)) (h : CleanNoNatTerm W S_drop F_ok e) :
     CleanNoNatTerm W S_drop F_ok d :=
   ⟨⟨fun c hc => h.1.1 c (.piDom h1 hc), fun i hi => h.1.2.1 i (.piDom h1 hi),
-    fun hs => h.1.2.2 (.piDom h1 hs)⟩, noNatTerm_piDom h1 h.2⟩
+    fun {_} hs => h.1.2.2 (.piDom h1 hs)⟩, noNatTerm_piDom h1 h.2⟩
 
 theorem cleanNoNatTerm_piBody {W : World} {S_drop : U32 → Bool} {F_ok : Nat → Prop} {e d b : U32}
     (h1 : W.node e = some (.Pi d b)) (h : CleanNoNatTerm W S_drop F_ok e) :
     CleanNoNatTerm W S_drop F_ok b :=
   ⟨⟨fun c hc => h.1.1 c (.piBody h1 hc), fun i hi => h.1.2.1 i (.piBody h1 hi),
-    fun hs => h.1.2.2 (.piBody h1 hs)⟩, noNatTerm_piBody h1 h.2⟩
+    fun {_} hs => h.1.2.2 (.piBody h1 hs)⟩, noNatTerm_piBody h1 h.2⟩
 
 theorem cleanNoNatTerm_letTy {W : World} {S_drop : U32 → Bool} {F_ok : Nat → Prop} {e t v b : U32}
     (h1 : W.node e = some (.Let t v b)) (h : CleanNoNatTerm W S_drop F_ok e) :
     CleanNoNatTerm W S_drop F_ok t :=
   ⟨⟨fun c hc => h.1.1 c (.letTy h1 hc), fun i hi => h.1.2.1 i (.letTy h1 hi),
-    fun hs => h.1.2.2 (.letTy h1 hs)⟩, noNatTerm_letTy h1 h.2⟩
+    fun {_} hs => h.1.2.2 (.letTy h1 hs)⟩, noNatTerm_letTy h1 h.2⟩
 
 theorem cleanNoNatTerm_letVal {W : World} {S_drop : U32 → Bool} {F_ok : Nat → Prop} {e t v b : U32}
     (h1 : W.node e = some (.Let t v b)) (h : CleanNoNatTerm W S_drop F_ok e) :
     CleanNoNatTerm W S_drop F_ok v :=
   ⟨⟨fun c hc => h.1.1 c (.letVal h1 hc), fun i hi => h.1.2.1 i (.letVal h1 hi),
-    fun hs => h.1.2.2 (.letVal h1 hs)⟩, noNatTerm_letVal h1 h.2⟩
+    fun {_} hs => h.1.2.2 (.letVal h1 hs)⟩, noNatTerm_letVal h1 h.2⟩
 
 theorem cleanNoNatTerm_letBody {W : World} {S_drop : U32 → Bool} {F_ok : Nat → Prop} {e t v b : U32}
     (h1 : W.node e = some (.Let t v b)) (h : CleanNoNatTerm W S_drop F_ok e) :
     CleanNoNatTerm W S_drop F_ok b :=
   ⟨⟨fun c hc => h.1.1 c (.letBody h1 hc), fun i hi => h.1.2.1 i (.letBody h1 hi),
-    fun hs => h.1.2.2 (.letBody h1 hs)⟩, noNatTerm_letBody h1 h.2⟩
+    fun {_} hs => h.1.2.2 (.letBody h1 hs)⟩, noNatTerm_letBody h1 h.2⟩
 
 theorem cleanNoNatTerm_projRecv {W : World} {S_drop : U32 → Bool} {F_ok : Nat → Prop} {e o i s : U32}
     (h1 : W.node e = some (.Proj o i s)) (h : CleanNoNatTerm W S_drop F_ok e) :
     CleanNoNatTerm W S_drop F_ok s :=
   ⟨⟨fun c hc => h.1.1 c (.projRecv h1 hc), fun j hj => h.1.2.1 j (.projRecv h1 hj),
-    fun hs => h.1.2.2 (.projRecv h1 hs)⟩, noNatTerm_projRecv h1 h.2⟩
+    fun {_} hs => h.1.2.2 (.projRecv h1 hs)⟩, noNatTerm_projRecv h1 h.2⟩
 
 /-- Input-side `NoNat` predicate on `Form`. -/
 def NoNatInputs (W : World) (S_drop : U32 → Bool) (F_ok : Nat → Prop) : Form → Prop
@@ -742,8 +747,8 @@ def NoNatInputs (W : World) (S_drop : U32 → Bool) (F_ok : Nat → Prop) : Form
   | .apply f a _ => NoNatVal W S_drop F_ok f ∧ NoNatVal W S_drop F_ok a
   | .applySpine f args _ => NoNatVal W S_drop F_ok f ∧ NoNatSpine W S_drop F_ok args
   | .project s n _ _ => NoNatVal W S_drop F_ok s ∧ S_drop n = false
-  | .strList .. => False
-  | .strCtor .. => False
+  | .byteList .. => False
+  | .byteArrayData .. | .byteArrayType .. => False
   | .stringType .. => False
   | .asNat v _ => NoNatVal W S_drop F_ok v
   | .whnf v _ => NoNatVal W S_drop F_ok v
@@ -751,7 +756,7 @@ def NoNatInputs (W : World) (S_drop : U32 → Bool) (F_ok : Nat → Prop) : Form
   | .iotaK _ induct _ m _ => S_drop induct = false ∧ NoNatVal W S_drop F_ok m
   | .iotaEta induct m _ => S_drop induct = false ∧ NoNatVal W S_drop F_ok m
   | .iotaLit m _ => NoNatVal W S_drop F_ok m
-  | .iotaCheck _ _ n _ pre m => S_drop n = false ∧ NoNatSpine W S_drop F_ok pre ∧ NoNatVal W S_drop F_ok m
+  | .iotaCheck _ n _ pre m => S_drop n = false ∧ NoNatSpine W S_drop F_ok pre ∧ NoNatVal W S_drop F_ok m
   | .quotCheck n _ pre m => S_drop n = false ∧ NoNatSpine W S_drop F_ok pre ∧ NoNatVal W S_drop F_ok m
   | .kCtor induct _ m _ => S_drop induct = false ∧ NoNatVal W S_drop F_ok m
   | .structEta induct m _ => S_drop induct = false ∧ NoNatVal W S_drop F_ok m
@@ -796,8 +801,8 @@ def NoNatOutputs (W : World) (S_drop : U32 → Bool) (F_ok : Nat → Prop) : For
   | .apply _ _ r => NoNatVal W S_drop F_ok r
   | .applySpine _ _ r => NoNatVal W S_drop F_ok r
   | .project _ _ _ r => NoNatVal W S_drop F_ok r
-  | .strList _ _ r => NoNatVal W S_drop F_ok r
-  | .strCtor _ r => NoNatVal W S_drop F_ok r
+  | .byteList _ r => NoNatVal W S_drop F_ok r
+  | .byteArrayData _ r | .byteArrayType _ _ r => NoNatVal W S_drop F_ok r
   | .stringType _ _ τ => NoNatVal W S_drop F_ok τ
   | .asNat _ _ => ∀ z, W.ReservedSafe W.known.nat_zero z → S_drop z = false
   | .whnf _ r => NoNatVal W S_drop F_ok r
@@ -864,7 +869,7 @@ theorem tagRel_noNat_iff {W : World} {S_drop : U32 → Bool} {F_ok : Nat → Pro
     exact and_congr ih1 (and_congr_right fun _ => ih2 _ 0)
   | sort => exact Iff.rfl
   | nat => exact Iff.rfl
-  | str => exact Iff.rfl
+  | str | byteArray => exact Iff.rfl
   | unused => exact Iff.rfl
   | rigid _ ih => exact ih
   | loc _ ih => exact and_congr_right fun _ => and_congr_left fun _ => ih
@@ -893,7 +898,7 @@ private theorem noNatVal_maskVal_aux (W : World) (S_drop : U32 → Bool) (F_ok :
       noNatCells_maskCells_aux W S_drop F_ok _ 0 cs h.2.2⟩
   | .sort _, _ => trivial
   | .nat _, h => h
-  | .str _, h => h
+  | .str _, h | .byteArray _, h => h
   | .unused, _ => trivial
 
 private theorem noNatHead_maskHead_aux (W : World) (S_drop : U32 → Bool) (F_ok : Nat → Prop) :
@@ -942,8 +947,8 @@ theorem noNatInputs_maskForm {W : World} {S_drop : U32 → Bool} {F_ok : Nat →
   | apply f a _ => exact ⟨hv f h.1, hv a h.2⟩
   | applySpine f args _ => exact ⟨hv f h.1, hsp args h.2⟩
   | project s n _ _ => exact ⟨hv s h.1, h.2⟩
-  | strList _ _ _ => exact h
-  | strCtor _ _ => exact h
+  | byteList _ _ => exact h
+  | byteArrayData _ _ | byteArrayType _ _ _ => exact h
   | stringType _ _ _ => exact h
   | asNat v _ => exact hv v h
   | whnf v _ => exact hv v h
@@ -951,7 +956,7 @@ theorem noNatInputs_maskForm {W : World} {S_drop : U32 → Bool} {F_ok : Nat →
   | iotaK _ _ _ m _ => exact ⟨h.1, hv m h.2⟩
   | iotaEta _ m _ => exact ⟨h.1, hv m h.2⟩
   | iotaLit m _ => exact hv m h
-  | iotaCheck _ _ _ _ pre m => exact ⟨h.1, hsp pre h.2.1, hv m h.2.2⟩
+  | iotaCheck _ _ _ pre m => exact ⟨h.1, hsp pre h.2.1, hv m h.2.2⟩
   | quotCheck _ _ pre m => exact ⟨h.1, hsp pre h.2.1, hv m h.2.2⟩
   | kCtor _ _ m _ => exact ⟨h.1, hv m h.2⟩
   | structEta _ m _ => exact ⟨h.1, hv m h.2⟩
@@ -1305,6 +1310,7 @@ theorem derives_swap_nat_known
       .const (hNode ▸ h1) (hargs ▸ h2) (hcf ▸ h3) h4⟩
   | nat h1 => exact False.elim (hin.2.2.1 (.nat h1))
   | str h1 => exact False.elim (hin.2.2.2.1 (.str h1))
+  | byteArray h1 => exact False.elim (hin.2.2.2.1 (.byteArray h1))
   | lam h1 h2 h3 =>
     have hσ' := noNatEnvFor_agree_symm h2 hin.1
     exact ⟨⟨cleanNoNatTerm_lamDom h1 hin.2, cleanNoNatTerm_lamBody h1 hin.2,
@@ -1359,12 +1365,12 @@ theorem derives_swap_nat_known
         | Constructor => obtain ⟨d, hd, hbad⟩ := h1; exact ⟨d, hDecl ▸ hd, hbad⟩
         | _ => trivial
       | _ => trivial
-    | str _ => exact False.elim hin.1
+    | str _ | byteArray _ => exact False.elim hin.1
     | _ => exact h1
-  | strProj _ _ _ _ _ _ => exact False.elim hin.1
-  | strNil _ _ _ _ _ _ _ _ _ _ _ => exact False.elim hin
-  | strCons _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ => exact False.elim hin
-  | strCtor _ _ _ _ _ _ _ => exact False.elim hin
+  | strProjBytes _ _ _ _ _ | byteArrayProj _ _ _ _ _ => exact False.elim hin.1
+  | byteListNil _ _ _ _ _ _ | byteListCons _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ => exact False.elim hin
+  | byteArrayData _ _ _ _ _ _ _ _ _ => exact False.elim hin
+  | byteArrayTypeIO _ _ _ | byteArrayTypeFull _ _ _ => exact False.elim hin
   | stringIO _ _ _ => exact False.elim hin
   | stringFullSchema _ _ _ => exact False.elim hin
   | asNatLit _ ih =>
@@ -1405,6 +1411,8 @@ theorem derives_swap_nat_known
        oz,
        fun s' hs' => by rw [h1] at hs'; cases hs'.1; exact hfs⟩
     exact ⟨hnk, .stepSucc ((hKnownClean s hfs).2.2 h1) (hci ▸ h2) (hDecl ▸ h3) h4 ((hKnownClean ind hfi).1 h5) da⟩
+  | stepByteSize _ _ _ _ ih => exact False.elim (ih hLoc hin.2.1).1
+  | stepByteGet _ _ _ _ _ ih _ => exact False.elim (ih hLoc hin.2.1).1
   | stepNative _ h2 h3 _ _ _ _ _ =>
     rcases hin.1.2 with hno | hna
     · rw [h2] at hno; cases hno
@@ -1457,7 +1465,6 @@ theorem derives_swap_nat_known
       exact ⟨⟨⟨hfs, hW.2.2.2.2 s hfs⟩, ⟨hin, trivial⟩⟩,
         .litNat ⟨s, ⟨(hKnownClean s hfs).2.2 hs.1, by rcases hs.2 with ⟨ds, hds, hsafe⟩; exact ⟨ds, hDecl ▸ hds, hsafe⟩⟩,
           cls, hcf ▸ hfit, rfl⟩⟩
-  | litStr _ _ _ _ => exact False.elim hin
   | checkK => exact ⟨trivial, .checkK⟩
   | checkPositive _ _ _ h4 h5 h6 h7 _ h9 _ ih1 ih2 ih3 ih4 ih5 =>
     obtain ⟨cE, d1⟩ := ih1 hLoc ⟨hin.1, hin.2.1⟩
@@ -1599,8 +1606,6 @@ theorem derives_swap_nat_known
   | @convNatR _ k c h args h1 _ ih =>
     have ⟨h1', cc⟩ := swap_natCtor hDecl hcf hKnownClean hW hnm h1 hin.2
     exact ⟨trivial, .convNatR h1' (ih hLoc ⟨hin.1, cc⟩).2⟩
-  | convStrL _ _ _ _ _ _ => exact False.elim hin.1
-  | convStrR _ _ _ _ _ _ => exact False.elim hin.2
   | convStructEta _ ih => exact ⟨trivial, .convStructEta (ih hLoc hin).2⟩
   | convStructEtaR _ ih => exact ⟨trivial, .convStructEtaR (ih hLoc ⟨hin.2, hin.1⟩).2⟩
   | convUnit h1 h2 _ _ h5 h6 h7 h8 h9 h10 h11 _ _ _ ih1 ih2 ih3 ih4 ih5 =>
@@ -1739,6 +1744,7 @@ theorem derives_swap_nat_known
       (fun hg => ⟨(h5 hg).1, (h5 hg).2.1, fun hns j hj => hluo _ _ ((h5 hg).2.2 hns j hj)⟩) d1⟩
   | inferNat h1 _ _ => exact False.elim (hin.2.2.1 (.nat h1))
   | inferStr h1 _ _ => exact False.elim (hin.2.2.2.1 (.str h1))
+  | inferByteArray h1 _ _ => exact False.elim (hin.2.2.2.1 (.byteArray h1))
   | appIOUses h1 _ _ h4 _ _ ih1 ih2 ih3 ih4 =>
     obtain ⟨cT, d1⟩ := ih1 hLoc ⟨noNatEnvFor_appL h1 hin.1, cleanNoNatTerm_appL h1 hin.2⟩
     obtain ⟨cP, d2⟩ := ih2 hLoc cT
@@ -1834,6 +1840,7 @@ theorem derives_swap_nat_known
     obtain ⟨hn2, hcv⟩ := hnm n List.nil τ hfn h2
     exact ⟨hcv, .vNat ⟨(hKnownClean n hfn).1 h1.1, by rcases h1.2 with ⟨dn, hdn, hs⟩; exact ⟨dn, hDecl ▸ hdn, hs⟩⟩ hn2⟩
   | vStr _ _ => exact False.elim hin
+  | vByteArray _ _ => exact False.elim hin
   | vLamIO _ ih =>
     obtain ⟨cD, d1⟩ := ih hLoc hin
     exact ⟨⟨cD, hin.2.1, hin.2.2.2⟩, .vLamIO d1⟩
@@ -1988,123 +1995,94 @@ theorem derives_swap_nat_known
       (fun hd => (ih3 hd hLoc ⟨hin.1, r1.1, hin.2, r2.1⟩).2)
       (fun hd => (ih4 hd hLoc ⟨hin.2, r2.1, hin.1, r1.1⟩).2)⟩
 
+private theorem cleanNoNatTerm_world_imp {W₁ W₂ : World} {S_drop : U32 → Bool} {F_ok : Nat → Prop}
+    (hNode : W₁.node = W₂.node) (hNatOp : W₁.natOp = W₂.natOp)
+    (hAuth : ∀ n, S_drop n = false → (W₁.authorized n ↔ W₂.authorized n))
+    (e : U32) (h : CleanNoNatTerm W₁ S_drop F_ok e) : CleanNoNatTerm W₂ S_drop F_ok e := by
+  obtain ⟨⟨hc1, hc2, _⟩, hn1, hn2, hn3⟩ := h
+  rw [hNode] at hc1 hc2 hn1 hn2
+  refine ⟨⟨hc1, hc2, fun {_} hs => False.elim (hn2 hs)⟩, hn1, hn2, ?_⟩
+  rintro ⟨c, hct, hop, hau⟩
+  exact hn3 ⟨c, hNode.symm ▸ hct, hNatOp.symm ▸ hop, (hAuth c (hc1 c hct)).mpr hau⟩
+
 mutual
 private theorem noNatVal_world_imp {W₁ W₂ : World} {S_drop : U32 → Bool} {F_ok : Nat → Prop}
     (hNode : W₁.node = W₂.node) (hNatOp : W₁.natOp = W₂.natOp)
     (hAuth : ∀ n, S_drop n = false → (W₁.authorized n ↔ W₂.authorized n))
-    (hSK : StringKnownClean W₁ S_drop → StringKnownClean W₂ S_drop)
     (hNK : NatKnownClean W₁ S_drop → NatKnownClean W₂ S_drop) :
     ∀ v : CVal, NoNatVal W₁ S_drop F_ok v → NoNatVal W₂ S_drop F_ok v
   | .neutral hd args, h =>
-    ⟨noNatHead_world_imp hNode hNatOp hAuth hSK hNK hd h.1,
-     noNatSpine_world_imp hNode hNatOp hAuth hSK hNK args h.2⟩
+    ⟨noNatHead_world_imp hNode hNatOp hAuth hNK hd h.1,
+     noNatSpine_world_imp hNode hNatOp hAuth hNK args h.2⟩
   | .lam d (.mk _ cs) b, h =>
-    have hT : ∀ e, CleanNoNatTerm W₁ S_drop F_ok e → CleanNoNatTerm W₂ S_drop F_ok e :=
-      fun e ⟨⟨hc1, hc2, hc3⟩, hn1, hn2, hn3⟩ =>
-        ⟨⟨by simpa [hNode] using hc1, by simpa [hNode] using hc2,
-          fun hs => hSK (hc3 (by simpa [hNode] using hs))⟩,
-         by simpa [hNode] using hn1, by simpa [hNode] using hn2,
-         fun ⟨c, hct, hop, hau⟩ =>
-           have hct1 : CTermNames W₁.node e c := by simpa [hNode] using hct
-           hn3 ⟨c, hct1, by simpa [hNatOp] using hop, (hAuth c (hc1 c hct1)).mpr hau⟩⟩
+    have hT := cleanNoNatTerm_world_imp (F_ok := F_ok) hNode hNatOp hAuth
     ⟨hT d h.1, hT b h.2.1,
-     noNatCells_world_imp hNode hNatOp hAuth hSK hNK _ _
+     noNatCells_world_imp hNode hNatOp hAuth hNK _ _
        (fun _ hna hav => hna ((avoids_world_eq hNode).mp hav)) 0 cs h.2.2.1,
-     noNatCells_world_imp hNode hNatOp hAuth hSK hNK _ _
+     noNatCells_world_imp hNode hNatOp hAuth hNK _ _
        (fun _ hna hav => hna ((avoids_world_eq hNode).mp hav)) 0 cs h.2.2.2⟩
   | .pi d (.mk _ cs) b, h =>
-    have hT : ∀ e, CleanNoNatTerm W₁ S_drop F_ok e → CleanNoNatTerm W₂ S_drop F_ok e :=
-      fun e ⟨⟨hc1, hc2, hc3⟩, hn1, hn2, hn3⟩ =>
-        ⟨⟨by simpa [hNode] using hc1, by simpa [hNode] using hc2,
-          fun hs => hSK (hc3 (by simpa [hNode] using hs))⟩,
-         by simpa [hNode] using hn1, by simpa [hNode] using hn2,
-         fun ⟨c, hct, hop, hau⟩ =>
-           have hct1 : CTermNames W₁.node e c := by simpa [hNode] using hct
-           hn3 ⟨c, hct1, by simpa [hNatOp] using hop, (hAuth c (hc1 c hct1)).mpr hau⟩⟩
+    have hT := cleanNoNatTerm_world_imp (F_ok := F_ok) hNode hNatOp hAuth
     ⟨hT d h.1, hT b h.2.1,
-     noNatCells_world_imp hNode hNatOp hAuth hSK hNK _ _
+     noNatCells_world_imp hNode hNatOp hAuth hNK _ _
        (fun _ hna hav => hna ((avoids_world_eq hNode).mp hav)) 0 cs h.2.2.1,
-     noNatCells_world_imp hNode hNatOp hAuth hSK hNK _ _
+     noNatCells_world_imp hNode hNatOp hAuth hNK _ _
        (fun _ hna hav => hna ((avoids_world_eq hNode).mp hav)) 0 cs h.2.2.2⟩
   | .lamType d (.mk _ cs) b, h =>
-    have hT : ∀ e, CleanNoNatTerm W₁ S_drop F_ok e → CleanNoNatTerm W₂ S_drop F_ok e :=
-      fun e ⟨⟨hc1, hc2, hc3⟩, hn1, hn2, hn3⟩ =>
-        ⟨⟨by simpa [hNode] using hc1, by simpa [hNode] using hc2,
-          fun hs => hSK (hc3 (by simpa [hNode] using hs))⟩,
-         by simpa [hNode] using hn1, by simpa [hNode] using hn2,
-         fun ⟨c, hct, hop, hau⟩ =>
-           have hct1 : CTermNames W₁.node e c := by simpa [hNode] using hct
-           hn3 ⟨c, hct1, by simpa [hNatOp] using hop, (hAuth c (hc1 c hct1)).mpr hau⟩⟩
-    ⟨noNatVal_world_imp hNode hNatOp hAuth hSK hNK d h.1, hT b h.2.1,
-     noNatCells_world_imp hNode hNatOp hAuth hSK hNK _ _
+    have hT := cleanNoNatTerm_world_imp (F_ok := F_ok) hNode hNatOp hAuth
+    ⟨noNatVal_world_imp hNode hNatOp hAuth hNK d h.1, hT b h.2.1,
+     noNatCells_world_imp hNode hNatOp hAuth hNK _ _
        (fun _ hna hav => hna ((avoids_world_eq hNode).mp hav)) 0 cs h.2.2⟩
   | .sort _, h => h
   | .nat _, h => hNK h
-  | .str _, h => h
+  | .str _, h | .byteArray _, h => h
   | .unused, h => h
 
 private theorem noNatHead_world_imp {W₁ W₂ : World} {S_drop : U32 → Bool} {F_ok : Nat → Prop}
     (hNode : W₁.node = W₂.node) (hNatOp : W₁.natOp = W₂.natOp)
     (hAuth : ∀ n, S_drop n = false → (W₁.authorized n ↔ W₂.authorized n))
-    (hSK : StringKnownClean W₁ S_drop → StringKnownClean W₂ S_drop)
     (hNK : NatKnownClean W₁ S_drop → NatKnownClean W₂ S_drop) :
     ∀ hd : CHead, NoNatHead W₁ S_drop F_ok hd → NoNatHead W₂ S_drop F_ok hd
-  | .rigid _ ty, h => noNatVal_world_imp hNode hNatOp hAuth hSK hNK ty h
+  | .rigid _ ty, h => noNatVal_world_imp hNode hNatOp hAuth hNK ty h
   | .loc _ _ ty _, h =>
-    ⟨h.1, noNatVal_world_imp hNode hNatOp hAuth hSK hNK ty h.2.1, fun e he =>
-      let ⟨⟨hc1, hc2, hc3⟩, hn1, hn2, hn3⟩ := h.2.2 e he
-      ⟨⟨by simpa [hNode] using hc1, by simpa [hNode] using hc2,
-        fun hs => hSK (hc3 (by simpa [hNode] using hs))⟩,
-       by simpa [hNode] using hn1, by simpa [hNode] using hn2,
-       fun ⟨c, hct, hop, hau⟩ =>
-         have hct1 : CTermNames W₁.node e c := by simpa [hNode] using hct
-         hn3 ⟨c, hct1, by simpa [hNatOp] using hop, (hAuth c (hc1 c hct1)).mpr hau⟩⟩⟩
+    ⟨h.1, noNatVal_world_imp hNode hNatOp hAuth hNK ty h.2.1, fun e he =>
+      cleanNoNatTerm_world_imp hNode hNatOp hAuth e (h.2.2 e he)⟩
   | .const n _ _, h => ⟨h.1, by simpa [hNatOp, hAuth n h.1] using h.2⟩
-  | .proj _ _ recv, h => ⟨h.1, noNatVal_world_imp hNode hNatOp hAuth hSK hNK recv h.2⟩
-  | .stuck fn, h => noNatVal_world_imp hNode hNatOp hAuth hSK hNK fn h
+  | .proj _ _ recv, h => ⟨h.1, noNatVal_world_imp hNode hNatOp hAuth hNK recv h.2⟩
+  | .stuck fn, h => noNatVal_world_imp hNode hNatOp hAuth hNK fn h
 
 private theorem noNatSpine_world_imp {W₁ W₂ : World} {S_drop : U32 → Bool} {F_ok : Nat → Prop}
     (hNode : W₁.node = W₂.node) (hNatOp : W₁.natOp = W₂.natOp)
     (hAuth : ∀ n, S_drop n = false → (W₁.authorized n ↔ W₂.authorized n))
-    (hSK : StringKnownClean W₁ S_drop → StringKnownClean W₂ S_drop)
     (hNK : NatKnownClean W₁ S_drop → NatKnownClean W₂ S_drop) :
     ∀ sp : List CVal, NoNatSpine W₁ S_drop F_ok sp → NoNatSpine W₂ S_drop F_ok sp
   | [], _ => trivial
-  | a :: rest, h => ⟨noNatVal_world_imp hNode hNatOp hAuth hSK hNK a h.1,
-      noNatSpine_world_imp hNode hNatOp hAuth hSK hNK rest h.2⟩
+  | a :: rest, h => ⟨noNatVal_world_imp hNode hNatOp hAuth hNK a h.1,
+      noNatSpine_world_imp hNode hNatOp hAuth hNK rest h.2⟩
 
 private theorem noNatCells_world_imp {W₁ W₂ : World} {S_drop : U32 → Bool} {F_ok : Nat → Prop}
     (hNode : W₁.node = W₂.node) (hNatOp : W₁.natOp = W₂.natOp)
     (hAuth : ∀ n, S_drop n = false → (W₁.authorized n ↔ W₂.authorized n))
-    (hSK : StringKnownClean W₁ S_drop → StringKnownClean W₂ S_drop)
     (hNK : NatKnownClean W₁ S_drop → NatKnownClean W₂ S_drop)
     (P₁ P₂ : Nat → Prop) (hP : ∀ k, P₂ k → P₁ k) :
     ∀ (k : Nat) (cs : List (Option CVal)),
       NoNatCellsFor W₁ S_drop F_ok P₁ k cs → NoNatCellsFor W₂ S_drop F_ok P₂ k cs
   | _, [], _ => trivial
-  | k, none :: rest, h => noNatCells_world_imp hNode hNatOp hAuth hSK hNK P₁ P₂ hP (k + 1) rest h
+  | k, none :: rest, h => noNatCells_world_imp hNode hNatOp hAuth hNK P₁ P₂ hP (k + 1) rest h
   | k, some a :: rest, h =>
-    ⟨fun hp => noNatVal_world_imp hNode hNatOp hAuth hSK hNK a (h.1 (hP k hp)),
-     noNatCells_world_imp hNode hNatOp hAuth hSK hNK P₁ P₂ hP (k + 1) rest h.2⟩
+    ⟨fun hp => noNatVal_world_imp hNode hNatOp hAuth hNK a (h.1 (hP k hp)),
+     noNatCells_world_imp hNode hNatOp hAuth hNK P₁ P₂ hP (k + 1) rest h.2⟩
 end
 
 theorem noNatInputs_world_imp {W₁ W₂ : World} {S_drop : U32 → Bool} {F_ok : Nat → Prop}
     (hNode : W₁.node = W₂.node) (hNatOp : W₁.natOp = W₂.natOp)
     (hAuth : ∀ n, S_drop n = false → (W₁.authorized n ↔ W₂.authorized n))
-    (hSK : StringKnownClean W₁ S_drop → StringKnownClean W₂ S_drop)
     (hNK : NatKnownClean W₁ S_drop → NatKnownClean W₂ S_drop)
     {f : Form} (h : NoNatInputs W₁ S_drop F_ok f) : NoNatInputs W₂ S_drop F_ok f := by
-  have hSame := noNatVal_world_imp (F_ok := F_ok) hNode hNatOp hAuth hSK hNK
-  have hH := noNatHead_world_imp (F_ok := F_ok) hNode hNatOp hAuth hSK hNK
-  have hS := noNatSpine_world_imp (F_ok := F_ok) hNode hNatOp hAuth hSK hNK
-  have hT : ∀ e, CleanNoNatTerm W₁ S_drop F_ok e → CleanNoNatTerm W₂ S_drop F_ok e :=
-    fun e ⟨⟨hc1, hc2, hc3⟩, hn1, hn2, hn3⟩ =>
-      ⟨⟨by simpa [hNode] using hc1, by simpa [hNode] using hc2,
-        fun hs => hSK (hc3 (by simpa [hNode] using hs))⟩,
-       by simpa [hNode] using hn1, by simpa [hNode] using hn2,
-       fun ⟨c, hct, hop, hau⟩ =>
-         have hct1 : CTermNames W₁.node e c := by simpa [hNode] using hct
-         hn3 ⟨c, hct1, by simpa [hNatOp] using hop, (hAuth c (hc1 c hct1)).mpr hau⟩⟩
+  have hSame := noNatVal_world_imp (F_ok := F_ok) hNode hNatOp hAuth hNK
+  have hH := noNatHead_world_imp (F_ok := F_ok) hNode hNatOp hAuth hNK
+  have hS := noNatSpine_world_imp (F_ok := F_ok) hNode hNatOp hAuth hNK
+  have hT := cleanNoNatTerm_world_imp (F_ok := F_ok) hNode hNatOp hAuth
   have hE : ∀ e σ, NoNatEnvFor W₁ S_drop F_ok e σ → NoNatEnvFor W₂ S_drop F_ok e σ := fun e σ hσ =>
     noNatEnvFor_iff.mpr fun i a hc hna =>
       hSame a ((noNatEnvFor_iff.mp hσ) i a hc (fun hav => hna ((avoids_world_eq hNode).mp hav)))
@@ -2113,8 +2091,8 @@ theorem noNatInputs_world_imp {W₁ W₂ : World} {S_drop : U32 → Bool} {F_ok 
   | apply f a _ => exact ⟨hSame f h.1, hSame a h.2⟩
   | applySpine f args _ => exact ⟨hSame f h.1, hS args h.2⟩
   | project s _ _ _ => exact ⟨hSame s h.1, h.2⟩
-  | strList _ _ _ => exact h
-  | strCtor _ _ => exact h
+  | byteList _ _ => exact h
+  | byteArrayData _ _ | byteArrayType _ _ _ => exact h
   | stringType _ _ _ => exact h
   | asNat v _ => exact hSame v h
   | whnf v _ => exact hSame v h
@@ -2122,7 +2100,7 @@ theorem noNatInputs_world_imp {W₁ W₂ : World} {S_drop : U32 → Bool} {F_ok 
   | iotaK _ _ _ m _ => exact ⟨h.1, hSame m h.2⟩
   | iotaEta _ m _ => exact ⟨h.1, hSame m h.2⟩
   | iotaLit m _ => exact hSame m h
-  | iotaCheck _ _ _ _ pre m => exact ⟨h.1, hS pre h.2.1, hSame m h.2.2⟩
+  | iotaCheck _ _ _ pre m => exact ⟨h.1, hS pre h.2.1, hSame m h.2.2⟩
   | quotCheck _ _ pre m => exact ⟨h.1, hS pre h.2.1, hSame m h.2.2⟩
   | kCtor _ _ m _ => exact ⟨h.1, hSame m h.2⟩
   | structEta _ m _ => exact ⟨h.1, hSame m h.2⟩
@@ -2159,7 +2137,7 @@ theorem noNatInputs_world_imp {W₁ W₂ : World} {S_drop : U32 → Bool} {F_ok 
 
 /-- **Usage-conditional `KnownClean` strengthening (`derives_strengthen_cond`):**
 strengthens `Derives W Δ f` to `Derives W' Δ₀ (maskForm W' S_drop F_ok f)` whenever EITHER
-`KnownClean W' S_drop` holds OR kept rows / locals / inputs are free of `.Nat` literals, `.Str`
+`KnownClean W' S_drop` holds OR kept rows / locals / inputs are free of `.Nat` literals, string and byte-array
 literals, and authorized native `Nat` operations. -/
 theorem derives_strengthen_cond
     {W' W : World} {S_drop : U32 → Bool} {F_ok : Nat → Prop}
@@ -2247,16 +2225,15 @@ theorem derives_strengthen_cond
        fun n hs => (by rcases hs.2 with ⟨d, hd, _⟩; cases hS : S_drop n with | false => rfl | true => rw [hSub.decl_new n hS] at hd; cases hd)⟩
     have hNoNatLoc0' : NoNatLocals (dropNatKnownWorld W' S_drop) S_drop F_ok Δ₀ :=
       fun lid l hl hf =>
-        ⟨noNatVal_world_imp (W₁ := W') (W₂ := dropNatKnownWorld W' S_drop) rfl rfl (fun _ _ => Iff.rfl) id
+        ⟨noNatVal_world_imp (W₁ := W') (W₂ := dropNatKnownWorld W' S_drop) rfl rfl (fun _ _ => Iff.rfl)
           (fun _ => hNatCleanDrop) _ (hNoNatLoc0 lid l hl hf).1,
          fun e he => (hNoNatLoc0 lid l hl hf).2 e he⟩
     have hNoNatInW' : NoNatInputs W' S_drop F_ok f :=
       noNatInputs_world_imp hSub.node_eq.symm hSub.natOp_eq.symm
         (fun n hfn => (hSub.authorized_clean n hfn).symm)
-        (fun hsk => by unfold StringKnownClean at hsk ⊢; rwa [hSub.known_eq])
         (fun _ => hNatCleanW') hNoNatIn
     have hNoNatMask : NoNatInputs (dropNatKnownWorld W' S_drop) S_drop F_ok (maskForm W' S_drop F_ok f) :=
-      noNatInputs_world_imp (W₁ := W') (W₂ := dropNatKnownWorld W' S_drop) rfl rfl (fun _ _ => Iff.rfl) id
+      noNatInputs_world_imp (W₁ := W') (W₂ := dropNatKnownWorld W' S_drop) rfl rfl (fun _ _ => Iff.rfl)
         (fun _ => hNatCleanDrop) (noNatInputs_maskForm hNoNatInW')
     have hD' : Derives W' Δ₀ (maskForm W' S_drop F_ok f) :=
       (derives_swap_nat_known (W₁ := dropNatKnownWorld W' S_drop) (W₂ := W') rfl rfl rfl rfl
@@ -2290,7 +2267,7 @@ theorem closedDeclDerives_strengthen_cond
     fun _ lid l hl => by rw [hnl lid] at hl; cases hl
   have hTyCleanW : CleanTerm W S_drop (fun _ => False) ty :=
     ⟨by simpa [hSub.node_eq] using hTyClean.1, by simpa [hSub.node_eq] using hTyClean.2.1,
-     fun hs => by unfold StringKnownClean; rw [← hSub.known_eq]; exact hTyClean.2.2 (by simpa [hSub.node_eq] using hs)⟩
+     fun {_} hs => LiteralKnownClean.of_known_eq hSub.known_eq.symm (hTyClean.2.2 (by simpa [hSub.node_eq] using hs))⟩
   have hInfCond : KnownClean W' S_drop ∨
       (CleanNoNatWorld W S_drop ∧ NoNatLocals W S_drop (fun _ => False) Δ ∧
        NoNatInputs W S_drop (fun _ => False) (.infer .full CEnv.empty ty τ) ∧
@@ -2319,7 +2296,7 @@ theorem closedDeclDerives_strengthen_cond
   have hvClean := hValClean v hv
   have hvCleanW : CleanTerm W S_drop (fun _ => False) v :=
     ⟨by simpa [hSub.node_eq] using hvClean.1, by simpa [hSub.node_eq] using hvClean.2.1,
-     fun hs => by unfold StringKnownClean; rw [← hSub.known_eq]; exact hvClean.2.2 (by simpa [hSub.node_eq] using hs)⟩
+     fun {_} hs => LiteralKnownClean.of_known_eq hSub.known_eq.symm (hvClean.2.2 (by simpa [hSub.node_eq] using hs))⟩
   have hCvCond : KnownClean W' S_drop ∨
       (CleanNoNatWorld W S_drop ∧ NoNatLocals W S_drop (fun _ => False) Δ ∧
        NoNatInputs W S_drop (fun _ => False) (.checkValue true CEnv.empty v ty) ∧
