@@ -15416,8 +15416,8 @@ fn is_regular_init_cached<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, f: u32, n: R
 }
 
 /// Whether `n` is an imported constant visible in `env`'s module and not overridden locally in `env`,
-/// so `eval_const_in` can evaluate it directly from the runtime's imported directory.
-fn allows_direct_eval<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Name>) -> R<bool> {
+/// so `eval_const_in` and `load_reachable` can use the runtime's imported directory directly.
+fn is_imported_for_eval<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Name>) -> R<bool> {
     if !rt.host.has_elab() || rt.elab().module == Name::ANON {
         return Ok(false);
     }
@@ -15444,7 +15444,7 @@ fn eval_const_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Name
     let direct = super::file_build()
         && !is_multi
         && (rt.host.exts.lane_mode || found_f.is_none_or(|f| !rt.host.exts.resolved_ir.contains_key(&f)))
-        && allows_direct_eval(rt, env, n)?;
+        && is_imported_for_eval(rt, env, n)?;
     let f = if direct {
         match found_f {
             Some(f) if rt.fns.has_head(f as usize) => f,
