@@ -81,12 +81,12 @@ private theorem quotient_primitive_finish {cfg : limits.Config} {input output : 
       let (verdict, checked) ← quotient.check_quotient_type ck d kind quot mk key u v
       let (returned, _) ← check.Checker.into_parts checked
       Result.ok (verdict, { input with t := returned })) = .ok (.Ok (), output)) :
-    ∃ (sourceLevel targetLevel : U32) (start : term.Terms) (s : nbe.Store) (ps : alloc.vec.Vec U32)
+    ∃ (sourceLevel targetLevel raisedLevel : U32) (start : term.Terms) (s : nbe.Store) (ps : alloc.vec.Vec U32)
       (base stage checked : check.Checker) (l : U32),
-      T = quotSigRaw kind quot mk (eq.getD 0#u32) sourceLevel targetLevel ∧
+      T = quotSigRaw kind quot mk (eq.getD 0#u32) sourceLevel targetLevel raisedLevel ∧
       nbe.Store.Insts.CoreDefaultDefault.default = Result.ok s ∧
       check.Checker.new cfg start input.env (liveContext input.views.current_opaque) s ps = Result.ok base ∧
-      Grown base stage ∧ ScopeOnly base.en.t stage.en.t ∧ stage.en.locals.val ≠ [] ∧
+      Grown base stage ∧ ArenaExtends base.en.t.u.levels stage.en.t.u.levels ∧ stage.en.locals.val ≠ [] ∧
       StoreOK stage.en.t.u.levels stage.en.t.scope ∧ LevelArenaWF stage.en.t.u.levels ∧ InstOK stage.en.t ∧
       TermArenasExtend input.t.scope stage.en.t.scope ∧
       ArenaExtends input.t.u.levels stage.en.t.u.levels ∧
@@ -106,17 +106,15 @@ private theorem quotient_primitive_finish {cfg : limits.Config} {input output : 
   have takenEq := take_terms take
   subst taken
   have baseTerms := quotient_checker_terms opened
-  obtain ⟨signature, stage, l, grew, localNonempty, nodeGrowth, scopeOnly, storeAt, typeAt, accepted⟩ :=
-    check_quotient_type_sig (baseTerms ▸ startStore)
+  obtain ⟨_, w, stage, l, signature, grew, localNonempty, nodeGrowth, levelGrowth, storeAt, wfAt, instAt,
+    _, _, typeAt, accepted⟩ :=
+    check_quotient_type_sig (baseTerms ▸ startStore) (baseTerms ▸ startWF) (baseTerms ▸ startInst)
       (baseTerms ▸ type.mono nodes.cells) compared
-  have universesKept : stage.en.t.u = start.u := scopeOnly.u.trans (congrArg (·.u) baseTerms)
-  refine ⟨u, v, start, st, ps, base, stage, checked, l, signature, defaulted, opened, grew, scopeOnly, localNonempty,
-    storeAt, universesKept.symm ▸ startWF, (baseTerms ▸ startInst).scope_grow scopeOnly nodeGrowth,
-    nodes.trans (baseTerms ▸ nodeGrowth), ?_, typeAt, accepted, ?_⟩
-  · rw [universesKept]
-    exact levels
-  · rw [← state]
-    exact quotient_checker_result_terms parts
+  refine ⟨u, v, w, start, st, ps, base, stage, checked, l, signature, defaulted, opened, grew, levelGrowth,
+    localNonempty, storeAt, wfAt, instAt,
+    nodes.trans (baseTerms ▸ nodeGrowth), levels.trans (baseTerms ▸ levelGrowth), typeAt, accepted, ?_⟩
+  rw [← state]
+  exact quotient_checker_result_terms parts
 
 #decompose quotient.check_primitive QPrim.split
   afterLets (branch 1 (afterLets (branch 0 (afterLets (branch 0 (letAt 0 (full))))))) => QPrim.eqGate
@@ -141,7 +139,7 @@ private theorem quotient_eq_gate_accept {cfg : limits.Config} {input : parse.Inp
   | Ok info =>
   cases infoKind : info.kind <;> simp only [infoKind] at eqRun
   all_goals try (obtain ⟨_, _, fail⟩ := bind_eq_ok eqRun; exact (rejects (Result.ok_injective fail).symm).elim)
-  rename_i np ni ctors recursive reflexive nst all res idx
+  rename_i np ni ctors recursive nst all res idx isImp isK hasProj hasEta hasLarge
   split at eqRun
   case h_2 => obtain ⟨_, _, fail⟩ := bind_eq_ok eqRun; exact (rejects (Result.ok_injective fail).symm).elim
   rename_i nParams
@@ -209,12 +207,12 @@ private theorem quotient_primitive_sort_trace {cfg : limits.Config} {input outpu
     (rows : ∀ key row, env.Environment.get input.env key = Result.ok (.Ok row) →
       ∃ T, RawTermDenotes (termCell input.t.scope) row.ty T)
     {T : RawTerm} (type : RawTermDenotes (termCell input.t.scope) d.ty T) :
-    ∃ (u v : U32) (start : term.Terms) (s : nbe.Store) (ps : alloc.vec.Vec U32)
+    ∃ (u v w : U32) (start : term.Terms) (s : nbe.Store) (ps : alloc.vec.Vec U32)
       (base stage checked : check.Checker) (l : U32),
-      T = quotSigRaw kind quot mk (eq.getD 0#u32) u v ∧
+      T = quotSigRaw kind quot mk (eq.getD 0#u32) u v w ∧
       nbe.Store.Insts.CoreDefaultDefault.default = Result.ok s ∧
       check.Checker.new cfg start input.env (liveContext input.views.current_opaque) s ps = Result.ok base ∧
-      Grown base stage ∧ ScopeOnly base.en.t stage.en.t ∧ stage.en.locals.val ≠ [] ∧
+      Grown base stage ∧ ArenaExtends base.en.t.u.levels stage.en.t.u.levels ∧ stage.en.locals.val ≠ [] ∧
       StoreOK stage.en.t.u.levels stage.en.t.scope ∧ LevelArenaWF stage.en.t.u.levels ∧ InstOK stage.en.t ∧
       TermArenasExtend input.t.scope stage.en.t.scope ∧
       ArenaExtends input.t.u.levels stage.en.t.u.levels ∧
@@ -293,13 +291,13 @@ theorem quotient_primitive_sort_entry {cfg : limits.Config} {input output : pars
     ∃ start s ps base stage checked l,
       nbe.Store.Insts.CoreDefaultDefault.default = Result.ok s ∧
       check.Checker.new cfg start input.env (liveContext input.views.current_opaque) s ps = Result.ok base ∧
-      Grown base stage ∧ ScopeOnly base.en.t stage.en.t ∧ stage.en.locals.val ≠ [] ∧
+      Grown base stage ∧ ArenaExtends base.en.t.u.levels stage.en.t.u.levels ∧ stage.en.locals.val ≠ [] ∧
       StoreOK stage.en.t.u.levels stage.en.t.scope ∧ LevelArenaWF stage.en.t.u.levels ∧ InstOK stage.en.t ∧
       TermArenasExtend input.t.scope stage.en.t.scope ∧
       ArenaExtends input.t.u.levels stage.en.t.u.levels ∧
       RawTermDenotes (termCell stage.en.t.scope) d.ty T ∧
       check.Checker.infer_sort stage d.ty true = Result.ok (.Ok l, checked) ∧ output.t = checked.en.t := by
-  obtain ⟨_, _, start, s, ps, base, stage, checked, l, _, rest⟩ :=
+  obtain ⟨_, _, _, start, s, ps, base, stage, checked, l, _, rest⟩ :=
     quotient_primitive_sort_trace run store levels inst rows type
   exact ⟨start, s, ps, base, stage, checked, l, rest⟩
 
@@ -317,7 +315,7 @@ theorem replayed_quotient_sort_entry {cfg : limits.Config} {input output : parse
     ∃ e start s ps base stage checked l,
       nbe.Store.Insts.CoreDefaultDefault.default = Result.ok s ∧
       check.Checker.new cfg start e (liveContext input.views.current_opaque) s ps = Result.ok base ∧
-      Grown base stage ∧ ScopeOnly base.en.t stage.en.t ∧ stage.en.locals.val ≠ [] ∧
+      Grown base stage ∧ ArenaExtends base.en.t.u.levels stage.en.t.u.levels ∧ stage.en.locals.val ≠ [] ∧
       StoreOK stage.en.t.u.levels stage.en.t.scope ∧ LevelArenaWF stage.en.t.u.levels ∧ InstOK stage.en.t ∧
       TermArenasExtend input.t.scope stage.en.t.scope ∧
       ArenaExtends input.t.u.levels stage.en.t.u.levels ∧
@@ -409,13 +407,13 @@ theorem quotient_primitive_infer {cfg : limits.Config} {input output : parse.Inp
     (store : StoreOK input.t.u.levels input.t.scope) (levels : LevelArenaWF input.t.u.levels)
     (inst : InstOK input.t) (envOK : EnvOK input.t input.env synthetic.Context.LIVE rows)
     (closed : TermClosed input.t d.ty) :
-    ∃ (stage : check.Checker) (Δ : Ctx) (τ : CVal) (u : Lvl) (ul vl : U32),
+    ∃ (stage : check.Checker) (Δ : Ctx) (τ : CVal) (u : Lvl) (ul vl wl : U32),
       let W := { engineWorld stage.en with authorized := fun _ => False }
       stage.en.env = input.env ∧
       TermArenasExtend input.t.scope stage.en.t.scope ∧
       ArenaExtends input.t.u.levels stage.en.t.u.levels ∧
       WorldMatches W stage.en ∧
-      RawTermDenotes (termCell stage.en.t.scope) d.ty (quotSigRaw kind quot mk (eq.getD 0#u32) ul vl) ∧
+      RawTermDenotes (termCell stage.en.t.scope) d.ty (quotSigRaw kind quot mk (eq.getD 0#u32) ul vl wl) ∧
       Derives W Δ (.infer .full CEnv.empty d.ty τ) ∧ Derives W Δ (.whnf τ (.sort u)) := by
   obtain ⟨term, raw, bound⟩ := closed
   have declared : ∀ key row, env.Environment.get input.env key = .ok (.Ok row) →
@@ -423,7 +421,7 @@ theorem quotient_primitive_infer {cfg : limits.Config} {input output : parse.Inp
     intro key row found
     obtain ⟨tm, read, _⟩ := envOK.tyClosed key row ((env_get_rows envOK.table key row).mp found)
     exact ⟨tm, read⟩
-  obtain ⟨ul, vl, start, st, ps, base, stage, checked, l, signature, defaulted, opened, grew, _, _, storeAt, wfAt, _,
+  obtain ⟨ul, vl, wl, start, st, ps, base, stage, checked, l, signature, defaulted, opened, grew, _, _, storeAt, wfAt, _,
     growTerms, growLevels, rawAt, inferred, _⟩ := quotient_primitive_sort_trace run store levels inst declared raw
   have init := opened
   unfold check.Checker.new check.Checker.with_safety at init
@@ -466,6 +464,6 @@ theorem quotient_primitive_infer {cfg : limits.Config} {input output : parse.Inp
     omega
   obtain ⟨_, _, _, _, _, _, τ, u, Δ, _, _, _, _, _, _, typeAt, sortAt⟩ :=
     infer_sort_closed_sound W stageInv noFree inferred
-  exact ⟨stage, Δ, τ, u, ul, vl, atEnv, growTerms, growLevels, world, signature ▸ rawAt, typeAt, sortAt⟩
+  exact ⟨stage, Δ, τ, u, ul, vl, wl, atEnv, growTerms, growLevels, world, signature ▸ rawAt, typeAt, sortAt⟩
 
 end Layered.Check
