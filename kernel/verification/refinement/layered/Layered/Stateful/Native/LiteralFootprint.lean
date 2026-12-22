@@ -17,9 +17,9 @@ variable {t : term.Terms} {ev : env.Environment} {ctx : synthetic.Context} {k kw
   {n : U32} {text : Str} {closure : native.Closure} {deps : Slice native.Op}
   {o : Option InputId} {q rest : Cursor pureSignature}
 
-/-- The lookup is in the actual selected closure. Its handle is kept and
-has the requested arithmetic spelling in the verifier environment. -/
-theorem literal_dependency_footprint
+/-- Each lookup in a selected dependency closure has a definition walk
+from one of the checked roots, including the non-arithmetic helpers. -/
+theorem literal_closure_footprint
     (phys : VerifyPhysOK t ev ctx k) (ext : KnownExtends k kw)
     (sub : WorldSubClosed (maskWorld (natFreeWorld t ev kw) S) (natFreeWorld t ev kw) S)
     (agree : WorldAgreesC (maskWorld (natFreeWorld t ev kw) S) g K (withTerms L t))
@@ -27,12 +27,11 @@ theorem literal_dependency_footprint
     (strings : text = toStr "String.ofList" → StringKnownClean (maskWorld (natFreeWorld t ev kw) S) S)
     (legal : AllReplies (LegalReply pureClosures o) q)
     (selected : LiteralVerifierSelection t ev k n text (some closure) deps q rest)
-    (receipts : DependencyReceipts t ev ctx closure deps.val) :
-    ∀ dep ∈ deps.val, ∃ depName m, dep.spelling = .ok depName ∧ closure.get depName = .ok (some m) ∧
-      NativeMatch t ev ctx m ∧ opOfSpelling ev m dep ∧ S m = false ∧
-      CFootprint (maskWorld (natFreeWorld t ev kw) S) g K m := by
-  intro dep member
-  obtain ⟨depName, m, spell, read, receipt⟩ := receipts dep member
+    (nonempty : deps.val ≠ []) :
+    ∀ depName m, closure.get depName = .ok (some m) →
+      S m = false ∧ CFootprint (maskWorld (natFreeWorld t ev kw) S) g K m ∧
+      ∃ s, native.spelling ev m = .ok s ∧ StdModel.strOfString s = .ok depName := by
+  intro depName m read
   obtain ⟨rows, envOK⟩ := phys.envOK
   have safe := selected_literal_rows phys.storeOK phys.levelsWF envOK legal selected
   let W := maskWorld (natFreeWorld t ev kw) S
@@ -48,12 +47,6 @@ theorem literal_dependency_footprint
   have bound : ∀ i d val hints, (natFreeWorld t ev kw).decl i = some d →
       d.kind = .Definition val hints → val.val < termLen t.scope :=
     fun i d val hints hd hk => (declsTermsIn_of_envOK phys.storeOK envOK i d hd).2.1 val hints hk
-  suffices info : S m = false ∧ CFootprint W g K m ∧
-      ∃ s, native.spelling ev m = .ok s ∧ StdModel.strOfString s = .ok depName by
-    obtain ⟨kept, foot, s, found, deref⟩ := info
-    have op := op_of_spelling dep spell
-    have eq := verifier_spelling deref op (by intro h; cases h)
-    exact ⟨depName, m, spell, read, receipt, ⟨s, found, eq ▸ op⟩, kept, foot⟩
   have wf := phys.storeOK.terms.store
   rcases selected with ⟨rfl, sn, ch, mid, roots, cn, pkg, rootsEq, run, _⟩ |
     ⟨_, _, _, _, _, empty⟩ | ⟨_, ofNat, mid, hOfNat, pkg, run, _⟩
@@ -77,8 +70,7 @@ theorem literal_dependency_footprint
     obtain ⟨kept, foot, used⟩ := source
     obtain ⟨km, fm, _⟩ := defWalk_safe_footprint sub kept foot (atRoot used kept) agree walk
     exact ⟨km, fm, printed⟩
-  · rw [empty] at member
-    cases member
+  · exact False.elim (nonempty empty)
   · obtain ⟨_, cut⟩ := body_prefix _ _ pkg
     have src := native_Closure_of_srcP wf.packed.base wf.extra.base envOK.declsFlat
       phys.nameKeysFlat (allReplies_suffix (cut ▸ legal)) run
@@ -90,5 +82,28 @@ theorem literal_dependency_footprint
     obtain ⟨_, km, fm, _, printed⟩ := closure_of_in_footprint phys.storeOK phys.declsMap bound
       sub kept foot (atRoot used kept) agree src depName m read
     exact ⟨km, fm, printed⟩
+
+/-- The lookup is in the actual selected closure. Its handle is kept and
+has the requested arithmetic spelling in the verifier environment. -/
+theorem literal_dependency_footprint
+    (phys : VerifyPhysOK t ev ctx k) (ext : KnownExtends k kw)
+    (sub : WorldSubClosed (maskWorld (natFreeWorld t ev kw) S) (natFreeWorld t ev kw) S)
+    (agree : WorldAgreesC (maskWorld (natFreeWorld t ev kw) S) g K (withTerms L t))
+    (bytes : ByteArrayKnownClean (maskWorld (natFreeWorld t ev kw) S) S)
+    (strings : text = toStr "String.ofList" → StringKnownClean (maskWorld (natFreeWorld t ev kw) S) S)
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (selected : LiteralVerifierSelection t ev k n text (some closure) deps q rest)
+    (receipts : DependencyReceipts t ev ctx closure deps.val) :
+    ∀ dep ∈ deps.val, ∃ depName m, dep.spelling = .ok depName ∧ closure.get depName = .ok (some m) ∧
+      NativeMatch t ev ctx m ∧ opOfSpelling ev m dep ∧ S m = false ∧
+      CFootprint (maskWorld (natFreeWorld t ev kw) S) g K m := by
+  intro dep member
+  obtain ⟨depName, m, spell, read, receipt⟩ := receipts dep member
+  obtain ⟨kept, foot, s, found, deref⟩ :=
+    literal_closure_footprint phys ext sub agree bytes strings legal selected
+      (List.ne_nil_of_mem member) depName m read
+  have op := op_of_spelling dep spell
+  have eq := verifier_spelling deref op (by intro h; cases h)
+  exact ⟨depName, m, spell, read, receipt, ⟨s, found, eq ▸ op⟩, kept, foot⟩
 
 end Layered.Stateful.Native
