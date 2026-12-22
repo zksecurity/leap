@@ -37,7 +37,7 @@ def pendingSelection (row : env.Decl) : Result (Sum Unit parse.artifact.decls.Gr
       | none => Result.ok false
       | some identity =>
         match identity with
-        | .Inductive _ _ _ _ _ _ _ unsafeFlag => if unsafeFlag then Result.ok true else Result.ok false
+        | .Inductive _ _ _ _ _ _ unsafeFlag _ _ _ _ _ => if unsafeFlag then Result.ok true else Result.ok false
         | _ => Result.ok false
     if bootstrap then Result.ok (.inr .BootstrapInductive) else Result.ok (.inl ())
   | _ => Result.ok (.inl ())
