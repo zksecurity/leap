@@ -329,7 +329,7 @@ private theorem op_of_strOfString_eq_toStr {s : String} {text : Str} {op : nativ
     · simp at hderef
   exact (Layered.Check.strOfString_eq_toStr hderef hsFits).mpr rfl
 
-private theorem verifier_spelling {s : String} {text : Str} {op : Option native.Op}
+theorem verifier_spelling {s : String} {text : Str} {op : Option native.Op}
     (hderef : StdModel.strOfString s = Result.ok text)
     (hop : native.Op.of text = Result.ok op)
     (names : op = none → Layered.Check.LiteralVerifierName text) :
@@ -576,7 +576,7 @@ theorem verifier_op_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe
 
 /-! ### 3. Twin transfers (`spelling`, `boolean`, `Closure.of`) and closure footprint -/
 
-/-- Operation recognized by `native.verify` from `native.spelling ev n` (`native.rs:168`).
+/-- Operation recognized by `native.verify` from `native.spelling ev n`.
 Covers copied (`._leap_copy.k`) and private (`_private.M.0.`) dependency names in addition to
 plain `Nat.<op>` spellings. -/
 def opOfSpelling (ev : env.Environment) (n : U32) (op : native.Op) : Prop :=
@@ -595,7 +595,7 @@ structure VerifyPhysOK (t : term.Terms) (ev : env.Environment)
   knownRes : Layered.Check.KnownResolutions ev ctx kn
   declsMap : DeclsMapAgree ev
 
-private theorem native_spelling_srcP {ev : env.Environment} {n : U32} {out : String}
+theorem native_spelling_srcP {ev : env.Environment} {n : U32} {out : String}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (hkeys : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord ev.name_keys.base)
     (legal : AllReplies (LegalReply pureClosures o) q)
@@ -693,7 +693,7 @@ private theorem native_spelling_loop1_irrel
       exact ih e1 res h3
   · simp only [hgt] at h ⊢; exact h
 
-private theorem native_spelling_mono {ev₁ ev₂ : env.Environment}
+theorem native_spelling_mono {ev₁ ev₂ : env.Environment}
     (hExt : Layered.Check.IndexExtends ev₁.name_keys ev₂.name_keys) {n : U32} {s : String}
     (h : native.spelling ev₁ n = .ok s) : native.spelling ev₂ n = .ok s := by
   unfold native.spelling at h ⊢
@@ -1712,7 +1712,7 @@ theorem closure_roots_read {t : term.Terms} {ev : env.Environment} {kn : nbe.Kno
 
 /-- Every handle returned by `native.Closure.get` on `native.Closure.of t ev root` lies in
 `DefWalk` of `root` (hence in `CFootprint`, retained by `S_drop`, and safe under `WorldAgreesC`)
-and has `native.spelling ev d` equal to the looked-up key (`native.rs:275-334`). -/
+and has `native.spelling ev d` equal to the looked-up key. -/
 theorem closure_of_in_footprint {t : term.Terms} {ev : env.Environment} {kn : nbe.Known}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop} {L : LogicalWorld}
     {root : U32} {c : native.Closure}
