@@ -291,13 +291,13 @@ attribute [lia symbol 100] f
 
 -- 8. Regression cases: over-applied head, local-instance normalization, non-binder def unfolding,
 -- exponentiation threshold in `evalNat`, and non-proposition `[grind inj]`.
-axiom ax_overapplied (c : Bool) (x : Nat) : (if c then f else g) (g x) = f x
+axiom ax_overapplied (x : Nat) : (if x = 0 then f else g) (g x) = 0
 /--
 error: `@[grind .] theorem overapplied_head` failed to find patterns, consider using different options or the `grind_pattern` command
 -/
 #guard_msgs in
 @[grind .]
-theorem overapplied_head (c : Bool) (x : Nat) : (if c then f else g) (g x) = f x := ax_overapplied c x
+theorem overapplied_head (x : Nat) : (if x = 0 then f else g) (g x) = 0 := ax_overapplied x
 
 class NormCls (α : Type) where
   op : α → α
