@@ -137,19 +137,35 @@ derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.fuel_recursion
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.modulo
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.op
 
+derive_body_backing Leap.Host.Twin.Body.Kernel.native.literals.constructor
+derive_body_backing Leap.Host.Twin.Body.Kernel.native.literals.Verifier.open_else_loop0_loop0
+derive_body_backing Leap.Host.Twin.Body.Kernel.native.literals.Verifier.open_else_loop0
+derive_body_backing Leap.Host.Twin.Body.Kernel.native.literals.Verifier.open_else
+derive_body_backing Leap.Host.Twin.Body.Kernel.native.literals.Verifier.utf8_branch_loop
+derive_body_backing Leap.Host.Twin.Body.Kernel.native.literals.Verifier.utf8_branch
+derive_body_backing Leap.Host.Twin.Body.Kernel.native.literals.Verifier.char_schemas_loop0_loop0
+derive_body_backing Leap.Host.Twin.Body.Kernel.native.literals.Verifier.char_schemas_loop0
+derive_body_backing Leap.Host.Twin.Body.Kernel.native.literals.Verifier.char_schemas
+derive_body_backing Leap.Host.Twin.Body.Kernel.native.literals.Verifier.connective_schemas
+derive_body_backing Leap.Host.Twin.Body.Kernel.native.literals.Verifier.branch_schemas_loop
+derive_body_backing Leap.Host.Twin.Body.Kernel.native.literals.Verifier.branch_schemas
+derive_body_backing Leap.Host.Twin.Body.Kernel.native.literals.Verifier.pack_bytes
+derive_body_backing Leap.Host.Twin.Body.Kernel.native.literals.Verifier.string_list_schemas
+derive_body_backing Leap.Host.Twin.Body.Kernel.native.literals.Verifier.bytes
+derive_body_backing Leap.Host.Twin.Body.Kernel.native.literals.Verifier.string_schemas
+derive_body_backing Leap.Host.Twin.Body.Kernel.native.literals.Verifier.byte_schemas
+
 private theorem verifyTailAny_backingP {t out : term.Terms} {ev : env.Environment}
-    {ctx : synthetic.Context} {n : U32} {op : native.Op} {closure : native.Closure}
+    {ctx : synthetic.Context} {n : U32} {spelling : String} {op : Option native.Op} {slots : nbe.Known} {closure : native.Closure}
     {verdict : Option Unit} {owner : Option InputId} {q rest : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureClosures owner) q)
-    (tail : VerifyTailAny t ev ctx n op closure verdict out q rest) :
+    (tail : VerifyTailAny t ev ctx n spelling op slots closure verdict out q rest) :
     Layered.Stateful.TermsBackingKept t out ∧ Layered.Session.MapKeep t out := by
-  obtain ⟨_, _, _, _, mark, _, hb, en, one, built, boolean, checked, rewindTerms,
-    afterKnown, beforeEngine, afterEngine, afterOne, afterBool, afterOp,
-    hknRun, _, _, _, _, _, hdefRun, henRun, hsuccRun, hboolRun, hopRun, hparts, hrwRun⟩ := tail
-  obtain ⟨_, cut0⟩ := body_prefix _ _ hknRun
-  have legal1 := allReplies_suffix (cut0 ▸ legal)
+  obtain ⟨_, _, _, mark, _, hb, en, one, built, boolean, checked, rewindTerms,
+    beforeEngine, afterEngine, afterOne, afterBool, afterOp,
+    _, _, _, _, _, hdefRun, henRun, hsuccRun, hboolRun, hopRun, hparts, hrwRun⟩ := tail
   obtain ⟨_, cut1⟩ := body_prefix _ _ hdefRun
-  have legal2 := allReplies_suffix (cut1 ▸ legal1)
+  have legal2 := allReplies_suffix (cut1 ▸ legal)
   have hEn : Fits.fits (termsBackingKey t) en :=
     Leap.Host.Twin.Body.Kernel.nbe.Engine.without_native.backing_body_frame
       owner (termsBackingKey t) t ev { ctx with «opaque» := none } hb native.DEPTH beforeEngine afterEngine en
@@ -164,11 +180,21 @@ private theorem verifyTailAny_backingP {t out : term.Terms} {ev : env.Environmen
   have legal4 := allReplies_suffix (cut3 ▸ legal3)
   obtain ⟨_, cut4⟩ := body_prefix _ _ hboolRun
   have legal5 := allReplies_suffix (cut4 ▸ legal4)
-  have hOp : Fits.fits (termsBackingKey t) (verdict, checked) :=
-    Leap.Host.Twin.Body.Kernel.native.Verifier.op.backing_body_frame
-      owner (termsBackingKey t) _ op n ev closure afterBool afterOp (verdict, checked)
-      legal5 hopRun hBuilt.2
-  obtain ⟨_, cut5⟩ := body_prefix _ _ hopRun
+  have hOp : Fits.fits (termsBackingKey t) (verdict, checked) := by
+    cases op with
+    | some arith =>
+      exact Leap.Host.Twin.Body.Kernel.native.Verifier.op.backing_body_frame
+        owner (termsBackingKey t) _ arith n ev closure afterBool afterOp (verdict, checked)
+        legal5 hopRun hBuilt.2
+    | none =>
+      rcases hopRun with ⟨_, call⟩ | ⟨_, size, _, call⟩
+      · exact Leap.Host.Twin.Body.Kernel.native.literals.Verifier.string_schemas.backing_body_frame
+          owner (termsBackingKey t) _ ev slots closure afterBool afterOp (verdict, checked)
+          legal5 call hBuilt.2
+      · exact Leap.Host.Twin.Body.Kernel.native.literals.Verifier.byte_schemas.backing_body_frame
+          owner (termsBackingKey t) _ slots n closure size afterBool afterOp (verdict, checked)
+          legal5 call hBuilt.2
+  obtain ⟨_, cut5⟩ := hopRun.prefix
   have legal6 := allReplies_suffix (cut5 ▸ legal5)
   obtain ⟨store, hparts⟩ := hparts
   unfold nbe.Engine.into_parts at hparts
