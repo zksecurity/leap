@@ -332,6 +332,7 @@ theorem nodeSpine_of_raw {nodes : Nat → Option expr_ast.Node} {e : U32} {r : R
   | proj hc hs' => exact ⟨_, [], .head (fun f a h => by rw [hc] at h; cases h), .proj hc hs', .nil⟩
   | natLit hc => exact ⟨_, [], .head (fun f a h => by rw [hc] at h; cases h), .natLit hc, .nil⟩
   | strLit hc => exact ⟨_, [], .head (fun f a h => by rw [hc] at h; cases h), .strLit hc, .nil⟩
+  | byteArrayLit hc => exact ⟨_, [], .head (fun f a h => by rw [hc] at h; cases h), .byteArrayLit hc, .nil⟩
 
 /-- A type `H` applied step by step through Π types to the arguments `xs`, with result type `R`. -/
 inductive PiApps {ζ : Sigs} {ℓ n : Nat} (E : Env ζ) (Γ : Metalean.Ctx ζ ℓ 0 n) (H : Expr ζ ℓ n) :
