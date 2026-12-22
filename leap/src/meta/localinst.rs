@@ -44,6 +44,10 @@ pub struct LocalInsts {
     open_prefix: Arc<std::sync::Mutex<Option<OpenPrefixCache>>>,
 }
 
+impl LocalInsts {
+    pub(super) fn has_scoped_imports(&self, namespace: &Name) -> bool { self.scoped_imports.contains_key(namespace) }
+}
+
 impl Meta {
     pub(super) fn prepare_local_instances(&mut self, registered: usize) {
         self.local.base = registered;
@@ -824,10 +828,9 @@ impl Meta {
     /// Go back to the entries `save_entries` saved, its local instances in force again.
     pub fn restore_entries(&mut self, saved: EntriesSnapshot) {
         let xcache_unchanged = self.info.red.version() == saved.info.red.version()
+            && self.info.registrations == saved.info.registrations
             && self.info.instances.len() == saved.info.instances.len()
-            && self.info.default_instance_record_count() == saved.info.default_instance_record_count()
             && self.info.unification_hints.version() == saved.info.unification_hints.version()
-            && self.info.classes.len() == saved.info.classes.len()
             && self.local.scope.iter().filter(|e| matches!(e.action, InstanceScopeAction::View(_)))
                 .eq(saved.local.scope.iter().filter(|e| matches!(e.action, InstanceScopeAction::View(_))));
         let inst_unchanged = xcache_unchanged

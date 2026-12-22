@@ -723,12 +723,9 @@ impl Meta {
             if scope.is_none() && crate::core::Core::module_of(self, *name).is_some() {
                 self.info.red.add_extra(None, *name, crate::info::Red::from_record(status));
             }
-            // An answer found before the constant existed is still valid; others may have unfolded it, or not.
-            match self.env.index_of(*name) {
-                Some(i) if self.xcache.red_version == red_before => self.xcache.keep_older_than(i),
-                _ => self.xcache.clear_answers(),
+            if self.env.index_of(*name).is_some() {
+                self.note_reducibility_changes(red_before, &[*name]);
             }
-            self.xcache.red_version = self.info.red.version();
             self.xcands.clear();
             self.synth.clear_scope_caches();
             self.synth.change_view(self.info.red.version());
@@ -774,7 +771,6 @@ impl Meta {
 
     pub(crate) fn reducibility_view_changed(&mut self) {
         self.xcache.clear_answers();
-        self.xcache.red_version = self.info.red.version();
         self.xcands.clear();
         self.synth.clear_scope_caches();
         self.synth.change_view(self.info.red.version());
@@ -873,6 +869,7 @@ impl Meta {
         // rule 6).
         self.import_rank = rank.into();
         self.xcache.clear_answers();
+        self.red_changes.clear();
         self.xcands.clear();
         self.lasting.begin_module();
         self.hb.units = crate::units::cost();
@@ -896,7 +893,6 @@ impl Meta {
         self.import_revision = Some((self.env.revision(), self.env.len()));
         self.loaded = Some(modules.loaded(m));
         if !self.restore_view_only && self.visible.as_ref() == Some(&visible) {
-            self.xcache.red_version = self.info.red.version();
             return;
         }
         self.restore_view_only = false;
@@ -907,7 +903,6 @@ impl Meta {
         self.import_all_modules = modules.view(&visible).into_iter()
             .filter_map(|(n, _)| (n != module && visible.private(modules.index(n).expect("visible module"))).then_some(n)).collect();
         self.info.module_view_with_rank(&self.st.names, modules, &visible, Some(&self.import_rank), true);
-        self.xcache.red_version = self.info.red.version();
         self.environment_generation += 1;
         self.visible_constants = Some(visible.clone());
         self.visible = Some(visible);
@@ -933,6 +928,7 @@ impl Meta {
         let visible = modules.visible(m);
         self.import_rank = rank.into();
         self.xcache.clear_answers();
+        self.red_changes.clear();
         self.xcands.clear();
         self.lasting.begin_module();
         self.hb.units = crate::units::cost();
@@ -975,7 +971,6 @@ impl Meta {
         self.import_all_modules = modules.view(&visible).into_iter()
             .filter_map(|(n, _)| (n != module && visible.private(modules.index(n).expect("visible module"))).then_some(n)).collect();
         self.info.module_view_with_rank(&self.st.names, modules, &visible, Some(&self.import_rank), true);
-        self.xcache.red_version = self.info.red.version();
         self.environment_generation += 1;
         self.visible_constants = Some(visible.clone());
         self.visible = Some(visible);
@@ -997,6 +992,7 @@ impl Meta {
         modules.current = Some(m);
         self.kernel_pending.clear();
         self.xcache.clear_answers();
+        self.red_changes.clear();
         self.xcands.clear();
         self.lasting.begin_module();
         self.import_revision = Some((self.env.revision(), self.env.len()));
@@ -1009,7 +1005,6 @@ impl Meta {
             self.loaded = Some(modules.loaded(m));
             let modules = self.modules.as_ref().expect("modules");
             self.info.module_view_with_rank(&self.st.names, modules, &visible, None, false);
-            self.xcache.red_version = self.info.red.version();
             self.visible_constants = Some(visible.clone());
             self.visible = Some(visible);
         } else {

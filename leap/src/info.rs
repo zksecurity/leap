@@ -168,6 +168,15 @@ fn red_version() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Equal versions are the same registrations of instances, default instances and classes: every registration takes a
+/// version never used before, and a clone keeps it. The local instances of a scope are not registrations.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Registrations(u64);
+
+impl Default for Registrations {
+    fn default() -> Self { Self(red_version()) }
+}
+
 impl Default for Reducibility {
     fn default() -> Self {
         Self { entries: SharedMap::default(), imported: RedIndex::default(), sources: Default::default(),
@@ -1964,6 +1973,7 @@ pub struct Info {
     /// Total instance records loaded or added (matches `instances.len()` outside local-only appends).
     instance_records: usize,
     default_instance_records: usize,
+    pub(crate) registrations: Registrations,
     /// Discrimination tree keys for scoped instances and live-module registrations (unscoped imported
     /// instances are already in `inst_trie` and never re-activated via `inst_keys`).
     inst_keys: crate::shared::LayeredMap<u32, Box<[crate::meta::discr::Key]>>,
@@ -2787,6 +2797,7 @@ impl Info {
         build_instance_view: bool,
     ) {
         self.view = Some(visible.identity());
+        self.registrations = Registrations::default();
         if build_instance_view {
             let rank = match shared_rank {
                 Some(r) => r.clone(),

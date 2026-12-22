@@ -66,6 +66,7 @@ impl Info {
         self.view_inner(names, sees, false);
     }
     fn view_inner(&mut self, names: &Names, sees: impl Fn(u32, bool) -> bool, skip_red: bool) {
+        self.registrations = Registrations::default();
         self.red.clear();
         self.default_instances.clear();
         self.custom_eliminators.clear();
@@ -410,16 +411,19 @@ impl Info {
                 }
                 self.instances.push(e);
                 self.instance_records += 1;
+                self.registrations = Registrations::default();
                 if store_keys {
                     self.inst_keys.insert(idx, keys.into_boxed_slice());
                 }
             }
             Record::DefaultInstance { name, class, priority } => {
                 self.default_instance_records += 1;
+                self.registrations = Registrations::default();
                 self.added.push((module, Added::DefaultInstance { class: *class, inst: *name, prio: *priority }));
             }
             Record::Class { name, out_params, out_level_params } => {
                 self.classes.insert(*name, ClassInfo { out_params: out_params.clone(), out_level_params: out_level_params.clone() });
+                self.registrations = Registrations::default();
             }
             Record::Structure { name, field_names, fields, parents, resolution_order } => {
                 let fields = fields.iter().map(|f| FieldInfo {
@@ -1223,6 +1227,7 @@ impl Clone for Info {
             instances: self.instances.clone(),
             instance_records: self.instance_records,
             default_instance_records: self.default_instance_records,
+            registrations: self.registrations,
             inst_keys: self.inst_keys.clone(),
             added: self.added.clone(),
             namespace_flat: self.namespace_flat.clone(),
