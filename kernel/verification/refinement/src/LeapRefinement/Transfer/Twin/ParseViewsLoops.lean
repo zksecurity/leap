@@ -513,7 +513,7 @@ theorem parse.views.ModuleViews.canonical_ranks_loop1_src
 /-- `parse.views.Input.refresh_context_loop` records the spelling of each name in the context array. -/
 theorem parse.views.Input.refresh_context_loop_src
     {iter : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter Str)}
-    {self : parse.Input} {names : Array (Option U32) 25#usize}
+    {self : parse.Input} {names : Array (Option U32) 31#usize}
     (hfmN : ∀ m, env.Environment.impl.name_map self.env = ok m → ∀ fm, m.flat = some fm →
       FlatBaseOK Kernel.PairArcStrU32.Insts.Leap_kernelStoragePageRecord
         (alloc.sync.Arc.deref fm).entries)
@@ -521,7 +521,7 @@ theorem parse.views.Input.refresh_context_loop_src
       FlatBaseOK Kernel.PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord
         (alloc.sync.Arc.deref fm).entries)
     (hfmC : ∀ current, self.views.current = some current → FlatBaseOK GetKind.VecU64.kind.record self.views.closures)
-    {own : Option InputId} {q rest : Cursor pureSignature} {r : Array (Option U32) 25#usize}
+    {own : Option InputId} {q rest : Cursor pureSignature} {r : Array (Option U32) 31#usize}
     (hq : AllReplies (LegalReply pureClosures own) q)
     (h : (Leap.Host.Twin.Body.Kernel.parse.views.Input.refresh_context_loop iter self names).eval
       (Leap.Host.Twin.Body.Kernel.parse.views.Input.refresh_context_loop iter self names).entry q =
@@ -541,8 +541,8 @@ theorem parse.views.Input.refresh_context_loop_src
     refine Body.mutual_spec
       (spec := fun (_ : Unit)
         (p : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter Str) × parse.Input ×
-          Array (Option U32) 25#usize)
-        (q : Cursor pureSignature) (w : Array (Option U32) 25#usize) (mid : Cursor pureSignature) =>
+          Array (Option U32) 31#usize)
+        (q : Cursor pureSignature) (w : Array (Option U32) 31#usize) (mid : Cursor pureSignature) =>
         (∃ used, q = used ++ mid) ∧
           ((∀ m, env.Environment.impl.name_map p.2.1.env = ok m → ∀ fm, m.flat = some fm →
               FlatBaseOK Kernel.PairArcStrU32.Insts.Leap_kernelStoragePageRecord
@@ -780,7 +780,7 @@ theorem parse.views.prop_cheap_loop0_src {t : term.Terms} {e : U32}
     | Let _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
     | Proj _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
     | Nat => exact (MBody.evalWith_lift_ok hrun).1
-    | Str => exact (MBody.evalWith_lift_ok hrun).1
+    | Str | ByteArray => exact (MBody.evalWith_lift_ok hrun).1
   exact key.2 hw hwe hq
 
 /-- `parse.views.prop_cheap_loop1` walks the application head, counting the arguments it passes. -/
@@ -836,7 +836,7 @@ theorem parse.views.prop_cheap_loop1_src {t : term.Terms} {e : U32} {args : Usiz
     | Let _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
     | Proj _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
     | Nat => exact (MBody.evalWith_lift_ok hrun).1
-    | Str => exact (MBody.evalWith_lift_ok hrun).1
+    | Str | ByteArray => exact (MBody.evalWith_lift_ok hrun).1
   exact key.2 hw hwe hq
 
 /-- `parse.views.prop_cheap_loop2` walks `args` `Pi` binders of the argument spine; when the count runs
@@ -896,7 +896,7 @@ theorem parse.views.prop_cheap_loop2_src {t : term.Terms} {args : Usize} {p : U3
       | Let _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
       | Proj _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
       | Nat => exact (MBody.evalWith_lift_ok hrun).1
-      | Str => exact (MBody.evalWith_lift_ok hrun).1
+      | Str | ByteArray => exact (MBody.evalWith_lift_ok hrun).1
     · rw [dite_eq_right hgt] at hrun
       rw [ite_eq_right hgt]
       exact (MBody.evalWith_lift_ok hrun).1

@@ -64,7 +64,7 @@ private theorem identical_constructor_src {s : parse.Input} {eq : declaration.id
   dsimp only [DeclMapIndex] at rowRun
   rw [rowRun, bind_ok, derefRun, bind_ok,
     declaration.identical.Equal.signature_src scope.packed.base scope.extra.base
-      scope.level_args.base scope.nats.base scope.strs.base levels.base legalMid sigRun, bind_ok]
+      scope.level_args.base scope.nats.base scope.strs.base scope.byte_arrays.base levels.base legalMid sigRun, bind_ok]
   simpa only [derefRun] using (body_lift_ok finish).1
 
 private abbrev TypeLoopArgs := parse.Input × declaration.identical.Equal × declaration.Inductive × U32 ×
@@ -178,7 +178,7 @@ private theorem identical_type_src {s : parse.Input} {eq : declaration.identical
   dsimp only [DeclMapIndex] at rowRun
   rw [rowRun, bind_ok, derefRun, bind_ok,
     declaration.identical.Equal.signature_src scope.packed.base scope.extra.base
-      scope.level_args.base scope.nats.base scope.strs.base levels.base legalMid sigRun, bind_ok]
+      scope.level_args.base scope.nats.base scope.strs.base scope.byte_arrays.base levels.base legalMid sigRun, bind_ok]
   simp only [Aeneas.Std.uncurry_apply_pair]
   by_cases sameSig : same = true
   · replace compare := (body_dite_pos sameSig).symm.trans compare
