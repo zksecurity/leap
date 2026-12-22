@@ -293,7 +293,7 @@ attribute [lia symbol 100] f
 -- exponentiation threshold in `evalNat`, and non-proposition `[grind inj]`.
 axiom ax_overapplied (c : Bool) (x : Nat) : (if c then f else g) (g x) = f x
 /--
-error: '@[grind .] theorem overapplied_head' failed to find patterns, consider using different options or the 'grind_pattern' command
+error: `@[grind .] theorem overapplied_head` failed to find patterns, consider using different options or the `grind_pattern` command
 -/
 #guard_msgs in
 @[grind .]
@@ -321,7 +321,7 @@ theorem my_eq_thm (x : Nat) : MyEq (f x) (g x) := ax_my_eq x
 
 axiom ax_big_exp (x : Nat) : f (x + 2 ^ 300) = g x
 /--
-warning: exponent 300 exceeds the threshold 256, exponentiation operation was not evaluated, use 'set_option exponentiation.threshold <num>' to set a new threshold
+warning: exponent 300 exceeds the threshold 256, exponentiation operation was not evaluated, use `set_option exponentiation.threshold <num>` to set a new threshold
 -/
 #guard_msgs in
 @[grind =]
