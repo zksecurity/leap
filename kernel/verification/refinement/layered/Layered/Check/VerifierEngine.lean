@@ -50,7 +50,7 @@ theorem verifier_engine_inv {t : term.Terms} {ev : env.Environment} {ctx : synth
   cases Result.ok_injective call
   obtain ⟨het, heenv, hectx, hkn, hpk, hex, -⟩ := engine_new_fields hnew
   have hkn' : en1.known = kn := Result.ok_injective (hkn.symm.trans known)
-  have ho : OuterOKIn false rows en1 := by
+  have ho : OuterOKIn none rows en1 := by
     refine ⟨?_, ?_, ?_, ⟨fun k x h => (by rw [hpk] at h; cases h), fun k x h => (by rw [hex] at h; cases h)⟩,
       engine_new_declMetaAgrees envOK.table envOK.quotKind hnew, ?_, ?_, trivial⟩
     · rw [het]; exact store

@@ -19,6 +19,8 @@ open Leap.Refinement.Terms Layered.Terms Layered.Nbe Layered.Nbe.Physical
 
 namespace Layered.Check
 
+variable {scope : CheckScope}
+
 /-! ### Operational read-back relation `Quotes` -/
 
 /-- Operational read-back relation: `e` is a syntax DAG produced by `Engine::quote` on `v` in
@@ -399,60 +401,60 @@ variable {rows : U32 → Option env.Decl}
 
 private theorem quotes_of_found {en : nbe.Engine} {G : Ghost} {Δ : Ctx} {v : CVal}
     {n : expr_ast.Node} {i : U32} (hfd : Found en.t.scope n i)
-    (h : ∀ old, (engineWorld en).node i = some old → NodeSame old n →
-      Quotes (engineWorld en) G.locals Δ v i) :
-    Quotes (engineWorld en) G.locals Δ v i := by
+    (h : ∀ old, (scopedEngineWorld scope en).node i = some old → NodeSame old n →
+      Quotes (scopedEngineWorld scope en) G.locals Δ v i) :
+    Quotes (scopedEngineWorld scope en) G.locals Δ v i := by
   obtain ⟨old, hc, hs⟩ := hfd
   exact h old hc hs
 
 /-- Contract predicates for `Proof.Quote.induct` proving `Quotes`. -/
-private def QuoteRelSpec (rows : U32 → Option env.Decl)
+private def QuoteRelSpec (scope : CheckScope) (rows : U32 → Option env.Decl)
     (fn : nbe.Engine → nbe.V → Result ((core.result.Result U32 nbe.Fail) × nbe.Engine)) : Prop :=
   ∀ {G : Ghost} {Δ : Ctx} {en en' : nbe.Engine} {v : nbe.V} {a : CVal}
     {r : core.result.Result U32 nbe.Fail},
-    Inv (engineWorld en) G Δ en → OuterOK rows en → ReadsVal (EngineRd en) v a → a.Below en.d.val →
+    Inv (scopedEngineWorld scope en) G Δ en → OuterOK rows en → ReadsVal (EngineRd en) v a → a.Below en.d.val →
     (G.handles.val v).Allows Δ →
     fn en v = Result.ok (r, en') →
-    ∃ G', QuotePost rows G Δ en en' G' ∧ QuoteOut r en' ∧
-      ∀ e, r = .Ok e → Quotes (engineWorld en') G'.locals Δ a e
+    ∃ G', QuotePost scope rows G Δ en en' G' ∧ QuoteOut r en' ∧
+      ∀ e, r = .Ok e → Quotes (scopedEngineWorld scope en') G'.locals Δ a e
 
-private def QuoteRelCallSpec (rows : U32 → Option env.Decl)
+private def QuoteRelCallSpec (scope : CheckScope) (rows : U32 → Option env.Decl)
     (fn : nbe.Engine.quote.closure → nbe.Engine → Result ((core.result.Result U32 nbe.Fail) × nbe.Engine)) :
     Prop :=
   ∀ {G : Ghost} {Δ : Ctx} {en en' : nbe.Engine} {v : nbe.V} {a : CVal}
     {r : core.result.Result U32 nbe.Fail},
-    Inv (engineWorld en) G Δ en → OuterOK rows en → ReadsVal (EngineRd en) v a → a.Below en.d.val →
+    Inv (scopedEngineWorld scope en) G Δ en → OuterOK rows en → ReadsVal (EngineRd en) v a → a.Below en.d.val →
     (G.handles.val v).Allows Δ →
     fn v en = Result.ok (r, en') →
-    ∃ G', QuotePost rows G Δ en en' G' ∧ QuoteOut r en' ∧
-      ∀ e, r = .Ok e → Quotes (engineWorld en') G'.locals Δ a e
+    ∃ G', QuotePost scope rows G Δ en en' G' ∧ QuoteOut r en' ∧
+      ∀ e, r = .Ok e → Quotes (scopedEngineWorld scope en') G'.locals Δ a e
 
-private def QuoteRelBodySpec (rows : U32 → Option env.Decl)
+private def QuoteRelBodySpec (scope : CheckScope) (rows : U32 → Option env.Decl)
     (fn : nbe.Engine → nbe.V → nbe.V → Result ((core.result.Result U32 nbe.Fail) × nbe.Engine)) : Prop :=
   ∀ {G : Ghost} {Δ : Ctx} {en en' : nbe.Engine} {v x : nbe.V} {a b : CVal}
     {r : core.result.Result U32 nbe.Fail},
-    Inv (engineWorld en) G Δ en → OuterOK rows en → ReadsVal (EngineRd en) v a →
+    Inv (scopedEngineWorld scope en) G Δ en → OuterOK rows en → ReadsVal (EngineRd en) v a →
     ((∃ d σ body, a = .lam d σ body) ∨ IsPi a) →
     ReadsVal (EngineRd en) x b → a.Below en.d.val → b.Below en.d.val →
     (G.handles.val v).Allows Δ → (G.handles.val x).Allows Δ →
     fn en v x = Result.ok (r, en') →
-    ∃ G', QuotePost rows G Δ en en' G' ∧ QuoteOut r en' ∧
+    ∃ G', QuotePost scope rows G Δ en en' G' ∧ QuoteOut r en' ∧
       ∀ e, r = .Ok e →
         (∃ d σ body rb, a = .lam d σ body ∧
-          Replays (engineWorld en') G'.locals Δ (.apply a b rb) ∧
-          Quotes (engineWorld en') G'.locals Δ rb e) ∨
-        (IsPi a ∧ ∃ rb, Replays (engineWorld en') G'.locals Δ (.inst a b rb) ∧
-          Quotes (engineWorld en') G'.locals Δ rb e)
+          Replays (scopedEngineWorld scope en') G'.locals Δ (.apply a b rb) ∧
+          Quotes (scopedEngineWorld scope en') G'.locals Δ rb e) ∨
+        (IsPi a ∧ ∃ rb, Replays (scopedEngineWorld scope en') G'.locals Δ (.inst a b rb) ∧
+          Quotes (scopedEngineWorld scope en') G'.locals Δ rb e)
 
-private def QuoteRelLoopSpec (rows : U32 → Option env.Decl)
+private def QuoteRelLoopSpec (scope : CheckScope) (rows : U32 → Option env.Decl)
     (fn : core.ops.range.Range Usize → nbe.Engine → U32 → U32 →
       Result ((nbe.Engine × U32) ⊕ QuoteReply)) : Prop :=
   ∀ {G : Ghost} {Δ : Ctx} {iter : core.ops.range.Range Usize} {en : nbe.Engine}
     {e start : U32} {ch : CHead} {es : List CVal}
     {out : (nbe.Engine × U32) ⊕ QuoteReply},
-    Inv (engineWorld en) G Δ en → OuterOK rows en → e.val < termLen en.t.scope →
+    Inv (scopedEngineWorld scope en) G Δ en → OuterOK rows en → e.val < termLen en.t.scope →
     iter.«end».val = es.length → iter.start.val ≤ es.length →
-    Quotes (engineWorld en) G.locals Δ (.neutral ch (es.take iter.start.val)) e →
+    Quotes (scopedEngineWorld scope en) G.locals Δ (.neutral ch (es.take iter.start.val)) e →
     (∀ j, iter.start.val ≤ j → j < iter.«end».val →
       ∃ w a, en.s.spine_args.val[start.val + j]? = some w ∧
         ReadsVal (EngineRd en) w a ∧ a.Below en.d.val ∧ (G.handles.val w).Allows Δ ∧
@@ -460,34 +462,34 @@ private def QuoteRelLoopSpec (rows : U32 → Option env.Decl)
     fn iter en e start = Result.ok out →
     match out with
     | .inl (en', e') =>
-        ∃ G', QuotePost rows G Δ en en' G' ∧ e'.val < termLen en'.t.scope ∧
-          Quotes (engineWorld en') G'.locals Δ (.neutral ch es) e'
+        ∃ G', QuotePost scope rows G Δ en en' G' ∧ e'.val < termLen en'.t.scope ∧
+          Quotes (scopedEngineWorld scope en') G'.locals Δ (.neutral ch es) e'
     | .inr (r, en') =>
-        ∃ G', QuotePost rows G Δ en en' G' ∧ QuoteOut r en' ∧
-          ∀ e', r = .Ok e' → Quotes (engineWorld en') G'.locals Δ (.neutral ch es) e'
+        ∃ G', QuotePost scope rows G Δ en en' G' ∧ QuoteOut r en' ∧
+          ∀ e', r = .Ok e' → Quotes (scopedEngineWorld scope en') G'.locals Δ (.neutral ch es) e'
 
-private structure QuoteRelContract (rows : U32 → Option env.Decl) (fs : Proof.Quote.Functions) : Prop where
-  quote : QuoteRelSpec rows (Proof.Quote.quote fs)
-  call : QuoteRelCallSpec rows
+private structure QuoteRelContract (scope : CheckScope) (rows : U32 → Option env.Decl) (fs : Proof.Quote.Functions) : Prop where
+  quote : QuoteRelSpec scope rows (Proof.Quote.quote fs)
+  call : QuoteRelCallSpec scope rows
     (Proof.Quote.quote.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultU32Fail.call_once fs)
-  body : QuoteRelBodySpec rows (Proof.Quote.quote_body fs)
-  loop : QuoteRelLoopSpec rows
+  body : QuoteRelBodySpec scope rows (Proof.Quote.quote_body fs)
+  loop : QuoteRelLoopSpec scope rows
     (Proof.Quote.quote.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultU32Fail.call_once_loop1 fs)
 
-private theorem quoteRelSpec_adm : Lean.Order.admissible (QuoteRelSpec rows) := by
+private theorem quoteRelSpec_adm : Lean.Order.admissible (QuoteRelSpec scope rows) := by
   unfold QuoteRelSpec; admissible_call_eq_ok
 
-private theorem quoteRelCallSpec_adm : Lean.Order.admissible (QuoteRelCallSpec rows) := by
+private theorem quoteRelCallSpec_adm : Lean.Order.admissible (QuoteRelCallSpec scope rows) := by
   unfold QuoteRelCallSpec; admissible_call_eq_ok
 
-private theorem quoteRelBodySpec_adm : Lean.Order.admissible (QuoteRelBodySpec rows) := by
+private theorem quoteRelBodySpec_adm : Lean.Order.admissible (QuoteRelBodySpec scope rows) := by
   unfold QuoteRelBodySpec; admissible_call_eq_ok
 
-private theorem quoteRelLoopSpec_adm : Lean.Order.admissible (QuoteRelLoopSpec rows) := by
+private theorem quoteRelLoopSpec_adm : Lean.Order.admissible (QuoteRelLoopSpec scope rows) := by
   unfold QuoteRelLoopSpec; admissible_call_eq_ok
 
 private theorem quoteRelContract_admissible :
-    Lean.Order.admissible (QuoteRelContract rows) :=
+    Lean.Order.admissible (QuoteRelContract scope rows) :=
   fun c hch hmem =>
   { quote := Proof.Quote.quote.admissible _ quoteRelSpec_adm c hch (fun _ h => (hmem _ h).quote)
     call := Proof.Quote.quote.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultU32Fail.call_once.admissible
@@ -496,8 +498,8 @@ private theorem quoteRelContract_admissible :
     loop := Proof.Quote.quote.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultU32Fail.call_once_loop1.admissible
       _ quoteRelLoopSpec_adm c hch (fun _ h => (hmem _ h).loop) }
 
-private theorem quoteRel_fn_step (fs : Proof.Quote.Functions) (hc : QuoteRelContract rows fs) :
-    QuoteRelSpec rows (Proof.Quote.quote (Proof.Quote.body fs)) := by
+private theorem quoteRel_fn_step (fs : Proof.Quote.Functions) (hc : QuoteRelContract scope rows fs) :
+    QuoteRelSpec scope rows (Proof.Quote.quote (Proof.Quote.body fs)) := by
   intro G Δ en en' v a r hinv ho hr hb ha h
   change nbe.Engine.guarded
     ⟨Proof.Quote.quote.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultU32Fail.call_once fs⟩
@@ -509,7 +511,7 @@ private theorem quoteRel_fn_step (fs : Proof.Quote.Functions) (hc : QuoteRelCont
     obtain ⟨⟨fail, next⟩, hfail, h⟩ := bind_eq_ok h
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     obtain ⟨_, rfl, e, rfl⟩ := fail_depth_limit_engine_eq hfail
-    have hp := ReadbackPostIn.of_engine ((ho.toIn true).with_depths en.d i1)
+    have hp := ReadbackPostIn.of_engine ((ho.toIn (some scope)).with_depths en.d i1)
       (EnginePost.of_failure (o := some (.Error e)) (hinv.with_depths en.d i1))
     exact ⟨G, (hp.redepth (en := en) (z := i1) rfl rfl).toQuotePost,
       (fun _ he => by cases he), fun _ he => by cases he⟩
@@ -519,8 +521,8 @@ private theorem quoteRel_fn_step (fs : Proof.Quote.Functions) (hc : QuoteRelCont
     obtain ⟨G', hp, hout, hq⟩ := hc.call (hinv.with_depths en.d i) (ho.with_depths en.d i) hr hb ha hcall
     exact ⟨G', hp.redepth (en := en) (z := i1) rfl hp.d, hout, hq⟩
 
-private theorem quoteRel_loop_step (fs : Proof.Quote.Functions) (hc : QuoteRelContract rows fs) :
-    QuoteRelLoopSpec rows
+private theorem quoteRel_loop_step (fs : Proof.Quote.Functions) (hc : QuoteRelContract scope rows fs) :
+    QuoteRelLoopSpec scope rows
       (Proof.Quote.quote.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultU32Fail.call_once_loop1
         (Proof.Quote.body fs)) := by
   intro G Δ iter en e start ch es out hinv ho he hend hle hq hargs h
@@ -560,11 +562,11 @@ private theorem quoteRel_loop_step (fs : Proof.Quote.Functions) (hc : QuoteRelCo
       have hval := hout1 val rfl
       obtain ⟨rf, hrf⟩ := hp1.outer.decodes he1'
       obtain ⟨ra, hra⟩ := hp1.outer.decodes hval
-      obtain ⟨hp2In, he2, hfd2⟩ := ReadbackPostIn.node (A := true) hp1.inv (hp1.outer.toIn true)
+      obtain ⟨hp2In, he2, hfd2⟩ := ReadbackPostIn.node (A := (some scope)) hp1.inv (hp1.outer.toIn (some scope))
         (n := .App e val) ⟨rf, ra, rfl, hrf, hra⟩ (fun _ hv => by cases hv) happ
       have hp2 := hp2In.toQuotePost
       have hp12 := hp1.trans hp2
-      have hqStep : Quotes (engineWorld { en1 with t }) G1.locals Δ
+      have hqStep : Quotes (scopedEngineWorld scope { en1 with t }) G1.locals Δ
           (.neutral ch (es.take iter1.start.val)) e2 := by
         have htake : es.take iter1.start.val = es.take iter.start.val ++ [a0] := by
           rw [hs1, List.take_add_one, hget0]; simp
@@ -588,8 +590,8 @@ private theorem quoteRel_loop_step (fs : Proof.Quote.Functions) (hc : QuoteRelCo
         obtain ⟨G2, hp3, hout3, hq3⟩ := hrec
         exact ⟨G2, hp12.trans hp3, hout3, hq3⟩
 
-private theorem quoteRel_body_step (fs : Proof.Quote.Functions) (hc : QuoteRelContract rows fs) :
-    QuoteRelBodySpec rows (Proof.Quote.quote_body (Proof.Quote.body fs)) := by
+private theorem quoteRel_body_step (fs : Proof.Quote.Functions) (hc : QuoteRelContract scope rows fs) :
+    QuoteRelBodySpec scope rows (Proof.Quote.quote_body (Proof.Quote.body fs)) := by
   intro G Δ en en' v x a b r hinv ho hrv hshape hrx hbv hbx hav hax h
   dsimp only [Proof.Quote.body, Proof.Quote.quote_body] at h
   obtain ⟨vw, hvw, h⟩ := bind_eq_ok h
@@ -599,7 +601,7 @@ private theorem quoteRel_body_step (fs : Proof.Quote.Functions) (hc : QuoteRelCo
   have hj := LocalOrigin.join_allows hav hax
   split at h
   · obtain ⟨⟨r0, en1⟩, hap, h⟩ := bind_eq_ok h
-    obtain ⟨G1, hp1e, hout⟩ := engine_apply_sound (engineWorld en) hinv hrv hrx hbv hbx hav hax hap
+    obtain ⟨G1, hp1e, hout⟩ := engine_apply_sound (scopedEngineWorld scope en) hinv hrv hrx hbv hbx hav hax hap
     have hp1 := QuotePost.of_engine ho hp1e
     cases r0 with
     | Err _ =>
@@ -627,7 +629,7 @@ private theorem quoteRel_body_step (fs : Proof.Quote.Functions) (hc : QuoteRelCo
       · exact hpi
     obtain ⟨⟨r0, en1⟩, hin, h⟩ := bind_eq_ok h
     obtain ⟨G1, hp1e, hout⟩ :=
-      engine_instantiate_sound (engineWorld en) hinv hrv hpi hrx hbv hbx hav hax hin
+      engine_instantiate_sound (scopedEngineWorld scope en) hinv hrv hpi hrx hbv hbx hav hax hin
     have hp1 := QuotePost.of_engine ho hp1e
     cases r0 with
     | Err _ =>
@@ -640,18 +642,18 @@ private theorem quoteRel_body_step (fs : Proof.Quote.Functions) (hc : QuoteRelCo
       exact ⟨G2, hp1.trans hp2, hout2, fun e he =>
         .inr ⟨hpi, τ, (Evidence.replays hev hj).mono (hp1.trans hp2).wx hp2.ghost.locals, hq2 e he⟩⟩
 
-private theorem quoteRel_binder_step (fs : Proof.Quote.Functions) (hc : QuoteRelContract rows fs)
+private theorem quoteRel_binder_step (fs : Proof.Quote.Functions) (hc : QuoteRelContract scope rows fs)
     {G : Ghost} {Δ : Ctx} {en en' : nbe.Engine} {v : nbe.V} {a : CVal}
     {r : core.result.Result U32 nbe.Fail}
-    (hinv : Inv (engineWorld en) G Δ en) (ho : OuterOK rows en) (hr : ReadsVal (EngineRd en) v a)
+    (hinv : Inv (scopedEngineWorld scope en) G Δ en) (ho : OuterOK rows en) (hr : ReadsVal (EngineRd en) v a)
     (hshape : (∃ d σ body, a = .lam d σ body) ∨ IsPi a)
     (hb : a.Below en.d.val) (ha : (G.handles.val v).Allows Δ)
     (h : quoteBinderRun fs en v = Result.ok (r, en')) :
-    ∃ G', QuotePost rows G Δ en en' G' ∧ QuoteOut r en' ∧
-      ∀ e, r = .Ok e → Quotes (engineWorld en') G'.locals Δ a e := by
+    ∃ G', QuotePost scope rows G Δ en en' G' ∧ QuoteOut r en' ∧
+      ∀ e, r = .Ok e → Quotes (scopedEngineWorld scope en') G'.locals Δ a e := by
   unfold quoteBinderRun at h
   obtain ⟨⟨r0, en1⟩, hld, h⟩ := bind_eq_ok h
-  obtain ⟨G1, hp1e, hdom⟩ := engine_lam_domain_sound (engineWorld en) hinv hr hshape hb ha hld
+  obtain ⟨G1, hp1e, hdom⟩ := engine_lam_domain_sound (scopedEngineWorld scope en) hinv hr hshape hb ha hld
   have hp1 := QuotePost.of_engine ho hp1e
   cases r0 with
   | Err _ =>
@@ -709,14 +711,14 @@ private theorem quoteRel_binder_step (fs : Proof.Quote.Functions) (hc : QuoteRel
         have hlt2 := hout4 body rfl
         obtain ⟨rd, hrd⟩ := hseg.outer.decodes hlt1
         obtain ⟨rbd, hrbd⟩ := hseg.outer.decodes hlt2
-        have hdomRep : Replays (engineWorld en4) G4.locals Δ (.dom a D) :=
+        have hdomRep : Replays (scopedEngineWorld scope en4) G4.locals Δ (.dom a D) :=
           (Evidence.replays hDev ha).mono hp1234.wx ((hp2.trans (hp3.trans hseg)).ghost.locals)
-        have hqD4 : Quotes (engineWorld en4) G4.locals Δ D val1 :=
+        have hqD4 : Quotes (scopedEngineWorld scope en4) G4.locals Δ D val1 :=
           (hqD val1 rfl).mono (hp3.trans hseg).wx (hp3.trans hseg).ghost.locals
         split at h
         · obtain ⟨⟨i2, t⟩, hn, h⟩ := bind_eq_ok h
           obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-          obtain ⟨hp5In, hlt5, hfd5⟩ := ReadbackPostIn.node (A := true) hseg.inv (hseg.outer.toIn true)
+          obtain ⟨hp5In, hlt5, hfd5⟩ := ReadbackPostIn.node (A := (some scope)) hseg.inv (hseg.outer.toIn (some scope))
             (n := .Lam val1 body) ⟨rd, rbd, rfl, hrd, hrbd⟩ (fun _ hv => by cases hv) hn
           have hp5 := hp5In.toQuotePost
           refine ⟨G4, hp1234.trans hp5, fun e he => by cases he; exact hlt5, fun e he => ?_⟩
@@ -739,7 +741,7 @@ private theorem quoteRel_binder_step (fs : Proof.Quote.Functions) (hc : QuoteRel
         · rename_i hnb
           obtain ⟨⟨i2, t⟩, hn, h⟩ := bind_eq_ok h
           obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-          obtain ⟨hp5In, hlt5, hfd5⟩ := ReadbackPostIn.node (A := true) hseg.inv (hseg.outer.toIn true)
+          obtain ⟨hp5In, hlt5, hfd5⟩ := ReadbackPostIn.node (A := (some scope)) hseg.inv (hseg.outer.toIn (some scope))
             (n := .Pi val1 body) ⟨rd, rbd, rfl, hrd, hrbd⟩ (fun _ hv => by cases hv) hn
           have hp5 := hp5In.toQuotePost
           refine ⟨G4, hp1234.trans hp5, fun e he => by cases he; exact hlt5, fun e he => ?_⟩
@@ -757,20 +759,20 @@ private theorem quoteRel_binder_step (fs : Proof.Quote.Functions) (hc : QuoteRel
                 (hin.mono hp5.wx hp5.ghost.locals) hc'
                 (hqD4.mono hp5.wx hp5.ghost.locals) (hqrb.mono hp5.wx hp5.ghost.locals)
 
-private def QuoteRelHeadPost (rows : U32 → Option env.Decl) (G : Ghost) (Δ : Ctx)
+private def QuoteRelHeadPost (scope : CheckScope) (rows : U32 → Option env.Decl) (G : Ghost) (Δ : Ctx)
     (en : nbe.Engine) (ch : CHead) (sp : U32) (s : (nbe.Engine × nbe.Head × U32 × U32) ⊕ QuoteReply) : Prop :=
-  (∃ G1 E hd' e1, s = .inl (E, hd', sp, e1) ∧ QuotePost rows G Δ en E G1 ∧
-    e1.val < termLen E.t.scope ∧ Quotes (engineWorld E) G1.locals Δ (.neutral ch List.nil) e1) ∨
-  (∃ G1 p, s = .inr p ∧ QuotePost rows G Δ en p.2 G1 ∧ QuoteOut p.1 p.2 ∧
+  (∃ G1 E hd' e1, s = .inl (E, hd', sp, e1) ∧ QuotePost scope rows G Δ en E G1 ∧
+    e1.val < termLen E.t.scope ∧ Quotes (scopedEngineWorld scope E) G1.locals Δ (.neutral ch List.nil) e1) ∨
+  (∃ G1 p, s = .inr p ∧ QuotePost scope rows G Δ en p.2 G1 ∧ QuoteOut p.1 p.2 ∧
     ∀ e, p.1 = .Ok e → False)
 
-private theorem quoteRel_head_step (fs : Proof.Quote.Functions) (hc : QuoteRelContract rows fs)
+private theorem quoteRel_head_step (fs : Proof.Quote.Functions) (hc : QuoteRelContract scope rows fs)
     {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {v : nbe.V} {hd : nbe.Head} {sp : U32}
     {ch : CHead} {es : List CVal} {s : (nbe.Engine × nbe.Head × U32 × U32) ⊕ QuoteReply}
-    (hinv : Inv (engineWorld en) G Δ en) (ho : OuterOK rows en)
+    (hinv : Inv (scopedEngineWorld scope en) G Δ en) (ho : OuterOK rows en)
     (hsv : (EngineRd en).slotVal v = some (.Neutral hd sp)) (hhr : Reads (EngineRd en) .head hd ch)
     (hspr : Reads (EngineRd en) .spine sp es) (hbh : ch.Below en.d.val) (ha : (G.handles.val v).Allows Δ)
-    (hs : quoteHeadRun fs en v hd sp = Result.ok s) : QuoteRelHeadPost rows G Δ en ch sp s := by
+    (hs : quoteHeadRun fs en v hd sp = Result.ok s) : QuoteRelHeadPost scope rows G Δ en ch sp s := by
   unfold quoteHeadRun at hs
   cases hd with
   | Var level ty =>
@@ -778,13 +780,13 @@ private theorem quoteRel_head_step (fs : Proof.Quote.Functions) (hc : QuoteRelCo
     split at hs
     · obtain ⟨⟨f, en1⟩, hf, hs⟩ := bind_eq_ok hs
       cases Result.ok_injective hs
-      obtain ⟨hpIn, _⟩ := quote_fail_str_post (A := true) hinv (ho.toIn true) hf
+      obtain ⟨hpIn, _⟩ := quote_fail_str_post (A := (some scope)) hinv (ho.toIn (some scope)) hf
       exact .inr ⟨G, _, rfl, hpIn.toQuotePost, (fun _ he => by cases he), fun _ he => by cases he⟩
     · obtain ⟨i, _, hs⟩ := bind_eq_ok hs
       obtain ⟨i1, _, hs⟩ := bind_eq_ok hs
       obtain ⟨⟨e, t⟩, hn, hs⟩ := bind_eq_ok hs
       cases Result.ok_injective hs
-      obtain ⟨hpIn, hlt, hfd⟩ := ReadbackPostIn.node (A := true) hinv (ho.toIn true)
+      obtain ⟨hpIn, hlt, hfd⟩ := ReadbackPostIn.node (A := (some scope)) hinv (ho.toIn (some scope))
         (n := .Bound i1) (r := .bound i1.val) rfl (fun _ hv => by cases hv) hn
       cases hhr with
       | rigid _ =>
@@ -802,7 +804,7 @@ private theorem quoteRel_head_step (fs : Proof.Quote.Functions) (hc : QuoteRelCo
     have hli' : en.s.locals.val[id.val]? = some li := by rw [← hiv]; exact vec_index hli
     obtain ⟨vs, hsph, _⟩ := SpineHandles.of_reads hspr
     have hne := hinv.locals_ne_of_local hsv hsph hli' ha
-    obtain ⟨hpIn, hlt, hfd⟩ := ReadbackPostIn.node (A := true) hinv (ho.toIn true)
+    obtain ⟨hpIn, hlt, hfd⟩ := ReadbackPostIn.node (A := (some scope)) hinv (ho.toIn (some scope))
       (n := .Free li.index) (r := .free li.index) rfl (fun _ _ => hne) hn
     cases hhr with
     | loc hli2 _ =>
@@ -832,7 +834,7 @@ private theorem quoteRel_head_step (fs : Proof.Quote.Functions) (hc : QuoteRelCo
       obtain ⟨⟨e, t⟩, hn, hs⟩ := bind_eq_ok hs
       cases Result.ok_injective hs
       obtain ⟨rr, hrr⟩ := hp1.outer.decodes (hout1 val rfl)
-      obtain ⟨hp2In, hlt, hfd⟩ := ReadbackPostIn.node (A := true) hp1.inv (hp1.outer.toIn true)
+      obtain ⟨hp2In, hlt, hfd⟩ := ReadbackPostIn.node (A := (some scope)) hp1.inv (hp1.outer.toIn (some scope))
         (n := .Proj n i val) ⟨rr, rfl, hrr⟩ (fun _ hv => by cases hv) hn
       have hp2 := hp2In.toQuotePost
       refine .inl ⟨G1, _, _, _, rfl, hp1.trans hp2, hlt, quotes_of_found hfd fun old hc' hsame => ?_⟩
@@ -868,10 +870,10 @@ private theorem quoteRel_head_step (fs : Proof.Quote.Functions) (hc : QuoteRelCo
     cases Result.ok_injective hs
     obtain ⟨t1, ht1, hls⟩ := quote_loop0_frame _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hl0
     simp only at ht1; subst ht1
-    have hp1In := ReadbackPostIn.of_levels (A := true) hinv (ho.toIn true) hls
+    have hp1In := ReadbackPostIn.of_levels (A := (some scope)) hinv (ho.toIn (some scope)) hls
     unfold term.Terms.constant at hcst
     obtain ⟨ua, _, hcst⟩ := bind_eq_ok hcst
-    obtain ⟨hp2In, hlt, hfd⟩ := ReadbackPostIn.node (A := true) hp1In.inv hp1In.outer
+    obtain ⟨hp2In, hlt, hfd⟩ := ReadbackPostIn.node (A := (some scope)) hp1In.inv hp1In.outer
       (n := .Const n ua) rfl (fun _ hv => by cases hv) hcst
     cases hhr with
     | const _ =>
@@ -880,15 +882,15 @@ private theorem quoteRel_head_step (fs : Proof.Quote.Functions) (hc : QuoteRelCo
       obtain ⟨rfl, _⟩ := hsame
       exact .const hc'
 
-private theorem quoteRel_neutral_step (fs : Proof.Quote.Functions) (hc : QuoteRelContract rows fs)
+private theorem quoteRel_neutral_step (fs : Proof.Quote.Functions) (hc : QuoteRelContract scope rows fs)
     {G : Ghost} {Δ : Ctx} {en en' : nbe.Engine} {v : nbe.V} {hd : nbe.Head} {sp : U32}
     {ch : CHead} {es : List CVal} {r : core.result.Result U32 nbe.Fail}
-    (hinv : Inv (engineWorld en) G Δ en) (ho : OuterOK rows en)
+    (hinv : Inv (scopedEngineWorld scope en) G Δ en) (ho : OuterOK rows en)
     (hsv : (EngineRd en).slotVal v = some (.Neutral hd sp)) (hhr : Reads (EngineRd en) .head hd ch)
     (hspr : Reads (EngineRd en) .spine sp es) (hb : (CVal.neutral ch es).Below en.d.val)
     (ha : (G.handles.val v).Allows Δ) (h : quoteNeutralRun fs en v hd sp = Result.ok (r, en')) :
-    ∃ G', QuotePost rows G Δ en en' G' ∧ QuoteOut r en' ∧
-      ∀ e, r = .Ok e → Quotes (engineWorld en') G'.locals Δ (.neutral ch es) e := by
+    ∃ G', QuotePost scope rows G Δ en en' G' ∧ QuoteOut r en' ∧
+      ∀ e, r = .Ok e → Quotes (scopedEngineWorld scope en') G'.locals Δ (.neutral ch es) e := by
   obtain ⟨hbh, hbel⟩ : ch.Below en.d.val ∧ ∀ x ∈ es, x.Below en.d.val := by
     cases hb with | neutral hh hargs => exact ⟨hh, hargs⟩
   unfold quoteNeutralRun at h
@@ -941,8 +943,8 @@ private theorem quoteRel_neutral_step (fs : Proof.Quote.Functions) (hc : QuoteRe
     cases Result.ok_injective h
     exact ⟨G1, hp1, hout1, fun e he => (hno e he).elim⟩
 
-private theorem quoteRel_call_step (fs : Proof.Quote.Functions) (hc : QuoteRelContract rows fs) :
-    QuoteRelCallSpec rows
+private theorem quoteRel_call_step (fs : Proof.Quote.Functions) (hc : QuoteRelContract scope rows fs) :
+    QuoteRelCallSpec scope rows
       (Proof.Quote.quote.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultU32Fail.call_once
         (Proof.Quote.body fs)) := by
   intro G Δ en en' v a r hinv ho hr hb ha h
@@ -962,8 +964,8 @@ private theorem quoteRel_call_step (fs : Proof.Quote.Functions) (hc : QuoteRelCo
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     obtain ⟨t1, ht1, hls⟩ := export_level_frame _ _ _ hex
     simp only at ht1; subst ht1
-    have hp1In := ReadbackPostIn.of_levels (A := true) hinv (ho.toIn true) hls
-    obtain ⟨hp2In, hlt, hfd⟩ := ReadbackPostIn.node (A := true) hp1In.inv hp1In.outer
+    have hp1In := ReadbackPostIn.of_levels (A := (some scope)) hinv (ho.toIn (some scope)) hls
+    obtain ⟨hp2In, hlt, hfd⟩ := ReadbackPostIn.node (A := (some scope)) hp1In.inv hp1In.outer
       (n := .«Sort» l1) rfl (fun _ hv => by cases hv) hn
     cases hr with
     | sort _ _ =>
@@ -979,7 +981,7 @@ private theorem quoteRel_call_step (fs : Proof.Quote.Functions) (hc : QuoteRelCo
     obtain ⟨a1, _, h⟩ := bind_eq_ok h
     obtain ⟨⟨i2, t⟩, hn, h⟩ := bind_eq_ok h
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    obtain ⟨hpIn, hlt, hfd⟩ := ReadbackPostIn.node (A := true) hinv (ho.toIn true)
+    obtain ⟨hpIn, hlt, hfd⟩ := ReadbackPostIn.node (A := (some scope)) hinv (ho.toIn (some scope))
       (n := .Nat a1) rfl (fun _ hv => by cases hv) hn
     cases hr with
     | nat _ _ =>
@@ -1006,7 +1008,7 @@ private theorem quoteRel_call_step (fs : Proof.Quote.Functions) (hc : QuoteRelCo
     obtain ⟨a1, _, h⟩ := bind_eq_ok h
     obtain ⟨⟨i2, t⟩, hn, h⟩ := bind_eq_ok h
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    obtain ⟨hpIn, hlt, hfd⟩ := ReadbackPostIn.node (A := true) hinv (ho.toIn true)
+    obtain ⟨hpIn, hlt, hfd⟩ := ReadbackPostIn.node (A := (some scope)) hinv (ho.toIn (some scope))
       (n := .ByteArray a1) rfl (fun _ hv => by cases hv) hn
     cases hr with
     | byteArray _ _ =>
@@ -1019,38 +1021,38 @@ private theorem quoteRel_call_step (fs : Proof.Quote.Functions) (hc : QuoteRelCo
   case Unused =>
     obtain ⟨⟨f, en1⟩, hf, h⟩ := bind_eq_ok h
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    obtain ⟨hpIn, _⟩ := quote_fail_str_post (A := true) hinv (ho.toIn true) hf
+    obtain ⟨hpIn, _⟩ := quote_fail_str_post (A := (some scope)) hinv (ho.toIn (some scope)) hf
     exact ⟨G, hpIn.toQuotePost, (fun _ he => by cases he), fun _ he => by cases he⟩
   all_goals
     have hshape := reads_shape_of_slot hr hsv (fun _ _ h => by cases h) (fun _ h => by cases h)
       (fun _ h => by cases h) (fun _ h => by cases h) (fun _ h => by cases h) (fun h => by cases h)
     exact quoteRel_binder_step fs hc hinv ho hr hshape hb ha h
 
-private theorem quoteRel_contract : QuoteRelContract rows Proof.Quote.functions :=
+private theorem quoteRel_contract : QuoteRelContract scope rows Proof.Quote.functions :=
   Proof.Quote.induct _ quoteRelContract_admissible fun fs hc =>
     ⟨quoteRel_fn_step fs hc, quoteRel_call_step fs hc, quoteRel_body_step fs hc, quoteRel_loop_step fs hc⟩
 
 /-- `Engine::quote` produces a term satisfying the operational `Quotes` relation with the quoted value. -/
 private theorem quote_quotes {G : Ghost} {Δ : Ctx} {en en' : nbe.Engine} {v : nbe.V} {a : CVal}
     {r : core.result.Result U32 nbe.Fail}
-    (hinv : Inv (engineWorld en) G Δ en) (ho : OuterOK rows en) (hr : ReadsVal (EngineRd en) v a)
+    (hinv : Inv (scopedEngineWorld scope en) G Δ en) (ho : OuterOK rows en) (hr : ReadsVal (EngineRd en) v a)
     (hb : a.Below en.d.val) (ha : (G.handles.val v).Allows Δ)
     (h : nbe.Engine.quote en v = Result.ok (r, en')) :
-    ∃ G', QuotePost rows G Δ en en' G' ∧ QuoteOut r en' ∧
-      ∀ e, r = .Ok e → Quotes (engineWorld en') G'.locals Δ a e :=
-  (Proof.Quote.quote.eq_functions ▸ quoteRel_contract (rows := rows).quote) hinv ho hr hb ha h
+    ∃ G', QuotePost scope rows G Δ en en' G' ∧ QuoteOut r en' ∧
+      ∀ e, r = .Ok e → Quotes (scopedEngineWorld scope en') G'.locals Δ a e :=
+  (Proof.Quote.quote.eq_functions ▸ quoteRel_contract (scope := scope) (rows := rows).quote) hinv ho hr hb ha h
 
 /-- `Checker::reduce` either returns the input unchanged or returns a term related by `eval`,
 `whnf`, and `Quotes` to the input. -/
 private theorem reduce_quotes {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {e w : U32}
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
+    (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     (he : e.val < termLen ck.en.t.scope) (h : check.Checker.reduce ck e = Result.ok (.Ok w, ck')) :
-    ∃ G', QuotePost rows G Δ ck.en ck'.en G' ∧ ck' = { ck with en := ck'.en } ∧
+    ∃ G', QuotePost scope rows G Δ ck.en ck'.en G' ∧ ck' = { ck with en := ck'.en } ∧
       w.val < termLen ck'.en.t.scope ∧
       (w = e ∨ ∃ v1 v2,
-        Replays (engineWorld ck'.en) G'.locals Δ (.eval CEnv.empty e v1) ∧
-        Replays (engineWorld ck'.en) G'.locals Δ (.whnf v1 v2) ∧
-        Quotes (engineWorld ck'.en) G'.locals Δ v2 w) := by
+        Replays (scopedEngineWorld scope ck'.en) G'.locals Δ (.eval CEnv.empty e v1) ∧
+        Replays (scopedEngineWorld scope ck'.en) G'.locals Δ (.whnf v1 v2) ∧
+        Quotes (scopedEngineWorld scope ck'.en) G'.locals Δ v2 w) := by
   unfold check.Checker.reduce at h
   obtain ⟨b, _, h⟩ := bind_eq_ok h
   split at h
@@ -1061,7 +1063,7 @@ private theorem reduce_quotes {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {e
     cases r0 with
     | Err _ => have := (Prod.mk.inj (Result.ok_injective h)).1; cases this
     | Ok val =>
-      obtain ⟨G1, a, hp1, hr1, hb1, ha1, hre⟩ := eval_term_ok (engineWorld ck.en) hinv hev
+      obtain ⟨G1, a, hp1, hr1, hb1, ha1, hre⟩ := eval_term_ok (scopedEngineWorld scope ck.en) hinv hev
       have hq1 := QuotePost.of_engine ho hp1
       obtain ⟨⟨r1, en2⟩, hwh, h⟩ := bind_eq_ok h
       cases r1 with
@@ -1073,7 +1075,7 @@ private theorem reduce_quotes {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {e
         | Err err => obtain ⟨_, hx⟩ := verdict_err (f := err) hwh; cases hx
         | Ok val2 =>
           obtain ⟨hr, rfl⟩ := verdict_ok hwh; cases hr
-          obtain ⟨G2, hp2, hout2⟩ := engine_whnf_sound (engineWorld en1) hq1.inv hr1 (hb1 _) ha1 hw2
+          obtain ⟨G2, hp2, hout2⟩ := engine_whnf_sound (scopedEngineWorld scope en1) hq1.inv hr1 (hb1 _) ha1 hw2
           have hq2 := QuotePost.of_engine hq1.outer hp2
           obtain ⟨⟨r3, en3⟩, hrb, h⟩ := bind_eq_ok h
           obtain ⟨hr3, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
@@ -1094,14 +1096,14 @@ private theorem reduce_quotes {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {e
 /-- `Checker::whnf` either returns `e` unchanged or returns a certified reduct `w` related to `e`
 by `eval`, `whnf`, `Quotes`, and `WhnfCert`. -/
 private theorem checker_whnf_quotes {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {e w : U32}
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
+    (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     (he : e.val < termLen ck.en.t.scope) (h : check.Checker.whnf ck e = Result.ok (.Ok w, ck')) :
-    ∃ G', QuotePost rows G Δ ck.en ck'.en G' ∧ ck' = { ck with en := ck'.en } ∧
+    ∃ G', QuotePost scope rows G Δ ck.en ck'.en G' ∧ ck' = { ck with en := ck'.en } ∧
       w.val < termLen ck'.en.t.scope ∧
-      (w = e ∨ (WhnfCert (engineWorld ck'.en) G'.locals Δ e w ∧ ∃ v1 v2,
-        Replays (engineWorld ck'.en) G'.locals Δ (.eval CEnv.empty e v1) ∧
-        Replays (engineWorld ck'.en) G'.locals Δ (.whnf v1 v2) ∧
-        Quotes (engineWorld ck'.en) G'.locals Δ v2 w)) := by
+      (w = e ∨ (WhnfCert (scopedEngineWorld scope ck'.en) G'.locals Δ e w ∧ ∃ v1 v2,
+        Replays (scopedEngineWorld scope ck'.en) G'.locals Δ (.eval CEnv.empty e v1) ∧
+        Replays (scopedEngineWorld scope ck'.en) G'.locals Δ (.whnf v1 v2) ∧
+        Quotes (scopedEngineWorld scope ck'.en) G'.locals Δ v2 w)) := by
   unfold check.Checker.whnf at h
   obtain ⟨⟨r0, ck1⟩, hred, h⟩ := bind_eq_ok h
   cases r0 with
@@ -1131,14 +1133,14 @@ extending the output world whose `SafeDecl` matches safe declarations (even when
 definitions unfold unsafe recursors during reduction). -/
 theorem checker_whnf_cone {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx}
     {ck ck' : check.Checker} {e w : U32}
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
+    (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     (he : e.val < termLen ck.en.t.scope)
     (hu : Δ.unsafe_ = false)
     (h : check.Checker.whnf ck e = Result.ok (.Ok w, ck')) :
-    ∃ G', QuotePost rows G Δ ck.en ck'.en G' ∧ ck' = { ck with en := ck'.en } ∧
+    ∃ G', QuotePost scope rows G Δ ck.en ck'.en G' ∧ ck' = { ck with en := ck'.en } ∧
       w.val < termLen ck'.en.t.scope ∧
       ∀ {W : World} {T : LocalTable} {K : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop} {F : Nat → Prop},
-        WorldExtends (engineWorld ck'.en) W → LocalTable.Grows G'.locals T →
+        WorldExtends (scopedEngineWorld scope ck'.en) W → LocalTable.Grows G'.locals T →
         ConeWorld W K AllowNat AllowStr AllowBytes → LocalsAllowed W T Δ.context K AllowNat AllowStr AllowBytes F →
         TermAllowed W K AllowNat AllowStr AllowBytes F e → TermAllowed W K AllowNat AllowStr AllowBytes F w := by
   obtain ⟨G', hq, hck, hlt, hres⟩ := checker_whnf_quotes hinv ho he h
@@ -1167,14 +1169,14 @@ theorem checker_whnf_cone {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx
 `ConeEvalWorld W K (EvalAllowed W K AllowNat) AllowNat AllowStr AllowBytes` (without requiring declaration-type closure). -/
 theorem checker_whnf_cone_eval {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx}
     {ck ck' : check.Checker} {e w : U32}
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
+    (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     (he : e.val < termLen ck.en.t.scope)
     (hu : Δ.unsafe_ = false)
     (h : check.Checker.whnf ck e = Result.ok (.Ok w, ck')) :
-    ∃ G', QuotePost rows G Δ ck.en ck'.en G' ∧ ck' = { ck with en := ck'.en } ∧
+    ∃ G', QuotePost scope rows G Δ ck.en ck'.en G' ∧ ck' = { ck with en := ck'.en } ∧
       w.val < termLen ck'.en.t.scope ∧
       ∀ {W : World} {T : LocalTable} {K : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop} {F : Nat → Prop},
-        WorldExtends (engineWorld ck'.en) W → LocalTable.Grows G'.locals T →
+        WorldExtends (scopedEngineWorld scope ck'.en) W → LocalTable.Grows G'.locals T →
         ConeEvalWorld W K (EvalAllowed W K AllowNat) AllowNat AllowStr AllowBytes →
         LocalsAllowedFor W T Δ.context K (EvalAllowed W K AllowNat) AllowNat AllowStr AllowBytes F →
         TermAllowed W K AllowNat AllowStr AllowBytes F e → TermAllowed W K AllowNat AllowStr AllowBytes F w := by

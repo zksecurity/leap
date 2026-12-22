@@ -1,5 +1,5 @@
 import Layered.Check.Continuing
-import Layered.Check.TermStep
+import Layered.Check.WorldIn
 
 /-!
 # Fresh Checkers over an Input
@@ -42,16 +42,16 @@ theorem fresh_engine_outer {rows : U32 → Option env.Decl} {en : nbe.Engine} {t
     hdm, hE, hKO, by rw [hWe]; exact hNat⟩, hWe⟩
 /-- `Checker::with_safety` (`check.rs:160-177`) over an input: the checker's engine satisfies `Inv` in a
 root frame and `OuterOK`, its world is the input's, and its store keeps `StoreInv`. -/
-theorem checker_with_safety_ok {cfg : limits.Config} {rows : U32 → Option env.Decl} {t : term.Terms} {ev : env.Environment}
+theorem checker_with_safety_ok {scope : CheckScope} {cfg : limits.Config} {rows : U32 → Option env.Decl} {t : term.Terms} {ev : env.Environment}
     {s : nbe.Store} {params : alloc.vec.Vec U32} {unsafe_ : Bool} {ck : check.Checker} {kn : nbe.Known}
     {ctx : synthetic.Context} {W : World} {G : Ghost}
     (h : check.Checker.with_safety cfg t ev ctx s params unsafe_ = Result.ok ck)
     (hok : StoreOK t.u.levels t.scope) (hlw : LevelArenaWF t.u.levels) (hinst : InstOK t)
     (hE : EnvOK t ev ctx rows) (hK : nbe.Known.new ev ctx = Result.ok kn) (hKO : KnownOK ev ctx kn)
     (hW : WorldOf t ev ctx kn W) (hNat : ∀ n, W.authorized n → NatReservedOK W)
-    (hstore : StoreInv W G s ev) :
-    ∃ G' Δ, Inv (engineWorld ck.en) G' Δ ck.en ∧ OuterOK rows ck.en ∧ engineWorld ck.en = W ∧
-      StoreInv W G' ck.en.s ev ∧ ck.en.t = t ∧ ck.en.env = ev ∧ ck.en.context = ctx ∧
+    (hstore : StoreInv (scope.world W) G s ev) :
+    ∃ G' Δ, Inv (scopedEngineWorld scope ck.en) G' Δ ck.en ∧ OuterOK rows ck.en ∧ engineWorld ck.en = W ∧
+      StoreInv (scope.world W) G' ck.en.s ev ∧ ck.en.t = t ∧ ck.en.env = ev ∧ ck.en.context = ctx ∧
       ck.en.known = kn ∧ ck.en.locals.val = [] ∧ Δ.params = params.val ∧
       Δ.unsafe_ = unsafe_ ∧ Δ.partial_ = false ∧ ck.gadgets = none := by
   have run := h
@@ -63,14 +63,16 @@ theorem checker_with_safety_ok {cfg : limits.Config} {rows : U32 → Option env.
   have hkn := Result.ok_injective (hk.symm.trans hK)
   have agrees := engine_new_declMetaAgrees hE.table hE.quotKind new
   obtain ⟨outer, world⟩ := fresh_engine_outer ht hev hctx hkn hp hx (hev ▸ agrees) hok hlw hinst hE hKO hW hNat
-  have worldMatches : WorldMatches W en := world ▸ outer.world
+  have eq := congrArg scope.world world
+  have worldMatches : WorldMatches (scope.world W) en := eq ▸ outer.scoped scope
   obtain ⟨G', Δ, inv, store, _, _, hparams, hsafety, hpartial, _, gadgets⟩ :=
     checker_with_safety_inv hstore h worldMatches
-  exact ⟨G', Δ, world ▸ inv, outer, world, store, ht, hev, hctx, hkn, hl, hparams, hsafety, hpartial, gadgets⟩
+  rw [← eq] at inv
+  exact ⟨G', Δ, inv, outer, world, store, ht, hev, hctx, hkn, hl, hparams, hsafety, hpartial, gadgets⟩
 
 /-- `Checker::continuing` (`check.rs`) over an input: the checker's engine with the saved locals
 satisfies `Inv` and `OuterOK`, its world is the input's, and its store keeps `StoreInv`. -/
-theorem checker_continuing_ok {cfg : limits.Config} {rows : U32 → Option env.Decl} {t : term.Terms} {ev : env.Environment}
+theorem checker_continuing_ok {scope : CheckScope} {cfg : limits.Config} {rows : U32 → Option env.Decl} {t : term.Terms} {ev : env.Environment}
     {s : nbe.Store} {params : alloc.vec.Vec U32} {unsafe_ : Bool} {ck : check.Checker} {kn : nbe.Known}
     {ctx : synthetic.Context} {W : World} {G : Ghost} {locals : alloc.vec.Vec (U32 × Option U32)}
     {lbs : alloc.vec.Vec (U32 × U32)}
@@ -78,12 +80,12 @@ theorem checker_continuing_ok {cfg : limits.Config} {rows : U32 → Option env.D
     (hok : StoreOK t.u.levels t.scope) (hlw : LevelArenaWF t.u.levels) (hinst : InstOK t)
     (hE : EnvOK t ev ctx rows) (hK : nbe.Known.new ev ctx = Result.ok kn) (hKO : KnownOK ev ctx kn)
     (hW : WorldOf t ev ctx kn W) (hNat : ∀ n, W.authorized n → NatReservedOK W)
-    (hstore : StoreInv W G s ev)
+    (hstore : StoreInv (scope.world W) G s ev)
     (hopen : ∀ (lid : Nat) (l : LocalCode), G.locals s.context.val lid = some l →
       ∃ tyExpr, locals.val[l.index]? = some (tyExpr, l.value) ∧
-        Evidence W G.locals (.dependent s.context.val) (.eval CEnv.empty tyExpr l.ty)) :
-    ∃ G' Δ, Inv (engineWorld ck.en) G' Δ ck.en ∧ OuterOK rows ck.en ∧ engineWorld ck.en = W ∧
-      StoreInv W G' ck.en.s ev ∧ G'.locals = G.locals ∧ ck.en.s.context = s.context ∧
+        Evidence (scope.world W) G.locals (.dependent s.context.val) (.eval CEnv.empty tyExpr l.ty)) :
+    ∃ G' Δ, Inv (scopedEngineWorld scope ck.en) G' Δ ck.en ∧ OuterOK rows ck.en ∧ engineWorld ck.en = W ∧
+      StoreInv (scope.world W) G' ck.en.s ev ∧ G'.locals = G.locals ∧ ck.en.s.context = s.context ∧
       Δ.context = s.context.val ∧ Δ.locals = G.locals s.context.val ∧ ck.en.locals = locals ∧
       ck.en.local_binders = lbs ∧ ck.en.t = t ∧ ck.en.env = ev ∧ ck.gadgets = none ∧
       Δ.params = params.val ∧ Δ.unsafe_ = unsafe_ ∧ Δ.partial_ = false := by
@@ -104,10 +106,14 @@ theorem checker_continuing_ok {cfg : limits.Config} {rows : U32 → Option env.D
   obtain ⟨ho, hWe⟩ := fresh_engine_outer (rows := rows) (ev := ev)
     (en := { { e with locals := locals } with local_binders := lbs }) ht hev hctx hkn hn hm hdm hok hlw hinst hE
     hKO hW hNat
-  have hwm : WorldMatches W _ := hWe ▸ ho.world
+  have eq := congrArg scope.world hWe
+  have hwm := ho.scoped scope
+  unfold scopedEngineWorld at hwm
+  rw [eq] at hwm
   obtain ⟨G', Δ, hinv, hst, hGl, hctxs, hΔc, hΔl, hloc, hlb, hte, heve, -, -, hpar, huns, hpart⟩ :=
     checker_continuing_inv hstore hopen h hwm
-  exact ⟨G', Δ, hWe ▸ hinv, ho, hWe, hst, hGl, hctxs, hΔc, hΔl, hloc, hlb, hte, heve, rfl, hpar, huns, hpart⟩
+  rw [← eq] at hinv
+  exact ⟨G', Δ, hinv, ho, hWe, hst, hGl, hctxs, hΔc, hΔl, hloc, hlb, hte, heve, rfl, hpar, huns, hpart⟩
 
 theorem view_name_grow {vw1 vw2 : nbe.View}
     (hx : ArenaExtends vw1.env.names vw2.env.names) {n : U32} {s : Str}
@@ -261,22 +267,22 @@ theorem continuing_extends {cfg : limits.Config} {rows rows' : U32 → Option en
 /-- After a phase of `generate_inner`: the phase's checker is taken apart, the environment gains rows
 and names, and a continuing checker with the phase's locals satisfies `Inv` and `OuterOK` in a world
 that extends the phase's. -/
-theorem phase_continuing {cfg : limits.Config} {rows rows' : U32 → Option env.Decl} {ck ck2 : check.Checker} {G' : Ghost}
+theorem phase_continuing {scope : CheckScope} {cfg : limits.Config} {rows rows' : U32 → Option env.Decl} {ck ck2 : check.Checker} {G' : Ghost}
     {ev' : env.Environment} {ctx' : synthetic.Context} {s' : nbe.Store} {params : alloc.vec.Vec U32} {unsafe_ : Bool}
     (ho : OuterOK rows ck.en)
     (hE' : EnvOK ck.en.t ev' ctx' rows') (hsub : ∀ n d, rows n = some d → rows' n = some d)
     (hnames : ArenaExtends ck.en.env.names ev'.names)
     (hkn : nbe.Known.new ev' ctx' = Result.ok ck.en.known) (hKO : KnownOK ev' ctx' ck.en.known)
     (hauth : ∀ n, NativeMatch ck.en.t ck.en.env ck.en.context n → NativeMatch ck.en.t ev' ctx' n)
-    (hst : StoreInv (engineWorld ck2.en) G' s' ev')
+    (hst : StoreInv (scopedEngineWorld scope ck2.en) G' s' ev')
     (hopen : ∀ (lid : Nat) (l : LocalCode),
       G'.locals s'.context.val lid = some l → ∃ tyExpr, ck.en.locals.val[l.index]? = some (tyExpr, l.value) ∧
-        Evidence (engineWorld ck2.en) G'.locals (.dependent s'.context.val) (.eval CEnv.empty tyExpr l.ty))
+        Evidence (scopedEngineWorld scope ck2.en) G'.locals (.dependent s'.context.val) (.eval CEnv.empty tyExpr l.ty))
     (hNat : ∀ n, (engineWorld ck2.en).authorized n → NatReservedOK (engineWorld ck2.en))
     (h : check.Checker.continuing cfg ck.en.t ev' ctx' s' params unsafe_ ck.en.locals
       ck.en.local_binders = Result.ok ck2) :
-    ∃ G'' Δ', Inv (engineWorld ck2.en) G'' Δ' ck2.en ∧ OuterOK rows' ck2.en ∧
-      WorldExtends (engineWorld ck.en) (engineWorld ck2.en) ∧ G''.locals = G'.locals ∧
+    ∃ G'' Δ', Inv (scopedEngineWorld scope ck2.en) G'' Δ' ck2.en ∧ OuterOK rows' ck2.en ∧
+      WorldExtends (scopedEngineWorld scope ck.en) (scopedEngineWorld scope ck2.en) ∧ G''.locals = G'.locals ∧
       ck2.en.locals = ck.en.locals ∧ ck2.en.local_binders = ck.en.local_binders ∧ ck2.en.t = ck.en.t ∧
       ck2.en.env = ev' ∧ ck2.en.context = ctx' ∧ ck2.gadgets = none ∧
       Δ'.params = params.val ∧ Δ'.unsafe_ = unsafe_ ∧ Δ'.partial_ = false := by
@@ -286,9 +292,9 @@ theorem phase_continuing {cfg : limits.Config} {rows rows' : U32 → Option env.
     engineWorld_congr (ht.trans ht2.symm) (hev.trans hev2.symm) (hc.trans hctx2.symm) (hk.trans hkn2'.symm)
   have hX := continuing_extends ho hE' hsub hnames hkn hauth h
   obtain ⟨G'', Δ', hinv2, ho2, -, -, hGl, -, -, -, hloc, hlb, hte, heve, hgad, hpar, huns, hpart⟩ :=
-    checker_continuing_ok (rows := rows') h ho.store ho.levels ho.inst
+    checker_continuing_ok (scope := scope) (rows := rows') h ho.store ho.levels ho.inst
       hE' hkn hKO hW hNat hst hopen
-  exact ⟨G'', Δ', hinv2, ho2, hX, hGl, hloc, hlb, hte, heve, hctx2, hgad, hpar, huns, hpart⟩
+  exact ⟨G'', Δ', hinv2, ho2, scope.mono hX, hGl, hloc, hlb, hte, heve, hctx2, hgad, hpar, huns, hpart⟩
 
 /-- The previous checker's opened locals, read in a world extending its own. -/
 theorem _root_.Layered.Nbe.Physical.Inv.openLocals_mono {W : World} {G : Ghost} {Δ : Ctx} {en : nbe.Engine} (hinv : Inv W G Δ en) {W' : World}
@@ -315,10 +321,10 @@ theorem checker_with_safety_fields {cfg : limits.Config} {t : term.Terms} {ev : 
 
 /-- `Checker::with_safety` after earlier work on an engine `M`: over terms and an environment that
 extend `M`'s, the checker's engine satisfies `Inv` and `OuterOK` in a world extending `M`'s. -/
-theorem checker_with_safety_extends {cfg : limits.Config} {rows rows' : U32 → Option env.Decl} {M : nbe.Engine} {G : Ghost}
+theorem checker_with_safety_extends {scope : CheckScope} {cfg : limits.Config} {rows rows' : U32 → Option env.Decl} {M : nbe.Engine} {G : Ghost}
     {t : term.Terms} {ev : env.Environment} {ctx : synthetic.Context} {s : nbe.Store} {params : alloc.vec.Vec U32}
     {unsafe_ : Bool} {ck : check.Checker}
-    (hst : StoreInv (engineWorld M) G s M.env) (hoM : OuterOK rows M)
+    (hst : StoreInv (scopedEngineWorld scope M) G s M.env) (hoM : OuterOK rows M)
     (h : check.Checker.with_safety cfg t ev ctx s params unsafe_ = Result.ok ck)
     (hok : StoreOK t.u.levels t.scope) (hlw : LevelArenaWF t.u.levels) (hinst : InstOK t)
     (hE : EnvOK t ev ctx rows') (hsub : ∀ n d, rows n = some d → rows' n = some d)
@@ -326,10 +332,10 @@ theorem checker_with_safety_extends {cfg : limits.Config} {rows rows' : U32 → 
     (hnames : ArenaExtends M.env.names ev.names) (hkn : nbe.Known.new ev ctx = Result.ok M.known)
     (hKO : KnownOK ev ctx M.known)
     (hauth : ∀ n, NativeMatch M.t M.env M.context n → NativeMatch t ev ctx n)
-    (native : NativeOK (engineWorld ck.en) ⟨s, ev⟩)
+    (native : NativeOK (scopedEngineWorld scope ck.en) ⟨s, ev⟩)
     (hNat : ∀ n, (engineWorld ck.en).authorized n → NatReservedOK (engineWorld ck.en)) :
-    ∃ G' Δ, Inv (engineWorld ck.en) G' Δ ck.en ∧ OuterOK rows' ck.en ∧
-      WorldExtends (engineWorld M) (engineWorld ck.en) ∧ StoreInv (engineWorld ck.en) G' ck.en.s ev ∧
+    ∃ G' Δ, Inv (scopedEngineWorld scope ck.en) G' Δ ck.en ∧ OuterOK rows' ck.en ∧
+      WorldExtends (scopedEngineWorld scope M) (scopedEngineWorld scope ck.en) ∧ StoreInv (scopedEngineWorld scope ck.en) G' ck.en.s ev ∧
       ck.en.t = t ∧ ck.en.env = ev ∧ ck.en.context = ctx ∧ ck.en.known = M.known ∧
       ck.en.locals.val = [] ∧ Δ.params = params.val ∧ Δ.unsafe_ = unsafe_ ∧
       Δ.partial_ = false ∧ ck.gadgets = none := by
@@ -341,11 +347,11 @@ theorem checker_with_safety_extends {cfg : limits.Config} {rows rows' : U32 → 
     engineWorld_extends_grow (by rw [ht]; exact hxN) (by rw [ht]; exact hxL) hoM.env.table
       (by rw [hev]; exact hE.table) hsub (by rw [hev]; exact hnames)
       hkn' (fun n ha => by rw [ht, hev, hctx]; exact hauth n ha)
-  have hst' : StoreInv (engineWorld ck.en) G s ev :=
-    (StoreInv.env_grow hst hoM.env hE hsub).mono_world_of_native hX native
+  have hst' : StoreInv (scopedEngineWorld scope ck.en) G s ev :=
+    (StoreInv.env_grow hst hoM.env hE hsub).mono_world_of_native (scope.mono hX) native
   obtain ⟨G', Δ, hinv, ho, -, hst2, ht2, hev2, hctx2, hkn2, hl, hpar, huns, hpart, hgad⟩ :=
-    checker_with_safety_ok (rows := rows') h hok hlw hinst hE hkn hKO hW hNat hst'
-  exact ⟨G', Δ, hinv, ho, hX, hst2, ht2, hev2, hctx2, hkn2, hl, hpar, huns, hpart, hgad⟩
+    checker_with_safety_ok (scope := scope) (rows := rows') h hok hlw hinst hE hkn hKO hW hNat hst'
+  exact ⟨G', Δ, hinv, ho, scope.mono hX, hst2, ht2, hev2, hctx2, hkn2, hl, hpar, huns, hpart, hgad⟩
 
 
 
