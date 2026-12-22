@@ -22,7 +22,11 @@ pub const CHECKED: bool = cfg!(feature = "rc-check");
 pub const HEAP_CHECK: bool = cfg!(feature = "heap-check");
 
 /// The version of the descriptor layout and of the native calling convention; a library of another is refused.
-pub const VERSION: u64 = 25;
+pub const VERSION: u64 = 26;
+
+/// Bit in [`FunDesc::nparams_flags`] set when the module's compiled code emits at least one direct
+/// intra-module call to this function (bypassing the module's call table).
+pub const FUN_DESC_DIRECT: u32 = 1 << 31;
 
 /// The symbol of a library's index of module descriptors.
 pub const INDEX_SYMBOL: &str = "leap_native_index";
@@ -173,9 +177,11 @@ pub struct Desc {
 
 #[repr(C)]
 pub struct FunDesc {
-    /// The function's IR declaration: its offset in the module's IR image (a module compiled from an image).
+    /// The function's IR declaration: its offset in the module's IR image (a module compiled from an image),
+    /// or its index in the module's `decls` slice (a module compiled from its declarations).
     pub decl: u32,
-    pub nparams: u32,
+    /// Parameter count in the low 31 bits; bit 31 is [`FUN_DESC_DIRECT`].
+    pub nparams_flags: u32,
     /// The function's code and its arity's adapter ([`NativeFn`]), self-relative ([`rel32`]).
     pub direct: i32,
     pub adapter: i32,
@@ -566,6 +572,16 @@ impl Index {
 }
 
 impl FunDesc {
+    /// Parameter count of this function.
+    #[inline]
+    pub(crate) fn arity(&self) -> usize {
+        (self.nparams_flags & !FUN_DESC_DIRECT) as usize
+    }
+    /// Whether the module's compiled code emits at least one direct intra-module call to this function.
+    #[inline]
+    pub(crate) fn is_direct_callee(&self) -> bool {
+        (self.nparams_flags & FUN_DESC_DIRECT) != 0
+    }
     /// The function's native code.
     pub(crate) fn native(&self) -> NativeFn {
         let adapter = rel32(&self.adapter);

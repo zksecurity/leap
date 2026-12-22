@@ -3022,10 +3022,13 @@ impl<C: Core> Meta<C> {
             }
             rt.host.native_lib = Some(lib);
             rt.host.native_stale = loaded.stale;
+            let dup_mods: rustc_hash::FxHashSet<usize> = rt.ir_dup_collisions.iter()
+                .flat_map(|&(a, b)| [a as usize, b as usize])
+                .collect();
             let mut stock_so_cache = precompiled::StockPrecompiledCache::default();
             for (i, p) in prepared.iter().enumerate() {
                 let module = p.name.as_str();
-                if !precompiled::in_startup_scope(module) { continue; }
+                if !precompiled::in_startup_scope(module) || dup_mods.contains(&i) { continue; }
                 if !precompiled::is_precompiled(module) && !stock_so_cache.contains(&im.modules()[i].path, module) { continue; }
                 let mod_name = im.module_name(i);
                 let ir_root = im.modules()[i].ir.root();

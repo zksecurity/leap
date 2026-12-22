@@ -156,11 +156,26 @@ fn build_once(lib: &std::path::Path, build: impl FnOnce()) {
 pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32]) {
     let Some(toolchain) = rt.host.native_lib.clone() else { return };
     if native_mode() == NativeMode::Off || LOADED.with(|l| l.borrow().contains(module)) { return; }
-    LOADED.with(|l| l.borrow_mut().insert(module.to_string()));
     // Only local function bodies can have direct callers in this library. A build lane can
     // see them before their IR heads are installed, so consult the registered replacements
     // even for names missing from the runtime's function directory.
     let decls: Vec<_> = decls.iter().map(|d| d.downcast::<IrDecl>().expect("an IR declaration")).collect();
+    let base = super::cache_base_dir();
+    let dir = base.clone().unwrap_or_else(cache_dir).join("native");
+    if !exports.is_empty() {
+        let code = lean_native::export_code(&decls, exports).unwrap_or_else(|e| panic!("{module}'s @[export] declarations: {e}"));
+        let lib = dir.join("precompiled").join(format!("{}.exports.so", code.key));
+        if base.is_some() && !lean_native::used(&lib) { return; }
+        if base.is_none() { build_once(&lib, || {
+            crate::instr::charged_tools(|| lean_native::build_exports(&code, &dir, &lib))
+                .0.unwrap_or_else(|e| panic!("{module}'s @[export] declarations: {e}"));
+        }); }
+        lean_rt::capi::load_exports(&lib).unwrap_or_else(|e| panic!("{module}'s @[export] declarations: {e}"));
+    }
+    load_natives(module);
+    if !lean_rt::native::decls_eligible(rt, &decls) {
+        return;
+    }
     // Module code can call the host fold projection just like the toolchain library.
     let mut indirect = FxHashSet::from_iter([lean_rt::ir::FOLD_RESULT.to_owned()]);
     let mut key = blake3::Hasher::new_derive_key("leap precompiled module v1");
@@ -179,8 +194,6 @@ pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref
     }
     // A run that caches in its workspace loads the home cache's libraries alone and builds none: one in its own cache
     // the project could have put there. A module without one runs from its IR.
-    let base = super::cache_base_dir();
-    let dir = base.clone().unwrap_or_else(cache_dir).join("native");
     let lib = dir.join("precompiled").join(format!("{}.so", lean_rt::native::hex(&key.finalize().as_bytes()[..16])));
     if base.is_some() && !lean_native::used(&lib) { return; }
     if base.is_none() { build_once(&lib, || {
@@ -195,19 +208,11 @@ pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref
                 (crate::instr::raw() - own) as f64 / 1e9, tools as f64 / 1e9);
         }
     }); }
-    if !exports.is_empty() {
-        let code = lean_native::export_code(&decls, exports).unwrap_or_else(|e| panic!("{module}'s @[export] declarations: {e}"));
-        let lib = dir.join("precompiled").join(format!("{}.exports.so", code.key));
-        if base.is_some() && !lean_native::used(&lib) { return; }
-        if base.is_none() { build_once(&lib, || {
-            crate::instr::charged_tools(|| lean_native::build_exports(&code, &dir, &lib))
-                .0.unwrap_or_else(|e| panic!("{module}'s @[export] declarations: {e}"));
-        }); }
-        lean_rt::capi::load_exports(&lib).unwrap_or_else(|e| panic!("{module}'s @[export] declarations: {e}"));
-    }
-    load_natives(module);
-    let loaded = rt.load_native(&lib, &mut |n| (n.to_string() == module).then_some(ModuleSource::Declarations))
+    let loaded = rt.load_native(&lib, &mut |n| (n.to_string() == module).then_some(ModuleSource::Declarations(&decls)))
         .unwrap_or_else(|e| panic!("native code for {module}: {e}"));
+    if loaded.modules > 0 {
+        LOADED.with(|l| l.borrow_mut().insert(module.to_string()));
+    }
     if std::env::var_os("LEAP_NATIVE_REPORT").is_some() {
         eprintln!("[native] {module} (precompiled): {} functions installed at load", loaded.functions);
     }

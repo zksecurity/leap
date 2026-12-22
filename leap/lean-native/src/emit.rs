@@ -386,6 +386,8 @@ struct Fun<'a> {
     fi: usize,
     /// The slots of the functions called directly, with the callee's symbol ([`direct_symbol`]) and arity.
     direct: &'a FxHashMap<u32, (String, usize)>,
+    /// Slots of callees for which at least one direct call instruction was emitted in this module.
+    called_directly: &'a mut FxHashSet<u32>,
     /// This function's slot, for calls of itself.
     me: u32,
     name: String,
@@ -724,6 +726,7 @@ impl Fun<'_> {
         if let Some((sym, nparams)) = self.direct.get(&k)
             && *nparams == vs.len()
         {
+            self.called_directly.insert(k);
             let r = self.t();
             let args: Vec<String> = std::iter::once("ptr %ctx".to_string()).chain(vs.iter().map(|v| format!("i64 {v}"))).collect();
             self.line(&format!("{r} = {}call tailcc i64 {sym}({})", if tail { "tail " } else { "" }, args.join(", ")));
@@ -3862,17 +3865,18 @@ ask:
     }
     let mut funs = Vec::new();
     let mut seen = FxHashSet::default();
+    let mut called_directly = FxHashSet::default();
     for (head, code, me, decl) in &codes {
-        // Native code is installed for functions of the module's image only, or by name for a module compiled from its
-        // declarations.
+        // Native code is installed for functions of the module's image only, or by declaration index for a module
+        // compiled from its declarations.
         let off = match source {
             Source::Image(..) => match decls[*decl].addr().checked_sub(image.0).filter(|&o| o < image.1) { Some(o) => o, None => continue },
-            Source::Declarations => 0,
+            Source::Declarations => *decl,
         };
         let fi = funs.len();
         let fname = name_string(head.name());
         let always_plain = collect_plain(code);
-        let mut f = Fun { out: String::from("start:\n"), tmp: 0, label: 0, code, fi, direct: &direct, me: *me, name: fname.clone(), nparams: head.params.len(), nslots, slots: &slots.slots, lits: &mut lits, prims: &mut prims, buf: 0, image, always_plain, plain: Vec::new(), null: false, used_table: false };
+        let mut f = Fun { out: String::from("start:\n"), tmp: 0, label: 0, code, fi, direct: &direct, called_directly: &mut called_directly, me: *me, name: fname.clone(), nparams: head.params.len(), nslots, slots: &slots.slots, lits: &mut lits, prims: &mut prims, buf: 0, image, always_plain, plain: Vec::new(), null: false, used_table: false };
         f.block(&code.body);
         for (j, jp) in code.jps.iter().enumerate() {
             f.begin(&format!("jp{j}"));
@@ -3933,7 +3937,7 @@ ask:
         for (g, bytes) in MSGS.with(|m| std::mem::take(&mut *m.borrow_mut())) {
             let _ = writeln!(out, "{g} = private unnamed_addr constant [{} x i8] c\"{}\"", bytes.len(), bytes_lit(&bytes));
         }
-        funs.push((sym_name, sym, off, head.params.len(), head.name().to_owned()));
+        funs.push((sym_name, sym, off, head.params.len(), head.name().to_owned(), *me));
     }
     // The interpreter's entries, one for each arity: the context, the function's code and a pointer to the arguments.
     let arities: std::collections::BTreeSet<usize> = funs.iter().map(|f| f.3).collect();
@@ -3991,11 +3995,14 @@ ask:
     let rel32 = |target: &str, at: String| format!("i32 trunc (i64 sub (i64 ptrtoint (ptr {target} to i64), i64 ptrtoint (ptr {at} to i64)) to i32)");
     let fty = "{ i32, i32, i32, i32, i32 }";
     if nf > 0 {
-        let fun_entries: Vec<String> = funs.iter().enumerate().map(|(i, (_, sym, decl, nparams, _))| {
+        let fun_entries: Vec<String> = funs.iter().enumerate().map(|(i, (_, sym, decl, nparams, _, me))| {
             let at = |f: u32| format!("getelementptr ([{nf} x {fty}], ptr @funs, i64 0, i64 {i}, i32 {f})");
             let fname = match source { Source::Image(..) => "i32 0".to_string(), Source::Declarations => rel32(&format!("@fun.name.{i}"), at(4)) };
             let decl = u32::try_from(*decl).expect("a declaration within 4 GiB of its image's start");
-            format!("{fty} {{ i32 {decl}, i32 {nparams}, {}, {}, {fname} }}", rel32(sym, at(2)), rel32(&format!("@entry.{nparams}"), at(3)))
+            let nparams_u32 = u32::try_from(*nparams).expect("parameter count fits in u31");
+            assert!(nparams_u32 & lean_rt::native::FUN_DESC_DIRECT == 0, "parameter count exceeds u31");
+            let nparams_flags = nparams_u32 | if called_directly.contains(me) { lean_rt::native::FUN_DESC_DIRECT } else { 0 };
+            format!("{fty} {{ i32 {decl}, i32 {nparams_flags}, {}, {}, {fname} }}", rel32(sym, at(2)), rel32(&format!("@entry.{nparams}"), at(3)))
         }).collect();
         let _ = writeln!(out, "@funs = private constant [{nf} x {fty}] [{}], section \"lean_funs\"", fun_entries.join(", "));
     }
