@@ -109,6 +109,8 @@ pub(crate) struct AnswerBranch {
     stored: u64,
     /// The enclosing branch's start.
     outer: Option<u64>,
+    /// The header's own answers. The proof starts with fresh `Meta` caches, as `Core.wrapAsync` passes on none.
+    header: super::synth::DeclarationAnswers,
 }
 
 #[derive(Clone)]
@@ -237,7 +239,7 @@ pub struct XKey {
 
 /// A term's shape: its tokens as a tree (`ser`) with its variables and universe metavariables numbered by first
 /// occurrence in it and each subterm written by its shape and where its variables are in the term's, named by the
-/// hash of those tokens (`shape_id`). Two terms' trees are equal under a numbering exactly when their shapes are equal
+/// hash of those tokens (`shape_id`). Up to collisions of that 128-bit hash, two terms' trees are equal under a numbering when their shapes are equal
 /// and their variables are numbered alike: a key writes a term by its shape and the numbers of its variables, as long
 /// as a key with the tree.
 #[derive(Clone)]
@@ -591,7 +593,7 @@ impl Meta {
         let stored = self.xcache_store_seq;
         AnswerBranch {
             sealed: self.xcache.sealed.clone(), lineage: self.xcache.lineage.clone(), stored,
-            outer: self.answer_branch.replace(stored),
+            outer: self.answer_branch.replace(stored), header: self.synth.take_declaration(),
         }
     }
 
@@ -610,6 +612,9 @@ impl Meta {
 
     pub(crate) fn end_answer_branch(&mut self, saved: AnswerBranch) {
         self.answer_branch = saved.outer;
+        // A proof that changed what answers depend on leaves the header's to be searched again.
+        let header = if Rc::ptr_eq(&self.xcache.lineage, &saved.lineage) { saved.header } else { Default::default() };
+        self.synth.restore_declaration(header);
         if self.xcache_store_seq == saved.stored && Rc::ptr_eq(&self.xcache.lineage, &saved.lineage) { return; }
         // A number of its own ends the range, so that a branch around it that writes nothing more ends later.
         self.xcache_store_seq += 1;
@@ -1207,6 +1212,30 @@ mod tests {
         gone(&mut m);
         // The checkpoint's journal can have lost the cache with a copy: the answer is then searched again.
         assert!(checkpoint || known(&mut m, "Header") == Some(first));
+    }
+
+    /// An answer can carry the binder names of the goal it was found for. A header's stay with the header.
+    #[test]
+    fn a_proof_starts_without_its_headers_own_answers() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let prop = m.st.prop();
+        let class = m.n("Class");
+        let class = m.st.cnst(class, &[]);
+        let body = m.st.bvar(0);
+        let [header, proof] = ["header", "proof"].map(|x| {
+            let x = m.n(x);
+            let f = m.st.lam(x, BI::Default, prop, body);
+            m.st.app(class, f)
+        });
+        assert_eq!(m.table_key(header), m.table_key(proof));
+        let representative = m.table_key(proof);
+        let branch = m.begin_answer_branch();
+        assert!(m.synth.cache.is_empty());
+        let own = m.table_key(proof);
+        assert_eq!(m.table_key(header), own);
+        assert_ne!(own, representative);
+        m.end_answer_branch(branch);
+        assert_eq!(m.table_key(proof), representative);
     }
 
     /// A branch that ends inside another takes only its own answers from a cache kept since before it.
