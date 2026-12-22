@@ -224,12 +224,11 @@ fn stand_in_sidecar_matches(path: &Path, manifest_hash: &Hash) -> bool {
     line.trim_end_matches(['\r', '\n']) == crate::artifact::hex(manifest_hash)
 }
 
-fn try_read_stand_in_sidecar(
-    path: &Path,
+fn try_parse_stand_in_sidecar(
+    text: &str,
     manifest_hash: &Hash,
     manifest: &str,
 ) -> Option<rustc_hash::FxHashMap<String, Hash>> {
-    let text = std::fs::read_to_string(path).ok()?;
     let mut lines = text.lines();
     if lines.next()? != crate::artifact::hex(manifest_hash) {
         return None;
@@ -261,6 +260,15 @@ fn try_read_stand_in_sidecar(
         out.insert(module.to_owned(), hash);
     }
     Some(out)
+}
+
+fn try_read_stand_in_sidecar(
+    path: &Path,
+    manifest_hash: &Hash,
+    manifest: &str,
+) -> Option<rustc_hash::FxHashMap<String, Hash>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    try_parse_stand_in_sidecar(&text, manifest_hash, manifest)
 }
 
 fn encode_set_index(idx: &SetIndex) -> Vec<u8> {
@@ -470,29 +478,31 @@ pub(crate) const fn import_flags_str(public: bool, all: bool, meta: bool) -> &'s
     }
 }
 
-/// Lightweight metadata for a [`DependencySet`] loaded from `format`, `modules.txt`, and `layers`
-/// without deserializing `set-index.bin` or opening `.oleap` headers. Holds a reader lease for `dir`
-/// so its artifacts remain unpruned while in use.
+/// Lightweight metadata for a [`DependencySet`] loaded from `format`, `modules.txt`, `layers`,
+/// and `stand-in-modules.txt` without deserializing `set-index.bin` or opening `.oleap` headers on the
+/// fast path. Holds a reader lease for `dir` so its artifacts remain unpruned while in use.
 pub struct SetManifest {
     pub dir: PathBuf,
     pub modules: Vec<(String, Hash)>,
     pub layers: Option<Layers>,
     key: Hash,
     toolchain_key: Hash,
+    non_toolchain_stand_ins: rustc_hash::FxHashSet<String>,
     _reader_lease: Option<SetLock>,
 }
 
 impl SetManifest {
     pub fn load(dir: &Path) -> Self {
         let reader_lease = acquire_reader_lease(dir);
-        let (format, manifest, layers) = {
+        let (format, manifest, layers, stand_in_raw) = {
             let _update_guard = lock_update(dir, false);
             let format = std::fs::read_to_string(dir.join("format"))
                 .unwrap_or_else(|e| panic!("{}: {e}", dir.join("format").display()));
             let manifest = std::fs::read_to_string(dir.join("modules.txt"))
                 .unwrap_or_else(|e| panic!("{}: {e}", dir.join("modules.txt").display()));
             let layers = Layers::read(dir);
-            (format, manifest, layers)
+            let stand_in_raw = layers.and_then(|_| std::fs::read_to_string(dir.join(STAND_IN_MODULES)).ok());
+            (format, manifest, layers, stand_in_raw)
         };
         let ours = crate::artifact::hex(&crate::artifact::toolchain());
         assert_eq!(format.trim(), ours, "{}: a dependency set of another artifact format than this binary's", dir.display());
@@ -504,14 +514,57 @@ impl SetManifest {
             let hash = crate::artifact::of_hex(hash).unwrap_or_else(|e| panic!("{module}: an artifact hash: {e}"));
             modules.push((module.to_owned(), hash));
         }
-        let tc_len = layers.map_or(modules.len(), |l| l.toolchain);
+        let tc_len = layers.map_or(modules.len(), |l| l.toolchain).min(modules.len());
         let key = DependencySet::key_of(modules.iter().map(|(_, h)| h));
         let toolchain_key = if tc_len == modules.len() {
             key
         } else {
             DependencySet::key_of(modules[..tc_len].iter().map(|(_, h)| h))
         };
-        Self { dir: dir.to_path_buf(), modules, layers, key, toolchain_key, _reader_lease: reader_lease }
+        let non_toolchain_stand_ins = if tc_len < modules.len() {
+            let manifest_hash = *blake3::hash(manifest.as_bytes()).as_bytes();
+            let tail = &modules[tc_len..];
+            if let Some(sidecar) = stand_in_raw
+                .as_deref()
+                .and_then(|text| try_parse_stand_in_sidecar(text, &manifest_hash, &manifest))
+            {
+                if sidecar.is_empty() {
+                    Default::default()
+                } else {
+                    tail.iter()
+                        .filter(|(name, _)| sidecar.contains_key(name))
+                        .map(|(name, _)| name.clone())
+                        .collect()
+                }
+            } else {
+                let artifacts = dir.join("artifacts");
+                let is_stand_in = |(name, hash): &(String, Hash)| -> bool {
+                    let path = crate::artifact::path(&artifacts, hash);
+                    Artifact::read_origin(&path).unwrap_or_else(|e| panic!("{name}: {e}"))
+                        == crate::artifact::Origin::StandIn
+                };
+                let flags: Vec<bool> = if tail.len() >= 16 {
+                    super::par::map(tail, is_stand_in)
+                } else {
+                    tail.iter().map(is_stand_in).collect()
+                };
+                tail.iter()
+                    .zip(flags)
+                    .filter_map(|((name, _), si)| si.then(|| name.clone()))
+                    .collect()
+            }
+        } else {
+            Default::default()
+        };
+        Self {
+            dir: dir.to_path_buf(),
+            modules,
+            layers,
+            key,
+            toolchain_key,
+            non_toolchain_stand_ins,
+            _reader_lease: reader_lease,
+        }
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
@@ -528,6 +581,12 @@ impl SetManifest {
 
     pub fn toolchain_key(&self) -> Hash {
         self.toolchain_key
+    }
+
+    /// Non-toolchain modules in this set (`layers.toolchain..`) whose artifact header has
+    /// [`crate::artifact::Origin::StandIn`]. Empty for unlayered sets (`layers == None`).
+    pub fn non_toolchain_stand_ins(&self) -> &rustc_hash::FxHashSet<String> {
+        &self.non_toolchain_stand_ins
     }
 }
 
