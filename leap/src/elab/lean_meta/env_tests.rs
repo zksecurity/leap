@@ -397,6 +397,7 @@ fn parametric_attribute_queries_match_lean_for_both_export_orders() {
                                     Value::Scalar(preserve_order),
                                     Value::Obj(env_root.ref_handle().to_owned()),
                                     Value::Obj(name.clone()),
+                                    Value::Obj(Obj::scalar(0)), // Lean 4.38 trailing `modIdx? := none`
                                 ];
                                 if f == full {
                                     args.insert(0, Value::Scalar(0));

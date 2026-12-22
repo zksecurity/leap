@@ -272,20 +272,35 @@ impl<C: Core> Elab<C> {
             self.unlinted_realizations.insert(n);
         } else if !self.in_example && self.command.async_realized.remove(&n).is_some() {
             proof_only = self.command.branch_only_realized.remove(&n).is_some();
-            // Realized again on the main branch: its public view is this realization's (`asyncConstsMap.public`),
-            // found before the asynchronous one's original info (`allRealizations`). Not in an `example`, whose
+            // Realized again on the main branch: its public view is now present on the main branch
+            // (`asyncConstsMap.public`), whereas Lean 4.38 `mkModuleData` (`skipRealize := true`)
+            // withheld proof-only realizations (`Exported::Absent`). Not in an `example`, whose
             // environment is discarded.
             if self.in_file
                 && self.module_file
                 && !self.m.st_ref().names.is_private(n)
-                && let Some(c) = self.m.env_get(n)
-                && matches!(c.kind, Kind::Thm { .. })
+                && let Some(c) = self.m.env_get(n).cloned()
             {
-                export = self.m.loaded_copy(n).and_then(|i| {
-                    let modules = self.m.engine().modules.as_ref()?;
-                    modules.exported_form(modules.current?, i)
-                });
-                self.m.set_const_export(n, Exported::Axiom);
+                let action = self.reserved_name(n);
+                let wf_induct = action.is_none() && self.wf_fun_ind_name(n);
+                let fun_principle = matches!(action, Some(Reserved::FunInd(..) | Reserved::FunCases(..))) || wf_induct;
+                let owner = self.m.st_ref().names.prefix(n);
+                let new_export = if fun_principle && !self.has_exposed_body(owner) {
+                    None
+                } else if matches!(c.kind, Kind::Thm { .. }) {
+                    Some(Exported::Axiom)
+                } else if matches!(c.kind, Kind::Def { .. } | Kind::Opaque { .. }) {
+                    if self.m.module_of(owner).is_some() { Some(Exported::Axiom) } else { Some(Exported::AsIs) }
+                } else {
+                    Some(Exported::AsIs)
+                };
+                if let Some(new_export) = new_export {
+                    export = self.m.loaded_copy(n).and_then(|i| {
+                        let modules = self.m.engine().modules.as_ref()?;
+                        modules.exported_form(modules.current?, i)
+                    });
+                    self.m.set_const_export(n, new_export);
+                }
             }
         }
         if old != (self.branch_realized.contains(&n), self.command.async_realized.contains(&n)) {
@@ -326,9 +341,12 @@ impl<C: Core> Elab<C> {
         }
     }
 
-    /// Nested realizations merge their public constant views. Private reserved names, which `addDecl` keeps out of
-    /// the public view, and reserved names escaping an asynchronous theorem proof are found with their original info
-    /// through `allRealizations`. Non-reserved realizations made in an asynchronous proof stay on that proof branch.
+    /// Lean 4.38 `mkModuleData` exports public constants with `env.find? (skipRealize := true) n`, and
+    /// `Attributes` / `MapDeclarationExtension` / `Instances` filter exported entries with
+    /// `(env.setExporting true).contains n` (`skipRealize := true`). Thus in a `module` file, realizations
+    /// triggered only on an asynchronous proof branch and private realizations (without `backward.privateInPublic`)
+    /// are not exported; importers realize them on demand, and a later main-branch replay promotes them via
+    /// [`Self::note_realized`].
     pub(super) fn realized_export(&mut self, for_const: Name, c: &Const, lean_reserved: bool) -> Exported {
         if !self.module_file && !self.async_proof {
             return Exported::AsIs;
@@ -339,41 +357,33 @@ impl<C: Core> Elab<C> {
         let wf_induct = action.is_none() && self.wf_fun_ind_name(c.name);
         let reserved = lean_reserved || action.is_some() || wf_induct
             || (congr && self.m.contains_public(for_const));
-        let proof_local = self.async_proof && !reserved;
-        if proof_local {
-            // Congruence names under private parents are reserved in the private environment, where
-            // map-declaration extensions export their entries even though the public constant is absent.
-            if !(congr && self.m.find(for_const).is_some()) {
+        if !self.module_file {
+            if self.async_proof && !reserved && !(congr && self.m.find(for_const).is_some()) {
                 self.command.branch_only_realized.insert(c.name);
             }
-        }
-        if !self.module_file {
             return Exported::AsIs;
+        }
+        if self.async_proof {
+            self.command.branch_only_realized.insert(c.name);
+            return Exported::Absent;
         }
         let private = self.m.st_ref().names.is_private(c.name);
         let fun_principle = reserved && (matches!(action, Some(Reserved::FunInd(..) | Reserved::FunCases(..))) || wf_induct);
-        // Under `Elab.async = false`, theorem proofs run synchronously (`self.async_proof == false`),
-        // so non-exporting functional induction/cases realizations would weaken to `Axiom` whose
-        // motive-returning conclusion fails `subsumesInfo`'s `isPropCheap` across diamond imports.
-        let original_view = private || self.async_proof || (fun_principle && !self.m.opts().elab_async && !self.exporting());
-        if proof_local {
-            Exported::Absent
-        } else if private && self.m.module_of(for_const).is_none() && self.m.contains_public(for_const) {
+        if private && self.m.module_of(for_const).is_none() && self.m.contains_public(for_const) {
             // A private owner of the module that is public was added under `backward.privateInPublic`, which its
             // realization context keeps (`enableRealizationsForConst`'s options): `addDeclCore` exports the
             // realization as is.
             Exported::AsIs
-        } else if fun_principle && !self.has_exposed_body(self.m.st_ref().names.prefix(c.name)) {
-            // The public environment consults allRealizations only for names reserved
-            // in that view. isFunInductName and isFunCasesName require a definition.
-            Exported::Absent
-        } else if original_view && reserved {
-            if private {
-                self.command.private_realizations.insert(c.name);
-            }
-            Exported::AsIs
         } else if private {
             Exported::Absent
+        } else if fun_principle && !self.has_exposed_body(self.m.st_ref().names.prefix(c.name)) {
+            // The public environment only exposes functional induction/cases for exposed definitions.
+            Exported::Absent
+        } else if fun_principle && !self.m.opts().elab_async && !self.exporting() {
+            // Under `Elab.async = false`, theorem proofs run synchronously (`self.async_proof == false`),
+            // so non-exporting functional induction/cases realizations would weaken to `Axiom` whose
+            // motive-returning conclusion fails `subsumesInfo`'s `isPropCheap` across diamond imports.
+            Exported::AsIs
         } else if matches!(c.kind, Kind::Thm { .. }) {
             Exported::Axiom
         } else if self.m.module_of(for_const).is_some() && matches!(c.kind, Kind::Def { .. } | Kind::Opaque { .. }) {
