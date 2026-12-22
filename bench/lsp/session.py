@@ -101,9 +101,49 @@ def exercise(client: LspClient, work: Path) -> tuple[list[str], int]:
         raise RuntimeError(f'dependency has errors: {errors}')
     client.did_close(dep.as_uri())
     client.did_close(uri)
+
+    exercise_rollback_retention(client, work)
+
     if client.shutdown_and_exit():
         raise RuntimeError('server exited with an error')
     return texts, len(observed)
+
+
+def exercise_rollback_retention(client: LspClient, work: Path) -> None:
+    """Verify redefined constants clear realization caches and repeated error/sorry edits stay bounded."""
+    ret = work / 'Fixture/Retention.lean'
+    ret_uri = ret.as_uri()
+    redef_docs = [
+        'import Lean.Elab.Tactic.BuiltinTactic\ndef c : Nat := 1\ntheorem t : c = 1 := by simp [c]\n',
+        'import Lean.Elab.Tactic.BuiltinTactic\ndef c : Nat := 2\ntheorem t : c = 2 := by simp [c]\n',
+        'import Lean.Elab.Tactic.BuiltinTactic\ndef c : Nat := 2\ntheorem t : c = 1 := by simp [c]\n',
+    ]
+    ret.write_text(redef_docs[0])
+    client.did_open(ret_uri, redef_docs[0], 1, 'once')
+    for ver, text in enumerate(redef_docs, 1):
+        if ver > 1:
+            client.did_change(ret_uri, ver, [{'text': text}])
+        client.wait_for_diagnostics(ret_uri, ver)
+        errs = [d for d in client.diagnostics.get(ret_uri) if d.get('severity') == 1]
+        if (ver < 3 and errs) or (ver == 3 and not errs):
+            raise RuntimeError(f'redef simp v{ver} unexpected errors: {errs}')
+
+    def leak_doc(ver: int) -> str:
+        lines = [
+            'import Lean.Elab.Tactic.BuiltinTactic',
+            f'def editTag : Nat := {ver}',
+            'def u0 : Nat := undefinedName',
+        ]
+        for i in range(4):
+            lines.append(f'theorem e_{i} (n : Nat) : n + {ver} = n + {ver + 1} := by simp [editTag]')
+        for i in range(2):
+            lines.append(f'theorem w_{i} (x : Nat) : x + {ver} = {ver} + x := by sorry')
+        return '\n'.join(lines) + '\n'
+
+    for ver in range(4, 24):
+        client.did_change(ret_uri, ver, [{'text': leak_doc(ver)}])
+        client.wait_for_diagnostics(ret_uri, ver)
+    client.did_close(ret_uri)
 
 
 def session(work: Path, stderr: Path) -> str | None:
@@ -128,6 +168,21 @@ def session(work: Path, stderr: Path) -> str | None:
                         and texts[version - 2].split('deriving', 1)[0] == texts[version - 1].split('deriving', 1)[0])
         if not elaborated or bool(reused) != should_reuse:
             return f'unexpected command reuse for version {version} in {stats}'
+
+    ret_pattern = (
+        r'leap-lsp-stats: uri=\S+/Retention\.lean version=(\d+) .*?'
+        r'realization_contexts=(\d+) active_versions=(\d+) memo_cells=(\d+)'
+    )
+    ret_stats = {
+        int(v): (int(c), int(av), int(m))
+        for v, c, av, m in re.findall(ret_pattern, stderr.read_text())
+    }
+    if 5 not in ret_stats or 23 not in ret_stats:
+        return f'missing retention stats for versions 5 and 23, got {sorted(ret_stats)}'
+    if any(v == 0 for v in ret_stats[5]):
+        return f'unexpected zero retention counter at version 5: {ret_stats[5]}'
+    if ret_stats[23] != ret_stats[5]:
+        return f'LSP rollback leaked state between edits 5 and 23: v5={ret_stats[5]} vs v23={ret_stats[23]}'
     return None
 
 
