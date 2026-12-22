@@ -580,7 +580,9 @@ impl Meta {
         let Some(modules) = &mut self.modules else { return false };
         let Some(m) = modules.current else { return false };
         modules.set_export(m, i, export);
-        self.env.changes.note(i);
+        // A search unfolds a definition and lists an instance. It does not see any other constant's body or absence.
+        let bodiless = matches!(self.env.kind_tag(&self.st, i), Kind::THEOREM | Kind::AXIOM);
+        if !bodiless || self.instance_names.may_be_instance(n) { self.env.changes.note(i); }
         self.env.point(i);
         self.environment_generation += 1;
         true
