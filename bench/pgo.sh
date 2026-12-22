@@ -6,6 +6,7 @@ set -euo pipefail
 repo=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 revision=$(git -C "$repo" rev-parse --verify "$1^{commit}")
 dest=$(realpath -m "$2")
+[[ -d $(dirname "$dest") ]] || { echo "missing training output parent: $dest" >&2; exit 1; }
 [[ ! -e $dest ]] || { echo "training output already exists: $dest" >&2; exit 1; }
 [[ $(git -C "$repo" rev-parse HEAD) = "$revision" ]] ||
   { echo "training needs a checkout of $revision" >&2; exit 1; }

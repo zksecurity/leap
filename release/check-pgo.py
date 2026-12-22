@@ -1,5 +1,6 @@
 """check-pgo.py COMMIT BUILD checks a prepared release against its training commit."""
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -29,7 +30,7 @@ print(f"LLVM function hash mismatches: {pgo['hashMismatches']}", flush=True)
 if pgo["hashMismatches"] != 0:
     sys.exit("Refresh the release profile with bench/pgo.sh")
 sha, compiler, trained, host, *_ = git("show", f"{revision}:leap/pgo/training.txt").splitlines()
-if git("show", "-s", "--format=%P", revision).strip() != trained or not trained:
+if not re.fullmatch(r"[0-9a-f]{40}", trained) or trained == revision or git("merge-base", trained, revision).strip() != trained:
     sys.exit("Release candidate must be a profile refresh on top of its training revision")
 changes = set(git("diff", "--name-only", trained, revision).splitlines())
 if changes - {"leap/pgo/leap.profdata.zst", "leap/pgo/training.txt"}:
