@@ -183,11 +183,11 @@ impl<C: Core> Elab<C> {
             // Whether the handler applied (Lean's handlers return it). The native ports stand in for the toolchain's
             // handlers; a class a project registered a handler for runs Lean's `applyDerivingHandlers`, the project's
             // first.
-            let native = matches!(name.as_str(), "Inhabited" | "BEq" | "DecidableEq" | "Repr" | "Hashable" | "ReflBEq" | "LawfulBEq" | "SizeOf");
+            let native = matches!(name.as_str(), "Inhabited" | "BEq" | "DecidableEq" | "Repr" | "ReflBEq" | "LawfulBEq" | "SizeOf");
             if native && !self.lean_meta_deriving_handlers_are_toolchain(class)? {
                 return self.lean_meta_derive(class, targets.as_slice());
             }
-            if matches!(name.as_str(), "BEq" | "Repr" | "Hashable") {
+            if matches!(name.as_str(), "BEq" | "Repr") {
                 let all_induct = targets.as_slice().iter().all(|&n| {
                     matches!(self.m.find(n).map(|c| &c.kind), Some(crate::env::Kind::Induct { .. }))
                 });
@@ -233,7 +233,6 @@ impl<C: Core> Elab<C> {
                     None => match name.as_str() {
                         "BEq" => self.derive_beq(&block),
                         "Repr" => self.derive_repr(&block),
-                        "Hashable" => self.derive_hashable(&block),
                         _ => unreachable!(),
                     },
                 };

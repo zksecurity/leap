@@ -77,20 +77,26 @@ impl<C: Core> Elab<C> {
         Ok(r)
     }
 
-    /// Lean's `Unary.unpack`.
-    pub(super) fn unary_unpack(&mut self, arity: usize, e: Expr) -> Option<Vec<Expr>> {
+    /// Lean's `Unary.unpack`: components from manifest `PSigma.mk` applications where possible,
+    /// and otherwise via `PSigma` projections (e.g. proof tails abstracted into auxiliary lemmas).
+    pub(super) fn unary_unpack(&mut self, arity: usize, e: Expr) -> Vec<Expr> {
         if arity == 0 {
-            return Some(Vec::new());
+            return Vec::new();
         }
+        let ps = self.m.n("PSigma");
         let mut e = e;
         let mut args = Vec::new();
         while args.len() + 1 < arity {
-            let (_, a) = self.app_of(e, "PSigma.mk", 4)?;
-            args.push(a[2]);
-            e = a[3];
+            if let Some((_, a)) = self.app_of(e, "PSigma.mk", 4) {
+                args.push(a[2]);
+                e = a[3];
+            } else {
+                args.push(self.m.st().proj(ps, 0, e));
+                e = self.m.st().proj(ps, 1, e);
+            }
         }
         args.push(e);
-        Some(args)
+        args
     }
 
     /// Lean's `mkTupleElems`.
@@ -414,7 +420,7 @@ impl<C: Core> Elab<C> {
     /// Lean's `ArgsPacker.unpack`.
     pub(super) fn args_unpack(&mut self, ap: &ArgsPacker, e: Expr) -> Option<(usize, Vec<Expr>)> {
         let (fidx, e) = self.mutual_unpack(ap.num_funcs(), e)?;
-        let args = self.unary_unpack(ap.var_namess[fidx].len(), e)?;
+        let args = self.unary_unpack(ap.var_namess[fidx].len(), e);
         Some((fidx, args))
     }
 

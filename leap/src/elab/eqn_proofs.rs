@@ -384,7 +384,7 @@ impl<C: Core> Elab<C> {
         }
         let private = self.m.st_ref().names.is_private(c.name);
         let fun_principle = reserved && (matches!(action, Some(Reserved::FunInd(..) | Reserved::FunCases(..))) || wf_induct);
-        if private && self.m.module_of(for_const).is_none() && self.m.contains_public(for_const) {
+        if private && self.m.st_ref().names.is_private(for_const) && self.m.module_of(for_const).is_none() && self.m.contains_public(for_const) {
             // A private owner of the module that is public was added under `backward.privateInPublic`, which its
             // realization context keeps (`enableRealizationsForConst`'s options): `addDeclCore` exports the
             // realization as is.

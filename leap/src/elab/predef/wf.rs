@@ -829,18 +829,23 @@ impl<C: Core> Elab<C> {
         Ok(WfNonRec { unary_pre: unary, preprocessed, unary: unary_non_rec, preds: preds_non_rec, perms, ap })
     }
 
-    /// Lean's `unfoldDeclsFrom`: `e` with the constants of `made` replaced by their values, until none is left.
+    /// Lean's `unfoldDeclsFrom`: `e` with applications of constants in `made` unfolded and
+    /// beta-reduced (`val.beta args`), until none is left.
     fn unfold_decls_from(&mut self, e: Expr, made: &[(Name, Vec<Name>, Expr)]) -> Expr {
         let mut e = e;
         loop {
             let mut changed = false;
-            e = self.m.st().replace(e, &mut |st, x, _| match st.get(x) {
-                E::Const(c, us) => made.iter().find(|m| m.0 == c).map(|(_, ps, val)| {
-                    changed = true;
-                    let us = st.lv.list_get(us).to_vec();
-                    st.instantiate_lparams(*val, ps, &us)
-                }),
-                _ => None,
+            e = self.m.st().replace(e, &mut |st, x, _| {
+                let (f, args) = st.app_args(x);
+                match st.get(f) {
+                    E::Const(c, us) => made.iter().find(|m| m.0 == c).map(|(_, ps, val)| {
+                        changed = true;
+                        let us = st.lv.list_get(us).to_vec();
+                        let inst = st.instantiate_lparams(*val, ps, &us);
+                        if args.is_empty() { inst } else { st.beta(inst, &args) }
+                    }),
+                    _ => None,
+                }
             });
             if !changed {
                 return e;
