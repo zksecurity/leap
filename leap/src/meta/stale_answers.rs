@@ -211,7 +211,8 @@ impl World {
             }
             Kinds::NewConstant => {
                 self.constants += 1;
-                let name = self.m.n(&format!("new{}", self.constants));
+                // A name its elaboration makes under a declaration, which hides it too.
+                let name = self.m.n(&format!("new{}._made", self.constants));
                 let ty = self.goals[0].1;
                 axiom(&mut self.m, name, ty);
                 let before = self.m.info.red.version();
@@ -272,7 +273,7 @@ impl World {
             }
             Kinds::NextDeclaration => { self.m.found = Default::default(); Core::reset_command_caches(&mut self.m); }
             Kinds::Hide => {
-                // An instance, or the next new constant.
+                // An instance, or the declaration the next new constant is made under.
                 let next = self.m.n(&format!("new{}", self.constants + 1));
                 let name = self.instances.get(x as usize % (self.instances.len() + 1)).map_or(next, |instance| instance.0);
                 self.m.set_hidden_names(if y % 2 == 0 { &[] } else { std::slice::from_ref(&name) });
@@ -425,8 +426,9 @@ fn a_signatures_answers_leave_with_its_environment() {
         let mut w = World::new();
         let (member, b) = (w.instances.iter().position(|i| w.m.st.names.display(i.0).to_string() == "member").unwrap() as u8, 1);
         let (_, goal) = w.goals[5];
-        for op in [(Kinds::Instance, [member, 0, 0]), (Kinds::Forget, [b, 0, 0]), (Kinds::Checkpoint, [0; 3]),
-            (Kinds::AddAgain, [b, 0, 0]), (Kinds::Reducibility, [1, 0, 0])] { w.step(op); }
+        // Nothing but the definition changes after the checkpoint.
+        for op in [(Kinds::Instance, [member, 0, 0]), (Kinds::Reducibility, [1, 0, 0]), (Kinds::Forget, [b, 0, 0]),
+            (Kinds::Checkpoint, [0; 3]), (Kinds::AddAgain, [b, 0, 0])] { w.step(op); }
         assert_eq!(w.search(goal), "member");
         for op in [(Kinds::BeginProof, [0; 3]), (Kinds::Restore, [0; 3]), (Kinds::AddAgain, [b, again, 0]),
             (Kinds::EndProof, [0; 3])] { w.step(op); }
