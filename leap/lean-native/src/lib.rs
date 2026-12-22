@@ -1607,7 +1607,7 @@ mod tests {
             decls.push(decl(&format!("T.user{n}"), 2, vec![call(&wrap, &[0, 1]), call(&wrap, &[1, 0]), call(&wide, &swapped), tuple(&[2, 3, 4, 0, 1])]));
         }
         let refs: Vec<_> = decls.iter().map(|d| d.borrow()).collect();
-        let content = decls_digest(&refs);
+        let content = [9u8; 32];
         let through_stubs: rustc_hash::FxHashSet<String> = widths.clone().flat_map(|n| [format!("T.wide{n}"), format!("T.wrap{n}")]).collect();
         let dir = std::env::temp_dir().join(format!("leap-native-stack-arguments-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
