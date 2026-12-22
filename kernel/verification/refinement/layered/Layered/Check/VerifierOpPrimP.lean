@@ -863,7 +863,7 @@ private def vrunLoopLiftP : TacticM Bool := do
       try dsimp only at h)))
     vstepPureCont 50
     return false
-  if (← getMainTarget).isAppOf ``And then
+  if (← getMainTarget).consumeMData.isAppOf ``And then
     evalTactic (← `(tactic| (
       obtain ⟨h, _⟩ := Leap.Host.Occurrence.MBody.evalWith_lift_ok h
       try simp only [Aeneas.Std.uncurry_apply_pair] at h
@@ -872,6 +872,7 @@ private def vrunLoopLiftP : TacticM Bool := do
       first
         | exact ⟨g0, hv, by vlive⟩
         | exact ⟨g0, fun _ => hv⟩
+        | exact ⟨g0, hvs⟩
         | exact ⟨g0, by intro bad; cases bad⟩
         | exact ⟨g0, P⟩)))
   else
@@ -897,7 +898,7 @@ def vrunLoopPCore (fuel : Nat) (advance : TacticM Bool := pure true) : TacticM U
         return xs.size - 8
       let lives ← (List.replicate nLives 0).toArray.mapM fun _ =>
         `(by first | vlive | vlive_arr | vlive_slice)
-      if (← getMainTarget).isAppOf ``And then
+      if (← getMainTarget).consumeMData.isAppOf ``And then
         evalTactic (← `(tactic| (
           obtain ⟨step, post⟩ := ih () _ _ _ _ (Leap.Host.Occurrence.MBody.evalWith_call_ok h) hv legal $lives*
           exact ⟨g0.trans step, post⟩)))
