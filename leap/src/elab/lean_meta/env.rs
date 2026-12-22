@@ -1663,6 +1663,7 @@ impl Exts {
         serde_json::json!({"baseStates": self.base.len(), "versions": self.versions.len(), "freeVersions": self.free_versions.len(),
             "environments": self.envs.len(), "constants": self.consts.len(), "importedConstants": self.imported_consts.len(),
             "realizationContexts": self.realizations.retained_contexts(),
+            "memoCells": self.realizations.memo_cells_len(),
             "dependencyStates": self.dependency_states.len(), "importedStates": self.imported_states.len(),
             "scopedStates": self.scoped_imports.values().map(|i| i.states.len()).sum::<usize>(),
             "scopedFinalized": self.scoped_imports.values().map(|i| i.finalized.len()).sum::<usize>(),
