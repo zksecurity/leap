@@ -8,7 +8,7 @@ This page describes what such a build pays today and proposes one prepared base 
 
 leap starts a build from a prepared base of unchanged modules and loads the others one by one. The base holds the modules that *every* rebuilt module imports (`common_ws_prefix_hits` in `cli.rs`). The kernel has a saved image of the base, or of a larger part of the project, but takes one only if it holds none of the rebuilt modules (`find_covering_kernel_in` in `checkpoint.rs`).
 
-- **Every file has a base and an image of its own.** The first edit in a file packs a module set, makes its snapshot, replays its kernel sections, writes an image of the base and one of the rest. Editing the next file does it all again.
+- **A new file often needs a new base and a new image.** When the rebuilt modules have other imports in common than the last edit's, the build packs a module set, makes its snapshot, replays its kernel sections, and writes an image of the base and one of the rest. Files whose imports a base covers, for the most part, share it.
 - **Three bases are kept per project** (`WS_SETS_PER_WORKSPACE`). Someone who moves between four files makes new ones all the time.
 - **The root file imports everything.** The modules outside the base are loaded for it alone, one by one, in the elaborator and, without a fitting image, in the kernel. This starts once the edited file is done.
 
@@ -42,12 +42,14 @@ See [the kernel half](edit-base-kernel.md). In short: the image is loaded and ch
 
 The elaborator has this operation for one case. When a build falls back to stock's file for a module, `Modules::stand_in` adds a module under the same name: every importer takes the new one, the constants of the old one stay its own, and no importer sees them. Visibility by import closure hides the rest, as it hides a dependency's modules that a file doesn't import.
 
-What is new is that the old copy comes from the prepared base instead of the running build, so everything keyed by a module's *name* has to forget it before the first module is entered:
+What is new is that the old copy comes from the prepared base instead of the running build, so everything keyed by a module's *name* has to forget it. This happens once, before any module name is interned, the import plan is filled, a startup initializer runs or a fold over imports is shared:
 
 | Table | Today | With replaced modules |
 |---|---|---|
-| `Modules::by_name`, imports | `stand_in` repoints both, with the old imports | the same, with the new module's imports |
+| `Modules::by_name`, imports | `stand_in` repoints both for one module, with the old module's imports and kind | all replacements in one construction of the graph, with the current headers; closures dropped once |
 | `Exts::module_indices`, `image_by_name` (a name to its prepared entries) | takes the prepared copy | the replaced names are removed, so the module's own data is taken |
+| `artifacts.module_names` (`ids`, `images`), `module_id_by_name`, `imported_order`, `visible_rank_cache` | `Exts::intern_module` keeps the first mapping of a name, and scoped imports and visible ranks read it directly | filled only after the replaced names are excluded |
+| `ImportPlan` (`modules`, `target_layers`) | lists the prepared modules | the same |
 | Functions and exported symbols of prepared modules | `restrict_imported_modules` hides modules out of scope before anything is materialized | replaced modules are out of scope |
 | Parser table (`ParserExport::add`) | replaces a module of the same name | unchanged |
 | Constants, instances, simp sets, extension entries | filtered by the current module's import closure | unchanged |
@@ -61,7 +63,7 @@ Private names and compiled function names contain the module's name, so an old a
 
 1. **Batch the registration of hidden definitions.** For each module already in the image, the build sends the kernel one request and waits; each copies a table that grows with the project. 171 requests took 0.9 s in the settled edit above. One request can carry them all. This needs no new design.
 2. **Kernel half.** It removes replay, both image writes and the wait at the end. Until the elaborator half exists, the first edit in a file still makes that file's base.
-3. **Take an existing base for the first edit in a file.** With the kernel half, the elaborator can start from the dependencies alone, or from a base that holds a part of what is needed, and load the rest one by one. In the settled edit above that took about 2 ms per module, against 3 to 4 s for making a base. The file's own base can be made after the build.
+3. **Take an existing base for the first edit in a file.** With the kernel half, the elaborator can start from the dependencies alone, or from a base that holds a part of what is needed, and load the rest one by one. In the settled edit above that took about 2 ms per module, against 3 to 4 s for making a base. The file's own base is made only by a build that can hide that work behind its own.
 4. **Elaborator half.** Step 3 leaves the cost of loading modules one by one, which grows with the project. Whether this half is worth its risk is decided by measuring step 3 in the largest projects.
 
 ## Alternatives
