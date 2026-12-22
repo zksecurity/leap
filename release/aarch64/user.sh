@@ -11,7 +11,8 @@ sh "$here/../../install.sh" "$tag"
 leap=$HOME/.leap/bin/leap
 lean=$(awk -v t="$tag" '$1 == t {print $2}' "$here/../tags.txt")
 work=$(mktemp -d)
-trap 'kill "${server:-}" 2> /dev/null || true; rm -rf -- "$work"' EXIT
+# leap goes on completing the archives' deferred parts after a build (`leap cache complete`), in the project too.
+trap 'kill "${server:-}" 2> /dev/null || true; rm -rf -- "$work" 2> /dev/null || true' EXIT
 mkdir -p "$out" "$work/project"
 python3 -B "$here/serve.py" "$caches" "https://leap.mitscha-baude.at/cache/$lean" 0 > "$work/port" & server=$!
 until [ -s "$work/port" ]; do kill -0 "$server"; sleep 0.2; done
