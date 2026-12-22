@@ -366,7 +366,7 @@ theorem recursor_rows_closed {W : World} {T : LocalTable} {Δ : Ctx} {en : nbe.E
     {cas : List CtorArgsT} {opens : List (List (U32 × RawTerm))} {Miv : List (U32 × RawTerm)}
     {Rs : List (inductive.Ctor × List RawTerm × List (U32 × RawTerm) × List RecDec)}
     {crs : List (inductive.Ctor × RawTerm × List (Option (RawTerm × Nat)))} {levels : Slice U32} {elim : U32}
-    {npU nInds : Usize} {kk : Bool} {decls : List env.Decl}
+    {npU nInds : Usize} {kk has_large_elim : Bool} {decls : List env.Decl}
     (hTP : TeleScoped (fun _ => False) pqs)
     (hcertsM : List.Forall₂ (fun i info => ∃ n, MotiveCert W T Δ en gs n pqs levels elim i info) inds infos)
     (hIs : List.Forall₂ (InfoIn en.t.scope en.locals) infos Is)
@@ -378,7 +378,7 @@ theorem recursor_rows_closed {W : World} {T : LocalTable} {Δ : Ctx} {en : nbe.E
     (hcr : ∀ cr ∈ crs, (∀ i, ¬ FreeIn i cr.2.1) ∧ ∀ rsh n, some (rsh, n) ∈ cr.2.2 → ∀ i, ¬ FreeIn i rsh)
     (hdecls : List.Forall₂ (DeclOut self inds en.t.scope pqs (Is.map (·.2.2)) Miv
         (pqs.map fun q => RawTerm.free q.1) ((Is.map (·.2.2)).map fun q => RawTerm.free q.1)
-        (Miv.map fun q => RawTerm.free q.1) Rs Is npU nInds kk) decls (inds.zipIdx 0)) :
+        (Miv.map fun q => RawTerm.free q.1) Rs Is npU nInds kk has_large_elim) decls (inds.zipIdx 0)) :
     ∀ d ∈ decls, TermClosed en.t d.ty ∧ ∀ np ni nm nmin (rules : alloc.vec.Vec env.Rule) k ind,
       d.kind = .Recursor np ni nm nmin rules k ind → ∀ r ∈ rules.val, TermClosed en.t r.rhs := by
   have hMvS : ∀ q ∈ Is.map (·.2.2), ∀ j, FreeIn j q.2 → addQs (fun _ => False) pqs j.val := by
@@ -413,9 +413,11 @@ theorem recursor_rows_closed {W : World} {T : LocalTable} {Δ : Ctx} {en : nbe.E
   refine ⟨_, hrhs, freeBound_eq_zero_iff.mpr ?_⟩
   -- the constructor of the rule and its minor premise certificate
   have hy : yk.1 ∈ Rs := by
-    obtain ⟨-, -, heq⟩ := List.mem_zipIdx (x := yk.1) (i := yk.2) hyk
-    rw [heq]
-    exact (List.mem_filter.mp (List.getElem_mem _)).1
+    split at hyk
+    · obtain ⟨-, -, heq⟩ := List.mem_zipIdx (x := yk.1) (i := yk.2) hyk
+      rw [heq]
+      exact (List.mem_filter.mp (List.getElem_mem _)).1
+    · cases hyk
   obtain ⟨kr, hkr⟩ := List.mem_iff_getElem?.mp hy
   obtain ⟨⟨c, a⟩, hca, hri⟩ := forall₂_get_right hR hkr
   obtain ⟨hc', ha'⟩ := List.getElem?_zip_eq_some.mp hca
