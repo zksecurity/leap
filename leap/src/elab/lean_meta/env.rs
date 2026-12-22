@@ -1650,10 +1650,20 @@ impl Exts {
         self.envs.clear();
         self.diagnostic_env = None;
         self.async_cache = Default::default();
+        self.retired_views.clear();
+        self.pinned_catch_ups.clear();
+        self.checked_env = None;
+        self.find_memo.clear();
+        self.consts.clear();
         loop {
-            let swept = self.realizations.sweep_rollback();
+            let views_before = self.async_views.len();
+            self.async_views.retain(|v| v.ref_handle().is_shared() && !v.ref_handle().is_persistent());
+            self.retired_bindings.collect();
+            self.journal_payloads.collect();
             self.collect_realizations();
-            if !swept {
+            let swept = self.realizations.sweep_rollback();
+            self.purge_retired();
+            if !swept && self.async_views.len() == views_before {
                 break;
             }
         }
