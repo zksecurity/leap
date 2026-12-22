@@ -26,6 +26,7 @@ Design documents for parts of leap, and directions we mean to pursue.
 
 - [Faster `decide`](faster-decide.md): proof by computation as a workload of its own.
 - [Faster compilation and the development loop](faster-compilation.md): the time from an edit to usable feedback.
+- [Rebuilding after an edit in any file](edit-base.md): one prepared base for the whole project, in which rebuilt modules are replaced.
 - [Disable local kernel type checking during iteration](skip-local-type-checking.md): deferred or offloaded checking, kept apart from checked artifacts.
 - [Evaluate a custom kernel for zk verification and fast native checking](custom-kernel.md): a Lean-compatible checker built for proving its execution.
 - [Fast first build from the leap cache](fast-cache-first-build.md): a fresh project's first build from the cache, much faster than stock's.

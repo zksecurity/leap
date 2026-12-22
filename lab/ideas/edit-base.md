@@ -1,0 +1,80 @@
+# Rebuilding after an edit in any file
+
+A project is built, someone edits a file and builds again. That build should cost what the edited file and its dependents cost, whichever file it is, and be clearly faster than stock Lean's.
+
+This page describes what such a build pays today and proposes one prepared base for the whole project, in which rebuilt modules are replaced. It has two halves, the kernel's and the elaborator's, which can be built one after the other.
+
+## What an edit pays today
+
+leap starts a build from a prepared base of unchanged modules and loads the others one by one. The base holds the modules that *every* rebuilt module imports (`common_ws_prefix_hits` in `cli.rs`). The kernel has a saved image of the base, or of a larger part of the project, but takes one only if it holds none of the rebuilt modules (`find_covering_kernel_in` in `checkpoint.rs`).
+
+- **Every file has a base and an image of its own.** The first edit in a file packs a module set, makes its snapshot, replays its kernel sections, writes an image of the base and one of the rest. Editing the next file does it all again.
+- **Three bases are kept per project** (`WS_SETS_PER_WORKSPACE`). Someone who moves between four files makes new ones all the time.
+- **The root file imports everything.** The modules outside the base are loaded for it alone, one by one, in the elaborator and, without a fitting image, in the kernel. This starts once the edited file is done.
+
+Where the time goes, for an edit of a Strata file with one dependent, the root (863 modules in the project, 2 rebuilt). These are times of a slow virtual machine; only the shares are meant:
+
+| | First edit, file A | First edit, file B | File A again, settled |
+|---|---:|---:|---:|
+| Whole build | 29.1 s | 24.3 s | 9.3 s |
+| Edited file's commands | 3.7 s | 0.8 s | 5.6 s |
+| Kernel replay of the root's other imports | 11.2 s (392) | 13.8 s (791) | – |
+| Kernel image of the base | 10.3 s, partly parallel | 3.7 s, partly parallel | loaded, 0.5 s |
+| Snapshot of the base and loading it | about 4 s | about 3 s | under 1 s |
+| Waiting for the image to be written | – | 3.0 s | – |
+| Elaborator's loading of the root's other imports | within the replay | within the replay | 0.8 s |
+
+Kernel replay and image writes are most of a first edit. The elaborator's one-by-one loading is under a tenth of a settled one.
+
+## Proposal
+
+Keep one base and one kernel image of the whole built project. In a build, a module is **replaced** if it is rebuilt, if it changed since the base was made, or if it imports a replaced module. The old copies of replaced modules stay in the base, and nothing in the build sees them. Their new copies join under their real names: rebuilt ones as they are built, unchanged or already rebuilt ones from their artifacts.
+
+Any file can then be edited over the same base and image. A build loads one by one only what changed since the base was made, and what imports it.
+
+The base is made again from current modules when the replaced ones cost more than a set share of a build. A long session's edits decide that share; it is measured, not guessed.
+
+### Kernel
+
+See [the kernel half](edit-base-kernel.md). In short: the image is loaded and checked as today. Then the slots of replaced modules are retired for this build, before any session starts: they can no longer be imported, looked up or registered, and their names are free. New copies get slots beyond the image under their real names, since published sections contain the names. The kernel already keeps two copies of a declaration whose modules do not import each other. No trust record moves from an old slot to a new one, and a build with retired slots never writes its state as an image.
+
+### Elaborator
+
+The elaborator has this operation for one case. When a build falls back to stock's file for a module, `Modules::stand_in` adds a module under the same name: every importer takes the new one, the constants of the old one stay its own, and no importer sees them. Visibility by import closure hides the rest, as it hides a dependency's modules that a file doesn't import.
+
+What is new is that the old copy comes from the prepared base instead of the running build, so everything keyed by a module's *name* has to forget it before the first module is entered:
+
+| Table | Today | With replaced modules |
+|---|---|---|
+| `Modules::by_name`, imports | `stand_in` repoints both, with the old imports | the same, with the new module's imports |
+| `Exts::module_indices`, `image_by_name` (a name to its prepared entries) | takes the prepared copy | the replaced names are removed, so the module's own data is taken |
+| Functions and exported symbols of prepared modules | `restrict_imported_modules` hides modules out of scope before anything is materialized | replaced modules are out of scope |
+| Parser table (`ParserExport::add`) | replaces a module of the same name | unchanged |
+| Constants, instances, simp sets, extension entries | filtered by the current module's import closure | unchanged |
+| Startup initializers | wait until a module imports theirs | never run for a replaced module |
+| Learned functions, by name | prepared ahead from an earlier build's list | an entry whose function a replaced module has is dropped |
+| The build plan and artifacts, by index | the base's modules come first | a replaced module has two indices, the plan's names point to the new one |
+
+Private names and compiled function names contain the module's name, so an old and a new copy share *all* of them, where two unrelated modules share few. Lookups that take the first copy of a name and rely on such clashes being rare are the main risk. The tests below aim at them.
+
+## Order of work
+
+1. **Batch the registration of hidden definitions.** For each module already in the image, the build sends the kernel one request and waits; each copies a table that grows with the project. 171 requests took 0.9 s in the settled edit above. One request can carry them all. This needs no new design.
+2. **Kernel half.** It removes replay, both image writes and the wait at the end. Until the elaborator half exists, the first edit in a file still makes that file's base.
+3. **Take an existing base for the first edit in a file.** With the kernel half, the elaborator can start from the dependencies alone, or from a base that holds a part of what is needed, and load the rest one by one. In the settled edit above that took about 2 ms per module, against 3 to 4 s for making a base. The file's own base can be made after the build.
+4. **Elaborator half.** Step 3 leaves the cost of loading modules one by one, which grows with the project. Whether this half is worth its risk is decided by measuring step 3 in the largest projects.
+
+## Alternatives
+
+- **An image per file, made ahead.** Every file needs another image of hundreds of megabytes. They go stale with each edit.
+- **Keep more than three bases.** It helps only when returning to a file, and each takes disk space for its snapshot and images.
+- **Load the root's imports while the edited file is built.** The coordinating process is idle then. It hides part of the replay behind the file's own time, but the work remains, and it doesn't help with short files or many dependents.
+- **Skip the root file if it only has imports.** Its result is almost known in advance, but its imports can clash and their initializers can fail, which stock reports. It doesn't help files with real dependents.
+- **A process that stays alive between builds.** It would save the start as well, but it holds memory while nobody builds, and it needs the same replacement of modules when a file changes.
+
+## Acceptance
+
+- The first edit in any file takes about as long as the next one in the same file, and both are clearly faster than stock, in Strata and Clean, on 8 and 16 cores. The measured session edits four files in turn, returns to each, then keeps editing one.
+- Artifacts, messages and rebuilt modules are the same as from a build without the base, for each edit in the kernel section's list.
+- Also: a private declaration changed in place, a function whose compiled code changed while its type did not, a removed `initialize`, a removed instance and simp lemma, a renamed syntax, and a module deleted and added again under the same name.
+- Peak memory of a build does not grow by more than the replaced modules' own data.
