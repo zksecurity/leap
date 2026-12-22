@@ -7,8 +7,8 @@
 # packages its archive's key names), every module of `@NAME` built, the workspace copied to a path one character longer
 # and built again there (which makes its path-scoped entries portable), and NAME's modules packed (`leap cache pack
 # OUT/LEAN NAME`). Fails with exit status 4, NAME's failure, when the workspace resolves a package NAME depends on at
-# another revision than NAME's own manifest pins, or when it does not build or pack or the pack leaves out more than ten
-# path-dependent modules; any other failure exits 1. When the server has the archive already, nothing is built.
+# another revision than NAME's own manifest pins, or when it does not build or pack or the pack leaves out a module as
+# path-dependent; any other failure exits 1. When the server has the archive already, nothing is built.
 set -euo pipefail
 tag=$1 name=$2 url=$3 rev=$4 subdir=$5
 out=$(realpath -m "$6")
@@ -62,9 +62,12 @@ mkdir "${dir}2"
 tar -C "$dir" --exclude=./.lake/build --exclude='./.lake/packages/*/.lake' -cf - . | tar -C "${dir}2" -xf -
 dir=${dir}2
 (cd "$dir" && "$leap" build "@$name") >> "$log" 2>&1 || { echo "release/cache-dependency.sh: $name did not build again ($log)" >&2; exit 4; }
+python3 -B "$here/cache-portable.py" "$HOME/.cache/leap" "$name" "${dir%2}" "$dir" >> "$log" 2>&1 ||
+  { echo "release/cache-dependency.sh: comparing the two builds of $name failed ($log)" >&2; exit 4; }
 mkdir -p "$out/$lean"
 (cd "$dir" && "$leap" cache pack "$out/$lean" "$name") >> "$log" 2>&1 || { echo "release/cache-dependency.sh: packing $name failed ($log)" >&2; exit 4; }
 omitted=$(sed -n 's/.*, \([0-9][0-9]*\) path-dependent omitted.*/\1/p' "$log" | tail -1)
-[ "${omitted:-0}" -le 10 ] || { echo "release/cache-dependency.sh: $name's cache leaves out $omitted path-dependent modules ($log)" >&2; exit 4; }
+# A module left out here is one a user's leap lacks of the listed package's set, whose snapshot it then refuses.
+[ "${omitted:-0}" = 0 ] || { echo "release/cache-dependency.sh: $name's cache leaves out $omitted path-dependent modules ($log)" >&2; exit 4; }
 [ -e "$out/$lean/$published" ] || { echo "release/cache-dependency.sh: the pack wrote no $archive ($log)" >&2; exit 4; }
 echo "release/cache-dependency.sh: $name at $rev for $tag built and packed in $((SECONDS - start)) s: $lean/$archive"

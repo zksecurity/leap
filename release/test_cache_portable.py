@@ -1,0 +1,74 @@
+"""Tests of release/cache-portable.py: python3 -B -m unittest discover -s release -p 'test_*.py'."""
+import copy
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any, Callable
+
+_spec = importlib.util.spec_from_file_location("cache_portable", Path(__file__).with_name("cache-portable.py"))
+assert _spec is not None and _spec.loader is not None
+cache_portable = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(cache_portable)
+
+KEY = "ab" * 32
+Change = Callable[[dict[str, Any]], object]
+
+
+class PortableTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = Path(os.path.realpath(self.enterContext(tempfile.TemporaryDirectory())))
+        self.cache, self.dirs = tmp / "cache", [str(tmp / "ws"), str(tmp / "ws2")]
+        (self.cache / "index").mkdir(parents=True)
+
+    def entry(self, directory: str) -> dict[str, Any]:
+        root = f"{directory}/.lake/packages/p"
+        return {"artifact": "11", "messages": "", "self_digests": ["1"], "source_path": f"{root}/P/A/B.lean", "real_source_path": f"{root}/P/A/B.lean",
+                "reads": [{"kind": "abs", "path": f"{root}/P.lean", "hash": "22"}, {"kind": "cwd", "path": "x", "hash": None}]}
+
+    def run_with(self, change: Change = lambda e: None, marker: dict[str, Any] | None = None) -> dict[str, Any]:
+        """KEY's index entry after the second build's entry went through CHANGE."""
+        index = self.cache / "index"
+        (index / KEY).write_text(json.dumps(marker or {"path_dependent": True}))
+        for n, directory in enumerate(self.dirs):
+            e = self.entry(directory)
+            source = e["source_path"]
+            if n == 1:
+                change(e)
+            (index / cache_portable.path_key(KEY, source, source)).write_text(json.dumps(e))
+        cache_portable.portable(self.cache, "p", *self.dirs)
+        result: dict[str, Any] = json.loads((index / KEY).read_text())
+        return result
+
+    def test_agreeing_builds(self) -> None:
+        entry = self.run_with()
+        self.assertEqual(entry, {"artifact": "11", "messages": "", "self_digests": ["1"], "reads": [
+            {"kind": "parent_rel", "path": "../../P.lean", "hash": "22"}, {"kind": "cwd", "path": "x", "hash": None}]})
+
+    def test_builds_that_differ_stay(self) -> None:
+        def read(**fields: str) -> Change:
+            return lambda e: e["reads"][0].update(fields)
+
+        root = f"{self.dirs[1]}/.lake/packages/p"
+        changes: dict[str, Change] = {
+            "artifact": lambda e: e.update(artifact="12"), "messages": lambda e: e.update(messages="1:0: info: x"),
+            "interface": lambda e: e.update(self_digests=["2"]), "contents": read(hash="23"), "file": read(path=f"{root}/Q.lean"),
+            "outside the package": read(path=f"{self.dirs[1]}/P.lean"), "a neighbour": read(path=f"{root}2/P.lean"),
+            "outside the workspace": read(kind="external_abs", path="/etc/x"), "one read more": lambda e: e["reads"].append({"kind": "cwd", "path": "y", "hash": None})}
+        for why, change in changes.items():
+            with self.subTest(why):
+                self.assertEqual(self.run_with(change), {"path_dependent": True})
+
+    def test_a_marker_leap_verifies_itself_stays(self) -> None:
+        marker = {"path_dependent": True, "verify": {"prefix": None}}
+        self.assertEqual(self.run_with(marker=copy.deepcopy(marker)), marker)
+
+    def test_one_parity(self) -> None:
+        with self.assertRaises(SystemExit):
+            cache_portable.portable(self.cache, "p", "/a/b", "/c/d")
+
+
+if __name__ == "__main__":
+    unittest.main()
