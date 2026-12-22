@@ -764,14 +764,35 @@ impl<C: Core> Host for MetaHost<C> {
                 }
             };
             let resolve_one = |rt: &mut Rt<Self>, id: u32, env: &env::State, for_pending_direct: bool| -> lean_rt::interp::R<bool> {
+                // Pending intra-module direct callees of a precompiled module resolve directly
+                // from the owning precompiled module's already-mapped `Section::Ir` when
+                // `getModuleIdxFor?` identifies it, avoiding a Lean `findInterpDecl` call per callee
+                // while still falling through for local declarations or non-precompiled collisions.
+                if for_pending_direct {
+                    let raw = rt.fns[id as usize].raw_name();
+                    if let Ok(Some(ir)) = env::precompiled_build_ir_decl(rt, env.ref_handle(), raw)
+                        && ir.tag() == 0
+                    {
+                        let ir = ir.downcast::<lean_rt::views::IrDecl>().map_err(Trap)?;
+                        rt.add_ir_decl(ir);
+                        rt.refuse_signature_errors();
+                        return Ok(true);
+                    }
+                }
                 let n = rt.fns[id as usize].name().to_owned();
                 let d = rt.call_values(rt.host.fns.find_ir_decl, vec![lean_rt::typed::Value::Obj(env.clone().into_obj()), lean_rt::typed::Value::Obj(n.erase())])?;
                 // Code a finished build module compiled may be absent from the calling environment's declarations: a closure
                 // an earlier module's initializers registered in the build's process, which its later modules call.
                 let found = !d.borrow().is_scalar();
+                let pending_precompiled = rt.has_pending_decl_native(id);
                 let (decl, found_addr) = if !found {
                     let raw = rt.fns[id as usize].raw_name();
-                    let decl = match env::imported_build_ir_decl(rt, env.ref_handle(), raw)? {
+                    let decl = if pending_precompiled {
+                        env::precompiled_build_ir_decl(rt, env.ref_handle(), raw).ok().flatten()
+                    } else {
+                        None
+                    };
+                    let decl = match decl {
                         Some(decl) => decl,
                         None => match env::build_ir_decl(rt, raw) {
                             Some(decl) => decl,
@@ -782,10 +803,18 @@ impl<C: Core> Host for MetaHost<C> {
                 } else {
                     let found_decl = d.borrow().field(0).to_owned().persist();
                     let found_addr = found_decl.addr();
-                    let decl = if found_decl.tag() == 0 || for_pending_direct {
-                        env::imported_build_ir_decl(rt, env.ref_handle(), rt.fns[id as usize].raw_name())?
-                            .filter(|ir| found_decl.tag() == 0 || ir.tag() == 0)
-                            .unwrap_or(found_decl)
+                    let decl = if pending_precompiled && found_decl.tag() == 0 {
+                        match env::precompiled_build_ir_decl(rt, env.ref_handle(), rt.fns[id as usize].raw_name()) {
+                            Ok(Some(ir)) if ir.tag() == 0 => {
+                                debug_assert!(
+                                    ir_compare::same(found_decl, ir),
+                                    "Section::Entries and Section::Ir fdecl differ for {}",
+                                    rt.name_of(id)
+                                );
+                                ir
+                            }
+                            _ => found_decl,
+                        }
                     } else {
                         found_decl
                     };
