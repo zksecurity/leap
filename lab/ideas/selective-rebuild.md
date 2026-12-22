@@ -22,6 +22,8 @@ The cache checks the module's source, settings, build identity, tracked file rea
 
 [The checkpoint code](../../leap/src/build/checkpoint.rs) can select a compatible earlier kernel baseline on restricted private edits. It checks reachable bodies and theorem axiom dependencies. When exact imports are required, a cached elaboration can still need a kernel repack. A changed visible declaration can reach many modules through the transitive trace even when their own output is stable.
 
+An explicit private theorem rebuilds just the edited file in both projects. Changing an `@[no_expose]` definition's body rebuilds one module in Strata and five in Clean, with the same counts in stock and leap. The pinned Clean graph predicts the four extra modules. `AddOperations` and `WitnessExport` use `public meta import` for `Addition8.Addition8` and `Keccak.Permutation` respectively. Both depend on the edited `Addition8.Theorems`. `Add32Explicit` imports `AddOperations` and the root imports all three examples. A stock Lean 4.37 test shows why this matters. Changing a hidden body from `1` to `2` leaves the public `.olean` identical but changes the `.ir`. A downstream `run_cmd` through a public meta import prints the new value. The module with only an ordinary import stays cached.
+
 ## What would justify another hit?
 
 Start with ordinary declaration changes. Retain the existing source, options, file, toolchain and visibility checks. Require unchanged ordered import structure, parser and notation tables, extension data, executable metaprogram inputs and initializers unless finer observations cover them. For the remaining inputs, the test is whether the same sequence of queries would receive the same answers in the current environment.
