@@ -2587,7 +2587,6 @@ start_proof verifier_decides_le_soundP_parts {v w : native.Verifier} {G : Ghost}
       exact holeBound hnext 2 (by decide)) lu3 hh2
     rw [Twin.Body.Kernel.native.Verifier.relation.eq_body] at hrel1 hrel2
     dsimp only at hrel1 hrel2
-    rw [Twin.Body.Kernel.native.Verifier.le.eq_body] at hrel1 hrel2
     obtain ⟨hst5, hx5, hn5, heB, _, _⟩ := v_app2_rawP hst4 (termLen_mono_of_vext hst3 hst4 hx4 hyB) hxB lu4 hrel1
     have hN5 : nat.val < Leap.Refinement.Terms.termLen u5.en.t.scope := termLen_mono_of_vext hst1 hst5 (((hx2.trans hx3).trans hx4).trans hx5) (hrN.lt hst1)
     have hP5 : prop.val < Leap.Refinement.Terms.termLen u5.en.t.scope := termLen_mono_of_vext hst2 hst5 ((hx3.trans hx4).trans hx5) (hrP.lt hst2)
@@ -2641,10 +2640,11 @@ start_proof verifier_decides_le_soundP_parts {v w : native.Verifier} {G : Ghost}
 finish_proof verifier_decides_le_soundP_parts := by
   obtain ⟨bleH, hbleH⟩ := hbleHead
   obtain ⟨G1, hst1, hx1, hn1, hDec⟩ :=
-    verifier_decides_soundP hst hW hL (rel := native.Relation.Le f) (relE := fun a b => Fh.leApp a b)
+    verifier_decides_soundP hst hW hL (rel := native.Relation.Le f.le) (relE := fun a b => Fh.leApp a b)
       (fun hx' hst' ha hb lq hr => by
         rw [Twin.Body.Kernel.native.Verifier.relation.eq_body] at hr
-        exact v_leP hst' (hF.of_vext hx') ha hb lq hr)
+        have hf := hF.of_vext hx'
+        exact v_app2P hst' hf.footLe hf.keptLe hf.le ha hb lq hr)
       hfootDecLe hkeptDecLe hfBle hkBle hdecLe hbleH (by omega) legal hdec
   obtain ⟨G2, B, hBl, hst2, hx2, hn2, hDite⟩ :=
     verifier_dite_schemas_soundP hst1 (hst.vworld_mono hW hx1) (hL.of_vext hx1) (by omega) legal1 hcall
@@ -2810,7 +2810,7 @@ theorem v_relation_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ct
   cases rel with
   | Le f =>
     dsimp only at hcall
-    obtain ⟨hst1, hx1, hn1, hiB, -, -⟩ := v_le_rawP hst ha hb legal hcall
+    obtain ⟨hst1, hx1, hn1, hiB, -, -⟩ := v_app2_rawP hst ha hb legal hcall
     exact ⟨hst1, hx1, hn1, hiB⟩
   | Eq x =>
     dsimp only at hcall
