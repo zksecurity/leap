@@ -37,7 +37,8 @@ theorem VWorld.byteSlots (world : VWorld v S_drop g K₀ L P Bl)
     (nat : v.en.known.nat = some v.nat) (succ : v.en.known.nat_succ = some v.succ)
     (schema : (maskedNatFree v S_drop).ByteArrayTypeSchema) :
     ∃ B : Layered.Check.ByteTerms L.E, B.P = P ∧ Layered.Check.ByteHeads L.B B ∧
-      ByteSlots v S_drop g K₀ L B v.en.known := by
+      ByteSlots v S_drop g K₀ L B v.en.known ∧
+      ∃ bytes, litC L.E L.B `ByteArray List.nil = some bytes ∧ B.Packing bytes := by
   obtain ⟨kn, ext, _, _, agree⟩ := world.world
   have original := schema
   obtain ⟨na, ze, su, li, ni, co, ui, ofn, ar, am, ba, bm,
@@ -58,13 +59,13 @@ theorem VWorld.byteSlots (world : VWorld v S_drop g K₀ L P Bl)
     (ext.nat _ nat) dn sn world.peano.nat
   have readS := litC_of_head (L := L) agree (by decide) agree.knownMatch.nat_succ
     (ext.nat_succ.trans succ) ds ss world.peano.succ
-  obtain ⟨B, eq, heads, list⟩ := Layered.Check.byteTerms_of_schema (L := withTerms L v.en.t) (P := P)
+  obtain ⟨B, eq, heads, list, packing⟩ := Layered.Check.byteTerms_of_schema (L := withTerms L v.en.t) (P := P)
     agree sch readN readS world.peano.litEq
   have present {slot : Option U32} {n : U32} (h : slot = some n) : slot.isSome :=
     Option.isSome_iff_exists.mpr ⟨n, h⟩
   exact ⟨B, eq, heads, ByteSlots.of_heads (L := L) agree ext
     ⟨present hu, present hl, present hi, present hc, present hm, present ho, present hk⟩
-    heads list⟩
+    heads list, packing⟩
 
 /-- Closed checks obtained from a byte verifier run. The same list of literal heads
 interprets the argument in the size and indexing cases. -/
@@ -88,7 +89,7 @@ theorem verifier_byte_equations {n : U32} {f : Expr L.ζ 0 0} {size : Bool}
     (run : let body := Twin.Body.Kernel.native.literals.Verifier.byte_schemas v v.en.known n closure size
            body.eval body.entry q = .ok ((some (), w), rest)) :
     ByteVerified L P size f := by
-  obtain ⟨B, rfl, heads, slots⟩ := world.byteSlots nat succ schema
+  obtain ⟨B, rfl, heads, slots, _⟩ := world.byteSlots nat succ schema
   refine ⟨B, rfl, heads, ?_⟩
   cases size with
   | true =>
