@@ -1357,10 +1357,11 @@ type MacroResult = lean_rt::views::StateResult<lean_rt::views::MacroException, l
 type TermRenderer<C> = fn(&mut Rt<MetaHost<C>>, Obj<lean_rt::views::FrameSpec>, Obj<lean_rt::views::Expr>, lean_rt::typed::Erased)
     -> lean_rt::interp::R<Obj<lean_rt::view::IoResult<lean_rt::views::FrameOut<lean_rt::view::Str>>>>;
 
-/// The closure of runtime function `f` applied to `fixed`, owned.
-fn partial<C: Core>(rt: &Rt<MetaHost<C>>, f: u32, fixed: Vec<Obj>) -> Obj {
-    let arity = rt.arity(f).unwrap_or_else(|| panic!("{} has a declaration", rt.name_of(f)));
-    Obj::closure_of(f, arity, fixed)
+/// The closure of runtime function `f` applied to `fixed`, owned, using the boxed consuming ABI.
+pub(super) fn partial<C: Core>(rt: &mut Rt<MetaHost<C>>, f: u32, fixed: Vec<Obj>) -> lean_rt::interp::R<Obj> {
+    let f = boxed_function(rt, f)?;
+    let arity = rt.arity(f).ok_or_else(|| Trap(format!("{} has a declaration", rt.name_of(f))))?;
+    Ok(Obj::closure_of(f, arity, fixed))
 }
 
 /// The value of `IO` result `out`, or a trap with its error, which building `what` threw.
@@ -4481,6 +4482,7 @@ fn install_source_file<C: Core>(
 #[derive(Clone)]
 pub(crate) struct FrontendLinterCheckpoint {
     refs: Vec<(Obj<lean_rt::view::StRef<Any>>, env::State)>,
+    declared_realizations: Option<env::State>,
 }
 
 const FRONTEND_LINTER_REFS: [&str; 3] = [
@@ -4512,7 +4514,10 @@ fn save_frontend_linter_refs_rt<C: Core>(rt: &mut Rt<MetaHost<C>>) -> FrontendLi
             refs.push((cell.to_owned(), env::State::from(cell.get_owned())));
         }
     }
-    FrontendLinterCheckpoint { refs }
+    FrontendLinterCheckpoint {
+        refs,
+        declared_realizations: rt.host.exts.declared_realizations(),
+    }
 }
 
 /// Force newly logged snapshot tasks (`tasks[snap_before..]`) without consuming or reordering
@@ -5022,7 +5027,7 @@ fn diagnostic_command_digest<C: Core>(
 /// Save `LeapMeta`'s cross-command frontend linter state at a command boundary.
 pub(crate) fn save_frontend_linters<C: Core>(e: &mut Elab<C>) -> FrontendLinterCheckpoint {
     let Some(mut meta) = Meta::enter(e) else {
-        return FrontendLinterCheckpoint { refs: Vec::new() };
+        return FrontendLinterCheckpoint { refs: Vec::new(), declared_realizations: None };
     };
     save_frontend_linter_refs_rt(&mut meta.rt)
 }
@@ -5052,6 +5057,7 @@ pub(crate) fn restore_frontend_linters<C: Core>(e: &mut Elab<C>, saved: &Fronten
     for (r, val) in &saved.refs {
         let _ = r.borrow().swap(rt, val.clone().into_obj());
     }
+    rt.host.exts.restore_declared_realizations(saved.declared_realizations.clone());
 }
 
 /// The source backing the positioned syntax of a corpus diagnostic.
@@ -7928,7 +7934,8 @@ impl<C: Core> Elab<C> {
         let cls = syntax::lean_name_owned(&mut meta.rt.host, class);
         let ts: Vec<_> = types.iter().map(|&t| syntax::lean_name_owned(&mut meta.rt.host, t)).collect();
         let ts = Obj::array_of(ts.into_iter());
-        let cmd = partial(&meta.rt, meta.rt.host.fns.deriving_command, vec![cls.erase(), ts.erase()]);
+        let f = meta.rt.host.fns.deriving_command;
+        let cmd = partial(&mut meta.rt, f, vec![cls.erase(), ts.erase()]).map_err(|Trap(t)| crate::meta::Ex::error(format!("deriving handlers: {t}")))?;
         // At the deriving clause's class (`applyDerivingHandlers`' `withRef`), which the handler's quotations take
         // their positions from.
         let reference = syntax::to_lean_owned(&mut meta.rt.host, &deriving_ref);
@@ -7951,7 +7958,8 @@ impl<C: Core> Elab<C> {
         let source = meta.rt.host.source.clone();
         let cs: Vec<Obj> = classes.iter().map(|c| parser::encode_stx(&mut meta.rt.host, source.borrow(), &crate::parse::stx::Stx::of_syntax(c)).erase()).collect();
         let cs = Obj::array_of(cs.into_iter());
-        let cmd = partial(&meta.rt, meta.rt.host.fns.def_deriving_command, vec![n.erase(), cs.erase()]);
+        let f = meta.rt.host.fns.def_deriving_command;
+        let cmd = partial(&mut meta.rt, f, vec![n.erase(), cs.erase()]).map_err(|Trap(t)| crate::meta::Ex::error(format!("delta deriving: {t}")))?;
         let r = meta.run_lean_command(Obj::<lean_rt::views::Syntax>::missing(), |rt, spec| {
             lean_rt::calls::run_command(rt, spec, cmd.clone(), Obj::<lean_rt::views::Syntax>::missing(), lean_rt::typed::Erased)
         });
@@ -8564,7 +8572,8 @@ impl<C: Core> Elab<C> {
             Obj::pair(Obj::<lean_rt::view::Nat>::small(k), Obj::pair(ns, entry))
         }).collect();
         let arr = Obj::array_of(arr.into_iter());
-        let cmd = partial(&meta.rt, meta.rt.host.fns.parser_entries_command, vec![arr.erase()]);
+        let f = meta.rt.host.fns.parser_entries_command;
+        let cmd = partial(&mut meta.rt, f, vec![arr.erase()]).map_err(|Trap(t)| crate::meta::Ex::error(format!("parser entries: {t}")))?;
         let prev_fwd = std::mem::replace(&mut meta.rt.host.forwarding_parser_entries, true);
         let r = meta.run_lean_command(Obj::<lean_rt::views::Syntax>::missing(), |rt, spec| {
             lean_rt::calls::run_command(rt, spec, cmd.clone(), Obj::<lean_rt::views::Syntax>::missing(), lean_rt::typed::Erased)
@@ -9838,7 +9847,7 @@ impl<C: Core> Elab<C> {
             Obj::pair(Obj::<lean_rt::views::ExtraModUse>::new(name, exported, meta),
                 syntax::lean_name_owned(&mut rt.host, kind))
         }));
-        let command = partial(rt, f, vec![entries.erase()]);
+        let command = partial(rt, f, vec![entries.erase()]).map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))?;
         let reference = crate::syntax::Syntax::node(rt.elab().k.null, vec![]).quoted_at(stx.synth_info());
         let reference = syntax::to_lean_owned(&mut rt.host, &reference);
         let result = layer.run_lean_command(reference, |rt, spec| {
