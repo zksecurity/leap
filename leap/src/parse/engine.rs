@@ -1403,9 +1403,9 @@ pub enum Behavior {
 #[derive(Clone, Default)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Tables {
-    pub leading_table: im::HashMap<TokenStr, Rc<[(Pid, u32)]>>,
+    pub leading_table: crate::shared::LayeredMap<TokenStr, Rc<[(Pid, u32)]>>,
     pub leading_parsers: Vec<(Pid, u32)>,
-    pub trailing_table: im::HashMap<TokenStr, Rc<[(Pid, u32)]>>,
+    pub trailing_table: crate::shared::LayeredMap<TokenStr, Rc<[(Pid, u32)]>>,
     pub trailing_parsers: Vec<(Pid, u32)>,
     /// Monotonic registration sequence per category table so reindexing an unindexed parser preserves exact
     /// registration order relative to token-indexed candidates.
@@ -1418,7 +1418,7 @@ pub struct Tables {
     pub(crate) trailing_unindexed_seqs: Vec<u32>,
     /// Registration sequences for token-indexed `(leading, pid, prio)` additions (newest first).
     #[serde(skip)]
-    pub(crate) indexed_reg: im::HashMap<(bool, Pid, u32), smallvec::SmallVec<[u32; 1]>>,
+    pub(crate) indexed_reg: crate::shared::LayeredMap<(bool, Pid, u32), smallvec::SmallVec<[u32; 1]>>,
 }
 
 impl Tables {
@@ -1437,14 +1437,14 @@ pub struct Category {
     /// The category's antiquotation parser (`mkCategoryAntiquotParser`).
     pub antiquot: Pid,
     /// The parser of each declaration added to the category.
-    pub decls: im::HashMap<Name, Pid>,
+    pub decls: crate::shared::LayeredCopyMap<Name, Pid>,
 }
 
 /// What parsing a command sees of the environment: the token table and the categories.
 #[derive(Clone)]
 pub struct Scope {
     pub tokens: TokenTable,
-    pub cats: im::HashMap<Name, Shared<Category>>,
+    pub cats: crate::shared::LayeredMap<Name, Shared<Category>>,
     /// The scoped entries of the visible modules by namespace, and the namespaces whose entries are active.
     pub scoped: im::HashMap<Name, im::Vector<Scoped>>,
     /// Uncompiled scoped entries deferred until their namespace is activated in single-module builds.
@@ -1452,6 +1452,8 @@ pub struct Scope {
     pub active: FxHashSet<Name>,
     /// The syntax node kinds (`isValidSyntaxNodeKind`).
     pub kinds: crate::name::NameSet,
+    /// Set in a forked lane so mutating a category freezes its internal tables before editing.
+    pub(crate) lane_frozen: bool,
 }
 
 /// A parser-extension entry, its parser already read.
@@ -1466,6 +1468,21 @@ pub enum Scoped {
 
 impl Scope {
     /// `activateScoped`: add the entries scoped to `ns`.
+    pub fn layer_for_lane(&mut self) {
+        self.lane_frozen = true;
+        self.cats.freeze_for_lane();
+    }
+
+    pub fn cat_mut(&mut self, cat: &Name) -> Option<&mut Category> {
+        let frozen = self.lane_frozen;
+        let shared = self.cats.get_mut(cat)?;
+        let ct: &mut Category = shared;
+        if frozen {
+            ct.freeze_for_lane();
+        }
+        Some(ct)
+    }
+
     pub fn activate(&mut self, ns: Name) {
         if !self.active.insert(ns) {
             return;
@@ -1485,10 +1502,12 @@ impl Scope {
                 }
             }
             Scoped::Category(c, ct) => {
-                self.cats.entry(*c).or_insert_with(|| ct.clone());
+                if !self.cats.contains_key(c) {
+                    self.cats.insert(*c, ct.clone());
+                }
             }
             Scoped::Parser { cat, decl, leading, p, prio, first } => {
-                if let Some(ct) = self.cats.get_mut(cat) {
+                if let Some(ct) = self.cat_mut(cat) {
                     ct.add(*decl, *leading, *p, *prio, first);
                 }
             }
@@ -1569,7 +1588,7 @@ impl Scope {
             .map(|(&k, _)| k)
             .collect();
         for cat in cat_keys {
-            if let Some(ct) = self.cats.get_mut(&cat) {
+            if let Some(ct) = self.cat_mut(&cat) {
                 ct.reindex_unindexed(p, tks);
             }
         }
@@ -1597,6 +1616,13 @@ impl Scope {
 }
 
 impl Category {
+    pub(crate) fn freeze_for_lane(&mut self) {
+        self.tables.leading_table.freeze_for_lane();
+        self.tables.trailing_table.freeze_for_lane();
+        self.tables.indexed_reg.freeze_for_lane();
+        self.decls.freeze_for_lane();
+    }
+
     /// `addLeadingParser` and `addTrailingParser`: index the parser by its first tokens, or among those
     /// without.
     pub fn add(&mut self, decl: Name, leading: bool, p: Pid, prio: u32, first: &First) {
@@ -3101,7 +3127,7 @@ impl<'a> Engine<'a> {
 
     /// `indexed`: the parsers for the next token, or `None` with the error state when there is no token.
     /// Borrow the table's runs in parser order. Only `Both` can add a second run.
-    fn indexed<'t>(&mut self, map: &'t im::HashMap<TokenStr, Rc<[(Pid, u32)]>>, b: Behavior, c: &Ctx, s: &mut St) -> Option<[&'t [(Pid, u32)]; 2]> {
+    fn indexed<'t>(&mut self, map: &'t crate::shared::LayeredMap<TokenStr, Rc<[(Pid, u32)]>>, b: Behavior, c: &Ctx, s: &mut St) -> Option<[&'t [(Pid, u32)]; 2]> {
         if s.tk_cache.start != s.pos {
             let (ini, pos) = (s.size(), s.pos);
             self.token(Vec::new(), c, s);

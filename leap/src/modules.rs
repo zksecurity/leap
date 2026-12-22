@@ -2423,6 +2423,10 @@ impl Modules {
         self.axioms.layer_for_lane();
         self.by_name.freeze_for_lane();
         self.by_module.extra.freeze_for_lane();
+        self.names.freeze_for_lane();
+        self.imports.freeze_for_lane();
+        self.of_const.freeze_for_lane();
+        self.form.freeze_for_lane();
         std::mem::forget(std::mem::take(&mut self.closures));
         std::mem::forget(std::mem::take(&mut self.headers));
     }

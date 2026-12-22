@@ -391,7 +391,7 @@ impl Parsers {
             verso_k: std::cell::OnceCell::new(),
             c: Consts::new(names),
             memo: Memo::default(),
-            builtin: Scope { tokens: TokenTable::default(), cats: Default::default(), scoped: Default::default(), deferred_scoped: Default::default(), active: Default::default(), kinds: Default::default() },
+            builtin: Scope { tokens: TokenTable::default(), cats: Default::default(), scoped: Default::default(), deferred_scoped: Default::default(), active: Default::default(), kinds: Default::default(), lane_frozen: false },
             aliases: FxHashMap::default(),
             alias_info: Rc::default(),
             decls: FxHashMap::default(),
@@ -531,6 +531,7 @@ impl Parsers {
         self.lane_mode = true;
         self.g.layer_for_lane();
         self.memo.layer_for_lane();
+        self.builtin.layer_for_lane();
     }
 
     fn decl_get(&self, decl: &Name) -> Option<(bool, Pid)> {
@@ -755,7 +756,9 @@ impl Parsers {
     fn add_category(&mut self, src: &mut Src, cat: Name, decl: Name, behavior: Behavior) -> R<()> {
         let f = self.c.mk_category_antiquot;
         let antiquot = self.eval(src, |e| e.apply_parser(f, vec![V::Name(cat)]))?;
-        self.builtin.cats.entry(cat).or_insert_with(|| Category { decl, behavior, tables: Tables::default(), antiquot, decls: Default::default() }.into());
+        if !self.builtin.cats.contains_key(&cat) {
+            self.builtin.cats.insert(cat, Category { decl, behavior, tables: Tables::default(), antiquot, decls: Default::default() }.into());
+        }
         Ok(())
     }
 
@@ -1049,6 +1052,7 @@ impl Parsers {
                     .max_by_key(|(p, _)| p.len())
                     .map_or_else(|| (self.builtin.clone(), 0), |(p, s)| (s.clone(), p.len()))
             };
+            scope.layer_for_lane();
             for m in &order[from..] {
                 self.apply_module(src, export, &mut scope, m, Failures::Keep);
             }
@@ -1081,7 +1085,7 @@ impl Parsers {
     /// `record_used_syntax_kinds`.
     pub fn release_single_module_scratch(&mut self) {
         let kinds = std::mem::take(&mut self.builtin.kinds);
-        self.builtin = Scope { tokens: TokenTable::default(), cats: Default::default(), scoped: Default::default(), deferred_scoped: Default::default(), active: Default::default(), kinds };
+        self.builtin = Scope { tokens: TokenTable::default(), cats: Default::default(), scoped: Default::default(), deferred_scoped: Default::default(), active: Default::default(), kinds, lane_frozen: self.lane_mode };
         self.scopes = FxHashMap::default();
         self.layers = Vec::new();
         self.bases = FxHashMap::default();
@@ -1594,13 +1598,13 @@ impl Parsers {
 /// `addParser`.
 pub fn add_parser(g: &mut Graph, scope: &mut Scope, cat: Name, decl: Name, leading: bool, p: Pid, prio: u32) -> R<()> {
     let first = g.info(p).first.clone();
-    scope.cats.get_mut(&cat).ok_or("unknown parser category")?.add(decl, leading, p, prio, &first);
+    scope.cat_mut(&cat).ok_or("unknown parser category")?.add(decl, leading, p, prio, &first);
     Ok(())
 }
 
 /// Remove a declaration's parser from a category (the scaffold's view of a scoped parser going out of scope).
 pub fn remove_parser(scope: &mut Scope, cat: Name, decl: Name) {
-    let Some(ct) = scope.cats.get_mut(&cat) else { return };
+    let Some(ct) = scope.cat_mut(&cat) else { return };
     ct.remove_parser(decl);
 }
 

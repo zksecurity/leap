@@ -853,6 +853,7 @@ impl RawHeaderGrammar {
             deferred_scoped: Default::default(),
             active: Default::default(),
             kinds: Default::default(),
+            lane_frozen: false,
         });
         Self { g, k, scope, header, antiquot_expr, names }
     }

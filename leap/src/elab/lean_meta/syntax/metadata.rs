@@ -179,6 +179,7 @@ mod tests {
             let second: Rc<str> = "abc d := e".into();
             let scope = Rc::new(crate::parse::engine::Scope {
                 tokens: Default::default(), cats: Default::default(), scoped: Default::default(), deferred_scoped: Default::default(), active: Default::default(), kinds: Default::default(),
+                lane_frozen: false,
             });
             let current = |el: &mut Elab<Native>, file: &str, text: &Rc<str>| {
                 el.set_parser_view(ParserView { scope: scope.clone(), aliases: Default::default(), src: text.clone() });

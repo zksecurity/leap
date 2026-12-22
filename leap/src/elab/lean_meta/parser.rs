@@ -701,6 +701,7 @@ mod tests {
                     deferred_scoped: Default::default(),
                     active: Default::default(),
                     kinds: Default::default(),
+                    lane_frozen: false,
                 });
                 let ctx = Ctx {
                     prec: 0,
@@ -831,6 +832,7 @@ mod tests {
                     deferred_scoped: Default::default(),
                     active: Default::default(),
                     kinds: Default::default(),
+                    lane_frozen: false,
                 });
                 let ctx = Ctx {
                     prec: 0,

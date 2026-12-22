@@ -1178,13 +1178,13 @@ impl FlatParsers {
                         let decl = Name(e.b);
                         let antiquot = e.c;
                         let behavior = behavior_from_u8(e.flags).expect("valid behavior");
-                        scope.cats.entry(cat).or_insert_with(|| {
-                            Category { decl, behavior, tables: Tables::default(), antiquot, decls: Default::default() }.into()
-                        });
+                        if !scope.cats.contains_key(&cat) {
+                            scope.cats.insert(cat, Category { decl, behavior, tables: Tables::default(), antiquot, decls: Default::default() }.into());
+                        }
                     }
                     SCOPED_PARSER => {
                         let cat = Name(e.a);
-                        if let Some(ct) = scope.cats.get_mut(&cat) {
+                        if let Some(ct) = scope.cat_mut(&cat) {
                             let decl = Name(e.b);
                             let p = e.c;
                             let prio = e.d;
@@ -1303,9 +1303,9 @@ impl FlatParsers {
             .iter()
             .map(|r| (r.cat, r))
             .collect();
-        let mut cats = im::HashMap::default();
+        let mut cats = FxHashMap::default();
         for fc in flat_cats {
-            let mut leading_table = im::HashMap::default();
+            let mut leading_table = FxHashMap::default();
             for row in &rows[fc.lead_tbl_start as usize..fc.lead_tbl_start as usize + fc.lead_tbl_len as usize] {
                 let tk = TokenStr::new(self.str_at(row.tok_off, row.tok_len));
                 let slice: Rc<[(Pid, u32)]> = cands[row.cand_start as usize..row.cand_start as usize + row.cand_len as usize]
@@ -1318,7 +1318,7 @@ impl FlatParsers {
                 .iter()
                 .map(|kv| (kv.key, kv.val))
                 .collect();
-            let mut trailing_table = im::HashMap::default();
+            let mut trailing_table = FxHashMap::default();
             for row in &rows[fc.trail_tbl_start as usize..fc.trail_tbl_start as usize + fc.trail_tbl_len as usize] {
                 let tk = TokenStr::new(self.str_at(row.tok_off, row.tok_len));
                 let slice: Rc<[(Pid, u32)]> = cands[row.cand_start as usize..row.cand_start as usize + row.cand_len as usize]
@@ -1331,19 +1331,19 @@ impl FlatParsers {
                 .iter()
                 .map(|kv| (kv.key, kv.val))
                 .collect();
-            let mut cat_decls = im::HashMap::default();
+            let mut cat_decls = FxHashMap::default();
             for kv in &decls[fc.decls_start as usize..fc.decls_start as usize + fc.decls_len as usize] {
                 cat_decls.insert(Name(kv.key), kv.val);
             }
             let (next_reg, leading_unindexed_seqs, trailing_unindexed_seqs, indexed_reg) =
                 if let Some(ro) = reg_orders.get(&Name(fc.cat)) {
-                    let mut map = im::HashMap::default();
+                    let mut map = FxHashMap::default();
                     for (k, v) in &ro.indexed_reg {
                         map.insert(*k, smallvec::SmallVec::from_slice(v));
                     }
-                    (ro.next_reg, ro.leading_unindexed_seqs.clone(), ro.trailing_unindexed_seqs.clone(), map)
+                    (ro.next_reg, ro.leading_unindexed_seqs.clone(), ro.trailing_unindexed_seqs.clone(), map.into())
                 } else {
-                    (0, Vec::new(), Vec::new(), im::HashMap::default())
+                    (0, Vec::new(), Vec::new(), crate::shared::LayeredMap::default())
                 };
             cats.insert(
                 Name(fc.cat),
@@ -1351,9 +1351,9 @@ impl FlatParsers {
                     decl: Name(fc.decl),
                     behavior: behavior_from_u8(fc.behavior).expect("valid behavior"),
                     tables: Tables {
-                        leading_table,
+                        leading_table: leading_table.into(),
                         leading_parsers,
-                        trailing_table,
+                        trailing_table: trailing_table.into(),
                         trailing_parsers,
                         next_reg,
                         leading_unindexed_seqs,
@@ -1361,7 +1361,7 @@ impl FlatParsers {
                         indexed_reg,
                     },
                     antiquot: fc.antiquot,
-                    decls: cat_decls,
+                    decls: cat_decls.into(),
                 }
                 .into(),
             );
@@ -1372,7 +1372,7 @@ impl FlatParsers {
             scoped.insert(*ns, list.iter().cloned().collect());
         }
         let active: FxHashSet<Name> = meta.builtin_active.iter().copied().collect();
-        Scope { tokens, cats, scoped, deferred_scoped: Default::default(), active, kinds }
+        Scope { tokens, cats: cats.into(), scoped, deferred_scoped: Default::default(), active, kinds, lane_frozen: false }
     }
 
     pub(super) fn open(path: &Path, names: &mut Names) -> Option<(Self, FlatMeta)> {
@@ -2054,7 +2054,7 @@ pub(super) fn write_parsers_with(
         let mut decl_keys: Vec<Name> = ct.decls.keys().copied().collect();
         decl_keys.sort_unstable();
         for d in decl_keys {
-            flat_cat_decls.push(FlatU32Kv { key: d.0, val: ct.decls[&d] });
+            flat_cat_decls.push(FlatU32Kv { key: d.0, val: *ct.decls.get(&d).expect("category decl") });
         }
         let decls_len = flat_cat_decls.len() as u32 - decls_start;
 

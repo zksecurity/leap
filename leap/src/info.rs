@@ -2549,6 +2549,9 @@ impl Info {
         self.in_lane = true;
         self.simp_restage_delta = None;
         self.inst_restage_delta = None;
+        self.instances.freeze_for_lane();
+        self.added.freeze_for_lane();
+        self.namespace_links.freeze_for_lane();
         self.namespace_heads.freeze_for_lane();
         self.classes.freeze_for_lane();
         self.structures.freeze_for_lane();
