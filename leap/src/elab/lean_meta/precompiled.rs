@@ -73,12 +73,12 @@ pub(super) fn in_startup_scope(module: &str) -> bool {
 /// Give the runtime the native code of build module `module`, of IR declarations `decls` (an array, borrowed), when
 /// Lake precompiles it.
 pub(super) fn load<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32]) {
-    if PRECOMPILED.with(|p| p.borrow().contains(module)) { install_inner(rt, module, name, decls, exports, content, true); }
+    if PRECOMPILED.with(|p| p.borrow().contains(module)) { install(rt, module, name, decls, exports, content, true); }
 }
 
 /// Compile and cache the native library of build module `module` without binding into the finishing producer lane.
 pub(super) fn warm<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32]) {
-    if PRECOMPILED.with(|p| p.borrow().contains(module)) { install_inner(rt, module, name, decls, exports, content, false); }
+    if PRECOMPILED.with(|p| p.borrow().contains(module)) { install(rt, module, name, decls, exports, content, false); }
 }
 
 /// The `@[export]` declarations of a module's IR entries `entries` (`Lean.exportAttr`'s, borrowed), with their symbols.
@@ -157,12 +157,9 @@ fn build_once(lib: &std::path::Path, build: impl FnOnce()) {
 }
 
 /// Give the runtime the native code of module `module`, of IR declarations `decls` (an array, borrowed) in entries of
-/// content hash `content`: once per process, building its library first when no process has.
-pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32]) {
-    install_inner(rt, module, name, decls, exports, content, true);
-}
-
-fn install_inner<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32], load_into_rt: bool) {
+/// content hash `content`: once per process, building its library first when no process has. When `load_into_rt` is
+/// false, compiles and caches the library without binding into the current runtime.
+pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32], load_into_rt: bool) {
     let Some(toolchain) = rt.host.native_lib.clone() else { return };
     if native_mode() == NativeMode::Off || (load_into_rt && LOADED.with(|l| l.borrow().contains(module))) { return; }
     // Only local function bodies can have direct callers in this library. A build lane can
