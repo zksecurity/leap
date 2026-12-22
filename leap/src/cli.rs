@@ -9368,16 +9368,15 @@ fn cached_prefix(cache: &crate::build::user_cache::UserCache, base: crate::build
     entries
 }
 
-/// The build in `out` of modules the user's cache has (`cached_artifacts`): each one's artifact in its store, its
-/// messages and its status row, as the build of a plan writes them for a module it takes from the cache.
+/// The build in `out` of modules the user's cache has (`cached_artifacts`): each one's messages and status row, as the
+/// build of a plan writes them for a module it takes from the cache, whose store keeps the artifact.
 fn cached_build(
     cache: &crate::build::user_cache::UserCache,
     plan: &crate::build::plan::Plan,
     out: &Path,
     hits: &[(String, crate::build::user_cache::Entry, bool)],
 ) {
-    let store = out.join("artifacts");
-    std::fs::create_dir_all(&store).unwrap_or_else(|e| fail(&format!("{}: {e}", store.display())));
+    std::fs::create_dir_all(out).unwrap_or_else(|e| fail(&format!("{}: {e}", out.display())));
     let stand_ins: Vec<bool> = if hits.len() >= 4 && hits.iter().any(|(_, e, _)| e.stand_in.is_none()) {
         crate::build::par::map(hits, |(_, entry, _)| crate::build::user_cache::stand_in(cache, entry))
     } else {
@@ -9407,7 +9406,6 @@ fn cached_build(
     let mut on_stand_ins: rustc_hash::FxHashSet<&str> = Default::default();
     let mut status = Vec::with_capacity(hits.len().saturating_mul(256));
     for ((m, entry, is_iface), is_stand_in) in hits.iter().zip(stand_ins) {
-        cache.fetch(&entry.artifact, &store);
         if !entry.messages.is_empty() {
             let file = out.join(format!("{m}.messages"));
             std::fs::write(&file, &entry.messages).unwrap_or_else(|e| fail(&format!("{}: {e}", file.display())));
@@ -10695,7 +10693,8 @@ fn build_program_set(
         }
         return Err(error_with_log(&format!("leap's build of {module} failed"), &log).into());
     }
-    crate::build::deps::DependencySet::write(&work.join("set"), base_set, &out.join("artifacts"), &built, &base.join("head.jsonl"),
+    crate::build::deps::DependencySet::write_from_stores(&work.join("set"), base_set,
+        &[&out.join("artifacts"), crate::build::user_cache::UserCache::open().store()], &built, &base.join("head.jsonl"),
         Some(crate::build::deps::Layers::over(base_set)))?;
     publish_program_dir(&work, dir)?;
     Ok(dir.join("set"))

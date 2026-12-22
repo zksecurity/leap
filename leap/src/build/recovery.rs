@@ -1797,20 +1797,10 @@ mod lanes {
         }
         drop(stderr);
         // Status rows in build order, from the checkpoints every lane published.
-        let mut checkpoint_entries: Vec<(usize, std::path::PathBuf)> = fs::read_dir(&checkpoints).expect("lane checkpoints").filter_map(|e| {
-            let e = e.ok()?;
-            let k: usize = e.file_name().to_str()?.parse().ok()?;
-            Some((k, e.path().join("status.json")))
-        }).collect();
-        checkpoint_entries.sort_unstable_by_key(|r| r.0);
-        let rows: Vec<Option<String>> = if checkpoint_entries.len() >= 16 {
-            super::super::par::map(&checkpoint_entries, |(_, p)| fs::read_to_string(p).ok())
-        } else {
-            checkpoint_entries.iter().map(|(_, p)| fs::read_to_string(p).ok()).collect()
-        };
         let mut status_text = String::new();
-        for text in rows.into_iter().flatten() {
-            status_text.push_str(&text);
+        for (_, row) in super::super::checkpoint::published_rows(&checkpoints) {
+            status_text.push_str(&row);
+            status_text.push('\n');
         }
         output::write(out.join("status.jsonl"), status_text);
         // Each module's outputs, from the lane that built it.
