@@ -25,6 +25,7 @@ pub struct File {
     /// Parser declarations the last command named that are not read yet: read them
     /// (`Parsers::parser_of_decl`), [`File::rewind`] and parse the command again.
     pub needed: Vec<Name>,
+    pub needed_unsupported: Vec<(Pid, Name)>,
     pub needed_scoped: Vec<Name>,
     pub needed_lean_binds: Vec<Pid>,
     /// The errors parsing the last command reported (`parseCommand`'s messages): where each is, where its range ends,
@@ -46,7 +47,7 @@ pub struct Mark {
 
 impl File {
     pub fn new(src: &str) -> File {
-        File { src: src.into(), lines: line_starts(src), pos: 0, recovering: false, has_leading: true, unsupported: FxHashMap::default(), lean_error: None, needed: Vec::new(), needed_scoped: Vec::new(), needed_lean_binds: Vec::new(), errors: Vec::new(), verso: false, verso_module: None }
+        File { src: src.into(), lines: line_starts(src), pos: 0, recovering: false, has_leading: true, unsupported: FxHashMap::default(), lean_error: None, needed: Vec::new(), needed_unsupported: Vec::new(), needed_scoped: Vec::new(), needed_lean_binds: Vec::new(), errors: Vec::new(), verso: false, verso_module: None }
     }
 
     pub fn mark(&self) -> Mark {
@@ -131,6 +132,7 @@ impl File {
         }
         self.lean_error = e.lean_error.take();
         self.needed = std::mem::take(&mut e.needed);
+        self.needed_unsupported = std::mem::take(&mut e.needed_unsupported);
         self.needed_scoped = std::mem::take(&mut e.needed_scoped);
         self.needed_lean_binds = std::mem::take(&mut e.needed_lean_binds);
         for (n, k) in e.unsupported.drain() {
@@ -253,7 +255,7 @@ impl Frontend {
                 self.file.command(ps, &mut rt, &scope)
             };
             if let Some(failure) = self.file.lean_error.take() { ps.failures.push(failure); }
-            if self.file.needed.is_empty() && self.file.needed_scoped.is_empty() && self.file.needed_lean_binds.is_empty() {
+            if self.file.needed.is_empty() && self.file.needed_unsupported.is_empty() && self.file.needed_scoped.is_empty() && self.file.needed_lean_binds.is_empty() {
                 return stx;
             }
             for pid in std::mem::take(&mut self.file.needed_lean_binds) {
@@ -264,24 +266,27 @@ impl Frontend {
             for ns in std::mem::take(&mut self.file.needed_scoped) {
                 self.materialize_scoped(ps, src, ns);
             }
-            let cats = self.scope().cats.keys().copied().collect();
-            for d in std::mem::take(&mut self.file.needed) {
-                if ps.unreadable_without_lean(src, d) {
-                    match ps.read_in_lean(src, d) {
-                        Ok(upgraded) => {
-                            for (pid, first, tokens) in upgraded {
-                                for scope in &mut self.scopes {
-                                    if scope.needs_reindex(pid, &first, &tokens) {
-                                        Arc::make_mut(scope).reindex_parser(pid, &first, &tokens);
-                                    }
+            for (pid, d) in std::mem::take(&mut self.file.needed_unsupported) {
+                match ps.read_in_lean_pid(src, pid, d) {
+                    Ok(upgraded) => {
+                        for (pid, first, tokens) in upgraded {
+                            for scope in &mut self.scopes {
+                                if scope.needs_reindex(pid, &first, &tokens) {
+                                    Arc::make_mut(scope).reindex_parser(pid, &first, &tokens);
                                 }
                             }
                         }
-                        Err(e) => ps.failures.push((d, e)),
                     }
-                } else if let Err(e) = ps.parser_of_decl(src, &cats, d) {
-                    ps.failures.push((d, e));
-                    ps.mark_unsupported(src, d);
+                    Err(e) => ps.failures.push((d, e)),
+                }
+            }
+            if !self.file.needed.is_empty() {
+                let cats = self.scope().cats.keys().copied().collect();
+                for d in std::mem::take(&mut self.file.needed) {
+                    if let Err(e) = ps.parser_of_decl(src, &cats, d) {
+                        ps.failures.push((d, e));
+                        ps.mark_unsupported(src, d);
+                    }
                 }
             }
             self.file.rewind(mark);
