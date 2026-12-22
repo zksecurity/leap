@@ -152,6 +152,7 @@ fn link<H: Host>(
         }
     }
     let mut new_exports: FxHashMap<String, u32> = FxHashMap::default();
+    let mut colliding_exports: rustc_hash::FxHashSet<String> = Default::default();
     for (mod_i, decl, sym) in parametric_range(im, "Lean.exportAttr", start_mod..im.modules().len())? {
         if let Some(id) = rt.find_name(decl) {
             let sym = name_to_string(sym.downcast::<lean::Name>().map_err(region::Error::Format)?);
@@ -163,9 +164,14 @@ fn link<H: Host>(
             {
                 let pair = (first_mod.min(mod_i as u32), first_mod.max(mod_i as u32));
                 dup_collisions.insert(pair);
+                colliding_exports.insert(sym.clone());
             }
             new_exports.insert(sym, id);
         }
+    }
+    for sym in &colliding_exports {
+        exports.remove(sym);
+        new_exports.remove(sym);
     }
     // Link externs in newly scanned functions against all exports (only externs' signatures are read).
     for f in start_fn..rt.fns.len() {
