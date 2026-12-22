@@ -34,6 +34,10 @@ For a central file in each of Clean and Strata, measure a comment edit, a doc st
 
 Before changing any persisted format, compute proposed names alongside the ordinary plan, propagate changed parent identities through the exact requests, and time the resulting repacks and collision paths with the existing format. Compare whole builds as well as work per module. Choose one rule for all builds only if neither edit nor subsequent build regresses. If neither candidate clears the gate, stop before migrating caches. Repeat the comparison end to end with the chosen encoding.
 
+Restore the same saved state before each comparison. Seed library and exact builds separately. Record the source digest, outer artifact hash and kernel section hash at each step. Vary comment line counts and proof spans to produce fresh artifacts, and include a repeat that changes only the digits in a line comment. Charge any loss of exact reuse on that repeat. Compare each candidate with the ordinary plan from the same state, including its baseline substitutions. Report collisions against the proposed whole image separately from additional declines of an image the ordinary build actually took.
+
+In Clean and Strata, the comment and proof repeats produced fresh source keys but identical outer artifacts. All three edit kinds preserved the kernel section. With a shared cache, the Strata library build of the dependent supplied 59 of the 61 downstream manifests for a later exact build, leaving only the dependent and root to repack. A fresh doc string needed all 61. These counts illustrate cache reuse and cannot establish the cost of either naming rule.
+
 ## Selecting the live graph
 
 1. Validate and lease an image with the right toolchain, base, provenance, ordered section list and complete manifest. Each installed physical slot binds one native name, source artifact identity and section. Reject duplicate native names or slots, an incomplete registry or inconsistent metadata. Several slots can share a logical name. Retain the lease through recovery.
