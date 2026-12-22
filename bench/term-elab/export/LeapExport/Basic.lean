@@ -184,11 +184,15 @@ def dumpNames (uparams : List Name) : M Json := do
   let nameIdxs ← uparams.mapM dumpName
   return nameIdxs.toJson
 
-private def exportedAnnotation? (e : Expr) : Option Name :=
-  if Meta.DiscrTree.hasNoindexAnnotation e then some `noindex
-  else if (Meta.smartUnfoldingMatch? e).isSome then some `sunfoldMatch
-  else if (Meta.smartUnfoldingMatchAlt? e).isSome then some `sunfoldMatchAlt
-  else if (annotation? `_inaccessible e).isSome then some `_inaccessible
+private def exportedAnnotation? (e : Expr) : Option (Name × DataValue) :=
+  if Meta.DiscrTree.hasNoindexAnnotation e then some (`noindex, .ofBool true)
+  else if let .mdata d _ := e then
+    match d.entries with
+    | [(`sunfoldMatch, .ofBool true)] => some (`sunfoldMatch, .ofBool true)
+    | [(`sunfoldMatchInputs, .ofNat inputs)] => some (`sunfoldMatchInputs, .ofNat inputs)
+    | [(`sunfoldMatchAlt, .ofBool true)] => some (`sunfoldMatchAlt, .ofBool true)
+    | [(`_inaccessible, .ofBool true)] => some (`_inaccessible, .ofBool true)
+    | _ => none
   else none
 
 /-- Retain the metadata used by code generation, discrimination trees, smart unfolding and the inaccessible
@@ -228,9 +232,14 @@ public partial def dumpExprAux (e : Expr) : M Nat := do
     | .fvar .. | .mvar .. => panic! "cannot export free variables or metavariables"
     | .mdata a e' =>
       let x ← dumpExprAux e'
-      let bin ← if let some key := exportedAnnotation? e then
+      let bin ← if let some (key, val) := exportedAnnotation? e then
           let k ← dumpName key
-          pure fun (_ : Unit) => Binary.bool ((Binary.nat (Binary.nat (Binary.nat (Binary.tag 21) x) 1) k).push 1) true
+          match val with
+          | .ofBool b =>
+            pure fun (_ : Unit) => Binary.bool ((Binary.nat (Binary.nat (Binary.nat (Binary.tag 21) x) 1) k).push 1) b
+          | .ofNat n =>
+            pure fun (_ : Unit) => Binary.nat ((Binary.nat (Binary.nat (Binary.nat (Binary.tag 21) x) 1) k).push 3) n
+          | _ => unreachable!
         else pure fun (_ : Unit) => Binary.nat (Binary.tag 10) x
       record bin fun _ => .mkObj [
         ("mdata", .mkObj [

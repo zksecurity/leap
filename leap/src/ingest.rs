@@ -176,7 +176,7 @@ impl Builder {
                 let l = self.lasting_level(l);
                 self.levels.push(l);
             }
-            t @ 10..=21 => {
+            t @ 10..=22 => {
                 let e = self.expr_record(t, r);
                 self.exprs.push(e);
             }
