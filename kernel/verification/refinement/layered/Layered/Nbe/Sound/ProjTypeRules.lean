@@ -198,15 +198,15 @@ private theorem subst_comp_lift_extend {ζ : Sigs} {ℓ k n : Nat}
 
 /-! ### 3. `sound_projFieldsUses` & `sound_projFieldsAvoids` -/
 
-theorem sound_projFieldsUses {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_projFieldsUses {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {s : CVal} {n : Std.U32} {f i : Nat} {T P fv T' R : CVal}
     (hlt : f < i)
-    (ihWhnf : SoundnessMotive W g Δ (.whnf T P))
+    (ihWhnf : SoundnessMotiveP BInv W g Δ (.whnf T P))
     (hIsPi : IsPi P)
-    (ihProj : SoundnessMotive W g Δ (.project s n f fv))
-    (ihInst : SoundnessMotive W g Δ (.inst P fv T'))
-    (ihRest : SoundnessMotive W g Δ (.projFields s n (f + 1) i T' R)) :
-    SoundnessMotive W g Δ (.projFields s n f i T R) := by
+    (ihProj : SoundnessMotiveP BInv W g Δ (.project s n f fv))
+    (ihInst : SoundnessMotiveP BInv W g Δ (.inst P fv T'))
+    (ihRest : SoundnessMotiveP BInv W g Δ (.projFields s n (f + 1) i T' R)) :
+    SoundnessMotiveP BInv W g Δ (.projFields s n f i T R) := by
   have hfoot_w : ∀ x, Form.inputNames W Δ (.whnf T P) x →
       Form.inputNames W Δ (.projFields s n f i T R) x := by
     intro x hx
@@ -273,15 +273,15 @@ theorem sound_projFieldsUses {W : World} {g : GenContextC} {Δ : Ctx}
   exact ihRest.2 L hLrest dep Γ ρ T₁' Post hΓ hρ hloc hsB hT'B hsTyped hPostCongr
     hT₁Rep ⟨uB, hB_T₁.right⟩ ⟨by omega, hCont'⟩
 
-theorem sound_projFieldsAvoids {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_projFieldsAvoids {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {s : CVal} {n : Std.U32} {f i : Nat} {T P T' R : CVal}
     (hlt : f < i)
-    (ihWhnf : SoundnessMotive W g Δ (.whnf T P))
+    (ihWhnf : SoundnessMotiveP BInv W g Δ (.whnf T P))
     (hIsPi : IsPi P)
     (hAv : PiAvoids W P)
-    (ihInst : SoundnessMotive W g Δ (.inst P .unused T'))
-    (ihRest : SoundnessMotive W g Δ (.projFields s n (f + 1) i T' R)) :
-    SoundnessMotive W g Δ (.projFields s n f i T R) := by
+    (ihInst : SoundnessMotiveP BInv W g Δ (.inst P .unused T'))
+    (ihRest : SoundnessMotiveP BInv W g Δ (.projFields s n (f + 1) i T' R)) :
+    SoundnessMotiveP BInv W g Δ (.projFields s n f i T R) := by
   have hfoot_w : ∀ x, Form.inputNames W Δ (.whnf T P) x →
       Form.inputNames W Δ (.projFields s n f i T R) x := by
     intro x hx
@@ -763,7 +763,7 @@ private theorem recursiveField_generic {L : LogicalWorld}
     (hRecAllowed hu_r_le) hmotive_r fun j _ => hGP_ord j⟩
 
 /-- Unified predicative projection-typing core (`has_projections = true` → `is_impredicative = false`). -/
-private theorem sound_projType_predicative {W : World} {g : GenContextC} {Δ : Ctx}
+private theorem sound_projType_predicative {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {s : CVal} {n : Std.U32} {i : Nat} {τ : CVal}
     {T1 T2 P : CVal}
     {L : LogicalWorld} {dep m : Nat}
@@ -775,9 +775,9 @@ private theorem sound_projType_predicative {W : World} {g : GenContextC} {Δ : C
     {hi : IsEmpty (Fin (ι.nindices sSort))}
     {lsFun : Fin ι.nlevels → Level L.ps.length}
     {ps_raw : Fin ι.nparams → Expr L.ζ L.ps.length m}
-    (hLpf : WorldAgreesC W g (Form.inputNames W Δ (.projFields s n 0 i T1 T2)) L)
-    (hLw2 : WorldAgreesC W g (Form.inputNames W Δ (.whnf T2 P)) L)
-    (hLdom : WorldAgreesC W g (Form.inputNames W Δ (.dom P τ)) L)
+    (hLpf : WorldAgreesP BInv W g (Form.inputNames W Δ (.projFields s n 0 i T1 T2)) L)
+    (hLw2 : WorldAgreesP BInv W g (Form.inputNames W Δ (.whnf T2 P)) L)
+    (hLdom : WorldAgreesP BInv W g (Form.inputNames W Δ (.dom P τ)) L)
     (hΓ : L.E[Γ] ⊢ ok) (hρ : RigidDomBelow ρ.rigid dep)
     (hloc : LocalsPartialOK W L Γ ρ Δ.locals)
     (hsB : s.Below dep) (hT1B : T1.Below dep)
@@ -802,10 +802,10 @@ private theorem sound_projType_predicative {W : World} {g : GenContextC} {Δ : C
       (((dec.srcFields (.inl sSort) c){lsFun}).pi
         (Metalean.Checker.Value.ctorHeadSpec L.E η sSort c lsFun (dec.ctorPerm (.inl sSort) c)
           ((dec.srcFields (.inl sSort) c){lsFun})).ret).subst ps_raw typ)
-    (ihPF : SoundnessMotive W g Δ (.projFields s n 0 i T1 T2))
-    (ihWhnf2 : SoundnessMotive W g Δ (.whnf T2 P))
+    (ihPF : SoundnessMotiveP BInv W g Δ (.projFields s n 0 i T1 T2))
+    (ihWhnf2 : SoundnessMotiveP BInv W g Δ (.whnf T2 P))
     (hIsPi : IsPi P)
-    (ihDom : SoundnessMotive W g Δ (.dom P τ)) :
+    (ihDom : SoundnessMotiveP BInv W g Δ (.dom P τ)) :
     τ.Below dep ∧
     ∃ (p' τ' : Expr L.ζ L.ps.length m),
       CHeadRep W L Γ ρ (.proj n i s) p' ∧
@@ -994,25 +994,25 @@ private theorem sound_projType_predicative {W : World} {g : GenContextC} {Δ : C
     exact absurd (hT2P (.sort uT2) hT2Sort) (hNoPi D_P B_P uT2)
 
 /-- Full soundness preservation for `Derives.projType` (`MotiveProjType`). -/
-theorem sound_projType {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_projType {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {gr : Grade} {s st : CVal} {n : Std.U32} {i : Nat} {τ : CVal}
     {ls : List Lvl} {cs : nbe.Class} {sargs : List CVal}
     {d : DeclInfo} {params indices : Std.Usize} {ctors : alloc.vec.Vec Std.U32}
     {rec : Bool} {nst : Std.Usize} {all : alloc.vec.Vec Std.U32} {res idx : Std.U32}
     {isImp isK hasEta hasLarge : Bool} {ctor : Std.U32}
     {T0 T1 T2 P : CVal}
-    (ihWhnf1 : SoundnessMotive W g Δ (.whnf st (.neutral (.const n ls cs) sargs)))
+    (ihWhnf1 : SoundnessMotiveP BInv W g Δ (.whnf st (.neutral (.const n ls cs) sargs)))
     (hdecl : W.decl n = some d)
     (hkind : d.kind = .Inductive params indices ctors rec nst all res idx isImp isK true hasEta hasLarge)
     (hctors : ctors.val = [ctor])
     (hidxLen : indices = 0#usize ∧ sargs.length = params.val)
-    (ihCT : SoundnessMotive W g Δ (.constType ctor ls T0))
-    (ihIM : SoundnessMotive W g Δ (.instMany T0 (sargs.take params.val) T1))
-    (ihPF : SoundnessMotive W g Δ (.projFields s n 0 i T1 T2))
-    (ihWhnf2 : SoundnessMotive W g Δ (.whnf T2 P))
+    (ihCT : SoundnessMotiveP BInv W g Δ (.constType ctor ls T0))
+    (ihIM : SoundnessMotiveP BInv W g Δ (.instMany T0 (sargs.take params.val) T1))
+    (ihPF : SoundnessMotiveP BInv W g Δ (.projFields s n 0 i T1 T2))
+    (ihWhnf2 : SoundnessMotiveP BInv W g Δ (.whnf T2 P))
     (hIsPi : IsPi P)
-    (ihDom : SoundnessMotive W g Δ (.dom P τ)) :
-    SoundnessMotive W g Δ (.projType gr s st n i τ) := by
+    (ihDom : SoundnessMotiveP BInv W g Δ (.dom P τ)) :
+    SoundnessMotiveP BInv W g Δ (.projType gr s st n i τ) := by
   have hmemCtor : ctor ∈ ctors.val := by simp [hctors]
   have htakeEq : sargs.take params.val = sargs := List.take_of_length_le (Nat.le_of_eq hidxLen.2)
   have hfoot_w1 : ∀ x, Form.inputNames W Δ (.whnf st (.neutral (.const n ls cs) sargs)) x →

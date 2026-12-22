@@ -34,52 +34,52 @@ private theorem ctx_instL_castEnd_iq {ζ : Sigs} {ℓ₁ ℓ₂ a b c : Nat} (ls
 
 /-! ### 1. 7 Helper Rules (`iotaPlain`, `iotaKLike`, `etaSame`, `etaExpand`, `litSame`, `litNat`, `litStr`) -/
 
-theorem sound_iotaPlain {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_iotaPlain {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {k : Bool} {induct : Std.U32} {np : Nat} {m : CVal} :
-    SoundnessMotive W g Δ (.iotaK k induct np m m) := by
+    SoundnessMotiveP BInv W g Δ (.iotaK k induct np m m) := by
   cases k with
   | false =>
-    change MotiveWhnf W g Δ m m
+    change MotiveWhnfP BInv W g Δ m m
     refine ⟨fun c hc => .ofKey (.inr hc), ?_⟩
     intro _ _ _ _ _ _ e _ _ _ hmB hr _
     exact ⟨hmB, e, hr, fun _ h => h⟩
   | true =>
-    change MotiveKCtor W g Δ induct np m m
+    change MotiveKCtorP BInv W g Δ induct np m m
     refine ⟨fun c hc => .ofKey (.inr (.inr hc)), ?_⟩
     intro _ _ _ _ _ _ e _ _ _ hmB _ hr _
     exact ⟨hmB, e, hr, fun _ h => h⟩
 
-theorem sound_iotaKLike {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_iotaKLike {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {induct : Std.U32} {np : Nat} {m c : CVal}
-    (ih : SoundnessMotive W g Δ (.kCtor induct np m c)) :
-    SoundnessMotive W g Δ (.iotaK true induct np m c) :=
+    (ih : SoundnessMotiveP BInv W g Δ (.kCtor induct np m c)) :
+    SoundnessMotiveP BInv W g Δ (.iotaK true induct np m c) :=
   ih
 
-theorem sound_etaSame {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_etaSame {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {induct : Std.U32} {m : CVal} :
-    SoundnessMotive W g Δ (.iotaEta induct m m) := by
+    SoundnessMotiveP BInv W g Δ (.iotaEta induct m m) := by
   refine ⟨fun c hc => .ofKey (.inr (.inr hc)), ?_⟩
   intro _ _ _ _ _ _ e _ _ _ hmB hr _
   exact ⟨hmB, e, hr, fun _ h => h⟩
 
-theorem sound_etaExpand {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_etaExpand {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {induct : Std.U32} {m r : CVal}
-    (ih : SoundnessMotive W g Δ (.structEta induct m r)) :
-    SoundnessMotive W g Δ (.iotaEta induct m r) :=
+    (ih : SoundnessMotiveP BInv W g Δ (.structEta induct m r)) :
+    SoundnessMotiveP BInv W g Δ (.iotaEta induct m r) :=
   ih
 
-theorem sound_litSame {W : World} {g : GenContextC} {Δ : Ctx} {m : CVal} :
-    SoundnessMotive W g Δ (.iotaLit m m) := by
-  change MotiveWhnf W g Δ m m
+theorem sound_litSame {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx} {m : CVal} :
+    SoundnessMotiveP BInv W g Δ (.iotaLit m m) := by
+  change MotiveWhnfP BInv W g Δ m m
   refine ⟨fun c hc => .ofKey (.inr hc), ?_⟩
   intro _ _ _ _ _ _ e _ _ _ hmB hr _
   exact ⟨hmB, e, hr, fun _ h => h⟩
 
-theorem sound_litNat {W : World} {g : GenContextC} {Δ : Ctx} {k : Nat} {c : CVal}
+theorem sound_litNat {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx} {k : Nat} {c : CVal}
     (hkm : GenKnownMatch W g)
     (hnc : NatCtor W k c) :
-    SoundnessMotive W g Δ (.iotaLit (.nat k) c) := by
-  change MotiveWhnf W g Δ (.nat k) c
+    SoundnessMotiveP BInv W g Δ (.iotaLit (.nat k) c) := by
+  change MotiveWhnfP BInv W g Δ (.nat k) c
   refine ⟨fun x hx => ?_, ?_⟩
   · cases k with
     | zero =>
@@ -95,47 +95,47 @@ theorem sound_litNat {W : World} {g : GenContextC} {Δ : Ctx} {k : Nat} {c : CVa
       | neuSpine hm hv =>
         simp only [List.mem_singleton] at hm; subst hm; cases hv
   · intro L hL dep _ Γ ρ e _ _ _ _ hr _
-    obtain ⟨hcB, hrc, _⟩ := natCtor_repC (d := dep) hL hnc hr
+    obtain ⟨hcB, hrc, _⟩ := natCtor_repC (d := dep) hL.toWorldAgreesC hnc hr
     exact ⟨hcB, e, hrc, fun _ h => h⟩
 
 /-! ### 2. 7 Footprint-Only Rules (`checkK`, `checkPositive`, `checkFamily`, `quotPositive`, `quotFamily`, `majorPremise`, `sameFamily`) -/
 
-theorem sound_checkK {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_checkK {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {n : Std.U32} {us : List Lvl} {pre : List CVal} {m : CVal} :
-    SoundnessMotive W g Δ (.iotaCheck true n us pre m) :=
+    SoundnessMotiveP BInv W g Δ (.iotaCheck true n us pre m) :=
   fun _ h => h.elim
 
-theorem sound_checkPositive {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_checkPositive {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {n c : Std.U32} {us cus : List Lvl} {pre cargs : List CVal} :
-    SoundnessMotive W g Δ (.iotaCheck false n us pre (.neutral (.const c cus .Constructor) cargs)) :=
+    SoundnessMotiveP BInv W g Δ (.iotaCheck false n us pre (.neutral (.const c cus .Constructor) cargs)) :=
   fun _ h => h.elim
 
-theorem sound_checkFamily {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_checkFamily {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {n : Std.U32} {us : List Lvl} {pre : List CVal} {m : CVal} :
-    SoundnessMotive W g Δ (.iotaCheck false n us pre m) :=
+    SoundnessMotiveP BInv W g Δ (.iotaCheck false n us pre m) :=
   fun _ h => h.elim
 
-theorem sound_quotPositive {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_quotPositive {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {n mc : Std.U32} {l : Lvl} {us mus : List Lvl} {pre : List CVal} {x0 x1 rep : CVal} :
-    SoundnessMotive W g Δ (.quotCheck n (l :: us) pre (.neutral (.const mc (l :: mus) .QuotMk) ([x0, x1, rep]))) :=
+    SoundnessMotiveP BInv W g Δ (.quotCheck n (l :: us) pre (.neutral (.const mc (l :: mus) .QuotMk) ([x0, x1, rep]))) :=
   fun _ h => h.elim
 
-theorem sound_quotFamily {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_quotFamily {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {n : Std.U32} {us : List Lvl} {pre : List CVal} {m : CVal} :
-    SoundnessMotive W g Δ (.quotCheck n us pre m) :=
+    SoundnessMotiveP BInv W g Δ (.quotCheck n us pre m) :=
   fun _ h => h.elim
 
-theorem sound_sameFamily {W : World} {g : GenContextC} {Δ : Ctx} {actual expected : CVal} :
-    SoundnessMotive W g Δ (.sameFamily actual expected) :=
+theorem sound_sameFamily {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx} {actual expected : CVal} :
+    SoundnessMotiveP BInv W g Δ (.sameFamily actual expected) :=
   fun _ h => h.elim
 
-theorem sound_majorPremise {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_majorPremise {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {n : Std.U32} {us : List Lvl} {pre : List CVal} {T0 T P D : CVal}
-    (ihCT : SoundnessMotive W g Δ (.constType n us T0))
-    (ihIM : SoundnessMotive W g Δ (.instMany T0 pre T))
-    (ihW : SoundnessMotive W g Δ (.whnf T P))
-    (ihDom : SoundnessMotive W g Δ (.dom P D)) :
-    SoundnessMotive W g Δ (.majorPremise n us pre D) := by
+    (ihCT : SoundnessMotiveP BInv W g Δ (.constType n us T0))
+    (ihIM : SoundnessMotiveP BInv W g Δ (.instMany T0 pre T))
+    (ihW : SoundnessMotiveP BInv W g Δ (.whnf T P))
+    (ihDom : SoundnessMotiveP BInv W g Δ (.dom P D)) :
+    SoundnessMotiveP BInv W g Δ (.majorPremise n us pre D) := by
   have hfoot_ct : ∀ x, Form.inputNames W Δ (.constType n us T0) x →
       Form.inputNames W Δ (.majorPremise n us pre D) x := by
     intro x hx; rcases hx with hx | rfl
@@ -162,26 +162,26 @@ theorem sound_majorPremise {W : World} {g : GenContextC} {Δ : Ctx}
 
 /-! ### 3. `sound_kCtor` (`Derives.kCtor` → `MotiveKCtor`) -/
 
-theorem sound_kCtor {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_kCtor {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {induct : Std.U32} {np : Nat} {m ty : CVal} {iName ctor : Std.U32}
     {ls : List Lvl} {ci : nbe.Class} {targs : List CVal}
     {id : DeclInfo} {inp ini : Std.Usize} {ctors : alloc.vec.Vec Std.U32}
     {rec : Bool} {nst : Std.Usize} {all : alloc.vec.Vec Std.U32} {res idx : Std.U32}
     {isImp isK hasProj hasEta hasLarge : Bool}
     {cc c ct : CVal} {dir : Bool}
-    (ihVT1 : SoundnessMotive W g Δ (.vtype .io m ty))
-    (ihWhnf : SoundnessMotive W g Δ (.whnf ty (.neutral (.const iName ls ci) targs)))
+    (ihVT1 : SoundnessMotiveP BInv W g Δ (.vtype .io m ty))
+    (ihWhnf : SoundnessMotiveP BInv W g Δ (.whnf ty (.neutral (.const iName ls ci) targs)))
     (hiEq : iName = induct)
     (hnplen : np ≤ targs.length)
     (hdecl : W.decl iName = some id)
     (hkind : id.kind = .Inductive inp ini ctors rec nst all res idx isImp isK hasProj hasEta hasLarge)
     (hhead : ctors.val.head? = some ctor)
     (hnamed : W.Named ctor ls cc)
-    (ihAS : SoundnessMotive W g Δ (.applySpine cc (targs.take np) c))
-    (ihVT2 : SoundnessMotive W g Δ (.vtype .io c ct))
-    (ihConvT : dir = true → SoundnessMotive W g Δ (.conv ct (.neutral (.const iName ls ci) targs)))
-    (ihConvF : dir = false → SoundnessMotive W g Δ (.conv (.neutral (.const iName ls ci) targs) ct)) :
-    SoundnessMotive W g Δ (.kCtor induct np m c) := by
+    (ihAS : SoundnessMotiveP BInv W g Δ (.applySpine cc (targs.take np) c))
+    (ihVT2 : SoundnessMotiveP BInv W g Δ (.vtype .io c ct))
+    (ihConvT : dir = true → SoundnessMotiveP BInv W g Δ (.conv ct (.neutral (.const iName ls ci) targs)))
+    (ihConvF : dir = false → SoundnessMotiveP BInv W g Δ (.conv (.neutral (.const iName ls ci) targs) ct)) :
+    SoundnessMotiveP BInv W g Δ (.kCtor induct np m c) := by
   rcases hiEq with rfl
   have hctor0 : ctors.val[0]? = some ctor := by
     cases hcs : ctors.val with
@@ -609,7 +609,7 @@ private theorem quotMk_major {W : World} {g : GenContextC} {K : Std.U32 → Prop
           refine ⟨uq, ys, hmajChain, ?_⟩
           simpa [ys] using hmkArgsRep 2 (by simp)
 
-private theorem quotInd_redex {W : World} {g : GenContextC} {K : Std.U32 → Prop} {Δ : Ctx}
+private theorem quotInd_redex {BInv : BindingPred} {W : World} {g : GenContextC} {K : Std.U32 → Prop} {Δ : Ctx}
     {L : LogicalWorld} (hL : WorldAgreesC W g K L) {m dep : Nat}
     {Γ : Metalean.Ctx L.ζ L.ps.length 0 m} {ρ : VarMap L.ζ L.ps.length m}
     {mc : Std.U32} {mus : List Lvl} {m0 x0 x1 rep : CVal} {qr : QuotRule} {η : Head L.ζ (.quot qr)}
@@ -617,8 +617,8 @@ private theorem quotInd_redex {W : World} {g : GenContextC} {K : Std.U32 → Pro
     {args : List CVal} {args' : List (Expr L.ζ L.ps.length m)} {T_sat : Expr L.ζ L.ps.length m}
     (hΓ : L.E[Γ] ⊢ ok) (hρ : RigidDomBelow ρ.rigid dep) (hloc : LocalsPartialOK W L Γ ρ Δ.locals)
     (hclsMc : W.ClassIs mc .QuotMk)
-    (ihWhnf : SoundnessMotive W g Δ (.whnf m0 (.neutral (.const mc mus .QuotMk) ([x0, x1, rep]))))
-    (hLw : WorldAgreesC W g (Form.inputNames W Δ (.whnf m0 (.neutral (.const mc mus .QuotMk) ([x0, x1, rep])))) L)
+    (ihWhnf : SoundnessMotiveP BInv W g Δ (.whnf m0 (.neutral (.const mc mus .QuotMk) ([x0, x1, rep]))))
+    (hLw : WorldAgreesP BInv W g (Form.inputNames W Δ (.whnf m0 (.neutral (.const mc mus .QuotMk) ([x0, x1, rep])))) L)
     (hm0B : m0.Below dep) (hlenArgs : args.length = args'.length)
     (hargsRep : ∀ j (hj : j < args.length), RepC W L Γ ρ (args[j]'hj) (args'[j]'(hlenArgs ▸ hj)))
     (hmajLt : 4 < args.length) (hm0Eq : args[4]'hmajLt = m0)
@@ -703,18 +703,18 @@ private theorem quotInd_redex {W : World} {g : GenContextC} {K : Std.U32 → Pro
       rw [← happs] at hbetaI
       exact (hbetaI.trans hlhsEq).trans hiota
 
-theorem sound_stepQuot {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_stepQuot {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {n mc : Std.U32} {us mus : List Lvl} {c : nbe.Class} {args : List CVal}
     {m0 x0 x1 rep f r1 r : CVal}
     (hcKind : c = .QuotLift ∨ c = .QuotInd)
     (hclsN : W.ClassIs n c)
     (hmaj : args[quotMajor c]? = some m0)
-    (ihWhnf : SoundnessMotive W g Δ (.whnf m0 (.neutral (.const mc mus .QuotMk) ([x0, x1, rep]))))
+    (ihWhnf : SoundnessMotiveP BInv W g Δ (.whnf m0 (.neutral (.const mc mus .QuotMk) ([x0, x1, rep]))))
     (hfGet : args[3]? = some f)
-    (ihApp : SoundnessMotive W g Δ (.apply f rep r1))
-    (ihSpine : SoundnessMotive W g Δ (.applySpine r1 (args.drop (quotMajor c + 1)) r))
+    (ihApp : SoundnessMotiveP BInv W g Δ (.apply f rep r1))
+    (ihSpine : SoundnessMotiveP BInv W g Δ (.applySpine r1 (args.drop (quotMajor c + 1)) r))
     (hclsMc : W.ClassIs mc .QuotMk) :
-    SoundnessMotive W g Δ (.step (.neutral (.const n us c) args) r) := by
+    SoundnessMotiveP BInv W g Δ (.step (.neutral (.const n us c) args) r) := by
   have hm0Mem : m0 ∈ args := List.mem_of_getElem? hmaj
   have hfMem : f ∈ args := List.mem_of_getElem? hfGet
   have hfoot_w : ∀ x, Form.inputNames W Δ (.whnf m0 (.neutral (.const mc mus .QuotMk) ([x0, x1, rep]))) x →
@@ -818,7 +818,7 @@ theorem sound_stepQuot {W : World} {g : GenContextC} {Δ : Ctx}
                   ihWhnf.2 L hLw dep Γ ρ (xs ⟨5, by decide⟩) hΓ hρ hloc (hargsB m0 hm0Mem) hm0Rep
                     ⟨_, hmaj'.right⟩
                 have hm0_mk' := hm0_mk _ hmaj'.right
-                obtain ⟨uq, ys, hmajChain, hrepRep⟩ := quotMk_major hL hΓ hclsMc hmkRep hm0_mk'
+                obtain ⟨uq, ys, hmajChain, hrepRep⟩ := quotMk_major hL.toWorldAgreesC hΓ hclsMc hmkRep hm0_mk'
                 have hlhsEq : L.E[Γ] ⊢
                     .quotLift η u v (xs ⟨0, by decide⟩) (xs ⟨1, by decide⟩) (xs ⟨2, by decide⟩)
                       (xs ⟨3, by decide⟩) (xs ⟨4, by decide⟩) (xs ⟨5, by decide⟩) ≡
@@ -837,7 +837,7 @@ theorem sound_stepQuot {W : World} {g : GenContextC} {Δ : Ctx}
                 exact (hbetaL.trans hlhsEq).trans hiota
         · -- `c = .QuotInd` (`quotMajor = 4`, arity = 5)
           rcases hrcInd (hqi rfl) with rfl
-          exact quotInd_redex hL hΓ hρ hloc hclsMc ihWhnf hLw (hargsB m0 hm0Mem)
+          exact quotInd_redex hL.toWorldAgreesC hΓ hρ hloc hclsMc ihWhnf hLw (hargsB m0 hm0Mem)
             hlenArgs hargsRep hmajLt hm0Eq hdenN hSatTy
       obtain ⟨rep', hrepB, hrepRep, hsatEq⟩ := hredex
       have hfRep : RepC W L Γ ρ f (args'[3]'(by omega)) := by
@@ -1868,7 +1868,7 @@ private theorem iota_head {L : LogicalWorld} {ι : IndSig} {η : Head L.ζ (.ind
   rw [hmapEq, hdenN, Option.some.injEq] at hinst
   rw [HeadSpec.term_instL]; exact hinst
 
-private theorem iota_k_major {W : World} {g : GenContextC} {Δ : Ctx}
+private theorem iota_k_major {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {L : LogicalWorld} {m dep : Nat} {Γ : Metalean.Ctx L.ζ L.ps.length 0 m}
     {ρ : VarMap L.ζ L.ps.length m} {ι : IndSig} {η : Head L.ζ (.inductive ι)}
     {sSort : ι.SortIdx} {ls : Fin ι.nlevels → Level L.ps.length}
@@ -1877,7 +1877,7 @@ private theorem iota_k_major {W : World} {g : GenContextC} {Δ : Ctx}
     {maj_rec : Expr L.ζ L.ps.length m}
     {occInd : Occurrence} {k : Bool} {induct n : Std.U32} {np : Std.Usize}
     {m0 m1 r : CVal} {us : List Lvl} {args : List CVal}
-    (hL : WorldAgreesC W g (Form.inputNames W Δ (.step (.neutral (.const n us .Recursor) args) r)) L)
+    (hL : WorldAgreesP BInv W g (Form.inputNames W Δ (.step (.neutral (.const n us .Recursor) args) r)) L)
     (hΓ : L.E[Γ] ⊢ ok) (hρ : RigidDomBelow ρ.rigid dep) (hloc : LocalsPartialOK W L Γ ρ Δ.locals)
     (hfoot_ind : CFootprint W g (Form.inputNames W Δ (.step (.neutral (.const n us .Recursor) args) r)) induct)
     (hfoot_m0 : ∀ x, CValNames W.node m0 x →
@@ -1890,14 +1890,14 @@ private theorem iota_k_major {W : World} {g : GenContextC} {Δ : Ctx}
         L.B.coord occInd = some (.ind aux.head aux.sort))
     (hnp : np.val = ι.nparams)
     (hkInfo : k = true → (∀ ν, (L.E.get η).block.level.eval ν = 0) ∧ ι.nnested = 0)
-    (ihIotaK : SoundnessMotive W g Δ (.iotaK k induct np.val m0 m1))
+    (ihIotaK : SoundnessMotiveP BInv W g Δ (.iotaK k induct np.val m0 m1))
     (hm0B : m0.Below dep) (hm0Rep : RepC W L Γ ρ m0 maj_rec)
     (hmajTy : L.E[Γ] ⊢ maj_rec : (L.E.get η).block.sortType η sSort ls ps_rec is_rec) :
   m1.Below dep ∧ ∃ m1', RepC W L Γ ρ m1 m1' ∧
       L.E[Γ] ⊢ maj_rec ≡ m1' : (L.E.get η).block.sortType η sSort ls ps_rec is_rec := by
   cases k with
   | false =>
-    have hLk : WorldAgreesC W g (Form.inputNames W Δ (.whnf m0 m1)) L :=
+    have hLk : WorldAgreesP BInv W g (Form.inputNames W Δ (.whnf m0 m1)) L :=
       hL.mono fun x hx => by
         rcases hx with hx | hx
         · exact .ofKey (.inl hx)
@@ -1906,7 +1906,7 @@ private theorem iota_k_major {W : World} {g : GenContextC} {Δ : Ctx}
       ihIotaK.2 L hLk dep Γ ρ maj_rec hΓ hρ hloc hm0B hm0Rep ⟨_, hmajTy⟩
     exact ⟨hm1B, m1', hm1Rep, hm1Eq _ hmajTy⟩
   | true =>
-    have hLk : WorldAgreesC W g (Form.inputNames W Δ (.kCtor induct np.val m0 m1)) L :=
+    have hLk : WorldAgreesP BInv W g (Form.inputNames W Δ (.kCtor induct np.val m0 m1)) L :=
       hL.mono fun x hx => by
         rcases hx with hx | rfl | hx
         · exact .ofKey (.inl hx)
@@ -2085,7 +2085,7 @@ private theorem iota_redex {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     rw [hrecAppsSplit] at hsatStep
     exact Defeq.retype L.hE hΓ (hruleSub.trans hsatStep).symm hSatTy')
 
-theorem sound_stepIota {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_stepIota {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {n : Std.U32} {us : List Lvl} {args : List CVal}
     {d : DeclInfo} {np ni nm nmin : Std.Usize} {rules : alloc.vec.Vec env.Rule}
     {k : Bool} {induct : Std.U32} {m0 m1 m2 m3 : CVal}
@@ -2096,21 +2096,21 @@ theorem sound_stepIota {W : World} {g : GenContextC} {Δ : Ctx}
     (hkind : d.kind = .Recursor np ni nm nmin rules k induct)
     (hlenUs : d.params.length = us.length)
     (hmaj : args[np.val + nm.val + nmin.val + ni.val]? = some m0)
-    (ihIotaK : SoundnessMotive W g Δ (.iotaK k induct np.val m0 m1))
-    (ihWhnf : SoundnessMotive W g Δ (.whnf m1 m2))
-    (ihIotaLit : SoundnessMotive W g Δ (.iotaLit m2 m3))
-    (ihIotaEta : SoundnessMotive W g Δ (.iotaEta induct m3 (.neutral (.const c cus .Constructor) cargs)))
+    (ihIotaK : SoundnessMotiveP BInv W g Δ (.iotaK k induct np.val m0 m1))
+    (ihWhnf : SoundnessMotiveP BInv W g Δ (.whnf m1 m2))
+    (ihIotaLit : SoundnessMotiveP BInv W g Δ (.iotaLit m2 m3))
+    (ihIotaEta : SoundnessMotiveP BInv W g Δ (.iotaEta induct m3 (.neutral (.const c cus .Constructor) cargs)))
     (hfind : rules.val.find? (·.ctor == c) = some rule)
     (hdeclC : W.decl c = some cd)
     (hkindC : cd.kind = .Constructor cparent cparams fields)
     (hfieldsEq : fields = rule.nfields)
     (hcargsLen : cargs.length = cparams.val + fields.val)
     (hroot : σ₀.IsRoot d.params us)
-    (ihEval : SoundnessMotive W g Δ (.eval σ₀ rule.rhs rhs))
-    (ihSpine : SoundnessMotive W g Δ (.applySpine rhs (args.take (np.val + nm.val + nmin.val) ++
+    (ihEval : SoundnessMotiveP BInv W g Δ (.eval σ₀ rule.rhs rhs))
+    (ihSpine : SoundnessMotiveP BInv W g Δ (.applySpine rhs (args.take (np.val + nm.val + nmin.val) ++
       cargs.drop (cargs.length - rule.nfields.val) ++
       args.drop (np.val + nm.val + nmin.val + ni.val + 1)) r)) :
-    SoundnessMotive W g Δ (.step (.neutral (.const n us .Recursor) args) r) := by
+    SoundnessMotiveP BInv W g Δ (.step (.neutral (.const n us .Recursor) args) r) := by
   have hm0Mem : m0 ∈ args := List.mem_of_getElem? hmaj
   have hruleMem : rule ∈ rules.val := List.mem_of_find?_eq_some hfind
   have hruleCtor : rule.ctor = c := by simpa [beq_iff_eq] using List.find?_some hfind
@@ -2296,7 +2296,7 @@ theorem sound_stepIota {W : World} {g : GenContextC} {Δ : Ctx}
             | right i => simp [Fin.append_right, is_rec, xs_rec]
           have hredexEq := iota_redex (η := η) (sSort := sSort) (c_rule := c_rule)
             (dec := dec) (ls₀ := ls₀) (l₀ := l₀) (lsFun_d := lsFun_d) (xs_pre := xs_pre)
-            (is_rec := is_rec) hL hΓ hcoC_rule hdeclC hkindC hresC_rule hcoC' hdenC' hdec
+            (is_rec := is_rec) hL.toWorldAgreesC hΓ hcoC_rule hdeclC hkindC hresC_rule hcoC' hdenC' hdec
             harityC (by omega) hpreWF hmaj_ctor hrhsRedexEq hSatTy' hrecAppsSplit
           -- Evaluate `(σ₀, rule.rhs, rhs)` via `ihEval`!
           have hrhsTy0 : L.E[Γ] ⊢ (rhs₀{lsFun_d}).subst Fin.elim0 :

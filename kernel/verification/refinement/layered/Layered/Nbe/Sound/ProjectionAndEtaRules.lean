@@ -1009,14 +1009,14 @@ theorem applyArgs_eq_apps {ζ : Sigs} {ℓ n k : Nat}
 /-- Shared core for `ctorProjNever` and `ctorProjChecked`: `CHeadRep.proj` already carries
 `GenericProjOK`, so `HeadSpec.term_saturate_defeq` + `Defeq.ctor_inv` + `Defeq.ind_inj` +
 `GenericProjOK.congr` + `GenericProjOK.iota` prove `MotiveProject` directly. -/
-theorem sound_ctorProj {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_ctorProj {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {c : Std.U32} {us : List Lvl} {args : List CVal} {n : Std.U32} {i : Nat}
     {d : DeclInfo} {p f : Std.Usize} {r : CVal}
     (hdecl : W.decl c = some d)
     (hkind : d.kind = .Constructor n p f)
     (hlen : args.length = p.val + f.val)
     (hget : args[p.val + i]? = some r) :
-    SoundnessMotive W g Δ (.project (.neutral (.const c us .Constructor) args) n i r) := by
+    SoundnessMotiveP BInv W g Δ (.project (.neutral (.const c us .Constructor) args) n i r) := by
   refine ⟨fun x hx => ?_, ?_⟩
   · have hmem : r ∈ args := List.mem_of_getElem? hget
     exact .ofKey (.inr (.inl (.neuSpine hmem hx)))
@@ -1149,13 +1149,13 @@ theorem sound_ctorProj {W : World} {g : GenContextC} {Δ : Ctx}
 
 /-! ### 3. `inferProj` (`.io` and `.full`) -/
 
-private theorem sound_inferProj_io_core {W : World} {g : GenContextC} {Δ : Ctx}
+private theorem sound_inferProj_io_core {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {gr : Grade} {σ : CEnv} {e n : Std.U32} {i : Std.U32} {s : Std.U32} {st sv τ : CVal}
     (hnd : W.node e = some (.Proj n i s))
-    (ihInf : MotiveInferIO W g Δ σ s st)
-    (ihEv : MotiveEval W g Δ σ s sv)
-    (ihPT : MotiveProjType W g Δ gr sv st n i.val τ) :
-    MotiveInferIO W g Δ σ e τ := by
+    (ihInf : MotiveInferIOP BInv W g Δ σ s st)
+    (ihEv : MotiveEvalP BInv W g Δ σ s sv)
+    (ihPT : MotiveProjTypeP BInv W g Δ gr sv st n i.val τ) :
+    MotiveInferIOP BInv W g Δ σ e τ := by
   have hfoot_s : ∀ x, Form.inputNames W Δ (.infer .io σ s st) x →
       Form.inputNames W Δ (.infer .io σ e τ) x := by
     intro x hx
@@ -1187,14 +1187,14 @@ private theorem sound_inferProj_io_core {W : World} {g : GenContextC} {Δ : Ctx}
     rw [hLnd] at hndL; cases hndL
     obtain ⟨hsPT, hpt⟩ := ExprProjTeleOK.proj_inv hLnd hres hco hdec hc hePT
     have hσRepS : CEnvRepOn W L Γ ρ σ ps₀ hnd₀ k ls sub (fun j => ¬ Avoids W s j) :=
-      ⟨hσRep.1, hσRep.2.1, hσRep.2.2.1, fun j hj hnav => hσRep.2.2.2 j hj (fun hav => hnav (avoids_proj_of_L hL hLnd hav))⟩
+      ⟨hσRep.1, hσRep.2.1, hσRep.2.2.1, fun j hj hnav => hσRep.2.2.2 j hj (fun hav => hnav (avoids_proj_of_L hL.toWorldAgreesC hLnd hav))⟩
     obtain ⟨T₀, hT₀⟩ := hTy
     rw [Metalean.Checker.Value.canonicalProjTerm_instL,
         Metalean.Checker.Value.canonicalProjTerm_subst] at hT₀
     obtain ⟨hpsTy, hsIndTy⟩ := canonicalProjTerm_typing_inv L.hE hT₀
-    have hLs : WorldAgreesC W g (Form.inputNames W Δ (.infer .io σ s st)) L := hL.of_sub hfoot_s
-    have hLev : WorldAgreesC W g (Form.inputNames W Δ (.eval σ s sv)) L := hL.of_sub hfoot_ev
-    have hLpt : WorldAgreesC W g (Form.inputNames W Δ (.projType gr sv st n i.val τ)) L :=
+    have hLs : WorldAgreesP BInv W g (Form.inputNames W Δ (.infer .io σ s st)) L := hL.of_sub hfoot_s
+    have hLev : WorldAgreesP BInv W g (Form.inputNames W Δ (.eval σ s sv)) L := hL.of_sub hfoot_ev
+    have hLpt : WorldAgreesP BInv W g (Form.inputNames W Δ (.projType gr sv st n i.val τ)) L :=
       hL.mono hfoot_pt
     obtain ⟨hstB, st', hstRep, hs_st⟩ :=
       ihInf.2 L hLs dep Γ ρ ps₀ hnd₀ k Ξ φ ls sub s' hΓ hρ hloc hσB hfm hσRepS hsDen hsPT ⟨_, hsIndTy⟩
@@ -1220,7 +1220,7 @@ private theorem sound_inferProj_io_core {W : World} {g : GenContextC} {Δ : Ctx}
       ihPT.2 L hLpt dep Γ ρ sv' st' hΓ hρ hloc hsvB hstB hsvRep hstRep hs_sv_st.right
         (fun _ => ⟨p', _, hpRep, hpCongr.right⟩)
     have hppEq : L.E[Γ] ⊢ p' ≡ p'' : _ :=
-      cHeadRep_unique_defeq hLpt hΓ hpRep hp''Rep hpCongr.right hp''Ty
+      cHeadRep_unique_defeq hLpt.toWorldAgreesC hΓ hpRep hp''Rep hpCongr.right hp''Ty
     have hTEq := Defeq.uniqTy L.hE hΓ hppEq.right hp''Ty
     have hresTy : L.E[Γ] ⊢ ((Metalean.Checker.Value.canonicalProjTerm L.E η (Head.here.map L.pre.sigs)
         sSort c hi ls_p v_p ps_raw fieldIdx s'){ls}).subst sub : T' :=
@@ -1228,13 +1228,13 @@ private theorem sound_inferProj_io_core {W : World} {g : GenContextC} {Δ : Ctx}
     exact ⟨hτB, T', hτRep, hresTy⟩
   | _ => exfalso; simp_all only [Option.some.injEq, reduceCtorEq]
 
-theorem sound_inferProj {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_inferProj {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {gr : Grade} {σ : CEnv} {e n i s : Std.U32} {st sv τ : CVal}
     (hnd : W.node e = some (.Proj n i s))
-    (ihInf : SoundnessMotive W g Δ (.infer gr σ s st))
-    (ihEv : SoundnessMotive W g Δ (.eval σ s sv))
-    (ihPT : SoundnessMotive W g Δ (.projType gr sv st n i.val τ)) :
-    SoundnessMotive W g Δ (.infer gr σ e τ) := by
+    (ihInf : SoundnessMotiveP BInv W g Δ (.infer gr σ s st))
+    (ihEv : SoundnessMotiveP BInv W g Δ (.eval σ s sv))
+    (ihPT : SoundnessMotiveP BInv W g Δ (.projType gr sv st n i.val τ)) :
+    SoundnessMotiveP BInv W g Δ (.infer gr σ e τ) := by
   cases gr with
   | io =>
     exact sound_inferProj_io_core hnd ihInf ihEv ihPT
@@ -1263,13 +1263,13 @@ theorem sound_inferProj {W : World} {g : GenContextC} {Δ : Ctx}
       · exact cFootprint_mono hfoot_ev (ihEv.1 x hx)
       · exact cFootprint_mono hfoot_s (ihInf.1.1 x hx)
       · exact .ofKey (.inr (.inr (.projOwner hnd)))
-    have hLs : WorldAgreesC W g (Form.inputNames W Δ (.infer .full σ s st)) L := hL.of_sub hfoot_s
-    have hLev : WorldAgreesC W g (Form.inputNames W Δ (.eval σ s sv)) L := hL.of_sub hfoot_ev
-    have hLpt : WorldAgreesC W g (Form.inputNames W Δ (.projType .full sv st n i.val τ)) L :=
+    have hLs : WorldAgreesP BInv W g (Form.inputNames W Δ (.infer .full σ s st)) L := hL.of_sub hfoot_s
+    have hLev : WorldAgreesP BInv W g (Form.inputNames W Δ (.eval σ s sv)) L := hL.of_sub hfoot_ev
+    have hLpt : WorldAgreesP BInv W g (Form.inputNames W Δ (.projType .full sv st n i.val τ)) L :=
       hL.mono hfoot_pt
     have hLnd := hL.nodesAgree e _ hnd
     have hσRepS : CEnvRepOn W L Γ ρ σ L.ps L.hnodup k Level.param sub (fun j => ¬ Avoids W s j) :=
-      ⟨hσRep.1, hσRep.2.1, hσRep.2.2.1, fun j hj hnav => hσRep.2.2.2 j hj (fun hav => hnav (avoids_proj_of_L hL hLnd hav))⟩
+      ⟨hσRep.1, hσRep.2.1, hσRep.2.2.1, fun j hj hnav => hσRep.2.2.2 j hj (fun hav => hnav (avoids_proj_of_L hL.toWorldAgreesC hLnd hav))⟩
     obtain ⟨hstB, s', st', hsDen, hsPT, hstRep, hs'Ty, _⟩ :=
       ihInf.2 hsafe L hLs hps hLu dep Γ ρ Ξ φ sub hΓ hCtxEq hSubEq hρ hloc hσB hσId hfm hσRepS
     have hs'TyL : L.E[Γ] ⊢ (s'{(Level.param : Param L.ps.length → Level L.ps.length)}).subst sub : st' := by
@@ -1284,7 +1284,7 @@ theorem sound_inferProj {W : World} {g : GenContextC} {Δ : Ctx}
     | @proj ι η _ _ _ sv'' occ sSort c hi ls₀ v₀ ps_raw fieldIdx dec
         hres hco hdec hc hlt hfi hsv''Rep hsv''Ty hSO hgp hpt =>
       have hsvEq : L.E[Γ] ⊢ sv' ≡ sv'' : st' :=
-        repC_unique_defeq hLpt hΓ hsvRep hsv''Rep hs_sv'.right hsv''Ty
+        repC_unique_defeq hLpt.toWorldAgreesC hΓ hsvRep hsv''Rep hs_sv'.right hsv''Ty
       have hindTEq : L.E[Γ] ⊢ st' ≡ .ind η sSort ls₀ ps_raw hi.elim typ :=
         Defeq.uniqTy L.hE hΓ hsvEq.right hsv''Ty
       have hs_sv''_ind : L.E[Γ] ⊢ s'.subst sub ≡ sv'' : .ind η sSort ls₀ ps_raw hi.elim :=
@@ -1323,31 +1323,31 @@ theorem sound_inferProj {W : World} {g : GenContextC} {Δ : Ctx}
 
 /-! ### 4. `projFieldsDone` & All 5 `propGuard` / `projProp` Rules -/
 
-theorem sound_projFieldsDone {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_projFieldsDone {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {s : CVal} {n : Std.U32} {i : Nat} {T : CVal} :
-    SoundnessMotive W g Δ (.projFields s n i i T T) := by
+    SoundnessMotiveP BInv W g Δ (.projFields s n i i T T) := by
   refine ⟨fun c hc => .ofKey (.inr (.inr (.inr hc))), ?_⟩
   intro L _ d _ Γ ρ T' Post _ _ _ _ hTB _ _ hTRep _ hperm
   exact ⟨hTB, T', hTRep, by simpa [ProjFieldsPerm, ProjFieldsPermAux] using hperm.2⟩
 
 /-! ### 5. Structure-η & Telescope Helper Rules -/
 
-theorem sound_etaFieldsDone {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_etaFieldsDone {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {m : CVal} {induct : Std.U32} {f : Nat} {acc : CVal} :
-    SoundnessMotive W g Δ (.etaFields m induct f f acc acc) := by
+    SoundnessMotiveP BInv W g Δ (.etaFields m induct f f acc acc) := by
   refine ⟨fun c hc => .ofKey (.inr (.inr (.inr hc))), ?_⟩
   intro L _ d _ Γ ρ acc' projs _ _ _ _ haccB haccRep hlen _ _
   have hnil : projs = [] := List.eq_nil_of_length_eq_zero (by omega)
   subst hnil
   exact ⟨haccB, acc', haccRep, fun _ hT => hT⟩
 
-theorem sound_etaFieldsNext {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_etaFieldsNext {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {m : CVal} {induct : Std.U32} {f fields : Nat} {acc p acc' r : CVal}
     (hlt : f < fields)
-    (ihProj : SoundnessMotive W g Δ (.project m induct f p))
-    (ihApp : SoundnessMotive W g Δ (.apply acc p acc'))
-    (ihRest : SoundnessMotive W g Δ (.etaFields m induct (f + 1) fields acc' r)) :
-    SoundnessMotive W g Δ (.etaFields m induct f fields acc r) := by
+    (ihProj : SoundnessMotiveP BInv W g Δ (.project m induct f p))
+    (ihApp : SoundnessMotiveP BInv W g Δ (.apply acc p acc'))
+    (ihRest : SoundnessMotiveP BInv W g Δ (.etaFields m induct (f + 1) fields acc' r)) :
+    SoundnessMotiveP BInv W g Δ (.etaFields m induct f fields acc r) := by
   have hfoot_proj : ∀ x, Form.inputNames W Δ (.project m induct f p) x →
       Form.inputNames W Δ (.etaFields m induct f fields acc r) x := by
     intro x hx
@@ -1407,20 +1407,20 @@ theorem sound_etaFieldsNext {W : World} {g : GenContextC} {Δ : Ctx}
     have hsh := Defeq.applyArgs_head_congr L.hE hΓ hheadEq hT
     exact hsh.trans (hrEq T hsh.right)
 
-theorem sound_instManyNil {W : World} {g : GenContextC} {Δ : Ctx} {T : CVal} :
-    SoundnessMotive W g Δ (.instMany T List.nil T) := by
+theorem sound_instManyNil {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx} {T : CVal} :
+    SoundnessMotiveP BInv W g Δ (.instMany T List.nil T) := by
   refine ⟨fun c hc => .ofKey (.inr (.inl hc)), ?_⟩
   intro L _ d _ Γ ρ f' T' args' _ _ _ hTB _ hTRep hargsRep hf _
   cases hargsRep with
   | nil => exact ⟨hTB, T', hTRep, hf⟩
 
-theorem sound_instManyCons {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_instManyCons {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {T P a T' R : CVal} {args : List CVal}
-    (ihWhnf : SoundnessMotive W g Δ (.whnf T P))
+    (ihWhnf : SoundnessMotiveP BInv W g Δ (.whnf T P))
     (hIsPi : IsPi P)
-    (ihInst : SoundnessMotive W g Δ (.inst P a T'))
-    (ihRest : SoundnessMotive W g Δ (.instMany T' args R)) :
-    SoundnessMotive W g Δ (.instMany T (a :: args) R) := by
+    (ihInst : SoundnessMotiveP BInv W g Δ (.inst P a T'))
+    (ihRest : SoundnessMotiveP BInv W g Δ (.instMany T' args R)) :
+    SoundnessMotiveP BInv W g Δ (.instMany T (a :: args) R) := by
   have hfoot_w : ∀ x, Form.inputNames W Δ (.whnf T P) x →
       Form.inputNames W Δ (.instMany T (a :: args) R) x := by
     intro x hx
@@ -1858,7 +1858,7 @@ theorem etaConstructor_apps {L : LogicalWorld} {n : Nat}
 
 /-! ### 7. Unified `structEta` Soundness (`has_eta = true` → `IsStructure`) -/
 
-theorem sound_structEta {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_structEta {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {induct : Std.U32} {m : CVal} {gr : Grade} {ty : CVal} {ls : List Lvl} {ci : nbe.Class}
     {targs : List CVal} {d : DeclInfo} {params ni : Std.Usize}
     {ctors : alloc.vec.Vec Std.U32} {rec : Bool} {nst : Std.Usize}
@@ -1867,8 +1867,8 @@ theorem sound_structEta {W : World} {g : GenContextC} {Δ : Ctx}
     {ctor : Std.U32} {cd : DeclInfo} {cparent : Std.U32} {cparams fields : Std.Usize}
     {cc r0 r : CVal} {ps : List Std.U32} {sc : Nat} {u pa : Bool}
     (hnonrec : NonrecStructure W induct)
-    (ihVT : SoundnessMotive W g (Δ.rescope ps sc u pa) (.vtype gr m ty))
-    (ihWhnf : SoundnessMotive W g Δ (.whnf ty (.neutral (.const induct ls ci) targs)))
+    (ihVT : SoundnessMotiveP BInv W g (Δ.rescope ps sc u pa) (.vtype gr m ty))
+    (ihWhnf : SoundnessMotiveP BInv W g Δ (.whnf ty (.neutral (.const induct ls ci) targs)))
     (hdecl : W.decl induct = some d)
     (hkind : d.kind = .Inductive params ni ctors rec nst all res idx isImp isK hasProj true hasLarge)
     (hctor : ctors.val[0]? = some ctor)
@@ -1876,10 +1876,10 @@ theorem sound_structEta {W : World} {g : GenContextC} {Δ : Ctx}
     (hkindC : cd.kind = .Constructor cparent cparams fields)
     (hplen : targs.length = params.val)
     (hnamed : W.Named ctor ls cc)
-    (ihAS : SoundnessMotive W g Δ (.applySpine cc (targs.take params.val) r0))
-    (ihEF : SoundnessMotive W g Δ (.etaFields m induct 0 fields.val r0 r)) :
-    SoundnessMotive W g Δ (.structEta induct m r) := by
-  have ihVT_io : MotiveVTypeIO W g (Δ.rescope ps sc u pa) m ty := by
+    (ihAS : SoundnessMotiveP BInv W g Δ (.applySpine cc (targs.take params.val) r0))
+    (ihEF : SoundnessMotiveP BInv W g Δ (.etaFields m induct 0 fields.val r0 r)) :
+    SoundnessMotiveP BInv W g Δ (.structEta induct m r) := by
+  have ihVT_io : MotiveVTypeIOP BInv W g (Δ.rescope ps sc u pa) m ty := by
     cases gr with
     | io => exact ihVT
     | full => exact ihVT.1

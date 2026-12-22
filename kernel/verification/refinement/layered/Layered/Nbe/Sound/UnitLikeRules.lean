@@ -214,15 +214,15 @@ private theorem applyArgs_pi_typeEq_subst {ζ : Sigs} {E : Env ζ} {ℓ n : Nat}
 
 /-! ### 1. `unitLikePi` (`Derives.unitLikePi` → `MotiveUnitLike`) -/
 
-theorem sound_unitLikePi {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_unitLikePi {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {T P D B : CVal} {k : Nat}
-    (ihWhnf : SoundnessMotive W g Δ (.whnf T P))
+    (ihWhnf : SoundnessMotiveP BInv W g Δ (.whnf T P))
     (hIsPi : IsPi P)
-    (ihDom : SoundnessMotive W g Δ (.dom P D))
+    (ihDom : SoundnessMotiveP BInv W g Δ (.dom P D))
     (hPB : P.Below k) (hDB : D.Below k)
-    (ihInst : SoundnessMotive W g Δ (.inst P (.rigidVar k D) B))
-    (ihUnit : SoundnessMotive W g Δ (.unitLike B)) :
-    SoundnessMotive W g Δ (.unitLike T) := by
+    (ihInst : SoundnessMotiveP BInv W g Δ (.inst P (.rigidVar k D) B))
+    (ihUnit : SoundnessMotiveP BInv W g Δ (.unitLike B)) :
+    SoundnessMotiveP BInv W g Δ (.unitLike T) := by
   have hfoot_w : ∀ x, Form.inputNames W Δ (.whnf T P) x →
       Form.inputNames W Δ (.unitLike T) x := fun _ hx => hx
   have hfoot_dom : ∀ x, Form.inputNames W Δ (.dom P D) x →
@@ -313,11 +313,11 @@ theorem sound_unitLikePi {W : World} {g : GenContextC} {Δ : Ctx}
 
 /-! ### 2. `unitFieldsEnd`, `unitFieldsProp`, `unitFieldsUnit` (`MotiveUnitFields`) -/
 
-theorem sound_unitFieldsEnd {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_unitFieldsEnd {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {T : CVal} {cn : Std.U32} {ls : List Lvl} {sp : List CVal}
-    (ihWhnf : SoundnessMotive W g Δ (.whnf T (.neutral (.const cn ls .Inductive) sp)))
+    (ihWhnf : SoundnessMotiveP BInv W g Δ (.whnf T (.neutral (.const cn ls .Inductive) sp)))
     (hcls : W.ClassIs cn .Inductive) :
-    SoundnessMotive W g Δ (.unitFields T) := by
+    SoundnessMotiveP BInv W g Δ (.unitFields T) := by
   intro L hL d n Γ ρ f' T' args' D B hΓ hρ hloc hTB hTRep hf happ
   have ⟨uT, hTSort⟩ := hf.regular
   obtain ⟨_, neu', hneuRep, hTneu⟩ :=
@@ -446,22 +446,22 @@ theorem sound_unitFieldsEnd {W : World} {g : GenContextC} {Δ : Ctx}
       exact False.elim (TypeEq_ind_ne_forallE L.hE hΓ hIndEqPi)
 
 /-- Shared field-step proof for `unitFieldsProp` and `unitFieldsUnit`. -/
-private theorem sound_unitFieldsStep_core {W : World} {g : GenContextC} {Δ : Ctx}
+private theorem sound_unitFieldsStep_core {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {T P D B : CVal} {k : Nat}
-    (ihWhnf : SoundnessMotive W g Δ (.whnf T P))
+    (ihWhnf : SoundnessMotiveP BInv W g Δ (.whnf T P))
     (hIsPi : IsPi P)
-    (ihDom : SoundnessMotive W g Δ (.dom P D))
+    (ihDom : SoundnessMotiveP BInv W g Δ (.dom P D))
     (hPB : P.Below k) (hDB : D.Below k)
-    (ihInst : SoundnessMotive W g Δ (.inst P (.rigidVar k D) B))
-    (ihRest : SoundnessMotive W g Δ (.unitFields B))
+    (ihInst : SoundnessMotiveP BInv W g Δ (.inst P (.rigidVar k D) B))
+    (ihRest : SoundnessMotiveP BInv W g Δ (.unitFields B))
     (hDomUL : ∀ (L : LogicalWorld),
-      WorldAgreesC W g (Form.inputNames W Δ (.unitFields T)) L →
+      WorldAgreesP BInv W g (Form.inputNames W Δ (.unitFields T)) L →
       ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
         (D' : Expr L.ζ L.ps.length n),
         (L.E[Γ] ⊢ ok) → RigidDomBelow ρ.rigid d → LocalsPartialOK W L Γ ρ Δ.locals →
         D.Below d → RepC W L Γ ρ D D' → (L.E[Γ] ⊢ D' typ) →
         UnitLikeProp L.E Γ D') :
-    SoundnessMotive W g Δ (.unitFields T) := by
+    SoundnessMotiveP BInv W g Δ (.unitFields T) := by
   have hfoot_w : ∀ x, Form.inputNames W Δ (.whnf T P) x →
       Form.inputNames W Δ (.unitFields T) x := fun _ hx => hx
   have hfoot_dom : ∀ x, Form.inputNames W Δ (.dom P D) x →
@@ -595,16 +595,16 @@ private theorem sound_unitFieldsStep_core {W : World} {g : GenContextC} {Δ : Ct
       hDoutWkUL.subst (SubstWF.inst hΓ haD')
     simpa [Expr.wk_subst_extend, Expr.subst_id] using hDoutUL
 
-theorem sound_unitFieldsProp {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_unitFieldsProp {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {T P D B : CVal} {k : Nat}
-    (ihWhnf : SoundnessMotive W g Δ (.whnf T P))
+    (ihWhnf : SoundnessMotiveP BInv W g Δ (.whnf T P))
     (hIsPi : IsPi P)
-    (ihDom : SoundnessMotive W g Δ (.dom P D))
-    (ihProp : SoundnessMotive W g Δ (.isProp D true))
+    (ihDom : SoundnessMotiveP BInv W g Δ (.dom P D))
+    (ihProp : SoundnessMotiveP BInv W g Δ (.isProp D true))
     (hPB : P.Below k) (hDB : D.Below k)
-    (ihInst : SoundnessMotive W g Δ (.inst P (.rigidVar k D) B))
-    (ihRest : SoundnessMotive W g Δ (.unitFields B)) :
-    SoundnessMotive W g Δ (.unitFields T) := by
+    (ihInst : SoundnessMotiveP BInv W g Δ (.inst P (.rigidVar k D) B))
+    (ihRest : SoundnessMotiveP BInv W g Δ (.unitFields B)) :
+    SoundnessMotiveP BInv W g Δ (.unitFields T) := by
   have hfoot_w : ∀ x, Form.inputNames W Δ (.whnf T P) x →
       Form.inputNames W Δ (.unitFields T) x := fun _ hx => hx
   have hfoot_dom : ∀ x, Form.inputNames W Δ (.dom P D) x →
@@ -621,16 +621,16 @@ theorem sound_unitFieldsProp {W : World} {g : GenContextC} {Δ : Ctx}
     (fun L hL d _ Γ ρ D' hΓ hρ hloc hDBd hD'Rep hD'Typ =>
       UnitLikeProp.of_prop (ihProp L (hL.mono hfoot_prop) d Γ ρ D' hΓ hρ hloc hDBd hD'Rep hD'Typ))
 
-theorem sound_unitFieldsUnit {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_unitFieldsUnit {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {T P D B : CVal} {k : Nat}
-    (ihWhnf : SoundnessMotive W g Δ (.whnf T P))
+    (ihWhnf : SoundnessMotiveP BInv W g Δ (.whnf T P))
     (hIsPi : IsPi P)
-    (ihDom : SoundnessMotive W g Δ (.dom P D))
-    (ihUnit : SoundnessMotive W g Δ (.unitLike D))
+    (ihDom : SoundnessMotiveP BInv W g Δ (.dom P D))
+    (ihUnit : SoundnessMotiveP BInv W g Δ (.unitLike D))
     (hPB : P.Below k) (hDB : D.Below k)
-    (ihInst : SoundnessMotive W g Δ (.inst P (.rigidVar k D) B))
-    (ihRest : SoundnessMotive W g Δ (.unitFields B)) :
-    SoundnessMotive W g Δ (.unitFields T) := by
+    (ihInst : SoundnessMotiveP BInv W g Δ (.inst P (.rigidVar k D) B))
+    (ihRest : SoundnessMotiveP BInv W g Δ (.unitFields B)) :
+    SoundnessMotiveP BInv W g Δ (.unitFields T) := by
   have hfoot_w : ∀ x, Form.inputNames W Δ (.whnf T P) x →
       Form.inputNames W Δ (.unitFields T) x := fun _ hx => hx
   have hfoot_dom : ∀ x, Form.inputNames W Δ (.dom P D) x →
@@ -1098,16 +1098,16 @@ private theorem unitLikeProp_of_srcFields {ζ : Sigs} {E : Env ζ} {ℓ n : Nat}
     rwa [hIdxEq] at h1
   exact hetaX.trans (hCtorEq.trans hetaY)
 
-theorem sound_unitLikeStruct {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_unitLikeStruct {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {T cty T0 : CVal} {induct ctor : Std.U32} {ls : List Lvl} {cls : nbe.Class}
     {sp : List CVal} {params : Nat}
-    (ihWhnf : SoundnessMotive W g Δ (.whnf T (.neutral (.const induct ls cls) sp)))
+    (ihWhnf : SoundnessMotiveP BInv W g Δ (.whnf T (.neutral (.const induct ls cls) sp)))
     (hst : UnitLikeStructure W induct params ctor)
     (hlen : sp.length = params)
-    (ihCT : SoundnessMotive W g Δ (.constType ctor ls cty))
-    (ihIM : SoundnessMotive W g Δ (.instMany cty sp T0))
-    (ihUF : SoundnessMotive W g Δ (.unitFields T0)) :
-    SoundnessMotive W g Δ (.unitLike T) := by
+    (ihCT : SoundnessMotiveP BInv W g Δ (.constType ctor ls cty))
+    (ihIM : SoundnessMotiveP BInv W g Δ (.instMany cty sp T0))
+    (ihUF : SoundnessMotiveP BInv W g Δ (.unitFields T0)) :
+    SoundnessMotiveP BInv W g Δ (.unitLike T) := by
   obtain ⟨hnonrec, d, np, ni, ctors, rec, nst, all, res, idx, isImp, isK, hasProj, hasLarge, hdecl, hkind, hnp, hctors⟩ := hst
   have hmemCtor : ctor ∈ ctors.val := by rw [hctors]; exact List.mem_cons_self
   have hfoot_w : ∀ x, Form.inputNames W Δ (.whnf T (.neutral (.const induct ls cls) sp)) x →
@@ -1385,14 +1385,14 @@ theorem sound_unitLikeStruct {W : World} {g : GenContextC} {Δ : Ctx}
 
 /-! ### 4. `convUnitLike` (`Derives.convUnitLike` → `MotiveConv`) -/
 
-theorem sound_convUnitLike {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_convUnitLike {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {x y tx ty : CVal} {dir : Bool}
-    (ihVx : SoundnessMotive W g Δ (.vtype .io x tx))
-    (ihUL : SoundnessMotive W g Δ (.unitLike tx))
-    (ihVy : SoundnessMotive W g Δ (.vtype .io y ty))
-    (ihConvF : dir = true → SoundnessMotive W g Δ (.conv tx ty))
-    (ihConvR : dir = false → SoundnessMotive W g Δ (.conv ty tx)) :
-    SoundnessMotive W g Δ (.conv x y) := by
+    (ihVx : SoundnessMotiveP BInv W g Δ (.vtype .io x tx))
+    (ihUL : SoundnessMotiveP BInv W g Δ (.unitLike tx))
+    (ihVy : SoundnessMotiveP BInv W g Δ (.vtype .io y ty))
+    (ihConvF : dir = true → SoundnessMotiveP BInv W g Δ (.conv tx ty))
+    (ihConvR : dir = false → SoundnessMotiveP BInv W g Δ (.conv ty tx)) :
+    SoundnessMotiveP BInv W g Δ (.conv x y) := by
   have hfoot_vx : ∀ c, Form.inputNames W Δ (.vtype .io x tx) c →
       Form.inputNames W Δ (.conv x y) c := by
     intro c hc; rcases hc with hc | hc

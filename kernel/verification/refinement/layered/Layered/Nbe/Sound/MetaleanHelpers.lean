@@ -86,6 +86,24 @@ theorem WorldAgreesC.withPs {W : World} {g : GenContextC} {K : Std.U32 → Prop}
   strProjSound := h.strProjSound
   propProjMotiveOK := h.propProjMotiveOK
 
+theorem WorldAgreesP.mono {P : BindingPred} {W : World} {g : GenContextC}
+    {K₁ K₂ : Std.U32 → Prop} {L : LogicalWorld}
+    (hsub : ∀ c, K₁ c → CFootprint W g K₂ c) (h : WorldAgreesP P W g K₂ L) :
+    WorldAgreesP P W g K₁ L :=
+  ⟨h.toWorldAgreesC.mono hsub, h.pred⟩
+
+theorem WorldAgreesP.of_sub {P : BindingPred} {W : World} {g : GenContextC}
+    {K₁ K₂ : Std.U32 → Prop} {L : LogicalWorld}
+    (hsub : ∀ c, K₁ c → K₂ c) (h : WorldAgreesP P W g K₂ L) :
+    WorldAgreesP P W g K₁ L :=
+  ⟨h.toWorldAgreesC.of_sub hsub, h.pred⟩
+
+theorem WorldAgreesP.withPs {P : BindingPred} {W : World} {g : GenContextC}
+    {K : Std.U32 → Prop} {L : LogicalWorld}
+    (h : WorldAgreesP P W g K L) (ps' : List Std.U32) (hnd' : ps'.Nodup) (u' p' : Bool) :
+    WorldAgreesP P W g K (L.withPs ps' hnd' u' p') :=
+  ⟨h.toWorldAgreesC.withPs ps' hnd' u' p', h.pred⟩
+
 /-- Every `LogicalWorld` embeds the canonical `PUnit` seed block via `L.pre`. -/
 theorem LogicalWorld.punitBlock (L : LogicalWorld) :
     (L.E.get (Head.here.map L.pre.sigs)).block = Metalean.Checker.Value.PUnit.block := by

@@ -963,6 +963,23 @@ structure WorldAgreesC (W : World) (g : GenContextC) (K : Std.U32 → Prop) (L :
   propProjMotiveOK : ∀ {ι : IndSig} (η : Head L.ζ (.inductive ι)) (dec : IndBlockDecor L.E η),
     L.B.indDecor η = some dec → Leap.SessionTheory.PropProjMotiveOKForDecor L.E L.pre η dec
 
+/-- A predicate depending only on the logical binding table `(ζ, E, pre, B)`, hence
+definitionally invariant under changing `L.ps`, `L.unsafe_`, `L.partial_`, `L.nodes`, and
+`L.srcLevels`. -/
+abbrev BindingPred : Type :=
+  ∀ {ζ : Sigs} {E : Env ζ} {pre : Metalean.Checker.Value.punitEnv.as ⟶ E.as},
+    BindingTable E pre → Prop
+
+/-- `WorldAgreesC` paired with a binding-table predicate `P L.B`. Used to thread Stage-1
+axiom-head facts into `SoundnessMotiveP` without modifying `World`, `Derives`, or `WorldAgreesC`. -/
+structure WorldAgreesP (P : BindingPred) (W : World) (g : GenContextC)
+    (K : Std.U32 → Prop) (L : LogicalWorld) : Prop extends WorldAgreesC W g K L where
+  pred : P L.B
+
+instance {P : BindingPred} {W : World} {g : GenContextC} {K : Std.U32 → Prop} {L : LogicalWorld} :
+    CoeOut (WorldAgreesP P W g K L) (WorldAgreesC W g K L) :=
+  ⟨WorldAgreesP.toWorldAgreesC⟩
+
 /-! ### 4. Pure `Derives` Meta-Statements & Frame-Invariance Statements (Unproved Until Confirmed) -/
 
 /-- Closed-output footprint closure:
@@ -1029,9 +1046,9 @@ def NoLocals (Δ : Ctx) : Prop := ∀ i, Δ.locals i = none
 
 /-- **Core Motive 1 (`eval`):** conditional on typed source term `e` under `CEnvRepOn` of `σ`
 in any agreeing logical world `L` (independent of `Δ.params` and `Δ.unsafe_`). -/
-def MotiveEval (W : World) (g : GenContextC) (Δ : Ctx) (σ : CEnv) (e : Std.U32) (v : CVal) : Prop :=
+def MotiveEvalAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx) (σ : CEnv) (e : Std.U32) (v : CVal) : Prop :=
   (∀ c, CValNames W.node v c → CFootprint W g (Form.inputNames W Δ (.eval σ e v)) c) ∧
-  (∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.eval σ e v)) L →
+  (∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.eval σ e v)) L →
      ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
        (ps₀ : List Std.U32) (hnd₀ : ps₀.Nodup) (k : Nat) {m : Nat}
        (Ξ : Leap.EndStatement.LocalContext L.ζ ps₀.length k m) (φ : Std.U32 → Option (Var k))
@@ -1051,10 +1068,16 @@ def MotiveEval (W : World) (g : GenContextC) (Δ : Ctx) (σ : CEnv) (e : Std.U32
          RepC W L Γ ρ v r ∧
          ∀ T, L.E[Γ] ⊢ (e'{ls}).subst sub : T → L.E[Γ] ⊢ (e'{ls}).subst sub ≡ r : T)
 
+abbrev MotiveEval (W : World) (g : GenContextC) (Δ : Ctx) (σ : CEnv) (e : Std.U32) (v : CVal) : Prop :=
+  MotiveEvalAt (WorldAgreesC W g) W g Δ σ e v
+
+abbrev MotiveEvalP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (σ : CEnv) (e : Std.U32) (v : CVal) : Prop :=
+  MotiveEvalAt (WorldAgreesP BInv W g) W g Δ σ e v
+
 /-- **Core Motive 2 (`apply`):** conditional on typed application `.app f' a'` in any agreeing `L`. -/
-def MotiveApply (W : World) (g : GenContextC) (Δ : Ctx) (f a r : CVal) : Prop :=
+def MotiveApplyAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx) (f a r : CVal) : Prop :=
   (∀ c, CValNames W.node r c → CFootprint W g (Form.inputNames W Δ (.apply f a r)) c) ∧
-  (∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.apply f a r)) L →
+  (∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.apply f a r)) L →
      ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
        (f' a' : Expr L.ζ L.ps.length n),
        (L.E[Γ] ⊢ ok) →
@@ -1069,10 +1092,16 @@ def MotiveApply (W : World) (g : GenContextC) (Δ : Ctx) (f a r : CVal) : Prop :
          RepC W L Γ ρ r r' ∧
          ∀ T, L.E[Γ] ⊢ .app f' a' : T → L.E[Γ] ⊢ .app f' a' ≡ r' : T)
 
+abbrev MotiveApply (W : World) (g : GenContextC) (Δ : Ctx) (f a r : CVal) : Prop :=
+  MotiveApplyAt (WorldAgreesC W g) W g Δ f a r
+
+abbrev MotiveApplyP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (f a r : CVal) : Prop :=
+  MotiveApplyAt (WorldAgreesP BInv W g) W g Δ f a r
+
 /-- **Core Motive 3 (`whnf`):** conditional on typed input value `v` in any agreeing `L`. -/
-def MotiveWhnf (W : World) (g : GenContextC) (Δ : Ctx) (v r : CVal) : Prop :=
+def MotiveWhnfAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx) (v r : CVal) : Prop :=
   (∀ c, CValNames W.node r c → CFootprint W g (Form.inputNames W Δ (.whnf v r)) c) ∧
-  (∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.whnf v r)) L →
+  (∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.whnf v r)) L →
      ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
        (e : Expr L.ζ L.ps.length n),
        (L.E[Γ] ⊢ ok) →
@@ -1086,11 +1115,17 @@ def MotiveWhnf (W : World) (g : GenContextC) (Δ : Ctx) (v r : CVal) : Prop :=
          RepC W L Γ ρ r r' ∧
          ∀ T, L.E[Γ] ⊢ e : T → L.E[Γ] ⊢ e ≡ r' : T)
 
+abbrev MotiveWhnf (W : World) (g : GenContextC) (Δ : Ctx) (v r : CVal) : Prop :=
+  MotiveWhnfAt (WorldAgreesC W g) W g Δ v r
+
+abbrev MotiveWhnfP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (v r : CVal) : Prop :=
+  MotiveWhnfAt (WorldAgreesP BInv W g) W g Δ v r
+
 /-- **Core Motive 4 (`step`):** single weak-head reduction step, conditional on typed input `v`
 in any agreeing `L`. -/
-def MotiveStep (W : World) (g : GenContextC) (Δ : Ctx) (v r : CVal) : Prop :=
+def MotiveStepAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx) (v r : CVal) : Prop :=
   (∀ c, CValNames W.node r c → CFootprint W g (Form.inputNames W Δ (.step v r)) c) ∧
-  (∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.step v r)) L →
+  (∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.step v r)) L →
      ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
        (e : Expr L.ζ L.ps.length n),
        (L.E[Γ] ⊢ ok) →
@@ -1103,12 +1138,18 @@ def MotiveStep (W : World) (g : GenContextC) (Δ : Ctx) (v r : CVal) : Prop :=
        ∃ r' : Expr L.ζ L.ps.length n,
          RepC W L Γ ρ r r' ∧
          ∀ T, L.E[Γ] ⊢ e : T → L.E[Γ] ⊢ e ≡ r' : T)
+
+abbrev MotiveStep (W : World) (g : GenContextC) (Δ : Ctx) (v r : CVal) : Prop :=
+  MotiveStepAt (WorldAgreesC W g) W g Δ v r
+
+abbrev MotiveStepP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (v r : CVal) : Prop :=
+  MotiveStepAt (WorldAgreesP BInv W g) W g Δ v r
 
 /-- **Core Motive 5 (`conv`):** clean two-sided conversion (both operands typed in `L`, matching
 `Metalean.Checker.Value.Soundness.FuelSound.conv`; `HalfTypedConstConv`/`NonUnfoldable` dropped
 per D2 once `stringFull` checks arity 0 + safety). -/
-def MotiveConv (W : World) (g : GenContextC) (Δ : Ctx) (x y : CVal) : Prop :=
-  ∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.conv x y)) L →
+def MotiveConvAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (_g : GenContextC) (Δ : Ctx) (x y : CVal) : Prop :=
+  ∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.conv x y)) L →
     ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
       (e₁ e₂ T₁ T₂ : Expr L.ζ L.ps.length n),
       (L.E[Γ] ⊢ ok) →
@@ -1121,11 +1162,17 @@ def MotiveConv (W : World) (g : GenContextC) (Δ : Ctx) (x y : CVal) : Prop :=
       (L.E[Γ] ⊢ e₂ : T₂) →
       L.E[Γ] ⊢ e₁ ≡ e₂ : T₁
 
+abbrev MotiveConv (W : World) (g : GenContextC) (Δ : Ctx) (x y : CVal) : Prop :=
+  MotiveConvAt (WorldAgreesC W g) W g Δ x y
+
+abbrev MotiveConvP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (x y : CVal) : Prop :=
+  MotiveConvAt (WorldAgreesP BInv W g) W g Δ x y
+
 /-- **Auxiliary Motive (`infer .io`):** conditional on `e` already denoting a typed term in `L`
 (regardless of `Δ.params` and `Δ.unsafe_`). -/
-def MotiveInferIO (W : World) (g : GenContextC) (Δ : Ctx) (σ : CEnv) (e : Std.U32) (τ : CVal) : Prop :=
+def MotiveInferIOAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx) (σ : CEnv) (e : Std.U32) (τ : CVal) : Prop :=
   (∀ c, CValNames W.node τ c → CFootprint W g (Form.inputNames W Δ (.infer .io σ e τ)) c) ∧
-  (∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.infer .io σ e τ)) L →
+  (∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.infer .io σ e τ)) L →
      ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
        (ps₀ : List Std.U32) (hnd₀ : ps₀.Nodup) (k : Nat) {m : Nat}
        (Ξ : Leap.EndStatement.LocalContext L.ζ ps₀.length k m) (φ : Std.U32 → Option (Var k))
@@ -1144,6 +1191,12 @@ def MotiveInferIO (W : World) (g : GenContextC) (Δ : Ctx) (σ : CEnv) (e : Std.
        ∃ T' : Expr L.ζ L.ps.length n,
          RepC W L Γ ρ τ T' ∧ L.E[Γ] ⊢ (e'{ls}).subst sub : T')
 
+abbrev MotiveInferIO (W : World) (g : GenContextC) (Δ : Ctx) (σ : CEnv) (e : Std.U32) (τ : CVal) : Prop :=
+  MotiveInferIOAt (WorldAgreesC W g) W g Δ σ e τ
+
+abbrev MotiveInferIOP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (σ : CEnv) (e : Std.U32) (τ : CVal) : Prop :=
+  MotiveInferIOAt (WorldAgreesP BInv W g) W g Δ σ e τ
+
 /-- **Core Motive 6 (`infer .full`):** conjunction of:
 1. the conditional `.io` clause on already-typed inputs in ANY agreeing `L` (ignoring `Δ.params`
    and `Δ.unsafe_`, so rescoped `infer .full` premises in `ioOfFull`, `convEta`
@@ -1153,10 +1206,10 @@ def MotiveInferIO (W : World) (g : GenContextC) (Δ : Ctx) (σ : CEnv) (e : Std.
    and `SubstEquiv`, `FreeMapAgrees ρ.loc φ sub`, and `LocalsOK W L Γ ρ Δ.locals`), producing
    `e'`, `T'`, `ExprDenotes`, `ExprProjTeleOK`, `RepC`, `e'.subst sub : T'`, and alternate-reading
    agreement. -/
-def MotiveInferFull (W : World) (g : GenContextC) (Δ : Ctx) (σ : CEnv) (e : Std.U32) (τ : CVal) : Prop :=
-  MotiveInferIO W g Δ σ e τ ∧
+def MotiveInferFullAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx) (σ : CEnv) (e : Std.U32) (τ : CVal) : Prop :=
+  MotiveInferIOAt WAg W g Δ σ e τ ∧
   (Δ.unsafe_ = false →
-   ∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.infer .full σ e τ)) L →
+   ∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.infer .full σ e τ)) L →
      L.ps = Δ.params → L.unsafe_ = false →
      ∀ (d : Nat) {n k : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
        (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k n) (φ : Std.U32 → Option (Var k))
@@ -1180,11 +1233,17 @@ def MotiveInferFull (W : World) (g : GenContextC) (Δ : Ctx) (σ : CEnv) (e : St
            ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ e e₂ →
            L.E[Γ] ⊢ e'.subst sub ≡ e₂.subst sub : T'))
 
+abbrev MotiveInferFull (W : World) (g : GenContextC) (Δ : Ctx) (σ : CEnv) (e : Std.U32) (τ : CVal) : Prop :=
+  MotiveInferFullAt (WorldAgreesC W g) W g Δ σ e τ
+
+abbrev MotiveInferFullP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (σ : CEnv) (e : Std.U32) (τ : CVal) : Prop :=
+  MotiveInferFullAt (WorldAgreesP BInv W g) W g Δ σ e τ
+
 /-- **Core Motive 7 (`vtype .io`):** conditional value typing on already-typed `v` in any
 agreeing `L` (regardless of `Δ.params` and `Δ.unsafe_`). -/
-def MotiveVTypeIO (W : World) (g : GenContextC) (Δ : Ctx) (v τ : CVal) : Prop :=
+def MotiveVTypeIOAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx) (v τ : CVal) : Prop :=
   (∀ c, CValNames W.node τ c → CFootprint W g (Form.inputNames W Δ (.vtype .io v τ)) c) ∧
-  (∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.vtype .io v τ)) L →
+  (∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.vtype .io v τ)) L →
      ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
        (e : Expr L.ζ L.ps.length n),
        (L.E[Γ] ⊢ ok) →
@@ -1199,13 +1258,19 @@ def MotiveVTypeIO (W : World) (g : GenContextC) (Δ : Ctx) (v τ : CVal) : Prop 
 
 /-! ### 6. Auxiliary Motives Invoked by the Seven Core Judgments and Experiment Rules -/
 
-/-- Auxiliary motive for `vtype .full`: conjunction of `MotiveVTypeIO` (for rescoped callers on
+abbrev MotiveVTypeIO (W : World) (g : GenContextC) (Δ : Ctx) (v τ : CVal) : Prop :=
+  MotiveVTypeIOAt (WorldAgreesC W g) W g Δ v τ
+
+abbrev MotiveVTypeIOP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (v τ : CVal) : Prop :=
+  MotiveVTypeIOAt (WorldAgreesP BInv W g) W g Δ v τ
+
+/-- Auxiliary motive for `vtype .full`: conjunction of `MotiveVTypeIOAt WAg` (for rescoped callers on
 already-typed inputs) and unconditional `.full` value checking on any `ValScoped` input value
  (no typing or constant-resolution assumption on `v`). -/
-def MotiveVTypeFull (W : World) (g : GenContextC) (Δ : Ctx) (v τ : CVal) : Prop :=
-  MotiveVTypeIO W g Δ v τ ∧
+def MotiveVTypeFullAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx) (v τ : CVal) : Prop :=
+  MotiveVTypeIOAt WAg W g Δ v τ ∧
   (Δ.unsafe_ = false →
-   ∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.vtype .full v τ)) L →
+   ∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.vtype .full v τ)) L →
      L.ps = Δ.params → L.unsafe_ = false →
      ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n),
        (L.E[Γ] ⊢ ok) →
@@ -1217,10 +1282,16 @@ def MotiveVTypeFull (W : World) (g : GenContextC) (Δ : Ctx) (v τ : CVal) : Pro
        ∃ (e T' : Expr L.ζ L.ps.length n),
          RepC W L Γ ρ v e ∧ RepC W L Γ ρ τ T' ∧ (L.E[Γ] ⊢ e : T'))
 
+abbrev MotiveVTypeFull (W : World) (g : GenContextC) (Δ : Ctx) (v τ : CVal) : Prop :=
+  MotiveVTypeFullAt (WorldAgreesC W g) W g Δ v τ
+
+abbrev MotiveVTypeFullP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (v τ : CVal) : Prop :=
+  MotiveVTypeFullAt (WorldAgreesP BInv W g) W g Δ v τ
+
 /-- Auxiliary motive for `applySpine` (flat spine application in `stepDelta`/`stepIota`/`stepProj`). -/
-def MotiveApplySpine (W : World) (g : GenContextC) (Δ : Ctx) (f : CVal) (args : List CVal) (r : CVal) : Prop :=
+def MotiveApplySpineAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx) (f : CVal) (args : List CVal) (r : CVal) : Prop :=
   (∀ c, CValNames W.node r c → CFootprint W g (Form.inputNames W Δ (.applySpine f args r)) c) ∧
-  (∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.applySpine f args r)) L →
+  (∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.applySpine f args r)) L →
      ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
        (f' : Expr L.ζ L.ps.length n) (args' : List (Expr L.ζ L.ps.length n)),
        (L.E[Γ] ⊢ ok) →
@@ -1236,12 +1307,18 @@ def MotiveApplySpine (W : World) (g : GenContextC) (Δ : Ctx) (f : CVal) (args :
          ∀ T, L.E[Γ] ⊢ applyArgs f' args' : T →
            L.E[Γ] ⊢ applyArgs f' args' ≡ r' : T)
 
-/-- Auxiliary motive for `dom` (binder domain extraction). Also carries `MotiveEval` on the
+abbrev MotiveApplySpine (W : World) (g : GenContextC) (Δ : Ctx) (f : CVal) (args : List CVal) (r : CVal) : Prop :=
+  MotiveApplySpineAt (WorldAgreesC W g) W g Δ f args r
+
+abbrev MotiveApplySpineP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (f : CVal) (args : List CVal) (r : CVal) : Prop :=
+  MotiveApplySpineAt (WorldAgreesP BInv W g) W g Δ f args r
+
+/-- Auxiliary motive for `dom` (binder domain extraction). Also carries `MotiveEvalAt WAg` on the
 syntactic domain when `v` is a `.lam` or `.pi` closure (used by `vLamFull`/`vPiFull` before
 the body has been checked). -/
-def MotiveDom (W : World) (g : GenContextC) (Δ : Ctx) (v D : CVal) : Prop :=
+def MotiveDomAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx) (v D : CVal) : Prop :=
   (∀ c, CValNames W.node D c → CFootprint W g (Form.inputNames W Δ (.dom v D)) c) ∧
-  (∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.dom v D)) L →
+  (∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.dom v D)) L →
      ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
        (D₀ : Expr L.ζ L.ps.length n) (B₀ : Expr L.ζ L.ps.length (n + 1)),
        (L.E[Γ] ⊢ ok) →
@@ -1254,13 +1331,19 @@ def MotiveDom (W : World) (g : GenContextC) (Δ : Ctx) (v D : CVal) : Prop :=
        ∃ D' : Expr L.ζ L.ps.length n,
          RepC W L Γ ρ D D' ∧
          ∀ u, L.E[Γ] ⊢ D₀ : .sort u → L.E[Γ] ⊢ D₀ ≡ D' : .sort u) ∧
-  (∀ dom σ body, (v = .lam dom σ body ∨ v = .pi dom σ body) → MotiveEval W g Δ σ dom D)
+  (∀ dom σ body, (v = .lam dom σ body ∨ v = .pi dom σ body) → MotiveEvalAt WAg W g Δ σ dom D)
+
+abbrev MotiveDom (W : World) (g : GenContextC) (Δ : Ctx) (v D : CVal) : Prop :=
+  MotiveDomAt (WorldAgreesC W g) W g Δ v D
+
+abbrev MotiveDomP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (v D : CVal) : Prop :=
+  MotiveDomAt (WorldAgreesP BInv W g) W g Δ v D
 
 /-- Auxiliary motive for `inst` (codomain instantiation of `.pi` or `.lamType`, including `.unused`
 when `PiAvoids W p` — with companion relaxation for uninhabited skipped domains in `.pi`). -/
-def MotiveInst (W : World) (g : GenContextC) (Δ : Ctx) (p a τ : CVal) : Prop :=
+def MotiveInstAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx) (p a τ : CVal) : Prop :=
   (∀ c, CValNames W.node τ c → CFootprint W g (Form.inputNames W Δ (.inst p a τ)) c) ∧
-  (∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.inst p a τ)) L →
+  (∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.inst p a τ)) L →
      ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
        (D : Expr L.ζ L.ps.length n) (B : Expr L.ζ L.ps.length (n + 1))
        (u : Level L.ps.length),
@@ -1286,10 +1369,16 @@ def MotiveInst (W : World) (g : GenContextC) (Δ : Ctx) (p a τ : CVal) : Prop :
              RepC W L Γ ρ τ R ∧
              L.E[Γ] ⊢ B₀ ≡ R : .sort u'))
 
+abbrev MotiveInst (W : World) (g : GenContextC) (Δ : Ctx) (p a τ : CVal) : Prop :=
+  MotiveInstAt (WorldAgreesC W g) W g Δ p a τ
+
+abbrev MotiveInstP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (p a τ : CVal) : Prop :=
+  MotiveInstAt (WorldAgreesP BInv W g) W g Δ p a τ
+
 /-- Auxiliary motive for `instMany` (iterated codomain instantiation). -/
-def MotiveInstMany (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) (args : List CVal) (R : CVal) : Prop :=
+def MotiveInstManyAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) (args : List CVal) (R : CVal) : Prop :=
   (∀ c, CValNames W.node R c → CFootprint W g (Form.inputNames W Δ (.instMany T args R)) c) ∧
-  (∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.instMany T args R)) L →
+  (∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.instMany T args R)) L →
      ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
        (f' T' : Expr L.ζ L.ps.length n) (args' : List (Expr L.ζ L.ps.length n)),
        (L.E[Γ] ⊢ ok) →
@@ -1304,9 +1393,15 @@ def MotiveInstMany (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) (args : L
        ∃ R' : Expr L.ζ L.ps.length n,
          RepC W L Γ ρ R R' ∧ L.E[Γ] ⊢ applyArgs f' args' : R')
 
+abbrev MotiveInstMany (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) (args : List CVal) (R : CVal) : Prop :=
+  MotiveInstManyAt (WorldAgreesC W g) W g Δ T args R
+
+abbrev MotiveInstManyP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) (args : List CVal) (R : CVal) : Prop :=
+  MotiveInstManyAt (WorldAgreesP BInv W g) W g Δ T args R
+
 /-- Auxiliary motive for `isProp` (both `true` and `false` verdicts on typed types in `L`). -/
-def MotiveIsProp (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) (b : Bool) : Prop :=
-  ∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.isProp T b)) L →
+def MotiveIsPropAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (_g : GenContextC) (Δ : Ctx) (T : CVal) (b : Bool) : Prop :=
+  ∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.isProp T b)) L →
     ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
       (T' : Expr L.ζ L.ps.length n),
       (L.E[Γ] ⊢ ok) →
@@ -1317,9 +1412,15 @@ def MotiveIsProp (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) (b : Bool) 
       (∃ u, L.E[Γ] ⊢ T' : .sort u) →
       if b then (L.E[Γ] ⊢ T' : .sort .zero) else ¬ (L.E[Γ] ⊢ T' : .sort .zero)
 
+abbrev MotiveIsProp (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) (b : Bool) : Prop :=
+  MotiveIsPropAt (WorldAgreesC W g) W g Δ T b
+
+abbrev MotiveIsPropP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) (b : Bool) : Prop :=
+  MotiveIsPropAt (WorldAgreesP BInv W g) W g Δ T b
+
 /-- Auxiliary motive for `level` (sort level of a typed type `T` in `L`). -/
-def MotiveLevel (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) (u : Lvl) : Prop :=
-  ∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.level T u)) L →
+def MotiveLevelAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (_g : GenContextC) (Δ : Ctx) (T : CVal) (u : Lvl) : Prop :=
+  ∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.level T u)) L →
     ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
       (T' : Expr L.ζ L.ps.length n),
       (L.E[Γ] ⊢ ok) →
@@ -1330,11 +1431,17 @@ def MotiveLevel (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) (u : Lvl) : 
       (∃ u₀, L.E[Γ] ⊢ T' : .sort u₀) →
       ∃ lv : Level L.ps.length, LvlDenotes L.ps u lv ∧ (L.E[Γ] ⊢ T' : .sort lv)
 
+abbrev MotiveLevel (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) (u : Lvl) : Prop :=
+  MotiveLevelAt (WorldAgreesC W g) W g Δ T u
+
+abbrev MotiveLevelP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) (u : Lvl) : Prop :=
+  MotiveLevelAt (WorldAgreesP BInv W g) W g Δ T u
+
 /-- Auxiliary motive for `constType`: type of a resolved constant at universe arguments `us`. -/
-def MotiveConstType (W : World) (g : GenContextC) (Δ : Ctx) (cname : Std.U32) (us : List Lvl)
+def MotiveConstTypeAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx) (cname : Std.U32) (us : List Lvl)
     (T : CVal) : Prop :=
   (∀ c, CValNames W.node T c → CFootprint W g (Form.inputNames W Δ (.constType cname us T)) c) ∧
-  (∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.constType cname us T)) L →
+  (∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.constType cname us T)) L →
      ∀ {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
        (occ : Occurrence) (rc : RoleCoord (ζ := L.ζ))
        (ls : List (Level L.ps.length)) (t : Expr L.ζ L.ps.length 0),
@@ -1348,10 +1455,18 @@ def MotiveConstType (W : World) (g : GenContextC) (Δ : Ctx) (cname : Std.U32) (
        ∃ T' : Expr L.ζ L.ps.length n,
          RepC W L Γ ρ T T' ∧ (L.E[Γ] ⊢ t.wkClosed : T'))
 
+abbrev MotiveConstType (W : World) (g : GenContextC) (Δ : Ctx) (cname : Std.U32) (us : List Lvl)
+    (T : CVal) : Prop :=
+  MotiveConstTypeAt (WorldAgreesC W g) W g Δ cname us T
+
+abbrev MotiveConstTypeP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (cname : Std.U32) (us : List Lvl)
+    (T : CVal) : Prop :=
+  MotiveConstTypeAt (WorldAgreesP BInv W g) W g Δ cname us T
+
 /-- Auxiliary motive for `headTy` (`.io` conditional; `.full` conditional + unconditional). -/
-def MotiveHeadTy (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade) (h : CHead) (τ : CVal) : Prop :=
+def MotiveHeadTyAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade) (h : CHead) (τ : CVal) : Prop :=
   (∀ c, CValNames W.node τ c → CFootprint W g (Form.inputNames W Δ (.headTy gr h τ)) c) ∧
-  (∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.headTy gr h τ)) L →
+  (∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.headTy gr h τ)) L →
      ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
        (h' : Expr L.ζ L.ps.length n),
        (L.E[Γ] ⊢ ok) →
@@ -1364,7 +1479,7 @@ def MotiveHeadTy (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade) (h : CHea
        ∃ T' : Expr L.ζ L.ps.length n,
          RepC W L Γ ρ τ T' ∧ (L.E[Γ] ⊢ h' : T')) ∧
   (gr = .full → Δ.unsafe_ = false →
-   ∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.headTy gr h τ)) L →
+   ∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.headTy gr h τ)) L →
      L.ps = Δ.params → L.unsafe_ = false →
      ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n),
        (L.E[Γ] ⊢ ok) →
@@ -1376,11 +1491,17 @@ def MotiveHeadTy (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade) (h : CHea
        ∃ (h' T' : Expr L.ζ L.ps.length n),
          CHeadRep W L Γ ρ h h' ∧ RepC W L Γ ρ τ T' ∧ (L.E[Γ] ⊢ h' : T'))
 
+abbrev MotiveHeadTy (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade) (h : CHead) (τ : CVal) : Prop :=
+  MotiveHeadTyAt (WorldAgreesC W g) W g Δ gr h τ
+
+abbrev MotiveHeadTyP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade) (h : CHead) (τ : CVal) : Prop :=
+  MotiveHeadTyAt (WorldAgreesP BInv W g) W g Δ gr h τ
+
 /-- Auxiliary motive for `spine` (flat neutral spine typing, `.io` and `.full`). -/
-def MotiveSpine (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade)
+def MotiveSpineAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade)
     (base T : CVal) (args : List CVal) (τ : CVal) : Prop :=
   (∀ c, CValNames W.node τ c → CFootprint W g (Form.inputNames W Δ (.spine gr base T args τ)) c) ∧
-  (∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.spine gr base T args τ)) L →
+  (∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.spine gr base T args τ)) L →
      ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
        (c' T' : Expr L.ζ L.ps.length n) (args' : List (Expr L.ζ L.ps.length n)),
        (L.E[Γ] ⊢ ok) →
@@ -1395,7 +1516,7 @@ def MotiveSpine (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade)
        ∃ U' : Expr L.ζ L.ps.length n,
          RepC W L Γ ρ τ U' ∧ (L.E[Γ] ⊢ applyArgs c' args' : U')) ∧
   (gr = .full → Δ.unsafe_ = false →
-   ∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.spine gr base T args τ)) L →
+   ∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.spine gr base T args τ)) L →
      L.ps = Δ.params → L.unsafe_ = false →
      ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
        (c' T' : Expr L.ζ L.ps.length n),
@@ -1412,14 +1533,22 @@ def MotiveSpine (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade)
          RepC W L Γ ρ τ U' ∧
          (L.E[Γ] ⊢ applyArgs c' args' : U'))
 
+abbrev MotiveSpine (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade)
+    (base T : CVal) (args : List CVal) (τ : CVal) : Prop :=
+  MotiveSpineAt (WorldAgreesC W g) W g Δ gr base T args τ
+
+abbrev MotiveSpineP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade)
+    (base T : CVal) (args : List CVal) (τ : CVal) : Prop :=
+  MotiveSpineAt (WorldAgreesP BInv W g) W g Δ gr base T args τ
+
 /-- Auxiliary motive for `project` (structure projection reduction). Requires the projection term
 `canonicalProjTerm` for `(owner, field, s)` to be valid & typed in `L` (`CHeadRep (.proj ...)`),
 so an untyped receiver with an unsafe owner cannot forge a reduction; also records `r.Below d`
 whenever `s` is typed in `L` (used when `projFieldsUses` skips an avoided field). -/
-def MotiveProject (W : World) (g : GenContextC) (Δ : Ctx)
+def MotiveProjectAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx)
     (s : CVal) (owner : Std.U32) (field : Nat) (r : CVal) : Prop :=
   (∀ c, CValNames W.node r c → CFootprint W g (Form.inputNames W Δ (.project s owner field r)) c) ∧
-  (∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.project s owner field r)) L →
+  (∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.project s owner field r)) L →
      ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n),
        (L.E[Γ] ⊢ ok) →
        RigidDomBelow ρ.rigid d →
@@ -1434,13 +1563,21 @@ def MotiveProject (W : World) (g : GenContextC) (Δ : Ctx)
            RepC W L Γ ρ r r' ∧
            ∀ U, L.E[Γ] ⊢ p' : U → L.E[Γ] ⊢ p' ≡ r' : U))
 
+abbrev MotiveProject (W : World) (g : GenContextC) (Δ : Ctx)
+    (s : CVal) (owner : Std.U32) (field : Nat) (r : CVal) : Prop :=
+  MotiveProjectAt (WorldAgreesC W g) W g Δ s owner field r
+
+abbrev MotiveProjectP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx)
+    (s : CVal) (owner : Std.U32) (field : Nat) (r : CVal) : Prop :=
+  MotiveProjectAt (WorldAgreesP BInv W g) W g Δ s owner field r
+
 /-- Auxiliary motive for `projType`: given a typed receiver `s : st`
 in `L`, produces a valid `CHeadRep (.proj owner field s) p'` (forcing `owner` to resolve in `L`
 from `st`'s typing!) and `RepC τ T'` with `L.E[Γ] ⊢ p' : T'`. -/
-def MotiveProjType (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade)
+def MotiveProjTypeAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade)
     (s st : CVal) (owner : Std.U32) (field : Nat) (τ : CVal) : Prop :=
   (∀ c, CValNames W.node τ c → CFootprint W g (Form.inputNames W Δ (.projType gr s st owner field τ)) c) ∧
-  (∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.projType gr s st owner field τ)) L →
+  (∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.projType gr s st owner field τ)) L →
      ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
        (s' st' : Expr L.ζ L.ps.length n),
        (L.E[Γ] ⊢ ok) →
@@ -1457,10 +1594,18 @@ def MotiveProjType (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade)
          RepC W L Γ ρ τ T' ∧
          (L.E[Γ] ⊢ p' : T'))
 
+abbrev MotiveProjType (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade)
+    (s st : CVal) (owner : Std.U32) (field : Nat) (τ : CVal) : Prop :=
+  MotiveProjTypeAt (WorldAgreesC W g) W g Δ gr s st owner field τ
+
+abbrev MotiveProjTypeP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade)
+    (s st : CVal) (owner : Std.U32) (field : Nat) (τ : CVal) : Prop :=
+  MotiveProjTypeAt (WorldAgreesP BInv W g) W g Δ gr s st owner field τ
+
 /-- Auxiliary motive for `spines` (spine conversion, including `spinesProof` via proof irrelevance). -/
-def MotiveSpines (W : World) (g : GenContextC) (Δ : Ctx)
+def MotiveSpinesAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (_g : GenContextC) (Δ : Ctx)
     (h : CHead) (xs ys : List CVal) : Prop :=
-  ∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.spines h xs ys)) L →
+  ∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.spines h xs ys)) L →
     ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
       (h' : Expr L.ζ L.ps.length n) (xs' ys' : List (Expr L.ζ L.ps.length n))
       (T₁ T₂ : Expr L.ζ L.ps.length n),
@@ -1475,11 +1620,19 @@ def MotiveSpines (W : World) (g : GenContextC) (Δ : Ctx)
       (L.E[Γ] ⊢ applyArgs h' ys' : T₂) →
       L.E[Γ] ⊢ applyArgs h' xs' ≡ applyArgs h' ys' : T₁
 
+abbrev MotiveSpines (W : World) (g : GenContextC) (Δ : Ctx)
+    (h : CHead) (xs ys : List CVal) : Prop :=
+  MotiveSpinesAt (WorldAgreesC W g) W g Δ h xs ys
+
+abbrev MotiveSpinesP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx)
+    (h : CHead) (xs ys : List CVal) : Prop :=
+  MotiveSpinesAt (WorldAgreesP BInv W g) W g Δ h xs ys
+
 /-- Auxiliary motive for `structEta` (structure η-expansion of a typed value `m` in `L`). -/
-def MotiveStructEta (W : World) (g : GenContextC) (Δ : Ctx)
+def MotiveStructEtaAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx)
     (induct : Std.U32) (m r : CVal) : Prop :=
   (∀ c, CValNames W.node r c → CFootprint W g (Form.inputNames W Δ (.structEta induct m r)) c) ∧
-  (∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.structEta induct m r)) L →
+  (∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.structEta induct m r)) L →
      ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
        (m' : Expr L.ζ L.ps.length n),
        (L.E[Γ] ⊢ ok) →
@@ -1493,10 +1646,18 @@ def MotiveStructEta (W : World) (g : GenContextC) (Δ : Ctx)
          RepC W L Γ ρ r r' ∧
          ∀ T, L.E[Γ] ⊢ m' : T → L.E[Γ] ⊢ m' ≡ r' : T)
 
+abbrev MotiveStructEta (W : World) (g : GenContextC) (Δ : Ctx)
+    (induct : Std.U32) (m r : CVal) : Prop :=
+  MotiveStructEtaAt (WorldAgreesC W g) W g Δ induct m r
+
+abbrev MotiveStructEtaP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx)
+    (induct : Std.U32) (m r : CVal) : Prop :=
+  MotiveStructEtaAt (WorldAgreesP BInv W g) W g Δ induct m r
+
 /-- Auxiliary motive for `byteArrayType` (`.io` conditional; `.full` conditional + unconditional). -/
-def MotiveByteArrayType (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade) (v τ : CVal) : Prop :=
+def MotiveByteArrayTypeAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade) (v τ : CVal) : Prop :=
   (∀ c, CValNames W.node τ c → CFootprint W g (Form.inputNames W Δ (.byteArrayType gr v τ)) c) ∧
-  (∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.byteArrayType gr v τ)) L →
+  (∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.byteArrayType gr v τ)) L →
      ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
        (v' : Expr L.ζ L.ps.length n),
        (L.E[Γ] ⊢ ok) →
@@ -1507,7 +1668,7 @@ def MotiveByteArrayType (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade) (v
        τ.Below 0 ∧
        ∃ T' : Expr L.ζ L.ps.length n, RepC W L Γ ρ τ T' ∧ (L.E[Γ] ⊢ v' : T')) ∧
   (gr = .full → Δ.unsafe_ = false →
-   ∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.byteArrayType gr v τ)) L →
+   ∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.byteArrayType gr v τ)) L →
      L.ps = Δ.params → L.unsafe_ = false →
      ∀ {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n),
        (L.E[Γ] ⊢ ok) →
@@ -1516,11 +1677,17 @@ def MotiveByteArrayType (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade) (v
        ∃ (v' T' : Expr L.ζ L.ps.length n),
          RepC W L Γ ρ v v' ∧ RepC W L Γ ρ τ T' ∧ (L.E[Γ] ⊢ v' : T'))
 
+abbrev MotiveByteArrayType (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade) (v τ : CVal) : Prop :=
+  MotiveByteArrayTypeAt (WorldAgreesC W g) W g Δ gr v τ
+
+abbrev MotiveByteArrayTypeP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade) (v τ : CVal) : Prop :=
+  MotiveByteArrayTypeAt (WorldAgreesP BInv W g) W g Δ gr v τ
+
 /-- Auxiliary motive for `stringType` (`.io` conditional; `.full` conditional + unconditional).
 Both grades use the string schema. -/
-def MotiveStringType (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade) (s τ : CVal) : Prop :=
+def MotiveStringTypeAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade) (s τ : CVal) : Prop :=
   (∀ c, CValNames W.node τ c → CFootprint W g (Form.inputNames W Δ (.stringType gr s τ)) c) ∧
-  (∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.stringType gr s τ)) L →
+  (∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.stringType gr s τ)) L →
      ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
        (s' : Expr L.ζ L.ps.length n),
        (L.E[Γ] ⊢ ok) →
@@ -1531,7 +1698,7 @@ def MotiveStringType (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade) (s τ
        τ.Below 0 ∧
        ∃ T' : Expr L.ζ L.ps.length n, RepC W L Γ ρ τ T' ∧ (L.E[Γ] ⊢ s' : T')) ∧
   (gr = .full → Δ.unsafe_ = false →
-   ∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.stringType gr s τ)) L →
+   ∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.stringType gr s τ)) L →
      L.ps = Δ.params → L.unsafe_ = false →
      ∀ {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n),
        (L.E[Γ] ⊢ ok) →
@@ -1540,14 +1707,20 @@ def MotiveStringType (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade) (s τ
        ∃ (s' T' : Expr L.ζ L.ps.length n),
          RepC W L Γ ρ s s' ∧ RepC W L Γ ρ τ T' ∧ (L.E[Γ] ⊢ s' : T'))
 
+abbrev MotiveStringType (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade) (s τ : CVal) : Prop :=
+  MotiveStringTypeAt (WorldAgreesC W g) W g Δ gr s τ
+
+abbrev MotiveStringTypeP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (gr : Grade) (s τ : CVal) : Prop :=
+  MotiveStringTypeAt (WorldAgreesP BInv W g) W g Δ gr s τ
+
 /-- Auxiliary motive for `checkValue` (bidirectional λ/Π checking at pin `9f5a5d8b4d`,
 `nbe.rs:5619-5672`): given a verified target type `t' : .sort u` in `L`, checks `v` against `t`
 and produces `v'` with `ExprDenotes`, `v'.subst sub : t'.subst sub`, and alternate-reading
 agreement. -/
-def MotiveCheckValue (W : World) (g : GenContextC) (Δ : Ctx)
+def MotiveCheckValueAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (_g : GenContextC) (Δ : Ctx)
     (allSame : Bool) (σ : CEnv) (v t : Std.U32) : Prop :=
   Δ.unsafe_ = false →
-  ∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.checkValue allSame σ v t)) L →
+  ∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.checkValue allSame σ v t)) L →
     L.ps = Δ.params → L.unsafe_ = false →
     ∀ (d : Nat) {n k mt : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
       (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k n)
@@ -1575,10 +1748,18 @@ def MotiveCheckValue (W : World) (g : GenContextC) (Δ : Ctx)
           ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ v v₂ →
           L.E[Γ] ⊢ v'.subst sub ≡ v₂.subst sub : t'.subst sub)
 
+abbrev MotiveCheckValue (W : World) (g : GenContextC) (Δ : Ctx)
+    (allSame : Bool) (σ : CEnv) (v t : Std.U32) : Prop :=
+  MotiveCheckValueAt (WorldAgreesC W g) W g Δ allSame σ v t
+
+abbrev MotiveCheckValueP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx)
+    (allSame : Bool) (σ : CEnv) (v t : Std.U32) : Prop :=
+  MotiveCheckValueAt (WorldAgreesP BInv W g) W g Δ allSame σ v t
+
 /-- Auxiliary motive for `sigArg`: the `k`-th telescope parameter of `cname`'s declared type is
 a proposition (`Prop`, i.e., has type `.sort .zero`) under every well-typed `k`-argument prefix. -/
-def MotiveSigArg (W : World) (g : GenContextC) (Δ : Ctx) (cname : Std.U32) (k : Nat) : Prop :=
-  ∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.sigArg cname k)) L →
+def MotiveSigArgAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (_g : GenContextC) (Δ : Ctx) (cname : Std.U32) (k : Nat) : Prop :=
+  ∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.sigArg cname k)) L →
     ∀ {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n)
       (occ : Occurrence) (rc : RoleCoord (ζ := L.ζ))
       (ls : List (Level L.ps.length)) (t : Expr L.ζ L.ps.length 0)
@@ -1592,11 +1773,17 @@ def MotiveSigArg (W : World) (g : GenContextC) (Δ : Ctx) (cname : Std.U32) (k :
       (L.E[Γ] ⊢ applyArgs t.wkClosed pre : .forallE D B) →
       L.E[Γ] ⊢ D : .sort .zero
 
+abbrev MotiveSigArg (W : World) (g : GenContextC) (Δ : Ctx) (cname : Std.U32) (k : Nat) : Prop :=
+  MotiveSigArgAt (WorldAgreesC W g) W g Δ cname k
+
+abbrev MotiveSigArgP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (cname : Std.U32) (k : Nat) : Prop :=
+  MotiveSigArgAt (WorldAgreesP BInv W g) W g Δ cname k
+
 /-- Auxiliary motive for `teleArg`: stepping `k - j` binders into a Π-type `T` reaches a domain
 in `Prop` (`.sort .zero`), polymorphic in the target level instantiation `ls` and context `Γ₂` so
 `sigArg` can transport a `d.params`-scoped declaration type to any caller `L`. -/
-def MotiveTeleArg (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) (j k : Nat) : Prop :=
-  ∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.teleArg T j k)) L →
+def MotiveTeleArgAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (_g : GenContextC) (Δ : Ctx) (T : CVal) (j k : Nat) : Prop :=
+  ∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.teleArg T j k)) L →
     ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
       (T' : Expr L.ζ L.ps.length n) (uT : Level L.ps.length),
       (L.E[Γ] ⊢ ok) →
@@ -1616,9 +1803,15 @@ def MotiveTeleArg (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) (j k : Nat
         (L.E[Γ₂] ⊢ applyArgs f₂ pre : .forallE D B) →
         L.E[Γ₂] ⊢ D : .sort .zero
 
+abbrev MotiveTeleArg (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) (j k : Nat) : Prop :=
+  MotiveTeleArgAt (WorldAgreesC W g) W g Δ T j k
+
+abbrev MotiveTeleArgP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) (j k : Nat) : Prop :=
+  MotiveTeleArgAt (WorldAgreesP BInv W g) W g Δ T j k
+
 /-- Auxiliary motive for `asNat`: a typed value `v` reduces in `L` to the named numeral `litN k`. -/
-def MotiveAsNat (W : World) (g : GenContextC) (Δ : Ctx) (v : CVal) (k : Nat) : Prop :=
-  ∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.asNat v k)) L →
+def MotiveAsNatAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (_g : GenContextC) (Δ : Ctx) (v : CVal) (k : Nat) : Prop :=
+  ∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.asNat v k)) L →
     ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
       (e : Expr L.ζ L.ps.length n),
       (L.E[Γ] ⊢ ok) →
@@ -1631,20 +1824,32 @@ def MotiveAsNat (W : World) (g : GenContextC) (Δ : Ctx) (v : CVal) (k : Nat) : 
         litN L.E L.B k = some t ∧
         ∀ T, L.E[Γ] ⊢ e : T → L.E[Γ] ⊢ e ≡ t.wkClosed : T
 
+abbrev MotiveAsNat (W : World) (g : GenContextC) (Δ : Ctx) (v : CVal) (k : Nat) : Prop :=
+  MotiveAsNatAt (WorldAgreesC W g) W g Δ v k
+
+abbrev MotiveAsNatP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (v : CVal) (k : Nat) : Prop :=
+  MotiveAsNatAt (WorldAgreesP BInv W g) W g Δ v k
+
 /-- Auxiliary motive for `byteList`: byte list `bs` builds `litU8List bs`. -/
-def MotiveByteList (W : World) (g : GenContextC) (Δ : Ctx) (bs : List UInt8) (r : CVal) : Prop :=
+def MotiveByteListAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx) (bs : List UInt8) (r : CVal) : Prop :=
   (∀ c, CValNames W.node r c → CFootprint W g (Form.inputNames W Δ (.byteList bs r)) c) ∧
-  (∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.byteList bs r)) L →
+  (∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.byteList bs r)) L →
      ∀ {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n),
        (L.E[Γ] ⊢ ok) →
        LocalsPartialOK W L Γ ρ Δ.locals →
        r.Below 0 ∧
        ∀ t : Expr L.ζ L.ps.length 0, litU8List L.E L.B bs = some t → RepC W L Γ ρ r t.wkClosed)
 
+abbrev MotiveByteList (W : World) (g : GenContextC) (Δ : Ctx) (bs : List UInt8) (r : CVal) : Prop :=
+  MotiveByteListAt (WorldAgreesC W g) W g Δ bs r
+
+abbrev MotiveByteListP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (bs : List UInt8) (r : CVal) : Prop :=
+  MotiveByteListAt (WorldAgreesP BInv W g) W g Δ bs r
+
 /-- Auxiliary motive for `byteArrayData`: builds `Array.mk.{0} UInt8 (litU8List bs)`. -/
-def MotiveByteArrayData (W : World) (g : GenContextC) (Δ : Ctx) (bs : List UInt8) (r : CVal) : Prop :=
+def MotiveByteArrayDataAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx) (bs : List UInt8) (r : CVal) : Prop :=
   (∀ c, CValNames W.node r c → CFootprint W g (Form.inputNames W Δ (.byteArrayData bs r)) c) ∧
-  (∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.byteArrayData bs r)) L →
+  (∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.byteArrayData bs r)) L →
      ∀ {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n),
        (L.E[Γ] ⊢ ok) →
        LocalsPartialOK W L Γ ρ Δ.locals →
@@ -1655,22 +1860,40 @@ def MotiveByteArrayData (W : World) (g : GenContextC) (Δ : Ctx) (bs : List UInt
          litU8List L.E L.B bs = some l →
          RepC W L Γ ρ r (Expr.app (.app arrMk u8) l).wkClosed)
 
-/-- Auxiliary motive for `cong` and `congBody`: structural congruence implies `MotiveConv`. -/
+abbrev MotiveByteArrayData (W : World) (g : GenContextC) (Δ : Ctx) (bs : List UInt8) (r : CVal) : Prop :=
+  MotiveByteArrayDataAt (WorldAgreesC W g) W g Δ bs r
+
+abbrev MotiveByteArrayDataP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (bs : List UInt8) (r : CVal) : Prop :=
+  MotiveByteArrayDataAt (WorldAgreesP BInv W g) W g Δ bs r
+
+/-- Auxiliary motive for `cong` and `congBody`: structural congruence implies `MotiveConvAt WAg`. -/
+abbrev MotiveCongAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx) (x y : CVal) : Prop :=
+  MotiveConvAt WAg W g Δ x y
+
 abbrev MotiveCong (W : World) (g : GenContextC) (Δ : Ctx) (x y : CVal) : Prop :=
-  MotiveConv W g Δ x y
+  MotiveCongAt (WorldAgreesC W g) W g Δ x y
+
+abbrev MotiveCongP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (x y : CVal) : Prop :=
+  MotiveCongAt (WorldAgreesP BInv W g) W g Δ x y
 
 /-- Auxiliary motive for `convArgs` / `congArgs`: pairwise conversion on typed argument lists. -/
-def MotiveConvArgs (W : World) (g : GenContextC) (Δ : Ctx) (xs ys : List CVal) : Prop :=
+def MotiveConvArgsAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx) (xs ys : List CVal) : Prop :=
   xs.length = ys.length ∧
   ∀ (i : Nat) (hx : i < xs.length) (hy : i < ys.length),
-    MotiveConv W g Δ (xs[i]'hx) (ys[i]'hy)
+    MotiveConvAt WAg W g Δ (xs[i]'hx) (ys[i]'hy)
+
+abbrev MotiveConvArgs (W : World) (g : GenContextC) (Δ : Ctx) (xs ys : List CVal) : Prop :=
+  MotiveConvArgsAt (WorldAgreesC W g) W g Δ xs ys
+
+abbrev MotiveConvArgsP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (xs ys : List CVal) : Prop :=
+  MotiveConvArgsAt (WorldAgreesP BInv W g) W g Δ xs ys
 
 /-- Auxiliary motive for `etaFields`: applies projections `f .. fields - 1` of `m` onto `acc`. -/
-def MotiveEtaFields (W : World) (g : GenContextC) (Δ : Ctx)
+def MotiveEtaFieldsAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx)
     (m : CVal) (induct : Std.U32) (f fields : Nat) (acc r : CVal) : Prop :=
   (∀ c, CValNames W.node r c → CFootprint W g (Form.inputNames W Δ (.etaFields m induct f fields acc r)) c) ∧
   (∀ (L : LogicalWorld),
-     WorldAgreesC W g (Form.inputNames W Δ (.etaFields m induct f fields acc r)) L →
+     WAg (Form.inputNames W Δ (.etaFields m induct f fields acc r)) L →
      ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
        (acc' : Expr L.ζ L.ps.length n) (projs : List (Expr L.ζ L.ps.length n)),
        (L.E[Γ] ⊢ ok) →
@@ -1686,6 +1909,14 @@ def MotiveEtaFields (W : World) (g : GenContextC) (Δ : Ctx)
          RepC W L Γ ρ r r' ∧
          ∀ T, L.E[Γ] ⊢ applyArgs acc' projs : T →
            L.E[Γ] ⊢ applyArgs acc' projs ≡ r' : T)
+
+abbrev MotiveEtaFields (W : World) (g : GenContextC) (Δ : Ctx)
+    (m : CVal) (induct : Std.U32) (f fields : Nat) (acc r : CVal) : Prop :=
+  MotiveEtaFieldsAt (WorldAgreesC W g) W g Δ m induct f fields acc r
+
+abbrev MotiveEtaFieldsP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx)
+    (m : CVal) (induct : Std.U32) (f fields : Nat) (acc r : CVal) : Prop :=
+  MotiveEtaFieldsAt (WorldAgreesP BInv W g) W g Δ m induct f fields acc r
 
 /-- Step-permission oracle (CPS form) for `projFields s owner f (f + rem)` starting at type `T'`
 with postcondition `Post`: every `has_projections = true` structure is predicative (`isImp = false`),
@@ -1711,11 +1942,11 @@ def ProjFieldsPerm (W : World) (L : LogicalWorld) {n : Nat}
 
 /-- Auxiliary motive for `projFields`: advances the constructor field telescope from field `f` to
 field `i`, projecting only used fields and skipping unused fields. -/
-def MotiveProjFields (W : World) (g : GenContextC) (Δ : Ctx)
+def MotiveProjFieldsAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx)
     (s : CVal) (owner : Std.U32) (f i : Nat) (T R : CVal) : Prop :=
   (∀ c, CValNames W.node R c → CFootprint W g (Form.inputNames W Δ (.projFields s owner f i T R)) c) ∧
   (∀ (L : LogicalWorld),
-     WorldAgreesC W g (Form.inputNames W Δ (.projFields s owner f i T R)) L →
+     WAg (Form.inputNames W Δ (.projFields s owner f i T R)) L →
      ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
        (T' : Expr L.ζ L.ps.length n) (Post : Expr L.ζ L.ps.length n → Prop),
        (L.E[Γ] ⊢ ok) →
@@ -1731,10 +1962,18 @@ def MotiveProjFields (W : World) (g : GenContextC) (Δ : Ctx)
        ∃ R' : Expr L.ζ L.ps.length n,
          RepC W L Γ ρ R R' ∧ Post R')
 
+abbrev MotiveProjFields (W : World) (g : GenContextC) (Δ : Ctx)
+    (s : CVal) (owner : Std.U32) (f i : Nat) (T R : CVal) : Prop :=
+  MotiveProjFieldsAt (WorldAgreesC W g) W g Δ s owner f i T R
+
+abbrev MotiveProjFieldsP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx)
+    (s : CVal) (owner : Std.U32) (f i : Nat) (T R : CVal) : Prop :=
+  MotiveProjFieldsAt (WorldAgreesP BInv W g) W g Δ s owner f i T R
+
 /-- Auxiliary motive for `etaConvFields` (`M1`): fieldwise projection conversion for `etaConv`. -/
-def MotiveEtaConvFields (W : World) (g : GenContextC) (Δ : Ctx)
+def MotiveEtaConvFieldsAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (_g : GenContextC) (Δ : Ctx)
     (x : CVal) (induct : Std.U32) (f : Nat) (args : List CVal) : Prop :=
-  ∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.etaConvFields x induct f args)) L →
+  ∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.etaConvFields x induct f args)) L →
     ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
       (projs args' : List (Expr L.ζ L.ps.length n)),
       (L.E[Γ] ⊢ ok) →
@@ -1752,9 +1991,17 @@ def MotiveEtaConvFields (W : World) (g : GenContextC) (Δ : Ctx)
         (L.E[Γ] ⊢ projs[j]'(hpl.symm ▸ hj) : T) →
         L.E[Γ] ⊢ projs[j]'(hpl.symm ▸ hj) ≡ args'[j]'(hfa.length_eq ▸ hj) : T
 
+abbrev MotiveEtaConvFields (W : World) (g : GenContextC) (Δ : Ctx)
+    (x : CVal) (induct : Std.U32) (f : Nat) (args : List CVal) : Prop :=
+  MotiveEtaConvFieldsAt (WorldAgreesC W g) W g Δ x induct f args
+
+abbrev MotiveEtaConvFieldsP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx)
+    (x : CVal) (induct : Std.U32) (f : Nat) (args : List CVal) : Prop :=
+  MotiveEtaConvFieldsAt (WorldAgreesP BInv W g) W g Δ x induct f args
+
 /-- Auxiliary motive for `etaConvUnder`: `x` and `y` typed at the type `t` are convertible there. -/
-def MotiveEtaConvUnder (W : World) (g : GenContextC) (Δ : Ctx) (x y t : CVal) : Prop :=
-  ∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.etaConvUnder x y t)) L →
+def MotiveEtaConvUnderAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (_g : GenContextC) (Δ : Ctx) (x y t : CVal) : Prop :=
+  ∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.etaConvUnder x y t)) L →
     ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
       (e₁ e₂ T : Expr L.ζ L.ps.length n),
       (L.E[Γ] ⊢ ok) →
@@ -1765,12 +2012,18 @@ def MotiveEtaConvUnder (W : World) (g : GenContextC) (Δ : Ctx) (x y t : CVal) :
       (L.E[Γ] ⊢ e₁ : T) → (L.E[Γ] ⊢ e₂ : T) →
       L.E[Γ] ⊢ e₁ ≡ e₂ : T
 
+abbrev MotiveEtaConvUnder (W : World) (g : GenContextC) (Δ : Ctx) (x y t : CVal) : Prop :=
+  MotiveEtaConvUnderAt (WorldAgreesC W g) W g Δ x y t
+
+abbrev MotiveEtaConvUnderP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (x y t : CVal) : Prop :=
+  MotiveEtaConvUnderAt (WorldAgreesP BInv W g) W g Δ x y t
+
 /-- Auxiliary motive for `kCtor` (`M2`): K-like constructor replacement for a major premise
 living in `Prop` (`.sort .zero`), justified by `Defeq.proofIrrel`. -/
-def MotiveKCtor (W : World) (g : GenContextC) (Δ : Ctx)
+def MotiveKCtorAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx)
     (induct : Std.U32) (np : Nat) (m k : CVal) : Prop :=
   (∀ c, CValNames W.node k c → CFootprint W g (Form.inputNames W Δ (.kCtor induct np m k)) c) ∧
-  (∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.kCtor induct np m k)) L →
+  (∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.kCtor induct np m k)) L →
      ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
        (e : Expr L.ζ L.ps.length n),
        (L.E[Γ] ⊢ ok) →
@@ -1788,17 +2041,33 @@ def MotiveKCtor (W : World) (g : GenContextC) (Δ : Ctx)
          RepC W L Γ ρ k k' ∧
          ∀ T, L.E[Γ] ⊢ e : T → L.E[Γ] ⊢ e ≡ k' : T)
 
-/-- Auxiliary motive for `iotaK` (`M2`): `MotiveKCtor` when `k = true`, `MotiveWhnf` otherwise. -/
-def MotiveIotaK (W : World) (g : GenContextC) (Δ : Ctx)
-    (k : Bool) (induct : Std.U32) (np : Nat) (m m' : CVal) : Prop :=
-  if k then MotiveKCtor W g Δ induct np m m' else MotiveWhnf W g Δ m m'
+abbrev MotiveKCtor (W : World) (g : GenContextC) (Δ : Ctx)
+    (induct : Std.U32) (np : Nat) (m k : CVal) : Prop :=
+  MotiveKCtorAt (WorldAgreesC W g) W g Δ induct np m k
 
-/-- Auxiliary motive for `iotaEta`: same logical content as `MotiveWhnf`, keeping `induct` in
+abbrev MotiveKCtorP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx)
+    (induct : Std.U32) (np : Nat) (m k : CVal) : Prop :=
+  MotiveKCtorAt (WorldAgreesP BInv W g) W g Δ induct np m k
+
+/-- Auxiliary motive for `iotaK` (`M2`): `MotiveKCtorAt WAg` when `k = true`, `MotiveWhnfAt WAg` otherwise. -/
+def MotiveIotaKAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx)
+    (k : Bool) (induct : Std.U32) (np : Nat) (m m' : CVal) : Prop :=
+  if k then MotiveKCtorAt WAg W g Δ induct np m m' else MotiveWhnfAt WAg W g Δ m m'
+
+abbrev MotiveIotaK (W : World) (g : GenContextC) (Δ : Ctx)
+    (k : Bool) (induct : Std.U32) (np : Nat) (m m' : CVal) : Prop :=
+  MotiveIotaKAt (WorldAgreesC W g) W g Δ k induct np m m'
+
+abbrev MotiveIotaKP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx)
+    (k : Bool) (induct : Std.U32) (np : Nat) (m m' : CVal) : Prop :=
+  MotiveIotaKAt (WorldAgreesP BInv W g) W g Δ k induct np m m'
+
+/-- Auxiliary motive for `iotaEta`: same logical content as `MotiveWhnfAt WAg`, keeping `induct` in
 `Form.inputNames` so `etaExpand` preserves footprint and world agreement from `structEta`. -/
-def MotiveIotaEta (W : World) (g : GenContextC) (Δ : Ctx)
+def MotiveIotaEtaAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (g : GenContextC) (Δ : Ctx)
     (induct : Std.U32) (m m' : CVal) : Prop :=
   (∀ c, CValNames W.node m' c → CFootprint W g (Form.inputNames W Δ (.iotaEta induct m m')) c) ∧
-  (∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.iotaEta induct m m')) L →
+  (∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.iotaEta induct m m')) L →
      ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
        (e : Expr L.ζ L.ps.length n),
        (L.E[Γ] ⊢ ok) →
@@ -1812,10 +2081,18 @@ def MotiveIotaEta (W : World) (g : GenContextC) (Δ : Ctx)
          RepC W L Γ ρ m' e' ∧
          ∀ T, L.E[Γ] ⊢ e : T → L.E[Γ] ⊢ e ≡ e' : T)
 
+abbrev MotiveIotaEta (W : World) (g : GenContextC) (Δ : Ctx)
+    (induct : Std.U32) (m m' : CVal) : Prop :=
+  MotiveIotaEtaAt (WorldAgreesC W g) W g Δ induct m m'
+
+abbrev MotiveIotaEtaP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx)
+    (induct : Std.U32) (m m' : CVal) : Prop :=
+  MotiveIotaEtaAt (WorldAgreesP BInv W g) W g Δ induct m m'
+
 /-- Auxiliary motive for `unitLike`: every represented well-formed type `T'` satisfies
 substitution-stable definitional uniqueness (`Sound.UnitLikeProp`). -/
-def MotiveUnitLike (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) : Prop :=
-  ∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.unitLike T)) L →
+def MotiveUnitLikeAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (_g : GenContextC) (Δ : Ctx) (T : CVal) : Prop :=
+  ∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.unitLike T)) L →
     ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
       (T' : Expr L.ζ L.ps.length n),
       (L.E[Γ] ⊢ ok) →
@@ -1826,10 +2103,16 @@ def MotiveUnitLike (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) : Prop :=
       (L.E[Γ] ⊢ T' typ) →
       Sound.UnitLikeProp L.E Γ T'
 
+abbrev MotiveUnitLike (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) : Prop :=
+  MotiveUnitLikeAt (WorldAgreesC W g) W g Δ T
+
+abbrev MotiveUnitLikeP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) : Prop :=
+  MotiveUnitLikeAt (WorldAgreesP BInv W g) W g Δ T
+
 /-- Auxiliary motive for `unitFields`: every Π-binder domain in `T`'s field telescope
 satisfies `Sound.UnitLikeProp`. -/
-def MotiveUnitFields (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) : Prop :=
-  ∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.unitFields T)) L →
+def MotiveUnitFieldsAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (_g : GenContextC) (Δ : Ctx) (T : CVal) : Prop :=
+  ∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.unitFields T)) L →
     ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
       (f' T' : Expr L.ζ L.ps.length n) (args' : List (Expr L.ζ L.ps.length n))
       (D : Expr L.ζ L.ps.length n) (B : Expr L.ζ L.ps.length (n + 1)),
@@ -1842,11 +2125,17 @@ def MotiveUnitFields (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) : Prop 
       (L.E[Γ] ⊢ applyArgs f' args' : .forallE D B) →
       Sound.UnitLikeProp L.E Γ D
 
+abbrev MotiveUnitFields (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) : Prop :=
+  MotiveUnitFieldsAt (WorldAgreesC W g) W g Δ T
+
+abbrev MotiveUnitFieldsP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (T : CVal) : Prop :=
+  MotiveUnitFieldsAt (WorldAgreesP BInv W g) W g Δ T
+
 /-- Auxiliary motive for `partialRec`: interleaved open comparison of `other : T_o` against
 partial recursor `s : T_s`, closing back at BOTH original types `T_o` and `T_s`. -/
-def MotivePartialRec (W : World) (g : GenContextC) (Δ : Ctx)
+def MotivePartialRecAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World) (_g : GenContextC) (Δ : Ctx)
     (other o_ty s s_ty : CVal) (rem : Nat) : Prop :=
-  ∀ (L : LogicalWorld), WorldAgreesC W g (Form.inputNames W Δ (.partialRec other o_ty s s_ty rem)) L →
+  ∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.partialRec other o_ty s s_ty rem)) L →
     ∀ (d : Nat) {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
       (o' s' T_o T_s : Expr L.ζ L.ps.length n),
       (L.E[Γ] ⊢ ok) →
@@ -1861,63 +2150,154 @@ def MotivePartialRec (W : World) (g : GenContextC) (Δ : Ctx)
 
 /-! ### 7. Unified Motive Table (`SoundnessMotive`) -/
 
+abbrev MotivePartialRec (W : World) (g : GenContextC) (Δ : Ctx)
+    (other o_ty s s_ty : CVal) (rem : Nat) : Prop :=
+  MotivePartialRecAt (WorldAgreesC W g) W g Δ other o_ty s s_ty rem
+
+abbrev MotivePartialRecP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx)
+    (other o_ty s s_ty : CVal) (rem : Nat) : Prop :=
+  MotivePartialRecAt (WorldAgreesP BInv W g) W g Δ other o_ty s s_ty rem
+
 /-- Unified soundness motive over every constructor of `Form`. The seven core judgments
 (`eval`, `apply`, `whnf`, `step`, `conv`, `infer .full`, `vtype .io`) and all auxiliary
 judgments invoked by the 11+ experiment rules carry their full agreeing-world `Metalean`
 statements; the remaining internal iota/quot/etaConv helpers carry output-footprint closure
-and conversion/reduction statements aligned with `MotiveWhnf`/`MotiveConv`. -/
-def SoundnessMotive (W : World) (g : GenContextC) (Δ : Ctx) (f : Form) : Prop :=
+and conversion/reduction statements aligned with `MotiveWhnfAt WAg`/`MotiveConvAt WAg`. -/
+def SoundnessMotiveAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop)
+    (W : World) (g : GenContextC) (Δ : Ctx) (f : Form) : Prop :=
   match f with
   -- The 7 core judgments:
-  | .eval σ e v => MotiveEval W g Δ σ e v
-  | .apply fn a r => MotiveApply W g Δ fn a r
-  | .whnf v r => MotiveWhnf W g Δ v r
-  | .step v r => MotiveStep W g Δ v r
-  | .conv x y => MotiveConv W g Δ x y
-  | .infer .full σ e τ => MotiveInferFull W g Δ σ e τ
-  | .vtype .io v τ => MotiveVTypeIO W g Δ v τ
+  | .eval σ e v => MotiveEvalAt WAg W g Δ σ e v
+  | .apply fn a r => MotiveApplyAt WAg W g Δ fn a r
+  | .whnf v r => MotiveWhnfAt WAg W g Δ v r
+  | .step v r => MotiveStepAt WAg W g Δ v r
+  | .conv x y => MotiveConvAt WAg W g Δ x y
+  | .infer .full σ e τ => MotiveInferFullAt WAg W g Δ σ e τ
+  | .vtype .io v τ => MotiveVTypeIOAt WAg W g Δ v τ
   -- Auxiliary judgments directly invoked by the 7 core judgments & experiment rules:
-  | .infer .io σ e τ => MotiveInferIO W g Δ σ e τ
-  | .vtype .full v τ => MotiveVTypeFull W g Δ v τ
-  | .applySpine fn args r => MotiveApplySpine W g Δ fn args r
-  | .dom v D => MotiveDom W g Δ v D
-  | .inst p a τ => MotiveInst W g Δ p a τ
-  | .instMany T args R => MotiveInstMany W g Δ T args R
-  | .isProp T b => MotiveIsProp W g Δ T b
-  | .level T u => MotiveLevel W g Δ T u
-  | .constType n us T => MotiveConstType W g Δ n us T
-  | .headTy gr h τ => MotiveHeadTy W g Δ gr h τ
-  | .spine gr base T args τ => MotiveSpine W g Δ gr base T args τ
-  | .project s n i r => MotiveProject W g Δ s n i r
-  | .projType gr s st n i τ => MotiveProjType W g Δ gr s st n i τ
-  | .spines h xs ys => MotiveSpines W g Δ h xs ys
-  | .structEta induct m r => MotiveStructEta W g Δ induct m r
-  | .byteArrayType gr v τ => MotiveByteArrayType W g Δ gr v τ
-  | .stringType gr s τ => MotiveStringType W g Δ gr s τ
-  | .checkValue allSame σ v t => MotiveCheckValue W g Δ allSame σ v t
-  | .sigArg n k => MotiveSigArg W g Δ n k
-  | .teleArg T j k => MotiveTeleArg W g Δ T j k
-  | .asNat v k => MotiveAsNat W g Δ v k
-  | .byteList bs r => MotiveByteList W g Δ bs r
-  | .byteArrayData bs r => MotiveByteArrayData W g Δ bs r
-  | .cong x y => MotiveCong W g Δ x y
-  | .congBody x y => MotiveCong W g Δ x y
-  | .convArgs xs ys => MotiveConvArgs W g Δ xs ys
-  | .congArgs xs ys => MotiveConvArgs W g Δ xs ys
-  | .etaFields m induct f fields acc r => MotiveEtaFields W g Δ m induct f fields acc r
-  | .projFields s n f i T R => MotiveProjFields W g Δ s n f i T R
+  | .infer .io σ e τ => MotiveInferIOAt WAg W g Δ σ e τ
+  | .vtype .full v τ => MotiveVTypeFullAt WAg W g Δ v τ
+  | .applySpine fn args r => MotiveApplySpineAt WAg W g Δ fn args r
+  | .dom v D => MotiveDomAt WAg W g Δ v D
+  | .inst p a τ => MotiveInstAt WAg W g Δ p a τ
+  | .instMany T args R => MotiveInstManyAt WAg W g Δ T args R
+  | .isProp T b => MotiveIsPropAt WAg W g Δ T b
+  | .level T u => MotiveLevelAt WAg W g Δ T u
+  | .constType n us T => MotiveConstTypeAt WAg W g Δ n us T
+  | .headTy gr h τ => MotiveHeadTyAt WAg W g Δ gr h τ
+  | .spine gr base T args τ => MotiveSpineAt WAg W g Δ gr base T args τ
+  | .project s n i r => MotiveProjectAt WAg W g Δ s n i r
+  | .projType gr s st n i τ => MotiveProjTypeAt WAg W g Δ gr s st n i τ
+  | .spines h xs ys => MotiveSpinesAt WAg W g Δ h xs ys
+  | .structEta induct m r => MotiveStructEtaAt WAg W g Δ induct m r
+  | .byteArrayType gr v τ => MotiveByteArrayTypeAt WAg W g Δ gr v τ
+  | .stringType gr s τ => MotiveStringTypeAt WAg W g Δ gr s τ
+  | .checkValue allSame σ v t => MotiveCheckValueAt WAg W g Δ allSame σ v t
+  | .sigArg n k => MotiveSigArgAt WAg W g Δ n k
+  | .teleArg T j k => MotiveTeleArgAt WAg W g Δ T j k
+  | .asNat v k => MotiveAsNatAt WAg W g Δ v k
+  | .byteList bs r => MotiveByteListAt WAg W g Δ bs r
+  | .byteArrayData bs r => MotiveByteArrayDataAt WAg W g Δ bs r
+  | .cong x y => MotiveCongAt WAg W g Δ x y
+  | .congBody x y => MotiveCongAt WAg W g Δ x y
+  | .convArgs xs ys => MotiveConvArgsAt WAg W g Δ xs ys
+  | .congArgs xs ys => MotiveConvArgsAt WAg W g Δ xs ys
+  | .etaFields m induct f fields acc r => MotiveEtaFieldsAt WAg W g Δ m induct f fields acc r
+  | .projFields s n f i T R => MotiveProjFieldsAt WAg W g Δ s n f i T R
   -- Remaining internal iota/quot/etaConv helpers (M1/M2):
-  | .iotaK k induct np m m' => MotiveIotaK W g Δ k induct np m m'
-  | .iotaEta induct m m' => MotiveIotaEta W g Δ induct m m'
-  | .iotaLit m m' => MotiveWhnf W g Δ m m'
-  | .kCtor induct np m k => MotiveKCtor W g Δ induct np m k
-  | .etaConv x y => MotiveConv W g Δ x y
-  | .etaConvFields x induct f args => MotiveEtaConvFields W g Δ x induct f args
-  | .etaConvUnder x y t => MotiveEtaConvUnder W g Δ x y t
-  | .unitLike T => MotiveUnitLike W g Δ T
-  | .unitFields T => MotiveUnitFields W g Δ T
-  | .partialRec other o_ty s s_ty rem => MotivePartialRec W g Δ other o_ty s s_ty rem
+  | .iotaK k induct np m m' => MotiveIotaKAt WAg W g Δ k induct np m m'
+  | .iotaEta induct m m' => MotiveIotaEtaAt WAg W g Δ induct m m'
+  | .iotaLit m m' => MotiveWhnfAt WAg W g Δ m m'
+  | .kCtor induct np m k => MotiveKCtorAt WAg W g Δ induct np m k
+  | .etaConv x y => MotiveConvAt WAg W g Δ x y
+  | .etaConvFields x induct f args => MotiveEtaConvFieldsAt WAg W g Δ x induct f args
+  | .etaConvUnder x y t => MotiveEtaConvUnderAt WAg W g Δ x y t
+  | .unitLike T => MotiveUnitLikeAt WAg W g Δ T
+  | .unitFields T => MotiveUnitFieldsAt WAg W g Δ T
+  | .partialRec other o_ty s s_ty rem => MotivePartialRecAt WAg W g Δ other o_ty s s_ty rem
   | .iotaCheck .. | .quotCheck .. | .majorPremise .. | .sameFamily .. =>
       ∀ c, f.outputNames W c → CFootprint W g (f.inputNames W Δ) c
+
+
+abbrev SoundnessMotive (W : World) (g : GenContextC) (Δ : Ctx) (f : Form) : Prop :=
+  SoundnessMotiveAt (WorldAgreesC W g) W g Δ f
+
+abbrev SoundnessMotiveP (P : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (f : Form) : Prop :=
+  SoundnessMotiveAt (WorldAgreesP P W g) W g Δ f
+
+/-- Contravariant transport of `SoundnessMotiveAt` along an implication on world-agreement predicates. -/
+theorem soundnessMotiveAt_map {A₁ A₂ : (Std.U32 → Prop) → LogicalWorld → Prop}
+    (hmap : ∀ {K L}, A₂ K L → A₁ K L)
+    {W : World} {g : GenContextC} {Δ : Ctx} {f : Form}
+    (h : SoundnessMotiveAt A₁ W g Δ f) : SoundnessMotiveAt A₂ W g Δ f := by
+  cases f with
+  | eval σ e v => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩
+  | apply fn a r => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩
+  | whnf v r => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩
+  | step v r => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩
+  | conv x y => exact fun L hL => h L (hmap hL)
+  | infer gr σ e τ =>
+    cases gr with
+    | io => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩
+    | full => exact ⟨⟨h.1.1, fun L hL => h.1.2 L (hmap hL)⟩, fun huns L hL => h.2 huns L (hmap hL)⟩
+  | vtype gr v τ =>
+    cases gr with
+    | io => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩
+    | full => exact ⟨⟨h.1.1, fun L hL => h.1.2 L (hmap hL)⟩, fun huns L hL => h.2 huns L (hmap hL)⟩
+  | applySpine fn args r => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩
+  | dom v D =>
+    exact ⟨h.1, fun L hL => h.2.1 L (hmap hL),
+      fun dom σ body hv => ⟨(h.2.2 dom σ body hv).1, fun L hL => (h.2.2 dom σ body hv).2 L (hmap hL)⟩⟩
+  | inst p a τ => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩
+  | instMany T args R => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩
+  | isProp T b => exact fun L hL => h L (hmap hL)
+  | level T u => exact fun L hL => h L (hmap hL)
+  | constType n us T => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩
+  | headTy gr h' τ =>
+    exact ⟨h.1, fun L hL => h.2.1 L (hmap hL), fun hgr huns L hL => h.2.2 hgr huns L (hmap hL)⟩
+  | spine gr base T args τ =>
+    exact ⟨h.1, fun L hL => h.2.1 L (hmap hL), fun hgr huns L hL => h.2.2 hgr huns L (hmap hL)⟩
+  | project s n i r => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩
+  | projType gr s st n i τ => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩
+  | spines h' xs ys => exact fun L hL => h L (hmap hL)
+  | structEta induct m r => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩
+  | byteArrayType gr v τ =>
+    exact ⟨h.1, fun L hL => h.2.1 L (hmap hL), fun hgr huns L hL => h.2.2 hgr huns L (hmap hL)⟩
+  | stringType gr s τ =>
+    exact ⟨h.1, fun L hL => h.2.1 L (hmap hL), fun hgr huns L hL => h.2.2 hgr huns L (hmap hL)⟩
+  | checkValue allSame σ v t => exact fun huns L hL => h huns L (hmap hL)
+  | sigArg n k => exact fun L hL => h L (hmap hL)
+  | teleArg T j k => exact fun L hL => h L (hmap hL)
+  | asNat v k => exact fun L hL => h L (hmap hL)
+  | byteList bs r => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩
+  | byteArrayData bs r => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩
+  | cong x y => exact fun L hL => h L (hmap hL)
+  | congBody x y => exact fun L hL => h L (hmap hL)
+  | convArgs xs ys => exact ⟨h.1, fun i hx hy L hL => h.2 i hx hy L (hmap hL)⟩
+  | congArgs xs ys => exact ⟨h.1, fun i hx hy L hL => h.2 i hx hy L (hmap hL)⟩
+  | etaFields m induct f fields acc r => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩
+  | projFields s n f i T R => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩
+  | iotaK k induct np m m' =>
+    cases k with
+    | false => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩
+    | true => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩
+  | iotaEta induct m m' => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩
+  | iotaLit m m' => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩
+  | kCtor induct np m k => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩
+  | etaConv x y => exact fun L hL => h L (hmap hL)
+  | etaConvFields x induct f args => exact fun L hL => h L (hmap hL)
+  | etaConvUnder x y t => exact fun L hL => h L (hmap hL)
+  | unitLike T => exact fun L hL => h L (hmap hL)
+  | unitFields T => exact fun L hL => h L (hmap hL)
+  | partialRec other o_ty s s_ty rem => exact fun L hL => h L (hmap hL)
+  | iotaCheck => exact h
+  | quotCheck => exact h
+  | majorPremise => exact h
+  | sameFamily => exact h
+
+/-- Specialize `SoundnessMotiveP (fun _ => True)` back to `SoundnessMotive` (`WorldAgreesC`). -/
+theorem soundnessMotive_of_P {W : World} {g : GenContextC} {Δ : Ctx} {f : Form}
+    (h : SoundnessMotiveP (fun _ => True) W g Δ f) : SoundnessMotive W g Δ f :=
+  soundnessMotiveAt_map (fun hL => ⟨hL, trivial⟩) h
 
 end Layered.Nbe

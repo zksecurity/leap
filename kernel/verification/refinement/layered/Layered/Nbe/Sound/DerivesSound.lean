@@ -26,8 +26,8 @@ namespace Layered.Nbe.Sound
 
 /-- **Logical-half headline theorem:** every derivation `Derives W Δ f` satisfies
 `SoundnessMotive W g Δ f` for any generator context `g` matching `W.known`. -/
-theorem derives_sound {W : World} {g : GenContextC} {Δ : Ctx} {f : Form}
-    (hkm : GenKnownMatch W g) (hd : Derives W Δ f) : SoundnessMotive W g Δ f := by
+theorem derives_sound_P {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx} {f : Form}
+    (hkm : GenKnownMatch W g) (hd : Derives W Δ f) : SoundnessMotiveP BInv W g Δ f := by
   induction hd with
   | bound h1 h2 => exact sound_bound h1 h2
   | free h1 h2 h3 => exact sound_free h1 h2 h3
@@ -57,11 +57,11 @@ theorem derives_sound {W : World} {g : GenContextC} {Δ : Ctx} {f : Form}
   | byteArrayData _ h2 h3 h4 h5 _ d2 ih1 _ =>
     exact sound_byteArrayData hkm h2 h3 h4 h5 ih1 d2
   | @byteArrayTypeIO Δ bs _ _ h1 h2 h3 =>
-    have hf := sound_byteArrayTypeFull (Δ := Δ) (bs := bs) hkm h1 h2 h3
+    have hf := sound_byteArrayTypeFull (BInv := BInv) (Δ := Δ) (bs := bs) hkm h1 h2 h3
     exact ⟨hf.1, hf.2.1, fun h => nomatch h⟩
   | byteArrayTypeFull h1 h2 h3 => exact sound_byteArrayTypeFull hkm h1 h2 h3
   | @stringIO Δ _ _ _ h1 h2 h3 =>
-    have hf := sound_stringFullSchema (Δ := Δ) hkm h1 h2 h3
+    have hf := sound_stringFullSchema (BInv := BInv) (Δ := Δ) hkm h1 h2 h3
     exact ⟨hf.1, hf.2.1, fun h => nomatch h⟩
   | stringFullSchema h1 h2 h3 => exact sound_stringFullSchema hkm h1 h2 h3
   | asNatLit _ ih => exact sound_asNatLit ih
@@ -250,5 +250,11 @@ theorem derives_sound {W : World} {g : GenContextC} {Δ : Ctx} {f : Form}
   | convPartialRec _ _ _ _ ih1 ih2 ih3 ih4 =>
     exact sound_convPartialRec ih1 ih2 ih3 ih4
 
+
+/-- **Logical-half headline theorem:** every derivation `Derives W Δ f` across all rules
+satisfies `SoundnessMotive W g Δ f` under `GenKnownMatch W g`. -/
+theorem derives_sound {W : World} {g : GenContextC} {Δ : Ctx} {f : Form}
+    (hkm : GenKnownMatch W g) (hd : Derives W Δ f) : SoundnessMotive W g Δ f :=
+  soundnessMotive_of_P (derives_sound_P (BInv := fun _ => True) hkm hd)
 
 end Layered.Nbe.Sound
