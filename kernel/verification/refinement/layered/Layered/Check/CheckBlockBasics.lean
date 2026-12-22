@@ -21,36 +21,37 @@ open Leap.Refinement.Terms Leap.Refinement.Levels Layered.Terms Layered.Nbe Laye
 namespace Layered.Check
 
 /-- The metadata row `install_inductive_metadata` installs for the family `ik.1` with index level `ik.2`. -/
-def MetaRow (recursive reflexive : Bool) (nested : Usize) (result : U32) (ik : inductive.Ind × U32)
+def MetaRow (recursive : Bool) (nested : Usize) (result : U32) (ik : inductive.Ind × U32)
     (d : env.Decl) : Prop :=
   ∃ ident : alloc.sync.Arc env.Identity, d = { ik.1.d with
-    kind := (env.Kind.Inductive ik.1.params ik.1.indices ik.1.ctors recursive reflexive nested ik.1.all result ik.2),
+    kind := (env.Kind.Inductive ik.1.params ik.1.indices ik.1.ctors recursive nested ik.1.all result ik.2
+      ik.1.is_impredicative ik.1.is_k ik.1.has_projections ik.1.has_eta ik.1.has_large_elim),
     identity := some ident }
 
-theorem RowOK.metaRow {t : term.Terms} {ev : env.Environment} {recursive reflexive : Bool} {nested : Usize}
-    {result : U32} {ik : inductive.Ind × U32} {d : env.Decl} (hd : MetaRow recursive reflexive nested result ik d)
+theorem RowOK.metaRow {t : term.Terms} {ev : env.Environment} {recursive : Bool} {nested : Usize}
+    {result : U32} {ik : inductive.Ind × U32} {d : env.Decl} (hd : MetaRow recursive nested result ik d)
     (hf : DeclFacts t ev ik.1.d) (hres : result.val < arenaLen t.u.levels) : RowOK t ev d := by
   obtain ⟨ident, rfl⟩ := hd
   obtain ⟨hty, hsafe, hname⟩ := hf
   refine ⟨hty, ?_, ?_, ?_, ?_, hsafe, hname, ?_⟩
   · intro _ _ hk; cases hk
   · intro _ _ _ _ _ _ _ _ hk; cases hk
-  · intro _ _ _ _ _ _ _ _ _ hk; cases hk; exact hres
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; cases hk; exact hres
   · intro _ _ _ hk; cases hk
   · intro _ hk; cases hk
 
 /-- `inductive::install_inductive_metadata` loop (`inductive.rs:2925-2955`): each family's row is
 replaced by its metadata row, keeping the environment invariant. -/
-theorem install_inductive_metadata_loop_ok (recursive reflexive : Bool) (nested : Usize) (result : U32)
+theorem install_inductive_metadata_loop_ok (recursive : Bool) (nested : Usize) (result : U32)
     {t : term.Terms} {ctx : synthetic.Context} :
     ∀ (iter : core.iter.adapters.zip.Zip (core.slice.iter.Iter inductive.Ind) (core.slice.iter.Iter U32))
       (inp res : parse.Input),
-      inductive.install_inductive_metadata_loop iter inp recursive reflexive nested result = Result.ok res →
+      inductive.install_inductive_metadata_loop iter inp recursive nested result = Result.ok res →
       ∀ rows, EnvOK t inp.env ctx rows → result.val < arenaLen t.u.levels →
       (∀ i ∈ sliceRest iter.fst, DeclFacts t inp.env i.d) →
       res = { inp with env := res.env } ∧ res.env.names = inp.env.names ∧ res.env.name_map = inp.env.name_map ∧
       res.env.name_keys = inp.env.name_keys ∧ res.env.name_intern = inp.env.name_intern ∧
-      ∃ ds, List.Forall₂ (MetaRow recursive reflexive nested result) ((sliceRest iter.fst).zip (sliceRest iter.snd)) ds ∧
+      ∃ ds, List.Forall₂ (MetaRow recursive nested result) ((sliceRest iter.fst).zip (sliceRest iter.snd)) ds ∧
         EnvOK t res.env ctx
           (ds.foldl (fun (r : U32 → Option env.Decl) (d : env.Decl) => Function.update r d.name (some d)) rows) := by
   partial_induct inductive.install_inductive_metadata_loop
@@ -79,9 +80,10 @@ theorem install_inductive_metadata_loop_ok (recursive reflexive : Bool) (nested 
     have hvv1 := Result.ok_injective hv1
     subst v v1
     rw [hfst] at hfs
-    have hrowd : MetaRow recursive reflexive nested result (i1, index)
+    have hrowd : MetaRow recursive nested result (i1, index)
         { i1.d with
-          kind := (env.Kind.Inductive i1.params i1.indices i1.ctors recursive reflexive nested i1.all result index),
+          kind := (env.Kind.Inductive i1.params i1.indices i1.ctors recursive nested i1.all result index
+            i1.is_impredicative i1.is_k i1.has_projections i1.has_eta i1.has_large_elim),
           identity := some a } := ⟨a, rfl⟩
     have hrow := RowOK.metaRow hrowd (hfs i1 List.mem_cons_self) hres
     obtain ⟨hE1, hinp1⟩ := EnvOK.replace hE hrep hrow
@@ -95,14 +97,14 @@ theorem install_inductive_metadata_loop_ok (recursive reflexive : Bool) (nested 
 /-- `inductive::install_inductive_metadata` (`inductive.rs:2925-2955`): the formers' rows are replaced by
 their metadata rows, keeping the environment invariant, and only the environment changes. -/
 theorem install_inductive_metadata_ok {t : term.Terms} {ctx : synthetic.Context} {inp inp' : parse.Input}
-    {inds : Slice inductive.Ind} {recursive reflexive : Bool} {nested : Usize} {result : U32}
+    {inds : Slice inductive.Ind} {recursive : Bool} {nested : Usize} {result : U32}
     {index_levels : Slice U32} {rows : U32 → Option env.Decl}
-    (h : inductive.install_inductive_metadata inp inds recursive reflexive nested result index_levels = Result.ok inp')
+    (h : inductive.install_inductive_metadata inp inds recursive nested result index_levels = Result.ok inp')
     (hE : EnvOK t inp.env ctx rows) (hres : result.val < arenaLen t.u.levels)
     (hfs : ∀ i ∈ inds.val, DeclFacts t inp.env i.d) :
     inp' = { inp with env := inp'.env } ∧ inp'.env.names = inp.env.names ∧
       inp'.env.name_map = inp.env.name_map ∧ inp'.env.name_keys = inp.env.name_keys ∧
-      inp'.env.name_intern = inp.env.name_intern ∧ ∃ ds, List.Forall₂ (MetaRow recursive reflexive nested result) (inds.val.zip index_levels.val) ds ∧
+      inp'.env.name_intern = inp.env.name_intern ∧ ∃ ds, List.Forall₂ (MetaRow recursive nested result) (inds.val.zip index_levels.val) ds ∧
         EnvOK t inp'.env ctx
           (ds.foldl (fun (r : U32 → Option env.Decl) (d : env.Decl) => Function.update r d.name (some d)) rows) := by
   unfold inductive.install_inductive_metadata at h
@@ -114,7 +116,7 @@ theorem install_inductive_metadata_ok {t : term.Terms} {ctx : synthetic.Context}
     SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter, bind_ok] at hiter
   cases Result.ok_injective hiter
   obtain ⟨hinp, hn, hm, hk, hi, ds, hds, hE2⟩ :=
-    install_inductive_metadata_loop_ok recursive reflexive nested result _ inp inp' h2 rows hE hres
+    install_inductive_metadata_loop_ok recursive nested result _ inp inp' h2 rows hE hres
       (by simpa [sliceRest] using hfs)
   exact ⟨hinp, hn, hm, hk, hi, ds, by simpa [sliceRest] using hds, hE2⟩
 
@@ -214,28 +216,39 @@ theorem string_literal_support_input {self self' : parse.Input}
   unwind h
   all_goals (cases Result.ok_injective h; exact InputFrame.refl _)
 
-theorem check_string_literals_loop_input (i : parse.Input) :
-    ∀ (ret : alloc.vec.Vec U32)
+theorem byte_array_literal_support_input {self self' : parse.Input}
+    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    (h : parse.Input.byte_array_literal_support self = Result.ok (r, self')) : InputFrame self self' := by
+  unfold parse.Input.byte_array_literal_support at h
+  unwind h
+  all_goals (cases Result.ok_injective h; exact InputFrame.refl _)
+
+theorem check_literal_packages_loop_input :
+    ∀ (ret : alloc.vec.Vec U32) (i : parse.Input)
       (seen : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global) s,
-      parse.Input.check_string_literals_loop ret i seen = Result.ok s → InputFrame i (litOut s) := by
-  partial_induct parse.Input.check_string_literals_loop
-  intro loop ih ret seen s h
+      parse.Input.check_literal_packages_loop ret i seen = Result.ok s → InputFrame i (litOut s) := by
+  partial_induct parse.Input.check_literal_packages_loop
+  intro loop ih ret i seen s h
   unwind h
   all_goals first
-    | (cases Result.ok_injective h; first | exact InputFrame.refl _ | exact string_literal_support_input ‹_›)
-    | exact ih _ _ _ h
+    | (cases Result.ok_injective h; first
+        | exact InputFrame.refl _
+        | exact string_literal_support_input ‹_›
+        | exact byte_array_literal_support_input ‹_›)
+    | exact ih _ _ _ _ h
+    | exact (byte_array_literal_support_input ‹_›).trans (ih _ _ _ _ h)
 
-/-- `Input::check_string_literals` keeps the environment, the terms and the checking store. -/
-theorem check_string_literals_input {self self' : parse.Input} {root : U32}
+/-- `Input::check_literal_packages` keeps the environment, the terms and the checking store. -/
+theorem check_literal_packages_input {self self' : parse.Input} {root : U32}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
-    (h : parse.Input.check_string_literals self root = Result.ok (r, self')) : InputFrame self self' := by
-  unfold parse.Input.check_string_literals at h
+    (h : parse.Input.check_literal_packages self root = Result.ok (r, self')) : InputFrame self self' := by
+  unfold parse.Input.check_literal_packages at h
   split at h
   · cases Result.ok_injective h; exact InputFrame.refl _
   · obtain ⟨_, -, h1⟩ := bind_eq_ok h
     obtain ⟨_, -, h2⟩ := bind_eq_ok h1
     obtain ⟨s, hs, h3⟩ := bind_eq_ok h2
-    have hf := check_string_literals_loop_input _ _ _ s hs
+    have hf := check_literal_packages_loop_input _ _ _ s hs
     cases s with
     | inl i => cases Result.ok_injective h3; exact hf
     | inr p => cases Result.ok_injective h3; exact hf
@@ -253,7 +266,7 @@ theorem check_block_literals_loop0_input :
     simp only at h1
     obtain ⟨⟨r, input1⟩, hcs, h2⟩ := bind_eq_ok h1
     simp only [Aeneas.Std.uncurry_apply_pair] at h2
-    have hf := check_string_literals_input hcs
+    have hf := check_literal_packages_input hcs
     cases r with
     | Ok _ => exact hf.trans (ih iter1 input1 s h2)
     | Err _ => cases Result.ok_injective h2; exact hf
@@ -270,8 +283,8 @@ theorem check_block_literals_rules_input (recs : alloc.vec.Vec inductive.Rec) (n
   unwind h
   all_goals first
     | (cases Result.ok_injective h; exact InputFrame.refl _)
-    | exact (check_string_literals_input ‹_›).trans (ih _ _ _ h)
-    | (cases Result.ok_injective h; exact check_string_literals_input ‹_›)
+    | exact (check_literal_packages_input ‹_›).trans (ih _ _ _ h)
+    | (cases Result.ok_injective h; exact check_literal_packages_input ‹_›)
 
 theorem check_block_literals_loop1_input :
     ∀ iter (input : parse.Input) recs s, inductive.check_block_literals_loop1 iter input recs = Result.ok s →
@@ -286,7 +299,7 @@ theorem check_block_literals_loop1_input :
     simp only at h1
     obtain ⟨⟨r1, input1⟩, hcs, h2⟩ := bind_eq_ok h1
     simp only [Aeneas.Std.uncurry_apply_pair] at h2
-    have hf := check_string_literals_input hcs
+    have hf := check_literal_packages_input hcs
     obtain ⟨s1, hs1, h3⟩ := bind_eq_ok h2
     cases r1 with
     | Err _ =>
@@ -339,39 +352,24 @@ theorem check_block_literals_input {input input' : parse.Input} {inds : Slice in
 /-- `inductive::generate` (`inductive.rs`) accepts what `generate_inner` accepts. -/
 theorem generate_ok {cfg : limits.Config} {inp out : parse.Input} {checks checksOut : nbe.Store} {inds : Slice inductive.Ind}
     {ctors : Slice inductive.Ctor} {recnames : Slice U32}
-    {x : alloc.vec.Vec env.Decl × Bool × Bool × U32 × alloc.vec.Vec U32}
+    {x : alloc.vec.Vec env.Decl × Bool × U32 × alloc.vec.Vec U32}
     (h : inductive.generate inp cfg checks inds ctors recnames = Result.ok (.Ok x, out, checksOut)) :
-    inductive.generate_inner inp cfg checks inds ctors recnames = Result.ok (.Ok x, out, checksOut) := by
-  unfold inductive.generate at h
-  obtain ⟨⟨r, inp1, ck1⟩, hgi, h1⟩ := bind_eq_ok h
-  simp only [Aeneas.Std.uncurry_apply_pair] at h1
-  obtain ⟨r1, hme, h2⟩ := bind_eq_ok h1
-  have h3 := Result.ok_injective h2
-  simp only [Prod.mk.injEq] at h3
-  obtain ⟨rfl, rfl, rfl⟩ := h3
-  cases r with
-  | Err _ =>
-    unfold core.result.Result.map_err at hme
-    obtain ⟨_, _, hme⟩ := bind_eq_ok hme
-    cases Result.ok_injective hme
-  | Ok v =>
-    unfold core.result.Result.map_err at hme
-    cases Result.ok_injective hme
-    exact hgi
+    inductive.generate_inner inp cfg checks inds ctors recnames = Result.ok (.Ok x, out, checksOut) :=
+  h
 
 /-- `inductive::generate_nested` (`inductive.rs`) accepts a block with no nested types only when
 `may_have_nested` rules them out: a nested pass that finds no nested occurrence refuses the block. On that route the
 block is generated by `generate` on the input as given. -/
 theorem generate_nested_flat {cfg : limits.Config} {input out : parse.Input} {checks checksOut : nbe.Store} {inds : Slice inductive.Ind}
     {ctors : Slice inductive.Ctor} {recnames : Slice U32} {records : inductive.BlockRecords}
-    {decls : alloc.vec.Vec env.Decl} {recursive reflexive : Bool} {nested : Usize} {res : U32}
+    {decls : alloc.vec.Vec env.Decl} {recursive : Bool} {nested : Usize} {res : U32}
     {ils : alloc.vec.Vec U32}
     (h : inductive.generate_nested input cfg checks inds ctors recnames records =
-      Result.ok (.Ok (decls, recursive, reflexive, nested, res, ils), out, checksOut))
+      Result.ok (.Ok (decls, recursive, nested, res, ils), out, checksOut))
     (flat : nested = 0#usize) :
     inductive.may_have_nested input inds ctors records = Result.ok false ∧
       inductive.generate input cfg checks inds ctors recnames =
-        Result.ok (.Ok (decls, recursive, reflexive, res, ils), out, checksOut) := by
+        Result.ok (.Ok (decls, recursive, res, ils), out, checksOut) := by
   unfold inductive.generate_nested at h
   obtain ⟨b, hb, h⟩ := bind_eq_ok h
   cases b with
@@ -381,10 +379,10 @@ theorem generate_nested_flat {cfg : limits.Config} {input out : parse.Input} {ch
     cases r with
     | Err _ => cases (Prod.mk.inj (Result.ok_injective h1)).1
     | Ok val =>
-      obtain ⟨g1, g2, g3, g4, g5⟩ := val
+      obtain ⟨g1, g2, g3, g4⟩ := val
       have h2 := Result.ok_injective h1
       simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at h2
-      obtain ⟨⟨rfl, rfl, rfl, -, rfl, rfl⟩, rfl, rfl⟩ := h2
+      obtain ⟨⟨rfl, rfl, -, rfl, rfl⟩, rfl, rfl⟩ := h2
       exact ⟨hb, hg⟩
   | true =>
     exfalso
@@ -432,7 +430,7 @@ theorem generate_nested_flat {cfg : limits.Config} {input out : parse.Input} {ch
                 cases checked with
                 | Err _ => cases (Prod.mk.inj (Result.ok_injective h)).1
                 | Ok checked =>
-                  obtain ⟨_, _, _, _, _⟩ := checked
+                  obtain ⟨_, _, _, _⟩ := checked
                   obtain ⟨⟨rank, _⟩, -, h⟩ := bind_eq_ok h
                   cases rank with
                   | Err _ => cases (Prod.mk.inj (Result.ok_injective h)).1
@@ -442,7 +440,7 @@ theorem generate_nested_flat {cfg : limits.Config} {input out : parse.Input} {ch
                       have returned := (Prod.mk.inj (Result.ok_injective h)).1
                       first
                       | (have fields := core.result.Result.Ok.inj returned
-                         exact nonzero ((congrArg (fun x => x.2.2.2.1) fields).trans flat))
+                         exact nonzero ((congrArg (fun x => x.2.2.1) fields).trans flat))
                       | cases returned
 
 
@@ -493,9 +491,10 @@ theorem spelling_eq_of_name_lookup {inp inp' : parse.Input} (views : inp'.views 
 
 /-- The spelling texts of `synthetic::SPELLINGS`. -/
 def spellingStrings : List String :=
-  ["And", "Bool", "Bool.false", "Bool.true", "Char", "Char.ofNat", "Eq", "Iff", "List", "List.cons", "List.nil",
-    "Nat", "Nat.succ", "Nat.zero", "Nonempty", "Quot", "Quot.mk", "String", "String.ofList", "True", "autoParam",
-    "eagerReduce", "optParam", "outParam", "semiOutParam"]
+  ["And", "Array", "Array.mk", "Bool", "Bool.false", "Bool.true", "ByteArray", "ByteArray.mk",
+    "Char", "Char.ofNat", "Eq", "Iff", "List", "List.cons", "List.nil",
+    "Nat", "Nat.succ", "Nat.zero", "Nonempty", "Quot", "Quot.mk", "String", "String.ofList", "True",
+    "UInt8", "UInt8.ofNat", "autoParam", "eagerReduce", "optParam", "outParam", "semiOutParam"]
 
 theorem spellingText_mem {text : Str} (h : SpellingText text) : ∃ K ∈ spellingStrings, text = toStr K := by
   obtain ⟨i, hi⟩ := h
