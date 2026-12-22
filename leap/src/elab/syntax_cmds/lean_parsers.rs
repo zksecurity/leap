@@ -78,6 +78,9 @@ impl Host for Elab<Meta> {
         self.m.enter_parser_visibility(name)
     }
     fn enter_parser_visibility(&mut self, module: Name) -> Option<crate::meta::ParserVisibilitySaved> {
+        if self.m.visible_constants.is_none() && !self.m.env.has_repeated() {
+            return None;
+        }
         self.m.enter_parser_visibility(module)
     }
     fn leave_parser_visibility(&mut self, saved: crate::meta::ParserVisibilitySaved) {

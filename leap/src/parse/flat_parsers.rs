@@ -10,7 +10,7 @@ use std::sync::Arc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::engine::{
-    Antiquot, Behavior, Category, First, Graph, Kinds, LeanParser, LitInfo, P, PInfo, Pid, PpOp, Scope, Scoped, Tables,
+    Antiquot, Behavior, Category, First, Graph, Kinds, LitInfo, P, PInfo, Pid, PpOp, Scope, Scoped, Tables,
     Written,
 };
 use super::parsers::{AliasInfo, Consts, Parsers};
@@ -217,6 +217,28 @@ pub(super) struct FlatSymbolSlot {
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(super) struct FlatDeclNodeSlot {
+    pub(super) pid: u32,
+    pub(super) name: u32,
+    pub(super) owner: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(super) struct FlatUnsupportedHole {
+    pub(super) name: u32,
+    pub(super) owner: u32,
+    pub(super) pid: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub(super) enum FlatLeanParser {
+    Declaration { name: Name, owner: Name },
+    Alias(Name),
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(super) struct FlatGDeclSlot {
     pub(super) name: u32,
     pub(super) owner: u32,
@@ -302,7 +324,7 @@ pub(super) struct FlatMeta {
     pub(super) c: Consts,
     pub(super) alias_info: FxHashMap<Name, AliasInfo>,
     pub(super) failures: Vec<(Name, String)>,
-    pub(super) lean_apps: Vec<((LeanParser, Vec<Pid>), Pid)>,
+    pub(super) lean_apps: Vec<((FlatLeanParser, Vec<Pid>), Pid)>,
     pub(super) builtin_scoped: Vec<(Name, Vec<Scoped>)>,
     pub(super) builtin_active: Vec<Name>,
     pub(super) builtin_reg_order: Vec<BuiltinRegOrder>,
@@ -824,12 +846,12 @@ impl FlatParsers {
     }
 
     #[inline]
-    pub(super) fn g_decl_nodes_table(&self) -> &[FlatU32Kv] {
+    pub(super) fn g_decl_nodes_table(&self) -> &[FlatDeclNodeSlot] {
         bytemuck::cast_slice(self.bytes(SEC_G_DECL_NODES_TABLE))
     }
 
     #[inline]
-    pub(super) fn unsupported_holes_slice(&self) -> &[FlatU32Kv] {
+    pub(super) fn unsupported_holes_slice(&self) -> &[FlatUnsupportedHole] {
         bytemuck::cast_slice(self.bytes(SEC_G_UNSUPPORTED_HOLES))
     }
 
@@ -1082,7 +1104,7 @@ impl FlatParsers {
         None
     }
 
-    pub(super) fn g_decl_node_get(&self, id: Pid) -> Option<Name> {
+    pub(super) fn g_decl_node_get(&self, id: Pid) -> Option<(Name, Name)> {
         let tbl = self.g_decl_nodes_table();
         if tbl.is_empty() {
             return None;
@@ -1090,23 +1112,23 @@ impl FlatParsers {
         let mask = self.inner.g_decl_nodes_mask as usize;
         let mut slot = hash_u32(id) & mask;
         for _ in 0..=mask {
-            let kv = tbl[slot];
-            if kv.key == u32::MAX {
+            let s = tbl[slot];
+            if s.pid == u32::MAX {
                 return None;
             }
-            if kv.key == id {
-                return Some(Name(kv.val));
+            if s.pid == id {
+                return Some((Name(s.name), Name(s.owner)));
             }
             slot = (slot + 1) & mask;
         }
         None
     }
 
-    pub(super) fn unsupported_holes_for(&self, d: Name) -> &[FlatU32Kv] {
+    pub(super) fn unsupported_holes_for(&self, d: Name, owner: Name) -> &[FlatUnsupportedHole] {
         let all = self.unsupported_holes_slice();
-        let start = all.partition_point(|kv| kv.key < d.0);
+        let start = all.partition_point(|h| (h.name, h.owner) < (d.0, owner.0));
         let mut end = start;
-        while end < all.len() && all[end].key == d.0 {
+        while end < all.len() && all[end].name == d.0 && all[end].owner == owner.0 {
             end += 1;
         }
         &all[start..end]
@@ -1465,8 +1487,7 @@ impl FlatParsers {
         let antiquot_expr = self.inner.antiquot_expr;
         let header = self.inner.header;
         let command = self.inner.command;
-        let lean_apps: FxHashMap<(LeanParser, Vec<Pid>), Pid> = meta.lean_apps.into_iter().collect();
-        let g = Graph::from_flat(self.clone(), lean_apps);
+        let g = Graph::from_flat(self.clone(), meta.lean_apps);
         Parsers::from_flat(
             self,
             g,
@@ -1506,8 +1527,8 @@ impl FlatParsers {
             check_section::<FlatGDeclSlot>(mmap.len(), hdr.sections[SEC_G_DECLS_TABLE])?,
             check_section::<FlatU32Kv>(mmap.len(), hdr.sections[SEC_G_ALIASES_TABLE])?,
             check_section::<FlatSymbolSlot>(mmap.len(), hdr.sections[SEC_G_SYMBOLS_TABLE])?,
-            check_section::<FlatU32Kv>(mmap.len(), hdr.sections[SEC_G_DECL_NODES_TABLE])?,
-            check_section::<FlatU32Kv>(mmap.len(), hdr.sections[SEC_G_UNSUPPORTED_HOLES])?,
+            check_section::<FlatDeclNodeSlot>(mmap.len(), hdr.sections[SEC_G_DECL_NODES_TABLE])?,
+            check_section::<FlatUnsupportedHole>(mmap.len(), hdr.sections[SEC_G_UNSUPPORTED_HOLES])?,
             check_section::<FlatPsDeclSlot>(mmap.len(), hdr.sections[SEC_PS_DECLS_TABLE])?,
             check_section::<FlatModSlot>(mmap.len(), hdr.sections[SEC_PS_MODULES_TABLE])?,
             check_section::<FlatScoped>(mmap.len(), hdr.sections[SEC_PS_SCOPED])?,
@@ -1529,7 +1550,7 @@ impl FlatParsers {
         check_table_mask(sections[SEC_G_DECLS_TABLE][1] / std::mem::size_of::<FlatGDeclSlot>(), hdr.g_decls_mask, "g_decls")?;
         check_table_mask(sections[SEC_G_ALIASES_TABLE][1] / std::mem::size_of::<FlatU32Kv>(), hdr.g_aliases_mask, "g_aliases")?;
         check_table_mask(sections[SEC_G_SYMBOLS_TABLE][1] / std::mem::size_of::<FlatSymbolSlot>(), hdr.g_symbols_mask, "g_symbols")?;
-        check_table_mask(sections[SEC_G_DECL_NODES_TABLE][1] / std::mem::size_of::<FlatU32Kv>(), hdr.g_decl_nodes_mask, "g_decl_nodes")?;
+        check_table_mask(sections[SEC_G_DECL_NODES_TABLE][1] / std::mem::size_of::<FlatDeclNodeSlot>(), hdr.g_decl_nodes_mask, "g_decl_nodes")?;
         check_table_mask(sections[SEC_PS_DECLS_TABLE][1] / std::mem::size_of::<FlatPsDeclSlot>(), hdr.ps_decls_mask, "ps_decls")?;
         check_table_mask(sections[SEC_PS_MODULES_TABLE][1] / std::mem::size_of::<FlatModSlot>(), hdr.ps_modules_mask, "ps_modules")?;
         check_table_mask(sections[SEC_PS_DEPS_TABLE][1] / std::mem::size_of::<FlatStr>(), hdr.ps_deps_mask, "ps_deps")?;
@@ -1938,14 +1959,27 @@ pub(super) fn write_parsers_with(
     };
 
     let all_decl_nodes = ps.g.collect_all_decl_nodes();
-    let g_decl_nodes_vec: Vec<(u32, u32)> = all_decl_nodes.iter().map(|&(p, n)| (p, n.0)).collect();
-    let (g_decl_nodes_table, g_decl_nodes_mask) = build_u32_table(&g_decl_nodes_vec);
-    let mut unsupported_holes: Vec<FlatU32Kv> = all_decl_nodes
+    let (g_decl_nodes_table, g_decl_nodes_mask) = if all_decl_nodes.is_empty() {
+        (Vec::new(), 0)
+    } else {
+        let cap = (all_decl_nodes.len() * 2).next_power_of_two().max(4);
+        let mask = cap - 1;
+        let mut tbl = vec![FlatDeclNodeSlot { pid: u32::MAX, name: 0, owner: 0 }; cap];
+        for &(pid, n, owner) in &all_decl_nodes {
+            let mut slot = hash_u32(pid) & mask;
+            while tbl[slot].pid != u32::MAX {
+                slot = (slot + 1) & mask;
+            }
+            tbl[slot] = FlatDeclNodeSlot { pid, name: n.0, owner: owner.0 };
+        }
+        (tbl, mask as u32)
+    };
+    let mut unsupported_holes: Vec<FlatUnsupportedHole> = all_decl_nodes
         .iter()
-        .filter(|&&(p, _)| matches!(ps.g.node_view(p), PView::Unsupported(_)))
-        .map(|&(p, n)| FlatU32Kv { key: n.0, val: p })
+        .filter(|&&(p, _, _)| matches!(ps.g.node_view(p), PView::Unsupported(_)))
+        .map(|&(p, n, owner)| FlatUnsupportedHole { name: n.0, owner: owner.0, pid: p })
         .collect();
-    unsupported_holes.sort_unstable_by_key(|kv| (kv.key, kv.val));
+    unsupported_holes.sort_unstable_by_key(|h| (h.name, h.owner, h.pid));
 
     // 4. Parsers::decls.
     let all_ps_decls = ps.collect_all_decls();
@@ -2185,7 +2219,7 @@ pub(super) fn write_parsers_with(
             indexed_reg,
         });
     }
-    let mut lean_apps: Vec<((LeanParser, Vec<Pid>), Pid)> = ps.g.collect_all_lean_apps();
+    let mut lean_apps: Vec<((FlatLeanParser, Vec<Pid>), Pid)> = ps.g.collect_all_lean_apps();
     lean_apps.sort_by_key(|(_, p)| *p);
     let meta = FlatMeta {
         k: ps.k.clone(),

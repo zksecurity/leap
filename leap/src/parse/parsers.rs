@@ -713,7 +713,7 @@ impl Parsers {
                         .filter(|&d| d != Name::ANON)
                         .collect();
                     let rolled_back = self.g.remove_decl_nodes_from(pid_start);
-                    for d in failed_decls.into_iter().chain(rolled_back) {
+                    for d in failed_decls.into_iter().chain(rolled_back.into_iter().map(|(d, _, _)| d)) {
                         self.forget_decl_from_pid(d, pid_start);
                     }
                     self.forget_decl_entry(decl, const_id, actual_owner);
@@ -899,7 +899,7 @@ impl Parsers {
         } else {
             self.aliases.get(&name)
         }).cloned() else {
-            return self.eval(src, |e| e.lean_application(LeanParser::Alias(name), args));
+            return self.eval(src, |e| e.lean_application(LeanParser::Alias(name), Name::ANON, args));
         };
         let V::App(Head::Ctor(_), fields) = alias else { return Err("alias value".into()) };
         let mut builtin = src.builtin();
@@ -914,16 +914,25 @@ impl Parsers {
 
     /// The parser of a declaration (`mkParserOfConstant`), with whether it is leading.
     pub fn parser_of_decl(&mut self, src: &mut Src, cats: &FxHashSet<Name>, decl: Name) -> R<(bool, Pid)> {
-        let (in_boot, const_id, owner, cty, val) = match src.env_get_id(decl) {
-            Some((id, owner, c)) => (false, id, owner, c.ty, c.ready_value()),
-            None => match src.boot().and_then(|(_, benv)| benv.index_of(decl).and_then(|i| benv.get_eager(decl).map(|c| (i, c)))) {
-                Some((i, c)) => (true, (i as u32) | BOOT_ID_BIT, Name::ANON, c.ty, c.ready_value()),
+        let (in_boot, const_id, owner) = match src.env_decl_id(decl) {
+            Some((id, owner)) => (false, id, owner),
+            None => match src.boot().and_then(|(_, benv)| benv.index_of(decl)) {
+                Some(i) => (true, (i as u32) | BOOT_ID_BIT, Name::ANON),
                 None => return Err(format!("unknown parser {}", src.names().display(decl))),
             },
         };
         if let Some(r) = self.decl_get(decl, const_id, owner) {
             return Ok(r);
         }
+        let (cty, val) = if in_boot {
+            let c = src.boot().unwrap().1.get_eager(decl)
+                .ok_or_else(|| format!("unknown parser {}", src.names().display(decl)))?;
+            (c.ty, c.ready_value())
+        } else {
+            let (_, _, c) = src.env_get_id(decl)
+                .ok_or_else(|| format!("unknown parser {}", src.names().display(decl)))?;
+            (c.ty, c.ready_value())
+        };
         self.read_cats.extend(cats.iter().copied());
         let cex = if in_boot { src.boot().unwrap().0 } else { src.ex() };
         let E::Const(ty, _) = cex.get(cty) else { return Err("parser type".into()) };
@@ -1561,7 +1570,7 @@ impl Parsers {
                 .filter(|&d| d != Name::ANON)
                 .collect();
             let rolled_back = self.g.remove_decl_nodes_from(pid_start);
-            for d in failed_decls.into_iter().chain(rolled_back) {
+            for d in failed_decls.into_iter().chain(rolled_back.into_iter().map(|(d, _, _)| d)) {
                 self.forget_decl_from_pid(d, pid_start);
             }
             for (d, const_id, owner) in added_decls {
@@ -1644,7 +1653,7 @@ impl Parsers {
                 .filter(|&d| d != Name::ANON)
                 .collect();
             let rolled_back = self.g.remove_decl_nodes_from(pid_start);
-            for d in failed_decls.into_iter().chain(rolled_back) {
+            for d in failed_decls.into_iter().chain(rolled_back.into_iter().map(|(d, _, _)| d)) {
                 self.forget_decl_from_pid(d, pid_start);
             }
             for (d, const_id, owner) in added_decls {
@@ -1785,7 +1794,8 @@ impl Parsers {
     }
 
     pub fn read_in_lean(&mut self, src: &mut Src, d: Name) -> R<Vec<(Pid, super::engine::First, Vec<super::tokens::TokenStr>)>> {
-        let holes = self.g.unsupported_decl_holes(d);
+        let (const_id, owner) = src.env_decl_id(d).unwrap_or((u32::MAX, Name::ANON));
+        let holes = self.g.unsupported_decl_holes(d, const_id, owner);
         let r = self.eval(src, |e| e.lean_parser(d, Vec::new()));
         match r {
             Ok(p) => {
@@ -1796,15 +1806,16 @@ impl Parsers {
                 Ok(upgraded)
             }
             Err(e) => {
-                self.g.mark_lean_unreadable(d);
+                self.g.mark_lean_unreadable(d, const_id, owner);
                 Err(e)
             }
         }
     }
 
     /// Whether the parser declaration `d` was read but could not be, where Lean did not run.
-    pub fn unreadable_without_lean(&self, d: Name) -> bool {
-        self.g.has_unsupported_decl_hole(d)
+    pub fn unreadable_without_lean(&self, src: &Src, d: Name) -> bool {
+        let (const_id, owner) = src.env_decl_id(d).unwrap_or((u32::MAX, Name::ANON));
+        self.g.has_unsupported_decl_hole(d, const_id, owner)
     }
 
     /// Record a parser declaration that cannot be read, so that a parse naming it fails rather than asks
@@ -1816,6 +1827,7 @@ impl Parsers {
             return;
         };
         let u = self.g.add(P::Unsupported(d));
+        self.g.decl_node_insert(u, d, const_id, owner);
         self.g.info(u);
         self.g.decl_insert(d, const_id, owner, u);
     }
@@ -2138,7 +2150,7 @@ mod tests {
             "failed compile_module must not leave a stale entry in decls"
         );
         assert!(
-            !parsers.unreadable_without_lean(decl) && !parsers.unreadable_without_lean(helper),
+            !parsers.unreadable_without_lean(&src, decl) && !parsers.unreadable_without_lean(&src, helper),
             "failed compile_module must not leave orphan unsupported decl_nodes"
         );
 
@@ -2150,7 +2162,7 @@ mod tests {
             "second compile_module must not reuse memoized ordinary defs pointing to rolled-back Unsupported holes"
         );
         assert!(parsers.decl_get(decl, 2, Name::ANON).is_none());
-        assert!(!parsers.unreadable_without_lean(decl) && !parsers.unreadable_without_lean(helper));
+        assert!(!parsers.unreadable_without_lean(&src, decl) && !parsers.unreadable_without_lean(&src, helper));
     }
 
     #[test]
@@ -2168,7 +2180,7 @@ mod tests {
         }.into()));
 
         let helper_hole = ps.g.add(P::Unsupported(helper_decl));
-        ps.g.decl_node_insert(helper_hole, helper_decl);
+        ps.g.decl_node_insert(helper_hole, helper_decl, 0, Name::ANON);
         ps.g.decl_insert(helper_decl, 0, Name::ANON, helper_hole);
         let wrapper_alias = ps.g.add(P::Alias(helper_hole));
         ps.g.decl_insert(wrapper_decl, 1, Name::ANON, wrapper_alias);
@@ -2236,7 +2248,7 @@ mod tests {
         ps.builtin.tokens.insert("!");
 
         let helper_hole = ps.g.add(P::Unsupported(helper_decl));
-        ps.g.decl_node_insert(helper_hole, helper_decl);
+        ps.g.decl_node_insert(helper_hole, helper_decl, 0, Name::ANON);
         let wrapper_alias = ps.g.add(P::Alias(helper_hole));
         // Register via `add_parser` without `g.decl_insert` (matching `builtin_registration`), then round-trip
         // through `cache::save`/`cache::load` so `retain_decl_infos` drops `wrapper_alias`'s cached info.
@@ -2452,6 +2464,23 @@ mod tests {
         assert_eq!(ps.decl_get(shared, id_a, mod_a), Some((true, pid_a)));
         assert_eq!(ps.decl_get(shared, id_b, mod_b), Some((true, pid_b)));
 
+        // Lean-backed parser apps, unsupported holes, and unreadable marks stay isolated per `(decl, id, owner)`.
+        let lean_a = ps.g.add(P::Lean(11, shared, Rc::new(PInfo::new(First::Unknown, Vec::new()))));
+        let lean_b = ps.g.add(P::Lean(22, shared, Rc::new(PInfo::new(First::Unknown, Vec::new()))));
+        ps.g.lean_app_insert((LeanParser::Declaration(shared, id_a), Vec::new()), mod_a, lean_a);
+        ps.g.lean_app_insert((LeanParser::Declaration(shared, id_b), Vec::new()), mod_b, lean_b);
+        assert_eq!(ps.g.lean_app_get(&(LeanParser::Declaration(shared, id_a), Vec::new()), mod_a), Some(lean_a));
+        assert_eq!(ps.g.lean_app_get(&(LeanParser::Declaration(shared, id_b), Vec::new()), mod_b), Some(lean_b));
+        let hole_a = ps.g.add(P::Unsupported(shared));
+        let hole_b = ps.g.add(P::Unsupported(shared));
+        ps.g.decl_node_insert(hole_a, shared, id_a, mod_a);
+        ps.g.decl_node_insert(hole_b, shared, id_b, mod_b);
+        assert_eq!(ps.g.unsupported_decl_holes(shared, id_a, mod_a), vec![hole_a]);
+        assert_eq!(ps.g.unsupported_decl_holes(shared, id_b, mod_b), vec![hole_b]);
+        ps.g.mark_lean_unreadable(shared, id_a, mod_a);
+        assert!(ps.g.is_lean_unreadable(shared, id_a, mod_a));
+        assert!(!ps.g.is_lean_unreadable(shared, id_b, mod_b));
+
         // Round-trip through `FlatParsers` cache and verify both `(shared, mod_a)` and `(shared, mod_b)` survive.
         let path = std::env::temp_dir().join(format!("leap-sib-parsers-flat-{}", std::process::id()));
         let _saved = super::super::cache::save(&path, &st, first_name, ps);
@@ -2466,6 +2495,10 @@ mod tests {
         assert_eq!(restored.g.decl_get(r_shared, id_b, r_mod_b), Some(pid_b));
         assert_eq!(restored.decl_get(r_shared, id_a, r_mod_a), Some((true, pid_a)));
         assert_eq!(restored.decl_get(r_shared, id_b, r_mod_b), Some((true, pid_b)));
+        assert_eq!(restored.g.lean_app_get(&(LeanParser::Declaration(r_shared, id_a), Vec::new()), r_mod_a), Some(lean_a));
+        assert_eq!(restored.g.lean_app_get(&(LeanParser::Declaration(r_shared, id_b), Vec::new()), r_mod_b), Some(lean_b));
+        assert_eq!(restored.g.unsupported_decl_holes(r_shared, id_a, r_mod_a), vec![hole_a]);
+        assert_eq!(restored.g.unsupported_decl_holes(r_shared, id_b, r_mod_b), vec![hole_b]);
     }
 }
 

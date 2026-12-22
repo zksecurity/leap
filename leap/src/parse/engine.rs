@@ -16,17 +16,17 @@ use std::rc::Rc;
 
 pub type Pid = u32;
 
-/// A Lean parser function named by its declaration or by its entry in the alias registry.
+/// A Lean parser function named by its declaration `(name, const_id)` or by its entry in the alias registry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum LeanParser {
-    Declaration(Name),
+    Declaration(Name, u32),
     Alias(Name),
 }
 
 impl LeanParser {
     pub fn name(self) -> Name {
         match self {
-            Self::Declaration(name) | Self::Alias(name) => name,
+            Self::Declaration(name, _) | Self::Alias(name) => name,
         }
     }
 }
@@ -368,14 +368,16 @@ pub struct Graph {
     removed_decls: FxHashSet<(Name, Name)>,
     /// Registered aliases and their parser if they take no arguments.
     pub(super) aliases: FxHashMap<Name, Option<Pid>>,
-    /// The parsers written in Lean, by declaration and arguments.
-    pub(super) lean_apps: FxHashMap<(LeanParser, Vec<Pid>), Pid>,
+    /// The parsers written in Lean, by declaration/alias and arguments, with owning module name.
+    pub(super) lean_apps: FxHashMap<(LeanParser, Vec<Pid>), (Name, Pid)>,
+    /// Flat-archive Lean declaration applications, keyed by `(decl_name, owner, args)` until resolved.
+    flat_lean_apps: FxHashMap<(Name, Name, Vec<Pid>), Pid>,
     /// The symbols of the symbol parsers as written (the parser matches them trimmed), which the formatter emits.
     pub(super) symbols: FxHashMap<Pid, Written>,
-    /// The parser declaration each declaration node stands for.
-    pub(super) decl_nodes: FxHashMap<Pid, Name>,
+    /// The parser declaration `(name, const_id, owner)` each declaration node stands for.
+    pub(super) decl_nodes: FxHashMap<Pid, (Name, u32, Name)>,
     /// The declarations read where Lean does not run (the builtin tables) that failed to run in Lean too.
-    pub(super) lean_unreadable: rustc_hash::FxHashSet<Name>,
+    pub(super) lean_unreadable: rustc_hash::FxHashSet<(Name, u32, Name)>,
     /// In a forked lane, avoid writing to inherited zygote graph pages.
     lane_mode: bool,
     lane_nodes: Vec<P>,
@@ -386,21 +388,32 @@ pub struct Graph {
     lane_closures: Vec<V>,
     lane_decls: FxHashMap<(Name, u32), Option<(Name, Pid)>>,
     lane_aliases: FxHashMap<Name, Option<Pid>>,
-    lane_lean_apps: FxHashMap<(LeanParser, Vec<Pid>), Pid>,
+    lane_lean_apps: FxHashMap<(LeanParser, Vec<Pid>), (Name, Pid)>,
     lane_symbols: FxHashMap<Pid, Written>,
-    lane_decl_nodes: FxHashMap<Pid, Name>,
-    lane_lean_unreadable: rustc_hash::FxHashSet<Name>,
+    lane_decl_nodes: FxHashMap<Pid, (Name, u32, Name)>,
+    lane_lean_unreadable: rustc_hash::FxHashSet<(Name, u32, Name)>,
 }
 
 impl Graph {
-    pub(super) fn from_flat(flat: FlatParsers, lean_apps: FxHashMap<(LeanParser, Vec<Pid>), Pid>) -> Self {
+    pub(super) fn from_flat(flat: FlatParsers, saved_lean_apps: Vec<((super::flat_parsers::FlatLeanParser, Vec<Pid>), Pid)>) -> Self {
         let mut lean_handles = FxHashMap::default();
         let mut pending_lean_binds = FxHashMap::default();
-        for (key, &p) in &lean_apps {
+        let mut lean_apps = FxHashMap::default();
+        let mut flat_lean_apps = FxHashMap::default();
+        for ((parser, args), p) in saved_lean_apps {
             lean_handles.insert(p, UNBOUND_LEAN_HANDLE);
-            pending_lean_binds.insert(p, key.clone());
+            match parser {
+                super::flat_parsers::FlatLeanParser::Declaration { name, owner } => {
+                    pending_lean_binds.insert(p, (LeanParser::Declaration(name, u32::MAX), args.clone()));
+                    flat_lean_apps.insert((name, owner, args), p);
+                }
+                super::flat_parsers::FlatLeanParser::Alias(name) => {
+                    pending_lean_binds.insert(p, (LeanParser::Alias(name), args.clone()));
+                    lean_apps.insert((LeanParser::Alias(name), args), (Name::ANON, p));
+                }
+            }
         }
-        Self { flat: Some(flat), lean_handles, pending_lean_binds, lean_apps, ..Self::default() }
+        Self { flat: Some(flat), lean_handles, pending_lean_binds, lean_apps, flat_lean_apps, ..Self::default() }
     }
 
     pub(super) fn swap_flat(&mut self, flat: FlatParsers, live_lean_handles: FxHashMap<Pid, u32>) {
@@ -621,20 +634,28 @@ impl Graph {
         }
     }
 
-    pub fn lean_app_get(&self, key: &(LeanParser, Vec<Pid>)) -> Option<Pid> {
+    pub fn lean_app_get(&self, key: &(LeanParser, Vec<Pid>), owner: Name) -> Option<Pid> {
         if !self.lane_lean_apps.is_empty()
-            && let Some(&p) = self.lane_lean_apps.get(key)
+            && let Some(&(_, p)) = self.lane_lean_apps.get(key)
         {
             return Some(p);
         }
-        self.lean_apps.get(key).copied()
+        if let Some(&(_, p)) = self.lean_apps.get(key) {
+            return Some(p);
+        }
+        if let LeanParser::Declaration(name, _) = key.0
+            && !self.flat_lean_apps.is_empty()
+        {
+            return self.flat_lean_apps.get(&(name, owner, key.1.clone())).copied();
+        }
+        None
     }
 
-    pub fn lean_app_insert(&mut self, key: (LeanParser, Vec<Pid>), p: Pid) {
+    pub fn lean_app_insert(&mut self, key: (LeanParser, Vec<Pid>), owner: Name, p: Pid) {
         if self.lane_mode {
-            self.lane_lean_apps.insert(key, p);
+            self.lane_lean_apps.insert(key, (owner, p));
         } else {
-            self.lean_apps.insert(key, p);
+            self.lean_apps.insert(key, (owner, p));
         }
     }
 
@@ -658,23 +679,23 @@ impl Graph {
         }
     }
 
-    pub fn decl_node_get(&self, id: Pid) -> Option<Name> {
+    pub fn decl_node_get(&self, id: Pid) -> Option<(Name, u32, Name)> {
         if !self.lane_decl_nodes.is_empty()
-            && let Some(&n) = self.lane_decl_nodes.get(&id)
+            && let Some(&entry) = self.lane_decl_nodes.get(&id)
         {
-            return Some(n);
+            return Some(entry);
         }
-        if let Some(&n) = self.decl_nodes.get(&id) {
-            return Some(n);
+        if let Some(&entry) = self.decl_nodes.get(&id) {
+            return Some(entry);
         }
-        self.flat.as_ref().and_then(|f| f.g_decl_node_get(id))
+        self.flat.as_ref().and_then(|f| f.g_decl_node_get(id)).map(|(n, owner)| (n, u32::MAX, owner))
     }
 
-    pub fn decl_node_insert(&mut self, id: Pid, n: Name) {
+    pub fn decl_node_insert(&mut self, id: Pid, n: Name, const_id: u32, owner: Name) {
         if self.lane_mode {
-            self.lane_decl_nodes.insert(id, n);
+            self.lane_decl_nodes.insert(id, (n, const_id, owner));
         } else {
-            self.decl_nodes.insert(id, n);
+            self.decl_nodes.insert(id, (n, const_id, owner));
         }
     }
 
@@ -683,13 +704,13 @@ impl Graph {
     }
 
     /// Drop `decl_nodes` entries created at or after `from_pid` when rolling back an incomplete module read,
-    /// returning the declaration names whose placeholder/parser nodes were added since `from_pid`.
-    pub(super) fn remove_decl_nodes_from(&mut self, from_pid: Pid) -> Vec<Name> {
+    /// returning the declaration identities whose placeholder/parser nodes were added since `from_pid`.
+    pub(super) fn remove_decl_nodes_from(&mut self, from_pid: Pid) -> Vec<(Name, u32, Name)> {
         let mut removed = Vec::new();
         let map = if self.lane_mode { &mut self.lane_decl_nodes } else { &mut self.decl_nodes };
-        map.retain(|&p, &mut n| {
+        map.retain(|&p, &mut entry| {
             if p >= from_pid {
-                removed.push(n);
+                removed.push(entry);
                 false
             } else {
                 true
@@ -698,52 +719,69 @@ impl Graph {
         removed
     }
 
-    pub fn unsupported_decl_holes(&self, d: Name) -> Vec<Pid> {
+    #[inline]
+    fn decl_identity_matches(entry: (Name, u32, Name), d: Name, const_id: u32, owner: Name) -> bool {
+        entry.0 == d
+            && (entry.1 == const_id
+                || ((entry.1 == u32::MAX || const_id == u32::MAX) && entry.2 == owner))
+    }
+
+    pub fn unsupported_decl_holes(&self, d: Name, const_id: u32, owner: Name) -> Vec<Pid> {
         let mut out = Vec::new();
         if let Some(flat) = &self.flat {
-            for kv in flat.unsupported_holes_for(d) {
-                if matches!(self.node_view(kv.val), PView::Unsupported(_)) {
-                    out.push(kv.val);
+            for h in flat.unsupported_holes_for(d, owner) {
+                if matches!(self.node_view(h.pid), PView::Unsupported(_)) {
+                    out.push(h.pid);
                 }
             }
         }
-        for (&p, &n) in self.decl_nodes.iter().chain(self.lane_decl_nodes.iter()) {
-            if n == d && matches!(self.node_view(p), PView::Unsupported(_)) && !out.contains(&p) {
+        for (&p, &entry) in self.decl_nodes.iter().chain(self.lane_decl_nodes.iter()) {
+            if Self::decl_identity_matches(entry, d, const_id, owner)
+                && matches!(self.node_view(p), PView::Unsupported(_))
+                && !out.contains(&p)
+            {
                 out.push(p);
             }
         }
         for (&p, node) in self.overrides.iter().chain(self.lane_overrides.iter()) {
-            if matches!(node, P::Unsupported(_)) && self.decl_node_get(p) == Some(d) && !out.contains(&p) {
+            if matches!(node, P::Unsupported(_))
+                && self.decl_node_get(p).is_some_and(|e| Self::decl_identity_matches(e, d, const_id, owner))
+                && !out.contains(&p)
+            {
                 out.push(p);
             }
         }
         out
     }
 
-    pub fn has_unsupported_decl_hole(&self, d: Name) -> bool {
+    pub fn has_unsupported_decl_hole(&self, d: Name, const_id: u32, owner: Name) -> bool {
         if let Some(flat) = &self.flat
-            && flat.unsupported_holes_for(d).iter().any(|kv| matches!(self.node_view(kv.val), PView::Unsupported(_)))
+            && flat.unsupported_holes_for(d, owner).iter().any(|h| matches!(self.node_view(h.pid), PView::Unsupported(_)))
         {
             return true;
         }
         if self.decl_nodes.iter().chain(self.lane_decl_nodes.iter())
-            .any(|(&p, &n)| n == d && matches!(self.node_view(p), PView::Unsupported(_)))
+            .any(|(&p, &entry)| Self::decl_identity_matches(entry, d, const_id, owner) && matches!(self.node_view(p), PView::Unsupported(_)))
         {
             return true;
         }
         self.overrides.iter().chain(self.lane_overrides.iter())
-            .any(|(&p, node)| matches!(node, P::Unsupported(_)) && self.decl_node_get(p) == Some(d))
+            .any(|(&p, node)| matches!(node, P::Unsupported(_)) && self.decl_node_get(p).is_some_and(|e| Self::decl_identity_matches(e, d, const_id, owner)))
     }
 
-    pub fn is_lean_unreadable(&self, d: &Name) -> bool {
-        self.lean_unreadable.contains(d) || (!self.lane_lean_unreadable.is_empty() && self.lane_lean_unreadable.contains(d))
+    pub fn is_lean_unreadable(&self, d: Name, const_id: u32, owner: Name) -> bool {
+        let hit = |set: &rustc_hash::FxHashSet<(Name, u32, Name)>| {
+            set.contains(&(d, const_id, owner))
+                || (const_id != u32::MAX && set.contains(&(d, u32::MAX, owner)))
+        };
+        hit(&self.lean_unreadable) || (!self.lane_lean_unreadable.is_empty() && hit(&self.lane_lean_unreadable))
     }
 
-    pub fn mark_lean_unreadable(&mut self, d: Name) {
+    pub fn mark_lean_unreadable(&mut self, d: Name, const_id: u32, owner: Name) {
         if self.lane_mode {
-            self.lane_lean_unreadable.insert(d);
+            self.lane_lean_unreadable.insert((d, const_id, owner));
         } else {
-            self.lean_unreadable.insert(d);
+            self.lean_unreadable.insert((d, const_id, owner));
         }
     }
 
@@ -1036,23 +1074,59 @@ impl Graph {
         out.into_iter().collect()
     }
 
-    pub(super) fn collect_all_decl_nodes(&self) -> Vec<(Pid, Name)> {
-        let mut out: FxHashMap<Pid, Name> = FxHashMap::default();
+    pub(super) fn collect_all_decl_nodes(&self) -> Vec<(Pid, Name, Name)> {
+        let mut out: FxHashMap<Pid, (Name, Name)> = FxHashMap::default();
         if let Some(flat) = &self.flat {
-            for kv in flat.g_decl_nodes_table() {
-                if kv.key != u32::MAX {
-                    out.insert(kv.key, Name(kv.val));
+            for slot in flat.g_decl_nodes_table() {
+                if slot.pid != u32::MAX {
+                    out.insert(slot.pid, (Name(slot.name), Name(slot.owner)));
                 }
             }
         }
-        for (&p, &n) in &self.decl_nodes {
-            out.insert(p, n);
+        for (&p, &(n, _, owner)) in &self.decl_nodes {
+            out.insert(p, (n, owner));
         }
-        out.into_iter().collect()
+        out.into_iter().map(|(p, (n, owner))| (p, n, owner)).collect()
     }
 
-    pub(super) fn collect_all_lean_apps(&self) -> Vec<((LeanParser, Vec<Pid>), Pid)> {
-        self.lean_apps.iter().map(|(k, &v)| (k.clone(), v)).collect()
+    pub(super) fn bindable_lean_apps(&self) -> Vec<((LeanParser, Vec<Pid>), Pid)> {
+        let mut counts: FxHashMap<Name, usize> = FxHashMap::default();
+        for (name, _, _) in self.flat_lean_apps.keys() {
+            *counts.entry(*name).or_default() += 1;
+        }
+        for (parser, _) in self.lean_apps.keys() {
+            if let LeanParser::Declaration(name, _) = *parser {
+                *counts.entry(name).or_default() += 1;
+            }
+        }
+        let mut out = Vec::new();
+        for ((name, _, args), &p) in &self.flat_lean_apps {
+            if counts.get(name).copied().unwrap_or(0) == 1 {
+                out.push(((LeanParser::Declaration(*name, u32::MAX), args.clone()), p));
+            }
+        }
+        for ((parser, args), &(_, p)) in &self.lean_apps {
+            match *parser {
+                LeanParser::Declaration(name, _) if counts.get(&name).copied().unwrap_or(0) > 1 => {}
+                _ => out.push(((*parser, args.clone()), p)),
+            }
+        }
+        out
+    }
+
+    pub(super) fn collect_all_lean_apps(&self) -> Vec<((super::flat_parsers::FlatLeanParser, Vec<Pid>), Pid)> {
+        let mut out: FxHashMap<(super::flat_parsers::FlatLeanParser, Vec<Pid>), Pid> = FxHashMap::default();
+        for ((name, owner, args), &p) in &self.flat_lean_apps {
+            out.insert((super::flat_parsers::FlatLeanParser::Declaration { name: *name, owner: *owner }, args.clone()), p);
+        }
+        for ((parser, args), &(owner, p)) in &self.lean_apps {
+            let flat_p = match *parser {
+                LeanParser::Declaration(name, _) => super::flat_parsers::FlatLeanParser::Declaration { name, owner },
+                LeanParser::Alias(name) => super::flat_parsers::FlatLeanParser::Alias(name),
+            };
+            out.insert((flat_p, args.clone()), p);
+        }
+        out.into_iter().collect()
     }
 
     /// Visit the cached tokens of `id` without allocating a [`PInfo`] when backed by a flat archive.
@@ -1391,7 +1465,7 @@ mod info_cache {
             let mut graph = Graph::default();
             let base_tok = graph.add(P::SymbolNoAntiquot("base".into()));
             let base_hole = graph.add(P::Unsupported(Name(42)));
-            graph.decl_node_insert(base_hole, Name(42));
+            graph.decl_node_insert(base_hole, Name(42), 0, Name::ANON);
             graph.symbol_insert(base_tok, Written { sym: "base".into(), ascii: None, preserve: false });
             let _ = graph.info(base_tok);
             let _ = graph.info(base_hole);
@@ -1408,9 +1482,9 @@ mod info_cache {
             assert_eq!(graph.symbol_get(lane_tok).unwrap().sym.as_ref(), "lane");
 
             // Override a zygote hole in lane mode: updates node and invalidates zygote cached info without touching zygote.
-            assert_eq!(graph.unsupported_decl_holes(Name(42)), vec![base_hole]);
+            assert_eq!(graph.unsupported_decl_holes(Name(42), 0, Name::ANON), vec![base_hole]);
             graph.set(base_hole, P::Alias(lane_tok));
-            assert!(graph.unsupported_decl_holes(Name(42)).is_empty());
+            assert!(graph.unsupported_decl_holes(Name(42), 0, Name::ANON).is_empty());
             assert_eq!(graph.info(base_hole).tokens.as_slice(), &[TokenStr::new("lane")]);
             assert!(matches!(graph.nodes[base_hole as usize], P::Unsupported(Name(42))));
             assert_eq!(graph.symbols.len(), 1);
@@ -2755,7 +2829,8 @@ impl<'a> Engine<'a> {
             }
             PView::Unsupported(n) => {
                 // Read where Lean did not run (a builtin table): the driver reads it in Lean, then parses again.
-                if self.rt.runs_lean() && !self.g.is_lean_unreadable(&n) {
+                let (cid, owner) = self.g.decl_node_get(p).map_or((u32::MAX, Name::ANON), |(_, cid, own)| (cid, own));
+                if self.rt.runs_lean() && !self.g.is_lean_unreadable(n, cid, owner) {
                     self.needed.push(n);
                     return s.mk_unexpected("parser not read yet", true);
                 }
