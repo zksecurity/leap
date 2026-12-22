@@ -50,13 +50,21 @@ name=leap-${revision:0:10}-linux-x86_64
 
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
-cargo_args=(build --profile measure -v --bin leap-elab --bin leap-launch)
+cargo_args=(build --locked --profile measure -v --bin leap-elab --bin leap-launch)
+cd "$repo/leap"
+source pgo/profile.sh
+pgo_kernel
+profile=$(pgo_profile target)
 # The build's own settings, over the caller's environment (whose RUSTC_WRAPPER, for one, cargo applies). Its time is the
 # commit's (SOURCE_DATE_EPOCH, which C sources' `__DATE__`/`__TIME__` take, mimalloc's among them), so that the
 # binaries are the same bytes in every build of the commit with the recorded toolchain.
-build_env=(LEAP_COMMIT="${revision:0:10}" RUSTFLAGS=-Ctarget-cpu=x86-64-v3
+build_env=(LEAP_COMMIT="${revision:0:10}" RUSTFLAGS="-Ctarget-cpu=x86-64-v3 -Cprofile-use=$profile"
   SOURCE_DATE_EPOCH="$(git -C "$repo" log -1 --format=%ct "$revision")")
-(cd "$repo/leap" && env "${build_env[@]}" cargo "${cargo_args[@]}") 2> "$stage/cargo-build.log" || { tail -40 "$stage/cargo-build.log" >&2; exit 1; }
+env "${build_env[@]}" cargo "${cargo_args[@]}" 2> "$stage/cargo-build.log" || { tail -40 "$stage/cargo-build.log" >&2; exit 1; }
+# A crate identity change invalidates every profile symbol from that crate.
+python3 -B pgo/metadata.py "$stage/cargo-build.log" "-Cprofile-use=$profile" > "$stage/crates"
+sed -n '5,8p' pgo/training.txt | diff -u - "$stage/crates" ||
+  { echo "PGO crate identities changed. Run bench/pgo.sh to retrain." >&2; exit 1; }
 root=$stage/$name
 mkdir -p "$root/bin" "$root/elan/toolchains/$toolchain"
 cp "$repo/leap/target/measure/leap-elab" "$repo/leap/target/measure/leap-launch" "$root/bin/"
@@ -143,7 +151,12 @@ def elf(path):
     return {'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data),
             'buildId': re.search(r'Build ID: ([0-9a-f]+)', notes).group(1),
             'rustc': re.search(r'(rustc version [^\n]*)', comment).group(1).strip()}
+sha, compiler, commit, host, *_ = Path(elab, "pgo/training.txt").read_text().splitlines()
+mismatches = Path(stage, "cargo-build.log").read_text().count("function control flow change detected (hash mismatch)")
+print(f"PGO {sha} trained at {commit} for {host}, {mismatches} function hash mismatches")
+os.environ['RUSTFLAGS'] = os.environ['RUSTFLAGS'].replace(elab + '/target/', 'target/')
 Path(out).write_text(json.dumps({
+    'pgo': {'sha256': sha, 'revision': commit, 'host': host, 'hashMismatches': mismatches},
     'cargo': {'directory': elab, 'command': ['cargo', *cargo_args], 'version': Path(stage, 'cargo-V').read_text().strip()},
     'rustc': rustc,
     'target': rustc['host'],

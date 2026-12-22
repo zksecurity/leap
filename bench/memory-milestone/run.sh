@@ -65,7 +65,7 @@ else
   cp "$packages/mathlib/lean-toolchain" "$project/"
   printf -- '-- This module serves as the root of the `U` library.\n-- Import modules here that should be built as part of the library.\nimport U.Basic\n' > "$project/U.lean"
   # Shape slice imports, instead of all of Mathlib, the base every Mathlib build starts with and a little mathematics
-  # (bench/mathlib-slices.md's 550-module union): profile-guided optimisation's training workload (bench/pgo.sh).
+  # (bench/mathlib-slices.md's 550-module union).
   case $shape in
     user|cached) imports='import Mathlib' ;;
     slice) imports=$(printf 'import Mathlib.%s\n' Algebra.Group.Basic Order.Basic Data.Nat.Basic Data.List.Basic Data.Finset.Basic \

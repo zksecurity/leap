@@ -1,0 +1,15 @@
+efd188fd0e22e2ed00e3a106410e357f61023e79acc76062573a2d3d98733ea5
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+483d210e6c36117fdd6ff7d0967299b4135633d5
+x86_64-unknown-linux-gnu
+lean_rt.lib 0709925ecb173440
+leap_elab.bin eee4aae426c18447
+leap_elab.lib 12fc1f8ad18e89fd
+leap_kernel.lib ce1fb7cc8354bb26
+Std/Data/DTreeMap/Internal/Lemmas.lean
+Std/Data/DHashMap/Internal/RawLemmas.lean
+Std/Data/HashMap/Lemmas.lean
+Std/Data/TreeMap/Lemmas.lean
+Lean/PrettyPrinter/Formatter.lean
+Lean/Meta/Tactic/Simp/Main.lean
+Lean/Elab/Deriving/Basic.lean
