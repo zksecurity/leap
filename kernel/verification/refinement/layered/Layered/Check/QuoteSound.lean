@@ -382,7 +382,7 @@ theorem quote_sound_body_step (fs : Proof.Quote.Functions) (hc : QuoteSoundContr
     have hlam : ∃ d σ body, a = .lam d σ body := by
       cases hrv with
       | lam _ _ => exact ⟨_, _, _, rfl⟩
-      | neutral hv _ _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | str hv | unused hv =>
+      | neutral hv _ _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | str hv | byteArray hv _ | unused hv =>
         rw [hsv] at hv; cases hv; simp only at hbb; cases Result.ok_injective hbb; cases hbt
     obtain ⟨⟨r0, en1⟩, hap, h⟩ := bind_eq_ok h
     obtain ⟨G1, hp1e, hout⟩ := engine_apply_sound (engineWorld en) hinv hrv hrx hbv hbx hav hax hap
@@ -534,7 +534,7 @@ theorem view_lam_iff {R : Rd} {v : nbe.V} {a : CVal} {xv : nbe.Val} {bb : Bool}
     rw [hsv] at hv; cases hv
     cases Result.ok_injective hbb
     simp
-  | neutral hv _ _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | str hv | unused hv =>
+  | neutral hv _ _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | str hv | byteArray hv _ | unused hv =>
     rw [hsv] at hv; cases hv
     cases Result.ok_injective hbb
     simp
@@ -991,7 +991,7 @@ theorem quote_sound_call_step (fs : Proof.Quote.Functions) (hc : QuoteSoundContr
     obtain ⟨u, rfl, hlu⟩ : ∃ u, a = .sort u ∧ (EngineRd en).LvlReads l u := by
       cases hr with
       | sort hv hl => rw [hsv] at hv; cases hv; exact ⟨_, rfl, hl⟩
-      | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | nat hv _ | str hv | unused hv =>
+      | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | nat hv _ | str hv | byteArray hv _ | unused hv =>
         rw [hsv] at hv; cases hv
     obtain ⟨-, -, -, hev⟩ := export_level_eval _ _ _ hex u ho.levels hinv.levels.mem hlu
     obtain ⟨t1, ht1, hls⟩ := export_level_frame _ _ _ hex
@@ -1013,7 +1013,7 @@ theorem quote_sound_call_step (fs : Proof.Quote.Functions) (hc : QuoteSoundContr
     obtain ⟨m, rfl, b, hb', hbv⟩ : ∃ m, a = .nat m ∧ ∃ b, en.s.nats.val[i.val]? = some b ∧ b.val = m := by
       cases hr with
       | nat hv hna => rw [hsv] at hv; cases hv; exact ⟨_, rfl, hna⟩
-      | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | str hv | unused hv =>
+      | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | str hv | byteArray hv _ | unused hv =>
         rw [hsv] at hv; cases hv
     have hi1v : i1.val = i.val := by
       simp only [lift] at hi1; cases Result.ok_injective hi1; exact cast_usize_val i
@@ -1038,13 +1038,42 @@ theorem quote_sound_call_step (fs : Proof.Quote.Functions) (hc : QuoteSoundContr
     obtain rfl : a = .str e := by
       cases hr with
       | str hv => rw [hsv] at hv; cases hv; rfl
-      | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | unused hv =>
+      | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | byteArray hv _ | unused hv =>
         rw [hsv] at hv; cases hv
     refine ⟨G, QuotePost.refl hinv ho, rfl, fun e' he => ?_, fun g e' he => ?_⟩
     · cases he
       exact termCell_some_lt ho.store.terms.store.packed hs
     · cases he
       exact motiveQuote_str
+  case ByteArray i =>
+    obtain ⟨i1, hi1, h⟩ := bind_eq_ok h
+    obtain ⟨a0, ha0, h⟩ := bind_eq_ok h
+    obtain ⟨a1, ha1, h⟩ := bind_eq_ok h
+    obtain ⟨⟨i2, t⟩, hn, h⟩ := bind_eq_ok h
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+    obtain ⟨bs, rfl, b, hb', hbv⟩ : ∃ bs, a = .byteArray bs ∧
+        ∃ b, en.s.byte_arrays.val[i.val]? = some b ∧ b.val.map (fun x => UInt8.ofNat x.val) = bs := by
+      cases hr with
+      | byteArray hv hba => rw [hsv] at hv; cases hv; exact ⟨_, rfl, hba⟩
+      | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | str hv | unused hv =>
+        rw [hsv] at hv; cases hv
+    have hi1v : i1.val = i.val := by
+      simp only [lift] at hi1; cases Result.ok_injective hi1; exact cast_usize_val i
+    have ha0' := vec_index ha0
+    rw [hi1v, hb'] at ha0'
+    cases ha0'
+    simp only [lift, alloc.sync.Arc.clone] at ha1
+    cases Result.ok_injective ha1
+    obtain ⟨hp, hlt, hfd⟩ := QuotePost.node hinv ho (n := .ByteArray a0) rfl (fun _ hv => by cases hv) hn
+    refine ⟨G, hp, rfl, (fun e he => by cases he; exact hlt), fun g e he => ?_⟩
+    cases he
+    obtain ⟨old, hco, hso⟩ := hfd
+    cases old with
+    | ByteArray b2 =>
+      have hb2 : b2 = a0 := hso
+      rw [← hbv, ← hb2]
+      exact motiveQuote_byteArray hco
+    | _ => simp [NodeSame] at hso
   case Unused =>
     obtain ⟨⟨f, en1⟩, hfail, h⟩ := bind_eq_ok h
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
@@ -1053,7 +1082,7 @@ theorem quote_sound_call_step (fs : Proof.Quote.Functions) (hc : QuoteSoundContr
       (fun _ he => by cases he), fun _ _ he => by cases he⟩
   all_goals
     have hshape := reads_shape_of_slot hr hsv (fun _ _ h => by cases h) (fun _ h => by cases h)
-      (fun _ h => by cases h) (fun _ h => by cases h) (fun h => by cases h)
+      (fun _ h => by cases h) (fun _ h => by cases h) (fun _ h => by cases h) (fun h => by cases h)
     exact quote_sound_binder_step fs hc hinv ho hr hsv hshape hb ha h
 
 /-- The `quote` block satisfies its read-back contract. -/

@@ -65,6 +65,7 @@ theorem closedClean_termLevelsIn {en : nbe.Engine} {ps : List U32} {F : U32 → 
   | free hc => exact fun _ => .free hc
   | natLit hc => exact fun _ => .natLit hc
   | strLit hc => exact fun _ => .strLit hc
+  | byteArrayLit hc => exact fun _ => .byteArrayLit hc
   | sort hc =>
     intro hx
     obtain ⟨n, hn, hcl, -⟩ := hF _ hx
@@ -109,6 +110,7 @@ theorem TermLevelsIn.mono_world {W W' : Nbe.World} (hX : WorldExtends W W') {ps 
   | free hc => exact .free (hX.node _ _ hc)
   | natLit hc => exact .natLit (hX.node _ _ hc)
   | strLit hc => exact .strLit (hX.node _ _ hc)
+  | byteArrayLit hc => exact .byteArrayLit (hX.node _ _ hc)
   | sort hc hl => exact .sort (hX.node _ _ hc) (hl.mono_world hX)
   | const hc hl => exact .const (hX.node _ _ hc) fun j hj => (hl j hj).mono_world hX
   | app hc _ _ ih1 ih2 => exact .app (hX.node _ _ hc) ih1 ih2
@@ -312,7 +314,7 @@ private theorem check_levels_loop_ok {ck : check.Checker} {t : term.Terms} {s : 
       case Bound | Free =>
         subst nd
         exact advance hcell trivial (by simp [nodeChildren]) h
-      case Nat | Str =>
+      case Nat | Str | ByteArray =>
         obtain ⟨_, rfl⟩ := viewOK
         exact advance hcell trivial (by simp [nodeChildren]) h
 

@@ -905,6 +905,11 @@ theorem exprDenotes_maxBound {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
     cases hrb with
     | strLit _ => simp [RawTerm.maxBound]
     | _ => simp_all
+  | byteArrayLit hc =>
+    intro rb hrb
+    cases hrb with
+    | byteArrayLit _ => simp [RawTerm.maxBound]
+    | _ => simp_all
   | @proj ι η n m Ξ φ e owner idx s s' occ sSort c hi ls v ps_raw fieldIdx dec
       hc hres hco hdec huniq hlt hfi _ hsty hok hgp ihs =>
     intro rb hrb
@@ -1004,6 +1009,7 @@ theorem rawTermDenotes_congr {n₁ n₂ : Nat → Option expr_ast.Node} (h : ∀
   | proj hc _ ih => exact .proj (by rw [← h]; exact hc) ih
   | natLit hc => exact .natLit (by rw [← h]; exact hc)
   | strLit hc => exact .strLit (by rw [← h]; exact hc)
+  | byteArrayLit hc => exact .byteArrayLit (by rw [← h]; exact hc)
 
 theorem OpenedBinders.congr {n₁ n₂ : Nat → Option expr_ast.Node} (h : ∀ u : U32, n₁ u.val = n₂ u.val) :
     ∀ {args : List RawTerm} {p : Nat} {bs : List (U32 ⊕ (U32 × U32))} {ids : List U32}
