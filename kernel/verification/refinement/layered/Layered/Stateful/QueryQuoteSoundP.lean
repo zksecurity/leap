@@ -136,7 +136,7 @@ private theorem workerQuoteSound_member2 {o : Option InputId} {rows : U32 → Op
     have hlam : ∃ d σ body, a = .lam d σ body := by
       cases hrv with
       | lam _ _ => exact ⟨_, _, _, rfl⟩
-      | neutral hv _ _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | str hv | unused hv =>
+      | neutral hv _ _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | str hv | byteArray hv _ | unused hv =>
         rw [hsv] at hv; cases hv; simp only at hbb; cases Result.ok_injective hbb; cases hbt
     obtain ⟨⟨r0, en1⟩, mid, applyRun, run⟩ := bind_body_ok run
     obtain ⟨G1, hp1e, hout⟩ :=
@@ -887,6 +887,37 @@ private theorem workerQuoteSound_neutral {o : Option InputId} {rows : U32 → Op
     cases Result.ok_injective h
     exact ⟨G1, hp1, hout1, fun g e he => absurd he (hcl1 e)⟩
 
+/-- The stored byte vector is the one read back by the returned node, including on reuse. -/
+private theorem workerQuoteSound_byteArray {o : Option InputId} {rows : U32 → Option env.Decl}
+    {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {a0 : alloc.sync.Arc (alloc.vec.Vec U8)}
+    {i2 : U32} {t : term.Terms} {q mid : Cursor pureSignature} {v i : U32} {a : CVal}
+    (hr : ReadsVal (EngineRd en) v a) (hsv : (EngineRd en).slotVal v = some (.ByteArray i))
+    (hinv : Inv (worldIn true en) G Δ en) (ho : OuterOKIn true rows en)
+    (slot : en.s.byte_arrays.val[i.val]? = some a0)
+    (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
+    (nodeRun : (Twin.Body.Kernel.term.Terms.node en.t (.ByteArray a0)).eval
+      (Twin.Body.Kernel.term.Terms.node en.t (.ByteArray a0)).entry q = .ok ((i2, t), mid)) :
+    ReadbackPostIn true rows G Δ en { en with t := t } G ∧ i2.val < termLen t.scope ∧
+      ∀ g, MotiveQuote g { en with t := t } G Δ en.d.val a i2 := by
+  have hn := Leap.Host.Transfer.term.Terms.node_src ho.store.terms.store ho.levels.mem legal nodeRun
+  obtain ⟨m, rfl, b, hb', hbv⟩ : ∃ m, a = .byteArray m ∧
+      ∃ b, en.s.byte_arrays.val[i.val]? = some b ∧ b.val.map (fun x => UInt8.ofNat x.val) = m := by
+    cases hr with
+    | byteArray hv hna => rw [hsv] at hv; cases hv; exact ⟨_, rfl, hna⟩
+    | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | str hv | unused hv =>
+      rw [hsv] at hv; cases hv
+  cases Option.some.inj (slot.symm.trans hb')
+  obtain ⟨hp, hlt, hfd⟩ := ReadbackPostIn.node hinv ho (n := .ByteArray a0) rfl
+    (fun _ hv => by cases hv) hn
+  refine ⟨hp, hlt, fun g => ?_⟩
+  obtain ⟨old, hco, hso⟩ := hfd
+  cases old with
+  | ByteArray b2 =>
+    have hb2 : b2 = a0 := hso
+    rw [← hbv, ← hb2]
+    exact motiveQuote_byteArray hco
+  | _ => simp [NodeSame] at hso
+
 -- Mirrors `QuoteSound.quote_sound_call_step` over the Twin `MBody` value dispatch.
 private theorem workerQuoteSound_member1 {o : Option InputId} {rows : U32 → Option env.Decl} (x : QuoteIn 1) :
     MBodySpec (quoteSoundMemberSpec o rows) (quoteSoundMemberSpec o rows 1 x) (quoteMembers 1 x) := by
@@ -923,7 +954,7 @@ private theorem workerQuoteSound_member1 {o : Option InputId} {rows : U32 → Op
     obtain ⟨u, rfl, hlu⟩ : ∃ u, a = .sort u ∧ (EngineRd en).LvlReads l u := by
       cases hr with
       | sort hv hl => rw [hsv] at hv; cases hv; exact ⟨_, rfl, hl⟩
-      | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | nat hv _ | str hv | unused hv =>
+      | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | nat hv _ | str hv | byteArray hv _ | unused hv =>
         rw [hsv] at hv; cases hv
     obtain ⟨-, -, -, hev⟩ := export_level_eval _ _ _ hex u ho.levels hinv.levels.mem hlu
     obtain ⟨hp2, hlt, hfd⟩ := ReadbackPostIn.node hp1.inv hp1.outer (n := .«Sort» l1) rfl
@@ -943,7 +974,7 @@ private theorem workerQuoteSound_member1 {o : Option InputId} {rows : U32 → Op
     obtain ⟨m, rfl, b, hb', hbv⟩ : ∃ m, a = .nat m ∧ ∃ b, en.s.nats.val[i.val]? = some b ∧ b.val = m := by
       cases hr with
       | nat hv hna => rw [hsv] at hv; cases hv; exact ⟨_, rfl, hna⟩
-      | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | str hv | unused hv =>
+      | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | str hv | byteArray hv _ | unused hv =>
         rw [hsv] at hv; cases hv
     have hi1v : i1.val = i.val := by
       simp only [lift] at hi1; cases Result.ok_injective hi1; exact cast_u32_usize_val i
@@ -970,13 +1001,28 @@ private theorem workerQuoteSound_member1 {o : Option InputId} {rows : U32 → Op
     obtain rfl : a = .str e := by
       cases hr with
       | str hv => rw [hsv] at hv; cases hv; rfl
-      | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | unused hv =>
+      | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | byteArray hv _ | unused hv =>
         rw [hsv] at hv; cases hv
     refine ⟨G, ReadbackPostIn.refl hinv ho, fun e' he => ?_, fun g e' he => ?_⟩
     · cases he
       exact termCell_some_lt ho.store.terms.store.packed hs
     · cases he
       exact motiveQuote_str
+  case ByteArray i =>
+    obtain ⟨i1, hi1, h⟩ := bind_lift_ok h
+    obtain ⟨a0, ha0, h⟩ := bind_lift_ok h
+    obtain ⟨a1, ha1, h⟩ := bind_lift_ok h
+    obtain ⟨⟨i2, t⟩, _, nodeRun, h⟩ := bind_body_ok h
+    obtain ⟨h, _⟩ := MBody.evalWith_lift_ok h
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+    have hi1v : i1.val = i.val := by
+      simp only [lift] at hi1; cases Result.ok_injective hi1; exact cast_u32_usize_val i
+    have ha0' := vec_index ha0
+    rw [hi1v] at ha0'
+    simp only [lift, alloc.sync.Arc.clone] at ha1
+    cases Result.ok_injective ha1
+    obtain ⟨post, bound, quote⟩ := workerQuoteSound_byteArray hr hsv hinv ho ha0' legal nodeRun
+    exact ⟨G, post, fun _ he => by cases he; exact bound, fun g _ he => by cases he; exact quote g⟩
   case Unused =>
     obtain ⟨h, _⟩ := MBody.evalWith_lift_ok h
     obtain ⟨⟨f, en1⟩, hfail, h⟩ := bind_eq_ok h
@@ -986,7 +1032,7 @@ private theorem workerQuoteSound_member1 {o : Option InputId} {rows : U32 → Op
       (fun _ he => by cases he), fun _ _ he => by cases he⟩
   all_goals
     have hshape := reads_shape_of_slot hr hsv (fun _ _ h => by cases h) (fun _ h => by cases h)
-      (fun _ h => by cases h) (fun _ h => by cases h) (fun h => by cases h)
+      (fun _ h => by cases h) (fun _ h => by cases h) (fun _ h => by cases h) (fun h => by cases h)
     dsimp only at h
     refine workerQuoteSound_binder ih legal flat hinv ho hr hb ha hsv hshape h ?_
     unfold VerifierHoldsImpl.quoteBinderBody
@@ -1031,7 +1077,7 @@ theorem eval_term_okP (W : Layered.Nbe.World) {o : Option InputId} {G : Ghost} {
   have hroot : EnvRep (EngineRd en) nbe.ROOT CEnv.empty := envRep_root_id hinv.cache.substRoots
   have hrootA : (G.handles.env nbe.ROOT).Allows Δ := by rw [hinv.cache.substRootsOrigin.1]; trivial
   obtain ⟨G1, hp1, hout⟩ := Knot.engine_eval_soundP W o q legal hinv hroot CEnv.Below.root hrootA (bodyAt_of hev)
-  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L021_1.eq_body] at h
+  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L022_0.eq_body] at h
   obtain ⟨rfl, rfl⟩ := workerVerdict_ok_eqP h
   obtain ⟨a, har, hsc, hus, hevd⟩ := hout
   have heA : (evalOrigin W Δ G1.handles nbe.ROOT e).Allows Δ :=
@@ -1051,7 +1097,7 @@ theorem types_agree_trueP (W : Layered.Nbe.World) {o : Option InputId} {G : Ghos
   rw [Twin.Body.Kernel.nbe.Engine.types_agree.eq_body] at h
   obtain ⟨⟨r0, en1⟩, after, hcv, h⟩ := body_bind_ok h
   obtain ⟨G1, hp1, hout⟩ := Knot.engine_conv_entry_soundP W o q legal hinv hx hy hbx hby hax hay (bodyAt_of hcv)
-  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i1581052555.LeapRefinement.Host.Twin.Bodies.L021_1.eq_body] at h
+  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i1581052555.LeapRefinement.Host.Twin.Bodies.L022_1.eq_body] at h
   obtain ⟨rfl, rfl⟩ := workerVerdict_ok_eqP h
   exact ⟨G1, hp1, ConversionEvidence.replays (hout rfl) (LocalOrigin.join_allows hax hay)⟩
 
@@ -1101,7 +1147,7 @@ theorem reduce_soundP {o : Option InputId} {rows : U32 → Option env.Decl}
         obtain ⟨⟨r2, en2'⟩, after2, hw2, hv2⟩ := body_bind_ok hwh
         obtain ⟨G2, hp2, hout2⟩ := Knot.engine_whnf_soundP (engineWorld en1) o mid1 legal1
           hq1.inv hr1 (hb1 _) ha1 (bodyAt_of hw2)
-        rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L021_1.eq_body] at hv2
+        rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L022_1.eq_body] at hv2
         obtain ⟨rfl, rfl⟩ := workerVerdict_ok_eqP hv2
         have hq2 := ReadbackPostIn.of_engine hq1.outer hp2
         obtain ⟨⟨r3, en3⟩, mid3, hrb, h⟩ := body_bind_ok h
@@ -1109,7 +1155,7 @@ theorem reduce_soundP {o : Option InputId} {rows : U32 → Option env.Decl}
         obtain ⟨hr3, rfl⟩ := Prod.mk.inj (Result.ok_injective fin)
         rw [Twin.Body.Kernel.nbe.Engine.read_back.eq_body] at hrb
         obtain ⟨⟨r4, en4⟩, after3, hq, hv3⟩ := body_bind_ok hrb
-        rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L021_1.eq_body] at hv3
+        rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L022_1.eq_body] at hv3
         cases hr3
         obtain ⟨rfl, rfl⟩ := workerVerdict_ok_eqP hv3
         obtain ⟨bv, hbr, hbsc, hbus, hwev⟩ := hout2
@@ -1193,7 +1239,7 @@ theorem infer_soundP {o : Option InputId} {rows : U32 → Option env.Decl}
     have hrootA : (G.handles.env nbe.ROOT).Allows Δ := by rw [hinv.cache.substRootsOrigin.1]; trivial
     obtain ⟨G1, hp1, hinfOut⟩ := Knot.engine_infer_soundP (engineWorld ck.en) o q legal
       hinv hroot CEnv.Below.root hrootA (bodyAt_of hinf)
-    rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L021_1.eq_body] at hv1
+    rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L022_0.eq_body] at hv1
     obtain ⟨rfl, rfl⟩ := workerVerdict_ok_eqP hv1
     obtain ⟨τ, hvR, hvSc, hvUs, hvEv⟩ := hinfOut
     have hvEv' : ScopedEvidence (engineWorld ck.en) G1 (evalOrigin (engineWorld ck.en) Δ G.handles nbe.ROOT e)
@@ -1214,7 +1260,7 @@ theorem infer_soundP {o : Option InputId} {rows : U32 → Option env.Decl}
     obtain ⟨hr1, rfl⟩ := Prod.mk.inj (Result.ok_injective fin)
     rw [Twin.Body.Kernel.nbe.Engine.read_back.eq_body] at hrb
     obtain ⟨⟨r2, en3⟩, after2, hq, hv2⟩ := body_bind_ok hrb
-    rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L021_1.eq_body] at hv2
+    rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L022_1.eq_body] at hv2
     cases hr1
     obtain ⟨rfl, rfl⟩ := workerVerdict_ok_eqP hv2
     obtain ⟨G3, hq3, hout3, hm3⟩ := workerQuote_soundP
