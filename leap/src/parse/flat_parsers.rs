@@ -18,7 +18,7 @@ use super::tokens::{FlatTrie, FlatTrieEdge, FlatTrieNode, TokenStr, TokenTable};
 use crate::name::{Name, NameDelta, NameSet, Names};
 
 const MAGIC: [u8; 8] = *b"LEAPPRS1";
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const NUM_SECTIONS: usize = 28;
 
 const SEC_NAMES: usize = 0;
@@ -217,11 +217,20 @@ pub(super) struct FlatSymbolSlot {
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(super) struct FlatGDeclSlot {
+    pub(super) name: u32,
+    pub(super) owner: u32,
+    pub(super) pid: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(super) struct FlatPsDeclSlot {
     pub(super) name: u32,
+    pub(super) owner: u32,
     pub(super) pid: u32,
     pub(super) leading: u8,
-    pub(super) _pad: [u8; 7],
+    pub(super) _pad: [u8; 3],
 }
 
 #[repr(C)]
@@ -615,6 +624,11 @@ fn hash_u32(x: u32) -> usize {
 }
 
 #[inline]
+fn hash_u32_pair(a: u32, b: u32) -> usize {
+    hash_u32(a ^ b.wrapping_mul(0x85ebca6b))
+}
+
+#[inline]
 fn fnv_str(s: &str) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for &b in s.as_bytes() {
@@ -795,7 +809,7 @@ impl FlatParsers {
     }
 
     #[inline]
-    pub(super) fn g_decls_table(&self) -> &[FlatU32Kv] {
+    pub(super) fn g_decls_table(&self) -> &[FlatGDeclSlot] {
         bytemuck::cast_slice(self.bytes(SEC_G_DECLS_TABLE))
     }
 
@@ -1004,20 +1018,20 @@ impl FlatParsers {
         true
     }
 
-    pub(super) fn g_decl_get(&self, n: Name) -> Option<Pid> {
+    pub(super) fn g_decl_get(&self, n: Name, owner: Name) -> Option<Pid> {
         let tbl = self.g_decls_table();
         if tbl.is_empty() {
             return None;
         }
         let mask = self.inner.g_decls_mask as usize;
-        let mut slot = hash_u32(n.0) & mask;
+        let mut slot = hash_u32_pair(n.0, owner.0) & mask;
         for _ in 0..=mask {
-            let kv = tbl[slot];
-            if kv.key == u32::MAX {
+            let s = tbl[slot];
+            if s.name == u32::MAX {
                 return None;
             }
-            if kv.key == n.0 {
-                return Some(kv.val);
+            if s.name == n.0 && s.owner == owner.0 {
+                return Some(s.pid);
             }
             slot = (slot + 1) & mask;
         }
@@ -1098,19 +1112,19 @@ impl FlatParsers {
         &all[start..end]
     }
 
-    pub(super) fn ps_decl_get(&self, n: Name) -> Option<(bool, Pid)> {
+    pub(super) fn ps_decl_get(&self, n: Name, owner: Name) -> Option<(bool, Pid)> {
         let tbl = self.ps_decls_table();
         if tbl.is_empty() {
             return None;
         }
         let mask = self.inner.ps_decls_mask as usize;
-        let mut slot = hash_u32(n.0) & mask;
+        let mut slot = hash_u32_pair(n.0, owner.0) & mask;
         for _ in 0..=mask {
             let s = tbl[slot];
             if s.name == u32::MAX {
                 return None;
             }
-            if s.name == n.0 {
+            if s.name == n.0 && s.owner == owner.0 {
                 return Some((s.leading != 0, s.pid));
             }
             slot = (slot + 1) & mask;
@@ -1489,7 +1503,7 @@ impl FlatParsers {
             check_section::<FlatNode>(mmap.len(), hdr.sections[SEC_G_NODES])?,
             check_section::<FlatPInfo>(mmap.len(), hdr.sections[SEC_G_INFO_VALS])?,
             check_section::<FlatU32Kv>(mmap.len(), hdr.sections[SEC_G_INFO_TABLE])?,
-            check_section::<FlatU32Kv>(mmap.len(), hdr.sections[SEC_G_DECLS_TABLE])?,
+            check_section::<FlatGDeclSlot>(mmap.len(), hdr.sections[SEC_G_DECLS_TABLE])?,
             check_section::<FlatU32Kv>(mmap.len(), hdr.sections[SEC_G_ALIASES_TABLE])?,
             check_section::<FlatSymbolSlot>(mmap.len(), hdr.sections[SEC_G_SYMBOLS_TABLE])?,
             check_section::<FlatU32Kv>(mmap.len(), hdr.sections[SEC_G_DECL_NODES_TABLE])?,
@@ -1512,7 +1526,7 @@ impl FlatParsers {
         ];
 
         check_table_mask(sections[SEC_G_INFO_TABLE][1] / std::mem::size_of::<FlatU32Kv>(), hdr.g_infos_mask, "g_infos")?;
-        check_table_mask(sections[SEC_G_DECLS_TABLE][1] / std::mem::size_of::<FlatU32Kv>(), hdr.g_decls_mask, "g_decls")?;
+        check_table_mask(sections[SEC_G_DECLS_TABLE][1] / std::mem::size_of::<FlatGDeclSlot>(), hdr.g_decls_mask, "g_decls")?;
         check_table_mask(sections[SEC_G_ALIASES_TABLE][1] / std::mem::size_of::<FlatU32Kv>(), hdr.g_aliases_mask, "g_aliases")?;
         check_table_mask(sections[SEC_G_SYMBOLS_TABLE][1] / std::mem::size_of::<FlatSymbolSlot>(), hdr.g_symbols_mask, "g_symbols")?;
         check_table_mask(sections[SEC_G_DECL_NODES_TABLE][1] / std::mem::size_of::<FlatU32Kv>(), hdr.g_decl_nodes_mask, "g_decl_nodes")?;
@@ -1875,8 +1889,22 @@ pub(super) fn write_parsers_with(
     let (g_info_table, g_infos_mask) = build_u32_table(&info_entries);
 
     // 3. Graph decls, aliases, symbols, decl_nodes, unsupported_holes.
-    let g_decls_vec: Vec<(u32, u32)> = ps.g.collect_all_decls().into_iter().map(|(n, p)| (n.0, p)).collect();
-    let (g_decls_table, g_decls_mask) = build_u32_table(&g_decls_vec);
+    let all_g_decls = ps.g.collect_all_decls();
+    let (g_decls_table, g_decls_mask) = if all_g_decls.is_empty() {
+        (Vec::new(), 0)
+    } else {
+        let cap = (all_g_decls.len() * 2).next_power_of_two().max(4);
+        let mask = cap - 1;
+        let mut tbl = vec![FlatGDeclSlot { name: u32::MAX, owner: 0, pid: 0 }; cap];
+        for (n, owner, pid) in all_g_decls {
+            let mut slot = hash_u32_pair(n.0, owner.0) & mask;
+            while tbl[slot].name != u32::MAX {
+                slot = (slot + 1) & mask;
+            }
+            tbl[slot] = FlatGDeclSlot { name: n.0, owner: owner.0, pid };
+        }
+        (tbl, mask as u32)
+    };
 
     let g_aliases_vec: Vec<(u32, u32)> = ps.g.collect_all_aliases().into_iter().map(|(n, p)| (n.0, p.unwrap_or(u32::MAX))).collect();
     let (g_aliases_table, g_aliases_mask) = build_u32_table(&g_aliases_vec);
@@ -1926,13 +1954,13 @@ pub(super) fn write_parsers_with(
     } else {
         let cap = (all_ps_decls.len() * 2).next_power_of_two().max(4);
         let mask = cap - 1;
-        let mut tbl = vec![FlatPsDeclSlot { name: u32::MAX, pid: 0, leading: 0, _pad: [0; 7] }; cap];
-        for (n, (leading, pid)) in all_ps_decls {
-            let mut slot = hash_u32(n.0) & mask;
+        let mut tbl = vec![FlatPsDeclSlot { name: u32::MAX, owner: 0, pid: 0, leading: 0, _pad: [0; 3] }; cap];
+        for (n, owner, (leading, pid)) in all_ps_decls {
+            let mut slot = hash_u32_pair(n.0, owner.0) & mask;
             while tbl[slot].name != u32::MAX {
                 slot = (slot + 1) & mask;
             }
-            tbl[slot] = FlatPsDeclSlot { name: n.0, pid, leading: leading as u8, _pad: [0; 7] };
+            tbl[slot] = FlatPsDeclSlot { name: n.0, owner: owner.0, pid, leading: leading as u8, _pad: [0; 3] };
         }
         (tbl, mask as u32)
     };
