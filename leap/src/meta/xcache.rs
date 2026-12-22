@@ -92,7 +92,11 @@ struct Sealed {
 
 /// The answers a published signature's environment has, for a proof that runs in another runtime.
 #[derive(Clone)]
-pub(crate) struct Answers(SealedAnswers);
+pub(crate) struct Answers {
+    sealed: SealedAnswers,
+    /// The last write number the answers can have.
+    stored: u64,
+}
 
 type SealedAnswers = im::HashMap<std::sync::Arc<[u32]>, std::sync::Arc<Sealed>, rustc_hash::FxBuildHasher>;
 
@@ -572,13 +576,15 @@ impl Meta {
 
     pub(crate) fn publish_answers(&mut self) -> Answers {
         self.xcache.seal();
-        Answers(self.xcache.sealed.clone())
+        Answers { sealed: self.xcache.sealed.clone(), stored: self.xcache_store_seq }
     }
 
     /// The engine of a proof's own runtime has found no answers yet. Its registrations are the signature's.
     pub(crate) fn install_answers(&mut self, answers: Answers) {
         assert!(self.xcache.open.is_empty() && self.xcache.sealed.is_empty(), "a proof starts from its signature's answers");
-        self.xcache.sealed = answers.0;
+        self.xcache.sealed = answers.sealed;
+        // A checkpoint keeps the answers written before it by their numbers. The proof's own follow its signature's.
+        self.xcache_store_seq = self.xcache_store_seq.max(answers.stored);
     }
 
     pub(crate) fn end_answer_branch(&mut self, saved: AnswerBranch) {
@@ -1090,8 +1096,22 @@ mod tests {
             let (goal, inst) = build(&mut reader, true);
             reader.xcache.clear_answers();
             reader.install_answers(answers);
-            let key = reader.xkey(goal, &[], true).unwrap();
-            reader.xcache_get(&key).unwrap().unwrap().expr == inst
+            let known = |m: &mut Meta, goal| {
+                let key = m.xkey(goal, &[], true).unwrap();
+                m.xcache_get(&key).map(|answer| answer.unwrap().expr)
+            };
+            assert_eq!(known(&mut reader, goal), Some(inst));
+            // The proof goes back to a point after its signature: the answers it had there stay.
+            let saved = reader.environment_checkpoint();
+            let late = reader.n("Late");
+            let late = reader.st.cnst(late, &[]);
+            let key = reader.xkey(late, &[], true).unwrap();
+            reader.xcache_put(key, &Some(Cached { expr: inst, num_mvars: 0, lparams: Vec::new() }));
+            assert_eq!(known(&mut reader, late), Some(inst));
+            reader.entries_changed();
+            assert!(reader.restore_environment(&saved));
+            assert_eq!(known(&mut reader, late), None);
+            known(&mut reader, goal) == Some(inst)
         });
         assert!(found.join().unwrap());
     }
