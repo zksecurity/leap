@@ -49,12 +49,6 @@ theorem ParamCert.lit (hL : LitFrame W g F k' T Δ) {en : nbe.Engine} {d p : U32
   obtain ⟨hRb', hvb⟩ := Replays.lit_form hL hRb ⟨litEnvFor_empty _ _ _ _, hpt i pt o hc hl⟩
   exact ⟨i, pt, o, va, vb, hc, hl, hRa', hRb', ConvReplays.lit hL hcv hva hvb⟩
 
-theorem FieldCert.lit (hL : LitFrame W g F k' T Δ) {d : U32} {ul : Lvl} (h : FieldCert W T Δ d ul)
-    (hd : LitTerm W g F d) : FieldCert { W with known := k' } T Δ d ul := by
-  obtain ⟨τ, u, hI, hWh, hlv⟩ := h
-  obtain ⟨hI', hτ⟩ := Replays.lit_form hL hI ⟨litEnvFor_empty _ _ _ _, hd⟩
-  exact ⟨τ, u, hI', (Replays.lit_form hL hWh hτ).1, hlv⟩
-
 theorem FieldCertImp.lit (hL : LitFrame W g F k' T Δ) {d : U32} {ul : Lvl} {isImp : Bool}
     (h : FieldCertImp W T Δ d ul isImp)
     (hd : LitTerm W g F d) : FieldCertImp { W with known := k' } T Δ d ul isImp := by
