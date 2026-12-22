@@ -33,6 +33,25 @@ Start with ordinary declaration changes. Retain the existing source, options, fi
 
 In Strata, making `varOpen_denote` public has 103 visible dependents on the pinned graph and one recorded external user of the name. In Clean, `validateComponent` has no recorded external users, yet the exposed `validateComponents` calls it. A consumer can observe a changed body by unfolding the wrapper. Even the classification of an edit needs the enclosing scope. In Clean's addition theorems, the namespace ends inside an open `@[expose] public section`, so a plain theorem appended there is public.
 
-## Shadow count
+## Can a bare theorem leave the extensions unchanged?
 
-Keep the normal build and compare candidates with forced outputs. Count how many import changes affect only ordinary declarations, how many readers would have to decline, and how much dependent work and kernel repacking remain. Compare diagnostics, failures and all artifact sections. Measure the cost of recording on cold builds and ordinary edits too. A missing observation invalidates the rule even if every sampled output agrees.
+No. In all twelve central edits on Lean 4.37 the edited file uses `module`. Decoding the artifacts and comparing the arrays at each level gives the following differences. Removing the new entries restores the old order and contents. Parser data, IR and every other record and extension agree. In the dependents only the kernel section changes.
+
+| Addition per edited file | Levels | Clean, 8 builds | Strata, 4 builds |
+|---|---|---:|---:|
+| `Records` adds one `Record::DeclRanges` | Full records | 60 → 61 | 35 → 36 |
+| `ColdEntries` adds one `Lean.declRangeExt` entry | Server and private | 5 → 6 | 4 → 5 |
+| `Entries` adds `(newName, #[])` to `_private.Lean.Util.CollectAxioms.0.Lean.exportedAxiomsExt` | Exported, server and private | 7 → 8 | 17 → 18 |
+
+[The exporter](../../leap/src/elab/lean_meta/env.rs) includes every public constant in the axiom extension, even when its axiom set is empty. [The exported entries hash](../../leap/src/elab/lean_meta.rs) excludes only `privateConstKindsExt`. A fresh public theorem therefore fails the unchanged-extensions test in both projects. The public record hash filters declaration ranges for module files, but Lean's `findDeclarationRangesCore?` tries the exported and server views. Legacy files use the full hash for the public interface and export axiom entries for all constants.
+
+## How much could allowing both changes save?
+
+A source screen counts newly appearing or promoted `theorem` and `lemma` names. It excludes explicit private declarations, apparent changes to imports or other declaration kinds, and added attribute or doc string lines. It can count renames and mixed proof edits, miss generated declarations and misjudge visibility. It does not reconstruct historical artifacts.
+
+| Project | Candidates with `module` | Candidates without `module` | Dependent work, whole commits | Eight-core estimate, whole commits | Eight-core estimate, separate files |
+|---|---:|---:|---:|---:|---:|
+| Clean | 13 / 889 | 0 / 64 | 3.73% | 2.68% | 2.71% |
+| Strata | 18 / 3,112 | No such files | 1.28% | 1.24% | 0.76% |
+
+Only two Clean candidates and no Strata candidates are pure insertions after removing blank lines and line comments. The estimates give all candidates free dependent builds, keeping files edited in the same commit and dependents also reached by another kind of change. Even this scenario saves too little to justify tracking observations and repacking for this rule.
