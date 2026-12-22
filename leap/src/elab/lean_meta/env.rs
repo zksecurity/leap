@@ -6341,7 +6341,7 @@ pub fn warm_precompiled_module<C: Core>(rt: &mut Rt<H<C>>, module: &str) {
     {
         let n = super::syntax::lean_name_owned(&mut rt.host, native);
         let exports = super::precompiled::exports(module_private_entries(rt, module, "Lean.exportAttr"));
-        super::precompiled::load(rt, module, n.borrow(), decls, &exports, content);
+        super::precompiled::warm(rt, module, n.borrow(), decls, &exports, content);
     }
 }
 

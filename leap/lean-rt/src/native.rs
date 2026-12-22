@@ -417,6 +417,12 @@ fn ir_decl_name<'a>(d: Ref<'a, crate::views::IrDecl>) -> Ref<'a, crate::views::N
     }
 }
 
+/// Whether every IR declaration in `decls` has a distinct name.
+pub fn decls_unique(decls: &[Ref<'_, crate::views::IrDecl>]) -> bool {
+    let mut seen: rustc_hash::FxHashSet<Vec<u8>> = rustc_hash::FxHashSet::default();
+    decls.iter().all(|d| seen.insert(encode_name(ir_decl_name(*d))))
+}
+
 /// Whether a module's IR declarations are free of intra-module name duplicates and cross-module
 /// owner collisions in `rt`, so compiling or loading it natively via [`ModuleSource::Declarations`]
 /// can bind cleanly.
@@ -1141,12 +1147,37 @@ impl<H: Host> Rt<H> {
         }
     }
 
-    /// Revoke the `Source::Declarations` module owning `f`, if any (called when `f` is replaced).
-    pub(crate) fn revoke_decl_module_for(&mut self, f: u32) {
+    /// Revoke the `Source::Declarations` module owning `f`, if any (called when `f` is replaced
+    /// or when a pending direct callee cannot be resolved to the owning module's declaration).
+    pub fn revoke_decl_module_for(&mut self, f: u32) {
         let owner = self.native.as_ref().and_then(|st| st.decl_fn_owner.get(&f).copied());
         if let Some(m_idx) = owner {
             self.revoke_decl_module(m_idx);
         }
+    }
+
+    /// Whether the `Source::Declarations` module owning `f` still has unverified direct callees.
+    pub fn has_pending_direct_callees(&self, f: u32) -> bool {
+        let Some(st) = self.native.as_ref() else { return false };
+        let Some(&m_idx) = st.decl_fn_owner.get(&f) else { return false };
+        let m = &st.modules[m_idx];
+        !m.revoked && m.pending_direct_callees > 0
+    }
+
+    /// Pending direct intra-module callees still blocking activation of the `Source::Declarations`
+    /// module that owns `f`, if any.
+    pub fn pending_direct_callees(&self, f: u32) -> Vec<u32> {
+        let Some(st) = self.native.as_ref() else { return Vec::new() };
+        let Some(&m_idx) = st.decl_fn_owner.get(&f) else { return Vec::new() };
+        let m = &st.modules[m_idx];
+        if m.revoked || m.pending_direct_callees == 0 {
+            return Vec::new();
+        }
+        m.decl_fns
+            .iter()
+            .copied()
+            .filter(|g| st.pending_named.get(g).is_some_and(|p| p.module == m_idx && p.direct))
+            .collect()
     }
 
     /// Install the native code of `f`, whose declaration was just added at `d_addr`, if a precompiled
