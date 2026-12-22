@@ -3752,17 +3752,18 @@ impl<H: Host> Rt<H> {
                 if args.is_empty() && fun.head.as_ref().is_some_and(|h| h.params_is_empty()) {
                     return self.constant(f);
                 }
-                let native = if !self.trace {
-                    let cached = fun.native;
-                    cached.or_else(|| self.resolve_image_native(f).map(|(n, _)| n))
-                } else {
-                    None
-                };
-                if let Some(n) = native {
-                    if !args.is_empty() {
-                        self.entry[f as usize] = Entry::Native(n);
+                if !self.trace {
+                    // Calls from the host share the entry that native and interpreted
+                    // callers resolved. Replacing the declaration resets this entry.
+                    if let Some(n) = self.entry_native(f) {
+                        return self.call_native(n, args);
                     }
-                    return self.call_native(n, args);
+                    if let Some(n) = fun.native.or_else(|| self.resolve_image_native(f).map(|(n, _)| n)) {
+                        if !args.is_empty() {
+                            self.cache_entry_native(f, n);
+                        }
+                        return self.call_native(n, args);
+                    }
                 }
                 if self.trace {
                     eprintln!("[ir] {} {:x?}", self.fns[f as usize].name().to_string(), args);
