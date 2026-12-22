@@ -1959,6 +1959,11 @@ pub struct Meta {
     /// Order of instance answer writes in this engine. Stashing or restoring
     /// the cache must not reuse a number held by a live checkpoint.
     xcache_store_seq: u64,
+    /// The write number at which the innermost open branch of the answers began (`begin_answer_branch`).
+    answer_branch: Option<u64>,
+    /// The write numbers of the answers that ended with their branch, as ranges after a number through another, in order
+    /// and apart (`resume_xcache`).
+    ended_answers: Vec<(u64, u64)>,
     /// The environment's modules, for per-module environments (`enter_module`).
     pub modules: Option<crate::modules::Modules>,
     /// The kernel declarations are checked with, when a run has one (a file build does).
@@ -2264,6 +2269,8 @@ impl Meta {
             dirty_l: Vec::new(),
             xcache: xcache::XCache::with_red_version(caches_red),
             xcache_store_seq: 0,
+            answer_branch: None,
+            ended_answers: Vec::new(),
             environment_generation: 0,
             branch_view_changes: 0,
             entries_version: 0,

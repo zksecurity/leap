@@ -88,11 +88,17 @@ struct Answer {
 struct Sealed {
     answer: Answer,
     found: std::sync::Arc<super::FoundSet>,
+    /// The answer this one replaced on an open branch, which the environment the branch left still has.
+    replaced: Option<std::sync::Arc<Sealed>>,
 }
 
 /// The answers a published signature's environment has, for a proof that runs in another runtime.
 #[derive(Clone)]
-pub(crate) struct Answers(SealedAnswers);
+pub(crate) struct Answers {
+    sealed: SealedAnswers,
+    /// The last write number the answers can have.
+    stored: u64,
+}
 
 type SealedAnswers = im::HashMap<std::sync::Arc<[u32]>, std::sync::Arc<Sealed>, rustc_hash::FxBuildHasher>;
 
@@ -100,8 +106,9 @@ type SealedAnswers = im::HashMap<std::sync::Arc<[u32]>, std::sync::Arc<Sealed>, 
 pub(crate) struct AnswerBranch {
     sealed: SealedAnswers,
     lineage: Rc<()>,
-    cut: usize,
     stored: u64,
+    /// The enclosing branch's start.
+    outer: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -111,10 +118,10 @@ pub struct XCache {
     /// The answers the declaration with looked-up constants `finder` has found, not sealed yet.
     open: FxHashMap<Vec<u32>, Answer>,
     finder: Option<super::Found>,
-    /// Replaced when every answer is dropped.
+    /// Replaced when a change to what the answers depend on drops some of them.
     lineage: Rc<()>,
-    /// The least index `keep_older_than` cut the answers at since the open branch began.
-    cut: usize,
+    /// The write number through which the cache has none of the answers that ended with their branch.
+    checked: u64,
     /// The version of the reducibility statuses (`info::Reducibility::version`) the answers were found under.
     pub(crate) red_version: u64,
     /// The hidden target last checked, and whether it is an instance or a prefix of one.
@@ -140,7 +147,7 @@ pub struct XCache {
 impl Default for XCache {
     fn default() -> Self {
         Self {
-            sealed: Default::default(), open: Default::default(), finder: None, lineage: Default::default(), cut: usize::MAX,
+            sealed: Default::default(), open: Default::default(), finder: None, lineage: Default::default(), checked: 0,
             red_version: 0, hidden_inst: None, inst_prefixes: Default::default(), inst_blocks: Default::default(),
             shaped: Default::default(), blocks_of: Default::default(), shape_toks: Vec::new(), scoped: Default::default(),
             hits: 0, stores: 0, refused: 0,
@@ -164,22 +171,40 @@ impl XCache {
     /// reducibility leaves them valid, as stock's persistent tier keeps an entry whose logged declaration changes are
     /// all about declarations added after it (`Environment.checkDeclChangeLog`).
     pub(crate) fn keep_older_than(&mut self, index: usize) {
-        self.cut = self.cut.min(index);
-        self.retain(|answer| answer.consts as usize <= index);
+        if self.retain(|answer| answer.consts as usize <= index) { self.lineage = Default::default(); }
     }
-    fn retain(&mut self, keep: impl Fn(&Answer) -> bool) {
+    /// Whether an answer was dropped. One it replaced on an open branch takes its place where `keep` keeps that.
+    fn retain(&mut self, keep: impl Fn(&Answer) -> bool) -> bool {
+        let open = self.open.len();
         self.open.retain(|_, answer| keep(answer));
-        if self.sealed.values().any(|sealed| !keep(&sealed.answer)) {
-            self.sealed.retain(|_, sealed| keep(&sealed.answer));
+        let gone: Vec<_> = self.sealed.iter().filter(|(_, sealed)| !keep(&sealed.answer))
+            .map(|(key, sealed)| {
+                let mut kept = sealed.replaced.clone();
+                while let Some(sealed) = &kept && !keep(&sealed.answer) { kept = sealed.replaced.clone(); }
+                (key.clone(), kept)
+            }).collect();
+        let dropped = !gone.is_empty() || self.open.len() != open;
+        for (key, kept) in gone {
+            match kept {
+                Some(sealed) => { self.sealed.insert(key, sealed); }
+                None => { self.sealed.remove(&key); }
+            }
         }
+        dropped
     }
-    /// The answers `finder` found are those of a finished declaration, or of its published signature.
-    fn seal(&mut self) {
+    /// The answers `finder` found are those of a finished declaration, or of its published signature. An answer it
+    /// replaces stays behind it when it was written by `branch`, the start of the innermost open branch.
+    fn seal(&mut self, branch: Option<u64>) {
         let Some(finder) = self.finder.take() else { return };
         if self.open.is_empty() { return; }
         let found = std::sync::Arc::new(finder.borrow().clone());
         for (key, answer) in self.open.drain() {
-            self.sealed.insert(key.into(), std::sync::Arc::new(Sealed { answer, found: found.clone() }));
+            let key: std::sync::Arc<[u32]> = key.into();
+            let replaced = branch.and_then(|start| {
+                let old = self.sealed.get(&key)?;
+                if old.answer.stored <= start { Some(old.clone()) } else { old.replaced.clone() }
+            });
+            self.sealed.insert(key, std::sync::Arc::new(Sealed { answer, found: found.clone(), replaced }));
         }
     }
     /// Drop the answers kept for later declarations.
@@ -551,7 +576,7 @@ impl Meta {
         };
         self.xcache.stores += 1;
         if self.xcache.finder.as_ref().is_none_or(|finder| !Rc::ptr_eq(finder, &self.found)) {
-            self.xcache.seal();
+            self.xcache.seal(self.answer_branch);
             self.xcache.finder = Some(self.found.clone());
         }
         self.xcache_store_seq += 1;
@@ -562,38 +587,57 @@ impl Meta {
     /// Lean keeps a persistent instance answer in the environment (`Environment.synthCache`). An asynchronous proof
     /// starts from the answers of its signature's environment, and the answers it finds end with its branch.
     pub(crate) fn begin_answer_branch(&mut self) -> AnswerBranch {
-        let c = &mut self.xcache;
-        c.seal();
+        self.xcache.seal(self.answer_branch);
+        let stored = self.xcache_store_seq;
         AnswerBranch {
-            sealed: c.sealed.clone(), lineage: c.lineage.clone(),
-            cut: std::mem::replace(&mut c.cut, usize::MAX), stored: self.xcache_store_seq,
+            sealed: self.xcache.sealed.clone(), lineage: self.xcache.lineage.clone(), stored,
+            outer: self.answer_branch.replace(stored),
         }
     }
 
     pub(crate) fn publish_answers(&mut self) -> Answers {
-        self.xcache.seal();
-        Answers(self.xcache.sealed.clone())
+        self.xcache.seal(self.answer_branch);
+        Answers { sealed: self.xcache.sealed.clone(), stored: self.xcache_store_seq }
     }
 
     /// The engine of a proof's own runtime has found no answers yet. Its registrations are the signature's.
     pub(crate) fn install_answers(&mut self, answers: Answers) {
         assert!(self.xcache.open.is_empty() && self.xcache.sealed.is_empty(), "a proof starts from its signature's answers");
-        self.xcache.sealed = answers.0;
+        self.xcache.sealed = answers.sealed;
+        // A checkpoint keeps the answers written before it by their numbers. The proof's own follow its signature's.
+        self.xcache_store_seq = self.xcache_store_seq.max(answers.stored);
     }
 
     pub(crate) fn end_answer_branch(&mut self, saved: AnswerBranch) {
+        self.answer_branch = saved.outer;
+        if self.xcache_store_seq == saved.stored && Rc::ptr_eq(&self.xcache.lineage, &saved.lineage) { return; }
+        // A number of its own ends the range, so that a branch around it that writes nothing more ends later.
+        self.xcache_store_seq += 1;
+        while self.ended_answers.last().is_some_and(|&(start, _)| start >= saved.stored) { self.ended_answers.pop(); }
+        self.ended_answers.push((saved.stored, self.xcache_store_seq));
         let c = &mut self.xcache;
-        if !Rc::ptr_eq(&c.lineage, &saved.lineage) {
-            // The proof changed what every answer depends on.
+        if Rc::ptr_eq(&c.lineage, &saved.lineage) {
+            crate::shared::clear_map(&mut c.open);
+            c.finder = None;
+            c.sealed = saved.sealed;
+        } else {
             c.keep_stored_by(saved.stored);
-            c.cut = c.cut.min(saved.cut);
-            return;
         }
-        crate::shared::clear_map(&mut c.open);
-        c.finder = None;
-        c.sealed = saved.sealed;
-        let cut = std::mem::replace(&mut c.cut, saved.cut);
-        if cut != usize::MAX { c.keep_older_than(cut); }
+        c.checked = self.xcache_store_seq;
+    }
+
+    /// Answer from cache `xcache` again, which an environment kept while another was selected. A branch can have ended
+    /// since then: its answers leave, wherever the cache was kept.
+    pub(crate) fn resume_xcache(&mut self, mut xcache: XCache) {
+        let ended = &self.ended_answers[self.ended_answers.partition_point(|&(_, end)| end <= xcache.checked)..];
+        if let Some(&(_, last)) = ended.last() {
+            xcache.retain(|answer| {
+                ended.get(ended.partition_point(|&(_, end)| end < answer.stored)).is_none_or(|&(start, _)| answer.stored <= start)
+            });
+            xcache.checked = last;
+        }
+        xcache.red_version = self.info.red.version();
+        self.xcache = xcache;
     }
 
     #[inline]
@@ -996,7 +1040,7 @@ impl XCache {
             inst_prefixes: self.inst_prefixes.clone(), scoped: self.scoped.clone() }
     }
     pub(crate) fn environment(&self) -> Self {
-        self.registrations().cache()
+        XCache { checked: self.checked, ..self.registrations().cache() }
     }
 }
 
@@ -1090,10 +1134,157 @@ mod tests {
             let (goal, inst) = build(&mut reader, true);
             reader.xcache.clear_answers();
             reader.install_answers(answers);
-            let key = reader.xkey(goal, &[], true).unwrap();
-            reader.xcache_get(&key).unwrap().unwrap().expr == inst
+            let known = |m: &mut Meta, goal| {
+                let key = m.xkey(goal, &[], true).unwrap();
+                m.xcache_get(&key).map(|answer| answer.unwrap().expr)
+            };
+            assert_eq!(known(&mut reader, goal), Some(inst));
+            // The proof goes back to a point after its signature: the answers it had there stay.
+            let saved = reader.environment_checkpoint();
+            let late = reader.n("Late");
+            let late = reader.st.cnst(late, &[]);
+            let key = reader.xkey(late, &[], true).unwrap();
+            reader.xcache_put(key, &Some(Cached { expr: inst, num_mvars: 0, lparams: Vec::new() }));
+            assert_eq!(known(&mut reader, late), Some(inst));
+            reader.entries_changed();
+            assert!(reader.restore_environment(&saved));
+            assert_eq!(known(&mut reader, late), None);
+            known(&mut reader, goal) == Some(inst)
         });
         assert!(found.join().unwrap());
+    }
+
+    /// A layer the proof opens keeps the cache from before its first change, for the environments outside it, and so
+    /// does a checkpoint taken there. Going back to one after the proof gives the signature's answers, also where the
+    /// proof found another for its problem.
+    #[test]
+    fn answers_of_a_proof_leave_the_caches_its_layers_keep() {
+        for checkpoint in [false, true] { check_layers_after_proof(checkpoint); }
+    }
+
+    fn check_layers_after_proof(checkpoint: bool) {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let module = m.n("Module");
+        let mut modules = crate::modules::Modules::empty();
+        modules.add_module(module, &[], true);
+        m.modules = Some(modules);
+        m.enter_module_for_restore(module, true);
+        let [first, second] = ["first", "second"].map(|n| { let n = m.n(n); m.st.cnst(n, &[]) });
+        let key = |m: &mut Meta, class: &str| {
+            let class = m.n(class);
+            let goal = m.st.cnst(class, &[]);
+            m.xkey(goal, &[], true).unwrap()
+        };
+        let store = |m: &mut Meta, class: &str, expr| {
+            let k = key(m, class);
+            m.xcache_put(k, &Some(Cached { expr, num_mvars: 0, lparams: Vec::new() }));
+        };
+        let known = |m: &mut Meta, class: &str| {
+            let k = key(m, class);
+            m.xcache_get(&k).map(|answer| answer.unwrap().expr)
+        };
+        store(&mut m, "Header", first);
+        let branch = m.begin_answer_branch();
+        store(&mut m, "Header", second);
+        store(&mut m, "Proof", first);
+        // The proof's next declaration, whose answers are written after the ones above are sealed.
+        m.found = Default::default();
+        store(&mut m, "Nested", first);
+        let outer = m.enter_record_layer(1);
+        let aux = m.n("aux");
+        m.add_held_entry(&crate::record::Record::Reducibility { name: aux, status: "reducible".into(), scope: None });
+        store(&mut m, "Layer", first);
+        m.leave_record_layer(outer);
+        let saved = checkpoint.then(|| m.environment_checkpoint());
+        m.end_answer_branch(branch);
+        if let Some(saved) = saved { m.restore_environment(&saved); }
+        let gone = |m: &mut Meta| {
+            for class in ["Proof", "Nested", "Layer"] { assert_eq!(known(m, class), None, "{class}"); }
+            assert_ne!(known(m, "Header"), Some(second));
+        };
+        gone(&mut m);
+        assert!(m.select_record_layers(&|layer| (layer == 1).then_some(false)));
+        gone(&mut m);
+        // The checkpoint's journal can have lost the cache with a copy: the answer is then searched again.
+        assert!(checkpoint || known(&mut m, "Header") == Some(first));
+    }
+
+    /// A branch that ends inside another takes only its own answers from a cache kept since before it.
+    #[test]
+    fn a_kept_cache_loses_the_answers_of_every_branch_that_ended() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let store = |m: &mut Meta, class: &str| {
+            let class = m.n(class);
+            let goal = m.st.cnst(class, &[]);
+            let k = m.xkey(goal, &[], true).unwrap();
+            m.xcache_put(k, &None);
+        };
+        let known = |m: &mut Meta| ["Header", "Outer", "Inner", "After"].map(|class| {
+            let class = m.n(class);
+            let goal = m.st.cnst(class, &[]);
+            let k = m.xkey(goal, &[], true).unwrap();
+            m.xcache_get(&k).is_some()
+        });
+        store(&mut m, "Header");
+        let outer = m.begin_answer_branch();
+        store(&mut m, "Outer");
+        let inner = m.begin_answer_branch();
+        store(&mut m, "Inner");
+        let kept = m.xcache.clone();
+        m.end_answer_branch(inner);
+        let between = m.xcache.clone();
+        m.resume_xcache(kept.clone());
+        assert_eq!(known(&mut m), [true, true, false, false]);
+        m.end_answer_branch(outer);
+        store(&mut m, "After");
+        let after = m.xcache.clone();
+        for (cache, expected) in [(kept, [true, false, false, false]), (between, [true, false, false, false]), (after, [true, false, false, true])] {
+            m.resume_xcache(cache);
+            assert_eq!(known(&mut m), expected);
+        }
+        assert_eq!(m.ended_answers.len(), 1);
+    }
+
+    /// A signature that cannot read an earlier answer finds its own. Its proof has that one, inline and elsewhere, and
+    /// an answer the proof replaces it with leaves with the proof.
+    #[test]
+    fn a_proof_reads_the_answer_its_signature_found_again() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let [first, second, third] = ["first", "second", "third"].map(|n| { let n = m.n(n); m.st.cnst(n, &[]) });
+        let class = m.n("Class");
+        let goal = m.st.cnst(class, &[]);
+        let store = |m: &mut Meta, expr| {
+            let k = m.xkey(goal, &[], true).unwrap();
+            m.xcache_put(k, &Some(Cached { expr, num_mvars: 0, lparams: Vec::new() }));
+        };
+        let known = |m: &mut Meta| {
+            let k = m.xkey(goal, &[], true).unwrap();
+            m.xcache_get(&k).map(|answer| answer.unwrap().expr)
+        };
+        let target = m.n("target");
+        m.found.borrow_mut().names.insert(target);
+        store(&mut m, first);
+        m.found = Default::default();
+        m.set_hidden_names(&[target]);
+        assert_eq!(known(&mut m), None);
+        store(&mut m, second);
+        assert_eq!(known(&mut m), Some(second));
+        let branch = m.begin_answer_branch();
+        assert_eq!(known(&mut m), Some(second));
+        for (declaration, answer) in [(0, third), (1, first), (2, third)] {
+            m.found = Default::default();
+            store(&mut m, answer);
+            assert_eq!(known(&mut m), Some(answer), "{declaration}");
+        }
+        // Changing what the answers depend on takes the exact path back instead of the saved map.
+        m.xcache.lineage = Default::default();
+        m.end_answer_branch(branch);
+        assert_eq!(known(&mut m), Some(second));
+        let answers = m.publish_answers();
+        m.xcache.clear_answers();
+        m.install_answers(answers);
+        assert_eq!(known(&mut m), Some(second));
+        assert!(m.xcache.sealed.values().all(|sealed| sealed.replaced.is_none()));
     }
 
     #[test]
@@ -1261,7 +1452,7 @@ mod invalidation_tests {
             c.open.insert(vec![key], Answer { result: None, subtree_classes: 0, consts, stored: 0 });
         };
         for (key, consts) in [(1, 5), (2, 7), (3, 10)] { add(&mut c, key, consts); }
-        c.seal();
+        c.seal(None);
         for (key, consts) in [(4, 6), (5, 11)] { add(&mut c, key, consts); }
         c.keep_older_than(7);
         let mut kept: Vec<u32> = c.sealed.keys().map(|k| k[0]).chain(c.open.keys().map(|k| k[0])).collect();
