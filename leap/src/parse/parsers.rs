@@ -17,6 +17,9 @@ use std::rc::Rc;
 
 type R<T> = Result<T, String>;
 
+/// High bit distinguishing bootstrap-environment constant indices from host-environment constant indices.
+const BOOT_ID_BIT: u32 = 1 << 31;
+
 /// Lean constants the parser state is built with.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Consts {
@@ -118,9 +121,9 @@ pub struct Parsers {
     pub(super) aliases: FxHashMap<Name, V>,
     /// Each alias's `ParserAliasInfo` and arity (`registerAlias`).
     pub alias_info: Arc<FxHashMap<Name, AliasInfo>>,
-    /// Parser declarations compiled so far, with whether they are leading.
-    decls: FxHashMap<Name, (bool, Pid)>,
-    removed_decls: FxHashSet<Name>,
+    /// Parser declarations compiled so far, keyed by `(decl_name, const_id)`, with `(owner_module, (leading, pid))`.
+    decls: FxHashMap<(Name, u32), (Name, (bool, Pid))>,
+    removed_decls: FxHashSet<(Name, Name)>,
     /// The entries of the modules read so far.
     modules: FxHashMap<String, Rc<Vec<(Option<Name>, Scoped)>>>,
     /// Import-order prefixes, shared by files whose parser environments overlap.
@@ -141,7 +144,7 @@ pub struct Parsers {
     read_cats: FxHashSet<Name>,
     /// In a forked lane, keep per-lane parser decl/module additions off the zygote's tables.
     lane_mode: bool,
-    lane_decls: FxHashMap<Name, Option<(bool, Pid)>>,
+    lane_decls: FxHashMap<(Name, u32), Option<(Name, (bool, Pid))>>,
     lane_modules: FxHashMap<String, Rc<Vec<(Option<Name>, Scoped)>>>,
     lane_aliases: FxHashMap<Name, V>,
     /// Placeholders upgraded via [`Parsers::read_in_lean`] to concrete token-indexed `First` sets and/or
@@ -159,6 +162,28 @@ pub trait Host: NsScope {
     fn ex(&self) -> &Exprs;
     fn env(&self) -> &Env;
     fn env_get(&self, n: Name) -> Option<&crate::env::Const>;
+    /// Visible constant for `n` with its unique constant index and owning module (`Name::ANON` when unmodule'd).
+    fn env_get_id(&self, n: Name) -> Option<(u32, Name, &crate::env::Const)>;
+    /// Constant index and owning module of the visible constant named `n`, without materializing its body.
+    fn env_decl_id(&self, n: Name) -> Option<(u32, Name)>;
+    /// Unrestricted lookup for Lean's own builtin parser combinators and aliases (`Lean.Parser.*`),
+    /// which stock Lean compiles into the elaborator even when a user module only imports `Init`.
+    fn env_get_builtin_id(&self, n: Name) -> Option<(u32, Name, &crate::env::Const)> {
+        self.env_get_id(n)
+    }
+    fn env_decl_builtin_id(&self, n: Name) -> Option<(u32, Name)> {
+        self.env_decl_id(n)
+    }
+    /// Temporarily scope lookups to `module`'s import closure when compiling parsers outside an active module
+    /// and repeated constant names exist in the environment.
+    fn enter_parser_visibility_str(&mut self, _module: &str) -> Option<crate::meta::ParserVisibilitySaved> {
+        None
+    }
+    /// Temporarily scope lookups to `module`'s import closure (used when absorbing parser reports).
+    fn enter_parser_visibility(&mut self, _module: Name) -> Option<crate::meta::ParserVisibilitySaved> {
+        None
+    }
+    fn leave_parser_visibility(&mut self, _saved: crate::meta::ParserVisibilitySaved) {}
     /// Lean's `resolveGlobalName` in the host's scope with exporting unset (`resolveParserName (unsetExporting :=
     /// true)`), the namespaces `opened` (an enclosing `open … in`) opened last.
     fn resolve_global(&mut self, id: Name, opened: &[Name]) -> Vec<(Name, Vec<Name>)>;
@@ -209,11 +234,18 @@ impl Host for Plain<'_> {
     fn env_get(&self, n: Name) -> Option<&crate::env::Const> {
         self.env.get_eager(n)
     }
+    fn env_get_id(&self, n: Name) -> Option<(u32, Name, &crate::env::Const)> {
+        let i = self.env.index_of(n)?;
+        Some((i as u32, Name::ANON, self.env.get_eager(n)?))
+    }
+    fn env_decl_id(&self, n: Name) -> Option<(u32, Name)> {
+        self.env.index_of(n).map(|i| (i as u32, Name::ANON))
+    }
     /// The namespace scope's `open`s only: no aliases, `protected` names or private names.
     fn resolve_global(&mut self, id: Name, opened: &[Name]) -> Vec<(Name, Vec<Name>)> {
         let opens = std::sync::Arc::new(self.ns.opened().into_iter().chain(opened.iter().copied()).map(|ns| crate::elab::OpenDecl::Simple(ns, Vec::new())).collect());
         let current = self.ns.current();
-        let mut g = crate::elab::resolve::EnvNames { names: self.names, env: self.env, info: None, private_modules: Vec::new(), opens };
+        let mut g = crate::elab::resolve::EnvNames { names: self.names, env: self.env, modules: None, visible: None, info: None, private_modules: Vec::new(), opens };
         crate::elab::resolve::resolve_global_name(&mut g, current, id)
     }
     fn runs_lean(&self) -> bool {
@@ -246,10 +278,17 @@ impl Host for PlainStore<'_> {
     fn ex(&self) -> &Exprs { &self.st.ex }
     fn env(&self) -> &Env { self.env }
     fn env_get(&self, n: Name) -> Option<&crate::env::Const> { self.env.get(self.st, n) }
+    fn env_get_id(&self, n: Name) -> Option<(u32, Name, &crate::env::Const)> {
+        let i = self.env.index_of(n)?;
+        Some((i as u32, Name::ANON, self.env.at(self.st, i)))
+    }
+    fn env_decl_id(&self, n: Name) -> Option<(u32, Name)> {
+        self.env.index_of(n).map(|i| (i as u32, Name::ANON))
+    }
     fn resolve_global(&mut self, id: Name, opened: &[Name]) -> Vec<(Name, Vec<Name>)> {
         let opens = std::sync::Arc::new(self.ns.opened().into_iter().chain(opened.iter().copied()).map(|ns| crate::elab::OpenDecl::Simple(ns, Vec::new())).collect());
         let current = self.ns.current();
-        let mut g = crate::elab::resolve::EnvNames { names: &mut self.st.names, env: self.env, info: None, private_modules: Vec::new(), opens };
+        let mut g = crate::elab::resolve::EnvNames { names: &mut self.st.names, env: self.env, modules: None, visible: None, info: None, private_modules: Vec::new(), opens };
         crate::elab::resolve::resolve_global_name(&mut g, current, id)
     }
     fn runs_lean(&self) -> bool { false }
@@ -290,9 +329,10 @@ impl<'a> Src<'a> {
     pub fn new(host: &'a mut dyn Host, boot: Option<(&'a Exprs, &'a Env)>) -> Src<'a> {
         Src { host, boot, builtin: false }
     }
-    /// The same host, reading the boot definitions when there are any.
+    /// The same host, reading Lean's builtin parser combinators (from `boot` when present,
+    /// otherwise unrestricted from the toolchain environment).
     pub fn builtin(&mut self) -> Src<'_> {
-        Src { host: &mut *self.host, boot: self.boot, builtin: self.boot.is_some() }
+        Src { host: &mut *self.host, boot: self.boot, builtin: true }
     }
     pub fn boot(&self) -> Option<(&'a Exprs, &'a Env)> {
         self.boot
@@ -316,10 +356,46 @@ impl<'a> Src<'a> {
         }
     }
     pub fn env_get(&self, n: Name) -> Option<&crate::env::Const> {
-        match self.boot {
-            Some((_, env)) if self.builtin => env.get_eager(n),
-            _ => self.host.env_get(n),
+        if self.builtin {
+            match self.boot {
+                Some((_, env)) => env.get_eager(n),
+                None => self.host.env_get_builtin_id(n).map(|(_, _, c)| c),
+            }
+        } else {
+            self.host.env_get(n)
         }
+    }
+    pub fn env_get_id(&self, n: Name) -> Option<(u32, Name, &crate::env::Const)> {
+        if self.builtin {
+            match self.boot {
+                Some((_, env)) => {
+                    let i = env.index_of(n)?;
+                    Some(((i as u32) | BOOT_ID_BIT, Name::ANON, env.get_eager(n)?))
+                }
+                None => self.host.env_get_builtin_id(n),
+            }
+        } else {
+            self.host.env_get_id(n)
+        }
+    }
+    pub fn env_decl_id(&self, n: Name) -> Option<(u32, Name)> {
+        if self.builtin {
+            match self.boot {
+                Some((_, env)) => env.index_of(n).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON)),
+                None => self.host.env_decl_builtin_id(n),
+            }
+        } else {
+            self.host.env_decl_id(n)
+        }
+    }
+    pub(super) fn enter_parser_visibility_str(&mut self, module: &str) -> Option<crate::meta::ParserVisibilitySaved> {
+        if self.builtin { None } else { self.host.enter_parser_visibility_str(module) }
+    }
+    pub(super) fn enter_parser_visibility(&mut self, module: Name) -> Option<crate::meta::ParserVisibilitySaved> {
+        if self.builtin { None } else { self.host.enter_parser_visibility(module) }
+    }
+    pub(super) fn leave_parser_visibility(&mut self, saved: crate::meta::ParserVisibilitySaved) {
+        self.host.leave_parser_visibility(saved);
     }
     /// The namespace scope names resolve in.
     pub fn ns(&self) -> &dyn NsScope {
@@ -476,19 +552,19 @@ impl Parsers {
         self.c.clone()
     }
 
-    pub(super) fn collect_all_decls(&self) -> Vec<(Name, (bool, Pid))> {
-        let mut out: FxHashMap<Name, (bool, Pid)> = FxHashMap::default();
+    pub(super) fn collect_all_decls(&self) -> Vec<(Name, Name, (bool, Pid))> {
+        let mut out: FxHashMap<(Name, Name), (bool, Pid)> = FxHashMap::default();
         if let Some(flat) = &self.flat {
             for s in flat.ps_decls_table() {
-                if s.name != u32::MAX && !self.removed_decls.contains(&Name(s.name)) {
-                    out.insert(Name(s.name), (s.leading != 0, s.pid));
+                if s.name != u32::MAX && !self.removed_decls.contains(&(Name(s.name), Name(s.owner))) {
+                    out.insert((Name(s.name), Name(s.owner)), (s.leading != 0, s.pid));
                 }
             }
         }
-        for (&n, &v) in &self.decls {
-            out.insert(n, v);
+        for (&(n, _), &(owner, v)) in &self.decls {
+            out.insert((n, owner), v);
         }
-        out.into_iter().collect()
+        out.into_iter().map(|((n, owner), v)| (n, owner, v)).collect()
     }
 
     pub(super) fn collect_all_modules(&self) -> Vec<(String, Rc<Vec<(Option<Name>, Scoped)>>)> {
@@ -531,27 +607,27 @@ impl Parsers {
         self.memo.layer_for_lane();
     }
 
-    fn decl_get(&self, decl: &Name) -> Option<(bool, Pid)> {
+    fn decl_get(&self, decl: Name, const_id: u32, owner: Name) -> Option<(bool, Pid)> {
         if self.lane_mode
-            && let Some(&entry) = self.lane_decls.get(decl)
+            && let Some(entry) = self.lane_decls.get(&(decl, const_id))
         {
-            return entry;
+            return entry.map(|(_, r)| r);
         }
-        if let Some(&v) = self.decls.get(decl) {
+        if let Some(&(_, v)) = self.decls.get(&(decl, const_id)) {
             return Some(v);
         }
-        if !self.removed_decls.is_empty() && self.removed_decls.contains(decl) {
+        if !self.removed_decls.is_empty() && self.removed_decls.contains(&(decl, owner)) {
             return None;
         }
-        self.flat.as_ref().and_then(|f| f.ps_decl_get(*decl))
+        self.flat.as_ref().and_then(|f| f.ps_decl_get(decl, owner))
     }
 
-    fn decl_insert(&mut self, decl: Name, r: (bool, Pid)) {
+    fn decl_insert(&mut self, decl: Name, const_id: u32, owner: Name, r: (bool, Pid)) {
         if self.lane_mode {
-            self.lane_decls.insert(decl, Some(r));
+            self.lane_decls.insert((decl, const_id), Some((owner, r)));
         } else {
-            self.removed_decls.remove(&decl);
-            self.decls.insert(decl, r);
+            self.removed_decls.remove(&(decl, owner));
+            self.decls.insert((decl, const_id), (owner, r));
         }
     }
 
@@ -586,9 +662,13 @@ impl Parsers {
             crate::name::Part::Num(k) => k.into(),
         }).collect());
         let decls: Vec<_> = if self.lane_mode {
-            self.lane_decls.iter().filter_map(|(&n, v)| v.map(|_| parts(n))).collect()
+            self.lane_decls.iter()
+                .filter_map(|(&(n, _), v)| v.map(|(owner, _)| serde_json::json!([parts(n), parts(owner)])))
+                .collect()
         } else {
-            self.collect_all_decls().into_iter().map(|(n, _)| parts(n)).collect()
+            self.collect_all_decls().into_iter()
+                .map(|(n, owner, _)| serde_json::json!([parts(n), parts(owner)]))
+                .collect()
         };
         serde_json::json!({"cats": self.read_cats.iter().map(|&n| parts(n)).collect::<Vec<_>>(),
             "decls": decls}).to_string()
@@ -603,12 +683,43 @@ impl Parsers {
         let name = |names: &mut Names, parts: &serde_json::Value| parts.as_array().expect("a name's parts").iter()
             .fold(Name::ANON, |n, p| match p.as_u64() { Some(k) => names.num(n, k), None => names.str(n, p.as_str().expect("a name part")) });
         let cats: FxHashSet<Name> = report["cats"].as_array().expect("a report's categories").iter().map(|c| name(src.names_mut(), c)).collect();
-        let decls: Vec<Name> = report["decls"].as_array().expect("a report's declarations").iter().map(|d| name(src.names_mut(), d)).collect();
+        let decls: Vec<(Name, Name)> = report["decls"].as_array().expect("a report's declarations").iter().map(|entry| {
+            let pair = entry.as_array().expect("a reported declaration pair");
+            (name(src.names_mut(), &pair[0]), name(src.names_mut(), &pair[1]))
+        }).collect();
         let failures = self.failures.len();
         let before = if self.lane_mode { self.lane_decls.len() } else { self.decls.len() };
-        for decl in decls {
-            if self.decl_get(&decl).is_some() { continue; }
-            let _ = self.parser_of_decl(src, &cats, decl);
+        for (decl, owner) in decls {
+            let saved = (owner != Name::ANON).then(|| src.enter_parser_visibility(owner)).flatten();
+            let id_owner = src.env_decl_id(decl).or_else(|| {
+                (owner == Name::ANON)
+                    .then(|| src.boot().and_then(|(_, b)| b.index_of(decl)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON)))
+                    .flatten()
+            });
+            if let Some((const_id, actual_owner)) = id_owner
+                && (owner == Name::ANON || actual_owner == owner)
+                && self.decl_get(decl, const_id, actual_owner).is_none()
+            {
+                let f_before = self.failures.len();
+                let pid_start = self.g.next_pid();
+                let res = self.parser_of_decl(src, &cats, decl);
+                if res.is_err() || self.failures.len() != f_before {
+                    let failed_decls: Vec<Name> = self.failures[f_before..]
+                        .iter()
+                        .map(|&(d, _)| d)
+                        .filter(|&d| d != Name::ANON)
+                        .collect();
+                    let rolled_back = self.g.remove_decl_nodes_from(pid_start);
+                    for d in failed_decls.into_iter().chain(rolled_back.into_iter().map(|(d, _, _)| d)) {
+                        self.forget_decl_from_pid(d, pid_start);
+                    }
+                    self.forget_decl_entry(decl, const_id, actual_owner);
+                    self.memo = self.memo.fresh();
+                }
+            }
+            if let Some(saved) = saved {
+                src.leave_parser_visibility(saved);
+            }
         }
         self.failures.truncate(failures);
         let after = if self.lane_mode { self.lane_decls.len() } else { self.decls.len() };
@@ -785,7 +896,7 @@ impl Parsers {
         } else {
             self.aliases.get(&name)
         }).cloned() else {
-            return self.eval(src, |e| e.lean_application(LeanParser::Alias(name), args));
+            return self.eval(src, |e| e.lean_application(LeanParser::Alias(name), Name::ANON, args));
         };
         let V::App(Head::Ctor(_), fields) = alias else { return Err("alias value".into()) };
         let mut builtin = src.builtin();
@@ -800,17 +911,26 @@ impl Parsers {
 
     /// The parser of a declaration (`mkParserOfConstant`), with whether it is leading.
     pub fn parser_of_decl(&mut self, src: &mut Src, cats: &FxHashSet<Name>, decl: Name) -> R<(bool, Pid)> {
-        if let Some(r) = self.decl_get(&decl) {
-            return Ok(r);
-        }
-        self.read_cats.extend(cats.iter().copied());
-        let (in_boot, cty, val) = match src.env_get(decl) {
-            Some(c) => (false, c.ty, c.ready_value()),
-            None => match src.boot().and_then(|(_, benv)| benv.get_eager(decl)) {
-                Some(c) => (true, c.ty, c.ready_value()),
+        let (in_boot, const_id, owner) = match src.env_decl_id(decl) {
+            Some((id, owner)) => (false, id, owner),
+            None => match src.boot().and_then(|(_, benv)| benv.index_of(decl)) {
+                Some(i) => (true, (i as u32) | BOOT_ID_BIT, Name::ANON),
                 None => return Err(format!("unknown parser {}", src.names().display(decl))),
             },
         };
+        if let Some(r) = self.decl_get(decl, const_id, owner) {
+            return Ok(r);
+        }
+        let (cty, val) = if in_boot {
+            let c = src.boot().unwrap().1.get_eager(decl)
+                .ok_or_else(|| format!("unknown parser {}", src.names().display(decl)))?;
+            (c.ty, c.ready_value())
+        } else {
+            let (_, _, c) = src.env_get_id(decl)
+                .ok_or_else(|| format!("unknown parser {}", src.names().display(decl)))?;
+            (c.ty, c.ready_value())
+        };
+        self.read_cats.extend(cats.iter().copied());
         let cex = if in_boot { src.boot().unwrap().0 } else { src.ex() };
         let E::Const(ty, _) = cex.get(cty) else { return Err("parser type".into()) };
         let r = if ty == self.c.parser || ty == self.c.trailing_parser {
@@ -848,9 +968,9 @@ impl Parsers {
         } else {
             return Err(format!("unexpected parser type of {}", src.names().display(decl)));
         };
-        self.decl_insert(decl, r);
+        self.decl_insert(decl, const_id, owner, r);
         self.g.info(r.1);
-        self.g.decl_insert(decl, r.1);
+        self.g.decl_insert(decl, const_id, owner, r.1);
         Ok(r)
     }
 
@@ -972,12 +1092,14 @@ impl Parsers {
             "node" => {
                 let p = self.compile(src, cats, args[2].clone())?;
                 let f = self.c.leading_node;
-                self.eval(src, |e| e.apply_parser(f, vec![args[0].clone(), args[1].clone(), V::P(p)]))
+                let mut bsrc = src.builtin();
+                self.eval(&mut bsrc, |e| e.apply_parser(f, vec![args[0].clone(), args[1].clone(), V::P(p)]))
             }
             "nodeWithAntiquot" => {
                 let p = self.compile(src, cats, args[2].clone())?;
                 let (f, wc) = (self.c.node_with_antiquot, self.c.with_cache);
-                self.eval(src, |e| {
+                let mut bsrc = src.builtin();
+                self.eval(&mut bsrc, |e| {
                     let t = e.of_bool_v(true);
                     let q = e.apply_parser(f, vec![args[0].clone(), args[1].clone(), V::P(p), t])?;
                     e.apply_parser(wc, vec![args[1].clone(), V::P(q)])
@@ -987,24 +1109,29 @@ impl Parsers {
                 let p = self.compile(src, cats, args[0].clone())?;
                 let psep = self.compile(src, cats, args[2].clone())?;
                 let f = if ctor == "sepBy" { self.c.sep_by } else { self.c.sep_by1 };
-                self.eval(src, |e| e.apply_parser(f, vec![V::P(p), args[1].clone(), V::P(psep), args[3].clone()]))
+                let mut bsrc = src.builtin();
+                self.eval(&mut bsrc, |e| e.apply_parser(f, vec![V::P(p), args[1].clone(), V::P(psep), args[3].clone()]))
             }
             "trailingNode" => {
                 let p = self.compile(src, cats, args[3].clone())?;
                 let f = self.c.trailing_node;
-                self.eval(src, |e| e.apply_parser(f, vec![args[0].clone(), args[1].clone(), args[2].clone(), V::P(p)]))
+                let mut bsrc = src.builtin();
+                self.eval(&mut bsrc, |e| e.apply_parser(f, vec![args[0].clone(), args[1].clone(), args[2].clone(), V::P(p)]))
             }
             "symbol" => {
                 let f = self.c.symbol;
-                self.eval(src, |e| e.apply_parser(f, vec![args[0].clone()]))
+                let mut bsrc = src.builtin();
+                self.eval(&mut bsrc, |e| e.apply_parser(f, vec![args[0].clone()]))
             }
             "nonReservedSymbol" => {
                 let f = self.c.non_reserved_symbol;
-                self.eval(src, |e| e.apply_parser(f, vec![args[0].clone(), args[1].clone()]))
+                let mut bsrc = src.builtin();
+                self.eval(&mut bsrc, |e| e.apply_parser(f, vec![args[0].clone(), args[1].clone()]))
             }
             "unicodeSymbol" => {
                 let f = self.c.unicode_symbol;
-                self.eval(src, |e| e.apply_parser(f, vec![args[0].clone(), args[1].clone(), args[2].clone()]))
+                let mut bsrc = src.builtin();
+                self.eval(&mut bsrc, |e| e.apply_parser(f, vec![args[0].clone(), args[1].clone(), args[2].clone()]))
             }
             "parser" => {
                 let n = name(src, self, &args[0])?;
@@ -1016,7 +1143,8 @@ impl Parsers {
                     return Err(format!("unknown parser category `{}`", src.names().display(n)));
                 }
                 let f = self.c.category_parser;
-                self.eval(src, |e| e.apply_parser(f, vec![args[0].clone(), args[1].clone()]))
+                let mut bsrc = src.builtin();
+                self.eval(&mut bsrc, |e| e.apply_parser(f, vec![args[0].clone(), args[1].clone()]))
             }
             _ => unreachable!(),
         }
@@ -1319,6 +1447,7 @@ impl Parsers {
             flat.apply_flat_module_once(entries, scope, deferred);
             return;
         }
+        let saved_vis = src.enter_parser_visibility_str(module);
         let mut cats: FxHashSet<Name> = scope.cats.keys().copied().collect();
         let mut mod_rc: Option<Arc<str>> = None;
         for (ns, e) in export.module_entries(module) {
@@ -1338,6 +1467,9 @@ impl Parsers {
                     self.failures.push((Name::ANON, format!("{module}: {err}")));
                 }
             }
+        }
+        if let Some(saved) = saved_vis {
+            src.leave_parser_visibility(saved);
         }
     }
 
@@ -1389,16 +1521,22 @@ impl Parsers {
     pub fn compile_module(&mut self, src: &mut Src, export: &Export, m: &str) {
         assert!(!self.lane_mode, "a lane's parser entries are its own");
         if !export.has_module(m) || export.module_entries_empty(m) || self.has_compiled_module(m) { return; }
+        let saved_vis = src.enter_parser_visibility_str(m);
         let mut cats: FxHashSet<Name> = self.builtin.cats.keys().copied().collect();
         export.public_global_categories(m, &mut cats);
         let failures = self.failures.len();
         let pid_start = self.g.next_pid();
         let entries = export.module_entries(m);
         let mut out = Vec::with_capacity(entries.len());
-        let mut added_decls = Vec::new();
+        let mut added_decls: Vec<(Name, u32, Name)> = Vec::new();
         let complete = entries.into_iter().all(|(ns, e)| {
             let decl_to_track = match e {
-                super::flat_export::EntryView::Parser { decl, .. } if self.decl_get(&decl).is_none() => Some(decl),
+                super::flat_export::EntryView::Parser { decl, .. } => {
+                    let id_owner = src.env_decl_id(decl).or_else(|| {
+                        src.boot().and_then(|(_, b)| b.index_of(decl)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON))
+                    });
+                    id_owner.and_then(|(id, owner)| self.decl_get(decl, id, owner).is_none().then_some((decl, id, owner)))
+                }
                 _ => None,
             };
             let f_before = self.failures.len();
@@ -1417,6 +1555,9 @@ impl Parsers {
                 Err(_) => false,
             }
         });
+        if let Some(saved) = saved_vis {
+            src.leave_parser_visibility(saved);
+        }
         if !complete {
             // Do not cache an incomplete module or leave `P::Unsupported` decl/memo/decl_nodes entries behind so
             // importers with all required IR loaded compile the module cleanly with its real `First` tokens.
@@ -1426,13 +1567,11 @@ impl Parsers {
                 .filter(|&d| d != Name::ANON)
                 .collect();
             let rolled_back = self.g.remove_decl_nodes_from(pid_start);
-            for d in failed_decls.into_iter().chain(rolled_back) {
-                if self.decl_get(&d).is_some_and(|(_, p)| p >= pid_start) {
-                    self.forget_decl(d);
-                }
+            for d in failed_decls.into_iter().chain(rolled_back.into_iter().map(|(d, _, _)| d)) {
+                self.forget_decl_from_pid(d, pid_start);
             }
-            for d in added_decls {
-                self.forget_decl(d);
+            for (d, const_id, owner) in added_decls {
+                self.forget_decl_entry(d, const_id, owner);
             }
             // Drop any ordinary definitions memoized during the failed evaluation (e.g. an abbreviation-typed
             // wrapper holding `V::P(hole)` with no `decl_nodes` entry).
@@ -1459,17 +1598,23 @@ impl Parsers {
         if let Some(es) = self.module_get(m) {
             return (es.clone(), true);
         }
+        let saved_vis = src.enter_parser_visibility_str(m);
         let mut complete = true;
         let mut out = Vec::new();
         let failures_start = self.failures.len();
         let pid_start = self.g.next_pid();
-        let mut added_decls = Vec::new();
+        let mut added_decls: Vec<(Name, u32, Name)> = Vec::new();
         // The categories syntax may refer to: those in scope, and those the module declares before.
         let mut cats: FxHashSet<Name> = scope.cats.keys().copied().collect();
         for (ns, e) in export.module_entries(m) {
             let decl_to_track = if failures == Failures::Retry {
                 match e {
-                    super::flat_export::EntryView::Parser { decl, .. } if self.decl_get(&decl).is_none() => Some(decl),
+                    super::flat_export::EntryView::Parser { decl, .. } => {
+                        let id_owner = src.env_decl_id(decl).or_else(|| {
+                            src.boot().and_then(|(_, b)| b.index_of(decl)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON))
+                        });
+                        id_owner.and_then(|(id, owner)| self.decl_get(decl, id, owner).is_none().then_some((decl, id, owner)))
+                    }
                     _ => None,
                 }
             } else {
@@ -1495,6 +1640,9 @@ impl Parsers {
                 }
             }
         }
+        if let Some(saved) = saved_vis {
+            src.leave_parser_visibility(saved);
+        }
         if !complete && failures == Failures::Retry {
             let failed_decls: Vec<Name> = self.failures[failures_start..]
                 .iter()
@@ -1502,13 +1650,11 @@ impl Parsers {
                 .filter(|&d| d != Name::ANON)
                 .collect();
             let rolled_back = self.g.remove_decl_nodes_from(pid_start);
-            for d in failed_decls.into_iter().chain(rolled_back) {
-                if self.decl_get(&d).is_some_and(|(_, p)| p >= pid_start) {
-                    self.forget_decl(d);
-                }
+            for d in failed_decls.into_iter().chain(rolled_back.into_iter().map(|(d, _, _)| d)) {
+                self.forget_decl_from_pid(d, pid_start);
             }
-            for d in added_decls {
-                self.forget_decl(d);
+            for (d, const_id, owner) in added_decls {
+                self.forget_decl_entry(d, const_id, owner);
             }
             self.memo = self.memo.fresh();
             self.failures.truncate(failures_start);
@@ -1543,31 +1689,72 @@ impl Parsers {
         })
     }
 
-    /// Forget the parser read of declaration `d`, which left the environment: a declaration of the name is read anew.
-    pub fn forget_decl(&mut self, d: Name) {
+    /// Forget the parser read of declaration `(d, const_id, owner)`.
+    fn forget_decl_entry(&mut self, d: Name, const_id: u32, owner: Name) {
         let removed = if self.lane_mode {
-            let prev = self.decl_get(&d);
+            let prev = self.decl_get(d, const_id, owner);
             if prev.is_some() {
-                if self.decls.contains_key(&d)
-                    || (!self.removed_decls.contains(&d) && self.flat.as_ref().is_some_and(|f| f.ps_decl_get(d).is_some()))
+                if self.decls.contains_key(&(d, const_id))
+                    || (!self.removed_decls.contains(&(d, owner)) && self.flat.as_ref().is_some_and(|f| f.ps_decl_get(d, owner).is_some()))
                 {
-                    self.lane_decls.insert(d, None);
+                    self.lane_decls.insert((d, const_id), None);
                 } else {
-                    self.lane_decls.remove(&d);
+                    self.lane_decls.remove(&(d, const_id));
                 }
             }
             prev
         } else {
-            let prev = self.decl_get(&d);
-            self.decls.remove(&d);
-            if self.flat.as_ref().is_some_and(|f| f.ps_decl_get(d).is_some()) {
-                self.removed_decls.insert(d);
+            let prev = self.decl_get(d, const_id, owner);
+            self.decls.remove(&(d, const_id));
+            if self.flat.as_ref().is_some_and(|f| f.ps_decl_get(d, owner).is_some()) {
+                self.removed_decls.insert((d, owner));
             }
             prev
         };
-        if let Some((_, p)) = removed && self.g.decl_get(&d) == Some(p) {
-            self.g.decl_remove(&d);
+        if let Some((_, p)) = removed && self.g.decl_get(d, const_id, owner) == Some(p) {
+            self.g.decl_remove(d, const_id, owner);
         }
+    }
+
+    /// Forget every parser entry for `d` whose graph node was allocated at or after `pid_start`.
+    fn forget_decl_from_pid(&mut self, d: Name, pid_start: Pid) {
+        let entries: Vec<(u32, Name)> = if self.lane_mode {
+            self.lane_decls.iter()
+                .filter_map(|(&(n, cid), v)| {
+                    (n == d).then_some(())
+                        .and_then(|_| (*v).filter(|&(_, (_, p))| p >= pid_start).map(|(owner, _)| (cid, owner)))
+                })
+                .collect()
+        } else {
+            self.decls.iter()
+                .filter_map(|(&(n, cid), &(owner, (_, p)))| (n == d && p >= pid_start).then_some((cid, owner)))
+                .collect()
+        };
+        for (const_id, owner) in entries {
+            self.forget_decl_entry(d, const_id, owner);
+        }
+    }
+
+    /// Forget the parser read of declaration `d` owned by `owner`, which left the environment: a declaration of the
+    /// name in `owner` is read anew, without affecting sibling modules that share the name.
+    pub fn forget_decl_for_owner(&mut self, d: Name, owner: Name) {
+        if self.lane_mode {
+            let matching_base: Vec<u32> = self.decls.iter()
+                .filter_map(|(&(n, cid), &(o, _))| (n == d && o == owner).then_some(cid))
+                .collect();
+            self.lane_decls.retain(|&(n, _), v| {
+                !(n == d && v.is_some_and(|(o, _)| o == owner))
+            });
+            for cid in matching_base {
+                self.lane_decls.insert((d, cid), None);
+            }
+        } else {
+            self.decls.retain(|&(n, _), &mut (o, _)| !(n == d && o == owner));
+            if self.flat.as_ref().is_some_and(|f| f.ps_decl_get(d, owner).is_some()) {
+                self.removed_decls.insert((d, owner));
+            }
+        }
+        self.g.decl_remove_for_owner(d, owner);
     }
 
     /// The parser declaration `d`, which could not be read where Lean does not run (a builtin table), read as a parser
@@ -1604,7 +1791,8 @@ impl Parsers {
     }
 
     pub fn read_in_lean(&mut self, src: &mut Src, d: Name) -> R<Vec<(Pid, super::engine::First, Vec<super::tokens::TokenStr>)>> {
-        let holes = self.g.unsupported_decl_holes(d);
+        let (const_id, owner) = src.env_decl_id(d).unwrap_or((u32::MAX, Name::ANON));
+        let holes = self.g.unsupported_decl_holes(d, const_id, owner);
         let r = self.eval(src, |e| e.lean_parser(d, Vec::new()));
         match r {
             Ok(p) => {
@@ -1615,23 +1803,30 @@ impl Parsers {
                 Ok(upgraded)
             }
             Err(e) => {
-                self.g.mark_lean_unreadable(d);
+                self.g.mark_lean_unreadable(d, const_id, owner);
                 Err(e)
             }
         }
     }
 
     /// Whether the parser declaration `d` was read but could not be, where Lean did not run.
-    pub fn unreadable_without_lean(&self, d: Name) -> bool {
-        self.g.has_unsupported_decl_hole(d)
+    pub fn unreadable_without_lean(&self, src: &Src, d: Name) -> bool {
+        let (const_id, owner) = src.env_decl_id(d).unwrap_or((u32::MAX, Name::ANON));
+        self.g.has_unsupported_decl_hole(d, const_id, owner)
     }
 
     /// Record a parser declaration that cannot be read, so that a parse naming it fails rather than asks
     /// for it again.
-    pub fn mark_unsupported(&mut self, d: Name) {
+    pub fn mark_unsupported(&mut self, src: &Src, d: Name) {
+        let Some((const_id, owner)) = src.env_decl_id(d).or_else(|| {
+            src.boot().and_then(|(_, b)| b.index_of(d)).map(|i| ((i as u32) | BOOT_ID_BIT, Name::ANON))
+        }) else {
+            return;
+        };
         let u = self.g.add(P::Unsupported(d));
+        self.g.decl_node_insert(u, d, const_id, owner);
         self.g.info(u);
-        self.g.decl_insert(d, u);
+        self.g.decl_insert(d, const_id, owner, u);
     }
 
     /// The context a command is parsed in.
@@ -1948,11 +2143,11 @@ mod tests {
             "compile_module must not cache a module whose parser recorded an Unsupported failure"
         );
         assert!(
-            parsers.decl_get(&decl).is_none(),
+            parsers.decl_get(decl, 2, Name::ANON).is_none(),
             "failed compile_module must not leave a stale entry in decls"
         );
         assert!(
-            !parsers.unreadable_without_lean(decl) && !parsers.unreadable_without_lean(helper),
+            !parsers.unreadable_without_lean(&src, decl) && !parsers.unreadable_without_lean(&src, helper),
             "failed compile_module must not leave orphan unsupported decl_nodes"
         );
 
@@ -1963,8 +2158,8 @@ mod tests {
             !parsers.has_compiled_module("Mathlib.Util.Superscript"),
             "second compile_module must not reuse memoized ordinary defs pointing to rolled-back Unsupported holes"
         );
-        assert!(parsers.decl_get(&decl).is_none());
-        assert!(!parsers.unreadable_without_lean(decl) && !parsers.unreadable_without_lean(helper));
+        assert!(parsers.decl_get(decl, 2, Name::ANON).is_none());
+        assert!(!parsers.unreadable_without_lean(&src, decl) && !parsers.unreadable_without_lean(&src, helper));
     }
 
     #[test]
@@ -1982,15 +2177,15 @@ mod tests {
         }.into()));
 
         let helper_hole = ps.g.add(P::Unsupported(helper_decl));
-        ps.g.decl_node_insert(helper_hole, helper_decl);
-        ps.g.decl_insert(helper_decl, helper_hole);
+        ps.g.decl_node_insert(helper_hole, helper_decl, 0, Name::ANON);
+        ps.g.decl_insert(helper_decl, 0, Name::ANON, helper_hole);
         let wrapper_alias = ps.g.add(P::Alias(helper_hole));
-        ps.g.decl_insert(wrapper_decl, wrapper_alias);
+        ps.g.decl_insert(wrapper_decl, 1, Name::ANON, wrapper_alias);
         let sym_bar = ps.g.add(P::SymbolNoAntiquot("bar".into()));
         let wrapper_seq = ps.g.add(P::AndThen(sym_bar, helper_hole));
-        ps.g.decl_insert(seq_decl, wrapper_seq);
+        ps.g.decl_insert(seq_decl, 2, Name::ANON, wrapper_seq);
         let wrapper_many = ps.g.add(P::ManyNoAntiquot(helper_hole));
-        ps.g.decl_insert(many_decl, wrapper_many);
+        ps.g.decl_insert(many_decl, 3, Name::ANON, wrapper_many);
 
         // Compute initial infos before upgrade (`wrapper_alias` and `wrapper_many` start with `First::Unknown`).
         assert_eq!(ps.g.info(helper_hole).first, First::Unknown);
@@ -2050,7 +2245,7 @@ mod tests {
         ps.builtin.tokens.insert("!");
 
         let helper_hole = ps.g.add(P::Unsupported(helper_decl));
-        ps.g.decl_node_insert(helper_hole, helper_decl);
+        ps.g.decl_node_insert(helper_hole, helper_decl, 0, Name::ANON);
         let wrapper_alias = ps.g.add(P::Alias(helper_hole));
         // Register via `add_parser` without `g.decl_insert` (matching `builtin_registration`), then round-trip
         // through `cache::save`/`cache::load` so `retain_decl_infos` drops `wrapper_alias`'s cached info.
@@ -2138,6 +2333,169 @@ mod tests {
         restored.reindex_parser(pa, &fx, &tx);
         assert_eq!(&*restored.cats[&cat].tables.leading_table["!!"], &[(pc, 100), (pb, 100), (pa, 100)]);
         assert_eq!(restored.tokens.longest_match(b"!!x", 0), Some(2));
+    }
+
+    #[test]
+    fn sibling_parsers_sharing_name_stay_isolated_across_eval_graph_flat_and_reports() {
+        use crate::expr::{E, Node};
+        use crate::level::Levels;
+        use super::super::engine::First;
+
+        let mut st = crate::env::Store::empty();
+        st.names.of("Snap.base");
+        let first_name = st.names.len();
+        let mut ps = Parsers::empty(&mut st.names);
+        let cat = st.names.of("term");
+        let shared = st.names.of("term_⊞_");
+        let mod_a = st.names.of("S.DefA");
+        let mod_b = st.names.of("S.DefB");
+        let descr_ty = st.names.of("Lean.ParserDescr");
+        let sym_ctor = st.names.of("Lean.ParserDescr.symbol");
+        let sym_fn = st.names.of("Lean.Parser.symbol");
+        let sym_no_antiq = st.names.of("Lean.Parser.symbolNoAntiquot");
+        ps.builtin.apply(&Scoped::Category(cat, Category {
+            decl: cat, behavior: Behavior::Both, antiquot: 0, decls: Default::default(), tables: Tables::default(),
+        }.into()));
+
+        // Minimal `Lean.Parser.symbol := fun s => Lean.Parser.symbolNoAntiquot s` so `Descr::Symbol` compiles.
+        let sym_fn_ty = st.ex.intern_persisted(&st.lv, Node::of(E::Const(sym_fn, Levels(0)))).unwrap();
+        let sym_no_antiq_e = st.ex.intern_persisted(&st.lv, Node::of(E::Const(sym_no_antiq, Levels(0)))).unwrap();
+        let bvar0 = st.ex.intern_persisted(&st.lv, Node::of(E::BVar(0))).unwrap();
+        let sym_body = st.ex.intern_persisted(&st.lv, Node::of(E::App(sym_no_antiq_e, bvar0))).unwrap();
+        let sym_lam = st.ex.intern_persisted(&st.lv, Node::of(E::Lam(Name::ANON, crate::expr::BI::Default, sym_fn_ty, sym_body))).unwrap();
+
+        let descr_ty_e = st.ex.intern_persisted(&st.lv, Node::of(E::Const(descr_ty, Levels(0)))).unwrap();
+        let ctor_e = st.ex.intern_persisted(&st.lv, Node::of(E::Const(sym_ctor, Levels(0)))).unwrap();
+        let str_a = st.ex.strs.persist_shared("tok_a".into());
+        let str_b = st.ex.strs.persist_shared("tok_b".into());
+        let str_a_e = st.ex.intern_persisted(&st.lv, Node::of(E::Str(str_a))).unwrap();
+        let str_b_e = st.ex.intern_persisted(&st.lv, Node::of(E::Str(str_b))).unwrap();
+        let val_a = st.ex.intern_persisted(&st.lv, Node::of(E::App(ctor_e, str_a_e))).unwrap();
+        let val_b = st.ex.intern_persisted(&st.lv, Node::of(E::App(ctor_e, str_b_e))).unwrap();
+
+        let mut env = Env::new(vec![
+            crate::env::Const {
+                name: sym_ctor,
+                lparams: Vec::new(),
+                ty: descr_ty_e,
+                kind: crate::env::Kind::Ctor { induct: descr_ty, cidx: 0, nparams: 0, nfields: 1 },
+                unsafe_: false,
+            },
+            crate::env::Const {
+                name: sym_fn,
+                lparams: Vec::new(),
+                ty: sym_fn_ty,
+                kind: crate::env::Kind::Def { value: sym_lam, hints: crate::env::Hints::Opaque, all: crate::env::Block::Alone, partial: false },
+                unsafe_: false,
+            },
+            crate::env::Const {
+                name: shared,
+                lparams: Vec::new(),
+                ty: descr_ty_e,
+                kind: crate::env::Kind::Def { value: val_a, hints: crate::env::Hints::Opaque, all: crate::env::Block::Alone, partial: false },
+                unsafe_: false,
+            },
+        ]);
+        let id_a = env.index_of(shared).unwrap() as u32;
+        let id_b = env.push_repeated(crate::env::Const {
+            name: shared,
+            lparams: Vec::new(),
+            ty: descr_ty_e,
+            kind: crate::env::Kind::Def { value: val_b, hints: crate::env::Hints::Opaque, all: crate::env::Block::Alone, partial: false },
+            unsafe_: false,
+        }) as u32;
+
+        struct SibHost<'a> {
+            st: &'a mut crate::env::Store,
+            env: &'a Env,
+            shared: Name,
+            active_id: u32,
+            active_owner: Name,
+        }
+        impl NsScope for SibHost<'_> {
+            fn current(&self) -> Name { Name::ANON }
+            fn opened(&self) -> Vec<Name> { Vec::new() }
+            fn is_namespace(&self, _: Name) -> bool { false }
+        }
+        impl Host for SibHost<'_> {
+            fn names(&self) -> &Names { &self.st.names }
+            fn names_mut(&mut self) -> &mut Names { &mut self.st.names }
+            fn ex(&self) -> &Exprs { &self.st.ex }
+            fn env(&self) -> &Env { self.env }
+            fn env_get(&self, n: Name) -> Option<&crate::env::Const> { self.env_get_id(n).map(|(_, _, c)| c) }
+            fn env_get_id(&self, n: Name) -> Option<(u32, Name, &crate::env::Const)> {
+                if n == self.shared {
+                    return Some((self.active_id, self.active_owner, self.env.at(self.st, self.active_id as usize)));
+                }
+                let i = self.env.index_of(n)?;
+                Some((i as u32, Name::ANON, self.env.at(self.st, i)))
+            }
+            fn env_decl_id(&self, n: Name) -> Option<(u32, Name)> {
+                if n == self.shared {
+                    return Some((self.active_id, self.active_owner));
+                }
+                self.env.index_of(n).map(|i| (i as u32, Name::ANON))
+            }
+            fn resolve_global(&mut self, _: Name, _: &[Name]) -> Vec<(Name, Vec<Name>)> { Vec::new() }
+            fn runs_lean(&self) -> bool { false }
+            fn lean_eval(&mut self, _: LeanParser, _: &[Pid], _: &mut Graph) -> R<(u32, PInfo)> { Err("no lean".into()) }
+            fn lean_run(&mut self, _: u32, _: &str, _: &Ctx, _: &mut St, _: &mut dyn FnMut(&mut dyn Host, Pid, &str, &Ctx, &mut St)) -> R<()> { Err("no lean".into()) }
+        }
+
+        let cats: FxHashSet<Name> = [cat].into_iter().collect();
+        let pid_a = {
+            let mut host = SibHost { st: &mut st, env: &env, shared, active_id: id_a, active_owner: mod_a };
+            let mut src = Src::new(&mut host, None);
+            ps.parser_of_decl(&mut src, &cats, shared).unwrap().1
+        };
+        let pid_b = {
+            let mut host = SibHost { st: &mut st, env: &env, shared, active_id: id_b, active_owner: mod_b };
+            let mut src = Src::new(&mut host, None);
+            ps.parser_of_decl(&mut src, &cats, shared).unwrap().1
+        };
+        assert_ne!(pid_a, pid_b, "sibling parsers with same name must produce distinct PIDs");
+        assert_eq!(ps.g.info(pid_a).first, First::Tokens(vec!["tok_a".into()]));
+        assert_eq!(ps.g.info(pid_b).first, First::Tokens(vec!["tok_b".into()]));
+        assert_eq!(ps.g.decl_get(shared, id_a, mod_a), Some(pid_a));
+        assert_eq!(ps.g.decl_get(shared, id_b, mod_b), Some(pid_b));
+        assert_eq!(ps.decl_get(shared, id_a, mod_a), Some((true, pid_a)));
+        assert_eq!(ps.decl_get(shared, id_b, mod_b), Some((true, pid_b)));
+
+        // Lean-backed parser apps, unsupported holes, and unreadable marks stay isolated per `(decl, id, owner)`.
+        let lean_a = ps.g.add(P::Lean(11, shared, Rc::new(PInfo::new(First::Unknown, Vec::new()))));
+        let lean_b = ps.g.add(P::Lean(22, shared, Rc::new(PInfo::new(First::Unknown, Vec::new()))));
+        ps.g.lean_app_insert((LeanParser::Declaration(shared, id_a), Vec::new()), mod_a, lean_a);
+        ps.g.lean_app_insert((LeanParser::Declaration(shared, id_b), Vec::new()), mod_b, lean_b);
+        assert_eq!(ps.g.lean_app_get(&(LeanParser::Declaration(shared, id_a), Vec::new()), mod_a), Some(lean_a));
+        assert_eq!(ps.g.lean_app_get(&(LeanParser::Declaration(shared, id_b), Vec::new()), mod_b), Some(lean_b));
+        let hole_a = ps.g.add(P::Unsupported(shared));
+        let hole_b = ps.g.add(P::Unsupported(shared));
+        ps.g.decl_node_insert(hole_a, shared, id_a, mod_a);
+        ps.g.decl_node_insert(hole_b, shared, id_b, mod_b);
+        assert_eq!(ps.g.unsupported_decl_holes(shared, id_a, mod_a), vec![hole_a]);
+        assert_eq!(ps.g.unsupported_decl_holes(shared, id_b, mod_b), vec![hole_b]);
+        ps.g.mark_lean_unreadable(shared, id_a, mod_a);
+        assert!(ps.g.is_lean_unreadable(shared, id_a, mod_a));
+        assert!(!ps.g.is_lean_unreadable(shared, id_b, mod_b));
+
+        // Round-trip through `FlatParsers` cache and verify both `(shared, mod_a)` and `(shared, mod_b)` survive.
+        let path = std::env::temp_dir().join(format!("leap-sib-parsers-flat-{}", std::process::id()));
+        let _saved = super::super::cache::save(&path, &st, first_name, ps);
+        let mut fresh = crate::env::Store::empty();
+        fresh.names.of("Snap.base");
+        let restored = super::super::cache::load(&path, &mut fresh).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let r_shared = fresh.names.of("term_⊞_");
+        let r_mod_a = fresh.names.of("S.DefA");
+        let r_mod_b = fresh.names.of("S.DefB");
+        assert_eq!(restored.g.decl_get(r_shared, id_a, r_mod_a), Some(pid_a));
+        assert_eq!(restored.g.decl_get(r_shared, id_b, r_mod_b), Some(pid_b));
+        assert_eq!(restored.decl_get(r_shared, id_a, r_mod_a), Some((true, pid_a)));
+        assert_eq!(restored.decl_get(r_shared, id_b, r_mod_b), Some((true, pid_b)));
+        assert_eq!(restored.g.lean_app_get(&(LeanParser::Declaration(r_shared, id_a), Vec::new()), r_mod_a), Some(lean_a));
+        assert_eq!(restored.g.lean_app_get(&(LeanParser::Declaration(r_shared, id_b), Vec::new()), r_mod_b), Some(lean_b));
+        assert_eq!(restored.g.unsupported_decl_holes(r_shared, id_a, r_mod_a), vec![hole_a]);
+        assert_eq!(restored.g.unsupported_decl_holes(r_shared, id_b, r_mod_b), vec![hole_b]);
     }
 }
 

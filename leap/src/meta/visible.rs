@@ -129,6 +129,25 @@ impl Meta {
         }
         Some((i, axiom))
     }
+    /// Like [`Self::seen_form`] with exporting unset (`Environment.setExporting false`),
+    /// matching Lean's `resolveParserName (unsetExporting := true)` and `mkParserOfConstant`.
+    #[inline]
+    pub(crate) fn seen_form_unset_exporting(&self, n: Name) -> Option<(usize, bool)> {
+        if !self.exported_lookup && self.view != super::View::Public {
+            return self.seen_form::<false>(n);
+        }
+        let i = self.env.index_of(n)?;
+        if self.is_kernel_only(i) {
+            return None;
+        }
+        let axiom = match &self.visible_constants {
+            None => false,
+            Some(v) => self.modules.as_ref().expect("modules")
+                .seen_as(v, i, || self.env.kind_tag(&self.st, i) == Kind::AXIOM)?,
+        };
+        Some((i, axiom))
+    }
+
     /// The `i`-th constant, or its axiom form.
     #[inline]
     pub(crate) fn materialized(&self, i: usize, axiom: bool) -> &crate::env::Const {
@@ -1019,18 +1038,73 @@ impl Meta {
         }
     }
 
+    /// Repoint any repeated constant names in `self.env` to the copy visible in `m`.
+    fn repoint_repeated_for(&mut self, m: u32, visible: &ModuleSet) {
+        if !self.env.has_repeated() {
+            return;
+        }
+        let modules = self.modules.as_ref().expect("modules");
+        let rank = modules.import_rank(m);
+        let ranked = |i: usize| rank.get(modules.of_const(i) as usize).map_or(0, |&r| r.wrapping_add(1));
+        let repeated: Vec<usize> = self.env.repeated()
+            .filter_map(|(_, is)| {
+                let latest = |whole: bool| is.iter().map(|&i| i as usize)
+                    .filter(|&i| modules.seen_as(visible, i, || false).is_some_and(|axiom| !axiom || !whole))
+                    .max_by_key(|&i| ranked(i));
+                latest(true).or_else(|| latest(false))
+            })
+            .collect();
+        for i in repeated {
+            self.env.point(i);
+        }
+    }
+
     /// Populate `loaded` and `visible` lazily during a lightweight restore (`warm_views == false`)
-    /// when a restored constant name already exists in `self.env`.
+    /// when a restored constant name already exists in `self.env`, and point repeated names at
+    /// the current module's visible copies.
     pub(crate) fn ensure_restore_visibility(&mut self) {
-        if self.loaded.is_some() && self.visible.is_some() {
+        let m = self.modules.as_ref().expect("ensure_restore_visibility without the snapshot's modules")
+            .current.expect("ensure_restore_visibility outside a module");
+        if self.loaded.is_some() && let Some(visible) = self.visible.clone() {
+            self.repoint_repeated_for(m, &visible);
             return;
         }
         let modules = self.modules.as_mut().expect("ensure_restore_visibility without the snapshot's modules");
-        let m = modules.current.expect("ensure_restore_visibility outside a module");
         let visible = modules.visible(m);
         self.loaded = Some(modules.loaded(m));
         self.visible_constants = Some(visible.clone());
-        self.visible = Some(visible);
+        self.visible = Some(visible.clone());
+        self.repoint_repeated_for(m, &visible);
+    }
+
+    /// Temporarily scope constant lookups and repeated-name pointers to `module`'s import closure
+    /// for parser compilation outside an active module (or for absorbing another module's parser report).
+    pub(crate) fn enter_parser_visibility(&mut self, module: Name) -> Option<ParserVisibilitySaved> {
+        let mod_idx = self.modules.as_ref()?.index(module)?;
+        let visible = self.modules.as_ref()?.visible_uncached(mod_idx);
+        let prev_current = self.modules.as_ref()?.current;
+        let prev_visible = self.visible_constants.replace(visible.clone());
+        let had_repeated = self.env.has_repeated();
+        if had_repeated {
+            self.repoint_repeated_for(mod_idx, &visible);
+        }
+        self.environment_generation += 1;
+        Some(ParserVisibilitySaved {
+            visible_constants: prev_visible,
+            prev_current,
+            had_repeated,
+        })
+    }
+
+    /// Restore constant visibility saved by [`Self::enter_parser_visibility`].
+    pub(crate) fn leave_parser_visibility(&mut self, saved: ParserVisibilitySaved) {
+        self.visible_constants = saved.visible_constants;
+        if saved.had_repeated
+            && let (Some(cur), Some(vis)) = (saved.prev_current, self.visible_constants.clone())
+        {
+            self.repoint_repeated_for(cur, &vis);
+        }
+        self.environment_generation += 1;
     }
 
     /// The view of the current module's stand-in (`Modules::stand_in`, current), entered after its module: the module's
@@ -1042,6 +1116,13 @@ impl Meta {
         self.visible_constants = Some(visible.clone());
         self.visible = Some(visible);
     }
+}
+
+/// Saved constant visibility for [`Meta::enter_parser_visibility`] / [`Meta::leave_parser_visibility`].
+pub struct ParserVisibilitySaved {
+    visible_constants: Option<ModuleSet>,
+    prev_current: Option<u32>,
+    had_repeated: bool,
 }
 
 impl Meta {

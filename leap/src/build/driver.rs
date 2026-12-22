@@ -6243,7 +6243,7 @@ impl crate::elab::ParserFrontend<crate::meta::Meta> for CommandParser {
             if *visible && !selected
                 && let crate::elab::command::ParserEffect::Register(crate::parse::state::Entry::Parser { decl, .. }, ..) = effect
             {
-                self.ps.forget_decl(*decl);
+                self.ps.forget_decl_for_owner(*decl, e.module);
             }
             *visible = selected;
         }

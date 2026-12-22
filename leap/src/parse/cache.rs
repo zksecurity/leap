@@ -201,7 +201,7 @@ pub fn load(path: &Path, st: &mut Store) -> Option<Parsers> {
 /// Bind every Lean parser available now (so forked lanes share its handle), and leave any unloaded parser
 /// explicitly marked `UNBOUND_LEAN_HANDLE` so it never aliases a stale handle and binds on demand if invoked.
 pub fn bind(ps: &mut Parsers, src: &mut super::parsers::Src) {
-    let mut apps: Vec<_> = ps.g.lean_apps.iter().map(|(key, &p)| (key.clone(), p)).collect();
+    let mut apps = ps.g.bindable_lean_apps();
     apps.sort_by_key(|(_, p)| *p);
     for ((parser, args), p) in apps {
         match src.lean_eval(parser, &args, &mut ps.g) {
@@ -367,11 +367,11 @@ mod tests {
 
         ps.g.symbol_insert(p_sym, Written { sym: " foo ".into(), ascii: None, preserve: false });
         ps.g.symbol_insert(p_uni, Written { sym: " → ".into(), ascii: Some(" -> ".into()), preserve: true });
-        ps.g.decl_node_insert(p_unsup, decl_unsup);
-        ps.g.decl_node_insert(p_lean, decl_lean);
-        ps.g.lean_app_insert((LeanParser::Declaration(decl_lean), vec![p_sym]), p_lean);
-        ps.g.decl_insert(decl_a, p_pp);
-        ps.g.decl_insert(decl_b, p_mk);
+        ps.g.decl_node_insert(p_unsup, decl_unsup, 10, Name::ANON);
+        ps.g.decl_node_insert(p_lean, decl_lean, 11, Name::ANON);
+        ps.g.lean_app_insert((LeanParser::Declaration(decl_lean, 11), vec![p_sym]), Name::ANON, p_lean);
+        ps.g.decl_insert(decl_a, 0, Name::ANON, p_pp);
+        ps.g.decl_insert(decl_b, 1, Name::ANON, p_mk);
         ps.g.alias_insert(decl_a, Some(p_pp));
         ps.g.info(p_pp);
         ps.g.info(p_mk);
@@ -413,11 +413,11 @@ mod tests {
         assert_eq!(restored.header_tokens.longest_match(b"import Foo", 0), Some(6));
         assert!(restored.builtin.kinds.contains(&kind_k));
         assert_eq!(&*restored.builtin.cats[&cat_term].tables.leading_table["foo"], &[(p_pp, 100)]);
-        assert_eq!(restored.g.decl_get(&decl_a), Some(p_pp));
+        assert_eq!(restored.g.decl_get(decl_a, 0, Name::ANON), Some(p_pp));
         assert_eq!(restored.g.alias_get(&decl_a), Some(Some(p_pp)));
-        assert_eq!(restored.g.decl_node_get(p_unsup), Some(decl_unsup));
-        assert!(restored.g.has_unsupported_decl_hole(decl_unsup));
-        assert_eq!(restored.g.unsupported_decl_holes(decl_unsup), vec![p_unsup]);
+        assert_eq!(restored.g.decl_node_get(p_unsup), Some((decl_unsup, u32::MAX, Name::ANON)));
+        assert!(restored.g.has_unsupported_decl_hole(decl_unsup, 10, Name::ANON));
+        assert_eq!(restored.g.unsupported_decl_holes(decl_unsup, 10, Name::ANON), vec![p_unsup]);
         assert_eq!(restored.g.symbol_get(p_uni).unwrap().ascii.as_deref(), Some(" -> "));
         assert!(restored.g.symbol_get(p_uni).unwrap().preserve);
         assert_eq!(restored.g.info_cached(p_mk).kinds, vec![kind_k]);
@@ -451,7 +451,7 @@ mod tests {
         restored.g.set_lean_handle(p_lean, 99);
         assert!(matches!(restored.g.node_view(p_lean), PView::Lean(99, _, _)));
         restored.g.set(p_unsup, P::Alias(p_sym));
-        assert!(!restored.g.has_unsupported_decl_hole(decl_unsup));
+        assert!(!restored.g.has_unsupported_decl_hole(decl_unsup, 10, Name::ANON));
         assert_eq!(restored.g.info(p_unsup).tokens, vec![TokenStr::new("foo")]);
 
         let resaved = save(&path2, &fresh, first_name, restored);
@@ -459,15 +459,15 @@ mod tests {
         let mut fresh2 = Store::empty();
         fresh2.names.of("Snap.base");
         let mut restored2 = load(&path2, &mut fresh2).unwrap();
-        assert!(!restored2.g.has_unsupported_decl_hole(decl_unsup));
+        assert!(!restored2.g.has_unsupported_decl_hole(decl_unsup, 10, Name::ANON));
         assert!(matches!(restored2.g.node_view(p_lean), PView::Lean(h, _, _) if h == super::super::engine::UNBOUND_LEAN_HANDLE));
         // Test lane-mode isolation on top of flat backing.
         restored2.layer_for_lane();
         let lane_sym = restored2.g.add(P::SymbolNoAntiquot("laneTok".into()));
         restored2.g.set(p_sym, P::Alias(lane_sym));
         assert_eq!(restored2.g.info(p_sym).tokens, vec![TokenStr::new("laneTok")]);
-        restored2.g.decl_remove(&decl_a);
-        assert_eq!(restored2.g.decl_get(&decl_a), None);
+        restored2.g.decl_remove(decl_a, 0, Name::ANON);
+        assert_eq!(restored2.g.decl_get(decl_a, 0, Name::ANON), None);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -485,6 +485,7 @@ mod tests {
             fn names_mut(&mut self) -> &mut Names { &mut self.names }
             fn pred(&mut self, _: &V, _: Arg) -> Result<bool, String> { Ok(true) }
             fn is_parser_decl(&mut self, _: Name) -> bool { false }
+            fn decl_identity(&self, _: Name) -> Option<(u32, Name)> { None }
             fn resolve_parser(&mut self, _: Name, _: &[Name]) -> Vec<Name> { Vec::new() }
             fn resolve_namespace(&mut self, _: Name, _: &[Name]) -> Vec<Name> { Vec::new() }
             fn lean_run(
@@ -512,8 +513,8 @@ mod tests {
         let lean_decl_a = st_a.names.of("Pkg.leanA");
         let sym_a = ps_a.g.add(P::SymbolNoAntiquot("tokA".into()));
         let lean_a = ps_a.g.add(P::Lean(11, lean_decl_a, Rc::new(PInfo::new(First::Unknown, Vec::new()))));
-        ps_a.g.decl_insert(decl_a, sym_a);
-        ps_a.g.lean_apps.insert((LeanParser::Declaration(lean_decl_a), Vec::new()), lean_a);
+        ps_a.g.decl_insert(decl_a, 0, Name::ANON, sym_a);
+        ps_a.g.lean_app_insert((LeanParser::Declaration(lean_decl_a, 1), Vec::new()), Name::ANON, lean_a);
         ps_a.builtin.tokens.insert("tokA");
 
         let mut st_b = Store::empty();
@@ -523,8 +524,8 @@ mod tests {
         let lean_decl_b = st_b.names.of("Pkg.leanB");
         let sym_b = ps_b.g.add(P::SymbolNoAntiquot("tokB".into()));
         let lean_b = ps_b.g.add(P::Lean(22, lean_decl_b, Rc::new(PInfo::new(First::Unknown, Vec::new()))));
-        ps_b.g.decl_insert(decl_b, sym_b);
-        ps_b.g.lean_apps.insert((LeanParser::Declaration(lean_decl_b), Vec::new()), lean_b);
+        ps_b.g.decl_insert(decl_b, 0, Name::ANON, sym_b);
+        ps_b.g.lean_app_insert((LeanParser::Declaration(lean_decl_b, 2), Vec::new()), Name::ANON, lean_b);
         ps_b.builtin.tokens.insert("tokB");
 
         let mut ps_b_saved = None;
@@ -553,13 +554,13 @@ mod tests {
         };
 
         // Writer A keeps its own inode and executes A's parser & Lean handle, not B's.
-        assert_eq!(ps_a_saved.g.decl_get(&decl_a), Some(sym_a));
+        assert_eq!(ps_a_saved.g.decl_get(decl_a, 0, Name::ANON), Some(sym_a));
         assert!(run_one(&ps_a_saved, sym_a, "tokA").0);
         assert!(!run_one(&ps_a_saved, sym_a, "tokB").0);
         assert_eq!(run_one(&ps_a_saved, lean_a, "").1, vec![11]);
 
         // Writer B runs B's parser & Lean handle.
-        assert_eq!(ps_b_saved.g.decl_get(&decl_b), Some(sym_b));
+        assert_eq!(ps_b_saved.g.decl_get(decl_b, 0, Name::ANON), Some(sym_b));
         assert!(run_one(&ps_b_saved, sym_b, "tokB").0);
         assert!(!run_one(&ps_b_saved, sym_b, "tokA").0);
         assert_eq!(run_one(&ps_b_saved, lean_b, "").1, vec![22]);
@@ -569,7 +570,7 @@ mod tests {
         fresh.names.of("Snap.base");
         let reader = load(&path, &mut fresh).expect("load latest parsers");
         let r_decl_b = fresh.names.of("Pkg.parserB");
-        let r_sym_b = reader.g.decl_get(&r_decl_b).expect("reader has B decl");
+        let r_sym_b = reader.g.decl_get(r_decl_b, 0, Name::ANON).expect("reader has B decl");
         assert!(run_one(&reader, r_sym_b, "tokB").0);
         assert!(!run_one(&reader, r_sym_b, "tokA").0);
         assert!(reader.builtin.tokens.contains("tokB"));
@@ -601,6 +602,13 @@ mod tests {
             fn ex(&self) -> &crate::expr::Exprs { &self.st.ex }
             fn env(&self) -> &Env { &self.env }
             fn env_get(&self, n: Name) -> Option<&crate::env::Const> { self.env.get(self.st, n) }
+            fn env_get_id(&self, n: Name) -> Option<(u32, Name, &crate::env::Const)> {
+                let i = self.env.index_of(n)?;
+                Some((i as u32, Name::ANON, self.env.at(self.st, i)))
+            }
+            fn env_decl_id(&self, n: Name) -> Option<(u32, Name)> {
+                self.env.index_of(n).map(|i| (i as u32, Name::ANON))
+            }
             fn resolve_global(&mut self, _: Name, _: &[Name]) -> Vec<(Name, Vec<Name>)> { Vec::new() }
             fn runs_lean(&self) -> bool { true }
             fn lean_eval(&mut self, parser: LeanParser, _: &[Pid], _: &mut super::super::engine::Graph) -> Result<(u32, PInfo), String> {
@@ -623,6 +631,7 @@ mod tests {
             fn names_mut(&mut self) -> &mut Names { self.names }
             fn pred(&mut self, _: &V, _: super::super::engine::Arg) -> Result<bool, String> { Ok(false) }
             fn is_parser_decl(&mut self, _: Name) -> bool { false }
+            fn decl_identity(&self, _: Name) -> Option<(u32, Name)> { None }
             fn resolve_parser(&mut self, _: Name, _: &[Name]) -> Vec<Name> { Vec::new() }
             fn resolve_namespace(&mut self, _: Name, _: &[Name]) -> Vec<Name> { Vec::new() }
             fn lean_run(&mut self, h: u32, _: &str, _: &Ctx, _: &mut St, _: &mut dyn FnMut(&mut dyn Interp, Pid, &str, &Ctx, &mut St)) -> Result<(), String> {
@@ -647,9 +656,9 @@ mod tests {
         let p_loaded = ps.g.add(P::Lean(1, decl_loaded, Rc::new(PInfo::new(First::Unknown, Vec::new()))));
         let p_unloaded = ps.g.add(P::Lean(2, decl_unloaded, Rc::new(PInfo::new(First::Unknown, Vec::new()))));
         let p_missing = ps.g.add(P::Lean(3, decl_missing, Rc::new(PInfo::new(First::Unknown, Vec::new()))));
-        ps.g.lean_apps.insert((LeanParser::Declaration(decl_loaded), Vec::new()), p_loaded);
-        ps.g.lean_apps.insert((LeanParser::Declaration(decl_unloaded), Vec::new()), p_unloaded);
-        ps.g.lean_apps.insert((LeanParser::Declaration(decl_missing), Vec::new()), p_missing);
+        ps.g.lean_app_insert((LeanParser::Declaration(decl_loaded, 1), Vec::new()), Name::ANON, p_loaded);
+        ps.g.lean_app_insert((LeanParser::Declaration(decl_unloaded, 2), Vec::new()), Name::ANON, p_unloaded);
+        ps.g.lean_app_insert((LeanParser::Declaration(decl_missing, 3), Vec::new()), Name::ANON, p_missing);
         let _ = save(&path, &st, first_name, ps);
 
         // Reload in a subset build that only loaded `decl_loaded` (not `decl_unloaded` or `decl_missing`).

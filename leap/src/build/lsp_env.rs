@@ -1363,7 +1363,7 @@ impl LspSession {
         lean_meta::restore_frontend_linters(&mut self.cx.e, &snap.linters);
 
         for decl in self.registered_parser_decls.drain(snap.registered_parser_decls_len..) {
-            self.cx.ps.forget_decl(decl);
+            self.cx.ps.forget_decl_for_owner(decl, self.cx.e.module);
         }
         self.parser_entries.truncate(snap.parser_entries_len);
         self.fe.restore(&snap.fe_saved);
