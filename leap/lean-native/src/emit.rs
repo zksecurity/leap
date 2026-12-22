@@ -4112,10 +4112,16 @@ ask:
     };
     cstr(&mut out, "mod.name", &encode_name(name), "lean_load");
     cstr(&mut out, "mod.hash", image_hash, "lean_load");
+    let mut slot_meta: Vec<(bool, usize)> = Vec::with_capacity(nslots);
     for (k, s) in slots.slots.iter().enumerate() {
         // A name in the module's image is read there.
         let at = s.name.borrow().addr().wrapping_sub(image.0);
-        let bytes = if at < image.1 { encode_image_slot_name(at as u64) } else { encode_slot_name_of(s.name.borrow()) };
+        let (is_image, bytes) = if at < image.1 {
+            (true, encode_image_slot_name(at as u64))
+        } else {
+            (false, encode_slot_name_of(s.name.borrow()))
+        };
+        slot_meta.push((is_image, if is_image { at } else { bytes.len() }));
         cstr(&mut out, &format!("slot.name.{k}"), &bytes, "lean_lazy");
     }
     for (j, (kind, s)) in lits.items.iter().enumerate() {
@@ -4140,14 +4146,23 @@ ask:
         }).collect();
         let _ = writeln!(out, "@funs = private constant [{nf} x {fty}] [{}], section \"lean_funs\"", fun_entries.join(", "));
     }
+    let lty = "{ i64, i64, i64 }";
     if nslots > 0 {
         let stubs: Vec<String> = slots.slots.iter().enumerate().map(|(k, s)| if s.arity.is_some() {
             rel(&symbol_of(&name_string(s.name.borrow()), "#stub"), format!("getelementptr ([{nslots} x i64], ptr @slot.stubs, i64 0, i64 {k})"))
         } else { "i64 0".into() }).collect();
         let _ = writeln!(out, "@slot.stubs = private constant [{nslots} x i64] [{}], section \"lean_lazy\"", stubs.join(", "));
+        let slot_names: Vec<String> = slot_meta.iter().enumerate().map(|(k, &(is_image, at_or_len))| {
+            if is_image {
+                format!("{lty} {{ i64 0, i64 0, i64 {at_or_len} }}")
+            } else {
+                let bytes = rel(&format!("@slot.name.{k}"), format!("getelementptr ([{nslots} x {lty}], ptr @slot.names, i64 0, i64 {k}, i32 1)"));
+                format!("{lty} {{ i64 1, {bytes}, i64 {at_or_len} }}")
+            }
+        }).collect();
+        let _ = writeln!(out, "@slot.names = private constant [{nslots} x {lty}] [{}], section \"lean_lazy\"", slot_names.join(", "));
     }
     let nl = lits.items.len();
-    let lty = "{ i64, i64, i64 }";
     if nl > 0 {
         let lit_entries: Vec<String> = lits.items.iter().enumerate().map(|(j, (kind, s))| {
             let len = if *kind == 2 { s.clone() } else { s.len().to_string() };
@@ -4159,18 +4174,19 @@ ask:
     if layout.profile && nf > 0 {
         let _ = writeln!(out, "@hits = internal global [{nf} x i8] zeroinitializer");
     }
-    let dty = "{ i64, i64, i64, i64, i64, i64, i64, i64, i64, i64 }";
+    let dty = "{ i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64 }";
     let at_desc = |f: u32| format!("getelementptr ({dty}, ptr @{symbol}, i32 0, i32 {f})");
     let f_index = rel("@modidx", at_desc(0));
     let f_name = rel("@mod.name", at_desc(1));
     let f_hash = rel("@mod.hash", at_desc(2));
     let f_funs = if nf > 0 { rel("@funs", at_desc(4)) } else { "i64 0".into() };
     let f_stubs = if nslots > 0 { rel("@slot.stubs", at_desc(6)) } else { "i64 0".into() };
-    let f_lits = if nl > 0 { rel("@lits", at_desc(8)) } else { "i64 0".into() };
-    let f_hits = if layout.profile && nf > 0 { rel("@hits", at_desc(9)) } else { "i64 0".into() };
+    let f_slot_names = if nslots > 0 { rel("@slot.names", at_desc(7)) } else { "i64 0".into() };
+    let f_lits = if nl > 0 { rel("@lits", at_desc(9)) } else { "i64 0".into() };
+    let f_hits = if layout.profile && nf > 0 { rel("@hits", at_desc(10)) } else { "i64 0".into() };
     let _ = writeln!(
         out,
-        "@{symbol} = hidden constant {dty} {{ {f_index}, {f_name}, {f_hash}, i64 {nf}, {f_funs}, i64 {nslots}, {f_stubs}, i64 {nl}, {f_lits}, {f_hits} }}, section \"lean_load\""
+        "@{symbol} = hidden constant {dty} {{ {f_index}, {f_name}, {f_hash}, i64 {nf}, {f_funs}, i64 {nslots}, {f_stubs}, {f_slot_names}, i64 {nl}, {f_lits}, {f_hits} }}, section \"lean_load\""
     );
     EmittedModule { ll: out, prims }
 }

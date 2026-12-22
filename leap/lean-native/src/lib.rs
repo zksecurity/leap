@@ -1766,5 +1766,99 @@ mod tests {
         drop((tracked, t_push, t_uset, t_set, t_bang));
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn prefill_resolves_unexecuted_sibling_slots_and_upgrades_startup_tables() {
+        let dir = std::env::temp_dir().join(format!("leap-prefill-slots-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+
+        let decl_a = mk_decl_call("ModPrefill.callA", "ModTarget.a");
+        let decl_b = mk_decl_call("ModPrefill.callB", "ModTarget.b");
+        let decl_ta = mk_decl_str_lit("ModTarget.a", "target-a");
+        let decl_tb = mk_decl_str_lit("ModTarget.b", "target-b");
+
+        let img_t = (decl_ta.borrow().addr(), 64usize, [21u8; 32]);
+        let layout = emit::Layout {
+            profile: false,
+            indirect: Default::default(),
+            exported: Default::default(),
+        };
+        let bin = tools();
+        let emitted_p = emit::emit_module(
+            Obj::<Name>::of_str("ModPrefill").borrow(),
+            &[20u8; 32],
+            emit::Source::Declarations,
+            &[decl_a.borrow(), decl_b.borrow()],
+            "leap_desc_test_prefill",
+            &layout,
+        );
+        let emitted_t = emit::emit_module(
+            Obj::<Name>::of_str("ModTarget").borrow(),
+            &img_t.2,
+            emit::Source::Declarations,
+            &[decl_ta.borrow(), decl_tb.borrow()],
+            "leap_desc_test_target",
+            &layout,
+        );
+        let mut objects = Vec::new();
+        let mut all_prims = std::collections::BTreeSet::new();
+        for (sym, emitted) in [("leap_desc_test_prefill", emitted_p), ("leap_desc_test_target", emitted_t)] {
+            all_prims.extend(emitted.prims);
+            let ll_path = dir.join("work").join(format!("{sym}.ll"));
+            let obj_path = dir.join("work").join(format!("{sym}.o"));
+            std::fs::write(&ll_path, emitted.ll).unwrap();
+            compile(&bin, &ll_path, &obj_path, false).unwrap();
+            objects.push(obj_path);
+        }
+        let prims: Vec<(String, String)> = all_prims.into_iter().collect();
+        let symbols = vec!["leap_desc_test_prefill".to_owned(), "leap_desc_test_target".to_owned()];
+        let lib = dir.join("test_prefill.so");
+        link(&bin, &dir.join("work"), &symbols, &prims, &objects, &lib, false).unwrap();
+
+        let setup_rt = || {
+            let mut rt = Rt::new(TestHost);
+            rt.add_ir_decl(decl_a.borrow());
+            rt.add_ir_decl(decl_b.borrow());
+            rt.add_ir_decl(decl_ta.borrow());
+            rt.add_ir_decl(decl_tb.borrow());
+            rt.finish_imports();
+            let mut src = |n: Ref<'_, Name>| match lean_rt::name::to_string(n).as_str() {
+                "ModPrefill" | "ModTarget" => Some(ModuleSource::Declarations),
+                _ => None,
+            };
+            rt.load_native(&lib, &mut src).unwrap();
+            rt
+        };
+
+        // 1. Learn ModPrefill's table by calling only callA.
+        let mut rt1 = setup_rt();
+        rt1.begin_learning();
+        let f_a1 = rt1.fun_id_of(Obj::<Name>::of_str("ModPrefill.callA").borrow());
+        assert_eq!(rt1.call_values(f_a1, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap().borrow().str(), "target-a");
+        let learned_tables = rt1.learned_tables();
+        assert_eq!(learned_tables.len(), 2);
+
+        // 2. Absorb tables in a fresh zygote (no `.slots` file): make_table(..., prefill=true) must
+        // prefill callB's untouched sibling slot so calling callB post-fork records 0 learned slots.
+        let mut rt2 = setup_rt();
+        assert_eq!(rt2.absorb_tables(&learned_tables), 2);
+        rt2.begin_learning();
+        let f_b2 = rt2.fun_id_of(Obj::<Name>::of_str("ModPrefill.callB").borrow());
+        assert_eq!(rt2.call_values(f_b2, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap().borrow().str(), "target-b");
+        assert!(rt2.learned_slots().is_empty(), "sibling slot callB should already be prefilled");
+
+        // 3. Startup-initialized table (`prefill=false` during startup) upgraded by `warm_native_tables`:
+        let mut rt3 = setup_rt();
+        let f_a3 = rt3.fun_id_of(Obj::<Name>::of_str("ModPrefill.callA").borrow());
+        assert_eq!(rt3.call_values(f_a3, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap().borrow().str(), "target-a");
+        assert_eq!(rt3.warm_native_tables(), 0, "no persisted .slots file, so no extra tables warmed");
+        rt3.begin_learning();
+        let f_b3 = rt3.fun_id_of(Obj::<Name>::of_str("ModPrefill.callB").borrow());
+        assert_eq!(rt3.call_values(f_b3, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap().borrow().str(), "target-b");
+        assert!(rt3.learned_slots().is_empty(), "warm_native_tables must upgrade startup-initialized tables");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }
 

@@ -164,6 +164,8 @@ pub struct Desc {
     pub nslots: u64,
     /// Self-relative offset to `[i64; nslots]` (each slot's stub, or 0 for a slot only applied partially / as constant).
     pub slot_stubs: i64,
+    /// Self-relative offset to `[LitDesc; nslots]` (each slot's callee name: `kind == 0` image offset `len`, `kind == 1` encoded slot-name bytes).
+    pub slot_names: i64,
     pub nlits: u64,
     /// Self-relative offset to `[LitDesc; nlits]`.
     pub lits: i64,
@@ -461,6 +463,7 @@ pub(crate) struct LoadedDesc {
     image_hash: Option<&'static [u8; 32]>,
     funs: &'static [FunDesc],
     slot_stubs: &'static [i64],
+    slot_names: &'static [LitDesc],
     lits: &'static [LitDesc],
     hits: Option<&'static [std::sync::atomic::AtomicU8]>,
 }
@@ -477,6 +480,16 @@ impl LoadedDesc {
     pub(crate) fn funs(&self) -> &'static [FunDesc] { self.funs }
     pub(crate) fn nslots(&self) -> usize { self.slot_stubs.len() }
     pub(crate) fn slot_stub(&self, k: usize) -> u64 { rel(&self.slot_stubs[k]) as u64 }
+    pub(crate) fn slot_name(&self, k: usize) -> SlotName {
+        let s = &self.slot_names[k];
+        if s.kind == 0 {
+            SlotName::Image(s.len as usize)
+        } else {
+            let b = s.bytes();
+            let lean_hash = u64::from_le_bytes(b[1..9].try_into().expect("slot name hash"));
+            SlotName::Named(lean_hash, &b[9..])
+        }
+    }
     pub(crate) fn lits(&self) -> &'static [LitDesc] { self.lits }
     pub(crate) fn ran(&self, k: usize) -> Option<bool> {
         Some(self.hits?[k].load(std::sync::atomic::Ordering::Relaxed) != 0)
@@ -542,6 +555,7 @@ impl Index {
                 let hash_ptr = raw_rel(std::mem::offset_of!(Desc, image_hash), d.image_hash) as *const [u8; 32];
                 let funs_ptr = raw_rel(std::mem::offset_of!(Desc, funs), d.funs) as *const FunDesc;
                 let stubs_ptr = raw_rel(std::mem::offset_of!(Desc, slot_stubs), d.slot_stubs) as *const i64;
+                let slot_names_ptr = raw_rel(std::mem::offset_of!(Desc, slot_names), d.slot_names) as *const LitDesc;
                 let lits_ptr = raw_rel(std::mem::offset_of!(Desc, lits), d.lits) as *const LitDesc;
                 let hits_ptr = raw_rel(std::mem::offset_of!(Desc, hits), d.hits) as *const std::sync::atomic::AtomicU8;
                 let nfuns = d.nfuns as usize;
@@ -554,6 +568,7 @@ impl Index {
                     image_hash: hash_ptr.as_ref(),
                     funs: if nfuns == 0 { &[] } else { std::slice::from_raw_parts(funs_ptr, nfuns) },
                     slot_stubs: if nslots == 0 { &[] } else { std::slice::from_raw_parts(stubs_ptr, nslots) },
+                    slot_names: if nslots == 0 { &[] } else { std::slice::from_raw_parts(slot_names_ptr, nslots) },
                     lits: if nlits == 0 { &[] } else { std::slice::from_raw_parts(lits_ptr, nlits) },
                     hits: (!hits_ptr.is_null()).then(|| {
                         if nfuns == 0 { &[] } else { std::slice::from_raw_parts(hits_ptr, nfuns) }

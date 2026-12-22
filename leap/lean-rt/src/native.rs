@@ -468,6 +468,7 @@ impl ResolvedSlot {
 
 fn make_table<H: Host>(
     rt: &mut Rt<H>,
+    m_idx: usize,
     d: LoadedDesc,
     begin: usize,
     lib_idx: usize,
@@ -497,6 +498,8 @@ fn make_table<H: Host>(
                 table[SLOT_WORDS * k] = rt.resolve_slot_native(w - 1).map_or(stub, NativeFn::direct);
                 table[SLOT_WORDS * k + 1] = w as u64;
             }
+        } else if prefill && let Some(f) = rt.find_slot_existing(m_idx, d.slot_name(k)) {
+            ResolvedSlot::for_fun(rt, f).write(&mut table, SLOT_WORDS * k, Some(stub));
         }
     }
     let mut str_guard = None;
@@ -743,7 +746,7 @@ impl<H: Host> Rt<H> {
             lib.resolved_loaded = true;
             lib.resolved_slots = key.as_ref().and_then(|k| read_resolved_for(slots_cache, &lib.path, k, &lib.nslots));
         }
-        let mut table = make_table(self, d, begin, lib_idx, position, prefill);
+        let mut table = make_table(self, m_idx, d, begin, lib_idx, position, prefill);
         let ptr = table.as_mut_ptr();
         let mi = module_index(d);
         let st = self.native.as_mut().unwrap();
@@ -757,8 +760,63 @@ impl<H: Host> Rt<H> {
     /// Pre-initialize call/literal tables in the zygote for every loaded native module that has persisted
     /// resolved slots on disk (i.e. modules executed by prior builds), then drop the temporary `resolved_slots`
     /// buffers so forked lanes inherit the hot tables read-only via CoW instead of each allocating private copies.
+    /// Read-only lookup of a slot's callee among already-imported functions, for zygote prefill.
+    fn find_slot_existing(&self, m_idx: usize, name: SlotName) -> Option<u32> {
+        let imported = self.fns.imported_len();
+        let f = match name {
+            SlotName::Image(offset) => {
+                let m = &self.native.as_ref()?.modules[m_idx];
+                if m.begin == 0 { return None; }
+                let name = m.image_object(offset).downcast::<crate::views::Name>().ok()?;
+                self.find_name(name)?
+            }
+            SlotName::Named(lean_hash, encoded) => {
+                let hash = rustc_hash::FxBuildHasher.hash_one(lean_hash);
+                self.find_hashed(hash, |candidate| encoded_is(encoded, candidate))?
+            }
+        };
+        ((f as usize) < imported).then_some(f)
+    }
+
+    /// Upgrade an already-initialized module table in the zygote: resolve any untouched imported slots
+    /// and backfill arity, primitive, stub-ran, and persistent constant words so forked lanes avoid CoW.
+    fn prefill_existing_table(&mut self, m_idx: usize) {
+        let (d, ns) = {
+            let m = &self.native.as_ref().unwrap().modules[m_idx];
+            if m.table.is_none() { return; }
+            (m.desc, m.desc.nslots())
+        };
+        let imported = self.fns.imported_len();
+        for k in 0..ns {
+            let i = SLOT_WORDS * k;
+            let (w1, w3) = {
+                let table = self.native.as_ref().unwrap().modules[m_idx].table.as_ref().unwrap();
+                (table[i + 1], table[i + 3])
+            };
+            let f = if w1 == 0 {
+                let Some(f) = self.find_slot_existing(m_idx, d.slot_name(k)) else { continue };
+                f
+            } else if w3 == 0 || (w1 >> 32) == 0 {
+                let f = ((w1 & 0xffff_ffff) - 1) as u32;
+                if (f as usize) >= imported { continue; }
+                f
+            } else {
+                continue;
+            };
+            let entry = ResolvedSlot::for_fun(self, f);
+            let table = self.native.as_mut().unwrap().modules[m_idx].table.as_mut().unwrap();
+            entry.write(table, i, None);
+        }
+    }
+
     pub fn warm_native_tables(&mut self) -> usize {
         let Some(nlibs) = self.native.as_ref().map(|st| st.libraries.len()) else { return 0 };
+        let existing: Vec<usize> = self.native.as_ref().unwrap().modules.iter().enumerate()
+            .filter_map(|(m_idx, m)| m.table.is_some().then_some(m_idx))
+            .collect();
+        for m_idx in existing {
+            self.prefill_existing_table(m_idx);
+        }
         let key = self.directory_key;
         let mut warmed = 0usize;
         for lib_idx in 0..nlibs {
@@ -1185,12 +1243,27 @@ impl<H: Host> Rt<H> {
             };
             let k = k_u32 as usize;
             if k >= nslots { continue; }
-            if !initialized {
+            let was_uninitialized = !initialized;
+            if was_uninitialized {
                 self.ensure_table_with(desc_addr, true);
             }
-            let already = self.native.as_ref().unwrap().modules[m_idx]
-                .table.as_ref().unwrap()[SLOT_WORDS * k + 1] != 0;
-            if already { continue; }
+            let (cur_w1, cur_w3) = {
+                let table = self.native.as_ref().unwrap().modules[m_idx].table.as_ref().unwrap();
+                (table[SLOT_WORDS * k + 1], table[SLOT_WORDS * k + 3])
+            };
+            let cur_w = (cur_w1 & 0xffff_ffff) as u32;
+            if cur_w != 0 {
+                if cur_w3 == 0 && let Some(v) = self.persistent_const_value(cur_w - 1) {
+                    let table = self.native.as_mut().unwrap().modules[m_idx].table.as_mut().unwrap();
+                    table[SLOT_WORDS * k + 2] = v;
+                    table[SLOT_WORDS * k + 3] = 1;
+                }
+                if was_uninitialized && cur_w == w {
+                    self.native.as_mut().unwrap().newly_resolved.push((desc_addr, k_u32, w));
+                    resolved += 1;
+                }
+                continue;
+            }
             let entry = ResolvedSlot::for_fun(self, w - 1);
             let st = self.native.as_mut().unwrap();
             let table = st.modules[m_idx].table.as_mut().unwrap();
