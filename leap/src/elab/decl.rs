@@ -105,6 +105,7 @@ pub(super) struct ProofBody {
     inputs: DeclBodyInputs,
     commit: AsyncProofCommit,
     context: BranchContext,
+    answers: crate::meta::xcache::Answers,
     matchers: im::Vector<super::matcher::ModuleMatcher>,
     lemmas: im::Vector<super::AuxLemma>,
     section: Vec<(Name, u32)>,
@@ -124,7 +125,7 @@ impl ProofBody {
         let context = BranchContext::publish(e.m.engine(), TermRoots { exprs, ..Default::default() });
         let section = e.section_fvars.iter().map(|&(n, x)| (n, e.m.fvar_id(x))).collect();
         Self {
-            inputs, commit, context,
+            inputs, commit, context, answers: e.m.engine().publish_answers(),
             matchers: e.module_matchers.clone(), lemmas: e.module_aux_lemmas.clone(),
             section, aux: (*e.aux_rec_decls).clone(), short: e.decl_short,
             levels: e.level_names.clone(), scope_levels: e.scope_level_names.clone(),
@@ -142,6 +143,7 @@ impl ProofBody {
         inputs.bfvars.copy_from_slice(&terms[3..]);
         e.decl_name = inputs.decl_name;
         e.decl_short = self.short;
+        e.m.install_answers(self.answers.clone());
         e.module_matchers.install(self.matchers.clone());
         e.module_aux_lemmas.install(self.lemmas.clone());
         e.level_names = self.levels.clone();
@@ -2165,10 +2167,12 @@ impl<C: Core> Elab<C> {
         // Core.wrapAsync gives the task a copy of the macro scope supply.
         // Attributes on the parent resume at the end of the signature.
         let n = self.m.st_ref().ex.len();
+        let answers = self.m.engine().begin_answer_branch();
         let value = self.with_scopes_restored(|me| {
             let proof = me.elaborate_decl_body(inputs)?;
             me.commit_async_decl_body(proof, commit)
         });
+        self.m.engine().end_answer_branch(answers);
         if let Some(nodes) = &mut self.proof_nodes {
             *nodes = self.m.st_ref().ex.len().saturating_sub(n);
         }
