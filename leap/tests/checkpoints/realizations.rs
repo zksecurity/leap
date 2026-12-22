@@ -1412,3 +1412,80 @@ fn automatic_proof_admission_is_independent_of_the_lane_budget() {
     assert_eq!(other_artifact, artifact);
     assert!(other_outputs == outputs);
 }
+
+/// `#check` requests the induction principle and discards its environment.
+/// Both proofs replay the same realizations. Only the first kept request
+/// contributes the splitters and their generated code to the module.
+#[test]
+fn proof_replay_compiles_a_held_splitter_once() {
+    let definition = r#"def pairLists {α β} : List α → List β → List (α × β)
+  | [], _ => []
+  | _, [] => []
+  | x::xs, y::ys => (x, y) :: pairLists xs ys
+termination_by structural x => x
+
+#guard_msgs (drop info) in
+#check pairLists.induct
+"#;
+    let discarded = check_project(&[("Aeneas", definition)]);
+    let splitter = |name: &&String| name.ends_with(".pairLists.match_1.splitter");
+    assert_eq!(ir_names(&discarded, "Aeneas").iter().filter(splitter).count(), 0);
+
+    let proofs = r#"
+theorem pairLength {α β} (xs : List α) (ys : List β) :
+    (pairLists xs ys).length = xs.length.min ys.length := by
+  induction xs, ys using pairLists.induct <;> simp [pairLists, *]
+
+theorem pairBound {α β} (xs : List α) (ys : List β) :
+    (pairLists xs ys).length ≤ xs.length := by
+  induction xs, ys using pairLists.induct <;> simp [pairLists, *]
+"#;
+    let project = check_project(&[("Aeneas", &[definition, proofs].concat())]);
+    let ir = ir_names(&project, "Aeneas");
+    assert_eq!(ir.iter().filter(splitter).count(), 1, "{ir:?}");
+    let reference = rows(&project.0.join("out")).remove(0);
+    for mode in ["1", "2", "3"] {
+        let out = project.0.join(mode);
+        let log = run_build(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_WORKERS", mode.into())]);
+        assert_eq!(statuses(&out, &log), ["Aeneas"], "{log}");
+        let actual = rows(&out).remove(0);
+        assert!(log.contains("proof reader: completed=2 "), "{mode}: {log}");
+        assert_eq!(actual["artifact"], reference["artifact"], "{mode}: {log}");
+    }
+}
+
+/// A guarded check realizes an equation on a discarded environment. A later command can use its equations.
+#[test]
+fn guarded_equations_keep_their_kernel_dependencies() {
+    check_project(&[("Aeneas", r#"def find42 : Nat → Bool
+  | 42 => true
+  | n => find42 (n + 1)
+partial_fixpoint
+
+#guard_msgs (drop info) in
+#check find42.eq_def
+
+#guard_msgs (drop info) in
+#print equations find42
+"#)]);
+}
+
+/// The equations a check realizes and discards depend on each other. The module keeps none of them, and the kernel
+/// still checks the theorem that was layered above them.
+#[test]
+fn a_discarded_equation_leaves_with_its_splitter() {
+    let project = check_project(&[("Aeneas", r#"def fact : Nat → Nat
+  | 0 => 1
+  | n+1 => (n+1) * fact n
+
+#guard_msgs (drop info) in
+#check fact.eq_def
+
+#guard_msgs (drop info) in
+#check fact.eq_2
+
+theorem factZero : fact 0 = 1 := rfl
+"#)]);
+    let names = ir_names(&project, "Aeneas");
+    assert!(!names.iter().any(|n| n.ends_with(".splitter")), "{names:?}");
+}
