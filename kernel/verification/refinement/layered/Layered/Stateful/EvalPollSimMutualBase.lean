@@ -749,40 +749,8 @@ theorem nbe.View.name.ext_sim
     nbe.View.name vw n = Result.ok r ∧ TEUCFrame.holds t₀ env₀ ctx₀ r :=
   ⟨nbe.View.name_src (hvw.2 ▸ hst.namesWF) hleg run, trivial⟩
 
-private theorem synthetic_is_hidden_native_call_src
-    {ctx : synthetic.Context} {ev : env.Environment} {n : U32} {arity : Usize}
-    (hw : ArenaWF ev.names)
-    {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool}
-    (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Twin.Body.Kernel.synthetic.Context.is_hidden_native_call ctx ev n arity).eval
-      (Twin.Body.Kernel.synthetic.Context.is_hidden_native_call ctx ev n arity).entry q =
-      Result.ok (r, rest)) :
-    synthetic.Context.is_hidden_native_call ctx ev n arity = Result.ok r := by
-  rw [Twin.Body.Kernel.synthetic.Context.is_hidden_native_call.eq_body] at h
-  unfold synthetic.Context.is_hidden_native_call
-  obtain ⟨o, ho, h⟩ := body_bind_lift_ok h
-  rw [ho, bind_ok]
-  obtain ⟨b, hb, h⟩ := body_bind_lift_ok h
-  rw [hb, bind_ok]
-  by_cases hbt : b = true
-  · replace h := (body_dite_pos hbt).symm.trans h
-    simp only [hbt, ↓reduceIte]
-    obtain ⟨na, hna, h⟩ := body_bind_lift_ok h
-    rw [hna, bind_ok]
-    obtain ⟨i, hi, h⟩ := body_bind_lift_ok h
-    rw [hi, bind_ok]
-    cases Result.ok_injective hna
-    obtain ⟨a1, _, hc, h⟩ := body_bind_ok h
-    have hc' : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-        alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord ev.names i = Result.ok a1 :=
-      Leap.Host.Accessors.arena_index_transfer .ArcStr hw.base hq hc
-    rw [hc', bind_ok]
-    exact (body_lift_ok h).1
-  · replace h := (body_dite_neg hbt).symm.trans h
-    simp only [hbt]
-    exact (body_lift_ok h).1
-
-private theorem nbe_view_reducible_src
+/-- A returning legal twin run of `View::reducible` gives the source equation. -/
+theorem nbe.View.reducible_src
     {vw : nbe.View} {ctx : synthetic.Context} {v : nbe.V}
     (hw : ArenaWF vw.env.names)
     {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool}
@@ -824,7 +792,7 @@ private theorem nbe_view_reducible_src
           rw [hi, bind_ok]
           obtain ⟨i1, hi1, hr⟩ := bind_lift_ok hr
           rw [hi1, bind_ok]
-          exact synthetic_is_hidden_native_call_src hw0 hq0 (MBody.evalWith_ofBody_ok hr)
+          exact synthetic.Context.is_hidden_native_call_src hw0.base hq0 (MBody.evalWith_ofBody_ok hr)
         · replace hr := (evalWith_dite_neg hbt).symm.trans hr
           simp only [hbt]
           exact (MBody.evalWith_lift_ok hr).1
@@ -841,7 +809,7 @@ theorem nbe.View.reducible.ext_sim
     (run : (Twin.Body.Kernel.nbe.View.reducible vw ctx v).eval
       (Twin.Body.Kernel.nbe.View.reducible vw ctx v).entry q = Result.ok (r, rest)) :
     nbe.View.reducible vw ctx v = Result.ok r ∧ TEUCFrame.holds t₀ env₀ ctx₀ r :=
-  ⟨nbe_view_reducible_src (hvw.2 ▸ hst.namesWF) hleg run, trivial⟩
+  ⟨nbe.View.reducible_src (hvw.2 ▸ hst.namesWF) hleg run, trivial⟩
 
 theorem nbe.View.reduces_first.ext_sim
     (hst : StaticTransferWF t₀ env₀) (_ : limits.CancelToken)
@@ -860,8 +828,8 @@ theorem nbe.View.reduces_first.ext_sim
   cases v1 with
   | Neutral hd _ =>
     cases hd with
-    | Local _ => exact nbe_view_reducible_src (hvw.2 ▸ hst.namesWF) hleg run
-    | Proj _ _ s1 => exact nbe_view_reducible_src (hvw.2 ▸ hst.namesWF) hleg run
+    | Local _ => exact nbe.View.reducible_src (hvw.2 ▸ hst.namesWF) hleg run
+    | Proj _ _ s1 => exact nbe.View.reducible_src (hvw.2 ▸ hst.namesWF) hleg run
     | _ => exact (body_lift_ok run).1
   | _ => exact (body_lift_ok run).1
 
@@ -896,7 +864,7 @@ theorem nbe.View.is_definition.ext_sim
           obtain ⟨i1, hi1, run⟩ := body_bind_lift_ok run
           rw [hi1, bind_ok]
           obtain ⟨b1, _, hcall, run⟩ := body_bind_ok run
-          have hcall' := synthetic_is_hidden_native_call_src (hvw.2 ▸ hst.namesWF) hleg hcall
+          have hcall' := synthetic.Context.is_hidden_native_call_src (hvw.2 ▸ hst.namesWF).base hleg hcall
           rw [hcall', bind_ok]
           exact (body_lift_ok run).1
         · replace run := (body_dite_neg hbt).symm.trans run
