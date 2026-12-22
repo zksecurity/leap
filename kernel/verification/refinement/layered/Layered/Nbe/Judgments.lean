@@ -303,7 +303,7 @@ def IsTypeOrLit : CVal → Prop
   | _ => False
 def IsCtorV : CVal → Prop | .neutral (.const _ _ .Constructor) _ => True | _ => False
 
-/-- Eta-enabled structure (`nbe.rs:1812`: `has_eta = true`). -/
+/-- Eta-enabled structure as recognized by `View::nonrec_structure` in `nbe.rs` (`has_eta = true`). -/
 def NonrecStructure (W : World) (induct : Std.U32) : Prop :=
   ∃ d params ni ctors rec nst all res idx isImp isK hasProj hasLarge, W.decl induct = some d ∧
     d.kind = .Inductive params ni ctors rec nst all res idx isImp isK hasProj true hasLarge

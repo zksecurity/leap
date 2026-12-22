@@ -56,7 +56,7 @@ theorem RowsKept.safe {evs evt : env.Environment} (h : RowsKept evs evt) {m : U3
   obtain ⟨d', hd', hk⟩ := h m d hd
   rwa [hk.1 hs] at hd'
 
-/-- An eta-enabled inductive declaration (`nbe.rs:1812`: `has_eta = true`). -/
+/-- An eta-enabled inductive declaration as recognized by `View::nonrec_structure` in `nbe.rs` (`has_eta = true`). -/
 def NonrecRow : Option env.Decl → Prop
   | some d => ∃ np ni ctors rec nst all res idx isImp isK hasProj hasLarge,
       d.kind = .Inductive np ni ctors rec nst all res idx isImp isK hasProj true hasLarge
