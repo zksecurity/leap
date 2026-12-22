@@ -640,6 +640,7 @@ impl Meta {
         let np = self.postponed.len();
         let outer = std::mem::replace(&mut self.whnf_let_mvar, false);
         let saved = self.lctx;
+        let requests = self.synth.requests;
         let r = self.defeq_binding_go(a, b, saved, &mut Vec::new(), &mut Vec::new());
         self.lctx = saved;
         let let_mvar = self.whnf_let_mvar;
@@ -649,6 +650,8 @@ impl Meta {
             && self.postponed.len() == np
             && self.reduction_complete()
             && let Ok(r) = r
+            // The key has the local instances, and not the `synthPending` depth and limit the searches ran at.
+            && self.synth.requests == requests
         {
             self.caches.binding.insert(key, (state, r, let_mvar));
         }
@@ -1811,7 +1814,8 @@ impl Meta {
                 self.caches.defeq_closed.clear();
             }
         }
-        let cached = if closed { self.caches.defeq_closed.get(&key) } else if perm { self.caches.defeq.get(&key) } else { self.dq.transient.get(&key) };
+        // A closed comparison that ran instance searches is among the call's own: they read the local instances.
+        let cached = if closed { self.caches.defeq_closed.get(&key).or_else(|| self.caches.defeq.get(&key)) } else if perm { self.caches.defeq.get(&key) } else { self.dq.transient.get(&key) };
         if let Some(&r) = cached {
             return Ok(r);
         }
@@ -1830,7 +1834,9 @@ impl Meta {
         }
         self.defeq_depth += 1;
         let outer = std::mem::replace(&mut self.whnf_let_mvar, false);
+        let requests = self.synth.requests;
         let r = self.expensive(t, s);
+        let searched = self.synth.requests != requests;
         // Unfolding a local let can reveal metavariables whose assignments leave the cache key unchanged.
         let let_mvar = self.whnf_let_mvar;
         self.whnf_let_mvar |= outer;
@@ -1844,7 +1850,7 @@ impl Meta {
                 if self.can_unfold_custom.is_none() && self.state_id() == state {
                     self.caches.defeq_local.values.insert(local_key, (state, r));
                 }
-            } else if closed {
+            } else if closed && !searched {
                 self.caches.defeq_closed.insert(key, r);
             } else if perm {
                 self.caches.defeq.insert(key, r);

@@ -114,9 +114,9 @@ pub struct Caches {
     /// Lean's `defEqPerm`: results of problems without metavariables, reset by every top-level `is_def_eq`.
     pub defeq: FxHashMap<super::defeq::DefEqKey, bool>,
     pub defeq_local: super::defeq::LocalDefEqCache,
-    /// Results of problems without free variables or metavariables, which no local context can change: kept across
-    /// `is_def_eq` calls while the environment, its auxiliary declarations, exporting view and reducibility statuses are those of
-    /// `closed_stamp`.
+    /// Results of problems without free variables or metavariables that asked for no instance, which no local context
+    /// can change: kept across `is_def_eq` calls while the environment, its auxiliary declarations, exporting view and
+    /// reducibility statuses are those of `closed_stamp`.
     pub defeq_closed: FxHashMap<super::defeq::DefEqKey, bool>,
     pub closed_stamp: (u64, u64, bool),
     /// Binder comparisons in their local context and configuration, valid while assignments are unchanged.

@@ -1261,3 +1261,9 @@ fn a_realization_has_its_own_macro_scopes() {
 fn open_root_renaming() {
     check_project(&[("CompPoly", include_str!("../fixtures/open_root_renaming.lean"))]);
 }
+
+/// A comparison of closed terms that ran an instance search is not reused where the local instances differ.
+#[test]
+fn comparisons_with_instance_searches_follow_the_local_instances() {
+    check_project(&[("CompPoly", include_str!("../fixtures/instance_search_in_a_comparison.lean"))]);
+}
