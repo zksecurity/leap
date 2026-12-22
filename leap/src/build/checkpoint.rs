@@ -1230,6 +1230,13 @@ pub(super) struct CacheInputs<'a> {
     pub(super) preferred_stand_ins: &'a rustc_hash::FxHashMap<String, crate::artifact::Hash>,
 }
 
+/// The checker count reflects the size limit applied at session creation.
+pub(super) struct LaneKernel {
+    pub(super) name: String,
+    pub(super) endpoint: crate::kernel::worker::EndpointId,
+    pub(super) threads: usize,
+}
+
 pub(super) struct Zygote<'a> {
     cx: &'a mut Cx,
     layout: &'a Layout,
@@ -5267,7 +5274,7 @@ impl<'a> Zygote<'a> {
         }
     }
 
-    pub(super) fn fork_kernel(&mut self, lane: usize, threads: usize) -> Result<Option<(String, crate::kernel::worker::EndpointId)>, String> {
+    pub(super) fn fork_kernel(&mut self, lane: usize, threads: usize) -> Result<Option<LaneKernel>, String> {
         // Each checker owns a separate term store. On short source files the batches
         // are small, so budget one store per 32 KiB of input, up to the idle cores.
         // Converting an olean checks whole batches independently of its source size.
@@ -5288,7 +5295,7 @@ impl<'a> Zygote<'a> {
         let Some(forked) = self.cx.e.m.with_live_kernel(|kernel| kernel.fork_async(&name, threads)) else { return Ok(None) };
         let (session, frozen_count) = forked.map_err(|e| format!("open a kernel session for lane {lane}: {e}"))?;
         self.cx.e.m.kernel_lane_extra = self.extra_imports_for(&self.lane_modules[lane], frozen_count);
-        Ok(Some((name, session)))
+        Ok(Some(LaneKernel { name, endpoint: session, threads }))
     }
 
     pub(super) fn clear_kernel_lane_extra(&mut self) {

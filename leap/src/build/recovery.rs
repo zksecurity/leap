@@ -632,13 +632,8 @@ const MAX_KERNEL_SESSION_THREADS: usize = 8;
 
 /// Choose the kernel checker thread count for a newly forked lane session so wide phases use 1 thread per lane
 /// while narrow and serial tail phases put idle cores to work checking large modules in parallel.
-fn kernel_threads_for_lane(cores: usize, running: usize, ready_after_claim: usize, solo: bool) -> usize {
-    let cap = cores.clamp(1, MAX_KERNEL_SESSION_THREADS);
-    if solo {
-        return cap;
-    }
-    let demand = running.saturating_add(1).saturating_add(ready_after_claim).max(1);
-    (cores / demand).clamp(1, cap)
+fn kernel_threads_for_lane(cores: usize, demand: usize) -> usize {
+    (cores / demand).clamp(1, MAX_KERNEL_SESSION_THREADS)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -975,7 +970,7 @@ fn kernel_share(width: usize, demand: usize, lend: bool) -> usize {
     let readers = if lend && share >= 2 + budget::MIN_READERS {
         (share - 2).min(super::completion::READERS_PER_MODULE)
     } else { 0 };
-    share.saturating_sub(1 + readers).max(1)
+    share.saturating_sub(1 + readers).clamp(1, MAX_KERNEL_SESSION_THREADS)
 }
 
 pub(crate) fn bootstrap_width(cores: usize) -> usize {
@@ -1036,7 +1031,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
     let mut lane_had_skips = vec![false; lanes.count];
     let mut lane_externs_len = vec![usize::MAX; lanes.count];
     // In the lane: its index; in the parent: none, with the lane running.
-    let fork = |i: usize, modules: Vec<usize>, is_olean: bool, olean_bytes: u64, threads: usize, kernel: Option<(String, crate::kernel::worker::EndpointId)>, mut slot: Option<PoolSlot>, failures: &Failures,
+    let fork = |i: usize, modules: Vec<usize>, is_olean: bool, olean_bytes: u64, kernel: Option<super::checkpoint::LaneKernel>, mut slot: Option<PoolSlot>, failures: &Failures,
                 dirty: &mut bool, had_skips: &mut bool, externs_stale: bool, solo: bool, allow_readers: bool,
                 oom_tracker: &mut OomTracker,
                 running: &mut rustc_hash::FxHashMap<libc::pid_t, LaneProcess>, watch: &mut Watch| -> Option<usize> {
@@ -1058,13 +1053,13 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
             }
             *dirty = false;
         }
-        *watch = Watch { kernel: kernel.as_ref().map(|k| k.1) };
+        *watch = Watch { kernel: kernel.as_ref().map(|k| k.endpoint) };
         let lane_dir = lanes.root.join(i.to_string());
         let status_len = file_len_if_present(&lane_dir.join("status.jsonl"));
         let trace_len = file_len_if_present(&lane_dir.join("trace.jsonl"));
         let oom_at_fork = oom_tracker.snapshot();
         let (done_read, done_write) = std::io::pipe().expect("a lane's pipe");
-        let kernel_threads = if kernel.is_some() { threads } else { 0 };
+        let kernel_threads = kernel.as_ref().map_or(0, |k| k.threads);
         let eligible = lend && allow_readers && !oom_tracker.lending_disabled()
             && task_width >= 1 + kernel_threads + budget::MIN_READERS;
         let (offer, loan) = eligible.then(|| budget::Offer::pair().ok()).flatten().unzip();
@@ -1093,7 +1088,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 leap_sys::process::set_env_var("LEAP_BUILD_CHECKPOINTS", &lanes.checkpoints);
                 leap_sys::process::set_env_var(RECOVERY, work);
                 leap_sys::process::set_env_var(super::partial::FAILURE_VAR, work.join(super::partial::FAILURE_FILE));
-                if let Some((name, _)) = &kernel { leap_sys::process::set_env_var("LEAP_BUILD_KERNEL", name); }
+                if let Some(kernel) = &kernel { leap_sys::process::set_env_var("LEAP_BUILD_KERNEL", &kernel.name); }
                 leap_sys::process::set_env_var("LEAP_BUILD_MODULE", module.to_string());
                 if modules.len() > 1 {
                     let list: String = modules.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(",");
@@ -1211,7 +1206,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 idle.remove(&i);
                 held_back = false;
                 oom_tracker.sync_idle();
-                let threads = kernel_threads_for_lane(cores, 0, 0, true);
+                let threads = kernel_share(task_width, 1, false);
                 let kernel = match zygote.fork_kernel(i, threads) {
                     Ok(kernel) => kernel,
                     Err(why) => {
@@ -1225,7 +1220,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 lane_externs_len[i] = cur_len;
                 let solo_is_olean = zygote.has_olean(k);
                 let solo_slot = if solo_is_olean { None } else { lane_pool.try_acquire_slot(lane_pool.max_slots) };
-                if let Some(i) = fork(i, vec![k], solo_is_olean, zygote.olean_size(k), threads, kernel, solo_slot, &failures, &mut lane_dirty[i], &mut lane_had_skips[i], externs_stale, true, false, &mut oom_tracker, &mut running, &mut watch[i]) {
+                if let Some(i) = fork(i, vec![k], solo_is_olean, zygote.olean_size(k), kernel, solo_slot, &failures, &mut lane_dirty[i], &mut lane_had_skips[i], externs_stale, true, false, &mut oom_tracker, &mut running, &mut watch[i]) {
                     for p in running.values_mut().chain(leaving.values_mut()) {
                         p.disarm_after_fork();
                     }
@@ -1396,7 +1391,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 // and scale up to 4-8 threads only in narrow/tail phases (`demand <= 4`) or on very large `.olean`s.
                 let demand = running.len().saturating_add(1).saturating_add(ready_after_batch);
                 let threads = if demand <= 4 {
-                    kernel_threads_for_lane(cores, running.len(), ready_after_batch, false)
+                    kernel_threads_for_lane(cores, demand)
                 } else if is_olean && mod_bytes >= (32 << 20) {
                     (if demand <= 6 { 4 } else { 2 }).min(cores.max(1))
                 } else {
@@ -1420,7 +1415,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 let cur_len = crate::elab::lean_meta::externs_reached_len();
                 let externs_stale = lane_externs_len[i] != cur_len;
                 lane_externs_len[i] = cur_len;
-                if let Some(i) = fork(i, batch_modules, is_olean, batch_bytes, threads, kernel, acquired_slot, &failures, &mut lane_dirty[i], &mut lane_had_skips[i], externs_stale, false, allow_readers, &mut oom_tracker, &mut running, &mut watch[i]) {
+                if let Some(i) = fork(i, batch_modules, is_olean, batch_bytes, kernel, acquired_slot, &failures, &mut lane_dirty[i], &mut lane_had_skips[i], externs_stale, false, allow_readers, &mut oom_tracker, &mut running, &mut watch[i]) {
                     for p in running.values_mut().chain(leaving.values_mut()) {
                         p.disarm_after_fork();
                     }
@@ -1647,8 +1642,9 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                     let externs_stale = lane_externs_len[i] != cur_len;
                     lane_externs_len[i] = cur_len;
                     let is_olean = zygote.has_olean(k);
-                    let ready_after = zygote.ready_count(|m| solo_retry_set.contains(&m));
-                    let threads = kernel_threads_for_lane(cores, running.len(), ready_after, process.solo);
+                    // An immediate retry bypasses admission. Reuse its
+                    // reservation so it cannot take CPUs lent to a sibling.
+                    let threads = process.kernel_threads.max(1);
                     let kernel = match zygote.fork_kernel(i, threads) {
                         Ok(kernel) => kernel,
                         Err(why) => {
@@ -1658,7 +1654,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                         }
                     };
                     let replay_slot = if is_olean { None } else { process.slot };
-                    if let Some(i) = fork(i, vec![k], is_olean, zygote.olean_size(k), threads, kernel, replay_slot, &failures, &mut lane_dirty[i], &mut lane_had_skips[i], externs_stale, process.solo, false, &mut oom_tracker, &mut running, &mut watch[i]) {
+                    if let Some(i) = fork(i, vec![k], is_olean, zygote.olean_size(k), kernel, replay_slot, &failures, &mut lane_dirty[i], &mut lane_had_skips[i], externs_stale, process.solo, false, &mut oom_tracker, &mut running, &mut watch[i]) {
                         for p in running.values_mut().chain(leaving.values_mut()) {
                             p.disarm_after_fork();
                         }
@@ -2159,13 +2155,15 @@ mod tests {
         assert_eq!(kernel_share(16, 2, false), 7);
         assert_eq!(kernel_share(8, 8, true), 1);
         assert_eq!(kernel_share(8, 1, false), 7);
-        assert_eq!(kernel_threads_for_lane(16, 15, 50, false), 1);
-        assert_eq!(kernel_threads_for_lane(16, 7, 0, false), 2);
-        assert_eq!(kernel_threads_for_lane(16, 3, 0, false), 4);
-        assert_eq!(kernel_threads_for_lane(16, 1, 0, false), 8);
-        assert_eq!(kernel_threads_for_lane(16, 0, 0, false), 8);
-        assert_eq!(kernel_threads_for_lane(16, 0, 0, true), 8);
-        assert_eq!(kernel_threads_for_lane(4, 0, 0, false), 4);
+        assert_eq!(kernel_share(16, 1, false), 8);
+        assert_eq!(kernel_share(4, 1, false), 3);
+        assert_eq!(kernel_share(1, 1, false), 1);
+        assert_eq!(kernel_threads_for_lane(16, 66), 1);
+        assert_eq!(kernel_threads_for_lane(16, 8), 2);
+        assert_eq!(kernel_threads_for_lane(16, 4), 4);
+        assert_eq!(kernel_threads_for_lane(16, 2), 8);
+        assert_eq!(kernel_threads_for_lane(16, 1), 8);
+        assert_eq!(kernel_threads_for_lane(4, 1), 4);
     }
 
     #[test]
