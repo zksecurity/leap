@@ -12,7 +12,7 @@ namespace Layered.Stateful.Native
 
 variable {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
   {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
-  {L : LogicalWorld} {B : ByteArrayPkgSem L.E}
+  {L : LogicalWorld} {B : Layered.Check.ByteTerms L.E}
   {o : Option InputId} {q rest : Cursor pureSignature}
 
 /-- A known name and its checked universe instantiation in the masked world. -/
@@ -25,7 +25,7 @@ def LiteralSlot (v : native.Verifier) (S_drop : U32 → Bool) (g : GenContextC)
 
 /-- Inputs of the seven builders in `Verifier::bytes`. -/
 structure ByteSlots (v : native.Verifier) (S_drop : U32 → Bool) (g : GenContextC)
-    (K₀ : U32 → Prop) (L : LogicalWorld) (B : ByteArrayPkgSem L.E) (k : nbe.Known) : Prop where
+    (K₀ : U32 → Prop) (L : LogicalWorld) (B : Layered.Check.ByteTerms L.E) (k : nbe.Known) : Prop where
   byte : LiteralSlot v S_drop g K₀ L k.uint8 List.nil B.u8
   list : ∃ f, LiteralSlot v S_drop g K₀ L k.list ([.zero]) f ∧ Expr.app f B.u8 = B.listU8
   nil : ∃ f, LiteralSlot v S_drop g K₀ L k.list_nil ([.zero]) f ∧ Expr.app f B.u8 = B.nilU8
@@ -36,7 +36,7 @@ structure ByteSlots (v : native.Verifier) (S_drop : U32 → Bool) (g : GenContex
 
 /-- The seven returned expressions, in the same placeholder context. -/
 structure BytesRead (v : native.Verifier) (S_drop : U32 → Bool) (g : GenContextC)
-    (K₀ : U32 → Prop) (L : LogicalWorld) (B : ByteArrayPkgSem L.E)
+    (K₀ : U32 → Prop) (L : LogicalWorld) (B : Layered.Check.ByteTerms L.E)
     (ps : List U32) (Γ : Metalean.Ctx L.ζ 0 0 ps.length) (b : native.literals.Bytes) : Prop where
   byte : VRead L v S_drop g K₀ ps Γ b.byte B.U8
   list : VRead L v S_drop g K₀ ps Γ b.list B.U8L
@@ -277,7 +277,7 @@ open scoped Model.ProofParts
 
 start_proof byte_schemas_parts {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
-    {L : LogicalWorld} {B : ByteArrayPkgSem L.E}
+    {L : LogicalWorld} {B : Layered.Check.ByteTerms L.E}
     {o : Option InputId} {q rest : Cursor pureSignature}
     {size : Bool} {modOp : Expr L.ζ 0 0} {k : nbe.Known} {closure : native.Closure} {n : U32}
     {fE : Expr L.ζ 0 0} {Bl : Option (Bools L.E)}
