@@ -722,8 +722,11 @@ impl Graph {
     #[inline]
     fn decl_identity_matches(entry: (Name, u32, Name), d: Name, const_id: u32, owner: Name) -> bool {
         entry.0 == d
-            && (entry.1 == const_id
-                || ((entry.1 == u32::MAX || const_id == u32::MAX) && entry.2 == owner))
+            && if entry.1 != u32::MAX && const_id != u32::MAX {
+                entry.1 == const_id
+            } else {
+                entry.2 == owner
+            }
     }
 
     pub fn unsupported_decl_holes(&self, d: Name, const_id: u32, owner: Name) -> Vec<Pid> {
@@ -1090,24 +1093,41 @@ impl Graph {
     }
 
     pub(super) fn bindable_lean_apps(&self) -> Vec<((LeanParser, Vec<Pid>), Pid)> {
-        let mut counts: FxHashMap<Name, usize> = FxHashMap::default();
-        for (name, _, _) in self.flat_lean_apps.keys() {
-            *counts.entry(*name).or_default() += 1;
+        enum Seen { One(u32, Name), Multiple }
+        let mut seen: FxHashMap<Name, Seen> = FxHashMap::default();
+        let mut note = |name: Name, cid: u32, owner: Name| {
+            seen.entry(name)
+                .and_modify(|s| {
+                    if let Seen::One(prev_cid, prev_owner) = *s {
+                        let same = if prev_cid != u32::MAX && cid != u32::MAX {
+                            prev_cid == cid
+                        } else {
+                            prev_owner == owner
+                        };
+                        if !same {
+                            *s = Seen::Multiple;
+                        }
+                    }
+                })
+                .or_insert(Seen::One(cid, owner));
+        };
+        for (name, owner, _) in self.flat_lean_apps.keys() {
+            note(*name, u32::MAX, *owner);
         }
-        for (parser, _) in self.lean_apps.keys() {
-            if let LeanParser::Declaration(name, _) = *parser {
-                *counts.entry(name).or_default() += 1;
+        for ((parser, _), &(owner, _)) in &self.lean_apps {
+            if let LeanParser::Declaration(name, cid) = *parser {
+                note(name, cid, owner);
             }
         }
         let mut out = Vec::new();
         for ((name, _, args), &p) in &self.flat_lean_apps {
-            if counts.get(name).copied().unwrap_or(0) == 1 {
+            if !matches!(seen.get(name), Some(Seen::Multiple)) {
                 out.push(((LeanParser::Declaration(*name, u32::MAX), args.clone()), p));
             }
         }
         for ((parser, args), &(_, p)) in &self.lean_apps {
             match *parser {
-                LeanParser::Declaration(name, _) if counts.get(&name).copied().unwrap_or(0) > 1 => {}
+                LeanParser::Declaration(name, _) if matches!(seen.get(&name), Some(Seen::Multiple)) => {}
                 _ => out.push(((*parser, args.clone()), p)),
             }
         }
@@ -2826,7 +2846,11 @@ impl<'a> Engine<'a> {
             PView::Unsupported(n) => {
                 // Read where Lean did not run (a builtin table): the driver reads it in Lean, then parses again.
                 let (cid, owner) = self.g.decl_node_get(id).map_or((u32::MAX, Name::ANON), |(_, cid, own)| (cid, own));
-                if self.rt.runs_lean() && !self.g.is_lean_unreadable(n, cid, owner) {
+                let visible_match = owner == Name::ANON
+                    || self.rt.decl_identity(n).is_some_and(|(cur_id, cur_owner)| {
+                        if cid != u32::MAX && cur_id != u32::MAX { cur_id == cid } else { cur_owner == owner }
+                    });
+                if self.rt.runs_lean() && visible_match && !self.g.is_lean_unreadable(n, cid, owner) {
                     self.needed_unsupported.push((id, n));
                     return s.mk_unexpected("parser not read yet", true);
                 }

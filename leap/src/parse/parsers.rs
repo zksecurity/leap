@@ -1812,13 +1812,21 @@ impl Parsers {
     ) -> R<Vec<(Pid, super::engine::First, Vec<super::tokens::TokenStr>)>> {
         let mut holes = self.g.unsupported_decl_holes(d, const_id, owner);
         if let Some(p) = pid
-            && matches!(self.g.node_view(p), super::engine::PView::Unsupported(_))
+            && matches!(self.g.node_view(p), super::flat_parsers::PView::Unsupported(_))
             && !holes.contains(&p)
         {
             holes.push(p);
         }
         if pid.is_some() && holes.is_empty() {
             return Ok(Vec::new());
+        }
+        if owner != Name::ANON {
+            let visible_match = src.env_decl_id(d).is_some_and(|(cur_id, cur_owner)| {
+                if const_id != u32::MAX && cur_id != u32::MAX { cur_id == const_id } else { cur_owner == owner }
+            });
+            if !visible_match {
+                return Err(format!("parser {} is not visible in the current module", src.names().display(d)));
+            }
         }
         let r = self.eval(src, |e| e.lean_parser(d, Vec::new()));
         match r {
@@ -2523,19 +2531,46 @@ mod tests {
         assert_eq!(restored.g.lean_app_get(&(LeanParser::Declaration(r_shared, id_b), Vec::new()), r_mod_b), Some(lean_b));
         assert_eq!(restored.g.unsupported_decl_holes(r_shared, id_a, r_mod_a), vec![hole_a]);
         assert_eq!(restored.g.unsupported_decl_holes(r_shared, id_b, r_mod_b), vec![hole_b]);
+        // Flat-loaded holes have `const_id = u32::MAX`: distinct owners must not match each other.
+        assert_eq!(restored.g.unsupported_decl_holes(r_shared, u32::MAX, r_mod_a), vec![hole_a]);
+        assert_eq!(restored.g.unsupported_decl_holes(r_shared, u32::MAX, r_mod_b), vec![hole_b]);
+
+        // `bindable_lean_apps` counts distinct owners/identities per declaration name, so one declaration
+        // applied to two argument lists stays ahead-bindable while colliding siblings wait for a view.
+        let mut bind_ps = Parsers::empty(&mut st.names);
+        let single_decl = st.names.of("S.Single.p");
+        let dup_decl = st.names.of("S.Dup.p");
+        let a1 = bind_ps.g.add(P::SymbolNoAntiquot("x".into()));
+        let a2 = bind_ps.g.add(P::SymbolNoAntiquot("y".into()));
+        let lp1 = bind_ps.g.add(P::Lean(super::super::engine::UNBOUND_LEAN_HANDLE, single_decl, Rc::new(PInfo::default())));
+        let lp2 = bind_ps.g.add(P::Lean(super::super::engine::UNBOUND_LEAN_HANDLE, single_decl, Rc::new(PInfo::default())));
+        bind_ps.g.lean_app_insert((LeanParser::Declaration(single_decl, 100), vec![a1]), mod_a, lp1);
+        bind_ps.g.lean_app_insert((LeanParser::Declaration(single_decl, 100), vec![a2]), mod_a, lp2);
+        let ld1 = bind_ps.g.add(P::Lean(super::super::engine::UNBOUND_LEAN_HANDLE, dup_decl, Rc::new(PInfo::default())));
+        let ld2 = bind_ps.g.add(P::Lean(super::super::engine::UNBOUND_LEAN_HANDLE, dup_decl, Rc::new(PInfo::default())));
+        bind_ps.g.lean_app_insert((LeanParser::Declaration(dup_decl, 200), vec![]), mod_a, ld1);
+        bind_ps.g.lean_app_insert((LeanParser::Declaration(dup_decl, 201), vec![]), mod_b, ld2);
+        let bindable: Vec<Pid> = bind_ps.g.bindable_lean_apps().into_iter().map(|(_, p)| p).collect();
+        assert!(bindable.contains(&lp1) && bindable.contains(&lp2));
+        assert!(!bindable.contains(&ld1) && !bindable.contains(&ld2));
 
         // An `Unsupported` hole saved with `owner = Name::ANON` (e.g. from `PlainStore` / `boot`, such as
         // Verso doc parsers) must still mark its exact `(d, cid, owner)` unreadable or upgrade cleanly even
-        // when the active host resolves `d` with a non-empty module owner.
+        // when the active host resolves `d` with a non-empty module owner; a hole with a known owner whose
+        // declaration is not visible in the current view must return an error without marking unreadable.
         let mut anon_ps = Parsers::empty(&mut st.names);
         let verso = st.names.of("Lean.Doc.Parser.versoDocComment");
         let anon_hole = anon_ps.g.add(P::Unsupported(verso));
         anon_ps.g.decl_node_insert(anon_hole, verso, u32::MAX, Name::ANON);
+        let foreign_hole = anon_ps.g.add(P::Unsupported(shared));
+        anon_ps.g.decl_node_insert(foreign_hole, shared, id_a, mod_a);
         let env = Env::new(vec![]);
         let mut host = Plain { names: &mut st.names, ex: &st.ex, env: &env, ns: &TopScope };
         let mut src = Src::new(&mut host, None);
         assert!(anon_ps.read_in_lean_pid(&mut src, anon_hole, verso).is_err());
         assert!(anon_ps.g.is_lean_unreadable(verso, u32::MAX, Name::ANON));
+        assert!(anon_ps.read_in_lean_pid(&mut src, foreign_hole, shared).is_err());
+        assert!(!anon_ps.g.is_lean_unreadable(shared, id_a, mod_a));
     }
 }
 
