@@ -553,6 +553,7 @@ private theorem expected_type_quot_growth {ck ck' : check.Checker} {nm : Str} {u
   by_cases h18 : nm = toStr "Quot.sound"
   · subst h18
     have hs3 := peel_str_eq hs3
+    obtain ⟨⟨_, t4⟩, hlv, hs3⟩ := bind_eq_ok hs3
     obtain ⟨⟨_, ck1⟩, hl1, hs3⟩ := bind_eq_ok hs3
     obtain ⟨⟨_, ck2⟩, hl2, hs3⟩ := bind_eq_ok hs3
     obtain ⟨⟨_, ck3⟩, hl3, hs3⟩ := bind_eq_ok hs3
@@ -560,12 +561,12 @@ private theorem expected_type_quot_growth {ck ck' : check.Checker} {nm : Str} {u
     obtain ⟨⟨_, ck4⟩, hb4, hs3⟩ := bind_eq_ok hs3
     obtain ⟨⟨_, ck5⟩, hl5, hs3⟩ := bind_eq_ok hs3
     obtain ⟨_, -, hs3⟩ := bind_eq_ok hs3
-    obtain ⟨⟨_, t4⟩, ha4, hs3⟩ := bind_eq_ok hs3
+    obtain ⟨⟨_, t5⟩, ha4, hs3⟩ := bind_eq_ok hs3
     obtain ⟨⟨_, ck6⟩, hl6, hs3⟩ := bind_eq_ok hs3
     obtain ⟨_, -, hs3⟩ := bind_eq_ok hs3
     obtain ⟨⟨r0, ck7⟩, hnc7, hs3⟩ := bind_eq_ok hs3
-    have hck7 := (((((((ht3.trans (checker_local_growth hl1)).trans (checker_local_growth hl2)).trans
-      (checker_local_growth hl3)).trans (checker_bind_growth hb4)).trans
+    have hck7 := ((((((((ht3.trans (term_level_arena_growth hlv)).trans (checker_local_growth hl1)).trans
+      (checker_local_growth hl2)).trans (checker_local_growth hl3)).trans (checker_bind_growth hb4)).trans
       (checker_local_growth hl5)).trans (terms_apps_growth ha4)).trans
       (checker_local_growth hl6)).trans (named_const_growth hnc7)
     cases r0 with
@@ -762,6 +763,7 @@ theorem termArenaGrowth_backing {t t' : term.Terms} (hg : TermArenaGrowth t t') 
     TermsFlatBasesKept t t' :=
   ⟨by rw [hg.scope.packed.base], by rw [hg.scope.extra.base], by rw [hg.scope.level_args.base],
    by rw [hg.scope.wide_masks.base], by rw [hg.scope.nats.base], by rw [hg.scope.strs.base],
+   by rw [hg.scope.byte_arrays.base],
    by rw [hg.scope.freeBounds], by rw [hg.levels.base], hm⟩
 
 /-- `builtins.validate` is a checker run on every verdict. -/

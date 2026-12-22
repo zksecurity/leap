@@ -475,6 +475,7 @@ private theorem expected_type_quot_mapKeep {ck ck' : check.Checker} {nm : Str} {
   by_cases h18 : nm = toStr "Quot.sound"
   · subst h18
     have hs3 := peel_str_eq hs3
+    obtain ⟨⟨_, t4⟩, hlv, hs3⟩ := bind_eq_ok hs3
     obtain ⟨⟨_, ck1⟩, hl1, hs3⟩ := bind_eq_ok hs3
     obtain ⟨⟨_, ck2⟩, hl2, hs3⟩ := bind_eq_ok hs3
     obtain ⟨⟨_, ck3⟩, hl3, hs3⟩ := bind_eq_ok hs3
@@ -482,12 +483,12 @@ private theorem expected_type_quot_mapKeep {ck ck' : check.Checker} {nm : Str} {
     obtain ⟨⟨_, ck4⟩, hb4, hs3⟩ := bind_eq_ok hs3
     obtain ⟨⟨_, ck5⟩, hl5, hs3⟩ := bind_eq_ok hs3
     obtain ⟨_, -, hs3⟩ := bind_eq_ok hs3
-    obtain ⟨⟨_, t4⟩, ha4, hs3⟩ := bind_eq_ok hs3
+    obtain ⟨⟨_, t5⟩, ha4, hs3⟩ := bind_eq_ok hs3
     obtain ⟨⟨_, ck6⟩, hl6, hs3⟩ := bind_eq_ok hs3
     obtain ⟨_, -, hs3⟩ := bind_eq_ok hs3
     obtain ⟨⟨r0, ck7⟩, hnc7, hs3⟩ := bind_eq_ok hs3
-    have hck7 := (((((((ht3.trans (checker_local_mapKeep hl1)).trans (checker_local_mapKeep hl2)).trans
-      (checker_local_mapKeep hl3)).trans (checker_bind_mapKeep hb4)).trans
+    have hck7 := ((((((((ht3.trans (terms_level_mapKeep hlv)).trans (checker_local_mapKeep hl1)).trans
+      (checker_local_mapKeep hl2)).trans (checker_local_mapKeep hl3)).trans (checker_bind_mapKeep hb4)).trans
       (checker_local_mapKeep hl5)).trans (terms_apps_mapKeep ha4)).trans
       (checker_local_mapKeep hl6)).trans (named_const_mapKeep hnc7)
     cases r0 with
