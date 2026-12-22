@@ -931,9 +931,9 @@ private theorem computationRecursorFrame {cfg : limits.Config} {inp out : parse.
     post.outer.store, post.outer.levels, post.outer.inst, finalEnv, finalLive, entry.captured,
     entry.generationBound, entry.resolutions, ?_, ?_, ?_, ?_⟩
   · rintro ⟨n, hn⟩
-    change _ ∧ NativeMatch endCheck.en.t inp.env inp.context n at hn
-    have old := (nativeAuthorizedFrame _ _ _ _ _ _ entry.storeOK entry.levelWF entry.envOK xN xL).mp hn.2
-    exact NatReservedOK.mono_world worldGrow (entry.natReserved ⟨n, hn.1, old⟩)
+    change NativeMatch endCheck.en.t inp.env inp.context n at hn
+    have old := (nativeAuthorizedFrame _ _ _ _ _ _ entry.storeOK entry.levelWF entry.envOK xN xL).mp hn
+    exact NatReservedOK.mono_world worldGrow (entry.natReserved ⟨n, old⟩)
   · intro _
     have store := post.inv.toStoreInv
     rw [worldEq, env] at store
@@ -1020,8 +1020,8 @@ theorem RowOK.mono {t t' : term.Terms} {ev ev' : env.Environment} {d : env.Decl}
     RowOK t' ev' d := by
   obtain ⟨⟨r1, hr1, h1⟩, h2, h3, h4, h5, h6, h7, h8⟩ := h
   refine ⟨⟨r1, hr1.mono hn.cells, h1⟩, fun val hints hk => ?_, fun np ni nm nmin rules k ind r hk hm => ?_,
-    fun np ni ctors rec refl nst all res idx hk =>
-      Nat.lt_of_lt_of_le (h4 np ni ctors rec refl nst all res idx hk) (arenaLen_le_of_extends hlw hlw' hl),
+    fun np ni ctors rec nst all res idx isImp isK hasProjs hasEta hasLE hk =>
+      Nat.lt_of_lt_of_le (h4 np ni ctors rec nst all res idx isImp isK hasProjs hasEta hasLE hk) (arenaLen_le_of_extends hlw hlw' hl),
     h5, by rw [hnm]; exact h6, by rw [hnm]; exact h7, h8⟩
   · exact (h2 val hints hk).mono hn.cells
   · obtain ⟨r', hr, h0⟩ := h3 np ni nm nmin rules k ind r hk hm
