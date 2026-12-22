@@ -637,7 +637,7 @@ fn ensure_zygote_parser_decode<C: Core>(rt: &mut Rt<H<C>>, ctx: &State) -> R<()>
         s.clone()
     } else {
         let out = lean_rt::calls::scoped_env_extension_mk_initial(rt, lean_rt::typed::Erased, lean_rt::typed::Erased, lean_rt::typed::Erased, descr.clone().into_obj(), lean_rt::typed::Erased)?;
-        let template = State::from(est_value_obj(rt, out.erase(), "parser extension initial state")?);
+        let template = State::from(super::super::io_value(rt, out, "parser extension initial state")?);
         State::of(template.ref_handle().field(0).field(0).field(0))
     };
     let table = image_entry_table(rt, PARSER_EXT)?;
