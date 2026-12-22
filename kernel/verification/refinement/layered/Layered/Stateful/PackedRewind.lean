@@ -100,8 +100,8 @@ theorem terms_rewind_exact_bases {entry built out : term.Terms} {cp : term.Terms
     (checkpoint : term.Terms.checkpoint entry = .ok cp)
     (call : term.Terms.rewind built cp = .ok out) :
     Layered.Session.TermsFlatBasesKept entry out := by
-  have levelMap := (Layered.Session.terms_rewind_map_flat call).trans bases.2.2.2.2.2.2.2.2
-  obtain ⟨hp, he, ha, hw, hn, hs, hl⟩ :=
+  have levelMap := (Layered.Session.terms_rewind_map_flat call).trans bases.2.2.2.2.2.2.2.2.2
+  obtain ⟨hp, he, ha, hw, hn, hs, hbytes, hl⟩ :=
     verifier_checkpoint_coords entryOK.store.terms.store entryOK.levels.mem checkpoint
   have old := entryOK.store.terms.store
   have fresh := builtOK.store.terms.store
@@ -119,7 +119,7 @@ theorem terms_rewind_exact_bases {entry built out : term.Terms} {cp : term.Terms
   obtain ⟨_, checked, nodeCall⟩ := bind_eq_ok nodeCall
   rw [massert_ok checked] at rewound
   cases Result.ok_injective nodeCall
-  obtain ⟨cut, _, after, packedCall, extraCall, argsCall, masksCall, natsCall, strsCall, fbCall, _⟩ :=
+  obtain ⟨cut, _, after, packedCall, extraCall, argsCall, masksCall, natsCall, strsCall, byteCall, fbCall, _⟩ :=
     storage_rewind_post fresh.free_bounds builtOK.store.terms.freeBounds.sorted rewound
   unfold term.Universes.rewind at universeCall
   obtain ⟨⟨b, a, im⟩, rewind, universeCall⟩ := bind_eq_ok universeCall
@@ -133,13 +133,14 @@ theorem terms_rewind_exact_bases {entry built out : term.Terms} {cp : term.Terms
   | some removed =>
     obtain ⟨_, _, rewind⟩ := bind_eq_ok rewind
     obtain ⟨_, rfl, _⟩ := by simpa only [Prod.mk.injEq] using Result.ok_injective rewind
-    obtain ⟨bp, be, ba, bw, bn, bs, bf, bl, _⟩ := bases
+    obtain ⟨bp, be, ba, bw, bn, bs, bbytes, bf, bl, _⟩ := bases
     exact ⟨truncate_flat_at_checkpoint old.packed fresh.packed bp (bound _ hp) packedCall,
       truncate_flat_at_checkpoint old.extra fresh.extra be (bound _ he) extraCall,
       truncate_flat_at_checkpoint old.level_args fresh.level_args ba (bound _ ha) argsCall,
       truncate_flat_at_checkpoint old.wide_masks fresh.wide_masks bw (bound _ hw) masksCall,
       truncate_flat_at_checkpoint old.nats fresh.nats bn (bound _ hn) natsCall,
       truncate_flat_at_checkpoint old.strs fresh.strs bs (bound _ hs) strsCall,
+      truncate_flat_at_checkpoint old.byte_arrays fresh.byte_arrays bbytes (bound _ hbytes) byteCall,
       free_bounds_flat_at_checkpoint old fresh entryOK.store.terms.freeBounds bf hp after fbCall,
       drain_flat_at_checkpoint entryOK.levels.mem builtOK.levels.mem bl (bound _ hl) drain,
       levelMap⟩
