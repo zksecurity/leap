@@ -42,6 +42,14 @@ pub struct State {
     scopes: [ScopeCaches; 2],
 }
 
+/// What a declaration's searches left for its later ones (`State::take_declaration`).
+#[derive(Default)]
+pub(super) struct DeclarationAnswers {
+    cache: Answers,
+    subgoal_cache: FxHashMap<SynthKey, CachedSubgoal>,
+    alpha_keys: super::termcache::ShapeKeys<true>,
+}
+
 #[derive(Default)]
 struct ScopeCaches {
     /// The global candidates of a class applied to unassigned metavariables only (every instance of the class, in
@@ -58,6 +66,20 @@ impl State {
     pub fn clear_answers(&mut self) {
         self.cache.clear();
         self.subgoal_cache.clear();
+    }
+
+    /// Take the answers and the representatives of alpha-equivalent goals, whose binder names an answer can carry.
+    pub(super) fn take_declaration(&mut self) -> DeclarationAnswers {
+        DeclarationAnswers {
+            cache: std::mem::take(&mut self.cache), subgoal_cache: std::mem::take(&mut self.subgoal_cache),
+            alpha_keys: std::mem::take(&mut self.alpha_keys),
+        }
+    }
+
+    pub(super) fn restore_declaration(&mut self, saved: DeclarationAnswers) {
+        self.cache = saved.cache;
+        self.subgoal_cache = saved.subgoal_cache;
+        self.alpha_keys = saved.alpha_keys;
     }
 
     /// A new instance scope: both views' candidate caches cleared.
