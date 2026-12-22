@@ -96,7 +96,7 @@ premises are stated on the *deref'd* storage, i.e. they are hypothesis-skolemise
 theorem parse.Input.get_node_src {self : parse.Input} {expr : U32} {own : Option InputId}
     {q rest : Cursor pureSignature} {r : expr_ast.Node}
     (hw : ∀ s, term.Terms.Insts.CoreOpsDerefDerefStorage.deref self.t = ok s →
-      ArenaWF s.packed ∧ ArenaWF s.extra ∧ ArenaWF s.level_args ∧ ArenaWF s.nats ∧ ArenaWF s.strs)
+      ArenaWF s.packed ∧ ArenaWF s.extra ∧ ArenaWF s.level_args ∧ ArenaWF s.nats ∧ ArenaWF s.strs ∧ ArenaWF s.byte_arrays)
     (hq : AllReplies (LegalReply pureClosures own) q)
     (h : (Leap.Host.Twin.Body.Kernel.parse.Input.get_node self expr).eval
       (Leap.Host.Twin.Body.Kernel.parse.Input.get_node self expr).entry q = ok (r, rest)) :
@@ -104,9 +104,9 @@ theorem parse.Input.get_node_src {self : parse.Input} {expr : U32} {own : Option
   unfold Leap.Host.Twin.Body.Kernel.parse.Input.get_node at h
   unfold parse.Input.get_node
   obtain ⟨s, ha, h⟩ := body_bind_lift_ok h
-  obtain ⟨hwp, hwe, hl, hn, hs⟩ := hw s ha
+  obtain ⟨hwp, hwe, hl, hn, hs, hb⟩ := hw s ha
   rw [ha, bind_ok]
-  exact Leap.Host.Transfer.scope_backend.Storage.unpack_src hwp hwe hl hn hs hq h
+  exact Leap.Host.Transfer.scope_backend.Storage.unpack_src hwp hwe hl hn hs hb hq h
 
 /-- Transfer a string name and its updated input environment. -/
 theorem parse.Input.str_name_src {self : parse.Input} {pre : U32}
