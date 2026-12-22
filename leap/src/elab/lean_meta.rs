@@ -3340,7 +3340,7 @@ impl<C: Core> Meta<C> {
         let r = go(self);
         self.rt.host.core_depth -= 1;
         if self.rt.host.core_depth == 0 {
-            self.rt.host.core_tactics.push((kind.to_string(), crate::instr::count() - t));
+            self.rt.host.core_tactics.push((kind.to_string(), crate::instr::delta(crate::instr::count(), t)));
         }
         r
     }
@@ -7676,10 +7676,10 @@ impl<C: Core> Elab<C> {
             me.lean_meta_compile_go(groups, inlines, impls, at)
         });
         let after = run_instructions::<C>();
-        let elapsed = crate::instr::raw() - start;
+        let elapsed = crate::instr::delta(crate::instr::raw(), start);
         let mut compile = COMPILE_INSTRUCTIONS.get();
         compile.total += elapsed;
-        for i in 0..2 { compile.runs[i] += after[i].saturating_sub(before[i]); }
+        for i in 0..2 { compile.runs[i] += crate::instr::delta(after[i], before[i]); }
         COMPILE_INSTRUCTIONS.set(compile);
         r
     }
@@ -7839,7 +7839,7 @@ impl<C: Core> Elab<C> {
             let mut lazy: Vec<_> = meta.rt.elab().info.lazy.iter().map(|b| (b.0.clone(), b.1.0.clone())).collect();
             let converted = info::convert_lazy(&mut meta.rt, &trees, &holes, &mut lazy);
             if let Some((start, started)) = timing {
-                meta.rt.host.linter_instructions[0] += crate::instr::count() - start;
+                meta.rt.host.linter_instructions[0] += crate::instr::delta(crate::instr::count(), start);
                 meta.rt.host.linter_time[0] += started.elapsed();
             }
             let el = meta.rt.elab();
@@ -7901,7 +7901,7 @@ impl<C: Core> Elab<C> {
             r
         })();
         if let Some((start, started)) = timing {
-            meta.rt.host.linter_instructions[1] += crate::instr::count() - start;
+            meta.rt.host.linter_instructions[1] += crate::instr::delta(crate::instr::count(), start);
             meta.rt.host.linter_time[1] += started.elapsed();
         }
         drop(meta);
@@ -8678,14 +8678,30 @@ impl<C: Core> Elab<C> {
         }
     }
 
-    pub(super) fn bind_meta_message(&mut self, msg: &crate::meta::ErrMsg) -> R<()> {
-        let Some(data) = msg.structure().filter(|data| data.needs_reader()) else { return Ok(()) };
-        let reference = msg.reference().unwrap_or(self.get_ref()).clone();
-        let Some(mut meta) = Meta::enter(self) else { return Ok(()) };
-        let rt = &mut meta.rt;
-        let result = data.bind(rt, &reference);
-        drop(meta);
-        result.map_err(|Trap(s)| crate::meta::Ex::error(s))
+    pub(super) fn bind_meta_message(&mut self, msg: &mut crate::meta::ErrMsg) -> R<()> {
+        if let Some(data) = msg.structure().filter(|data| data.needs_reader()) {
+            let reference = msg.reference().unwrap_or(self.get_ref()).clone();
+            let Some(mut meta) = Meta::enter(self) else { return Ok(()) };
+            let rt = &mut meta.rt;
+            let result = data.bind(rt, &reference);
+            drop(meta);
+            return result.map_err(|Trap(s)| crate::meta::Ex::error(s));
+        }
+        if msg.structure().is_none()
+            && let Some(deferred) = msg.deferred()
+            && (matches!(deferred, crate::meta::Msg::Throw { lean: crate::meta::LeanThrow::UnknownConstant(_), .. })
+                || self.exporting())
+        {
+            let deferred = deferred.clone();
+            let reference = msg.reference().cloned().unwrap_or_else(|| self.get_ref().clone());
+            let Some(mut meta) = Meta::enter(self) else { return Ok(()) };
+            let rt = &mut meta.rt;
+            let result = StructuredMessage::capture(rt, reference, messages::NativeAction::Throw(deferred));
+            drop(meta);
+            let data = result.map_err(|Trap(s)| crate::meta::Ex::error(s))?;
+            msg.bind_structure(data);
+        }
+        Ok(())
     }
 
     pub(super) fn message_with_const(&mut self, before: impl Into<String>, name: crate::name::Name, after: impl Into<String>) -> crate::meta::ErrMsg {
@@ -8713,7 +8729,12 @@ impl<C: Core> Elab<C> {
 
     /// Lean's throwError captures the diagnostic before speculative elaboration can restore its state.
     pub(crate) fn structured_message(&mut self, text: String, msg: crate::meta::Msg) -> crate::meta::ErrMsg {
-        if let crate::meta::Msg::Throw { lean, args } = &msg && args.is_empty() && lean.context_free() {
+        if let crate::meta::Msg::Throw { lean, args } = &msg
+            && args.is_empty()
+            && lean.context_free()
+            && !self.exporting()
+            && !matches!(lean, crate::meta::LeanThrow::UnknownConstant(_))
+        {
             let mut deferred = crate::meta::ErrMsg::deferred_throw(text, msg);
             deferred.set_ref(&self.get_ref().clone());
             return deferred;
