@@ -10,7 +10,7 @@ import LeapRefinement.Host.PureRun
 /-! # Term-store backing and level-map flat preservation on Twin runs
 
 Every returning generated evaluator, term-store, or verifier step on a legal cursor preserves
-`TermsBackingFit`: all eight expression arena lease counts and `base.flat.isNone` flags, both hint
+`TermsFit`: all eight expression arena lease counts and `base.flat.isNone` flags, both hint
 interner lease counts, `hints.packed`, monotonicity of `HintBasesUnpacked`, `base_len`, level arena
 leases and `base.flat.isNone`, level interner leases, and exact `u.map.base.flat`. Together these
 imply `Layered.Stateful.TermsBackingKept t t' ∧ Layered.Session.MapKeep t t'` without any
