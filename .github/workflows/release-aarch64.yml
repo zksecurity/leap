@@ -145,3 +145,18 @@ jobs:
           compression-level: 0
           retention-days: 30
           if-no-files-found: error
+  user:
+    name: A user's first build
+    needs: [build, cache]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *release
+      - uses: *download
+        with:
+          pattern: cache-*
+          path: ${{ runner.temp }}/caches
+      - run: |
+          tag=$(bash release/aarch64/site.sh "$RUNNER_TEMP/release" "$RUNNER_TEMP/site")
+          bash release/aarch64/user.sh "$RUNNER_TEMP/site" "$tag" "$RUNNER_TEMP/caches"
