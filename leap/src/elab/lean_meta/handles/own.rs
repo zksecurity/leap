@@ -761,10 +761,46 @@ impl Published {
         self.collect(persistent);
     }
 
-    /// Release the indexed nodes only the index still owns, and then those they alone kept. Repeats when a dropped
-    /// root may release unindexed sole-reference wrappers or non-compound holders (such as `Task`/`Thunk`/`External`)
-    /// that themselves own indexed nodes.
+    /// Release the indexed nodes only the index still owns, and then those they alone kept. One pass over the index
+    /// reads each node's header once.
     fn collect(&mut self, persistent: &mut super::persistent::Persistent) {
+        let mut dead: Vec<ObjId> = Vec::new();
+        self.nodes.retain(|node| {
+            let b = node.ref_handle();
+            let rc = b.ref_count();
+            if rc == 0 {
+                persistent.insert(b.addr());
+                return false;
+            }
+            if rc == 1 || rc == -1 { dead.push(node.id()); }
+            true
+        });
+        self.release(dead);
+        self.live_after_sweep = self.nodes.len();
+    }
+
+    /// Dropping an indexed root can leave its children with no other owner.
+    fn release(&mut self, mut dead: Vec<ObjId>) {
+        let mut children: Vec<ObjId> = Vec::new();
+        while let Some(id) = dead.pop() {
+            if let Some(root) = self.nodes.take(&id) {
+                // Only indexed children remain alive after the parent is dropped.
+                children.clear();
+                children.extend(
+                    root.ref_handle().children_slice().iter()
+                        .filter(|c| !c.is_scalar())
+                        .map(|c| c.id())
+                        .filter(|cid| self.nodes.contains(cid)),
+                );
+                drop(root);
+                dead.extend(children.iter().copied().filter(|cid| self.nodes.get(cid).is_some_and(|n| n.ref_handle().is_sole_reference())));
+            }
+        }
+    }
+
+    /// Release indexed nodes to a fixpoint across unindexed wrappers and non-compound holders (`Task`/`Thunk`/`External`).
+    /// Used on LSP rollback where `end_module` never runs.
+    fn collect_fixpoint(&mut self, persistent: &mut super::persistent::Persistent) {
         let mut dead: Vec<ObjId> = Vec::new();
         loop {
             self.nodes.retain(|node| {
@@ -777,22 +813,18 @@ impl Published {
                 if rc == 1 || rc == -1 { dead.push(node.id()); }
                 true
             });
-            if dead.is_empty() || !release_root_set(&mut self.nodes, &mut dead) {
+            if dead.is_empty() || !release_root_set_fixpoint(&mut self.nodes, &mut dead) {
                 break;
             }
         }
         self.live_after_sweep = self.nodes.len();
     }
-
-    fn release(&mut self, mut dead: Vec<ObjId>) -> bool {
-        release_root_set(&mut self.nodes, &mut dead)
-    }
 }
 
 /// Drop `dead` roots from `set`, cascading immediately to indexed direct children that become sole-referenced.
-/// Returns `true` if any dropped root may have dropped an unindexed sole-reference or non-compound holder that
-/// owns other roots in `set`, signaling the caller to scan `set` again for a fixpoint.
-fn release_root_set(set: &mut FxHashSet<Root>, dead: &mut Vec<ObjId>) -> bool {
+/// Returns `true` if any dropped root may have released an unindexed non-leaf or non-compound holder that owns
+/// other roots in `set`, signaling the caller to scan `set` again.
+fn release_root_set_fixpoint(set: &mut FxHashSet<Root>, dead: &mut Vec<ObjId>) -> bool {
     let mut children: Vec<ObjId> = Vec::new();
     let mut may_reach_indirect = false;
     while let Some(id) = dead.pop() {
@@ -923,9 +955,7 @@ impl Objects {
             }
             _ => false,
         });
-        if self.published.release(dead) {
-            self.published.collect(&mut self.persistent);
-        }
+        self.published.release(dead);
     }
 
     fn clear_memo(&mut self) {
@@ -964,37 +994,41 @@ impl Objects {
         }
     }
 
-    fn collect_root_set(set: &mut FxHashSet<Root>, live_after_sweep: &mut usize) {
+    fn collect_root_set_grown(set: &mut FxHashSet<Root>, live_after_sweep: &mut usize) {
+        if set.len() < live_after_sweep.saturating_mul(2).max(4096) {
+            return;
+        }
         let mut dead: Vec<ObjId> = Vec::new();
-        loop {
-            set.retain(|node| {
-                let rc = node.ref_handle().ref_count();
-                if rc == 0 {
-                    return false;
-                }
-                if rc == 1 || rc == -1 {
-                    dead.push(node.id());
-                }
-                true
-            });
-            if dead.is_empty() || !release_root_set(set, &mut dead) {
-                break;
+        set.retain(|node| {
+            let rc = node.ref_handle().ref_count();
+            if rc == 0 {
+                return false;
+            }
+            if rc == 1 || rc == -1 {
+                dead.push(node.id());
+            }
+            true
+        });
+        let mut children: Vec<ObjId> = Vec::new();
+        while let Some(id) = dead.pop() {
+            if let Some(root) = set.take(&id) {
+                children.clear();
+                children.extend(
+                    root.ref_handle().children_slice().iter()
+                        .filter(|c| !c.is_scalar())
+                        .map(|c| c.id())
+                        .filter(|cid| set.contains(cid)),
+                );
+                drop(root);
+                dead.extend(children.iter().copied().filter(|cid| set.get(cid).is_some_and(|n| n.ref_handle().is_sole_reference())));
             }
         }
         *live_after_sweep = set.len();
     }
 
-    fn collect_root_set_grown(set: &mut FxHashSet<Root>, live_after_sweep: &mut usize) {
-        if set.len() < live_after_sweep.saturating_mul(2).max(4096) {
-            return;
-        }
-        Self::collect_root_set(set, live_after_sweep);
-    }
-
-    /// Reclaim all unreferenced entries across `handoff_pure`, `escaped_with_refs`, `escaped`, and `published`.
-    /// `escaped` and `escaped_with_refs` are pure conversion caches (cleared unconditionally at `end_module`) that
-    /// can pin `ST.Ref`/`Thunk` cycles at `rc >= 2`, so drop them whole before sweeping `published`.
-    pub(crate) fn collect_all(&mut self) {
+    /// After a module, whose extension states the next one no longer reads: release what only the index keeps.
+    pub(crate) fn end_module(&mut self) {
+        self.end_declaration();
         self.handoff_pure.clear();
         self.escaped.clear();
         self.escaped_cells.clear();
@@ -1005,32 +1039,16 @@ impl Objects {
         self.published.collect(&mut self.persistent);
     }
 
-    /// Co-sweep an external table of `ST.Ref`s (such as `Scopes::memo_cells`) that may also be indexed in
-    /// `escaped_with_refs`, breaking the mutual `rc == 2` pin when no real owner remains.
-    pub(crate) fn sweep_escaped_refs_with(&mut self, sweep: impl FnOnce(&mut dyn FnMut(Ref<'_>) -> bool)) {
-        let mut dead = Vec::new();
-        sweep(&mut |o| {
-            let rc = o.ref_count().unsigned_abs();
-            let in_escaped_refs = self.escaped_with_refs.contains(&o.id());
-            if rc == 1 || (rc == 2 && in_escaped_refs) {
-                if in_escaped_refs {
-                    dead.push(o.id());
-                }
-                self.escaped_ref_cells.remove(&o.addr());
-                true
-            } else {
-                false
-            }
-        });
-        if !dead.is_empty() && release_root_set(&mut self.escaped_with_refs, &mut dead) {
-            Self::collect_root_set(&mut self.escaped_with_refs, &mut self.escaped_with_refs_live_after_sweep);
-        }
-    }
-
-    /// After a module, whose extension states the next one no longer reads: release what only the index keeps.
-    pub(crate) fn end_module(&mut self) {
-        self.end_declaration();
-        self.collect_all();
+    /// Reclaim unreferenced conversion-cache entries on LSP rollback, where `end_module` never runs.
+    pub(crate) fn collect_rollback(&mut self) {
+        self.handoff_pure.clear();
+        self.escaped.clear();
+        self.escaped_cells.clear();
+        self.escaped_live_after_sweep = 0;
+        self.escaped_with_refs.clear();
+        self.escaped_ref_cells.clear();
+        self.escaped_with_refs_live_after_sweep = 0;
+        self.published.collect_fixpoint(&mut self.persistent);
     }
 
     pub(crate) fn published_lens(&self) -> (usize, usize, usize) {
@@ -2807,7 +2825,7 @@ mod tests {
     }
 
     #[test]
-    fn published_collect_releases_indexed_descendants_behind_unindexed_wrappers_and_tasks() {
+    fn published_collect_fixpoint_releases_indexed_descendants_behind_unindexed_wrappers_and_tasks() {
         let mut published = Published::default();
         let mut persistent = super::super::persistent::Persistent::default();
 
@@ -2822,8 +2840,8 @@ mod tests {
         published.nodes.insert(Root::of(leaf.borrow()));
         drop((saved, leaf));
 
-        // Both `saved` and `leaf` (held only through unindexed `pair` and `task`) must be collected in one sweep.
-        published.collect(&mut persistent);
+        // Both `saved` and `leaf` (held only through unindexed `pair` and `task`) must be collected in one fixpoint sweep.
+        published.collect_fixpoint(&mut persistent);
         assert!(!published.nodes.contains(&saved_id));
         assert!(!published.nodes.contains(&leaf_id));
         assert!(published.nodes.is_empty());

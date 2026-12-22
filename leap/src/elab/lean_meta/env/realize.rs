@@ -460,17 +460,11 @@ impl Scopes {
     pub(super) fn objects_mut(&mut self) -> &mut super::super::handles::Objects { &mut self.objects }
     pub(super) fn declared_clone(&self) -> Option<State> { self.declared.clone() }
     pub(super) fn set_declared(&mut self, declared: Option<State>) { self.declared = declared; }
-    pub(super) fn sweep_memo_cells(&mut self) {
-        let memo_cells = &mut self.memo_cells;
-        self.objects.sweep_escaped_refs_with(|is_dead| {
-            memo_cells.retain(|_, (v, _)| !is_dead(v.ref_handle()));
-        });
-    }
     pub(super) fn sweep_rollback(&mut self) -> bool {
         let before = (self.objects.published_lens(), self.memo_cells.len());
-        self.objects.collect_all();
-        self.sweep_memo_cells();
-        self.objects.collect_all();
+        self.objects.collect_rollback();
+        self.memo_cells.retain(|_, (v, _)| v.ref_handle().ref_count() != 1);
+        self.objects.collect_rollback();
         let after = (self.objects.published_lens(), self.memo_cells.len());
         after != before
     }
@@ -483,7 +477,7 @@ impl Scopes {
     pub(super) fn finish_initializers(&mut self, module: Name) { self.imported.remove(&module.0); }
     pub(super) fn end_module(&mut self) {
         self.objects.end_module();
-        self.sweep_memo_cells();
+        self.memo_cells.retain(|_, (v, _)| v.ref_handle().ref_count() != 1);
         self.declared = None;
     }
     pub(super) fn forget_imported(&mut self) {
@@ -497,7 +491,7 @@ impl Scopes {
             let expired = std::mem::take(&mut *self.expired.borrow_mut());
             let any_expired = !expired.is_empty();
             if any_expired {
-                self.sweep_memo_cells();
+                self.memo_cells.retain(|_, (v, _)| v.ref_handle().ref_count() != 1);
             }
             for &id in &expired {
                 self.lookups.retain(|k, _| k.0 != id);
@@ -1577,7 +1571,7 @@ pub(super) fn value<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
     };
     let key = owned(rt, key)?;
     let f = rt.host.fns.realization_helpers[4];
-    let closure = Obj::closure_of(f, 4, vec![action.to_owned()]);
+    let closure = super::super::partial(rt, f, vec![action.to_owned()])?;
     let mut args = a.to_vec();
     args[key_index] = key.borrow().word();
     args[action_index] = closure.borrow().word();
