@@ -1967,6 +1967,29 @@ mod tests {
         let ir_obj = rt_ok.call_ir_values(f_ok_callee, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap();
         assert_eq!(ir_obj.borrow().str(), "ir-body");
 
+        // `Rt::absorb` adds all declarations before preparing IR code, so a pending `Declarations`
+        // module activates on pass 1 instead of preparing IR code for functions waiting on direct callees.
+        let ab_caller = mk_decl_call("ModAbsorb.caller", "ModAbsorb.callee");
+        let ab_callee = mk_decl_str_lit("ModAbsorb.callee", "absorbed-native");
+        let ab_decls = [ab_caller.borrow(), ab_callee.borrow()];
+        let ab_hash = [24u8; 32];
+        let ab_lib = build_decl_lib(&dir, "ModAbsorb", &ab_decls, ab_hash, Default::default());
+        let mut rt_ab = Rt::new(TestHost);
+        let loaded_ab = rt_ab.load_native(&ab_lib, &mut |n| {
+            (lean_rt::name::to_string(n) == "ModAbsorb").then_some(ModuleSource::Declarations { content: ab_hash, decls: &ab_decls })
+        }).unwrap();
+        assert_eq!(loaded_ab.modules, 1);
+        assert_eq!(loaded_ab.functions, 0, "pending direct callee defers activation");
+        let learned = vec![
+            (lean_rt::native::encode_name(Obj::<Name>::of_str("ModAbsorb.caller").borrow()), ab_caller.borrow().addr(), false),
+            (lean_rt::native::encode_name(Obj::<Name>::of_str("ModAbsorb.callee").borrow()), ab_callee.borrow().addr(), false),
+        ];
+        let (added, prepared) = rt_ab.absorb(&learned);
+        assert_eq!((added, prepared), (2, 0), "absorb activates pending Declarations module before preparing IR");
+        let f_ab = rt_ab.fun_id_of(Obj::<Name>::of_str("ModAbsorb.caller").borrow());
+        assert_eq!(rt_ab.call_values(f_ab, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap().borrow().str(), "absorbed-native");
+        assert!(rt_ab.ran_from_ir().is_empty(), "absorbed precompiled module runs natively");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -10352,6 +10352,49 @@ pub(super) fn provider_entries<C: Core>(rt: &mut Rt<H<C>>, definer: Name, ext: &
     Ok([false, true].map(|private| module_entries(rt, id, private, ext)))
 }
 
+/// The IR declaration named `n` (borrowed) from the imported build module that `env`'s
+/// `getModuleIdxFor?` identifies as its owner, using that module's canonical `Section::Ir`.
+///
+/// For `module`-system build files imported without `meta import`, `findInterpDecl` returns the
+/// duplicate copy (or opaque non-meta stub) compacted into `Section::Entries`, whereas
+/// `precompiled::load` compiles `Section::Ir`. Reading the owning module's `Section::Ir` keeps
+/// both paths on the same object address without shadowing local declarations or cross-module
+/// collisions.
+pub fn imported_build_ir_decl<C: Core>(
+    rt: &mut Rt<H<C>>,
+    env: Ref<'_>,
+    n: Ref<'_>,
+) -> R<Option<Ref<'static>>> {
+    let checked = Env::resolve(rt, env)?;
+    if !checked.engine() {
+        return Ok(None);
+    }
+    let lookup = |rt: &mut Rt<H<C>>| -> R<Option<ModuleId>> {
+        let Some(k) = lean_module_idx(rt, n)? else {
+            return Ok(None);
+        };
+        let module = rt.elab().module;
+        let view = imported(rt, module)?;
+        Ok(match view.srcs.get(k).copied() {
+            Some((Src::Build(_, id), _)) => Some(id),
+            _ => None,
+        })
+    };
+    let id = checked.scope();
+    let owner = if id == 0 || rt.host.exts.realizations.active() == id
+        || realize::context_module(rt, id) == rt.elab().module
+    {
+        lookup(rt)?
+    } else {
+        realize::with_environment(rt, checked, lookup)?
+    };
+    let Some(mod_id) = owner else {
+        return Ok(None);
+    };
+    ensure_module_ir_by_id(rt, mod_id);
+    Ok(find_ir_decl_in_module(rt, mod_id, n))
+}
+
 /// The IR declaration named `n` (borrowed) that a finished build module exports.
 pub fn build_ir_decl<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> Option<Ref<'static>> {
     if let Some(d) = rt.host.exts.cached_ir_decl(n) {
