@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 use super::*;
 use super::super::env::State;
-use lean_rt::obj::{ObjId, Root};
+use lean_rt::obj::{GraphNode, ObjId, Root};
 
 /// LIFO cycle-detection path for `Published::immutable`: a small linear slice for typical tree depths
 /// (1-instruction `pop` and zero hashing), spilling into a reusable hash set only on deep graphs.
@@ -761,42 +761,67 @@ impl Published {
         self.collect(persistent);
     }
 
-    /// Release the indexed nodes only the index still owns, and then those they alone kept. One pass over the index
-    /// reads each node's header once.
+    /// Release the indexed nodes only the index still owns, and then those they alone kept. Repeats when a dropped
+    /// root may release unindexed sole-reference wrappers or non-compound holders (such as `Task`/`Thunk`/`External`)
+    /// that themselves own indexed nodes.
     fn collect(&mut self, persistent: &mut super::persistent::Persistent) {
         let mut dead: Vec<ObjId> = Vec::new();
-        self.nodes.retain(|node| {
-            let b = node.ref_handle();
-            let rc = b.ref_count();
-            if rc == 0 {
-                persistent.insert(b.addr());
-                return false;
+        loop {
+            self.nodes.retain(|node| {
+                let b = node.ref_handle();
+                let rc = b.ref_count();
+                if rc == 0 {
+                    persistent.insert(b.addr());
+                    return false;
+                }
+                if rc == 1 || rc == -1 { dead.push(node.id()); }
+                true
+            });
+            if dead.is_empty() || !release_root_set(&mut self.nodes, &mut dead) {
+                break;
             }
-            if rc == 1 || rc == -1 { dead.push(node.id()); }
-            true
-        });
-        self.release(dead);
+        }
         self.live_after_sweep = self.nodes.len();
     }
 
-    /// Dropping an indexed root can leave its children with no other owner.
-    fn release(&mut self, mut dead: Vec<ObjId>) {
-        let mut children: Vec<ObjId> = Vec::new();
-        while let Some(id) = dead.pop() {
-            if let Some(root) = self.nodes.take(&id) {
-                // Only indexed children remain alive after the parent is dropped.
-                children.clear();
-                children.extend(
-                    root.ref_handle().children_slice().iter()
-                        .filter(|c| !c.is_scalar())
-                        .map(|c| c.id())
-                        .filter(|cid| self.nodes.contains(cid)),
-                );
-                drop(root);
-                dead.extend(children.iter().copied().filter(|cid| self.nodes.get(cid).is_some_and(|n| n.ref_handle().is_sole_reference())));
+    fn release(&mut self, mut dead: Vec<ObjId>) -> bool {
+        release_root_set(&mut self.nodes, &mut dead)
+    }
+}
+
+/// Drop `dead` roots from `set`, cascading immediately to indexed direct children that become sole-referenced.
+/// Returns `true` if any dropped root may have dropped an unindexed sole-reference or non-compound holder that
+/// owns other roots in `set`, signaling the caller to scan `set` again for a fixpoint.
+fn release_root_set(set: &mut FxHashSet<Root>, dead: &mut Vec<ObjId>) -> bool {
+    let mut children: Vec<ObjId> = Vec::new();
+    let mut may_reach_indirect = false;
+    while let Some(id) = dead.pop() {
+        if let Some(root) = set.take(&id) {
+            children.clear();
+            match root.ref_handle().graph_node() {
+                GraphNode::Compound(fields) => {
+                    for &c in fields {
+                        if c.is_scalar() { continue; }
+                        let cid = c.id();
+                        if set.contains(&cid) {
+                            children.push(cid);
+                        } else if c.ref_count() != 0 && !matches!(c.graph_node(), GraphNode::Leaf) {
+                            may_reach_indirect = true;
+                        }
+                    }
+                }
+                GraphNode::Leaf => {}
+                GraphNode::Promise | GraphNode::Ref | GraphNode::Thunk | GraphNode::Task | GraphNode::External => {
+                    may_reach_indirect = true;
+                }
             }
+            drop(root);
+            dead.extend(children.iter().copied().filter(|cid| {
+                set.get(cid).is_some_and(|n| n.ref_handle().is_sole_reference())
+            }));
         }
     }
+    may_reach_indirect
 }
 
 enum Shape {
@@ -898,7 +923,9 @@ impl Objects {
             }
             _ => false,
         });
-        self.published.release(dead);
+        if self.published.release(dead) {
+            self.published.collect(&mut self.persistent);
+        }
     }
 
     fn clear_memo(&mut self) {
@@ -937,41 +964,37 @@ impl Objects {
         }
     }
 
-    fn collect_root_set_grown(set: &mut FxHashSet<Root>, live_after_sweep: &mut usize) {
-        if set.len() < live_after_sweep.saturating_mul(2).max(4096) {
-            return;
-        }
+    fn collect_root_set(set: &mut FxHashSet<Root>, live_after_sweep: &mut usize) {
         let mut dead: Vec<ObjId> = Vec::new();
-        set.retain(|node| {
-            let rc = node.ref_handle().ref_count();
-            if rc == 0 {
-                return false;
-            }
-            if rc == 1 || rc == -1 {
-                dead.push(node.id());
-            }
-            true
-        });
-        let mut children: Vec<ObjId> = Vec::new();
-        while let Some(id) = dead.pop() {
-            if let Some(root) = set.take(&id) {
-                children.clear();
-                children.extend(
-                    root.ref_handle().children_slice().iter()
-                        .filter(|c| !c.is_scalar())
-                        .map(|c| c.id())
-                        .filter(|cid| set.contains(cid)),
-                );
-                drop(root);
-                dead.extend(children.iter().copied().filter(|cid| set.get(cid).is_some_and(|n| n.ref_handle().is_sole_reference())));
+        loop {
+            set.retain(|node| {
+                let rc = node.ref_handle().ref_count();
+                if rc == 0 {
+                    return false;
+                }
+                if rc == 1 || rc == -1 {
+                    dead.push(node.id());
+                }
+                true
+            });
+            if dead.is_empty() || !release_root_set(set, &mut dead) {
+                break;
             }
         }
         *live_after_sweep = set.len();
     }
 
-    /// After a module, whose extension states the next one no longer reads: release what only the index keeps.
-    pub(crate) fn end_module(&mut self) {
-        self.end_declaration();
+    fn collect_root_set_grown(set: &mut FxHashSet<Root>, live_after_sweep: &mut usize) {
+        if set.len() < live_after_sweep.saturating_mul(2).max(4096) {
+            return;
+        }
+        Self::collect_root_set(set, live_after_sweep);
+    }
+
+    /// Reclaim all unreferenced entries across `handoff_pure`, `escaped_with_refs`, `escaped`, and `published`.
+    /// `escaped` and `escaped_with_refs` are pure conversion caches (cleared unconditionally at `end_module`) that
+    /// can pin `ST.Ref`/`Thunk` cycles at `rc >= 2`, so drop them whole before sweeping `published`.
+    pub(crate) fn collect_all(&mut self) {
         self.handoff_pure.clear();
         self.escaped.clear();
         self.escaped_cells.clear();
@@ -980,6 +1003,38 @@ impl Objects {
         self.escaped_ref_cells.clear();
         self.escaped_with_refs_live_after_sweep = 0;
         self.published.collect(&mut self.persistent);
+    }
+
+    /// Co-sweep an external table of `ST.Ref`s (such as `Scopes::memo_cells`) that may also be indexed in
+    /// `escaped_with_refs`, breaking the mutual `rc == 2` pin when no real owner remains.
+    pub(crate) fn sweep_escaped_refs_with(&mut self, sweep: impl FnOnce(&mut dyn FnMut(Ref<'_>) -> bool)) {
+        let mut dead = Vec::new();
+        sweep(&mut |o| {
+            let rc = o.ref_count().unsigned_abs();
+            let in_escaped_refs = self.escaped_with_refs.contains(&o.id());
+            if rc == 1 || (rc == 2 && in_escaped_refs) {
+                if in_escaped_refs {
+                    dead.push(o.id());
+                }
+                self.escaped_ref_cells.remove(&o.addr());
+                true
+            } else {
+                false
+            }
+        });
+        if !dead.is_empty() && release_root_set(&mut self.escaped_with_refs, &mut dead) {
+            Self::collect_root_set(&mut self.escaped_with_refs, &mut self.escaped_with_refs_live_after_sweep);
+        }
+    }
+
+    /// After a module, whose extension states the next one no longer reads: release what only the index keeps.
+    pub(crate) fn end_module(&mut self) {
+        self.end_declaration();
+        self.collect_all();
+    }
+
+    pub(crate) fn published_lens(&self) -> (usize, usize, usize) {
+        (self.published.nodes.len(), self.escaped.len(), self.escaped_with_refs.len())
     }
 
     pub(crate) fn handoff_is_pure(&self, o: Ref<'_>) -> bool { self.handoff_pure.contains(&o.id()) }
@@ -2749,5 +2804,28 @@ mod tests {
         assert!(!published.immutable::<false>(root2.borrow(), Ref::scalar(0), &mut images, &mut persistent));
         assert!(!published.nodes.contains(&root2.borrow().id()));
         assert!(published.nodes.contains(&head_id));
+    }
+
+    #[test]
+    fn published_collect_releases_indexed_descendants_behind_unindexed_wrappers_and_tasks() {
+        let mut published = Published::default();
+        let mut persistent = super::super::persistent::Persistent::default();
+
+        let leaf = Obj::ctor(0, [Obj::string("kernel-env-leaf")], 0);
+        let leaf_id = leaf.borrow().id();
+        let pair = Obj::ctor(0, [leaf.clone(), leaf.clone()], 0);
+        let task = Obj::completed_task(leaf.clone(), 1);
+        let saved = Obj::ctor(0, [pair.clone(), pair, task], 0);
+        let saved_id = saved.borrow().id();
+
+        published.nodes.insert(Root::of(saved.borrow()));
+        published.nodes.insert(Root::of(leaf.borrow()));
+        drop((saved, leaf));
+
+        // Both `saved` and `leaf` (held only through unindexed `pair` and `task`) must be collected in one sweep.
+        published.collect(&mut persistent);
+        assert!(!published.nodes.contains(&saved_id));
+        assert!(!published.nodes.contains(&leaf_id));
+        assert!(published.nodes.is_empty());
     }
 }

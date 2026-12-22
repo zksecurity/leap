@@ -351,6 +351,14 @@ pub(super) fn version_state_value<C: Core>(rt: &mut Rt<H<C>>, v: usize, o: Obj) 
     Ok(State::from(lasting))
 }
 
+/// Freeze a borrowed value's declaration-local handles without indexing transient nodes in `Published`.
+pub(in crate::elab::lean_meta) fn transient<C: Core, T: lean_rt::verified::Shape>(rt: &mut Rt<H<C>>, value: Ref<'_, T>) -> R<Obj<T>> {
+    let mut objects = std::mem::take(&mut rt.host.exts.realizations.objects);
+    let r = objects.copy_immutable(rt, value.erase());
+    rt.host.exts.realizations.objects = objects;
+    r?.0.downcast::<T>().map_err(Trap)
+}
+
 /// Make a borrowed value lasting, preserving immutable or persistent objects and copying shared mutable objects.
 pub(in crate::elab::lean_meta) fn owned<C: Core, T: lean_rt::verified::Shape>(rt: &mut Rt<H<C>>, value: Ref<'_, T>) -> R<Obj<T>> {
     owned_state(rt, value.erase())?.0.downcast::<T>().map_err(Trap)
@@ -450,6 +458,22 @@ pub(super) fn certify_imported_pair<C: Core>(rt: &mut Rt<H<C>>, entries: Ref<'_>
 
 impl Scopes {
     pub(super) fn objects_mut(&mut self) -> &mut super::super::handles::Objects { &mut self.objects }
+    pub(super) fn declared_clone(&self) -> Option<State> { self.declared.clone() }
+    pub(super) fn set_declared(&mut self, declared: Option<State>) { self.declared = declared; }
+    pub(super) fn sweep_memo_cells(&mut self) {
+        let memo_cells = &mut self.memo_cells;
+        self.objects.sweep_escaped_refs_with(|is_dead| {
+            memo_cells.retain(|_, (v, _)| !is_dead(v.ref_handle()));
+        });
+    }
+    pub(super) fn sweep_rollback(&mut self) -> bool {
+        let before = (self.objects.published_lens(), self.memo_cells.len());
+        self.objects.collect_all();
+        self.sweep_memo_cells();
+        self.objects.collect_all();
+        let after = (self.objects.published_lens(), self.memo_cells.len());
+        after != before
+    }
     pub(super) fn retained_contexts(&self) -> usize { self.contexts.iter().filter(|c| c.strong_count() > 0).count() }
     pub(super) fn end_declaration(&mut self) { self.objects.end_declaration(); }
     pub(super) fn active(&self) -> usize { self.active }
@@ -459,7 +483,7 @@ impl Scopes {
     pub(super) fn finish_initializers(&mut self, module: Name) { self.imported.remove(&module.0); }
     pub(super) fn end_module(&mut self) {
         self.objects.end_module();
-        self.memo_cells.retain(|_, (v, _)| v.ref_handle().ref_count() != 1);
+        self.sweep_memo_cells();
         self.declared = None;
     }
     pub(super) fn forget_imported(&mut self) {
@@ -473,7 +497,7 @@ impl Scopes {
             let expired = std::mem::take(&mut *self.expired.borrow_mut());
             let any_expired = !expired.is_empty();
             if any_expired {
-                self.memo_cells.retain(|_, (v, _)| v.ref_handle().ref_count() != 1);
+                self.sweep_memo_cells();
             }
             for &id in &expired {
                 self.lookups.retain(|k, _| k.0 != id);
