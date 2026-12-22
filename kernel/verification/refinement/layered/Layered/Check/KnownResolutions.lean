@@ -365,6 +365,30 @@ private theorem structure_read {ev : env.Environment} {d ctor : env.Decl}
   exact ⟨_, by assumption⟩
 
 open Leap.EndStatement in
+theorem byteSchema_supported_safe {t : term.Terms} {ev : env.Environment} {kn : nbe.Known}
+    (named : ∀ n d, lookupDeclInMap ev.decls n = Result.ok (some d) → d.name = n)
+    (hs : nbe.string_schema.byte_array t ev kn = Result.ok true) :
+    ∀ slot ∈ [kn.list, kn.list_nil, kn.list_cons, kn.nat, kn.nat_zero, kn.nat_succ,
+              kn.byte_array, kn.byte_array_mk, kn.array, kn.array_mk, kn.uint8, kn.uint8_of_nat],
+      ∃ h d, slot = some h ∧ lookupDeclInMap ev.decls h = Result.ok (some d) ∧
+        d.unsafe_ = false ∧ d.«partial» = false := by
+  obtain ⟨reads, _, ctor, ctorRead, key⟩ := byte_shape_reads hs
+  obtain ⟨n, read⟩ := structure_read ctorRead
+  obtain ⟨h, rfl', decl, _, _⟩ := safe_slot read
+  have ctorName := named h ctor decl
+  have byteCtor : SafeRead ev kn.byte_array_mk := by
+    rw [← key, ctorName, ← Option.some.inj rfl']
+    exact ⟨ctor, read⟩
+  intro slot mem
+  suffices SafeRead ev slot by
+    obtain ⟨d, call⟩ := this
+    obtain ⟨n, good⟩ := safe_slot call
+    exact ⟨n, d, good⟩
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at mem
+  rcases mem with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  all_goals first | exact byteCtor | exact reads _ (by simp)
+
+open Leap.EndStatement in
 theorem strSchema_supported_safe {t : term.Terms} {ev : env.Environment} {kn : nbe.Known}
     (named : ∀ n d, lookupDeclInMap ev.decls n = Result.ok (some d) → d.name = n)
     (hs : nbe.string_schema.supported t ev kn = Result.ok true) :
@@ -379,13 +403,7 @@ theorem strSchema_supported_safe {t : term.Terms} {ev : env.Environment} {kn : n
   | none => cases Result.ok_injective hs
   | some _ =>
     change nbe.string_schema.byte_array t ev kn = Result.ok true at hs
-    obtain ⟨reads, _, ctor, ctorRead, key⟩ := byte_shape_reads hs
-    obtain ⟨n, read⟩ := structure_read ctorRead
-    obtain ⟨h, rfl', decl, _, _⟩ := safe_slot read
-    have ctorName := named h ctor decl
-    have byteCtor : SafeRead ev kn.byte_array_mk := by
-      rw [← key, ctorName, ← Option.some.inj rfl']
-      exact ⟨ctor, read⟩
+    have byteSafe := byteSchema_supported_safe named hs
     unfold nbe.string_schema.string_shape at shape
     obtain ⟨o, str, shape⟩ := bind_eq_ok shape
     rcases o with _ | d0 <;> [cases Result.ok_injective shape; skip]
@@ -398,17 +416,19 @@ theorem strSchema_supported_safe {t : term.Terms} {ev : env.Environment} {kn : n
     obtain ⟨o, ofList, shape⟩ := bind_eq_ok shape
     rcases o with _ | d4 <;> [cases Result.ok_injective shape; skip]
     intro slot mem
-    suffices SafeRead ev slot by
-      obtain ⟨d, call⟩ := this
-      obtain ⟨n, good⟩ := safe_slot call
-      exact ⟨n, d, good⟩
-    simp only [List.mem_cons, List.not_mem_nil, or_false] at mem
-    rcases mem with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-    · exact ⟨_, str⟩
-    · exact ⟨_, ofList⟩
-    · exact ⟨_, char⟩
-    · exact ⟨_, ofNat⟩
-    all_goals first | exact byteCtor | exact reads _ (by simp)
+    rcases List.mem_cons.mp mem with rfl | mem
+    · obtain ⟨n, good⟩ := safe_slot str
+      exact ⟨n, _, good⟩
+    rcases List.mem_cons.mp mem with rfl | mem
+    · obtain ⟨n, good⟩ := safe_slot ofList
+      exact ⟨n, _, good⟩
+    rcases List.mem_cons.mp mem with rfl | mem
+    · obtain ⟨n, good⟩ := safe_slot char
+      exact ⟨n, _, good⟩
+    rcases List.mem_cons.mp mem with rfl | mem
+    · obtain ⟨n, good⟩ := safe_slot ofNat
+      exact ⟨n, _, good⟩
+    exact byteSafe _ mem
 
 /-- The canonical string package requires the byte-array spellings beyond the string core. -/
 theorem string_byte_slots {input : parse.Input} {k : nbe.Known}
