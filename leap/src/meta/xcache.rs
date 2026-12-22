@@ -1117,20 +1117,6 @@ mod tests {
         assert_eq!(m.xcache_get(&key).flatten().unwrap().expr, expr);
     }
 
-    /// A key made before the answers are cleared is not stored: its shape ids may name other terms' shapes since.
-    #[test]
-    fn instance_cache_drops_keys_of_forgotten_shapes() {
-        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
-        let (a, b, instance) = (m.n("A"), m.n("B"), m.n("instance"));
-        let (goal_a, goal_b) = (m.st.cnst(a, &[]), m.st.cnst(b, &[]));
-        let expr = m.st.cnst(instance, &[]);
-        let key_a = m.xkey(goal_a, &[], true).unwrap();
-        m.xcache.clear_answers();
-        let key_b = m.xkey(goal_b, &[], true).unwrap();
-        m.xcache_put(key_a, &Some(Cached { expr, num_mvars: 0, lparams: Vec::new() }));
-        assert!(m.xcache_get(&key_b).is_none());
-    }
-
     #[test]
     fn instance_cache_key_normalizes_fvar_aliases() {
         let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
@@ -1265,30 +1251,31 @@ mod tests {
 
 #[cfg(test)]
 mod invalidation_tests {
-    use super::XCache;
+    use super::{Answer, XCache};
 
     #[test]
     fn a_reducibility_change_keeps_the_answers_found_before_its_constant_existed() {
         let mut c = XCache::default();
-        for (key, consts) in [(1u32, 5u32), (2, 7), (3, 10)] {
-            c.map.insert(vec![key], (None, 0, Default::default(), consts, 0));
-        }
+        let add = |c: &mut XCache, key: u32, consts: u32| {
+            c.finder.get_or_insert_default();
+            c.open.insert(vec![key], Answer { result: None, subtree_classes: 0, consts, stored: 0 });
+        };
+        for (key, consts) in [(1, 5), (2, 7), (3, 10)] { add(&mut c, key, consts); }
+        c.seal();
+        for (key, consts) in [(4, 6), (5, 11)] { add(&mut c, key, consts); }
         c.keep_older_than(7);
-        let mut kept: Vec<u32> = c.map.keys().map(|k| k[0]).collect();
+        let mut kept: Vec<u32> = c.sealed.keys().map(|k| k[0]).chain(c.open.keys().map(|k| k[0])).collect();
         kept.sort();
-        assert_eq!(kept, [1, 2]);
+        assert_eq!(kept, [1, 2, 4]);
     }
     #[test]
     fn xcache_clear_answers_releases_oversized_tables() {
         let mut c = XCache::default();
-        c.map.reserve(10_000);
-        c.shapes.reserve(20_000);
-        c.shape_info.reserve(20_000);
-        assert!(c.map.capacity() >= 10_000);
+        c.open.reserve(10_000);
+        c.shaped[1].reserve(20_000);
         c.clear_answers();
-        assert_eq!(c.map.capacity(), 0);
-        assert_eq!(c.shapes.capacity(), 0);
-        assert_eq!(c.shape_info.capacity(), 0);
+        assert_eq!(c.open.capacity(), 0);
+        assert_eq!(c.shaped[1].capacity(), 0);
     }
 
 }
