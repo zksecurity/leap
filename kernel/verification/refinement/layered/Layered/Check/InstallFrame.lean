@@ -4,7 +4,7 @@ import Layered.Check.UniverseScopeFrame
 /-!
 # Framing `parse.Input.install`
 
-The passes inside `parse.Input.install` and the mutual definition block (dependency marking, string literal
+The passes inside `parse.Input.install` and the mutual definition block (dependency marking, literal
 support, universe scope, uninterpreted-expression and fingerprint checks) keep the input's core fields
 (`InputInstallCoreEq`) and its outer state (`InputOuterEq`).
 -/
@@ -36,7 +36,7 @@ theorem InputOuterEq.trans {a b c : parse.Input}
     a8.trans b8, a9.trans b9, a10.trans b10⟩
 
 /-- The fields of the input a block check may change between its entry `s` and a stage `cur`: the
-terms, the environment, the cached context and its generation counter, the package verdicts, the string-package flag,
+terms, the environment, the cached context and its generation counter, the package verdicts, the byte-array and string package flags,
 the dependency, level-parameter and parameter-mask memos with their work lists and undo log, and the transaction flag.
 Every other field (the jobs, the store pool, the fingerprints, the views, the parser maps, the base verdicts, the
 transaction, …) is `s`'s, so the positive clauses of `Rep` that read only those transport from the entry `Rep`. S0 and the routes carry it
@@ -44,7 +44,7 @@ beside the stage invariant (`BlockFrontOut.frame`, `BlockRouteOk`). -/
 def BlockInputFrame (s cur : parse.Input) : Prop :=
   cur = { s with
     t := cur.t, env := cur.env, context := cur.context, generations := cur.generations,
-    package_verdicts := cur.package_verdicts, string_package := cur.string_package,
+    package_verdicts := cur.package_verdicts, byte_array_package := cur.byte_array_package, string_package := cur.string_package,
     dependencies := cur.dependencies, dep_todo := cur.dep_todo, level_param_ids := cur.level_param_ids,
     level_masks := cur.level_masks, param_mask_table := cur.param_mask_table, param_mask_ids := cur.param_mask_ids,
     expr_param_ok := cur.expr_param_ok, param_todo := cur.param_todo, dependency_undo := cur.dependency_undo,
@@ -75,6 +75,14 @@ theorem InputInstallCoreEq.trans {a b c : parse.Input}
   obtain ⟨b1, b2, b3, b4, b5, b6⟩ := h2
   exact ⟨a1.trans b1, a2.trans b2, a3.trans b3, a4.trans b4, a5.trans b5, a6.trans b6⟩
 
+theorem byte_array_literal_support_install_core {self self' : parse.Input}
+    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    (h : parse.Input.byte_array_literal_support self = Result.ok (r, self')) :
+    InputInstallCoreEq self' self := by
+  unfold parse.Input.byte_array_literal_support at h
+  unwind h
+  all_goals (cases Result.ok_injective h; exact InputInstallCoreEq.refl _)
+
 theorem string_literal_support_install_core {self self' : parse.Input}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (h : parse.Input.string_literal_support self = Result.ok (r, self')) :
@@ -101,7 +109,7 @@ private theorem dep_inst_node_continue {self : parse.Input} {todo : alloc.vec.Ve
   unfold DepInstC.node at h
   unwind h
   all_goals cases Result.ok_injective h
-  all_goals first | exact InputInstallCoreEq.refl _ | exact string_literal_support_install_core ‹_›
+  all_goals first | exact InputInstallCoreEq.refl _ | exact string_literal_support_install_core ‹_› | exact byte_array_literal_support_install_core ‹_›
 
 private theorem dep_inst_node_stop {self : parse.Input} {todo : alloc.vec.Vec U32} {tr : Bool}
     {nv : scope_backend.NodeView}
@@ -111,7 +119,7 @@ private theorem dep_inst_node_stop {self : parse.Input} {todo : alloc.vec.Vec U3
   unfold DepInstC.node at h
   unwind h
   all_goals cases Result.ok_injective h
-  all_goals first | exact InputInstallCoreEq.refl _ | exact string_literal_support_install_core ‹_›
+  all_goals first | exact InputInstallCoreEq.refl _ | exact string_literal_support_install_core ‹_› | exact byte_array_literal_support_install_core ‹_›
 
 private theorem dep_inst_next_continue {self : parse.Input} {todo : alloc.vec.Vec U32} {tr : Bool}
     {nv : scope_backend.NodeView}
@@ -175,11 +183,12 @@ theorem check_dependencies_monotonic_loop_install_core :
     intro loop ih todo self res h
     unwind h
     all_goals first
-      | (cases Result.ok_injective h; first | exact InputInstallCoreEq.refl _ | exact string_literal_support_install_core ‹_›)
+      | (cases Result.ok_injective h; first | exact InputInstallCoreEq.refl _ | exact string_literal_support_install_core ‹_› | exact byte_array_literal_support_install_core ‹_›)
       | (have tail := ih _ _ _ h
          first
            | exact tail
-           | exact tail.trans (string_literal_support_install_core ‹_›))
+           | exact tail.trans (string_literal_support_install_core ‹_›)
+           | exact tail.trans (byte_array_literal_support_install_core ‹_›))
   exact fun self todo res h => loopCore todo self res h
 
 theorem check_dependencies_loop_install_core' {todo : alloc.vec.Vec U32} {self : parse.Input}
@@ -354,7 +363,7 @@ private theorem ue_inst_node_other {params : Slice U32} {scope : Slice (U32 × U
   | Const nm empty => exact (hnc nm empty rfl).elim
   | _ =>
     dsimp only at h
-    unwind h using [string_literal_support_install_core]
+    unwind h using [string_literal_support_install_core, byte_array_literal_support_install_core]
     all_goals cases Result.ok_injective h
     all_goals constructor
     all_goals intro _ hq
@@ -362,6 +371,7 @@ private theorem ue_inst_node_other {params : Slice U32} {scope : Slice (U32 × U
       | (cases hq; done)
       | (cases hq; exact InputInstallCoreEq.refl _)
       | (cases hq; exact string_literal_support_install_core ‹_›)
+      | (cases hq; exact byte_array_literal_support_install_core ‹_›)
 
 theorem check_uninterpreted_expr_loop0_install_core (params : Slice U32)
     (scope : Slice (U32 × Usize)) (root : U32) (rejects_unsafe : Bool) (m : scope_backend.Meta) :

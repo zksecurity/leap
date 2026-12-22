@@ -156,7 +156,7 @@ theorem string_dependencies_spelled {input : parse.Input} (tables : NameTablesOK
 
 theorem byteArrayLit_strLit : ∀ nm ∈ byteArrayLitNames, nm ∈ strLitNames := by decide
 
-private theorem byte_support_spelled {input out : parse.Input} (tables : NameTablesOK input.env)
+theorem byte_support_spelled {input out : parse.Input} (tables : NameTablesOK input.env)
     (cached : input.byte_array_package = true → ∀ nm ∈ byteArrayLitNames, Spelled input.env nm)
     (run : parse.Input.byte_array_literal_support input = Result.ok (.Ok (), out)) :
     ∀ nm ∈ byteArrayLitNames, Spelled input.env nm := by
