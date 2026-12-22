@@ -215,7 +215,7 @@ pub(super) fn build_lanes(
     preloaded: (
         super::deps::DependencySet,
         Layout,
-        Option<(super::plan::Plan, Option<std::collections::HashMap<String, String>>)>,
+        Option<(super::plan::Plan, super::plan::RunPlanMeta)>,
     ),
 ) -> i32 {
     let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -243,7 +243,7 @@ fn build_with(
     preloaded: Option<(
         super::deps::DependencySet,
         Layout,
-        Option<(super::plan::Plan, Option<std::collections::HashMap<String, String>>)>,
+        Option<(super::plan::Plan, super::plan::RunPlanMeta)>,
     )>,
 ) -> Option<i32> {
     let super::Targets { only, parser_bootstrap, lake_workspace, toolchain, header_references, startup_only, run_main, app_path } = targets;
@@ -354,7 +354,9 @@ fn build_with(
     let deps = out.join("deps");
     output::create_dir_all(&deps);
     let _set_reader_lease = super::deps::acquire_reader_lease(&set.dir);
-    let (settings, leap_only, olean_only, skip_precompile, mut native_keys) = match inputs {
+    #[derive(serde::Deserialize)]
+    struct Precompile { precompile: bool }
+    let (settings, plan_precompiled, leap_only, olean_only, skip_precompile, mut native_keys) = match inputs {
         super::Inputs::Stock { project, .. } => {
             let targets: Vec<_> = (full_deps..layout.names.len()).filter(|&k| selected[k]).map(|k| layout.names[k].as_str()).collect();
             let mut settings = super::options::resolve(project, lake_workspace, &targets);
@@ -364,16 +366,22 @@ fn build_with(
                     settings.insert(m.to_owned(), row);
                 }
             }
-            (settings, false, false, rustc_hash::FxHashSet::default(), std::collections::HashMap::new())
+            let plan_precompiled: Vec<String> = settings
+                .iter()
+                .filter(|(_, row)| serde_json::from_str::<Precompile>(row.get()).expect("a resolved module's precompile flag").precompile)
+                .map(|(m, _)| m.clone())
+                .collect();
+            (settings, plan_precompiled, false, false, rustc_hash::FxHashSet::default(), std::collections::HashMap::new())
         }
         super::Inputs::Plan { plan, .. } => {
-            let (rows, precomputed_native_keys) = loaded_plan
+            let (rows, run_meta) = loaded_plan
                 .take()
-                .unwrap_or_else(|| super::plan::Plan::load_with_native_keys(plan));
-            let resolved = rows.resolve_natives_for_run_with(plan, precomputed_native_keys);
+                .unwrap_or_else(|| super::plan::Plan::load_for_run(plan));
+            let resolved = rows.resolve_natives_for_run_with(plan, run_meta.native_keys);
             crate::elab::lean_meta::precompiled::set_natives(resolved.files);
+            let plan_precompiled = rows.precompiled_modules(&run_meta.precompiled_deps);
             let buildable: rustc_hash::FxHashSet<&str> = layout.names[full_deps..].iter().map(String::as_str).collect();
-            (rows.settings_for(&buildable), rows.leap_only, rows.olean_only, resolved.unverified_modules, resolved.fingerprints)
+            (rows.settings_for(&buildable), plan_precompiled, rows.leap_only, rows.olean_only, resolved.unverified_modules, resolved.fingerprints)
         }
     };
     let mut settings = share_settings(settings);
@@ -461,8 +469,6 @@ fn build_with(
     if stripe.is_some() && order.is_empty() { return None; }
     // Restrict eager precompiled native installation to modules actually reachable from this build's
     // targets (`run_main` keeps full set scope since programs may dynamically import any set module).
-    #[derive(serde::Deserialize)]
-    struct Precompile { precompile: bool }
     let reachable_names: Option<rustc_hash::FxHashSet<String>> = run_main.is_none().then(|| {
         let reachable = layout.reachable(&order);
         layout
@@ -473,11 +479,12 @@ fn build_with(
             .map(|(_, name)| name.clone())
             .collect()
     });
-    crate::elab::lean_meta::precompiled::set_precompiled(settings.iter()
-        .filter(|(m, row)| !skip_precompile.contains(m.as_str())
-            && reachable_names.as_ref().is_none_or(|allowed| allowed.contains(m.as_str()))
-            && serde_json::from_str::<Precompile>(row.get()).expect("a resolved module's precompile flag").precompile)
-        .map(|(m, _)| m.clone()));
+    crate::elab::lean_meta::precompiled::set_precompiled(
+        plan_precompiled
+            .into_iter()
+            .filter(|m| !skip_precompile.contains(m.as_str())
+                && reachable_names.as_ref().is_none_or(|allowed| allowed.contains(m.as_str()))),
+    );
     crate::elab::lean_meta::precompiled::set_startup_scope(reachable_names.clone());
     // A running program may import any module of its set at run time (`Lean.importModules`): its run maps them all, and
     // runs at start the initializers of its static imports alone.
@@ -6771,13 +6778,17 @@ mod tests {
         drop(staging);
         assert!(!staging_dir.exists(), "staging dir must be cleaned up on drop");
 
-        // Once the lock is released, publication succeeds cleanly.
+        // A parallel test can fork while the lock is held. Model the inherited descriptor
+        // and release the lock on the shared open file description before retrying.
+        let inherited = held_writer.try_clone().unwrap();
+        held_writer.unlock().unwrap();
         drop(held_writer);
         let staging2 = crate::build::cache::WsDepStaging::create(&source).unwrap();
         let image2 = staging2.dir.join("kernel.image");
         std::fs::write(&image2, b"dummy-image").unwrap();
         assert!(super::publish_staged_dep_kernel_image(&source, &key, &image2, &sections, None).unwrap());
         assert!(crate::build::cache::snapshot_complete(&cache_root.join(&key), &key));
+        drop(inherited);
         drop(staging2);
 
         let _ = std::fs::remove_dir_all(cache_root.join(&key));
