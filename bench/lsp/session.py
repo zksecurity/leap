@@ -179,6 +179,8 @@ def session(work: Path, stderr: Path) -> str | None:
     }
     if 5 not in ret_stats or 23 not in ret_stats:
         return f'missing retention stats for versions 5 and 23, got {sorted(ret_stats)}'
+    if any(v == 0 for v in ret_stats[5]):
+        return f'unexpected zero retention counter at version 5: {ret_stats[5]}'
     if ret_stats[23] != ret_stats[5]:
         return f'LSP rollback leaked state between edits 5 and 23: v5={ret_stats[5]} vs v23={ret_stats[23]}'
     return None
