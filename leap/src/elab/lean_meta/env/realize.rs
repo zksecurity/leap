@@ -469,6 +469,7 @@ impl Scopes {
         after != before
     }
     pub(super) fn retained_contexts(&self) -> usize { self.contexts.iter().filter(|c| c.strong_count() > 0).count() }
+    pub(super) fn memo_cells_len(&self) -> usize { self.memo_cells.len() }
     pub(super) fn end_declaration(&mut self) { self.objects.end_declaration(); }
     pub(super) fn active(&self) -> usize { self.active }
     pub(super) fn is_import_root(&self, module: Name) -> bool {

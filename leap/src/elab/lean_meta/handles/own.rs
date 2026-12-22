@@ -799,7 +799,8 @@ impl Published {
     }
 
     /// Release indexed nodes to a fixpoint across unindexed wrappers and non-compound holders (`Task`/`Thunk`/`External`).
-    /// Used on LSP rollback where `end_module` never runs.
+    /// Kept separate from single-pass [`Self::collect`] so batch builds do not rescan `Published::nodes`; used on LSP
+    /// rollback where `end_module` never runs.
     fn collect_fixpoint(&mut self, persistent: &mut super::persistent::Persistent) {
         let mut dead: Vec<ObjId> = Vec::new();
         loop {
