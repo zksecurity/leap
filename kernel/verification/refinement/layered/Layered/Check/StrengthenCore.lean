@@ -493,12 +493,8 @@ noncomputable def maskForm (W₀ : World) (S_new : Std.U32 → Bool) (F_ok : Nat
       .quotCheck n us (maskSpine W₀ S_new F_ok pre) (maskVal W₀ S_new F_ok m)
   | .kCtor ind us m c => .kCtor ind us (maskVal W₀ S_new F_ok m) (maskVal W₀ S_new F_ok c)
   | .structEta ind m r => .structEta ind (maskVal W₀ S_new F_ok m) (maskVal W₀ S_new F_ok r)
-  | .etaProp ty ind us targs b =>
-      .etaProp (maskVal W₀ S_new F_ok ty) ind us (maskSpine W₀ S_new F_ok targs) b
   | .etaFields m ind i nf acc r =>
       .etaFields (maskVal W₀ S_new F_ok m) ind i nf (maskVal W₀ S_new F_ok acc) (maskVal W₀ S_new F_ok r)
-  | .proofOnly ind us targs => .proofOnly ind us (maskSpine W₀ S_new F_ok targs)
-  | .fieldsProofs T => .fieldsProofs (maskVal W₀ S_new F_ok T)
   | .instMany T args R =>
       .instMany (maskVal W₀ S_new F_ok T) (maskSpine W₀ S_new F_ok args) (maskVal W₀ S_new F_ok R)
   | .majorPremise n us pre D =>
@@ -529,13 +525,16 @@ noncomputable def maskForm (W₀ : World) (S_new : Std.U32 → Bool) (F_ok : Nat
         (maskSpine W₀ S_new F_ok args) (maskVal W₀ S_new F_ok τ)
   | .level T u => .level (maskVal W₀ S_new F_ok T) u
   | .isProp T b => .isProp (maskVal W₀ S_new F_ok T) b
-  | .propGuard g D => .propGuard g (maskVal W₀ S_new F_ok D)
-  | .projProp g st b => .projProp g (maskVal W₀ S_new F_ok st) b
   | .projType g s st n i τ =>
       .projType g (maskVal W₀ S_new F_ok s) (maskVal W₀ S_new F_ok st) n i (maskVal W₀ S_new F_ok τ)
-  | .projFields s n us nf i T R =>
-      .projFields (maskVal W₀ S_new F_ok s) n us nf i (maskVal W₀ S_new F_ok T) (maskVal W₀ S_new F_ok R)
+  | .projFields s n nf i T R =>
+      .projFields (maskVal W₀ S_new F_ok s) n nf i (maskVal W₀ S_new F_ok T) (maskVal W₀ S_new F_ok R)
   | .checkValue g σ v t => .checkValue g (maskEnv W₀ S_new F_ok σ) v t
+  | .unitLike T => .unitLike (maskVal W₀ S_new F_ok T)
+  | .unitFields T => .unitFields (maskVal W₀ S_new F_ok T)
+  | .partialRec other o_ty s s_ty rem =>
+      .partialRec (maskVal W₀ S_new F_ok other) (maskVal W₀ S_new F_ok o_ty)
+        (maskVal W₀ S_new F_ok s) (maskVal W₀ S_new F_ok s_ty) rem
 
 theorem maskSpine_eq_map (W₀ : World) (S_new : Std.U32 → Bool) (F_ok : Nat → Prop)
     (xs : List CVal) : maskSpine W₀ S_new F_ok xs = xs.map (maskVal W₀ S_new F_ok) := by
@@ -978,10 +977,7 @@ def CleanInputs (W₀ : World) (S_new : Std.U32 → Bool) (F_ok : Nat → Prop) 
   | .quotCheck n _ pre m => S_new n = false ∧ CleanSpine W₀ S_new F_ok pre ∧ CleanVal W₀ S_new F_ok m
   | .kCtor ind _ m _ => S_new ind = false ∧ CleanVal W₀ S_new F_ok m
   | .structEta ind m _ => S_new ind = false ∧ CleanVal W₀ S_new F_ok m
-  | .etaProp ty ind _ targs _ => CleanVal W₀ S_new F_ok ty ∧ S_new ind = false ∧ CleanSpine W₀ S_new F_ok targs
   | .etaFields m ind _ _ acc _ => CleanVal W₀ S_new F_ok m ∧ S_new ind = false ∧ CleanVal W₀ S_new F_ok acc
-  | .proofOnly ind _ targs => S_new ind = false ∧ CleanSpine W₀ S_new F_ok targs
-  | .fieldsProofs T => CleanVal W₀ S_new F_ok T
   | .instMany T args _ => CleanVal W₀ S_new F_ok T ∧ CleanSpine W₀ S_new F_ok args
   | .majorPremise n _ pre _ => S_new n = false ∧ CleanSpine W₀ S_new F_ok pre
   | .sameFamily a e => CleanVal W₀ S_new F_ok a ∧ CleanVal W₀ S_new F_ok e
@@ -1005,13 +1001,16 @@ def CleanInputs (W₀ : World) (S_new : Std.U32 → Bool) (F_ok : Nat → Prop) 
   | .spine _ c T args _ => CleanVal W₀ S_new F_ok c ∧ CleanVal W₀ S_new F_ok T ∧ CleanSpine W₀ S_new F_ok args
   | .level T _ => CleanVal W₀ S_new F_ok T
   | .isProp T _ => CleanVal W₀ S_new F_ok T
-  | .propGuard _ D => CleanVal W₀ S_new F_ok D
-  | .projProp _ st _ => CleanVal W₀ S_new F_ok st
   | .projType _ s st n _ _ => CleanVal W₀ S_new F_ok s ∧ CleanVal W₀ S_new F_ok st ∧ S_new n = false
-  | .projFields s n _ _ _ T _ => CleanVal W₀ S_new F_ok s ∧ S_new n = false ∧ CleanVal W₀ S_new F_ok T
+  | .projFields s n _ _ T _ => CleanVal W₀ S_new F_ok s ∧ S_new n = false ∧ CleanVal W₀ S_new F_ok T
   | .checkValue _ σ v t =>
       CleanEnvFor W₀ S_new F_ok v σ ∧ CleanEnvFor W₀ S_new F_ok t σ ∧
       CleanTerm W₀ S_new F_ok v ∧ CleanTerm W₀ S_new F_ok t
+  | .unitLike T => CleanVal W₀ S_new F_ok T
+  | .unitFields T => CleanVal W₀ S_new F_ok T
+  | .partialRec other o_ty s s_ty _ =>
+      CleanVal W₀ S_new F_ok other ∧ CleanVal W₀ S_new F_ok o_ty ∧
+      CleanVal W₀ S_new F_ok s ∧ CleanVal W₀ S_new F_ok s_ty
 
 /-- Cleanliness postcondition on the outputs of a `Derives` judgment form. -/
 def CleanOutputs (W₀ : World) (S_new : Std.U32 → Bool) (F_ok : Nat → Prop) : Form → Prop
@@ -1032,10 +1031,7 @@ def CleanOutputs (W₀ : World) (S_new : Std.U32 → Bool) (F_ok : Nat → Prop)
   | .quotCheck .. => True
   | .kCtor _ _ _ c => CleanVal W₀ S_new F_ok c
   | .structEta _ _ r => CleanVal W₀ S_new F_ok r
-  | .etaProp .. => True
   | .etaFields _ _ _ _ _ r => CleanVal W₀ S_new F_ok r
-  | .proofOnly .. => True
-  | .fieldsProofs .. => True
   | .instMany _ _ R => CleanVal W₀ S_new F_ok R
   | .majorPremise _ _ _ D => CleanVal W₀ S_new F_ok D
   | .sameFamily .. => True
@@ -1059,11 +1055,12 @@ def CleanOutputs (W₀ : World) (S_new : Std.U32 → Bool) (F_ok : Nat → Prop)
   | .spine _ _ _ _ τ => CleanVal W₀ S_new F_ok τ
   | .level .. => True
   | .isProp .. => True
-  | .propGuard .. => True
-  | .projProp .. => True
   | .projType _ _ _ _ _ τ => CleanVal W₀ S_new F_ok τ
-  | .projFields _ _ _ _ _ _ R => CleanVal W₀ S_new F_ok R
+  | .projFields _ _ _ _ _ R => CleanVal W₀ S_new F_ok R
   | .checkValue .. => True
+  | .unitLike .. => True
+  | .unitFields .. => True
+  | .partialRec .. => True
 
 theorem piAvoids_mask_world_eq {W₀ W : World} {S_new : Std.U32 → Bool} {F_ok : Nat → Prop}
     (hn : W₀.node = W.node) {v : CVal} (h : PiAvoids W v) :
@@ -1395,8 +1392,8 @@ private theorem strengthen_ctorProjNever
   have hd0 : W₀.decl c = some d := (hSub.decl_clean c hfc).trans h1
   have hfn : S_new n = false := hin.2
   have h5' : NeverZeroOwner W₀ n := by
-    obtain ⟨d', np, ni, ctors, rec, refl, nst, all, res, idx, u, hdn, hkn, hlv, hpos⟩ := h5
-    exact ⟨d', np, ni, ctors, rec, refl, nst, all, res, idx, u,
+    obtain ⟨d', np, ni, ctors, rec, nst, all, res, idx, isImp, isK, hasProj, hasEta, hasLarge, u, hdn, hkn, hlv, hpos⟩ := h5
+    exact ⟨d', np, ni, ctors, rec, nst, all, res, idx, isImp, isK, hasProj, hasEta, hasLarge, u,
       (hSub.decl_clean n hfn).trans hdn, hkn, hl.symm ▸ hlv, hpos⟩
   exact ⟨cleanSpine_getElem? hin.1.2 h4, .ctorProjNever hd0 h2 (by rw [maskSpine_length]; exact h3) (maskSpine_getElem? W₀ S_new F_ok h4) h5'⟩
 
@@ -1975,11 +1972,11 @@ private theorem strengthen_kCtor
     {ini : Usize}
     {ctors : alloc.vec.Vec U32}
     {rec : Bool}
-    {refl : Bool}
     {nst : Usize}
     {all : alloc.vec.Vec U32}
     {res : U32}
     {idx : U32}
+    {isImp isK hasProj hasEta hasLarge : Bool}
     {ctor : U32}
     {ccx20 : CVal}
     {c : CVal}
@@ -1988,7 +1985,7 @@ private theorem strengthen_kCtor
     (h3 : i = induct)
     (h4 : np ≤ targs.length)
     (h5 : W.decl i = some id)
-    (h6 : id.kind = env.Kind.Inductive inp ini ctors rec refl nst all res idx)
+    (h6 : id.kind = env.Kind.Inductive inp ini ctors rec nst all res idx isImp isK hasProj hasEta hasLarge)
     (h7 : ctors.val.head? = some ctor)
     (h8 : W.Named ctor ls ccx20)
     (ih1 : ∀ {Δ₀ : Ctx},
@@ -2047,7 +2044,6 @@ private theorem strengthen_structEta
     {S_new : U32 → Bool}
     {F_ok : Nat → Prop}
     (hSub : WorldSubClosed W₀ W S_new)
-    (hl : W₀.level = W.level)
     {Δ : Ctx}
     {induct : U32}
     {m : CVal}
@@ -2056,17 +2052,16 @@ private theorem strengthen_structEta
     {ls : List Lvl}
     {ci : nbe.Class}
     {targs : List CVal}
-    {isProp : Bool}
     {dx9 : DeclInfo}
     {paramsx10 : Usize}
     {ni : Usize}
     {ctors : alloc.vec.Vec U32}
     {rec : Bool}
-    {refl : Bool}
     {nst : Usize}
     {all : alloc.vec.Vec U32}
     {res : U32}
     {idx : U32}
+    {isImp isK hasProj hasLarge : Bool}
     {ctor : U32}
     {cd : DeclInfo}
     {cparent : U32}
@@ -2081,14 +2076,13 @@ private theorem strengthen_structEta
     {pa : Bool}
     (h1 : NonrecStructure W induct)
     (h2 : m.EtaGrade g)
-    (h6 : W.decl induct = some dx9)
-    (h7 : dx9.kind = env.Kind.Inductive paramsx10 ni ctors rec refl nst all res idx)
-    (h8 : isProp = true ∨ ∃ lv, W.level res = some lv ∧ (lv.under (CEnv.root dx9.params ls)).Positive)
-    (h9 : ctors.val[OfNat.ofNat 0]? = some ctor)
-    (h10 : W.decl ctor = some cd)
-    (h11 : cd.kind = env.Kind.Constructor cparent cparams fields)
-    (h12 : UScalar.val paramsx10 ≤ targs.length)
-    (h13 : W.Named ctor ls cc)
+    (h5 : W.decl induct = some dx9)
+    (h6 : dx9.kind = env.Kind.Inductive paramsx10 ni ctors rec nst all res idx isImp isK hasProj true hasLarge)
+    (h7 : ctors.val[OfNat.ofNat 0]? = some ctor)
+    (h8 : W.decl ctor = some cd)
+    (h9 : cd.kind = env.Kind.Constructor cparent cparams fields)
+    (h10 : targs.length = UScalar.val paramsx10)
+    (h11 : W.Named ctor ls cc)
     (ih1 : ∀ {Δ₀ : Ctx},
       LocalsSubClosed W₀ S_new F_ok Δ₀ (Δ.rescope ps sc u pa) →
         CleanInputs W₀ S_new F_ok (Form.vtype g m ty) →
@@ -2101,19 +2095,10 @@ private theorem strengthen_structEta
             Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.whnf ty (CVal.neutral (CHead.const induct ls ci) targs))))
     (ih3 : ∀ {Δ₀ : Ctx},
       LocalsSubClosed W₀ S_new F_ok Δ₀ Δ →
-        CleanInputs W₀ S_new F_ok
-            (Form.etaProp (CVal.neutral (CHead.const induct ls ci) targs) induct ls targs isProp) →
-          CleanOutputs W₀ S_new F_ok
-              (Form.etaProp (CVal.neutral (CHead.const induct ls ci) targs) induct ls targs isProp) ∧
-            Derives W₀ Δ₀
-              (maskForm W₀ S_new F_ok
-                (Form.etaProp (CVal.neutral (CHead.const induct ls ci) targs) induct ls targs isProp)))
-    (ih4 : ∀ {Δ₀ : Ctx},
-      LocalsSubClosed W₀ S_new F_ok Δ₀ Δ →
         CleanInputs W₀ S_new F_ok (Form.applySpine cc (List.take (UScalar.val paramsx10) targs) r0) →
           CleanOutputs W₀ S_new F_ok (Form.applySpine cc (List.take (UScalar.val paramsx10) targs) r0) ∧
             Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.applySpine cc (List.take (UScalar.val paramsx10) targs) r0)))
-    (ih5 : ∀ {Δ₀ : Ctx},
+    (ih4 : ∀ {Δ₀ : Ctx},
       LocalsSubClosed W₀ S_new F_ok Δ₀ Δ →
         CleanInputs W₀ S_new F_ok (Form.etaFields m induct (OfNat.ofNat 0) (UScalar.val fields) r0 r) →
           CleanOutputs W₀ S_new F_ok (Form.etaFields m induct (OfNat.ofNat 0) (UScalar.val fields) r0 r) ∧
@@ -2125,80 +2110,19 @@ private theorem strengthen_structEta
     CleanOutputs W₀ S_new F_ok (Form.structEta induct m r) ∧
       Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.structEta induct m r)) := by
   have hfi : S_new _ = false := hin.1
-  have hd0 := (hSub.decl_clean _ hfi).trans h6
-  have hfc := hSub.row_closed _ _ _ hd0 (.indCtor hd0 h7 (List.mem_of_getElem? h9))
-  have hcd0 := (hSub.decl_clean _ hfc).trans h10
+  have hd0 := (hSub.decl_clean _ hfi).trans h5
+  have hfc := hSub.row_closed _ _ _ hd0 (.indCtor hd0 h6 (List.mem_of_getElem? h7))
+  have hcd0 := (hSub.decl_clean _ hfc).trans h8
   obtain ⟨cty, d1⟩ := ih1 (hLoc.rescope _ _ _ _) hin.2
   obtain ⟨cI, d2⟩ := ih2 hLoc cty
-  obtain ⟨_, d3⟩ := ih3 hLoc ⟨cI, hfi, cI.2⟩
-  obtain ⟨h13', ccc⟩ := hSub.named_of_clean (F_ok := F_ok) hfc h13
-  obtain ⟨cr0, d4⟩ := ih4 hLoc ⟨ccc, cleanSpine_take cI.2 _⟩
-  obtain ⟨cr, d5⟩ := ih5 hLoc ⟨hin.2, hfi, cr0⟩
-  rw [maskForm, maskSpine_take] at d4
+  obtain ⟨h11', ccc⟩ := hSub.named_of_clean (F_ok := F_ok) hfc h11
+  obtain ⟨cr0, d3⟩ := ih3 hLoc ⟨ccc, cleanSpine_take cI.2 _⟩
+  obtain ⟨cr, d4⟩ := ih4 hLoc ⟨hin.2, hfi, cr0⟩
+  rw [maskForm, maskSpine_take] at d3
   exact ⟨cr, .structEta
-    (by obtain ⟨d, p, cts, rfl_, ns, al, rs, ix, hd, hk_, hlen⟩ := h1
-        exact ⟨d, p, cts, rfl_, ns, al, rs, ix, (hSub.decl_clean _ hfi).trans hd, hk_, hlen⟩)
-    (mask_etaGrade h2) d1 d2 d3 hd0 h7
-    (by rcases h8 with h | ⟨lv, hlv, hpos⟩
-        · exact .inl h
-        · exact .inr ⟨lv, hl.symm ▸ hlv, hpos⟩)
-    h9 hcd0 h11 (by rw [maskSpine_length]; exact h12) h13' d4 d5⟩
-
-private theorem strengthen_proofOnly
-    {W₀ : World}
-    {W : World}
-    {S_new : U32 → Bool}
-    {F_ok : Nat → Prop}
-    (hSub : WorldSubClosed W₀ W S_new)
-    {Δ : Ctx}
-    {induct : U32}
-    {us : List Lvl}
-    {targs : List CVal}
-    {d : DeclInfo}
-    {params : Usize}
-    {ni : Usize}
-    {ctors : alloc.vec.Vec U32}
-    {rec : Bool}
-    {refl : Bool}
-    {nst : Usize}
-    {all : alloc.vec.Vec U32}
-    {res : U32}
-    {idx : U32}
-    {ctor : U32}
-    {T0 : CVal}
-    {T : CVal}
-    (h1 : W.decl induct = some d)
-    (h2 : d.kind = env.Kind.Inductive params ni ctors rec refl nst all res idx)
-    (h3 : ctors.val[OfNat.ofNat 0]? = some ctor)
-    (h4 : UScalar.val params ≤ targs.length)
-    (ih1 : ∀ {Δ₀ : Ctx},
-      LocalsSubClosed W₀ S_new F_ok Δ₀ Δ →
-        CleanInputs W₀ S_new F_ok (Form.constType ctor us T0) →
-          CleanOutputs W₀ S_new F_ok (Form.constType ctor us T0) ∧
-            Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.constType ctor us T0)))
-    (ih2 : ∀ {Δ₀ : Ctx},
-      LocalsSubClosed W₀ S_new F_ok Δ₀ Δ →
-        CleanInputs W₀ S_new F_ok (Form.instMany T0 (List.take (UScalar.val params) targs) T) →
-          CleanOutputs W₀ S_new F_ok (Form.instMany T0 (List.take (UScalar.val params) targs) T) ∧
-            Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.instMany T0 (List.take (UScalar.val params) targs) T)))
-    (ih3 : ∀ {Δ₀ : Ctx},
-      LocalsSubClosed W₀ S_new F_ok Δ₀ Δ →
-        CleanInputs W₀ S_new F_ok (Form.fieldsProofs T) →
-          CleanOutputs W₀ S_new F_ok (Form.fieldsProofs T) ∧
-            Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.fieldsProofs T)))
-    {Δ₀ : Ctx}
-    (hLoc : LocalsSubClosed W₀ S_new F_ok Δ₀ Δ)
-    (hin : CleanInputs W₀ S_new F_ok (Form.proofOnly induct us targs)) :
-    CleanOutputs W₀ S_new F_ok (Form.proofOnly induct us targs) ∧
-      Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.proofOnly induct us targs)) := by
-  have hfi : S_new _ = false := hin.1
-  have hd0 := (hSub.decl_clean _ hfi).trans h1
-  have hfc := hSub.row_closed _ _ _ hd0 (.indCtor hd0 h2 (List.mem_of_getElem? h3))
-  obtain ⟨cT0, d1⟩ := ih1 hLoc hfc
-  obtain ⟨cT, d2⟩ := ih2 hLoc ⟨cT0, cleanSpine_take hin.2 _⟩
-  obtain ⟨_, d3⟩ := ih3 hLoc cT
-  rw [maskForm, maskSpine_take] at d2
-  exact ⟨trivial, .proofOnly hd0 h2 h3 (by rw [maskSpine_length]; exact h4) d1 d2 d3⟩
+    (by obtain ⟨d, p, ni', cts, rc, ns, al, rs, ix, b1, b2, b3, b4, hd, hk_⟩ := h1
+        exact ⟨d, p, ni', cts, rc, ns, al, rs, ix, b1, b2, b3, b4, (hSub.decl_clean _ hfi).trans hd, hk_⟩)
+    (mask_etaGrade h2) d1 d2 hd0 h6 h7 hcd0 h9 (by rw [maskSpine_length]; exact h10) h11' d3 d4⟩
 
 private theorem strengthen_convLam
     {W₀ : World}
@@ -2771,11 +2695,11 @@ private theorem strengthen_convUnit
     {ni : Usize}
     {ctors : alloc.vec.Vec U32}
     {rec : Bool}
-    {refl : Bool}
     {nst : Usize}
     {all : alloc.vec.Vec U32}
     {res : U32}
     {idx : U32}
+    {isImp isK hasProj hasEta hasLarge : Bool}
     {ctor : U32}
     {cd : DeclInfo}
     {cparent : U32}
@@ -2786,7 +2710,7 @@ private theorem strengthen_convUnit
     (h2 : ¬IsTypeV y)
     (h5 : NonrecStructure W i)
     (h6 : W.decl i = some dx7)
-    (h7 : dx7.kind = env.Kind.Inductive np ni ctors rec refl nst all res idx)
+    (h7 : dx7.kind = env.Kind.Inductive np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge)
     (h8 : targs.length = UScalar.val np)
     (h9 : ctors.val[OfNat.ofNat 0]? = some ctor)
     (h10 : W.decl ctor = some cd)
@@ -2834,8 +2758,8 @@ private theorem strengthen_convUnit
   obtain ⟨cty, d3⟩ := ih3 hLoc hin.2
   exact ⟨trivial, .convUnit (mask_not_isTypeV h1) (mask_not_isTypeV h2)
     d1 d2
-    (by obtain ⟨d, p, cts, rfl_, ns, al, rs, ix, hd, hk_, hlen⟩ := h5
-        exact ⟨d, p, cts, rfl_, ns, al, rs, ix, (hSub.decl_clean _ hfi).trans hd, hk_, hlen⟩)
+    (by obtain ⟨d, p, ni', cts, rc, ns, al, rs, ix, b1, b2, b3, b4, hd, hk_⟩ := h5
+        exact ⟨d, p, ni', cts, rc, ns, al, rs, ix, b1, b2, b3, b4, (hSub.decl_clean _ hfi).trans hd, hk_⟩)
     hd0 h7 (by rw [maskSpine_length]; exact h8) h9 hcd0 h11 d3
     (fun hd => (ih4 hd hLoc ⟨cI, cty⟩).2) (fun hd => (ih5 hd hLoc ⟨cty, cI⟩).2)⟩
 
@@ -2911,8 +2835,8 @@ private theorem strengthen_etaConv
   have d5 := (ih5 hLoc ⟨hin.1, hfi, cleanSpine_drop hin.2.2 _⟩).2
   rw [maskForm, maskSpine_drop] at d5
   exact ⟨trivial, .etaConv (mask_not_isTypeV h1) hcd0 h3
-    (by obtain ⟨d, p, cts, rfl_, ns, al, rs, ix, hd, hk_, hlen⟩ := h4
-        exact ⟨d, p, cts, rfl_, ns, al, rs, ix, (hSub.decl_clean _ hfi).trans hd, hk_, hlen⟩)
+    (by obtain ⟨d, p, ni', cts, rc, ns, al, rs, ix, b1, b2, b3, b4, hd, hk_⟩ := h4
+        exact ⟨d, p, ni', cts, rc, ns, al, rs, ix, b1, b2, b3, b4, (hSub.decl_clean _ hfi).trans hd, hk_⟩)
     (by rw [maskSpine_length]; exact h5) d1 d2
     (fun hd => (ih3 hd hLoc ⟨ctx, cty⟩).2) (fun hd => (ih4 hd hLoc ⟨cty, ctx⟩).2) d5⟩
 
@@ -2987,8 +2911,8 @@ private theorem strengthen_etaConvPartial
   obtain ⟨cty, d2⟩ := ih2 hLoc hin.2
   have d5 := (ih5 hLoc ⟨hin.1, hin.2, cty⟩).2
   exact ⟨trivial, .etaConvPartial (mask_not_isTypeV h1) hcd0 h3
-    (by obtain ⟨d, p, cts, rfl_, ns, al, rs, ix, hd, hk_, hlen⟩ := h4
-        exact ⟨d, p, cts, rfl_, ns, al, rs, ix, (hSub.decl_clean _ hfi).trans hd, hk_, hlen⟩)
+    (by obtain ⟨d, p, ni', cts, rc, ns, al, rs, ix, b1, b2, b3, b4, hd, hk_⟩ := h4
+        exact ⟨d, p, ni', cts, rc, ns, al, rs, ix, b1, b2, b3, b4, (hSub.decl_clean _ hfi).trans hd, hk_⟩)
     (by rw [maskSpine_length]; exact h5) d1 d2
     (fun hd => (ih3 hd hLoc ⟨ctx, cty⟩).2) (fun hd => (ih4 hd hLoc ⟨cty, ctx⟩).2) d5⟩
 
@@ -4043,23 +3967,22 @@ private theorem strengthen_projType
     {indices : Usize}
     {ctors : alloc.vec.Vec U32}
     {rec : Bool}
-    {refl : Bool}
     {nst : Usize}
     {all : alloc.vec.Vec U32}
     {res : U32}
     {idx : U32}
+    {isImp isK hasEta hasLarge : Bool}
     {ctor : U32}
-    {prop : Bool}
     {T0 : CVal}
     {T1 : CVal}
     {T2 : CVal}
     {P : CVal}
     (h2 : W.decl n = some d)
     (hs : g = Grade.full → Δ.unsafe_ = false → d.Safe)
-    (h3 : d.kind = env.Kind.Inductive params indices ctors rec refl nst all res idx)
+    (h3 : d.kind = env.Kind.Inductive params indices ctors rec nst all res idx isImp isK true hasEta hasLarge)
     (h4 : ctors.val = [ctor])
     (h5 : indices = (OfNat.ofNat 0)#usize ∧ sargs.length = UScalar.val params)
-    (h11 : IsPi P)
+    (h10 : IsPi P)
     (ih1 : ∀ {Δ₀ : Ctx},
       LocalsSubClosed W₀ S_new F_ok Δ₀ Δ →
         CleanInputs W₀ S_new F_ok (Form.whnf st (CVal.neutral (CHead.const n ls cs) sargs)) →
@@ -4067,38 +3990,27 @@ private theorem strengthen_projType
             Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.whnf st (CVal.neutral (CHead.const n ls cs) sargs))))
     (ih2 : ∀ {Δ₀ : Ctx},
       LocalsSubClosed W₀ S_new F_ok Δ₀ Δ →
-        CleanInputs W₀ S_new F_ok (Form.projProp g (CVal.neutral (CHead.const n ls cs) sargs) prop) →
-          CleanOutputs W₀ S_new F_ok (Form.projProp g (CVal.neutral (CHead.const n ls cs) sargs) prop) ∧
-            Derives W₀ Δ₀
-              (maskForm W₀ S_new F_ok (Form.projProp g (CVal.neutral (CHead.const n ls cs) sargs) prop)))
-    (ih3 : ∀ {Δ₀ : Ctx},
-      LocalsSubClosed W₀ S_new F_ok Δ₀ Δ →
         CleanInputs W₀ S_new F_ok (Form.constType ctor ls T0) →
           CleanOutputs W₀ S_new F_ok (Form.constType ctor ls T0) ∧
             Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.constType ctor ls T0)))
-    (ih4 : ∀ {Δ₀ : Ctx},
+    (ih3 : ∀ {Δ₀ : Ctx},
       LocalsSubClosed W₀ S_new F_ok Δ₀ Δ →
         CleanInputs W₀ S_new F_ok (Form.instMany T0 (List.take (UScalar.val params) sargs) T1) →
           CleanOutputs W₀ S_new F_ok (Form.instMany T0 (List.take (UScalar.val params) sargs) T1) ∧
             Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.instMany T0 (List.take (UScalar.val params) sargs) T1)))
-    (ih5 : ∀ {Δ₀ : Ctx},
+    (ih4 : ∀ {Δ₀ : Ctx},
       LocalsSubClosed W₀ S_new F_ok Δ₀ Δ →
-        CleanInputs W₀ S_new F_ok (Form.projFields s n prop (OfNat.ofNat 0) i T1 T2) →
-          CleanOutputs W₀ S_new F_ok (Form.projFields s n prop (OfNat.ofNat 0) i T1 T2) ∧
-            Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.projFields s n prop (OfNat.ofNat 0) i T1 T2)))
-    (ih6 : ∀ {Δ₀ : Ctx},
+        CleanInputs W₀ S_new F_ok (Form.projFields s n (OfNat.ofNat 0) i T1 T2) →
+          CleanOutputs W₀ S_new F_ok (Form.projFields s n (OfNat.ofNat 0) i T1 T2) ∧
+            Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.projFields s n (OfNat.ofNat 0) i T1 T2)))
+    (ih5 : ∀ {Δ₀ : Ctx},
       LocalsSubClosed W₀ S_new F_ok Δ₀ Δ →
         CleanInputs W₀ S_new F_ok (Form.whnf T2 P) →
           CleanOutputs W₀ S_new F_ok (Form.whnf T2 P) ∧ Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.whnf T2 P)))
-    (ih7 : ∀ {Δ₀ : Ctx},
+    (ih6 : ∀ {Δ₀ : Ctx},
       LocalsSubClosed W₀ S_new F_ok Δ₀ Δ →
         CleanInputs W₀ S_new F_ok (Form.dom P τ) →
           CleanOutputs W₀ S_new F_ok (Form.dom P τ) ∧ Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.dom P τ)))
-    (ih8 : ∀ {Δ₀ : Ctx},
-      LocalsSubClosed W₀ S_new F_ok Δ₀ Δ →
-        CleanInputs W₀ S_new F_ok (Form.propGuard prop τ) →
-          CleanOutputs W₀ S_new F_ok (Form.propGuard prop τ) ∧
-            Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.propGuard prop τ)))
     {Δ₀ : Ctx}
     (hLoc : LocalsSubClosed W₀ S_new F_ok Δ₀ Δ)
     (hin : CleanInputs W₀ S_new F_ok (Form.projType g s st n i τ)) :
@@ -4108,15 +4020,13 @@ private theorem strengthen_projType
   have hd0 := (hSub.decl_clean _ hfn).trans h2
   have hfc := hSub.row_closed _ _ _ hd0 (.indCtor hd0 h3 (by rw [h4]; exact List.mem_cons_self ..))
   obtain ⟨cI, d1⟩ := ih1 hLoc hin.2.1
-  obtain ⟨_, d2⟩ := ih2 hLoc cI
-  obtain ⟨cT0, d3⟩ := ih3 hLoc hfc
-  obtain ⟨cT1, d4⟩ := ih4 hLoc ⟨cT0, cleanSpine_take cI.2 _⟩
-  obtain ⟨cT2, d5⟩ := ih5 hLoc ⟨hin.1, hfn, cT1⟩
-  obtain ⟨cP, d6⟩ := ih6 hLoc cT2
-  obtain ⟨cτ, d7⟩ := ih7 hLoc cP
-  obtain ⟨_, d8⟩ := ih8 hLoc cτ
-  rw [maskForm, maskSpine_take] at d4
-  exact ⟨cτ, .projType d1 hd0 (fun hg hu => hs hg (hLoc.unsafe_eq ▸ hu)) h3 h4 (by rw [maskSpine_length]; exact h5) d2 d3 d4 d5 d6 (mask_isPi h11) d7 d8⟩
+  obtain ⟨cT0, d2⟩ := ih2 hLoc hfc
+  obtain ⟨cT1, d3⟩ := ih3 hLoc ⟨cT0, cleanSpine_take cI.2 _⟩
+  obtain ⟨cT2, d4⟩ := ih4 hLoc ⟨hin.1, hfn, cT1⟩
+  obtain ⟨cP, d5⟩ := ih5 hLoc cT2
+  obtain ⟨cτ, d6⟩ := ih6 hLoc cP
+  rw [maskForm, maskSpine_take] at d3
+  exact ⟨cτ, .projType d1 hd0 (fun hg hu => hs hg (hLoc.unsafe_eq ▸ hu)) h3 h4 (by rw [maskSpine_length]; exact h5) d2 d3 d4 d5 (mask_isPi h10) d6⟩
 
 private theorem strengthen_projFieldsUses
     {W₀ : World}
@@ -4125,12 +4035,10 @@ private theorem strengthen_projFieldsUses
     {Δ : Ctx}
     {s : CVal}
     {n : U32}
-    {prop : Bool}
     {f : Nat}
     {i : Nat}
     {T : CVal}
     {P : CVal}
-    {D : CVal}
     {fv : CVal}
     {T' : CVal}
     {R : CVal}
@@ -4140,45 +4048,31 @@ private theorem strengthen_projFieldsUses
       LocalsSubClosed W₀ S_new F_ok Δ₀ Δ →
         CleanInputs W₀ S_new F_ok (Form.whnf T P) →
           CleanOutputs W₀ S_new F_ok (Form.whnf T P) ∧ Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.whnf T P)))
-    (ih2 : prop = true →
-      ∀ {Δ₀ : Ctx},
-        LocalsSubClosed W₀ S_new F_ok Δ₀ Δ →
-          CleanInputs W₀ S_new F_ok (Form.dom P D) →
-            CleanOutputs W₀ S_new F_ok (Form.dom P D) ∧ Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.dom P D)))
-    (ih3 : prop = true →
-      ∀ {Δ₀ : Ctx},
-        LocalsSubClosed W₀ S_new F_ok Δ₀ Δ →
-          CleanInputs W₀ S_new F_ok (Form.propGuard prop D) →
-            CleanOutputs W₀ S_new F_ok (Form.propGuard prop D) ∧
-              Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.propGuard prop D)))
-    (ih4 : ∀ {Δ₀ : Ctx},
+    (ih2 : ∀ {Δ₀ : Ctx},
       LocalsSubClosed W₀ S_new F_ok Δ₀ Δ →
         CleanInputs W₀ S_new F_ok (Form.project s n f fv) →
           CleanOutputs W₀ S_new F_ok (Form.project s n f fv) ∧
             Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.project s n f fv)))
-    (ih5 : ∀ {Δ₀ : Ctx},
+    (ih3 : ∀ {Δ₀ : Ctx},
       LocalsSubClosed W₀ S_new F_ok Δ₀ Δ →
         CleanInputs W₀ S_new F_ok (Form.inst P fv T') →
           CleanOutputs W₀ S_new F_ok (Form.inst P fv T') ∧
             Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.inst P fv T')))
-    (ih6 : ∀ {Δ₀ : Ctx},
+    (ih4 : ∀ {Δ₀ : Ctx},
       LocalsSubClosed W₀ S_new F_ok Δ₀ Δ →
-        CleanInputs W₀ S_new F_ok (Form.projFields s n prop (f + OfNat.ofNat 1) i T' R) →
-          CleanOutputs W₀ S_new F_ok (Form.projFields s n prop (f + OfNat.ofNat 1) i T' R) ∧
-            Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.projFields s n prop (f + OfNat.ofNat 1) i T' R)))
+        CleanInputs W₀ S_new F_ok (Form.projFields s n (f + OfNat.ofNat 1) i T' R) →
+          CleanOutputs W₀ S_new F_ok (Form.projFields s n (f + OfNat.ofNat 1) i T' R) ∧
+            Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.projFields s n (f + OfNat.ofNat 1) i T' R)))
     {Δ₀ : Ctx}
     (hLoc : LocalsSubClosed W₀ S_new F_ok Δ₀ Δ)
-    (hin : CleanInputs W₀ S_new F_ok (Form.projFields s n prop f i T R)) :
-    CleanOutputs W₀ S_new F_ok (Form.projFields s n prop f i T R) ∧
-      Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.projFields s n prop f i T R)) := by
+    (hin : CleanInputs W₀ S_new F_ok (Form.projFields s n f i T R)) :
+    CleanOutputs W₀ S_new F_ok (Form.projFields s n f i T R) ∧
+      Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.projFields s n f i T R)) := by
   obtain ⟨cP, d1⟩ := ih1 hLoc hin.2.2
-  obtain ⟨cfv, d4⟩ := ih4 hLoc ⟨hin.1, hin.2.1⟩
-  obtain ⟨cT', d5⟩ := ih5 hLoc ⟨cP, cfv⟩
-  obtain ⟨cR, d6⟩ := ih6 hLoc ⟨hin.1, hin.2.1, cT'⟩
-  exact ⟨cR, .projFieldsUses h1 d1 (mask_isPi h3)
-    (fun hp => (ih2 hp hLoc cP).2)
-    (fun hp => (ih3 hp hLoc (ih2 hp hLoc cP).1).2)
-    d4 d5 d6⟩
+  obtain ⟨cfv, d2⟩ := ih2 hLoc ⟨hin.1, hin.2.1⟩
+  obtain ⟨cT', d3⟩ := ih3 hLoc ⟨cP, cfv⟩
+  obtain ⟨cR, d4⟩ := ih4 hLoc ⟨hin.1, hin.2.1, cT'⟩
+  exact ⟨cR, .projFieldsUses h1 d1 (mask_isPi h3) d2 d3 d4⟩
 
 private theorem strengthen_checkValueLamSame
     {W₀ : World}
@@ -4449,15 +4343,15 @@ theorem derives_strengthen_stage1 {W₀ W : World} {S_new : Std.U32 → Bool} {F
   | stepDelta h1 h2 h3 h4 h5 _ _ ih1 ih2 =>
     exact strengthen_stepDelta hSub h1 h2 h3 h4 h5 ih1 ih2 hLoc hin
   | stepIota h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 ih1 ih2 ih3 ih4 ih5 ih6 ih7 =>
-    rename_i m3 _ _ _ _ _ _ _ _ _ _ _
+    rename_i m2 _ _ _ _ _ _ _ _ _ _ _ _
     have hfn : S_new _ = false := hin.1
     have hd0 := (hSub.decl_clean _ hfn).trans h1
     have hfi := hSub.row_closed _ _ _ hd0 (.recInduct hd0 h2)
     have cm0 := cleanSpine_getElem? hin.2 h4
     obtain ⟨cm1, d1⟩ := ih1 hLoc ⟨hfi, cm0⟩
-    obtain ⟨cm2, d2⟩ := ih2 hLoc ⟨hfi, cm1⟩
+    obtain ⟨cm2, d2⟩ := ih2 hLoc cm1
     obtain ⟨cm3, d3⟩ := ih3 hLoc cm2
-    obtain ⟨cc, d4⟩ := ih4 hLoc cm3
+    obtain ⟨cc, d4⟩ := ih4 hLoc ⟨hfi, cm3⟩
     have hfc : S_new _ = false := cc.1
     have hcd0 := (hSub.decl_clean _ hfc).trans h10
     have hruleMem : _ ∈ _ := List.mem_of_find?_eq_some h9
@@ -4470,7 +4364,7 @@ theorem derives_strengthen_stage1 {W₀ W : World} {S_new : Std.U32 → Bool} {F
     rw [maskForm, maskSpine_take] at d5
     rw [maskForm, maskSpine_append, maskSpine_append, maskSpine_take, maskSpine_drop, maskSpine_drop] at d7
     exact ⟨cr, .stepIota hd0 h2 h3 (maskSpine_getElem? W₀ S_new F_ok h4) d1 d2 d3 d4 h9 hcd0 h11
-      h12 (by rw [maskSpine_length]; exact h13) (by cases m3 <;> exact d5) (maskEnv_isRoot h15) d6
+      h12 (by rw [maskSpine_length]; exact h13) (by cases m2 <;> exact d5) (maskEnv_isRoot h15) d6
       (by rw [maskSpine_length]; exact d7)⟩
   | stepQuot h1 h2 h3 _ _ h6 _ _ h9 ih1 ih2 ih3 ih4 =>
     exact strengthen_stepQuot hSub h1 h2 h3 h6 h9 ih1 ih2 ih3 ih4 hLoc hin
@@ -4508,29 +4402,14 @@ theorem derives_strengthen_stage1 {W₀ W : World} {S_new : Std.U32 → Bool} {F
     exact ⟨trivial, .quotFamily d1 d2 d3⟩
   | kCtor _ _ h3 h4 h5 h6 h7 h8 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 =>
     exact strengthen_kCtor hSub h3 h4 h5 h6 h7 h8 ih1 ih2 ih3 ih4 ih5 ih6 hLoc hin
-  | structEta h1 h2 _ _ _ h6 h7 h8 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
-    exact strengthen_structEta hSub hl h1 h2 h6 h7 h8 h9 h10 h11 h12 h13 ih1 ih2 ih3 ih4 ih5 hLoc
-      hin
-  | etaNotProp _ ih => exact ⟨trivial, .etaNotProp (ih hLoc hin.1).2⟩
-  | etaProofOnly _ _ ih1 ih2 =>
-    exact ⟨trivial, .etaProofOnly (ih1 hLoc hin.1).2 (ih2 hLoc ⟨hin.2.1, hin.2.2⟩).2⟩
+  | structEta h1 h2 _ _ h5 h6 h7 h8 h9 h10 h11 _ _ ih1 ih2 ih3 ih4 =>
+    exact strengthen_structEta hSub h1 h2 h5 h6 h7 h8 h9 h10 h11 ih1 ih2 ih3 ih4 hLoc hin
   | etaFieldsDone => exact ⟨hin.2.2, .etaFieldsDone⟩
   | etaFieldsNext h1 _ _ _ ih1 ih2 ih3 =>
     obtain ⟨cp, d1⟩ := ih1 hLoc ⟨hin.1, hin.2.1⟩
     obtain ⟨ca', d2⟩ := ih2 hLoc ⟨hin.2.2, cp⟩
     obtain ⟨cr, d3⟩ := ih3 hLoc ⟨hin.1, hin.2.1, ca'⟩
     exact ⟨cr, .etaFieldsNext h1 d1 d2 d3⟩
-  | proofOnly h1 h2 h3 h4 _ _ _ ih1 ih2 ih3 =>
-    exact strengthen_proofOnly hSub h1 h2 h3 h4 ih1 ih2 ih3 hLoc hin
-  | fieldsEnd _ h2 ih =>
-    exact ⟨trivial, .fieldsEnd (ih hLoc hin).2 h2⟩
-  | fieldsStep _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
-    obtain ⟨cP, d1⟩ := ih1 hLoc hin
-    obtain ⟨cD, d2⟩ := ih2 hLoc cP
-    obtain ⟨_, d3⟩ := ih3 hLoc cD
-    obtain ⟨cB, d4⟩ := ih4 hLoc ⟨cP, ⟨cD, trivial⟩⟩
-    obtain ⟨_, d5⟩ := ih5 hLoc cB
-    exact ⟨trivial, .fieldsStep d1 (mask_isPi h2) d2 d3 (mask_below.1 h5) (mask_below.1 h6) d4 d5⟩
   | instManyNil => exact ⟨hin.1, .instManyNil⟩
   | instManyCons _ h2 _ _ ih1 ih2 ih3 =>
     obtain ⟨cP, d1⟩ := ih1 hLoc hin.1
@@ -4651,8 +4530,8 @@ theorem derives_strengthen_stage1 {W₀ W : World} {S_new : Std.U32 → Bool} {F
     have d1 := (ih1 hLoc ⟨hin.1, hfi, cleanSpine_drop hin.2.1.2 _⟩).2
     rw [maskForm, maskSpine_drop] at d1
     exact ⟨trivial, .etaConvUnderDone hcd0 h2
-      (by obtain ⟨d, p, cts, rfl_, ns, al, rs, ix, hd, hk_, hlen⟩ := h3
-          exact ⟨d, p, cts, rfl_, ns, al, rs, ix, (hSub.decl_clean _ hfi).trans hd, hk_, hlen⟩)
+      (by obtain ⟨d, p, ni', cts, rc, ns, al, rs, ix, b1, b2, b3, b4, hd, hk_⟩ := h3
+          exact ⟨d, p, ni', cts, rc, ns, al, rs, ix, b1, b2, b3, b4, (hSub.decl_clean _ hfi).trans hd, hk_⟩)
       (by rw [maskSpine_length]; exact h4) d1⟩
   | spinesNil => exact ⟨trivial, .spinesNil⟩
   | spinesApp _ _ _ ih1 ih2 ih3 =>
@@ -4869,24 +4748,11 @@ theorem derives_strengthen_stage1 {W₀ W : World} {S_new : Std.U32 → Bool} {F
     obtain ⟨cn, d1⟩ := ih1 hLoc hin
     obtain ⟨cS, d2⟩ := ih2 hLoc cn
     exact ⟨trivial, .propNo d1 d2 (ih3 hLoc cS).2 h4⟩
-  | propGuardSkip => exact ⟨trivial, .propGuardSkip⟩
-  | propGuardCheck _ ih => exact ⟨trivial, .propGuardCheck (ih hLoc hin).2⟩
-  | projPropIO => exact ⟨trivial, .projPropIO⟩
-  | projPropDeclared h1 =>
-    have hfn : S_new _ = false := hin.1
-    obtain ⟨d, np, ni, ctors, rec, refl, nst, all, res, idx, u, hd, hk_, hlv, hiff⟩ := h1
-    exact ⟨trivial, .projPropDeclared ⟨d, np, ni, ctors, rec, refl, nst, all, res, idx, u,
-      (hSub.decl_clean _ hfn).trans hd, hk_, hl.symm ▸ hlv, hiff⟩⟩
-  | projPropCheck h1 _ ih =>
-    have hfn : S_new _ = false := hin.1
-    obtain ⟨d, np, ni, ctors, rec, refl, nst, all, res, idx, u, hd, hk_, hlv, hiff⟩ := h1
-    exact ⟨trivial, .projPropCheck ⟨d, np, ni, ctors, rec, refl, nst, all, res, idx, u,
-      (hSub.decl_clean _ hfn).trans hd, hk_, hl.symm ▸ hlv, hiff⟩ (ih hLoc hin).2⟩
-  | projType _ h2 hs h3 h4 h5 _ _ _ _ _ h11 _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
-    exact strengthen_projType hSub h2 hs h3 h4 h5 h11 ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 hLoc hin
+  | projType _ h2 hs h3 h4 h5 _ _ _ _ h10 _ ih1 ih2 ih3 ih4 ih5 ih6 =>
+    exact strengthen_projType hSub h2 hs h3 h4 h5 h10 ih1 ih2 ih3 ih4 ih5 ih6 hLoc hin
   | projFieldsDone => exact ⟨hin.2.2, .projFieldsDone⟩
-  | projFieldsUses h1 _ h3 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 =>
-    exact strengthen_projFieldsUses h1 h3 ih1 ih2 ih3 ih4 ih5 ih6 hLoc hin
+  | projFieldsUses h1 _ h3 _ _ _ ih1 ih2 ih3 ih4 =>
+    exact strengthen_projFieldsUses h1 h3 ih1 ih2 ih3 ih4 hLoc hin
   | projFieldsAvoids h1 _ h3 h4 _ _ ih1 ih2 ih3 =>
     obtain ⟨cP, d1⟩ := ih1 hLoc hin.2.2
     obtain ⟨cT', d2⟩ := ih2 hLoc ⟨cP, trivial⟩
@@ -4901,4 +4767,75 @@ theorem derives_strengthen_stage1 {W₀ W : World} {S_new : Std.U32 → Bool} {F
     exact strengthen_checkValueLamSame hn h1 h2 h4 h5 ih1 ih2 hLoc hin
   | checkValueLamDiff h1 h2 h3 _ _ _ _ _ _ h10 h11 _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 =>
     exact strengthen_checkValueLamDiff hn h1 h2 h3 h10 h11 ih1 ih2 ih3 ih4 ih5 ih6 ih7 hLoc hin
+  | unitLikePi _ h2 _ h4 h5 _ _ ih1 ih2 ih3 ih4 =>
+    obtain ⟨cP, d1⟩ := ih1 hLoc hin
+    obtain ⟨cD, d2⟩ := ih2 hLoc cP
+    obtain ⟨cB, d3⟩ := ih3 hLoc ⟨cP, ⟨cD, trivial⟩⟩
+    exact ⟨trivial, .unitLikePi d1 (mask_isPi h2) d2 (mask_below.1 h4) (mask_below.1 h5) d3 (ih4 hLoc cB).2⟩
+  | @unitLikeStruct _ _ induct _ _ _ params ctor _ _ _ h2 h3 _ _ _ ih1 ih2 ih3 ih4 =>
+    obtain ⟨cNeu, d1⟩ := ih1 hLoc hin
+    have hfi : S_new induct = false := cNeu.1
+    obtain ⟨hnonrec, d, np, ni, ctors, rec, nst, all, res, idx, isImp, isK, hasProj, hasLarge, hdecl, hkind, hnp, hctors⟩ := h2
+    have hd0 := (hSub.decl_clean _ hfi).trans hdecl
+    have hmem : ctor ∈ ctors.val := by rw [hctors]; exact List.mem_cons_self
+    have hfc := hSub.row_closed _ _ _ hd0 (.indCtor hd0 hkind hmem)
+    obtain ⟨cCty, d2⟩ := ih2 hLoc hfc
+    obtain ⟨cT0, d3⟩ := ih3 hLoc ⟨cCty, cNeu.2⟩
+    have h2' : UnitLikeStructure W₀ induct params ctor := by
+      refine ⟨?_, d, np, ni, ctors, rec, nst, all, res, idx, isImp, isK, hasProj, hasLarge, hd0, hkind, hnp, hctors⟩
+      obtain ⟨d', np', ni', ctors', rec', nst', all', res', idx', isImp', isK', hasProj', hasLarge', hd', hk'⟩ := hnonrec
+      exact ⟨d', np', ni', ctors', rec', nst', all', res', idx', isImp', isK', hasProj', hasLarge',
+        (hSub.decl_clean _ hfi).trans hd', hk'⟩
+    exact ⟨trivial, .unitLikeStruct d1 h2' (by rw [maskSpine_length]; exact h3) d2 d3 (ih4 hLoc cT0).2⟩
+  | unitFieldsEnd _ h2 ih1 =>
+    obtain ⟨cNeu, d1⟩ := ih1 hLoc hin
+    have hfc : S_new _ = false := cNeu.1
+    exact ⟨trivial, .unitFieldsEnd d1 ⟨by rw [World.cls, hSub.decl_clean _ hfc]; exact h2.1, h2.2⟩⟩
+  | unitFieldsProp _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
+    obtain ⟨cP, d1⟩ := ih1 hLoc hin
+    obtain ⟨cD, d2⟩ := ih2 hLoc cP
+    have d3 := (ih3 hLoc cD).2
+    obtain ⟨cB, d4⟩ := ih4 hLoc ⟨cP, ⟨cD, trivial⟩⟩
+    exact ⟨trivial, .unitFieldsProp d1 (mask_isPi h2) d2 d3 (mask_below.1 h5) (mask_below.1 h6) d4 (ih5 hLoc cB).2⟩
+  | unitFieldsUnit _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
+    obtain ⟨cP, d1⟩ := ih1 hLoc hin
+    obtain ⟨cD, d2⟩ := ih2 hLoc cP
+    have d3 := (ih3 hLoc cD).2
+    obtain ⟨cB, d4⟩ := ih4 hLoc ⟨cP, ⟨cD, trivial⟩⟩
+    exact ⟨trivial, .unitFieldsUnit d1 (mask_isPi h2) d2 d3 (mask_below.1 h5) (mask_below.1 h6) d4 (ih5 hLoc cB).2⟩
+  | @convUnitLike _ x y _ _ _ h1 h2 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
+    obtain ⟨ctx, d1⟩ := ih1 hLoc hin.1
+    have d2 := (ih2 hLoc ctx).2
+    obtain ⟨cty, d3⟩ := ih3 hLoc hin.2
+    have h1' : ¬ IsTypeV (maskVal W₀ S_new F_ok x) := by cases x <;> simp [IsTypeV, maskVal] at h1 ⊢
+    have h2' : ¬ IsTypeV (maskVal W₀ S_new F_ok y) := by cases y <;> simp [IsTypeV, maskVal] at h2 ⊢
+    exact ⟨trivial, .convUnitLike h1' h2' d1 d2 d3
+      (fun hd => (ih4 hd hLoc ⟨ctx, cty⟩).2) (fun hd => (ih5 hd hLoc ⟨cty, ctx⟩).2)⟩
+  | partialRecBase h1 _ _ _ ih1 ih2 ih3 =>
+    obtain ⟨cr, d1⟩ := ih1 hLoc hin.2.2.1
+    exact ⟨trivial, .partialRecBase (by subst h1; rfl) d1
+      (fun hd => (ih2 hd hLoc ⟨hin.1, cr⟩).2) (fun hd => (ih3 hd hLoc ⟨cr, hin.1⟩).2)⟩
+  | partialRecStep _ h2 _ h4 _ _ _ _ h9 h10 h11 h12 h13 h14 h15 h16 _ _ _ _ _ _ _
+      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 =>
+    obtain ⟨cPs, d1⟩ := ih1 hLoc hin.2.2.2
+    obtain ⟨cPo, d2⟩ := ih2 hLoc hin.2.1
+    obtain ⟨cDs, d3⟩ := ih3 hLoc cPs
+    obtain ⟨cDo, d4⟩ := ih4 hLoc cPo
+    obtain ⟨cs', d7⟩ := ih7 hLoc ⟨hin.2.2.1, ⟨cDs, trivial⟩⟩
+    obtain ⟨co', d8⟩ := ih8 hLoc ⟨hin.1, ⟨cDs, trivial⟩⟩
+    obtain ⟨csTy0, d9⟩ := ih9 hLoc ⟨cPs, ⟨cDs, trivial⟩⟩
+    obtain ⟨csTy', d10⟩ := ih10 hLoc csTy0
+    obtain ⟨coTy0, d11⟩ := ih11 hLoc ⟨cPo, ⟨cDs, trivial⟩⟩
+    obtain ⟨coTy', d12⟩ := ih12 hLoc coTy0
+    exact ⟨trivial, .partialRecStep d1 (mask_isPi h2) d2 (mask_isPi h4) d3 d4
+      (fun hd => (ih5 hd hLoc ⟨cDo, cDs⟩).2) (fun hd => (ih6 hd hLoc ⟨cDs, cDo⟩).2)
+      (mask_below.1 h9) (mask_below.1 h10) (mask_below.1 h11) (mask_below.1 h12)
+      (mask_below.1 h13) (mask_below.1 h14) (mask_below.1 h15) (mask_below.1 h16)
+      d7 d8 d9 d10 d11 d12 (ih13 hLoc ⟨co', coTy', cs', csTy'⟩).2⟩
+  | convPartialRec _ _ _ _ ih1 ih2 ih3 ih4 =>
+    obtain ⟨ctx, d1⟩ := ih1 hLoc hin.1
+    obtain ⟨cty, d2⟩ := ih2 hLoc hin.2
+    exact ⟨trivial, .convPartialRec d1 d2
+      (fun hd => (ih3 hd hLoc ⟨hin.1, ctx, hin.2, cty⟩).2)
+      (fun hd => (ih4 hd hLoc ⟨hin.2, cty, hin.1, ctx⟩).2)⟩
 end Layered.Check

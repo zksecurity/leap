@@ -1094,8 +1094,8 @@ def IndFormerRowPost {S₂ : RawState} {ι : IndSig}
         ∃ t : Expr (L₀.ζ.snoc (.inductive ι)) ℓ 0,
           denoteCoord L₁.E L₁.B (.ind .here s) ls = some t ∧
           (L₁.E[.nil] ⊢ t : (ty₀.map (.step .refl)){lsFun})) ∧
-      (∀ np ni ctors rec refl nst all res idx,
-        r.2.1.kind = .Inductive np ni ctors rec refl nst all res idx →
+      (∀ np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge,
+        r.2.1.kind = .Inductive np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge →
         np.val = ι.nparams ∧ ni.val = ι.nindices s ∧
         all.val.length = ι.nsorts ∧
         (∃ hct : ctors.val.length = ι.nctors s,
@@ -1106,7 +1106,7 @@ def IndFormerRowPost {S₂ : RawState} {ι : IndSig}
           ι.nnested = 0 ∧
           ∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')), (ι.ctors s' c).nrecFields = 0) ∧
         (∀ (c : Fin (ι.nctors s)), Leap.SessionTheory.RowFieldExchange L₁.E .here dec (.inl s) c) ∧
-        ((L₁.E.get .here).block.level ≠ .zero →
+        (isImp = false →
           (∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')) (f : Fin (ι.ctors s' c).nfields),
             (((L₁.E.get .here).block.ctors s' c).ordinary f).level ≤ (L₁.E.get .here).block.level) ∧
           (∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')) (r : Fin (ι.ctors s' c).nrecFields),
@@ -1114,6 +1114,11 @@ def IndFormerRowPost {S₂ : RawState} {ι : IndSig}
               (L₁.E[(L₁.E.get .here).block.params ++ ((L₁.E.get .here).block.ctors s' c).ordinaryTele] ⊢
                 Metalean.Checker.Value.recFieldBaseType L₁.E .here s' c r : .sort u_r) ∧
               u_r ≤ (L₁.E.get .here).block.level)) ∧
+        (hasProj = true → isImp = false ∧ ι.nctors s = 1 ∧ ι.nindices s = 0) ∧
+        (hasEta = true →
+          hasProj = true ∧ isImp = false ∧ ι.nctors s = 1 ∧ ι.nindices s = 0 ∧
+          ι.nnested = 0 ∧
+          ∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')), (ι.ctors s' c).nrecFields = 0) ∧
         (∃ (u_res : Lvl) (hEq : ι.nlevels = r.2.1.params.length),
           RawUnivEval L₁.srcLevels res u_res ∧
           LvlDenotes r.2.1.params u_res (hEq ▸ (L₁.E.get .here).block.level))) ∧
@@ -2402,18 +2407,22 @@ private theorem bindingTableExtends_trans {ζ₀ ζ₁ ζ₂ : Sigs} {E₀ : Env
         (∀ s c, d₁.ctorPerm s c = d₂.ctorPerm s c) →
         (∀ s c, d₁.srcFields s c = d₂.srcFields s c) →
         d₁.onlyProp = d₂.onlyProp →
+        d₁.isImpredicative = d₂.isImpredicative →
+        d₁.isK = d₂.isK →
+        d₁.hasProjections = d₂.hasProjections →
+        d₁.hasEta = d₂.hasEta →
         B₂.indDecor η₂ = some d₂ := by
-      rintro η₁ _ rfl ⟨p1, s1, o1⟩ ⟨p2, s2, o2⟩ hb hp hs ho
+      rintro η₁ _ rfl ⟨p1, s1, o1, imp1, k1, hp1, he1⟩ ⟨p2, s2, o2, imp2, k2, hp2, he2⟩ hb hp hs ho himp hk hhp hhe
       have h1' : p1 = p2 := funext fun s => funext fun c => hp s c
       have h2' : s1 = s2 := funext fun s => funext fun c => hs s c
-      subst h1'; subst h2'; subst ho; exact hb
+      subst h1'; subst h2'; subst ho; subst himp; subst hk; subst hhp; subst hhe; exact hb
     exact hEq _ _ hη ((d.map p₁).map p₂) (d.map (p₁.trans p₂)) h1
       (fun _ _ => rfl)
       (fun s c => by
         simp only [IndBlockDecor.map]
         rw [Ctx.map_eq_mapHead, Ctx.map_eq_mapHead, Ctx.mapHead_comp, Ctx.map_eq_mapHead,
           envPrefix_sigs_trans, prefix_toHeadRen_comp])
-      rfl
+      rfl rfl rfl rfl rfl
 
 private theorem preBodyAtPred_lift
     {S₀ S₁ S₂ : RawState} {tr₁ : RawOpTrace S₀ S₁} {tr₂ : RawOpTrace S₀ S₂}
@@ -4906,9 +4915,9 @@ private theorem rowReadsAsC_of_indFormerRowPost
       hty₀.map (.step .refl)
     refine ⟨.ind .here s, (hRowsSafe r hr).2.1, ty₀.map (.step .refl), lv, hCo, hden₁, hpt₁, hty₁,
       hDenC, (fun val hints hk => (hNotDef r hr val hints hk).elim),
-      (fun np ni ctors rec refl nst all res idx hk =>
-        let ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := hIndMeta np ni ctors rec refl nst all res idx hk
-        ⟨ι, .here, s, dec, rfl, rfl, h1, h2, h3, h4, h5, h6, h7, h8⟩),
+      (fun np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hk =>
+        let ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := hIndMeta np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hk
+        ⟨ι, .here, s, dec, rfl, rfl, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩),
       (fun ind np nf hk => (hNotCtor ind np nf hk).elim),
       (fun np ni nm nmin rules k ind hk => (hNotRec np ni nm nmin rules k ind hk).elim),
       (fun q hk => (hNotQuot q hk).elim)⟩

@@ -755,10 +755,7 @@ def NoNatInputs (W : World) (S_drop : U32 → Bool) (F_ok : Nat → Prop) : Form
   | .quotCheck n _ pre m => S_drop n = false ∧ NoNatSpine W S_drop F_ok pre ∧ NoNatVal W S_drop F_ok m
   | .kCtor induct _ m _ => S_drop induct = false ∧ NoNatVal W S_drop F_ok m
   | .structEta induct m _ => S_drop induct = false ∧ NoNatVal W S_drop F_ok m
-  | .etaProp ty induct _ targs _ => NoNatVal W S_drop F_ok ty ∧ S_drop induct = false ∧ NoNatSpine W S_drop F_ok targs
   | .etaFields m induct _ _ acc _ => NoNatVal W S_drop F_ok m ∧ S_drop induct = false ∧ NoNatVal W S_drop F_ok acc
-  | .proofOnly induct _ targs => S_drop induct = false ∧ NoNatSpine W S_drop F_ok targs
-  | .fieldsProofs T => NoNatVal W S_drop F_ok T
   | .instMany T args _ => NoNatVal W S_drop F_ok T ∧ NoNatSpine W S_drop F_ok args
   | .majorPremise n _ pre _ => S_drop n = false ∧ NoNatSpine W S_drop F_ok pre
   | .sameFamily a e => NoNatVal W S_drop F_ok a ∧ NoNatVal W S_drop F_ok e
@@ -782,13 +779,16 @@ def NoNatInputs (W : World) (S_drop : U32 → Bool) (F_ok : Nat → Prop) : Form
   | .spine _ k T args _ => NoNatVal W S_drop F_ok k ∧ NoNatVal W S_drop F_ok T ∧ NoNatSpine W S_drop F_ok args
   | .level T _ => NoNatVal W S_drop F_ok T
   | .isProp T _ => NoNatVal W S_drop F_ok T
-  | .propGuard _ D => NoNatVal W S_drop F_ok D
-  | .projProp _ st _ => NoNatVal W S_drop F_ok st
   | .projType _ s st n _ _ => NoNatVal W S_drop F_ok s ∧ NoNatVal W S_drop F_ok st ∧ S_drop n = false
-  | .projFields s n _ _ _ T _ => NoNatVal W S_drop F_ok s ∧ S_drop n = false ∧ NoNatVal W S_drop F_ok T
+  | .projFields s n _ _ T _ => NoNatVal W S_drop F_ok s ∧ S_drop n = false ∧ NoNatVal W S_drop F_ok T
   | .checkValue _ σ v t =>
       NoNatEnvFor W S_drop F_ok v σ ∧ CleanNoNatTerm W S_drop F_ok v ∧
       NoNatEnvFor W S_drop F_ok t σ ∧ CleanNoNatTerm W S_drop F_ok t
+  | .unitLike T => NoNatVal W S_drop F_ok T
+  | .unitFields T => NoNatVal W S_drop F_ok T
+  | .partialRec other o_ty s s_ty _ =>
+      NoNatVal W S_drop F_ok other ∧ NoNatVal W S_drop F_ok o_ty ∧
+      NoNatVal W S_drop F_ok s ∧ NoNatVal W S_drop F_ok s_ty
 
 /-- Output-side `NoNat` predicate on `Form`. -/
 def NoNatOutputs (W : World) (S_drop : U32 → Bool) (F_ok : Nat → Prop) : Form → Prop
@@ -818,7 +818,7 @@ def NoNatOutputs (W : World) (S_drop : U32 → Bool) (F_ok : Nat → Prop) : For
   | .inst _ _ τ => NoNatVal W S_drop F_ok τ
   | .spine _ _ _ _ τ => NoNatVal W S_drop F_ok τ
   | .projType _ _ _ _ _ τ => NoNatVal W S_drop F_ok τ
-  | .projFields _ _ _ _ _ _ R => NoNatVal W S_drop F_ok R
+  | .projFields _ _ _ _ _ R => NoNatVal W S_drop F_ok R
   | _ => True
 
 /-- Every clean row (`S_drop n = false`) of `W` is closed under `CRowEdge` and satisfies
@@ -955,10 +955,7 @@ theorem noNatInputs_maskForm {W : World} {S_drop : U32 → Bool} {F_ok : Nat →
   | quotCheck _ _ pre m => exact ⟨h.1, hsp pre h.2.1, hv m h.2.2⟩
   | kCtor _ _ m _ => exact ⟨h.1, hv m h.2⟩
   | structEta _ m _ => exact ⟨h.1, hv m h.2⟩
-  | etaProp ty _ _ targs _ => exact ⟨hv ty h.1, h.2.1, hsp targs h.2.2⟩
   | etaFields m _ _ _ acc _ => exact ⟨hv m h.1, h.2.1, hv acc h.2.2⟩
-  | proofOnly _ _ targs => exact ⟨h.1, hsp targs h.2⟩
-  | fieldsProofs T => exact hv T h
   | instMany T args _ => exact ⟨hv T h.1, hsp args h.2⟩
   | majorPremise _ _ pre _ => exact ⟨h.1, hsp pre h.2⟩
   | sameFamily a e => exact ⟨hv a h.1, hv e h.2⟩
@@ -982,11 +979,12 @@ theorem noNatInputs_maskForm {W : World} {S_drop : U32 → Bool} {F_ok : Nat →
   | spine _ k T args _ => exact ⟨hv k h.1, hv T h.2.1, hsp args h.2.2⟩
   | level T _ => exact hv T h
   | isProp T _ => exact hv T h
-  | propGuard _ D => exact hv D h
-  | projProp _ st _ => exact hv st h
   | projType _ s st _ _ _ => exact ⟨hv s h.1, hv st h.2.1, h.2.2⟩
-  | projFields s _ _ _ _ T _ => exact ⟨hv s h.1, h.2.1, hv T h.2.2⟩
+  | projFields s _ _ _ T _ => exact ⟨hv s h.1, h.2.1, hv T h.2.2⟩
   | checkValue _ σ v t => exact ⟨hce v σ h.1, h.2.1, hce t σ h.2.2.1, h.2.2.2⟩
+  | unitLike T => exact hv T h
+  | unitFields T => exact hv T h
+  | partialRec other o_ty s s_ty _ => exact ⟨hv other h.1, hv o_ty h.2.1, hv s h.2.2.1, hv s_ty h.2.2.2⟩
 
 private theorem swap_known_pi_avoids {W₁ W₂ : World} (hNode : W₁.node = W₂.node) (v : CVal)
     (h : PiAvoids W₁ v) : PiAvoids W₂ v := by
@@ -1043,6 +1041,208 @@ private theorem natPredV_swap {W₁ W₂ : World} {S_drop : U32 → Bool} {F_ok 
     | _ => cases hnv
   | _ => cases hnv
 
+private theorem swap_natCtor {W₁ W₂ : World} {S_drop : U32 → Bool} {F_ok : Nat → Prop}
+    (hDecl : W₁.decl = W₂.decl) (hcf : W₁.ClassFits = W₂.ClassFits)
+    (hKnownClean : ∀ n, S_drop n = false →
+      (W₁.known.nat = some n → W₂.known.nat = some n) ∧
+      (W₁.known.nat_zero = some n → W₂.known.nat_zero = some n) ∧
+      (W₁.known.nat_succ = some n → W₂.known.nat_succ = some n))
+    (hW : CleanNoNatWorld W₁ S_drop)
+    (hnm : ∀ n us v, S_drop n = false → W₁.Named n us v → W₂.Named n us v ∧ NoNatVal W₁ S_drop F_ok v)
+    {k : Nat} {c : CVal} (h1 : NatCtor W₁ k c)
+    (hnat : NoNatVal W₁ S_drop F_ok (.nat k)) :
+    NatCtor W₂ k c ∧ NoNatVal W₁ S_drop F_ok c := by
+  cases k with
+  | zero =>
+    obtain ⟨z, hz, hnamed⟩ := h1
+    have hfz : S_drop z = false := hnat.2.1 z hz
+    obtain ⟨hnamed2, hcv⟩ := hnm z List.nil c hfz hnamed
+    exact ⟨⟨z, ⟨(hKnownClean z hfz).2.1 hz.1, by rcases hz.2 with ⟨dz, hdz, hs⟩; exact ⟨dz, hDecl ▸ hdz, hs⟩⟩, hnamed2⟩, hcv⟩
+  | succ k =>
+    obtain ⟨s, hs, cls, hfit, rfl⟩ := h1
+    have hfs : S_drop s = false := hnat.2.2 s hs
+    exact ⟨⟨s, ⟨(hKnownClean s hfs).2.2 hs.1, by rcases hs.2 with ⟨ds, hds, hsafe⟩; exact ⟨ds, hDecl ▸ hds, hsafe⟩⟩,
+      cls, hcf ▸ hfit, rfl⟩, ⟨⟨hfs, hW.2.2.2.2 s hfs⟩, ⟨hnat, trivial⟩⟩⟩
+
+private theorem swap_convEta {W₁ W₂ : World} {S_drop : U32 → Bool} {F_ok : Nat → Prop}
+    {Δ : Ctx} {d b : U32} {σ : CEnv} {h : CHead} {args : List CVal}
+    {t P dl dt bl bo tl tb : CVal} {ps : List U32} {sc : Nat} {u pa : Bool}
+    {dirD dirT dirB : Bool} {k : Nat}
+    {h3 : IsPi P}
+    (h8 : σ.Below k) (h9 : (CVal.neutral h args).Below k) (h10 : P.Below k) (h11 : dl.Below k) (h12 : dt.Below k)
+    (hLoc : NoNatLocals W₁ S_drop F_ok Δ)
+    (hin : NoNatInputs W₁ S_drop F_ok (.conv (.lam d σ b) (.neutral h args)))
+    (ih1 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.vtype .io (.neutral h args) t) →
+      NoNatOutputs W₁ S_drop F_ok (.vtype .io (.neutral h args) t) ∧ Derives W₂ Δ (.vtype .io (.neutral h args) t))
+    (ih2 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.whnf t P) →
+      NoNatOutputs W₁ S_drop F_ok (.whnf t P) ∧ Derives W₂ Δ (.whnf t P))
+    (ih3 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.dom (.lam d σ b) dl) →
+      NoNatOutputs W₁ S_drop F_ok (.dom (.lam d σ b) dl) ∧ Derives W₂ Δ (.dom (.lam d σ b) dl))
+    (ih4 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.dom P dt) →
+      NoNatOutputs W₁ S_drop F_ok (.dom P dt) ∧ Derives W₂ Δ (.dom P dt))
+    (ih5 : dirD = true → NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.conv dl dt) →
+      NoNatOutputs W₁ S_drop F_ok (.conv dl dt) ∧ Derives W₂ Δ (.conv dl dt))
+    (ih6 : dirD = false → NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.conv dt dl) →
+      NoNatOutputs W₁ S_drop F_ok (.conv dt dl) ∧ Derives W₂ Δ (.conv dt dl))
+    (ih7 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.apply (.lam d σ b) (.rigidVar k dl) bl) →
+      NoNatOutputs W₁ S_drop F_ok (.apply (.lam d σ b) (.rigidVar k dl) bl) ∧ Derives W₂ Δ (.apply (.lam d σ b) (.rigidVar k dl) bl))
+    (ih8 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.apply (.neutral h args) (.rigidVar k dl) bo) →
+      NoNatOutputs W₁ S_drop F_ok (.apply (.neutral h args) (.rigidVar k dl) bo) ∧ Derives W₂ Δ (.apply (.neutral h args) (.rigidVar k dl) bo))
+    (ih9 : NoNatLocals W₁ S_drop F_ok (Δ.rescope ps sc u pa) → NoNatInputs W₁ S_drop F_ok (.infer .full (σ.push (.rigidVar k dl)) b tl) →
+      NoNatOutputs W₁ S_drop F_ok (.infer .full (σ.push (.rigidVar k dl)) b tl) ∧ Derives W₂ (Δ.rescope ps sc u pa) (.infer .full (σ.push (.rigidVar k dl)) b tl))
+    (ih10 : NoNatLocals W₁ S_drop F_ok (Δ.rescope ps sc u pa) → NoNatInputs W₁ S_drop F_ok (.vtype .full bo tb) →
+      NoNatOutputs W₁ S_drop F_ok (.vtype .full bo tb) ∧ Derives W₂ (Δ.rescope ps sc u pa) (.vtype .full bo tb))
+    (ih11 : dirT = true → NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.conv tl tb) →
+      NoNatOutputs W₁ S_drop F_ok (.conv tl tb) ∧ Derives W₂ Δ (.conv tl tb))
+    (ih12 : dirT = false → NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.conv tb tl) →
+      NoNatOutputs W₁ S_drop F_ok (.conv tb tl) ∧ Derives W₂ Δ (.conv tb tl))
+    (ih13 : dirB = true → NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.conv bl bo) →
+      NoNatOutputs W₁ S_drop F_ok (.conv bl bo) ∧ Derives W₂ Δ (.conv bl bo))
+    (ih14 : dirB = false → NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.conv bo bl) →
+      NoNatOutputs W₁ S_drop F_ok (.conv bo bl) ∧ Derives W₂ Δ (.conv bo bl)) :
+    NoNatOutputs W₁ S_drop F_ok (.conv (.lam d σ b) (.neutral h args)) ∧ Derives W₂ Δ (.conv (.lam d σ b) (.neutral h args)) := by
+  obtain ⟨ct, d1⟩ := ih1 hLoc hin.2
+  obtain ⟨cP, d2⟩ := ih2 hLoc ct
+  obtain ⟨cdl, d3⟩ := ih3 hLoc hin.1
+  obtain ⟨cdt, d4⟩ := ih4 hLoc cP
+  obtain ⟨cbl, d7⟩ := ih7 hLoc ⟨hin.1, ⟨cdl, trivial⟩⟩
+  obtain ⟨cbo, d8⟩ := ih8 hLoc ⟨hin.2, ⟨cdl, trivial⟩⟩
+  obtain ⟨ctl, d9⟩ := ih9 (noNatLocals_rescope hLoc _ _ _ _)
+    ⟨noNatEnvFor_push hin.1.2.2.2 ⟨cdl, trivial⟩, hin.1.2.1⟩
+  obtain ⟨ctb, d10⟩ := ih10 (noNatLocals_rescope hLoc _ _ _ _) cbo
+  exact ⟨trivial, .convEta d1 d2 h3 d3 d4 (fun hd => (ih5 hd hLoc ⟨cdl, cdt⟩).2)
+    (fun hd => (ih6 hd hLoc ⟨cdt, cdl⟩).2) h8 h9 h10 h11 h12 d7 d8 d9 d10
+    (fun hd => (ih11 hd hLoc ⟨ctl, ctb⟩).2) (fun hd => (ih12 hd hLoc ⟨ctb, ctl⟩).2)
+    (fun hd => (ih13 hd hLoc ⟨cbl, cbo⟩).2) (fun hd => (ih14 hd hLoc ⟨cbo, cbl⟩).2)⟩
+
+private theorem swap_convEtaR {W₁ W₂ : World} {S_drop : U32 → Bool} {F_ok : Nat → Prop}
+    {Δ : Ctx} {d b : U32} {σ : CEnv} {h : CHead} {args : List CVal}
+    {t P dl dt bl bo tl tb : CVal} {ps : List U32} {sc : Nat} {u pa : Bool}
+    {dirD dirT dirB : Bool} {k : Nat}
+    {h3 : IsPi P}
+    (h8 : σ.Below k) (h9 : (CVal.neutral h args).Below k) (h10 : P.Below k) (h11 : dl.Below k) (h12 : dt.Below k)
+    (hLoc : NoNatLocals W₁ S_drop F_ok Δ)
+    (hin : NoNatInputs W₁ S_drop F_ok (.conv (.neutral h args) (.lam d σ b)))
+    (ih1 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.vtype .io (.neutral h args) t) →
+      NoNatOutputs W₁ S_drop F_ok (.vtype .io (.neutral h args) t) ∧ Derives W₂ Δ (.vtype .io (.neutral h args) t))
+    (ih2 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.whnf t P) →
+      NoNatOutputs W₁ S_drop F_ok (.whnf t P) ∧ Derives W₂ Δ (.whnf t P))
+    (ih3 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.dom (.lam d σ b) dl) →
+      NoNatOutputs W₁ S_drop F_ok (.dom (.lam d σ b) dl) ∧ Derives W₂ Δ (.dom (.lam d σ b) dl))
+    (ih4 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.dom P dt) →
+      NoNatOutputs W₁ S_drop F_ok (.dom P dt) ∧ Derives W₂ Δ (.dom P dt))
+    (ih5 : dirD = true → NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.conv dl dt) →
+      NoNatOutputs W₁ S_drop F_ok (.conv dl dt) ∧ Derives W₂ Δ (.conv dl dt))
+    (ih6 : dirD = false → NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.conv dt dl) →
+      NoNatOutputs W₁ S_drop F_ok (.conv dt dl) ∧ Derives W₂ Δ (.conv dt dl))
+    (ih7 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.apply (.lam d σ b) (.rigidVar k dl) bl) →
+      NoNatOutputs W₁ S_drop F_ok (.apply (.lam d σ b) (.rigidVar k dl) bl) ∧ Derives W₂ Δ (.apply (.lam d σ b) (.rigidVar k dl) bl))
+    (ih8 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.apply (.neutral h args) (.rigidVar k dl) bo) →
+      NoNatOutputs W₁ S_drop F_ok (.apply (.neutral h args) (.rigidVar k dl) bo) ∧ Derives W₂ Δ (.apply (.neutral h args) (.rigidVar k dl) bo))
+    (ih9 : NoNatLocals W₁ S_drop F_ok (Δ.rescope ps sc u pa) → NoNatInputs W₁ S_drop F_ok (.infer .full (σ.push (.rigidVar k dl)) b tl) →
+      NoNatOutputs W₁ S_drop F_ok (.infer .full (σ.push (.rigidVar k dl)) b tl) ∧ Derives W₂ (Δ.rescope ps sc u pa) (.infer .full (σ.push (.rigidVar k dl)) b tl))
+    (ih10 : NoNatLocals W₁ S_drop F_ok (Δ.rescope ps sc u pa) → NoNatInputs W₁ S_drop F_ok (.vtype .full bo tb) →
+      NoNatOutputs W₁ S_drop F_ok (.vtype .full bo tb) ∧ Derives W₂ (Δ.rescope ps sc u pa) (.vtype .full bo tb))
+    (ih11 : dirT = true → NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.conv tl tb) →
+      NoNatOutputs W₁ S_drop F_ok (.conv tl tb) ∧ Derives W₂ Δ (.conv tl tb))
+    (ih12 : dirT = false → NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.conv tb tl) →
+      NoNatOutputs W₁ S_drop F_ok (.conv tb tl) ∧ Derives W₂ Δ (.conv tb tl))
+    (ih13 : dirB = true → NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.conv bl bo) →
+      NoNatOutputs W₁ S_drop F_ok (.conv bl bo) ∧ Derives W₂ Δ (.conv bl bo))
+    (ih14 : dirB = false → NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.conv bo bl) →
+      NoNatOutputs W₁ S_drop F_ok (.conv bo bl) ∧ Derives W₂ Δ (.conv bo bl)) :
+    NoNatOutputs W₁ S_drop F_ok (.conv (.neutral h args) (.lam d σ b)) ∧ Derives W₂ Δ (.conv (.neutral h args) (.lam d σ b)) := by
+  obtain ⟨ct, d1⟩ := ih1 hLoc hin.1
+  obtain ⟨cP, d2⟩ := ih2 hLoc ct
+  obtain ⟨cdl, d3⟩ := ih3 hLoc hin.2
+  obtain ⟨cdt, d4⟩ := ih4 hLoc cP
+  obtain ⟨cbl, d7⟩ := ih7 hLoc ⟨hin.2, ⟨cdl, trivial⟩⟩
+  obtain ⟨cbo, d8⟩ := ih8 hLoc ⟨hin.1, ⟨cdl, trivial⟩⟩
+  obtain ⟨ctl, d9⟩ := ih9 (noNatLocals_rescope hLoc _ _ _ _)
+    ⟨noNatEnvFor_push hin.2.2.2.2 ⟨cdl, trivial⟩, hin.2.2.1⟩
+  obtain ⟨ctb, d10⟩ := ih10 (noNatLocals_rescope hLoc _ _ _ _) cbo
+  exact ⟨trivial, .convEtaR d1 d2 h3 d3 d4 (fun hd => (ih5 hd hLoc ⟨cdl, cdt⟩).2)
+    (fun hd => (ih6 hd hLoc ⟨cdt, cdl⟩).2) h8 h9 h10 h11 h12 d7 d8 d9 d10
+    (fun hd => (ih11 hd hLoc ⟨ctl, ctb⟩).2) (fun hd => (ih12 hd hLoc ⟨ctb, ctl⟩).2)
+    (fun hd => (ih13 hd hLoc ⟨cbl, cbo⟩).2) (fun hd => (ih14 hd hLoc ⟨cbo, cbl⟩).2)⟩
+
+private theorem swap_unitLikeStruct {W₁ W₂ : World} {S_drop : U32 → Bool} {F_ok : Nat → Prop}
+    {Δ : Ctx} {T induct ls cls sp params ctor cty T0}
+    (hDecl : W₁.decl = W₂.decl)
+    (hnrs : ∀ n, NonrecStructure W₁ n → NonrecStructure W₂ n)
+    (hW : CleanNoNatWorld W₁ S_drop)
+    (h2 : UnitLikeStructure W₁ induct params ctor) (h3 : sp.length = params)
+    (hLoc : NoNatLocals W₁ S_drop F_ok Δ) (hin : NoNatInputs W₁ S_drop F_ok (.unitLike T))
+    (ih1 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.whnf T (.neutral (.const induct ls cls) sp)) →
+      NoNatOutputs W₁ S_drop F_ok (.whnf T (.neutral (.const induct ls cls) sp)) ∧ Derives W₂ Δ (.whnf T (.neutral (.const induct ls cls) sp)))
+    (ih2 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.constType ctor ls cty) →
+      NoNatOutputs W₁ S_drop F_ok (.constType ctor ls cty) ∧ Derives W₂ Δ (.constType ctor ls cty))
+    (ih3 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.instMany cty sp T0) →
+      NoNatOutputs W₁ S_drop F_ok (.instMany cty sp T0) ∧ Derives W₂ Δ (.instMany cty sp T0))
+    (ih4 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.unitFields T0) →
+      NoNatOutputs W₁ S_drop F_ok (.unitFields T0) ∧ Derives W₂ Δ (.unitFields T0)) :
+    NoNatOutputs W₁ S_drop F_ok (.unitLike T) ∧ Derives W₂ Δ (.unitLike T) := by
+  obtain ⟨cNeu, d1⟩ := ih1 hLoc hin
+  obtain ⟨hnonrec, d, np, ni, ctors, rec, nst, all, res, idx, isImp, isK, hasProj, hasLarge, hdecl, hkind, hnp, hctors⟩ := h2
+  have hmem : ctor ∈ ctors.val := by rw [hctors]; exact List.mem_cons_self
+  have hfc := hW.1 induct d ctor hdecl cNeu.1.1 (.indCtor hdecl hkind hmem)
+  obtain ⟨cCty, d2⟩ := ih2 hLoc hfc
+  obtain ⟨cT0, d3⟩ := ih3 hLoc ⟨cCty, cNeu.2⟩
+  have h2' : UnitLikeStructure W₂ induct params ctor :=
+    ⟨hnrs induct hnonrec, d, np, ni, ctors, rec, nst, all, res, idx, isImp, isK, hasProj, hasLarge, hDecl ▸ hdecl, hkind, hnp, hctors⟩
+  exact ⟨trivial, .unitLikeStruct d1 h2' h3 d2 d3 (ih4 hLoc cT0).2⟩
+
+private theorem swap_partialRecStep {W₁ W₂ : World} {S_drop : U32 → Bool} {F_ok : Nat → Prop}
+    {Δ : Ctx} {other o_ty s s_ty Ps Po Ds Do s' o' sTy0 sTy' oTy0 oTy' : CVal}
+    {dirD : Bool} {k rem : Nat}
+    (h2 : IsPi Ps) (h4 : IsPi Po)
+    (h9 : other.Below k) (h10 : o_ty.Below k) (h11 : s.Below k) (h12 : s_ty.Below k)
+    (h13 : Ps.Below k) (h14 : Po.Below k) (h15 : Ds.Below k) (h16 : Do.Below k)
+    (hLoc : NoNatLocals W₁ S_drop F_ok Δ)
+    (hin : NoNatInputs W₁ S_drop F_ok (.partialRec other o_ty s s_ty (rem + 1)))
+    (ih1 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.whnf s_ty Ps) →
+      NoNatOutputs W₁ S_drop F_ok (.whnf s_ty Ps) ∧ Derives W₂ Δ (.whnf s_ty Ps))
+    (ih2 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.whnf o_ty Po) →
+      NoNatOutputs W₁ S_drop F_ok (.whnf o_ty Po) ∧ Derives W₂ Δ (.whnf o_ty Po))
+    (ih3 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.dom Ps Ds) →
+      NoNatOutputs W₁ S_drop F_ok (.dom Ps Ds) ∧ Derives W₂ Δ (.dom Ps Ds))
+    (ih4 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.dom Po Do) →
+      NoNatOutputs W₁ S_drop F_ok (.dom Po Do) ∧ Derives W₂ Δ (.dom Po Do))
+    (ih5 : dirD = true → NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.conv Do Ds) →
+      NoNatOutputs W₁ S_drop F_ok (.conv Do Ds) ∧ Derives W₂ Δ (.conv Do Ds))
+    (ih6 : dirD = false → NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.conv Ds Do) →
+      NoNatOutputs W₁ S_drop F_ok (.conv Ds Do) ∧ Derives W₂ Δ (.conv Ds Do))
+    (ih7 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.apply s (.rigidVar k Ds) s') →
+      NoNatOutputs W₁ S_drop F_ok (.apply s (.rigidVar k Ds) s') ∧ Derives W₂ Δ (.apply s (.rigidVar k Ds) s'))
+    (ih8 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.apply other (.rigidVar k Ds) o') →
+      NoNatOutputs W₁ S_drop F_ok (.apply other (.rigidVar k Ds) o') ∧ Derives W₂ Δ (.apply other (.rigidVar k Ds) o'))
+    (ih9 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.inst Ps (.rigidVar k Ds) sTy0) →
+      NoNatOutputs W₁ S_drop F_ok (.inst Ps (.rigidVar k Ds) sTy0) ∧ Derives W₂ Δ (.inst Ps (.rigidVar k Ds) sTy0))
+    (ih10 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.whnf sTy0 sTy') →
+      NoNatOutputs W₁ S_drop F_ok (.whnf sTy0 sTy') ∧ Derives W₂ Δ (.whnf sTy0 sTy'))
+    (ih11 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.inst Po (.rigidVar k Ds) oTy0) →
+      NoNatOutputs W₁ S_drop F_ok (.inst Po (.rigidVar k Ds) oTy0) ∧ Derives W₂ Δ (.inst Po (.rigidVar k Ds) oTy0))
+    (ih12 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.whnf oTy0 oTy') →
+      NoNatOutputs W₁ S_drop F_ok (.whnf oTy0 oTy') ∧ Derives W₂ Δ (.whnf oTy0 oTy'))
+    (ih13 : NoNatLocals W₁ S_drop F_ok Δ → NoNatInputs W₁ S_drop F_ok (.partialRec o' oTy' s' sTy' rem) →
+      NoNatOutputs W₁ S_drop F_ok (.partialRec o' oTy' s' sTy' rem) ∧ Derives W₂ Δ (.partialRec o' oTy' s' sTy' rem)) :
+    NoNatOutputs W₁ S_drop F_ok (.partialRec other o_ty s s_ty (rem + 1)) ∧
+      Derives W₂ Δ (.partialRec other o_ty s s_ty (rem + 1)) := by
+  obtain ⟨cPs, d1⟩ := ih1 hLoc hin.2.2.2
+  obtain ⟨cPo, d2⟩ := ih2 hLoc hin.2.1
+  obtain ⟨cDs, d3⟩ := ih3 hLoc cPs
+  obtain ⟨cDo, d4⟩ := ih4 hLoc cPo
+  obtain ⟨cs', d7⟩ := ih7 hLoc ⟨hin.2.2.1, cDs, trivial⟩
+  obtain ⟨co', d8⟩ := ih8 hLoc ⟨hin.1, cDs, trivial⟩
+  obtain ⟨csTy0, d9⟩ := ih9 hLoc ⟨cPs, cDs, trivial⟩
+  obtain ⟨csTy', d10⟩ := ih10 hLoc csTy0
+  obtain ⟨coTy0, d11⟩ := ih11 hLoc ⟨cPo, cDs, trivial⟩
+  obtain ⟨coTy', d12⟩ := ih12 hLoc coTy0
+  exact ⟨trivial, .partialRecStep d1 h2 d2 h4 d3 d4
+    (fun hd => (ih5 hd hLoc ⟨cDo, cDs⟩).2) (fun hd => (ih6 hd hLoc ⟨cDs, cDo⟩).2)
+    h9 h10 h11 h12 h13 h14 h15 h16 d7 d8 d9 d10 d11 d12
+    (ih13 hLoc ⟨co', coTy', cs', csTy'⟩).2⟩
+
 /-- **Symmetric `Nat`/`Bool` known-slot transfer:**
 when two worlds `W₁` and `W₂` agree on everything except possibly the five `Nat`/`Bool` slots of
 `known` on dropped names (`S_drop n = true`), any `Derives W₁ Δ f` over a `CleanNoNatWorld` and
@@ -1071,14 +1271,11 @@ theorem derives_swap_nat_known
   have hsh := swap_known_same_head hcf
   have hsc := swap_known_same_closure hNode
   have hnz : ∀ n, NeverZeroOwner W₁ n → NeverZeroOwner W₂ n := fun n h => by
-    rcases h with ⟨d, a1, a2, a3, a4, a5, a6, a7, a8, a9, u, hd, hk, hl, hp⟩
-    exact ⟨d, a1, a2, a3, a4, a5, a6, a7, a8, a9, u, hDecl ▸ hd, hk, hLvl ▸ hl, hp⟩
+    rcases h with ⟨d, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, u, hd, hk, hl, hp⟩
+    exact ⟨d, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, u, hDecl ▸ hd, hk, hLvl ▸ hl, hp⟩
   have hnrs : ∀ n, NonrecStructure W₁ n → NonrecStructure W₂ n := fun n h => by
-    rcases h with ⟨d, a1, a2, a3, a4, a5, a6, a7, hd, hk, hl⟩
-    exact ⟨d, a1, a2, a3, a4, a5, a6, a7, hDecl ▸ hd, hk, hl⟩
-  have hpos : ∀ n b, ProjectionOwnerSort W₁ n b → ProjectionOwnerSort W₂ n b := fun n b h => by
-    rcases h with ⟨d, a1, a2, a3, a4, a5, a6, a7, a8, a9, u, hd, hk, hl, hp⟩
-    exact ⟨d, a1, a2, a3, a4, a5, a6, a7, a8, a9, u, hDecl ▸ hd, hk, hLvl ▸ hl, hp⟩
+    rcases h with ⟨d, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, hd, hk⟩
+    exact ⟨d, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, hDecl ▸ hd, hk⟩
   have hluo : ∀ l ps, W₁.LevelUsesOnly l ps → W₂.LevelUsesOnly l ps := by
     intro l ps hlu; induction hlu with
     | zero h1 => exact .zero (hSrc ▸ h1)
@@ -1222,9 +1419,9 @@ theorem derives_swap_nat_known
     have hfi := hW.1 _ _ _ h1 hin.1.1 (.recInduct h1 h2)
     have cm0 := noNatSpine_getElem? hin.2 h4
     obtain ⟨cm1, d1⟩ := ih1 hLoc ⟨hfi, cm0⟩
-    obtain ⟨cm2, d2⟩ := ih2 hLoc ⟨hfi, cm1⟩
+    obtain ⟨cm2, d2⟩ := ih2 hLoc cm1
     obtain ⟨cm3, d3⟩ := ih3 hLoc cm2
-    obtain ⟨cc, d4⟩ := ih4 hLoc cm3
+    obtain ⟨cc, d4⟩ := ih4 hLoc ⟨hfi, cm3⟩
     have hruleMem := List.mem_of_find?_eq_some h9
     have hrhs : CleanNoNatTerm W₁ S_drop F_ok _ :=
       (hW.2.2.2.1 _ _ _ _ _ _ _ _ _ _ h1 hin.1.1 h2 hruleMem).mono_free (fun _ h => False.elim h)
@@ -1292,36 +1489,20 @@ theorem derives_swap_nat_known
     obtain ⟨cct, d4⟩ := ih4 hLoc cc
     exact ⟨cc, .kCtor d1 d2 h3 h4 (hDecl ▸ h5) h6 h7 h8' d3 d4
       (fun hd => (ih5 hd hLoc ⟨cct, cw⟩).2) (fun hd => (ih6 hd hLoc ⟨cw, cct⟩).2)⟩
-  | structEta h1 h2 _ _ _ h6 h7 h8 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
+  | structEta h1 h2 _ _ h5 h6 h7 h8 h9 h10 h11 _ _ ih1 ih2 ih3 ih4 =>
     obtain ⟨cty, d1⟩ := ih1 (noNatLocals_rescope hLoc _ _ _ _) hin.2
     obtain ⟨cw, d2⟩ := ih2 hLoc cty
-    have d3 := (ih3 hLoc ⟨cw, hin.1, cw.2⟩).2
-    have hfc := hW.1 _ _ _ h6 hin.1 (.indCtor h6 h7 (List.mem_of_getElem? h9))
-    obtain ⟨h13', ccc⟩ := hnm _ _ _ hfc h13
-    obtain ⟨cr0, d4⟩ := ih4 hLoc ⟨ccc, noNatSpine_take cw.2 _⟩
-    obtain ⟨cr, d5⟩ := ih5 hLoc ⟨hin.2, hin.1, cr0⟩
-    exact ⟨cr, .structEta (hnrs _ h1) h2 d1 d2 d3 (hDecl ▸ h6) h7
-      (h8.imp id fun ⟨lv, hlv, hp⟩ => ⟨lv, hLvl ▸ hlv, hp⟩) h9 (hDecl ▸ h10) h11 h12 h13' d4 d5⟩
-  | etaNotProp _ ih => exact ⟨trivial, .etaNotProp (ih hLoc hin.1).2⟩
-  | etaProofOnly _ _ ih1 ih2 => exact ⟨trivial, .etaProofOnly (ih1 hLoc hin.1).2 (ih2 hLoc hin.2).2⟩
+    have hfc := hW.1 _ _ _ h5 hin.1 (.indCtor h5 h6 (List.mem_of_getElem? h7))
+    obtain ⟨h11', ccc⟩ := hnm _ _ _ hfc h11
+    obtain ⟨cr0, d3⟩ := ih3 hLoc ⟨ccc, noNatSpine_take cw.2 _⟩
+    obtain ⟨cr, d4⟩ := ih4 hLoc ⟨hin.2, hin.1, cr0⟩
+    exact ⟨cr, .structEta (hnrs _ h1) h2 d1 d2 (hDecl ▸ h5) h6 h7 (hDecl ▸ h8) h9 h10 h11' d3 d4⟩
   | etaFieldsDone => exact ⟨hin.2.2, .etaFieldsDone⟩
   | etaFieldsNext h1 _ _ _ ih1 ih2 ih3 =>
     obtain ⟨cp, d1⟩ := ih1 hLoc ⟨hin.1, hin.2.1⟩
     obtain ⟨cacc', d2⟩ := ih2 hLoc ⟨hin.2.2, cp⟩
     obtain ⟨cr, d3⟩ := ih3 hLoc ⟨hin.1, hin.2.1, cacc'⟩
     exact ⟨cr, .etaFieldsNext h1 d1 d2 d3⟩
-  | proofOnly h1 h2 h3 h4 _ _ _ ih1 ih2 ih3 =>
-    have hfc := hW.1 _ _ _ h1 hin.1 (.indCtor h1 h2 (List.mem_of_getElem? h3))
-    obtain ⟨cT0, d1⟩ := ih1 hLoc hfc
-    obtain ⟨cT, d2⟩ := ih2 hLoc ⟨cT0, noNatSpine_take hin.2 _⟩
-    exact ⟨trivial, .proofOnly (hDecl ▸ h1) h2 h3 h4 d1 d2 (ih3 hLoc cT).2⟩
-  | fieldsEnd _ h2 ih => exact ⟨trivial, .fieldsEnd (ih hLoc hin).2 h2⟩
-  | fieldsStep _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
-    obtain ⟨cP, d1⟩ := ih1 hLoc hin
-    obtain ⟨cD, d2⟩ := ih2 hLoc cP
-    have d3 := (ih3 hLoc cD).2
-    obtain ⟨cB, d4⟩ := ih4 hLoc ⟨cP, ⟨cD, trivial⟩⟩
-    exact ⟨trivial, .fieldsStep d1 h2 d2 d3 h5 h6 d4 (ih5 hLoc cB).2⟩
   | instManyNil => exact ⟨hin.1, .instManyNil⟩
   | instManyCons _ h2 _ _ ih1 ih2 ih3 =>
     obtain ⟨cP, d1⟩ := ih1 hLoc hin.1
@@ -1409,60 +1590,14 @@ theorem derives_swap_nat_known
     exact ⟨trivial, .convProof h1 h2 d1 d2 d3 (fun hd => (ih4 hd hLoc ⟨ctx, cty⟩).2)
       (fun hd => (ih5 hd hLoc ⟨cty, ctx⟩).2)⟩
   | convEta _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 =>
-    obtain ⟨ct, d1⟩ := ih1 hLoc hin.2
-    obtain ⟨cP, d2⟩ := ih2 hLoc ct
-    obtain ⟨cdl, d3⟩ := ih3 hLoc hin.1
-    obtain ⟨cdt, d4⟩ := ih4 hLoc cP
-    obtain ⟨cbl, d7⟩ := ih7 hLoc ⟨hin.1, ⟨cdl, trivial⟩⟩
-    obtain ⟨cbo, d8⟩ := ih8 hLoc ⟨hin.2, ⟨cdl, trivial⟩⟩
-    obtain ⟨ctl, d9⟩ := ih9 (noNatLocals_rescope hLoc _ _ _ _)
-      ⟨noNatEnvFor_push hin.1.2.2.2 ⟨cdl, trivial⟩, hin.1.2.1⟩
-    obtain ⟨ctb, d10⟩ := ih10 (noNatLocals_rescope hLoc _ _ _ _) cbo
-    exact ⟨trivial, .convEta d1 d2 h3 d3 d4 (fun hd => (ih5 hd hLoc ⟨cdl, cdt⟩).2)
-      (fun hd => (ih6 hd hLoc ⟨cdt, cdl⟩).2) h8 h9 h10 h11 h12 d7 d8 d9 d10
-      (fun hd => (ih11 hd hLoc ⟨ctl, ctb⟩).2) (fun hd => (ih12 hd hLoc ⟨ctb, ctl⟩).2)
-      (fun hd => (ih13 hd hLoc ⟨cbl, cbo⟩).2) (fun hd => (ih14 hd hLoc ⟨cbo, cbl⟩).2)⟩
+    exact swap_convEta (h3 := h3) h8 h9 h10 h11 h12 hLoc hin ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14
   | convEtaR _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 =>
-    obtain ⟨ct, d1⟩ := ih1 hLoc hin.1
-    obtain ⟨cP, d2⟩ := ih2 hLoc ct
-    obtain ⟨cdl, d3⟩ := ih3 hLoc hin.2
-    obtain ⟨cdt, d4⟩ := ih4 hLoc cP
-    obtain ⟨cbl, d7⟩ := ih7 hLoc ⟨hin.2, ⟨cdl, trivial⟩⟩
-    obtain ⟨cbo, d8⟩ := ih8 hLoc ⟨hin.1, ⟨cdl, trivial⟩⟩
-    obtain ⟨ctl, d9⟩ := ih9 (noNatLocals_rescope hLoc _ _ _ _)
-      ⟨noNatEnvFor_push hin.2.2.2.2 ⟨cdl, trivial⟩, hin.2.2.1⟩
-    obtain ⟨ctb, d10⟩ := ih10 (noNatLocals_rescope hLoc _ _ _ _) cbo
-    exact ⟨trivial, .convEtaR d1 d2 h3 d3 d4 (fun hd => (ih5 hd hLoc ⟨cdl, cdt⟩).2)
-      (fun hd => (ih6 hd hLoc ⟨cdt, cdl⟩).2) h8 h9 h10 h11 h12 d7 d8 d9 d10
-      (fun hd => (ih11 hd hLoc ⟨ctl, ctb⟩).2) (fun hd => (ih12 hd hLoc ⟨ctb, ctl⟩).2)
-      (fun hd => (ih13 hd hLoc ⟨cbl, cbo⟩).2) (fun hd => (ih14 hd hLoc ⟨cbo, cbl⟩).2)⟩
+    exact swap_convEtaR (h3 := h3) h8 h9 h10 h11 h12 hLoc hin ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14
   | @convNatL _ k c h args h1 _ ih =>
-    have ⟨h1', cc⟩ : NatCtor W₂ k c ∧ NoNatVal W₁ S_drop F_ok c := by
-      cases k with
-      | zero =>
-        obtain ⟨z, hz, hnamed⟩ := h1
-        have hfz : S_drop z = false := hin.1.2.1 z hz
-        obtain ⟨hnamed2, hcv⟩ := hnm z List.nil c hfz hnamed
-        exact ⟨⟨z, ⟨(hKnownClean z hfz).2.1 hz.1, by rcases hz.2 with ⟨dz, hdz, hs⟩; exact ⟨dz, hDecl ▸ hdz, hs⟩⟩, hnamed2⟩, hcv⟩
-      | succ k =>
-        obtain ⟨s, hs, cls, hfit, rfl⟩ := h1
-        have hfs : S_drop s = false := hin.1.2.2 s hs
-        exact ⟨⟨s, ⟨(hKnownClean s hfs).2.2 hs.1, by rcases hs.2 with ⟨ds, hds, hsafe⟩; exact ⟨ds, hDecl ▸ hds, hsafe⟩⟩,
-          cls, hcf ▸ hfit, rfl⟩, ⟨⟨hfs, hW.2.2.2.2 s hfs⟩, ⟨hin.1, trivial⟩⟩⟩
+    have ⟨h1', cc⟩ := swap_natCtor hDecl hcf hKnownClean hW hnm h1 hin.1
     exact ⟨trivial, .convNatL h1' (ih hLoc ⟨cc, hin.2⟩).2⟩
   | @convNatR _ k c h args h1 _ ih =>
-    have ⟨h1', cc⟩ : NatCtor W₂ k c ∧ NoNatVal W₁ S_drop F_ok c := by
-      cases k with
-      | zero =>
-        obtain ⟨z, hz, hnamed⟩ := h1
-        have hfz : S_drop z = false := hin.2.2.1 z hz
-        obtain ⟨hnamed2, hcv⟩ := hnm z List.nil c hfz hnamed
-        exact ⟨⟨z, ⟨(hKnownClean z hfz).2.1 hz.1, by rcases hz.2 with ⟨dz, hdz, hs⟩; exact ⟨dz, hDecl ▸ hdz, hs⟩⟩, hnamed2⟩, hcv⟩
-      | succ k =>
-        obtain ⟨s, hs, cls, hfit, rfl⟩ := h1
-        have hfs : S_drop s = false := hin.2.2.2 s hs
-        exact ⟨⟨s, ⟨(hKnownClean s hfs).2.2 hs.1, by rcases hs.2 with ⟨ds, hds, hsafe⟩; exact ⟨ds, hDecl ▸ hds, hsafe⟩⟩,
-          cls, hcf ▸ hfit, rfl⟩, ⟨⟨hfs, hW.2.2.2.2 s hfs⟩, ⟨hin.2, trivial⟩⟩⟩
+    have ⟨h1', cc⟩ := swap_natCtor hDecl hcf hKnownClean hW hnm h1 hin.2
     exact ⟨trivial, .convNatR h1' (ih hLoc ⟨hin.1, cc⟩).2⟩
   | convStrL _ _ _ _ _ _ => exact False.elim hin.1
   | convStrR _ _ _ _ _ _ => exact False.elim hin.2
@@ -1778,29 +1913,22 @@ theorem derives_swap_nat_known
     obtain ⟨cw, d1⟩ := ih1 hLoc hin
     obtain ⟨cS, d2⟩ := ih2 hLoc cw
     exact ⟨trivial, .propNo d1 d2 (ih3 hLoc cS).2 h4⟩
-  | propGuardSkip => exact ⟨trivial, .propGuardSkip⟩
-  | propGuardCheck _ ih => exact ⟨trivial, .propGuardCheck (ih hLoc hin).2⟩
-  | projPropIO => exact ⟨trivial, .projPropIO⟩
-  | projPropDeclared h1 => exact ⟨trivial, .projPropDeclared (hpos _ _ h1)⟩
-  | projPropCheck h1 _ ih => exact ⟨trivial, .projPropCheck (hpos _ _ h1) (ih hLoc hin).2⟩
-  | projType _ h2 hs h3 h4 h5 _ _ _ _ _ h11 _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
+  | projType _ h2 hs h3 h4 h5 _ _ _ _ h10 _ ih1 ih2 ih3 ih4 ih5 ih6 =>
     obtain ⟨cw, d1⟩ := ih1 hLoc hin.2.1
-    have d2 := (ih2 hLoc cw).2
     have hfc := hW.1 _ _ _ h2 hin.2.2 (.indCtor h2 h3 (by rw [h4]; exact List.mem_singleton_self _))
-    obtain ⟨cT0, d3⟩ := ih3 hLoc hfc
-    obtain ⟨cT1, d4⟩ := ih4 hLoc ⟨cT0, noNatSpine_take cw.2 _⟩
-    obtain ⟨cT2, d5⟩ := ih5 hLoc ⟨hin.1, hin.2.2, cT1⟩
-    obtain ⟨cP, d6⟩ := ih6 hLoc cT2
-    obtain ⟨cτ, d7⟩ := ih7 hLoc cP
-    exact ⟨cτ, .projType d1 (hDecl ▸ h2) hs h3 h4 h5 d2 d3 d4 d5 d6 h11 d7 (ih8 hLoc cτ).2⟩
+    obtain ⟨cT0, d2⟩ := ih2 hLoc hfc
+    obtain ⟨cT1, d3⟩ := ih3 hLoc ⟨cT0, noNatSpine_take cw.2 _⟩
+    obtain ⟨cT2, d4⟩ := ih4 hLoc ⟨hin.1, hin.2.2, cT1⟩
+    obtain ⟨cP, d5⟩ := ih5 hLoc cT2
+    obtain ⟨cτ, d6⟩ := ih6 hLoc cP
+    exact ⟨cτ, .projType d1 (hDecl ▸ h2) hs h3 h4 h5 d2 d3 d4 d5 h10 d6⟩
   | projFieldsDone => exact ⟨hin.2.2, .projFieldsDone⟩
-  | projFieldsUses h1 _ h3 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 =>
+  | projFieldsUses h1 _ h3 _ _ _ ih1 ih2 ih3 ih4 =>
     obtain ⟨cP, d1⟩ := ih1 hLoc hin.2.2
-    obtain ⟨cfv, d4⟩ := ih4 hLoc ⟨hin.1, hin.2.1⟩
-    obtain ⟨cT', d5⟩ := ih5 hLoc ⟨cP, cfv⟩
-    obtain ⟨cR, d6⟩ := ih6 hLoc ⟨hin.1, hin.2.1, cT'⟩
-    exact ⟨cR, .projFieldsUses h1 d1 h3 (fun hp => (ih2 hp hLoc cP).2)
-      (fun hp => (ih3 hp hLoc (ih2 hp hLoc cP).1).2) d4 d5 d6⟩
+    obtain ⟨cfv, d2⟩ := ih2 hLoc ⟨hin.1, hin.2.1⟩
+    obtain ⟨cT', d3⟩ := ih3 hLoc ⟨cP, cfv⟩
+    obtain ⟨cR, d4⟩ := ih4 hLoc ⟨hin.1, hin.2.1, cT'⟩
+    exact ⟨cR, .projFieldsUses h1 d1 h3 d2 d3 d4⟩
   | projFieldsAvoids h1 _ h3 h4 _ _ ih1 ih2 ih3 =>
     obtain ⟨cP, d1⟩ := ih1 hLoc hin.2.2
     obtain ⟨cT', d2⟩ := ih2 hLoc ⟨cP, trivial⟩
@@ -1829,6 +1957,36 @@ theorem derives_swap_nat_known
         cleanNoNatTerm_lamBody h1 hin.2.1,
         noNatEnvFor_push (noNatEnvFor_piBody h2 hin.2.2.1) ⟨cdv, trivial⟩,
         cleanNoNatTerm_piBody h2 hin.2.2.2⟩).2⟩
+  | unitLikePi _ h2 _ h4 h5 _ _ ih1 ih2 ih3 ih4 =>
+    let r1 := ih1 hLoc hin; let r2 := ih2 hLoc r1.1; let r3 := ih3 hLoc ⟨r1.1, r2.1, trivial⟩
+    exact ⟨trivial, .unitLikePi r1.2 h2 r2.2 h4 h5 r3.2 (ih4 hLoc r3.1).2⟩
+  | unitLikeStruct _ h2 h3 _ _ _ ih1 ih2 ih3 ih4 =>
+    exact swap_unitLikeStruct hDecl hnrs hW h2 h3 hLoc hin ih1 ih2 ih3 ih4
+  | unitFieldsEnd _ h2 ih1 =>
+    exact ⟨trivial, .unitFieldsEnd (ih1 hLoc hin).2 (hci ▸ h2)⟩
+  | unitFieldsProp _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
+    let r1 := ih1 hLoc hin; let r2 := ih2 hLoc r1.1; let r4 := ih4 hLoc ⟨r1.1, r2.1, trivial⟩
+    exact ⟨trivial, .unitFieldsProp r1.2 h2 r2.2 (ih3 hLoc r2.1).2 h5 h6 r4.2 (ih5 hLoc r4.1).2⟩
+  | unitFieldsUnit _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
+    let r1 := ih1 hLoc hin; let r2 := ih2 hLoc r1.1; let r4 := ih4 hLoc ⟨r1.1, r2.1, trivial⟩
+    exact ⟨trivial, .unitFieldsUnit r1.2 h2 r2.2 (ih3 hLoc r2.1).2 h5 h6 r4.2 (ih5 hLoc r4.1).2⟩
+  | convUnitLike h1 h2 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
+    let r1 := ih1 hLoc hin.1; let r3 := ih3 hLoc hin.2
+    exact ⟨trivial, .convUnitLike h1 h2 r1.2 (ih2 hLoc r1.1).2 r3.2
+      (fun hd => (ih4 hd hLoc ⟨r1.1, r3.1⟩).2) (fun hd => (ih5 hd hLoc ⟨r3.1, r1.1⟩).2)⟩
+  | partialRecBase h1 _ _ _ ih1 ih2 ih3 =>
+    let r1 := ih1 hLoc hin.2.2.1
+    exact ⟨trivial, .partialRecBase h1 r1.2
+      (fun hd => (ih2 hd hLoc ⟨hin.1, r1.1⟩).2) (fun hd => (ih3 hd hLoc ⟨r1.1, hin.1⟩).2)⟩
+  | partialRecStep _ h2 _ h4 _ _ _ _ h9 h10 h11 h12 h13 h14 h15 h16 _ _ _ _ _ _ _
+      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 =>
+    exact swap_partialRecStep h2 h4 h9 h10 h11 h12 h13 h14 h15 h16 hLoc hin
+      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13
+  | convPartialRec _ _ _ _ ih1 ih2 ih3 ih4 =>
+    let r1 := ih1 hLoc hin.1; let r2 := ih2 hLoc hin.2
+    exact ⟨trivial, .convPartialRec r1.2 r2.2
+      (fun hd => (ih3 hd hLoc ⟨hin.1, r1.1, hin.2, r2.1⟩).2)
+      (fun hd => (ih4 hd hLoc ⟨hin.2, r2.1, hin.1, r1.1⟩).2)⟩
 
 mutual
 private theorem noNatVal_world_imp {W₁ W₂ : World} {S_drop : U32 → Bool} {F_ok : Nat → Prop}
@@ -1968,10 +2126,7 @@ theorem noNatInputs_world_imp {W₁ W₂ : World} {S_drop : U32 → Bool} {F_ok 
   | quotCheck _ _ pre m => exact ⟨h.1, hS pre h.2.1, hSame m h.2.2⟩
   | kCtor _ _ m _ => exact ⟨h.1, hSame m h.2⟩
   | structEta _ m _ => exact ⟨h.1, hSame m h.2⟩
-  | etaProp ty _ _ targs _ => exact ⟨hSame ty h.1, h.2.1, hS targs h.2.2⟩
   | etaFields m _ _ _ acc _ => exact ⟨hSame m h.1, h.2.1, hSame acc h.2.2⟩
-  | proofOnly _ _ targs => exact ⟨h.1, hS targs h.2⟩
-  | fieldsProofs T => exact hSame T h
   | instMany T args _ => exact ⟨hSame T h.1, hS args h.2⟩
   | majorPremise _ _ pre _ => exact ⟨h.1, hS pre h.2⟩
   | sameFamily a e => exact ⟨hSame a h.1, hSame e h.2⟩
@@ -1995,11 +2150,12 @@ theorem noNatInputs_world_imp {W₁ W₂ : World} {S_drop : U32 → Bool} {F_ok 
   | spine _ k T args _ => exact ⟨hSame k h.1, hSame T h.2.1, hS args h.2.2⟩
   | level T _ => exact hSame T h
   | isProp T _ => exact hSame T h
-  | propGuard _ D => exact hSame D h
-  | projProp _ st _ => exact hSame st h
   | projType _ s st _ _ _ => exact ⟨hSame s h.1, hSame st h.2.1, h.2.2⟩
-  | projFields s _ _ _ _ T _ => exact ⟨hSame s h.1, h.2.1, hSame T h.2.2⟩
+  | projFields s _ _ _ T _ => exact ⟨hSame s h.1, h.2.1, hSame T h.2.2⟩
   | checkValue _ σ v t => exact ⟨hE v σ h.1, hT v h.2.1, hE t σ h.2.2.1, hT t h.2.2.2⟩
+  | unitLike T => exact hSame T h
+  | unitFields T => exact hSame T h
+  | partialRec other o_ty s s_ty _ => exact ⟨hSame other h.1, hSame o_ty h.2.1, hSame s h.2.2.1, hSame s_ty h.2.2.2⟩
 
 /-- **Usage-conditional `KnownClean` strengthening (`derives_strengthen_cond`):**
 strengthens `Derives W Δ f` to `Derives W' Δ₀ (maskForm W' S_drop F_ok f)` whenever EITHER

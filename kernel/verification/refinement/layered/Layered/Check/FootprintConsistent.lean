@@ -319,11 +319,11 @@ def wNodes : Nat → Option expr_ast.Node
 
 -- Declaration rows
 def dBool : DeclInfo :=
-  ⟨[], eType0, .Inductive 0#usize 0#usize (vec2 nBoolFalse nBoolTrue) false false 0#usize (vec1 nBool) lOne 0#u32, false, false⟩
+  ⟨[], eType0, .Inductive 0#usize 0#usize (vec2 nBoolFalse nBoolTrue) false 0#usize (vec1 nBool) lOne 0#u32 false false false false true, false, false⟩
 def dBoolFalse : DeclInfo := ⟨[], eBool, .Constructor nBool 0#usize 0#usize, false, false⟩
 def dBoolTrue : DeclInfo := ⟨[], eBool, .Constructor nBool 0#usize 0#usize, false, false⟩
 def dFalse : DeclInfo :=
-  ⟨[], eProp, .Inductive 0#usize 0#usize vec0 false false 0#usize (vec1 nFalse) lZero 0#u32, false, false⟩
+  ⟨[], eProp, .Inductive 0#usize 0#usize vec0 false 0#usize (vec1 nFalse) lZero 0#u32 true false false false true, false, false⟩
 def dSorry : DeclInfo := ⟨[pU], eSorryTy, .Axiom, false, false⟩
 def dBad : DeclInfo := ⟨[], eFalse, .Opaque, false, false⟩
 def dGood : DeclInfo := ⟨[], eGoodTy, .Opaque, false, false⟩
@@ -729,6 +729,10 @@ private def decBool {ζ : Sigs} {E : Env ζ} :
     | .inl ⟨0, _⟩, ⟨1, _⟩ => .nil
     | .inr a, _ => Fin.elim0 a
   onlyProp := false
+  isImpredicative := false
+  isK := false
+  hasProjections := fun _ => false
+  hasEta := fun _ => false
 
 private def decFalse {ζ : Sigs} {E : Env ζ} :
     IndBlockDecor (E.snoc (.inductive (Metalean.False.block (ζ := ζ)))) .here where
@@ -739,6 +743,10 @@ private def decFalse {ζ : Sigs} {E : Env ζ} :
     | .inl _, c => Fin.elim0 c
     | .inr a, _ => Fin.elim0 a
   onlyProp := false
+  isImpredicative := true
+  isK := false
+  hasProjections := fun _ => false
+  hasEta := fun _ => false
 
 private theorem bool_block_wf {ζ : Sigs} (E : Env ζ) :
     InductiveBlockWF E (Metalean.Bool.block (ζ := ζ)) :=
@@ -894,7 +902,7 @@ private theorem boolCtorRowOfDenotation (W₂_cur : World) (L₀ : LogicalWorld)
       exact hEq.symm ▸ hC
     | cons _ _ => cases hlen
   · intro _ _ hk; rw [hK] at hk; cases hk
-  · intro _ _ _ _ _ _ _ _ _ hk; rw [hK] at hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; rw [hK] at hk; cases hk
   · intro ind np nf hk
     rw [hK] at hk; cases hk
     refine ⟨Bool.sig, .here, ⟨0, by decide⟩, c', occBool, rfl, hResB, hCoB, rfl,
@@ -1103,7 +1111,7 @@ private theorem boolFormerRowPost (W₂_cur : World) (L₀ : LogicalWorld)
         cases ls with
         | nil => exact ⟨_, hDenBool, by simpa [Expr.instL_param] using hBoolTy (ℓ := ℓ)⟩
         | cons _ _ => cases hlen),
-      (fun np ni ctors rec refl nst all res idx hk => by
+      (fun np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hk => by
         cases hk
         refine ⟨rfl, rfl, rfl,
           ⟨rfl, fun j hj => by
@@ -1116,6 +1124,8 @@ private theorem boolFormerRowPost (W₂_cur : World) (L₀ : LogicalWorld)
             (by fin_cases c <;> rfl)),
           (fun _ => ⟨fun s c f => by fin_cases s; fin_cases c <;> exact Fin.elim0 f,
             fun s c r => by fin_cases s; fin_cases c <;> exact Fin.elim0 r⟩),
+          (fun h => by cases h),
+          (fun h => by cases h),
           ⟨Lvl.zero.succ, rfl, .succ rfl (.zero rfl), .succ .zero⟩⟩),
       (fun _ _ _ hk => by cases hk),
       (fun _ _ _ _ _ _ _ hk => by cases hk),
@@ -1217,11 +1227,12 @@ private theorem falseFormerRowPost (W₂_cur : World) (L₀ : LogicalWorld)
       cases ls with
       | nil => exact ⟨_, hDenFalse, hFalseTy⟩
       | cons _ _ => cases hlen),
-    (fun np ni ctors rec refl nst all res idx hk => by
+    (fun np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hk => by
       cases hk
       exact ⟨rfl, rfl, rfl, ⟨rfl, fun j hj => by simp [vec0] at hj⟩,
         (fun _ => ⟨rfl, fun _ c => Fin.elim0 c⟩),
-        (fun c => Fin.elim0 c), (fun hne => (hne rfl).elim),
+        (fun c => Fin.elim0 c), (fun h => by cases h),
+        (fun h => by cases h), (fun h => by cases h),
         ⟨Lvl.zero, rfl, .zero rfl, .zero⟩⟩),
     (fun _ _ _ hk => by cases hk),
     (fun _ _ _ _ _ _ _ hk => by cases hk),
@@ -1963,7 +1974,7 @@ def wNodes : Nat → Option expr_ast.Node
   | _ => none
 
 def dString : DeclInfo :=
-  ⟨List.nil, eProp, .Inductive 0#usize 0#usize vec0 false false 0#usize (vec1 nString) lZero 0#u32, false, false⟩
+  ⟨List.nil, eProp, .Inductive 0#usize 0#usize vec0 false 0#usize (vec1 nString) lZero 0#u32 true false false false true, false, false⟩
 def dStrOfList : DeclInfo :=
   ⟨List.nil, eStrOfListTy, .Definition eStrOfListVal (.Regular 0#u32), false, false⟩
 def dSorry : DeclInfo :=
@@ -2061,6 +2072,10 @@ private def decStr {ζ : Sigs} {E : Env ζ} :
   ctorPerm | .inl _, c => Fin.elim0 c | .inr a, _ => Fin.elim0 a
   srcFields | .inl _, c => Fin.elim0 c | .inr a, _ => Fin.elim0 a
   onlyProp := false
+  isImpredicative := true
+  isK := false
+  hasProjections := fun _ => false
+  hasEta := fun _ => false
 
 def strRows : List (U32 × DeclInfo × Occurrence × IndBlockRole False.sig) :=
   [(nString, dString, occString, .ind ⟨0, by decide⟩)]
@@ -2288,11 +2303,12 @@ private theorem strFormerRowPost (W₂_cur : World) (L₀ : LogicalWorld)
       cases ls with
       | nil => exact ⟨_, hDen, hTy⟩
       | cons _ _ => cases hlen),
-    (fun _ _ _ _ _ _ _ _ _ hk => by
+    (fun _ _ _ _ _ _ _ _ _ _ _ _ _ hk => by
       cases hk
       exact ⟨rfl, rfl, rfl, ⟨rfl, fun j hj => by simp [vec0] at hj⟩,
         (fun _ => ⟨rfl, fun _ c => Fin.elim0 c⟩),
-        (fun c => Fin.elim0 c), (fun hne => (hne rfl).elim),
+        (fun c => Fin.elim0 c), (fun h => by cases h),
+        (fun h => by cases h), (fun h => by cases h),
         ⟨Lvl.zero, rfl, .zero rfl, .zero⟩⟩),
     (fun _ _ _ hk => by cases hk),
     (fun _ _ _ _ _ _ _ hk => by cases hk),
@@ -2680,7 +2696,7 @@ def wNodes : Nat → Option expr_ast.Node
   | _ => none
 
 def dEq : DeclInfo :=
-  ⟨[pU], eEqTy, .Inductive 2#usize 1#usize (vec1 nEqRefl) false false 0#usize (vec1 nEq) lZero 0#u32, false, false⟩
+  ⟨[pU], eEqTy, .Inductive 2#usize 1#usize (vec1 nEqRefl) false 0#usize (vec1 nEq) lZero 0#u32 true true false false true, false, false⟩
 def dEqRefl : DeclInfo :=
   ⟨[pU], eEqReflTy, .Constructor nEq 2#usize 0#usize, false, false⟩
 def dQuot : DeclInfo := ⟨[pU], eQuotTy, .Quot "type", false, false⟩
@@ -2767,6 +2783,10 @@ private def decEq {ζ : Sigs} {E : Env ζ} :
   ctorPerm | .inl ⟨0, _⟩, ⟨0, _⟩ => Perm.id 0 | .inr a, _ => Fin.elim0 a
   srcFields | .inl ⟨0, _⟩, ⟨0, _⟩ => .nil | .inr a, _ => Fin.elim0 a
   onlyProp := false
+  isImpredicative := true
+  isK := true
+  hasProjections := fun _ => false
+  hasEta := fun _ => false
 
 def eqRows : List (U32 × DeclInfo × Occurrence × IndBlockRole Eq.sig) :=
   [(nEq, dEq, occEq, .ind ⟨0, by decide⟩),
@@ -4020,7 +4040,7 @@ private theorem eqFormerRowPost
           have ht := HeadSpec.term_hasType (Γ := .nil) (indHeadSpec E₁ .here ⟨0, by decide⟩ (fun _ => l)) hTele hBody
           refine ⟨_, hDenEq l, ?_⟩
           exact ht),
-      (fun _ _ _ _ _ _ _ _ _ hk => by
+      (fun _ _ _ _ _ _ _ _ _ _ _ _ _ hk => by
         cases hk
         refine ⟨rfl, rfl, rfl,
           ⟨rfl, fun j hj => by
@@ -4028,7 +4048,9 @@ private theorem eqFormerRowPost
             subst hj0; exact ⟨occEqRefl, hResRefl, hCoRefl⟩⟩,
           (fun _ => ⟨rfl, fun s c => by fin_cases s; fin_cases c; rfl⟩),
           (fun c => Layered.Nbe.rowFieldExchange_arity_zero hE₁ _ (by fin_cases c; rfl)),
-          (fun hne => (hne rfl).elim),
+          (fun h => by cases h),
+          (fun h => by cases h),
+          (fun h => by cases h),
           ⟨Lvl.zero, rfl, .zero rfl, .zero⟩⟩),
       (fun _ _ _ hk => by cases hk), (fun _ _ _ _ _ _ _ hk => by cases hk), (fun _ hk => by cases hk)⟩
   · cases hrs
