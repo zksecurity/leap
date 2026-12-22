@@ -498,7 +498,9 @@ def vreduceH : TacticM Unit := do
       else if let some m := getEvalMBody? ty then
         let ctx ← Simp.mkContext (config := { zeta := false, zetaDelta := false, beta := true, iota := true, proj := true })
           (simpTheorems := #[← ({} : SimpTheorems).addConst ``Aeneas.Std.uncurry_apply_pair])
-        let (r, _) ← Simp.main m ctx
+        let (r, _) ← Simp.main m ctx (methods := {
+          pre := fun e => if e.isLambda then return .done { expr := e } else return .continue
+          dpre := fun e => if e.isLambda then return .done e else return .continue })
         if r.expr != m then
           let pf ← match r.proof? with
             | some p => pure p
@@ -548,7 +550,7 @@ partial def vcallLiftP : TacticM Unit := withMainContext do
     evalTactic (← `(tactic| (simp only [lift] at call; cases Result.ok_injective call))); vreduceH
     return
   if lhs.isAppOf ``ite || lhs.isAppOf ``dite then
-    evalTactic (← `(tactic| (split at call <;> first | (cases Result.ok_injective call) | skip)))
+    evalTactic (← `(tactic| (split at call <;> first | contradiction | (cases Result.ok_injective call) | skip)))
     vreduceH
     return
   -- A pattern let can permute a returned pair before the next verifier call.
@@ -932,6 +934,7 @@ def vrunLoopPCore (fuel : Nat) (advance : TacticM Bool := pure true) : TacticM U
         let condStx ← Term.exprToSyntax cond
         evalTactic (← `(tactic| (
           by_cases _hc : $condStx <;> first
+          | contradiction
           | replace h := Layered.Check.mbody_evalWith_congr (congrFun (congrArg Leap.Host.Occurrence.MBody.bind (dite_eq_left _hc)) _) h
           | replace h := Layered.Check.mbody_evalWith_congr (congrFun (congrArg Leap.Host.Occurrence.MBody.bind (dite_eq_right _hc)) _) h)))
         return false
@@ -940,6 +943,7 @@ def vrunLoopPCore (fuel : Nat) (advance : TacticM Bool := pure true) : TacticM U
         let condStx ← Term.exprToSyntax cond
         evalTactic (← `(tactic| (
           by_cases _hc : $condStx <;> first
+          | contradiction
           | replace h := Layered.Check.mbody_evalWith_congr (congrFun (congrArg Leap.Host.Occurrence.MBody.bind (ite_eq_left _hc)) _) h
           | replace h := Layered.Check.mbody_evalWith_congr (congrFun (congrArg Leap.Host.Occurrence.MBody.bind (ite_eq_right _hc)) _) h)))
         return false

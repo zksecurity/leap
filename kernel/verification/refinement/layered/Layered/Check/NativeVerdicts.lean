@@ -76,7 +76,7 @@ theorem native_verify_frameP {t out : term.Terms} {ev : env.Environment} {ctx : 
         exact NativeMatch.of_equal_cells post.arenas hs.terms.store post.store.terms.store post.levelCells
           (.run hs hl hi he keysBase known resolved hc hv receipt)
       · exact post.verdicts _ old)
-    (tail := fun {u v _ _ _ _ out' _ _} ⟨hs, hl, hi, he, hc, hv⟩ legalTail hTail => by
+    (tail := fun {u v _ _ _ _ _ _ out' _ _} ⟨hs, hl, hi, he, hc, hv⟩ legalTail hTail => by
       obtain ⟨hs', hl', hi', heq, hvals, hpack, hfb⟩ :=
         verifier_op_step_frameP hs hl hi he known resolved legalTail hTail
       have hnodes : termCell out'.scope = termCell u.scope := heq.cells_eq hs'.terms.store hs.terms.store
@@ -87,7 +87,8 @@ theorem native_verify_frameP {t out : term.Terms} {ev : env.Environment} {ctx : 
         rw [← arenaVals_length hl'.mem, ← arenaVals_length hl.mem, hvals]
       have he' : EnvOK _ ev ctx rows := EnvOK.agree he hnodes hll (EnvAgrees.refl _) (.inr rfl) he.namesWF
       have hc' : DeclsClosed out' ev :=
-        ⟨hc.partialShape, hnodes ▸ hc.consts, hc.blockMeta, hnodes ▸ hc.nat, hnodes ▸ hc.str⟩
+        ⟨hc.partialShape, hnodes ▸ hc.consts, hc.blockMeta, hnodes ▸ hc.nat, hnodes ▸ hc.str,
+          hnodes ▸ hc.byteArray⟩
       have hv' : VerdictsOK _ ev ctx _ := fun m hm =>
         NativeMatch.of_equal_cells heq hs.terms.store hs'.terms.store hlc (hv m hm)
       exact ⟨hs', hl', hi', he', hc', hnodes, hlc, heq, hpack, hfb, hv'⟩)
