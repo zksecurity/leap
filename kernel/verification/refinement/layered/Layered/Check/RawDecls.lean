@@ -14,11 +14,13 @@ theorem DeclsClosed.intern {ev ev' : env.Environment} {t : term.Terms}
   have move {nm} (literal : nm ∈ strLitNames) (sp : Spelled ev nm) :=
     sp.intern tables tables' rows names keys grow (strLit_fixed _ literal)
   refine ⟨by simpa only [PartialShape, rows] using h.partialShape, by simpa only [rows] using h.consts,
-    by simpa only [rows] using h.blockMeta, ?_, ?_⟩
+    by simpa only [rows] using h.blockMeta, ?_, ?_, ?_⟩
   · intro m d hd root mem e k below cell nm literal
-    exact move (List.mem_append_right _ literal) (h.nat m d (rows ▸ hd) root mem e k below cell nm literal)
+    exact move (natLit_strLit _ literal) (h.nat m d (rows ▸ hd) root mem e k below cell nm literal)
   · intro m d hd root mem e x below cell nm literal
     exact move literal (h.str m d (rows ▸ hd) root mem e x below cell nm literal)
+  · intro m d hd root mem e x below cell nm literal
+    exact move (byteArrayLit_strLit nm literal) (h.byteArray m d (rows ▸ hd) root mem e x below cell nm literal)
 
 theorem DeclsClosed.install_plain {a b t d rows declName}
     (h : DeclsClosed t a) (env : EnvRows a rows) (out : EnvRows b (Function.update rows declName (some d)))
@@ -58,7 +60,11 @@ theorem DeclsClosed.install_plain {a b t d rows declName}
     · exact h.nat m x old root mem e k below cell nm need
   · intro m x hit root mem e val below cell nm need; apply spell
     rcases source hit with rfl | old
-    · exact literals root mem nm ⟨e, below, .inr ⟨⟨val, cell⟩, need⟩⟩
+    · exact literals root mem nm ⟨e, below, .inr (.inl ⟨⟨val, cell⟩, need⟩)⟩
     · exact h.str m x old root mem e val below cell nm need
+  · intro m x hit root mem e val below cell nm need; apply spell
+    rcases source hit with rfl | old
+    · exact literals root mem nm ⟨e, below, .inr (.inr ⟨⟨val, cell⟩, need⟩)⟩
+    · exact h.byteArray m x old root mem e val below cell nm need
 
 end Layered.Check
