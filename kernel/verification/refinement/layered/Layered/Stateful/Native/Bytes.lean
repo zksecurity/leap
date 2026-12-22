@@ -53,7 +53,7 @@ theorem BytesRead.mono (h : BytesRead v S_drop g K₀ L B ps Γ b) (ext : VExt v
   ⟨h.byte.mono ext, h.list.mono ext, h.nil.mono ext, h.cons.mono ext, h.ofNat.mono ext,
     h.array.mono ext, h.byteMk.mono ext⟩
 
-private theorem v_specializeP {f x i : U32} {fE a result : Expr L.ζ 0 0}
+theorem v_specializeP {f x i : U32} {fE a result : Expr L.ζ 0 0}
     (st : VState G Δ v)
     (fn : VRead L v S_drop g K₀ ps Γ f (Model.Native.w fE))
     (arg : VRead L v S_drop g K₀ ps Γ x (Model.Native.w a))
@@ -242,7 +242,7 @@ theorem ByteSlots.of_heads {k kn : nbe.Known}
     byteMk := .of_litC agree (by decide) ((same m ext.byte_array_mk).trans names.byte_array_mk) heads.byteMk }
 
 /-- The same hole can occur in different positions in the three indexing equations. -/
-private theorem holeCell {p i : U32}
+theorem holeCell {p i : U32}
     (st : VState G Δ v) (legal : AllReplies (LegalReply pureClosures o) q)
     (call : let body := Twin.Body.Kernel.native.Verifier.hole v
             body.eval body.entry q = .ok (((p, i), w), rest)) :
@@ -251,7 +251,7 @@ private theorem holeCell {p i : U32}
     (verifier_hole_srcP st.storeOK st.levelsWF legal call)).2.2
   cases built.reads with | free hc => exact hc
 
-private theorem readHoleAt {p i : U32} {j : Var ps.length}
+theorem readHoleAt {p i : U32} {j : Var ps.length}
     (cell : termCell v.en.t.scope i.val = some (.Free p))
     (bounds : ps.Nodup ∧ ∀ z ∈ ps, z.val < v.next.val)
     (atIndex : placeholderMap ps p = some j) :

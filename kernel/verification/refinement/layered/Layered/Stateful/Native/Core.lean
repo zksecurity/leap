@@ -1,3 +1,4 @@
+import Layered.Check.ConeTaint
 import Model.ProofParts
 import Model.Native.Ops
 import LeapRefinement.Terms.Store
@@ -3033,16 +3034,101 @@ theorem v_prop {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
   · intro kind hs; cases hs <;> simp [hcell] at *
   · exact .sort hcell ⟨.zero, .zero h0, rfl⟩
 
-private theorem vread_app_step {L : LogicalWorld} {w : native.Verifier} {S_drop : U32 → Bool}
+/-- A builder's application spine can be read in any later telescope
+that supplies readings for the same physical arguments. -/
+theorem verifier_apps_mono {a b : scope_backend.Storage} {f i : U32} {xs : List U32}
+    (cells : TermCellsExtend a b)
+    (apps : Layered.Check.PhysApps (fun x => termCell a x.val) f xs i) :
+    Layered.Check.PhysApps (fun x => termCell b x.val) f xs i := by
+  induction apps with
+  | nil => exact .nil
+  | snoc _ cell ih => exact .snoc ih (cells _ _ cell)
+
+private theorem verifier_apps_loop :
+    ∀ (iter : core.slice.iter.Iter U32) (t0 : term.Terms) (f0 : U32) (res : U32 × term.Terms),
+      term.Terms.apps_loop iter t0 f0 = Result.ok res →
+      Layered.Terms.StoreOK t0.u.levels t0.scope →
+      f0.val < termLen t0.scope →
+      (∀ x ∈ iter.slice.val.drop iter.i, x.val < termLen t0.scope) →
+      ∀ head priorArgs, Layered.Check.PhysApps (fun x => termCell t0.scope x.val) head priorArgs f0 →
+        Layered.Check.PhysApps (fun x => termCell res.2.scope x.val) head
+          (priorArgs ++ iter.slice.val.drop iter.i) res.1 := by
+  partial_induct term.Terms.apps_loop
+  intro loop ih iter t0 f0 res hcall hst hf0 hxs head priorArgs apps
+  obtain ⟨⟨opt, iter1⟩, hnext, hcall⟩ := bind_eq_ok hcall
+  unfold core.slice.iter.IteratorSliceIter.next at hnext
+  split at hnext
+  · rename_i hlt
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hnext)
+    have hlt' : iter.i < iter.slice.val.length := by simpa [Slice.len] using hlt
+    have hdrop : iter.slice.val.drop iter.i =
+        iter.slice.val[iter.i] :: iter.slice.val.drop (iter.i + 1) :=
+      (List.cons_getElem_drop_succ (h := hlt')).symm
+    obtain ⟨⟨f1, t1⟩, happ, hcall⟩ := bind_eq_ok hcall
+    obtain ⟨rf0, hrf0⟩ := hst.terms.decodes f0 hf0
+    have haLt : iter.slice.val[iter.i].val < termLen t0.scope :=
+      hxs _ (by rw [hdrop]; exact List.mem_cons_self)
+    obtain ⟨ra, hra⟩ := hst.terms.decodes iter.slice.val[iter.i] haLt
+    obtain ⟨hst1, hcell1, -, hraw1⟩ := Layered.Terms.node_raw (n := .App f0 iter.slice.val[iter.i])
+      hst.terms.store ⟨rf0, ra, rfl, hrf0, hra⟩ happ
+    obtain ⟨hst1Full, -, -, -⟩ := Layered.Terms.terms_node_store_ok hst happ
+    have hcellF1 : termCell t1.scope f1.val = some (.App f0 iter.slice.val[iter.i]) :=
+      terms_node_cell_app hst.terms.store happ
+    have hf1lt : f1.val < termLen t1.scope := Layered.Check.rawTermDenotes_lt hst1 hraw1
+    have haslt : ∀ x ∈ iter.slice.val.drop (iter.i + 1), x.val < termLen t1.scope := fun x hx => by
+      obtain ⟨rx, hrx⟩ := hst.terms.decodes x (hxs x (by rw [hdrop]; exact List.mem_cons_of_mem _ hx))
+      exact Layered.Check.rawTermDenotes_lt hst1 (hrx.mono hcell1.cells)
+    rw [hdrop, ← List.singleton_append, ← List.append_assoc]
+    exact ih _ t1 f1 res hcall hst1Full hf1lt haslt head _
+      (.snoc (verifier_apps_mono hcell1.cells apps) hcellF1)
+  · rename_i hnlt
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hnext)
+    cases Result.ok_injective hcall
+    have hnil : iter.slice.val.drop iter.i = [] :=
+      List.drop_eq_nil_of_le (by simp [Slice.len] at hnlt; omega)
+    rw [hnil, List.append_nil]
+    exact apps
+
+theorem v_app_spine {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx} {f i : U32}
+    {args : Slice U32}
+    (hst : VState G Δ v) (hf : f.val < termLen v.en.t.scope)
+    (hargs : ∀ a ∈ args.val, a.val < termLen v.en.t.scope)
+    (hsrc : native.Verifier.app v f args = Result.ok (i, w)) :
+    VState G Δ w ∧ VExt v w ∧ w.next = v.next ∧ i.val < termLen w.en.t.scope ∧
+      Layered.Check.PhysApps (fun x => termCell w.en.t.scope x.val) f args.val i := by
+  obtain ⟨rf, hrf⟩ := hst.storeOK.terms.decodes f hf
+  have hargsRaw : ∃ rargs, List.Forall₂ (RawTermDenotes (termCell v.en.t.scope)) args.val rargs := by
+    clear hsrc
+    generalize hxs : args.val = xs at hargs ⊢; clear hxs
+    induction xs with
+    | nil => exact ⟨[], .nil⟩
+    | cons a xs ih =>
+      obtain ⟨ra, hra⟩ := hst.storeOK.terms.decodes a (hargs a List.mem_cons_self)
+      obtain ⟨ras, hras⟩ := ih (fun x hx => hargs x (List.mem_cons_of_mem _ hx))
+      exact ⟨ra :: ras, .cons hra hras⟩
+  obtain ⟨rargs, hrargs⟩ := hargsRaw
+  obtain ⟨hw, built⟩ := Layered.Check.verifier_app_term hst.privBase hrf hrargs hsrc
+  refine ⟨hst.of_privExt (w := w) (hw := by rw [hw]) built.growth built.u,
+    vext_of_built (w := w) (hw := by rw [hw]) built.growth built.u (by rw [hw]),
+    by rw [hw], built.bound, ?_⟩
+  unfold native.Verifier.app at hsrc
+  obtain ⟨⟨i', t'⟩, happs, hok⟩ := bind_eq_ok hsrc
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hok)
+  unfold term.Terms.apps SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter at happs
+  obtain ⟨iter, hiter, hloop⟩ := bind_eq_ok happs
+  cases Result.ok_injective hiter
+  exact verifier_apps_loop _ v.en.t f (i', t') hloop hst.storeOK hf (by simpa using hargs) f List.nil .nil
+
+private theorem vread_app_step {use : ReadingUse} {L : LogicalWorld} {w : native.Verifier} {S_drop : U32 → Bool}
     {g : GenContextC} {K₀ : U32 → Prop} {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length}
     {f a e : U32} {fE aE : Expr L.ζ 0 ps.length}
-    (hf : VRead L w S_drop g K₀ ps Γ f fE) (ha : VRead L w S_drop g K₀ ps Γ a aE)
+    (hf : VReading use L w S_drop g K₀ ps Γ f fE) (ha : VReading use L w S_drop g K₀ ps Γ a aE)
     (hcell : termCell w.en.t.scope e.val = some (.App f a)) :
-    VRead L w S_drop g K₀ ps Γ e (.app fE aE) := by
+    VReading use L w S_drop g K₀ ps Γ e (.app fE aE) := by
   obtain ⟨hnd, hlt, havF, hctF, hstrF, hdenF, hptF, hcpF⟩ := hf
   obtain ⟨-, -, havA, hctA, hstrA, hdenA, hptA, hcpA⟩ := ha
   refine ⟨hnd, hlt, fun i => .app hcell (havF i) (havA i), ?_, ?_,
-    .app hcell hdenF hdenA, .app hcell hptF hptA, .app hcell hcpF hcpA⟩
+    .app hcell hdenF hdenA, .app hcell hptF hptA, ?_⟩
   · intro c hct
     cases hct with
     | appL hc' h => rw [hcell] at hc'; cases hc'; exact hctF c h
@@ -3053,6 +3139,40 @@ private theorem vread_app_step {L : LogicalWorld} {w : native.Verifier} {S_drop 
     | appL hc' h => rw [hcell] at hc'; cases hc'; exact hstrF h
     | appR hc' h => rw [hcell] at hc'; cases hc'; exact hstrA h
     | _ => simp [hcell] at *
+  · cases use
+    · exact .app hcell hcpF hcpA
+    · trivial
+
+private theorem forall₂_snoc_inv {α β : Type} {R : α → β → Prop}
+    {xs : List α} {a : α} {ys : List β}
+    (h : List.Forall₂ R (xs ++ [a]) ys) :
+    ∃ ysInit b, ys = ysInit ++ [b] ∧ List.Forall₂ R xs ysInit ∧ R a b := by
+  induction xs generalizing ys with
+  | nil =>
+    cases h with
+    | cons ha hnil =>
+      cases hnil
+      exact ⟨[], _, rfl, .nil, ha⟩
+  | cons x xs ih =>
+    cases h with
+    | cons hx hrest =>
+      obtain ⟨ysInit, b, rfl, h1, h2⟩ := ih hrest
+      exact ⟨_ :: ysInit, b, rfl, .cons hx h1, h2⟩
+
+theorem VReading.of_apps {use : ReadingUse} {L : LogicalWorld} {w : native.Verifier}
+    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
+    {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length}
+    {f i : U32} {args : List U32} {fE : Expr L.ζ 0 ps.length} {argsE : List (Expr L.ζ 0 ps.length)}
+    (apps : Layered.Check.PhysApps (fun x => termCell w.en.t.scope x.val) f args i)
+    (fn : VReading use L w S_drop g K₀ ps Γ f fE)
+    (argv : List.Forall₂ (VReading use L w S_drop g K₀ ps Γ) args argsE) :
+    VReading use L w S_drop g K₀ ps Γ i (Model.Native.ap fE argsE) := by
+  induction apps generalizing argsE with
+  | nil => cases argv; exact fn
+  | snoc _ cell ih =>
+    obtain ⟨priorArgs, a, rfl, prior, last⟩ := forall₂_snoc_inv argv
+    rw [Model.Native.ap, List.foldl_append]
+    exact vread_app_step (ih prior) last cell
 
 theorem v_app {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
@@ -3064,61 +3184,13 @@ theorem v_app {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     (hargs : List.Forall₂ (VRead L v S_drop g K₀ ps Γ) args.val argsE)
     (hcall : native.Verifier.app v f args = Result.ok (i, w)) :
     VState G Δ w ∧ VExt v w ∧ w.next = v.next ∧ VRead L w S_drop g K₀ ps Γ i (Model.Native.ap fE argsE) := by
-  unfold native.Verifier.app at hcall
-  obtain ⟨⟨i', t'⟩, happs, hok⟩ := bind_eq_ok hcall
-  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hok)
-  unfold term.Terms.apps SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter at happs
-  obtain ⟨iter, hiter, hloop⟩ := bind_eq_ok happs
-  cases Result.ok_injective hiter
-  have loopAux : ∀ (iter : core.slice.iter.Iter U32) (t0 : term.Terms) (f0 : U32) (res : U32 × term.Terms),
-      term.Terms.apps_loop iter t0 f0 = Result.ok res →
-      ∀ (v0 : native.Verifier) (fE0 : Expr L.ζ 0 ps.length) (xsE : List (Expr L.ζ 0 ps.length)),
-        v0.en.t = t0 →
-        VState G Δ v0 →
-        VRead L v0 S_drop g K₀ ps Γ f0 fE0 →
-        List.Forall₂ (VRead L v0 S_drop g K₀ ps Γ) (iter.slice.val.drop iter.i) xsE →
-        let w0 : native.Verifier := { v0 with en := { v0.en with t := res.2 } }
-        VState G Δ w0 ∧ VExt v0 w0 ∧ VRead L w0 S_drop g K₀ ps Γ res.1 (xsE.foldl .app fE0) := by
-    partial_induct term.Terms.apps_loop
-    intro loop ih iter t0 f0 res hcall0 v0 fE0 xsE ht0 hst0 hf0 hxs
-    subst ht0
-    obtain ⟨⟨opt, iter1⟩, hnext, hcall0⟩ := bind_eq_ok hcall0
-    unfold core.slice.iter.IteratorSliceIter.next at hnext
-    split at hnext
-    · rename_i hlt
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hnext)
-      have hlt' : iter.i < iter.slice.val.length := by simpa [Slice.len] using hlt
-      have hdrop : iter.slice.val.drop iter.i =
-          iter.slice.val[iter.i] :: iter.slice.val.drop (iter.i + 1) :=
-        (List.cons_getElem_drop_succ (h := hlt')).symm
-      rw [hdrop] at hxs
-      cases hxs with
-      | cons ha hrest =>
-        obtain ⟨⟨f1, t1⟩, happ1, hcall0⟩ := bind_eq_ok hcall0
-        obtain ⟨rf0, hrf0⟩ := exprDenotes_raw hf0.2.2.2.2.2.1
-        obtain ⟨ra, hra⟩ := exprDenotes_raw ha.2.2.2.2.2.1
-        have built := Layered.Check.built_node hst0.privBase happ1 ⟨rf0, ra, rfl, hrf0, hra⟩
-        let v1 : native.Verifier := { v0 with en := { v0.en with t := t1 } }
-        have hext1 : VExt v0 v1 := vext_of_built (w := v1) rfl built.growth built.u (Nat.le_refl _)
-        have hst1 : VState G Δ v1 := hst0.of_privExt (w := v1) rfl built.growth built.u
-        have hcell1 : termCell t1.scope f1.val = some (.App f0 iter.slice.val[iter.i]) :=
-          terms_node_cell_app hst0.storeOK.terms.store happ1
-        have hf1 : VRead L v1 S_drop g K₀ ps Γ f1 (.app fE0 _) :=
-          vread_app_step (hf0.mono hext1) (ha.mono hext1) hcell1
-        have has1 : List.Forall₂ (VRead L v1 S_drop g K₀ ps Γ) (iter.slice.val.drop (iter.i + 1)) _ :=
-          List.Forall₂.imp (fun _ _ h => h.mono hext1) hrest
-        obtain ⟨hst2, hext2, hres⟩ := ih _ t1 f1 res hcall0 v1 _ _ rfl hst1 hf1 has1
-        exact ⟨hst2, hext1.trans hext2, hres⟩
-    · rename_i hnlt
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hnext)
-      cases Result.ok_injective hcall0
-      have hnil : iter.slice.val.drop iter.i = [] :=
-        List.drop_eq_nil_of_le (by simp [Slice.len] at hnlt; omega)
-      rw [hnil] at hxs
-      cases hxs
-      exact ⟨hst0, VExt.refl _, hf0⟩
-  obtain ⟨hst', hext, hres⟩ := loopAux _ v.en.t f (i', t') hloop v fE argsE rfl hst hf (by simpa using hargs)
-  exact ⟨hst', hext, rfl, hres⟩
+  have bounds : ∀ a ∈ args.val, a.val < termLen v.en.t.scope := by
+    intro a ha
+    obtain ⟨_, _, arg⟩ := List.Forall₂.mem_left hargs ha
+    exact VRead.lt hst arg
+  obtain ⟨st, ext, next, _, apps⟩ := v_app_spine hst (VRead.lt hst hf) bounds hcall
+  exact ⟨st, ext, next, VReading.of_apps apps (hf.mono ext)
+    (List.Forall₂.imp (fun _ _ h => h.mono ext) hargs)⟩
 
 theorem v_bool_type {v : native.Verifier} {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
     {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)} {b : U32}
@@ -4519,57 +4591,20 @@ theorem schemaConstArity_mono {nodes nodes' : U32 → Option expr_ast.Node}
   | piDom hc _ ih => exact .piDom (hn _ _ hc) ih
   | piBody hc _ ih => exact .piBody (hn _ _ hc) ih
 
-private theorem schemaConstArity_apps_loop {c k} :
-    ∀ (iter : core.slice.iter.Iter U32) (t0 : term.Terms) (f0 : U32) (res : U32 × term.Terms),
-      term.Terms.apps_loop iter t0 f0 = Result.ok res →
-      Layered.Terms.StoreOK t0.u.levels t0.scope →
-      f0.val < termLen t0.scope →
-      (∀ x ∈ iter.slice.val.drop iter.i, x.val < termLen t0.scope) →
-      (SchemaConstArity (fun x => termCell t0.scope x.val) c k f0 ∨
-        ∃ a ∈ iter.slice.val.drop iter.i, SchemaConstArity (fun x => termCell t0.scope x.val) c k a) →
-      SchemaConstArity (fun x => termCell res.2.scope x.val) c k res.1 := by
-  partial_induct term.Terms.apps_loop
-  intro loop ih iter t0 f0 res hcall hst hf0 hxs hsc
-  obtain ⟨⟨opt, iter1⟩, hnext, hcall⟩ := bind_eq_ok hcall
-  unfold core.slice.iter.IteratorSliceIter.next at hnext
-  split at hnext
-  · rename_i hlt
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hnext)
-    have hlt' : iter.i < iter.slice.val.length := by simpa [Slice.len] using hlt
-    have hdrop : iter.slice.val.drop iter.i =
-        iter.slice.val[iter.i] :: iter.slice.val.drop (iter.i + 1) :=
-      (List.cons_getElem_drop_succ (h := hlt')).symm
-    obtain ⟨⟨f1, t1⟩, happ, hcall⟩ := bind_eq_ok hcall
-    obtain ⟨rf0, hrf0⟩ := hst.terms.decodes f0 hf0
-    have haLt : iter.slice.val[iter.i].val < termLen t0.scope :=
-      hxs _ (by rw [hdrop]; exact List.mem_cons_self)
-    obtain ⟨ra, hra⟩ := hst.terms.decodes iter.slice.val[iter.i] haLt
-    obtain ⟨hst1, hcell1, -, hraw1⟩ := Layered.Terms.node_raw (n := .App f0 iter.slice.val[iter.i])
-      hst.terms.store ⟨rf0, ra, rfl, hrf0, hra⟩ happ
-    obtain ⟨hst1Full, -, -, -⟩ := Layered.Terms.terms_node_store_ok hst happ
-    have hcellF1 : termCell t1.scope f1.val = some (.App f0 iter.slice.val[iter.i]) :=
-      terms_node_cell_app hst.terms.store happ
-    have hsc1 : SchemaConstArity (fun x => termCell t1.scope x.val) c k f1 ∨
-        ∃ a ∈ iter.slice.val.drop (iter.i + 1), SchemaConstArity (fun x => termCell t1.scope x.val) c k a := by
-      rcases hsc with hf | ⟨a, ha, hsca⟩
-      · exact .inl (.fn hcellF1 (schemaConstArity_mono (fun i x h => hcell1.cells i.val x h) hf))
-      · rw [hdrop, List.mem_cons] at ha
-        rcases ha with rfl | hrest
-        · exact .inl (.arg hcellF1 (schemaConstArity_mono (fun i x h => hcell1.cells i.val x h) hsca))
-        · exact .inr ⟨a, hrest, schemaConstArity_mono (fun i x h => hcell1.cells i.val x h) hsca⟩
-    have hf1lt : f1.val < termLen t1.scope := Layered.Check.rawTermDenotes_lt hst1 hraw1
-    have haslt : ∀ x ∈ iter.slice.val.drop (iter.i + 1), x.val < termLen t1.scope := fun x hx => by
-      obtain ⟨rx, hrx⟩ := hst.terms.decodes x (hxs x (by rw [hdrop]; exact List.mem_cons_of_mem _ hx))
-      exact Layered.Check.rawTermDenotes_lt hst1 (hrx.mono hcell1.cells)
-    exact ih _ t1 f1 res hcall hst1Full hf1lt haslt hsc1
-  · rename_i hnlt
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hnext)
-    cases Result.ok_injective hcall
-    have hnil : iter.slice.val.drop iter.i = [] :=
-      List.drop_eq_nil_of_le (by simp [Slice.len] at hnlt; omega)
-    rcases hsc with hf | ⟨a, ha, _⟩
-    · exact hf
-    · rw [hnil] at ha; cases ha
+private theorem schemaConstArity_apps {nodes : U32 → Option expr_ast.Node}
+    {f i : U32} {args : List U32} {c : U32} {k : Nat}
+    (apps : Layered.Check.PhysApps nodes f args i)
+    (use : SchemaConstArity nodes c k f ∨ ∃ a ∈ args, SchemaConstArity nodes c k a) :
+    SchemaConstArity nodes c k i := by
+  induction apps with
+  | nil => simpa using use
+  | snoc _ cell ih =>
+    rcases use with fn | ⟨a, mem, arg⟩
+    · exact .fn cell (ih (.inl fn))
+    rcases List.mem_append.mp mem with prior | last
+    · exact .fn cell (ih (.inr ⟨a, prior, arg⟩))
+    obtain rfl := List.mem_singleton.mp last
+    exact .arg cell arg
 
 private theorem schemaConstArity_of_close {nodes : Nat → Option expr_ast.Node} {c k}
     {r : RawTerm} {e : U32} (hr : RawTermDenotes nodes e r) :
@@ -4867,28 +4902,11 @@ theorem v_app_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx} {f
       ∃ a ∈ args.val, SchemaConstArity (fun x => termCell v.en.t.scope x.val) c k a) →
       SchemaConstArity (fun x => termCell w.en.t.scope x.val) c k i := by
   have hsrc := verifier_app_srcP hst.storeOK hst.levelsWF legal hcall
-  obtain ⟨rf, hrf⟩ := hst.storeOK.terms.decodes f hf
-  have hargsRaw : ∃ rargs, List.Forall₂ (RawTermDenotes (termCell v.en.t.scope)) args.val rargs := by
-    clear hcall hsrc
-    generalize hxs : args.val = xs at hargs ⊢; clear hxs
-    induction xs with
-    | nil => exact ⟨[], .nil⟩
-    | cons a xs ih =>
-      obtain ⟨ra, hra⟩ := hst.storeOK.terms.decodes a (hargs a List.mem_cons_self)
-      obtain ⟨ras, hras⟩ := ih (fun x hx => hargs x (List.mem_cons_of_mem _ hx))
-      exact ⟨ra :: ras, .cons hra hras⟩
-  obtain ⟨rargs, hrargs⟩ := hargsRaw
-  obtain ⟨hw, built⟩ := Layered.Check.verifier_app_term hst.privBase hrf hrargs hsrc
-  refine ⟨hst.of_privExt (w := w) (hw := by rw [hw]) built.growth built.u,
-    vext_of_built (w := w) (hw := by rw [hw]) built.growth built.u (by rw [hw]),
-    by rw [hw], built.bound, fun c k hsc => ?_⟩
-  unfold native.Verifier.app at hsrc
-  obtain ⟨⟨i', t'⟩, happs, hok⟩ := bind_eq_ok hsrc
-  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hok)
-  unfold term.Terms.apps SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter at happs
-  obtain ⟨iter, hiter, hloop⟩ := bind_eq_ok happs
-  cases Result.ok_injective hiter
-  exact schemaConstArity_apps_loop _ v.en.t f (i', t') hloop hst.storeOK hf (by simpa using hargs) (by simpa using hsc)
+  obtain ⟨st, ext, next, bound, apps⟩ := v_app_spine hst hf hargs hsrc
+  refine ⟨st, ext, next, bound, fun c k use => schemaConstArity_apps apps ?_⟩
+  rcases use with fn | ⟨a, mem, arg⟩
+  · exact .inl (schemaConstArity_mono (fun j z h => ext.cells j.val z h) fn)
+  · exact .inr ⟨a, mem, schemaConstArity_mono (fun j z h => ext.cells j.val z h) arg⟩
 
 theorem v_app2_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx} {f a b i : U32}
     {o : Option InputId} {q rest : Cursor pureSignature}
