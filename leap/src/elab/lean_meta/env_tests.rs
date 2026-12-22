@@ -372,16 +372,14 @@ fn parametric_attribute_queries_match_lean_for_both_export_orders() {
                 let init = super::super::fun(rt, attr_name);
                 let attr = rt.call_objs(init, Vec::new()).unwrap();
                 let ext = attr.borrow().field(1).to_owned();
-                let ver = exts_version(crate::elab::lean_meta::env::Env::of(env_root.ref_handle()).unwrap().exts()).unwrap();
-                let st = state(rt, ext.borrow().field(0), ver).unwrap();
-                let modules = st.ref_handle().field(0);
+                let table = image_entry_table(rt, attr_name).unwrap();
                 let mut names = vec![local.clone(), absent.clone()];
                 rt.host.exts.extra_owners.insert(NameKey::from_any(absent.borrow()), 0);
-                for (position, (source, _)) in sources.iter().enumerate() {
+                for (source, _) in &sources {
                     let Src::Image(image) = source else { continue };
-                    let entries = modules.array_get(position);
-                    for i in 0..entries.array_size().min(2) {
-                        let name = entries.array_get(i).field(0);
+                    let Some(entries) = visible_image_entries(rt, *image as usize, &table) else { continue };
+                    for i in 0..entries.get().array_size().min(2) {
+                        let name = entries.get().array_get(i).field(0);
                         rt.host.exts.extra_owners.insert(NameKey::from_any(name), *image as usize);
                         names.push(name.to_owned());
                         present += 1;
