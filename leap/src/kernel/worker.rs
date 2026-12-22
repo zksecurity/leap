@@ -1686,7 +1686,8 @@ impl BuildKernel {
         }
     }
 
-    /// Drain already-ready replies for pipelined imports / `begin_module_async` without blocking.
+    /// Drain already-ready replies for pipelined imports / `begin_module_async` without blocking, but for the reply to
+    /// gathered unexposed definitions ([`Self::register_unexposed_defs`]), which it sends and waits for.
     /// Returns `Ok(true)` once every queued import/begin request has been acknowledged.
     pub fn try_flush_imports(&mut self) -> Result<bool, String> {
         match self {
@@ -1806,8 +1807,6 @@ impl BuildKernel {
     ) -> Result<(), String> {
         match self {
             Self::Background(w) => {
-                // The image takes the place of what they were registered over, and brings its own.
-                w.unexposed.clear();
                 w.finish_pending()?;
                 w.request(&Request::LoadBootstrapImage(path.to_path_buf(), sections.clone(), hidden));
                 w.pending_bootstrap = Some(sections);
@@ -1828,7 +1827,6 @@ impl BuildKernel {
     ) -> Result<(), String> {
         match self {
             Self::Background(w) => {
-                w.unexposed.clear();
                 w.finish_pending()?;
                 w.request(&Request::LoadAndReplayBootstrap(base, sections));
                 w.pending_bootstrap = Some(order);
@@ -8096,6 +8094,20 @@ mod tests {
         let Some(Request::RegisterUnexposedDefs(second)) = receive_next(&mut sent).unwrap() else { panic!("the third request") };
         assert_eq!(second, vec![(3, hidden("c"))]);
         assert!(sent.buffer().is_empty());
+    }
+
+    #[test]
+    fn a_refused_image_leaves_the_unexposed_definitions_registered_before_it() {
+        let replies = [Ok(Vec::new()), Err(RequestError::Refused("no such image".into())), Ok(Vec::new())];
+        let (mut kernel, sent) = scripted_client(replies.into_iter().map(check_reply).collect());
+        let mut sent = BufReader::new(sent);
+        kernel.register_unexposed_defs(1, hidden("a")).unwrap();
+        assert!(kernel.load_bootstrap_image(std::path::Path::new("missing"), Vec::new(), Vec::new()).is_err());
+        kernel.register_modules(&[(2, "M".into())]).unwrap();
+        let Some(Request::RegisterUnexposedDefs(first)) = receive_next(&mut sent).unwrap() else { panic!("the first request") };
+        assert_eq!(first, vec![(1, hidden("a"))]);
+        assert!(matches!(receive_next(&mut sent).unwrap(), Some(Request::LoadBootstrapImage(..))));
+        assert!(matches!(receive_next(&mut sent).unwrap(), Some(Request::RegisterModules(_))));
     }
 
     #[test]
