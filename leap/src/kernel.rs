@@ -1431,18 +1431,31 @@ impl crate::meta::Meta {
         let rec_doms = domains(&self.st, recs[0].ty, start_minor + nminors as usize);
         let minor_doms = &rec_doms[start_minor..];
         let mut occurrences = nested_occurrences(&mut self.st, recs[0].ty, nparams, nmotives as usize, types.len(), &self.env);
-        // The kernel builds minor premises in recursor order, one for each recursor rule. The rules retain
-        // their constructor names even when a nested occurrence cannot be recovered from the motive type.
-        let minor_names: Vec<Name> = recs.iter().flat_map(|rec| {
-            let Kind::Rec { rules, .. } = &rec.kind else { unreachable!() };
-            rules.iter().map(|rule| rule.ctor)
-        }).map(|ctor| {
-            let owner = by_name.get(&ctor).copied().or_else(|| self.env.get(&self.st, ctor)).and_then(|c| {
+        // The kernel builds minor premises in recursor order, one for each recursor rule when large
+        // elimination is enabled (retaining constructor names even if a nested occurrence cannot be
+        // recovered from the motive type). Without large elimination, Lean 4.38 emits no rules, so
+        // minor premises follow the block's constructors and then the recovered nested occurrences.
+        let short_ctor_name = |st: &mut Store, env: &crate::env::Env, ctor: Name| {
+            let owner = by_name.get(&ctor).copied().or_else(|| env.get(st, ctor)).and_then(|c| {
                 let Kind::Ctor { induct, .. } = &c.kind else { return None };
                 Some(*induct)
-            }).unwrap_or_else(|| self.st.names.prefix(ctor));
-            self.st.names.strip_prefix(owner, ctor).unwrap_or(ctor)
+            }).unwrap_or_else(|| st.names.prefix(ctor));
+            st.names.strip_prefix(owner, ctor).unwrap_or(ctor)
+        };
+        let rule_ctors: Vec<Name> = recs.iter().flat_map(|rec| {
+            let Kind::Rec { rules, .. } = &rec.kind else { unreachable!() };
+            rules.iter().map(|rule| rule.ctor)
         }).collect();
+        let minor_names: Vec<Name> = if !rule_ctors.is_empty() {
+            rule_ctors.into_iter().map(|ctor| short_ctor_name(&mut self.st, &self.env, ctor)).collect()
+        } else {
+            types.iter().flat_map(|t| {
+                let Kind::Induct { ctors, .. } = &t.kind else { unreachable!() };
+                ctors.iter().copied()
+            }).chain(occurrences.iter().flatten().flat_map(|occ| occ.ctors.iter().copied()))
+                .map(|ctor| short_ctor_name(&mut self.st, &self.env, ctor))
+                .collect()
+        };
         if minor_names.len() != nminors as usize {
             return Err("checked recursor rules do not match its minor premises".to_owned());
         }

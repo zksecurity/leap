@@ -85,19 +85,6 @@ impl<C: Core> Elab<C> {
         }
         let u = self.m.instantiate_level(u);
         let u = self.m.normalize_level(u);
-        // `checkResultingUniversePolymorphism`: Lean 4.38 allows `Sort` polymorphism for structures too,
-        // controlled solely by `inductive.checkResultingUniverse`; the error at the view's type (`withTypeRef`).
-        if u != LevelStore::ZERO && !self.m.st_ref().lv.is_never_zero(u) {
-            if let Some(view) = self.m.opts().inductive_check_resulting_universe.then(|| &views[0]) {
-                let reference = self.view_type_syntax(view).unwrap_or_else(|| view.d.clone());
-                let sort = self.m.st().sort(u);
-                return self.with_ref(&reference, |me| me.throw_msg(crate::md![
-                    "Invalid universe polymorphic resulting type: The resulting universe is not `Prop`, but it may be `Prop` for some parameter values:",
-                    indent_d(MsgData::Expr(sort)),
-                    MsgData::Hint("A possible solution is to use levels of the form `max 1 _` or `_ + 1` to ensure the universe is of the form `Type _`".into()),
-                ]));
-            }
-        }
         for (view, cs) in views.iter().zip(ctors) {
             if u != LevelStore::ZERO && let Some((_, state)) = structures.iter().find(|(name, _)| *name == view.name) {
                 let ctx = self.m.lctx();

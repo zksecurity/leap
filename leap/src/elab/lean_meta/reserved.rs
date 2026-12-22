@@ -444,7 +444,11 @@ fn is_builtin_reserved_pred_name(mut name: Ref<'_, lean_rt::views::Name>) -> boo
 
 fn verify_builtin_pred_array<C: Core>(rt: &Rt<MetaHost<C>>, arr: Ref<'_, lean_rt::view::Array<Any>>) -> bool {
     for elem in arr.iter() {
-        let Some(c) = elem.closure() else { return false };
+        let Some(fields) = elem.ctor_fields() else { return false };
+        if elem.tag() != 0 || fields.len() != 2 {
+            return false;
+        }
+        let Some(c) = fields[1].closure() else { return false };
         if c.fixed() != 0 || !is_builtin_reserved_pred_name(rt.fns[c.fun_id() as usize].name()) {
             return false;
         }
@@ -454,8 +458,14 @@ fn verify_builtin_pred_array<C: Core>(rt: &Rt<MetaHost<C>>, arr: Ref<'_, lean_rt
 
 fn only_builtin_reserved_predicates<C: Core>(rt: &mut Rt<MetaHost<C>>, env: Ref<'_>) -> R<bool> {
     if rt.host.reserved_preds.handles.is_none() {
-        let ext_id = super::fun(rt, "Lean.reservedNamePredicatesExt");
-        let ref_id = super::fun(rt, "Lean.reservedNamePredicatesRef");
+        let Some(ext_id) = rt.find_str("_private.Lean.ResolveName.0.Lean.reservedNamePredsExt") else {
+            rt.host.reserved_preds.handles = Some(None);
+            return Ok(false);
+        };
+        let Some(ref_id) = rt.find_str("_private.Lean.ResolveName.0.Lean.reservedNamePredsRef") else {
+            rt.host.reserved_preds.handles = Some(None);
+            return Ok(false);
+        };
         if matches!(rt.fns[ext_id as usize].kind, lean_rt::interp::Kind::Missing)
             || matches!(rt.fns[ref_id as usize].kind, lean_rt::interp::Kind::Missing)
         {
@@ -628,15 +638,17 @@ mod tests {
             layer.rt.with_test_elab(&mut elab, |rt| {
                 let module = rt.elab().module;
                 let env = super::super::env::environment(rt, module).unwrap();
-                // 1. All 13 Lean 4.37 builtin predicates must be recognized.
-                let ref_id = super::super::fun(rt, "Lean.reservedNamePredicatesRef");
+                // 1. All 13 Lean 4.38 builtin predicates must be recognized.
+                let ref_id = super::super::fun(rt, "_private.Lean.ResolveName.0.Lean.reservedNamePredsRef");
                 let ref_obj = rt.call_objs(ref_id, Vec::new()).unwrap();
-                let cell = ref_obj.borrow().as_any_ref().expect("reservedNamePredicatesRef ST.Ref");
+                let cell = ref_obj.borrow().as_any_ref().expect("reservedNamePredsRef ST.Ref");
                 let orig_arr = cell.get_owned();
                 let arr_view = orig_arr.borrow().downcast::<lean_rt::view::Array<Any>>().unwrap();
                 assert!(arr_view.len() >= 10, "expected Lean builtin reserved-name predicates, got {}", arr_view.len());
                 for (idx, elem) in arr_view.iter().enumerate() {
-                    let c = elem.closure().unwrap_or_else(|| panic!("pred {idx} not a closure"));
+                    let fields = elem.ctor_fields().unwrap_or_else(|| panic!("pred {idx} not a ReservedNamePredicate ctor"));
+                    assert_eq!(fields.len(), 2, "pred {idx} expected 2 fields");
+                    let c = fields[1].closure().unwrap_or_else(|| panic!("pred {idx} isReserved not a closure"));
                     assert_eq!(c.fixed(), 0, "builtin predicate #{idx} unexpectedly has captured args");
                     let fn_name = rt.fns[c.fun_id() as usize].name();
                     assert!(
@@ -648,18 +660,21 @@ mod tests {
                 assert!(only_builtin_reserved_predicates(rt, env.ref_handle()).unwrap(),
                     "stock Lean builtin reserved-name predicates must pass verification");
 
-                // 2. Injecting an unrecognized closure into `reservedNamePredicatesRef` must disable the fast path.
-                let custom = Obj::closure(super::super::fun(rt, "Lean.Name.isAnonymous"), 2);
+                // 2. Injecting an unrecognized closure into `reservedNamePredsRef` must disable the fast path.
+                let cand = arr_view.iter().next().unwrap().field(0).to_owned();
+                let custom_fn = Obj::closure(super::super::fun(rt, "Lean.Name.isAnonymous"), 2);
+                let custom = Obj::ctor(0, &[cand.clone(), custom_fn]);
                 let mut elems: Vec<Obj> = arr_view.iter().map(|e| e.to_owned()).collect();
                 elems.push(custom);
                 let augmented = Obj::array_of(elems.into_iter()).erase();
                 cell.modify(rt, |_| (augmented, ())).unwrap();
                 assert!(!only_builtin_reserved_predicates(rt, env.ref_handle()).unwrap(),
-                    "custom predicate in reservedNamePredicatesRef must disable fast filter");
+                    "custom predicate in reservedNamePredsRef must disable fast filter");
 
                 // 3. Injecting a builtin function with a captured argument must also disable the fast path.
-                let first_builtin_id = arr_view.iter().next().unwrap().closure().unwrap().fun_id();
-                let partial_builtin = Obj::closure_of(first_builtin_id, 2, vec![Obj::scalar(0)]);
+                let first_builtin_id = arr_view.iter().next().unwrap().field(1).closure().unwrap().fun_id();
+                let partial_builtin_fn = Obj::closure_of(first_builtin_id, 2, vec![Obj::scalar(0)]);
+                let partial_builtin = Obj::ctor(0, &[cand, partial_builtin_fn]);
                 let mut elems_partial: Vec<Obj> = arr_view.iter().map(|e| e.to_owned()).collect();
                 elems_partial.push(partial_builtin);
                 let augmented_partial = Obj::array_of(elems_partial.into_iter()).erase();
