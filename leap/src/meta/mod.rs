@@ -1228,6 +1228,8 @@ pub(super) struct RealizationMemos {
     pub(super) undo_epoch: u64,
     pub(super) whnf_memo: WhnfMemo,
     pub(super) infer_memo: InferMemo,
+    ctx_membership: ctx::Membership,
+    assignment_scopes: ctx::Membership,
 }
 
 type MVarNames = im::HashMap<Name, u32, rustc_hash::FxBuildHasher>;
@@ -1729,10 +1731,8 @@ pub struct Meta {
     realization_stores: Vec<Store>,
     /// Recycled vacant `Env` placeholders of finished realizations (`fork_realization`), avoiding `mmap`/`munmap` per fork.
     realization_envs: Vec<Env>,
-    /// Recycled memo tables of finished realizations (`fork_realization`), avoiding 1.15 MiB zeroed reallocations.
+    /// Memo buffers of finished realizations, invalidated on entry to the next scope.
     realization_memos: Vec<RealizationMemos>,
-    /// Membership tables of finished realizations, cleared, for the next one's (`fork_realization`).
-    membership_pool: Vec<ctx::Membership>,
     pub env: Env,
     /// Changes to the environment's metadata and module views, including restored branches.
     pub(crate) environment_generation: u64,
@@ -2090,22 +2090,21 @@ impl Meta {
     }
 
     fn with_known(st: Store, env: Env, info: Info, k: crate::known::Known) -> Meta {
-        Self::with_known_memos(st, env, info, k, None, false)
+        Self::with_known_memos(st, env, info, k, None)
     }
 
     pub(super) fn with_known_memos(
         st: Store, env: Env, info: Info, k: crate::known::Known,
-        memos: Option<RealizationMemos>, vacant: bool,
+        memos: Option<RealizationMemos>,
     ) -> Meta {
-        let (imv_memo, assign_epoch, undo_epoch, whnf_memo, infer_memo) = if vacant {
-            (
-                memo::ImvMemo::new(),
-                1,
-                1,
-                empty_whnf_memo(),
-                empty_infer_memo(),
-            )
-        } else if let Some(mut memos) = memos {
+        let mut ctx_membership = ctx::Membership::default();
+        let mut dq = defeq::DefEqState::default();
+        let (imv_memo, assign_epoch, undo_epoch, whnf_memo, infer_memo) = if let Some(mut memos) = memos {
+            // Local IDs can be reused for unrelated terms in the next scope.
+            ctx_membership = memos.ctx_membership;
+            ctx_membership.clear();
+            dq.assignment_scopes = memos.assignment_scopes;
+            dq.assignment_scopes.clear();
             memos.whnf_memo.clear();
             memos.infer_memo.clear();
             let (assign_epoch, undo_epoch) = if memos.imv_epoch < u64::MAX - 1 && memos.undo_epoch < u64::MAX - 1 {
@@ -2135,7 +2134,6 @@ impl Meta {
             realization_stores: Vec::new(),
             realization_envs: Vec::new(),
             realization_memos: Vec::new(),
-            membership_pool: Vec::new(),
             env,
             caches_red,
             info,
@@ -2151,7 +2149,7 @@ impl Meta {
                 kind: LocalKind::Default,
             }],
             ctx_nodes: vec![CtxNode { fvar: 0, name: Name::ANON, prev: Ctx(0), len: 0, last_inst: Ctx(0), run: Ctx(0), jump: Ctx(0), max_root: 0 }],
-            ctx_membership: Default::default(),
+            ctx_membership,
             ctx_remaps: None,
             ctx_remap_nodes: vec![RemapNode { parent: 0, root: 0, fvar: 0, depth: 0 }],
             ctx_remap_step: FxHashMap::default(),
@@ -2204,7 +2202,7 @@ impl Meta {
             cfg: defeq::Cfg::default(),
             opts: Opts::default(),
             project_opts: Opts::default(),
-            dq: defeq::DefEqState::default(),
+            dq,
             k,
             inst_trie: discr::InstTrie::new(),
             hidden: None,

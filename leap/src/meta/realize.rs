@@ -146,7 +146,7 @@ impl EnvironmentReader {
         let constants = view.constants.branch(&mut self.index);
         let store = view.store.branch(self.buffers.take().unwrap_or_default());
         let mut inner = Meta::with_known_memos(store, constants, view.state.info.clone(),
-            view.known, self.memos.take(), false);
+            view.known, self.memos.take());
         inner.import_revision = view.import_revision;
         inner.data_names = view.data_names;
         inner.use_environment(&view.state);
@@ -154,16 +154,10 @@ impl EnvironmentReader {
     }
 
     pub(crate) fn release(&mut self, inner: Meta) {
-        self.buffers = Some(inner.st.into_buffers());
-        self.index = Some(inner.env.into_reader());
-        self.memos = Some(super::RealizationMemos {
-            imv_memo: inner.imv_memo,
-            imv_epoch: inner.assign_epoch.wrapping_add(inner.delayed_wb_epoch),
-            assign_epoch: inner.assign_epoch,
-            undo_epoch: inner.undo_epoch,
-            whnf_memo: inner.whnf_memo,
-            infer_memo: inner.infer_memo,
-        });
+        let (store, env, memos) = inner.into_reusable_parts();
+        self.buffers = Some(store.into_buffers());
+        self.index = Some(env.into_reader());
+        self.memos = Some(memos);
     }
 }
 
@@ -475,9 +469,21 @@ impl Meta {
     }
 
     /// An engine of this one's known constants that holds nothing else ([`crate::core::Core::vacant`]).
-    /// Swap-only placeholder shell: skips allocating the 1.15 MiB reduction memo tables.
     pub fn vacant(&self) -> Meta {
-        Meta::with_known_memos(Store::empty(), Env::new(Vec::new()), crate::info::Info::default(), self.k.clone(), None, true)
+        Meta::with_known(Store::empty(), Env::new(Vec::new()), crate::info::Info::default(), self.k.clone())
+    }
+
+    fn into_reusable_parts(self) -> (Store, Env, super::RealizationMemos) {
+        (self.st, self.env, super::RealizationMemos {
+            imv_memo: self.imv_memo,
+            imv_epoch: self.assign_epoch.wrapping_add(self.delayed_wb_epoch),
+            assign_epoch: self.assign_epoch,
+            undo_epoch: self.undo_epoch,
+            whnf_memo: self.whnf_memo,
+            infer_memo: self.infer_memo,
+            ctx_membership: self.ctx_membership,
+            assignment_scopes: self.dq.assignment_scopes,
+        })
     }
 
     /// Publish at the same instant as the frozen environment. Its local
@@ -521,7 +527,7 @@ impl Meta {
         let empty = self.realization_stores.pop().unwrap_or_else(Store::empty);
         let empty_env = self.realization_envs.pop().unwrap_or_else(|| Env::new(Vec::new()));
         let memos = self.realization_memos.pop();
-        let mut inner = Meta::with_known_memos(empty, empty_env, env.info.clone(), self.k.clone(), memos, false);
+        let mut inner = Meta::with_known_memos(empty, empty_env, env.info.clone(), self.k.clone(), memos);
         Self::swap_realization_data(self, &mut inner);
         if inner.assign_epoch <= self.assign_epoch {
             inner.assign_epoch = self.assign_epoch + 1;
@@ -539,10 +545,6 @@ impl Meta {
         inner.st.fvar_alias.clone_from(&self.st.fvar_alias);
         inner.st.aliased_roots.clone_from(&self.st.aliased_roots);
         inner.st.fvar_alias_ver = self.st.fvar_alias_ver;
-        // A cleared table of an earlier realization, if any.
-        if let Some(m) = inner.membership_pool.pop() {
-            inner.ctx_membership = m;
-        }
         inner.import_revision = self.import_revision;
         inner.data_names = self.data_names;
         inner.use_environment(env);
@@ -570,27 +572,17 @@ impl Meta {
         inner.env.leave(&walk);
         inner.env.tables.wf = wf;
         inner.env.tables.structural = structural;
-        let mut membership = std::mem::take(&mut inner.ctx_membership);
-        membership.clear();
-        inner.membership_pool.push(membership);
         Self::swap_realization_data(self, &mut inner);
         // The fork's aliases go with it: a later fork reuses the store, and variable IDs are reused.
         inner.st.clear_fvar_aliases();
         if let Some(modules) = &mut self.modules { modules.reserve_constants(self.env.len()); }
         self.hb.units = inner.hb.units;
         self.hb.remainder = inner.hb.remainder;
-        self.realization_stores.push(inner.st);
-        self.realization_envs.push(inner.env);
+        let (store, env, memos) = inner.into_reusable_parts();
+        self.realization_stores.push(store);
+        self.realization_envs.push(env);
         if self.realization_memos.len() < 2 {
-            let imv_epoch = inner.assign_epoch.wrapping_add(inner.delayed_wb_epoch);
-            self.realization_memos.push(super::RealizationMemos {
-                imv_memo: inner.imv_memo,
-                imv_epoch,
-                assign_epoch: inner.assign_epoch,
-                undo_epoch: inner.undo_epoch,
-                whnf_memo: inner.whnf_memo,
-                infer_memo: inner.infer_memo,
-            });
+            self.realization_memos.push(memos);
         }
     }
 
@@ -617,7 +609,7 @@ impl Meta {
         Self::swap_variables(a, b);
         shared!(
             st, env, kernel, root_kernels,
-            realization_stores, realization_envs, realization_memos, membership_pool
+            realization_stores, realization_envs, realization_memos
         );
         std::mem::swap(&mut a.st.fvar_alias, &mut b.st.fvar_alias);
         std::mem::swap(&mut a.st.aliased_roots, &mut b.st.aliased_roots);
@@ -777,10 +769,27 @@ mod tests {
             assert_eq!(a.get_instances(ty).unwrap().len(), 1);
             a.env.push(axiom(private, prop));
             a.info.red.insert(instance, Red::Irreducible);
+            // The same context and variable IDs can describe different
+            // binders in two jobs on a reused reader.
+            let x = a.push_local_raw(Name::ANON, prop, None, BI::Default);
+            let term = x.0;
+            let x = a.fvar_id(x);
+            a.push_local_raw(Name::ANON, prop, None, BI::Default);
+            let scope = a.lctx;
+            assert!(a.ctx_contains(scope, x));
+            a.dq.assignment_scopes.put(scope, term, true);
             reader.release(a);
             let mut b = reader.enter(second);
             assert_eq!(b.find(later).unwrap().ty, prop);
             assert!(b.find(private).is_none());
+            let empty = b.lctx;
+            let y = b.push_local_raw(Name::ANON, prop, None, BI::Default);
+            assert_eq!(b.fvar_id(y), x);
+            b.lctx = empty;
+            b.push_local_raw(Name::ANON, prop, None, BI::Default);
+            assert_eq!(b.lctx, scope);
+            assert!(!b.ctx_contains(scope, x));
+            assert_eq!(b.dq.assignment_scopes.get(scope, term), None);
             assert!(b.get_instances(ty).unwrap().is_empty());
             reader.release(b);
         }).unwrap();
