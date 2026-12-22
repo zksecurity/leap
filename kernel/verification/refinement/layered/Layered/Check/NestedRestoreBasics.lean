@@ -73,9 +73,9 @@ theorem NestedRestoreAt.mono {a b : scope_backend.Storage} {nst : inductive.Nest
 
 /-! ### Literal-gated variants for `Nested` -/
 
-/-- No raw term has a literal under the disabled gate `⟨false, false⟩`. -/
-theorem rawHasLit_off : ∀ {r : RawTerm}, ¬ RawHasLit ⟨false, false⟩ r
-  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ => by simp [RawHasLit]
+/-- No raw term has a literal under the disabled gate `⟨false, false, false⟩`. -/
+theorem rawHasLit_off : ∀ {r : RawTerm}, ¬ RawHasLit ⟨false, false, false⟩ r
+  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => by simp [RawHasLit]
   | .app f a | .lam f a | .pi f a => by simp [RawHasLit, rawHasLit_off (r := f), rawHasLit_off (r := a)]
   | .letE t v b => by simp [RawHasLit, rawHasLit_off (r := t), rawHasLit_off (r := v), rawHasLit_off (r := b)]
   | .proj _ _ s => rawHasLit_off (r := s)
@@ -83,7 +83,7 @@ theorem rawHasLit_off : ∀ {r : RawTerm}, ¬ RawHasLit ⟨false, false⟩ r
 /-- Shifting de Bruijn indices does not introduce gated literals. -/
 private theorem rawHasLit_shift {g : LitGate} : ∀ {t : RawTerm} {k a : Nat}, RawHasLit g (t.shift k a) → RawHasLit g t
   | .bound _, _, _, h => by simp [RawTerm.shift, RawHasLit] at h
-  | .free _, _, _, h | .sort _, _, _, h | .const _ _, _, _, h | .natLit _, _, _, h | .strLit _, _, _, h => h
+  | .free _, _, _, h | .sort _, _, _, h | .const _ _, _, _, h | .natLit _, _, _, h | .strLit _, _, _, h | .byteArrayLit _, _, _, h => h
   | .app f a, _, _, h | .lam f a, _, _, h | .pi f a, _, _, h => by
     simp only [RawTerm.shift, RawHasLit] at h ⊢
     exact h.imp rawHasLit_shift rawHasLit_shift
@@ -102,7 +102,7 @@ theorem rawHasLit_substBlock {g : LitGate} {args : List RawTerm} :
     · split at h
       · exact .inr ⟨_, List.getElem_mem _, rawHasLit_shift h⟩
       · simp [RawHasLit] at h
-  | .free _, _, h | .sort _, _, h | .const _ _, _, h | .natLit _, _, h | .strLit _, _, h => .inl h
+  | .free _, _, h | .sort _, _, h | .const _ _, _, h | .natLit _, _, h | .strLit _, _, h | .byteArrayLit _, _, h => .inl h
   | .app f a, _, h | .lam f a, _, h | .pi f a, _, h => by
     simp only [RawTerm.substBlock, RawHasLit] at h ⊢
     rcases h with h | h
@@ -119,7 +119,7 @@ theorem rawHasLit_substBlock {g : LitGate} {args : List RawTerm} :
 /-- Closing a free variable does not introduce gated literals. -/
 private theorem rawHasLit_close {g : LitGate} {fv : U32} :
     ∀ {r : RawTerm} {d : Nat}, RawHasLit g (r.close fv d) → RawHasLit g r
-  | .bound _, _, h | .sort _, _, h | .const _ _, _, h | .natLit _, _, h | .strLit _, _, h => h
+  | .bound _, _, h | .sort _, _, h | .const _ _, _, h | .natLit _, _, h | .strLit _, _, h | .byteArrayLit _, _, h => h
   | .free u, _, h => by simp only [RawTerm.close] at h; split at h <;> simp [RawHasLit] at h
   | .app f a, _, h | .lam f a, _, h | .pi f a, _, h => by
     simp only [RawTerm.close, RawHasLit] at h ⊢; exact h.imp rawHasLit_close rawHasLit_close
@@ -161,7 +161,7 @@ theorem rawHasLit_spine_arg {g : LitGate} : ∀ {r x : RawTerm}, x ∈ (RawTerm.
     · exact .inr h
   | .bound _, _, hx, _ | .free _, _, hx, _ | .sort _, _, hx, _ | .const _ _, _, hx, _
   | .lam _ _, _, hx, _ | .pi _ _, _, hx, _ | .letE _ _ _, _, hx, _ | .natLit _, _, hx, _
-  | .strLit _, _, hx, _ | .proj _ _ _, _, hx, _ => by simp [RawTerm.spine] at hx
+  | .strLit _, _, hx, _ | .byteArrayLit _, _, hx, _ | .proj _ _ _, _, hx, _ => by simp [RawTerm.spine] at hx
 
 /-- A term in the arena whose decoded raw term has all free variables in `F` and holds no literals gated by `gL`. -/
 def RawScopedLit (nodes : scope_backend.Storage) (gL : LitGate) (e : U32) (F : Nat → Prop) : Prop :=
@@ -174,7 +174,7 @@ theorem RawScopedLit.toScoped {nodes : scope_backend.Storage} {gL : LitGate} {e 
 
 /-- Under the disabled literal gate, `RawScoped` implies `RawScopedLit`. -/
 theorem RawScopedLit.of_off {nodes : scope_backend.Storage} {e : U32} {F : Nat → Prop}
-    (h : RawScoped nodes e F) : RawScopedLit nodes ⟨false, false⟩ e F :=
+    (h : RawScoped nodes e F) : RawScopedLit nodes ⟨false, false, false⟩ e F :=
   let ⟨raw, hr, hf⟩ := h; ⟨raw, hr, hf, rawHasLit_off⟩
 
 /-- Combine `RawScoped` with a literal-freedom proof into `RawScopedLit`. -/
@@ -212,7 +212,7 @@ theorem NestedRestoreAtLit.toAt {nodes : scope_backend.Storage} {gL : LitGate} {
 /-- Upgrade `NestedRestoreAt` to `NestedRestoreAtLit` under the disabled literal gate. -/
 theorem NestedRestoreAt.toLitOff {nodes : scope_backend.Storage} {nst : inductive.Nested}
     {pqs : List (U32 × RawTerm)} (h : NestedRestoreAt nodes nst pqs) :
-    NestedRestoreAtLit nodes ⟨false, false⟩ nst pqs :=
+    NestedRestoreAtLit nodes ⟨false, false, false⟩ nst pqs :=
   ⟨h.1, h.2.1, h.2.2.1, fun _ _ => rawHasLit_off, fun p hp => RawScopedLit.of_off (h.2.2.2 p hp)⟩
 
 /-- Existential witness version of `NestedRestoreAtLit`. -/
@@ -232,7 +232,7 @@ def RowNoLit (nodes : scope_backend.Storage) (gL : LitGate) (d : env.Decl) : Pro
     ∀ rl ∈ rules.val, ∀ r, RawTermDenotes (termCell nodes) rl.rhs r → ¬ RawHasLit gL r
 
 /-- Every row satisfies `RowNoLit` under the disabled literal gate. -/
-theorem RowNoLit.of_off {nodes : scope_backend.Storage} {d : env.Decl} : RowNoLit nodes ⟨false, false⟩ d :=
+theorem RowNoLit.of_off {nodes : scope_backend.Storage} {d : env.Decl} : RowNoLit nodes ⟨false, false, false⟩ d :=
   ⟨fun _ _ => rawHasLit_off, fun _ _ _ _ _ _ _ _ _ _ _ _ => rawHasLit_off⟩
 
 /-! ### Helpers -/
