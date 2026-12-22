@@ -1166,6 +1166,7 @@ impl Core for Meta {
                 && let Some(module) = modules.current
                 && modules.remove_adoption(module, index)
             {
+                self.env.changes.note(index);
                 self.environment_generation += 1;
                 continue;
             }
@@ -1411,6 +1412,11 @@ impl Core for Meta {
         instances: Option<&std::sync::Arc<crate::info::InstanceViewChange>>,
         hints: Option<&crate::info::UnificationHintView>, reducibility: &[(Name, crate::info::Red)],
     ) -> EntriesSaved {
+        // An overlay that changes what a search reads has answers of its own, and leaves those outside it as they are.
+        let searches = instances.is_some() || hints.is_some() || !reducibility.is_empty()
+            || other.iter().any(|r| r.search_input() != crate::record::SearchInput::None);
+        let answers = searches.then(|| self.synth.take_declaration());
+        self.overlay_answers.push(answers);
         if self.overlay_entries.is_empty() && self.entry_journals.is_empty()
             && other.is_empty() && instances.is_none()
         {
@@ -1418,7 +1424,7 @@ impl Core for Meta {
             let saved_simp = has_simp.then(|| self.info.save_simp_state());
             let red_changes = !reducibility.is_empty()
                 && reducibility.iter().any(|&(name, status)| self.info.red.get(&name).copied() != Some(status));
-            let saved_red = red_changes.then(|| (self.info.red.clone(), self.synth.view));
+            let saved_red = red_changes.then(|| self.info.red.clone());
             let saved_hints = hints.is_some().then(|| self.hint_overlay.clone());
             let saved_xcache = (hints.is_some() || !reducibility.is_empty())
                 .then(|| { let env = self.xcache.environment(); std::mem::replace(&mut self.xcache, env) });
@@ -1442,12 +1448,7 @@ impl Core for Meta {
             return EntriesSaved::SimpOnly;
         }
         self.promote_simp_only();
-        let isolates_xcache = instances.is_some() || hints.is_some() || !reducibility.is_empty()
-            || other.iter().any(|r| matches!(r,
-                crate::record::Record::Instance { .. }
-                | crate::record::Record::Reducibility { .. }
-                | crate::record::Record::UnificationHint { .. }));
-        let saved_xcache = isolates_xcache
+        let saved_xcache = searches
             .then(|| { let env = self.xcache.environment(); std::mem::replace(&mut self.xcache, env) });
         let saved = EntriesSaved::Full { entries: self.save_entries(), hints: self.hint_overlay.clone(), xcache: saved_xcache };
         self.overlay_entries.push(Vec::new());
@@ -1479,6 +1480,8 @@ impl Core for Meta {
         )
     }
     fn exit_entries(&mut self, saved: EntriesSaved) {
+        let answers = self.overlay_answers.pop().expect("exit_entries without enter_entries");
+        if let Some(answers) = answers { self.synth.restore_declaration(answers); }
         let (entries, hints, xcache) = match saved {
             EntriesSaved::SimpOnly => match self.simp_only_overlay.take().expect("exit_entries SimpOnly without enter_entries") {
                 crate::meta::localinst::SimpOnlyOverlay::Saved(saved) => {
@@ -1491,10 +1494,9 @@ impl Core for Meta {
                     if let Some(saved_hints) = saved.hints {
                         self.restore_hint_overlay(saved_hints);
                     }
-                    if let Some((saved_red, saved_view)) = saved.red {
+                    if let Some(saved_red) = saved.red {
                         self.info.red = saved_red;
                         self.reducibility_view_changed();
-                        self.synth.view = saved_view;
                     }
                     if let Some(xc) = saved.xcache { self.resume_xcache(xc); }
                     return;

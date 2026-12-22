@@ -841,7 +841,7 @@ impl LspBase {
         lean_meta::note_inherited_images();
         let cx = &mut self.cx;
         cx.e.m.info.layer_for_lane();
-        cx.e.m.xcache.freeze_for_lane();
+        cx.e.m.instance_names.freeze_for_lane();
         cx.e.m.env.layer_for_lane();
         if let Some(m) = cx.e.m.modules.as_mut() {
             m.layer_for_lane();

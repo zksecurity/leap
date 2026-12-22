@@ -1619,6 +1619,12 @@ pub struct Env {
     revision: usize,
     /// The latest walk [`Env::enter`] took, which the next entry with the same revisions takes again.
     last_walk: Option<Walk>,
+    /// The changes to constants the index already had, which results found before them may depend on.
+    pub(crate) changes: crate::meta::validity::ConstantChanges,
+    /// The names [`Env::forget`] dropped, with the first constant each had: one that comes back is a change.
+    forgotten: rustc_hash::FxHashMap<Name, u32>,
+    /// The logs of the environments [`Env::enter`] left for a while.
+    outer_changes: Vec<crate::meta::validity::ConstantChanges>,
 }
 
 impl Env {
@@ -1662,6 +1668,7 @@ impl Env {
         revisions: Journal<ConstantRevision>, revision: usize) -> Self {
         Self {
             tables, consts, index, index_base, revisions, revision, reader_revision: revision, last_walk: None,
+            changes: Default::default(), forgotten: Default::default(), outer_changes: Vec::new(),
             lane_decoded: None, lane_memos: Default::default(), lane_wf: None, lane_structural: None,
         }
     }
@@ -2120,10 +2127,20 @@ impl Env {
     }
     /// Drop the constant named `n` from the index: `get` no longer finds it, and a constant of its name may be added.
     pub fn forget(&mut self, n: Name) {
+        if let Some(i) = self.index_of(n) {
+            let first = self.forgotten.entry(n).or_insert(i as u32);
+            *first = (*first).min(i as u32);
+        }
         self.revise(n, u32::MAX);
     }
     fn revise(&mut self, n: Name, value: u32) {
         let old = self.index.as_slice().get(n.0 as usize).copied().unwrap_or(u32::MAX);
+        // A name without a constant so far gets one that no earlier result can depend on, unless it had one before.
+        if old != u32::MAX {
+            self.changes.note(old.min(value) as usize);
+        } else if let Some(&first) = self.forgotten.get(&n) {
+            self.changes.note(first.min(value) as usize);
+        }
         let parent = u32::try_from(self.revision).expect("constant revision count fits in u32");
         let depth = u32::try_from(constant_depth(&self.revisions, self.revision) + 1)
             .expect("constant revision depth fits in u32");
@@ -2161,9 +2178,11 @@ impl Env {
     pub(crate) fn select(&mut self, mut target: usize) {
         let mut forward = Vec::new();
         let revisions = &self.revisions;
+        let mut first = u32::MAX;
         while self.revision != target {
             if constant_depth(revisions, self.revision) >= constant_depth(revisions, target) {
-                let ConstantRevision { parent, name, old, .. } = revisions[self.revision - 1];
+                let ConstantRevision { parent, name, old, value, .. } = revisions[self.revision - 1];
+                first = first.min(old).min(value);
                 ConstantReader::write(&mut self.index, name, old);
                 self.revision = parent as usize;
             } else {
@@ -2172,10 +2191,12 @@ impl Env {
             }
         }
         for v in forward.into_iter().rev() {
-            let ConstantRevision { name, value, .. } = revisions[v - 1];
+            let ConstantRevision { name, value, old, .. } = revisions[v - 1];
+            first = first.min(old).min(value);
             ConstantReader::write(&mut self.index, name, value);
             self.revision = v;
         }
+        if first != u32::MAX { self.changes.note(first as usize); }
     }
     /// Select revision `target` for a computation that [`Env::leave`]s it again, sharing the walk with the latest
     /// entry between the same revisions.
@@ -2192,6 +2213,7 @@ impl Env {
             ConstantReader::write(&mut self.index, n, value);
         }
         self.revision = target;
+        self.outer_changes.push(self.changes.enter());
         walk
     }
     /// Return from the revision `walk` entered, and the revisions made on top of it, to the one it was entered from.
@@ -2201,6 +2223,7 @@ impl Env {
             ConstantReader::write(&mut self.index, n, old);
         }
         self.revision = walk.from;
+        self.changes.leave(self.outer_changes.pop().expect("leaving an environment that was entered"));
     }
     /// The writes `select(target)` makes from the current revision.
     fn walk(&self, target: usize) -> Walk {

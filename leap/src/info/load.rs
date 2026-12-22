@@ -345,6 +345,7 @@ impl Info {
         local_depth: Option<usize>,
         store_unscoped_keys: bool,
     ) {
+        if r.search_input() == crate::record::SearchInput::Registrations { self.registrations = Registrations::default(); }
         if self.source_order.last() != Some(&module) && !self.source_order.contains(&module) {
             self.source_order.push(module);
         }
@@ -411,19 +412,16 @@ impl Info {
                 }
                 self.instances.push(e);
                 self.instance_records += 1;
-                self.registrations = Registrations::default();
                 if store_keys {
                     self.inst_keys.insert(idx, keys.into_boxed_slice());
                 }
             }
             Record::DefaultInstance { name, class, priority } => {
                 self.default_instance_records += 1;
-                self.registrations = Registrations::default();
                 self.added.push((module, Added::DefaultInstance { class: *class, inst: *name, prio: *priority }));
             }
             Record::Class { name, out_params, out_level_params } => {
                 self.classes.insert(*name, ClassInfo { out_params: out_params.clone(), out_level_params: out_level_params.clone() });
-                self.registrations = Registrations::default();
             }
             Record::Structure { name, field_names, fields, parents, resolution_order } => {
                 let fields = fields.iter().map(|f| FieldInfo {

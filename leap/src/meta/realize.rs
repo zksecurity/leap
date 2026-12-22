@@ -96,7 +96,7 @@ pub struct Environment {
     exporting: bool,
     revision: usize,
     constants: usize,
-    registrations: super::xcache::Registrations,
+    instance_names: super::xcache::InstanceNames,
     parameters: crate::shared::Shared<Vec<u32>>,
     local: super::localinst::LocalInsts,
     info: Info,
@@ -172,6 +172,7 @@ impl EnvironmentReader {
 pub struct Checkpoint {
     exporting: bool,
     revision: usize,
+    changes: (u64, u64),
     generation: u64,
     entries_version: u64,
     tables: std::sync::Arc<Tables>,
@@ -206,7 +207,6 @@ pub(super) struct Tables {
     structural: crate::shared::Shared<rustc_hash::FxHashMap<Name, crate::env::StructuralEqnInfo>>,
     trie: super::discr::InstTrie,
     local: super::localinst::LocalInsts,
-    registrations: super::xcache::Registrations,
     parameters: crate::shared::Shared<Vec<u32>>,
 }
 
@@ -275,14 +275,14 @@ impl Meta {
                 let tables = std::sync::Arc::new(Tables {
                     info: self.info.clone(), modules: self.modules.clone(), wf: self.env.tables.wf.clone(),
                     structural: self.env.tables.structural.clone(), trie: self.inst_trie.clone(), local: self.local.environment(),
-                    registrations: self.xcache.registrations(), parameters: self.xcands.parameters(self.info.instances.len()),
+                    parameters: self.xcands.parameters(self.info.instances.len()),
                 });
                 *memo = Some((key, tables.clone()));
                 tables
             }
         };
         Checkpoint {
-            exporting: self.exporting, revision: self.env.revision(), generation: self.environment_generation,
+            exporting: self.exporting, revision: self.env.revision(), changes: self.env.changes.position(), generation: self.environment_generation,
             entries_version: self.entries_version, tables,
             xcache_stored: self.xcache_stored(),
             active: self.active_ns.clone(), instances: self.local_insts.clone(), erased: self.erased_insts.clone(),
@@ -343,8 +343,10 @@ impl Meta {
         {
             return false;
         }
-        let same_registrations = self.info.registrations == saved.tables.info.registrations;
+        // What changed since the checkpoint changes back, how visible a constant is among it.
+        let first = self.env.changes.first_since(saved.changes);
         self.env.select(saved.revision);
+        if first != usize::MAX { self.env.changes.note(first); }
         self.exporting = saved.exporting;
         self.env.tables.wf = saved.tables.wf.clone();
         self.env.tables.structural = saved.tables.structural.clone();
@@ -353,12 +355,7 @@ impl Meta {
         if let Some(modules) = &mut self.modules { modules.reserve_constants(self.env.len()); }
         self.inst_trie = saved.tables.trie.clone();
         self.local = saved.tables.local.environment();
-        if same_registrations {
-            self.xcache.keep_older_than(self.env.len());
-            self.xcache.keep_stored_by(saved.xcache_stored);
-        } else {
-            self.xcache = saved.tables.registrations.cache();
-        }
+        self.xcache.keep_stored_by(saved.xcache_stored);
         self.xcands = super::xcands::XCands::with_parameters(saved.tables.parameters.clone());
         self.active_ns = saved.active.clone();
         self.unification_hint_scope.clone_from(&saved.unification_hint_scope);
@@ -420,7 +417,7 @@ impl Meta {
         Environment {
             exporting: self.exporting, revision, constants,
             visible_constants: self.visible_constants.clone(),
-            registrations: self.xcache.registrations(), parameters, local, info, modules: self.modules.clone(),
+            instance_names: self.instance_names.clone(), parameters, local, info, modules: self.modules.clone(),
             wf: self.env.tables.wf.clone(), structural: self.env.tables.structural.clone(), rank: self.import_rank.clone(), trie, visible, loaded,
             hidden: if imported { Vec::new() } else { self.hidden_names().collect() },
             hidden_instances: if imported { Default::default() } else { self.hidden_instances.clone() },
@@ -458,7 +455,7 @@ impl Meta {
         Environment {
             exporting: false, revision: self.env.revision(), constants: self.env.len(),
             visible_constants: Some(visible.clone()),
-            registrations: self.xcache.registrations(), parameters, local, info, modules: Some(root_modules),
+            instance_names: self.instance_names.clone(), parameters, local, info, modules: Some(root_modules),
             wf: self.env.tables.wf.clone(), structural: self.env.tables.structural.clone(), rank, trie,
             visible: Some(visible), loaded: Some(loaded),
             hidden: Vec::new(), hidden_instances: Default::default(), import_all_modules,
@@ -505,7 +502,8 @@ impl Meta {
         self.import_rank = env.rank.clone();
         self.inst_trie = env.trie.clone();
         self.environment_limit = env.constants;
-        self.xcache = env.registrations.cache();
+        self.xcache = Default::default();
+        self.instance_names = env.instance_names.clone();
         self.xcands = super::xcands::XCands::with_parameters(env.parameters.clone());
         self.local = env.local.environment();
     }

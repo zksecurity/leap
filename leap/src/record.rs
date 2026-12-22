@@ -318,6 +318,31 @@ impl<'a, 'b> Reader<'a, 'b> {
     }
 }
 
+/// What of the state an instance search reads a record changes.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum SearchInput { Registrations, Reducibility, Hints, None }
+
+impl Record {
+    pub(crate) fn search_input(&self) -> SearchInput {
+        match self {
+            Record::Instance { .. } | Record::DefaultInstance { .. } | Record::Class { .. } => SearchInput::Registrations,
+            Record::Reducibility { .. } => SearchInput::Reducibility,
+            Record::UnificationHint { .. } => SearchInput::Hints,
+            // The other metadata of a constant comes with it, or is no input of a search.
+            Record::Tag(..) | Record::SimpThm { .. } | Record::SimpUnfold { .. } | Record::SimpUnfoldThms { .. }
+            | Record::Simproc { .. } | Record::Structure { .. } | Record::AuxParentProjection { .. }
+            | Record::Projection { .. } | Record::NoConfusion { .. } | Record::SparseCasesOn { .. }
+            | Record::Matcher { .. } | Record::CongrKinds { .. } | Record::Congr { .. } | Record::FunIndInfo { .. }
+            | Record::StructuralRec { .. } | Record::MethodSpecs { .. } | Record::DeclRanges { .. } | Record::Ext { .. }
+            | Record::Refl { .. } | Record::PartialFixpointMonotone { .. } | Record::NoIndex { .. } | Record::Coe { .. }
+            | Record::CustomEliminator { .. } | Record::Macro { .. } | Record::TermElab { .. } | Record::Alias { .. }
+            | Record::ExtraModUse { .. } | Record::IndirectModUse { .. } | Record::DeprecatedArg { .. }
+            | Record::GrindSymbolPrio { .. } | Record::GrindEmatch { .. } | Record::GrindExt { .. }
+            | Record::GrindCases { .. } | Record::GrindInj { .. } | Record::GrindFunCC { .. } => SearchInput::None,
+        }
+    }
+}
+
 impl Record {
     pub(crate) fn module_use(&self) -> Option<(Name, bool, bool)> {
         match *self {

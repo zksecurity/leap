@@ -22,6 +22,7 @@ pub mod mpool;
 pub(crate) mod projection;
 pub mod trace;
 pub mod synth;
+pub(crate) mod validity;
 pub mod synth_order;
 pub(crate) mod unification_hint;
 mod eval;
@@ -39,6 +40,8 @@ pub mod layers;
 pub(crate) use visible::alpha_eq;
 #[cfg(test)]
 mod assignment_tests;
+#[cfg(test)]
+mod stale_answers;
 #[cfg(test)]
 mod unit_tests;
 
@@ -611,7 +614,7 @@ pub struct ZetaTrackSaved {
     transient: FxHashMap<defeq::DefEqKey, bool>,
     memo: WhnfMemo,
     infer_memo: InferMemo,
-    synth: synth::Answers,
+    synth: synth::DeclarationAnswers,
 }
 
 /// A custom unfolding predicate on definitions (`Meta::can_unfold_custom`), which the engine lends itself to for the
@@ -1740,6 +1743,10 @@ pub struct Meta {
     pub env: Env,
     /// Changes to the environment's metadata and module views, including restored branches.
     pub(crate) environment_generation: u64,
+    /// Counts the changes of which constants are hidden (`note_hidden_changes`).
+    hidden_changes: u64,
+    /// The state the running search started under (`with_search`).
+    search_started: validity::SearchStart,
     /// The changes of `environment_generation` that are changes of the branch view (`replace_branch_view`), which a
     /// Lean environment's own lookups do not read (`suspend_branch_view`).
     branch_view_changes: u64,
@@ -1956,6 +1963,7 @@ pub struct Meta {
     pub dirty_l: Vec<u32>,
     /// Instance answers shared across declarations.
     pub xcache: xcache::XCache,
+    pub(crate) instance_names: xcache::InstanceNames,
     /// Order of instance answer writes in this engine. Stashing or restoring
     /// the cache must not reuse a number held by a live checkpoint.
     xcache_store_seq: u64,
@@ -1991,6 +1999,8 @@ pub struct Meta {
     /// The records `add_entry` added since each open overlay (`Core::enter_entries`) began, innermost last, each with
     /// its layer: what the native run itself added, which stays when the overlay's entries go.
     pub overlay_entries: Vec<Vec<(crate::record::RecordLayer, crate::record::Record)>>,
+    /// The declaration's answers from outside each overlay.
+    pub(crate) overlay_answers: Vec<Option<synth::DeclarationAnswers>>,
     /// Top-level simp-only overlay state, lazily promoted on any non-overlay mutation.
     pub(crate) simp_only_overlay: Option<localinst::SimpOnlyOverlay>,
     /// The environment layer of the records taken now, and whether the layer has taken one.
@@ -2273,11 +2283,14 @@ impl Meta {
             dirty_m: Vec::new(),
             dirty_l: Vec::new(),
             xcache: xcache::XCache::default(),
+            instance_names: Default::default(),
             xcache_store_seq: 0,
             answer_branch: None,
             ended_answers: Vec::new(),
             red_changes: FxHashMap::default(),
             environment_generation: 0,
+            hidden_changes: 0,
+            search_started: None,
             branch_view_changes: 0,
             entries_version: 0,
             checkpoint_tables: Default::default(),
@@ -2291,6 +2304,7 @@ impl Meta {
             kernel_preinstalled: Default::default(),
             ws_kernel_preinstalled: Default::default(),
             overlay_entries: Vec::new(),
+            overlay_answers: Vec::new(),
             simp_only_overlay: None,
             record_layer: crate::record::MODULE_LAYER,
             layer_used: false,
@@ -2753,6 +2767,8 @@ impl Meta {
         if changed || (!saved.view.is_empty() && saved.aux_revision != self.branch_aux_revision) {
             self.environment_generation += 1;
             self.branch_view_changes += 1;
+            let names: Vec<Name> = saved.view.keys().chain(self.branch_view.keys()).copied().collect();
+            self.note_hidden_changes(names.into_iter());
             self.synth.clear_answers();
             self.synth.clear_scope_caches();
         }
@@ -2777,6 +2793,7 @@ impl Meta {
             self.branch_viewing = !self.branch_view.is_empty();
             self.environment_generation += 1;
             self.branch_view_changes += 1;
+            self.note_hidden_changes(std::iter::once(n));
         }
     }
     pub(crate) fn set_hidden_names(&mut self, hidden: &[Name]) {
@@ -2784,6 +2801,9 @@ impl Meta {
         let rest = hidden.get(1..).unwrap_or_default();
         if self.hidden != head || self.hidden_added != rest {
             self.environment_generation += 1;
+            let names: Vec<Name> = self.hidden_names().chain(hidden.iter().copied()).collect();
+            self.note_hidden_changes(names.into_iter());
+            self.instance_names.hidden_changed();
             self.hidden = head;
             self.hidden_added.clear();
             self.hidden_added.extend_from_slice(rest);
@@ -5531,7 +5551,7 @@ impl Meta {
         self.next_zeta_tracking_id += 1;
         let outer = self.zeta_tracked.replace(ZetaTracking { id: self.next_zeta_tracking_id, fvars: FxHashSet::default() });
         let transient = std::mem::take(&mut self.dq.transient);
-        let synth = std::mem::take(&mut self.synth.cache);
+        let synth = self.synth.take_declaration();
         ZetaTrackSaved { outer, entry_trail, entry_undo, caches, transient, memo, infer_memo, synth }
     }
     /// The let variables `whnf` unfolded since `enter_zeta_tracking`. An enclosing tracking's set is restored
@@ -5546,7 +5566,7 @@ impl Meta {
         self.return_whnf_memo(old_w);
         self.return_infer_memo(old_i);
         self.dq.transient = saved.transient;
-        self.synth.cache = saved.synth;
+        self.synth.restore_declaration(saved.synth);
         let intact = self.unchanged_trail_prefix(saved.entry_undo, saved.entry_trail) >= saved.entry_trail;
         let mut neutralized = false;
         let mut missing: Vec<u32> = Vec::new();

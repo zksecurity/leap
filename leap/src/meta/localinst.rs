@@ -40,21 +40,27 @@ pub struct LocalInsts {
     records: im::Vector<u32>,
     /// The keys and class of a constant as an instance, `None` when its type is not a class.
     keys: FxHashMap<Name, Option<(Vec<Key>, Name)>>,
+    /// The state the local instances were resolved under (`Meta::settle_local_instances`).
+    pub(super) resolved: Option<super::validity::LocalStamp>,
     /// Cached result of the leading `Open`-only prefix of `scope`, shared across snapshots of the same module view.
     open_prefix: Arc<std::sync::Mutex<Option<OpenPrefixCache>>>,
 }
 
 impl LocalInsts {
-    pub(super) fn has_scoped_imports(&self, namespace: &Name) -> bool { self.scoped_imports.contains_key(namespace) }
+    pub(super) fn clear_keys(&mut self) { self.keys.clear(); }
 }
 
 impl Meta {
+    pub(super) fn has_scoped_instances(&self, namespace: &Name) -> bool {
+        self.local.scoped_imports.contains_key(namespace) || self.instance_names.has_scoped(namespace)
+    }
+
     pub(super) fn prepare_local_instances(&mut self, registered: usize) {
         self.local.base = registered;
     }
 
     pub(crate) fn initialize_instance_view(&mut self) {
-        // The name and namespace indexes in XCache survive a view change. The mapped
+        // The name and namespace indexes (`InstanceNames`) survive a view change. The mapped
         // prefix is immutable, whereas registrations in the tail may have been undone.
         let base = self.local.base.min(self.info.instances.base_len());
         self.local = LocalInsts { base, ..LocalInsts::imported(&self.info) };
@@ -86,14 +92,13 @@ impl Meta {
         let kept = |e: &&InstanceScopeEvent| matches!(e.action, InstanceScopeAction::View(_) | InstanceScopeAction::Open(_));
         let keep_xcache = scope.iter().filter(kept).eq(prev_scope.iter().filter(kept));
         self.rebuild_instance_view_inner(keep_xcache);
-        self.synth.change_view(&**scope);
     }
 
     /// The events of `scope` the instance index depends on, with their positions: all but the opening of a
     /// namespace without scoped instances.
     fn instance_index_events<'a>(&self, scope: &'a InstanceScope) -> Vec<&'a InstanceScopeEvent> {
         scope.iter().filter(|event| match &event.action {
-            InstanceScopeAction::Open(namespace) => self.local.scoped_imports.contains_key(namespace) || self.xcache.has_scoped(namespace),
+            InstanceScopeAction::Open(namespace) => self.has_scoped_instances(namespace),
             _ => true,
         }).collect()
     }
@@ -111,7 +116,6 @@ impl Meta {
         }
         self.apply_instance_view_change(&change);
         self.invalidate_instance_scope();
-        self.synth.change_view(&**self.local.scope);
     }
 
     #[cfg(test)]
@@ -129,13 +133,6 @@ impl Meta {
             self.info.instances.truncate(self.local.base);
             self.truncate_instance_lparams(self.local.base);
             self.local.local_count = 0;
-        }
-    }
-
-    /// The instance view after registering the instance record `r`.
-    pub(super) fn registered_view(&mut self, r: &crate::record::Record) {
-        if let crate::record::Record::Instance { name, class, priority, synth_order, scope, keys } = r {
-            self.synth.change_view((name, class, priority, synth_order, scope, keys));
         }
     }
 
@@ -176,7 +173,8 @@ impl Meta {
         self.rebuild_instance_view_inner(false);
     }
 
-    fn rebuild_instance_view_inner(&mut self, keep_xcache: bool) {
+    pub(super) fn rebuild_instance_view_inner(&mut self, keep_xcache: bool) {
+        self.start_local_instances();
         self.invalidate_instance_scope_inner(!keep_xcache);
         self.clear_local_instance_suffix();
         self.local_insts.clear();
@@ -476,7 +474,7 @@ impl LocalInsts {
             base: self.base, local_count: self.local_count, scope: self.scope.clone(),
             imports: self.imports.clone(), scoped_imports: self.scoped_imports.clone(),
             imported_records: self.imported_records, order: self.order.clone(), next: self.next,
-            records: self.records.clone(), open_prefix: self.open_prefix.clone(), ..Self::default()
+            records: self.records.clone(), open_prefix: self.open_prefix.clone(), resolved: self.resolved.clone(), ..Self::default()
         }
     }
 }
@@ -510,7 +508,6 @@ mod tests {
         assert!(m.info.add_record(&mut m.st.names, &record, ALWAYS));
         m.index_instance_registration(index as u32);
         m.extend_instance_view(index, rebuild);
-        m.registered_view(&record);
     }
 
     fn chosen(m: &mut Meta, ty: crate::expr::Expr) -> Option<Name> {
@@ -747,7 +744,7 @@ mod tests {
 /// Pre-overlay state for a lightweight overlay that only touches simp/defeq, reducibility, and/or unification hints.
 pub(crate) struct LightSaved {
     pub(crate) simp: Option<crate::info::SimpSaved>,
-    pub(crate) red: Option<(crate::info::Reducibility, u64)>,
+    pub(crate) red: Option<crate::info::Reducibility>,
     pub(crate) hints: Option<Option<Arc<super::unification_hint::Overlay>>>,
     pub(crate) xcache: Option<super::xcache::XCache>,
 }
@@ -769,7 +766,6 @@ pub struct EntriesSnapshot {
     active: Vec<Name>,
     local_insts: Vec<(Name, crate::record::InstancePriority)>,
     erased: Vec<Name>,
-    view: u64,
     generation: u64,
 }
 
@@ -789,9 +785,8 @@ impl Meta {
         if let Some(simp) = &mut saved.simp {
             self.info.swap_simp_state(simp);
         }
-        if let Some((red, view)) = &mut saved.red {
+        if let Some(red) = &mut saved.red {
             std::mem::swap(&mut self.info.red, red);
-            std::mem::swap(&mut self.synth.view, view);
         }
         if let Some(hints) = &mut saved.hints {
             std::mem::swap(&mut self.hint_overlay, hints);
@@ -801,9 +796,8 @@ impl Meta {
         if let Some(simp) = &mut saved.simp {
             self.info.swap_simp_state(simp);
         }
-        if let Some((red, view)) = &mut saved.red {
+        if let Some(red) = &mut saved.red {
             std::mem::swap(&mut self.info.red, red);
-            std::mem::swap(&mut self.synth.view, view);
         }
         if let Some(hints) = &mut saved.hints {
             std::mem::swap(&mut self.hint_overlay, hints);
@@ -820,7 +814,6 @@ impl Meta {
             active: self.active_ns.clone(),
             local_insts: self.local_insts.clone(),
             erased: self.erased_insts.clone(),
-            view: self.synth.view,
             generation: self.environment_generation,
         }
     }
@@ -834,7 +827,6 @@ impl Meta {
             && self.local.scope.iter().filter(|e| matches!(e.action, InstanceScopeAction::View(_)))
                 .eq(saved.local.scope.iter().filter(|e| matches!(e.action, InstanceScopeAction::View(_))));
         let inst_unchanged = xcache_unchanged
-            && self.synth.view == saved.view
             && self.local.base == saved.local.base
             && self.local.local_count == saved.local.local_count
             && Arc::ptr_eq(&self.local.scope, &saved.local.scope)
@@ -859,6 +851,5 @@ impl Meta {
                 self.environment_generation += 1;
             }
         }
-        self.synth.view = saved.view;
     }
 }

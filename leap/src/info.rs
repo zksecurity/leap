@@ -159,11 +159,12 @@ pub struct Reducibility {
     overrides: SharedMap<Name, Red>,
     /// Equal versions are the same statuses: every change, and every copy read back, takes a version never used
     /// before, and a clone keeps it. What was computed from the statuses holds while the version is unchanged.
-    #[serde(skip, default = "red_version")]
+    #[serde(skip, default = "fresh_version")]
     version: u64,
 }
 
-fn red_version() -> u64 {
+/// A version no other state has.
+pub(crate) fn fresh_version() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
@@ -174,14 +175,14 @@ fn red_version() -> u64 {
 pub(crate) struct Registrations(u64);
 
 impl Default for Registrations {
-    fn default() -> Self { Self(red_version()) }
+    fn default() -> Self { Self(fresh_version()) }
 }
 
 impl Default for Reducibility {
     fn default() -> Self {
         Self { entries: SharedMap::default(), imported: RedIndex::default(), sources: Default::default(),
             extra: Default::default(), scope: Default::default(), overrides: SharedMap::default(),
-            version: red_version() }
+            version: fresh_version() }
     }
 }
 
@@ -273,7 +274,7 @@ impl Reducibility {
 
     /// The version of these statuses (see the field).
     pub fn version(&self) -> u64 { self.version }
-    fn changed(&mut self) { self.version = red_version(); }
+    fn changed(&mut self) { self.version = fresh_version(); }
     #[inline(always)]
     fn slot(n: Name) -> usize { (n.0.wrapping_mul(0x9e37_79b9) >> 22) as usize }
     fn lookup(&self, n: Name) -> Red {
@@ -355,7 +356,7 @@ impl Reducibility {
             extra,
             scope: Default::default(),
             overrides: Default::default(),
-            version: red_version(),
+            version: fresh_version(),
         }
     }
 }
@@ -1913,7 +1914,7 @@ pub struct UnificationHints {
 impl UnificationHints {
     fn push(&mut self, entry: UnificationHintEntry) {
         self.entries.push_back(entry);
-        self.version = red_version();
+        self.version = fresh_version();
     }
     pub(crate) fn version(&self) -> u64 {
         self.version

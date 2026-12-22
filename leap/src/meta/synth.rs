@@ -16,22 +16,36 @@ pub struct Cached {
 }
 
 /// Key shared by `synthInstance` and cross-search canonical subgoal caches.
-pub type SynthKey = (u64, Vec<u32>, Expr, u32, u64);
+pub type SynthKey = (QueryOptions, Vec<u32>, Expr, u32);
+
+/// The options and views a search reads, which every key of a search's result has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct QueryOptions {
+    flags: u64,
+    max_size: u64,
+    max_pending_depth: u32,
+    smart_unfolding: bool,
+    traced: bool,
+}
+
+impl QueryOptions {
+    pub(super) fn tokens(self) -> [u32; 7] {
+        [self.flags as u32, (self.flags >> 32) as u32, self.max_size as u32, (self.max_size >> 32) as u32,
+            self.max_pending_depth, self.smart_unfolding as u32, self.traced as u32]
+    }
+}
 
 /// `synthInstance` answers (Lean's `SynthInstanceCache`).
 pub type Answers = FxHashMap<SynthKey, Option<Cached>>;
 
 #[derive(Default)]
 pub struct State {
-    /// Declaration-local answers keyed by the instance view, goal, context, options, and export visibility.
+    /// Declaration-local answers keyed by the goal, context, options, and export visibility.
     pub cache: Answers,
     /// Declaration-local canonical answers for mvar-free tabled subgoals reused across searches.
     subgoal_cache: FxHashMap<SynthKey, CachedSubgoal>,
-    /// The instance view answers are found in: the module's, then each change of its instances, their reducibility or
-    /// the instance scope, chained (`change_view`). Going back to an earlier view (`restore_entries`) finds its
-    /// answers again, and an instance Lean code adds is a view of its own, as Lean's `modifyEnv` drops the
-    /// `synthInstance` cache.
-    pub view: u64,
+    /// The state `cache` and `subgoal_cache` were last used under (`Meta::settle_declaration_answers`).
+    pub(super) stamp: Option<super::validity::LocalStamp>,
     pub pending_depth: u32,
     /// Searches started (`synth_core` calls), counted to tell whether a search ran others inside it.
     searches: u64,
@@ -40,15 +54,17 @@ pub struct State {
     /// The candidate caches of one instance scope, one per environment view (index: `Meta::exporting`), so
     /// switching the view and back keeps both.
     scopes: [ScopeCaches; 2],
+    /// The state `scopes` were last used under (`Meta::settle_scope_candidates`).
+    pub(super) scopes_stamp: Option<super::validity::LocalStamp>,
 }
 
 /// What a declaration's searches left for its later ones (`State::take_declaration`).
 #[derive(Default)]
-pub(super) struct DeclarationAnswers {
+pub(crate) struct DeclarationAnswers {
     cache: Answers,
     subgoal_cache: FxHashMap<SynthKey, CachedSubgoal>,
     alpha_keys: super::termcache::ShapeKeys<true>,
-    view: u64,
+    stamp: Option<super::validity::LocalStamp>,
 }
 
 #[derive(Default)]
@@ -70,21 +86,15 @@ impl State {
     }
 
     /// Take the answers and the representatives of alpha-equivalent goals, whose binder names an answer can carry.
-    pub(super) fn take_declaration(&mut self) -> DeclarationAnswers {
+    pub(crate) fn take_declaration(&mut self) -> DeclarationAnswers {
         DeclarationAnswers {
             cache: std::mem::take(&mut self.cache), subgoal_cache: std::mem::take(&mut self.subgoal_cache),
-            alpha_keys: std::mem::take(&mut self.alpha_keys), view: self.view,
+            alpha_keys: std::mem::take(&mut self.alpha_keys), stamp: self.stamp.take(),
         }
     }
 
-    pub(super) fn clear_declaration(&mut self) {
-        self.clear_answers();
-        self.alpha_keys.clear();
-    }
-
-    /// Its answers are keyed by the view they were found in.
-    pub(super) fn restore_declaration(&mut self, saved: DeclarationAnswers) {
-        self.view = saved.view;
+    pub(crate) fn restore_declaration(&mut self, saved: DeclarationAnswers) {
+        self.stamp = saved.stamp;
         self.cache = saved.cache;
         self.subgoal_cache = saved.subgoal_cache;
         self.alpha_keys = saved.alpha_keys;
@@ -101,13 +111,6 @@ impl State {
     /// The caches of the environment view `exporting`.
     fn scope(&mut self, exporting: bool) -> &mut ScopeCaches {
         &mut self.scopes[exporting as usize]
-    }
-    /// The instance view after `change` to the current one.
-    pub fn change_view(&mut self, change: impl std::hash::Hash) {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::hash::DefaultHasher::new();
-        (self.view, change).hash(&mut h);
-        self.view = h.finish();
     }
 }
 
@@ -323,7 +326,7 @@ impl Meta {
         });
         let old_t = std::mem::replace(&mut self.transparency, T::Instances);
         let i0 = if self.trace_tc_stats { crate::instr::count() } else { 0 };
-        let r = self.trace_action(Class::Synth, |me| me.synth_core(ty), |me, result| {
+        let r = self.trace_action(Class::Synth, |me| me.with_search(|me| me.synth_core(ty)), |me, result| {
             (me.instantiate_mvars(ty).into(), matches!(result, Ok(Some(_))))
         });
         if self.trace_tc_stats {
@@ -340,7 +343,24 @@ impl Meta {
     /// The options and export visibility an answer depends on, and the `zetaDeltaSet` it was found under: Lean runs
     /// a nonempty set on fresh caches (`withFreshCache`), whose answers stay inside. The set enters as a hash of its
     /// sorted variables, above the flags' bits.
-    pub(crate) fn synth_cache_flags(&self) -> u64 {
+    pub(crate) fn keep_answer(&mut self, key: SynthKey, answer: Option<Cached>) {
+        self.settle_declaration_answers();
+        if self.may_keep_answer() { self.synth.cache.insert(key, answer); }
+    }
+
+    fn keep_subgoal(&mut self, key: SynthKey, answer: CachedSubgoal) {
+        self.settle_declaration_answers();
+        if self.may_keep_answer() { self.synth.subgoal_cache.insert(key, answer); }
+    }
+
+    pub(crate) fn query_options(&self) -> QueryOptions {
+        QueryOptions {
+            flags: self.query_flags(), max_size: self.opts.synth_max_size, max_pending_depth: self.opts.max_synth_pending_depth,
+            smart_unfolding: self.smart_unfolding, traced: self.opts.trace_meta.enabled(Class::Synth),
+        }
+    }
+
+    fn query_flags(&self) -> u64 {
         let flags = u64::from(self.opts.synth_options_key()) << 1 | u64::from(self.public_scope());
         if self.zeta_delta_set.is_empty() {
             return flags;
@@ -363,7 +383,8 @@ impl Meta {
         } else {
             (insts.iter().map(|&x| self.st.fvar_root(x)).collect(), Some(insts))
         };
-        let key = (self.synth.view, key_insts, self.synth_alpha_key(key_ty), self.synth.pending_depth, self.synth_cache_flags());
+        self.settle_declaration_answers();
+        let key = (self.query_options(), key_insts, self.synth_alpha_key(key_ty), self.synth.pending_depth);
         if let Some(c) = self.synth.cache.get(&key).cloned() {
             return self.trace_cached(ty, c);
         }
@@ -372,18 +393,18 @@ impl Meta {
             && !self.st.ex.has_any_mvar(key_ty)
             && !self.expr_has_binder(key_ty);
         if subgoal_eligible
-            && let Some(sc) = self.synth.subgoal_cache.get(&(key.0, key.1.clone(), key_ty, key.3, key.4)).cloned()
+            && let Some(sc) = self.synth.subgoal_cache.get(&(key.0, key.1.clone(), key_ty, key.3)).cloned()
         {
             match sc.ans {
                 None => {
-                    self.synth.cache.insert(key, None);
+                    self.keep_answer(key, None);
                     return self.trace_cached(ty, None);
                 }
                 Some(ans) => {
                     let expr = self.fvars_in_context(self.lctx, ans.res.expr);
                     if self.all_fvars_in_ctx(expr, self.lctx) {
                         let c = Some(Cached { expr, num_mvars: 0, lparams: Vec::new() });
-                        self.synth.cache.insert(key, c.clone());
+                        self.keep_answer(key, c.clone());
                         return self.trace_cached(ty, c);
                     }
                 }
@@ -401,7 +422,7 @@ impl Meta {
             && let Some(c) = self.xcache_get(k)
             && self.answer_levels_in_goal(&c, ty)
         {
-            self.synth.cache.insert(key, c.clone());
+            self.keep_answer(key, c.clone());
             let plain = matches!(&c, Some(a) if a.num_mvars == 0 && a.lparams.is_empty());
             let result = self.trace_cached(ty, c)?;
             // The answer stands for the search another declaration made, whose `applyAbstractResult?` checked it:
@@ -460,9 +481,9 @@ impl Meta {
                 (None, u64::MAX)
             };
             if subgoal_eligible && (sc_classes != u64::MAX || sc_touched.is_some()) {
-                let skey = (key.0, key.1.clone(), key_ty, key.3, key.4);
+                let skey = (key.0, key.1.clone(), key_ty, key.3);
                 if abst.is_none() {
-                    self.synth.subgoal_cache.insert(skey, CachedSubgoal {
+                    self.keep_subgoal(skey, CachedSubgoal {
                         ans: None,
                         touched: sc_touched,
                         subtree_classes: sc_classes,
@@ -472,7 +493,7 @@ impl Meta {
                     && ans.res.num_mvars == 0
                     && ans.res.lparams.is_empty()
                 {
-                    self.synth.subgoal_cache.insert(skey, CachedSubgoal {
+                    self.keep_subgoal(skey, CachedSubgoal {
                         ans: Some(ans),
                         touched: sc_touched,
                         subtree_classes: sc_classes,
@@ -485,7 +506,7 @@ impl Meta {
             {
                 self.xcache_put_sized(k, &v, summary.size, sc_classes);
             }
-            self.synth.cache.insert(key, v);
+            self.keep_answer(key, v);
         }
         self.trace_leaf(Class::Synth, |_| crate::md!["result ", trace_result(result)]);
         Ok(result)
@@ -1162,6 +1183,7 @@ impl Meta {
                 return Err(Ex::error("type class instance expected"));
             };
             let reducible_class_field = self.opts.reducible_class_field;
+            self.settle_scope_candidates();
             let cands = match self.star_key(body).map(|key| (key, reducible_class_field)) {
                 Some(k) => match self.synth.scope(self.exporting).star_insts.get(&k) {
                     Some(c) => c.clone(),
@@ -1539,7 +1561,7 @@ impl Meta {
                                 (None, u64::MAX)
                             };
                             if let Some(skey) = entry.subgoal_cache_key.take() {
-                                self.synth.subgoal_cache.insert(skey, CachedSubgoal {
+                                self.keep_subgoal(skey, CachedSubgoal {
                                     ans: None,
                                     touched,
                                     subtree_classes,
@@ -1600,13 +1622,8 @@ impl Meta {
             } else {
                 (insts_ctx.iter().map(|&x| self.st.fvar_root(x)).collect(), Some(insts_ctx))
             };
-            let skey: SynthKey = (
-                self.synth.view,
-                key_insts,
-                mt,
-                self.synth.pending_depth,
-                self.synth_cache_flags(),
-            );
+            self.settle_declaration_answers();
+            let skey: SynthKey = (self.query_options(), key_insts, mt, self.synth.pending_depth);
             if let Some(hit) = self.synth.subgoal_cache.get(&skey).cloned() {
                 let disjoint = (hit.subtree_classes != u64::MAX && (s.table_classes & hit.subtree_classes) == 0)
                     || hit.touched.as_ref().is_some_and(|ts| ts.iter().all(|k| !s.table.contains_key(k)));
@@ -1656,7 +1673,7 @@ impl Meta {
                             let xc_touched = (xc_classes == 0).then(SmallVec::new);
                             match xc {
                                 None => {
-                                    self.synth.subgoal_cache.insert(skey, CachedSubgoal {
+                                    self.keep_subgoal(skey, CachedSubgoal {
                                         ans: None,
                                         touched: xc_touched.clone(),
                                         subtree_classes: xc_classes,
@@ -1678,7 +1695,7 @@ impl Meta {
                                             key: akey,
                                             size,
                                         });
-                                        self.synth.subgoal_cache.insert(skey, CachedSubgoal {
+                                        self.keep_subgoal(skey, CachedSubgoal {
                                             ans: Some(ans.clone()),
                                             touched: xc_touched.clone(),
                                             subtree_classes: xc_classes,
@@ -1728,7 +1745,7 @@ impl Meta {
         let (insts, levels) = candidates?;
         if insts.is_empty() {
             if let Some(skey) = subgoal_cache_key {
-                self.synth.subgoal_cache.insert(skey, CachedSubgoal {
+                self.keep_subgoal(skey, CachedSubgoal {
                     ans: None,
                     touched: Some(SmallVec::new()),
                     subtree_classes: 0,
@@ -2157,7 +2174,7 @@ impl Meta {
         if (cache_keys.0.is_some() || cache_keys.1.is_some()) && self.all_fvars_below(ans.res.expr, s.base_fvars) {
             let (touched, subtree_classes) = reuse.unwrap_or((None, u64::MAX));
             if let Some(skey) = cache_keys.0 {
-                self.synth.subgoal_cache.insert(skey, CachedSubgoal {
+                self.keep_subgoal(skey, CachedSubgoal {
                     ans: Some(ans.clone()),
                     touched,
                     subtree_classes,
@@ -2341,7 +2358,8 @@ mod tests {
         m.env.push(Const { name: instance, lparams: vec![], ty: first_type, kind: Kind::Axiom, unsafe_: false });
         let value = m.st.cnst(instance, &[]);
         let first_key = m.synth_alpha_key(first_type);
-        m.synth.cache.insert((m.synth.view, vec![], first_key, 0, m.synth_cache_flags()), Some(Cached { expr: value, num_mvars: 0, lparams: vec![] }));
+        let key = (m.query_options(), vec![], first_key, 0);
+        m.keep_answer(key, Some(Cached { expr: value, num_mvars: 0, lparams: vec![] }));
         assert_eq!(m.synth_instance(second_type).unwrap(), Some(value));
         assert_eq!(m.table_key(first_type), m.table_key(second_type));
         let different = m.st.lam(y, BI::Default, prop, prop);
@@ -2354,23 +2372,23 @@ mod tests {
     #[test]
     fn instance_answers_stay_in_a_scope_on_fresh_caches() {
         let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
-        let outside = m.synth_cache_flags();
+        let outside = m.query_options();
         let saved = m.enter_zeta_delta(false, std::iter::once(0).collect());
-        let first = m.synth_cache_flags();
+        let first = m.query_options();
         m.exit_zeta_delta(saved);
         let saved = m.enter_zeta_delta(false, [0, 1].into_iter().collect());
-        let second = m.synth_cache_flags();
+        let second = m.query_options();
         m.exit_zeta_delta(saved);
         assert!(outside != first && outside != second && first != second);
-        assert_eq!(outside, m.synth_cache_flags());
+        assert_eq!(outside, m.query_options());
         let prop = m.st.prop();
-        let outer = (m.synth.view, vec![], prop, 0, outside);
-        m.synth.cache.insert(outer.clone(), None);
+        let outer = (outside, vec![], prop, 0);
+        m.keep_answer(outer.clone(), None);
         let saved = m.enter_zeta_tracking();
         assert!(m.synth.cache.is_empty());
         let bvar = m.st.bvar(0);
-        let inner = (m.synth.view, vec![], bvar, 0, outside);
-        m.synth.cache.insert(inner.clone(), None);
+        let inner = (outside, vec![], bvar, 0);
+        m.keep_answer(inner.clone(), None);
         m.exit_zeta_tracking(saved);
         assert!(m.synth.cache.contains_key(&outer) && !m.synth.cache.contains_key(&inner));
     }
