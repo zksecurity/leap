@@ -1,8 +1,8 @@
 # The Linux aarch64 build of a release: a commit pushed to a branch release-aarch64/NAME is built, checked and its binary
 # cache made on GitHub's hosted arm64 runners, with no secrets and a read-only token. The run's artifacts are the release
-# build (`release`, release/build.sh's output) and each cached package's archive (`cache-NAME`), which the publisher
-# takes from a run of the release's commit that succeeded (release/README.md). Actions and Lean's installer are pinned
-# by commit.
+# build (`release`, release/build.sh's output) and each cached package's archive (`cache-ID`, release/aarch64/packages.py's
+# IDs), which the publisher takes from a run of the release's commit that succeeded (release/README.md). Packages' code
+# runs only as a user of its own (release/aarch64/unprivileged.sh). Actions and Lean's installer are pinned by commit.
 name: aarch64 release
 on:
   push:
@@ -82,18 +82,17 @@ jobs:
     timeout-minutes: 300
     steps:
       - *checkout
-      - *machine
       - &release
         uses: *download
         with:
           name: release
           path: ${{ runner.temp }}/release
-      - run: bash release/aarch64/mathlib.sh "$RUNNER_TEMP/release" "$HOME/mathlib"
+      - run: bash release/aarch64/unprivileged.sh "$RUNNER_TEMP/release" "" "$RUNNER_TEMP/comparison" aarch64/mathlib.sh
       - if: always()
         uses: *upload
         with:
           name: mathlib-comparison
-          path: ~/mathlib/comparison
+          path: ${{ runner.temp }}/comparison
           retention-days: 30
   packages:
     name: The cached packages
@@ -109,7 +108,7 @@ jobs:
           echo "$builds"
           echo "builds=$builds" >> "$GITHUB_OUTPUT"
   cache:
-    name: Cache of ${{ matrix.build.name }}
+    name: Cache of ${{ matrix.build.id }}
     needs: [build, packages]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 350
@@ -120,27 +119,18 @@ jobs:
     steps:
       - *checkout
       - *release
-      # The package's code runs as a user of its own, who has no sudo and nothing of the runner's.
       - env:
           SCRIPT: ${{ matrix.build.script }}
           ARGS: ${{ matrix.build.args }}
         run: |
-          sudo useradd --create-home --shell /bin/bash ci
-          tag=$(bash release/aarch64/site.sh "$RUNNER_TEMP/release" "$RUNNER_TEMP/site")
-          rm -r "$RUNNER_TEMP/release"
-          sudo mkdir /opt/leap && sudo cp -r install.sh release "$RUNNER_TEMP/site" /opt/leap/ && sudo chmod -R a+rX,go-w /opt/leap
-          rm -r "$RUNNER_TEMP/site"
           read -ra args <<< "$ARGS"
           status=0
-          sudo -u ci env -i HOME=/home/ci USER=ci PATH=/usr/local/bin:/usr/bin:/bin \
-            LEAP_RELEASE_URL=file:///opt/leap/site LEAP_DOWNLOAD_URL=file:///opt/leap/site/download \
-            bash "/opt/leap/release/$SCRIPT" "$tag" "${args[@]}" /home/ci/out || status=$?
-          sudo cp -r /home/ci/out "$RUNNER_TEMP/out" && sudo chown -R "$(id -u)" "$RUNNER_TEMP/out"
+          bash release/aarch64/unprivileged.sh "$RUNNER_TEMP/release" "" "$RUNNER_TEMP/out" "$SCRIPT" "${args[@]}" || status=$?
           tail -n 40 "$RUNNER_TEMP"/out/*.log
           exit "$status"
       - uses: *upload
         with:
-          name: cache-${{ matrix.build.name }}
+          name: cache-${{ matrix.build.id }}
           path: ${{ runner.temp }}/out
           compression-level: 0
           retention-days: 30
@@ -157,6 +147,4 @@ jobs:
         with:
           pattern: cache-*
           path: ${{ runner.temp }}/caches
-      - run: |
-          tag=$(bash release/aarch64/site.sh "$RUNNER_TEMP/release" "$RUNNER_TEMP/site")
-          bash release/aarch64/user.sh "$RUNNER_TEMP/site" "$tag" "$RUNNER_TEMP/caches"
+      - run: bash release/aarch64/unprivileged.sh "$RUNNER_TEMP/release" "$RUNNER_TEMP/caches" "$RUNNER_TEMP/user" aarch64/user.sh /opt/leap/input

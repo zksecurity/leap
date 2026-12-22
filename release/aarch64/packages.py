@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """release/aarch64/packages.py: the packages the binary cache of this checkout's Lean version holds, as a JSON array of the
-builds that make them: {"name": NAME, "script": release/ script, "args": its arguments between TAG and OUT}. The packages of
-release/cached-packages.txt (cache-package.sh), and the git packages each one's own manifest pins at its tag
-(cache-dependency.sh), one build for each package at a revision."""
+builds that make them: {"id": ID, "script": release/ script, "args": its arguments between TAG and OUT}. The packages of
+release/cached-packages.txt (cache-package.sh), whose ID is the name, and the git packages each one's own manifest pins at
+its tag (cache-dependency.sh), one build for each package at a revision, whose ID is NAME-REV."""
 import json
 import subprocess
 import tempfile
@@ -28,7 +28,7 @@ def manifest(url: str, ref: str) -> str:
 def dependencies(text: str) -> list[dict[str, str]]:
     """The builds of the git packages that a manifest's TEXT pins."""
     packages = json.loads(text)["packages"] if text else []
-    return [{"name": p["name"], "script": "cache-dependency.sh",
+    return [{"id": f"{p['name']}-{p['rev']}", "script": "cache-dependency.sh",
              "args": " ".join([p["name"], p["url"], p["rev"], p.get("subDir") or "."])}
             for p in packages if p["type"] == "git"]
 
@@ -40,7 +40,7 @@ def main() -> None:
         if not line.strip() or line.startswith("#"):
             continue
         name, url = line.split()[:2]
-        builds.append({"name": name, "script": "cache-package.sh", "args": name})
+        builds.append({"id": name, "script": "cache-package.sh", "args": name})
         builds += [d for d in dependencies(manifest(url, f"refs/tags/{lean}")) if d not in builds]
     print(json.dumps(builds))
 
