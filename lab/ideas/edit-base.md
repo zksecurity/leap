@@ -53,18 +53,18 @@ The kernel tells modules apart by name and refuses a name twice. Every revision 
 
 ### What it saves, and what it can cost
 
-Both are estimates until the kernel half can be measured.
+Both are estimates until they are measured.
 
-- **A first edit in Strata** (12 to 19 s today, 390 to 790 replays) loses the replays, the image of the base and the wait for a new image. What stays is a repeated edit's 1.4 s, making the elaborator's base for this file (1 to 3 s, step 3 below), and loading the root's other imports in the elaborator, which the replays hide today (about 1 s). That gives 3 to 5 s for a first edit, against stock's 1 to 3 s.
+- **A first edit in Strata** (12 to 19 s today, 390 to 790 replays) loses the replays, the image of the base and the wait for a new image. What stays is a repeated edit's 1.4 s, making the elaborator's base for this file (1 to 3 s, which step 3 below avoids), and loading the root's other imports in the elaborator, which the replays hide today (about 1 s). That gives 3 to 5 s for a first edit, against stock's 1 to 3 s.
 - **A repeated edit** stays as it is.
-- **An edit that dependents need not see.** A version covers the source and the versions of the imports. A changed comment therefore gives a new version to the module and to everything above it, although no dependent is rebuilt. Dependents keep their cached artifacts, but the next build that needs one of them in the kernel under the new version has to check its declarations again (a repack), as it does today when an import's kernel section changed. In Clean, a file with 25 dependents would cause up to 26 repacks. How often that happens, and what one costs, decides whether the version should cover less. It is to be measured on the edits of the acceptance list before the format changes.
+- **An edit that dependents need not see.** A version covers the source and the versions of the imports. A changed comment therefore gives a new version to the module and to everything above it, although no dependent is rebuilt. Dependents keep their cached artifacts, but the next build that needs one of them in the kernel under the new version has to check its declarations again (a repack), as it does today when an import's kernel section changed. In Clean, a file with 25 dependents would cause up to 26 repacks. How often that happens, and what one costs, decides whether the version should cover less: step 2 below, before the format changes.
 
 ### Renewing the image
 
 Modules replaced since the image was made are replayed in every build, 13 ms each. The image is renewed before that adds up.
 
 - **From current modules alone.** A new image is made by a second kernel process that starts from the dependencies' image and replays the project's current sections. An image never holds a replaced revision: it would be carried along for good, and each renewal would add one.
-- **By a build that has the time.** For Strata, making one takes about 11 s of one core and a second or two of writing. A build that rebuilds many modules runs longer than that anyway, and does it alongside. A build that would end first drops the attempt. No build waits for it, and no process outlives its build.
+- **By a build that has the time.** For Strata, making one takes about 11 s of one core and a second or two of writing. A build that rebuilds many modules runs longer than that anyway, and does it alongside. A build that would end first does not start it. No build waits for it, and no process outlives its build.
 - **When.** A renewal is due once the replaced modules cost a build more than half a second, about 40 modules. An edit in a file with many dependents reaches that at once, and also has the time to renew. A series of small edits in leaf files adds one or two modules each, and stays below for a day's work.
 - **When it never happens.** Someone who only makes small edits past that point pays for it slowly: 100 replaced modules cost 1.3 s per build. A first build of the day over changes pulled from others is the usual moment for a renewal.
 
@@ -91,12 +91,11 @@ Private names and compiled function names contain the module's name, so an old a
 
 ## Order of work
 
-1. **Batch the registration of hidden definitions.** For each module already in the image, the build sends the kernel one request and waits; each copies a table that grows with the project. 171 requests took 0.9 s in the settled edit above. One request can carry them all. This needs no new design.
-2. **Kernel half,** as a change of the artifact format: all builds name revisions this way, so sets, packs and images are made again with it. It removes replay, both image writes and the wait at the end. Until the elaborator half exists, the first edit in a file still makes that file's base.
-3. **Take an existing base for the first edit in a file.** With the kernel half, the elaborator can start from the dependencies alone, or from a base that holds a part of what is needed, and load the rest one by one. In the settled edit above that took about 2 ms per module, against 3 to 4 s for making a base. The file's own base is made only by a build that can hide that work behind its own.
-4. **Elaborator half.** Step 3 leaves the cost of loading modules one by one, which grows with the project. Whether this half is worth its risk is decided by measuring step 3 in the largest projects.
-
-5. **The start of every build.** Even a settled edit is slower than stock's. In a project over Mathlib, an edit takes 1.0 s, of which about 0.3 s are the coordinating process loading its state and 0.1 s is the same import setup in each rebuilt module. Being clearly faster than stock needs this part to shrink as well. It is separate work and does not depend on the base.
+1. **Batch the registration of hidden definitions.** For each module already in the image, the build sent the kernel a request of its own, which copied a table that grows with the project. One request carries them all.
+2. **Gate: what a version may cost.** Comment, doc string and proof edits in a central file of Strata and of Clean, with the modules checked again counted and timed, in the build and in the next one. A version that makes these slower than today covers too much. What it covers is a choice of cost alone: a name never stands for equality, and a name already taken falls back to the ordinary image.
+3. **The kernel half and the first edit's base, together.** The kernel half is a change of the artifact format: all builds name revisions this way, so sets, packs and images are made again with it, once. It removes replay, both image writes and the wait at the end. For the elaborator, a first edit starts from the dependencies alone, or from a base that holds a part of what is needed, and loads the rest one by one. That takes about 2 ms per module, against 3 to 4 s for making a base. The file's own base is made only by a build that can hide that work behind its own.
+4. **The start of every build.** A settled edit in Strata takes 1.4 s, stock's 1.1 s. More than half of it is the edited file's own commands; the rest is the start, preparing the root file and the end. In a project over Mathlib, about 0.3 s are the coordinating process loading its state, and 0.1 s is the same import setup in each rebuilt module. Being clearly faster than stock needs this part to shrink. It depends on nothing above.
+5. **Elaborator half, if at all.** Step 3 leaves the cost of loading modules one by one, which grows with the project. This half is worth its risk only if that cost shows in large projects, and only once equal names in unrelated modules are kept apart in every layer.
 
 ## Alternatives
 
