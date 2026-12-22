@@ -2937,13 +2937,13 @@ impl<C: Core> Meta<C> {
         rt.check_ownership = std::env::var_os("LEAP_CHECK_OWNERSHIP").is_some();
         rt.trace_frames = std::env::var_os("LEAP_TRACE_META").is_some();
         if std::env::var_os("LEAP_PROFILE_META").is_some() {
-            rt.profile = Some(lean_rt::interp::Profile::new(256, crate::instr::raw));
+            rt.profile = Some(Box::new(lean_rt::interp::Profile::new(256, crate::instr::raw)));
             meters::enable();
         }
         if std::env::var_os("LEAP_PROFILE_BUILD").is_some() {
             // The meter reads the instruction counter at every switch between IR and host code, a system call each.
-            if file_build() { rt.meter = Some(lean_rt::interp::RunMeter::new(crate::instr::raw)); }
-            rt.categories = Some(lean_rt::interp::CategoryProfile::new(crate::instr::raw));
+            if file_build() { rt.meter = Some(Box::new(lean_rt::interp::RunMeter::new(crate::instr::raw))); }
+            rt.categories = Some(Box::new(lean_rt::interp::CategoryProfile::new(crate::instr::raw)));
         }
         rt.host.diagnostic_file = Some(messages::initial_file(&mut rt)
             .unwrap_or_else(|t| panic!("meta layer: {}", t.0)));
@@ -6731,7 +6731,7 @@ pub fn report_zygote_profile<C: Core>() {
 pub fn restart_profile_in_lane<C: Core>() {
     if !Meta::<C>::loaded() { return; }
     if let Some(mut m) = Meta::<C>::enter_alone() && let Some((every, clock)) = m.rt.profile.as_ref().map(|p| (p.every, p.clock)) {
-        m.rt.profile = Some(lean_rt::interp::Profile::new(every, clock));
+        m.rt.profile = Some(Box::new(lean_rt::interp::Profile::new(every, clock)));
     }
 }
 
@@ -6810,7 +6810,7 @@ fn report_profile_of<C: Core>(m: &mut Meta<C>) {
                 top(&p.own, 15, &|f| kind(f) == 1)
             );
         }
-        m.rt.profile = Some(lean_rt::interp::Profile::new(p.every, p.clock));
+        m.rt.profile = Some(Box::new(lean_rt::interp::Profile::new(p.every, p.clock)));
     }
 }
 

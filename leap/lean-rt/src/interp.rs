@@ -80,15 +80,15 @@ const ENTRY_CHUNK: usize = 16;
 
 /// Two-level chunked entry dispatch table so untouched imported functions default to `Entry::Slow` without
 /// allocating dense per-function storage.
+#[repr(C)]
 struct Entries<H: Host> {
-    len: usize,
-    slow: Entry<H>,
     chunks: Vec<Option<Box<[Entry<H>; ENTRY_CHUNK]>>>,
+    len: usize,
 }
 
 impl<H: Host> Entries<H> {
     fn new() -> Self {
-        Self { len: 0, slow: Entry::Slow, chunks: Vec::new() }
+        Self { chunks: Vec::new(), len: 0 }
     }
 
     #[inline]
@@ -143,7 +143,7 @@ impl<H: Host> Entries<H> {
         }
         match self.chunks.get(id / ENTRY_CHUNK) {
             Some(Some(chunk)) => Some(&chunk[id % ENTRY_CHUNK]),
-            _ => Some(&self.slow),
+            _ => Some(const { &Entry::Slow }),
         }
     }
 
@@ -166,7 +166,7 @@ impl<H: Host> std::ops::Index<usize> for Entries<H> {
         debug_assert!(id < self.len);
         match &self.chunks[id / ENTRY_CHUNK] {
             Some(chunk) => &chunk[id % ENTRY_CHUNK],
-            None => &self.slow,
+            None => const { &Entry::Slow },
         }
     }
 }
@@ -1374,7 +1374,33 @@ fn core_builtin(n: Ref<'_, crate::views::Name>) -> Option<Bi> {
 /// The id of a function the host calls that is not loaded.
 pub(crate) const UNRESOLVED: u32 = u32::MAX;
 
+#[repr(C)]
 pub struct Rt<H: Host> {
+    /// Hot dispatch fields, packed into the first two cache lines of `Rt`.
+    /// By function id, how a call from IR runs it, once known.
+    entry: Entries<H>,
+    /// A sampling profile of the IR functions running, when set.
+    pub profile: Option<Box<Profile>>,
+    pub meter: Option<Box<RunMeter>>,
+    /// Native code, once loaded.
+    pub(crate) native: Option<Box<crate::native::State>>,
+    pub trace: bool,
+    /// Check each function's ownership discipline ([`crate::ownership::check`]) before it first runs interpreted.
+    pub check_ownership: bool,
+    /// Print every frame of a trap's context to stderr.
+    pub trace_frames: bool,
+    /// The current fiber is constructing the lazy part of an import.
+    pub(crate) import_thunks: bool,
+    /// Whether Lean code inspected the content, length, hash, or equality of the current module's `fileName`.
+    pub(crate) file_name_observed: bool,
+    /// Whether `ST.Ref` undo tracking is active for a perturbed-prefix non-interference probe.
+    pub(crate) ref_undo_active: bool,
+    /// The IR functions running, innermost last, for the context of a trap.
+    pub frames: Vec<u32>,
+    pub(crate) stack: Stack,
+    /// Address of the current module's `fileName` string object (`0` outside a module).
+    pub(crate) file_name_ptr: usize,
+    pub categories: Option<Box<CategoryProfile>>,
     pub fns: Functions<H>,
     /// Typed primitives whose signatures disagree with the declarations added since [`Rt::refuse_signature_errors`].
     signature_errors: Vec<String>,
@@ -1408,30 +1434,13 @@ pub struct Rt<H: Host> {
     /// ([`Rt::run_pending_init`]): until then, reading the declaration fails, as stock's interpreter refuses an
     /// uninitialized `[init]` declaration.
     pub uninitialized: FxHashMap<u32, u32>,
-    pub(crate) stack: Stack,
-    /// By function id, how a call from IR runs it, once known.
-    entry: Entries<H>,
-    pub host: H,
     /// The externs a primitive implements that the functions run so far call (Lean's `@[extern]` declarations, by
     /// function id), as a compiled program's code references them.
     pub externs_reached: rustc_hash::FxHashSet<u32>,
-    pub trace: bool,
-    /// Check each function's ownership discipline ([`crate::ownership::check`]) before it first runs interpreted.
-    pub check_ownership: bool,
-    /// Print every frame of a trap's context to stderr.
-    pub trace_frames: bool,
-    /// A sampling profile of the IR functions running, when set.
-    pub profile: Option<Profile>,
-    pub meter: Option<RunMeter>,
-    pub categories: Option<CategoryProfile>,
     /// The bodies calls of a function run inline (`None` for one called normally), on first use.
     inline_bodies: FxHashMap<u32, Option<Rc<Code>>>,
     /// Name-based builtin classification for primitives, cached lazily on first bytecode compile.
     primitive_builtins: std::cell::RefCell<FxHashMap<u32, Option<Bi>>>,
-    /// The IR functions running, innermost last, for the context of a trap.
-    pub frames: Vec<u32>,
-    /// The current fiber is constructing the lazy part of an import.
-    pub(crate) import_thunks: bool,
     /// The live stack at a trap's origin, retained while calls unwind.
     trapped_frames: Vec<u32>,
     /// The number of `[init]` initializers running (`IO.initializing`).
@@ -1449,8 +1458,6 @@ pub struct Rt<H: Host> {
     pub tasks: crate::tasks::Tasks,
     /// Results from other threads waiting to be published on this runtime.
     pub(crate) background_tasks: Vec<crate::tasks::Completion<H>>,
-    /// Native code, once loaded.
-    pub(crate) native: Option<Box<crate::native::State>>,
     /// Compiled native code for host-overridden functions and `_redArg` expansions, used by [`Rt::call_ir`].
     pub(crate) fallback_native: FxHashMap<u32, crate::native::NativeFn>,
     /// Prepared code kept across runs ([`Rt::open_prepared`]).
@@ -1463,12 +1470,6 @@ pub struct Rt<H: Host> {
     /// The key of the function directory the imports were numbered by, when they come from or go to the directory
     /// cache: runs under the same key number every imported function alike.
     pub(crate) directory_key: Option<blake3::Hash>,
-    /// Address of the current module's `fileName` string object (`0` outside a module).
-    pub(crate) file_name_ptr: usize,
-    /// Whether Lean code inspected the content, length, hash, or equality of the current module's `fileName`.
-    pub(crate) file_name_observed: bool,
-    /// Whether `ST.Ref` undo tracking is active for a perturbed-prefix non-interference probe.
-    pub(crate) ref_undo_active: bool,
     /// Optional `[min, max)` cell-context range identifying `ST.Ref`s allocated inside the active
     /// probe scope (including natively allocated cells via `Form::RefMk`), which are local state
     /// and excluded from pre-existing `ST.Ref` undo tracking.
@@ -1477,6 +1478,7 @@ pub struct Rt<H: Host> {
     pub(crate) ref_undo: Option<RefUndoLog>,
     /// The enclosing probe scopes' `(local_context, log)`, innermost last, while a probe scope is nested in another.
     pub(crate) ref_undo_stack: Vec<(Option<(usize, usize)>, Option<RefUndoLog>)>,
+    pub host: H,
 }
 
 /// Undo log of pre-existing `ST.Ref` mutations during a single non-interference probe scope.
@@ -2233,8 +2235,9 @@ impl<H: Host> Rt<H> {
             self.call_metered_primitive(f, pf, args)
         };
         while owned != 0 {
+            let i = owned.trailing_zeros() as usize;
             // SAFETY: `owned` marks parameters passed owned to an `Own::Borrow` primitive.
-            drop(unsafe { Obj::from_word(args[owned.trailing_zeros() as usize]) });
+            if let Some(&a) = args.get(i) { drop(unsafe { Obj::from_word(a) }); }
             owned &= owned - 1;
         }
         if result.is_ok() {
@@ -2302,21 +2305,6 @@ impl<H: Host> Rt<H> {
                 self.entry.set_slow(id);
             }
         }
-    }
-
-    /// Call `f` from native code, dispatching resolved primitives, IR, and native entries directly.
-    #[inline]
-    pub(crate) fn call_from_native(&mut self, f: u32, args: &[u64]) -> R<u64> {
-        #[cfg(not(feature = "rc-check"))]
-        if !self.trace && self.profile.is_none() {
-            match self.entry.get_copy(f as usize) {
-                Entry::Prim(pf, owned) => return self.call_prim_fast(f, pf, owned, args),
-                Entry::Ir(code) => return self.call_ir_fast(f, code, args),
-                Entry::Native(n) => return self.call_native_fast(n, args),
-                _ => {}
-            }
-        }
-        self.call(f, args)
     }
 
     #[cold]
@@ -2910,7 +2898,30 @@ impl<H: Host> Rt<H> {
     }
 
     /// Call function `f` with arguments as its declaration takes them (owned or borrowed).
+    #[inline]
     pub fn call(&mut self, f: u32, args: &[u64]) -> R<u64> {
+        #[cfg(not(feature = "rc-check"))]
+        if !self.trace && self.profile.is_none() {
+            match self.entry.get_copy(f as usize) {
+                Entry::Native(n) => {
+                    let base = self.frames.len();
+                    let r = self.call_native_fast(n, args);
+                    if r.is_err() {
+                        self.unwind_frames(base, true);
+                    }
+                    return r;
+                }
+                Entry::Prim(pf, owned) => return self.call_prim_fast(f, pf, owned, args),
+                Entry::Ir(code) => return self.call_ir_fast(f, code, args),
+                Entry::Const(v) if args.is_empty() => return Ok(v),
+                _ => {}
+            }
+        }
+        self.call_slow(f, args)
+    }
+
+    #[inline(never)]
+    fn call_slow(&mut self, f: u32, args: &[u64]) -> R<u64> {
         let metered = if self.meter.is_none() {
             0
         } else {
@@ -3050,8 +3061,8 @@ impl<H: Host> Rt<H> {
                 // The caller passed arguments as the extern declares them. The implementation takes the relevant ones
                 // (stock's `emitSimpleExternalCall` drops the erased ones), each owned or borrowed as it declares.
                 let (ext, own) = (&self.fns[f as usize].head, &self.fns[imp as usize].head);
-                let mut passed = Vec::with_capacity(args.len());
-                let mut after = Vec::new();
+                let mut passed = smallvec::SmallVec::<[u64; INLINE]>::new();
+                let mut after = smallvec::SmallVec::<[u64; 8]>::new();
                 match (ext, own) {
                     (Some(e), Some(i)) => {
                         let relevant = e.params.iter().zip(args).filter(|(pe, _)| pe.ty != Ty::Erased);
@@ -3079,8 +3090,8 @@ impl<H: Host> Rt<H> {
             Kind::Expand(full) => {
                 let full = *full;
                 let (red, fh) = (self.fns[f as usize].head.as_ref().unwrap(), self.fns[full as usize].head.as_ref().unwrap());
-                let mut all = Vec::with_capacity(fh.params.len());
-                let mut after = Vec::new();
+                let mut all = smallvec::SmallVec::<[u64; INLINE]>::new();
+                let mut after = smallvec::SmallVec::<[u64; 8]>::new();
                 let mut it = red.params.iter().zip(args);
                 for p in &fh.params {
                     if p.ty == Ty::Erased {
@@ -3130,23 +3141,18 @@ impl<H: Host> Rt<H> {
                 if args.is_empty() && fun.head.as_ref().is_some_and(|h| h.params_is_empty()) {
                     return self.constant(f);
                 }
-                let native = if !self.trace {
-                    let cached = fun.native;
+                if !self.trace {
                     // The entry keeps the native code an earlier call found. An image loaded later can add native
                     // code for a function prepared as IR, so the lookup repeats until one is found.
-                    let known = match self.entry[f as usize] {
-                        Entry::Native(n) => Some(n),
-                        _ => None,
-                    };
-                    cached.or(known).or_else(|| self.resolve_image_native(f).map(|(n, _)| n))
-                } else {
-                    None
-                };
-                if let Some(n) = native {
-                    if !args.is_empty() {
-                        self.entry[f as usize] = Entry::Native(n);
+                    if let Entry::Native(n) = self.entry.get_copy(f as usize) {
+                        return self.call_native(n, args);
                     }
-                    return self.call_native(n, args);
+                    if let Some(n) = fun.native.or_else(|| self.resolve_image_native(f).map(|(n, _)| n)) {
+                        if !args.is_empty() {
+                            self.entry[f as usize] = Entry::Native(n);
+                        }
+                        return self.call_native(n, args);
+                    }
                 }
                 if self.trace {
                     eprintln!("[ir] {} {:x?}", self.fns[f as usize].name().to_string(), args);
@@ -3191,10 +3197,8 @@ impl<H: Host> Rt<H> {
     fn enter(&mut self, f: u32, code: &Prog, args: &[u64]) -> R<u64> {
         let base = self.frames.len();
         let fp = self.stack.frame(code, 0)?;
-        for (i, &a) in args.iter().enumerate() {
-            // SAFETY: `args.len() <= code.nvars` and `fp` is the newly pushed frame of `code.nvars` words.
-            unsafe { *fp.add(i) = a };
-        }
+        // SAFETY: `args.len() <= code.nvars` and `fp` is the newly pushed frame of `code.nvars` words.
+        unsafe { std::ptr::copy_nonoverlapping(args.as_ptr(), fp, args.len()) };
         self.frames.push(f);
         let r = self.run(code, fp);
         self.stack.pop(fp);
@@ -5713,7 +5717,7 @@ mod tests {
         fn clock() -> u64 { 0 }
         for profiled in [false, true] {
             let mut rt = Rt::new(TestHost);
-            if profiled { rt.profile = Some(Profile::new(1, clock)); }
+            if profiled { rt.profile = Some(Box::new(Profile::new(1, clock))); }
             let f = ir(&mut rt, "borrowed_project", 1, vec![], vec![]);
             let param = &mut rt.fns[f as usize].head.as_mut().unwrap().params[0];
             param.ty = Ty::Object; param.borrow = false;
@@ -5749,7 +5753,7 @@ mod tests {
         for profiled in [false, true] {
             for adapter in 0..3 {
                 let mut rt = Rt::new(TestHost);
-                if profiled { rt.profile = Some(Profile::new(1, clock)); }
+                if profiled { rt.profile = Some(Box::new(Profile::new(1, clock))); }
                 let target = ir(&mut rt, "failed_native", 1, vec![], vec![]);
                 rt.fns[target as usize].kind = Kind::prim(fail, Own::Borrow);
                 rt.fns[target as usize].host = true;
@@ -5842,7 +5846,7 @@ mod tests {
             for fixed in [0, 2, INLINE + 1] {
                 for shared in [false, true] {
                     let mut rt = Rt::new(TestHost);
-                    if profiled { rt.profile = Some(Profile::new(1, clock)); }
+                    if profiled { rt.profile = Some(Box::new(Profile::new(1, clock))); }
                     rt.prim("closure_fields", fields, Own::Borrow);
                     rt.prim("closure_failure", fail, Own::Borrow);
                     let f = named(&mut rt, "closure_fields");
@@ -6189,7 +6193,7 @@ mod tests {
         rt.fns[host as usize].kind = Kind::prim(callback, Own::Borrow);
         rt.fns[host as usize].host = true;
         let root = ir(&mut rt, "meter_root", 1, vec![Op::Fap { x: 0, f: host, a: 0, n: 0 }, Op::Ret { y: 0 }], vec![]);
-        rt.meter = Some(RunMeter::new(clock));
+        rt.meter = Some(Box::new(RunMeter::new(clock)));
         for _ in 0..2 {
             CLOCK.fetch_add(1000, Ordering::Relaxed);
             assert_eq!(rt.call(root, &[0]).unwrap(), 42);
@@ -6217,8 +6221,8 @@ mod tests {
         let work_id = named(&mut rt, "work");
         rt.fns[work_id as usize].kind = Kind::prim(work, Own::Decl);
         rt.fns[work_id as usize].host = true;
-        rt.categories = Some(CategoryProfile::new(clock));
-        rt.meter = Some(RunMeter::new(clock));
+        rt.categories = Some(Box::new(CategoryProfile::new(clock)));
+        rt.meter = Some(Box::new(RunMeter::new(clock)));
         let category = Obj::string("compiler phase");
         for fail in [false, true] {
             let action = Obj::closure_of(work_id, 2, vec![Obj::scalar(usize::from(fail))]);
@@ -6663,7 +6667,7 @@ mod tests {
         }
         for profiled in [false, true] {
             let mut rt = Rt::new(TestHost);
-            if profiled { rt.profile = Some(Profile::new(1, || 0)); }
+            if profiled { rt.profile = Some(Box::new(Profile::new(1, || 0))); }
             let constant = ir(&mut rt, "lazy_value", 0, vec![Op::ValRet { v: 42 }], vec![]);
             let native_id = named(&mut rt, "native_nullary");
             rt.fns[native_id as usize].kind = Kind::prim(native, Own::Decl);

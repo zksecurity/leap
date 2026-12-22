@@ -446,6 +446,12 @@ mod tests {
         let res1_replaced = rt1.call_values(f_greet1, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap();
         assert_eq!(res1_replaced.borrow().str(), "replaced-ir-decl");
 
+        // The host also calls the warmed entry itself after its body is replaced.
+        let decl_a_new = mk_decl_str_lit("ModA.greet", "new-greeting");
+        rt1.replace_ir_decl(decl_a_new.borrow());
+        let greeting = rt1.call_values(f_greet1, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap();
+        assert_eq!(greeting.borrow().str(), "new-greeting");
+
         // Second runtime (simulating a proof worker where `@modidx` is already nonzero):
         // starts with 0 tables and still lazily initializes its own per-thread tables on first call.
         let mut rt2 = setup_rt();

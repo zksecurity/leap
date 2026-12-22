@@ -606,8 +606,28 @@ fn ok<H: Host>(rt: &mut Rt<H>, r: Result<u64, Trap>) -> u64 {
 
 pub(super) unsafe extern "C" fn n_call<H: Host>(ctx: *mut NativeCtx, f: u64, args: *const u64, n: u64) -> u64 {
     // SAFETY: native code's context, and its `n` argument words.
-    let (rt, a) = unsafe { (rt::<H>(ctx), std::slice::from_raw_parts(args, n as usize)) };
-    let r = rt.call_from_native(f as u32, a);
+    let (rt, a) = unsafe {
+        let rt = rt::<H>(ctx);
+        let a = std::slice::from_raw_parts(args, n as usize);
+        #[cfg(not(feature = "rc-check"))]
+        if !rt.trace && rt.profile.is_none() {
+            use crate::interp::Entry;
+            match rt.entry_copy(f as u32) {
+                Entry::Native(nf) => return (nf.adapter)(ctx, nf.direct, args),
+                Entry::Prim(pf, owned) => {
+                    let r = rt.call_prim_fast(f as u32, pf, owned, a);
+                    return ok(rt, r);
+                }
+                Entry::Ir(code) => {
+                    let r = rt.call_ir_fast(f as u32, code, a);
+                    return ok(rt, r);
+                }
+                _ => {}
+            }
+        }
+        (rt, a)
+    };
+    let r = rt.call(f as u32, a);
     ok(rt, r)
 }
 

@@ -1789,7 +1789,7 @@ mod tests {
                 assert_eq!(retained.borrow().field(0).str(), "command-local conversion memo");
                 drop(retained);
                 let opts = super::super::super::options::caller(rt).unwrap().erase();
-                let profile = rt.profile.replace(lean_rt::interp::Profile::new(u64::MAX, || 0));
+                let profile = rt.profile.replace(Box::new(lean_rt::interp::Profile::new(u64::MAX, || 0)));
                 let original = native_options(rt, opts.borrow()).unwrap();
                 let calls = rt.profile.as_ref().unwrap().calls;
                 assert_eq!(native_options(rt, opts.borrow()).unwrap().max_synth_pending_depth, original.max_synth_pending_depth);
