@@ -20,13 +20,6 @@ variable {t out : term.Terms} {ev : env.Environment} {ctx : synthetic.Context} {
   {S : U32 → Bool} {g : GenContextC} {K : U32 → Prop}
   {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
 
-def ArithmeticReceipts (t : term.Terms) (ev : env.Environment) (ctx : synthetic.Context)
-    (kw : nbe.Known) (S : U32 → Bool) (g : GenContextC) (K : U32 → Prop)
-    (L : LogicalWorld) (P : Peano L.E) (Bl : Option (Bools L.E)) : Prop :=
-  ∀ m op, NativeMatch t ev ctx m → opOfSpelling ev m op → S m = false →
-    CFootprint (maskWorld (natFreeWorld t ev kw) S) g K m →
-    ∃ f : Expr L.ζ 0 0, DenotesHead L m 0 f ∧ VerifiedClosed P Bl (opToNatBinOp op) f
-
 theorem LiteralWorld.byteClean {v : native.Verifier}
     (h : LiteralWorld t ev ctx k kw S g K L P Bl)
     (bytes : ByteArrayKnownClean (maskWorld (natFreeWorld t ev kw) S) S)

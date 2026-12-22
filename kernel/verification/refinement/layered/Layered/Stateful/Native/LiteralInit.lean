@@ -13,33 +13,6 @@ open Model.Native
 
 namespace Layered.Stateful.Native
 
-/-- Arithmetic readings shared by the literal verifiers at the start of a run.
-The agreement key can extend the verifier's own captured key. -/
-structure LiteralWorld (t : term.Terms) (ev : env.Environment) (ctx : synthetic.Context)
-    (k kw : nbe.Known) (S : U32 → Bool) (g : GenContextC) (K : U32 → Prop)
-    (L : LogicalWorld) (P : Peano L.E) (Bl : Option (Bools L.E)) : Prop where
-  phys : VerifyPhysOK t ev ctx k
-  known : nbe.Known.new ev ctx = .ok k
-  ext : KnownExtends k kw
-  ps : L.ps = List.nil
-  safe : L.unsafe_ = false
-  levels : L.srcLevels = arenaCell t.u.levels
-  sub : WorldSubClosed (maskWorld (natFreeWorld t ev kw) S) (natFreeWorld t ev kw) S
-  clean : KnownClean (maskWorld (natFreeWorld t ev kw) S) S
-  agree : WorldAgreesC (maskWorld (natFreeWorld t ev kw) S) g K (withTerms L t)
-  peano : ∀ nat zero succ, k.nat = some nat → k.nat_zero = some zero → k.nat_succ = some succ →
-    CFootprint (maskWorld (natFreeWorld t ev kw) S) g K nat ∧
-    CFootprint (maskWorld (natFreeWorld t ev kw) S) g K zero ∧
-    CFootprint (maskWorld (natFreeWorld t ev kw) S) g K succ ∧
-    DenotesHead L nat 0 P.nat ∧ DenotesHead L zero 0 P.zero ∧
-    DenotesHead L succ 0 P.succ ∧ ∀ i, litN L.E L.B i = some (P.lit i)
-  bools : ∀ b ff tt, native.boolean ev k = .ok (some (b, ff, tt)) →
-    ∃ B, Bl = some B ∧
-      CFootprint (maskWorld (natFreeWorld t ev kw) S) g K b ∧
-      CFootprint (maskWorld (natFreeWorld t ev kw) S) g K ff ∧
-      CFootprint (maskWorld (natFreeWorld t ev kw) S) g K tt ∧
-      DenotesHead L b 0 B.bool ∧ DenotesHead L ff 0 B.ff ∧ DenotesHead L tt 0 B.tt
-
 variable {t u out : term.Terms} {ev : env.Environment} {ctx : synthetic.Context} {k kw : nbe.Known}
   {S : U32 → Bool} {g : GenContextC} {K : U32 → Prop}
   {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
