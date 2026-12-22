@@ -804,7 +804,9 @@ impl<C: Core> Host for MetaHost<C> {
                     };
                     let decl = match decl {
                         Some(decl) => decl,
-                        None => match env::visible_build_ir_decl(rt, raw) {
+                        None => match env::visible_build_ir_decl(rt, raw)
+                            .or_else(|| env::visible_dep_ir_decl(rt, id, raw))
+                        {
                             Some(decl) => decl,
                             None => return Ok(false),
                         },
