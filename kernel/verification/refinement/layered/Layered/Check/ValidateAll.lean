@@ -26,6 +26,15 @@ theorem string_literal_support_frame {self self' : parse.Input}
   unwind h
   all_goals (cases Result.ok_injective h; exact ⟨rfl, rfl, rfl, rfl, rfl⟩)
 
+theorem byte_array_literal_support_frame {self self' : parse.Input}
+    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    (h : parse.Input.byte_array_literal_support self = Result.ok (r, self')) :
+    self'.env = self.env ∧ self'.t = self.t ∧ self'.package_verdicts = self.package_verdicts ∧
+      self'.views = self.views ∧ self'.root_view = self.root_view := by
+  unfold parse.Input.byte_array_literal_support at h
+  unwind h
+  all_goals (cases Result.ok_injective h; exact ⟨rfl, rfl, rfl, rfl, rfl⟩)
+
 theorem mark_dependency_frame {self self' : parse.Input} {e : U32} {b : Bool}
     (h : parse.Input.mark_dependency self e = Result.ok (b, self')) :
     self'.env = self.env ∧ self'.t = self.t ∧ self'.package_verdicts = self.package_verdicts ∧
@@ -46,7 +55,10 @@ private theorem dep_node_continue {self : parse.Input} {todo : alloc.vec.Vec U32
   unfold DepC.node at h
   unwind h
   all_goals cases Result.ok_injective h
-  all_goals first | exact ⟨rfl, rfl, rfl, rfl, rfl⟩ | exact string_literal_support_frame ‹_›
+  all_goals first
+    | exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+    | exact string_literal_support_frame ‹_›
+    | exact byte_array_literal_support_frame ‹_›
 
 private theorem dep_node_stop {self : parse.Input} {todo : alloc.vec.Vec U32} {tr : Bool}
     {nv : scope_backend.NodeView} {q : (core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input × alloc.vec.Vec U32)}
@@ -56,7 +68,10 @@ private theorem dep_node_stop {self : parse.Input} {todo : alloc.vec.Vec U32} {t
   unfold DepC.node at h
   unwind h
   all_goals cases Result.ok_injective h
-  all_goals first | exact ⟨rfl, rfl, rfl, rfl, rfl⟩ | exact string_literal_support_frame ‹_›
+  all_goals first
+    | exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+    | exact string_literal_support_frame ‹_›
+    | exact byte_array_literal_support_frame ‹_›
 
 private theorem dep_next_continue {self : parse.Input} {todo : alloc.vec.Vec U32} {tr : Bool}
     {nv : scope_backend.NodeView} {s1 : (alloc.vec.Vec U32 × U32 × U32 ⊕ (parse.Input × alloc.vec.Vec U32) ⊕ (core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input × alloc.vec.Vec U32))} {p : (parse.Input × alloc.vec.Vec U32)}
@@ -117,12 +132,20 @@ theorem check_dependencies_monotonic_loop_frame :
   intro loop ih todo self res h
   unwind h
   all_goals first
-    | (cases Result.ok_injective h; first | exact ⟨rfl, rfl, rfl, rfl, rfl⟩ | exact string_literal_support_frame ‹_›)
+    | (cases Result.ok_injective h
+       first
+         | exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+         | exact string_literal_support_frame ‹_›
+         | exact byte_array_literal_support_frame ‹_›)
     | (obtain ⟨e1, t1, c1, v1, w1⟩ := ih _ _ _ h
        first
          | exact ⟨e1, t1, c1, v1, w1⟩
-         | (obtain ⟨e2, t2, c2, v2, w2⟩ := string_literal_support_frame ‹_›
-            exact ⟨e1.trans e2, t1.trans t2, c1.trans c2, v1.trans v2, w1.trans w2⟩))
+         | (rename_i hv;
+            exact let ⟨e2, t2, c2, v2, w2⟩ := string_literal_support_frame hv;
+                  ⟨e1.trans e2, t1.trans t2, c1.trans c2, v1.trans v2, w1.trans w2⟩)
+         | (rename_i hv;
+            exact let ⟨e2, t2, c2, v2, w2⟩ := byte_array_literal_support_frame hv;
+                  ⟨e1.trans e2, t1.trans t2, c1.trans c2, v1.trans v2, w1.trans w2⟩))
 
 private theorem check_dependencies_loop_frame' {todo : alloc.vec.Vec U32} {self : parse.Input}
     {res : core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input × alloc.vec.Vec U32}
