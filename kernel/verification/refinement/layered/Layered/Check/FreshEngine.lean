@@ -162,10 +162,8 @@ theorem engineWorld_extends_grow {M F : nbe.Engine} {rows rows' : U32 → Option
       rfl
     known := hkn
     natOp n op h := nat_op_choose_eq (fun s hs => view_name_grow hnames hs) h
-    authorized n h := by
-      simp only [engineWorld] at h ⊢
-      obtain ⟨⟨op, s, hs, hop⟩, ha⟩ := h
-      exact ⟨⟨op, s, view_name_grow hnames hs, hop⟩, hauth n ha⟩
+    byteOp _ _ h := byteOpAt_mono hnames h
+    authorized := hauth
   }
 
 theorem checker_continuing_fields {cfg : limits.Config} {t : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
@@ -236,16 +234,6 @@ theorem checker_continuing_generation {cfg : limits.Config} {t : term.Terms} {ev
   cases Result.ok_injective hil
   have := engine_new_same_generation hnew
   exact this
-
-theorem NatReservedOK.mono_world {W W' : World} (hX : WorldExtends W W') (h : NatReservedOK W) : NatReservedOK W' := by
-  obtain ⟨hz, hs⟩ := h
-  refine ⟨fun z hz' => ?_, fun s hs' => ?_⟩
-  · rw [hX.known] at hz' ⊢
-    obtain ⟨hk, d, hd, hsafe⟩ := hz z hz'
-    exact ⟨hk, d, hX.decl _ _ hd, hsafe⟩
-  · rw [hX.known] at hs' ⊢
-    obtain ⟨hk, d, hd, hsafe⟩ := hs s hs'
-    exact ⟨hk, d, hX.decl _ _ hd, hsafe⟩
 
 /-- Native authorization over an environment's live engine guards the reserved `Nat` constructors:
 whenever some name is authorized, `Nat.zero` and `Nat.succ` resolve to safe rows. -/

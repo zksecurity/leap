@@ -620,13 +620,17 @@ theorem engineWorld_knownDecl (h : EnvRows en.env rows) (hK : KnownOK en.env en.
        k = en.known.char_of_nat ∧ what = toStr "Char.ofNat" ∨
        k = en.known.list ∧ what = toStr "List" ∨
        k = en.known.list_nil ∧ what = toStr "List.nil" ∨
-       k = en.known.list_cons ∧ what = toStr "List.cons") →
+       k = en.known.list_cons ∧ what = toStr "List.cons" ∨
+       k = en.known.byte_array ∧ what = toStr "ByteArray" ∨
+       k = en.known.uint8 ∧ what = toStr "UInt8" ∨
+       k = en.known.uint8_of_nat ∧ what = toStr "UInt8.ofNat" ∨
+       k = en.known.array_mk ∧ what = toStr "Array.mk") →
       nbe.Engine.impl.known en k what = Result.ok (.Ok n, en') →
       (engineWorld en).Known k n := by
   intro k what n en' hpair hkn
   have hmem : (k, what) ∈ knownSlots en.known := by
     rcases hpair with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ <;> simp [knownSlots]
+      ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> simp [knownSlots]
   obtain ⟨rfl, d, hr⟩ := engine_known_rows h (hK k what hmem) hkn
   exact ⟨rfl, by rw [engineWorld_decl_rows h, hr]; rfl⟩
 

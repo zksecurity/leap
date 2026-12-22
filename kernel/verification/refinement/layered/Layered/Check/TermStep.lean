@@ -25,6 +25,16 @@ open Leap.Refinement.Terms Leap.Refinement.Levels Layered.Terms Layered.Nbe Laye
 
 namespace Layered.Check
 
+theorem NatReservedOK.mono_world {W W' : World} (hX : WorldExtends W W') (h : NatReservedOK W) : NatReservedOK W' := by
+  obtain ⟨hz, hs⟩ := h
+  refine ⟨fun z hz' => ?_, fun s hs' => ?_⟩
+  · rw [hX.known] at hz' ⊢
+    obtain ⟨hk, d, hd, hsafe⟩ := hz z hz'
+    exact ⟨hk, d, hX.decl _ _ hd, hsafe⟩
+  · rw [hX.known] at hs' ⊢
+    obtain ⟨hk, d, hd, hsafe⟩ := hs s hs'
+    exact ⟨hk, d, hX.decl _ _ hd, hsafe⟩
+
 /-- What the world of an engine needs to match it. -/
 structure OuterOK (rows : U32 → Option env.Decl) (en : nbe.Engine) : Prop where
   store : StoreOK en.t.u.levels en.t.scope
@@ -57,13 +67,9 @@ theorem NativeAuthorizedFrame.authorized_iff {rows : U32 → Option env.Decl}
     (hxL : ArenaExtends en.t.u.levels en'.t.u.levels) (henv : en'.env = en.env)
     (hctx : en'.context = en.context) (n : U32) :
     (engineWorld en').authorized n ↔ (engineWorld en).authorized n := by
-  have hname : nbe.View.name (engineView en') = nbe.View.name (engineView en) :=
-    funext fun _ => view_name_env (show (engineView en').env = (engineView en).env from henv)
-  have hnm := nativeAuthorizedFrame en.t en'.t en.env en.context rows n ho.store ho.levels ho.env hxN hxL
-  unfold engineWorld
-  dsimp only
-  rw [hname, henv, hctx]
-  exact and_congr_right fun _ => hnm
+  change NativeMatch en'.t en'.env en'.context n ↔ NativeMatch en.t en.env en.context n
+  rw [henv, hctx]
+  exact nativeAuthorizedFrame en.t en'.t en.env en.context rows n ho.store ho.levels ho.env hxN hxL
 
 /-- The world of an engine and `OuterOK` survive an engine call, which keeps the terms, environment,
 context, known constants, overlays and checker locals. -/

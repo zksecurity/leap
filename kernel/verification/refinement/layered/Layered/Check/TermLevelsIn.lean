@@ -15,6 +15,7 @@ inductive TermLevelsIn (W : Nbe.World) (ps : List U32) : U32 → Prop where
   | free {e i} : W.node e = some (.Free i) → TermLevelsIn W ps e
   | natLit {e k} : W.node e = some (.Nat k) → TermLevelsIn W ps e
   | strLit {e s} : W.node e = some (.Str s) → TermLevelsIn W ps e
+  | byteArrayLit {e bs} : W.node e = some (.ByteArray bs) → TermLevelsIn W ps e
   | sort {e l} : W.node e = some (.«Sort» l) → W.LevelUsesOnly l ps → TermLevelsIn W ps e
   | const {e c us} : W.node e = some (.Const c us) →
       (∀ j ∈ UniverseArgs.toList us, W.LevelUsesOnly j ps) → TermLevelsIn W ps e

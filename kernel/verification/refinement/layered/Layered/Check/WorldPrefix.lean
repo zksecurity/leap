@@ -108,16 +108,14 @@ theorem engineWorld_extends {M F : nbe.Engine}
       decl := fun _ _ h => by rw [engineWorld_decl_env henv]; exact h
       known := hkn
       natOp := fun n op h => ?_
-      authorized := fun n h => ?_ }
+      byteOp := fun n op h => ?_
+      authorized := hauth }
   · have hname : nbe.View.name (engineView F) = nbe.View.name (engineView M) :=
       funext fun _ => view_name_env (show (engineView F).env = (engineView M).env from henv)
     have hop : (engineWorld F).natOp = (engineWorld M).natOp := by
       funext n; simp only [engineWorld]; rw [hname]
     rw [hop]; exact h
-  · have hname : nbe.View.name (engineView F) = nbe.View.name (engineView M) :=
-      funext fun _ => view_name_env (show (engineView F).env = (engineView M).env from henv)
-    simp only [engineWorld, hname] at h ⊢
-    exact ⟨h.1, hauth n h.2⟩
+  · simpa only [engineWorld, byteOpAt, henv] using h
 
 
 

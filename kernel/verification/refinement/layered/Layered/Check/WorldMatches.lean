@@ -74,7 +74,13 @@ theorem engineWorld_matches_with_authorization {en : nbe.Engine} {rows : U32 →
         hE.reservedResolved (by simp [reservedTexts]) hres hr⟩
   knownDecl := engineWorld_knownDecl hE.table hK
   natOpMatch := engineWorld_natOp
+  byteOpMatch := engineWorld_byteOp
   authorizedNatReserved := hNat
+  byteArraySchemaSupported hs W₀ ext :=
+    byteArraySchemaSupported_of_check (fun _ _ hx => ext.node _ _ hx)
+      (fun _ _ hu => ext.level _ _ (engineWorld_level.mpr hu)) hE.table hok.terms.store
+      (fun n d hr => ext.decl _ _ (by change (engineWorld en).decl n = _; rw [engineWorld_decl_rows hE.table, hr]; rfl))
+      ext.known hs
   stringSchemaSupported hs W₀ ext :=
     stringSchemaSupported_of_check (fun _ _ hx => ext.node _ _ hx)
       (fun _ _ hu => ext.level _ _ (engineWorld_level.mpr hu)) hE.table hok.terms.store

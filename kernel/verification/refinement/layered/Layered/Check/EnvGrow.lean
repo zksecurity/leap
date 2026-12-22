@@ -38,7 +38,8 @@ theorem engineWorld_extends_rows {M F : nbe.Engine} {rows rows' : U32 → Option
       decl := fun n d h => ?_
       known := hkn
       natOp := fun n op h => ?_
-      authorized := fun n h => ?_ }
+      byteOp := fun n op h => ?_
+      authorized := hauth }
   · rw [engineWorld_decl_rows hE] at h
     rw [engineWorld_decl_rows hE']
     obtain ⟨d0, h0, rfl⟩ := Option.map_eq_some_iff.mp h
@@ -48,9 +49,7 @@ theorem engineWorld_extends_rows {M F : nbe.Engine} {rows rows' : U32 → Option
     have hop : (engineWorld F).natOp = (engineWorld M).natOp := by
       funext n; simp only [engineWorld]; rw [hname]
     rw [hop]; exact h
-  · have hname : nbe.View.name (engineView F) = nbe.View.name (engineView M) := view_name_names hnames
-    simp only [engineWorld, hname] at h ⊢
-    exact ⟨h.1, hauth n h.2⟩
+  · simpa only [engineWorld, byteOpAt, hnames] using h
 
 /-- A store's invariant over an environment that gains rows: only the interned constant heads read the
 environment. -/

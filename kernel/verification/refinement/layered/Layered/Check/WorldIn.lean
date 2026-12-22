@@ -95,7 +95,7 @@ theorem natFree_engineWorld_extends {M F : nbe.Engine}
     unfold engineWorld
     rw [hname]
   refine ⟨fun e n h => hxN.cells _ _ h, fun l u h => hxL _ _ h, fun l u h => ?_, fun n d h => ?_, ?_,
-    fun n op h => ?_, fun n h => h.elim⟩
+    fun n op h => ?_, fun n op h => ?_, fun n h => h.elim⟩
   · change (engineWorld F).level l = some u
     change (engineWorld M).level l = some u at h
     rw [engineWorld_level] at h ⊢
@@ -108,6 +108,9 @@ theorem natFree_engineWorld_extends {M F : nbe.Engine}
     exact hkn
   · change (engineWorld F).natOp n = some op
     rw [hnat]
+    exact h
+  · change byteOpAt F.env n = some op
+    rw [henv]
     exact h
 
 /-- The world of an engine whose term arenas extend `M`'s, over the same environment and known constants,
@@ -127,10 +130,12 @@ theorem _root_.Layered.Nbe.Physical.Inv.with_terms_locals {W W' : World} {G : Gh
     {en : nbe.Engine} {t' : term.Terms} {lv : alloc.vec.Vec (U32 × Option U32)}
     {lb : alloc.vec.Vec (U32 × U32)} {xs : List (U32 × Option U32)} (h : Inv W G Δ en)
     (hX : WorldExtends W W') (href : ∀ n op, W'.natOp n = some op → W.natOp n = some op)
+    (hbref : ∀ n op, W'.byteOp n = some op → W.byteOp n = some op)
+    (hsolref : ∀ n, W'.Known W'.known.string_of_list n → W.Known W.known.string_of_list n)
     (hw : WorldMatches W' { en with t := t', locals := lv, local_binders := lb })
     (hlv : lv.val = en.locals.val ++ xs) :
     Inv W' G Δ { en with t := t', locals := lv, local_binders := lb } := by
-  have hex := h.extra.mono_world hX href
+  have hex := h.extra.mono_world hX href hbref hsolref
   have hopen : OpenLocalsOK W' G Δ { en with t := t', locals := lv, local_binders := lb } := by
     intro lid l hl
     obtain ⟨ty, hget, hev⟩ := hex.openLocals lid l hl
@@ -196,28 +201,19 @@ theorem _root_.Layered.Nbe.Physical.Inv.term_stepIn {A : Bool} (hF : A = true �
     · trivial
     · have hold : ∀ n, (engineWorld en).authorized n → NatReservedOK (engineWorld en) := ho.nat
       intro n hauth
-      obtain ⟨⟨op, s, hn, hop⟩, hm⟩ := hauth
-      have hn' : nbe.View.name (engineView en) n = Result.ok s := by
-        rw [← view_name_env (show (engineView { en with t := t', locals := lv, local_binders := lb }).env =
-          (engineView en).env from rfl)]
-        exact hn
       have hxw' : WorldExtends (engineWorld en)
           (engineWorld { en with t := t', locals := lv, local_binders := lb }) := hxw
-      have mono : NatReservedOK (engineWorld en) →
-          NatReservedOK (engineWorld { en with t := t', locals := lv, local_binders := lb }) := by
-        rintro ⟨hz, hs⟩
-        refine ⟨fun z hz' => ?_, fun s hs' => ?_⟩
-        · rw [hxw'.known] at hz' ⊢
-          obtain ⟨hk, d, hd, hsafe⟩ := hz z hz'
-          exact ⟨hk, d, hxw'.decl _ _ hd, hsafe⟩
-        · rw [hxw'.known] at hs' ⊢
-          obtain ⟨hk, d, hd, hsafe⟩ := hs s hs'
-          exact ⟨hk, d, hxw'.decl _ _ hd, hsafe⟩
-      exact mono (hold n ⟨⟨op, s, hn', hop⟩,
-        ((hF rfl) en.t t' en.env en.context rows n ho.store ho.levels ho.env hxN hxL).mp hm⟩)
+      exact NatReservedOK.mono_world hxw' (hold n (((hF rfl) en.t t' en.env en.context rows n ho.store ho.levels ho.env hxN hxL).mp hauth))
   have ho' : OuterOKIn A rows { en with t := t', locals := lv, local_binders := lb } :=
     ⟨hok, hlw, hinst, ho.nodes.extend hxN, ho.declMeta, ho.env.grow hxN ho.levels.mem hlw.mem hxL, ho.known, hnat⟩
-  exact ⟨Inv.with_terms_locals hinv hxw (fun n op h => by rwa [worldIn_natOp_step] at h) ho'.world hlv,
+  have hd : (worldIn A { en with t := t', locals := lv, local_binders := lb }).decl =
+      (worldIn A en).decl := by
+    cases A <;> exact engineWorld_decl_env (M := en) (F := { en with t := t', locals := lv, local_binders := lb }) rfl
+  exact ⟨Inv.with_terms_locals hinv hxw (fun n op h => by rwa [worldIn_natOp_step] at h)
+    (fun _ _ h => by cases A <;> exact h) (fun _ h => by
+      unfold World.Known at h
+      rw [hd, hxw.known] at h
+      exact h) ho'.world hlv,
     ho', hxw⟩
 
 /-- `Terms::node` on an engine's terms, under a mode. -/

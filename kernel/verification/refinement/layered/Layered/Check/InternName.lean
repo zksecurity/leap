@@ -195,7 +195,9 @@ theorem known_new_of_texts {ev ev' : env.Environment} (h : ∀ K ∈ knownTexts,
     k "String" (by simp [knownTexts]), k "String.ofList" (by simp [knownTexts]), k "Char" (by simp [knownTexts]),
     k "Char.ofNat" (by simp [knownTexts]), k "List" (by simp [knownTexts]), k "List.nil" (by simp [knownTexts]),
     k "List.cons" (by simp [knownTexts]), k "Bool.true" (by simp [knownTexts]), k "Bool.false" (by simp [knownTexts]),
-    k "And" (by simp [knownTexts])]
+    k "And" (by simp [knownTexts]), k "Array" (by simp [knownTexts]), k "Array.mk" (by simp [knownTexts]),
+    k "ByteArray" (by simp [knownTexts]), k "ByteArray.mk" (by simp [knownTexts]),
+    k "UInt8" (by simp [knownTexts]), k "UInt8.ofNat" (by simp [knownTexts])]
 
 theorem guillemet_open_size : ("«" : String).toByteArray.size ≤ 4 := by
   rw [String.size_toByteArray, show ("«" : String) = "".push '«' from rfl]

@@ -118,24 +118,12 @@ theorem knownOK_live {ev : env.Environment} {known : nbe.Known}
   unfold nbe.Known.new synthetic.known at h
   simp only [synthetic.Context.LIVE, ↓reduceIte] at h
   unfold nbe.Known.resolved at h
-  obtain ⟨o0, h0, h⟩ := bind_eq_ok h
-  obtain ⟨o1, h1, h⟩ := bind_eq_ok h
-  obtain ⟨o2, h2, h⟩ := bind_eq_ok h
-  obtain ⟨o3, h3, h⟩ := bind_eq_ok h
-  obtain ⟨o4, h4, h⟩ := bind_eq_ok h
-  obtain ⟨o5, h5, h⟩ := bind_eq_ok h
-  obtain ⟨o6, h6, h⟩ := bind_eq_ok h
-  obtain ⟨o7, h7, h⟩ := bind_eq_ok h
-  obtain ⟨o8, h8, h⟩ := bind_eq_ok h
-  obtain ⟨o9, h9, h⟩ := bind_eq_ok h
-  obtain ⟨o10, h10, h⟩ := bind_eq_ok h
-  obtain ⟨o11, h11, h⟩ := bind_eq_ok h
-  obtain ⟨o12, _, h⟩ := bind_eq_ok h
-  obtain ⟨o13, _, h⟩ := bind_eq_ok h
+  iterate 20 obtain ⟨_, hcall, h⟩ := bind_eq_ok h
   cases Result.ok_injective h
   intro slot text hmem
   simp only [knownSlots, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false] at hmem
   rcases hmem with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ |
+    ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ |
     ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;>
     rw [resolve_live] <;> assumption
 
