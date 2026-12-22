@@ -219,6 +219,8 @@ theorem positive_loop_ok (rows : U32 → Option env.Decl)
             (inductive.literal_has_occ ev (Array.to_slice term.NAT_LITERAL_NAMES)
               (alloc.vec.Vec.deref names) = Result.ok true)
             (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES)
+              (alloc.vec.Vec.deref names) = Result.ok true)
+            (inductive.literal_has_occ ev (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES)
               (alloc.vec.Vec.deref names) = Result.ok true) a)
           (fun a => ∀ x ∈ earlier.val, ∀ i, termCell nodes0 x.val = some (.Free i) → ¬ FreeIn i a)
           inds params levels e raw xs o := by
@@ -491,6 +493,8 @@ theorem positive_ok {rows : U32 → Option env.Decl}
           (inductive.literal_has_occ ck.en.env (Array.to_slice term.NAT_LITERAL_NAMES)
             (alloc.vec.Vec.deref names) = Result.ok true)
           (inductive.literal_has_occ ck.en.env (Array.to_slice term.STRING_LITERAL_NAMES)
+            (alloc.vec.Vec.deref names) = Result.ok true)
+          (inductive.literal_has_occ ck.en.env (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES)
             (alloc.vec.Vec.deref names) = Result.ok true) a)
         (fun a => ∀ x ∈ earlier.val, ∀ i, termCell ck.en.t.scope x.val = some (.Free i) → ¬ FreeIn i a)
         inds params levels e raw xs o := by

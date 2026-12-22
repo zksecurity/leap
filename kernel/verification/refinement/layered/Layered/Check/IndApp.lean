@@ -53,6 +53,8 @@ theorem ind_app_some {ck ck' : check.Checker} {e : U32} {inds : Slice inductive.
           ¬ Occ ns.val
             (inductive.literal_has_occ ck.en.env (Array.to_slice term.NAT_LITERAL_NAMES) ns = Result.ok true)
             (inductive.literal_has_occ ck.en.env (Array.to_slice term.STRING_LITERAL_NAMES) ns
+              = Result.ok true)
+            (inductive.literal_has_occ ck.en.env (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) ns
               = Result.ok true) r := by
   unfold inductive.ind_app at h
   obtain ⟨⟨f, args⟩, hsp, h⟩ := bind_eq_ok h
@@ -163,11 +165,11 @@ theorem ind_app_some {ck ck' : check.Checker} {e : U32} {inds : Slice inductive.
     have hb2 : b2 = false := by simpa using hb2f
     subst hb2
     have hocc : ∀ x ∈ s4.val, inductive.has_occ ck.en.t ck.en.env x
-        (alloc.vec.Vec.deref names) = ok false := by
+        (alloc.vec.Vec.deref names) = Result.ok false := by
       intro x hx
       unfold core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.any at hany
       exact any_false (Q := fun x => inductive.has_occ ck.en.t ck.en.env x
-          (alloc.vec.Vec.deref names) = ok false) (p0 := (ck.en.t, ck.en.env, names))
+          (alloc.vec.Vec.deref names) = Result.ok false) (p0 := (ck.en.t, ck.en.env, names))
         slice_pops (fun x b p' hx => by
           simp only [inductive.ind_app.closure_3.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut,
             Aeneas.Std.uncurry_apply_pair] at hx

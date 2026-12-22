@@ -29,7 +29,7 @@ theorem freeIn_spine_arg {i : U32} : ∀ {r x : RawTerm}, x ∈ (RawTerm.spine r
     · exact .inr h
   | .bound _, _, hx, _ | .free _, _, hx, _ | .sort _, _, hx, _ | .const _ _, _, hx, _
   | .lam _ _, _, hx, _ | .pi _ _, _, hx, _ | .letE _ _ _, _, hx, _ | .proj _ _ _, _, hx, _
-  | .natLit _, _, hx, _ | .strLit _, _, hx, _ => by simp [RawTerm.spine] at hx
+  | .natLit _, _, hx, _ | .strLit _, _, hx, _ | .byteArrayLit _, _, hx, _ => by simp [RawTerm.spine] at hx
 
 theorem freeIn_foldl_app {i : U32} : ∀ {xs : List RawTerm} {f : RawTerm}, FreeIn i (xs.foldl .app f) →
     FreeIn i f ∨ ∃ x ∈ xs, FreeIn i x
@@ -46,7 +46,7 @@ theorem freeIn_spine_head {i : U32} : ∀ {r : RawTerm}, FreeIn i (RawTerm.spine
     simp only [RawTerm.spine] at h
     exact .inl (freeIn_spine_head h)
   | .bound _, h | .free _, h | .sort _, h | .const _ _, h | .lam _ _, h | .pi _ _, h | .letE _ _ _, h
-  | .proj _ _ _, h | .natLit _, h | .strLit _, h => by simpa [RawTerm.spine] using h
+  | .proj _ _ _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h => by simpa [RawTerm.spine] using h
 
 theorem freeIn_rawLvlMap {R : U32 → U32 → Prop} {a b : RawTerm} (h : RawLvlMap R a b) {i : U32}
     (hi : FreeIn i b) : FreeIn i a := by
@@ -57,7 +57,7 @@ theorem freeIn_rawLvlMap {R : U32 → U32 → Prop} {a b : RawTerm} (h : RawLvlM
   | pi _ _ iht ihb => exact hi.imp iht ihb
   | letE _ _ _ iht ihv ihb => exact hi.imp iht (Or.imp ihv ihb)
   | proj _ ihs => exact ihs hi
-  | bound | sort _ | const _ | natLit | strLit => simp [FreeIn] at hi
+  | bound | sort _ | const _ | natLit | strLit | byteArrayLit => simp [FreeIn] at hi
 
 /-- A head contraction mentions only locals of the contracted term, when the definitions it unfolds
 have closed values. -/
