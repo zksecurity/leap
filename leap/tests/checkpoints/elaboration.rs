@@ -1261,3 +1261,9 @@ fn a_realization_has_its_own_macro_scopes() {
 fn open_root_renaming() {
     check_project(&[("CompPoly", include_str!("../fixtures/open_root_renaming.lean"))]);
 }
+
+/// Typeclass search stays within the default heartbeat budget when a local `let` or `have` carries a delayed proof.
+#[test]
+fn delayed_let_value_does_not_exhaust_synth_heartbeats() {
+    check_project(&[("Aeneas", include_str!("../fixtures/delayed_let_synth_budget.lean"))]);
+}

@@ -378,6 +378,52 @@ impl Meta {
         Some(XKey { generation: self.xcache.shape_generation, alpha, toks, vars, lvars })
     }
 
+    /// Whether `root` (following direct metavariable assignments) reaches a delayed-assigned metavariable
+    /// or exceeds a small mvar-bearing node budget. Used to skip optional `XKey` construction rather than
+    /// running uncached two-pass delayed-assignment expansion inside typeclass search.
+    fn reaches_delayed_mvar(&self, root: Expr) -> bool {
+        if self.dassign.is_empty() || !self.st.ex.has_mvar(root) {
+            return false;
+        }
+        const LIMIT: usize = 512;
+        let mut stack: smallvec::SmallVec<[Expr; 16]> = smallvec::smallvec![root];
+        let mut seen: rustc_hash::FxHashSet<Expr> = rustc_hash::FxHashSet::default();
+        while let Some(e) = stack.pop() {
+            if !self.st.ex.has_mvar(e) || !seen.insert(e) {
+                continue;
+            }
+            if seen.len() > LIMIT {
+                return true;
+            }
+            match self.st.get(e) {
+                E::MVar(m) => {
+                    if self.dassign.contains_key(&m) {
+                        return true;
+                    }
+                    if let Some(a) = self.assignment(m) {
+                        stack.push(a);
+                    }
+                }
+                E::App(f, a) => {
+                    stack.push(f);
+                    stack.push(a);
+                }
+                E::Lam(_, _, t, b) | E::Pi(_, _, t, b) => {
+                    stack.push(t);
+                    stack.push(b);
+                }
+                E::Let(_, t, v, b, _) => {
+                    stack.push(t);
+                    stack.push(v);
+                    stack.push(b);
+                }
+                E::Proj(_, _, s) | E::MData(_, s) => stack.push(s),
+                E::BVar(_) | E::FVar(_) | E::Sort(_) | E::Const(_, _) | E::Nat(_) | E::BigNat(_) | E::Str(_) => {}
+            }
+        }
+        false
+    }
+
     /// The types (and values, kinds and depths) of the variables from `vars[from]` on, adding the variables
     /// they mention.
     fn ser_vars(&mut self, from: usize, toks: &mut Vec<u32>, vars: &mut Vec<(bool, u32)>, lvars: &mut Vec<u32>, extra: &mut i64, alpha: bool) -> Option<()> {
@@ -388,11 +434,16 @@ impl Meta {
             if fv {
                 let decl_id = if self.st.fvar_alias.is_empty() { i } else { self.local_fvar(self.lctx, i).unwrap_or(i) };
                 let d = &self.fvars[decl_id as usize];
-                let (ty, has_val, bi) = (d.ty, d.val.is_some(), d.bi);
-                if alpha && has_val {
+                let (ty, has_any_val, has_dep_val, bi) = (d.ty, d.val.is_some(), d.val.is_some() && !d.nondep, d.bi);
+                if alpha && has_any_val {
                     return None;
                 }
-                let val = if has_val { self.fvar_val(decl_id) } else { None };
+                let val = if !alpha && has_dep_val { self.fvar_let_val(decl_id) } else { None };
+                if !self.dassign.is_empty()
+                    && (self.reaches_delayed_mvar(ty) || val.is_some_and(|v| self.reaches_delayed_mvar(v)))
+                {
+                    return None;
+                }
                 let ty = self.instantiate_mvars(ty);
                 if alpha && self.st.ex.has_any_mvar(ty) {
                     return None;
@@ -409,15 +460,18 @@ impl Meta {
                 if alpha {
                     return None;
                 }
+                if self.assignment(i).is_some() || self.dassign.contains_key(&i) {
+                    return None;
+                }
                 let ty = self.mvar_ty(i);
+                if !self.dassign.is_empty() && self.reaches_delayed_mvar(ty) {
+                    return None;
+                }
                 let d = &self.mvars[i as usize];
                 let (kind, depth) = (d.kind, d.depth);
                 let ty = self.instantiate_mvars(ty);
                 toks.push(kind as u32);
                 toks.push(self.depth.saturating_sub(depth));
-                if self.assignment(i).is_some() || self.dassign.contains_key(&i) {
-                    return None;
-                }
                 self.ser_key(ty, toks, vars, lvars, extra, alpha)?;
             }
             k += 1;
@@ -1122,4 +1176,71 @@ mod invalidation_tests {
         assert_eq!(c.shape_info.capacity(), 0);
     }
 
+    #[test]
+    fn xkey_skips_delayed_let_values_without_expanding_and_keeps_direct_and_have() {
+        use super::super::{MKind, Meta};
+        use crate::env::{Env, Store};
+        use crate::expr::{BI, E};
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let prop = m.st.prop();
+        let (fn_n, arg_n, dep_del_n, have_del_n, dep_dir_n, dep_ind_n) = (
+            m.n("f"),
+            m.n("arg"),
+            m.n("depDelayed"),
+            m.n("haveDelayed"),
+            m.n("depDirect"),
+            m.n("depIndirect"),
+        );
+        let f_cnst = m.st.cnst(fn_n, &[]);
+        let arg = m.push_local(arg_n, prop, None, BI::Default, false);
+
+        // Build a delayed-assigned metavariable whose pending goal is a nested term, so
+        // expanding it would allocate fresh expressions in `m.st.ex`.
+        let delayed = m.new_mvar(prop, MKind::SyntheticOpaque);
+        let pending = m.new_mvar(prop, MKind::SyntheticOpaque);
+        let E::MVar(d) = m.st.get(delayed) else { unreachable!() };
+        let E::MVar(p) = m.st.get(pending) else { unreachable!() };
+        let mut big = arg;
+        for _ in 0..16 {
+            big = m.st.app(f_cnst, big);
+        }
+        m.assign_delayed(d, vec![m.fvar_id(arg)], p);
+        m.assign(p, big);
+        let delayed_val = m.st.app(delayed, arg);
+
+        // 1. Dependent `let` whose value reaches a delayed assignment skips `xkey(..., false)`
+        //    without instantiating or expanding the delayed term.
+        let dep_delayed = m.push_local(dep_del_n, prop, Some(delayed_val), BI::Default, false);
+        let ex_len_before = m.st.ex.len();
+        assert!(m.xkey(dep_delayed, &[], false).is_none());
+        assert_eq!(m.st.ex.len(), ex_len_before, "xkey must not expand delayed let values");
+
+        // 2. Non-dependent `have` (`nondep = true`) ignores its value in non-alpha mode without
+        //    expanding the delayed term (in 4.36 alpha mode still bails on any local with a value).
+        let have_delayed = m.push_local(have_del_n, prop, Some(delayed_val), BI::Default, true);
+        let ex_len_before = m.st.ex.len();
+        assert!(m.xkey(have_delayed, &[], false).is_some());
+        assert!(m.xkey(have_delayed, &[], true).is_none());
+        assert_eq!(m.st.ex.len(), ex_len_before, "xkey must not expand nondep have values");
+
+        // 3. Dependent `let` whose value contains an ordinary (non-delayed) assigned metavariable
+        //    still produces a non-alpha key (while alpha mode bails on dependent lets as in stock).
+        let direct_mv = m.new_mvar(prop, MKind::Natural);
+        let E::MVar(dm) = m.st.get(direct_mv) else { unreachable!() };
+        m.assign(dm, arg);
+        let direct_val = m.st.app(f_cnst, direct_mv);
+        let dep_direct = m.push_local(dep_dir_n, prop, Some(direct_val), BI::Default, false);
+        assert!(m.xkey(dep_direct, &[], true).is_none());
+        assert!(m.xkey(dep_direct, &[], false).is_some());
+
+        // 4. Dependent `let` whose value reaches a delayed mvar indirectly through a direct mvar
+        //    also skips `xkey(..., false)` without expanding.
+        let indirect_mv = m.new_mvar(prop, MKind::Natural);
+        let E::MVar(im) = m.st.get(indirect_mv) else { unreachable!() };
+        m.assign(im, delayed_val);
+        let dep_indirect = m.push_local(dep_ind_n, prop, Some(indirect_mv), BI::Default, false);
+        let ex_len_before = m.st.ex.len();
+        assert!(m.xkey(dep_indirect, &[], false).is_none());
+        assert_eq!(m.st.ex.len(), ex_len_before);
+    }
 }
