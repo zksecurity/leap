@@ -301,7 +301,7 @@ start_proof verifier_sub_soundP_parts {v w : native.Verifier} {G : Ghost} {Δ : 
       (fun a ha => by
         have hEq : a = zero := by simpa [Array.to_slice, Array.make] using ha
         subst hEq; exact Layered.Check.nodes_mono hst2.storeOK b3.growth (hrZ.lt hst2))
-      (Layered.Check.nodes_mono hst2.storeOK x34 ((hrN.mono hx2).lt hst2))
+      (Layered.Check.nodes_mono hst2.storeOK x34 (VRead.lt hst2 (hrN.mono hx2)))
       (Layered.Check.nodes_mono hst2.storeOK x34 (hrZ.lt hst2))
       (by simp [Array.to_slice, Std.Array.empty])
       legal2 hc legal3 happ legal4 hh1

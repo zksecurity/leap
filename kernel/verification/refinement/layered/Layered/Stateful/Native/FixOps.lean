@@ -299,7 +299,7 @@ private theorem expr_wk_heq {ζ : Sigs} {n m : Nat} (h : n = m)
     {e₁ : Expr ζ 0 n} {e₂ : Expr ζ 0 m} (he : HEq e₁ e₂) : HEq e₁.wk e₂.wk := by
   subst h; obtain rfl := eq_of_heq he; rfl
 
-private theorem VRead.cast_expr {L : LogicalWorld} {v : native.Verifier} {S_drop : U32 → Bool}
+private theorem VReading.cast_expr {L : LogicalWorld} {v : native.Verifier} {S_drop : U32 → Bool}
     {g : GenContextC} {K₀ : U32 → Prop} {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length}
     {e : U32} {E₁ E₂ : Expr L.ζ 0 ps.length}
     (h : VRead L v S_drop g K₀ ps Γ e E₁) (heq : E₁ = E₂) : VRead L v S_drop g K₀ ps Γ e E₂ :=
@@ -324,7 +324,7 @@ private theorem VRead.wkExpr {L : LogicalWorld} {v : native.Verifier} {S_drop : 
     eq_of_heq ((by simp [eq_mpr_eq_cast] : HEq _ E_e.wk).trans heq)
   simpa [hEqΓ, hEqE] using hwk
 
-private theorem VRead.wkClosedEq {L : LogicalWorld} {v : native.Verifier} {S_drop : U32 → Bool}
+private theorem VReading.wkClosedEq {L : LogicalWorld} {v : native.Verifier} {S_drop : U32 → Bool}
     {g : GenContextC} {K₀ : U32 → Prop} {e : U32} {e0 : Expr L.ζ 0 0}
     (h : VRead L v S_drop g K₀ List.nil .nil e e0)
     {ps : List U32} {n : Nat} (Γ : Metalean.Ctx L.ζ 0 0 n)
@@ -10918,7 +10918,7 @@ resume_proof verifier_bitwise_soundP_parts := by
     intro k hk
     rw [hn2, hn1', hn1]
     exact Nat.lt_of_le_of_lt (Nat.add_le_add_left hk _) hnext
-  obtain ⟨hstR3, hxR3, hnR3, hbodyRB⟩ := v_bits_lam_rawP hst2 hW2 (hfn2.lt hst2) (room 9 (by decide)) l5 hblam
+  obtain ⟨hstR3, hxR3, hnR3, hbodyRB⟩ := v_bits_lam_rawP hst2 hW2 (VRead.lt hst2 hfn2) (room 9 (by decide)) l5 hblam
   have hx1R3 := hx1_2.trans hxR3
   obtain ⟨GR4, hstR4, hxR4, hnR4⟩ := v_unfolds_to_fix_rawP hstR3 (hst.vworld_mono hW hx1R3)
     (termLen_mono_of_vext hst2 hstR3 hxR3 hgvB) hbodyRB (by rw [hnR3]; exact room (9 + 35) (by decide)) l6 hunf

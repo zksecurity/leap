@@ -63,7 +63,7 @@ theorem mbody_bind_lift_ok {I : Type} {In Out : I → Type} {α β : Type}
   exact ⟨a, hv', hk⟩
 
 /-- Weaken a closed `VRead` (at `ps = []`) to any valid placeholder telescope `(ps, Γ)`. -/
-theorem VRead.wkClosed {L : LogicalWorld} {v : native.Verifier} {S_drop : U32 → Bool}
+theorem VReading.wkClosed {L : LogicalWorld} {v : native.Verifier} {S_drop : U32 → Bool}
     {g : GenContextC} {K₀ : U32 → Prop}
     {e : U32} {eE : Expr L.ζ 0 0}
     (h : VRead L v S_drop g K₀ List.nil .nil e eE) :
