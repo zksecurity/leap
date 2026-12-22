@@ -1248,6 +1248,13 @@ fn metaprogram_environment_overlay_reaches_native_meta_and_simp() {
     check_project(&[("Aeneas", include_str!("../fixtures/meta_env_overlay.lean"))]);
 }
 
+/// An instance answer found through a `local unif_hint` ends with the hint, also when its search took the comparison
+/// that used the hint from an earlier one.
+#[test]
+fn instance_answers_end_with_the_unification_hint_they_used() {
+    check_project(&[("CompPoly", include_str!("../fixtures/local_unification_hint.lean"))]);
+}
+
 /// A bare root in a renaming declaration needs the anonymous namespace from imports.
 #[test]
 fn open_root_renaming() {
