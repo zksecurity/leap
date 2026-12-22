@@ -185,11 +185,15 @@ impl<C: Core> Elab<C> {
     /// see them under `with_exporting(true)`; at module finalization any realization still exclusive to
     /// `async_realized` becomes `Exported::Absent`.
     pub(crate) fn finalize_module_exports(&mut self) {
-        if !self.module_file || self.command.async_realized.is_empty() {
+        if !self.module_file {
             return;
         }
         let async_only: Vec<Name> = self.command.async_realized.iter().copied().collect();
         for n in async_only {
+            self.m.set_const_export(n, Exported::Absent);
+        }
+        let private_only: Vec<Name> = self.command.private_realizations.iter().copied().collect();
+        for n in private_only {
             self.m.set_const_export(n, Exported::Absent);
         }
     }
@@ -388,6 +392,12 @@ impl<C: Core> Elab<C> {
             // A private owner of the module that is public was added under `backward.privateInPublic`, which its
             // realization context keeps (`enableRealizationsForConst`'s options): `addDeclCore` exports the
             // realization as is.
+            Exported::AsIs
+        } else if private && reserved {
+            // Keep private reserved realizations (e.g. `_private.*.match_1.eq_1`) visible to `enter_view(true)`
+            // during elaboration (matching Lean's `allRealizations` lookup on the realization branch), and
+            // withhold them from the module's public export at `finalize_module_exports`.
+            self.command.private_realizations.insert(c.name);
             Exported::AsIs
         } else if private {
             Exported::Absent
