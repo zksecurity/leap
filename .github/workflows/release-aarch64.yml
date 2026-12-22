@@ -25,11 +25,9 @@ jobs:
       - &machine
         name: Toolchains
         run: bash release/aarch64/machine.sh
-      - run: |
-          (cd leap/lean-meta && lake build -q)
-          (cd leap && cargo test --release -p lean-native)
-          (cd leap/lean-rt && cargo test --release --lib --bins --tests)
-          (cd leap && cargo test --release --lib --bins)
+      # leap's tests start the leap-elab beside them.
+      - run: (cd leap && cargo build --release -q && cd lean-meta && lake build -q)
+      - run: bash bench/gate/unit-tests.sh "$RUNNER_TEMP/unit" || { grep -hE '^test .*FAILED$|panicked at|^error' -A 3 "$RUNNER_TEMP"/unit/*.log; exit 1; }
   set:
     name: Toolchain set
     runs-on: ubuntu-24.04-arm
