@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Exact builds (`LEAP_EXACT_SET=1`, as the editor's dependency builds) after edits that rebuild one module and leave its
+# importers to the cache. Where no import's kernel section changed, each importer gets a present manifest without a check
+# by the kernel, and its artifact is byte for byte the one a check writes (the same edit from the same state, with the
+# import's earlier artifact taken from the cache, which makes the build check again). Where one did change, the kernel
+# checks the importers again. The build after either finds every module as it is.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+source "$repo/bench/lean-version.sh"
+scratch=${SCRATCH:-$HOME/code/leap-scratch}
+leap=${LEAP:-$repo/leap/target/release/leap-elab}
+name=$(cd "$repo" && python3 -B bench/leapmeta-key.py dir HEAD)
+[[ $name =~ ^[0-9a-f]{64}$ ]] || { echo "leapmeta-key.py dir HEAD: not a set name: $name" >&2; exit 2; }
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+export ELAN_HOME=${ELAN_HOME:-$HOME/.elan}
+export HOME=$work/home
+unset LEAP_BUILD_CACHE LEAN_PATH LEAP_LEAN_PATH
+base=$HOME/.cache/leap/toolchains/$LEAN_ELAN
+mkdir -p "$(dirname "$base")" "$work/proj/Proj"
+ln -s "$scratch/deps/leap/$name" "$base"
+cp "$here/root/lean-toolchain" "$work/proj/lean-toolchain"
+python3 -B - "$leap" "$work" <<'PY'
+import json, os, re, shutil, subprocess, sys
+from pathlib import Path
+
+leap, work = sys.argv[1], Path(sys.argv[2])
+proj, cache = work / "proj", work / "home/.cache/leap"
+(proj / "lakefile.toml").write_text('name = "proj"\ndefaultTargets = ["Proj"]\n[[lean_lib]]\nname = "Proj"\nglobs = ["Proj.+"]\n')
+
+def base(doc="The number.", comment="-- one line\n", proof="Nat.add_zero n", body="10"):
+    return f"""module
+
+{comment}
+/-- {doc} -/
+public def number : Nat := {body}
+@[expose] public def exposed : Nat := 42
+def helper (n : Nat) : Nat := n + 1
+public theorem step (n : Nat) : n + 0 = n := {proof}
+"""
+
+# A chain, a diamond, importers with forms of their own to export, and one that sees everything.
+(proj / "Proj/Base.lean").write_text(base())
+(proj / "Proj/Left.lean").write_text("module\npublic import Proj.Base\n/-- Left. -/\npublic def left : Nat := number + 1\npublic theorem left_step (n : Nat) : n + 0 = n := step n\n")
+(proj / "Proj/Right.lean").write_text("module\npublic import Proj.Base\n@[expose] public def right : Nat := exposed\npublic theorem right_eq : right = 42 := rfl\n")
+(proj / "Proj/Join.lean").write_text("module\npublic import Proj.Left\npublic import Proj.Right\npublic theorem join (n : Nat) : n + 0 = n := left_step n\n")
+(proj / "Proj/Top.lean").write_text("module\npublic import Proj.Join\ninductive Tree where | leaf | node (l r : Tree)\npublic theorem top : right = 42 := right_eq\n")
+importers = ["Proj.Left", "Proj.Right", "Proj.Join", "Proj.Top"]
+
+def build(label):
+    env = dict(os.environ, LEAP_EXACT_SET="1")
+    p = subprocess.run(["leap", "build", "--no-cache", "--offline"], executable=leap, cwd=proj, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    log = (proj / ".lake/leap/build.log").read_text() if (proj / ".lake/leap/build.log").exists() else ""
+    assert p.returncode == 0, f"{label}: {p.stdout}\n{log}"
+    rows = {r["module"]: r for r in map(json.loads, (proj / ".lake/leap/build/status.jsonl").open())}
+    assert all(r["status"] == "built" for r in rows.values()), f"{label}: {rows}"
+    renewed = re.search(r"^renewed (\d+) manifests; checked again: (.*)$", log, re.M)
+    repacked = re.search(r"^repacked (\d+) modules", log, re.M)
+    return rows, (int(renewed[1]), renewed[2]) if renewed else None, int(repacked[1]) if repacked else 0
+
+def exact(rows):
+    """Every manifest names the present artifacts: another build takes each module as it is."""
+    again, renewed, repacked = build("the build after")
+    assert renewed is None and repacked == 0, (renewed, repacked)
+    assert {m: r["artifact"] for m, r in again.items()} == {m: r["artifact"] for m, r in rows.items()}
+    assert not any(r.get("ifaceHit") for r in again.values()), again
+
+def state(source, target):
+    for part in ("home/.cache/leap", "proj"):
+        if (target / part).exists(): shutil.rmtree(target / part)
+        shutil.copytree(source / part, target / part, symlinks=True)
+
+first, _, _ = build("from nothing")
+exact(first)
+state(work, work / "saved")
+
+for label, change in (("a doc string", dict(doc="Another number.")), ("a comment a line longer", dict(comment="-- one line\n-- another\n"))):
+    state(work / "saved", work)
+    (proj / "Proj/Base.lean").write_text(base(**change))
+    rows, renewed, repacked = build(label)
+    assert rows["Proj.Base"].get("cached") is None and all(rows[m].get("cached") for m in importers), f"{label}: {rows}"
+    assert rows["Proj.Base"]["artifact"] != first["Proj.Base"]["artifact"], label
+    assert renewed == (len(importers), "none") and repacked == 0, f"{label}: {renewed}, {repacked} repacked"
+    exact(rows)
+    # The same edit, checked again by the kernel.
+    state(work / "saved", work)
+    gone = list((cache / "artifacts").glob(f"{first['Proj.Base']['artifact']}*"))
+    assert len(gone) == 1, gone
+    gone[0].unlink()
+    (proj / "Proj/Base.lean").write_text(base(**change))
+    checked, renewed, repacked = build(f"{label}, checked again")
+    assert renewed is not None and renewed[0] == 0 and repacked == len(importers), f"{label}: {renewed}, {repacked} repacked"
+    assert {m: r["artifact"] for m, r in checked.items()} == {m: r["artifact"] for m, r in rows.items()}, f"{label}: other artifacts than a check writes"
+    print(f"{label}: {len(importers)} manifests renewed, the artifacts a check writes")
+
+for label, change in (("another proof term", dict(proof="(fun h => h) (Nat.add_zero n)")), ("an unexposed body", dict(body="11"))):
+    state(work / "saved", work)
+    (proj / "Proj/Base.lean").write_text(base(**change))
+    rows, renewed, repacked = build(label)
+    assert all(rows[m].get("cached") for m in importers), f"{label}: {rows}"
+    exact(rows)
+    print(f"{label}: renewed {renewed}, {repacked} checked again")
+print("leap-build exact-manifests: pass")
+PY
