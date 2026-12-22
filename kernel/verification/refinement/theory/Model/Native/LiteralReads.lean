@@ -5,7 +5,7 @@ public import Model.Native.String438
 public import SessionTheory.CtxEquiv
 
 /-!
-# Named readings of byte arrays and strings
+# Named readings of byte arrays
 
 The named reading of a byte array applies the curried constructor to an array.
 The native schemas use the saturated constructor. One beta step connects them.
@@ -125,38 +125,4 @@ theorem namedBytes_get (hE : EnvWF E)
 
 end ByteArrayPkgSem
 
-namespace String438PkgSem
-
-variable {S : String438PkgSem E} (hz : ρ.head `Nat.zero List.nil = some S.B.P.zero)
-  (hs : ρ.head `Nat.succ List.nil = some S.B.P.succ)
-  (hch : ρ.head `Char List.nil = some S.charTy)
-  (hof : ρ.head `Char.ofNat List.nil = some S.charOfNat)
-  (hn : ∃ h, ρ.head `List.nil ([Level.zero]) = some h ∧ Expr.app h S.charTy = S.nilChar)
-  (hc : ∃ h, ρ.head `List.cons ([Level.zero]) = some h ∧ Expr.app h S.charTy = S.consChar)
-
-include hz hs hch hof hn hc in
-theorem readChars (cs : List Char) : ρ.litL cs = some (S.litL cs) := by
-  induction cs with
-  | nil =>
-    obtain ⟨_, hn, he⟩ := hn
-    simp [Roles.litL, hn, hch, he, litL]
-  | cons c tl ih =>
-    obtain ⟨_, hc, he⟩ := hc
-    simp [Roles.litL, hc, hch, hof, ByteArrayPkgSem.readNat hz hs, ih, he, litL, ap₂]
-
-include hz hs hch hof hn hc in
-theorem readString (hl : ρ.head `String.ofList List.nil = some S.stringOfList)
-    (s : String) : ρ.litS s = some (S.litS s) := by
-  simp [Roles.litS, hl, readChars hz hs hch hof hn hc, litS]
-
-theorem readString_proj0 (hE : EnvWF E)
-    (h : S.String438Sch) (hBle : BoolEq S.B.P S.Bl S.bleOp (fun a b => decide (a ≤ b)))
-    (hAdd : NatEq S.B.P S.addOp Nat.add) (hDiv : NatEq S.B.P S.divOp Nat.div)
-    (hMod : NatEq S.B.P S.modOp Nat.mod)
-    (s : String) :
-    E[tele0] ⊢ S.proj0 (S.litS s) ≡ S.B.namedBytes s.toUTF8.data.toList : S.B.baTy := by
-  exact (S.string438_proj0_defeq hE h hBle hAdd hDiv hMod s).trans
-    (S.B.namedBytes_defeq hE _).symm
-
-end String438PkgSem
 end Model.Native
