@@ -10,7 +10,7 @@ Extends `Layered.Check.SigsEmb` to the end-statement reading layer (`Leap.EndSta
   arbitrary `EnvMap E₁ E₂ r` (preserving `resolve`, `coord`, `indDecor`, `support`, and the
   private `PUnit` seed head);
 - `genericProjOK_mapHead`, `telescopeProjOK_mapHead`, `canonicalProjTerm_mapHead`;
-- `denoteCoord_mapHead`, `litC_mapHead`, `litN_mapHead`, `litL_mapHead`, `litS_mapHead`;
+- `denoteCoord_mapHead`, `litC_mapHead`, `litN_mapHead`, `litL_mapHead`, `litU8List_mapHead`, `litB_mapHead`, `litS_mapHead`;
 - `exprDenotes_mapHead`: forward transport of any `ExprDenotes` derivation (including
   `ExprDenotes.proj` with coordinated `TelescopeProjOK`) along an arbitrary `EnvMap`.
 -/
@@ -209,6 +209,35 @@ theorem litL_mapHead {r : HeadRen ζ₁ ζ₂} (hE : EnvMap E₁ E₂ r)
       ofNat.mapHead r, litC_mapHead hE hB hof, n.mapHead r, litN_mapHead hE hB hn,
       tl.mapHead r, ih htl, rfl⟩
 
+theorem litU8List_mapHead {r : HeadRen ζ₁ ζ₂} (hE : EnvMap E₁ E₂ r)
+    {B₁ : BindingTable E₁ pre₁} {B₂ : BindingTable E₂ pre₂} {φ : U32 → U32}
+    (hB : BindingTableMapAt B₁ B₂ r φ)
+    {cs : List UInt8} {t : Expr ζ₁ ℓ 0}
+    (h : litU8List E₁ B₁ cs = some t) :
+    litU8List E₂ B₂ cs = some (t.mapHead r) := by
+  induction cs generalizing t with
+  | nil =>
+    simp only [litU8List, bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at h ⊢
+    obtain ⟨nil_, hnil, ch, hch, rfl⟩ := h
+    exact ⟨nil_.mapHead r, litC_mapHead hE hB hnil, ch.mapHead r, litC_mapHead hE hB hch, rfl⟩
+  | cons c cs ih =>
+    simp only [litU8List, bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at h ⊢
+    obtain ⟨cons_, hcons, ch, hch, ofNat, hof, n, hn, tl, htl, rfl⟩ := h
+    exact ⟨cons_.mapHead r, litC_mapHead hE hB hcons, ch.mapHead r, litC_mapHead hE hB hch,
+      ofNat.mapHead r, litC_mapHead hE hB hof, n.mapHead r, litN_mapHead hE hB hn,
+      tl.mapHead r, ih htl, rfl⟩
+
+theorem litB_mapHead {r : HeadRen ζ₁ ζ₂} (hE : EnvMap E₁ E₂ r)
+    {B₁ : BindingTable E₁ pre₁} {B₂ : BindingTable E₂ pre₂} {φ : U32 → U32}
+    (hB : BindingTableMapAt B₁ B₂ r φ)
+    {bs : List UInt8} {t : Expr ζ₁ ℓ 0}
+    (h : litB E₁ B₁ bs = some t) :
+    litB E₂ B₂ bs = some (t.mapHead r) := by
+  simp only [litB, bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at h ⊢
+  obtain ⟨ba, hba, arr, harr, u8, hu8, l, hl, rfl⟩ := h
+  exact ⟨ba.mapHead r, litC_mapHead hE hB hba, arr.mapHead r, litC_mapHead hE hB harr,
+    u8.mapHead r, litC_mapHead hE hB hu8, l.mapHead r, litU8List_mapHead hE hB hl, rfl⟩
+
 theorem litS_mapHead {r : HeadRen ζ₁ ζ₂} (hE : EnvMap E₁ E₂ r)
     {B₁ : BindingTable E₁ pre₁} {B₂ : BindingTable E₂ pre₂} {φ : U32 → U32}
     (hB : BindingTableMapAt B₁ B₂ r φ)
@@ -240,6 +269,7 @@ def NodePlaced (nodes₁ nodes₂ : Nat → Option Kernel.expr_ast.Node)
     nodes₂ (nodeMap e).val = some (.Let (nodeMap t) (nodeMap v) (nodeMap b))) ∧
   (∀ e k, nodes₁ e.val = some (.Nat k) → nodes₂ (nodeMap e).val = some (.Nat k)) ∧
   (∀ e s, nodes₁ e.val = some (.Str s) → nodes₂ (nodeMap e).val = some (.Str s)) ∧
+  (∀ e bs, nodes₁ e.val = some (.ByteArray bs) → nodes₂ (nodeMap e).val = some (.ByteArray bs)) ∧
   (∀ e owner idx s, nodes₁ e.val = some (.Proj owner idx s) →
     nodes₂ (nodeMap e).val = some (.Proj (φ owner) idx (nodeMap s)))
 
@@ -247,7 +277,7 @@ theorem nodePlaced_id (nodes : Nat → Option Kernel.expr_ast.Node) :
     NodePlaced nodes nodes id id id :=
   ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ us h => ⟨us, h, by simp⟩,
    fun _ _ _ h => h, fun _ _ _ h => h, fun _ _ _ h => h, fun _ _ _ _ h => h,
-   fun _ _ h => h, fun _ _ h => h, fun _ _ _ _ h => h⟩
+   fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ _ _ h => h⟩
 
 /-- **Placed forward transport of `ExprDenotes` along an arbitrary `EnvMap` and address/syntax
 placement `(φ, nodeMap, levelMap)` (including distinct receiver `U32` handles, relocated copies,
@@ -286,6 +316,9 @@ theorem exprDenotes_mapHead_placed {r : HeadRen ζ₁ ζ₂} (hE : EnvMap E₁ E
   | strLit hn hlit =>
     rw [expr_wkClosed_mapHead]
     exact .strLit (hNodes.2.2.2.2.2.2.2.2.2.1 _ _ hn) (litS_mapHead hE hB hlit)
+  | byteArrayLit hn hlit =>
+    rw [expr_wkClosed_mapHead]
+    exact .byteArrayLit (hNodes.2.2.2.2.2.2.2.2.2.2.1 _ _ hn) (litB_mapHead hE hB hlit)
   | @proj ι η n m Ξ φ_var e owner idx s s' occ sSort c hi ls v ps_raw fieldIdx d
       hn hres hco hdec hcun hlt hfi _ hty hstage htp ihs =>
     obtain ⟨occ₂, hres₂, hco₂⟩ := hB.2.1 owner occ (.ind η sSort) hres hco
@@ -309,7 +342,7 @@ theorem exprDenotes_mapHead_placed {r : HeadRen ζ₁ ζ₂} (hE : EnvMap E₁ E
     have hcan := canonicalProjTerm_mapHead hE η (Head.here.map pre₁.sigs) hi ls v ps_raw fieldIdx s'
     rw [hB.1] at hcan
     rw [hcan]
-    exact .proj (hNodes.2.2.2.2.2.2.2.2.2.2 _ _ _ _ hn) hres₂ hco₂ hdec₂ hcun hlt hfi ihs hty'' hstage₂ htp₂
+    exact .proj (hNodes.2.2.2.2.2.2.2.2.2.2.2 _ _ _ _ hn) hres₂ hco₂ hdec₂ hcun hlt hfi ihs hty'' hstage₂ htp₂
 
 /-- **Forward transport of `ExprDenotes` along an arbitrary `EnvMap` (identity placement `φ = id`).** -/
 theorem exprDenotes_mapHead {r : HeadRen ζ₁ ζ₂} (hE : EnvMap E₁ E₂ r)
