@@ -1884,7 +1884,9 @@ mod tests {
     fn build_decl_lib(dir: &std::path::Path, mod_name: &str, decls: &[Ref<'_, IrDecl>], content: [u8; 32], indirect: rustc_hash::FxHashSet<String>) -> std::path::PathBuf {
         let code = module_code(Obj::<Name>::of_str(mod_name).borrow(), decls, content, indirect);
         let lib = dir.join(format!("{mod_name}_{}.so", code.key));
-        build_module(&code, &dir.join("work"), &lib).unwrap();
+        let work = dir.join("work");
+        for folder in folders(&work) { std::fs::create_dir_all(folder).unwrap(); }
+        build_module(&code, &work, &lib).unwrap();
         lib
     }
 
