@@ -73,12 +73,21 @@ impl Registrations {
     }
 }
 
+type Answer = (Option<XAnswer>, u64, super::Found, u32, u64);
+
+/// The answers of the environment an asynchronous proof branches from (`Meta::begin_answer_branch`).
+pub(crate) struct AnswerBranch {
+    outer: Option<Vec<(Vec<u32>, Option<Answer>)>>,
+    generation: u32,
+    stored: u64,
+}
+
 #[derive(Clone, Default)]
 pub struct XCache {
     /// Answers by key, with the class-head mask of subgoals touched in its subtree (`u64::MAX` if not reusable as a
     /// subgoal inside a larger search), the constants looked up by the declaration that found each, and the environment
     /// size and write sequence number at the time of storage.
-    map: FxHashMap<Vec<u32>, (Option<XAnswer>, u64, super::Found, u32, u64)>,
+    map: FxHashMap<Vec<u32>, Answer>,
     /// The version of the reducibility statuses (`info::Reducibility::version`) the answers were found under.
     pub(crate) red_version: u64,
     /// The hidden target last checked, and whether it is an instance or a prefix of one.
@@ -100,6 +109,8 @@ pub struct XCache {
     shape_toks: Vec<u32>,
     /// The namespaces that have scoped instances.
     scoped: LayeredSet,
+    /// What the answers of the open branch replaced, newest last (`Meta::begin_answer_branch`).
+    branch: Option<Vec<(Vec<u32>, Option<Answer>)>>,
     pub hits: u64,
     pub stores: u64,
     /// Answers not read because the declaration that found them looked up the hidden target.
@@ -484,7 +495,38 @@ impl Meta {
         let found = self.found.clone();
         let consts = self.env.len() as u32;
         self.xcache_store_seq += 1;
-        self.xcache.map.insert(k.toks, (a, subtree_classes, found, consts, self.xcache_store_seq));
+        let answer = (a, subtree_classes, found, consts, self.xcache_store_seq);
+        if let Some(branch) = &mut self.xcache.branch {
+            let replaced = self.xcache.map.insert(k.toks.clone(), answer);
+            branch.push((k.toks, replaced));
+        } else {
+            self.xcache.map.insert(k.toks, answer);
+        }
+    }
+
+    /// Lean keeps a persistent instance answer in the environment (`Environment.synthCache`). An asynchronous proof
+    /// starts from the answers of its signature's environment, and the answers it finds end with its branch.
+    pub(crate) fn begin_answer_branch(&mut self) -> AnswerBranch {
+        AnswerBranch {
+            outer: self.xcache.branch.replace(Vec::new()),
+            generation: self.xcache.shape_generation, stored: self.xcache_store_seq,
+        }
+    }
+
+    pub(crate) fn end_answer_branch(&mut self, saved: AnswerBranch) {
+        let branch = std::mem::replace(&mut self.xcache.branch, saved.outer);
+        match branch {
+            Some(answers) if self.xcache.shape_generation == saved.generation => {
+                for (key, replaced) in answers.into_iter().rev() {
+                    match replaced {
+                        Some(answer) => { self.xcache.map.insert(key, answer); }
+                        None => { self.xcache.map.remove(&key); }
+                    }
+                }
+            }
+            // The proof changed what the answers depend on, and with it the cache.
+            _ => self.xcache.keep_stored_by(saved.stored),
+        }
     }
 
     #[inline]
@@ -925,6 +967,44 @@ mod tests {
         let fresh = m.xkey(fresh, &[], false).unwrap();
         assert_ne!(forward.toks, reversed.toks);
         assert_eq!(forward.toks, fresh.toks);
+    }
+
+    #[test]
+    fn answers_of_a_proof_end_with_its_branch() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let key = |m: &mut Meta, class: &str| {
+            let class = m.n(class);
+            let goal = m.st.cnst(class, &[]);
+            m.xkey(goal, &[], true).unwrap()
+        };
+        let store = |m: &mut Meta, class: &str| {
+            let k = key(m, class);
+            m.xcache_put(k, &None);
+        };
+        let known = |m: &mut Meta, k: &XKey| m.xcache_get(k).is_some();
+        let (header, proof, nested) = (key(&mut m, "Header"), key(&mut m, "Proof"), key(&mut m, "Nested"));
+        store(&mut m, "Header");
+        let outer = m.begin_answer_branch();
+        assert!(known(&mut m, &header));
+        store(&mut m, "Proof");
+        let inner = m.begin_answer_branch();
+        assert!(known(&mut m, &proof));
+        store(&mut m, "Nested");
+        // An answer found again replaces the inherited one on this branch alone.
+        store(&mut m, "Header");
+        m.end_answer_branch(inner);
+        assert!(known(&mut m, &header) && known(&mut m, &proof) && !known(&mut m, &nested));
+        m.end_answer_branch(outer);
+        assert!(known(&mut m, &header) && !known(&mut m, &proof));
+
+        // A proof that changes the instances clears the answers. Those it finds afterwards leave too.
+        let branch = m.begin_answer_branch();
+        m.xcache.clear_answers();
+        let late = key(&mut m, "Late");
+        store(&mut m, "Late");
+        assert!(known(&mut m, &late));
+        m.end_answer_branch(branch);
+        assert!(!known(&mut m, &late));
     }
 
     #[test]
