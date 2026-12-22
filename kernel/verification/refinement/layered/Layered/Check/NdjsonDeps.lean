@@ -35,23 +35,41 @@ theorem declared_congr {inp inp' : parse.Input} (hv : inp'.views = inp.views) (h
   unfold Declared parse.views.Input.get_dependency parse.views.Input.check_dependency_visibility
   rw [hv, he]
 
-theorem string_literal_support_package {self self1 : parse.Input} {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
-    (h : parse.Input.string_literal_support self = Result.ok (r, self1)) :
-    ∃ b, self1 = { self with string_package := b } := by
-  unfold parse.Input.string_literal_support at h
+theorem byte_array_literal_support_package {self self1 : parse.Input} {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    (h : parse.Input.byte_array_literal_support self = Result.ok (r, self1)) :
+    ∃ b, self1 = { self with byte_array_package := b } := by
+  unfold parse.Input.byte_array_literal_support at h
   split at h
-  · cases (Prod.mk.inj (Result.ok_injective h)).2; exact ⟨self.string_package, rfl⟩
+  · cases (Prod.mk.inj (Result.ok_injective h)).2; exact ⟨self.byte_array_package, rfl⟩
   · obtain ⟨_, -, h⟩ := bind_eq_ok h
     obtain ⟨r1, -, h⟩ := bind_eq_ok h
     cases r1 with
-    | Err _ => cases (Prod.mk.inj (Result.ok_injective h)).2; exact ⟨self.string_package, rfl⟩
+    | Err _ => cases (Prod.mk.inj (Result.ok_injective h)).2; exact ⟨self.byte_array_package, rfl⟩
     | Ok _ =>
       obtain ⟨_, -, h⟩ := bind_eq_ok h
       obtain ⟨b, -, h⟩ := bind_eq_ok h
       split at h
       · cases (Prod.mk.inj (Result.ok_injective h)).2; exact ⟨true, rfl⟩
       · obtain ⟨_, -, h⟩ := bind_eq_ok h
-        cases (Prod.mk.inj (Result.ok_injective h)).2; exact ⟨self.string_package, rfl⟩
+        cases (Prod.mk.inj (Result.ok_injective h)).2; exact ⟨self.byte_array_package, rfl⟩
+
+theorem string_literal_support_package {self self1 : parse.Input} {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    (h : parse.Input.string_literal_support self = Result.ok (r, self1)) :
+    ∃ b c, self1 = { self with byte_array_package := b, string_package := c } := by
+  unfold parse.Input.string_literal_support at h
+  split at h
+  · cases (Prod.mk.inj (Result.ok_injective h)).2; exact ⟨self.byte_array_package, self.string_package, rfl⟩
+  · obtain ⟨_, -, h⟩ := bind_eq_ok h
+    obtain ⟨r1, -, h⟩ := bind_eq_ok h
+    cases r1 with
+    | Err _ => cases (Prod.mk.inj (Result.ok_injective h)).2; exact ⟨self.byte_array_package, self.string_package, rfl⟩
+    | Ok _ =>
+      obtain ⟨_, -, h⟩ := bind_eq_ok h
+      obtain ⟨b, -, h⟩ := bind_eq_ok h
+      split at h
+      · cases (Prod.mk.inj (Result.ok_injective h)).2; exact ⟨true, true, rfl⟩
+      · obtain ⟨_, -, h⟩ := bind_eq_ok h
+        cases (Prod.mk.inj (Result.ok_injective h)).2; exact ⟨self.byte_array_package, self.string_package, rfl⟩
 
 private theorem push_val {v v' : alloc.vec.Vec U32} {x : U32}
     (h : alloc.vec.Vec.push v x = Result.ok v') : v'.val = v.val ++ [x] := by
@@ -190,12 +208,16 @@ theorem closedB_step {inp inp' : parse.Input} {nodes : Nat → Option expr_ast.N
   · exact .inl ht
 
 
-/-- The literal check made when the plain dependency walk pops a node. Checking a string can also set the package cache. -/
+def packageFlags (a : parse.Input) : Bool × Bool :=
+  (a.byte_array_package, a.string_package)
+
+/-- The literal check made when a dependency walk pops a node. -/
 def WalkLiteral (a b : parse.Input) : expr_ast.Node → Prop
-  | .Nat _ => b.string_package = a.string_package ∧
+  | .Nat _ => packageFlags b = packageFlags a ∧
       parse.Input.literal_dependencies a (Array.to_slice term.NAT_LITERAL_NAMES) = Result.ok (.Ok ())
-  | .Str _ => ∃ c, parse.Input.string_literal_support a = Result.ok (.Ok (), c) ∧ b.string_package = c.string_package
-  | _ => b.string_package = a.string_package
+  | .Str _ => ∃ c, parse.Input.string_literal_support a = Result.ok (.Ok (), c) ∧ packageFlags b = packageFlags c
+  | .ByteArray _ => ∃ c, parse.Input.byte_array_literal_support a = Result.ok (.Ok (), c) ∧ packageFlags b = packageFlags c
+  | _ => packageFlags b = packageFlags a
 
 /-- Induction over the nodes actually popped by a successful plain dependency walk. Each step supplies its literal check, declared constants and the marks made on its children. -/
 theorem depB_loop_induct {out : core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input × alloc.vec.Vec U32}
@@ -394,12 +416,34 @@ theorem depB_loop_induct {out : core.result.Result Unit (error_ast.Error error.D
     cases r with
     | Ok u =>
       cases u
-      obtain ⟨bb, rfl⟩ := string_literal_support_package hsl
+      obtain ⟨bytes, bb, rfl⟩ := string_literal_support_package hsl
       cases Result.ok_injective hs1
       simp only at hs2
       cases Result.ok_injective hs2
       dsimp only at h
-      exact step self { self with string_package := bb } todo1.val todo1.val e _ hcell rfl rfl rfl rfl rfl
+      exact step self { self with byte_array_package := bytes, string_package := bb } todo1.val todo1.val e _ hcell rfl rfl rfl rfl rfl
+        ⟨_, hsl, rfl⟩ (MarkStep.refl _ _)
+        (fun u hu => .inl hu) (by simp [nodeConsts]) (by simp [nodeChildren])
+        (ih todo1 _ h accepted wf hcells)
+    | Err e1 =>
+      cases Result.ok_injective hs1
+      simp only at hs2
+      cases Result.ok_injective hs2
+      dsimp only at h
+      rw [← Result.ok_injective h] at accepted
+      cases accepted
+  | ByteArray =>
+    obtain ⟨kk, rfl⟩ := hv
+    obtain ⟨⟨r, self1⟩, hsl, hs1⟩ := bind_eq_ok hs1
+    cases r with
+    | Ok u =>
+      cases u
+      obtain ⟨bb, rfl⟩ := byte_array_literal_support_package hsl
+      cases Result.ok_injective hs1
+      simp only at hs2
+      cases Result.ok_injective hs2
+      dsimp only at h
+      exact step self { self with byte_array_package := bb } todo1.val todo1.val e _ hcell rfl rfl rfl rfl rfl
         ⟨_, hsl, rfl⟩ (MarkStep.refl _ _)
         (fun u hu => .inl hu) (by simp [nodeConsts]) (by simp [nodeChildren])
         (ih todo1 _ h accepted wf hcells)
@@ -498,7 +542,7 @@ theorem ClosedB.congr {inp inp' : parse.Input} {nodes : Nat → Option expr_ast.
 theorem string_literal_support_deps {self self' : parse.Input}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (h : parse.Input.string_literal_support self = Result.ok (r, self')) : self'.dependencies = self.dependencies := by
-  obtain ⟨b, rfl⟩ := string_literal_support_package h
+  obtain ⟨_, _, rfl⟩ := string_literal_support_package h
   rfl
 
 /-! ### Recording mode -/
@@ -1043,12 +1087,34 @@ theorem depS_loop_induct {out : core.result.Result Unit (error_ast.Error error.D
     cases r with
     | Ok u =>
       cases u
-      obtain ⟨bb, rfl⟩ := string_literal_support_package hsl
+      obtain ⟨bytes, bb, rfl⟩ := string_literal_support_package hsl
       cases Result.ok_injective hs1
       simp only at hs2
       cases Result.ok_injective hs2
       dsimp only at h
-      exact step self { self with string_package := bb } todo1.val todo1.val e _ hcell rfl rfl rfl rfl rfl rfl
+      exact step self { self with byte_array_package := bytes, string_package := bb } todo1.val todo1.val e _ hcell rfl rfl rfl rfl rfl rfl
+        ⟨_, hsl, rfl⟩ (MarkStepS.refl _ _)
+        (fun u hu => .inl hu) (by simp [nodeConsts]) (by simp [nodeChildren])
+        (ih todo1 _ h accepted wf hcells)
+    | Err e1 =>
+      cases Result.ok_injective hs1
+      simp only at hs2
+      cases Result.ok_injective hs2
+      dsimp only at h
+      rw [← Result.ok_injective h] at accepted
+      cases accepted
+  | ByteArray =>
+    obtain ⟨kk, rfl⟩ := hv
+    obtain ⟨⟨r, self1⟩, hsl, hs1⟩ := bind_eq_ok hs1
+    cases r with
+    | Ok u =>
+      cases u
+      obtain ⟨bb, rfl⟩ := byte_array_literal_support_package hsl
+      cases Result.ok_injective hs1
+      simp only at hs2
+      cases Result.ok_injective hs2
+      dsimp only at h
+      exact step self { self with byte_array_package := bb } todo1.val todo1.val e _ hcell rfl rfl rfl rfl rfl rfl
         ⟨_, hsl, rfl⟩ (MarkStepS.refl _ _)
         (fun u hu => .inl hu) (by simp [nodeConsts]) (by simp [nodeChildren])
         (ih todo1 _ h accepted wf hcells)
@@ -1134,12 +1200,12 @@ theorem dep_ok {self self' : parse.Input} {root : U32} (hwf : TermStoreWF self.t
     self'.t = self.t ∧ self'.env = self.env ∧ self'.views = self.views ∧
       self'.recording_deps = self.recording_deps ∧ DepClosed self' ∧
       (∀ n, ConstReach (termCell self.t.scope) root n → Declared self n) ∧
-      MarksBound (termCell self.t.scope) (DepMarked self) (DepMarked self') [root] := by
+      MarksBound (termCell self.t.scope) (DepMarked self) (DepMarked self') ([root]) := by
   unfold parse.Input.check_dependencies at h
   cases hrec : self.recording_deps with
   | true =>
     simp only [hrec, ↓reduceIte] at h
-    have hdcS : ClosedS (Declared self) (termCell self.t.scope) self.stream_memo [] ∧
+    have hdcS : ClosedS (Declared self) (termCell self.t.scope) self.stream_memo ([]) ∧
         ∀ j, memoFlag self.dependencies j = false := by
       simpa [DepClosed, hrec] using hdc
     obtain ⟨b, hb, h⟩ := bind_eq_ok h
@@ -1212,7 +1278,7 @@ theorem dep_ok {self self' : parse.Input} {root : U32} (hwf : TermStoreWF self.t
   | false =>
     simp only [hrec, Bool.false_eq_true, ↓reduceIte, term.Terms.Insts.CoreOpsDerefDerefStorage.deref,
       bind_ok] at h
-    have hdcB : ClosedB (Declared self) (termCell self.t.scope) self.dependencies [] := by
+    have hdcB : ClosedB (Declared self) (termCell self.t.scope) self.dependencies ([]) := by
       simpa [DepClosed, hrec] using hdc
     obtain ⟨_, _, h⟩ := bind_eq_ok h
     obtain ⟨deps, cover, h⟩ := bind_eq_ok h
@@ -1270,7 +1336,7 @@ theorem dep_ok {self self' : parse.Input} {root : U32} (hwf : TermStoreWF self.t
             · cases hin
             · exact .inr hx
       obtain ⟨h1, h2, h3, h0, hcl, hG, hbnd⟩ :=
-        depB_loop_ok todo { marked with dep_todo := v } _ walk rfl (ht ▸ hwf) (ht ▸ hcells) [root] hcb0
+        depB_loop_ok todo { marked with dep_todo := v } _ walk rfl (ht ▸ hwf) (ht ▸ hcells) ([root]) hcb0
           (by simp [atRoot])
       change visited.t = marked.t at h1
       change visited.env = marked.env at h2
@@ -1278,7 +1344,7 @@ theorem dep_ok {self self' : parse.Input} {root : U32} (hwf : TermStoreWF self.t
       change visited.recording_deps = marked.recording_deps at h0
       change MarksBound (termCell marked.t.scope) (MarkedB marked.dependencies) (MarkedB visited.dependencies)
         todo.val at hbnd
-      change ClosedB (Declared visited) (termCell marked.t.scope) visited.dependencies [] at hcl
+      change ClosedB (Declared visited) (termCell marked.t.scope) visited.dependencies ([]) at hcl
       rw [ht] at hbnd hcl
       have rootV : MarkedB visited.dependencies root := hG root (List.mem_singleton_self _)
       have hrv : visited.recording_deps = false := h0.trans hrd'
@@ -1307,11 +1373,21 @@ open Layered.Check
 def LiteralAt (nodes : Nat → Option expr_ast.Node) (root : U32) (nm : Lean.Name) : Prop :=
   ∃ e, NodeBelow nodes root e ∧
     (((∃ k, nodes e.val = some (.Nat k)) ∧ nm ∈ natLitNames) ∨
-     ((∃ x, nodes e.val = some (.Str x)) ∧ nm ∈ strLitNames))
+     ((∃ x, nodes e.val = some (.Str x)) ∧ nm ∈ strLitNames) ∨
+     ((∃ bs, nodes e.val = some (.ByteArray bs)) ∧ nm ∈ byteArrayLitNames))
 
-/-- The literal dependencies of the marked roots and the cached string flag are spelled. -/
+/-- The literal dependencies of the marked roots and both cached package flags are spelled. -/
 structure LiteralAdmission (inp : parse.Input) : Prop where
   cached : inp.string_package = true → ∀ nm ∈ strLitNames, Spelled inp.env nm
+  cachedBytes : inp.byte_array_package = true → ∀ nm ∈ byteArrayLitNames, Spelled inp.env nm
   memo : ∀ root nm, DepMarked inp root → LiteralAt (termCell inp.t.scope) root nm → Spelled inp.env nm
+
+def CachedPackages (ev : env.Environment) (flags : Bool × Bool) : Prop :=
+  (flags.2 = true → ∀ nm ∈ strLitNames, Spelled ev nm) ∧
+  (flags.1 = true → ∀ nm ∈ byteArrayLitNames, Spelled ev nm)
+
+theorem LiteralAdmission.packages {inp : parse.Input} (h : LiteralAdmission inp) :
+    CachedPackages inp.env (packageFlags inp) :=
+  ⟨h.cached, h.cachedBytes⟩
 
 end Layered.Session
