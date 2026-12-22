@@ -305,9 +305,9 @@ private theorem ArgumentWrites.frame {before after : Encoder} {args : List U32} 
     have frame := levels.term_frame
     exact ⟨ih.1.trans frame.1, ih.2.1.trans frame.2.2.1, ih.2.2.trans frame.2.2.2⟩
 
-private theorem literal_support_section {before after : Encoder} {isString : Bool}
+private theorem literal_support_section {before after : Encoder} {names : Slice Str}
     (mode : before.addresses = none)
-    (call : before.address_literal_support isString = Result.ok (.Ok (), after)) : after = before := by
+    (call : before.address_literal_support names = Result.ok (.Ok (), after)) : after = before := by
   unfold parse.artifact.arena.Encoder.address_literal_support at call
   simp only [mode, core.option.Option.is_none] at call
   exact (congrArg Prod.snd (Result.ok_injective call)).symm
@@ -337,6 +337,7 @@ def TermRecordWritten (before after : Encoder) : Node → TermRec → Prop
   | .Str value, .strLit text => ∃ string,
       alloc.string.String.as_str (alloc.sync.Arc.deref value) = Result.ok string ∧
       Leap.EndStatement.strToUTF8? string = some text
+  | .ByteArray value, .byteArrayLit bytes => bytes = value.val.map fun b => UInt8.ofNat b.val
   | _, _ => False
 
 theorem TermFieldWrites.decoded {before after : Encoder} {node : Node}
@@ -441,6 +442,15 @@ theorem TermFieldWrites.decoded {before after : Encoder} {node : Node}
     apply FieldOutput.bind (byte_output tagAt)
     apply FieldOutput.bind (text_output written encoding)
     exact FieldOutput.pure _
+  | @byteArray value supported tag bytes final support tagAt bytesAt written =>
+    unfold alloc.vec.Vec.as_slice at bytesAt
+    cases Result.ok_injective bytesAt
+    cases literal_support_section mode support
+    refine ⟨.byteArrayLit (value.val.map fun b : U8 => UInt8.ofNat b.val), by rfl, ?_⟩
+    unfold readTerm
+    apply FieldOutput.bind (byte_output tagAt)
+    apply FieldOutput.bind (bytes_output written)
+    exact FieldOutput.pure _
 
 private theorem TermFieldWrites.frame {before after : Encoder} {node : Node}
     (fields : TermFieldWrites before node after) (mode : before.addresses = none) :
@@ -461,7 +471,7 @@ private theorem TermFieldWrites.frame {before after : Encoder} {node : Node}
   | nat source _ _ =>
     cases literal_support_section mode source
     exact ⟨rfl, rfl, mode⟩
-  | str source _ _ _ _ =>
+  | str source _ _ _ _ | byteArray source _ _ _ =>
     cases literal_support_section mode source
     exact ⟨rfl, rfl, mode⟩
 
@@ -548,7 +558,7 @@ theorem TermKeySteps.decoded {before after : Encoder} (writes : TermKeySteps bef
         cases first with
         | nil =>
           have impossible := firstRead ([] : List _)
-          simp only [reads, List.nil_append, show readTerm [] = none by rfl] at impossible
+          simp only [reads, List.nil_append, show readTerm List.nil = none by rfl] at impossible
           cases impossible
         | cons => simp
       refine ⟨source :: sources, record :: records, first ++ suffixBytes, ?_, ?_, ?_, ?_, ?_⟩
@@ -619,7 +629,7 @@ private theorem TermFieldWrites.name_level_growth {before after : Encoder} {node
   | nat source _ _ =>
     cases literal_support_section mode source
     exact ⟨NameGrowth.of_eq rfl rfl, LevelGrowth.of_eq rfl rfl rfl rfl rfl⟩
-  | str source _ _ _ _ =>
+  | str source _ _ _ _ | byteArray source _ _ _ =>
     cases literal_support_section mode source
     exact ⟨NameGrowth.of_eq rfl rfl, LevelGrowth.of_eq rfl rfl rfl rfl rfl⟩
 
@@ -719,7 +729,7 @@ private theorem TermFieldWrites.sparse_growth {before after : Encoder} {node : N
   | proj called _ _ _ _ =>
     have hsp := encoder_section_sparse_entries mode called
     exact ⟨hsp.1, fun entry member => hsp.2 entry member⟩
-  | nat source _ _ | str source _ _ _ _ =>
+  | nat source _ _ | str source _ _ _ _ | byteArray source _ _ _ =>
     cases literal_support_section mode source
     exact .of_eq rfl rfl
 

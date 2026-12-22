@@ -12,7 +12,7 @@ namespace Layered.Check.ModuleCodec
 /-- Each universe argument is assigned a section row before that row is
 appended to the term payload. -/
 inductive ArgumentWrites : Encoder → List U32 → List Row → Encoder → Prop
-  | nil {encoder} : ArgumentWrites encoder ([] : List _) [] encoder
+  | nil {encoder} : ArgumentWrites encoder List.nil List.nil encoder
   | cons {before source rest encoded row wrote refs final}
       (level : before.level source = Result.ok (.Ok row, encoded))
       (reference : encoded.terms.row row = Result.ok wrote)
@@ -114,18 +114,25 @@ inductive TermFieldWrites (before : Encoder) : Node → Encoder → Prop
       (childAt : fieldEnd.row (ownRow child) = Result.ok final) :
       TermFieldWrites before (.Proj parent field child) { encoded with terms := final }
   | nat {value supported tag final}
-      (supt : before.address_literal_support false = Result.ok (.Ok (), supported))
+      (supt : before.address_literal_support (Array.to_slice term.NAT_LITERAL_NAMES) = Result.ok (.Ok (), supported))
       (tagAt : supported.terms.byte 8#u8 = Result.ok tag)
       (number : parse.artifact.arena.write_nat tag (alloc.sync.Arc.deref value) =
         Result.ok (.Ok (), final)) :
       TermFieldWrites before (.Nat value) { supported with terms := final }
   | str {value supported tag string bytes final}
-      (supt : before.address_literal_support true = Result.ok (.Ok (), supported))
+      (supt : before.address_literal_support (Array.to_slice term.STRING_LITERAL_NAMES) = Result.ok (.Ok (), supported))
       (tagAt : supported.terms.byte 9#u8 = Result.ok tag)
       (asText : alloc.string.String.as_str (alloc.sync.Arc.deref value) = Result.ok string)
       (asBytes : core.str.Str.as_bytes string = Result.ok bytes)
       (text : tag.blob bytes = Result.ok (.Ok (), final)) :
       TermFieldWrites before (.Str value) { supported with terms := final }
+  | byteArray {value supported tag bytes final}
+      (supt : before.address_literal_support (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) =
+        Result.ok (.Ok (), supported))
+      (tagAt : supported.terms.byte 10#u8 = Result.ok tag)
+      (asBytes : alloc.vec.Vec.as_slice alloc.alloc.Global (alloc.sync.Arc.deref value) = Result.ok bytes)
+      (payload : tag.blob bytes = Result.ok (.Ok (), final)) :
+      TermFieldWrites before (.ByteArray value) { supported with terms := final }
 
 open Lean.Parser.Tactic in
 local macro "reduce_term_write " h:ident : tactic => do
@@ -261,6 +268,27 @@ theorem write_term_fields {before final : Encoder} {node : Node}
         reduce_term_write written
         cases Result.ok_injective written
         exact .str supported tag asText asBytes text
+  case ByteArray =>
+    obtain ⟨⟨status, _⟩, supported, written⟩ := bind_eq_ok written
+    cases status with
+    | Err error =>
+      reduce_term_write written
+      cases congrArg Prod.fst (Result.ok_injective written)
+    | Ok done =>
+      cases done
+      reduce_term_write written
+      obtain ⟨_, tag, written⟩ := bind_eq_ok written
+      obtain ⟨_, asBytes, written⟩ := bind_eq_ok written
+      obtain ⟨⟨status, _⟩, payload, written⟩ := bind_eq_ok written
+      cases status with
+      | Err error =>
+        reduce_term_write written
+        cases congrArg Prod.fst (Result.ok_injective written)
+      | Ok done =>
+        cases done
+        reduce_term_write written
+        cases Result.ok_injective written
+        exact .byteArray supported tag asBytes payload
   all_goals
     obtain ⟨_, tag, written⟩ := bind_eq_ok written
     obtain ⟨_, left, written⟩ := bind_eq_ok written

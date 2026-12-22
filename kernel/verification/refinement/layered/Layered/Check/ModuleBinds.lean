@@ -188,7 +188,9 @@ structure ReplayBinds (before after : parse.Input) (reader : parse.artifact.wire
   endReader : parse.artifact.wire.Reader.end finalTail = Result.ok (.Ok ())
   stringSupport : literals.string = true →
     parse.Input.literal_dependencies after (Array.to_slice term.STRING_LITERAL_NAMES) = Result.ok (.Ok ())
-  natSupport : literals.string = false → literals.nat = true →
+  byteArraySupport : literals.string = false → literals.byte_array = true →
+    parse.Input.literal_dependencies after (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) = Result.ok (.Ok ())
+  natSupport : literals.string = false → literals.byte_array = false → literals.nat = true →
     parse.Input.literal_dependencies after (Array.to_slice term.NAT_LITERAL_NAMES) = Result.ok (.Ok ())
   memberAddresses : addresses = directory.addresses
 
@@ -232,34 +234,46 @@ theorem replay_binds {cfgAt : Std.Usize → limits.Config} {before after : parse
               suffices
                 (literals.string = true → parse.Input.literal_dependencies afterBlocks
                   (Array.to_slice term.STRING_LITERAL_NAMES) = Result.ok (.Ok ())) ∧
-                (literals.string = false → literals.nat = true → parse.Input.literal_dependencies afterBlocks
+                (literals.string = false → literals.byte_array = true → parse.Input.literal_dependencies afterBlocks
+                  (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) = Result.ok (.Ok ())) ∧
+                (literals.string = false → literals.byte_array = false → literals.nat = true →
+                  parse.Input.literal_dependencies afterBlocks
                   (Array.to_slice term.NAT_LITERAL_NAMES) = Result.ok (.Ok ())) ∧
                 (out, dir.addresses) = (rows, addresses) ∧ afterBlocks = after by
-                obtain ⟨hString, hNat, hRows, rfl⟩ := this
+                obtain ⟨hString, hBytes, hNat, hRows, rfl⟩ := this
                 obtain ⟨rfl, rfl⟩ := Prod.mk.inj hRows
                 exact ⟨⟨cfgAt, refs, imported, init, tables, dirRows, dir, needs, literals, refsTail,
                   tablesTail, dirTail, termsTail, finalTail, afterTables, afterDir, afterTerms,
-                  hRefs, order, hInit, hTables, hDir, hTerms, hBlocks, hEnd, hString, hNat, rfl⟩⟩
+                  hRefs, order, hInit, hTables, hDir, hTerms, hBlocks, hEnd, hString, hBytes, hNat, rfl⟩⟩
               cases hString : literals.string
               · simp only [hString, Bool.false_eq_true, ↓reduceIte] at h
-                cases hNat : literals.nat
-                · simp only [hNat, Bool.false_eq_true, ↓reduceIte] at h
-                  have returned := Prod.mk.inj (Result.ok_injective h)
-                  exact ⟨by simp, by simp, core.result.Result.Ok.inj returned.1, returned.2⟩
-                · simp only [hNat, ↓reduceIte, lift, bind_ok] at h
+                cases hBytes : literals.byte_array
+                · simp only [hBytes, Bool.false_eq_true, ↓reduceIte] at h
+                  cases hNat : literals.nat
+                  · simp only [hNat, Bool.false_eq_true, ↓reduceIte] at h
+                    have returned := Prod.mk.inj (Result.ok_injective h)
+                    exact ⟨by simp, by simp, by simp, core.result.Result.Ok.inj returned.1, returned.2⟩
+                  · simp only [hNat, ↓reduceIte, lift, bind_ok] at h
+                    obtain ⟨verdict, checked, h⟩ := bind_eq_ok h
+                    cases verdict with
+                    | Err _ => cases Result.ok_injective h
+                    | Ok _ =>
+                      have returned := Prod.mk.inj (Result.ok_injective h)
+                      exact ⟨by simp, by simp, fun _ _ _ => checked, core.result.Result.Ok.inj returned.1, returned.2⟩
+                · simp only [hBytes, ↓reduceIte, lift, bind_ok] at h
                   obtain ⟨verdict, checked, h⟩ := bind_eq_ok h
                   cases verdict with
                   | Err _ => cases Result.ok_injective h
                   | Ok _ =>
                     have returned := Prod.mk.inj (Result.ok_injective h)
-                    exact ⟨by simp, fun _ _ => checked, core.result.Result.Ok.inj returned.1, returned.2⟩
+                    exact ⟨by simp, fun _ _ => checked, by simp, core.result.Result.Ok.inj returned.1, returned.2⟩
               · simp only [hString, ↓reduceIte, lift, bind_ok] at h
                 obtain ⟨verdict, checked, h⟩ := bind_eq_ok h
                 cases verdict with
                 | Err _ => cases Result.ok_injective h
                 | Ok _ =>
                   have returned := Prod.mk.inj (Result.ok_injective h)
-                  exact ⟨fun _ => checked, by simp, core.result.Result.Ok.inj returned.1, returned.2⟩
+                  exact ⟨fun _ => checked, by simp, by simp, core.result.Result.Ok.inj returned.1, returned.2⟩
 
 /-- On a failing replay the block reader may itself have failed, or a later
 read-only check may have rejected the input returned by the block reader. -/
@@ -333,8 +347,8 @@ theorem replay_error_binds {cfgAt : Std.Usize → limits.Config} {before after :
     | Err _ =>
       cases Result.ok_injective call
       rfl
-    | Ok ok =>
-      cases ok
+    | Ok tablesOK =>
+      cases tablesOK
       obtain ⟨⟨directory, afterDirectory, dirTail, dirRows⟩, dirCall, call⟩ := bind_eq_ok call
       refine ⟨directory, afterDirectory, dirTail, dirRows, dirCall, ?_⟩
       cases directory with
@@ -360,9 +374,14 @@ theorem replay_error_binds {cfgAt : Std.Usize → limits.Config} {before after :
               | Err _ => cases Result.ok_injective call; rfl
               | Ok _ =>
                 cases string : literals.string <;> simp only [string, Bool.false_eq_true, ↓reduceIte] at call
-                · cases nat : literals.nat <;> simp only [nat, Bool.false_eq_true, ↓reduceIte, lift, bind_ok] at call
-                  · cases Result.ok_injective call
-                  · obtain ⟨checked, _, call⟩ := bind_eq_ok call
+                · cases bytes : literals.byte_array <;> simp only [bytes, Bool.false_eq_true, ↓reduceIte] at call
+                  · cases nat : literals.nat <;> simp only [nat, Bool.false_eq_true, ↓reduceIte, lift, bind_ok] at call
+                    · cases Result.ok_injective call
+                    · obtain ⟨checked, _, call⟩ := bind_eq_ok call
+                      cases checked <;> cases Result.ok_injective call
+                      rfl
+                  · simp only [lift, bind_ok] at call
+                    obtain ⟨checked, _, call⟩ := bind_eq_ok call
                     cases checked <;> cases Result.ok_injective call
                     rfl
                 · simp only [lift, bind_ok] at call
