@@ -247,7 +247,8 @@ impl<C: Core> Elab<C> {
             let mut add_heq: Vec<Option<bool>> = Vec::new();
             let mut discr_eqs = Vec::new();
             for ((&arg, &d), &di) in args.iter().zip(&discrs).zip(&a.discr_eqs) {
-                if add_equalities && !di && !self.m.is_proof(arg)? {
+                // Lean 4.38: keep equalities for `casesOn` on a proof fvar (e.g. packed proof args in WF).
+                if add_equalities && !di && ((is_cases_on && matches!(self.m.st_ref().get(d), E::FVar(_))) || !self.m.is_proof(arg)?) {
                     let heq = self.mk_eq_heq(d, arg)?;
                     let is_heq = self.m.st_ref().const_name(self.m.st_ref().app_fn(heq)) == Some(self.m.n("HEq"));
                     body = self.mk_arrow(heq, body)?;
@@ -393,10 +394,10 @@ impl<C: Core> Elab<C> {
                 let prop = me.m.st().sort(crate::level::Level(0));
                 let prop_motive = me.m.mk_lambda(motive_args, prop)?;
                 let mut prop_alts = Vec::new();
-                for &alt in &a0.alts {
+                for (i, &alt) in a0.alts.iter().enumerate() {
                     let saved = me.m.lctx();
                     let r = (|| {
-                        let (xs, body) = me.lambda_telescope(alt);
+                        let (xs, body) = me.lambda_bounded(alt, a0.alt_num_params[i] + n_extra);
                         let (xs1, xs2) = xs.split_at(xs.len().saturating_sub(n_extra));
                         let alt_type = me.m.infer(body)?;
                         for &x in xs2 {

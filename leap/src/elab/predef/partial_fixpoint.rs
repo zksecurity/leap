@@ -375,6 +375,11 @@ impl<C: Core> Elab<C> {
                 self.m.set_lctx(lctx);
                 fs.push(r?);
             }
+            // Lean 4.38 (#17078): abstract nested proofs in `Fs` before constructing `hmono` so the
+            // abstracted `hmono` theorem's type matches `F` without forcing the kernel to unfold matchers.
+            for f_expr in &mut fs {
+                *f_expr = self.abstract_nested_proofs(*f_expr, clique[0].name, true)?;
+            }
             // The monotonicity proofs.
             let mut hmonos = Vec::new();
             for (i, p) in clique.iter().enumerate() {
@@ -428,8 +433,20 @@ impl<C: Core> Elab<C> {
                 t2 = self.m.infer(hmono)?;
             }
             let fix = if self.type_is_app_of(packed_inst, "Lean.Order.CCPO")? { "Lean.Order.fix" } else { "Lean.Order.lfp_monotone" };
-            let packed_value = self.app_opt_m(fix, &[Some(packed_type), Some(packed_inst), None, Some(hmono)])?;
-            let packed_value = self.erase_rec_app_syntax(packed_value);
+            let hmono = self.erase_rec_app_syntax(hmono);
+            let hmono_ty = self.erase_rec_app_syntax(t2);
+            let hmono = if !self.has_sorry(hmono) {
+                self.mk_aux_theorem_kind(hmono_ty, hmono, true, "_proof", clique[0].name, true)?
+            } else {
+                hmono
+            };
+            // Lean 4.38: take `F` from `hmono_ty` rather than inferring from `hmono`, whose type may come
+            // from a cached auxiliary lemma with different binder names.
+            let f_arg = match self.m.st_ref().get(hmono_ty) {
+                E::App(_, a) => Some(a),
+                _ => None,
+            };
+            let packed_value = self.app_opt_m(fix, &[Some(packed_type), Some(packed_inst), f_arg, Some(hmono)])?;
             let ty = self.m.mk_forall(&fixed, packed_type)?;
             let value = self.m.mk_lambda(&fixed, packed_value)?;
             Ok((ty, value))
@@ -722,7 +739,25 @@ impl<C: Core> Elab<C> {
                 let func_app = self.m.st().apps(func_c, &xs);
                 let rhs = self.m.st().app(func_app, lhs);
                 let thm = if is_fix { "Lean.Order.fix_eq" } else { "Lean.Order.lfp_monotone_fix" };
-                let thm_val = self.mk_const_app(thm, &body_levels, &body_args);
+                let fix_eq = self.mk_const_app(thm, &body_levels, &body_args);
+                // Lean 4.38 (#17078): rewrite `body` to `lhs` with motive `fun z => z = _functional xs z`
+                // instead of letting the kernel compare `F body` against `_functional xs lhs`.
+                let packed_ty = self.m.infer(lhs)?;
+                let u = self.m.get_level(packed_ty)?;
+                let motive = {
+                    let saved_z = self.m.lctx();
+                    let zn = self.m.n("z");
+                    let z = self.m.push_local(zn, packed_ty, None, BI::Default, false);
+                    let r = (|| {
+                        let fz = self.m.st().app(func_app, z);
+                        let z_eq = self.mk_eq(z, fz)?;
+                        self.m.mk_lambda(&[z], z_eq)
+                    })();
+                    self.m.set_lctx(saved_z);
+                    r?
+                };
+                let refl_body = self.mk_const_app("Eq.refl", &[u], &[packed_ty, body]);
+                let thm_val = self.mk_const_app("Eq.ndrec", &[LevelStore::ZERO, u], &[packed_ty, body, motive, fix_eq, lhs, refl_body]);
                 let eq = self.mk_eq(lhs, rhs)?;
                 let thm_type = self.m.mk_forall(&xs, eq)?;
                 let thm_value = self.m.mk_lambda(&xs, thm_val)?;
