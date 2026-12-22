@@ -49,7 +49,7 @@ private theorem infer_full_rows {W : Layered.Nbe.World} {Δ : Ctx} {f : Form}
   induction proof
   all_goals try exact True.intro
   case inferBound read _ _ _ | inferFree read _ _ | inferSort read _ _
-     | inferNat read _ _ | inferStr read _ _ =>
+     | inferNat read _ _ | inferStr read _ _ | inferByteArray read _ _ =>
     cases ‹Grade› with
     | io => trivial
     | full => intro n occ; exact False.elim (names_of_node read occ)
@@ -98,7 +98,7 @@ private theorem infer_full_rows {W : Layered.Nbe.World} {Δ : Ctx} {f : Form}
       · change _ = n at hn
         subst n
         cases project with
-        | projType _ present safe _ _ _ _ _ _ _ _ _ _ _ => exact ⟨_, present, safe rfl⟩
+        | projType _ present safe _ _ _ _ _ _ _ _ _ => exact ⟨_, present, safe rfl⟩
       · exact ihRecv n hr
 
 theorem full_infer_head_rows {W : Layered.Nbe.World} {Δ : Ctx} {σ : CEnv} {e : U32} {τ : CVal}
