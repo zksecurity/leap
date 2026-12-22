@@ -311,7 +311,12 @@ pub(super) fn native<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, r: &Record) -> R<
             let proof = nm(rt, *proof);
             grind(rt, env, *set, 3, *inj, false, proof, symbols, level_params, *scope)?
         }
-        Record::GrindEmatch { .. } => return trap(format!("a grind record the native elaborator does not make: {r:?}")),
+        Record::GrindEmatch { set, thm, proof, kind, min_indexable, num_params, patterns, symbols, level_params, cnstrs, scope } => {
+            return super::grind::ematch_record_entries(
+                rt, env, *set, *thm, *proof, kind, *min_indexable, *num_params,
+                patterns, symbols, level_params, cnstrs, *scope,
+            );
+        }
         Record::Simproc { .. } => return trap(format!("a simproc record the native elaborator does not make: {r:?}")),
         Record::Ext { name, priority, keys: ks, scope } => {
             let (name, ks, scope) = (nm(rt, *name), keys(rt, ks)?, opt(rt, *scope));

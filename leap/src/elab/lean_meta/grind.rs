@@ -6,6 +6,8 @@ use lean_rt::{interp::{R, Rt}, obj::*, typed::Erased, view::{IoResult, List, StR
 
 type H<C> = MetaHost<C>;
 
+mod attr_support;
+pub(super) use attr_support::{GrindAttrSimprocsCache, SymbolPrioCache, ematch_record_entries};
 mod congruence;
 mod maps;
 mod ematch;

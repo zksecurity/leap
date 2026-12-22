@@ -38,6 +38,7 @@ pub mod ext_attr;
 pub mod goal;
 mod location;
 pub mod grind_attr;
+mod grind_ematch;
 pub mod hygiene;
 mod fun_induction;
 pub mod induction;
@@ -639,6 +640,13 @@ pub struct Elab<C: Core> {
     pub realizations_off: rustc_hash::FxHashMap<Name, std::sync::Arc<Vec<Name>>>,
     /// Owners without a realization context in any active declaration-attribute frame.
     realization_barriers: Vec<std::sync::Arc<Vec<Name>>>,
+    /// Monotonic counter incremented on every `Meta::enter` (except read-only grind cache fills),
+    /// invalidating cached native `@[grind]` normalizer / symbol-priority state when Lean code runs.
+    pub(super) grind_meta_epoch: u64,
+    pub(super) grind_norm_gen: u64,
+    pub(super) grind_prio_gen: u64,
+    pub(super) grind_norm_cache: Option<grind_ematch::GrindNormCache>,
+    pub(super) grind_prio_cache: Option<grind_ematch::GrindPrioCache>,
     /// Whether the synthesis step runs tactic blocks.
     run_tactics: bool,
     pub trace_simp: bool,
@@ -1128,6 +1136,11 @@ impl<C: Core> Elab<C> {
             simp_local_blocks: Default::default(),
             realizations_off: Default::default(),
             realization_barriers: Vec::new(),
+            grind_meta_epoch: 0,
+            grind_norm_gen: 0,
+            grind_prio_gen: 0,
+            grind_norm_cache: None,
+            grind_prio_cache: None,
         }
     }
 

@@ -531,6 +531,8 @@ impl<C: Core> Elab<C> {
         self.simp_param_deps.clear();
         self.simp_unify_failed.clear();
         self.simp_local_blocks.clear();
+        self.grind_norm_cache = None;
+        self.grind_prio_cache = None;
         self.omega_heads.clear();
         self.messages = Default::default();
         // The task logs and proof trees a rolled-back command left for its end are gone with it.
