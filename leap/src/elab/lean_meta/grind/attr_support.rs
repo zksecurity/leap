@@ -46,7 +46,7 @@ pub(in crate::elab::lean_meta) struct GrindAttrSimprocsCache {
     erased_simprocs: Vec<Name>,
     listed_simprocs: Vec<Name>,
     native_phases: Vec<(Name, bool)>,
-    lean_simprocs: Rc<Vec<super::LeanSimproc>>,
+    lean_simprocs: Rc<Vec<super::super::LeanSimproc>>,
     lean_simproc_pre: crate::meta::discr::Trie,
     lean_simproc_post: crate::meta::discr::Trie,
 }
