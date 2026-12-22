@@ -30,6 +30,8 @@ derive_l014_rec Engine.eval_compound
 split_l014_rec Engine.try_project 120
 split_l014_rec Engine.try_project 80
 split_l014_rec Engine.try_project 24
+split_l014_rec Engine.try_project 48
+split_l014_rec Engine.try_project 48
 derive_l014_rec Engine.try_project
 derive_l014_rec Engine.project
 derive_l014_rec Engine.step_proj

@@ -165,7 +165,7 @@ theorem store_default_universes {s : nbe.Store}
     term.Universes.Insts.CoreDefaultDefault.default = .ok s.u := by
   unfold nbe.Store.Insts.CoreDefaultDefault.default at call
   obtain ⟨u, defaulted, call⟩ := bind_eq_ok call
-  iterate 51 obtain ⟨value, step, call⟩ := bind_eq_ok call
+  iterate 53 obtain ⟨value, step, call⟩ := bind_eq_ok call
   unfold nbe.Store.init at call
   simp only [nbe.Slot.new, lift, bind_ok] at call
   iterate 4 obtain ⟨value, step, call⟩ := bind_eq_ok call

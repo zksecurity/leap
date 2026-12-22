@@ -95,6 +95,41 @@ theorem nbe.Engine.charge_probe.ext_rec
   exact ⟨⟨trivial, ht.trans he.1, henv.trans he.2.1, hctx.trans he.2.2.1,
     hs ▸ he.2.2.2.1, hs ▸ he.2.2.2.2⟩, (by cases res <;> exact trivial), hrec'⟩
 
+theorem nbe.Engine.native_allowed.ext_rec
+    (_ : StaticTransferWF t₀ env₀) (strict : Bool)
+    {en : nbe.Engine} {n : U32} {r : core.result.Result Bool nbe.Fail × nbe.Engine}
+    (he : TEUCFrame.holds t₀ env₀ ctx₀ en)
+    (hrec : HasRecMode strict en)
+    (_ : AllReplies (LegalReply pureClosures own) q)
+    (run : (Twin.Body.Kernel.nbe.Engine.native_allowed en n).eval
+      (Twin.Body.Kernel.nbe.Engine.native_allowed en n).entry q = Result.ok (r, rest)) :
+    TEUCFrame.holds t₀ env₀ ctx₀ r ∧ RecOutStrict.holds strict r := by
+  rw [Twin.Body.Kernel.nbe.Engine.native_allowed.eq_body] at run
+  obtain ⟨bOff, _, run⟩ := body_bind_lift_ok run
+  cases bOff with
+  | true =>
+    have h1 := (body_lift_ok ((body_dite_pos (rfl : true = true)).symm.trans run)).1
+    cases Result.ok_injective h1
+    exact ⟨⟨trivial, he⟩, trivial, hrec⟩
+  | false =>
+    replace run := (body_dite_neg (by decide : ¬ (false = true))).symm.trans run
+    obtain ⟨oAuth, _, run⟩ := body_bind_lift_ok run
+    cases oAuth with
+    | some allowed =>
+      have h1 := (body_lift_ok run).1
+      cases Result.ok_injective h1
+      exact ⟨⟨trivial, he⟩, trivial, hrec⟩
+    | none =>
+      obtain ⟨demand, hdemand, run⟩ := body_bind_lift_ok run
+      have hnd : demand = false := by
+        rw [hrec.1] at hdemand
+        simp [nbe.Native.Insts.CoreCmpPartialEqNative.eq, nbe.Native.read_discriminant] at hdemand
+        exact hdemand
+      subst hnd
+      have h1 := (body_lift_ok ((body_dite_neg (by decide : ¬ (false = true))).symm.trans run)).1
+      cases Result.ok_injective h1
+      exact ⟨⟨trivial, he⟩, trivial, hrec⟩
+
 theorem nbe.Engine.absent_arguments.ext_rec
     (hst : StaticTransferWF t₀ env₀) (strict : Bool)
     {en : nbe.Engine} {n : U32} {r : U64 × nbe.Engine}
@@ -244,17 +279,29 @@ theorem nbe.Engine.impl.known.ext_rec
   have hrm := Rec.nbe.Engine.impl.known.rec_mode en.native en.wanted en.aborted en.probe en k what r ⟨rfl, rfl, rfl, rfl⟩ hsrc
   exact ⟨WF.nbe.Engine.impl.known.teuc_wf t₀ env₀ ctx₀ en k what r he hsrc, ⟨(by cases r.1 <;> exact trivial), hrec.of_recModeFrame hrm.2⟩⟩
 
-theorem nbe.Engine.impl.string_expansion_supported.ext_rec
+theorem nbe.Engine.impl.string_shape_supported.ext_rec
     (hst : StaticTransferWF t₀ env₀) (strict : Bool)
     {en : nbe.Engine} {r : Bool × nbe.Engine}
     (he : TEUCFrame.holds t₀ env₀ ctx₀ en) (hrec : HasRecMode strict en)
     (hleg : AllReplies (LegalReply pureClosures own) q)
-    (run : (Twin.Body.Kernel.nbe.Engine.impl.string_expansion_supported en).eval
-      (Twin.Body.Kernel.nbe.Engine.impl.string_expansion_supported en).entry q = Result.ok (r, rest)) :
+    (run : (Twin.Body.Kernel.nbe.Engine.impl.string_shape_supported en).eval
+      (Twin.Body.Kernel.nbe.Engine.impl.string_shape_supported en).entry q = Result.ok (r, rest)) :
     TEUCFrame.holds t₀ env₀ ctx₀ r ∧ RecOutStrict.holds strict r := by
-  have hsrc := string_expansion_supported_src (evalTransferWF_of_teuc hst he) hleg run
-  have hrm := Rec.nbe.Engine.impl.string_expansion_supported.rec_mode en.native en.wanted en.aborted en.probe en r ⟨rfl, rfl, rfl, rfl⟩ hsrc
-  exact ⟨WF.nbe.Engine.impl.string_expansion_supported.teuc_wf t₀ env₀ ctx₀ en r he hsrc, ⟨trivial, hrec.of_recModeFrame hrm.2⟩⟩
+  have hsrc := string_shape_supported_src (evalTransferWF_of_teuc hst he) hleg run
+  have hrm := Rec.nbe.Engine.impl.string_shape_supported.rec_mode en.native en.wanted en.aborted en.probe en r ⟨rfl, rfl, rfl, rfl⟩ hsrc
+  exact ⟨WF.nbe.Engine.impl.string_shape_supported.teuc_wf t₀ env₀ ctx₀ en r he hsrc, ⟨trivial, hrec.of_recModeFrame hrm.2⟩⟩
+
+theorem nbe.Engine.byte_array_type.ext_rec
+    (hst : StaticTransferWF t₀ env₀) (strict : Bool)
+    {en : nbe.Engine} {r : core.result.Result nbe.V nbe.Fail × nbe.Engine}
+    (he : TEUCFrame.holds t₀ env₀ ctx₀ en) (hrec : HasRecMode strict en)
+    (hleg : AllReplies (LegalReply pureClosures own) q)
+    (run : (Twin.Body.Kernel.nbe.Engine.byte_array_type en).eval
+      (Twin.Body.Kernel.nbe.Engine.byte_array_type en).entry q = Result.ok (r, rest)) :
+    TEUCFrame.holds t₀ env₀ ctx₀ r ∧ RecOutStrict.holds strict r := by
+  have hsrc := byte_array_type_src (evalTransferWF_of_teuc hst he) hleg run
+  have hrm := Rec.nbe.Engine.byte_array_type.rec_mode en.native en.wanted en.aborted en.probe en r ⟨rfl, rfl, rfl, rfl⟩ hsrc
+  exact ⟨WF.nbe.Engine.byte_array_type.teuc_wf t₀ env₀ ctx₀ en r he hsrc, ⟨(by cases r.1 <;> exact trivial), hrec.of_recModeFrame hrm.2⟩⟩
 
 theorem nbe.Engine.import_level.ext_rec
     (hst : StaticTransferWF t₀ env₀) (strict : Bool)
@@ -421,20 +468,17 @@ theorem nbe.Engine.same_head.ext_rec
   have hrm := Rec.nbe.Engine.same_head.rec_mode en.native en.wanted en.aborted en.probe en x y r ⟨rfl, rfl, rfl, rfl⟩ hsrc
   exact ⟨WF.nbe.Engine.same_head.teuc_wf t₀ env₀ ctx₀ en x y r he hsrc, ⟨trivial, hrec.of_recModeFrame hrm.2⟩⟩
 
-theorem nbe.Engine.string_parts.ext_rec
+theorem nbe.Engine.congruent_chain.ext_rec
     (hst : StaticTransferWF t₀ env₀) (strict : Bool)
-    {en : nbe.Engine} {r : core.result.Result (U32 × U32 × U32 × U32 × U32) nbe.Fail × nbe.Engine}
+    {en : nbe.Engine} {x y : nbe.V} {r : Bool × nbe.Engine}
     (he : TEUCFrame.holds t₀ env₀ ctx₀ en) (hrec : HasRecMode strict en)
     (hleg : AllReplies (LegalReply pureClosures own) q)
-    (run : (Twin.Body.Kernel.nbe.Engine.string_parts en).eval
-      (Twin.Body.Kernel.nbe.Engine.string_parts en).entry q = Result.ok (r, rest)) :
+    (run : (Twin.Body.Kernel.nbe.Engine.congruent_chain en x y).eval
+      (Twin.Body.Kernel.nbe.Engine.congruent_chain en x y).entry q = Result.ok (r, rest)) :
     TEUCFrame.holds t₀ env₀ ctx₀ r ∧ RecOutStrict.holds strict r := by
-  have hsrc := string_parts_src (evalTransferWF_of_teuc hst he) hleg run
-  have hrm := Rec.nbe.Engine.string_parts.rec_mode en.native en.wanted en.aborted en.probe en r ⟨rfl, rfl, rfl, rfl⟩ hsrc
-  exact ⟨WF.nbe.Engine.string_parts.teuc_wf t₀ env₀ ctx₀ en r he hsrc, ⟨(by
-    cases r.1 with
-    | Ok _ => exact ⟨trivial, trivial, trivial, trivial, trivial⟩
-    | Err _ => exact trivial), hrec.of_recModeFrame hrm.2⟩⟩
+  have hsrc := congruent_chain_src (evalTransferWF_of_teuc hst he) hleg run
+  have hrm := Rec.nbe.Engine.congruent_chain.rec_mode en.native en.wanted en.aborted en.probe en x y r ⟨rfl, rfl, rfl, rfl⟩ hsrc
+  exact ⟨WF.nbe.Engine.congruent_chain.teuc_wf t₀ env₀ ctx₀ en x y r he hsrc, ⟨trivial, hrec.of_recModeFrame hrm.2⟩⟩
 
 theorem nbe.Engine.string_type.ext_rec
     (hst : StaticTransferWF t₀ env₀) (strict : Bool)

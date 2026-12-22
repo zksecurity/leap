@@ -2,6 +2,7 @@ import Layered.Stateful.EvalPollSimRecMutualBase
 import Layered.Stateful.EvalPollSimL014
 import Layered.Stateful.EvalPollSimSolver
 import LeapRefinement.Host.Twin.Reads.L014_0
+import LeapRefinement.Host.Twin.Reads.L015_0
 import LeapRefinement.Host.ReadsCores
 import Lean
 
@@ -116,6 +117,11 @@ instance (priority := high) : RecOutStrict
   holds := fun _ t =>
     let (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, nv, wn, _, _, _, _, _, _, _, _, _, _, _, _, _, ab, _, _, _) := t
     nv = .Recorded ∧ wn = none ∧ ab = false
+
+/-- High-priority `RecOutStrict` instance for `Option nbe.Failure`: carries no engine state, so
+`conv_delta`'s `Sum.inl self9.failure` reduces immediately to `True` without case-splitting on `self9.failure`. -/
+instance (priority := high) : RecOutStrict (Option nbe.Failure) where
+  holds := fun _ _ => True
 
 open Lean Meta Elab Command Tactic
 
@@ -508,6 +514,51 @@ private theorem charge_probe_teuc {t₀ : term.Terms} {env₀ : env.Environment}
   obtain ⟨ht, hv, hc, hs, _⟩ := charge_probe_run_frame run
   exact ⟨trivial, ht.trans he.1, hv.trans he.2.1, hc.trans he.2.2.1,
     hs ▸ he.2.2.2.1, hs ▸ he.2.2.2.2⟩
+
+private theorem native_allowed_teuc {t₀ : term.Terms} {env₀ : env.Environment} {ctx₀ : synthetic.Context}
+    {en : nbe.Engine} {n : U32} {r : core.result.Result Bool nbe.Fail × nbe.Engine}
+    {q rest : Cursor pureSignature}
+    (he : TEUCFrame.holds t₀ env₀ ctx₀ en)
+    (run : (Twin.Body.Kernel.nbe.Engine.native_allowed en n).eval
+      (Twin.Body.Kernel.nbe.Engine.native_allowed en n).entry q = Result.ok (r, rest)) :
+    TEUCFrame.holds t₀ env₀ ctx₀ r := by
+  rw [Twin.Body.Kernel.nbe.Engine.native_allowed.eq_body] at run
+  obtain ⟨bOff, _, run⟩ := body_bind_lift_ok run
+  cases bOff with
+  | true =>
+    have h1 := (body_lift_ok ((body_dite_pos (rfl : true = true)).symm.trans run)).1
+    cases Result.ok_injective h1
+    exact ⟨trivial, he⟩
+  | false =>
+    replace run := (body_dite_neg (by decide : ¬ (false = true))).symm.trans run
+    obtain ⟨oAuth, _, run⟩ := body_bind_lift_ok run
+    cases oAuth with
+    | some _ =>
+      have h1 := (body_lift_ok run).1
+      cases Result.ok_injective h1
+      exact ⟨trivial, he⟩
+    | none =>
+      obtain ⟨demand, _, run⟩ := body_bind_lift_ok run
+      cases demand with
+      | false =>
+        have h1 := (body_lift_ok ((body_dite_neg (by decide : ¬ (false = true))).symm.trans run)).1
+        cases Result.ok_injective h1
+        exact ⟨trivial, he⟩
+      | true =>
+        replace run := (body_dite_pos (rfl : true = true)).symm.trans run
+        obtain ⟨b2, _, run⟩ := body_bind_lift_ok run
+        obtain ⟨⟨r1, self1⟩, _, hbRun, run⟩ := body_bind_ok run
+        have hhb := heartbeat_teuc (t₀ := t₀) (env₀ := env₀) (ctx₀ := ctx₀)
+          (en := { en with wanted := some n, budget := b2 }) he hbRun
+        cases r1 with
+        | Ok _ =>
+          have h1 := (body_lift_ok run).1
+          cases Result.ok_injective h1
+          exact ⟨trivial, hhb.2⟩
+        | Err _ =>
+          have h1 := (body_lift_ok run).1
+          cases Result.ok_injective h1
+          exact ⟨trivial, hhb.2⟩
 
 /-! ### 4. `proveRecStrict`, `solveLiftRecStrict`, `solveMBodyRec`, `derive_l014_rec` -/
 
@@ -1276,6 +1327,7 @@ private meta def closeOfBodyRec (ctx : RecCtx) (bodyApp : Expr) (hb hleg : FVarI
       if !neutral then (recName, false, false)
       else if bodyFn == ``Twin.Body.Kernel.nbe.Engine.heartbeat then (``heartbeat_teuc, false, false)
       else if bodyFn == ``Twin.Body.Kernel.nbe.Engine.charge_probe then (``charge_probe_teuc, false, false)
+      else if bodyFn == ``Twin.Body.Kernel.nbe.Engine.native_allowed then (``native_allowed_teuc, false, false)
       else if needsMode then (extSimThmName bodyFn, true, true)
       else (recName, true, false)
     let callee ← mkConstWithFreshMVarLevels lemmaName
@@ -1456,6 +1508,25 @@ private meta def solveRecCallBind (recurse : RecContinuation) (ctx : RecCtx)
 private meta def solveRecGeneralBind (recurse : RecContinuation) (ctx : RecCtx)
     (hrun hleg : FVarId) (goal : MVarId) (b : Expr) : TermElabM Unit := do
   let aTy := (← whnfR (← inferType b)).getAppArgs.back!
+  let bindStrict? ← match ctx.strict with
+    | none => pure none
+    | some strict =>
+      let mut weakProbe := false
+      if aTy.isAppOfArity ``Prod 2 && (aTy.getArg! 0).isConstOf ``nbe.Engine then
+        let lctx ← getLCtx
+        for ld in lctx do
+          if ld.isImplementationDetail then continue
+          let ldTy ← instantiateMVars ld.type
+          let hasMode := ldTy.foldConsts false fun c f =>
+            f || c == ``HasRecMode || c == ``RecOutStrict.holds || c == ``L014OutRec
+          let hasFalse := ldTy.foldConsts false fun c f => f || c == ``Bool.false
+          if hasMode && hasFalse then
+            for fv in (Lean.collectFVars {} ldTy).fvarIds do
+              if fv != ctx.t₀.fvarId! && fv != ctx.env₀.fvarId! && fv != ctx.ctx₀.fvarId! && b.containsFVar fv then
+                weakProbe := true
+                break
+            if weakProbe then break
+      pure (some (if weakProbe then mkConst ``Bool.false else strict))
   let frame ← withLocalDeclD `a aTy fun a => do
     let teuc ←
       if b.isAppOf ``MBody.call && ctx.strict.isNone then
@@ -1463,7 +1534,7 @@ private meta def solveRecGeneralBind (recurse : RecContinuation) (ctx : RecCtx)
         pure <| mkAppN (mkConst ``L014OutTEUC) #[ctx.t₀, ctx.env₀, ctx.ctx₀, args[args.size - 2]!, a]
       else
         mkAppM ``TEUCFrame.holds #[ctx.t₀, ctx.env₀, ctx.ctx₀, a]
-    let result ← match ctx.strict with
+    let result ← match bindStrict? with
       | none => pure teuc
       | some strict =>
         mkAppM ``And #[teuc, ← mkAppM ``RecOutStrict.holds #[strict, a]]

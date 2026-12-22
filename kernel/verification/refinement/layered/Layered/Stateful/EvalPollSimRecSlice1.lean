@@ -26,8 +26,6 @@ split_l014_rec Engine.conv_cold 16
 split_l014_rec Engine.conv_cold 16
 split_l014_rec Engine.conv_cold 16
 derive_l014_rec Engine.conv_cold
-split_l014_rec Engine.conv_unit 64
-split_l014_rec Engine.conv_unit 48
 derive_l014_rec Engine.conv_unit
 derive_l014_rec Engine.value_type
 derive_l014_rec Engine.type_level
@@ -59,9 +57,8 @@ derive_l014_rec Engine.conv_structure_fields
 split_l014_rec Engine.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop 72
 derive_l014_rec Engine.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop
 derive_l014_rec Engine.body_type
-derive_l014_rec Engine.string_constructor
-derive_l014_rec Engine.string_list
-derive_l014_rec Engine.string_list_loop
+derive_l014_rec Engine.byte_array_data
+derive_l014_rec Engine.byte_array_data_loop
 derive_l014_rec Engine.conv_eta
 derive_l014_rec Engine.conv_eta.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultBoolFail.call_once
 derive_l014_rec Engine.proof_irrelevant

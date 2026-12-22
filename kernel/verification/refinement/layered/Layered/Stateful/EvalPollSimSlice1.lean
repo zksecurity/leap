@@ -37,10 +37,6 @@ split_l014_step Engine.conv_cold 24 including_lifts
 split_l014_step Engine.conv_cold 32 including_lifts
 derive_l014_step Engine.conv_cold
 split_l014_step Engine.conv_unit 16
-split_l014_step Engine.conv_unit 8
-split_l014_step Engine.conv_unit 16
-split_l014_step Engine.conv_unit 8
-split_l014_step Engine.conv_unit 16
 derive_l014_step Engine.conv_unit
 split_l014_step Engine.value_type 8
 split_l014_step Engine.value_type 8
@@ -90,9 +86,8 @@ split_l014_step Engine.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResul
 split_l014_step Engine.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop 8
 derive_l014_step Engine.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop
 derive_l014_step Engine.body_type
-derive_l014_step Engine.string_constructor
-derive_l014_step Engine.string_list
-derive_l014_step Engine.string_list_loop
+derive_l014_step Engine.byte_array_data
+derive_l014_step Engine.byte_array_data_loop
 derive_l014_step Engine.conv_eta
 derive_l014_step Engine.conv_eta.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultBoolFail.call_once
 derive_l014_step Engine.proof_irrelevant

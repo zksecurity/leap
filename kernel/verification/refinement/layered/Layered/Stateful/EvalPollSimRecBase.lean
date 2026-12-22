@@ -525,6 +525,7 @@ derive_rec_mode Kernel.nbe.region.Engine.insert_unfolded
 derive_rec_mode Kernel.nbe.region.Engine.record_congruence_region
 derive_rec_mode Kernel.nbe.region.Engine.insert_conv_verdict
 derive_rec_mode Kernel.nbe.region.Engine.insert_prop
+derive_rec_mode Kernel.nbe.region.Engine.insert_unit_like
 derive_rec_mode Kernel.nbe.region.Engine.insert_checked
 derive_rec_mode Kernel.nbe.region.Engine.insert_type
 derive_rec_mode Kernel.nbe.region.Engine.insert_infer
@@ -582,12 +583,13 @@ derive_rec_mode Kernel.nbe.Engine.sparse_key
 derive_rec_mode Kernel.nbe.Engine.fast_key_env_slow
 derive_rec_mode Kernel.nbe.Engine.fast_key_env_inline
 derive_rec_mode Kernel.nbe.Engine.impl.known
-derive_rec_mode Kernel.nbe.Engine.impl.string_expansion_supported
+derive_rec_mode Kernel.nbe.Engine.impl.string_shape_supported
 derive_rec_mode Kernel.nbe.Engine.infer_compound_loop1_loop0
 derive_rec_mode Kernel.nbe.Engine.level_eq
 derive_rec_mode Kernel.nbe.Engine.levels_eq_loop
 derive_rec_mode Kernel.nbe.Engine.levels_eq
 derive_rec_mode Kernel.nbe.Engine.nat
+derive_rec_mode Kernel.nbe.Engine.byte_array
 derive_rec_mode Kernel.nbe.Engine.literal
 derive_rec_mode Kernel.nbe.Engine.neutral_apply_head_inner
 derive_rec_mode Kernel.nbe.Engine.neutral_apply_head_scratch
@@ -605,6 +607,11 @@ derive_rec_mode Kernel.nbe.Engine.never_zero
 derive_rec_mode Kernel.nbe.Engine.pi_uses_binder
 derive_rec_mode Kernel.nbe.Engine.same_closure
 derive_rec_mode Kernel.nbe.Engine.same_head
+derive_rec_mode Kernel.nbe.Engine.absent_pair_loop
+derive_rec_mode Kernel.nbe.Engine.absent_pair
+derive_rec_mode Kernel.nbe.Engine.congruent_chain_loop0_loop0
+derive_rec_mode Kernel.nbe.Engine.congruent_chain_loop0
+derive_rec_mode Kernel.nbe.Engine.congruent_chain
 derive_rec_mode Kernel.nbe.Engine.apply_stuck
 derive_rec_mode Kernel.nbe.Engine.check_proj_opaque
 private noncomputable def sameOpaqueRecBody (en0 : nbe.Engine) (x y : nbe.V)
@@ -721,7 +728,7 @@ private theorem same_opaque_atom_loop_rec_mode
       { self with
         t := t, env := e, context := c, s := s, params := v, locals := v1,
         local_binders := v2, local_infer := t1, local_eval := t2, local_values := v3, scope := i,
-        unsafe_ := b, known := k, config := c1, string_expansion_supported := o, eager := b1,
+        unsafe_ := b, known := k, config := c1, string_shape_supported := o, eager := b1,
         native := n, wanted := o1, d := i1, depth := i2, depth_limit := i3, budget := b2,
         admission := a, in_whnf := b3, first_trial_env := i4, trial_evals := v4, region_at := i5,
         region := o2, dropped_whnf_fps := hm, region_subst_keys := hm1, closures := hm2,
@@ -749,13 +756,13 @@ theorem nbe.Engine.same_opaque_atom.rec_mode
     RecModeFrame.holds nv₀ wn₀ ab₀ pr₀ r :=
   same_opaque_atom_loop_rec_mode nv₀ wn₀ ab₀ pr₀ self self.t self.env self.context self.s
     self.params self.locals self.local_binders self.local_infer self.local_eval self.local_values
-    self.scope self.unsafe_ self.known self.config self.string_expansion_supported self.eager
+    self.scope self.unsafe_ self.known self.config self.string_shape_supported self.eager
     self.native self.wanted self.d self.depth self.depth_limit self.budget self.admission
     self.in_whnf self.first_trial_env self.trial_evals self.region_at self.region
     self.dropped_whnf_fps self.region_subst_keys self.closures self.probe self.aborted self.failure
     x y r hself.1 hself.2.1 hself.2.2.1 hself.2.2.2 h
-derive_rec_mode Kernel.nbe.Engine.string_parts
 derive_rec_mode Kernel.nbe.Engine.string_type
+derive_rec_mode Kernel.nbe.Engine.byte_array_type
 derive_rec_mode Kernel.nbe.Engine.subst_root
 derive_rec_mode Kernel.limits.Budget.spent
 derive_rec_mode Kernel.nbe.Engine.can_reclaim

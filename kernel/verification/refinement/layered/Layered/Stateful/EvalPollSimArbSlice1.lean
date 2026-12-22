@@ -66,9 +66,8 @@ derive_l014_teuc Engine.conv_lambdas
 derive_l014_teuc Engine.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut
 derive_l014_teuc Engine.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop
 derive_l014_teuc Engine.body_type
-derive_l014_teuc Engine.string_constructor
-derive_l014_teuc Engine.string_list
-derive_l014_teuc Engine.string_list_loop
+derive_l014_teuc Engine.byte_array_data
+derive_l014_teuc Engine.byte_array_data_loop
 derive_l014_teuc Engine.conv_eta
 derive_l014_teuc Engine.conv_eta.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultBoolFail.call_once
 derive_l014_teuc Engine.proof_irrelevant
