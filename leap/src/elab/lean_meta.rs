@@ -61,7 +61,7 @@ mod registry;
 pub(crate) use registry::LeanRegistration;
 pub(super) use messages::Captures;
 pub(super) use messages::{InfoReport, LeanMessage, LeanMessageLog, LeanSnapshotTasks, MatchedMarkersRef, SnapshotTaskObj, has_errors};
-mod options;
+pub(in crate::elab) mod options;
 mod term_reader;
 pub(super) use term_reader::TermReader;
 pub use options::ScopeOptions;
@@ -3322,7 +3322,7 @@ impl<C: Core> Meta<C> {
         let r = go(self);
         self.rt.host.core_depth -= 1;
         if self.rt.host.core_depth == 0 {
-            self.rt.host.core_tactics.push((kind.to_string(), crate::instr::count() - t));
+            self.rt.host.core_tactics.push((kind.to_string(), crate::instr::delta(crate::instr::count(), t)));
         }
         r
     }
@@ -5232,10 +5232,10 @@ pub struct ExportedRegions {
     pub ir_exts: Vec<String>,
     /// Names of `Lean.IR.declMapExt` declarations exported in `ir`.
     pub ir_decls: Vec<String>,
-    /// Canonical BLAKE3 hash of the exported (`.olean`, level 0) slice of `entries`.
-    pub exported_entries_hash: [u8; 32],
-    /// Canonical BLAKE3 hash of the exported (`.olean`, level 0) slice of `cold_entries`.
-    pub exported_cold_entries_hash: [u8; 32],
+    /// Canonical BLAKE3 hash of the exported (`.olean`, level 0) slice of `entries` (computed only for `module` files).
+    pub exported_entries_hash: Option<[u8; 32]>,
+    /// Canonical BLAKE3 hash of the exported (`.olean`, level 0) slice of `cold_entries` (computed only for `module` files).
+    pub exported_cold_entries_hash: Option<[u8; 32]>,
 }
 
 /// Stock `.olean` emits this extension in exported entries while Leap resolves `Lean.getOriginalConstKind?` natively
@@ -5243,51 +5243,15 @@ pub struct ExportedRegions {
 /// `pub_hash` by [`crate::build::interface::compute_self_digests`].
 const PRIVATE_CONST_KINDS_EXT: &str = "_private.Lean.OriginalConstKind.0.Lean.privateConstKindsExt";
 
-fn exported_part_hash<C: Core>(rt: &mut Rt<MetaHost<C>>, tag: &str, root: Option<Ref<'_>>) -> Result<[u8; 32], String> {
-    let Some(root) = root else {
+fn exported_part_hash(compacted: Option<&lean_rt::region::Compacted>) -> Result<[u8; 32], String> {
+    let Some(compacted) = compacted else {
         return Ok(crate::build::interface::empty_exported_entries_hash());
     };
-    let exported = root.field(0);
-    let n = exported.array_size();
-    if n == 0 {
-        return Ok(crate::build::interface::empty_exported_entries_hash());
+    match lean_rt::region::hash_exported_entries(&compacted.bytes, PRIVATE_CONST_KINDS_EXT) {
+        Ok(Some(h)) => Ok(h),
+        Ok(None) => Ok(crate::build::interface::empty_exported_entries_hash()),
+        Err(e) => Err(format!("meta layer: hashing exported entries: {e}")),
     }
-    let ext_name = |pair: Ref<'_>| lean_rt::name::to_string(pair.field(0).downcast().expect("extension name"));
-    let mut needs_canonicalize = false;
-    let mut prev: Option<String> = None;
-    for k in 0..n {
-        let pair = exported.array_get(k);
-        let name = ext_name(pair);
-        if name == PRIVATE_CONST_KINDS_EXT || pair.field(1).array_size() == 0 {
-            needs_canonicalize = true;
-            break;
-        }
-        if prev.as_ref().is_some_and(|p| *p > name) {
-            needs_canonicalize = true;
-            break;
-        }
-        prev = Some(name);
-    }
-    if !needs_canonicalize {
-        let compacted = compact_entries(rt, tag, exported)?;
-        return Ok(*blake3::hash(&compacted.bytes).as_bytes());
-    }
-    let mut pairs: Vec<(String, Obj)> = Vec::with_capacity(n);
-    for k in 0..n {
-        let pair = exported.array_get(k);
-        let name = ext_name(pair);
-        if name == PRIVATE_CONST_KINDS_EXT || pair.field(1).array_size() == 0 {
-            continue;
-        }
-        pairs.push((name, pair.to_owned()));
-    }
-    if pairs.is_empty() {
-        return Ok(crate::build::interface::empty_exported_entries_hash());
-    }
-    pairs.sort_by(|a, b| a.0.cmp(&b.0));
-    let filtered = Obj::array(pairs.into_iter().map(|(_, p)| p));
-    let compacted = compact_entries(rt, tag, filtered.borrow())?;
-    Ok(*blake3::hash(&compacted.bytes).as_bytes())
 }
 
 fn ir_summary(ir_root: Ref<'_>) -> (Vec<String>, Vec<String>) {
@@ -5425,17 +5389,20 @@ pub(crate) fn export_module_entries<C: Core>(e: &mut Elab<C>, consts: &[crate::n
     let cold_root = cold_raw.map(env::State::adopt);
     let ir_root = env::State::adopt(ir_raw);
     let (ir_exts, ir_decls) = ir_summary(ir_root.ref_handle());
-    let exported_entries_hash = exported_part_hash(rt, &format!("{module}#exported"), Some(entries_root.ref_handle()))?;
-    let exported_cold_entries_hash = exported_part_hash(rt, &format!("{module}#cold-exported"), cold_root.as_ref().map(|r| r.ref_handle()))?;
     let entries = compact_entries(rt, &module, entries_root.ref_handle())?;
     let cold_entries = cold_root.as_ref().map(|r| compact_entries(rt, &format!("{module}#cold"), r.ref_handle())).transpose()?;
     let ir = compact_entries(rt, &format!("{module}#ir"), ir_root.ref_handle())?;
+    let (exported_entries_hash, exported_cold_entries_hash) = if is_module {
+        (Some(exported_part_hash(Some(&entries))?), Some(exported_part_hash(cold_entries.as_ref())?))
+    } else {
+        (None, None)
+    };
     Ok(Some(ExportedRegions { entries, cold_entries, cold_entries_exts, ir, ir_exts, ir_decls, exported_entries_hash, exported_cold_entries_hash }))
 }
 
 /// What stock's build of `module` exports to the persistent extensions without records (`env::stand_in_export`),
 /// as the regions of a stand-in's artifact.
-pub fn export_stand_in_entries<C: Core>(e: &mut Elab<C>, module: &str) -> Result<Option<ExportedRegions>, String> {
+pub fn export_stand_in_entries<C: Core>(e: &mut Elab<C>, module: &str, is_module: bool) -> Result<Option<ExportedRegions>, String> {
     let Some(mut meta) = Meta::enter(e) else { return Ok(None); };
     assert!(file_build(), "module entries outside a file build");
     let rt = &mut meta.rt;
@@ -5444,11 +5411,14 @@ pub fn export_stand_in_entries<C: Core>(e: &mut Elab<C>, module: &str) -> Result
     let cold_root = cold_raw.map(env::State::adopt);
     let ir_root = env::State::adopt(ir_raw);
     let (ir_exts, ir_decls) = ir_summary(ir_root.ref_handle());
-    let exported_entries_hash = exported_part_hash(rt, &format!("{module}#exported"), Some(entries_root.ref_handle()))?;
-    let exported_cold_entries_hash = exported_part_hash(rt, &format!("{module}#cold-exported"), cold_root.as_ref().map(|r| r.ref_handle()))?;
     let entries = compact_entries(rt, module, entries_root.ref_handle())?;
     let cold_entries = cold_root.as_ref().map(|r| compact_entries(rt, &format!("{module}#cold"), r.ref_handle())).transpose()?;
     let ir = compact_entries(rt, &format!("{module}#ir"), ir_root.ref_handle())?;
+    let (exported_entries_hash, exported_cold_entries_hash) = if is_module {
+        (Some(exported_part_hash(Some(&entries))?), Some(exported_part_hash(cold_entries.as_ref())?))
+    } else {
+        (None, None)
+    };
     Ok(Some(ExportedRegions { entries, cold_entries, cold_entries_exts, ir, ir_exts, ir_decls, exported_entries_hash, exported_cold_entries_hash }))
 }
 
@@ -5564,11 +5534,15 @@ pub fn stock_module<C: Core>(e: &mut Elab<C>, name: &str, files: &StockFiles, mo
     // Their entries are the images' objects, persistent: only the arrays made here go.
     let (entries_root, cold_root, ir_root) = (env::State::adopt(entries_root), cold_root.map(env::State::adopt), env::State::adopt(ir_root));
     let (ir_exts, ir_decls) = ir_summary(ir_root.ref_handle());
-    let exported_entries_hash = exported_part_hash(rt, &format!("{name}#exported"), Some(entries_root.ref_handle()))?;
-    let exported_cold_entries_hash = exported_part_hash(rt, &format!("{name}#cold-exported"), cold_root.as_ref().map(|r| r.ref_handle()))?;
+    let is_module = stock.visibility.get("module").and_then(|v| v.as_bool()).unwrap_or(false);
     let entries = compact_entries(rt, name, entries_root.ref_handle())?;
     let cold_entries = cold_root.as_ref().map(|r| compact_entries(rt, &format!("{name}#cold"), r.ref_handle())).transpose()?;
     let ir = compact_entries(rt, &format!("{name}#ir"), ir_root.ref_handle())?;
+    let (exported_entries_hash, exported_cold_entries_hash) = if is_module {
+        (Some(exported_part_hash(Some(&entries))?), Some(exported_part_hash(cold_entries.as_ref())?))
+    } else {
+        (None, None)
+    };
     Ok((stock, ExportedRegions { entries, cold_entries, cold_entries_exts, ir, ir_exts, ir_decls, exported_entries_hash, exported_cold_entries_hash }, StockImages { olean, parts: n, ir_view }, consumed))
 }
 
@@ -7676,10 +7650,10 @@ impl<C: Core> Elab<C> {
             me.lean_meta_compile_go(groups, inlines, impls, at)
         });
         let after = run_instructions::<C>();
-        let elapsed = crate::instr::raw() - start;
+        let elapsed = crate::instr::delta(crate::instr::raw(), start);
         let mut compile = COMPILE_INSTRUCTIONS.get();
         compile.total += elapsed;
-        for i in 0..2 { compile.runs[i] += after[i].saturating_sub(before[i]); }
+        for i in 0..2 { compile.runs[i] += crate::instr::delta(after[i], before[i]); }
         COMPILE_INSTRUCTIONS.set(compile);
         r
     }
@@ -7839,7 +7813,7 @@ impl<C: Core> Elab<C> {
             let mut lazy: Vec<_> = meta.rt.elab().info.lazy.iter().map(|b| (b.0.clone(), b.1.0.clone())).collect();
             let converted = info::convert_lazy(&mut meta.rt, &trees, &holes, &mut lazy);
             if let Some((start, started)) = timing {
-                meta.rt.host.linter_instructions[0] += crate::instr::count() - start;
+                meta.rt.host.linter_instructions[0] += crate::instr::delta(crate::instr::count(), start);
                 meta.rt.host.linter_time[0] += started.elapsed();
             }
             let el = meta.rt.elab();
@@ -7901,7 +7875,7 @@ impl<C: Core> Elab<C> {
             r
         })();
         if let Some((start, started)) = timing {
-            meta.rt.host.linter_instructions[1] += crate::instr::count() - start;
+            meta.rt.host.linter_instructions[1] += crate::instr::delta(crate::instr::count(), start);
             meta.rt.host.linter_time[1] += started.elapsed();
         }
         drop(meta);
@@ -8612,6 +8586,9 @@ impl<C: Core> Elab<C> {
         if let crate::record::Record::ExtraModUse { module, exported, meta } = r {
             self.command.mod_uses.record((module, exported, meta), self.async_proof);
         }
+        if let crate::record::Record::FunIndInfo { name, fun_name, ref level_mask, ref params } = r {
+            self.record_fun_ind_info(name, fun_name, level_mask.clone(), params);
+        }
         self.m.add_held_entry(&r);
         // An `example` discards its environment, the entries its Lean code's realizations made with it.
         if !self.in_example {
@@ -8675,14 +8652,30 @@ impl<C: Core> Elab<C> {
         }
     }
 
-    pub(super) fn bind_meta_message(&mut self, msg: &crate::meta::ErrMsg) -> R<()> {
-        let Some(data) = msg.structure().filter(|data| data.needs_reader()) else { return Ok(()) };
-        let reference = msg.reference().unwrap_or(self.get_ref()).clone();
-        let Some(mut meta) = Meta::enter(self) else { return Ok(()) };
-        let rt = &mut meta.rt;
-        let result = data.bind(rt, &reference);
-        drop(meta);
-        result.map_err(|Trap(s)| crate::meta::Ex::error(s))
+    pub(super) fn bind_meta_message(&mut self, msg: &mut crate::meta::ErrMsg) -> R<()> {
+        if let Some(data) = msg.structure().filter(|data| data.needs_reader()) {
+            let reference = msg.reference().unwrap_or(self.get_ref()).clone();
+            let Some(mut meta) = Meta::enter(self) else { return Ok(()) };
+            let rt = &mut meta.rt;
+            let result = data.bind(rt, &reference);
+            drop(meta);
+            return result.map_err(|Trap(s)| crate::meta::Ex::error(s));
+        }
+        if msg.structure().is_none()
+            && let Some(deferred) = msg.deferred()
+            && (matches!(deferred, crate::meta::Msg::Throw { lean: crate::meta::LeanThrow::UnknownConstant(_), .. })
+                || self.exporting())
+        {
+            let deferred = deferred.clone();
+            let reference = msg.reference().cloned().unwrap_or_else(|| self.get_ref().clone());
+            let Some(mut meta) = Meta::enter(self) else { return Ok(()) };
+            let rt = &mut meta.rt;
+            let result = StructuredMessage::capture(rt, reference, messages::NativeAction::Throw(deferred));
+            drop(meta);
+            let data = result.map_err(|Trap(s)| crate::meta::Ex::error(s))?;
+            msg.bind_structure(data);
+        }
+        Ok(())
     }
 
     pub(super) fn message_with_const(&mut self, before: impl Into<String>, name: crate::name::Name, after: impl Into<String>) -> crate::meta::ErrMsg {
@@ -8710,7 +8703,12 @@ impl<C: Core> Elab<C> {
 
     /// Lean's throwError captures the diagnostic before speculative elaboration can restore its state.
     pub(crate) fn structured_message(&mut self, text: String, msg: crate::meta::Msg) -> crate::meta::ErrMsg {
-        if let crate::meta::Msg::Throw { lean, args } = &msg && args.is_empty() && lean.context_free() {
+        if let crate::meta::Msg::Throw { lean, args } = &msg
+            && args.is_empty()
+            && lean.context_free()
+            && !self.exporting()
+            && !matches!(lean, crate::meta::LeanThrow::UnknownConstant(_))
+        {
             let mut deferred = crate::meta::ErrMsg::deferred_throw(text, msg);
             deferred.set_ref(&self.get_ref().clone());
             return deferred;
