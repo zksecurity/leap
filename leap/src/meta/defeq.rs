@@ -154,11 +154,19 @@ pub type FunInfo = Rc<Vec<ParamInfo>>;
 /// A defeq cache key (Lean's `DefEqCacheKey`): the two terms in a fixed order and the configuration's key.
 pub type DefEqKey = (Expr, Expr, u64);
 
+/// A comparison's result, and whether finding it consulted the unification hints: an instance search which reuses it
+/// depends on them as if it had compared the terms itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Verdict {
+    pub equal: bool,
+    pub hints: bool,
+}
+
 /// A comparison can read a metavariable through a local let value without either term mentioning it.
 /// Reuse those answers within the same metavariable state and local context.
 #[derive(Default)]
 pub struct LocalDefEqCache {
-    values: FxHashMap<(DefEqKey, super::Ctx, u32, u32), (u64, bool)>,
+    values: FxHashMap<(DefEqKey, super::Ctx, u32, u32), (u64, Verdict)>,
 }
 
 impl super::inst::Caches {
@@ -177,7 +185,7 @@ impl super::inst::Caches {
 pub struct DefEqState {
     /// Lean's `defEqTrans`: results of problems with metavariables (or under a custom unfolding predicate), keyed by
     /// the terms as instantiated when the result was found; emptied by every `checkpointDefEq`.
-    pub transient: FxHashMap<DefEqKey, bool>,
+    pub transient: FxHashMap<DefEqKey, Verdict>,
     pub fun_info: FxHashMap<(Expr, u32), FunInfo>,
     /// Metavariable-free terms whose free variables all belong to an immutable local context.
     pub(super) assignment_scopes: super::ctx::Membership,
@@ -628,6 +636,21 @@ impl Meta {
         Ok(true)
     }
 
+    /// A comparison's result, and whether it consulted the unification hints.
+    fn noting_hints<T>(&mut self, compare: impl FnOnce(&mut Self) -> T) -> (T, bool) {
+        let outer = std::mem::replace(&mut self.synth.deps.hints, false);
+        let r = compare(self);
+        let hints = self.synth.deps.hints;
+        self.synth.deps.hints |= outer;
+        (r, hints)
+    }
+
+    /// A kept result, whose dependency on the unification hints is then the running search's too.
+    fn reuse(&mut self, verdict: Verdict) -> bool {
+        self.synth.deps.hints |= verdict.hints;
+        verdict.equal
+    }
+
     // Binders.
 
     fn defeq_binding(&mut self, a: Expr, b: Expr) -> R<bool> {
@@ -639,12 +662,12 @@ impl Meta {
             && cached_state == state
         {
             self.whnf_let_mvar |= let_mvar;
-            return Ok(r);
+            return Ok(self.reuse(r));
         }
         let np = self.postponed.len();
         let outer = std::mem::replace(&mut self.whnf_let_mvar, false);
         let saved = self.lctx;
-        let r = self.defeq_binding_go(a, b, saved, &mut Vec::new(), &mut Vec::new());
+        let (r, hints) = self.noting_hints(|m| m.defeq_binding_go(a, b, saved, &mut Vec::new(), &mut Vec::new()));
         self.lctx = saved;
         let let_mvar = self.whnf_let_mvar;
         self.whnf_let_mvar |= outer;
@@ -654,7 +677,7 @@ impl Meta {
             && self.reduction_complete()
             && let Ok(r) = r
         {
-            self.caches.binding.insert(key, (state, r, let_mvar));
+            self.caches.binding.insert(key, (state, Verdict { equal: r, hints }, let_mvar));
         }
         r
     }
@@ -1823,7 +1846,7 @@ impl Meta {
         }
         let cached = if closed { self.caches.defeq_closed.get(&key) } else if perm { self.caches.defeq.get(&key) } else { self.dq.transient.get(&key) };
         if let Some(&r) = cached {
-            return Ok(r);
+            return Ok(self.reuse(r));
         }
         let state = self.state_id();
         let local_key = (key, self.lctx, self.depth, self.level_assign_depth);
@@ -1832,7 +1855,7 @@ impl Meta {
             && cached_state == state
         {
             self.whnf_let_mvar = true;
-            return Ok(r);
+            return Ok(self.reuse(r));
         }
         let np = self.postponed.len();
         if self.trace_defeq {
@@ -1840,7 +1863,7 @@ impl Meta {
         }
         self.defeq_depth += 1;
         let outer = std::mem::replace(&mut self.whnf_let_mvar, false);
-        let r = self.expensive(t, s);
+        let (r, hints) = self.noting_hints(|m| m.expensive(t, s));
         // Unfolding a local let can reveal metavariables whose assignments leave the cache key unchanged.
         let let_mvar = self.whnf_let_mvar;
         self.whnf_let_mvar |= outer;
@@ -1850,20 +1873,21 @@ impl Meta {
         }
         let r = r?;
         if np == self.postponed.len() && self.reduction_complete() {
+            let verdict = Verdict { equal: r, hints };
             if let_mvar {
                 if self.can_unfold_custom.is_none() && self.state_id() == state {
-                    self.caches.defeq_local.values.insert(local_key, (state, r));
+                    self.caches.defeq_local.values.insert(local_key, (state, verdict));
                 }
             } else if closed {
-                self.caches.defeq_closed.insert(key, r);
+                self.caches.defeq_closed.insert(key, verdict);
             } else if perm {
-                self.caches.defeq.insert(key, r);
+                self.caches.defeq.insert(key, verdict);
             } else {
                 // Keyed by the terms with the assignments made meanwhile instantiated, so that the key stays valid
                 // when they are undone (Lean's `cacheResult`).
                 let (t, s) = (self.instantiate_mvars(t), self.instantiate_mvars(s));
                 let key = self.defeq_key(t, s);
-                self.dq.transient.insert(key, r);
+                self.dq.transient.insert(key, verdict);
             }
         }
         Ok(r)
@@ -2855,8 +2879,7 @@ impl Meta {
             return self.defeq(t, s2);
         }
         if !self.cfg.no_unification_hints {
-            if self.searching > 0
-                && (!matches!(self.st.get(t), E::MVar(_)) || !matches!(self.st.get(s), E::MVar(_)))
+            if (!matches!(self.st.get(t), E::MVar(_)) || !matches!(self.st.get(s), E::MVar(_)))
             {
                 self.synth.deps.hints = true;
             }
@@ -3195,7 +3218,7 @@ mod tests {
         assert!(m.assign_epoch > epoch_before);
         assert_eq!(m.state_id(), state_before);
         let key = (m.defeq_key(lhs, rhs), m.lctx, m.depth, m.level_assign_depth);
-        assert_eq!(m.caches.defeq_local.values.get(&key), Some(&(state_before, false)));
+        assert_eq!(m.caches.defeq_local.values.get(&key), Some(&(state_before, Verdict { equal: false, hints: true })));
 
         // Rolling back past `id := zero` and assigning `id := one` must NOT reuse the old state_id.
         m.restore(saved);
