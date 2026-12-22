@@ -72,6 +72,7 @@ theorem RawTerm.occurs_lt : ∀ (t : RawTerm) (i : Nat), t.Occurs i → i < t.lo
   | .const _ _, _, h => by simp only [RawTerm.Occurs] at h
   | .natLit _, _, h => by simp only [RawTerm.Occurs] at h
   | .strLit _, _, h => by simp only [RawTerm.Occurs] at h
+  | .byteArrayLit _, _, h => by simp only [RawTerm.Occurs] at h
 
 /-! ### Scalars -/
 

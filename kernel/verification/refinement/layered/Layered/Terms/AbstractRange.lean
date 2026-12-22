@@ -60,6 +60,7 @@ theorem RawTerm.absRange_of_freeBound_le {lo hi : Nat} :
   | .const _ _, _, _ => rfl
   | .natLit _, _, _ => rfl
   | .strLit _, _, _ => rfl
+  | .byteArrayLit _, _, _ => rfl
 
 theorem RawTerm.absRange_empty (lo : Nat) : ∀ (t : RawTerm) (d : Nat), t.absRange lo lo d = t
   | .free w, _ => by
@@ -79,6 +80,7 @@ theorem RawTerm.absRange_empty (lo : Nat) : ∀ (t : RawTerm) (d : Nat), t.absRa
   | .const _ _, _ => rfl
   | .natLit _, _ => rfl
   | .strLit _, _ => rfl
+  | .byteArrayLit _, _ => rfl
 
 /-- Closing the variable `m` just above a range `[lo, m)` and then abstracting the range one binder
 deeper is abstracting `[lo, m + 1)`. -/
@@ -116,6 +118,7 @@ theorem RawTerm.absRange_close {lo m : Nat} {x : U32} (hx : x.val = m) (hlo : lo
   | .const _ _, _ => rfl
   | .natLit _, _ => rfl
   | .strLit _, _ => rfl
+  | .byteArrayLit _, _ => rfl
 
 theorem node_clone (n : expr_ast.Node) : expr_ast.Node.Insts.CoreCloneClone.clone n = ok n := by
   cases n with
@@ -218,6 +221,7 @@ private theorem RawNamesIn.absRange {N : Nat} (lo hi : Nat) :
   | .proj _ _ _, d, h => ⟨h.1, RawNamesIn.absRange lo hi d h.2⟩
   | .natLit _, _, _ => trivial
   | .strLit _, _, _ => trivial
+  | .byteArrayLit _, _, _ => trivial
 
 private theorem range_finish {lo hi : U32} {t0 t t' : term.Terms} {cache cache' : RangeMap}
     {e d r : U32} {old : Option U32} {node : expr_ast.Node} {raw0 : RawTerm}

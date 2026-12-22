@@ -55,6 +55,7 @@ theorem RawTerm.LevelsOK.mono {P Q : U32 → Prop} (hPQ : ∀ l, P l → Q l) :
   | .free _, h => h
   | .natLit _, h => h
   | .strLit _, h => h
+  | .byteArrayLit _, h => h
 
 /-- Every level a node itself mentions satisfies `P`. -/
 def NodeLevelsOK (P : U32 → Prop) : expr_ast.Node → Prop
