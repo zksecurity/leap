@@ -278,6 +278,7 @@ theorem exprProjTeleOK_instL {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.a
   | const hc => intro _ σ; exact .const hc
   | natLit hc => intro _ σ; exact .natLit hc
   | strLit hc => intro _ σ; exact .strLit hc
+  | byteArrayLit hc => intro _ σ; exact .byteArrayLit hc
   | app hc _ _ ih1 ih2 => intro _ σ; exact .app hc (ih1 σ) (ih2 σ)
   | lam hc _ _ ih1 ih2 => intro _ σ; exact .lam hc (ih1 σ) (ih2 σ)
   | pi hc _ _ ih1 ih2 => intro _ σ; exact .pi hc (ih1 σ) (ih2 σ)
@@ -346,6 +347,7 @@ theorem levelsOK_of_exprDenotes {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ} {p
     | _ => simp_all
   | natLit hc _ => intro raw hr; cases hr <;> simp_all [RawTerm.LevelsOK]
   | strLit hc _ => intro raw hr; cases hr <;> simp_all [RawTerm.LevelsOK]
+  | byteArrayLit hc _ => intro raw hr; cases hr <;> simp_all [RawTerm.LevelsOK]
   | proj hc _ _ _ _ _ _ _ _ _ _ ih =>
     intro raw hr
     cases hr with

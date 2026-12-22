@@ -85,10 +85,10 @@ theorem spellings_val : synthetic.SPELLINGS.val = spellingStrings.map toStr := b
   simp [Aeneas.Std.Array.make]
 
 theorem spellingText_natZero : SpellingText (toStr "Nat.zero") :=
-  ⟨13, by rw [spellings_val]; simp [spellingStrings]⟩
+  ⟨17, by rw [spellings_val]; simp [spellingStrings]⟩
 
 theorem spellingText_natSucc : SpellingText (toStr "Nat.succ") :=
-  ⟨12, by rw [spellings_val]; simp [spellingStrings]⟩
+  ⟨16, by rw [spellings_val]; simp [spellingStrings]⟩
 
 /-- When the engine's context resolves the `Nat` constructors' spellings to present rows, they are safe
 rows of the engine's world. -/
