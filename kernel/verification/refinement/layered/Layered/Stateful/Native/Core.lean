@@ -1664,7 +1664,7 @@ theorem VClosedProj.rename {L : LogicalWorld} {nodes : Nat → Option expr_ast.N
 /-- Structural reading of physical handle `e : U32` in `t.scope` as open expression
 `E_e : Expr L.ζ 0 ps.length` under placeholder list `ps` and telescope `Γ`: no loose bound
 variables (`∀ i, Avoids ... e i`), all constants inside `CFootprint` and retained by `S_drop`,
-string-slot cleanliness whenever a `.Str` node occurs, `ExprDenotes` + `ExprProjTeleOK`, and
+literal-slot cleanliness for each occurring family, `ExprDenotes` + `ExprProjTeleOK`, and
 projection-safety `VClosedProj`. -/
 def VRead (L : LogicalWorld) (v : native.Verifier) (S_drop : U32 → Bool) (g : GenContextC)
     (K₀ : U32 → Prop) (ps : List U32) (Γ : Metalean.Ctx L.ζ 0 0 ps.length)
@@ -3566,7 +3566,7 @@ theorem v_appP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
 /-- Packing a list builds the two curried applications used by the byte equations. -/
 theorem v_pack_bytesP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
-    {L : LogicalWorld} {B : ByteArrayPkgSem L.E}
+    {L : LogicalWorld} {B : Layered.Check.ByteTerms L.E}
     {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length}
     {b : native.literals.Bytes} {xs i : U32} {xsE : Expr L.ζ 0 ps.length}
     {o : Option Leap.Statement.InputId} {q rest : Cursor pureSignature}
