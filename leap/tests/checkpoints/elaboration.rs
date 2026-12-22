@@ -1255,3 +1255,9 @@ fn exporting_unknown_constant_preserves_exporting_reader() {
 fn a_realization_has_its_own_macro_scopes() {
     check_project(&[("Aeneas", include_str!("../fixtures/realization_scope.lean"))]);
 }
+
+/// A bare root in a renaming declaration needs the anonymous namespace from imports.
+#[test]
+fn open_root_renaming() {
+    check_project(&[("CompPoly", include_str!("../fixtures/open_root_renaming.lean"))]);
+}
