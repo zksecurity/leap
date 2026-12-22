@@ -13,18 +13,18 @@ derive_transfer_source Leap.Host.Transfer.FixedInputReplay.unpack_levels_src
 
 derive_transfer_source Leap.Host.Transfer.FixedInputReplay.free_bound_lookup_base_loop_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.free_bound_lookup_base_loop
-  with "0.6.0"
+  with "0.7.0"
 
 derive_transfer_source Leap.Host.Transfer.FixedInputReplay.free_bound_lookup_base_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.free_bound_lookup_base
-  with "0.6.0"
+  with "0.7.0"
 
 derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.free_slow_flat_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.free_slow
-  with "0.6.0"
+  with "0.7.0"
 
 derive_transfer_source Leap.Host.Transfer.scope_backend.PackedNode.decode_view.i3403169984_src
-  from Leap.Host.Twin.Body.Kernel.scope_backend.PackedNode.decode_view.i3403169984.LeapRefinement.Host.Twin.Bodies.L003_7
+  from Leap.Host.Twin.Body.Kernel.scope_backend.PackedNode.decode_view.i3403169984.LeapRefinement.Host.Twin.Bodies.L003_8
   with "1.1.0"
 
 derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.view_node_flat_src
