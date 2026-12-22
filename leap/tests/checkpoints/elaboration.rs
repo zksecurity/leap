@@ -1254,3 +1254,9 @@ fn metaprogram_environment_overlay_reaches_native_meta_and_simp() {
 fn instance_answers_end_with_the_unification_hint_they_used() {
     check_project(&[("CompPoly", include_str!("../fixtures/local_unification_hint.lean"))]);
 }
+
+/// A comparison that ran an instance search depends on the instances it found, and so does an answer that reuses it.
+#[test]
+fn instance_answers_end_with_the_local_instance_their_unification_hint_used() {
+    check_project(&[("CompPoly", include_str!("../fixtures/local_instance_of_a_unification_hint.lean"))]);
+}
