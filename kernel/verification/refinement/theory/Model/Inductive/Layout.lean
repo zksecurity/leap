@@ -478,7 +478,11 @@ def BlockLayoutPos (rows₀ : List Row) (b : BlockDecl) (syn : BlockSyn b) (rs :
     (∀ φ, syn.resultLevel.eval φ = 0) ∧
     ∃ j c, ctorsOfT syn.outss j.val = 1 ∧ syn.fields j c = []) ∧
     ∀ i ∈ b.types, i.isImpredicative = syn.isImpredicative ∧
-      i.isK = syn.kFlag ∧ i.hasLargeElim = !syn.onlyProp) ∧
+      i.isK = syn.kFlag ∧ i.hasLargeElim = !syn.onlyProp ∧
+      (i.hasProjections = true → syn.isImpredicative = false ∧ i.ctors.length = 1 ∧ i.indices = 0) ∧
+      (i.hasEta = true → i.hasProjections = true ∧ syn.isImpredicative = false ∧
+        i.ctors.length = 1 ∧ i.indices = 0 ∧ syn.registry = [] ∧
+        ∀ j c g, syn.exits j c g = .ordinary)) ∧
   (rs.map (·.name)).Nodup ∧
   (∀ r ∈ rs, r.unsafeFlag = false ∧ r.partialFlag = false) ∧
   rs.length = b.types.length + totalCtorsT b + memberCountT b syn.registry ∧

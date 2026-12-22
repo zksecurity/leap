@@ -3748,7 +3748,7 @@ theorem aux_container_ctor_spec {rs : List Row} (hlay : BlockLayoutPos P.rows b 
     simp only [Fin.getElem_fin]; rw [hoccEq, hrsibName]
   -- Apply `P.denotes.reads` to `rsib`:
   obtain ⟨rcSib, hndSib, tySib, uSib, hcoSib, _, _, _, _, _, hformSib, _, _⟩ := P.denotes.reads rsib hrsibMem
-  obtain ⟨ιSib, ηSib, sSib, decSib, hrcSibEq, hdecSib, hnpSib, _, _, _, _, _, _, _, ⟨hcsCtors, hctorCoords⟩, _, hrfe, _, ⟨hEqLSib, _⟩⟩ :=
+  obtain ⟨ιSib, ηSib, sSib, decSib, hrcSibEq, hdecSib, hnpSib, _, _, _, _, _, _, _, ⟨hcsCtors, hctorCoords⟩, _, hrfe, _, _, _, ⟨hEqLSib, _⟩⟩ :=
     hformSib ci.nparams ni cs rec nst ci.siblingOccs res idx imp isK hasProj hasEta large hrsibKind
   subst hrcSibEq
   have hcoSib' : P.ρ.coord rsib.name = some (.ind e.η e.sort) := by

@@ -661,6 +661,7 @@ structure BlockEv (P : Pred) (b : BlockDecl) (syn : BlockSyn b) : Type where
   restrictedReads :
     SupportReadsT P syn universes_nodup primNames_nodup priv priv_inj priv_fresh names_fresh fe ctor
       pubCtor dims_prim_ctors nf_eq support inc
+  predicativeBounds : syn.isImpredicative = false → ∀ j c g, (ctor j c).u g ≤ fe.level
   elimination : syn.EliminationEv fe ctor dims_ctor ∨ syn.PredicativeEliminationEv fe ctor
 
 end Model

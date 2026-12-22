@@ -158,7 +158,7 @@ def RowReadsT {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
           ι.nnested = 0 ∧
           ∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')), (ι.ctors s' c).nrecFields = 0) ∧
         (∀ c : Fin (ι.nctors sSort), RowFieldExchange E η dec (.inl sSort) c) ∧
-        ((E.get η).block.level ≠ .zero →
+        (imp = false →
           (∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')) (f : Fin (ι.ctors s' c).nfields),
             (((E.get η).block.ctors s' c).ordinary f).level ≤ (E.get η).block.level) ∧
           (∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')) (r : Fin (ι.ctors s' c).nrecFields),
@@ -166,6 +166,11 @@ def RowReadsT {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
               (E[(E.get η).block.params ++ ((E.get η).block.ctors s' c).ordinaryTele] ⊢
                 recFieldBaseType E η s' c r : .sort u_r) ∧
               u_r ≤ (E.get η).block.level)) ∧
+        (hasProj = true → imp = false ∧ ι.nctors sSort = 1 ∧ ι.nindices sSort = 0) ∧
+        (hasEta = true →
+          hasProj = true ∧ imp = false ∧ ι.nctors sSort = 1 ∧ ι.nindices sSort = 0 ∧
+          ι.nnested = 0 ∧
+          ∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')), (ι.ctors s' c).nrecFields = 0) ∧
         (∃ (hEq : ι.nlevels = d.params.length),
           LvlDenotes d.params res (hEq ▸ (E.get η).block.level))) ∧
     (∀ ind np nf, d.kind = .ctor ind np nf →
@@ -489,19 +494,17 @@ theorem rowReadsT_lift {ζ₀ ζ₁ : Sigs} {E₀ : Env ζ₀} {E₁ : Env ζ₁
     rwa [Expr.map_instL, Expr.map_instL] at hEq
   · intro np ni ctors rec nst all res idx imp isK hasProj hasEta large hk
     obtain ⟨ι, η, sSort, dec, rfl, hdec, hnp, hni, hall, himp, hisK, hproj, heta, hlarge,
-      ⟨hct, hctors⟩, hnorec, hfx, hnonprop, ⟨hEq, hlvD⟩⟩ :=
+      ⟨hct, hctors⟩, hnorec, hfx, hpred, hprojOK, hetaOK, ⟨hEq, hlvD⟩⟩ :=
       hind np ni ctors rec nst all res idx imp isK hasProj hasEta large hk
     have hblk := block_map ext η
     refine ⟨ι, η.map ext.sigs, sSort, dec.map ext, rfl,
       hext.indDecor_mono η dec hdec, hnp, hni, hall,
       himp, hisK, hproj, heta, hlarge,
       ⟨hct, fun j hj => by simpa [RoleCoord.map] using hext.coord_mono _ _ (hctors j hj)⟩,
-      hnorec, fun c => rowFieldExchange_map ext (hfx c), ?_,
+      hnorec, fun c => rowFieldExchange_map ext (hfx c), ?_, hprojOK, hetaOK,
       ⟨hEq, by simpa [hblk, Inductive.map] using hlvD⟩⟩
-    intro hne
-    have hne₀ : (E₀.get η).block.level ≠ .zero := by
-      simpa [hblk, Inductive.map] using hne
-    obtain ⟨hord, hrecf⟩ := hnonprop hne₀
+    intro himpF
+    obtain ⟨hord, hrecf⟩ := hpred himpF
     refine ⟨?_, ?_⟩
     · intro s' c f
       simpa [hblk, Inductive.map, Ctor.map, Field.map] using hord s' c f

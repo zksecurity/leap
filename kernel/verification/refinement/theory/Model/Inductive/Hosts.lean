@@ -6980,7 +6980,15 @@ theorem blockLayoutPos_rows_rename {sp : List Name} {before : List Entry} {b : B
           exact congrArg (syn.fields j) (Fin.ext hc')
         exact congrArg (List.map (OpenBinderT.rename ν)) ((hfeq _ _ rfl rfl).trans hfe)
       · obtain ⟨i₀, hi₀, rfl⟩ := List.mem_map.mp hi
-        exact hkFlag.2 i₀ hi₀
+        obtain ⟨himp, hisk, hle, hproj, heta⟩ := hkFlag.2 i₀ hi₀
+        refine ⟨himp, hisk, hle, fun hp => ?_, fun he => ?_⟩
+        · obtain ⟨h1, h2, h3⟩ := hproj hp
+          exact ⟨h1, by simpa [IndDecl.rename] using h2, h3⟩
+        · obtain ⟨h1, h2, h3, h4, hregE, hexAll⟩ := heta he
+          refine ⟨h1, h2, by simpa [IndDecl.rename] using h3, h4,
+            by change syn.registry.map (AuxEntryAt.rename ν) = []; rw [hregE]; rfl, fun j c g => ?_⟩
+          dsimp only [BlockSyn.rename, BlockSyn.keep]
+          rw [hexAll]; rfl
     · exact (by simpa [List.map_map, Function.comp_def, Row.rename] using hndRs.map ν.inj :
         ((rs.map (·.rename ν)).map (·.name)).Nodup)
     · intro r hr; obtain ⟨r₀, hr₀, rfl⟩ := List.mem_map.mp hr; exact hflags r₀ hr₀

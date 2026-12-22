@@ -105,7 +105,7 @@ theorem blockRoles_safe_shape {rs : List Row} (hlay : BlockLayoutPos P.rows b sy
   have hpubOpen := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
   refine ⟨blockRoles_extends P b syn bev, bev.np_eq, ⟨blockDecor P b syn bev, rfl, rfl, fun i => ?_⟩, ?_, ?_⟩
   · have hfl := hflAll (b.types[i]) (List.getElem_mem i.isLt)
-    refine ⟨?_, ?_, ?_, hfl.1, hfl.2.1, rfl, rfl, hfl.2.2, ?_, rfl, fun j => ⟨?_, ?_, ?_⟩⟩
+    refine ⟨?_, ?_, ?_, hfl.1, hfl.2.1, rfl, rfl, hfl.2.2.1, ?_, rfl, fun j => ⟨?_, ?_, ?_⟩⟩
     · apply blockRoles_coord_of_mem P b syn bev hlay
       dsimp only [blockCoords]
       simp only [List.mem_append, List.mem_ofFn]
