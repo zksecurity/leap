@@ -37,19 +37,28 @@ Where the time goes, for an edit of a Strata file with one dependent, the root (
 | Waiting for the image to be written | – | 3.0 s | – |
 | Elaborator's loading of the root's other imports | within the replay | within the replay | 0.8 s |
 
+Replaying one module costs the kernel process 11 ms of its own computation and 2 ms of the system's, although nothing is type-checked: it reads the section's terms into its own store, interns names, and selects the module's view of all repeated declarations. No single step stands out, so the cost per module can be trimmed, not cut tenfold. What has to fall is the number of replays. An edit in Strata replays between 390 and 790 modules, 5 to 10 s.
+
 Kernel replay and image writes are most of a first edit. The elaborator's one-by-one loading is under a tenth of a settled one.
 
 ## Proposal
 
-Keep one base and one kernel image of the whole built project. In a build, a module is **replaced** if it is rebuilt, if it changed since the base was made, or if it imports a replaced module. The old copies of replaced modules stay in the base, and nothing in the build sees them. Their new copies join under their real names: rebuilt ones as they are built, unchanged or already rebuilt ones from their artifacts.
+Keep one base and one kernel image of the whole built project. In a build, a module is **replaced** if it is rebuilt, if it changed since the base was made, or if it imports a replaced module. The old copies of replaced modules stay in the base, and nothing in the build sees them. Their new copies join beside them: rebuilt ones as they are built, unchanged or already rebuilt ones from their artifacts.
 
 Any file can then be edited over the same base and image. A build loads one by one only what changed since the base was made, and what imports it.
 
-The base is made again from current modules when the replaced ones cost more than a set share of a build. A long session's edits decide that share; it is measured, not guessed.
-
 ### Kernel
 
-See [the kernel half](edit-base-kernel.md). In short: the image is loaded and checked as today. Then the slots of replaced modules are retired for this build, before any session starts: they can no longer be imported, looked up or registered, and their names are free. New copies get slots beyond the image under their real names, since published sections contain the names. The kernel already keeps two copies of a declaration whose modules do not import each other. No trust record moves from an old slot to a new one, and a build with retired slots never writes its state as an image.
+The kernel tells modules apart by name and refuses a name twice. Every revision of a module therefore has a kernel name of its own, made from the module's name and a version, in every build. A rebuilt module is a new module to the kernel, and its old revision is one that nobody imports, as many modules of a library are to any file. The kernel, its rules and its proof stay as they are. [The kernel half](edit-base-kernel.md) has the version, the conditions the build meets and what it does when it can't.
+
+### Renewing the image
+
+Modules replaced since the image was made are replayed in every build, 13 ms each. The image is renewed before that adds up.
+
+- **From current modules alone.** A new image is made by a second kernel process that starts from the dependencies' image and replays the project's current sections. An image never holds a replaced revision: it would be carried along for good, and each renewal would add one.
+- **By a build that has the time.** For Strata, making one takes about 11 s of one core and a second or two of writing. A build that rebuilds many modules runs longer than that anyway, and does it alongside. A build that would end first drops the attempt. No build waits for it, and no process outlives its build.
+- **When.** A renewal is due once the replaced modules cost a build more than half a second, about 40 modules. An edit in a file with many dependents reaches that at once, and also has the time to renew. A series of small edits in leaf files adds one or two modules each, and stays below for a day's work.
+- **When it never happens.** Someone who only makes small edits past that point pays for it slowly: 100 replaced modules cost 1.3 s per build. A first build of the day over changes pulled from others is the usual moment for a renewal.
 
 ### Elaborator
 
