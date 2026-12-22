@@ -10,7 +10,7 @@ A fresh lane is the zygote's process. Its module enters through [`begin_module`]
 
 So a module's starting process is determined by two things.
 
-- Its initializer runs: the imports whose initializers it runs, in the order `run_initializers` runs them (the module's import order), with the options it runs them under (the module's Lake settings). This is the module's *initializer signature*.
+- Its initializer runs: the `[init]` declarations it runs, in the order `run_initializers` runs them, the modules it marks as run, and the options it runs them under. This is the module's *initializer signature*. A list of module names is not enough: an import's phases, `inServer` and the environment decide which of a module's declarations run (`Leap.initsToRun`), and an image counts as run even when some of its declarations are left out. The zygote computes the signature with the selection the lane itself uses, from its own pending initializers.
 - The state the zygote left: the same for every lane of the build.
 
 What its commands change in the process is the rest: writes to references that existed before they ran, external effects, tasks still running, and the environment and caches the build resets between modules.
@@ -20,12 +20,18 @@ What its commands change in the process is the rest: writes to references that e
 After a module, a lane takes another only if all of these hold.
 
 1. The next module has the same initializer signature as the module the process already ran. Its initializers then already ran, in the same order and under the same options, and none ran that it does not import. A different signature, even a superset, ends the lane: the order and the options of the extra initializers would differ from a fresh fork's.
-2. Every reference that existed before the module's commands ran holds its value from then. The lane opens an [`ST.Ref` undo scope](../../leap/lean-rt/src/interp.rs) once the module's initializers have run, and when the module ends it restores every pre-existing reference the module wrote (`rollback_ref_undo`). An effect the scope cannot undo (`non_undoable`: a pre-existing promise resolved, a cell without a restorable value) ends the lane.
-3. The process is as the module found it: its working directory, its environment variables and its standard streams, which the runtime's externs that change them record.
-4. No task the module started is still running.
+2. Every reference that existed before the module's commands ran holds its value from then. The lane opens an [`ST.Ref` undo scope](../../leap/lean-rt/src/interp.rs) once the module's initializers have run, and when the module ends it restores every pre-existing reference the module wrote (`rollback_ref_undo`). An effect the scope cannot undo (`non_undoable`: a pre-existing promise resolved, a cell without a restorable value) ends the lane, and so does a failed restoration. The scope opens before the module's options, package and linter state are applied, and the references the initializers created count as pre-existing. A cell allocated in a scope is local to it even when it is allocated in, or later moves to, the escaped context, and a nested scope hands its enclosing one the cells it could not undo, for the enclosing scope to judge by its own locality.
+3. The process is as the module found it: its working directory, its environment variables, its priority, its signal handlers and its standard streams, which the runtime's externs that change them record. A child process not waited for, a foreign library loaded or an opaque foreign effect ends the lane.
+4. No task the module started is still running, and its readers, compilation, lints and kernel work have ended before anything is restored or freed.
 5. The module built. A failed module, a fault or a cache failure ends the lane.
 6. The next module's imports were all installed when the zygote forked the lane, in the elaborator and in the kernel session (with [`extra_imports_for`](../../leap/src/build/checkpoint.rs)), and it imports no module the lane built. A module of a batch never imports another.
 7. Neither module is being retried (after a fault, an out-of-memory kill or a replay), and neither converts a stock `.olean` file.
+
+8. No constant the module evaluated first holds state of its own: a reference, a thunk, a task, a promise or a handle. Such a constant goes back to unevaluated at the boundary, in the entry table and in the native code's constant slots, or the lane ends. A check for this looks into persistent objects, since every evaluated constant is one. A thunk that existed before the module and that the module forced ends the lane.
+9. The initializers had no observable input or output: no file, directory, path or environment variable read, no output, no handle kept. A module's cache entry records what its initializers read, and a module that ran none of its own would lose those dependencies.
+10. No initializer ran after the module's entry (a later `importModules`, a plugin).
+
+Every field of the elaborator, meta, host and kernel state that outlives a module is classified at the boundary by an exhaustive destructuring, as reset, restored or the same for every module, so that a new field does not compile until it is classified.
 
 The suites' artifacts, messages, statuses and heartbeat outcomes, compared with fresh lanes' builds of the same modules over recorded orders, batch sizes and positions, check the rule rather than define it.
 
@@ -49,7 +55,13 @@ Sibling modules forced into one lane in both orders:
 - one changes the working directory, and the other reads a relative path;
 - a shared initializer throws;
 - the first fails;
-- duplicate declaration names;
+- duplicate declaration names, each module calling its own definition, and the earlier module's declarations invisible to the later one's kernel session;
+- one imports a provider plainly and the other with `meta`;
+- a shared initializer reads a file, which then changes, with the module cache on;
+- a lazily evaluated constant holds an `IO.Ref`, and another a thunk;
+- one forces a thunk an initializer created;
+- a proof reader retries inside a command;
+- one calls foreign code;
 - macros and options.
 
 Each must build as it does in a fresh lane. A lane must end where the rule says. Interruptions on either side of a module's publication, during it, and by a peer's cache failure leave no row or trace missing or duplicated, and blame no published or untouched module.
