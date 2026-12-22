@@ -219,6 +219,7 @@ impl Meta {
         let from_outer = synth_changed && visible_affects_synth && journal.base_xcache.is_none() && !journal.base_xcache_dirty
             && !takes.iter().any(|(layer, t)| prev_hidden.sees(*layer) && take_affects_synth(t));
         let restored_xcache = if !synth_changed {
+            self.settle_answers();
             let env = self.xcache.environment();
             Some(std::mem::replace(&mut self.xcache, env))
         } else if !visible_affects_synth {
@@ -257,7 +258,11 @@ impl Meta {
         if self.info.unification_hints.version() != hints_before {
             self.unification_hints_changed();
         }
-        if let Some(xc) = restored_xcache { self.resume_xcache(xc); }
+        if let Some(mut xc) = restored_xcache {
+            // The replay registers the same entries again, in the same order.
+            if !synth_changed { xc.restamp(self.answer_settings()); }
+            self.resume_xcache(xc);
+        }
         self.environment_generation += 1;
         true
     }

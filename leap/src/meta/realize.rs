@@ -337,13 +337,7 @@ impl Meta {
         {
             return false;
         }
-        let keep_xcache = self.info.instances.len() == saved.tables.info.instances.len()
-            && self.info.default_instance_record_count() == saved.tables.info.default_instance_record_count()
-            && self.info.classes.len() == saved.tables.info.classes.len()
-            && self.info.red.version() == saved.tables.info.red.version()
-            && self.info.unification_hints.version() == saved.tables.info.unification_hints.version()
-            && self.unification_hint_scope == saved.unification_hint_scope
-            && self.hint_overlay.as_ref().map(std::sync::Arc::as_ptr) == saved.hint_overlay.as_ref().map(std::sync::Arc::as_ptr);
+        let same_registrations = self.info.registrations == saved.tables.info.registrations;
         self.env.select(saved.revision);
         self.exporting = saved.exporting;
         self.env.tables.wf = saved.tables.wf.clone();
@@ -353,13 +347,12 @@ impl Meta {
         if let Some(modules) = &mut self.modules { modules.reserve_constants(self.env.len()); }
         self.inst_trie = saved.tables.trie.clone();
         self.local = saved.tables.local.environment();
-        if keep_xcache {
+        if same_registrations {
             self.xcache.keep_older_than(self.env.len());
             self.xcache.keep_stored_by(saved.xcache_stored);
         } else {
             self.xcache = saved.tables.registrations.cache();
         }
-        self.xcache.red_version = self.info.red.version();
         self.xcands = super::xcands::XCands::with_parameters(saved.tables.parameters.clone());
         self.active_ns = saved.active.clone();
         self.unification_hint_scope.clone_from(&saved.unification_hint_scope);

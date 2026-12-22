@@ -105,6 +105,16 @@ struct Hint {
 }
 
 impl Meta {
+    /// Whether two scopes put the same hints in force: a namespace without hints adds none.
+    pub(crate) fn same_hint_scope(&self, a: &crate::info::UnificationHintScopes, b: &crate::info::UnificationHintScopes) -> bool {
+        let entries = &self.info.unification_hints.entries;
+        let active = |event: &&crate::info::UnificationHintScope| match &event.action {
+            UnificationHintAction::Open(ns) => entries.iter().any(|hint| hint.scope == Some(*ns)),
+            UnificationHintAction::View(_) => true,
+        };
+        Arc::ptr_eq(a, b) || a.iter().filter(active).eq(b.iter().filter(active))
+    }
+
     pub(crate) fn enter_hint_overlay(&mut self, view: &UnificationHintView) {
         self.restore_hint_overlay(Some(Arc::new(Overlay {
             view: view.clone(), persistent: self.info.unification_hints.entries.len(),

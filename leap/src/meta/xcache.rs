@@ -61,14 +61,13 @@ impl LayeredSet {
 /// Answers, in-progress search keys and dependency tracking stay in the evaluator.
 #[derive(Clone)]
 pub(super) struct Registrations {
-    red_version: u64,
     inst_prefixes: LayeredSet,
     scoped: LayeredSet,
 }
 
 impl Registrations {
     pub(super) fn cache(&self) -> XCache {
-        XCache { red_version: self.red_version, inst_prefixes: self.inst_prefixes.clone(),
+        XCache { inst_prefixes: self.inst_prefixes.clone(),
             scoped: self.scoped.clone(), ..XCache::default() }
     }
 }
@@ -96,30 +95,33 @@ struct Sealed {
 #[derive(Clone)]
 pub(crate) struct Answers {
     sealed: SealedAnswers,
+    settings: Option<AnswerSettings>,
     /// The last write number the answers can have.
     stored: u64,
 }
 
 type SealedAnswers = im::HashMap<std::sync::Arc<[u32]>, std::sync::Arc<Sealed>, rustc_hash::FxBuildHasher>;
 
-/// What the persistent answers depend on. Equal settings give the same answers.
-#[derive(PartialEq)]
-struct AnswerSettings {
+/// The settings instance answers are found under. Lean keeps the answers of an environment with the generation of the
+/// extensions they depend on, and reads none under another (`Environment.synthCache`). Its generations are counters of
+/// one environment branch. Here equal versions are the same entries on every branch.
+#[derive(Clone)]
+pub(crate) struct AnswerSettings {
+    registrations: crate::info::Registrations,
     red: u64,
     hints: u64,
-    instances: usize,
-    default_instances: usize,
-    classes: usize,
     scope: crate::info::InstanceScope,
     hint_scope: crate::info::UnificationHintScopes,
+    hint_overlay: Option<std::sync::Arc<super::unification_hint::Overlay>>,
 }
 
 /// The answers of the environment an asynchronous proof branches from (`Meta::begin_answer_branch`).
 pub(crate) struct AnswerBranch {
     sealed: SealedAnswers,
-    lineage: Rc<()>,
     settings: AnswerSettings,
     stored: u64,
+    /// The number of constants in the signature's environment.
+    consts: usize,
     /// The enclosing branch's start.
     outer: Option<u64>,
     /// The header's own answers. The proof starts with fresh `Meta` caches, as `Core.wrapAsync` passes on none.
@@ -133,12 +135,11 @@ pub struct XCache {
     /// The answers the declaration with looked-up constants `finder` has found, not sealed yet.
     open: FxHashMap<Vec<u32>, Answer>,
     finder: Option<super::Found>,
-    /// Replaced when a change to what the answers depend on drops some of them.
-    lineage: Rc<()>,
+    /// What the answers were found under, which every read compares with the settings in force
+    /// (`Meta::settle_answers`). `None`: there are none.
+    settings: Option<AnswerSettings>,
     /// The write number through which the cache has none of the answers that ended with their branch.
     checked: u64,
-    /// The version of the reducibility statuses (`info::Reducibility::version`) the answers were found under.
-    pub(crate) red_version: u64,
     /// The hidden target last checked, and whether it is an instance or a prefix of one.
     hidden_inst: Option<(Name, bool)>,
     /// The instances' names and all their prefixes.
@@ -162,8 +163,8 @@ pub struct XCache {
 impl Default for XCache {
     fn default() -> Self {
         Self {
-            sealed: Default::default(), open: Default::default(), finder: None, lineage: Default::default(), checked: 0,
-            red_version: 0, hidden_inst: None, inst_prefixes: Default::default(), inst_blocks: Default::default(),
+            sealed: Default::default(), open: Default::default(), finder: None, settings: None, checked: 0,
+            hidden_inst: None, inst_prefixes: Default::default(), inst_blocks: Default::default(),
             shaped: Default::default(), blocks_of: Default::default(), shape_toks: Vec::new(), scoped: Default::default(),
             hits: 0, stores: 0, refused: 0,
         }
@@ -174,9 +175,6 @@ impl Default for XCache {
 type InstBlock = (Vec<u32>, Vec<(bool, u32)>, Vec<u32>, i64);
 
 impl XCache {
-    pub(super) fn with_red_version(red_version: u64) -> Self {
-        Self { red_version, ..Self::default() }
-    }
     /// Whether namespace `ns` has scoped instances.
     pub(super) fn has_scoped(&self, ns: &Name) -> bool {
         self.scoped.contains(ns)
@@ -186,11 +184,10 @@ impl XCache {
     /// reducibility leaves them valid, as stock's persistent tier keeps an entry whose logged declaration changes are
     /// all about declarations added after it (`Environment.checkDeclChangeLog`).
     pub(crate) fn keep_older_than(&mut self, index: usize) {
-        if self.retain(|answer| answer.consts as usize <= index) { self.lineage = Default::default(); }
+        self.retain(|answer| answer.consts as usize <= index);
     }
-    /// Whether an answer was dropped. One it replaced on an open branch takes its place where `keep` keeps that.
-    fn retain(&mut self, keep: impl Fn(&Answer) -> bool) -> bool {
-        let open = self.open.len();
+    /// An answer that a dropped one replaced on an open branch takes its place where `keep` keeps that.
+    fn retain(&mut self, keep: impl Fn(&Answer) -> bool) {
         self.open.retain(|_, answer| keep(answer));
         let gone: Vec<_> = self.sealed.iter().filter(|(_, sealed)| !keep(&sealed.answer))
             .map(|(key, sealed)| {
@@ -198,14 +195,16 @@ impl XCache {
                 while let Some(sealed) = &kept && !keep(&sealed.answer) { kept = sealed.replaced.clone(); }
                 (key.clone(), kept)
             }).collect();
-        let dropped = !gone.is_empty() || self.open.len() != open;
         for (key, kept) in gone {
             match kept {
                 Some(sealed) => { self.sealed.insert(key, sealed); }
                 None => { self.sealed.remove(&key); }
             }
         }
-        dropped
+    }
+    /// The answers hold under `settings` too.
+    pub(super) fn restamp(&mut self, settings: AnswerSettings) {
+        if self.settings.is_some() { self.settings = Some(settings); }
     }
     /// The answers `finder` found are those of a finished declaration, or of its published signature. An answer it
     /// replaces stays behind it when it was written by `branch`, the start of the innermost open branch.
@@ -227,7 +226,7 @@ impl XCache {
         self.sealed = Default::default();
         crate::shared::clear_map(&mut self.open);
         self.finder = None;
-        self.lineage = Default::default();
+        self.settings = None;
         for b in &mut self.inst_blocks { crate::shared::clear_map(b); }
         for s in &mut self.shaped { crate::shared::clear_map(s); }
     }
@@ -542,6 +541,7 @@ impl Meta {
     }
 
     pub(crate) fn xcache_get_sized(&mut self, k: &XKey) -> Option<(Option<(Cached, u32)>, u64)> {
+        self.settle_answers();
         // Only searches that read no auxiliary declaration store answers (`searched_hidden`), so one the declaration
         // read before or after them does not matter.
         let (answer, readable) = if let Some(answer) = self.xcache.open.get(&k.toks) {
@@ -589,6 +589,7 @@ impl Meta {
                 Some(XAnswer { expr: toks, num_mvars: c.num_mvars, lparams: c.lparams.clone(), size })
             }
         };
+        self.settle_answers();
         self.xcache.stores += 1;
         if self.xcache.finder.as_ref().is_none_or(|finder| !Rc::ptr_eq(finder, &self.found)) {
             self.xcache.seal(self.answer_branch);
@@ -599,62 +600,125 @@ impl Meta {
         self.xcache.open.insert(k.toks, answer);
     }
 
-    fn answer_settings(&self) -> AnswerSettings {
+    pub(super) fn answer_settings(&self) -> AnswerSettings {
         AnswerSettings {
-            red: self.info.red.version(), hints: self.info.unification_hints.version(),
-            instances: self.info.instances.len(), default_instances: self.info.default_instance_record_count(),
-            classes: self.info.classes.len(), scope: self.local.scope.clone(), hint_scope: self.unification_hint_scope.clone(),
+            registrations: self.info.registrations, red: self.info.red.version(), hints: self.info.unification_hints.version(),
+            scope: self.local.scope.clone(), hint_scope: self.unification_hint_scope.clone(), hint_overlay: self.hint_overlay.clone(),
         }
+    }
+
+    /// The answers found under `settings` that hold under those in force: the ones found while the environment had at
+    /// most this many constants, `usize::MAX` for all of them and `None` for none.
+    fn answers_hold(&self, settings: &AnswerSettings) -> Option<usize> {
+        use crate::info::InstanceScopeAction::{Open, View};
+        let same_overlay = match (&settings.hint_overlay, &self.hint_overlay) {
+            (None, None) => true,
+            (Some(old), Some(new)) => std::sync::Arc::ptr_eq(old, new),
+            _ => false,
+        };
+        if settings.registrations != self.info.registrations || settings.hints != self.info.unification_hints.version()
+            || !same_overlay || !self.same_hint_scope(&settings.hint_scope, &self.unification_hint_scope)
+        {
+            return None;
+        }
+        // Local instances and erasures are no change to the extension.
+        let extension = |event: &&crate::info::InstanceScopeEvent| match &event.action {
+            Open(namespace) => self.local.has_scoped_imports(namespace) || self.xcache.has_scoped(namespace),
+            View(_) => true,
+            _ => false,
+        };
+        if !std::sync::Arc::ptr_eq(&settings.scope, &self.local.scope)
+            && !settings.scope.iter().filter(extension).eq(self.local.scope.iter().filter(extension))
+        {
+            return None;
+        }
+        // `checkDeclChangeLog`: an answer holds after changes about constants added since it was found.
+        let (mut version, mut constants) = (self.info.red.version(), usize::MAX);
+        while version != settings.red {
+            let &(before, first) = self.red_changes.get(&version)?;
+            constants = constants.min(first as usize);
+            version = before;
+        }
+        Some(constants)
+    }
+
+    /// Every use of the answers starts here: the ones that do not hold under the settings in force leave.
+    pub(super) fn settle_answers(&mut self) {
+        let held = self.xcache.settings.as_ref().map(|settings| self.answers_hold(settings));
+        match held {
+            Some(Some(usize::MAX)) => {
+                // The same scope in the allocation in force, which the next read compares by address.
+                let settings = self.xcache.settings.as_mut().expect("the answers' settings");
+                if !std::sync::Arc::ptr_eq(&settings.scope, &self.local.scope) { settings.scope.clone_from(&self.local.scope); }
+                if !std::sync::Arc::ptr_eq(&settings.hint_scope, &self.unification_hint_scope) {
+                    settings.hint_scope.clone_from(&self.unification_hint_scope);
+                }
+                return;
+            }
+            Some(Some(constants)) => self.xcache.keep_older_than(constants),
+            Some(None) => self.xcache.clear_answers(),
+            None => debug_assert!(self.xcache.open.is_empty() && self.xcache.sealed.is_empty()),
+        }
+        self.xcache.settings = Some(self.answer_settings());
+    }
+
+    /// The reducibility statuses of `changed` made the version in force from `before`.
+    pub(crate) fn note_reducibility_changes(&mut self, before: u64, changed: &[Name]) {
+        let version = self.info.red.version();
+        if version == before { return; }
+        let first = changed.iter().map(|&name| self.env.index_of(name).unwrap_or(self.env.len())).min().unwrap_or(self.env.len());
+        self.red_changes.insert(version, (before, first as u32));
     }
 
     /// Lean keeps a persistent instance answer in the environment (`Environment.synthCache`). An asynchronous proof
     /// starts from the answers of its signature's environment, and the answers it finds end with its branch.
     pub(crate) fn begin_answer_branch(&mut self) -> AnswerBranch {
-        // The answers are those of the settings in force, which the end of the branch compares with its own.
         self.sync_reducibility();
+        self.settle_answers();
         self.xcache.seal(self.answer_branch);
         let stored = self.xcache_store_seq;
         AnswerBranch {
-            sealed: self.xcache.sealed.clone(), lineage: self.xcache.lineage.clone(), settings: self.answer_settings(), stored,
+            sealed: self.xcache.sealed.clone(), settings: self.answer_settings(), stored, consts: self.env.len(),
             outer: self.answer_branch.replace(stored), header: self.synth.take_declaration(),
         }
     }
 
     pub(crate) fn publish_answers(&mut self) -> Answers {
+        self.settle_answers();
         self.xcache.seal(self.answer_branch);
-        Answers { sealed: self.xcache.sealed.clone(), stored: self.xcache_store_seq }
+        Answers { sealed: self.xcache.sealed.clone(), settings: self.xcache.settings.clone(), stored: self.xcache_store_seq }
     }
 
-    /// The engine of a proof's own runtime has found no answers yet. Its registrations are the signature's.
+    /// The engine of a proof's own runtime has found no answers yet.
     pub(crate) fn install_answers(&mut self, answers: Answers) {
         assert!(self.xcache.open.is_empty() && self.xcache.sealed.is_empty(), "a proof starts from its signature's answers");
         self.xcache.sealed = answers.sealed;
+        self.xcache.settings = answers.settings;
         // A checkpoint keeps the answers written before it by their numbers. The proof's own follow its signature's.
         self.xcache_store_seq = self.xcache_store_seq.max(answers.stored);
     }
 
+    /// The answers are the signature's again, whatever the proof did to its own.
     pub(crate) fn end_answer_branch(&mut self, saved: AnswerBranch) {
         self.answer_branch = saved.outer;
-        // A scope the proof opened and closed dropped the answers on its branch alone. They leave with the branch only
-        // where a change to what they depend on stays.
-        let intact = Rc::ptr_eq(&self.xcache.lineage, &saved.lineage);
-        let restored = intact || self.answer_settings() == saved.settings;
-        self.synth.restore_declaration(if restored { saved.header } else { Default::default() });
-        if self.xcache_store_seq == saved.stored && intact { return; }
-        // A number of its own ends the range, so that a branch around it that writes nothing more ends later.
-        self.xcache_store_seq += 1;
-        while self.ended_answers.last().is_some_and(|&(start, _)| start >= saved.stored) { self.ended_answers.pop(); }
-        self.ended_answers.push((saved.stored, self.xcache_store_seq));
-        let c = &mut self.xcache;
-        if restored {
-            crate::shared::clear_map(&mut c.open);
-            c.finder = None;
-            c.sealed = saved.sealed;
-            c.lineage = saved.lineage;
-            c.red_version = saved.settings.red;
+        self.sync_reducibility();
+        // The header's own answers are for the rest of its declaration, unless a change to what they depend on stays.
+        if self.answers_hold(&saved.settings).is_some_and(|constants| constants >= saved.consts) {
+            self.synth.restore_declaration(saved.header);
         } else {
-            c.keep_stored_by(saved.stored);
+            self.synth.clear_declaration();
         }
+        if self.xcache_store_seq != saved.stored {
+            // A number of its own ends the range, so that a branch around it that writes nothing more ends later.
+            self.xcache_store_seq += 1;
+            while self.ended_answers.last().is_some_and(|&(start, _)| start >= saved.stored) { self.ended_answers.pop(); }
+            self.ended_answers.push((saved.stored, self.xcache_store_seq));
+        }
+        let c = &mut self.xcache;
+        crate::shared::clear_map(&mut c.open);
+        c.finder = None;
+        c.sealed = saved.sealed;
+        c.settings = Some(saved.settings);
         c.checked = self.xcache_store_seq;
     }
 
@@ -668,7 +732,6 @@ impl Meta {
             });
             xcache.checked = last;
         }
-        xcache.red_version = self.info.red.version();
         self.xcache = xcache;
     }
 
@@ -1068,8 +1131,7 @@ impl XCache {
         self.retain(|answer| answer.stored <= stored);
     }
     pub(super) fn registrations(&self) -> Registrations {
-        Registrations { red_version: self.red_version,
-            inst_prefixes: self.inst_prefixes.clone(), scoped: self.scoped.clone() }
+        Registrations { inst_prefixes: self.inst_prefixes.clone(), scoped: self.scoped.clone() }
     }
     pub(crate) fn environment(&self) -> Self {
         XCache { checked: self.checked, ..self.registrations().cache() }
@@ -1079,7 +1141,7 @@ impl XCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::env::{Env, Store};
+    use crate::env::{Const, Env, Kind, Store};
 
     #[test]
     fn instance_cache_key_preserves_relative_universe_order() {
@@ -1160,8 +1222,9 @@ mod tests {
         let key = owner.xkey(goal, &[], true).unwrap();
         owner.xcache_put(key, &Some(Cached { expr: inst, num_mvars: 0, lparams: Vec::new() }));
         let answers = owner.publish_answers();
+        let info = owner.info.clone();
         let found = std::thread::spawn(move || {
-            let mut reader = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+            let mut reader = Meta::new(Store::empty(), Env::new(Vec::new()), info);
             // The goal differs in a binder name alone, which stock's cache ignores.
             let (goal, inst) = build(&mut reader, true);
             reader.xcache.clear_answers();
@@ -1288,6 +1351,139 @@ mod tests {
         }
     }
 
+    /// An environment with class `Class` and its instances `first` and `second`, each in a layer of its own.
+    fn two_layers() -> (Meta, Expr, [Name; 2]) {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let module = m.n("Module");
+        let mut modules = crate::modules::Modules::empty();
+        modules.add_module(module, &[], true);
+        m.modules = Some(modules);
+        m.enter_module(module);
+        let class = m.n("Class");
+        let prop = m.st.prop();
+        let axiom = |name, ty| Const { name, lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false };
+        m.add_const(axiom(class, prop), crate::modules::Exported::AsIs);
+        m.info.classes.insert(class, Default::default());
+        let goal = m.st.cnst(class, &[]);
+        let names = ["first", "second"].map(|name| m.n(name));
+        for (layer, name) in (1..).zip(names) {
+            m.add_const(axiom(name, goal), crate::modules::Exported::AsIs);
+            let outer = m.enter_record_layer(layer);
+            m.add_held_entry(&crate::record::Record::Instance {
+                name, class: Some(class), priority: 1000u32.into(), scope: None, synth_order: vec![], keys: vec!["const:Class:0".into()],
+            });
+            m.leave_record_layer(outer);
+        }
+        (m, goal, names)
+    }
+
+    fn instance(m: &mut Meta, goal: Expr) -> Name {
+        let answer = m.synth_instance(goal).unwrap().unwrap();
+        m.st.const_name(answer).unwrap()
+    }
+
+    fn select(m: &mut Meta, only: u32) { assert!(m.select_record_layers(&|layer| Some(layer == only))); }
+
+    fn put_none(m: &mut Meta, goal: Expr) { let k = m.xkey(goal, &[], true).unwrap(); m.xcache_put(k, &None); }
+
+    fn has_answer(m: &mut Meta, goal: Expr) -> bool { let k = m.xkey(goal, &[], true).unwrap(); m.xcache_get(&k).is_some() }
+
+    /// As many registrations are not the same ones.
+    #[test]
+    fn an_answer_holds_for_its_own_registrations() {
+        let (mut m, goal, [first, second]) = two_layers();
+        for _ in 0..2 {
+            select(&mut m, 1);
+            assert_eq!(instance(&mut m, goal), first);
+            let branch = m.begin_answer_branch();
+            select(&mut m, 2);
+            assert_eq!(instance(&mut m, goal), second);
+            m.end_answer_branch(branch);
+            assert_eq!(instance(&mut m, goal), second);
+        }
+        for warm in [false, true] {
+            select(&mut m, 1);
+            if warm { assert_eq!(instance(&mut m, goal), first); }
+            let entries = m.save_entries();
+            let saved = m.environment_checkpoint();
+            select(&mut m, 2);
+            assert_eq!(instance(&mut m, goal), second);
+            let other = m.environment_checkpoint();
+            for _ in 0..2 {
+                m.restore_environment(&saved);
+                assert_eq!(instance(&mut m, goal), first);
+                m.restore_environment(&other);
+                assert_eq!(instance(&mut m, goal), second);
+            }
+            m.restore_entries(entries);
+            assert_eq!(instance(&mut m, goal), first);
+            m.restore_environment(&other);
+        }
+    }
+
+    #[test]
+    fn an_answer_holds_for_its_own_hint_overlay() {
+        let (mut m, goal, _) = two_layers();
+        put_none(&mut m, goal);
+        let hint = m.n("hint");
+        let view = crate::info::UnificationHintView { entries: vec![(hint, vec![])], active: vec![] };
+        for leaves in [true, false] {
+            let branch = m.begin_answer_branch();
+            assert!(has_answer(&mut m, goal));
+            m.enter_hint_overlay(&view);
+            assert!(!has_answer(&mut m, goal));
+            if leaves { m.restore_hint_overlay(None); }
+            m.end_answer_branch(branch);
+            assert_eq!(has_answer(&mut m, goal), leaves);
+        }
+    }
+
+    /// A proof's auxiliary declarations and their statuses stay after it. The answers from before them hold.
+    #[test]
+    fn a_new_constants_reducibility_keeps_the_answers_from_before_it() {
+        let (mut m, goal, _) = two_layers();
+        m.sync_reducibility();
+        put_none(&mut m, goal);
+        m.synth.cache.insert((m.synth.view, vec![], goal, 0, m.synth_cache_flags()), None);
+        for old in [false, true] {
+            let branch = m.begin_answer_branch();
+            let before = m.info.red.version();
+            let name = if old { m.n("first") } else { m.n("aux") };
+            if !old {
+                m.add_const(Const { name, lparams: vec![], ty: goal, kind: Kind::Axiom, unsafe_: false }, crate::modules::Exported::AsIs);
+            }
+            m.info.red.insert(name, crate::info::Red::Reducible);
+            crate::core::Core::note_aux_reducibility(&mut m, name, before);
+            m.sync_reducibility();
+            put_none(&mut m, goal);
+            m.end_answer_branch(branch);
+            assert_eq!(m.synth.cache.contains_key(&(m.synth.view, vec![], goal, 0, m.synth_cache_flags())), !old);
+            assert_eq!(has_answer(&mut m, goal), !old);
+            assert_eq!(m.xcache.settings.as_ref().unwrap().red, m.info.red.version());
+        }
+        // A change nothing recorded leaves none.
+        put_none(&mut m, goal);
+        let name = m.n("aux");
+        m.info.red.insert(name, crate::info::Red::Irreducible);
+        assert!(!has_answer(&mut m, goal));
+    }
+
+    /// The header's own answers are keyed by the instance view, which a scope opened and closed leaves changed.
+    #[test]
+    fn a_header_finds_its_own_answers_after_a_scope_in_its_proof() {
+        let (mut m, goal, _) = two_layers();
+        m.sync_reducibility();
+        m.synth.cache.insert((m.synth.view, vec![], goal, 0, m.synth_cache_flags()), None);
+        let branch = m.begin_answer_branch();
+        let outer = m.local.scope.clone();
+        let namespace = m.n("Classes");
+        m.xcache.scoped.insert(namespace);
+        m.set_scope(&[namespace], &[], &[]);
+        m.set_instance_scope(&outer);
+        m.end_answer_branch(branch);
+        assert!(m.synth.cache.contains_key(&(m.synth.view, vec![], goal, 0, m.synth_cache_flags())));
+    }
+
     /// A branch that ends inside another takes only its own answers from a cache kept since before it.
     #[test]
     fn a_kept_cache_loses_the_answers_of_every_branch_that_ended() {
@@ -1355,9 +1551,8 @@ mod tests {
             store(&mut m, answer);
             assert_eq!(known(&mut m), Some(answer), "{declaration}");
         }
-        // Changing what the answers depend on takes the exact path back instead of the saved map.
-        m.xcache.lineage = Default::default();
-        m.info.red.add_extra(None, target, crate::info::Red::Reducible);
+        // What the proof drops, it drops on its own branch.
+        m.xcache.clear_answers();
         m.end_answer_branch(branch);
         assert_eq!(known(&mut m), Some(second));
         let answers = m.publish_answers();

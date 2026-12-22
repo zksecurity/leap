@@ -1380,12 +1380,7 @@ impl Core for Meta {
     }
     fn set_unification_hint_scope(&mut self, hints: &crate::info::UnificationHintScopes) {
         if self.unification_hint_scope != *hints {
-            let entries = &self.info.unification_hints.entries;
-            let keep = |e: &&crate::info::UnificationHintScope| match &e.action {
-                crate::info::UnificationHintAction::Open(ns) => entries.iter().any(|h| h.scope == Some(*ns)),
-                crate::info::UnificationHintAction::View(_) => true,
-            };
-            let same = self.unification_hint_scope.iter().filter(keep).eq(hints.iter().filter(keep));
+            let same = self.same_hint_scope(&self.unification_hint_scope, hints);
             self.promote_simp_only();
             self.unification_hint_scope.clone_from(hints);
             if !same {
@@ -1401,20 +1396,10 @@ impl Core for Meta {
         }
     }
     fn note_aux_reducibility(&mut self, name: Name, red_before: u64) {
-        if self.xcache.red_version == red_before {
-            let cut = self.env.index_of(name).unwrap_or_else(|| self.env.len());
-            self.xcache.keep_older_than(cut);
-            self.xcache.red_version = self.info.red.version();
-        }
+        self.note_reducibility_changes(red_before, &[name]);
     }
     fn reconcile_aux_reducibility(&mut self, red_before: u64, changed: &[Name]) {
-        if self.xcache.red_version == red_before {
-            for &name in changed {
-                let cut = self.env.index_of(name).unwrap_or_else(|| self.env.len());
-                self.xcache.keep_older_than(cut);
-            }
-            self.xcache.red_version = self.info.red.version();
-        }
+        self.note_reducibility_changes(red_before, changed);
     }
     fn stash_xcache(&mut self) -> crate::meta::xcache::XCache {
         let env = self.xcache.environment();

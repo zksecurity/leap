@@ -1964,6 +1964,9 @@ pub struct Meta {
     /// The write numbers of the answers that ended with their branch, as ranges after a number through another, in order
     /// and apart (`resume_xcache`).
     ended_answers: Vec<(u64, u64)>,
+    /// The changes of constants' reducibility statuses, by the version each made: the version it was made to, and the
+    /// index of the first constant it was about (`Environment.declChangeLog`).
+    red_changes: FxHashMap<u64, (u64, u32)>,
     /// The environment's modules, for per-module environments (`enter_module`).
     pub modules: Option<crate::modules::Modules>,
     /// The kernel declarations are checked with, when a run has one (a file build does).
@@ -2267,10 +2270,11 @@ impl Meta {
             track: false,
             dirty_m: Vec::new(),
             dirty_l: Vec::new(),
-            xcache: xcache::XCache::with_red_version(caches_red),
+            xcache: xcache::XCache::default(),
             xcache_store_seq: 0,
             answer_branch: None,
             ended_answers: Vec::new(),
+            red_changes: FxHashMap::default(),
             environment_generation: 0,
             branch_view_changes: 0,
             entries_version: 0,
@@ -4959,10 +4963,6 @@ impl Meta {
             self.infer_memo.clear();
             self.clear_config_stash();
             self.dq.transient.clear();
-            if self.xcache.red_version != v {
-                self.xcache.clear_answers();
-                self.xcache.red_version = v;
-            }
             self.xcands.clear();
             self.synth.clear_answers();
             self.synth.clear_scope_caches();

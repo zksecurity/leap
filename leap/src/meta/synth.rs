@@ -48,6 +48,7 @@ pub(super) struct DeclarationAnswers {
     cache: Answers,
     subgoal_cache: FxHashMap<SynthKey, CachedSubgoal>,
     alpha_keys: super::termcache::ShapeKeys<true>,
+    view: u64,
 }
 
 #[derive(Default)]
@@ -72,11 +73,18 @@ impl State {
     pub(super) fn take_declaration(&mut self) -> DeclarationAnswers {
         DeclarationAnswers {
             cache: std::mem::take(&mut self.cache), subgoal_cache: std::mem::take(&mut self.subgoal_cache),
-            alpha_keys: std::mem::take(&mut self.alpha_keys),
+            alpha_keys: std::mem::take(&mut self.alpha_keys), view: self.view,
         }
     }
 
+    pub(super) fn clear_declaration(&mut self) {
+        self.clear_answers();
+        self.alpha_keys.clear();
+    }
+
+    /// Its answers are keyed by the view they were found in.
     pub(super) fn restore_declaration(&mut self, saved: DeclarationAnswers) {
+        self.view = saved.view;
         self.cache = saved.cache;
         self.subgoal_cache = saved.subgoal_cache;
         self.alpha_keys = saved.alpha_keys;
