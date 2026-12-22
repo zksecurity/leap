@@ -27,7 +27,7 @@ def SafeLiteralRows (ev : env.Environment) (k : nbe.Known) (text : Str) : Prop :
   ∀ slot ∈ literalSlots k text, ∃ n d, slot = some n ∧
     lookupDeclInMap ev.decls n = .ok (some d) ∧ declSafe d
 
-private theorem selected_rows {t : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
+theorem selected_literal_rows {t : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {rows : U32 → Option env.Decl} {k n text closure deps q rest} {owner : Option InputId}
     (store : StoreOK t.u.levels t.scope) (levels : LevelArenaWF t.u.levels)
     (envOK : EnvOK t ev ctx rows) (legal : AllReplies (LegalReply pureClosures owner) q)
@@ -73,7 +73,7 @@ theorem literalRows_of_receipt {t ev ctx n} {current : env.Environment} {s : Str
     obtain rfl := Result.ok_injective (recognized.symm.trans literal)
     obtain rfl := Result.ok_injective ((Leap.Host.Transfer.nbe.Known.new_src envOK.nameMapFlat
       legalRow newRun).symm.trans known)
-    exact ⟨_, resolved.headsAt, selected_rows store levels envOK legalKnown selected⟩
+    exact ⟨_, resolved.headsAt, selected_literal_rows store levels envOK legalKnown selected⟩
   | grow _ _ keyStep _ heads rows _ ih =>
     obtain ⟨k, atKey, safe⟩ := ih (fun i x h => keys i x (keyStep i x h)) spelling
     refine ⟨k, fun i text m ht hm => heads text (List.mem_of_getElem? ht) m (atKey i text m ht hm), ?_⟩

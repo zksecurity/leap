@@ -181,7 +181,7 @@ theorem op_of_str_eq {a b : String}
     Str.Insts.CoreCmpPartialEqStr.eq (toStr a) (toStr b) = .ok (decide (a = b)) := by
   simp only [Str.Insts.CoreCmpPartialEqStr.eq, Layered.Check.toStr_eq_iff ha hb]
 
-private theorem op_of_spelling (dep : native.Op) {text : Str}
+theorem op_of_spelling (dep : native.Op) {text : Str}
     (h : dep.spelling = Result.ok text) : native.Op.of text = Result.ok (some dep) := by
   have step : ∀ (suffix : String) (op : native.Op),
       suffix.length ≤ 990 →
@@ -1198,7 +1198,7 @@ private theorem native_Closure_roots_loop0_srcP
     () (todo, t, ev, constants, names, exprs, terms) q out rest run
     hpacked hextra hdecls hkeys legal
 
-private theorem native_Closure_roots_srcP {t : term.Terms} {ev : env.Environment} {roots : alloc.vec.Vec U32}
+theorem native_Closure_roots_srcP {t : term.Terms} {ev : env.Environment} {roots : alloc.vec.Vec U32}
     {out : Option native.Closure} {o : Option InputId} {q rest : Cursor pureSignature}
     (hpacked : FlatBaseOK scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord t.scope.packed.base)
     (hextra : FlatBaseOK ArrayU322.Insts.Leap_kernelStoragePageRecord t.scope.extra.base)
@@ -1219,7 +1219,7 @@ private theorem native_Closure_roots_srcP {t : term.Terms} {ev : env.Environment
   rw [h1, bind_ok, h2, bind_ok, bind_ok]
   exact native_Closure_roots_loop0_srcP hpacked hextra hdecls hkeys legal run
 
-private theorem native_Closure_of_srcP {t : term.Terms} {ev : env.Environment} {root : U32}
+theorem native_Closure_of_srcP {t : term.Terms} {ev : env.Environment} {root : U32}
     {out : Option native.Closure} {o : Option InputId} {q rest : Cursor pureSignature}
     (hpacked : FlatBaseOK scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord t.scope.packed.base)
     (hextra : FlatBaseOK ArrayU322.Insts.Leap_kernelStoragePageRecord t.scope.extra.base)
@@ -1642,7 +1642,7 @@ private theorem exprDenotes_cTermNames_resolved {ζ : Sigs} {E : Env ζ} {K : He
     | letE h1 _ _ hb => rw [hcell] at h1; cases h1; exact ih hb
     | _ => simp only [hcell, Option.some.injEq, reduceCtorEq] at *
 
-private theorem defWalk_safe_footprint {t : term.Terms} {ev : env.Environment} {kn : nbe.Known}
+theorem defWalk_safe_footprint {t : term.Terms} {ev : env.Environment} {kn : nbe.Known}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop} {L : LogicalWorld} {root d : U32}
     (hsub : Layered.Check.WorldSubClosed
       (Layered.Check.maskWorld (natFreeWorld t ev kn) S_drop) (natFreeWorld t ev kn) S_drop)
@@ -1992,7 +1992,7 @@ private theorem worldAgreesC_mono_levels {t built : term.Terms} {ev : env.Enviro
   obtain ⟨hN, hD, hK, hA, hS, hLev⟩ := maskWorld_natFreeWorld_fields_eq (ev := ev) (kn := knW) (S_drop := S_drop) hscope
   exact worldAgreesC_of_level_update hL hN hD hK hA hExt hS hLev hAg
 
-private theorem declsTermsIn_of_envOK {t : term.Terms} {ev : env.Environment}
+theorem declsTermsIn_of_envOK {t : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {kn : nbe.Known} {rows : U32 → Option env.Decl}
     (hstore : Layered.Terms.StoreOK t.u.levels t.scope)
     (henvOK : Layered.Check.EnvOK t ev ctx rows) :
@@ -2226,7 +2226,7 @@ private theorem boolean_kept_of_clean {t : term.Terms} {ev : env.Environment}
     hsub.row_closed tt (declInfoOf dT) b hdeclM (.ctorInduct hdeclM hdkT)
   exact ⟨hkB, hkF, hkT⟩
 
-private theorem natFreeWorld_decl_of_lookup {t : term.Terms} {ev : env.Environment}
+theorem natFreeWorld_decl_of_lookup {t : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {kn : nbe.Known} {rows : U32 → Option env.Decl}
     (henv : Layered.Check.EnvOK t ev ctx rows) {m : U32} {d : env.Decl}
     (hlook : lookupDeclInMap ev.decls m = Result.ok (some d)) :
