@@ -370,12 +370,12 @@ private theorem exp_mkApp {t3 : term.Terms} {c1 : check.Checker} {t' : term.Term
   letAt 1 (branch 1 (afterLets (branch 1 (letAt 1 (branch 1 (afterLets (branch 1 (letAt 1 (branch 1 (afterLets (branch 1 (afterLets (branch 1 (letAt 1 (full))))))))))))))) => ExpC.s3
 
 private theorem expected_type_s3_priv_ext {t₀ t3 : term.Terms} {ck : check.Checker}
-    {nm : Str} {u prop sort_u : U32} {b14 : Bool}
+    {nm : Str} {u one prop sort_u : U32} {b14 : Bool}
     {s3 : term.Terms ⊕ core.result.Result U32 (error_ast.Error error.Diagnostic) × check.Checker}
     (hCk3 : CheckerPrivExt t₀ { ck with en := { ck.en with t := t3 } })
     (hpropLt3 : prop.val < termLen t3.scope)
     (hsortLt3 : sort_u.val < termLen t3.scope)
-    (hs3 : ExpC.s3 ck nm u prop sort_u t3 b14 = Result.ok s3) :
+    (hs3 : ExpC.s3 ck nm u one prop sort_u t3 b14 = Result.ok s3) :
     (∀ t4, s3 = Sum.inl t4 → t4 = t3) ∧
     (∀ r' ck', s3 = Sum.inr (r', ck') → CheckerPrivExt t₀ ck') := by
   have hCk3_self : CheckerPrivExt t3 { ck with en := { ck.en with t := t3 } } :=
@@ -412,8 +412,14 @@ private theorem expected_type_s3_priv_ext {t₀ t3 : term.Terms} {ck : check.Che
   | true =>
     rw [ite_eq_left rfl] at hs3
     -- `Quot.sound` branch (single pass for both `Sum.inl` and `Sum.inr`)!
+    obtain ⟨⟨w, t4⟩, hlw, hs3⟩ := bind_eq_ok hs3
+    have hEw : TermsPrivExt t3 t4 :=
+      terms_level_priv_ext (TermsPrivExt.of_base hCk3.1.1 hCk3.1.2.1 hCk3.1.2.2.1) hlw
+    have hCk3w : CheckerPrivExt t3 { ck with en := { ck.en with t := t4 } } :=
+      checkerPrivExt_set_t (ck := { ck with en := { ck.en with t := t3 } }) hCk3_self hEw
+    have hsortLt4 : sort_u.val < termLen t4.scope := lt_of_priv_ext hEw hsortLt3 hCk3.1.1.terms.store
     obtain ⟨⟨a, ck1⟩, h1, hs3⟩ := bind_eq_ok hs3
-    obtain ⟨hCk1, hE1, ha1⟩ := mkLoc hCk3_self hsortLt3 h1
+    obtain ⟨hCk1, hE1, ha1⟩ := mkLoc hCk3w hsortLt4 h1
     obtain ⟨⟨x, ck2⟩, h2, hs3⟩ := bind_eq_ok hs3
     obtain ⟨hCk2, hE2, hx2⟩ := mkLoc hCk1 ha1 h2
     obtain ⟨⟨y, ck3⟩, h3, hs3⟩ := bind_eq_ok hs3
@@ -1341,10 +1347,7 @@ def FormInBase (N : Nat) : Form → Prop
   | .quotCheck _ _ pre m => InBaseList N pre ∧ InBaseVal N m
   | .kCtor _ _ m _ => InBaseVal N m
   | .structEta _ m _ => InBaseVal N m
-  | .etaProp ty _ _ targs _ => InBaseVal N ty ∧ InBaseList N targs
   | .etaFields m _ _ _ acc _ => InBaseVal N m ∧ InBaseVal N acc
-  | .proofOnly _ _ targs => InBaseList N targs
-  | .fieldsProofs T => InBaseVal N T
   | .instMany T args _ => InBaseVal N T ∧ InBaseList N args
   | .majorPremise _ _ pre _ => InBaseList N pre
   | .sameFamily a e => InBaseVal N a ∧ InBaseVal N e
@@ -1368,10 +1371,8 @@ def FormInBase (N : Nat) : Form → Prop
   | .spine _ c T args _ => InBaseVal N c ∧ InBaseVal N T ∧ InBaseList N args
   | .level T _ => InBaseVal N T
   | .isProp T _ => InBaseVal N T
-  | .propGuard _ D => InBaseVal N D
-  | .projProp _ st _ => InBaseVal N st
   | .projType _ s st _ _ _ => InBaseVal N s ∧ InBaseVal N st
-  | .projFields s _ _ _ _ T _ => InBaseVal N s ∧ InBaseVal N T
+  | .projFields s _ _ _ T _ => InBaseVal N s ∧ InBaseVal N T
   | .checkValue _ σ v t => InBaseEnv N σ ∧ v.val < N ∧ t.val < N
 
 /-- Output positions of a `Form` lie in `t₀` (`< N`). -/
@@ -1401,7 +1402,7 @@ def FormOutInBase (N : Nat) : Form → Prop
   | .inst _ _ τ => InBaseVal N τ
   | .spine _ _ _ _ τ => InBaseVal N τ
   | .projType _ _ _ _ _ τ => InBaseVal N τ
-  | .projFields _ _ _ _ _ _ R => InBaseVal N R
+  | .projFields _ _ _ _ _ R => InBaseVal N R
   | _ => True
 
 /-- Every child of a decoded node has a handle in the term store. -/
@@ -1871,14 +1872,8 @@ private theorem formIn_kCtor {N : Nat} {x0 x1 m x2} :
     FormInBase N (.kCtor x0 x1 m x2) ↔ (InBaseVal N m) := Iff.rfl
 private theorem formIn_structEta {N : Nat} {x0 m x1} :
     FormInBase N (.structEta x0 m x1) ↔ (InBaseVal N m) := Iff.rfl
-private theorem formIn_etaProp {N : Nat} {ty x0 x1 targs x2} :
-    FormInBase N (.etaProp ty x0 x1 targs x2) ↔ (InBaseVal N ty ∧ InBaseList N targs) := Iff.rfl
 private theorem formIn_etaFields {N : Nat} {m x0 x1 x2 acc x3} :
     FormInBase N (.etaFields m x0 x1 x2 acc x3) ↔ (InBaseVal N m ∧ InBaseVal N acc) := Iff.rfl
-private theorem formIn_proofOnly {N : Nat} {x0 x1 targs} :
-    FormInBase N (.proofOnly x0 x1 targs) ↔ (InBaseList N targs) := Iff.rfl
-private theorem formIn_fieldsProofs {N : Nat} {T} :
-    FormInBase N (.fieldsProofs T) ↔ (InBaseVal N T) := Iff.rfl
 private theorem formIn_instMany {N : Nat} {T args x0} :
     FormInBase N (.instMany T args x0) ↔ (InBaseVal N T ∧ InBaseList N args) := Iff.rfl
 private theorem formIn_majorPremise {N : Nat} {x0 x1 pre x2} :
@@ -1925,14 +1920,10 @@ private theorem formIn_level {N : Nat} {T x0} :
     FormInBase N (.level T x0) ↔ (InBaseVal N T) := Iff.rfl
 private theorem formIn_isProp {N : Nat} {T x0} :
     FormInBase N (.isProp T x0) ↔ (InBaseVal N T) := Iff.rfl
-private theorem formIn_propGuard {N : Nat} {x0 D} :
-    FormInBase N (.propGuard x0 D) ↔ (InBaseVal N D) := Iff.rfl
-private theorem formIn_projProp {N : Nat} {x0 st x1} :
-    FormInBase N (.projProp x0 st x1) ↔ (InBaseVal N st) := Iff.rfl
 private theorem formIn_projType {N : Nat} {x0 s st x1 x2 x3} :
     FormInBase N (.projType x0 s st x1 x2 x3) ↔ (InBaseVal N s ∧ InBaseVal N st) := Iff.rfl
-private theorem formIn_projFields {N : Nat} {s x0 x1 x2 x3 T x4} :
-    FormInBase N (.projFields s x0 x1 x2 x3 T x4) ↔ (InBaseVal N s ∧ InBaseVal N T) := Iff.rfl
+private theorem formIn_projFields {N : Nat} {s x0 x1 x2 T x3} :
+    FormInBase N (.projFields s x0 x1 x2 T x3) ↔ (InBaseVal N s ∧ InBaseVal N T) := Iff.rfl
 private theorem formIn_checkValue {N : Nat} {x0 σ v t} :
     FormInBase N (.checkValue x0 σ v t) ↔ (InBaseEnv N σ ∧ v.val < N ∧ t.val < N) := Iff.rfl
 private theorem formOut_eval {N : Nat} {x0 x1 v} :
@@ -1969,14 +1960,8 @@ private theorem formOut_kCtor {N : Nat} {x0 x1 x2 c} :
     FormOutInBase N (.kCtor x0 x1 x2 c) ↔ (InBaseVal N c) := Iff.rfl
 private theorem formOut_structEta {N : Nat} {x0 x1 r} :
     FormOutInBase N (.structEta x0 x1 r) ↔ (InBaseVal N r) := Iff.rfl
-private theorem formOut_etaProp {N : Nat} {x0 x1 x2 x3 x4} :
-    FormOutInBase N (.etaProp x0 x1 x2 x3 x4) ↔ (True) := Iff.rfl
 private theorem formOut_etaFields {N : Nat} {x0 x1 x2 x3 x4 r} :
     FormOutInBase N (.etaFields x0 x1 x2 x3 x4 r) ↔ (InBaseVal N r) := Iff.rfl
-private theorem formOut_proofOnly {N : Nat} {x0 x1 x2} :
-    FormOutInBase N (.proofOnly x0 x1 x2) ↔ (True) := Iff.rfl
-private theorem formOut_fieldsProofs {N : Nat} {x0} :
-    FormOutInBase N (.fieldsProofs x0) ↔ (True) := Iff.rfl
 private theorem formOut_instMany {N : Nat} {x0 x1 R} :
     FormOutInBase N (.instMany x0 x1 R) ↔ (InBaseVal N R) := Iff.rfl
 private theorem formOut_majorPremise {N : Nat} {x0 x1 x2 D} :
@@ -2023,14 +2008,10 @@ private theorem formOut_level {N : Nat} {x0 x1} :
     FormOutInBase N (.level x0 x1) ↔ (True) := Iff.rfl
 private theorem formOut_isProp {N : Nat} {x0 x1} :
     FormOutInBase N (.isProp x0 x1) ↔ (True) := Iff.rfl
-private theorem formOut_propGuard {N : Nat} {x0 x1} :
-    FormOutInBase N (.propGuard x0 x1) ↔ (True) := Iff.rfl
-private theorem formOut_projProp {N : Nat} {x0 x1 x2} :
-    FormOutInBase N (.projProp x0 x1 x2) ↔ (True) := Iff.rfl
 private theorem formOut_projType {N : Nat} {x0 x1 x2 x3 x4 τ} :
     FormOutInBase N (.projType x0 x1 x2 x3 x4 τ) ↔ (InBaseVal N τ) := Iff.rfl
-private theorem formOut_projFields {N : Nat} {x0 x1 x2 x3 x4 x5 R} :
-    FormOutInBase N (.projFields x0 x1 x2 x3 x4 x5 R) ↔ (InBaseVal N R) := Iff.rfl
+private theorem formOut_projFields {N : Nat} {x0 x1 x2 x3 x4 R} :
+    FormOutInBase N (.projFields x0 x1 x2 x3 x4 R) ↔ (InBaseVal N R) := Iff.rfl
 private theorem formOut_checkValue {N : Nat} {x0 x1 x2 x3} :
     FormOutInBase N (.checkValue x0 x1 x2 x3) ↔ (True) := Iff.rfl
 
@@ -2054,10 +2035,7 @@ private def formBaseLemmas : Array Name := #[
   ``formIn_quotCheck,
   ``formIn_kCtor,
   ``formIn_structEta,
-  ``formIn_etaProp,
   ``formIn_etaFields,
-  ``formIn_proofOnly,
-  ``formIn_fieldsProofs,
   ``formIn_instMany,
   ``formIn_majorPremise,
   ``formIn_sameFamily,
@@ -2081,8 +2059,6 @@ private def formBaseLemmas : Array Name := #[
   ``formIn_spine,
   ``formIn_level,
   ``formIn_isProp,
-  ``formIn_propGuard,
-  ``formIn_projProp,
   ``formIn_projType,
   ``formIn_projFields,
   ``formIn_checkValue,
@@ -2103,10 +2079,7 @@ private def formBaseLemmas : Array Name := #[
   ``formOut_quotCheck,
   ``formOut_kCtor,
   ``formOut_structEta,
-  ``formOut_etaProp,
   ``formOut_etaFields,
-  ``formOut_proofOnly,
-  ``formOut_fieldsProofs,
   ``formOut_instMany,
   ``formOut_majorPremise,
   ``formOut_sameFamily,
@@ -2130,8 +2103,6 @@ private def formBaseLemmas : Array Name := #[
   ``formOut_spine,
   ``formOut_level,
   ``formOut_isProp,
-  ``formOut_propGuard,
-  ``formOut_projProp,
   ``formOut_projType,
   ``formOut_projFields,
   ``formOut_checkValue]
@@ -2246,58 +2217,50 @@ private theorem restrict_spineAppFull_arm {W₀ : Nbe.World} {N : Nat} {Δ : Ctx
 private theorem restrict_projType_arm {W₀ : Nbe.World} {N : Nat} {Δ : Ctx}
     {g : Grade} {s st : CVal} {n : U32} {i : Nat} {τ : CVal}
     {ls : List Lvl} {cs : nbe.Class} {sargs : List CVal}
-    {d : DeclInfo} {params indices : Usize} {ctors : alloc.vec.Vec U32} {rec refl : Bool}
-    {nst : Usize} {all : alloc.vec.Vec U32} {res idx : U32}
-    {ctor : U32} {prop : Bool} {T0 T1 T2 P : CVal}
+    {d : DeclInfo} {params indices : Usize} {ctors : alloc.vec.Vec U32} {rec : Bool}
+    {nst : Usize} {all : alloc.vec.Vec U32} {res idx : U32} {isImp isK hasEta hasLarge : Bool}
+    {ctor : U32} {T0 T1 T2 P : CVal}
     (hLoc : LocalsInBase N Δ) (hs : InBaseVal N s) (hst : InBaseVal N st)
     (ih1 : LocalsInBase N Δ → InBaseVal N st →
       Derives W₀ Δ (.whnf st (.neutral (.const n ls cs) sargs)) ∧
       InBaseHead N (.const n ls cs) ∧ InBaseList N sargs)
     (h2 : W₀.decl n = some d) (h3 : g = .full → Δ.unsafe_ = false → d.Safe)
-    (h4 : d.kind = .Inductive params indices ctors rec refl nst all res idx)
+    (h4 : d.kind = .Inductive params indices ctors rec nst all res idx isImp isK true hasEta hasLarge)
     (h5 : ctors.val = [ctor]) (h6 : indices = 0#usize ∧ sargs.length = params.val)
-    (ih2 : LocalsInBase N Δ → InBaseHead N (.const n ls cs) ∧ InBaseList N sargs →
-      Derives W₀ Δ (.projProp g (.neutral (.const n ls cs) sargs) prop) ∧ True)
-    (ih3 : LocalsInBase N Δ → True → Derives W₀ Δ (.constType ctor ls T0) ∧ InBaseVal N T0)
-    (ih4 : LocalsInBase N Δ → InBaseVal N T0 ∧ InBaseList N (sargs.take params.val) →
+    (ih2 : LocalsInBase N Δ → True → Derives W₀ Δ (.constType ctor ls T0) ∧ InBaseVal N T0)
+    (ih3 : LocalsInBase N Δ → InBaseVal N T0 ∧ InBaseList N (sargs.take params.val) →
       Derives W₀ Δ (.instMany T0 (sargs.take params.val) T1) ∧ InBaseVal N T1)
-    (ih5 : LocalsInBase N Δ → InBaseVal N s ∧ InBaseVal N T1 →
-      Derives W₀ Δ (.projFields s n prop 0 i T1 T2) ∧ InBaseVal N T2)
-    (ih6 : LocalsInBase N Δ → InBaseVal N T2 → Derives W₀ Δ (.whnf T2 P) ∧ InBaseVal N P)
-    (h12 : IsPi P)
-    (ih7 : LocalsInBase N Δ → InBaseVal N P → Derives W₀ Δ (.dom P τ) ∧ InBaseVal N τ)
-    (ih8 : LocalsInBase N Δ → InBaseVal N τ → Derives W₀ Δ (.propGuard prop τ) ∧ True) :
+    (ih4 : LocalsInBase N Δ → InBaseVal N s ∧ InBaseVal N T1 →
+      Derives W₀ Δ (.projFields s n 0 i T1 T2) ∧ InBaseVal N T2)
+    (ih5 : LocalsInBase N Δ → InBaseVal N T2 → Derives W₀ Δ (.whnf T2 P) ∧ InBaseVal N P)
+    (h11 : IsPi P)
+    (ih6 : LocalsInBase N Δ → InBaseVal N P → Derives W₀ Δ (.dom P τ) ∧ InBaseVal N τ) :
     Derives W₀ Δ (.projType g s st n i τ) ∧ InBaseVal N τ := by
   have p_d1 := ih1 hLoc hst
-  have p_d2 := ih2 hLoc p_d1.2
-  have p_d3 := ih3 hLoc trivial
-  have p_d4 := ih4 hLoc ⟨p_d3.2, inBaseList_take _ p_d1.2.2⟩
-  have p_d5 := ih5 hLoc ⟨hs, p_d4.2⟩
+  have p_d2 := ih2 hLoc trivial
+  have p_d3 := ih3 hLoc ⟨p_d2.2, inBaseList_take _ p_d1.2.2⟩
+  have p_d4 := ih4 hLoc ⟨hs, p_d3.2⟩
+  have p_d5 := ih5 hLoc p_d4.2
   have p_d6 := ih6 hLoc p_d5.2
-  have p_d7 := ih7 hLoc p_d6.2
-  exact ⟨.projType p_d1.1 h2 h3 h4 h5 h6 p_d2.1 p_d3.1 p_d4.1 p_d5.1 p_d6.1 h12 p_d7.1 (ih8 hLoc p_d7.2).1, p_d7.2⟩
+  exact ⟨.projType p_d1.1 h2 h3 h4 h5 h6 p_d2.1 p_d3.1 p_d4.1 p_d5.1 h11 p_d6.1, p_d6.2⟩
 
 private theorem restrict_projFieldsUses_arm {W₀ : Nbe.World} {N : Nat} {Δ : Ctx}
-    {s : CVal} {n : U32} {prop : Bool} {f i : Nat}
-    {T P D fv T' R : CVal}
+    {s : CVal} {n : U32} {f i : Nat}
+    {T P fv T' R : CVal}
     (hLoc : LocalsInBase N Δ) (hs : InBaseVal N s) (hT : InBaseVal N T)
     (h1 : f < i)
     (ih1 : LocalsInBase N Δ → InBaseVal N T → Derives W₀ Δ (.whnf T P) ∧ InBaseVal N P)
     (h3 : IsPi P)
-    (ih2 : prop = true → LocalsInBase N Δ → InBaseVal N P → Derives W₀ Δ (.dom P D) ∧ InBaseVal N D)
-    (ih3 : prop = true → LocalsInBase N Δ → InBaseVal N D → Derives W₀ Δ (.propGuard prop D) ∧ True)
-    (ih4 : LocalsInBase N Δ → InBaseVal N s → Derives W₀ Δ (.project s n f fv) ∧ InBaseVal N fv)
-    (ih5 : LocalsInBase N Δ → InBaseVal N P ∧ InBaseVal N fv → Derives W₀ Δ (.inst P fv T') ∧ InBaseVal N T')
-    (ih6 : LocalsInBase N Δ → InBaseVal N s ∧ InBaseVal N T' →
-      Derives W₀ Δ (.projFields s n prop (f + 1) i T' R) ∧ InBaseVal N R) :
-    Derives W₀ Δ (.projFields s n prop f i T R) ∧ InBaseVal N R := by
+    (ih2 : LocalsInBase N Δ → InBaseVal N s → Derives W₀ Δ (.project s n f fv) ∧ InBaseVal N fv)
+    (ih3 : LocalsInBase N Δ → InBaseVal N P ∧ InBaseVal N fv → Derives W₀ Δ (.inst P fv T') ∧ InBaseVal N T')
+    (ih4 : LocalsInBase N Δ → InBaseVal N s ∧ InBaseVal N T' →
+      Derives W₀ Δ (.projFields s n (f + 1) i T' R) ∧ InBaseVal N R) :
+    Derives W₀ Δ (.projFields s n f i T R) ∧ InBaseVal N R := by
   have p_d1 := ih1 hLoc hT
-  have p_d4 := ih4 hLoc hs
-  have p_d5 := ih5 hLoc ⟨p_d1.2, p_d4.2⟩
-  have p_d6 := ih6 hLoc ⟨hs, p_d5.2⟩
-  exact ⟨.projFieldsUses h1 p_d1.1 h3
-    (fun hp => (ih2 hp hLoc p_d1.2).1)
-    (fun hp => (ih3 hp hLoc (ih2 hp hLoc p_d1.2).2).1) p_d4.1 p_d5.1 p_d6.1, p_d6.2⟩
+  have p_d2 := ih2 hLoc hs
+  have p_d3 := ih3 hLoc ⟨p_d1.2, p_d2.2⟩
+  have p_d4 := ih4 hLoc ⟨hs, p_d3.2⟩
+  exact ⟨.projFieldsUses h1 p_d1.1 h3 p_d2.1 p_d3.1 p_d4.1, p_d4.2⟩
 
 private theorem derives_restrict_core {W₁ : Nbe.World}
     {nd₀ : U32 → Option expr_ast.Node}
@@ -2323,8 +2286,8 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     (hDeclValLt : ∀ n d val hints, W₁.decl n = some d → d.kind = .Definition val hints → val.val < N)
     (hDeclRhsLt : ∀ n d np ni nm nmin rules k ind rule, W₁.decl n = some d →
       d.kind = .Recursor np ni nm nmin rules k ind → rule ∈ rules.val → rule.rhs.val < N)
-    (hDeclResLt : ∀ n d np ni ctors rec refl nst all res idx, W₁.decl n = some d →
-      d.kind = .Inductive np ni ctors rec refl nst all res idx → res.val < L)
+    (hDeclResLt : ∀ n d np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge, W₁.decl n = some d →
+      d.kind = .Inductive np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge → res.val < L)
     (hAgreeDown : ∀ e σ σ', e.val < N → Agree W₁ e σ σ' →
       Agree ({ W₁ with node := nd₀, srcLevel := sl₀, level := lv₀ }) e σ σ')
     (hPiAvoidsDown : ∀ P, InBaseVal N P → PiAvoids W₁ P →
@@ -2337,8 +2300,6 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
       ({ W₁ with node := nd₀, srcLevel := sl₀, level := lv₀ }).StringTypeSchema e)
     (hNeverZeroDown : ∀ n, NeverZeroOwner W₁ n →
       NeverZeroOwner ({ W₁ with node := nd₀, srcLevel := sl₀, level := lv₀ }) n)
-    (hProjOwnerDown : ∀ n b, ProjectionOwnerSort W₁ n b →
-      ProjectionOwnerSort ({ W₁ with node := nd₀, srcLevel := sl₀, level := lv₀ }) n b)
     (hAbsentDown : ∀ n i, AbsentArg W₁ n i →
       AbsentArg ({ W₁ with node := nd₀, srcLevel := sl₀, level := lv₀ }) n i) :
     ∀ {Δ : Ctx} {f : Form},
@@ -2581,20 +2542,14 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     have p_d4 := ih4 hLoc p_d3.2
     exact ⟨.kCtor p_d1.1 p_d2.1 h3 h4 h5 h6 h7 p8.1 p_d3.1 p_d4.1
       (fun ht => (ih5 ht hLoc ⟨p_d4.2, p_d2.2⟩).1) (fun hf => (ih6 hf hLoc ⟨p_d2.2, p_d4.2⟩).1), p_d3.2⟩
-  | structEta h1 h2 _ _ _ h6 h7 h8 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
+  | structEta h1 h2 _ _ h5 h6 h7 h8 h9 h10 h11 _ _ ih1 ih2 ih3 ih4 =>
     intro hLoc hm
     have p_d1 := ih1 (localsInBase_rescope hLoc) hm
     have p_d2 := ih2 hLoc p_d1.2
-    have p_d3 := ih3 hLoc ⟨p_d2.2, p_d2.2.2⟩
-    have p13 := hNamedP _ _ _ h13
-    have p_d4 := ih4 hLoc ⟨p13.2, inBaseList_take _ p_d2.2.2⟩
-    have p_d5 := ih5 hLoc ⟨hm, p_d4.2⟩
-    exact ⟨.structEta h1 h2 p_d1.1 p_d2.1 p_d3.1 h6 h7
-      (h8.imp id fun ⟨lv, hlv, hpos⟩ => ⟨lv, by change lv₀ _ = _; rw [← hLvlDown (hDeclResLt _ _ _ _ _ _ _ _ _ _ _ h6 h7)]; exact hlv, hpos⟩)
-      h9 h10 h11 h12 p13.1 p_d4.1 p_d5.1, p_d5.2⟩
-  | etaNotProp _ ih => intro hLoc ⟨hty, _⟩; exact ⟨.etaNotProp (ih hLoc hty).1, trivial⟩
-  | etaProofOnly _ _ ih1 ih2 =>
-    rintro hLoc ⟨hty, hta⟩; exact ⟨.etaProofOnly (ih1 hLoc hty).1 (ih2 hLoc hta).1, trivial⟩
+    have p11 := hNamedP _ _ _ h11
+    have p_d3 := ih3 hLoc ⟨p11.2, inBaseList_take _ p_d2.2.2⟩
+    have p_d4 := ih4 hLoc ⟨hm, p_d3.2⟩
+    exact ⟨.structEta h1 h2 p_d1.1 p_d2.1 h5 h6 h7 h8 h9 h10 p11.1 p_d3.1 p_d4.1, p_d4.2⟩
   | etaFieldsDone => intro _ ⟨_, hacc⟩; exact ⟨.etaFieldsDone, hacc⟩
   | etaFieldsNext h1 _ _ _ ih1 ih2 ih3 =>
     rintro hLoc ⟨hm, hacc⟩
@@ -2602,21 +2557,6 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     have p_d2 := ih2 hLoc ⟨hacc, p_d1.2⟩
     have p_d3 := ih3 hLoc ⟨hm, p_d2.2⟩
     exact ⟨.etaFieldsNext h1 p_d1.1 p_d2.1 p_d3.1, p_d3.2⟩
-  | proofOnly h1 h2 h3 h4 _ _ _ ih1 ih2 ih3 =>
-    intro hLoc hta
-    have p_d1 := ih1 hLoc trivial
-    have p_d2 := ih2 hLoc ⟨p_d1.2, inBaseList_take _ hta⟩
-    have p_d3 := ih3 hLoc p_d2.2
-    exact ⟨.proofOnly h1 h2 h3 h4 p_d1.1 p_d2.1 p_d3.1, trivial⟩
-  | fieldsEnd _ h2 ih => intro hLoc hT; exact ⟨.fieldsEnd (ih hLoc hT).1 h2, trivial⟩
-  | fieldsStep _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
-    intro hLoc hT
-    have p_d1 := ih1 hLoc hT
-    have p_d2 := ih2 hLoc p_d1.2
-    have p_d3 := ih3 hLoc p_d2.2
-    have p_d4 := ih4 hLoc ⟨p_d1.2, inBaseVal_rigidVar p_d2.2⟩
-    have p_d5 := ih5 hLoc p_d4.2
-    exact ⟨.fieldsStep p_d1.1 h2 p_d2.1 p_d3.1 h5 h6 p_d4.1 p_d5.1, trivial⟩
   | instManyNil => intro _ ⟨hT, _⟩; exact ⟨.instManyNil, hT⟩
   | instManyCons _ h2 _ _ ih1 ih2 ih3 =>
     rintro hLoc ⟨hT, ha, hargs⟩
@@ -3087,18 +3027,13 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     have p_d1 := ih1 hLoc hT
     have p_d2 := ih2 hLoc p_d1.2
     exact ⟨.propNo p_d1.1 p_d2.1 (ih3 hLoc p_d2.2).1 h4, trivial⟩
-  | propGuardSkip => intro _ _; exact ⟨.propGuardSkip, trivial⟩
-  | propGuardCheck _ ih => intro hLoc hD; exact ⟨.propGuardCheck (ih hLoc hD).1, trivial⟩
-  | projPropIO => intro _ _; exact ⟨.projPropIO, trivial⟩
-  | projPropDeclared h1 => intro _ _; exact ⟨.projPropDeclared (hProjOwnerDown _ _ h1), trivial⟩
-  | projPropCheck h1 _ ih => intro hLoc hst; exact ⟨.projPropCheck (hProjOwnerDown _ _ h1) (ih hLoc hst).1, trivial⟩
-  | projType _ h2 h3 h4 h5 h6 _ _ _ _ _ h12 _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
+  | projType _ h2 h3 h4 h5 h6 _ _ _ _ h11 _ ih1 ih2 ih3 ih4 ih5 ih6 =>
     rintro hLoc ⟨hs, hst⟩
-    exact restrict_projType_arm hLoc hs hst ih1 h2 h3 h4 h5 h6 ih2 ih3 ih4 ih5 ih6 h12 ih7 ih8
+    exact restrict_projType_arm hLoc hs hst ih1 h2 h3 h4 h5 h6 ih2 ih3 ih4 ih5 h11 ih6
   | projFieldsDone => intro _ ⟨_, hT⟩; exact ⟨.projFieldsDone, hT⟩
-  | projFieldsUses h1 _ h3 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 =>
+  | projFieldsUses h1 _ h3 _ _ _ ih1 ih2 ih3 ih4 =>
     rintro hLoc ⟨hs, hT⟩
-    exact restrict_projFieldsUses_arm hLoc hs hT h1 ih1 h3 ih2 ih3 ih4 ih5 ih6
+    exact restrict_projFieldsUses_arm hLoc hs hT h1 ih1 h3 ih2 ih3 ih4
   | projFieldsAvoids h1 _ h3 h4 _ _ ih1 ih2 ih3 =>
     rintro hLoc ⟨hs, hT⟩
     have p_d1 := ih1 hLoc hT
@@ -3252,11 +3187,13 @@ theorem derives_restrict_arenas {t₀ t₁ : term.Terms} {ev : env.Environment}
       obtain ⟨r, hr, rfl⟩ := decl_to_rows (t := t₀) (kn := kn) hE0 hd
       obtain ⟨raw, hraw, _⟩ := hE0.rhsClosed n r np ni nm nmin rules k ind rule hr hk hmem
       exact rawTermDenotes_lt hok0.terms.store hraw
-  have hDeclResLt : ∀ n d np ni ctors rec refl nst all res idx, (staticWorld t₁ ev ctx kn).decl n = some d →
-      d.kind = .Inductive np ni ctors rec refl nst all res idx → res.val < arenaLen t₀.u.levels :=
-    fun n d np ni ctors rec refl nst all res idx hd hk => by
+  have hDeclResLt : ∀ n d np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge,
+      (staticWorld t₁ ev ctx kn).decl n = some d →
+      d.kind = .Inductive np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge →
+      res.val < arenaLen t₀.u.levels :=
+    fun n d np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hd hk => by
       obtain ⟨r, hr, rfl⟩ := decl_to_rows (t := t₀) (kn := kn) hE0 hd
-      exact hE0.resLevel n r np ni ctors rec refl nst all res idx hr hk
+      exact hE0.resLevel n r np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hr hk
   intro Δ f hDer hLoc hForm
   rw [hW0Eq]
   refine derives_restrict_core (W₁ := staticWorld t₁ ev ctx kn)
@@ -3295,14 +3232,11 @@ theorem derives_restrict_arenas {t₀ t₁ : term.Terms} {ev : env.Environment}
       exact ⟨hk, d, val, hints, dom, body, hd, hdk, hsafe,
         node_down hok0.terms hxN (hDeclValLt ol d val hints hd hdk) hnd⟩)
     (fun e he h => by rw [← hW0Eq]; exact stringTypeSchema_restrict_arenas hok0 hlw0 hE0 hxN hxL he h)
-    (fun n ⟨d, np, ni, ctors, rec, refl, nst, all, res, idx, u, hd, hk, hlv, hpos⟩ => by
+    (fun n ⟨d, np, ni, ctors, rec, nst, all, res, idx, isImp, isK, hasProj, hasEta, hasLarge, u, hd, hk, hlv, hpos⟩ => by
       rw [← hW0Eq]
-      exact ⟨d, np, ni, ctors, rec, refl, nst, all, res, idx, u, hd, hk,
-        by rw [← staticWorld_level_eq_of_lt hlw0 hxL (hDeclResLt n d np ni ctors rec refl nst all res idx hd hk)]; exact hlv, hpos⟩)
-    (fun n b ⟨d, np, ni, ctors, rec, refl, nst, all, res, idx, u, hd, hk, hlv, hiff⟩ => by
-      rw [← hW0Eq]
-      exact ⟨d, np, ni, ctors, rec, refl, nst, all, res, idx, u, hd, hk,
-        by rw [← staticWorld_level_eq_of_lt hlw0 hxL (hDeclResLt n d np ni ctors rec refl nst all res idx hd hk)]; exact hlv, hiff⟩)
+      exact ⟨d, np, ni, ctors, rec, nst, all, res, idx, isImp, isK, hasProj, hasEta, hasLarge, u, hd, hk,
+        by rw [← staticWorld_level_eq_of_lt hlw0 hxL
+          (hDeclResLt n d np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hd hk)]; exact hlv, hpos⟩)
     (fun n i h => by rw [← hW0Eq]; exact absentArg_restrict_arenas hok0 hE0 hxN h)
     hDer hLoc hForm
 
