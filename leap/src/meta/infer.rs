@@ -6,6 +6,15 @@ use crate::level::{Level, LNode};
 use crate::name::Name;
 use smallvec::SmallVec;
 
+pub(crate) use crate::elab::lean_meta::inference::{Bridge, Lookup, Scope};
+
+/// The config key in force in `withInferTypeConfig`.
+pub(crate) fn normalized_key(key: u64) -> u64 {
+    let reduction = 0xf << 12 | 2 << 19 | 1 << 21;
+    let transparency = (key & 7).min(1);
+    key & !(7 | 15 << 17) | transparency | reduction
+}
+
 impl Meta {
     /// `instantiateBetaRevRange`: instantiate loose bvars with `args`
     /// (`#0` is the last), beta-reducing applications whose head is a
@@ -177,10 +186,16 @@ impl Meta {
 
     pub fn infer(&mut self, e: Expr) -> R<Expr> {
         // `inferType`'s `withIncRecDepth`.
-        self.with_inc_rec_depth(|me| me.infer_go(e))
+        self.with_inc_rec_depth(|me| me.infer_go::<true>(e))
     }
 
-    fn infer_go(&mut self, mut e: Expr) -> R<Expr> {
+    /// The caller has already looked up the outer expression with its Lean
+    /// identity. Recursive inferences still check that same cache.
+    pub(crate) fn infer_after_lookup(&mut self, e: Expr) -> R<Expr> {
+        self.with_inc_rec_depth(|me| me.infer_go::<false>(e))
+    }
+
+    fn infer_go<const LOOKUP: bool>(&mut self, mut e: Expr) -> R<Expr> {
         // `inferTypeImp` strips annotations in its local loop, inside the single
         // `withIncRecDepth`. Only the underlying expression is a cache key.
         let node = loop {
@@ -225,8 +240,16 @@ impl Meta {
                 let n = self.k.string;
                 Ok(self.st.cnst(n, &[]))
             }
-            E::Const(c, us) => self.instantiate_type(c, us).ok_or_else(|| self.invalid_constant(e, c)),
+            E::Const(c, us) if self.infer_bridge.is_none() || us == crate::level::Levels(0) =>
+                self.instantiate_type(c, us).ok_or_else(|| self.invalid_constant(e, c)),
             _ => {
+                if !LOOKUP {
+                    self.sync_reducibility();
+                    return self.with_infer_type_config(|m| m.infer_core(e));
+                }
+                if self.infer_bridge.is_some() {
+                    return self.infer_in_caller(e);
+                }
                 if !self.cache_infer_type {
                     return self.with_infer_type_config(|m| m.infer_core(e));
                 }
@@ -320,8 +343,30 @@ impl Meta {
         }
     }
 
+    fn infer_in_caller(&mut self, e: Expr) -> R<Expr> {
+        use crate::core::Core;
+        self.sync_reducibility();
+        if !self.cache_infer_type || self.st.ex.has_any_mvar(e) {
+            return self.with_infer_type_config(|m| m.infer_core(e));
+        }
+        let key = normalized_key(self.meta_config_key());
+        let lookup = self.infer_bridge.as_ref().unwrap().lookup;
+        let (input, hash) = match lookup(self, e, key)? {
+            Lookup::Hit(t) => return Ok(t),
+            Lookup::Miss(input, hash) => (input, hash),
+        };
+        let t = self.with_infer_type_config(|m| m.infer_core(e))?;
+        // `reduction_complete()` excludes only runs that hit an internal fuel/reduction abort so
+        // an incomplete result is never stored in the shared cache.
+        if self.reduction_complete() && !self.st.ex.has_any_mvar(t) {
+            self.infer_bridge.as_mut().unwrap().store(e, key, t, input, hash);
+        }
+        Ok(t)
+    }
+
     fn infer_core(&mut self, e: Expr) -> R<Expr> {
         match self.st.get(e) {
+            E::Const(c, us) => self.instantiate_type(c, us).ok_or_else(|| self.invalid_constant(e, c)),
             E::App(..) => {
                 let (f, args) = self.st.app_args(e);
                 self.infer_app(f, &args)
@@ -337,7 +382,10 @@ impl Meta {
     /// constant, delay substitution until the arguments have consumed its binders.
     fn infer_app_head(&mut self, f: Expr, ps: &mut SmallVec<[Name; 8]>, levels: &mut SmallVec<[Level; 8]>) -> R<Expr> {
         self.with_inc_rec_depth(|m| {
-            let E::Const(c, us) = m.st.get(f) else { return m.infer_go(f) };
+            let E::Const(c, us) = m.st.get(f) else { return m.infer_go::<true>(f) };
+            if us != crate::level::Levels(0) && m.infer_bridge.is_some() {
+                return m.infer_go::<true>(f)
+            }
             if us != crate::level::Levels(0) && let Some(&cached) = m.syntactic.const_type.get(&(c, us)) {
                 return Ok(cached);
             }
@@ -545,24 +593,43 @@ impl Meta {
         })
     }
 
+    /// Both telescopes install instances in declaration order, with the
+    /// entire telescope in scope. The class test here can itself throw.
+    fn infer_instances(&mut self, base: super::Ctx, xs: &[Expr]) -> R<()> {
+        for &x in xs {
+            let id = self.fvar_id(x) as usize;
+            if let Some(class) = self.is_class_imp(self.fvars[id].ty)? {
+                self.fvars[id].inst_class = Some(class);
+                let mut c = base;
+                for &y in xs {
+                    c = self.push_node(c, self.fvar_id(y));
+                }
+                self.lctx = c;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn infer_pi(&mut self, e: Expr) -> R<Expr> {
         let saved = self.lctx;
         let r = (|| {
-            let mut lvls = Vec::new();
-            let mut xs: Vec<Expr> = Vec::new();
+            let mut xs = Vec::new();
             let mut body = e;
             while let E::Pi(x, bi, d, b) = self.st.get(body) {
                 crate::units::unit(crate::units::Path::Infer);
                 let d = self.st.instantiate_rev(d, &xs);
-                let l = self.get_level(d)?;
-                lvls.push(l);
-                let h = self.push_local_raw(x, d, None, bi);
-                xs.push(h);
+                xs.push(self.push_local_raw(x, d, None, bi));
                 body = b;
             }
             let t = self.st.instantiate_rev(body, &xs);
+            self.infer_instances(saved, &xs)?;
+            // inferForallType uses foldrM. Its order determines which error
+            // escapes and which results remain in the inference cache.
             let mut l = self.get_level(t)?;
-            for &u in lvls.iter().rev() {
+            let mut origins = self.domain_origins(e)?;
+            for &x in xs.iter().rev() {
+                let d = self.fvars[self.fvar_id(x) as usize].ty;
+                let u = self.domain_level(d, origins.pop())?;
                 l = self.st.lv.imax(u, l);
             }
             // `inferForallType` normalizes the level expression before substituting level assignments.
@@ -601,7 +668,7 @@ impl Meta {
                         let ty = self.st.instantiate_rev(orig_ty, &xs);
                         let lazy = !xs.is_empty() && self.st.ex.lbr(orig_v) > 0;
                         let init_v = if lazy { super::LAZY_LET_VAL } else { orig_v };
-                        let h = self.push_local(x, ty, Some(init_v), BI::Default, nd);
+                        let h = self.push_decl(x, ty, Some(init_v), BI::Default, nd, super::LocalKind::Default, None);
                         let id = self.fvar_id(h);
                         if lazy {
                             self.lazy_lets.insert(id, (orig_v, xs_start, xs.len()));
@@ -615,9 +682,10 @@ impl Meta {
                     _ => break,
                 }
             }
+            self.infer_instances(saved, &xs)?;
             // Only a body with loose variables needs the delayed substitution.
             // A closed application can already have an inferred type in the cache.
-            let ty = if !xs.is_empty() && !self.st.ex.closed(body) && matches!(self.st.get(body), E::App(..)) {
+            let ty = if self.infer_bridge.is_none() && !xs.is_empty() && !self.st.ex.closed(body) && matches!(self.st.get(body), E::App(..)) {
                 self.with_inc_rec_depth(|me| {
                     me.sync_reducibility();
                     me.with_infer_type_config(|m| m.infer_app_inst(body, &xs))
@@ -721,12 +789,12 @@ impl Meta {
         }
         let Some((ctor, nparams, _)) = self.one_ctor_induct(c) else { return Err(invalid(self)) };
         // The constructor's type starts with a binder for each parameter, so this is substitution alone.
-        let mut ct = match self.caches.ctor_type.get(&t) {
+        let mut ct = match self.caches.ctor_type.get(&t).filter(|_| self.infer_bridge.is_none()) {
             Some(&ct) => ct,
             None => {
                 let cf = self.st.cnst_l(ctor, us);
                 let ct = self.infer_app(cf, &targs[..nparams as usize])?;
-                if self.reduction_complete() {
+                if self.infer_bridge.is_none() && self.reduction_complete() {
                     self.caches.ctor_type.insert(t, ct);
                 }
                 ct
@@ -1047,7 +1115,10 @@ impl Meta {
                     };
                     let Some(c) = self.st.const_name(head) else { break None };
                     if self.info.is_class(c) { break Some(c); }
-                    if self.const_kind_tag(c) == Some(Kind::DEFINITION) {
+                    let Some(kind) = self.const_kind_tag(c) else {
+                        return Err(self.invalid_constant(head, c));
+                    };
+                    if kind == Kind::DEFINITION {
                         // The quick test of a definition depends on transparency.
                         if self.info.red(c) == crate::info::Red::Reducible {
                             break self.is_class_reducing(ty)?;

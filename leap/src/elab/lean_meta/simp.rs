@@ -2047,7 +2047,7 @@ fn callback_in<C: Core, T>(rt: &mut Rt<H<C>>, f: &Obj, e: &Rc<SimpEnv>, ctx: &mu
     }
     let (mctx, checkpoint) = state::run_callback_context(rt, e.id(), &roots)?;
     let c = rt.elab().m.lctx();
-    let result = (|| -> R<_> {
+    let result = super::inference::callback(rt, ms, |rt| {
         state::publish_context(rt, ms, mctx)?;
         let meta_ctx_obj = {
             let cached = e.last_meta_ctx.borrow().as_ref().and_then(|(lc, mc)| (*lc == c).then(|| mc.clone()));
@@ -2110,7 +2110,7 @@ fn callback_in<C: Core, T>(rt: &mut Rt<H<C>>, f: &Obj, e: &Rc<SimpEnv>, ctx: &mu
         let mctx = ms.with_value(rt, |st| st.mctx().to_owned());
         state::sync(rt, mctx.borrow())?;
         Ok((r, t1, t2))
-    })();
+    });
     rt.elab().m.set_lctx(c);
     state::run_callback_left(rt, e.id(), checkpoint, result.is_ok());
     let (r, t1, t2) = result?;

@@ -326,7 +326,7 @@ impl Meta {
             fo_approx: true,
             ctx_approx: true,
             const_approx: false,
-            univ_approx: false,
+            no_univ_approx: true,
             in_tc: true,
             ..Default::default()
         });

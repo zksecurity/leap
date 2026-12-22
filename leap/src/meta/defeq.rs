@@ -28,7 +28,10 @@ pub struct Cfg {
     pub quasi_pattern_approx: bool,
     pub const_approx: bool,
     pub stuck_ex: bool,
+    /// `Meta.Context.univApprox`: currently trying universe approximations.
     pub univ_approx: bool,
+    /// `Meta.Config.univApprox := false`: do not start an approximation pass.
+    pub no_univ_approx: bool,
     pub assign_synthetic_opaque: bool,
     pub in_tc: bool,
     /// Whether whnfCore reduces projection structures at most at instances
@@ -62,12 +65,12 @@ pub struct Cfg {
 }
 
 impl Cfg {
-    fn flags(&self) -> [bool; 21] {
+    fn flags(&self) -> [bool; 22] {
         [
             self.fo_approx, self.ctx_approx, self.quasi_pattern_approx, self.const_approx, self.stuck_ex, self.univ_approx,
             self.assign_synthetic_opaque, self.in_tc, self.proj_i, self.proj_none, self.no_iota, self.no_beta, self.no_zeta,
             self.no_zeta_have, self.no_zeta_unused, self.no_proof_irrel, self.no_offset, self.proj_yes, self.eta_not_classes,
-            self.no_unification_hints, self.no_string_lit_to_ctor,
+            self.no_unification_hints, self.no_string_lit_to_ctor, self.no_univ_approx,
         ]
     }
     pub fn bits(&self) -> u32 {
@@ -97,6 +100,7 @@ impl Cfg {
             eta_not_classes: b(18),
             no_unification_hints: b(19),
             no_string_lit_to_ctor: b(20),
+            no_univ_approx: b(21),
         }
     }
     /// The flags whnf results depend on, 0 for the default configuration: with the transparency, the whnf caches' part
@@ -121,6 +125,7 @@ impl Default for Cfg {
             const_approx: false,
             stuck_ex: false,
             univ_approx: false,
+            no_univ_approx: false,
             assign_synthetic_opaque: false,
             in_tc: false,
             proj_i: false,
@@ -294,7 +299,7 @@ impl Meta {
 
     pub(crate) fn retry_postponed_cfg(&mut self, may_postpone: bool) -> R<Result<(), super::levels::PostponedFailure>> {
         let result = self.retry_postponed(may_postpone)?;
-        if may_postpone || self.cfg.in_tc || self.cfg.univ_approx
+        if may_postpone || self.cfg.no_univ_approx || self.cfg.univ_approx
             || !matches!(result, Err(super::levels::PostponedFailure::Stuck)) {
             return Ok(result);
         }
