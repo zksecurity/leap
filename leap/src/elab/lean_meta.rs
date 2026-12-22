@@ -5052,6 +5052,7 @@ pub(crate) fn restore_frontend_linters<C: Core>(e: &mut Elab<C>, saved: &Fronten
     rt.host.open_decls_cache = None;
     rt.host.outer_scopes.clear();
     rt.host.last_cmd_stx = None;
+    rt.host.overlays = Default::default();
     // A native restore replaces the references' values: Lean code has taken none of them (`ref_set`'s protocol on a
     // shared reference), so each is swapped whole, its previous value released.
     for (r, val) in &saved.refs {
