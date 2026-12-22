@@ -200,6 +200,7 @@ theorem nbe.Engine.binds_unused_src {self : nbe.Engine} {p : nbe.V} {own : Optio
   | «Sort» x => exact (body_lift_ok h).1
   | Nat x => exact (body_lift_ok h).1
   | Str x => exact (body_lift_ok h).1
+  | ByteArray x => exact (body_lift_ok h).1
   | Unused => exact (body_lift_ok h).1
 
 /-- A returning pure run of `Engine::pi_uses_binder` on a cursor of legal replies gives the source equation: the two

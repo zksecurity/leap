@@ -51,5 +51,6 @@ theorem scope_backend.PackedNode.decode_view.i3346519130_src {own : Option Input
     exact (body_lift_ok h).1
   · exact (body_lift_ok h).1
   · exact (body_lift_ok h).1
+  · exact (body_lift_ok h).1
 
 end Leap.Host.Transfer

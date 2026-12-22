@@ -37,52 +37,6 @@ theorem nbe.Engine.unknown_decl_src {self : nbe.Engine} {n : U32} {own : Option 
   rw [he', bind_ok]
   exact (body_lift_ok h).1
 
-/-- A returning pure run of `Engine::positive_under_loop` on a cursor of legal replies gives the source equation.
-The loop carries its whole state in the tuple; its only read is `term.Universes::positive` on the store's universes,
-and the recursive call is in tail position. -/
-theorem nbe.Engine.positive_under_loop_src {s : nbe.Store} {own : Option InputId}
-    {params args : Slice U32} {p : U32} {i : Usize}
-    {q rest : Cursor pureSignature} {w : Sum Bool Unit}
-    (hw : ArenaWF s.u.levels)
-    (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.positive_under_loop params args s p i).eval
-      (Leap.Host.Twin.Body.Kernel.nbe.Engine.positive_under_loop params args s p i).entry q =
-      ok (w, rest)) :
-    nbe.Engine.positive_under_loop params args s p i = ok w := by
-  rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.positive_under_loop.eq_body] at h
-  refine Body.mutual_spec
-    (spec := fun (_ : Unit) (x : Slice U32 × Slice U32 × nbe.Store × U32 × Usize)
-      (q : Cursor pureSignature) (w : Sum Bool Unit) _ => ArenaWF x.2.2.1.u.levels →
-      AllReplies (LegalReply pureClosures own) q →
-      nbe.Engine.positive_under_loop x.1 x.2.1 x.2.2.1 x.2.2.2.1 x.2.2.2.2 = ok w)
-    _ ?_ () (params, args, s, p, i) q w rest h hw hq
-  intro _ ⟨params', args', s', p', i'⟩ callCore hcall q' w' mid' hrun hw' hq'
-  dsimp only at hrun hw' ⊢
-  rw [nbe.Engine.positive_under_loop]
-  by_cases hi : i' < Slice.len params'
-  · replace hrun := (evalWith_dite_pos hi).symm.trans hrun
-    simp only [hi, ↓reduceIte]
-    obtain ⟨i2, h2, hrun⟩ := bind_lift_ok hrun
-    rw [h2, bind_ok]
-    by_cases hp : i2 = p'
-    · replace hrun := (evalWith_dite_pos hp).symm.trans hrun
-      simp only [hp, ↓reduceIte]
-      obtain ⟨i3, h3, hrun⟩ := bind_lift_ok hrun
-      rw [h3, bind_ok]
-      obtain ⟨b, mid2, hpos, hrun⟩ := bind_body_ok hrun
-      have hpos' : term.Universes.positive s'.u i3 = ok b :=
-        term.Universes.positive_src (self := s'.u) (a := i3) (r := b) hw' hq' hpos
-      rw [hpos', bind_ok]
-      exact (MBody.evalWith_lift_ok hrun).1
-    · replace hrun := (evalWith_dite_neg hp).symm.trans hrun
-      simp only [hp, ↓reduceIte]
-      obtain ⟨i3, h3, hrun⟩ := bind_lift_ok hrun
-      rw [h3, bind_ok]
-      exact hcall () (params', args', s', p', i3) _ _ _ (MBody.evalWith_call_ok hrun) hw' hq'
-  · replace hrun := (evalWith_dite_neg hi).symm.trans hrun
-    simp only [hi, ↓reduceIte]
-    exact (MBody.evalWith_lift_ok hrun).1
-
 /-- A returning pure run of `check_constant`'s first closure on a cursor of legal replies gives the source
 equation: it destructures its capture, derefs the slice and reads `term::Universes::level_allowed`. -/
 theorem
@@ -223,87 +177,6 @@ theorem nbe.Engine.subst_root_src {self : nbe.Engine} {n : U32} {levels : nbe.Li
       Leap.Host.Transfer.nbe.View.identity_levels_src (hvs ▸ hl) hqm hil
     rw [hil', bind_ok]
     exact (body_lift_ok h).1
-
-/-- Replay positivity under a parameter substitution, following the source's short-circuit branches. -/
-theorem nbe.Engine.positive_under_src {self : nbe.Engine} {l : U32} {params args : Slice U32}
-    (termsWF : ArenaWF self.t.u.levels) (storeWF : ArenaWF self.s.u.levels)
-    {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool}
-    (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.positive_under self l params args).eval
-      (Leap.Host.Twin.Body.Kernel.nbe.Engine.positive_under self l params args).entry q = ok (r, rest)) :
-    nbe.Engine.positive_under self l params args = ok r := by
-  rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.positive_under.eq_body] at h
-  have replay : (∃ used, q = used ++ rest) ∧
-      (ArenaWF self.t.u.levels → ArenaWF self.s.u.levels → AllReplies (LegalReply pureClosures own) q →
-        nbe.Engine.positive_under self l params args = ok r) := by
-    refine Body.mutual_spec
-      (spec := fun (_ : Unit) (p : nbe.Engine × U32 × Slice U32 × Slice U32)
-        (start : Cursor pureSignature) (out : Bool) (finish : Cursor pureSignature) =>
-        (∃ used, start = used ++ finish) ∧
-          (ArenaWF p.1.t.u.levels → ArenaWF p.1.s.u.levels → AllReplies (LegalReply pureClosures own) start →
-            nbe.Engine.positive_under p.1 p.2.1 p.2.2.1 p.2.2.2 = ok out))
-      _ ?_ () (self, l, params, args) q r rest h
-    intro _ ⟨engine, level, ps, us⟩ callCore ih start out finish run
-    refine ⟨member_prefix (fun j x q w mid hs => (ih j x q w mid hs).1) _ _ run, ?_⟩
-    intro termsOK storeOK legal
-    dsimp only at run termsOK storeOK ⊢
-    rw [Kernel.nbe.Engine.positive_under.eq_def]
-    obtain ⟨offset, offsetEq, run⟩ := bind_lift_ok run
-    obtain ⟨node, afterRead, nodeRun, afterNode⟩ := bind_body_ok run
-    have nodeEq : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-        level_ast.Univ.Insts.Leap_kernelStoragePageRecord engine.t.u.levels offset = ok node :=
-      arena_index_transfer .Univ termsOK.base legal nodeRun
-    obtain ⟨_, readPrefix⟩ := body_prefix _ _ nodeRun
-    have legalRead := allReplies_suffix (readPrefix ▸ legal)
-    rw [offsetEq, bind_ok, nodeEq, bind_ok]
-    cases node with
-    | Zero | Succ => exact (MBody.evalWith_lift_ok afterNode).1
-    | Param p =>
-      dsimp only
-      obtain ⟨value, _, loopRun, tailRun⟩ := bind_body_ok afterNode
-      have loopEq : nbe.Engine.positive_under_loop ps us engine.s p 0#usize = ok value :=
-        nbe.Engine.positive_under_loop_src storeOK legalRead loopRun
-      rw [loopEq, bind_ok]
-      exact (MBody.evalWith_lift_ok tailRun).1
-    | Max left right =>
-      dsimp only
-      obtain ⟨isPositive, afterLeft, leftRun, tailRun⟩ := bind_call_ok afterNode
-      obtain ⟨⟨_, leftPrefix⟩, leftSpec⟩ := ih () (engine, left, ps, us) afterRead _ afterLeft leftRun
-      have leftEq : nbe.Engine.positive_under engine left ps us = ok isPositive :=
-        leftSpec termsOK storeOK legalRead
-      rw [leftEq, bind_ok]
-      by_cases positive : isPositive = true
-      · rw [ite_eq_left positive]
-        exact (MBody.evalWith_lift_ok ((evalWith_dite_pos positive).symm.trans tailRun)).1
-      · rw [ite_eq_right positive]
-        have rightRun := MBody.evalWith_call_ok ((evalWith_dite_neg positive).symm.trans tailRun)
-        exact (ih () (engine, right, ps, us) afterLeft out finish rightRun).2
-          termsOK storeOK (allReplies_suffix (leftPrefix ▸ legalRead))
-    | IMax _ right =>
-      exact (ih () (engine, right, ps, us) afterRead out finish (MBody.evalWith_call_ok afterNode)).2
-        termsOK storeOK legalRead
-  exact replay.2 termsWF storeWF hq
-
-/-- Replay the arity check and the selected universe positivity test. -/
-theorem nbe.Engine.positive_instance_src {self : nbe.Engine} {l : U32}
-    {params : Slice U32} {levels : nbe.List}
-    (termsWF : ArenaWF self.t.u.levels) (storeWF : ArenaWF self.s.u.levels)
-    {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool}
-    (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.positive_instance self l params levels).eval
-      (Leap.Host.Twin.Body.Kernel.nbe.Engine.positive_instance self l params levels).entry q = ok (r, rest)) :
-    nbe.Engine.positive_instance self l params levels = ok r := by
-  rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.positive_instance.eq_body] at h
-  unfold nbe.Engine.positive_instance
-  obtain ⟨view, viewEq, h⟩ := body_bind_lift_ok h
-  obtain ⟨levelSlice, sliceEq, h⟩ := body_bind_lift_ok h
-  obtain ⟨args, argsEq, h⟩ := body_bind_lift_ok h
-  rw [viewEq, bind_ok, sliceEq, bind_ok, argsEq, bind_ok]
-  by_cases different : (params.len != args.len) = true
-  · rw [ite_eq_left different]
-    exact term.Terms.positive_src termsWF hq ((body_dite_pos different).symm.trans h)
-  · rw [ite_eq_right different]
-    exact nbe.Engine.positive_under_src termsWF storeWF hq ((body_dite_neg different).symm.trans h)
 
 /-- Replay equality of two universe handles, including the comparison-cache writeback. -/
 theorem nbe.Engine.level_eq_src {self : nbe.Engine} {a b : U32}
@@ -484,7 +357,7 @@ theorem nbe.Engine.never_zero_src {self : nbe.Engine} {n : U32}
     dsimp! (config := {zeta := true, iota := true, proj := true}) only at tailRun ⊢
     generalize decl.kind = kind at tailRun ⊢
     cases kind <;> try exact (body_lift_ok tailRun).1
-    case Inductive _ _ _ _ _ _ _ level _ =>
+    case Inductive _ _ _ _ _ _ level _ _ _ _ _ _ =>
       obtain ⟨positive, _, positiveRun, doneRun⟩ := body_bind_ok tailRun
       obtain ⟨_, declPrefix⟩ := body_prefix _ _ declRun
       have positiveEq : term.Terms.positive self.t level = ok positive :=
