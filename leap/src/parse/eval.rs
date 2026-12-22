@@ -334,7 +334,7 @@ pub struct Eval<'a, 'b> {
     pub k: &'a Kinds,
     prims: &'a FxHashMap<Name, (Prim, usize)>,
     kn: &'a Known,
-    consts: &'a mut crate::shared::LaneMap<Name, V>,
+    consts: &'a mut crate::shared::LaneMap<(Name, u32), V>,
     /// The file's text, for the substrings of syntax values.
     pub text: Arc<str>,
     /// The parser declarations being evaluated, innermost last.
@@ -381,7 +381,7 @@ impl Builtins {
 /// Evaluated constants are local to the evaluator; builtin names are shared across commands.
 #[derive(Default)]
 pub struct Memo {
-    consts: crate::shared::LaneMap<Name, V>,
+    consts: crate::shared::LaneMap<(Name, u32), V>,
     builtins: Rc<OnceCell<Builtins>>,
 }
 
@@ -631,9 +631,6 @@ impl<'a, 'b> Eval<'a, 'b> {
     }
 
     fn constant(&mut self, n: Name) -> R<V> {
-        if let Some(v) = self.consts.get(&n) {
-            return Ok(v.clone());
-        }
         if let Some(&(p, arity)) = self.prims.get(&n) {
             let v = V::App(Head::Prim(p, arity as u8), self.empty_env.clone());
             return if arity == 0 { self.prim(p, Vec::new()) } else { Ok(v) };
@@ -650,7 +647,10 @@ impl<'a, 'b> Eval<'a, 'b> {
             Partial(Name, Expr, u8),
             Opaque,
         }
-        let c = self.src.env_get(n).ok_or_else(|| format!("unknown constant {}", self.src.names().display(n)))?;
+        let (const_id, _, c) = self.src.env_get_id(n).ok_or_else(|| format!("unknown constant {}", self.src.names().display(n)))?;
+        if let Some(v) = self.consts.get(&(n, const_id)) {
+            return Ok(v.clone());
+        }
         let of = match &c.kind {
             Kind::Ctor { .. } => Of::Ctor,
             Kind::Rec { .. } => Of::Rec,
@@ -684,7 +684,7 @@ impl<'a, 'b> Eval<'a, 'b> {
             Of::Erased => V::Erased,
             Of::Def(value, is_parser) => {
                 if is_parser {
-                    return self.parser_const(n, value);
+                    return self.parser_const(n, const_id, value);
                 }
                 self.trail.push(n);
                 let empty = self.empty_env.clone();
@@ -696,15 +696,15 @@ impl<'a, 'b> Eval<'a, 'b> {
             Of::Partial(imp, _, k) => V::App(Head::Partial(imp, k), self.empty_env.clone()),
             Of::Opaque => unreachable!(),
         };
-        self.consts.insert(n, v.clone());
+        self.consts.insert((n, const_id), v.clone());
         Ok(v)
     }
 
     /// A parser declaration: a node that refers to its definition, so that the definition may refer to it.
-    fn parser_const(&mut self, n: Name, value: Expr) -> R<V> {
+    fn parser_const(&mut self, n: Name, const_id: u32, value: Expr) -> R<V> {
         let hole = self.g.add(P::Hole(n));
         self.g.decl_node_insert(hole, n);
-        self.consts.insert(n, V::P(hole));
+        self.consts.insert((n, const_id), V::P(hole));
         self.stack.push(n);
         let empty = self.empty_env.clone();
         let r = self.eval(&empty, value).and_then(|v| self.to_parser(v));
@@ -1455,6 +1455,9 @@ impl Interp for Rt<'_, '_> {
     fn is_parser_decl(&mut self, n: Name) -> bool {
         let parser_types: Vec<Name> = ["Lean.Parser.Parser", "Lean.Parser.TrailingParser", "Lean.ParserDescr", "Lean.TrailingParserDescr"].iter().map(|t| self.src.names_mut().of(t)).collect();
         self.src.env_get(n).is_some_and(|c| matches!(self.src.ex().get(c.ty), crate::expr::E::Const(t, _) if parser_types.contains(&t)))
+    }
+    fn decl_identity(&self, n: Name) -> Option<(u32, Name)> {
+        self.src.env_decl_id(n)
     }
     fn resolve_parser(&mut self, id: Name, opened: &[Name]) -> Vec<Name> {
         let resolved = self.src.resolve_global(id, opened);

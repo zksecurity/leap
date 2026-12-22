@@ -48,7 +48,40 @@ impl Host for Elab<Meta> {
         &self.m.env
     }
     fn env_get(&self, n: Name) -> Option<&crate::env::Const> {
-        self.m.env.get(&self.m.st, n)
+        self.env_get_id(n).map(|(_, _, c)| c)
+    }
+    fn env_get_id(&self, n: Name) -> Option<(u32, Name, &crate::env::Const)> {
+        let (i, _) = self.m.seen_form_unset_exporting(n)?;
+        let owner = self.m.modules.as_ref().map_or(Name::ANON, |ms| ms.name(ms.of_const(i)));
+        Some((i as u32, owner, self.m.env.at(&self.m.st, i)))
+    }
+    fn env_decl_id(&self, n: Name) -> Option<(u32, Name)> {
+        let (i, _) = self.m.seen_form_unset_exporting(n)?;
+        let owner = self.m.modules.as_ref().map_or(Name::ANON, |ms| ms.name(ms.of_const(i)));
+        Some((i as u32, owner))
+    }
+    fn env_get_builtin_id(&self, n: Name) -> Option<(u32, Name, &crate::env::Const)> {
+        let i = self.m.env.index_of(n)?;
+        let owner = self.m.modules.as_ref().map_or(Name::ANON, |ms| ms.name(ms.of_const(i)));
+        Some((i as u32, owner, self.m.env.at(&self.m.st, i)))
+    }
+    fn env_decl_builtin_id(&self, n: Name) -> Option<(u32, Name)> {
+        let i = self.m.env.index_of(n)?;
+        let owner = self.m.modules.as_ref().map_or(Name::ANON, |ms| ms.name(ms.of_const(i)));
+        Some((i as u32, owner))
+    }
+    fn enter_parser_visibility_str(&mut self, module: &str) -> Option<crate::meta::ParserVisibilitySaved> {
+        if self.m.visible_constants.is_some() || !self.m.env.has_repeated() {
+            return None;
+        }
+        let name = crate::meta::discr::parse_name(&mut self.m.st.names, module);
+        self.m.enter_parser_visibility(name)
+    }
+    fn enter_parser_visibility(&mut self, module: Name) -> Option<crate::meta::ParserVisibilitySaved> {
+        self.m.enter_parser_visibility(module)
+    }
+    fn leave_parser_visibility(&mut self, saved: crate::meta::ParserVisibilitySaved) {
+        self.m.leave_parser_visibility(saved);
     }
     /// The elaborator's `resolveGlobalName` (aliases, `protected` names, `open`s), with the private names of the
     /// module and its effective `import all` modules whatever the exporting state.
@@ -65,7 +98,15 @@ impl Host for Elab<Meta> {
             std::sync::Arc::new(opens)
         };
         let ns = self.command.scope.ns;
-        let mut g = crate::elab::resolve::EnvNames { names: &mut self.m.st.names, env: &self.m.env, info: Some(&self.m.info), private_modules, opens };
+        let mut g = crate::elab::resolve::EnvNames {
+            names: &mut self.m.st.names,
+            env: &self.m.env,
+            modules: self.m.modules.as_ref(),
+            visible: self.m.visible_constants.as_ref(),
+            info: Some(&self.m.info),
+            private_modules,
+            opens,
+        };
         crate::elab::resolve::resolve_global_name(&mut g, ns, id)
     }
     fn runs_lean(&self) -> bool {
