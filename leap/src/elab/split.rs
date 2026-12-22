@@ -55,7 +55,7 @@ impl<C: Core> Elab<C> {
                 Some(gs) => gs,
                 None => {
                     let target = self.goal_type(g);
-                    let cases_hint = self.split_cases_hint(target);
+                    let cases_hint = self.split_destruct_hint(true, target);
                     return self.throw_tactic_ex("split", g, crate::md![
                         "Could not split an `if` or `match` expression in the goal",
                         cases_hint, self.split_trace_hint(),
@@ -69,7 +69,7 @@ impl<C: Core> Elab<C> {
                     None => {
                         let ty = self.m.fdecl(x).ty;
                         let e = self.m.st().fvar(x);
-                        let cases_hint = self.split_cases_hint(ty);
+                        let cases_hint = self.split_destruct_hint(false, ty);
                         return self.throw_tactic_ex("split", g, crate::md![
                             "Could not split an `if` or `match` expression in the type", MsgData::InlineExpr(ty),
                             "of `", e, "`", cases_hint, self.split_trace_hint(),
@@ -124,7 +124,7 @@ impl<C: Core> Elab<C> {
         }
     }
 
-    fn split_cases_hint(&mut self, ty: Expr) -> MsgData {
+    fn split_destruct_hint(&mut self, is_goal: bool, ty: Expr) -> MsgData {
         let Some(head) = self.m.st_ref().const_name(self.m.st_ref().app_fn(ty)) else { return "".into() };
         let kind = if head == self.m.n("And") {
             "conjunction"
@@ -135,7 +135,11 @@ impl<C: Core> Elab<C> {
         } else {
             return "".into();
         };
-        MsgData::Hint(format!("If you meant to destruct this {kind}, use the `cases` tactic instead"))
+        if is_goal {
+            MsgData::Hint(format!("If you meant to split this {kind} into its components, use the `constructor` tactic instead"))
+        } else {
+            MsgData::Hint(format!("If you meant to destruct this {kind}, use the `cases` tactic instead"))
+        }
     }
 
     fn could_not_split_wildcard(&mut self, g: u32, hyps: &[u32]) -> R<()> {

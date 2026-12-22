@@ -900,7 +900,8 @@ impl<C: Core> Elab<C> {
                 self.eqn_goal_refl(g, &[])?
             };
             if rfl_ok { continue; }
-            if self.contradiction_with_gen_diseq(g, true)? { continue; }
+            // Lean 4.38 `EqnsUtils.tryContradiction`: `contradictionCore { useDecide := false, genDiseq := true }`.
+            if self.contradiction_with_opts(g, false, true, true)? { continue; }
             if structural.is_some() && let Some(next) = self.whnf_equation_goal(g)? {
                 pending.push(next);
                 continue;
