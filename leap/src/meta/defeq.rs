@@ -154,12 +154,21 @@ pub type FunInfo = Rc<Vec<ParamInfo>>;
 /// A defeq cache key (Lean's `DefEqCacheKey`): the two terms in a fixed order and the configuration's key.
 pub type DefEqKey = (Expr, Expr, u64);
 
-/// A comparison's result, and whether finding it consulted the unification hints: an instance search which reuses it
-/// depends on them as if it had compared the terms itself.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A comparison's result and what finding it depended on: an instance search which reuses it depends on that as if it
+/// had compared the terms itself.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Verdict {
     pub equal: bool,
-    pub hints: bool,
+    /// Whether it consulted the unification hints.
+    hints: bool,
+    /// The dependencies of the instance searches it ran, when it ran some.
+    searches: Option<Rc<super::synth::SynthDeps>>,
+}
+
+impl Verdict {
+    fn new(equal: bool, deps: super::synth::SynthDeps) -> Self {
+        Verdict { equal, hints: deps.hints, searches: deps.has_searches().then(|| Rc::new(deps)) }
+    }
 }
 
 /// A comparison can read a metavariable through a local let value without either term mentioning it.
@@ -636,18 +645,23 @@ impl Meta {
         Ok(true)
     }
 
-    /// A comparison's result, and whether it consulted the unification hints.
-    fn noting_hints<T>(&mut self, compare: impl FnOnce(&mut Self) -> T) -> (T, bool) {
-        let outer = std::mem::replace(&mut self.synth.deps.hints, false);
+    /// A comparison's result and its own dependencies, which are those of what encloses it too.
+    fn with_own_deps<T>(&mut self, compare: impl FnOnce(&mut Self) -> T) -> (T, super::synth::SynthDeps) {
+        let outer = std::mem::take(&mut self.synth.deps);
+        self.synth.comparing += 1;
         let r = compare(self);
-        let hints = self.synth.deps.hints;
-        self.synth.deps.hints |= outer;
-        (r, hints)
+        self.synth.comparing -= 1;
+        let deps = std::mem::replace(&mut self.synth.deps, outer);
+        if self.records_deps() { self.synth.merge_deps(&deps); }
+        (r, deps)
     }
 
-    /// A kept result, whose dependency on the unification hints is then the running search's too.
-    fn reuse(&mut self, verdict: Verdict) -> bool {
-        self.synth.deps.hints |= verdict.hints;
+    /// A kept result, whose dependencies are then those of the running search or comparison too.
+    fn reuse(&mut self, verdict: &Verdict) -> bool {
+        if self.records_deps() {
+            self.synth.deps.hints |= verdict.hints;
+            if let Some(deps) = &verdict.searches { self.synth.merge_deps(deps); }
+        }
         verdict.equal
     }
 
@@ -658,16 +672,17 @@ impl Meta {
         self.sync_reducibility();
         let state = self.state_id();
         if self.can_unfold_custom.is_none()
-            && let Some(&(cached_state, r, let_mvar)) = self.caches.binding.get(&key)
+            && let Some(&(cached_state, ref r, let_mvar)) = self.caches.binding.get(&key)
             && cached_state == state
         {
+            let r = r.clone();
             self.whnf_let_mvar |= let_mvar;
-            return Ok(self.reuse(r));
+            return Ok(self.reuse(&r));
         }
         let np = self.postponed.len();
         let outer = std::mem::replace(&mut self.whnf_let_mvar, false);
         let saved = self.lctx;
-        let (r, hints) = self.noting_hints(|m| m.defeq_binding_go(a, b, saved, &mut Vec::new(), &mut Vec::new()));
+        let (r, deps) = self.with_own_deps(|m| m.defeq_binding_go(a, b, saved, &mut Vec::new(), &mut Vec::new()));
         self.lctx = saved;
         let let_mvar = self.whnf_let_mvar;
         self.whnf_let_mvar |= outer;
@@ -676,8 +691,10 @@ impl Meta {
             && self.postponed.len() == np
             && self.reduction_complete()
             && let Ok(r) = r
+            // The key has the local instances, and not the `synthPending` depth and limit the searches ran at.
+            && !deps.has_searches()
         {
-            self.caches.binding.insert(key, (state, Verdict { equal: r, hints }, let_mvar));
+            self.caches.binding.insert(key, (state, Verdict::new(r, deps), let_mvar));
         }
         r
     }
@@ -1844,18 +1861,20 @@ impl Meta {
                 self.caches.defeq_closed.clear();
             }
         }
-        let cached = if closed { self.caches.defeq_closed.get(&key) } else if perm { self.caches.defeq.get(&key) } else { self.dq.transient.get(&key) };
-        if let Some(&r) = cached {
-            return Ok(self.reuse(r));
+        // A closed comparison that ran instance searches is among the call's own: they read the local instances.
+        let cached = if closed { self.caches.defeq_closed.get(&key).or_else(|| self.caches.defeq.get(&key)) } else if perm { self.caches.defeq.get(&key) } else { self.dq.transient.get(&key) };
+        if let Some(r) = cached.cloned() {
+            return Ok(self.reuse(&r));
         }
         let state = self.state_id();
         let local_key = (key, self.lctx, self.depth, self.level_assign_depth);
         if self.can_unfold_custom.is_none()
-            && let Some(&(cached_state, r)) = self.caches.defeq_local.values.get(&local_key)
-            && cached_state == state
+            && let Some((cached_state, r)) = self.caches.defeq_local.values.get(&local_key)
+            && *cached_state == state
         {
+            let r = r.clone();
             self.whnf_let_mvar = true;
-            return Ok(self.reuse(r));
+            return Ok(self.reuse(&r));
         }
         let np = self.postponed.len();
         if self.trace_defeq {
@@ -1863,7 +1882,7 @@ impl Meta {
         }
         self.defeq_depth += 1;
         let outer = std::mem::replace(&mut self.whnf_let_mvar, false);
-        let (r, hints) = self.noting_hints(|m| m.expensive(t, s));
+        let (r, deps) = self.with_own_deps(|m| m.expensive(t, s));
         // Unfolding a local let can reveal metavariables whose assignments leave the cache key unchanged.
         let let_mvar = self.whnf_let_mvar;
         self.whnf_let_mvar |= outer;
@@ -1873,12 +1892,12 @@ impl Meta {
         }
         let r = r?;
         if np == self.postponed.len() && self.reduction_complete() {
-            let verdict = Verdict { equal: r, hints };
+            let verdict = Verdict::new(r, deps);
             if let_mvar {
                 if self.can_unfold_custom.is_none() && self.state_id() == state {
                     self.caches.defeq_local.values.insert(local_key, (state, verdict));
                 }
-            } else if closed {
+            } else if closed && verdict.searches.is_none() {
                 self.caches.defeq_closed.insert(key, verdict);
             } else if perm {
                 self.caches.defeq.insert(key, verdict);
@@ -3217,7 +3236,7 @@ mod tests {
         assert!(m.assign_epoch > epoch_before);
         assert_eq!(m.state_id(), state_before);
         let key = (m.defeq_key(lhs, rhs), m.lctx, m.depth, m.level_assign_depth);
-        assert_eq!(m.caches.defeq_local.values.get(&key), Some(&(state_before, Verdict { equal: false, hints: true })));
+        assert_eq!(m.caches.defeq_local.values.get(&key), Some(&(state_before, Verdict { equal: false, hints: true, searches: None })));
 
         // Rolling back past `id := zero` and assigning `id := one` must NOT reuse the old state_id.
         m.restore(saved);

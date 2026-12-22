@@ -6612,7 +6612,7 @@ fn store_artifact_opt(cx: &mut Cx, k: usize, origin: crate::artifact::Origin, co
     if !unexposed.is_empty() {
         let mapped_k = cx.e.m.root_kernels.sources.image_index(k as u32);
         if let Some(kernel) = cx.e.m.kernel.as_mut() {
-            kernel.register_unexposed_defs(&[(mapped_k, unexposed)])
+            kernel.register_unexposed_defs(mapped_k, unexposed)
                 .unwrap_or_else(|e| panic!("registering unexposed definitions for {}: {e}", cx.artifacts.name(k)));
         }
     }
