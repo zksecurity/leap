@@ -37,7 +37,7 @@ open Leap.SessionTheory (CtxEquiv)
 namespace Layered.Check
 
 /-- Single-rule primary ι-reduction obligation (without `B.RecAllowed`, which
-`recAllowed_of_generate_phase3` discharges separately) for `publicRule_iota_sound_primary`. -/
+`recAllowed_of_admission` discharges separately) for `publicRule_iota_sound_primary`. -/
 def PrimaryRuleIotaOblig {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig} {I : Inductive ζ₀ ι}
     {pre₁ : punitEnv.as ⟶ (E₀.snoc (.inductive I)).as}
     (B₁ : BindingTable (E₀.snoc (.inductive I)) pre₁)
@@ -139,7 +139,7 @@ def IndRowBind {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig} {I : Inductive ζ
       ∃ occC, B₁.resolve (ind.ctors.val[j]'hj) = some occC ∧
         B₁.coord occC = some (.ctor .here s ⟨j, hct ▸ hj⟩)) ∧
   (recursive = false → ∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')), (ι.ctors s' c).nrecFields = 0) ∧
-  (B.level ≠ .zero →
+  (ind.is_impredicative = false →
     (∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')) (f : Fin (ι.ctors s' c).nfields),
       ((B.ctors s' c).ordinary f).level ≤ B.level) ∧
     (∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')) (r : Fin (ι.ctors s' c).nrecFields),
@@ -411,18 +411,20 @@ def CtorsOrdMatch {ζ₀ : Sigs} {E₀ : Env ζ₀} {pre : punitEnv.as ⟶ E₀.
         (ctors[j]'hj) (shapes[j]'hjs).val names lvls
 
 /-- `c` fills one of the `Known` slots whose names the strengthening keeps in every masked world
-(`KnownClean`, `StringKnownClean`). -/
+(`KnownClean`, `StringKnownClean`, `ByteArrayKnownClean`). -/
 def KnownSlot (W : World) (c : U32) : Prop :=
   W.known.nat = some c ∨ W.known.nat_zero = some c ∨ W.known.nat_succ = some c ∨
     W.known.bool_true = some c ∨ W.known.bool_false = some c ∨ W.known.string = some c ∨
     W.known.string_of_list = some c ∨ W.known.char_ = some c ∨ W.known.char_of_nat = some c ∨
+    W.known.byte_array = some c ∨ W.known.array = some c ∨ W.known.array_mk = some c ∨
+    W.known.uint8 = some c ∨ W.known.uint8_of_nat = some c ∨
     W.known.list = some c ∨ W.known.list_nil = some c ∨ W.known.list_cons = some c
 
 /-- A name no known constant slot holds fills no `Known` slot. -/
 theorem not_knownSlot {W : World} {m : U32} (h : ∀ i : Nat, (knownOptions W.known)[i]? ≠ some (some m)) :
     ¬ KnownSlot W m := by
   intro hk
-  rcases hk with hk | hk | hk | hk | hk | hk | hk | hk | hk | hk | hk | hk
+  rcases hk with hk | hk | hk | hk | hk | hk | hk | hk | hk | hk | hk | hk | hk | hk | hk | hk | hk
   · exact h 0 (by simp [knownOptions, hk])
   · exact h 1 (by simp [knownOptions, hk])
   · exact h 2 (by simp [knownOptions, hk])
@@ -432,6 +434,11 @@ theorem not_knownSlot {W : World} {m : U32} (h : ∀ i : Nat, (knownOptions W.kn
   · exact h 4 (by simp [knownOptions, hk])
   · exact h 5 (by simp [knownOptions, hk])
   · exact h 6 (by simp [knownOptions, hk])
+  · exact h 16 (by simp [knownOptions, hk])
+  · exact h 14 (by simp [knownOptions, hk])
+  · exact h 15 (by simp [knownOptions, hk])
+  · exact h 18 (by simp [knownOptions, hk])
+  · exact h 19 (by simp [knownOptions, hk])
   · exact h 7 (by simp [knownOptions, hk])
   · exact h 8 (by simp [knownOptions, hk])
   · exact h 9 (by simp [knownOptions, hk])
