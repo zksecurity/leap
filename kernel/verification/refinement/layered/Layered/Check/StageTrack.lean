@@ -3,6 +3,7 @@ import Layered.Check.GenerateInner
 import Layered.Check.FreshUniverse
 import Layered.Check.CheckBlockBasics
 import Layered.Check.GenerateInnerCalls
+import Model.ProofParts
 
 /-!
 # A clean context cache along an inductive block
@@ -122,11 +123,14 @@ structure TrackPred (P : parse.Input → Prop) : Prop where
   insertDecl : ∀ {inp out : parse.Input} {d : alloc.sync.Arc env.Decl}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)},
     P inp → parse.Input.insert_decl_arc inp d = Result.ok (r, out) → P out
+  restart : ∀ {inp out : parse.Input}, P inp → CacheTrack out out →
+    (∀ text, SpellingText text → nameGet out.env text = nameGet inp.env text) → P out
   tracked : ∀ {inp : parse.Input}, P inp → CacheTracked inp
 
 theorem cacheTracked_trackPred : TrackPred CacheTracked :=
   ⟨fun T f => T.elim fun cap Tc => ⟨cap, f cap Tc⟩,
-    fun T h => T.elim fun _ Tc => (Tc.insert_decl_arc h).elim fun cap' ⟨T', _⟩ => ⟨cap', T'⟩, id⟩
+    fun T h => T.elim fun _ Tc => (Tc.insert_decl_arc h).elim fun cap' ⟨T', _⟩ => ⟨cap', T'⟩,
+    fun _ T' _ => ⟨_, T'⟩, id⟩
 
 /-- The input's cached context is tracked from a fresh capture whose spellings are those of `e0`. -/
 def CacheTrackedAt (e0 : env.Environment) (inp : parse.Input) : Prop :=
@@ -149,6 +153,7 @@ theorem cacheTrackedAt_trackPred (e0 : env.Environment) : TrackPred (CacheTracke
   keep T f := T.elim fun cap ⟨Tc, ha⟩ => ⟨cap, f cap Tc, ha⟩
   insertDecl T h := T.elim fun _ ⟨Tc, ha⟩ => (Tc.insert_decl_arc h).elim fun cap' ⟨T', hn⟩ =>
     ⟨cap', T', fun text hs => (hn text hs).trans (ha text hs)⟩
+  restart T T' hsame := ⟨_, T', fun text hs => (hsame text hs).trans (T.names text hs)⟩
   tracked T := T.elim fun cap ⟨Tc, _⟩ => ⟨cap, Tc⟩
 
 namespace TrackPred
@@ -509,10 +514,10 @@ theorem install_rules_trackP {P : parse.Input → Prop} (hP : TrackPred P) {inp 
   cases Result.ok_injective h
   exact hP.congr (install_rules_loop_trackP hP _ _ _ hl T (by simpa using hp)) rfl rfl rfl rfl
 
-theorem install_inductive_metadata_loop_trackP {P : parse.Input → Prop} (hP : TrackPred P) (recursive reflexive : Bool) (nested : Usize) (result : U32) :
+theorem install_inductive_metadata_loop_trackP {P : parse.Input → Prop} (hP : TrackPred P) (recursive : Bool) (nested : Usize) (result : U32) :
     ∀ (iter : core.iter.adapters.zip.Zip (core.slice.iter.Iter inductive.Ind) (core.slice.iter.Iter U32))
       (inp out : parse.Input),
-      inductive.install_inductive_metadata_loop iter inp recursive reflexive nested result = Result.ok out →
+      inductive.install_inductive_metadata_loop iter inp recursive nested result = Result.ok out →
       P inp → (∀ i ∈ sliceRest iter.fst, ∃ x, lookupDeclInMap inp.env.decls i.d.name = Result.ok (some x)) →
       P out := by
   partial_induct inductive.install_inductive_metadata_loop
@@ -540,8 +545,8 @@ theorem install_inductive_metadata_loop_trackP {P : parse.Input → Prop} (hP : 
 
 
 theorem install_inductive_metadata_trackP {P : parse.Input → Prop} (hP : TrackPred P) {inp out : parse.Input} {inds : Slice inductive.Ind}
-    {recursive reflexive : Bool} {nested : Usize} {result : U32} {index_levels : Slice U32}
-    (h : inductive.install_inductive_metadata inp inds recursive reflexive nested result index_levels = Result.ok out)
+    {recursive : Bool} {nested : Usize} {result : U32} {index_levels : Slice U32}
+    (h : inductive.install_inductive_metadata inp inds recursive nested result index_levels = Result.ok out)
     (T : P inp) (hp : ∀ i ∈ inds.val, ∃ x, lookupDeclInMap inp.env.decls i.d.name = Result.ok (some x)) :
     P out := by
   unfold inductive.install_inductive_metadata at h
@@ -552,7 +557,7 @@ theorem install_inductive_metadata_trackP {P : parse.Input → Prop} (hP : Track
   simp only [core.iter.traits.iterator.Iterator.zip.trait_default, core.iter.traits.iterator.Iterator.zip.default,
     SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter, bind_ok] at hiter
   cases Result.ok_injective hiter
-  exact install_inductive_metadata_loop_trackP hP _ _ _ _ _ _ _ h2 T (by simpa [sliceRest] using hp)
+  exact install_inductive_metadata_loop_trackP hP _ _ _ _ _ _ h2 T (by simpa [sliceRest] using hp)
 
 theorem CacheTracked.rows {inp : parse.Input} (T : CacheTracked inp) : ∃ rows, EnvRows inp.env rows := by
   obtain ⟨_, T⟩ := T
@@ -767,118 +772,398 @@ theorem declare_constructors_compact {inp out : parse.Input} {ctors : Slice indu
   cases Result.ok_injective hiter
   exact declare_constructors_loop_compact np _ _ _ h
 
-#decompose inductive.generate_inner GenInnerTrackC.split
-  afterLets (branch 0 (full)) => GenInnerTrackC.stage2
+private theorem declare_inductive_formers_as_axioms_loop_trackP {P : parse.Input → Prop} (hP : TrackPred P) :
+    ∀ (iter : core.slice.iter.Iter inductive.Ind) (inp : parse.Input)
+      (res : core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input),
+      inductive.declare_inductive_formers_as_axioms_loop iter inp = Result.ok res → P inp → P res.2 := by
+  partial_induct inductive.declare_inductive_formers_as_axioms_loop
+  intro loop ih iter inp res h T
+  obtain ⟨⟨o, iter1⟩, -, h⟩ := bind_eq_ok h
+  cases o with
+  | none => cases Result.ok_injective h; exact T
+  | some i =>
+    obtain ⟨d1, -, h⟩ := bind_eq_ok h
+    obtain ⟨⟨r, input1⟩, hins, h⟩ := bind_eq_ok h
+    have T' := hP.insert_decl T hins
+    cases r with
+    | Ok _ => exact ih _ _ _ h T'
+    | Err _ => cases Result.ok_injective h; exact T'
 
-private theorem generate_inner_trackP_stage2 {cfg : limits.Config} {P : parse.Input → Prop} (hP : TrackPred P)
+theorem declare_inductive_formers_as_axioms_trackP {P : parse.Input → Prop} (hP : TrackPred P)
+    {inp out : parse.Input} {inds : Slice inductive.Ind}
+    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    (h : inductive.declare_inductive_formers_as_axioms inp inds = Result.ok (r, out)) (T : P inp) : P out := by
+  unfold inductive.declare_inductive_formers_as_axioms at h
+  obtain ⟨iter, -, h⟩ := bind_eq_ok h
+  exact declare_inductive_formers_as_axioms_loop_trackP hP _ _ _ h T
+
+private theorem declare_inductive_formers_as_axioms_loop_frame :
+    ∀ (iter : core.slice.iter.Iter inductive.Ind) (inp : parse.Input)
+      (res : core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input),
+      inductive.declare_inductive_formers_as_axioms_loop iter inp = Result.ok res →
+      res.2.views = inp.views ∧ res.2.env.names = inp.env.names ∧
+      res.2.env.name_map = inp.env.name_map ∧ res.2.env.name_keys = inp.env.name_keys ∧
+      res.2.env.name_intern = inp.env.name_intern ∧
+      res.2.env.compact_name_intern = inp.env.compact_name_intern := by
+  partial_induct inductive.declare_inductive_formers_as_axioms_loop
+  intro loop ih iter inp res h
+  obtain ⟨⟨o, iter1⟩, -, h⟩ := bind_eq_ok h
+  cases o with
+  | none => cases Result.ok_injective h; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  | some i =>
+    obtain ⟨d1, -, h⟩ := bind_eq_ok h
+    obtain ⟨⟨r, input1⟩, hins, h⟩ := bind_eq_ok h
+    have hcomp := insert_decl_compact hins
+    have hstep : input1.views = inp.views ∧ input1.env.names = inp.env.names ∧
+        input1.env.name_map = inp.env.name_map ∧ input1.env.name_keys = inp.env.name_keys ∧
+        input1.env.name_intern = inp.env.name_intern := by
+      unfold parse.Input.insert_decl parse.Input.insert_decl_arc at hins
+      simp only [lift, alloc.sync.Arc.new, alloc.sync.Arc.deref, bind_ok] at hins
+      obtain ⟨⟨ans, ev⟩, hia, hins⟩ := bind_eq_ok hins
+      have he : ev.names = inp.env.names ∧ ev.name_map = inp.env.name_map ∧
+          ev.name_keys = inp.env.name_keys ∧ ev.name_intern = inp.env.name_intern := by
+        unfold env.Environment.insert_arc at hia
+        have hput {e0 e1 : env.Environment} {d : alloc.sync.Arc env.Decl}
+            (hp : env.Environment.put e0 d = Result.ok e1) :
+            e1.names = e0.names ∧ e1.name_map = e0.name_map ∧
+            e1.name_keys = e0.name_keys ∧ e1.name_intern = e0.name_intern := by
+          unfold env.Environment.put at hp
+          split at hp
+          · obtain ⟨⟨m, back⟩, hdm, hp⟩ := bind_eq_ok hp
+            obtain ⟨_, -, hp⟩ := bind_eq_ok hp
+            obtain ⟨m1, -, hp⟩ := bind_eq_ok hp
+            cases Result.ok_injective hp
+            have hdb := decls_mut_back hdm m1
+            exact ⟨hdb.2.2.2.1, hdb.2.2.2.2.1, hdb.2.2.2.2.2.1, hdb.2.2.2.2.2.2⟩
+          · obtain ⟨_, -, hp⟩ := bind_eq_ok hp
+            obtain ⟨_, -, hp⟩ := bind_eq_ok hp
+            obtain ⟨⟨m, back⟩, hdm, hp⟩ := bind_eq_ok hp
+            obtain ⟨_, -, hp⟩ := bind_eq_ok hp
+            obtain ⟨m1, -, hp⟩ := bind_eq_ok hp
+            cases Result.ok_injective hp
+            have hdb := decls_mut_back hdm m1
+            exact ⟨hdb.2.2.2.1, hdb.2.2.2.2.1, hdb.2.2.2.2.2.1, hdb.2.2.2.2.2.2⟩
+        unwind hia using [hput]
+        all_goals
+          cases Result.ok_injective hia
+          first | exact ⟨rfl, rfl, rfl, rfl⟩ | assumption
+      cases ans with
+      | Err _ => cases Result.ok_injective hins; exact ⟨rfl, he⟩
+      | Ok _ =>
+        obtain ⟨b, -, hins⟩ := bind_eq_ok hins
+        cases b with
+        | false => cases Result.ok_injective hins; exact ⟨rfl, he⟩
+        | true =>
+          obtain ⟨ref, href, hins⟩ := bind_eq_ok hins
+          cases Result.ok_injective hins
+          rw [(refresh_context_progress href).1]
+          exact ⟨rfl, he⟩
+    cases r with
+    | Ok _ =>
+      obtain ⟨hv, hn, hm, hk, hi, hc⟩ := ih _ _ _ h
+      exact ⟨hv.trans hstep.1, hn.trans hstep.2.1, hm.trans hstep.2.2.1,
+        hk.trans hstep.2.2.2.1, hi.trans hstep.2.2.2.2, hc.trans hcomp⟩
+    | Err _ =>
+      cases Result.ok_injective h
+      exact ⟨hstep.1, hstep.2.1, hstep.2.2.1, hstep.2.2.2.1, hstep.2.2.2.2, hcomp⟩
+
+theorem declare_inductive_formers_as_axioms_frame {inp out : parse.Input} {inds : Slice inductive.Ind}
+    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    (h : inductive.declare_inductive_formers_as_axioms inp inds = Result.ok (r, out)) :
+    out.views = inp.views ∧ out.env.names = inp.env.names ∧
+    out.env.name_map = inp.env.name_map ∧ out.env.name_keys = inp.env.name_keys ∧
+    out.env.name_intern = inp.env.name_intern ∧
+    out.env.compact_name_intern = inp.env.compact_name_intern := by
+  unfold inductive.declare_inductive_formers_as_axioms at h
+  obtain ⟨iter, -, h⟩ := bind_eq_ok h
+  exact declare_inductive_formers_as_axioms_loop_frame _ _ _ h
+
+private theorem envRows_of_same_lookup {ev ev' : env.Environment} {rows : U32 → Option env.Decl}
+    (hr : EnvRows ev rows) (hlook : ∀ n, lookupDeclInMap ev'.decls n = lookupDeclInMap ev.decls n)
+    (hcc : ev'.checking_cache = ev.checking_cache ∨ ev'.checking_cache = none) :
+    EnvRows ev' rows where
+  map n := (hlook n).trans (hr.map n)
+  names := hr.names
+  dense c ds hc hds := by
+    rcases hcc with h | h
+    · rw [h] at hc; exact hr.dense c ds hc hds
+    · rw [h] at hc; cases hc
+  metaAbsent c ms hc hms := by
+    rcases hcc with h | h
+    · rw [h] at hc; exact hr.metaAbsent c ms hc hms
+    · rw [h] at hc; cases hc
+  metaClass c ms hc hms := by
+    rcases hcc with h | h
+    · rw [h] at hc; exact hr.metaClass c ms hc hms
+    · rw [h] at hc; cases hc
+  metaNonrec c ms hc hms := by
+    rcases hcc with h | h
+    · rw [h] at hc; exact hr.metaNonrec c ms hc hms
+    · rw [h] at hc; cases hc
+  metaPresent c ms hc hms := by
+    rcases hcc with h | h
+    · rw [h] at hc; exact hr.metaPresent c ms hc hms
+    · rw [h] at hc; cases hc
+
+/-- Restoring declarations after `save_decls` + `declare_inductive_formers_as_axioms` +
+`restore_decls` + `truncate_writes` + `refresh_context` preserves any `TrackPred` and keeps
+`compact_name_intern = none`. -/
+theorem with_restored_axiom_formers_trackP {P : parse.Input → Prop} (hP : TrackPred P)
+    {inp0 tempInp inp1 : parse.Input} {saved : env.SavedDecls} {evSaved restored truncated : env.Environment}
+    {inds : Slice inductive.Ind} {r} {savedWritten : Option Usize} {tOut : term.Terms} {txOut : Bool}
+    (T : P inp0)
+    (hsave : env.Environment.save_decls inp0.env = Result.ok (saved, evSaved))
+    (haxioms : inductive.declare_inductive_formers_as_axioms
+      { inp0 with env := evSaved, transaction_failed := true } inds = Result.ok (r, tempInp))
+    (hrestore : env.Environment.restore_decls tempInp.env saved = Result.ok restored)
+    (htrunc : env.Environment.truncate_writes restored savedWritten = Result.ok truncated)
+    (hrefresh : parse.views.Input.refresh_context
+      { tempInp with t := tOut, transaction_failed := txOut, env := truncated } false = Result.ok inp1) :
+    P inp1 ∧ inp1.env.compact_name_intern = inp0.env.compact_name_intern := by
+  obtain ⟨cap, Tc⟩ := hP.tracked T
+  obtain ⟨rows0, rows, hr0, hrw, spell⟩ := Tc.track
+  obtain ⟨_, hsNames, hsMap, hsKeys, hsIntern, hsCC, hsComp, _, hsLook, _, _⟩ := save_decls_state hsave
+  have hSavedTrack : CacheTracked { inp0 with env := evSaved, transaction_failed := true } := by
+    refine ⟨cap, Tc.cache, Tc.route, Tc.capturedTotal,
+      ⟨rows0, rows, hr0, envRows_of_same_lookup hrw hsLook (.inl hsCC),
+        spell.keep (fun text _ => by unfold nameGet; rw [hsMap])⟩,
+      Tc.tables.congr hsNames hsMap hsKeys hsIntern,
+      by unfold NameMapTotal nameGet; rw [hsMap]; exact Tc.total,
+      Tc.context, Tc.views, Tc.generations⟩
+  have hTempTrack : CacheTracked tempInp :=
+    declare_inductive_formers_as_axioms_trackP cacheTracked_trackPred haxioms hSavedTrack
+  obtain ⟨hViewsA, hNamesA, hMapA, hKeysA, hInternA, hCompA⟩ :=
+    declare_inductive_formers_as_axioms_frame haxioms
+  obtain ⟨hLookR, hCCR, hNamesR, hMapR, hKeysR, hInternR, hCompR, _, _, _, _, _⟩ :=
+    restore_axiom_formers_state hsave haxioms hrestore
+  have hTruncEq := (truncate_writes_eq htrunc).1
+  obtain ⟨hRefEq, _, _, _⟩ := refresh_context_progress hrefresh
+  have hEnv1 : inp1.env = truncated := by rw [hRefEq]
+  have hViews1 : inp1.views = inp0.views := by rw [hRefEq]; exact hViewsA
+  have hNames1 : inp1.env.names = inp0.env.names := by
+    rw [hEnv1, hTruncEq]; exact hNamesR.trans (hNamesA.trans hsNames)
+  have hMap1 : inp1.env.name_map = inp0.env.name_map := by
+    rw [hEnv1, hTruncEq]; exact hMapR.trans (hMapA.trans hsMap)
+  have hKeys1 : inp1.env.name_keys = inp0.env.name_keys := by
+    rw [hEnv1, hTruncEq]; exact hKeysR.trans (hKeysA.trans hsKeys)
+  have hIntern1 : inp1.env.name_intern = inp0.env.name_intern := by
+    rw [hEnv1, hTruncEq]; exact hInternR.trans (hInternA.trans hsIntern)
+  have hComp1 : inp1.env.compact_name_intern = inp0.env.compact_name_intern := by
+    rw [hEnv1, hTruncEq]; exact hCompR.trans (hCompA.trans hsComp)
+  have hLook1 : ∀ n, lookupDeclInMap inp1.env.decls n = lookupDeclInMap inp0.env.decls n := by
+    intro n; rw [hEnv1, hTruncEq]; exact hLookR n
+  have hCC1 : inp1.env.checking_cache = none := by rw [hEnv1, hTruncEq]; exact hCCR
+  have hRows1 : EnvRows inp1.env rows := envRows_of_same_lookup hrw hLook1 (.inr hCC1)
+  have cacheTemp := hTempTrack.cached
+  have allKnown (env' : env.Environment) : KnownResolutions env' tempInp.context tempInp.context.known := by
+    intro i text o ht ho
+    rw [resolve_nonlive_env cacheTemp.2.1 text (ev := tempInp.env)]
+    exact cacheTemp.1 i text o ht ho
+  have cached1 : CachedContextOK inp1 :=
+    refresh_context_cached_of_wf
+      (inp := { tempInp with t := tOut, transaction_failed := txOut, env := truncated })
+      allKnown cacheTemp.2.1 cacheTemp.2.2.1 hrefresh
+  have sameCap (text : Str) (hs : SpellingText text) : nameGet inp1.env text = nameGet cap.env text :=
+    (show nameGet inp1.env text = nameGet inp0.env text by unfold nameGet; rw [hMap1]).trans (spell.names text hs)
+  have track1 : CacheTrack inp1 inp1 :=
+    CacheTrack.start cached1
+      (SpellingRouteTotal.of_frame Tc.route (hViews1.trans Tc.views) sameCap)
+      (by unfold NameMapTotal nameGet; rw [hMap1]; exact Tc.total)
+      hRows1
+      (Tc.tables.congr hNames1 hMap1 hKeys1 hIntern1)
+  exact ⟨hP.restart T track1 (fun text _ => by unfold nameGet; rw [hMap1]), hComp1⟩
+
+/-- Every return of `generate_inner.closure_5` only changes `t` after `declare_inductive_formers_as_axioms`. -/
+private theorem closure5_trackP {f : inductive.generate_inner.closure_5} {inp0 inp1 : parse.Input}
+    {r : core.result.Result (alloc.vec.Vec (alloc.vec.Vec (Option (U32 × Usize)))) (error_ast.Error error.Diagnostic)}
+    {c1 : inductive.generate_inner.closure_5}
+    (h : inductive.generate_inner.closure_5.Insts.CoreOpsFunctionFnOnceTupleMut10InputResultVecVecOptionPairU32UsizeErrorDiagnostic.call_once
+      f inp0 = Result.ok (r, c1, inp1)) :
+    ∃ rAx tempInp tOut,
+      inductive.declare_inductive_formers_as_axioms inp0 f.1 = Result.ok (rAx, tempInp) ∧
+      inp1 = { tempInp with t := tOut } := by
+  unfold inductive.generate_inner.closure_5.Insts.CoreOpsFunctionFnOnceTupleMut10InputResultVecVecOptionPairU32UsizeErrorDiagnostic.call_once
+    at h
+  simp only [lift, alloc.sync.Arc.deref, bind_ok] at h
+  obtain ⟨⟨rAx, tempInp⟩, haxioms, h⟩ := bind_eq_ok h
+  obtain ⟨rAxM, -, h⟩ := bind_eq_ok h
+  cases rAxM with
+  | Err _ =>
+    have h3 := (Prod.mk.inj (Prod.mk.inj (Result.ok_injective h)).2).2
+    exact ⟨rAx, tempInp, tempInp.t, haxioms, h3.symm⟩
+  | Ok _ =>
+    iterate 8 obtain ⟨_, -, h⟩ := bind_eq_ok h
+    obtain ⟨rCtorM, -, h⟩ := bind_eq_ok h
+    cases rCtorM with
+    | Err _ =>
+      have h3 := (Prod.mk.inj (Prod.mk.inj (Result.ok_injective h)).2).2
+      exact ⟨rAx, tempInp, _, haxioms, h3.symm⟩
+    | Ok _ =>
+      obtain ⟨_, -, h⟩ := bind_eq_ok h
+      obtain ⟨rEtaM, -, h⟩ := bind_eq_ok h
+      cases rEtaM with
+      | Err _ =>
+        have h3 := (Prod.mk.inj (Prod.mk.inj (Result.ok_injective h)).2).2
+        exact ⟨rAx, tempInp, _, haxioms, h3.symm⟩
+      | Ok _ =>
+        have h3 := (Prod.mk.inj (Prod.mk.inj (Result.ok_injective h)).2).2
+        exact ⟨rAx, tempInp, _, haxioms, h3.symm⟩
+
+/-- `with_restored_decls` running `generate_inner.closure_5` preserves any `TrackPred` and keeps
+`compact_name_intern = none`. -/
+private theorem with_restored_closure5_trackP {P : parse.Input → Prop} (hP : TrackPred P)
+    {inp0 inp1 : parse.Input} {f c2 : inductive.generate_inner.closure_5}
+    {checked : core.result.Result (alloc.vec.Vec (alloc.vec.Vec (Option (U32 × Usize)))) (error_ast.Error error.Diagnostic)}
+    (T : P inp0) (hc : inp0.env.compact_name_intern = none)
+    (h : parse.Input.with_restored_decls0VecVecOptionPairU32Usizegenerate_innerclosure_5 inp0 f =
+      Result.ok (checked, inp1, c2)) :
+    P inp1 ∧ inp1.env.compact_name_intern = none := by
+  unfold parse.Input.with_restored_decls0VecVecOptionPairU32Usizegenerate_innerclosure_5 at h
+  obtain ⟨⟨saved, evSaved⟩, hsave, h⟩ := bind_eq_ok h
+  obtain ⟨savedWritten, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨rGuard, self1, c1⟩, hGuard, h⟩ := bind_eq_ok h
+  obtain ⟨restored, hrestore, h⟩ := bind_eq_ok h
+  obtain ⟨truncated, htrunc, h⟩ := bind_eq_ok h
+  obtain ⟨inp1', hrefresh, h⟩ := bind_eq_ok h
+  have h1 := (Prod.mk.inj (Prod.mk.inj (Result.ok_injective h)).2).1
+  subst h1
+  unfold parse.Input.guarded0VecVecOptionPairU32Usizegenerate_innerclosure_5 at hGuard
+  simp only [core.mem.replace] at hGuard
+  obtain ⟨⟨rCl, cCl, selfCl⟩, hCl, hGuard⟩ := bind_eq_ok hGuard
+  have hS1 := (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hGuard)).2).1
+  subst hS1
+  obtain ⟨rAx, tempInp, tOut, haxioms, rfl⟩ := closure5_trackP hCl
+  obtain ⟨hp1, hcp1⟩ := with_restored_axiom_formers_trackP hP T hsave haxioms hrestore htrunc hrefresh
+  exact ⟨hp1, hcp1.trans hc⟩
+
+open scoped Model.ProofParts
+
+start_proof generate_inner_trackP_parts {cfg : limits.Config} {P : parse.Input → Prop} (hP : TrackPred P)
     {inp out : parse.Input} {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor}
-    {recnames : Slice U32} {names : alloc.vec.Vec U32} {i1 : inductive.Ind}
-    {ps levels : alloc.vec.Vec U32} {i3 : inductive.Ind} {params : alloc.vec.Vec U32}
-    {saved_locals : alloc.vec.Vec (U32 × Option U32)} {saved_binders : alloc.vec.Vec (U32 × U32)}
-    {t2 : term.Terms} {checks1 checks' : nbe.Store} {v : U32 × alloc.vec.Vec U32}
-    {r : core.result.Result ((alloc.vec.Vec env.Decl) × Bool × Bool × U32 × (alloc.vec.Vec U32))
+    {recnames : Slice U32}
+    {r : core.result.Result ((alloc.vec.Vec env.Decl) × Bool × U32 × (alloc.vec.Vec U32))
       (error_ast.Error error.Diagnostic)}
-    (run : GenInnerTrackC.stage2 inp cfg inds ctors recnames names i1 ps levels i3 params
-      saved_locals saved_binders t2 checks1 v = Result.ok (r, out, checks'))
-    (T : P inp) (hc : inp.env.compact_name_intern = none) :
+    {checks checks' : nbe.Store}
+    (run : inductive.generate_inner inp cfg checks inds ctors recnames = Result.ok (r, out, checks')) (T : P inp)
+    (hc : inp.env.compact_name_intern = none) :
     P out := by
   have withTerms {i : parse.Input} (Ti : P i) (t : term.Terms) : P { i with t } :=
     hP.congr Ti rfl rfl rfl rfl
-  unfold GenInnerTrackC.stage2 at run
-  simp only [lift, alloc.sync.Arc.deref, bind_ok] at run
-  obtain ⟨res, ils⟩ := v
+  unfold inductive.generate_inner at run
+  simp only [lift, alloc.sync.Arc.deref, bind_ok, core.slice.Slice.iter,
+    core.iter.traits.iterator.Iterator.map.default] at run
+  iterate 15 obtain ⟨_, -, run⟩ := bind_eq_ok run
+  obtain ⟨⟨t2, checks1⟩, -, run⟩ := bind_eq_ok run
+  obtain ⟨r1, -, run⟩ := bind_eq_ok run
+  suffices h : ∀ v1, r1 = .Ok v1 → P out by
+    cases r1 with
+    | Err _ => cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective run)).2).1; exact withTerms T _
+    | Ok v1 => exact h v1 rfl
+  intro v1 rfl
+  obtain ⟨res, ils⟩ := v1
   obtain ⟨_, -, run⟩ := bind_eq_ok run
+  obtain ⟨_, -, run⟩ := bind_eq_ok run
+  obtain ⟨r2, -, run⟩ := bind_eq_ok run
+  suffices h : ∀ u, r2 = .Ok u → P out by
+    cases r2 with
+    | Err _ => cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective run)).2).1; exact withTerms T _
+    | Ok u => exact h u rfl
+  intro _ rfl
+  obtain ⟨_, -, run⟩ := bind_eq_ok run
+  obtain ⟨r4, -, run⟩ := bind_eq_ok run
+  suffices h : ∀ u, r4 = .Ok u → P out by
+    cases r4 with
+    | Err _ => cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective run)).2).1; exact withTerms T _
+    | Ok u => exact h u rfl
+  intro _ rfl
+  obtain ⟨_, -, run⟩ := bind_eq_ok run
+  obtain ⟨r6, -, run⟩ := bind_eq_ok run
+  suffices h : ∀ u, r6 = .Ok u → P out by
+    cases r6 with
+    | Err _ => cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective run)).2).1; exact withTerms T _
+    | Ok u => exact h u rfl
+  intro _ rfl
+  obtain ⟨⟨checked, inp1, c2⟩, withRestored, run⟩ := bind_eq_ok run
+  obtain ⟨checks3, -, run⟩ := bind_eq_ok run
+  have ⟨T1, hc1⟩ := with_restored_closure5_trackP hP (withTerms T t2) hc withRestored
+  suffices h : ∀ val1, checked = .Ok val1 → P out by
+    cases checked with
+    | Err _ => cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective run)).2).1; exact T1
+    | Ok val1 => exact h val1 rfl
+  intro val1 rfl
+
+finish_proof generate_inner_trackP_parts := by
+  have withTerms {i : parse.Input} (Ti : P i) (t : term.Terms) : P { i with t } :=
+    hP.congr Ti rfl rfl rfl rfl
   obtain ⟨⟨d2, before2⟩, declare2, run⟩ := bind_eq_ok run
-  have T2 := declare_checked_inductives_trackP hP declare2 (withTerms T _)
-  have hc2 : before2.env.compact_name_intern = none := (declare_checked_inductives_compact declare2).trans hc
-  cases d2 with
-  | Err err =>
+  have T2 := declare_checked_inductives_trackP hP declare2 T1
+  have hc2 : before2.env.compact_name_intern = none := (declare_checked_inductives_compact declare2).trans hc1
+  obtain ⟨d2m, -, run⟩ := bind_eq_ok run
+  cases d2m with
+  | Err _ =>
     cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective run)).2).1
     exact T2
-  | Ok u =>
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨⟨r2, _⟩, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨⟨_, _⟩, -, run⟩ := bind_eq_ok run
-  cases r2 with
-  | Err err =>
-    cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective run)).2).1
-    exact withTerms T2 _
-  | Ok v =>
-  obtain ⟨refl, shapes⟩ := v
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨⟨r3, _⟩, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨⟨_, _⟩, -, run⟩ := bind_eq_ok run
-  cases r3 with
-  | Err err =>
-    cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective run)).2).1
-    exact withTerms T2 _
-  | Ok prop =>
+  | Ok _ =>
   obtain ⟨⟨d3, before3⟩, declare3, run⟩ := bind_eq_ok run
-  have T3 := declare_constructors_trackP hP declare3 (withTerms T2 _)
+  have T3 := declare_constructors_trackP hP declare3 T2
   have hc3 : before3.env.compact_name_intern = none := (declare_constructors_compact declare3).trans hc2
-  cases d3 with
-  | Err err =>
+  obtain ⟨d3m, -, run⟩ := bind_eq_ok run
+  cases d3m with
+  | Err _ =>
     cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective run)).2).1
     exact T3
-  | Ok u =>
+  | Ok _ =>
   obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨⟨input3, rps, elim⟩, branch, run⟩ := bind_eq_ok run
-  have T4 : P input3 := by
+  obtain ⟨_, -, run⟩ := bind_eq_ok run
+  obtain ⟨_, -, run⟩ := bind_eq_ok run
+  obtain ⟨⟨input4, rps, elim⟩, branch, run⟩ := bind_eq_ok run
+  have T4 : P input4 := by
     split at branch
-    · cases Result.ok_injective branch
-      exact T3
     · obtain ⟨⟨n, e1⟩, hfu, branch⟩ := bind_eq_ok branch
       obtain ⟨_, -, branch⟩ := bind_eq_ok branch
       obtain ⟨⟨_, _⟩, -, branch⟩ := bind_eq_ok branch
       cases Result.ok_injective branch
       exact withTerms (hP.fresh_universe T3 hc3 hfu) _
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨⟨r4, _⟩, -, run⟩ := bind_eq_ok run
-  obtain ⟨⟨_, _⟩, -, run⟩ := bind_eq_ok run
-  cases r4 with
-  | Err err =>
+    · cases Result.ok_injective branch
+      exact T3
+  iterate 7 obtain ⟨_, -, run⟩ := bind_eq_ok run
+  obtain ⟨r11, -, run⟩ := bind_eq_ok run
+  cases r11 with
+  | Err _ =>
     cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective run)).2).1
     exact withTerms T4 _
   | Ok ds =>
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨dep, -, run⟩ := bind_eq_ok run
-  cases dep with
-  | Err err =>
+  iterate 3 obtain ⟨_, -, run⟩ := bind_eq_ok run
+  obtain ⟨r13, -, run⟩ := bind_eq_ok run
+  cases r13 with
+  | Err _ =>
     cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective run)).2).1
     exact withTerms T4 _
-  | Ok u =>
+  | Ok _ =>
   obtain ⟨without, withoutEq, run⟩ := bind_eq_ok run
   obtain ⟨⟨d, declared⟩, declareD, run⟩ := bind_eq_ok run
   have T5 := declare_trackP hP declareD (withTerms T4 _)
-  cases d with
-  | Err err =>
+  obtain ⟨dm, mapDm, run⟩ := bind_eq_ok run
+  cases dm with
+  | Err _ =>
     cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective run)).2).1
     exact T5
   | Ok u =>
+  cases u
+  have hd : d = .Ok () := by
+    unfold core.result.Result.map_err at mapDm
+    cases d with
+    | Ok _ => cases Result.ok_injective mapDm; rfl
+    | Err _ => obtain ⟨_, _, mapDm⟩ := bind_eq_ok mapDm; cases Result.ok_injective mapDm
+  rw [hd] at declareD
   obtain ⟨⟨cr, checked, checks5⟩, checkD, run⟩ := bind_eq_ok run
   have T6 := check_computation_rules_trackP hP checkD T5
-  cases cr with
-  | Err err =>
+  obtain ⟨crm, -, run⟩ := bind_eq_ok run
+  cases crm with
+  | Err _ =>
     cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective run)).2).1
     exact T6
-  | Ok u =>
+  | Ok _ =>
   obtain ⟨⟨last, checks6⟩, install, run⟩ := bind_eq_ok run
   cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective run)).2).1
   refine install_rules_trackP hP install T6 fun x hx => ?_
@@ -897,40 +1182,16 @@ private theorem generate_inner_trackP_stage2 {cfg : limits.Config} {P : parse.In
   | some y => exact ⟨y, rfl⟩
 
 /-- `inductive::generate_inner` (`inductive.rs`) keeps the cache tracked on every return. -/
-theorem generate_inner_trackP {cfg : limits.Config} {P : parse.Input → Prop} (hP : TrackPred P) {inp out : parse.Input} {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor}
+theorem generate_inner_trackP {cfg : limits.Config} {P : parse.Input → Prop} (hP : TrackPred P)
+    {inp out : parse.Input} {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor}
     {recnames : Slice U32}
-    {r : core.result.Result ((alloc.vec.Vec env.Decl) × Bool × Bool × U32 × (alloc.vec.Vec U32))
+    {r : core.result.Result ((alloc.vec.Vec env.Decl) × Bool × U32 × (alloc.vec.Vec U32))
       (error_ast.Error error.Diagnostic)}
-    {checks checks' : nbe.Store} (run : inductive.generate_inner inp cfg checks inds ctors recnames = Result.ok (r, out, checks')) (T : P inp)
+    {checks checks' : nbe.Store}
+    (run : inductive.generate_inner inp cfg checks inds ctors recnames = Result.ok (r, out, checks')) (T : P inp)
     (hc : inp.env.compact_name_intern = none) :
-    P out := by
-  have withTerms {i : parse.Input} (Ti : P i) (t : term.Terms) : P { i with t } :=
-    hP.congr Ti rfl rfl rfl rfl
-  rw [GenInnerTrackC.split] at run
-  simp only [lift, alloc.sync.Arc.deref, bind_ok, core.slice.Slice.iter,
-    core.iter.traits.iterator.Iterator.map.default] at run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨⟨_, t⟩, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨⟨r1, _, _⟩, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨_, -, run⟩ := bind_eq_ok run
-  obtain ⟨⟨_, _⟩, -, run⟩ := bind_eq_ok run
-  cases r1 with
-  | Err err =>
-    cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective run)).2).1
-    exact withTerms T _
-  | Ok v =>
-    exact generate_inner_trackP_stage2 hP run T hc
+    P out :=
+  generate_inner_trackP_parts hP run T hc
 
 theorem CacheTracked.route {inp : parse.Input} (T : CacheTracked inp) : SpellingRouteTotal inp := by
   obtain ⟨_, track⟩ := T

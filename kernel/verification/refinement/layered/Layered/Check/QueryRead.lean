@@ -328,7 +328,7 @@ private theorem maxBound_le_of_substBlock_free (ids : List U32) :
       · simp only [RawTerm.maxBound]; omega
       · simp only [RawTerm.substBlock, small, ↓reduceIte, List.length_map, inside, ↓reduceDIte, RawTerm.maxBound] at h
         simp only [RawTerm.maxBound]; omega
-  | .free _, _, _ | .sort _, _, _ | .const .., _, _ | .natLit _, _, _ | .strLit _, _, _ => by
+  | .free _, _, _ | .sort _, _, _ | .const .., _, _ | .natLit _, _, _ | .strLit _, _, _ | .byteArrayLit _, _, _ => by
     exact Nat.zero_le _
   | .app f a, d, h => by
     simp only [RawTerm.substBlock, RawTerm.maxBound, Nat.max_le] at h ⊢
