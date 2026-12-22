@@ -178,6 +178,36 @@ fn equivalent_copies_follow_the_canonical_import_order() {
 }
 
 #[test]
+fn equivalent_copies_reuse_order_across_closures_and_ordinal_reuse() {
+    let mut b = base();
+    let claim = b.input.env.name("realized");
+    let declare = |input: &mut Input, id, parents: &[u32]| {
+        let mut copy = 0;
+        module(input, id, parents, |input| {
+            copy = input.declaration_name(claim);
+            theorem(input, copy, b.p, b.hp)
+        }).unwrap();
+        copy
+    };
+    let early = declare(&mut b.input, 2, &[]);
+    module(&mut b.input, 9, &[], |_| Ok(())).unwrap();
+    let late = declare(&mut b.input, 1, &[9]);
+    let other = declare(&mut b.input, 5, &[]);
+    assert_eq!(resolved(&mut b.input, 10, &[1, 2], claim), late);
+    let ranks = Arc::clone(&b.input.views.ranks);
+    // The first view excluded 5. The second excludes 9 and its dependent 1.
+    assert_eq!(resolved(&mut b.input, 11, &[5, 2], claim), other);
+    assert!(Arc::ptr_eq(&ranks, &b.input.views.ranks));
+    let checkpoint = b.input.checkpoint().unwrap();
+    let last = declare(&mut b.input, 8, &[]);
+    assert_eq!(resolved(&mut b.input, 12, &[8, 2], claim), last);
+    b.input.rollback(checkpoint).unwrap();
+    // A replacement at the same ordinal precedes 2 instead of following it.
+    declare(&mut b.input, 0, &[]);
+    assert_eq!(resolved(&mut b.input, 12, &[0, 2], claim), early);
+}
+
+#[test]
 fn a_rolled_back_module_is_forgotten() {
     let mut b = base();
     let n = b.input.env.name("forall_const._simp_2");
