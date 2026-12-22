@@ -126,11 +126,12 @@ theorem PrivGrow.of_growth {a b : term.Terms} (hg : TermArenaGrowth a b) (ha : S
     fun g => ⟨g.base, g.privacy⟩
   ⟨hb, hlb, hib,
     ⟨keep hg.scope.packed, keep hg.scope.extra, keep hg.scope.level_args, keep hg.scope.wide_masks,
-      keep hg.scope.nats, keep hg.scope.strs, hg.scope.freeBounds⟩,
+      keep hg.scope.nats, keep hg.scope.strs, keep hg.scope.byte_arrays, hg.scope.freeBounds⟩,
     keep hg.levels,
     ⟨hg.scope.packed.cells wa.packed wb.packed, hg.scope.extra.cells wa.extra wb.extra,
       hg.scope.level_args.cells wa.level_args wb.level_args, hg.scope.wide_masks.cells wa.wide_masks wb.wide_masks,
-      hg.scope.nats.cells wa.nats wb.nats, hg.scope.strs.cells wa.strs wb.strs⟩,
+      hg.scope.nats.cells wa.nats wb.nats, hg.scope.strs.cells wa.strs wb.strs,
+      hg.scope.byte_arrays.cells wa.byte_arrays wb.byte_arrays⟩,
     hg.levels.cells hla.mem hlb.mem, hbl⟩
 
 /-- `quote` on a value that reads in the current frame, as a readback step with its refusal receipt. -/
