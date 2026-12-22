@@ -341,6 +341,17 @@ pub(super) fn callback<C: Core, T>(
     result
 }
 
+/// Flush pending writes of an enclosing native entry before re-entering on the same `Meta.State`,
+/// so inner lookups observe outer inserts and write ordering is preserved on hash collisions.
+pub(super) fn publish_if_same<C: Core>(rt: &mut Rt<MetaHost<C>>, sref: Ref<State>) -> R<()> {
+    if rt.elab().m.engine().infer_bridge.as_ref().is_some_and(|b|
+        b.caller.borrow().same(sref) || b.scope.state.as_ref().is_some_and(|s| s.borrow().same(sref))
+    ) {
+        publish(rt)?;
+    }
+    Ok(())
+}
+
 /// Make outstanding inserts visible when Lean reads the map, at a
 /// callback, or when the entry returns.
 pub(super) fn publish<C: Core>(rt: &mut Rt<MetaHost<C>>) -> R<()> {

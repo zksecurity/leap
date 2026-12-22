@@ -356,6 +356,8 @@ impl Meta {
             Lookup::Miss(input, hash) => (input, hash),
         };
         let t = self.with_infer_type_config(|m| m.infer_core(e))?;
+        // `reduction_complete()` excludes only runs that hit an internal fuel/reduction abort so
+        // an incomplete result is never stored in the shared cache.
         if self.reduction_complete() && !self.st.ex.has_any_mvar(t) {
             self.infer_bridge.as_mut().unwrap().store(e, key, t, input, hash);
         }

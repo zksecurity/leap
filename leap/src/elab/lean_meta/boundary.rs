@@ -468,6 +468,7 @@ impl CallerSettings {
 }
 
 fn enter_in_view<'a, C: Core>(rt: &mut Rt<H<C>>, m: MetaRefs<'a>, exported: bool, reduction: Option<Ref<'_, lean::Expr>>) -> R<EnteredMeta<'a>> {
+    super::inference::publish_if_same(rt, m.sref)?;
     let engine = super::layers::prepare_caller(rt, m.csref)?;
     let outer = super::enter_caller(rt, m.csref);
     // Synchronizing locals can itself reduce their types to recognize class instances.
@@ -666,6 +667,7 @@ pub(super) struct EnteredMeta<'a> {
 
 /// Enter a `MetaM` operation that only needs the caller's context and settings.
 fn enter_independent<'a, C: Core>(rt: &mut Rt<H<C>>, m: MetaRefs<'a>) -> R<EnteredMeta<'a>> {
+    super::inference::publish_if_same(rt, m.sref)?;
     let settings = CallerSettings::enter(&mut rt.elab().m, m);
     let (entry, (entry_postponed, pending)) = match sync_context(rt, m, None).and_then(|entry| {
         super::postponed::read_state(rt, m.sref).map(|state| (entry, state))

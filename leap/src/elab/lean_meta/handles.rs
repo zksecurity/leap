@@ -1406,6 +1406,60 @@ impl Handles {
 }
 
 /// The Lean name of the engine's free variable `i`, a reference of its own to the name the map borrows.
+impl Handles {
+    fn fvar_name_key(&mut self, st: &crate::env::Store, i: u32) -> NameKey {
+        if let Some(name) = self.fvar_name.get(&i) {
+            return name.clone();
+        }
+        let root = st.fvar_root(i);
+        let prev_len = self.fvar_of.len();
+        let name = var_name(&mut self.fvar_name, &mut self.fvar_of, &mut self.generated_names[0],
+            &mut self.generated_prefixes[0], "_leap_fvar", root);
+        if self.fvar_of.len() != prev_len {
+            self.fvar_map_gen = next_alts_generation();
+        }
+        if i != root {
+            self.fvar_name.insert(i, name.clone());
+            self.add_fvar_alt(name.clone(), root, i);
+        }
+        name
+    }
+
+    fn mvar_name_key(&mut self, i: u32) -> NameKey {
+        if let Some(name) = self.mvar_name.get(&i) {
+            return name.clone();
+        }
+        let (key, is_new, prev_back) = var_name_ex(
+            &mut self.mvar_name, &mut self.metavariable_names.exprs,
+            &mut self.generated_names[1], &mut self.generated_prefixes[1], "_leap_mvar", i,
+        );
+        if is_new {
+            if prev_back.is_some_and(|prev| prev != i) {
+                self.context_swap_gen = next_alts_generation();
+            }
+            self.generated_mvar_gen = self.generated_mvar_gen.wrapping_add(1);
+        }
+        key
+    }
+
+    fn lmvar_name_key(&mut self, i: u32) -> NameKey {
+        if let Some(name) = self.lmvar_name.get(&i) {
+            return name.clone();
+        }
+        let (key, is_new, prev_back) = var_name_ex(
+            &mut self.lmvar_name, &mut self.metavariable_names.levels,
+            &mut self.generated_names[2], &mut self.generated_prefixes[2], "_leap_lmvar", i,
+        );
+        if is_new {
+            if prev_back.is_some_and(|prev| prev != i) {
+                self.context_swap_gen = next_alts_generation();
+            }
+            self.generated_mvar_gen = self.generated_mvar_gen.wrapping_add(1);
+        }
+        key
+    }
+}
+
 pub fn fvar_name<C: Core>(h: &mut MetaHost<C>, i: u32) -> Obj<lean_rt::views::Name> {
     if let Some(index) = i.checked_sub(crate::meta::synth::TC_FVAR_BASE) {
         // Table keys use loose free variables to number the goal's assignable metavariables.
@@ -1414,50 +1468,17 @@ pub fn fvar_name<C: Core>(h: &mut MetaHost<C>, i: u32) -> Obj<lean_rt::views::Na
         let name = names.num(prefix, u64::from(index));
         return lean_name_owned(h, name);
     }
-    if let Some(name) = h.hs.fvar_name.get(&i) {
-        return name.name().to_owned();
-    }
-    let root = h.elab_held().m.st_ref().fvar_root(i);
-    let prev_len = h.hs.fvar_of.len();
-    let name = var_name(&mut h.hs.fvar_name, &mut h.hs.fvar_of, &mut h.hs.generated_names[0],
-        &mut h.hs.generated_prefixes[0], "_leap_fvar", root);
-    if h.hs.fvar_of.len() != prev_len {
-        h.hs.fvar_map_gen = next_alts_generation();
-    }
-    if i != root {
-        h.hs.fvar_name.insert(i, name.clone());
-        h.hs.add_fvar_alt(name.clone(), root, i);
-    }
-    name.into_inner()
+    let st = h.elab.get_ref().m.st_ref();
+    h.hs.fvar_name_key(st, i).into_inner()
 }
 /// The Lean name of the engine's metavariable `i`, as [`fvar_name`].
 pub fn mvar_name<C: Core>(h: &mut MetaHost<C>, i: u32) -> Obj<lean_rt::views::Name> {
-    let (key, is_new, prev_back) = var_name_ex(
-        &mut h.hs.mvar_name, &mut h.hs.metavariable_names.exprs,
-        &mut h.hs.generated_names[1], &mut h.hs.generated_prefixes[1], "_leap_mvar", i,
-    );
-    if is_new {
-        if prev_back.is_some_and(|prev| prev != i) {
-            h.hs.context_swap_gen = next_alts_generation();
-        }
-        h.hs.generated_mvar_gen = h.hs.generated_mvar_gen.wrapping_add(1);
-    }
-    key.into_inner()
+    h.hs.mvar_name_key(i).into_inner()
 }
 /// Naming a level for hashing, comparison or a saved diagnostic leaves the active
 /// context alone. Only an input or a projection requests a declaration for writeback.
 pub(super) fn level_name<C: Core>(h: &mut MetaHost<C>, i: u32) -> Obj<lean_rt::views::Name> {
-    let (key, is_new, prev_back) = var_name_ex(
-        &mut h.hs.lmvar_name, &mut h.hs.metavariable_names.levels,
-        &mut h.hs.generated_names[2], &mut h.hs.generated_prefixes[2], "_leap_lmvar", i,
-    );
-    if is_new {
-        if prev_back.is_some_and(|prev| prev != i) {
-            h.hs.context_swap_gen = next_alts_generation();
-        }
-        h.hs.generated_mvar_gen = h.hs.generated_mvar_gen.wrapping_add(1);
-    }
-    key.into_inner()
+    h.hs.lmvar_name_key(i).into_inner()
 }
 
 pub(super) fn bi_byte(b: BI) -> u64 {
@@ -1926,59 +1947,29 @@ fn native_name_hash_with(
     hash
 }
 
-fn fvar_name_hash_with(hs: &mut Handles, st: &crate::env::Store, i: u32) -> Option<u64> {
-    if i >= crate::meta::synth::TC_FVAR_BASE {
-        return None;
+fn fvar_name_hash_with(hs: &mut Handles, st: &crate::env::Store, i: u32) -> u64 {
+    if let Some(index) = i.checked_sub(crate::meta::synth::TC_FVAR_BASE) {
+        let prefix = lean_rt::name::mix_hash(1723, lean_rt::name::string_hash(b"_tc"));
+        return lean_rt::name::mix_hash(prefix, u64::from(index));
     }
     if let Some(name) = hs.fvar_name.get(&i) {
-        return Some(name.name().hash());
+        return name.name().hash();
     }
-    let root = st.fvar_root(i);
-    let prev_len = hs.fvar_of.len();
-    let name = var_name(&mut hs.fvar_name, &mut hs.fvar_of, &mut hs.generated_names[0],
-        &mut hs.generated_prefixes[0], "_leap_fvar", root);
-    if hs.fvar_of.len() != prev_len {
-        hs.fvar_map_gen = next_alts_generation();
-    }
-    if i != root {
-        hs.fvar_name.insert(i, name.clone());
-        hs.add_fvar_alt(name.clone(), root, i);
-    }
-    Some(name.name().hash())
+    hs.fvar_name_key(st, i).name().hash()
 }
 
 fn mvar_name_hash_with(hs: &mut Handles, i: u32) -> u64 {
     if let Some(name) = hs.mvar_name.get(&i) {
         return name.name().hash();
     }
-    let (key, is_new, prev_back) = var_name_ex(
-        &mut hs.mvar_name, &mut hs.metavariable_names.exprs,
-        &mut hs.generated_names[1], &mut hs.generated_prefixes[1], "_leap_mvar", i,
-    );
-    if is_new {
-        if prev_back.is_some_and(|prev| prev != i) {
-            hs.context_swap_gen = next_alts_generation();
-        }
-        hs.generated_mvar_gen = hs.generated_mvar_gen.wrapping_add(1);
-    }
-    key.name().hash()
+    hs.mvar_name_key(i).name().hash()
 }
 
 fn lmvar_name_hash_with(hs: &mut Handles, i: u32) -> u64 {
     if let Some(name) = hs.lmvar_name.get(&i) {
         return name.name().hash();
     }
-    let (key, is_new, prev_back) = var_name_ex(
-        &mut hs.lmvar_name, &mut hs.metavariable_names.levels,
-        &mut hs.generated_names[2], &mut hs.generated_prefixes[2], "_leap_lmvar", i,
-    );
-    if is_new {
-        if prev_back.is_some_and(|prev| prev != i) {
-            hs.context_swap_gen = next_alts_generation();
-        }
-        hs.generated_mvar_gen = hs.generated_mvar_gen.wrapping_add(1);
-    }
-    key.name().hash()
+    hs.lmvar_name_key(i).name().hash()
 }
 
 /// Lean's `Level.data` computed directly from `LevelStore` without projecting child handles.
@@ -2091,7 +2082,7 @@ fn binding_data_words(seed: u32, ty: u64, value: Option<u64>, body: u64) -> u64 
 }
 
 /// Lean's `Expr.data` computed directly from `Store` without projecting child handles or lending `Elab`
-/// (`None` on rare big-index/tc-fvar nodes that fall back to Lean's constructor).
+/// (`None` on rare big-index bvar nodes that fall back to Lean's constructor).
 pub(super) fn expr_data_with(
     hs: &mut Handles,
     names_map: &crate::shared::LaneMap<u32, Ref<'static, lean_rt::views::Name>>,
@@ -2135,7 +2126,7 @@ fn expr_data_native_rec(
             (mix_hash(7, idx as u64) as u32 as u64) | (((idx as u64) + 1) << 44)
         }
         E::FVar(i) => {
-            let Some(nh) = fvar_name_hash_with(hs, st, i) else { return Ok(None); };
+            let nh = fvar_name_hash_with(hs, st, i);
             (mix_hash(13, mix_hash(0, nh)) as u32 as u64) | (1 << 40)
         }
         E::MVar(i) => {
@@ -2234,7 +2225,7 @@ fn expr_data_native_iter(
                     (mix_hash(7, idx as u64) as u32 as u64) | (((idx as u64) + 1) << 44)
                 }
                 E::FVar(i) => {
-                    let Some(nh) = fvar_name_hash_with(hs, st, i) else { return Ok(None); };
+                    let nh = fvar_name_hash_with(hs, st, i);
                     (mix_hash(13, mix_hash(0, nh)) as u32 as u64) | (1 << 40)
                 }
                 E::MVar(i) => {
