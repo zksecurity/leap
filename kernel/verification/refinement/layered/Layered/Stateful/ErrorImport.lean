@@ -107,7 +107,7 @@ theorem unpack_cellNames {N : Nat} {L : verified_arena.Arena level_ast.Univ}
     simp only at hm
     cases Option.some.inj hm
     exact hnm
-  case Nat | Str =>
+  case Nat | Str | ByteArray =>
     obtain ⟨a, _, h⟩ := bind_eq_ok h
     obtain ⟨a1, _, h⟩ := bind_eq_ok h
     obtain ⟨a2, _, h⟩ := bind_eq_ok h

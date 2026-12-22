@@ -52,10 +52,10 @@ theorem Kernel.nbe.Engine.impl.known.names_kept : Kernel.nbe.Engine.impl.known.N
   unwind call
   all_goals finish_names_external call
 
-derive_names_frame Kernel.nbe.Engine.impl.string_expansion_supported
+derive_names_frame Kernel.nbe.Engine.impl.string_shape_supported
 derive_names_frame Kernel.nbe.Engine.string_type
+derive_names_frame Kernel.nbe.Engine.byte_array_type
 derive_names_frame Kernel.nbe.Engine.nat_constructor
-derive_names_frame Kernel.nbe.Engine.string_parts
 
 derive_names_frame Kernel.nbe.Engine.whnf_walk_loop0
 derive_names_frame Kernel.nbe.Engine.whnf_walk_loop1
