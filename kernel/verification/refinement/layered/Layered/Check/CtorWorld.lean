@@ -1,5 +1,6 @@
 import Layered.Check.CtorFieldsWF
 import Layered.Check.SuppliedRecs
+import Layered.Check.NameScoping
 
 /-!
 # The Phase-2 World with the Block Masked
@@ -114,7 +115,7 @@ differ from those of the phase-1 engine `e₀` only at the masked block `names`,
 closed, keeps its known names clean, and agrees with the logical world the masked phase-1 world agrees
 with, read at the phase-2 arenas; a native operation the phase-2 world authorizes on a settled name is one
 the phase-1 world authorizes (`hAuthBack`). String projections also cover literals first present in the phase-2 arenas. -/
-theorem ctorWorld_masked {e₀ e₁ : nbe.Engine} {rows rows₁ : U32 → Option env.Decl}
+theorem ctorWorld_masked {scope : CheckScope} {e₀ e₁ : nbe.Engine} {rows rows₁ : U32 → Option env.Decl}
     {names : List U32} {g : GenContextC} {S : U32 → Bool} {L : LogicalWorld} {ctx₀ ctx₁ : synthetic.Context}
     (hE₀ : EnvOK e₀.t e₀.env ctx₀ rows)
     (hE₁ : EnvOK e₁.t e₁.env ctx₁ rows₁)
@@ -123,37 +124,43 @@ theorem ctorWorld_masked {e₀ e₁ : nbe.Engine} {rows rows₁ : U32 → Option
     (hxN : TermArenasExtend e₀.t.scope e₁.t.scope)
     (hxL : ArenaExtends e₀.t.u.levels e₁.t.u.levels)
     (hFresh : ∀ m ∈ names, S m = true)
-    (hClosed : ∀ n d m, (engineWorld e₀).decl n = some d → S n = false →
-      CRowEdge (engineWorld e₀) n m → S m = false)
-    (hKn : KnownClean (engineWorld e₀) S) (hStr : StringKnownClean (engineWorld e₀) S)
-    (hkm : GenKnownMatch (engineWorld e₀) g)
-    (hL : WorldAgreesC (maskWorld (engineWorld e₀) S) g (fun c => S c = false) L)
+    (hClosed : ∀ n d m, (scopedEngineWorld scope e₀).decl n = some d → S n = false →
+      CRowEdge (scopedEngineWorld scope e₀) n m → S m = false)
+    (hKn : KnownClean (scopedEngineWorld scope e₀) S) (hStr : StringKnownClean (scopedEngineWorld scope e₀) S)
+    (hkm : GenKnownMatch (scopedEngineWorld scope e₀) g)
+    (hL : WorldAgreesC (maskWorld (scopedEngineWorld scope e₀) S) g (fun c => S c = false) L)
     (hLnd : L.nodes = termCell e₀.t.scope) (hLsrc : L.srcLevels = arenaCell e₀.t.u.levels)
-    (hAuthBack : ∀ m occ, L.B.resolve m = some occ → (engineWorld e₁).authorized m →
-      (engineWorld e₀).authorized m)
-    (hCtorStr : StrProjSound (engineWorld e₁) L) :
-    WorldSubClosed (maskWorld (engineWorld e₁) S) (engineWorld e₁) S ∧ KnownClean (engineWorld e₁) S ∧
-      StringKnownClean (engineWorld e₁) S ∧ GenKnownMatch (engineWorld e₁) g ∧
-      WorldAgreesC (maskWorld (engineWorld e₁) S) g (fun c => S c = false)
+    (hAuthBack : ∀ m occ, L.B.resolve m = some occ → (scopedEngineWorld scope e₁).authorized m →
+      (scopedEngineWorld scope e₀).authorized m)
+    (hCtorStr : StrProjSound (scopedEngineWorld scope e₁) L) :
+    WorldSubClosed (maskWorld (scopedEngineWorld scope e₁) S) (scopedEngineWorld scope e₁) S ∧ KnownClean (scopedEngineWorld scope e₁) S ∧
+      StringKnownClean (scopedEngineWorld scope e₁) S ∧ GenKnownMatch (scopedEngineWorld scope e₁) g ∧
+      WorldAgreesC (maskWorld (scopedEngineWorld scope e₁) S) g (fun c => S c = false)
         (LogicalWorld.mk L.ζ L.E L.hE L.pre L.B (termCell e₁.t.scope) (arenaCell e₁.t.u.levels)
           L.ps L.hnodup L.unsafe_ L.partial_) := by
-  have hDeclClean : ∀ n, S n = false → (engineWorld e₁).decl n = (engineWorld e₀).decl n :=
+  have hDeclClean : ∀ n, S n = false → (scopedEngineWorld scope e₁).decl n = (scopedEngineWorld scope e₀).decl n :=
     fun n => (maskWorld_decl_eq_of_rows hE₀ hE₁ hrows hFresh n).1
-  have hDeclEq : ∀ n, (maskWorld (engineWorld e₁) S).decl n = (maskWorld (engineWorld e₀) S).decl n :=
+  have hDeclEq : ∀ n, (maskWorld (scopedEngineWorld scope e₁) S).decl n = (maskWorld (scopedEngineWorld scope e₀) S).decl n :=
     fun n => (maskWorld_decl_eq_of_rows hE₀ hE₁ hrows hFresh n).2
-  have hK : (engineWorld e₁).known = (engineWorld e₀).known := engineWorld_known_eq hkn
-  have hKn₁ : KnownClean (engineWorld e₁) S := by unfold KnownClean; rw [hK]; exact hKn
-  have hStr₁ : StringKnownClean (engineWorld e₁) S := StringKnownClean.of_known_eq hK hStr
-  have hkm₁ : GenKnownMatch (engineWorld e₁) g := genKnownMatch_of_known hK hkm
-  have hFr := NamesFresh.of_closed (worldSubClosed_engine hE₁)
+  have hK : (scopedEngineWorld scope e₁).known = (scopedEngineWorld scope e₀).known := engineWorld_known_eq hkn
+  have hKn₁ : KnownClean (scopedEngineWorld scope e₁) S := by unfold KnownClean; rw [hK]; exact hKn
+  have hStr₁ : StringKnownClean (scopedEngineWorld scope e₁) S := StringKnownClean.of_known_eq hK hStr
+  have hkm₁ : GenKnownMatch (scopedEngineWorld scope e₁) g := genKnownMatch_of_known hK hkm
+  have hSub : WorldSubClosed (scopedEngineWorld scope e₁) (scopedEngineWorld scope e₁) (fun _ => false) := by
+    have raw := worldSubClosed_engine hE₁
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => Iff.rfl, fun _ _ => rfl,
+      (fun _ h => by cases h), fun _ _ _ _ _ => rfl, raw.decl_ty_clean, raw.decl_def_clean, raw.decl_rec_clean⟩
+  have hFr := NamesFresh.of_closed hSub
     (fun n d m hd hsn he => hClosed n d m (by rw [← hDeclClean n hsn]; exact hd) hsn
-      (cRowEdge_back_engine hE₀ hxN (hDeclClean n hsn) he)) hKn₁ hStr₁
-  have hNatOp : (engineWorld e₁).natOp = (engineWorld e₀).natOp := engineWorld_natOp_of_names hnames
-  have hByteOp : (maskWorld (engineWorld e₁) S).byteOp = (maskWorld (engineWorld e₀) S).byteOp := by
+      (CRowEdge.transfer (W := engineWorld e₀) (fun _ h => h) (fun _ _ h => h)
+        (cRowEdge_back_engine hE₀ hxN (hDeclClean n hsn)
+          (he.transfer (W := scopedEngineWorld scope e₁) (fun _ h => h) (fun _ _ h => h))))) hKn₁ hStr₁
+  have hNatOp : (scopedEngineWorld scope e₁).natOp = (scopedEngineWorld scope e₀).natOp := engineWorld_natOp_of_names hnames
+  have hByteOp : (maskWorld (scopedEngineWorld scope e₁) S).byteOp = (maskWorld (scopedEngineWorld scope e₀) S).byteOp := by
     change byteOpAt e₁.env = byteOpAt e₀.env
     unfold byteOpAt
     rw [hnames]
-  have hByte : ByteOpSound (maskWorld (engineWorld e₁) S) L := by
+  have hByte : ByteOpSound (maskWorld (scopedEngineWorld scope e₁) S) L := by
     constructor
     · intro n bs occ rc cls op auth res co
       refine hL.byteOpSound.1 n bs occ rc ?_ (hByteOp ▸ op) (hAuthBack n occ res auth) res co
@@ -161,10 +168,10 @@ theorem ctorWorld_masked {e₀ e₁ : nbe.Engine} {rows rows₁ : U32 → Option
     · intro n bs i occ rc cls op auth res co
       refine hL.byteOpSound.2 n bs i occ rc ?_ (hByteOp ▸ op) (hAuthBack n occ res auth) res co
       simpa only [World.ClassIs, World.cls, hDeclEq] using cls
-  have hProj : StrProjSound (maskWorld (engineWorld e₁) S) L := by
+  have hProj : StrProjSound (maskWorld (scopedEngineWorld scope e₁) S) L := by
     intro e s n ol occ ι η ss c hi dec levels params lt cell known schema slot auth
     exact hCtorStr e s n ol occ η ss c hi dec levels params lt cell known
-      (World.StringTypeSchema.mono_world (maskWorld_extends (engineWorld e₁) S) schema) slot auth
+      (World.StringTypeSchema.mono_world (maskWorld_extends (scopedEngineWorld scope e₁) S) schema) slot auth
   refine ⟨hFr.1, hKn₁, hStr₁, hkm₁, worldAgreesC_retarget hL (termCell e₁.t.scope)
     (arenaCell e₁.t.u.levels) L.ps L.hnodup L.unsafe_ L.partial_
     (fun e nd h => hxN.cells e nd (by rw [← hLnd]; exact h)) (fun l v h => hxL l v (by rw [← hLsrc]; exact h))
@@ -176,7 +183,7 @@ theorem ctorWorld_masked {e₀ e₁ : nbe.Engine} {rows rows₁ : U32 → Option
       (by rw [← hDeclEq n]; exact hd) hs)
     (by
       intro sp hsp
-      have hfun : (maskWorld (engineWorld e₁) S).decl = (maskWorld (engineWorld e₀) S).decl := funext hDeclEq
+      have hfun : (maskWorld (scopedEngineWorld scope e₁) S).decl = (maskWorld (scopedEngineWorld scope e₀) S).decl := funext hDeclEq
       rw [hfun]
       exact hL.spellingsAgree sp hsp)
     (GenKnownMatch.maskWorld S hkm₁) (fun _ _ h => h) (fun _ _ h => h) (fun _ _ h => h)

@@ -468,7 +468,7 @@ theorem defeq_of_true {g : GenContextC} {rows : U32 → Option env.Decl}
     (hkn : ck.en.known = kn) (hloc : ck.en.locals.val = [])
     (hta : RawTermDenotes (termCell ck.en.t.scope) a ta)
     (htb : RawTermDenotes (termCell ck.en.t.scope) b tb)
-    (hpost : QuotePost rows G' Δ ck.en ck1.en G')
+    (hpost : QuotePost .full rows G' Δ ck.en ck1.en G')
     (hep : EnginePost (engineWorld ck1.en) G' Δ ck1.en ck'.en G'')
     (hEvA : Replays (engineWorld ck1.en) G''.locals Δ (.eval CEnv.empty ra va))
     (hEvB : Replays (engineWorld ck1.en) G''.locals Δ (.eval CEnv.empty rb vb))

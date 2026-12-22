@@ -26,7 +26,7 @@ open Leap.EndStatement (arenaLen arenaCell termCell)
 
 namespace Layered.Session
 
-variable {rows : U32 → Option env.Decl} {A : Bool}
+variable {rows : U32 → Option env.Decl} {A : Option CheckScope}
 
 theorem slice_to_vec_u32 {s : Slice U32} {v : alloc.vec.Vec U32}
     (h : alloc.slice.Slice.to_vec core.clone.CloneU32 s = Result.ok v) : v.val = s.val := by
@@ -103,13 +103,13 @@ theorem diag_levels_frame (i e len : U32) (vars : alloc.vec.Vec U32) (mentioned 
 /-! ### Term writes of the readback -/
 
 /-- What reading a refusal back keeps, with native authorization. -/
-abbrev ReadbackPost (rows : U32 → Option env.Decl) := ReadbackPostIn true rows
+abbrev ReadbackPost (rows : U32 → Option env.Decl) := ReadbackPostIn (some .full) rows
 
-theorem _root_.Layered.Check.OuterOKIn.atState {A : Bool} {en : nbe.Engine} (st : nbe.diagnostic.DiagnosticState)
+theorem _root_.Layered.Check.OuterOKIn.atState {A : Option CheckScope} {en : nbe.Engine} (st : nbe.diagnostic.DiagnosticState)
     (ho : OuterOKIn A rows en) : OuterOKIn A rows (ctl st en) :=
   { ho with nat := by cases A <;> exact ho.nat }
 
-theorem _root_.Layered.Check.ReadbackPostIn.atState {A : Bool} {G G' : Ghost} {Δ : Ctx} {en en' : nbe.Engine}
+theorem _root_.Layered.Check.ReadbackPostIn.atState {A : Option CheckScope} {G G' : Ghost} {Δ : Ctx} {en en' : nbe.Engine}
     (st : nbe.diagnostic.DiagnosticState) (h : ReadbackPostIn A rows G Δ en en' G') :
     ReadbackPostIn A rows G Δ (ctl st en) (ctl st en') G' :=
   ⟨Inv.atState st h.inv, h.outer.atState st, h.ext, h.ghost, h.xN, h.xL, h.env, h.context, h.known, h.sameLocals,
@@ -135,7 +135,7 @@ theorem PrivGrow.of_growth {a b : term.Terms} (hg : TermArenaGrowth a b) (ha : S
     hg.levels.cells hla.mem hlb.mem, hbl⟩
 
 /-- `quote` on a value that reads in the current frame, as a readback step with its refusal receipt. -/
-theorem quote_readback {A : Bool} {G : Ghost} {Δ : Ctx} {en en' : nbe.Engine} {v : nbe.V} {a : CVal}
+theorem quote_readback {A : Option CheckScope} {G : Ghost} {Δ : Ctx} {en en' : nbe.Engine} {v : nbe.V} {a : CVal}
     {r : core.result.Result U32 nbe.Fail} (hinv : Inv (worldIn A en) G Δ en) (ho : OuterOKIn A rows en)
     (hr : ReadsVal (EngineRd en) v a) (hb : a.Below en.d.val) (ha : (G.handles.val v).Allows Δ)
     (h : nbe.Engine.quote en v = Result.ok (r, en')) :
@@ -156,7 +156,7 @@ theorem decode_all {en : nbe.Engine} (ho : OuterOKIn A rows en) :
 
 /-- What a run of the readback loop returns, against the engine it started from: a term read back, or a refusal
 carrying its payload. -/
-def DiagOut (A : Bool) (rows : U32 → Option env.Decl) (G0 : Ghost) (Δ : Ctx) (en0 : nbe.Engine) :
+def DiagOut (A : Option CheckScope) (rows : U32 → Option env.Decl) (G0 : Ghost) (Δ : Ctx) (en0 : nbe.Engine) :
     (U32 × nbe.Engine) ⊕ (core.result.Result U32 nbe.Fail × nbe.Engine) → Prop
   | .inl (x, en') => ∃ G', ReadbackPostIn A rows G0 Δ en0 en' G' ∧ x.val < termLen en'.t.scope
   | .inr (r, en') => ∃ G', ReadbackPostIn A rows G0 Δ en0 en' G' ∧
@@ -781,5 +781,5 @@ theorem quote_val {G : Ghost} {Δ : Ctx} {en en' : nbe.Engine} {v : nbe.V}
     {r : core.result.Result U32 nbe.Fail} (hinv : Inv (engineWorld en) G Δ en) (ho : OuterOK rows en)
     (hv : ValAt G Δ (EngineRd en) en.d v) (h : nbe.Engine.quote en v = Result.ok (r, en')) :
     ∃ G', ReadbackPost rows G Δ en en' G' ∧ QuoteOut r en' ∧ ∀ f, r = .Err f → FailureAt G' Δ en' f :=
-  quote_valIn (A := true) hinv (ho.toIn true) hv h
+  quote_valIn (A := (some .full)) hinv (ho.toIn (some .full)) hv h
 end Layered.Session
