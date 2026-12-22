@@ -20,12 +20,12 @@ structure TermReplayOK (t : term.Terms) : Prop where
 
 theorem TermReplayOK.fromPhys {s : parse.Input} {rows : U32 → Option env.Decl} (h : RepPhysFailed s rows) :
     TermReplayOK s.t := by
-  obtain ⟨-, -, -, -, -, -, -, -, map, -⟩ := h.unpacked
+  obtain ⟨-, -, -, -, -, -, -, -, -, map, -⟩ := h.unpacked
   exact ⟨h.terms, map, h.hintBasesUnpacked⟩
 
 private theorem TermReplayOK.transport {t t' : term.Terms} (pre : TermReplayOK t)
     (phys : TermsPhysOK t') (backing : TermsBackingKept t t') : TermReplayOK t' := by
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, map, keep⟩ := backing
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, map, keep⟩ := backing
   exact ⟨phys, Option.isNone_iff_eq_none.mp (map.trans (Option.isNone_iff_eq_none.mpr pre.universeMap)),
     keep pre.hints⟩
 
@@ -280,7 +280,7 @@ theorem TermReplayOK.consecutive_src {ck : check.Checker} {vars : Slice U32}
   refine Body.mutual_spec (spec := spec) _ ?_ ()
     (ck, vars, ck.en.t, ck.en.s, ck.en.params, ck.en.locals, ck.en.local_binders, ck.en.local_infer,
       ck.en.local_eval, ck.en.local_values, ck.en.scope, ck.en.unsafe_, ck.en.known, ck.en.config,
-      ck.en.string_expansion_supported, ck.en.eager, ck.en.native, ck.en.wanted, ck.en.d, ck.en.depth,
+      ck.en.string_shape_supported, ck.en.eager, ck.en.native, ck.en.wanted, ck.en.d, ck.en.depth,
       ck.en.depth_limit, ck.en.budget, ck.en.admission, ck.en.in_whnf, ck.en.first_trial_env,
       ck.en.trial_evals, ck.en.region_at, ck.en.region, ck.en.dropped_whnf_fps, ck.en.region_subst_keys,
       ck.en.closures, ck.en.probe, ck.en.aborted, ck.en.failure, ck.gadgets, 1#usize) q out rest run pre legal
