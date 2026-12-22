@@ -79,6 +79,31 @@ class PortableTests(unittest.TestCase):
         with mock.patch.object(self, "entry", linked):
             self.assertEqual(self.run_with(), {"path_dependent": True})
 
+    def test_a_read_by_another_than_its_canonical_path_stays(self) -> None:
+        for directory in self.dirs:
+            package = Path(directory, ".lake/packages/p")
+            (package / "inner/sub").mkdir(parents=True)
+            (package / "alias").symlink_to("inner/sub")
+            # `alias/../x` is inner/x, though the path without `alias/..` names the other file of the same content.
+            for file in ("x", "inner/x"):
+                (package / file).write_text("one")
+            (package.parent / "other").mkdir()
+        # The file through a link, through a link and back, back out of the package, and files that do not exist.
+        for path in ("alias/x", "alias/../x", "inner/../x", "../other/x", "alias/missing", "alias/../missing"):
+            def reads(directory: str) -> dict[str, Any]:
+                read = {"kind": "abs", "path": f"{directory}/.lake/packages/p/{path}", "hash": "22"}
+                return {**PortableTests.entry(self, directory), "reads": [read]}
+
+            with self.subTest(path), mock.patch.object(self, "entry", reads):
+                self.assertEqual(self.run_with(), {"path_dependent": True})
+
+        def missing(directory: str) -> dict[str, Any]:
+            read = {"kind": "abs", "path": f"{directory}/.lake/packages/p/inner/missing", "hash": None}
+            return {**PortableTests.entry(self, directory), "reads": [read]}
+
+        with mock.patch.object(self, "entry", missing):
+            self.assertEqual(self.run_with()["reads"], [{"kind": "parent_rel", "path": "../../inner/missing", "hash": None}])
+
     def test_one_parity(self) -> None:
         with self.assertRaises(SystemExit):
             cache_portable.portable(self.cache, "p", "/a/b", "/c/d")

@@ -8,7 +8,7 @@ leap keeps a module's entry to its source path when the module read a file of it
 module's path reads the same ones in every checkout. Two builds in workspaces whose paths have lengths of opposite
 parity tell the two apart, as leap's own rule for a module that observed its path has it (`write_conditional`): when
 they made the same artifact, the same messages and interface, and read the same files at the same places relative to
-the module, with the same contents, each of them in the package, the module's elaboration does not depend on where the
+the module, with the same contents, each of them in the package under its canonical path, the module's elaboration does not depend on where the
 package is. Its entry then names those files relative to the module (`parent_rel`), as leap records other modules'."""
 import importlib.util
 import json
@@ -36,9 +36,10 @@ def path_key(key: str, source: str, real: str) -> str:
 
 
 def unscoped(entry: Entry, root: str) -> Entry | None:
-    """ENTRY without its source path, its absolute reads relative to the module: none when it read a file outside ROOT, the
-    package's directory, by an absolute path, or its source is outside or reached through a symbolic link (from whose
-    directory `..` leads elsewhere)."""
+    """ENTRY without its source path, its absolute reads relative to the module: none when its source or an absolute read
+    is outside ROOT, the package's directory, or named by a path other than its canonical one. Through a symbolic link or
+    a `..`, the file read is not the one at the path between the two names; a canonical path has neither, also of a file
+    that does not exist."""
     if entry["source_path"] != entry["real_source_path"] or not entry["source_path"].startswith(root + "/"):
         return None
     reads = []
@@ -46,7 +47,7 @@ def unscoped(entry: Entry, root: str) -> Entry | None:
         if read["kind"] == "external_abs":
             return None
         if read["kind"] == "abs":
-            if not read["path"].startswith(root + "/"):
+            if not read["path"].startswith(root + "/") or os.path.realpath(read["path"]) != read["path"]:
                 return None
             read = {**read, "kind": "parent_rel", "path": os.path.relpath(read["path"], os.path.dirname(entry["source_path"]))}
         reads.append(read)
