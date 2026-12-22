@@ -8402,13 +8402,6 @@ impl<C: Core> Elab<C> {
     /// published proof does. Conversions inside the body use its own
     /// child generator and cannot advance the parent's supply.
     pub(super) fn with_inline_proof<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        // The answers of the signature's environment cross into the proof (`Meta::begin_answer_branch`). Those of the
-        // header's own searches do not, as a proof on another runtime has none.
-        self.m.engine().synth.clear_answers();
-        self.with_proof_epoch(f)
-    }
-
-    fn with_proof_epoch<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         if let Some(mut layer) = Meta::enter(self) {
             let rt = &mut layer.rt;
             let epoch = info::reserve_epoch(rt);
