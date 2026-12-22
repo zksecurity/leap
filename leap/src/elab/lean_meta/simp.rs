@@ -2574,7 +2574,7 @@ lean_rt::prim! {
         let call_depth = ctx.discharge_depth();
         let call_in_dsimp = ctx.in_d_simp();
         let mut delta_used = crate::elab::simp_stats::UsedSimps::default();
-        let (caller, r) = continue_run(rt, e.borrow(), boundary::MetaRefs::of(&mctx, &msref, &cctx, &csref), run, res_roots, |m, rctx, e| {
+        let (caller, r) = continue_run(rt, e.borrow(), boundary::MetaRefs { ctx: mctx, sref: msref, cctx, csref }, run, res_roots, |m, rctx, e| {
             let outer_depth = std::mem::replace(&mut rctx.discharge_depth, call_depth);
             let outer_in_dsimp = std::mem::replace(&mut rctx.in_dsimp, call_in_dsimp);
             let saved_used = std::mem::take(&mut rctx.stats.used);
@@ -2612,7 +2612,7 @@ lean_rt::prim! {
         let call_depth = ctx.discharge_depth();
         let call_in_dsimp = ctx.in_d_simp();
         let mut delta_used = crate::elab::simp_stats::UsedSimps::default();
-        let (caller, r) = continue_run(rt, e.borrow(), boundary::MetaRefs::of(&mctx, &msref, &cctx, &csref), run, |&e| vec![e], |m, rctx, e| {
+        let (caller, r) = continue_run(rt, e.borrow(), boundary::MetaRefs { ctx: mctx, sref: msref, cctx, csref }, run, |&e| vec![e], |m, rctx, e| {
             let outer_depth = std::mem::replace(&mut rctx.discharge_depth, call_depth);
             let outer_in_dsimp = std::mem::replace(&mut rctx.in_dsimp, call_in_dsimp);
             let saved_used = std::mem::take(&mut rctx.stats.used);

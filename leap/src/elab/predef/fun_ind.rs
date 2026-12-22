@@ -646,7 +646,7 @@ impl<C: Core> Elab<C> {
                 if m {
                     let id = self.m.fvar_id(x);
                     let ty = self.m.fdecl(id).ty;
-                    if self.m.depends_on_any(ty, &unabstracted) {
+                    if unabstracted.iter().any(|&u| self.depends_on(ty, u)) {
                         bad.push(id);
                     }
                 }
