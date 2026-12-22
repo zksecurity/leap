@@ -81,6 +81,7 @@ impl InstanceNames {
     }
     /// Whether namespace `ns` has scoped instances.
     pub(super) fn has_scoped(&self, ns: &Name) -> bool { self.scoped.contains(ns) }
+    pub(super) fn may_be_instance(&self, n: Name) -> bool { self.prefixes.contains(&n) }
     pub(super) fn hidden_changed(&mut self) { self.hidden = None; }
     pub(crate) fn freeze_for_lane(&mut self) {
         self.prefixes.freeze_for_lane();

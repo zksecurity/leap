@@ -93,9 +93,13 @@ impl World {
         let unnamed = m.n("x");
         let family_ty = m.st.pi(unnamed, BI::Default, carrier, prop);
         axiom(&mut m, family, family_ty);
-        for name in [a, c] { axiom(&mut m, name, carrier); }
+        axiom(&mut m, a, carrier);
+        let endo = m.st.pi(unnamed, BI::Default, carrier, carrier);
+        axiom(&mut m, c, endo);
         let [class_e, derived_e, late_e, family_e, a_e, c_e] =
             [class, derived, late_class, family, a, c].map(|name| m.st.cnst(name, &[]));
+        // The application that is `a` by the hint alone.
+        let c_e = m.st.app(c_e, a_e);
         let alias = m.n("Alias");
         define(&mut m, alias, prop, class_e);
         define(&mut m, b, carrier, a_e);
@@ -111,7 +115,7 @@ impl World {
         let definitions = vec![(alias, prop, [class_e, late_e], vec![m.env.index_of(alias).unwrap()]),
             (b, carrier, [a_e, c_e], vec![m.env.index_of(b).unwrap()])];
         let goals = vec![("Class", class_e), ("Derived", derived_e), ("Late", late_e), ("Alias", alias_e),
-            ("Family a", family_of[0]), ("Family b", family_of[1]), ("Family c", family_of[2]), ("Wrapped", wrapped_e)];
+            ("Family a", family_of[0]), ("Family b", family_of[1]), ("Family (c a)", family_of[2]), ("Wrapped", wrapped_e)];
         for name in [class, derived, family, wrapped] {
             m.add_held_entry(&Record::Class { name, out_params: vec![], out_level_params: vec![] });
         }
@@ -263,7 +267,9 @@ impl World {
             }
             Kinds::NextDeclaration => { self.m.found = Default::default(); Core::reset_command_caches(&mut self.m); }
             Kinds::Hide => {
-                let name = self.instances[x as usize % self.instances.len()].0;
+                // An instance, or the next new constant.
+                let next = self.m.n(&format!("new{}", self.constants + 1));
+                let name = self.instances.get(x as usize % (self.instances.len() + 1)).map_or(next, |instance| instance.0);
                 self.m.set_hidden_names(if y % 2 == 0 { &[] } else { std::slice::from_ref(&name) });
             }
             Kinds::Forget => {
@@ -356,14 +362,19 @@ fn argument(m: &Meta, e: Expr) -> Name {
     m.st.const_name(a).expect("a constant")
 }
 
+/// How often each goal had each result.
+type Outcomes = std::collections::BTreeMap<&'static str, std::collections::BTreeMap<String, usize>>;
+
 /// The first goal whose kept answer is not the one a new search finds, after the operation it follows.
-fn stale(ops: &[Op], probes: u64) -> Option<String> {
-    std::panic::catch_unwind(|| find_stale(ops, probes)).unwrap_or_else(|panic| {
+fn stale(ops: &[Op], probes: u64) -> Option<String> { stale_among(ops, probes, &mut Default::default()) }
+
+fn stale_among(ops: &[Op], probes: u64, outcomes: &mut Outcomes) -> Option<String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| find_stale(ops, probes, outcomes))).unwrap_or_else(|panic| {
         Some(format!("panic: {}", panic.downcast_ref::<String>().cloned().or(panic.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()))
     })
 }
 
-fn find_stale(ops: &[Op], probes: u64) -> Option<String> {
+fn find_stale(ops: &[Op], probes: u64, outcomes: &mut Outcomes) -> Option<String> {
     let (mut w, mut fresh) = (World::new(), World::new());
     let mut random = Random(probes);
     for (i, &op) in ops.iter().enumerate() {
@@ -378,6 +389,7 @@ fn find_stale(ops: &[Op], probes: u64) -> Option<String> {
             let kept = w.search(goal);
             fresh.forget_results();
             let found = fresh.search(fresh.goals[g].1);
+            *outcomes.entry(name).or_default().entry(found.clone()).or_default() += 1;
             if kept != found { return Some(format!("{name} after operation {i}: kept {kept}, found again {found}")); }
         }
     }
@@ -403,14 +415,14 @@ fn shrink(mut ops: Vec<Op>, probes: u64) -> Vec<Op> {
 #[test]
 fn kept_answers_are_those_a_new_search_finds() {
     std::panic::set_hook(Box::new(|_| {}));
-    let mut failures = Vec::new();
+    let (mut failures, mut outcomes) = (Vec::new(), Outcomes::default());
     for seed in 0..SEQUENCES {
         let mut random = Random(seed);
         let ops: Vec<Op> = (0..LENGTH).map(|_| {
             let r = random.next().to_le_bytes();
             (KINDS[r[0] as usize % KINDS.len()], [r[1], r[2], r[3]])
         }).collect();
-        if stale(&ops, seed).is_some() {
+        if stale_among(&ops, seed, &mut outcomes).is_some() {
             let ops = shrink(ops, seed);
             let steps: Vec<_> = ops.iter().enumerate().filter(|(_, op)| **op != NOTHING).collect();
             failures.push(format!("seed {seed}: {}\n    {steps:?}", stale(&ops, seed).unwrap()));
@@ -419,4 +431,9 @@ fn kept_answers_are_those_a_new_search_finds() {
     }
     let _ = std::panic::take_hook();
     assert!(failures.is_empty(), "stale answers:\n{}", failures.join("\n"));
+    // The changes reach every goal: a goal with one result would not tell a stale answer.
+    for (goal, results) in &outcomes {
+        assert!(results.values().filter(|&&n| n > 50).count() > 1, "{goal} has one result: {outcomes:?}");
+    }
+    assert_eq!(outcomes.len(), World::new().goals.len());
 }
