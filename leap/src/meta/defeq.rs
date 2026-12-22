@@ -2879,8 +2879,7 @@ impl Meta {
             return self.defeq(t, s2);
         }
         if !self.cfg.no_unification_hints {
-            if (!matches!(self.st.get(t), E::MVar(_)) || !matches!(self.st.get(s), E::MVar(_)))
-            {
+            if !matches!(self.st.get(t), E::MVar(_)) || !matches!(self.st.get(s), E::MVar(_)) {
                 self.synth.deps.hints = true;
             }
             if !(self.info.unification_hints.entries.is_empty() && self.unification_hint_scope.is_empty() && self.hint_overlay.is_none()) {
