@@ -151,7 +151,7 @@ theorem meta_of_exact {L : verified_arena.Arena level_ast.Univ} {s : scope_backe
     · rfl
     · intro _ h; exact h
     · exact (meta_default_spec hm').2.2.2
-  case Str t =>
+  case Str t | ByteArray t =>
     subst hr
     obtain ⟨m', hm', h⟩ := bind_eq_ok h
     cases Result.ok_injective h
@@ -192,7 +192,7 @@ theorem meta_of_poly {L : verified_arena.Arena level_ast.Univ} {s : scope_backen
   case Bound i => subst hr; trivial
   case Free i => subst hr; trivial
   case Nat k => subst hr; trivial
-  case Str t => subst hr; trivial
+  case Str t | ByteArray t => subst hr; trivial
   case «Sort» l =>
     subst hr
     obtain ⟨m', _, h⟩ := bind_eq_ok h
@@ -284,7 +284,7 @@ private theorem node_tail_ok {L : verified_arena.Arena level_ast.Univ} {S2 s' : 
   · simp only [lift, bind_ok] at h
     obtain ⟨th, -, h⟩ := bind_eq_ok h
     cases Result.ok_injective h
-    exact hS.congr rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    exact hS.congr rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
   · cases Result.ok_injective h
     exact hS
 
