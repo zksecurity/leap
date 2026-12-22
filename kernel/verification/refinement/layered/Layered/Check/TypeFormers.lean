@@ -1747,15 +1747,17 @@ theorem _root_.Layered.Nbe.Physical.Inv.ghost_local {W : World} {G : Ghost} {Δ 
   obtain ⟨tyExpr, hget, -⟩ := hinv.extra.openLocals _ _ hl
   exact ⟨hcl 0, hnone _ _ hget⟩
 
-/-- `inductive::check_type_formers` loop (`inductive.rs:1453-1490`): every remaining type former is
-certified, all with the sort level of the first family. -/
-theorem check_type_formers_loop_ok (np : Usize) :
+/-- `inductive::check_type_formers` loop (`inductive.rs:1537-1574`): every remaining type former is
+certified, all with the sort level of the first family, with uniform `is_impredicative` and
+`has_large_elim` flags, and `is_impredicative = true → ul' = Lvl.zero`. -/
+theorem check_type_formers_loop_ok (inds : Slice inductive.Ind) (np : Usize) :
     ∀ (iter : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter inductive.Ind)) (ck : check.Checker)
       (params : alloc.vec.Vec U32) (result : U32) (ils : alloc.vec.Vec U32)
       (out : (core.result.Result (U32 × alloc.vec.Vec U32) (error_ast.Error error.Diagnostic)) ×
         check.Checker × alloc.vec.Vec U32),
-      inductive.check_type_formers_loop iter ck np params result ils = Result.ok out →
+      inductive.check_type_formers_loop inds iter ck np params result ils = Result.ok out →
       ∀ (G : Ghost) (Δ : Ctx) (ul : Lvl), Inv (engineWorld ck.en) G Δ ck.en → OuterOK rows ck.en →
+        iter.iter.slice = inds → (iter.count.val = 0 → iter.iter.i = 0) →
         (∀ ind ∈ iter.iter.slice.val.drop iter.iter.i, ind.d.ty.val < termLen ck.en.t.scope) →
         ∀ pqs, OpenedRun ck.en.t.scope ck.en.locals params.val pqs → TeleScoped (fun _ => False) pqs →
         (0 < iter.count.val → ValueFree ck.en.locals pqs) →
@@ -1788,9 +1790,13 @@ theorem check_type_formers_loop_ok (np : Usize) :
                 (∀ k (hk : k < xs.length) xi, termCell out.2.1.en.t.scope (xs[k]'hk).1.val = some (.Free xi) →
                   ∀ ty val, out.2.1.en.locals.val[xi.val]? = some (ty, val) → val = none) ∧
                 ∀ k (hk : k < xs.length), BinderPolarity (engineWorld out.2.1.en) G'.locals Δ out.2.1.en
-                  out.2.1.gadgets (decide (iter.count.val + j = 0)) np.val k (xs[k]'hk)) := by
+                  out.2.1.gadgets (decide (iter.count.val + j = 0)) np.val k (xs[k]'hk)) ∧
+            (∀ i0, inds.val[0]? = some i0 →
+              (iter.count.val = 0 → iter.iter.i < iter.iter.slice.val.length → i0.is_impredicative = true → ul' = Lvl.zero) ∧
+              ∀ ind ∈ iter.iter.slice.val.drop iter.iter.i,
+                ind.is_impredicative = i0.is_impredicative ∧ ind.has_large_elim = i0.has_large_elim) := by
   partial_induct inductive.check_type_formers_loop
-  intro loop ih iter ck params result ils out h0 G Δ ul hinv ho htys pqs hparams hTP hvf0 hcls hp0 hpn hres hgI res ils'
+  intro loop ih iter ck params result ils out h0 G Δ ul hinv ho hslEq hi0Eq htys pqs hparams hTP hvf0 hcls hp0 hpn hres hgI res ils'
     hout
   obtain ⟨⟨o, iter1⟩, hnext, hA⟩ := bind_eq_ok h0
   rcases enumerate_next_cases hnext with ⟨hge, rfl⟩ | ⟨hlt, rfl, hsl, hi1, hc1⟩
@@ -1800,7 +1806,8 @@ theorem check_type_formers_loop_ok (np : Usize) :
     refine ⟨G, ul, QuotePost.refl hinv ho, fun _ => ⟨rfl, rfl⟩, hres, fun ind hind => ?_, ⟨pqs, hparams, hTP, fun h _ _ => h,
       fun h => h.elim hvf0 (fun hne => absurd (List.drop_eq_nil_of_le hge) hne)⟩,
       List.prefix_refl _, hgI, fun _ h => h, fun h => ?_, by rw [List.drop_eq_nil_of_le hge]; rfl,
-      fun _ j hj => absurd hj (by omega)⟩
+      fun _ j hj => absurd hj (by omega), fun i0 _ => ⟨fun _ hlt' => absurd hlt' (by omega), fun ind hind => by
+        rw [List.drop_eq_nil_of_le hge] at hind; cases hind⟩⟩
     · rw [List.drop_eq_nil_of_le hge] at hind
       cases hind
     · rcases h with h | h
@@ -2007,10 +2014,67 @@ theorem check_type_formers_loop_ok (np : Usize) :
                     exact forall₂_varOK_functional hp2.1 (hparams.grow (hq1.xN.trans hq2.xN) (hq1.trans hq2).locals).1
                   rw [hpq]
                   exact hP
-              split at hG
+              obtain ⟨sBr, hsBr, hG⟩ := bind_eq_ok hG
+              cases sBr with
+              | inr tErr =>
+                cases Result.ok_injective hG
+                split at hsBr
+                · split at hsBr
+                  · obtain ⟨b, -, hsBr⟩ := bind_eq_ok hsBr
+                    cases b with
+                    | true => cases Result.ok_injective hsBr
+                    | false =>
+                      obtain ⟨_, -, hsBr⟩ := bind_eq_ok hsBr
+                      cases Result.ok_injective hsBr; cases hout
+                  · cases Result.ok_injective hsBr
+                · obtain ⟨b, -, hsBr⟩ := bind_eq_ok hsBr
+                  cases b with
+                  | false =>
+                    obtain ⟨_, -, hsBr⟩ := bind_eq_ok hsBr
+                    cases Result.ok_injective hsBr; cases hout
+                  | true =>
+                    obtain ⟨i2, -, hsBr⟩ := bind_eq_ok hsBr
+                    split at hsBr
+                    · obtain ⟨_, -, hsBr⟩ := bind_eq_ok hsBr
+                      cases Result.ok_injective hsBr; cases hout
+                    · obtain ⟨i3, -, hsBr⟩ := bind_eq_ok hsBr
+                      split at hsBr
+                      · obtain ⟨_, -, hsBr⟩ := bind_eq_ok hsBr
+                        cases Result.ok_injective hsBr; cases hout
+                      · cases Result.ok_injective hsBr
+              | inl tup =>
+              obtain ⟨ckBr, paramsBr, resBr, iterBr⟩ := tup
+              split at hsBr
               · rename_i h0c
-                obtain ⟨G4, ul', hq4, hul', hres', hall, ⟨pqsF, hpFo, hTPF, hlitF, hvfF⟩, hpreF, hgIF, hmonoF, hlenF, hilsF, hallC⟩ :=
-                  ih iter1 ck3 params1 l ils1 out hG G3 Δ ul1 hq3.inv hq3.outer
+                have h0val : iter.count.val = 0 := by rw [h0c]; rfl
+                have hcur0 : ∀ i0, inds.val[0]? = some i0 → iter.iter.slice.val[iter.iter.i] = i0 := by
+                  intro i0 hi0
+                  have hi0i := hi0Eq h0val
+                  simp only [hslEq, hi0i] at *
+                  exact Option.some.inj ((List.getElem?_eq_getElem (by rw [← hslEq, ← hi0i]; exact hlt)).symm.trans hi0)
+                have hbr0 : ckBr = ck3 ∧ paramsBr = params1 ∧ resBr = l ∧ iterBr = iter1 ∧
+                    ((iter.iter.slice.val[iter.iter.i]).is_impredicative = true → ul1 = Lvl.zero) := by
+                  cases himp : (iter.iter.slice.val[iter.iter.i]).is_impredicative with
+                  | false =>
+                    simp only [himp, Bool.false_eq_true, ↓reduceIte] at hsBr
+                    obtain ⟨rfl, rfl, rfl, rfl⟩ := Prod.mk.inj (Sum.inl.inj (Result.ok_injective hsBr))
+                    exact ⟨rfl, rfl, rfl, rfl, fun h => by cases h⟩
+                  | true =>
+                    simp only [himp, ↓reduceIte] at hsBr
+                    obtain ⟨b, hle0, hsBr⟩ := bind_eq_ok hsBr
+                    cases b with
+                    | false =>
+                      obtain ⟨_, -, hsBr⟩ := bind_eq_ok hsBr
+                      cases Result.ok_injective hsBr
+                    | true =>
+                      obtain ⟨rfl, rfl, rfl, rfl⟩ := Prod.mk.inj (Sum.inl.inj (Result.ok_injective hsBr))
+                      unfold universe.Terms.level_eq term.Universes.level_eq at hle0
+                      have hz := verified_universe_equivalent_sound_lvlEval hul1
+                        (LvlEval.zero (l := 0#u32) (by simpa using hq3.outer.levels.zeroAt0)) hle0
+                      exact ⟨rfl, rfl, rfl, rfl, fun _ => hz⟩
+                obtain ⟨rfl, rfl, rfl, rfl, himpZero⟩ := hbr0
+                obtain ⟨G4, ul', hq4, hul', hres', hall, ⟨pqsF, hpFo, hTPF, hlitF, hvfF⟩, hpreF, hgIF, hmonoF, hlenF, hilsF, hallC, hflagsF⟩ :=
+                  ih iter1 ck3 params1 l ils1 out hG G3 Δ ul1 hq3.inv hq3.outer (hsl.trans hslEq) (fun h => by omega)
                     (fun ind hm => hq13.lt ho (htys ind (htail ind hm))) pqs2 (hp2.grow hq3.xN hq3.locals) hTP2
                     (fun _ => hvf3)
                     (fun ind hm => (hcls ind (htail ind hm)).mono hq13.xN fun _ h => h)
@@ -2022,7 +2086,12 @@ theorem check_type_formers_loop_ok (np : Usize) :
                   fun _ => hvfF (.inl hcount1)⟩,
                   hpre2.trans hpreF,
                   hgIF, fun g0 h0 => hmonoF g0 (hmono3 g0 h0), fun _ => hlenF (.inl hcount1), hils _ hilsF,
-                  fun hPA j hj => ?_⟩
+                  fun hPA j hj => ?_, fun i0 hi0 => ⟨fun _ _ hti => himpZero (by rw [hcur0 i0 hi0]; exact hti),
+                    fun ind hm => by
+                      rw [hrem] at hm
+                      rcases List.mem_cons.mp hm with rfl | hm
+                      · rw [hcur0 i0 hi0]; exact ⟨rfl, rfl⟩
+                      · exact (hflagsF i0 hi0).2 ind (by rw [hrem1]; exact hm)⟩⟩
                 · rw [h0c] at hc; simp at hc
                 · rw [hrem] at hm
                   rcases List.mem_cons.mp hm with rfl | hm
@@ -2048,34 +2117,55 @@ theorem check_type_formers_loop_ok (np : Usize) :
                     rw [he] at hl' hc'
                     rw [hfe] at hp'
                     exact ⟨xs', hl', lvl, by omega, hc', hv', hp'⟩
-              · obtain ⟨b, hle, hH⟩ := bind_eq_ok hG
+              · rename_i hne0c
+                obtain ⟨b, hle, hsBr⟩ := bind_eq_ok hsBr
                 cases b with
                 | false =>
-                  simp only [Bool.false_eq_true, ↓reduceIte] at hH
-                  obtain ⟨_, _, hH'⟩ := bind_eq_ok hH
-                  cases Result.ok_injective hH'
-                  cases hout
+                  simp only [Bool.false_eq_true, ↓reduceIte] at hsBr
+                  obtain ⟨_, _, hsBr⟩ := bind_eq_ok hsBr
+                  cases Result.ok_injective hsBr
                 | true =>
-                  simp only [↓reduceIte] at hH
+                  simp only [↓reduceIte] at hsBr
+                  obtain ⟨i2, hi2, hsBr⟩ := bind_eq_ok hsBr
+                  split at hsBr
+                  · obtain ⟨_, -, hsBr⟩ := bind_eq_ok hsBr
+                    cases Result.ok_injective hsBr
+                  rename_i hneImp
+                  obtain ⟨i3, hi3, hsBr⟩ := bind_eq_ok hsBr
+                  split at hsBr
+                  · obtain ⟨_, -, hsBr⟩ := bind_eq_ok hsBr
+                    cases Result.ok_injective hsBr
+                  rename_i hneLarge
+                  obtain ⟨rfl, rfl, rfl, rfl⟩ := Prod.mk.inj (Sum.inl.inj (Result.ok_injective hsBr))
+                  simp only [bne_iff_ne, ne_eq, Decidable.not_not] at hneImp hneLarge
+                  have hi2eq : inds.val[0]? = some i2 := slice_index_usize_eq hi2
+                  have hi3eq : inds.val[0]? = some i3 := slice_index_usize_eq hi3
                   have hresM := hq13.lvl hres
                   have hu1 : ul1 = ul := by
                     unfold universe.Terms.level_eq term.Universes.level_eq at hle
                     exact verified_universe_equivalent_sound_lvlEval hul1 hresM hle
                   subst hu1
-                  obtain ⟨G4, ul', hq4, hul', hres', hall, ⟨pqsF, hpFo, hTPF, hlitF, hvfF⟩, hpreF, hgIF, hmonoF, hlenF, hilsF, hallC⟩ :=
-                    ih iter1 ck3 params1 result ils1 out hH G3 Δ ul1 hq3.inv hq3.outer
+                  obtain ⟨G4, ul', hq4, hul', hres', hall, ⟨pqsF, hpFo, hTPF, hlitF, hvfF⟩, hpreF, hgIF, hmonoF, hlenF, hilsF, hallC, hflagsF⟩ :=
+                    ih iter1 ck3 params1 result ils1 out hG G3 Δ ul1 hq3.inv hq3.outer (hsl.trans hslEq) (fun h => by omega)
                       (fun ind hm => hq13.lt ho (htys ind (htail ind hm))) pqs2 (hp2.grow hq3.xN hq3.locals) hTP2
-                    (fun _ => hvf3)
+                      (fun _ => hvf3)
                       (fun ind hm => (hcls ind (htail ind hm)).mono hq13.xN fun _ h => h)
                       (fun h => absurd h (by omega)) (fun _ => hlenP) hresM hgI3 res ils' hout
                   obtain ⟨hu, handle⟩ := hul' hcount1
                   subst hu
                   refine ⟨G4, ul', hq13.trans hq4, fun _ => ⟨rfl, handle⟩, hres', fun ind hm => ?_, ⟨pqsF, hpFo, hTPF, fun hP hT hR => hlitF (hLP2 hP hT hR)
-                  (fun ind hm => (hT ind (htail ind hm)).mono hq13.xN) (fun n d hd r hr => (hR n d hd r hr).mono hq13.xN),
-                  fun _ => hvfF (.inl hcount1)⟩,
-                  hpre2.trans hpreF,
+                    (fun ind hm => (hT ind (htail ind hm)).mono hq13.xN) (fun n d hd r hr => (hR n d hd r hr).mono hq13.xN),
+                    fun _ => hvfF (.inl hcount1)⟩,
+                    hpre2.trans hpreF,
                     hgIF, fun g0 h0 => hmonoF g0 (hmono3 g0 h0), fun _ => hlenF (.inl hcount1), hils _ hilsF,
-                    fun hPA j hj => ?_⟩
+                    fun hPA j hj => ?_, fun i0 hi0 => ⟨fun h0z => absurd (UScalar.eq_of_val_eq (by simp [h0z])) hne0c,
+                      fun ind hm => by
+                        rw [hrem] at hm
+                        rcases List.mem_cons.mp hm with rfl | hm
+                        · rw [hi0] at hi2eq hi3eq
+                          cases hi2eq; cases hi3eq
+                          exact ⟨hneImp, hneLarge⟩
+                        · exact (hflagsF i0 hi0).2 ind (by rw [hrem1]; exact hm)⟩⟩
                   · rw [hrem] at hm
                     rcases List.mem_cons.mp hm with rfl | hm
                     · exact hcert3.mono hq4.wx hq4.ghost.locals hq4.xN hq4.xL hq4.locals hpreF hmonoF
@@ -2102,8 +2192,9 @@ theorem check_type_formers_loop_ok (np : Usize) :
                       exact ⟨xs', hl', lvl, by omega, hc', hv', hp'⟩
 
 
-/-- `inductive::check_type_formers` (`inductive.rs:1453-1490`): every type former of the block is
-certified, all with the sort level the result denotes. -/
+/-- `inductive::check_type_formers` (`inductive.rs:1537-1574`): every type former of the block is
+certified, all with the sort level the result denotes, with uniform `is_impredicative` and
+`has_large_elim` flags, and `is_impredicative = true → ul = Lvl.zero`. -/
 theorem check_type_formers_ok {G : Ghost} {Δ : Ctx} {ck : check.Checker} {inds : Slice inductive.Ind}
     {np : Usize} {params : alloc.vec.Vec U32}
     {out : (core.result.Result (U32 × alloc.vec.Vec U32) (error_ast.Error error.Diagnostic)) ×
@@ -2125,13 +2216,16 @@ theorem check_type_formers_ok {G : Ghost} {Δ : Ctx} {ck : check.Checker} {inds 
           (inds.val ≠ [] → ValueFree out.2.1.en.locals pqs)) ∧
         GadgetsInv out.2.1.en.t rows out.2.1.gadgets ∧ (∀ g, ck.gadgets = some g → out.2.1.gadgets = some g) ∧
         (inds.val ≠ [] → out.2.2.val.length = np.val) ∧ ils.val.length = inds.val.length ∧
-          ∀ s (hs : s < inds.val.length), ∃ xs, xs.length = np.val + (inds.val[s]'hs).indices.val ∧
+          (∀ s (hs : s < inds.val.length), ∃ xs, xs.length = np.val + (inds.val[s]'hs).indices.val ∧
             ∃ l, (s = 0 → l = res) ∧ FormerCertCleanAt (engineWorld out.2.1.en) G'.locals Δ out.2.1.en out.2.1.gadgets out.2.2
                (inds.val[s]'hs).d.ty np.val xs ul l ∧
             (∀ k (hk : k < xs.length) xi, termCell out.2.1.en.t.scope (xs[k]'hk).1.val = some (.Free xi) →
               ∀ ty val, out.2.1.en.locals.val[xi.val]? = some (ty, val) → val = none) ∧
             ∀ k (hk : k < xs.length), BinderPolarity (engineWorld out.2.1.en) G'.locals Δ out.2.1.en out.2.1.gadgets
-              (decide (s = 0)) np.val k (xs[k]'hk) := by
+              (decide (s = 0)) np.val k (xs[k]'hk)) ∧
+        (∀ i0, inds.val[0]? = some i0 →
+          (i0.is_impredicative = true → ul = Lvl.zero) ∧
+          ∀ ind ∈ inds.val, ind.is_impredicative = i0.is_impredicative ∧ ind.has_large_elim = i0.has_large_elim) := by
   intro res ils hout
   unfold inductive.check_type_formers at h
   obtain ⟨it, hit, hA⟩ := bind_eq_ok h
@@ -2141,18 +2235,18 @@ theorem check_type_formers_ok {G : Ghost} {Δ : Ctx} {ck : check.Checker} {inds 
   simp only [core.iter.traits.iterator.Iterator.enumerate.trait_default,
     core.iter.traits.iterator.Iterator.enumerate.default] at hit2
   cases Result.ok_injective hit2
-  obtain ⟨G', ul', hq, -, hres, hall, ⟨pqsF, hpFo, hTPF, hlitF, hvfF⟩, -, hgIF, hmonoF, hlenF, hilsF, hallC⟩ :=
-    check_type_formers_loop_ok np _ ck params 0#u32 _ out hB
-    G Δ Lvl.zero hinv ho (fun ind hm => htys ind (by simpa using hm)) ([] : List _) (by rw [hparams]; exact ⟨.nil, .nil⟩)
+  obtain ⟨G', ul', hq, -, hres, hall, ⟨pqsF, hpFo, hTPF, hlitF, hvfF⟩, -, hgIF, hmonoF, hlenF, hilsF, hallC, hflagsF⟩ :=
+    check_type_formers_loop_ok inds np _ ck params 0#u32 _ out hB
+    G Δ Lvl.zero hinv ho rfl (fun _ => rfl) (fun ind hm => htys ind (by simpa using hm)) ([] : List _) (by rw [hparams]; exact ⟨.nil, .nil⟩)
     trivial (fun h => by simp at h) (fun ind hm => hcls ind (by simpa using hm)) (fun _ => hparams) (fun h => by simp at h) (.zero ho.levels.zeroAt0) hgI res ils hout
   exact ⟨G', ul', hq, hres, fun ind hm => hall ind (by simpa using hm),
     ⟨pqsF, hpFo, hTPF, fun hT hR => hlitF (fun _ h => by cases h) (fun ind hm => hT ind (by simpa using hm)) hR,
       fun hne => hvfF (.inr (by simpa using hne))⟩,
     hgIF, hmonoF,
     fun hne => hlenF (.inr (by simpa using hne)), by simpa [alloc.vec.Vec.with_capacity, alloc.vec.Vec.new] using hilsF,
-    fun s hs => by
-      simpa using hallC (fun h => by simp at h) s
-        (by simpa using hs)⟩
+    (fun s hs => by simpa using hallC (fun h => by simp at h) s (by simpa using hs)),
+    fun i0 hi0 => ⟨fun hti => (hflagsF i0 hi0).1 rfl (List.getElem?_eq_some_iff.mp hi0).1 hti,
+      fun ind hm => (hflagsF i0 hi0).2 ind (by simpa using hm)⟩⟩
 
 
 end Layered.Check

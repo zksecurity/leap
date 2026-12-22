@@ -7804,22 +7804,22 @@ theorem rowReadsAsC_lift_step {L₀ L₁ : LogicalWorld}
     have hEq := (hunf ls hlen t₀ hdt₀).map stepPre
     rwa [Expr.map_instL, Expr.map_instL] at hEq
   · -- Inductive row
-    intro np ni ctors rec refl nst all res idx hk
-    obtain ⟨ι, η, sSort, dec, rfl, hdec, hnp, hni, hall, ⟨hct, hctors⟩, hnorec, htm, hnonprop,
-      ⟨u_res, hEq, hraw, hlvD⟩⟩ := hind np ni ctors rec refl nst all res idx hk
+    intro np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hk
+    obtain ⟨ι, η, sSort, dec, rfl, hdec, hnp, hni, hall, ⟨hct, hctors⟩, hnorec, htm, hpred,
+      hprojOK, hetaOK, ⟨u_res, hEq, hraw, hlvD⟩⟩ :=
+      hind np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hk
     have hblk : (L₁.E.get (η.map stepPre.sigs)).block = (L₀.E.get η).block.map stepPre.sigs := by
       rw [Env.get_map stepPre]; cases L₀.E.get η; rfl
     refine ⟨ι, η.map stepPre.sigs, sSort, dec.map stepPre, rfl,
-      hext.indDecor_mono η dec hdec, hnp, hni, hall, ⟨hct, ?_⟩, hnorec, ?_, ?_,
+      hext.indDecor_mono η dec hdec, hnp, hni, hall, ⟨hct, ?_⟩, hnorec, ?_, ?_, hprojOK, hetaOK,
       ⟨u_res, hEq, rawUnivEval_mono hlev hraw, by simpa [hblk, Inductive.map] using hlvD⟩⟩
     · intro j hj
       obtain ⟨occC, hresC, hcoC⟩ := hctors j hj
       exact ⟨occC, hext.resolve_mono _ _ hresC, hext.coord_mono _ _ hcoC⟩
     · intro c
       exact Leap.SessionTheory.rowFieldExchange_map stepPre (htm c)
-    · intro hne0
-      have hne0' : (L₀.E.get η).block.level ≠ .zero := by simpa [hblk, Inductive.map] using hne0
-      obtain ⟨hord, hrecf⟩ := hnonprop hne0'
+    · intro himpF
+      obtain ⟨hord, hrecf⟩ := hpred himpF
       refine ⟨fun s' c f => by simpa [hblk, Inductive.map, Ctor.map, Field.map] using hord s' c f,
         fun s' c r => ?_⟩
       obtain ⟨u_r, hty_r, hle_r⟩ := hrecf s' c r
@@ -8361,7 +8361,7 @@ theorem rowReadsAsC_axiom {L : LogicalWorld} {d : DeclInfo} {occ : Occurrence}
       rw [← ty]
       simpa [Expr.wkClosed] using hconst
   · intro _ _ hk; rw [kind] at hk; cases hk
-  · intro _ _ _ _ _ _ _ _ _ hk; rw [kind] at hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; rw [kind] at hk; cases hk
   · intro _ _ _ hk; rw [kind] at hk; cases hk
   · intro _ _ _ _ _ _ _ hk; rw [kind] at hk; cases hk
   · intro _ hk; rw [kind] at hk; cases hk
@@ -8416,7 +8416,7 @@ theorem rowReadsAsC_new_opaque {ζ₀ : Sigs} {E₀ : Env ζ₀}
           (ls := lsFun) (l := u{lsFun})
           (by simpa [Entry.constType, Entry.map, Env.get, Expr.wkClosed] using hinst))
   · intro _ _ hk; rw [hKind] at hk; cases hk
-  · intro _ _ _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ hk; rw [hKind] at hk; cases hk
@@ -8474,7 +8474,7 @@ theorem rowReadsAsC_new_def {ζ₀ : Sigs} {E₀ : Env ζ₀}
         (ls := lsFun) (u := u{lsFun})
         (by simpa [Entry.constType, Entry.map, Env.get, Expr.wkClosed] using hinstTy)
         (by simpa [Entry.constType, Entry.defValue, Entry.map, Env.get, Expr.wkClosed] using hinstV))
-  · intro _ _ _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ hk; rw [hKind] at hk; cases hk
@@ -8513,7 +8513,7 @@ theorem rowReadsAsC_new_quot {L₁ : LogicalWorld} {d : DeclInfo} {hnd : d.param
     rcases hqk with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;>
       simp [denoteCoord, hH]
   · intro _ _ hk; rw [hKind] at hk; cases hk
-  · intro _ _ _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
   · intro q' hk; rw [hKind] at hk; cases hk; exact ⟨η, hqRole⟩
@@ -8528,10 +8528,11 @@ theorem rowReadsAsC_new_inductive {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig
     {ps₁ : List U32} {hnodup₁ : ps₁.Nodup} {u₁ p₁ : Bool}
     {d : DeclInfo} {hnd : d.params.Nodup} {occ : Occurrence}
     {sSort : Fin ι.nsorts}
-    {np ni : Usize} {ctors : alloc.vec.Vec U32} {rec refl : Bool} {nst : Usize}
+    {np ni : Usize} {ctors : alloc.vec.Vec U32} {rec : Bool} {nst : Usize}
     {all : alloc.vec.Vec U32} {res idx : U32}
+    {isImp isK hasProj hasEta hasLarge : Bool}
     {ty₀ : Expr (ζ₀.snoc (.inductive ι)) d.params.length 0} {u : Level d.params.length}
-    (hKind : d.kind = .Inductive np ni ctors rec refl nst all res idx)
+    (hKind : d.kind = .Inductive np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge)
     (hco : B₁.coord occ = some (.ind .here sSort))
     (hdec : ∃ dec : IndBlockDecor (E₀.snoc (.inductive I)) .here,
       B₁.indDecor .here = some dec ∧
@@ -8543,7 +8544,7 @@ theorem rowReadsAsC_new_inductive {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig
           B₁.coord occC = some (.ctor .here sSort ⟨j, hct ▸ hj⟩))
     (hNoRec : rec = false →
       ι.nnested = 0 ∧ ∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')), (ι.ctors s' c).nrecFields = 0)
-    (hNonProp : ((E₀.snoc (.inductive I)).get .here).block.level ≠ .zero →
+    (hPredicative : isImp = false →
       (∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')) (f : Fin (ι.ctors s' c).nfields),
         ((((E₀.snoc (.inductive I)).get .here).block.ctors s' c).ordinary f).level ≤
           ((E₀.snoc (.inductive I)).get .here).block.level) ∧
@@ -8553,6 +8554,11 @@ theorem rowReadsAsC_new_inductive {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig
             (((E₀.snoc (.inductive I)).get .here).block.ctors s' c).ordinaryTele] ⊢
               Metalean.Checker.Value.recFieldBaseType (E₀.snoc (.inductive I)) .here s' c r : .sort u_r) ∧
           u_r ≤ ((E₀.snoc (.inductive I)).get .here).block.level))
+    (hHasProj : hasProj = true → isImp = false ∧ ι.nctors sSort = 1 ∧ ι.nindices sSort = 0)
+    (hHasEta : hasEta = true →
+      hasProj = true ∧ isImp = false ∧ ι.nctors sSort = 1 ∧ ι.nindices sSort = 0 ∧
+      ι.nnested = 0 ∧
+      ∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')), (ι.ctors s' c).nrecFields = 0)
     (hResLvl : ∃ (u_res : Lvl) (hEq : ι.nlevels = d.params.length),
       RawUnivEval srcLevels₁ res u_res ∧
       LvlDenotes d.params u_res (hEq ▸ ((E₀.snoc (.inductive I)).get .here).block.level))
@@ -8578,10 +8584,10 @@ theorem rowReadsAsC_new_inductive {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig
       TypeEq.conv hteq hty⟩
     simp [denoteCoord, Leap.EndStatement.listToFinFun, hnl]
   · intro _ _ hk; rw [hKind] at hk; cases hk
-  · intro np' ni' ctors' rec' refl' nst' all' res' idx' hk
+  · intro np' ni' ctors' rec' nst' all' res' idx' isImp' isK' hasProj' hasEta' hasLarge' hk
     rw [hKind] at hk; cases hk
     exact ⟨ι, .here, sSort, dec, rfl, hdecSome, hArity.1, hArity.2.1, hArity.2.2,
-      hCtors, hNoRec, htm, hNonProp, hResLvl⟩
+      hCtors, hNoRec, htm, hPredicative, hHasProj, hHasEta, hResLvl⟩
   · intro _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ hk; rw [hKind] at hk; cases hk
@@ -8646,7 +8652,7 @@ theorem rowReadsAsC_new_constructor {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndS
       ?_, TypeEq.conv hteq hty⟩
     simp [denoteCoord, hdecSome, Leap.EndStatement.listToFinFun, hnl, lsI]
   · intro _ _ hk; rw [hKind] at hk; cases hk
-  · intro _ _ _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
   · intro ind' np' nf' hk
     rw [hKind] at hk; cases hk
     exact ⟨ι, .here, sSort, c, occInd, rfl, hIndRes, hIndCo, hArity.1, hArity.2, hPropCtor⟩
@@ -8762,7 +8768,7 @@ theorem rowReadsAsC_new_recursor {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig}
         have hlenR : rest.length = ι.nlevels := by simp at hlenP; omega
         simp [denoteCoord, hdecSome, hfalse, Leap.EndStatement.listToFinFun, hlenR, H, E₁, lsI, l]
   · intro _ _ hk; rw [hKind] at hk; cases hk
-  · intro _ _ _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ _ _ hk; rw [hKind] at hk; cases hk
   · intro np' ni' nm' nmin' rules' k' ind' hk
     rw [hKind] at hk; cases hk

@@ -66,7 +66,7 @@ def DeclNamesIn (nLen : Nat) (d : env.Decl) : Prop :=
   d.«name».val < nLen ∧
   (∀ p ∈ d.params.val, p.val < nLen) ∧
   match d.kind with
-  | .Inductive _ _ ctors _ _ _ all _ _ =>
+  | .Inductive _ _ ctors _ _ all _ _ _ _ _ _ _ =>
       (∀ c ∈ ctors.val, c.val < nLen) ∧ (∀ a ∈ all.val, a.val < nLen)
   | .Constructor parent _ _ => parent.val < nLen
   | .Recursor _ _ _ _ rules _ ind =>
@@ -82,7 +82,7 @@ def DeclHandlesIn (t : term.Terms) (d : env.Decl) : Prop :=
   d.ty.val < termLen t.scope ∧
   match d.kind with
   | .Definition vh _ => vh.val < termLen t.scope
-  | .Inductive _ _ _ _ _ _ _ res idx =>
+  | .Inductive _ _ _ _ _ _ res idx _ _ _ _ _ =>
       res.val < arenaLen t.u.levels ∧ idx.val < arenaLen t.u.levels
   | .Recursor _ _ _ _ rules _ _ =>
       ∀ r ∈ rules.val, r.rhs.val < termLen t.scope
@@ -431,14 +431,14 @@ theorem denotesRow_total_of_arenas {s : parse.Input} {rows : U32 → Option env.
       intro _ hv
       obtain ⟨v, dv⟩ := denotesTerm_total_of_arenas hp hv
       exact ⟨.definition v (hintsOfRaw hints), dv, rfl⟩
-    | Inductive np ni ctors rec refl nst all res idx =>
+    | Inductive np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge =>
       intro hn hh
       obtain ⟨cs, dcs⟩ := forall₂_of_forall_ph _ (fun x hx => hnameK x (hn.1 x hx))
       obtain ⟨als, das⟩ := forall₂_of_forall_ph _ (fun x hx => hnameK x (hn.2 x hx))
       obtain ⟨ur, dur⟩ := denotesLevel_total_of_arenas hp hh.1
       obtain ⟨ui, dui⟩ := denotesLevel_total_of_arenas hp hh.2
-      exact ⟨.former np.val ni.val cs rec refl nst.val als ur ui,
-        rfl, rfl, dcs, rfl, rfl, rfl, das, dur, dui⟩
+      exact ⟨.former np.val ni.val cs rec nst.val als ur ui isImp isK hasProj hasEta hasLarge,
+        rfl, rfl, dcs, rfl, rfl, das, dur, dui, rfl, rfl, rfl, rfl, rfl⟩
     | Constructor ind np nf =>
       intro hn _
       obtain ⟨ni, dni⟩ := hnameK _ hn

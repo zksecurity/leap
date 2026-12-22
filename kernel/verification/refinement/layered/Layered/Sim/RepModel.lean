@@ -108,13 +108,14 @@ def DenotesKind (s : parse.Input) : env.Kind → Kind → Prop
   | .Axiom, .axiom => True
   | .Definition vh h, .definition v h' => DenotesTerm s vh v ∧ hintsOfRaw h = h'
   | .Opaque, .opaque => True
-  | .Inductive np ni ctors rec refl nst all res idx,
-    .former np' ni' ctors' rec' refl' nst' all' res' idx' =>
+  | .Inductive np ni ctors rec nst all res idx imp isK hasProj hasEta large,
+    .former np' ni' ctors' rec' nst' all' res' idx' imp' isK' hasProj' hasEta' large' =>
       np.val = np' ∧ ni.val = ni' ∧
       List.Forall₂ (DenotesName s) ctors.val ctors' ∧
-      rec = rec' ∧ refl = refl' ∧ nst.val = nst' ∧
+      rec = rec' ∧ nst.val = nst' ∧
       List.Forall₂ (DenotesName s) all.val all' ∧
-      DenotesLevel s res res' ∧ DenotesLevel s idx idx'
+      DenotesLevel s res res' ∧ DenotesLevel s idx idx' ∧
+      imp = imp' ∧ isK = isK' ∧ hasProj = hasProj' ∧ hasEta = hasEta' ∧ large = large'
   | .Constructor ind np nf, .ctor ind' np' nf' =>
       DenotesName s ind ind' ∧ np.val = np' ∧ nf.val = nf'
   | .Recursor np ni nm nmin rules kf ind, .recursor np' ni' nm' nmin' rules' kf' ind' =>
@@ -162,9 +163,9 @@ def DeclIdentityOK (s : parse.Input) (es : List Entry) (rows : U32 → Option en
   ∀ h d, rows h = some d →
     match d.identity with
     | none => True
-    | some (.Inductive params indices ctors all _ _ _ unsafe_) =>
-        ∃ rec refl nst res idx,
-          d.kind = .Inductive params indices ctors rec refl nst all res idx ∧
+    | some (.Inductive params indices ctors all _ _ unsafe_ imp isK hasProj hasEta large) =>
+        ∃ rec nst res idx,
+          d.kind = .Inductive params indices ctors rec nst all res idx imp isK hasProj hasEta large ∧
           d.unsafe_ = unsafe_
     | some (.Constructor induct params fields unsafe_) =>
         d.kind = .Constructor induct params fields ∧ d.unsafe_ = unsafe_
@@ -597,10 +598,10 @@ theorem DenotesKind.mono {s₀ s : parse.Input} (hext : ArenasExtend s₀ s)
     | exact h
     | exact ⟨DenotesTerm.mono hext h.1, h.2⟩
     | exact ⟨DenotesName.mono hext h.1, h.2⟩
-    | (obtain ⟨a, b, c, d, e, f, g, hr, hi⟩ := h
-       exact ⟨a, b, c.imp fun _ _ x => DenotesName.mono hext x, d, e, f,
+    | (obtain ⟨a, b, c, d, f, g, hr, hi, hfl⟩ := h
+       exact ⟨a, b, c.imp fun _ _ x => DenotesName.mono hext x, d, f,
          g.imp fun _ _ x => DenotesName.mono hext x, DenotesLevel.mono hext hr,
-         DenotesLevel.mono hext hi⟩)
+         DenotesLevel.mono hext hi, hfl⟩)
     | (obtain ⟨a, b, c, d, hr, e, hn⟩ := h
        exact ⟨a, b, c, d, hr.imp fun _ _ x => DenotesRule.mono hext x, e,
          DenotesName.mono hext hn⟩)
