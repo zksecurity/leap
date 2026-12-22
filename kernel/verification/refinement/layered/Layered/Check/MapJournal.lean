@@ -660,7 +660,7 @@ theorem map_entry_journaled (CV : core.clone.Clone V) (hK : LawfulKey E C) {m : 
       (Journaled (back (.Vacant (wkb ve1))) snaps ∧ (back (.Vacant (wkb ve1))).flat = m.flat) ∧
       ∀ v ve2, storage.VacantEntry.insert H E SH C P ve1 v = Result.ok ve2 →
         Journaled (back (.Vacant (wkb ve2))) snaps ∧ (back (.Vacant (wkb ve2))).flat = m.flat) := by
-  have hlocal : storage.Map.local_entry H E SH C CV P m k = ok (e, back) → m.undo = none →
+  have hlocal : storage.Map.local_entry H E SH C CV P m k = Result.ok (e, back) → m.undo = none →
       ∀ e', Journaled (back e') snaps ∧ (back e').flat = m.flat := by
     intro hl hu e'
     have hs : snaps = [] := (journaled_none hu).mp hj
@@ -677,12 +677,12 @@ theorem map_entry_journaled (CV : core.clone.Clone V) (hK : LawfulKey E C) {m : 
       obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective hl)
       refine ⟨(journaled_none ?_).mpr rfl, rfl⟩
       exact hu
-  have hoverlay : storage.Map.overlay_entry H E SH C CV P m k = ok (e, back) →
+  have hoverlay : storage.Map.overlay_entry H E SH C CV P m k = Result.ok (e, back) →
       (∀ t e', e = .Occupied t → Journaled (back e') snaps ∧ (back e').flat = m.flat) ∧
       (∀ ve kk ve1 wkb, e = .Vacant ve →
-        storage.VacantEntry.with_key H E SH C ve = ok ((kk, ve1), wkb) →
+        storage.VacantEntry.with_key H E SH C ve = Result.ok ((kk, ve1), wkb) →
         (Journaled (back (.Vacant (wkb ve1))) snaps ∧ (back (.Vacant (wkb ve1))).flat = m.flat) ∧
-        ∀ v ve2, storage.VacantEntry.insert H E SH C P ve1 v = ok ve2 →
+        ∀ v ve2, storage.VacantEntry.insert H E SH C P ve1 v = Result.ok ve2 →
           Journaled (back (.Vacant (wkb ve2))) snaps ∧ (back (.Vacant (wkb ve2))).flat = m.flat) := by
     intro ho
     unfold storage.Map.overlay_entry at ho
@@ -859,9 +859,9 @@ theorem map_get_remove (hK : LawfulKey E C) {m m' : storage.Map K V} {k : K} {b 
   have finish : ∀ (rm : K → Bool), fmLook m'.«local».contents = Function.update (fmLook m.«local».contents) k none →
       setMem m'.removed = rm → (∀ q, q ≠ k → rm q = setMem m.removed q) → m'.flat = m.flat →
       (m.flat.isNone = false → rm k = false →
-        storage.Map.get_base H E SH H E SH (core.borrow.Borrow.Blanket K) P m k = ok none) →
+        storage.Map.get_base H E SH H E SH (core.borrow.Borrow.Blanket K) P m k = Result.ok none) →
       storage.Map.get H E SH H E SH (core.borrow.Borrow.Blanket K) P m' q =
-        if q = k then ok none else storage.Map.get H E SH H E SH (core.borrow.Borrow.Blanket K) P m q := by
+        if q = k then Result.ok none else storage.Map.get H E SH H E SH (core.borrow.Borrow.Blanket K) P m q := by
     intro rm hl hr hro hf hbase
     rw [map_get_overlay H E SH hK.1, map_get_overlay H E SH hK.1, hl, hr, hf,
       get_base_flat H E SH H E SH _ P hf]

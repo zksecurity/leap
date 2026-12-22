@@ -201,7 +201,7 @@ theorem unannotated_ok {ck ck' : check.Checker} {ty e : U32} (hw : TermStoreWF c
   unfold inductive.unannotated at h
   obtain ⟨⟨g, gadgets⟩, hg, h⟩ := bind_eq_ok h
   have hgg : gadgets = g ∧ (∀ g0, ck.gadgets = some g0 → g = g0) ∧
-      (ck.gadgets = none → inductive.Gadgets.find ck.en.t ck.en.env ck.en.context = ok g) := by
+      (ck.gadgets = none → inductive.Gadgets.find ck.en.t ck.en.env ck.en.context = Result.ok g) := by
     split at hg
     · rename_i hn
       obtain ⟨g1, hf, hg⟩ := bind_eq_ok hg

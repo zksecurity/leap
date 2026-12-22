@@ -866,9 +866,9 @@ noncomputable def replayAt
                   _root_.Aeneas.Std.Result.ok (core.result.Result.Err e,
                     input4)
               else
-                if literals.nat
+                if literals.byte_array
                 then
-                  let s7 ← lift (Array.to_slice term.NAT_LITERAL_NAMES)
+                  let s7 ← lift (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES)
                   let r6 ← parse.Input.literal_dependencies input4 s7
                   match r6 with
                   | core.result.Result.Ok _ =>
@@ -878,8 +878,20 @@ noncomputable def replayAt
                     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e,
                       input4)
                 else
-                  _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (rows3,
-                    val1.addresses), input4)
+                  if literals.nat
+                  then
+                    let s7 ← lift (Array.to_slice term.NAT_LITERAL_NAMES)
+                    let r6 ← parse.Input.literal_dependencies input4 s7
+                    match r6 with
+                    | core.result.Result.Ok _ =>
+                      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (rows3,
+                        val1.addresses), input4)
+                    | core.result.Result.Err e =>
+                      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e,
+                        input4)
+                  else
+                    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (rows3,
+                      val1.addresses), input4)
             | core.result.Result.Err e =>
               _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, input4)
           | core.result.Result.Err e =>
