@@ -370,8 +370,8 @@ its recursor declaration (`DeclOut`) over them. The parameter IDs along the lite
 at the length of the initial local table. -/
 theorem recursor_declarations_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {inds : Slice inductive.Ind}
     {ctors : Slice inductive.Ctor} {shapes : Slice (alloc.vec.Vec (Option (U32 × Usize)))}
-    {recnames recps levels : Slice U32} {k : Bool} {elim : U32} {decls : alloc.vec.Vec env.Decl}
-    (h : inductive.recursor_declarations ck inds ctors shapes recnames recps levels k elim = Result.ok (.Ok decls, ck'))
+    {recnames recps levels : Slice U32} {k has_large_elim : Bool} {elim : U32} {decls : alloc.vec.Vec env.Decl}
+    (h : inductive.recursor_declarations ck inds ctors shapes recnames recps levels k has_large_elim elim = Result.ok (.Ok decls, ck'))
     (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     (htys : ∀ i ∈ inds.val, i.d.ty.val < termLen ck.en.t.scope)
     {crs : List (inductive.Ctor × RawTerm × List (Option (RawTerm × Nat)))}
@@ -402,7 +402,7 @@ theorem recursor_declarations_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker}
       (pqs ++ qsM ++ opens.flatten).Pairwise (fun a b => a.1.val < b.1.val) ∧
       List.Forall₂ (DeclOut self inds.val ck'.en.t.scope pqs (Is.map (·.2.2)) Miv
         (pqs.map fun q => RawTerm.free q.1) ((Is.map (·.2.2)).map fun q => RawTerm.free q.1)
-        (Miv.map fun q => RawTerm.free q.1) Rs Is i0.params (Slice.len inds) k) decls.val (inds.val.zipIdx 0) ∧
+        (Miv.map fun q => RawTerm.free q.1) Rs Is i0.params (Slice.len inds) k has_large_elim) decls.val (inds.val.zipIdx 0) ∧
       TeleScoped (fun _ => False) pqs ∧
       (∀ r, RawTermDenotes (termCell ck.en.t.scope) i0.d.ty r → LiteralBinderIds r ck.en.locals.val.length pqs) ∧
       NewLocalsReplayed ck.en ck'.en G' Δ := by
@@ -515,7 +515,7 @@ theorem recursor_declarations_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker}
       have := (hord iq hiq).1.2
       omega
   have hsMi : Mq.length < 2 ^ 32 := length_lt_of_pairwise_pos hMqo fun q hq => lt_of_lt_of_le hn2 (hMqf q hq)
-  generalize hself : (⟨recnames, recps, alloc.vec.Vec.deref reclevels, k, alloc.vec.Vec.deref params,
+  generalize hself : (⟨recnames, recps, alloc.vec.Vec.deref reclevels, k, has_large_elim, alloc.vec.Vec.deref params,
     alloc.vec.Vec.deref motives, alloc.vec.Vec.deref minors⟩ : inductive.Recursors) = self at hdecl
   obtain ⟨Rs, hR3⟩ := zip_chain
     (C := fun (x : inductive.Ctor × (CtorArgsT × List (U32 × RawTerm))) r =>
@@ -534,7 +534,8 @@ theorem recursor_declarations_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker}
     (by simpa [alloc.vec.Vec.deref] using hIs.imp fun _ _ hI => hI.grow hq3.xN hq3.locals)
     (by simpa [alloc.vec.Vec.deref] using hR) hi0v hq3.outer.store (TermArenasExtend.refl _) hdecl
   have hk : self.k = k := by rw [← hself]
-  rw [hk] at hdecls
+  have hle : self.has_large_elim = has_large_elim := by rw [← hself]
+  rw [hk, hle] at hdecls
   -- the returned checker
   have hne3 : ck3.en.locals.val ≠ [] := by obtain ⟨ad, had⟩ := hq3.locals; rw [had]; simp [hne2]
   have hq4 := scope_write_post hq3.inv hq3.outer hsc4 hok4 hx4

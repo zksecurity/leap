@@ -98,8 +98,9 @@ theorem EnvOK.grow {t' : term.Terms} (hE : EnvOK t ev ctx rows)
   rhsClosed n d np ni nm nmin rules k ind r hd hk hm := by
     obtain ⟨raw, hr, h0⟩ := hE.rhsClosed n d np ni nm nmin rules k ind r hd hk hm
     exact ⟨raw, hr.mono hn.cells, h0⟩
-  resLevel n d np ni ctors rec refl nst all res idx hd hk :=
-    Nat.lt_of_lt_of_le (hE.resLevel n d np ni ctors rec refl nst all res idx hd hk)
+  resLevel n d np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hd hk :=
+    Nat.lt_of_lt_of_le
+      (hE.resLevel n d np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hd hk)
       (arenaLen_le_of_extends hlw hlw' hl)
   ctorFields := hE.ctorFields
   reservedSafe := hE.reservedSafe
@@ -118,8 +119,9 @@ def RowOK (t : term.Terms) (ev : env.Environment) (d : env.Decl) : Prop :=
   (∀ val hints, d.kind = .Definition val hints → ValueClosed t val) ∧
   (∀ np ni nm nmin rules k ind r, d.kind = .Recursor np ni nm nmin rules k ind →
     r ∈ rules.val → TermClosed t r.rhs) ∧
-  (∀ np ni ctors rec refl nst all res idx,
-    d.kind = .Inductive np ni ctors rec refl nst all res idx → res.val < arenaLen t.u.levels) ∧
+  (∀ np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge,
+    d.kind = .Inductive np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge →
+    res.val < arenaLen t.u.levels) ∧
   (∀ parent cparams fields, d.kind = .Constructor parent cparams fields → fields.val ≤ 2 ^ 32) ∧
   (∀ text, arenaCell ev.names d.name.val = some text → text ∈ reservedTexts →
     d.unsafe_ = false ∧ d.«partial» = false) ∧
@@ -144,7 +146,7 @@ theorem EnvOK.insert (hE : EnvOK t ev ctx rows) {d : env.Decl}
     · rw [Function.update_of_ne e] at hn; exact .inr hn
   refine ⟨htab, fun n d' hn => ?_, fun n d' val hints hn hk' => ?_,
     fun n d' np ni nm nmin rules k' ind r hn hk' hm => ?_,
-    fun n d' np ni ctors rec refl nst all res idx hn hk' => ?_, fun n d' parent cparams fields hn hk' => ?_,
+    fun n d' np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hn hk' => ?_, fun n d' parent cparams fields hn hk' => ?_,
     fun n d' text hn hc ht => ?_, fun text n ht hr => ?_, fun n d' hn => ?_, hnames ▸ hE.namesWF,
     fun fm hfm => hE.declsFlat fm (env_insert_decls_flat_ok h ▸ hfm), hmap ▸ hE.nameMapFlat,
     fun n d' q hn hk' => ?_⟩
@@ -158,8 +160,8 @@ theorem EnvOK.insert (hE : EnvOK t ev ctx rows) {d : env.Decl}
     · exact hrhs np ni nm nmin rules k' ind r hk' hm
     · exact hE.rhsClosed n d' np ni nm nmin rules k' ind r e hk' hm
   · rcases row n d' hn with ⟨-, rfl⟩ | e
-    · exact hres np ni ctors rec refl nst all res idx hk'
-    · exact hE.resLevel n d' np ni ctors rec refl nst all res idx e hk'
+    · exact hres np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hk'
+    · exact hE.resLevel n d' np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge e hk'
   · rcases row n d' hn with ⟨-, rfl⟩ | e
     · exact hfields parent cparams fields hk'
     · exact hE.ctorFields n d' parent cparams fields e hk'
@@ -186,7 +188,7 @@ theorem EnvOK.insert_quot (hE : EnvOK t ev ctx rows) {d : env.Decl} {k : String}
     (hnamed : d.name.val < arenaLen ev.names) (hks : ∃ x, StdModel.strOfString k = Result.ok x) :
     EnvOK t ev' ctx (Function.update rows d.name (some d)) :=
   hE.insert h ⟨hty, (fun _ _ e => by rw [hk] at e; cases e), (fun _ _ _ _ _ _ _ _ e => by rw [hk] at e; cases e),
-    (fun _ _ _ _ _ _ _ _ _ e => by rw [hk] at e; cases e), (fun _ _ _ e => by rw [hk] at e; cases e),
+    (fun _ _ _ _ _ _ _ _ _ _ _ _ _ e => by rw [hk] at e; cases e), (fun _ _ _ e => by rw [hk] at e; cases e),
     (fun _ _ _ => hsafe), hnamed, fun q e => by rw [hk] at e; cases e; exact hks⟩
 
 /-- An admissible row stays admissible after another row is installed. -/
@@ -232,7 +234,7 @@ theorem decl_clone_eq {d d' : env.Decl} (h : env.Decl.Insts.CoreCloneClone.clone
     cases k with
     | Definition a hints =>
       cases hints <;> simp [env.Kind.Insts.CoreCloneClone.clone, env.Hints.Insts.CoreCloneClone.clone, lift]
-    | Inductive a b c e f g i j l => simp [env.Kind.Insts.CoreCloneClone.clone, hu32, lift]
+    | Inductive a b c e f g i j l m n o p => simp [env.Kind.Insts.CoreCloneClone.clone, hu32, lift]
     | Recursor a b c e f g i => simp [env.Kind.Insts.CoreCloneClone.clone, hrule, lift]
     | _ => simp [env.Kind.Insts.CoreCloneClone.clone, alloc.string.String.Insts.CoreCloneClone.clone, lift]
   unfold env.Decl.Insts.CoreCloneClone.clone at h

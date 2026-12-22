@@ -1403,4 +1403,224 @@ theorem mapLedger_release_singleton {ledger ledger' : env.MapLedger} {label : U6
   cases Result.ok_injective removed
   rfl
 
+/-- Holding and then releasing a ledger with at most one existing holder restores its exact holders and label. -/
+theorem mapLedger_hold_release_small {ledger held mid ledger' : env.MapLedger} {label : U64}
+    (hsmall : ledger.holders.val = [] ∨ ∃ l0, ledger.holders.val = [(l0, 1#usize)])
+    (hhold : env.MapLedger.hold ledger = Result.ok (label, held))
+    (hmid : mid.holders = held.holders)
+    (hrel : env.MapLedger.release { mid with label := label } label = Result.ok ledger') :
+    ledger'.holders.val = ledger.holders.val ∧ ledger'.label = ledger.label := by
+  let inst := core.slice.index.SliceIndexUsizeSlice (U64 × Usize)
+  have h1sub1 : lift (Usize.wrapping_sub 1#usize 1#usize) = Result.ok 0#usize := by
+    change Result.ok ((1#usize).wrapping_sub 1#usize) = _
+    congr 1; apply UScalar.eq_of_val_eq
+    simp [UScalar.wrapping_sub_val_eq]
+    have sizePositive : 0 < Usize.size := by rw [Usize.size]; exact Nat.pow_pos (by decide)
+    rw [show 1 + (Usize.size - 1) = Usize.size by omega, Nat.mod_self]
+  have h2sub1 : lift (Usize.wrapping_sub 2#usize 1#usize) = Result.ok 1#usize := by
+    change Result.ok ((2#usize).wrapping_sub 1#usize) = _
+    congr 1; apply UScalar.eq_of_val_eq
+    simp [UScalar.wrapping_sub_val_eq]
+    have sizePositive : 1 < Usize.size := by
+      rw [Usize.size]
+      rcases System.Platform.numBits_eq with hb | hb <;> simp [Usize.numBits, UScalarTy.numBits, hb]
+    rw [show 2 + (Usize.size - 1) = 1 + Usize.size by omega, Nat.add_mod_right, Nat.mod_eq_of_lt sizePositive]
+  rcases hsmall with hempty | ⟨l0, hsing⟩
+  · -- Empty ledger: hold pushes (ledger.label, 1), release removes it.
+    have lenEq : alloc.vec.Vec.len ledger.holders = 0#usize := by
+      apply UScalar.eq_of_val_eq; simp [alloc.vec.Vec.len, hempty]
+    have entry0 : env.MapLedger.entry ledger ledger.label = Result.ok none := by
+      change env.MapLedger.entry_loop ledger ledger.label 0#usize = _
+      rw [env.MapLedger.entry_loop.eq_def, lenEq]
+      simp
+    unfold env.MapLedger.hold at hhold
+    rw [entry0, bind_ok] at hhold
+    obtain ⟨v1, hv1, hhold⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hhold
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hhold)
+    have hv1Val : v1.val = [(ledger.label, 1#usize)] := by
+      unfold alloc.vec.Vec.push at hv1; dsimp only at hv1
+      split at hv1
+      · cases Result.ok_injective hv1; simp [hempty]
+      · simp at hv1
+    have hrel' := mapLedger_release_singleton (ledger := { mid with label := ledger.label })
+      (by dsimp only; rw [hmid]; exact hv1Val) hrel
+    have hlbl : ledger'.label = ledger.label := by
+      unfold env.MapLedger.release at hrel
+      iterate 4 obtain ⟨_, _, hrel⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hrel
+      dsimp only at hrel
+      obtain ⟨⟨_, i4⟩, _, hrel⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hrel
+      simp only [Aeneas.Std.uncurry_apply_pair] at hrel
+      split at hrel
+      · obtain ⟨_, _, hrel⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hrel
+        cases Result.ok_injective hrel; rfl
+      · cases Result.ok_injective hrel; rfl
+    exact ⟨hrel'.trans hempty.symm, hlbl⟩
+  · -- Singleton ledger [(l0, 1#usize)]
+    have read0 : Slice.index_usize ledger.holders.slice 0#usize = Result.ok (l0, 1#usize) := by
+      have sv : ledger.holders.slice.val = [(l0, 1#usize)] := hsing
+      simp [Slice.index_usize, sv]
+    have len1 : alloc.vec.Vec.len ledger.holders = 1#usize := by
+      apply UScalar.eq_of_val_eq; simp [alloc.vec.Vec.len, hsing]
+    by_cases hsame : l0 = ledger.label
+    · have hsame' : ledger.label = l0 := hsame.symm
+      have entry0 : env.MapLedger.entry ledger l0 = Result.ok (some 0#usize) := by
+        change env.MapLedger.entry_loop ledger l0 0#usize = _
+        rw [env.MapLedger.entry_loop.eq_def, len1, ite_eq_left (show 0#usize < 1#usize by decide)]
+        change Std.bind (Slice.index_usize ledger.holders.slice 0#usize) _ = _
+        rw [read0, bind_ok]; simp
+      unfold env.MapLedger.hold at hhold
+      rw [hsame'] at hhold ⊢
+      rw [entry0, bind_ok] at hhold
+      have idx0 : alloc.vec.Vec.index inst ledger.holders 0#usize = Result.ok (l0, 1#usize) := read0
+      change Std.bind (alloc.vec.Vec.index inst ledger.holders 0#usize) _ = _ at hhold
+      rw [idx0, bind_ok] at hhold
+      obtain ⟨o1, ho1, hhold⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hhold
+      obtain ⟨i2, hi2, hhold⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hhold
+      have hi2Eq : i2 = 2#usize := by
+        unfold core.option.Option.expect at hi2
+        cases o1 with
+        | none => simp at hi2
+        | some v =>
+          cases Result.ok_injective hi2
+          have h := Result.ok_injective ho1
+          have hsp := core.num.checked_add_UScalar_bv_spec 1#usize 1#usize
+          rw [show core.num.checked_add_UScalar 1#usize 1#usize = some i2 from h] at hsp
+          exact UScalar.eq_of_val_eq hsp.2.1
+      subst hi2Eq
+      let write (p : U64 × Usize) : alloc.vec.Vec (U64 × Usize) :=
+        { slice := Slice.set ledger.holders.slice 0#usize p }
+      have mutEq : alloc.vec.Vec.index_mut inst ledger.holders 0#usize = Result.ok ((l0, 1#usize), write) := by
+        unfold alloc.vec.Vec.index_mut
+        change Std.bind (Slice.index_mut_usize ledger.holders.slice 0#usize) _ = _
+        unfold Slice.index_mut_usize
+        simp only [read0, bind_tc_ok, bind_ok]; rfl
+      change Std.bind (alloc.vec.Vec.index_mut inst ledger.holders 0#usize) _ = _ at hhold
+      rw [mutEq, bind_ok] at hhold
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hhold)
+      have hmidVal : mid.holders.val = [(l0, 2#usize)] := by
+        rw [hmid]; change (Slice.set ledger.holders.slice 0#usize (l0, 2#usize)).val = _
+        have sv : ledger.holders.slice.val = [(l0, 1#usize)] := hsing
+        simp [Slice.set, Slice.setAtNat, sv]
+      have read2 : Slice.index_usize mid.holders.slice 0#usize = Result.ok (l0, 2#usize) := by
+        have sv : mid.holders.slice.val = [(l0, 2#usize)] := hmidVal
+        simp [Slice.index_usize, sv]
+      have lenM : alloc.vec.Vec.len mid.holders = 1#usize := by
+        apply UScalar.eq_of_val_eq; simp [alloc.vec.Vec.len, hmidVal]
+      have entryM : env.MapLedger.entry { mid with label := l0 } l0 = Result.ok (some 0#usize) := by
+        change env.MapLedger.entry_loop { mid with label := l0 } l0 0#usize = _
+        rw [env.MapLedger.entry_loop.eq_def, lenM, ite_eq_left (show 0#usize < 1#usize by decide)]
+        change Std.bind (Slice.index_usize mid.holders.slice 0#usize) _ = _
+        rw [read2, bind_ok]; simp
+      let writeM (p : U64 × Usize) : alloc.vec.Vec (U64 × Usize) :=
+        { slice := Slice.set mid.holders.slice 0#usize p }
+      have mutM : alloc.vec.Vec.index_mut inst mid.holders 0#usize = Result.ok ((l0, 2#usize), writeM) := by
+        unfold alloc.vec.Vec.index_mut
+        change Std.bind (Slice.index_mut_usize mid.holders.slice 0#usize) _ = _
+        unfold Slice.index_mut_usize
+        simp only [read2, bind_tc_ok, bind_ok]; rfl
+      let upd := writeM (l0, 1#usize)
+      have updVal : upd.val = [(l0, 1#usize)] := by
+        change (Slice.set mid.holders.slice 0#usize (l0, 1#usize)).val = _
+        have sv : mid.holders.slice.val = [(l0, 2#usize)] := hmidVal
+        simp [Slice.set, Slice.setAtNat, sv]
+      have chkM : alloc.vec.Vec.index inst upd 0#usize = Result.ok (l0, 1#usize) := by
+        change Slice.index_usize upd.slice 0#usize = _
+        have sv : upd.slice.val = [(l0, 1#usize)] := updVal
+        simp [Slice.index_usize, sv]
+      unfold env.MapLedger.release at hrel
+      simp only [entryM, core.option.Option.expect, ofOption, bind_ok] at hrel
+      change Std.bind (alloc.vec.Vec.index_mut inst mid.holders 0#usize) _ = _ at hrel
+      rw [mutM, bind_ok] at hrel
+      change Std.bind (lift (Usize.wrapping_sub 2#usize 1#usize)) _ = _ at hrel
+      rw [h2sub1, bind_ok] at hrel
+      change Std.bind (alloc.vec.Vec.index inst upd 0#usize) _ = _ at hrel
+      rw [chkM, bind_ok] at hrel
+      change (if 1#usize = 0#usize then _ else _) = _ at hrel
+      rw [ite_eq_right (by decide)] at hrel
+      cases Result.ok_injective hrel
+      exact ⟨updVal.trans hsing.symm, rfl⟩
+    · -- l0 ≠ ledger.label: hold pushes (ledger.label, 1) at index 1, release swap_removes index 1.
+      have h0add1 : lift (Usize.wrapping_add 0#usize 1#usize) = Result.ok 1#usize := by
+        change Result.ok ((0#usize).wrapping_add 1#usize) = _
+        congr 1; apply UScalar.eq_of_val_eq
+        have h1lt : 1 < UScalar.size UScalarTy.Usize := by
+          rw [UScalar.size]
+          rcases System.Platform.numBits_eq with hb | hb <;> simp [UScalarTy.numBits, hb]
+        rw [UScalar.wrapping_add_val_eq]
+        change (0 + 1) % UScalar.size UScalarTy.Usize = 1
+        exact Nat.mod_eq_of_lt h1lt
+      have entry0 : env.MapLedger.entry ledger ledger.label = Result.ok none := by
+        change env.MapLedger.entry_loop ledger ledger.label 0#usize = _
+        rw [env.MapLedger.entry_loop.eq_def, len1, ite_eq_left (show 0#usize < 1#usize by decide)]
+        change Std.bind (Slice.index_usize ledger.holders.slice 0#usize) _ = _
+        rw [read0, bind_ok]
+        change (if l0 = ledger.label then _ else _) = _
+        rw [ite_eq_right hsame, h0add1, bind_ok]
+        rw [env.MapLedger.entry_loop.eq_def, len1, ite_eq_right (by decide)]
+      unfold env.MapLedger.hold at hhold
+      rw [entry0, bind_ok] at hhold
+      obtain ⟨v1, hv1, hhold⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hhold
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hhold)
+      have hmidVal : mid.holders.val = [(l0, 1#usize), (ledger.label, 1#usize)] := by
+        rw [hmid]
+        unfold alloc.vec.Vec.push at hv1; dsimp only at hv1
+        split at hv1
+        · cases Result.ok_injective hv1; simp [hsing]
+        · simp at hv1
+      have lenM : alloc.vec.Vec.len mid.holders = 2#usize := by
+        apply UScalar.eq_of_val_eq; simp [alloc.vec.Vec.len, hmidVal]
+      have readM0 : Slice.index_usize mid.holders.slice 0#usize = Result.ok (l0, 1#usize) := by
+        have sv : mid.holders.slice.val = [(l0, 1#usize), (ledger.label, 1#usize)] := hmidVal
+        simp [Slice.index_usize, sv]
+      have readM1 : Slice.index_usize mid.holders.slice 1#usize = Result.ok (ledger.label, 1#usize) := by
+        have sv : mid.holders.slice.val = [(l0, 1#usize), (ledger.label, 1#usize)] := hmidVal
+        simp [Slice.index_usize, sv]
+      have entryM : env.MapLedger.entry { mid with label := ledger.label } ledger.label = Result.ok (some 1#usize) := by
+        change env.MapLedger.entry_loop { mid with label := ledger.label } ledger.label 0#usize = _
+        rw [env.MapLedger.entry_loop.eq_def, lenM, ite_eq_left (show 0#usize < 2#usize by decide)]
+        change Std.bind (Slice.index_usize mid.holders.slice 0#usize) _ = _
+        rw [readM0, bind_ok]
+        change (if l0 = ledger.label then _ else _) = _
+        rw [ite_eq_right hsame, h0add1, bind_ok]
+        rw [env.MapLedger.entry_loop.eq_def, lenM, ite_eq_left (show 1#usize < 2#usize by decide)]
+        change Std.bind (Slice.index_usize mid.holders.slice 1#usize) _ = _
+        rw [readM1, bind_ok]; simp
+      let writeM (p : U64 × Usize) : alloc.vec.Vec (U64 × Usize) :=
+        { slice := Slice.set mid.holders.slice 1#usize p }
+      have mutM : alloc.vec.Vec.index_mut inst mid.holders 1#usize = Result.ok ((ledger.label, 1#usize), writeM) := by
+        unfold alloc.vec.Vec.index_mut
+        change Std.bind (Slice.index_mut_usize mid.holders.slice 1#usize) _ = _
+        unfold Slice.index_mut_usize
+        simp only [readM1, bind_tc_ok, bind_ok]; rfl
+      let upd := writeM (ledger.label, 0#usize)
+      have updVal : upd.val = [(l0, 1#usize), (ledger.label, 0#usize)] := by
+        change (Slice.set mid.holders.slice 1#usize (ledger.label, 0#usize)).val = _
+        have sv : mid.holders.slice.val = [(l0, 1#usize), (ledger.label, 1#usize)] := hmidVal
+        simp [Slice.set, Slice.setAtNat, sv]
+      have chkM : alloc.vec.Vec.index inst upd 1#usize = Result.ok (ledger.label, 0#usize) := by
+        change Slice.index_usize upd.slice 1#usize = _
+        have sv : upd.slice.val = [(l0, 1#usize), (ledger.label, 0#usize)] := updVal
+        simp [Slice.index_usize, sv]
+      unfold env.MapLedger.release at hrel
+      simp only [entryM, core.option.Option.expect, ofOption, bind_ok] at hrel
+      change Std.bind (alloc.vec.Vec.index_mut inst mid.holders 1#usize) _ = _ at hrel
+      rw [mutM, bind_ok] at hrel
+      change Std.bind (lift (Usize.wrapping_sub 1#usize 1#usize)) _ = _ at hrel
+      rw [h1sub1, bind_ok] at hrel
+      change Std.bind (alloc.vec.Vec.index inst upd 1#usize) _ = _ at hrel
+      rw [chkM, bind_ok] at hrel
+      change (if 0#usize = 0#usize then _ else _) = _ at hrel
+      rw [ite_eq_left rfl] at hrel
+      obtain ⟨⟨_, remaining⟩, removed, finish⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hrel
+      cases Result.ok_injective finish
+      let pair := alloc.vec.Vec.from [(l0, 1#usize), (ledger.label, 0#usize)] (by
+        rw [← updVal]; exact upd.property)
+      have updEq := alloc.vec.Vec.ext upd pair updVal
+      change alloc.vec.Vec.swap_remove alloc.alloc.Global upd 1#usize = _ at removed
+      rw [updEq] at removed
+      unfold alloc.vec.Vec.swap_remove at removed
+      simp [pair, alloc.vec.Vec.from] at removed
+      cases Result.ok_injective removed
+      exact ⟨hsing.symm, rfl⟩
+
 end Layered.Check
