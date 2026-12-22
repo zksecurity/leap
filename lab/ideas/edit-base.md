@@ -51,6 +51,14 @@ Any file can then be edited over the same base and image. A build loads one by o
 
 The kernel tells modules apart by name and refuses a name twice. Every revision of a module therefore has a kernel name of its own, made from the module's name and a version, in every build. A rebuilt module is a new module to the kernel, and its old revision is one that nobody imports, as many modules of a library are to any file. The kernel, its rules and its proof stay as they are. [The kernel half](edit-base-kernel.md) has the version, the conditions the build meets and what it does when it can't.
 
+### What it saves, and what it can cost
+
+Both are estimates until the kernel half can be measured.
+
+- **A first edit in Strata** (12 to 19 s today, 390 to 790 replays) loses the replays, the image of the base and the wait for a new image. What stays is a repeated edit's 1.4 s, making the elaborator's base for this file (1 to 3 s, step 3 below), and loading the root's other imports in the elaborator, which the replays hide today (about 1 s). That gives 3 to 5 s for a first edit, against stock's 1 to 3 s.
+- **A repeated edit** stays as it is.
+- **An edit that dependents need not see.** A version covers the source and the versions of the imports. A changed comment therefore gives a new version to the module and to everything above it, although no dependent is rebuilt. Dependents keep their cached artifacts, but the next build that needs one of them in the kernel under the new version has to check its declarations again (a repack), as it does today when an import's kernel section changed. In Clean, a file with 25 dependents would cause up to 26 repacks. How often that happens, and what one costs, decides whether the version should cover less. It is to be measured on the edits of the acceptance list before the format changes.
+
 ### Renewing the image
 
 Modules replaced since the image was made are replayed in every build, 13 ms each. The image is renewed before that adds up.
@@ -84,7 +92,7 @@ Private names and compiled function names contain the module's name, so an old a
 ## Order of work
 
 1. **Batch the registration of hidden definitions.** For each module already in the image, the build sends the kernel one request and waits; each copies a table that grows with the project. 171 requests took 0.9 s in the settled edit above. One request can carry them all. This needs no new design.
-2. **Kernel half.** It removes replay, both image writes and the wait at the end. Until the elaborator half exists, the first edit in a file still makes that file's base.
+2. **Kernel half,** as a change of the artifact format: all builds name revisions this way, so sets, packs and images are made again with it. It removes replay, both image writes and the wait at the end. Until the elaborator half exists, the first edit in a file still makes that file's base.
 3. **Take an existing base for the first edit in a file.** With the kernel half, the elaborator can start from the dependencies alone, or from a base that holds a part of what is needed, and load the rest one by one. In the settled edit above that took about 2 ms per module, against 3 to 4 s for making a base. The file's own base is made only by a build that can hide that work behind its own.
 4. **Elaborator half.** Step 3 leaves the cost of loading modules one by one, which grows with the project. Whether this half is worth its risk is decided by measuring step 3 in the largest projects.
 
@@ -101,6 +109,7 @@ Private names and compiled function names contain the module's name, so an old a
 ## Acceptance
 
 - The first edit in any file takes about as long as the next one in the same file, and both are clearly faster than stock, in Strata and Clean, on 8 and 16 cores. The measured session edits four files in turn, returns to each, then keeps editing one.
-- Artifacts, messages and rebuilt modules are the same as from a build without the base, for each edit in the kernel section's list.
+- Artifacts, messages and rebuilt modules are the same as from a build without the base, for each edit in the kernel half's list.
+- An edited comment, doc string or proof in a file with dependents does not make this or the next build slower than today.
 - Also: a private declaration changed in place, a function whose compiled code changed while its type did not, a removed `initialize`, a removed instance and simp lemma, a renamed syntax, and a module deleted and added again under the same name.
 - Peak memory of a build does not grow by more than the replaced modules' own data.
