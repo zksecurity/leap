@@ -220,7 +220,7 @@ pub fn eval_parser<C: Core>(e: &mut Elab<C>, parser: LeanParser, args: &[Obj]) -
     let mut m = meta(e)?;
     let rt = &mut m.rt;
     let obj = match parser {
-        LeanParser::Declaration(decl) => {
+        LeanParser::Declaration(decl, _) => {
             let n = lean_name_ref(&mut rt.host, decl);
             let f = rt.fun_id_of(n);
             if rt.arity(f).is_none() && !H::<C>::resolve(rt, f).map_err(msg)? {

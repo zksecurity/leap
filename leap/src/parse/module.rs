@@ -264,7 +264,7 @@ impl Frontend {
             }
             let cats = self.scope().cats.keys().copied().collect();
             for d in std::mem::take(&mut self.file.needed) {
-                if ps.unreadable_without_lean(d) {
+                if ps.unreadable_without_lean(src, d) {
                     match ps.read_in_lean(src, d) {
                         Ok(upgraded) => {
                             for (pid, first, tokens) in upgraded {
@@ -279,7 +279,7 @@ impl Frontend {
                     }
                 } else if let Err(e) = ps.parser_of_decl(src, &cats, d) {
                     ps.failures.push((d, e));
-                    ps.mark_unsupported(d);
+                    ps.mark_unsupported(src, d);
                 }
             }
             self.file.rewind(mark);
@@ -687,6 +687,7 @@ impl Interp for NullInterp<'_> {
         Ok(false)
     }
     fn is_parser_decl(&mut self, _: Name) -> bool { false }
+    fn decl_identity(&self, _: Name) -> Option<(u32, Name)> { None }
     fn resolve_parser(&mut self, _: Name, _: &[Name]) -> Vec<Name> { Vec::new() }
     fn resolve_namespace(&mut self, _: Name, _: &[Name]) -> Vec<Name> { Vec::new() }
     fn lean_run(&mut self, _: u32, _: &str, _: &Ctx, _: &mut St, _: &mut dyn FnMut(&mut dyn Interp, Pid, &str, &Ctx, &mut St)) -> Result<(), String> {
