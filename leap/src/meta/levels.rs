@@ -326,6 +326,31 @@ mod tests {
     use crate::env::{Env, Store};
 
     #[test]
+    fn universe_approximation_permission_is_distinct_from_the_active_pass() {
+        use crate::core::Core;
+        for allowed in [true, false] {
+            for active in [true, false] {
+                let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+                let original = m.meta_config_key();
+                let key = (original & !(1 << 16)) | (u64::from(allowed) << 16);
+                let saved = m.enter_meta_config(key, Default::default(), active, false, false, None);
+                assert_eq!(m.meta_config_key(), key);
+                let p = m.n("u");
+                let u = m.st.lv.mk(LNode::Param(p));
+                let v = m.new_lmvar();
+                let rhs = m.st.lv.max_raw(u, v);
+                assert!(m.is_level_defeq(u, rhs).unwrap());
+                assert_eq!(m.instantiate_level(v) == u, active);
+                assert_eq!(m.process_postponed_cfg(false).unwrap(), active || allowed);
+                assert_eq!(m.instantiate_level(v) == u, active || allowed);
+                assert_eq!(m.cfg.univ_approx, active);
+                m.exit_meta_config(saved);
+                assert_eq!(m.meta_config_key(), original);
+            }
+        }
+    }
+
+    #[test]
     fn normalization_orders_lean_made_metavariables_by_their_names() {
         // Lean code made `?u` (`_uniq.3`) before `?v` (`_uniq.5`), but the engine declared `?v` first.
         let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());

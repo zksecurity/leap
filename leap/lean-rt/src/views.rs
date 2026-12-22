@@ -4900,7 +4900,7 @@ impl Shape for MetaState {
     #[inline]
     fn shape<'a>(o: Ref<'a>, todo: &mut Shapes<'a>) -> Result<(), String> {
         match Ctor::of(o) {
-            Ctor::Heap { tag: 0, objs: 5, size } if size >= 48 => { todo.push::<MetavarContext>(o, 0); todo.push::<Any>(o, 1); todo.push::<TreeImpl<FVarId, Any>>(o, 2); todo.push::<PersistentArray<PostponedEntry>>(o, 3); todo.push::<Any>(o, 4); Ok(()) }
+            Ctor::Heap { tag: 0, objs: 5, size } if size >= 48 => { todo.push::<MetavarContext>(o, 0); todo.push::<MetaCache>(o, 1); todo.push::<TreeImpl<FVarId, Any>>(o, 2); todo.push::<PersistentArray<PostponedEntry>>(o, 3); todo.push::<Any>(o, 4); Ok(()) }
             c => Err(crate::verified::bad_shape("a Lean.Meta.State", c)),
         }
     }
@@ -4912,7 +4912,7 @@ impl<'a> Ref<'a, MetaState> {
     pub fn mctx(self) -> Ref<'a, MetavarContext> { unsafe { self.obj_field(0, 5, 0) } }
     /// `cache : Lean.Meta.Cache`
     #[inline(always)]
-    pub fn cache(self) -> Ref<'a, Any> { unsafe { self.obj_field(0, 5, 1) } }
+    pub fn cache(self) -> Ref<'a, MetaCache> { unsafe { self.obj_field(0, 5, 1) } }
     /// `zeta_delta_f_var_ids : Lean.FVarIdSet`
     #[inline(always)]
     pub fn zeta_delta_f_var_ids(self) -> Ref<'a, TreeImpl<FVarId, Any>> { unsafe { self.obj_field(0, 5, 2) } }
@@ -4926,7 +4926,7 @@ impl<'a> Ref<'a, MetaState> {
 
 impl Obj<MetaState> {
     /// `Lean.Meta.State.mk`
-    pub fn new(mctx: Obj<MetavarContext>, cache: Obj<Any>, zeta_delta_f_var_ids: Obj<TreeImpl<FVarId, Any>>, postponed: Obj<PersistentArray<PostponedEntry>>, diag: Obj<Any>) -> Self {
+    pub fn new(mctx: Obj<MetavarContext>, cache: Obj<MetaCache>, zeta_delta_f_var_ids: Obj<TreeImpl<FVarId, Any>>, postponed: Obj<PersistentArray<PostponedEntry>>, diag: Obj<Any>) -> Self {
         let mut o = Obj::ctor::<5>(0, [mctx.erase(), cache.erase(), zeta_delta_f_var_ids.erase(), postponed.erase(), diag.erase()], 0);
         unsafe { o.cast() }
     }
@@ -4954,15 +4954,15 @@ impl MetaStateMut {
     pub fn set_mctx(&mut self, v: Obj<MetavarContext>) { self.0.set_field(0, v.erase()) }
     /// `cache : Lean.Meta.Cache`, replaced by `v`: the old value.
     #[inline(always)]
-    pub fn replace_cache(&mut self, v: Obj<Any>) -> Obj<Any> { unsafe { self.0.replace_field(1, v.erase()).cast() } }
+    pub fn replace_cache(&mut self, v: Obj<MetaCache>) -> Obj<MetaCache> { unsafe { self.0.replace_field(1, v.erase()).cast() } }
     /// `cache : Lean.Meta.Cache`, given to `f`, which gives the new value.
     #[inline(always)]
-    pub fn update_cache(&mut self, f: impl FnOnce(Obj<Any>) -> Obj<Any>) { unsafe { self.0.update_field(1, |old| f(old.cast()).erase()) } }
+    pub fn update_cache(&mut self, f: impl FnOnce(Obj<MetaCache>) -> Obj<MetaCache>) { unsafe { self.0.update_field(1, |old| f(old.cast()).erase()) } }
     /// `cache : Lean.Meta.Cache`, given to `f`, which gives the new value or an error, which drops the whole value.
     #[inline(always)]
-    pub fn try_update_cache<E>(mut self, f: impl FnOnce(Obj<Any>) -> Result<Obj<Any>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(1, |old| f(old.cast()).map(Obj::erase))?; } Ok(self) }
+    pub fn try_update_cache<E>(mut self, f: impl FnOnce(Obj<MetaCache>) -> Result<Obj<MetaCache>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(1, |old| f(old.cast()).map(Obj::erase))?; } Ok(self) }
     #[inline(always)]
-    pub fn set_cache(&mut self, v: Obj<Any>) { self.0.set_field(1, v.erase()) }
+    pub fn set_cache(&mut self, v: Obj<MetaCache>) { self.0.set_field(1, v.erase()) }
     /// `zeta_delta_f_var_ids : Lean.FVarIdSet`, replaced by `v`: the old value.
     #[inline(always)]
     pub fn replace_zeta_delta_f_var_ids(&mut self, v: Obj<TreeImpl<FVarId, Any>>) -> Obj<TreeImpl<FVarId, Any>> { unsafe { self.0.replace_field(2, v.erase()).cast() } }
@@ -29200,7 +29200,7 @@ impl Shape for LazyImportCache {
     #[inline]
     fn shape<'a>(o: Ref<'a>, todo: &mut Shapes<'a>) -> Result<(), String> {
         match Ctor::of(o) {
-            Ctor::Heap { tag: 0, objs: 3, size } if size >= 32 => { todo.push::<NameGenerator>(o, 0); todo.push::<CoreCache>(o, 1); todo.push::<Any>(o, 2); Ok(()) }
+            Ctor::Heap { tag: 0, objs: 3, size } if size >= 32 => { todo.push::<NameGenerator>(o, 0); todo.push::<CoreCache>(o, 1); todo.push::<MetaCache>(o, 2); Ok(()) }
             c => Err(crate::verified::bad_shape("a Lean.Meta.LazyDiscrTree.Cache", c)),
         }
     }
@@ -29215,12 +29215,12 @@ impl<'a> Ref<'a, LazyImportCache> {
     pub fn core(self) -> Ref<'a, CoreCache> { unsafe { self.obj_field(0, 3, 1) } }
     /// `meta : Lean.Meta.Cache`
     #[inline(always)]
-    pub fn meta(self) -> Ref<'a, Any> { unsafe { self.obj_field(0, 3, 2) } }
+    pub fn meta(self) -> Ref<'a, MetaCache> { unsafe { self.obj_field(0, 3, 2) } }
 }
 
 impl Obj<LazyImportCache> {
     /// `Lean.Meta.LazyDiscrTree.Cache.mk`
-    pub fn new(ngen: Obj<NameGenerator>, core: Obj<CoreCache>, meta: Obj<Any>) -> Self {
+    pub fn new(ngen: Obj<NameGenerator>, core: Obj<CoreCache>, meta: Obj<MetaCache>) -> Self {
         let mut o = Obj::ctor::<3>(0, [ngen.erase(), core.erase(), meta.erase()], 0);
         unsafe { o.cast() }
     }
@@ -29259,15 +29259,15 @@ impl LazyImportCacheMut {
     pub fn set_core(&mut self, v: Obj<CoreCache>) { self.0.set_field(1, v.erase()) }
     /// `meta : Lean.Meta.Cache`, replaced by `v`: the old value.
     #[inline(always)]
-    pub fn replace_meta(&mut self, v: Obj<Any>) -> Obj<Any> { unsafe { self.0.replace_field(2, v.erase()).cast() } }
+    pub fn replace_meta(&mut self, v: Obj<MetaCache>) -> Obj<MetaCache> { unsafe { self.0.replace_field(2, v.erase()).cast() } }
     /// `meta : Lean.Meta.Cache`, given to `f`, which gives the new value.
     #[inline(always)]
-    pub fn update_meta(&mut self, f: impl FnOnce(Obj<Any>) -> Obj<Any>) { unsafe { self.0.update_field(2, |old| f(old.cast()).erase()) } }
+    pub fn update_meta(&mut self, f: impl FnOnce(Obj<MetaCache>) -> Obj<MetaCache>) { unsafe { self.0.update_field(2, |old| f(old.cast()).erase()) } }
     /// `meta : Lean.Meta.Cache`, given to `f`, which gives the new value or an error, which drops the whole value.
     #[inline(always)]
-    pub fn try_update_meta<E>(mut self, f: impl FnOnce(Obj<Any>) -> Result<Obj<Any>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(2, |old| f(old.cast()).map(Obj::erase))?; } Ok(self) }
+    pub fn try_update_meta<E>(mut self, f: impl FnOnce(Obj<MetaCache>) -> Result<Obj<MetaCache>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(2, |old| f(old.cast()).map(Obj::erase))?; } Ok(self) }
     #[inline(always)]
-    pub fn set_meta(&mut self, v: Obj<Any>) { self.0.set_field(2, v.erase()) }
+    pub fn set_meta(&mut self, v: Obj<MetaCache>) { self.0.set_field(2, v.erase()) }
 }
 
 impl Obj<LazyImportCache> {
@@ -41860,6 +41860,204 @@ impl Obj<FormatterState> {
     pub fn into_mut(self) -> FormatterStateMut { FormatterStateMut(self.unshared_obj()) }
 }
 
+/// `Lean.Meta.Cache`
+pub enum MetaCache {}
+
+impl Shape for MetaCache {
+    #[inline]
+    fn shape<'a>(o: Ref<'a>, todo: &mut Shapes<'a>) -> Result<(), String> {
+        match Ctor::of(o) {
+            Ctor::Heap { tag: 0, objs: 7, size } if size >= 64 => { todo.push::<PersistentHashMap<ExprConfigCacheKey, Expr>>(o, 0); todo.push::<PersistentHashMap<Any, Any>>(o, 1); todo.push::<Any>(o, 2); todo.push::<PersistentHashMap<ExprConfigCacheKey, Expr>>(o, 3); todo.push::<PersistentHashMap<Any, Any>>(o, 4); todo.push::<PersistentHashMap<Any, Any>>(o, 5); todo.push::<Any>(o, 6); Ok(()) }
+            c => Err(crate::verified::bad_shape("a Lean.Meta.Cache", c)),
+        }
+    }
+}
+
+impl<'a> Ref<'a, MetaCache> {
+    /// `infer_type : Lean.Meta.InferTypeCache`
+    #[inline(always)]
+    pub fn infer_type(self) -> Ref<'a, PersistentHashMap<ExprConfigCacheKey, Expr>> { unsafe { self.obj_field(0, 7, 0) } }
+    /// `fun_info : Lean.Meta.FunInfoCache`
+    #[inline(always)]
+    pub fn fun_info(self) -> Ref<'a, PersistentHashMap<Any, Any>> { unsafe { self.obj_field(0, 7, 1) } }
+    /// `synth_instance : Lean.Meta.SynthInstanceCache`
+    #[inline(always)]
+    pub fn synth_instance(self) -> Ref<'a, Any> { unsafe { self.obj_field(0, 7, 2) } }
+    /// `whnf : Lean.Meta.WhnfCache`
+    #[inline(always)]
+    pub fn whnf(self) -> Ref<'a, PersistentHashMap<ExprConfigCacheKey, Expr>> { unsafe { self.obj_field(0, 7, 3) } }
+    /// `def_eq_trans : Lean.Meta.DefEqCache`
+    #[inline(always)]
+    pub fn def_eq_trans(self) -> Ref<'a, PersistentHashMap<Any, Any>> { unsafe { self.obj_field(0, 7, 4) } }
+    /// `def_eq_perm : Lean.Meta.DefEqCache`
+    #[inline(always)]
+    pub fn def_eq_perm(self) -> Ref<'a, PersistentHashMap<Any, Any>> { unsafe { self.obj_field(0, 7, 5) } }
+    /// `unfold : Lean.Meta.UnfoldCache`
+    #[inline(always)]
+    pub fn unfold(self) -> Ref<'a, Any> { unsafe { self.obj_field(0, 7, 6) } }
+}
+
+impl Obj<MetaCache> {
+    /// `Lean.Meta.Cache.mk`
+    pub fn new(infer_type: Obj<PersistentHashMap<ExprConfigCacheKey, Expr>>, fun_info: Obj<PersistentHashMap<Any, Any>>, synth_instance: Obj<Any>, whnf: Obj<PersistentHashMap<ExprConfigCacheKey, Expr>>, def_eq_trans: Obj<PersistentHashMap<Any, Any>>, def_eq_perm: Obj<PersistentHashMap<Any, Any>>, unfold: Obj<Any>) -> Self {
+        let mut o = Obj::ctor::<7>(0, [infer_type.erase(), fun_info.erase(), synth_instance.erase(), whnf.erase(), def_eq_trans.erase(), def_eq_perm.erase(), unfold.erase()], 0);
+        unsafe { o.cast() }
+    }
+}
+
+/// A `Lean.Meta.Cache.mk`, owned and exclusive: its fields are replaced, updated and set in place.
+pub struct MetaCacheMut(Obj<MetaCache>);
+
+impl MetaCacheMut {
+    /// The value, borrowed.
+    #[inline(always)]
+    pub fn get(&self) -> Ref<'_, MetaCache> { self.0.borrow() }
+    #[inline(always)]
+    pub fn into_obj(self) -> Obj<MetaCache> { self.0 }
+    /// `infer_type : Lean.Meta.InferTypeCache`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_infer_type(&mut self, v: Obj<PersistentHashMap<ExprConfigCacheKey, Expr>>) -> Obj<PersistentHashMap<ExprConfigCacheKey, Expr>> { unsafe { self.0.replace_field(0, v.erase()).cast() } }
+    /// `infer_type : Lean.Meta.InferTypeCache`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_infer_type(&mut self, f: impl FnOnce(Obj<PersistentHashMap<ExprConfigCacheKey, Expr>>) -> Obj<PersistentHashMap<ExprConfigCacheKey, Expr>>) { unsafe { self.0.update_field(0, |old| f(old.cast()).erase()) } }
+    /// `infer_type : Lean.Meta.InferTypeCache`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_infer_type<E>(mut self, f: impl FnOnce(Obj<PersistentHashMap<ExprConfigCacheKey, Expr>>) -> Result<Obj<PersistentHashMap<ExprConfigCacheKey, Expr>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(0, |old| f(old.cast()).map(Obj::erase))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_infer_type(&mut self, v: Obj<PersistentHashMap<ExprConfigCacheKey, Expr>>) { self.0.set_field(0, v.erase()) }
+    /// `fun_info : Lean.Meta.FunInfoCache`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_fun_info(&mut self, v: Obj<PersistentHashMap<Any, Any>>) -> Obj<PersistentHashMap<Any, Any>> { unsafe { self.0.replace_field(1, v.erase()).cast() } }
+    /// `fun_info : Lean.Meta.FunInfoCache`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_fun_info(&mut self, f: impl FnOnce(Obj<PersistentHashMap<Any, Any>>) -> Obj<PersistentHashMap<Any, Any>>) { unsafe { self.0.update_field(1, |old| f(old.cast()).erase()) } }
+    /// `fun_info : Lean.Meta.FunInfoCache`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_fun_info<E>(mut self, f: impl FnOnce(Obj<PersistentHashMap<Any, Any>>) -> Result<Obj<PersistentHashMap<Any, Any>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(1, |old| f(old.cast()).map(Obj::erase))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_fun_info(&mut self, v: Obj<PersistentHashMap<Any, Any>>) { self.0.set_field(1, v.erase()) }
+    /// `synth_instance : Lean.Meta.SynthInstanceCache`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_synth_instance(&mut self, v: Obj<Any>) -> Obj<Any> { unsafe { self.0.replace_field(2, v.erase()).cast() } }
+    /// `synth_instance : Lean.Meta.SynthInstanceCache`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_synth_instance(&mut self, f: impl FnOnce(Obj<Any>) -> Obj<Any>) { unsafe { self.0.update_field(2, |old| f(old.cast()).erase()) } }
+    /// `synth_instance : Lean.Meta.SynthInstanceCache`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_synth_instance<E>(mut self, f: impl FnOnce(Obj<Any>) -> Result<Obj<Any>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(2, |old| f(old.cast()).map(Obj::erase))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_synth_instance(&mut self, v: Obj<Any>) { self.0.set_field(2, v.erase()) }
+    /// `whnf : Lean.Meta.WhnfCache`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_whnf(&mut self, v: Obj<PersistentHashMap<ExprConfigCacheKey, Expr>>) -> Obj<PersistentHashMap<ExprConfigCacheKey, Expr>> { unsafe { self.0.replace_field(3, v.erase()).cast() } }
+    /// `whnf : Lean.Meta.WhnfCache`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_whnf(&mut self, f: impl FnOnce(Obj<PersistentHashMap<ExprConfigCacheKey, Expr>>) -> Obj<PersistentHashMap<ExprConfigCacheKey, Expr>>) { unsafe { self.0.update_field(3, |old| f(old.cast()).erase()) } }
+    /// `whnf : Lean.Meta.WhnfCache`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_whnf<E>(mut self, f: impl FnOnce(Obj<PersistentHashMap<ExprConfigCacheKey, Expr>>) -> Result<Obj<PersistentHashMap<ExprConfigCacheKey, Expr>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(3, |old| f(old.cast()).map(Obj::erase))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_whnf(&mut self, v: Obj<PersistentHashMap<ExprConfigCacheKey, Expr>>) { self.0.set_field(3, v.erase()) }
+    /// `def_eq_trans : Lean.Meta.DefEqCache`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_def_eq_trans(&mut self, v: Obj<PersistentHashMap<Any, Any>>) -> Obj<PersistentHashMap<Any, Any>> { unsafe { self.0.replace_field(4, v.erase()).cast() } }
+    /// `def_eq_trans : Lean.Meta.DefEqCache`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_def_eq_trans(&mut self, f: impl FnOnce(Obj<PersistentHashMap<Any, Any>>) -> Obj<PersistentHashMap<Any, Any>>) { unsafe { self.0.update_field(4, |old| f(old.cast()).erase()) } }
+    /// `def_eq_trans : Lean.Meta.DefEqCache`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_def_eq_trans<E>(mut self, f: impl FnOnce(Obj<PersistentHashMap<Any, Any>>) -> Result<Obj<PersistentHashMap<Any, Any>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(4, |old| f(old.cast()).map(Obj::erase))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_def_eq_trans(&mut self, v: Obj<PersistentHashMap<Any, Any>>) { self.0.set_field(4, v.erase()) }
+    /// `def_eq_perm : Lean.Meta.DefEqCache`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_def_eq_perm(&mut self, v: Obj<PersistentHashMap<Any, Any>>) -> Obj<PersistentHashMap<Any, Any>> { unsafe { self.0.replace_field(5, v.erase()).cast() } }
+    /// `def_eq_perm : Lean.Meta.DefEqCache`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_def_eq_perm(&mut self, f: impl FnOnce(Obj<PersistentHashMap<Any, Any>>) -> Obj<PersistentHashMap<Any, Any>>) { unsafe { self.0.update_field(5, |old| f(old.cast()).erase()) } }
+    /// `def_eq_perm : Lean.Meta.DefEqCache`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_def_eq_perm<E>(mut self, f: impl FnOnce(Obj<PersistentHashMap<Any, Any>>) -> Result<Obj<PersistentHashMap<Any, Any>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(5, |old| f(old.cast()).map(Obj::erase))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_def_eq_perm(&mut self, v: Obj<PersistentHashMap<Any, Any>>) { self.0.set_field(5, v.erase()) }
+    /// `unfold : Lean.Meta.UnfoldCache`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_unfold(&mut self, v: Obj<Any>) -> Obj<Any> { unsafe { self.0.replace_field(6, v.erase()).cast() } }
+    /// `unfold : Lean.Meta.UnfoldCache`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_unfold(&mut self, f: impl FnOnce(Obj<Any>) -> Obj<Any>) { unsafe { self.0.update_field(6, |old| f(old.cast()).erase()) } }
+    /// `unfold : Lean.Meta.UnfoldCache`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_unfold<E>(mut self, f: impl FnOnce(Obj<Any>) -> Result<Obj<Any>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(6, |old| f(old.cast()).map(Obj::erase))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_unfold(&mut self, v: Obj<Any>) { self.0.set_field(6, v.erase()) }
+}
+
+impl Obj<MetaCache> {
+    /// The value, exclusive: itself when it is, else a copy sharing its fields.
+    pub fn into_mut(self) -> MetaCacheMut { MetaCacheMut(self.unshared_obj()) }
+}
+
+/// `Lean.Meta.ExprConfigCacheKey`
+pub enum ExprConfigCacheKey {}
+
+impl Shape for ExprConfigCacheKey {
+    #[inline]
+    fn shape<'a>(o: Ref<'a>, todo: &mut Shapes<'a>) -> Result<(), String> {
+        match Ctor::of(o) {
+            Ctor::Heap { tag: 0, objs: 1, size } if size >= 24 => { todo.push::<Expr>(o, 0); Ok(()) }
+            c => Err(crate::verified::bad_shape("a Lean.Meta.ExprConfigCacheKey", c)),
+        }
+    }
+}
+
+impl<'a> Ref<'a, ExprConfigCacheKey> {
+    /// `expr : Lean.Expr`
+    #[inline(always)]
+    pub fn expr(self) -> Ref<'a, Expr> { unsafe { self.obj_field(0, 1, 0) } }
+    /// `config_key : UInt64`
+    #[inline(always)]
+    pub fn config_key(self) -> u64 { self.scalar_at(0, 1, 1, 0) }
+}
+
+impl Obj<ExprConfigCacheKey> {
+    /// `_private.Lean.Meta.Basic.0.Lean.Meta.ExprConfigCacheKey.mk`
+    pub fn new(expr: Obj<Expr>, config_key: u64) -> Self {
+        let mut o = Obj::ctor::<1>(0, [expr.erase()], 8);
+        o.set_scalar_field(1, 0, config_key);
+        unsafe { o.cast() }
+    }
+}
+
+/// A `_private.Lean.Meta.Basic.0.Lean.Meta.ExprConfigCacheKey.mk`, owned and exclusive: its fields are replaced, updated and set in place.
+pub struct ExprConfigCacheKeyMut(Obj<ExprConfigCacheKey>);
+
+impl ExprConfigCacheKeyMut {
+    /// The value, borrowed.
+    #[inline(always)]
+    pub fn get(&self) -> Ref<'_, ExprConfigCacheKey> { self.0.borrow() }
+    #[inline(always)]
+    pub fn into_obj(self) -> Obj<ExprConfigCacheKey> { self.0 }
+    /// `expr : Lean.Expr`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_expr(&mut self, v: Obj<Expr>) -> Obj<Expr> { unsafe { self.0.replace_field(0, v.erase()).cast() } }
+    /// `expr : Lean.Expr`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_expr(&mut self, f: impl FnOnce(Obj<Expr>) -> Obj<Expr>) { unsafe { self.0.update_field(0, |old| f(old.cast()).erase()) } }
+    /// `expr : Lean.Expr`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_expr<E>(mut self, f: impl FnOnce(Obj<Expr>) -> Result<Obj<Expr>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(0, |old| f(old.cast()).map(Obj::erase))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_expr(&mut self, v: Obj<Expr>) { self.0.set_field(0, v.erase()) }
+    #[inline(always)]
+    pub fn set_config_key(&mut self, v: u64) { self.0.set_scalar_at(1, 0, v) }
+}
+
+impl Obj<ExprConfigCacheKey> {
+    /// The value, exclusive: itself when it is, else a copy sharing its fields.
+    pub fn into_mut(self) -> ExprConfigCacheKeyMut { ExprConfigCacheKeyMut(self.unshared_obj()) }
+}
+
 /// The constructors these views read, as every compiled use must build them.
 pub const LAYOUTS: &[Layout] = &[
     Layout { name: "Lean.Name.anonymous._impl", cidx: 0, size: 0, usize: 0, ssize: 0 },
@@ -42453,4 +42651,6 @@ pub const LAYOUTS: &[Layout] = &[
     Layout { name: "String.Slice.mk", cidx: 0, size: 3, usize: 0, ssize: 0 },
     Layout { name: "Lean.Syntax.Traverser.mk", cidx: 0, size: 3, usize: 0, ssize: 0 },
     Layout { name: "Lean.PrettyPrinter.Formatter.State.mk", cidx: 0, size: 3, usize: 0, ssize: 3 },
+    Layout { name: "Lean.Meta.Cache.mk", cidx: 0, size: 7, usize: 0, ssize: 0 },
+    Layout { name: "_private.Lean.Meta.Basic.0.Lean.Meta.ExprConfigCacheKey.mk", cidx: 0, size: 1, usize: 0, ssize: 8 },
 ];

@@ -1049,3 +1049,8 @@ fn inference_and_checking_report_the_constant_with_its_universe_arguments() {
 fn exporting_unknown_constant_preserves_exporting_reader() {
     check_project(&[("CompPoly", include_str!("../fixtures/exporting_unknown_constant.lean"))]);
 }
+
+#[test]
+fn inference_uses_the_meta_state_cache_under_the_effective_config() {
+    check_project(&[("CompPoly", include_str!("../fixtures/inference_cache.lean"))]);
+}

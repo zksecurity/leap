@@ -612,6 +612,7 @@ struct ZetaTracking {
 
 /// The tracking and caches `exit_zeta_tracking` restores.
 pub struct ZetaTrackSaved {
+    inference: Option<infer::Scope>,
     outer: Option<ZetaTracking>,
     entry_trail: usize,
     entry_undo: u64,
@@ -637,6 +638,7 @@ pub struct CanUnfoldSaved {
 
 /// The configuration and caches `exit_zeta_delta` restores.
 pub struct ZetaSaved {
+    inference: Option<infer::Scope>,
     on: bool,
     set: FxHashSet<u32>,
     stashed: bool,
@@ -1860,6 +1862,7 @@ pub struct Meta {
     infer_dep_alias: bool,
     /// `Meta.Context.cacheInferType`, including inference nested in reduction and unification.
     pub(crate) cache_infer_type: bool,
+    pub(crate) infer_bridge: Option<infer::Bridge>,
     pub(crate) reduction_diagnostics: diagnostics::Reduction,
     /// Inside match reduction below default transparency (Lean's `canUnfoldAtMatcher`).
     pub at_matcher: bool,
@@ -2225,6 +2228,7 @@ impl Meta {
             infer_dep_mvar: false,
             infer_dep_alias: false,
             cache_infer_type: true,
+            infer_bridge: None,
             reduction_diagnostics: Default::default(),
             at_matcher: false,
             can_unfold_custom: None,
@@ -5387,7 +5391,7 @@ impl Meta {
             }
             let prev_on = std::mem::replace(&mut self.zeta_delta, on);
             let prev_set = std::mem::replace(&mut self.zeta_delta_set, set);
-            return ZetaSaved { on: prev_on, set: prev_set, stashed: true, held: None, transient: None };
+            return ZetaSaved { inference: None, on: prev_on, set: prev_set, stashed: true, held: None, transient: None };
         }
         let target = (Box::default(), self.take_whnf_memo());
         let cur = (std::mem::replace(&mut self.caches, target.0), std::mem::replace(&mut self.whnf_memo, target.1));
@@ -5397,9 +5401,15 @@ impl Meta {
         // Lean's `withZetaDeltaSet` runs a nonempty set on fresh caches (`withFreshCache`), the transient one included;
         // the `synthInstance` answers of a set are keyed by it instead (`synth_cache_flags`).
         let transient = (!self.zeta_delta_set.is_empty()).then(|| std::mem::take(&mut self.dq.transient));
-        ZetaSaved { on: prev_on, set: prev_set, stashed: false, held: Some(cur), transient }
+        let inference = if self.zeta_delta_set.is_empty() { None } else {
+            self.infer_bridge.as_mut().map(infer::Bridge::fresh)
+        };
+        ZetaSaved { inference, on: prev_on, set: prev_set, stashed: false, held: Some(cur), transient }
     }
     pub fn exit_zeta_delta(&mut self, saved: ZetaSaved) {
+        if let Some(scope) = saved.inference {
+            self.infer_bridge.as_mut().expect("the enclosing inference scope").scope = scope;
+        }
         let ticks = self.caches.ticks;
         if saved.stashed {
             let cur_slot = Self::config_slot(self.eta_struct, self.zeta_delta, self.smart_unfolding);
@@ -5632,11 +5642,15 @@ impl Meta {
         let outer = self.zeta_tracked.replace(ZetaTracking { id: self.next_zeta_tracking_id, fvars: FxHashSet::default() });
         let transient = std::mem::take(&mut self.dq.transient);
         let synth = std::mem::take(&mut self.synth.cache);
-        ZetaTrackSaved { outer, entry_trail, entry_undo, caches, transient, memo, infer_memo, synth }
+        let inference = self.infer_bridge.as_mut().map(infer::Bridge::fresh);
+        ZetaTrackSaved { inference, outer, entry_trail, entry_undo, caches, transient, memo, infer_memo, synth }
     }
     /// The let variables `whnf` unfolded since `enter_zeta_tracking`. An enclosing tracking's set is restored
     /// unconditionally (`withResetZetaDeltaFVarIds`), reconciling the trail if the inner scope rewound below entry.
     pub fn exit_zeta_tracking(&mut self, saved: ZetaTrackSaved) -> FxHashSet<u32> {
+        if let Some(scope) = saved.inference {
+            self.infer_bridge.as_mut().expect("the enclosing inference scope").scope = scope;
+        }
         let tracking = std::mem::replace(&mut self.zeta_tracked, saved.outer);
         let ticks = self.caches.ticks;
         self.caches = saved.caches;

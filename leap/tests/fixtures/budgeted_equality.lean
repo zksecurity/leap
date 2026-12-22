@@ -53,3 +53,22 @@ run_meta do
   guard miss.isNone
   let again ← (← ref.get).find? ka (fun _ => failure) 0
   guard again.isNone
+
+-- The function spine pays for shared applications even if every argument
+-- is identical. A repeated pair after an inline cache fills stays free.
+run_meta do
+  let f := mkConst `f
+  let shared ← nest f 2
+  let xs ← (Array.range 12).mapM fun _ => nest f 1
+  let ys ← (Array.range 12).mapM fun _ => nest f 1
+  let x := mkAppN f (xs ++ #[shared] ++ xs)
+  let y := mkAppN f (ys ++ #[shared] ++ ys)
+  guard ((← x.equalBudgeted y 36) == .undef)
+  guard ((← x.equalBudgeted y 37) == .true)
+  let spine := mkAppN f (Array.replicate 63 shared)
+  let a ← nest f 0
+  let b ← nest f 0
+  let x := mkApp spine a
+  let y := mkApp spine b
+  guard ((← x.eqvBudgeted y 63) == .undef)
+  guard ((← x.eqvBudgeted y 64) == .true)

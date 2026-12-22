@@ -1180,6 +1180,9 @@ pub(super) fn eq_budgeted<'a, 'b, C: Core>(
         Ok(())
     }
     let mut todo: smallvec::SmallVec<[Work<'a, 'b>; 16]> = smallvec::smallvec![Work::Pair(a, b, true)];
+    // Most comparisons visit only a few shared pairs. Keep those
+    // inline, then move them to a set for large shared subterms.
+    let mut pairs = smallvec::SmallVec::<[(usize, usize); 8]>::new();
     let mut seen: Option<FxHashSet<(usize, usize)>> = None;
     let consume_n = |rem: &mut usize, n: usize| -> bool {
         if *rem < n {
@@ -1237,22 +1240,19 @@ pub(super) fn eq_budgeted<'a, 'b, C: Core>(
     while let Some(item) = todo.pop() {
         let (a, b, root) = match item {
             Work::Pair(a, b, root) => (a, b, root),
-            Work::AppSpine(ca, cb) => {
-                if let ExprView::App(xa) = ca.view(rt)? {
-                    let ExprView::App(xb) = cb.view(rt)? else {
-                        return Ok(0);
-                    };
-                    if !consume_n(&mut remaining, 1) {
-                        return Ok(2);
-                    }
-                    let (fa, fb) = (xa.fn_(rt)?, xb.fn_(rt)?);
-                    push_spine(rt, &mut todo, fa, fb)?;
-                    todo.push(Work::Pair(xa.arg(rt)?, xb.arg(rt)?, false));
-                } else {
-                    todo.push(Work::Pair(ca, cb, false));
+            // Visit the rightmost argument first. Stay on the spine while
+            // arguments are shared, charging every intermediate application.
+            Work::AppSpine(mut ca, mut cb) => loop {
+                let ExprView::App(xa) = ca.view(rt)? else { break (ca, cb, false) };
+                let ExprView::App(xb) = cb.view(rt)? else { return Ok(0) };
+                if !consume_n(&mut remaining, 1) { return Ok(2); }
+                let (aa, ab) = (xa.arg(rt)?, xb.arg(rt)?);
+                (ca, cb) = (xa.fn_(rt)?, xb.fn_(rt)?);
+                if !aa.same(ab) {
+                    push_spine(rt, &mut todo, ca, cb)?;
+                    break (aa, ab, false);
                 }
-                continue;
-            }
+            },
             // Lean checks these fields after the children. An exhausted
             // comparison of a child must win over a mismatch here.
             Work::Fields(a, b) => {
@@ -1403,9 +1403,12 @@ pub(super) fn eq_budgeted<'a, 'b, C: Core>(
         if std::mem::discriminant(&va) != std::mem::discriminant(&vb) { return Ok(0); }
         // A descendant cannot revisit its ancestor in the expression DAG.
         // Without any pending siblings or previous pairs, no cache is needed.
-        if !root && (!todo.is_empty() || seen.is_some()) && ra.is_shared() && rb.is_shared() {
-            let set = seen.get_or_insert_with(FxHashSet::default);
-            if !set.insert((ra.addr(), rb.addr())) {
+        if !root && (!todo.is_empty() || !pairs.is_empty() || seen.is_some()) && ra.is_shared() && rb.is_shared() {
+            let pair = (ra.addr(), rb.addr());
+            if seen.is_none() && pairs.len() < pairs.capacity() {
+                if pairs.contains(&pair) { continue; }
+                pairs.push(pair);
+            } else if !seen.get_or_insert_with(|| pairs.drain(..).collect()).insert(pair) {
                 continue;
             }
         }
@@ -1425,7 +1428,8 @@ pub(super) fn eq_budgeted<'a, 'b, C: Core>(
             (ExprView::App(x), ExprView::App(y)) => {
                 let (fa, fb) = (x.fn_(rt)?, y.fn_(rt)?);
                 push_spine(rt, &mut todo, fa, fb)?;
-                todo.push(Work::Pair(x.arg(rt)?, y.arg(rt)?, false));
+                let (aa, ab) = (x.arg(rt)?, y.arg(rt)?);
+                if !aa.same(ab) { todo.push(Work::Pair(aa, ab, false)); }
             }
             (ExprView::Lam(x), ExprView::Lam(y)) => {
                 if binders { todo.push(Work::Fields(a, b)); }

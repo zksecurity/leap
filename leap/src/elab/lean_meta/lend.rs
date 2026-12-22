@@ -48,6 +48,10 @@ impl<C: Core> ElabSlot<C> {
     pub(super) fn empty() -> Self {
         ElabSlot(lent::PeerSlot::empty())
     }
+
+    pub(super) fn get_ref(&self) -> &Elab<C> {
+        self.0.get_ref()
+    }
 }
 
 /// What a fiber holds of the layer and the elaborator, exchanged at each switch ([`Hold::exchange`]).

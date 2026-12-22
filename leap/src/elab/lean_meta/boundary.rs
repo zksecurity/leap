@@ -574,7 +574,8 @@ fn enter_caller_view<'a, C: Core>(rt: &mut Rt<H<C>>, m: MetaRefs<'a>, exported: 
     let su = super::options::smart_unfolding_cached(rt, m.cctx);
     let smart_unfolding = rt.elab().m.enter_smart_unfolding(su);
     let outer_refused = rt.elab().m.take_refused_exponents();
-    Ok(EnteredMeta { m, entry, settings, config: Some(config), pending, entry_postponed, reduction,
+    let inference = super::inference::enter(rt, m.sref);
+    Ok(EnteredMeta { inference, m, entry, settings, config: Some(config), pending, entry_postponed, reduction,
         outer_diagnostics, smart_unfolding, view, branch: Some(branch), records: None, outer_refused })
 }
 
@@ -641,6 +642,7 @@ fn sync_context<C: Core>(rt: &mut Rt<H<C>>, m: MetaRefs<'_>, reduction: Option<R
 }
 
 pub(super) struct EnteredMeta<'a> {
+    inference: Option<crate::meta::infer::Bridge>,
     /// The call's contexts and state references, borrowed from its caller.
     m: MetaRefs<'a>,
     /// The synchronized prefix can be a slice of the caller's locals.
@@ -675,7 +677,8 @@ fn enter_independent<'a, C: Core>(rt: &mut Rt<H<C>>, m: MetaRefs<'a>) -> R<Enter
         }
     };
     let pending = rt.elab().m.replace_postponed_levels(pending);
-    Ok(EnteredMeta { m, entry, settings, config: None, pending, entry_postponed, reduction: None,
+    let inference = super::inference::enter(rt, m.sref);
+    Ok(EnteredMeta { inference, m, entry, settings, config: None, pending, entry_postponed, reduction: None,
         outer_diagnostics: rt.elab().m.opts().diagnostics, smart_unfolding: None, view: None, branch: None, records: None,
         outer_refused: Vec::new() })
 }
@@ -722,12 +725,14 @@ pub(super) fn abort<C: Core, T>(rt: &mut Rt<H<C>>, old: EnteredMeta<'_>, err: le
 }
 
 fn exit_meta<C: Core>(rt: &mut Rt<H<C>>, old: EnteredMeta<'_>, publish: bool) -> R<()> {
+    let writes = if publish { super::inference::publish(rt) } else { Ok(()) };
+    rt.elab().m.engine().infer_bridge = old.inference;
     let m = old.m;
     if let Some(outer) = old.branch { super::leave_caller(rt, outer); }
     let pending = rt.elab().m.replace_postponed_levels(old.pending);
     let written = if publish { super::postponed::write_state(rt, m.sref, &pending, old.entry_postponed.as_ref(), m.cctx, m.ctx) } else { Ok(()) };
     old.settings.restore(&mut rt.elab().m);
-    let Some(config) = old.config else { return written };
+    let Some(config) = old.config else { return writes.and(written) };
     let engine = &mut rt.elab().m;
     engine.exit_smart_unfolding(old.smart_unfolding);
     engine.opts_mut().diagnostics = old.outer_diagnostics;
@@ -741,7 +746,7 @@ fn exit_meta<C: Core>(rt: &mut Rt<H<C>>, old: EnteredMeta<'_>, publish: bool) ->
     }
     rt.elab().m.replace_recursion_depth(outer_depth);
     super::messages::leave(rt, scope)?;
-    written?;
+    writes.and(written)?;
     let refused = rt.elab().m.take_refused_exponents();
     rt.elab().m.restore_refused_exponents(old.outer_refused);
     // A call that reached `maxRecDepth` returned Lean's runtime exception; the limit is the caller's again.
@@ -843,7 +848,11 @@ fn enter_aux_decls<C: Core>(rt: &mut Rt<H<C>>, mctx: Ref<'_, lean::MetaContext>)
 /// The engine term of Lean code's `o` (borrowed) in the current context (`in_context`).
 pub(super) fn to_expr_here<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_, lean::Expr>) -> R<Expr> {
     let e = to_expr(&mut rt.host, o.erase())?;
-    Ok(in_context(rt, e))
+    let e = in_context(rt, e);
+    if let Some(b) = rt.elab().m.engine().infer_bridge.as_mut() {
+        b.input(e, o);
+    }
+    Ok(e)
 }
 
 
@@ -1498,7 +1507,7 @@ fn infer_type_of<C: Core>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>, view: ExprV
     // inferFVarType and inferMVarType return the actual declaration type. Its subterms may
     // be hash-consed in the caller's state (for example, in grind's E-graph).
     let declared = match view {
-        ExprView::Const(v) => {
+        ExprView::Const(v) if v.us(rt)?.is_scalar() => {
             let name = v.decl_name(rt)?;
             let levels = v.us(rt)?;
             return infer_const_type_of(rt, name, levels, m);
@@ -1532,17 +1541,38 @@ fn infer_type_of<C: Core>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>, view: ExprV
     if let Some(ty) = declared {
         return Ok(Obj::<IoResult<lean::Expr>>::ok(ty));
     }
-    let old = m.enter(rt)?;
-    // A variable no context declares (grind's `introNext` takes the level of a type that mentions the hypothesis
-    // it is about to add) is looked up only where its type is needed, as Lean's `inferType` does.
-    let x = entered_try!(rt, old, to_expr_here(rt, e));
-    let r = rt.elab().m.infer(x);
-    let r = match reduction_result(rt, r) {
-        Ok(r) => r,
-        Err(e) => return old.leave_error(rt, e),
+    // The budgeted comparison can stop at shared subterms. Look up and
+    // publish the actual Lean object, even if an equal term was imported
+    // more recently or this term has not been shared yet.
+    let mut k = e;
+    while let ExprView::Mdata(d) = k.view(rt)? { k = d.expr(rt)?; }
+    let use_cache = matches!(view, ExprView::Const(_) | ExprView::App(_) | ExprView::Lam(_)
+        | ExprView::LetE(_) | ExprView::ForallE(_) | ExprView::Proj(_))
+        && !super::inference::has_mvar(rt, k)?;
+    let key = crate::meta::infer::normalized_key(m.ctx.keyed_config().key());
+    if use_cache && let Some(ty) = super::inference::find(rt, m.sref, k, key)? {
+        return Ok(Obj::<IoResult<lean::Expr>>::ok(ty));
+    }
+    let result = if let ExprView::Const(v) = view {
+        let name = v.decl_name(rt)?;
+        let levels = v.us(rt)?;
+        infer_const_type_of(rt, name, levels, m)?
+    } else {
+        let old = m.enter(rt)?;
+        // A variable no context declares is looked up only where its type is needed.
+        let x = entered_try!(rt, old, to_expr_here(rt, e));
+        let r = rt.elab().m.engine().infer_after_lookup(x);
+        let r = match reduction_result(rt, r) {
+            Ok(r) => r,
+            Err(e) => return old.leave_error(rt, e),
+        };
+        leave(rt, old, &[r])?;
+        Obj::<IoResult<lean::Expr>>::ok(lean_expr(&mut rt.host, r))
     };
-    leave(rt, old, &[r])?;
-    Ok(Obj::<IoResult<lean::Expr>>::ok(lean_expr(&mut rt.host, r)))
+    if use_cache && let Some(ty) = result.borrow().ok() && !super::inference::has_mvar(rt, ty)? {
+        super::inference::insert(rt, m.sref, k.to_owned(), key, ty.to_owned())?;
+    }
+    Ok(result)
 }
 
 /// Single-entry native `isProp` after `isPropQuick` returned `undef`: `infer` + `whnfD` + `Sort(0)` in one `Meta` entry.

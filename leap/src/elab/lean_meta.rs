@@ -38,6 +38,7 @@ mod guard_msgs;
 pub(crate) use guard_msgs::guard_char_case;
 mod discr_tree;
 mod handles;
+pub(crate) mod inference;
 mod info;
 mod ir_compare;
 mod instances;
@@ -192,6 +193,7 @@ pub struct MetaHost<C: Core> {
     info_conv: Option<Box<info::Conv>>,
     /// Reusable scratch elaborators for `custom_can_unfold` callbacks (one per nesting depth).
     can_unfold_elabs: std::rc::Rc<std::cell::RefCell<Vec<Box<Elab<C>>>>>,
+    inference_kinds: Option<Box<super::Kinds>>,
     /// Metavariable contexts made by info tree conversion, while Lean code can still read them.
     frozen_mctxs: info::FrozenContexts,
     /// Cross-call instantiation cache for the active non-frozen `MetavarContext`.
@@ -2465,6 +2467,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         boxed_fn_cache: FxHashMap::default(),
         info_conv: None,
         can_unfold_elabs: Default::default(),
+        inference_kinds: None,
         frozen_mctxs: Default::default(),
         live_inst_cache: None,
         direct_inst_cache: Default::default(),
@@ -4773,6 +4776,7 @@ pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: 
     rt.host.info_elaborators.clear();
     rt.host.boxed_fn_cache.clear();
     rt.host.can_unfold_elabs.borrow_mut().clear();
+    rt.host.inference_kinds = None;
     rt.host.section_vars = None;
     rt.host.open_decls_cache = None;
     rt.host.outer_scopes.clear();
@@ -4839,6 +4843,7 @@ pub fn begin_stand_in_module<C: Core>(
     rt.host.info_elaborators.clear();
     rt.host.boxed_fn_cache.clear();
     rt.host.can_unfold_elabs.borrow_mut().clear();
+    rt.host.inference_kinds = None;
     rt.host.section_vars = None;
     rt.host.open_decls_cache = None;
     rt.host.outer_scopes.clear();
