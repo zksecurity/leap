@@ -154,7 +154,11 @@ theorem string_dependencies_spelled {input : parse.Input} (tables : NameTablesOK
   intro nm member
   exact literal_dependencies_spelled tables member (str_text member) run
 
-theorem byteArrayLit_strLit : ∀ nm ∈ byteArrayLitNames, nm ∈ strLitNames := by decide
+theorem byteArray_dependencies_spelled {input : parse.Input} (tables : NameTablesOK input.env)
+    (run : parse.Input.literal_dependencies input (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) = Result.ok (.Ok ())) :
+    ∀ nm ∈ byteArrayLitNames, Spelled input.env nm := by
+  intro nm member
+  exact literal_dependencies_spelled tables (byteArrayLit_strLit _ member) (byte_text member) run
 
 theorem byte_support_spelled {input out : parse.Input} (tables : NameTablesOK input.env)
     (cached : input.byte_array_package = true → ∀ nm ∈ byteArrayLitNames, Spelled input.env nm)
@@ -167,9 +171,7 @@ theorem byte_support_spelled {input out : parse.Input} (tables : NameTablesOK in
     obtain ⟨r, checked, run⟩ := bind_eq_ok run
     cases r with
     | Err e => cases Result.ok_injective run
-    | Ok _ =>
-      intro nm mem
-      exact literal_dependencies_spelled tables (byteArrayLit_strLit _ mem) (byte_text mem) checked
+    | Ok _ => exact byteArray_dependencies_spelled tables checked
 
 theorem string_support_spelled {input out : parse.Input} (tables : NameTablesOK input.env)
     (cached : input.string_package = true → ∀ nm ∈ strLitNames, Spelled input.env nm)
