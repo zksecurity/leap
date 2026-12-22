@@ -35,12 +35,19 @@ private theorem ctx_instL_castEnd_iq {ζ : Sigs} {ℓ₁ ℓ₂ a b c : Nat} (ls
 /-! ### 1. 7 Helper Rules (`iotaPlain`, `iotaKLike`, `etaSame`, `etaExpand`, `litSame`, `litNat`, `litStr`) -/
 
 theorem sound_iotaPlain {W : World} {g : GenContextC} {Δ : Ctx}
-    {induct : Std.U32} {np : Nat} {m : CVal} :
-    SoundnessMotive W g Δ (.iotaK false induct np m m) := by
-  change MotiveWhnf W g Δ m m
-  refine ⟨fun c hc => .ofKey (.inr hc), ?_⟩
-  intro _ _ _ _ _ _ e _ _ _ hmB hr _
-  exact ⟨hmB, e, hr, fun _ h => h⟩
+    {k : Bool} {induct : Std.U32} {np : Nat} {m : CVal} :
+    SoundnessMotive W g Δ (.iotaK k induct np m m) := by
+  cases k with
+  | false =>
+    change MotiveWhnf W g Δ m m
+    refine ⟨fun c hc => .ofKey (.inr hc), ?_⟩
+    intro _ _ _ _ _ _ e _ _ _ hmB hr _
+    exact ⟨hmB, e, hr, fun _ h => h⟩
+  | true =>
+    change MotiveKCtor W g Δ induct np m m
+    refine ⟨fun c hc => .ofKey (.inr (.inr hc)), ?_⟩
+    intro _ _ _ _ _ _ e _ _ _ hmB _ hr _
+    exact ⟨hmB, e, hr, fun _ h => h⟩
 
 theorem sound_iotaKLike {W : World} {g : GenContextC} {Δ : Ctx}
     {induct : Std.U32} {np : Nat} {m c : CVal}
@@ -91,43 +98,21 @@ theorem sound_litNat {W : World} {g : GenContextC} {Δ : Ctx} {k : Nat} {c : CVa
     obtain ⟨hcB, hrc, _⟩ := natCtor_repC (d := dep) hL hnc hr
     exact ⟨hcB, e, hrc, fun _ h => h⟩
 
-theorem sound_litStr {W : World} {g : GenContextC} {Δ : Ctx} {e : Std.U32} {c c' : CVal}
-    (ihStr : SoundnessMotive W g Δ (.strCtor (.str e) c))
-    (ihW : SoundnessMotive W g Δ (.whnf c c')) :
-    SoundnessMotive W g Δ (.iotaLit (.str e) c') := by
-  change MotiveWhnf W g Δ (.str e) c'
-  have hfoot_w : ∀ x, Form.inputNames W Δ (.whnf c c') x →
-      CFootprint W g (Form.inputNames W Δ (.whnf (.str e) c')) x := by
-    intro x hx
-    rcases hx with hx | hx
-    · exact .ofKey (.inl hx)
-    · exact ihStr.1 x hx
-  refine ⟨fun x hx => cFootprint_bind hfoot_w (ihW.1 x hx), ?_⟩
-  intro L hL dep _ Γ ρ e₀ hΓ hρ hloc hsB hr hTy
-  have hLstr : WorldAgreesC W g (Form.inputNames W Δ (.strCtor (.str e) c)) L := hL
-  have hLw := hL.mono hfoot_w
-  obtain ⟨hcB, c₀', hc₀Rep, hceEq⟩ := ihStr.2 L hLstr dep Γ ρ e₀ hΓ hρ hloc hr hTy
-  obtain ⟨T₀, hT₀⟩ := hTy
-  have hc₀Ty : L.E[Γ] ⊢ c₀' : T₀ := (hceEq T₀ hT₀).right
-  obtain ⟨hc'B, c₁', hc₁Rep, hcEq⟩ :=
-    ihW.2 L hLw dep Γ ρ c₀' hΓ hρ hloc (hcB.mono (Nat.zero_le dep)) hc₀Rep ⟨T₀, hc₀Ty⟩
-  refine ⟨hc'B, c₁', hc₁Rep, fun T hT => (hceEq T hT).trans (hcEq T (hceEq T hT).right)⟩
-
 /-! ### 2. 7 Footprint-Only Rules (`checkK`, `checkPositive`, `checkFamily`, `quotPositive`, `quotFamily`, `majorPremise`, `sameFamily`) -/
 
 theorem sound_checkK {W : World} {g : GenContextC} {Δ : Ctx}
     {n : Std.U32} {us : List Lvl} {pre : List CVal} {m : CVal} :
-    SoundnessMotive W g Δ (.iotaCheck true false n us pre m) :=
+    SoundnessMotive W g Δ (.iotaCheck true n us pre m) :=
   fun _ h => h.elim
 
 theorem sound_checkPositive {W : World} {g : GenContextC} {Δ : Ctx}
-    {marked : Bool} {n c : Std.U32} {us cus : List Lvl} {pre cargs : List CVal} :
-    SoundnessMotive W g Δ (.iotaCheck false marked n us pre (.neutral (.const c cus .Constructor) cargs)) :=
+    {n c : Std.U32} {us cus : List Lvl} {pre cargs : List CVal} :
+    SoundnessMotive W g Δ (.iotaCheck false n us pre (.neutral (.const c cus .Constructor) cargs)) :=
   fun _ h => h.elim
 
 theorem sound_checkFamily {W : World} {g : GenContextC} {Δ : Ctx}
     {n : Std.U32} {us : List Lvl} {pre : List CVal} {m : CVal} :
-    SoundnessMotive W g Δ (.iotaCheck false false n us pre m) :=
+    SoundnessMotive W g Δ (.iotaCheck false n us pre m) :=
   fun _ h => h.elim
 
 theorem sound_quotPositive {W : World} {g : GenContextC} {Δ : Ctx}
@@ -181,14 +166,15 @@ theorem sound_kCtor {W : World} {g : GenContextC} {Δ : Ctx}
     {induct : Std.U32} {np : Nat} {m ty : CVal} {iName ctor : Std.U32}
     {ls : List Lvl} {ci : nbe.Class} {targs : List CVal}
     {id : DeclInfo} {inp ini : Std.Usize} {ctors : alloc.vec.Vec Std.U32}
-    {rec refl : Bool} {nst : Std.Usize} {all : alloc.vec.Vec Std.U32} {res idx : Std.U32}
+    {rec : Bool} {nst : Std.Usize} {all : alloc.vec.Vec Std.U32} {res idx : Std.U32}
+    {isImp isK hasProj hasEta hasLarge : Bool}
     {cc c ct : CVal} {dir : Bool}
     (ihVT1 : SoundnessMotive W g Δ (.vtype .io m ty))
     (ihWhnf : SoundnessMotive W g Δ (.whnf ty (.neutral (.const iName ls ci) targs)))
     (hiEq : iName = induct)
     (hnplen : np ≤ targs.length)
     (hdecl : W.decl iName = some id)
-    (hkind : id.kind = .Inductive inp ini ctors rec refl nst all res idx)
+    (hkind : id.kind = .Inductive inp ini ctors rec nst all res idx isImp isK hasProj hasEta hasLarge)
     (hhead : ctors.val.head? = some ctor)
     (hnamed : W.Named ctor ls cc)
     (ihAS : SoundnessMotive W g Δ (.applySpine cc (targs.take np) c))
@@ -242,7 +228,7 @@ theorem sound_kCtor {W : World} {g : GenContextC} {Δ : Ctx}
     · exact cFootprint_bind hfoot_vt2 (ihVT2.1 x hx)
   refine ⟨fun x hx => cFootprint_bind hfoot_as (ihAS.1 x hx), ?_⟩
   intro L hL dep n Γ ρ m' hΓ hρ hloc hmB hnpFn hmRep ⟨T₀, hmT₀, hT₀Prop⟩
-  have hnpEq0 : np = inp.val := hnpFn id inp ini ctors rec refl nst all res idx hdecl hkind
+  have hnpEq0 : np = inp.val := hnpFn id inp ini ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hdecl hkind
   have hLvt1 := hL.of_sub hfoot_vt1
   have hLw := hL.mono hfoot_w
   have hLas := hL.mono hfoot_as
@@ -266,8 +252,8 @@ theorem sound_kCtor {W : World} {g : GenContextC} {Δ : Ctx}
       obtain ⟨rcI', _, _, _, hcoI', _, _, _, _, _, hindInfo, _, _, _⟩ :=
         hL.declSound iName id occI hdecl hresI
       rw [hcoI] at hcoI'; cases hcoI'
-      obtain ⟨ι, η, sSort, dec, rfl, hdec, hnpEq, hniEq, _, ⟨hctLen, hctRes⟩, _, hExch0, _, _⟩ :=
-        hindInfo inp ini ctors rec refl nst all res idx hkind
+      obtain ⟨ι, η, sSort, dec, rfl, hdec, hnpEq, hniEq, _, ⟨hctLen, hctRes⟩, _, hExch0, _⟩ :=
+        hindInfo inp ini ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hkind
       simp only [denoteCoord, Option.map_eq_some_iff] at hdenI
       obtain ⟨lsFun, hlsFun, rfl⟩ := hdenI
       let HI := Metalean.Checker.Value.indHeadSpec L.E η sSort lsFun
@@ -1930,15 +1916,16 @@ private theorem iota_k_major {W : World} {g : GenContextC} {Δ : Ctx}
     cases sSort with
     | inr a => exact absurd a.isLt (by omega)
     | inl s =>
-      have hnpInd : ∀ indD inp ini ctors rec refl nst all res idx,
+      have hnpInd : ∀ indD inp ini ctors rec nst all res idx isImp isK hasProj hasEta hasLarge,
           W.decl induct = some indD →
-          indD.kind = .Inductive inp ini ctors rec refl nst all res idx →
+          indD.kind = .Inductive inp ini ctors rec nst all res idx isImp isK hasProj hasEta hasLarge →
           np.val = inp.val := by
-        intro indD inp ini ctors rec refl nst all res idx hdeclI hkindI
+        intro indD inp ini ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hdeclI hkindI
         obtain ⟨rcI', _, _, _, hcoI', _, _, _, _, _, hindI, _, _, _⟩ :=
           hL.declSound induct indD occInd hdeclI hresInd
         rw [hcoInd] at hcoI'; cases hcoI'
-        obtain ⟨_, _, _, _, hrcI, _, hinp, _⟩ := hindI inp ini ctors rec refl nst all res idx hkindI
+        obtain ⟨_, _, _, _, hrcI, _, hinp, _⟩ :=
+          hindI inp ini ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hkindI
         cases hrcI; exact hnp.trans hinp.symm
       have hblkLevel0 : (L.E.get η).block.level = .zero :=
         Level.ext fun ν => hblk0 ν
@@ -2110,9 +2097,9 @@ theorem sound_stepIota {W : World} {g : GenContextC} {Δ : Ctx}
     (hlenUs : d.params.length = us.length)
     (hmaj : args[np.val + nm.val + nmin.val + ni.val]? = some m0)
     (ihIotaK : SoundnessMotive W g Δ (.iotaK k induct np.val m0 m1))
-    (ihIotaEta : SoundnessMotive W g Δ (.iotaEta induct m1 m2))
-    (ihWhnf : SoundnessMotive W g Δ (.whnf m2 m3))
-    (ihIotaLit : SoundnessMotive W g Δ (.iotaLit m3 (.neutral (.const c cus .Constructor) cargs)))
+    (ihWhnf : SoundnessMotive W g Δ (.whnf m1 m2))
+    (ihIotaLit : SoundnessMotive W g Δ (.iotaLit m2 m3))
+    (ihIotaEta : SoundnessMotive W g Δ (.iotaEta induct m3 (.neutral (.const c cus .Constructor) cargs)))
     (hfind : rules.val.find? (·.ctor == c) = some rule)
     (hdeclC : W.decl c = some cd)
     (hkindC : cd.kind = .Constructor cparent cparams fields)
@@ -2150,31 +2137,31 @@ theorem sound_stepIota {W : World} {g : GenContextC} {Δ : Ctx}
         · exact .ofKey (.inl hy)
         · exact hfoot_ind
         · exact hfoot_m0 y hy) h1
-  have hfoot_eta : ∀ x, Form.inputNames W Δ (.iotaEta induct m1 m2) x →
+  have hfoot_whnf : ∀ x, Form.inputNames W Δ (.whnf m1 m2) x →
       CFootprint W g (Form.inputNames W Δ (.step (.neutral (.const n us .Recursor) args) r)) x := by
-    intro x hx; rcases hx with hx | rfl | hx
+    intro x hx; rcases hx with hx | hx
     · exact .ofKey (.inl hx)
-    · exact hfoot_ind
     · exact hfoot_m1 x hx
   have hfoot_m2 : ∀ x, CValNames W.node m2 x →
       CFootprint W g (Form.inputNames W Δ (.step (.neutral (.const n us .Recursor) args) r)) x :=
-    fun x hx => cFootprint_bind hfoot_eta (ihIotaEta.1 x hx)
-  have hfoot_whnf : ∀ x, Form.inputNames W Δ (.whnf m2 m3) x →
+    fun x hx => cFootprint_bind hfoot_whnf (ihWhnf.1 x hx)
+  have hfoot_lit : ∀ x, Form.inputNames W Δ (.iotaLit m2 m3) x →
       CFootprint W g (Form.inputNames W Δ (.step (.neutral (.const n us .Recursor) args) r)) x := by
     intro x hx; rcases hx with hx | hx
     · exact .ofKey (.inl hx)
     · exact hfoot_m2 x hx
   have hfoot_m3 : ∀ x, CValNames W.node m3 x →
       CFootprint W g (Form.inputNames W Δ (.step (.neutral (.const n us .Recursor) args) r)) x :=
-    fun x hx => cFootprint_bind hfoot_whnf (ihWhnf.1 x hx)
-  have hfoot_lit : ∀ x, Form.inputNames W Δ (.iotaLit m3 (.neutral (.const c cus .Constructor) cargs)) x →
+    fun x hx => cFootprint_bind hfoot_lit (ihIotaLit.1 x hx)
+  have hfoot_eta : ∀ x, Form.inputNames W Δ (.iotaEta induct m3 (.neutral (.const c cus .Constructor) cargs)) x →
       CFootprint W g (Form.inputNames W Δ (.step (.neutral (.const n us .Recursor) args) r)) x := by
-    intro x hx; rcases hx with hx | hx
+    intro x hx; rcases hx with hx | rfl | hx
     · exact .ofKey (.inl hx)
+    · exact hfoot_ind
     · exact hfoot_m3 x hx
   have hfoot_cargs : ∀ a ∈ cargs, ∀ x, CValNames W.node a x →
       CFootprint W g (Form.inputNames W Δ (.step (.neutral (.const n us .Recursor) args) r)) x :=
-    fun _ ha x hx => cFootprint_bind hfoot_lit (ihIotaLit.1 x (.neuSpine ha hx))
+    fun _ ha x hx => cFootprint_bind hfoot_eta (ihIotaEta.1 x (.neuSpine ha hx))
   have hfoot_eval : ∀ x, Form.inputNames W Δ (.eval σ₀ rule.rhs rhs) x →
       CFootprint W g (Form.inputNames W Δ (.step (.neutral (.const n us .Recursor) args) r)) x := by
     intro x hx; rcases hx with hx | hx | hx
@@ -2272,13 +2259,13 @@ theorem sound_stepIota {W : World} {g : GenContextC} {Δ : Ctx}
         (fun h => ⟨(hkInfo h).1, (hkInfo h).2.2.1⟩) ihIotaK (hargsB m0 hm0Mem) hm0Rep hmajTy
       obtain ⟨hm1B, m1', hm1Rep, hmaj_m1⟩ := hstepK
       obtain ⟨hm2B, m2', hm2Rep, hm1_m2⟩ :=
-        ihIotaEta.2 L hLeta dep Γ ρ m1' hΓ hρ hloc hm1B hm1Rep ⟨_, hmaj_m1.right⟩
+        ihWhnf.2 L hLwhnf dep Γ ρ m1' hΓ hρ hloc hm1B hm1Rep ⟨_, hmaj_m1.right⟩
       have hmaj_m2 := hmaj_m1.trans (hm1_m2 _ hmaj_m1.right)
       obtain ⟨hm3B, m3', hm3Rep, hm2_m3⟩ :=
-        ihWhnf.2 L hLwhnf dep Γ ρ m2' hΓ hρ hloc hm2B hm2Rep ⟨_, hmaj_m2.right⟩
+        ihIotaLit.2 L hLlit dep Γ ρ m2' hΓ hρ hloc hm2B hm2Rep ⟨_, hmaj_m2.right⟩
       have hmaj_m3 := hmaj_m2.trans (hm2_m3 _ hmaj_m2.right)
       obtain ⟨hctorB, ctorApp', hctorRep, hm3_ctor⟩ :=
-        ihIotaLit.2 L hLlit dep Γ ρ m3' hΓ hρ hloc hm3B hm3Rep ⟨_, hmaj_m3.right⟩
+        ihIotaEta.2 L hLeta dep Γ ρ m3' hΓ hρ hloc hm3B hm3Rep ⟨_, hmaj_m3.right⟩
       have hmaj_ctor : L.E[Γ] ⊢ maj_rec ≡ ctorApp' :
           (L.E.get η).block.sortType η sSort (ls₀{lsFun_d}) ps_rec is_rec :=
         hmaj_m3.trans (hm3_ctor _ hmaj_m3.right)

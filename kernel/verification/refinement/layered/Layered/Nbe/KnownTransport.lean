@@ -23,6 +23,7 @@ theorem Avoids.of_node {W₁ W₂ : World} (h : W₂.node = W₁.node) {e : Std.
   | const h1 => exact .const ((hn _).trans h1)
   | nat h1 => exact .nat ((hn _).trans h1)
   | str h1 => exact .str ((hn _).trans h1)
+  | byteArray h1 => exact .byteArray ((hn _).trans h1)
   | app h1 _ _ ih1 ih2 => exact .app ((hn _).trans h1) ih1 ih2
   | lam h1 _ _ ih1 ih2 => exact .lam ((hn _).trans h1) ih1 ih2
   | pi h1 _ _ ih1 ih2 => exact .pi ((hn _).trans h1) ih1 ih2

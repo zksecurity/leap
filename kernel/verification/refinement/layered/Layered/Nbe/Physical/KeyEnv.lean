@@ -779,7 +779,7 @@ theorem view_node_world {W : World} {en : nbe.Engine} {vw : nbe.View} {e : U32}
        ∀ k, Avoids W e k) := by
   unfold nbe.View.view_node at hnv
   obtain ⟨p, hp, hnv⟩ := bind_eq_ok hnv
-  obtain ⟨nd, hnd, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hNat, hStr⟩ := hw.packed vw e p hvw hp
+  obtain ⟨nd, hnd, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hNat, hBa, hStr⟩ := hw.packed vw e p hvw hp
   unfold scope_backend.PackedNode.decode_view at hnv
   cases hk : p.kind with
   | Bound =>
@@ -848,6 +848,11 @@ theorem view_node_world {W : World} {en : nbe.Engine} {vw : nbe.View} {e : U32}
     obtain ⟨bv, hndEq, _⟩ := hNat hk; subst hndEq
     exact ⟨_, hnd, by simp, by simp, by simp, by simp, by simp, by simp,
       fun _ _ _ _ _ _ k => .nat hnd⟩
+  | ByteArray =>
+    rw [hk] at hnv; cases Result.ok_injective hnv
+    obtain ⟨bs, hndEq, _⟩ := hBa hk; subst hndEq
+    exact ⟨_, hnd, by simp, by simp, by simp, by simp, by simp, by simp,
+      fun _ _ _ _ _ _ k => .byteArray hnd⟩
   | Str =>
     rw [hk] at hnv; cases Result.ok_injective hnv
     obtain ⟨st, hndEq, _⟩ := hStr hk; subst hndEq
@@ -1030,7 +1035,7 @@ private theorem exact_vars_loop0_spec {W G Δ} {self : nbe.Engine} {e1 : U32}
       Inv W G Δ { self with s } →
       nbe.Engine.exact_vars_loop0 self ret self.t self.env self.context s
         self.params self.locals self.local_binders self.local_infer self.local_eval
-        self.local_values self.scope self.unsafe_ self.known self.config self.string_expansion_supported
+        self.local_values self.scope self.unsafe_ self.known self.config self.string_shape_supported
         self.eager self.native self.wanted self.d self.depth self.depth_limit self.budget self.admission
         self.in_whnf self.first_trial_env self.trial_evals self.region_at self.region
         self.dropped_whnf_fps self.region_subst_keys self.closures self.probe self.aborted self.failure e1 = ok s' →
@@ -1083,7 +1088,7 @@ private theorem exact_vars_loop0_spec {W G Δ} {self : nbe.Engine} {e1 : U32}
               params := self.params, locals := self.locals, local_binders := self.local_binders,
               local_infer := self.local_infer, local_eval := self.local_eval,
               local_values := self.local_values, scope := self.scope, unsafe_ := self.unsafe_,
-              known := self.known, config := self.config, string_expansion_supported := self.string_expansion_supported,
+              known := self.known, config := self.config, string_shape_supported := self.string_shape_supported,
               eager := self.eager, d := self.d, depth := self.depth,
               depth_limit := self.depth_limit, budget := self.budget, admission := self.admission,
               in_whnf := self.in_whnf, first_trial_env := self.first_trial_env,
@@ -1250,7 +1255,7 @@ private theorem exact_vars_loop0_spec {W G Δ} {self : nbe.Engine} {e1 : U32}
                 have hclVal := vec_clone_u32_val hcl0
                 refine ⟨hclVal.symm ▸ haP, fun idx => ?_⟩
                 rw [avoids_iff_proj hWnode', hclVal]; exact haM idx
-              | Free _ | «Sort» _ | Const _ _ | Nat | Str =>
+              | Free _ | «Sort» _ | Const _ _ | Nat | Str | ByteArray =>
                 cases Result.ok_injective hs3; obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective hs4)
                 have hav := hnvLeaf (by simp) (by simp) (by simp) (by simp) (by simp) (by simp)
                 exact ⟨by simp [alloc.vec.Vec.new], fun idx => by simp [alloc.vec.Vec.new, hav idx]⟩
@@ -1288,7 +1293,7 @@ private theorem complete_env_loop0_spec {W G Δ} {self : nbe.Engine}
       (res : Sum (nbe.Store × U32 × alloc.vec.Vec nbe.EnvId) (nbe.Fail × nbe.Engine)),
       nbe.Engine.complete_env_loop0 self self.t self.env self.context self.s
         self.params self.locals self.local_binders self.local_infer self.local_eval
-        self.local_values self.scope self.unsafe_ self.known self.config self.string_expansion_supported
+        self.local_values self.scope self.unsafe_ self.known self.config self.string_shape_supported
         self.eager self.native self.wanted self.d self.depth self.depth_limit self.budget
         self.admission self.in_whnf self.first_trial_env self.trial_evals self.region_at self.region
         self.dropped_whnf_fps self.region_subst_keys self.closures self.probe
@@ -1308,7 +1313,7 @@ private theorem complete_env_loop0_spec {W G Δ} {self : nbe.Engine}
       params := self.params, locals := self.locals, local_binders := self.local_binders,
       local_infer := self.local_infer, local_eval := self.local_eval,
       local_values := self.local_values, scope := self.scope, unsafe_ := self.unsafe_,
-      known := self.known, config := self.config, string_expansion_supported := self.string_expansion_supported,
+      known := self.known, config := self.config, string_shape_supported := self.string_shape_supported,
       eager := self.eager, native := self.native, wanted := self.wanted, d := self.d,
       depth := self.depth, depth_limit := self.depth_limit, budget := self.budget,
       admission := self.admission, in_whnf := self.in_whnf,
@@ -1508,6 +1513,7 @@ theorem Inv.appendCaptures {W G Δ} {en : nbe.Engine} {vs : List nbe.V}
         rw [hfvVal, List.getElem?_append_left hlt]; exact hj
       lists := fun _ _ h => h
       nats := fun _ _ h => h
+      byte_arrays := fun _ _ h => h
       substs := fun _ _ h => h
       locals := fun _ _ h => h }
   have hcl1 : StoreClearable en1.s := by
@@ -1592,6 +1598,7 @@ theorem appended_env {en : nbe.Engine} {envs1 : alloc.vec.Vec nbe.EnvNode}
       frame_values := fun _ _ h => h
       lists := fun _ _ h => h
       nats := fun _ _ h => h
+      byte_arrays := fun _ _ h => h
       substs := fun _ _ h => h
       locals := fun _ _ h => h }
   have hnewGet : en1.s.envs.val[i1.val]? = some newNode := by
@@ -2367,6 +2374,7 @@ private theorem sparse_frame_unpack {e2 self1 : nbe.Engine}
         frame_values := fun _ _ h => h
         lists := fun _ _ h => h
         nats := fun _ _ h => h
+        byte_arrays := fun _ _ h => h
         substs := fun _ _ h => h
         locals := fun _ _ h => h }
   · have hnewGet : envs1.val[id1.val]? = some newNode := by

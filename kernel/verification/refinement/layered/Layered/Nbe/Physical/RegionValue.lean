@@ -25,7 +25,7 @@ noncomputable def installValue := install_value_body
 
 variable {W : World} {Δ : Ctx} {old start en out : nbe.Engine} {G H J : Ghost}
   {frame : nbe.region.RegionFrame} {xs : List Source} {vs es ss : alloc.vec.Vec U32}
-  {ns : alloc.vec.Vec Payload} {iter rest : Cursor} {v w : U32}
+  {ns : alloc.vec.Vec Payload} {bs : alloc.vec.Vec BytePayload} {iter rest : Cursor} {v w : U32}
 
 def ValResult (W : World) (Δ : Ctx) (old en : nbe.Engine) (G H : Ghost)
     (v : U32) (iter : Cursor) (out : nbe.Engine) (rest : Cursor) (w : U32) : Prop :=
@@ -44,7 +44,7 @@ theorem install_sort {l : U32}
     (state : CursorOK W Δ old start G xs en H vs es ss)
     (ge : ¬ UScalar.cast .Usize v < frame.vals_mark)
     (slot : (EngineRd old).slotVal v = some (.Sort l))
-    (call : installValue en ns vs es iter (.Sort l) = ok (out, rest, w)) :
+    (call : installValue en ns bs vs es iter (.Sort l) = ok (out, rest, w)) :
     ValResult W Δ old en G H v iter out rest w := by
   have sort : rest = iter ∧ nbe.Engine.sort en l = ok (w, out) := by
     unfold installValue at call
@@ -79,7 +79,7 @@ theorem install_str {id : U32}
     (state : CursorOK W Δ old start G xs en H vs es ss)
     (ge : ¬ UScalar.cast .Usize v < frame.vals_mark)
     (slot : (EngineRd old).slotVal v = some (.Str id))
-    (call : installValue en ns vs es iter (.Str id) = ok (out, rest, w)) :
+    (call : installValue en ns bs vs es iter (.Str id) = ok (out, rest, w)) :
     ValResult W Δ old en G H v iter out rest w := by
   have origin := snap.scalars v _ ge slot trivial
   obtain ⟨s, node⟩ := snap.valid.extra.valsStr v id slot
@@ -94,7 +94,8 @@ theorem install_str {id : U32}
       · exact ⟨valid.cache.literals id w mem, valid.cache.literalsOrigin id w mem⟩
       · exact (valid.intern f active).literals id w mem
     obtain ⟨entry, eq⟩ := lookup
-    rcases entry with ⟨_, other, _⟩ | ⟨_, _, read⟩
+    rcases entry with ⟨_, other, _⟩ | ⟨_, other, _⟩ | ⟨_, _, read⟩
+    · cases Option.some.inj (node.symm.trans other)
     · cases Option.some.inj (node.symm.trans other)
     exact ⟨rfl, rfl, H, .refl valid, eq.trans origin.symm, .str id, .str slot, read⟩
   | none =>
@@ -102,7 +103,8 @@ theorem install_str {id : U32}
     obtain ⟨_, insert, call⟩ := bind_eq_ok call
     cases Result.ok_injective call
     obtain ⟨J, _, post, read, kind, eq⟩ := valid.literalStr node push insert
-    rcases kind with ⟨_, other, _⟩ | ⟨_, _, rfl⟩
+    rcases kind with ⟨_, other, _⟩ | ⟨_, other, _⟩ | ⟨_, _, rfl⟩
+    · cases Option.some.inj (node.symm.trans other)
     · cases Option.some.inj (node.symm.trans other)
     exact ⟨rfl, by rw [(literal_engine_eq insert).1, (push_spec push).2.2.2.1], J,
       post, eq.trans origin.symm, .str id, .str slot, read⟩
@@ -137,9 +139,9 @@ theorem value_step {v0 e0 k0 env ctx stamps refs count item slot stuck} {idx : U
     {ws fs ts : alloc.vec.Vec U32}
     (state : CursorOK W Δ old start G xs en H vs es ss)
     (position : idx.val = xs.length)
-    (call : installOne en ns stamps refs count vs es ss v0 e0 k0 env ctx iter idx
+    (call : installOne en ns bs stamps refs count vs es ss v0 e0 k0 env ctx iter idx
       (.Val item stuck) = ok (out, ws, fs, ts, rest))
-    (allocate : ∀ t tail y, installValue en ns vs es iter item = ok (t, tail, y) →
+    (allocate : ∀ t tail y, installValue en ns bs vs es iter item = ok (t, tail, y) →
       ValResult W Δ old en G H slot iter t tail y) :
     rest = iter ∧ ∃ J, CursorOK W Δ old start G (xs ++ [.value slot]) out J ws fs ts := by
   unfold installOne at call

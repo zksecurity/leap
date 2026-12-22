@@ -21,7 +21,7 @@ set_option autoImplicit false
 open Aeneas Aeneas.Std Kernel Metalean
 open Leap.EndStatement
   (Occurrence RoleCoord IndBlockDecor BindingTable LocalContext denoteCoord litC litN litL litS
-   StageOwnerOK splitFields ExprDenotes UnivDenotes RawUnivDenotes fixedSpellings)
+   litU8List litB StageOwnerOK splitFields ExprDenotes UnivDenotes RawUnivDenotes fixedSpellings)
 open Leap.SessionTheory (CtxEquiv SubstEquiv ctxEquiv_toLeft substEquiv_lift)
 
 namespace Layered.Nbe.Sound
@@ -38,6 +38,7 @@ private theorem tagRel_symm {fits : Std.U32 → nbe.Class → Prop} {k : TagKind
   | sort => exact .sort
   | nat => exact .nat
   | str => exact .str
+  | byteArray => exact .byteArray
   | unused => exact .unused
   | rigid _ ih => exact .rigid ih
   | loc _ ih => exact .loc ih
@@ -121,7 +122,7 @@ private theorem tagRel_names {node : Std.U32 → Option expr_ast.Node}
     | lamTypeDom hd => exact .lamTypeDom (ih1 c hd)
     | lamTypeEnv he => exact .lamTypeEnv (ih2 c he)
     | lamTypeBody hb => exact .lamTypeBody hb
-  | sort | nat | str | unused => exact fun _ hc => hc
+  | sort | nat | str | byteArray | unused => exact fun _ hc => hc
   | rigid _ ih => intro c hc; cases hc with | rigid h => exact .rigid (ih c h)
   | loc _ ih =>
     intro c hc
@@ -182,7 +183,7 @@ private theorem tagRel_below {d : Nat} {fits : Std.U32 → nbe.Class → Prop} {
   | pi _ ih => intro hb; cases hb with | pi hσ => exact .pi (ih hσ)
   | lamType _ _ ih1 ih2 =>
     intro hb; cases hb with | lamType hd hσ => exact .lamType (ih1 hd) (ih2 hσ)
-  | sort | nat | str | unused => exact id
+  | sort | nat | str | byteArray | unused => exact id
   | rigid _ ih => intro hb; cases hb with | rigid hlt ht => exact .rigid hlt (ih ht)
   | loc _ ih => intro hb; cases hb with | loc ht => exact .loc (ih ht)
   | const _ _ => intro _; exact .const
@@ -296,7 +297,7 @@ private theorem tagRel_repC {W : World} {L : LogicalWorld} {n : Nat}
         (fun i hi hs => (hvals' ⟨i, hi⟩ _ (hcell i hi hs)).1)
         (fun i hi hs => (hvals' ⟨i, hi⟩ _ (hcell i hi hs)).2 _ (hvals i hi hs))
         hbDen hbpt hbTy
-  | sort | nat | str | unused => exact fun _ hr => hr
+  | sort | nat | str | byteArray | unused => exact fun _ hr => hr
   | rigid _ ih => intro e hr; cases hr with | rigid h1 h2 => exact .rigid h1 (ih _ h2)
   | loc _ ih => intro e hr; cases hr with | loc h1 h2 h3 => exact .loc h1 (ih _ h2) h3
   | const _ _ => intro e hr; cases hr with | const h1 h2 h3 h4 => exact .const h1 h2 h3 h4
@@ -389,7 +390,7 @@ private theorem tagRel_valScoped {W : World} {L : LogicalWorld} {n : Nat}
       have htr := tagRel_cell ht
       exact .lamType (ih1 hdom) (tagRel_repC hd _ hD) hDsort
         (by simpa [CEnv.noSubst, ← htr.1] using hns) hfm (tagRel_cEnvRepOn ht hrep) hbDen hbpt hbTy
-  | sort | nat | str | unused => exact id
+  | sort | nat | str | byteArray | unused => exact id
   | rigid hd _ =>
     intro hs
     cases hs with
@@ -663,6 +664,54 @@ theorem sound_inferStr {W : World} {g : GenContextC} {Δ : Ctx} {gr : Grade}
         by rwa [hsubW], fun e₂ hd₂ => ?_⟩
       cases hd₂ with
       | strLit hnd3 hlit3 =>
+        rw [hLnd] at hnd3; cases hnd3
+        rw [hlit] at hlit3; cases hlit3
+        rwa [hsubW]
+      | _ => simp_all
+
+theorem sound_inferByteArray {W : World} {g : GenContextC} {Δ : Ctx} {gr : Grade}
+    {σ : CEnv} {e : Std.U32} {bs : alloc.sync.Arc (alloc.vec.Vec Std.U8)} {τ : CVal}
+    (hnd : W.node e = some (.ByteArray bs))
+    (ihB : SoundnessMotive W g Δ (.byteArrayType gr (.byteArray (bs.val.map fun b => UInt8.ofNat b.val)) τ)) :
+    SoundnessMotive W g Δ (.infer gr σ e τ) := by
+  let bytes := bs.val.map fun b => UInt8.ofNat b.val
+  have hfoot : ∀ c, CValNames W.node τ c →
+      CFootprint W g (Form.inputNames W Δ (.infer .io σ e τ)) c := fun c hc =>
+    (ihB.1 c hc).of_sub (fun x hx => by
+      rcases hx with hx | hx
+      · exact .inl hx
+      · cases hx)
+  have hIO : MotiveInferIO W g Δ σ e τ := by
+    refine ⟨hfoot, fun L hL d n Γ ρ ps₀ hnd₀ k m Ξ φ ls sub e' hΓ hρ hloc _ _ _ hden _ hty => ?_⟩
+    have hLnd := hL.nodesAgree e _ hnd
+    have hLB : WorldAgreesC W g (Form.inputNames W Δ (.byteArrayType gr (.byteArray bytes) τ)) L :=
+      hL.of_sub (fun x hx => by rcases hx with hx | hx; exact .inl hx; cases hx)
+    cases hden with
+    | @byteArrayLit _ _ _ _ _ _ t₀ hnd' hlit₀ =>
+      rw [hLnd] at hnd'; cases hnd'
+      have hlit' : litB L.E L.B bytes = some (t₀{ls}) := litB_instL ls hlit₀
+      have hRep : RepC W L Γ ρ (.byteArray bytes) (t₀{ls}).wkClosed := .byteArray hlit'
+      have hty' : ∃ T, L.E[Γ] ⊢ (t₀{ls}).wkClosed : T := by
+        simpa [Expr.wkClosed_instL_subst] using hty
+      obtain ⟨hτ0, T', hTRep, hbtTy⟩ := ihB.2.1 L hLB d Γ ρ _ hΓ hρ hloc hRep hty'
+      exact ⟨hτ0.mono (Nat.zero_le d), T', hTRep, by simpa [Expr.wkClosed_instL_subst] using hbtTy⟩
+    | _ => simp_all
+  cases gr with
+  | io => exact hIO
+  | full =>
+    refine ⟨hIO, fun hu L hL hps hLu d n k Γ ρ Ξ φ sub hΓ _ _ _ hloc _ _ _ _ => ?_⟩
+    have hLnd := hL.nodesAgree e _ hnd
+    have hLB : WorldAgreesC W g (Form.inputNames W Δ (.byteArrayType .full (.byteArray bytes) τ)) L :=
+      hL.of_sub (fun x hx => by rcases hx with hx | hx; exact .inl hx; cases hx)
+    obtain ⟨hτ0, b', T', hbRep, hTRep, hbTy⟩ := ihB.2.2 rfl hu L hLB hps hLu Γ ρ hΓ hloc
+    cases hbRep with
+    | @byteArray _ t hlit =>
+      have hsubW : (t.wkClosed : Expr L.ζ L.ps.length k).subst sub = t.wkClosed := by
+        rw [← Expr.subst_closed (σ := Fin.elim0) t, Expr.subst_subst, Expr.subst_closed]
+      refine ⟨hτ0.mono (Nat.zero_le d), t.wkClosed, T', .byteArrayLit hLnd hlit, .byteArrayLit hLnd, hTRep,
+        by rwa [hsubW], fun e₂ hd₂ => ?_⟩
+      cases hd₂ with
+      | byteArrayLit hnd3 hlit3 =>
         rw [hLnd] at hnd3; cases hnd3
         rw [hlit] at hlit3; cases hlit3
         rwa [hsubW]
@@ -992,8 +1041,12 @@ theorem sound_appFullLamClosed {W : World} {g : GenContextC} {Δ : Ctx}
           repC_inst_of_below_zero (ρ₁ := ρ') (ρ₂ := ρ) rfl hΓ haD' hbt0 hbtRep
         refine ⟨hbt0.mono (Nat.zero_le dep), bt'.inst ((a'{ls}).subst sub), hbtRepInst, ?_⟩
         simpa [Expr.instL_app, Expr.subst_app, Expr.inst_lam, Expr.subst_lam] using happTy
-      | _ => simp_all only [Option.some.injEq, reduceCtorEq]
-    | _ => simp_all only [Option.some.injEq, reduceCtorEq]
+      | bound _ hnd' | free hnd' _ | sort hnd' _ | const hnd' _ _ _ _ | app hnd' _ _
+      | pi hnd' _ _ | letE hnd' _ _ _ | natLit hnd' _ | strLit hnd' _ | byteArrayLit hnd' _
+      | proj hnd' _ _ _ _ _ _ _ _ _ _ => rw [hLndF] at hnd'; cases hnd'
+    | bound _ hnd' | free hnd' _ | sort hnd' _ | const hnd' _ _ _ _ | lam hnd' _ _
+    | pi hnd' _ _ | letE hnd' _ _ _ | natLit hnd' _ | strLit hnd' _ | byteArrayLit hnd' _
+    | proj hnd' _ _ _ _ _ _ _ _ _ _ => rw [hLnd] at hnd'; cases hnd'
   refine ⟨hIO, fun hu L hL hps hLu dep n len Γ ρ Ξ φ sub hΓ hctx hsubEq hρ hloc hσB hσid hfm hσ => ?_⟩
   have hLnd := hL.nodesAgree e _ hnd
   have hLndF := hL.nodesAgree f _ hndF
@@ -1102,8 +1155,12 @@ theorem sound_appFullLamClosed {W : World} {g : GenContextC} {Δ : Ctx}
         have haEq : L.E[Γ] ⊢ a'.subst sub ≡ a₂.subst sub : d'.subst sub :=
           Defeq.defeqDF (hDEq'.trans hDtaEq).symm (haAlt a₂ ha2)
         exact Defeq.appDF hdSort hbtSort₀ hlamEq haEq (hbtSort₀.inst_congr haEq)
-      | _ => simp_all only [Option.some.injEq, reduceCtorEq]
-    | _ => simp_all only [Option.some.injEq, reduceCtorEq]
+      | bound _ hnd' | free hnd' _ | sort hnd' _ | const hnd' _ _ _ _ | app hnd' _ _
+      | pi hnd' _ _ | letE hnd' _ _ _ | natLit hnd' _ | strLit hnd' _ | byteArrayLit hnd' _
+      | proj hnd' _ _ _ _ _ _ _ _ _ _ => rw [hLndF] at hnd'; cases hnd'
+    | bound _ hnd' | free hnd' _ | sort hnd' _ | const hnd' _ _ _ _ | lam hnd' _ _
+    | pi hnd' _ _ | letE hnd' _ _ _ | natLit hnd' _ | strLit hnd' _ | byteArrayLit hnd' _
+    | proj hnd' _ _ _ _ _ _ _ _ _ _ => rw [hLnd] at hnd'; cases hnd'
 
 theorem sound_inferAgree {W : World} {g : GenContextC} {Δ : Ctx} {gr : Grade}
     {σ σ' : CEnv} {e : Std.U32} {τ : CVal}
@@ -1690,6 +1747,21 @@ theorem sound_vStr {W : World} {g : GenContextC} {Δ : Ctx} {gr : Grade}
     obtain ⟨hτ0, s', T', hsRep, hTRep, hT⟩ := ihS.2.2 rfl hu L hL hps hLu Γ ρ hΓ hloc
     exact ⟨hτ0.mono (Nat.zero_le d), s', T', hsRep, hTRep, hT⟩
 
+theorem sound_vByteArray {W : World} {g : GenContextC} {Δ : Ctx} {gr : Grade}
+    {bs : List UInt8} {τ : CVal}
+    (ihB : SoundnessMotive W g Δ (.byteArrayType gr (.byteArray bs) τ)) :
+    SoundnessMotive W g Δ (.vtype gr (.byteArray bs) τ) := by
+  have hIO : MotiveVTypeIO W g Δ (.byteArray bs) τ :=
+    ⟨ihB.1, fun L hL d n Γ ρ b' hΓ hρ hloc _ hr hty => by
+      obtain ⟨hτ0, T', hTRep, hT⟩ := ihB.2.1 L hL d Γ ρ b' hΓ hρ hloc hr hty
+      exact ⟨hτ0.mono (Nat.zero_le d), T', hTRep, hT⟩⟩
+  cases gr with
+  | io => exact hIO
+  | full =>
+    refine ⟨hIO, fun hu L hL hps hLu d n Γ ρ hΓ _ hloc _ _ => ?_⟩
+    obtain ⟨hτ0, b', T', hbRep, hTRep, hT⟩ := ihB.2.2 rfl hu L hL hps hLu Γ ρ hΓ hloc
+    exact ⟨hτ0.mono (Nat.zero_le d), b', T', hbRep, hTRep, hT⟩
+
 theorem sound_vLamIO {W : World} {g : GenContextC} {Δ : Ctx}
     {d : Std.U32} {σ : CEnv} {b : Std.U32} {D : CVal}
     (ihD : SoundnessMotive W g Δ (.dom (.lam d σ b) D)) :
@@ -2209,7 +2281,7 @@ theorem sound_spineAppIO {W : World} {g : GenContextC} {Δ : Ctx}
           · exact .ofKey (.inr (.inl (.neuSpine hm ha)))
           · rcases List.mem_singleton.mp hm with rfl
             exact .ofKey (.inr (.inr (.inr ⟨_, List.mem_cons_self, ha⟩)))
-      | lam _ _ _ | pi _ _ _ | lamType _ _ _ | sort _ | nat _ | str _ | unused =>
+      | lam _ _ _ | pi _ _ _ | lamType _ _ _ | sort _ | nat _ | str _ | byteArray _ | unused =>
         exact .ofKey (.inr (.inl hy))
     · exact hfootT' y hy
     · exact .ofKey (.inr (.inr (.inr ⟨b, List.mem_cons_of_mem _ hb, hbc⟩)))
@@ -2304,7 +2376,7 @@ theorem sound_spineAppFull {W : World} {g : GenContextC} {Δ : Ctx}
           · exact .ofKey (.inr (.inl (.neuSpine hm ha)))
           · rcases List.mem_singleton.mp hm with rfl
             exact .ofKey (.inr (.inr (.inr ⟨_, List.mem_cons_self, ha⟩)))
-      | lam _ _ _ | pi _ _ _ | lamType _ _ _ | sort _ | nat _ | str _ | unused =>
+      | lam _ _ _ | pi _ _ _ | lamType _ _ _ | sort _ | nat _ | str _ | byteArray _ | unused =>
         exact .ofKey (.inr (.inl hy))
     · exact hfootT' y hy
     · exact .ofKey (.inr (.inr (.inr ⟨b, List.mem_cons_of_mem _ hb, hbc⟩)))
@@ -2345,19 +2417,7 @@ theorem sound_spineAppFull {W : World} {g : GenContextC} {Δ : Ctx}
       hRRep hcaR
   exact ⟨hτB, a' :: rest', U', .cons haRep hrestF2, hURep, happTy⟩
 
-/-! ### 4. Proof-Only End and Signature Telescope Rules (4 rules) -/
-
-theorem sound_fieldsEnd {W : World} {g : GenContextC} {Δ : Ctx} {T : CVal}
-    {cn : Std.U32} {ls : List Lvl} {cls : nbe.Class} {sp : List CVal}
-    (hWhnf : Derives W Δ (.whnf T (.neutral (.const cn ls cls) sp))) :
-    SoundnessMotive W g Δ (.fieldsProofs T) := by
-  intro _ _ _ _ _ _ _ _ args' _ _ _ _ _ _ hTpis _ _ _
-  cases T with
-  | pi d σ b =>
-    have hPeq := derives_whnf_pi hWhnf
-    cases hPeq
-  | sort _ | nat _ | str _ | neutral _ _ | lam _ _ _ | lamType _ _ _ | unused =>
-    cases hTpis
+/-! ### 4. Signature Telescope Rules (3 rules) -/
 
 theorem sound_teleHere {W : World} {g : GenContextC} {Δ : Ctx}
     {T P D : CVal} {k : Nat} {u : Lvl}

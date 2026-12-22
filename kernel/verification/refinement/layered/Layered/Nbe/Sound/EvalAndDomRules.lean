@@ -17,7 +17,7 @@ set_option autoImplicit false
 open Aeneas Aeneas.Std Kernel Metalean
 open Leap.EndStatement
   (Occurrence RoleCoord IndBlockDecor BindingTable LocalContext denoteCoord litC litN litL litS
-   StageOwnerOK splitFields ExprDenotes UnivDenotes RawUnivDenotes fixedSpellings)
+   litU8List litB StageOwnerOK splitFields ExprDenotes UnivDenotes RawUnivDenotes fixedSpellings)
 open Leap.SessionTheory (canonicalProjTerm_typing_inv)
 
 namespace Layered.Nbe.Sound
@@ -156,6 +156,23 @@ theorem sound_str {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv} {e : Std.
     rw [hLnd] at hnd'; cases hnd'
     have hlit' : litS L.E L.B s = some (t{ls}) := litS_instL ls hlit
     refine ⟨.str, (t{ls}).wkClosed, .str hnd hlit', fun T hT => ?_⟩
+    rw [Expr.wkClosed_instL_subst] at hT ⊢
+    exact hT
+  | _ => simp_all
+
+theorem sound_byteArray {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv} {e : Std.U32}
+    {bs : alloc.sync.Arc (alloc.vec.Vec Std.U8)}
+    (hnd : W.node e = some (.ByteArray bs)) :
+    SoundnessMotive W g Δ (.eval σ e (.byteArray (bs.val.map fun b => UInt8.ofNat b.val))) := by
+  refine ⟨(fun _ hc => by cases hc),
+    fun L hL d n Γ ρ ps₀ hnd₀ k' m Ξ φ ls sub e' _ _ _ _ _ _ hden _ _ => ?_⟩
+  have hLnd := hL.nodesAgree e _ hnd
+  cases hden with
+  | @byteArrayLit _ _ _ _ _ bs0 t hnd' hlit =>
+    rw [hLnd] at hnd'; cases hnd'
+    have hlit' : litB L.E L.B (bs.val.map fun b => UInt8.ofNat b.val) = some (t{ls}) :=
+      litB_instL ls hlit
+    refine ⟨.byteArray, (t{ls}).wkClosed, .byteArray hlit', fun T hT => ?_⟩
     rw [Expr.wkClosed_instL_subst] at hT ⊢
     exact hT
   | _ => simp_all
