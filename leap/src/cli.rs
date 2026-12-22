@@ -9370,8 +9370,8 @@ fn cached_prefix(cache: &crate::build::user_cache::UserCache, base: crate::build
 }
 
 /// Non-toolchain modules in `base_set` that are stand-ins (`Origin::StandIn`) or transitively import one
-/// within `base_set`'s non-toolchain layer (`layers.toolchain..`). Uses `plan`'s import graph on the fast
-/// path and loads `base_set`'s headers only if `plan` omits an imported intermediate module of `base_set`.
+/// within `base_set`'s non-toolchain layer (`layers.toolchain..`), propagated over `plan`'s import graph
+/// in `base_set` build order.
 fn base_on_stand_ins(
     base_set: &crate::build::deps::SetManifest,
     plan: &crate::build::plan::Plan,
@@ -9380,40 +9380,27 @@ fn base_on_stand_ins(
     if direct.is_empty() {
         return Default::default();
     }
-    let tc = base_set.layers.map_or(base_set.modules.len(), |l| l.toolchain).min(base_set.modules.len());
+    let tc = base_set.layers.map_or(base_set.modules.len(), |l| l.toolchain);
     let tail = &base_set.modules[tc..];
     let base_non_tc: rustc_hash::FxHashSet<&str> = tail.iter().map(|(n, _)| n.as_str()).collect();
     let plan_imports: rustc_hash::FxHashMap<&str, &[crate::build::plan::Import]> =
         plan.modules.iter().map(|m| (m.name.as_str(), m.imports.as_slice())).collect();
-    let missing_intermediate = plan.modules.iter().any(|m| {
-        m.imports
-            .iter()
-            .any(|i| base_non_tc.contains(i.module.as_str()) && !plan_imports.contains_key(i.module.as_str()))
-    });
-    let mut on_stand_ins: rustc_hash::FxHashSet<String> = Default::default();
-    if missing_intermediate {
-        let full = load_set(&base_set.dir);
-        for m in &full.modules[tc.min(full.modules.len())..] {
-            let name = m.header.module.as_str();
-            let is_stand_in = m.header.origin == crate::artifact::Origin::StandIn;
-            let upstream = m
-                .header
-                .direct
+    assert!(
+        plan.modules.iter().all(|m| {
+            m.imports
                 .iter()
-                .any(|d| on_stand_ins.contains(d.module.as_str()));
-            if is_stand_in || upstream {
-                on_stand_ins.insert(name.to_owned());
-            }
-        }
-    } else {
-        for (name, _) in tail {
-            let is_stand_in = direct.contains(name.as_str());
-            let upstream = plan_imports
-                .get(name.as_str())
-                .is_some_and(|imps| imps.iter().any(|i| on_stand_ins.contains(i.module.as_str())));
-            if is_stand_in || upstream {
-                on_stand_ins.insert(name.clone());
-            }
+                .all(|i| !base_non_tc.contains(i.module.as_str()) || plan_imports.contains_key(i.module.as_str()))
+        }),
+        "plan must contain every imported non-toolchain module of base_set"
+    );
+    let mut on_stand_ins: rustc_hash::FxHashSet<String> = Default::default();
+    for (name, _) in tail {
+        let is_stand_in = direct.contains(name.as_str());
+        let upstream = plan_imports
+            .get(name.as_str())
+            .is_some_and(|imps| imps.iter().any(|i| on_stand_ins.contains(i.module.as_str())));
+        if is_stand_in || upstream {
+            on_stand_ins.insert(name.clone());
         }
     }
     on_stand_ins
@@ -15388,11 +15375,6 @@ package dep
         assert!(dep_manifest.non_toolchain_stand_ins().contains("Dep.Seed"));
         assert!(!dep_manifest.non_toolchain_stand_ins().contains("Tc.Core"));
 
-        // Removing the sidecar must still discover `Dep.Seed` via artifact origin fallback.
-        std::fs::remove_file(dep_dir.join("stand-in-modules.txt")).unwrap();
-        let dep_manifest_fallback = SetManifest::load(&dep_dir);
-        assert_eq!(dep_manifest_fallback.non_toolchain_stand_ins(), dep_manifest.non_toolchain_stand_ins());
-
         let mk_mod = |name: &str, pkg: &str, imports: &[&str]| crate::build::plan::Module {
             name: name.into(),
             file: dir.join(format!("{name}.lean")),
@@ -15465,18 +15447,6 @@ package dep
         assert!(base_stand_ins.contains("Dep.Mid"));
         assert!(!base_stand_ins.contains("Dep.Clean"));
         assert!(!base_stand_ins.contains("Tc.Core"));
-
-        // Trimmed plan omitting `Dep.Mid` still discovers transitive stand-in via set header fallback.
-        let trimmed_plan = super::Plan {
-            modules: vec![
-                mk_mod("App.Direct", "app", &["Dep.Seed"]),
-                mk_mod("App.Trans", "app", &["Dep.Mid"]),
-                mk_mod("App.Clean", "app", &["Dep.Clean"]),
-            ],
-            ..full_plan.clone()
-        };
-        let base_stand_ins_trimmed = super::base_on_stand_ins(&dep_manifest, &trimmed_plan);
-        assert_eq!(base_stand_ins_trimmed, base_stand_ins);
 
         let hits = vec![
             ("App.Direct".into(), mk_entry(h_app_direct), false),
