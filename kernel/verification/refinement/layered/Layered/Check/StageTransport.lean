@@ -109,7 +109,7 @@ theorem EnvOK.root_decodes {t : term.Terms} {ev : env.Environment} {ctx : synthe
 changed between the first two stages, the tables agree outside the gate in both directions, the second stage's
 world holds no gated literal, and neither do the constructor types or the first family's parameter types. The
 block's families fill no known constant of the first stage. -/
-theorem stage2_transport {inp : parse.Input} {rows : U32 → Option env.Decl} {ck1 ck3 : check.Checker}
+theorem stage2_transport {scope : CheckScope} {inp : parse.Input} {rows : U32 → Option env.Decl} {ck1 ck3 : check.Checker}
     {ds : List env.Decl} {inds : List inductive.Ind} {ctors : List inductive.Ctor} {pqs : List (U32 × RawTerm)}
     {names : alloc.vec.Vec U32} {levels : List U32} {np : Nat} {T1 : LocalTable} {Δ1 : Ctx}
     -- the entry
@@ -134,7 +134,7 @@ theorem stage2_transport {inp : parse.Input} {rows : U32 → Option env.Decl} {c
     (hxN1 : TermArenasExtend inp.t.scope ck1.en.t.scope)
     (hxN13 : TermArenasExtend ck1.en.t.scope ck3.en.t.scope)
     (hfam : ∀ d ∈ ds, ∃ ind ∈ inds, declRoots d = [ind.d.ty])
-    (hformer : ∀ ind ∈ inds, ∃ τ, Replays (engineWorld ck1.en) T1 Δ1 (.infer .full CEnv.empty ind.d.ty τ))
+    (hformer : ∀ ind ∈ inds, ∃ τ, Replays (scopedEngineWorld scope ck1.en) T1 Δ1 (.infer .full CEnv.empty ind.d.ty τ))
     (hcl : ∀ ind ∈ inds, TermClosed inp.t ind.d.ty)
     (hpqs : ∀ bytes, (∀ ind ∈ inds, RawLit bytes inp.t.scope ind.d.ty) →
       (∀ n d, rows n = some d → ∀ root ∈ declRoots d, RawLit bytes inp.t.scope root) →
@@ -165,7 +165,7 @@ theorem stage2_transport {inp : parse.Input} {rows : U32 → Option env.Decl} {c
     let gL := stageGate ck1.en.known ck3.en.known
     (∀ m ∈ ds.map (·.name), ∀ i : Nat, (knownOptions ck1.en.known)[i]? ≠ some (some m)) ∧
     KnownAgrees ck3.en.known ck1.en.known gL ∧ KnownAgrees ck1.en.known ck3.en.known gL ∧
-    LitWorld (engineWorld ck3.en) gL (fun _ => False) ∧
+    LitWorld (scopedEngineWorld scope ck3.en) gL (fun _ => False) ∧
     (∀ c ∈ ctors, ∀ rc, RawTermDenotes (termCell ck3.en.t.scope) c.d.ty rc → ¬ RawHasLit gL rc) ∧
     (∀ c ∈ ctors, ∀ rc, RawTermDenotes (termCell ck3.en.t.scope) c.d.ty rc →
       ∀ nm : alloc.vec.Vec U32, nm.val = names.val →
@@ -208,10 +208,10 @@ theorem stage2_transport {inp : parse.Input} {rows : U32 → Option env.Decl} {c
     exact hz z hz'
   obtain ⟨hA31, hA13⟩ := stageGate_agrees (names := fun i => arenaCell inp.env.names i) hcls hres' hnatCtors
   -- A changed slot was absent at the first stage.
-  have hnat1 : gL.nat = true → (engineWorld ck1.en).known.nat = none := hempty.1
-  have hstr1 : gL.str = true → ∀ e', ¬ (engineWorld ck1.en).StringTypeSchema e' := fun h _ hs =>
+  have hnat1 : gL.nat = true → (scopedEngineWorld scope ck1.en).known.nat = none := hempty.1
+  have hstr1 : gL.str = true → ∀ e', ¬ (scopedEngineWorld scope ck1.en).StringTypeSchema e' := fun h _ hs =>
     stringTypeSchema_slots hs (hempty.2.1 h)
-  have hbyte1 : gL.byteArray = true → ¬ (engineWorld ck1.en).ByteArrayTypeSchema := fun h hb =>
+  have hbyte1 : gL.byteArray = true → ¬ (scopedEngineWorld scope ck1.en).ByteArrayTypeSchema := fun h hb =>
     byteArrayTypeSchema_slots hb (hempty.2.2 h)
   -- the former types hold no gated literal
   have hformerLit : ∀ {g : LitGate}, (g.nat = true → gL.nat = true) → (g.str = true → gL.str = true) →

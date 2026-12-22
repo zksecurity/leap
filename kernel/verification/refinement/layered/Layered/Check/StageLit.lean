@@ -3,6 +3,7 @@ import Layered.Check.LitCerts
 import Layered.Nbe.LitInfer
 import Layered.Check.EnvGrow
 import Layered.Check.VerdictProvenance
+import Layered.Check.WorldIn
 
 /-!
 # Literal-free rows at a stage
@@ -83,13 +84,13 @@ theorem rows_lit_of_declsClosed {t : term.Terms} {ev : env.Environment} {rows : 
     exact hns (hDC.byteArray n d hlook root hroot e bs hb hbs nm hnm)
 
 /-- The rows of an engine whose roots decode to terms without a gated literal give a literal-free world. -/
-theorem litWorld_engine_of_rows {en : nbe.Engine} {ctx : synthetic.Context} {rows : U32 → Option env.Decl}
+theorem litWorld_engine_of_rows {scope : CheckScope} {en : nbe.Engine} {ctx : synthetic.Context} {rows : U32 → Option env.Decl}
     {g : LitGate} (hE : EnvOK en.t en.env ctx rows)
     (hR : ∀ n d, rows n = some d → ∀ root ∈ declRoots d, ∀ raw,
       RawTermDenotes (termCell en.t.scope) root raw → ¬ RawHasLit g raw) :
-    LitWorld (engineWorld en) g (fun _ => False) := by
+    LitWorld (scopedEngineWorld scope en) g (fun _ => False) := by
   have hclosed : ∀ n d root, rows n = some d → root ∈ declRoots d → TermClosed en.t root →
-      LitTerm (engineWorld en) g (fun _ => False) root := by
+      LitTerm (scopedEngineWorld scope en) g (fun _ => False) root := by
     intro n d root hd hroot hcl
     obtain ⟨raw, hraw, hfb⟩ := hcl
     refine RawTermDenotes.litTerm (fun _ => rfl) hraw (hR n d hd root hroot raw hraw) fun i hi => ?_
@@ -97,6 +98,7 @@ theorem litWorld_engine_of_rows {en : nbe.Engine} {ctx : synthetic.Context} {row
     have := freeIn_lt hu
     omega
   intro n di hdi
+  change (engineWorld en).decl n = some di at hdi
   rw [engineWorld_decl_rows hE.table] at hdi
   obtain ⟨d, hd, rfl⟩ := Option.map_eq_some_iff.mp hdi
   refine ⟨hclosed n d d.ty hd (List.mem_cons_self ..) (hE.tyClosed n d hd), fun v hints hk => ?_,

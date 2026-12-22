@@ -1865,9 +1865,9 @@ private theorem checkerLocalBase {a b : check.Checker} {ty result : U32}
     cases Result.ok_injective call
     rwa [← keep]
 
-private theorem checkedLocalBase {G : Ghost} {Δ : Ctx} {a b : check.Checker}
+private theorem checkedLocalBase {W : Nbe.World} {G : Ghost} {Δ : Ctx} {a b : check.Checker}
     {ty out : U32} {binder : Option U32}
-    (inv : Inv (engineWorld a.en) G Δ a.en)
+    (inv : Inv W G Δ a.en)
     (call : check.Checker.checked_local a ty binder = .ok (.Ok out, b)) :
     b.en.t.scope.base_len = a.en.t.scope.base_len := by
   unfold check.Checker.checked_local at call
@@ -1886,7 +1886,7 @@ private theorem checkedLocalBase {G : Ghost} {Δ : Ctx} {a b : check.Checker}
       subst checked
       have root : EnvRep (EngineRd a.en) nbe.ROOT CEnv.empty := envRep_root_id inv.cache.substRoots
       have allows : (G.handles.env nbe.ROOT).Allows Δ := by rw [inv.cache.substRootsOrigin.1]; trivial
-      obtain ⟨_, engine, _⟩ := engine_infer_sound (engineWorld a.en) inv root CEnv.Below.root allows hinfer
+      obtain ⟨_, engine, _⟩ := engine_infer_sound W inv root CEnv.Below.root allows hinfer
       obtain ⟨⟨u, b'⟩, localCall, call⟩ := bind_eq_ok call
       cases Result.ok_injective call
       exact (checkerLocalBase localCall).trans (congrArg (fun t => t.scope.base_len) engine.sameT)
@@ -2120,18 +2120,18 @@ private theorem rawParamOpenAt_noBad {gL : LitGate} {Allow : U32 → Prop} {gs :
 
 /-- A successful parameter walk appends the requested literal prefix to the scoped telescope
 and preserves the checker frame, the free locals and the gadget cache or its first lookup. -/
-theorem paramLocalsScopedFrame {rows : U32 → Option env.Decl} :
+theorem paramLocalsScopedFrame {cscope : CheckScope} {rows : U32 → Option env.Decl} :
     ∀ (iter : core.ops.range.Range Usize) (ck : check.Checker) (ty : U32)
       (params : alloc.vec.Vec U32)
       (out : core.result.Result (alloc.vec.Vec U32) (error_ast.Error error.Diagnostic) × check.Checker),
       inductive.param_locals_loop iter ck ty params = Result.ok out →
       ∀ params' ck', out = (.Ok params', ck') →
-      ∀ (G : Ghost) (Δ : Ctx), Inv (engineWorld ck.en) G Δ ck.en → OuterOK rows ck.en →
+      ∀ (G : Ghost) (Δ : Ctx), Inv (scopedEngineWorld cscope ck.en) G Δ ck.en → OuterOK rows ck.en →
         GadgetsInv ck.en.t rows ck.gadgets →
         ∀ qs, RawScoped ck.en.t.scope ty (paramsF qs) →
         OpenedRun ck.en.t.scope ck.en.locals params.val qs → ValueFree ck.en.locals qs →
         TeleScoped (fun _ => False) qs →
-        ∃ G' qs', QuotePost rows G Δ ck.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧
+        ∃ G' qs', QuotePost cscope rows G Δ ck.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧
           OpenedRun ck'.en.t.scope ck'.en.locals params'.val qs' ∧ ValueFree ck'.en.locals qs' ∧ TeleScoped (fun _ => False) qs' ∧
           ck'.en.t.scope.base_len = ck.en.t.scope.base_len ∧ GadgetsStep ck ck' ∧
           ∃ tail, qs' = qs ++ tail ∧ tail.length = iter.«end».val - iter.start.val ∧
@@ -2172,7 +2172,7 @@ theorem paramLocalsScopedFrame {rows : U32 → Option env.Decl} :
       | Ok v =>
         obtain ⟨x, hx, hloc, -, hxN, -, hxcell, -, -, -, hgL, G1, hq1, -⟩ :=
           checked_local_ok (ck := { ck with gadgets := some g }) hi ho hl
-        have post : QuotePost rows G Δ ck.en ckL.en G1 := hq1
+        have post : QuotePost cscope rows G Δ ck.en ckL.en G1 := hq1
         obtain ⟨p, hpush, h⟩ := bind_eq_ok h
         obtain ⟨⟨body, t⟩, hsubst, h⟩ := bind_eq_ok h
         have slot : ckL.en.locals.val[x.val]? = some (domain, none) := by
@@ -2372,7 +2372,7 @@ private theorem openRunBound {nodes : scope_backend.Storage} {locals : alloc.vec
     simpa [U32.max, U32.numBits] using wf.packedBound
   omega
 
-private theorem nestedNewInv {cfg : limits.Config} {W0 : Nbe.World} {inp out : parse.Input} {checks checksOut : nbe.Store}
+private theorem nestedNewInv {cscope : CheckScope} {cfg : limits.Config} {W0 : Nbe.World} {inp out : parse.Input} {checks checksOut : nbe.Store}
     {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor} {nst : inductive.Nested}
     {rows : U32 → Option env.Decl} {G : Ghost} {vs : NativeVerdicts} {skip : alloc.vec.Vec U32} {localNames : Option U32}
     (hok : StoreOK inp.t.u.levels inp.t.scope) (hlw : LevelArenaWF inp.t.u.levels)
@@ -2381,7 +2381,9 @@ private theorem nestedNewInv {cfg : limits.Config} {W0 : Nbe.World} {inp out : p
     (tables : NameTablesOK inp.env)
     (holder : HolderOK inp.t inp.env checks.verdict_known checks.native)
     (base : HolderOK inp.t inp.env inp.base_verdicts.1 inp.base_verdicts.2)
-    (hW0 : WorldExtends W0 (staticWorld inp.t inp.env inp.context inp.context.known))
+    (hScopeIn : ScopeHolder cscope checks.verdict_known checks.native)
+    (hScopeBase : ScopeHolder cscope inp.base_verdicts.1 inp.base_verdicts.2)
+    (hW0 : WorldExtends W0 (cscope.world (staticWorld inp.t inp.env inp.context inp.context.known)))
     (store : StoreInv W0 G { checks with native := vs } inp.env)
     (closed : ∀ i ∈ inds.val, TermClosed inp.t i.d.ty)
     (h : inductive.Nested.new_inner inp cfg checks inds ctors skip localNames = Result.ok (.Ok nst, out, checksOut)) :
@@ -2392,8 +2394,9 @@ private theorem nestedNewInv {cfg : limits.Config} {W0 : Nbe.World} {inp out : p
         ∀ q ∈ pqs, ¬ RawBad gL Allow q.2) ∧
     out.t.scope.base_len = inp.t.scope.base_len ∧
     HolderOK out.t out.env checksOut.verdict_known checksOut.native ∧
+    ScopeHolder cscope checksOut.verdict_known checksOut.native ∧
     checksOut.verdict_known = inp.context.known ∧
-    ∃ G', StoreInv (staticWorld out.t out.env inp.context inp.context.known) G' checksOut out.env := by
+    ∃ G', StoreInv (cscope.world (staticWorld out.t out.env inp.context inp.context.known)) G' checksOut out.env := by
   obtain ⟨i, t, selected, rest, first, last, mem, hlevels, hstage, hfirst, hlast, hlocals, _,
     hout, hstore, _, _, hmap, _, _, _, _, _⟩ := nestedNewCall h
   obtain ⟨scope, hokT, hwT, hiT, level⟩ := (terms_param_levels_steps hlevels).ok hok hlw hi
@@ -2419,16 +2422,16 @@ private theorem nestedNewInv {cfg : limits.Config} {W0 : Nbe.World} {inp out : p
     have hspec := KernelModel.map_clear_spec checks.native
     rw [show std.collections.hash.map.HashMap.clear checks.native = Result.ok _ from rfl, WP.spec_ok] at hspec
     exact ⟨_, hspec⟩
-  have worldStore := store.mono_world_with_native (hW0.trans worldGrow) (vs := vs0)
+  have worldStore := store.mono_world_with_native (hW0.trans (cscope.mono worldGrow)) (vs := vs0)
     (fun _ _ hm => by simp [hent] at hm)
   have growHolder := holder.grow node level (.refl _) (.refl _) (rowsKept_refl _)
   have growBase := base.grow node level (.refl _) (.refl _) (rowsKept_refl _)
-  let entry : GenerationCheckInput { inp with t } checks rows :=
+  let entry : GenerationCheckInput cscope { inp with t } checks rows :=
     ⟨hokT, hwT, hiT, envT, envT.live_of_nameTables tables, cached.2.1, cached.2.2.1, cached.1,
-      (fun _ => hew ▸ nat), (fun _ => ⟨G, vs0, worldStore⟩), growHolder, growBase⟩
+      (fun _ => hew ▸ nat), (fun _ => ⟨G, vs0, worldStore⟩), growHolder, growBase, hScopeIn, hScopeBase⟩
   obtain ⟨G0, selectedInv, _, provenance⟩ := entry.stage hstage
   obtain ⟨G1, Δ, inv, outer, _, _, _, _, _, _, _, _, _, gadgets⟩ :=
-    checker_with_safety_ok hfirst hokT hwT hiT envT hknown cached.1.knownOK (worldOf_static _ _ _ _)
+    checker_with_safety_ok (scope := cscope) hfirst hokT hwT hiT envT hknown cached.1.knownOK (worldOf_static _ _ _ _)
       (fun _ _ => hew ▸ nat) selectedInv
   have start : RawScoped first.en.t.scope i.d.ty (paramsF []) :=
     RawScoped.of_closed (closed i (List.mem_of_getElem? mem)) (htFirst.symm ▸ node)
@@ -2445,14 +2448,15 @@ private theorem nestedNewInv {cfg : limits.Config} {W0 : Nbe.World} {inp out : p
   have knownLast := post.known.trans hk
   have worldLast := engineWorld_eq_staticWorld rfl envLast ctxLast knownLast
   have outInv := post.inv.toStoreInv
-  rw [worldLast, envLast] at outInv
+  change StoreInv (cscope.world (engineWorld last.en)) G2 last.en.s last.en.env at outInv
+  rw [congrArg cscope.world worldLast, envLast] at outInv
   have key := (stage_store_from hstage).1
   have frame := checker_with_safety_store hfirst (by rw [key]; exact hknown)
   have native := post.native.trans frame.1
   have vk := post.verdictKnown.trans frame.2
   have fromOld := (VerdictsFrom.of_eq _ native vk).trans provenance
   rw [hout, hstore]
-  refine ⟨rfl, grow, ?_, ?_, ?_, vk.trans key, G2, outInv⟩
+  refine ⟨rfl, grow, ?_, ?_, ?_, ScopeHolder.of_provenance hScopeIn hScopeBase fromOld, vk.trans key, G2, outInv⟩
   · have openedSaved : OpenedRun last.en.t.scope nst.locals nst.params.val qs := by
       have eq : nst.locals = last.en.locals := by ext; simp [hlocals]
       rwa [eq]
@@ -2491,8 +2495,8 @@ private theorem nestedNewTemplateGrowth {cfg : limits.Config} {inp out : parse.I
     cases h
   change inductive.Nested.new_inner inp cfg checks inds ctors skip (some core.num.U32.MAX) =
     .ok (.Ok nst, out, checksOut) at call
-  obtain ⟨shape, grow, ⟨pqs, restore, _⟩, baseLen, _, _, _⟩ :=
-    nestedNewInv (vs := checks.native) hok hlw hi env names route cached tables holder base (.refl _) store closed call
+  obtain ⟨shape, grow, ⟨pqs, restore, _⟩, baseLen, _, _, _, _⟩ :=
+    nestedNewInv (cscope := .full) (vs := checks.native) hok hlw hi env names route cached tables holder base trivial trivial (.refl _) store closed call
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, localNames, _, _, ctors', memo, -⟩ := nestedNewCall call
   exact ⟨shape, grow, ⟨pqs, restore⟩, baseLen, by rw [localNames]; rfl, ctors', memo⟩
 
@@ -5004,7 +5008,7 @@ theorem nested_replace_ctors_scoped {u : Bool} {rows : U32 → Option env.Decl} 
   · intro c hc
     exact (walk.sources c hc).imp_right fun ⟨ps, part, ident, named⟩ => ⟨ps, part, ident, named.display⟩
 
-private theorem prepareNested {cfg : limits.Config} {u : Bool} {gL : LitGate} {Allow : U32 → Prop} {W0 : Nbe.World}
+private theorem prepareNested {cscope : CheckScope} {cfg : limits.Config} {u : Bool} {gL : LitGate} {Allow : U32 → Prop} {W0 : Nbe.World}
     {rows : U32 → Option env.Decl} {inp inp1 : parse.Input}
     {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor} {nst : inductive.Nested}
     {G : Ghost} {vs : NativeVerdicts} {checks checks1 : nbe.Store}
@@ -5013,7 +5017,9 @@ private theorem prepareNested {cfg : limits.Config} {u : Bool} {gL : LitGate} {A
     (route : SpellingRouteTotal inp) (cache : CachedContextOK inp)
     (holder : HolderOK inp.t inp.env checks.verdict_known checks.native)
     (base : HolderOK inp.t inp.env inp.base_verdicts.1 inp.base_verdicts.2)
-    (hW0 : WorldExtends W0 (staticWorld inp.t inp.env inp.context inp.context.known))
+    (hScopeIn : ScopeHolder cscope checks.verdict_known checks.native)
+    (hScopeBase : ScopeHolder cscope inp.base_verdicts.1 inp.base_verdicts.2)
+    (hW0 : WorldExtends W0 (cscope.world (staticWorld inp.t inp.env inp.context inp.context.known)))
     (store : StoreInv W0 G { checks with native := vs } inp.env)
     (tables : NameTablesOK inp.env) (compact : inp.env.compact_name_intern = none)
     (indsOK : ∀ i ∈ inds.val, DeclFacts inp.t inp.env i.d)
@@ -5032,10 +5038,11 @@ private theorem prepareNested {cfg : limits.Config} {u : Bool} {gL : LitGate} {A
     (hnew : inductive.Nested.new inp cfg checks inds ctors = .ok (.Ok nst, inp1, checks1)) :
     ∃ pqs G', inp1 = { inp with t := inp1.t } ∧ TermsGrow inp.t inp1.t ∧
       NestedPrepared u gL Allow (∀ c ∈ ctors.val, c.d.«partial» = false) rows nst inp1 pqs ∧ HolderOK inp1.t inp1.env checks1.verdict_known checks1.native ∧
+      ScopeHolder cscope checks1.verdict_known checks1.native ∧
       checks1.verdict_known = inp.context.known ∧
-      StoreInv (staticWorld inp1.t inp1.env inp.context inp.context.known) G' checks1 inp1.env := by
-  obtain ⟨shape1, grow1, ⟨pqs, restore1, hParamsNL0⟩, _, checksHolder, vk, ⟨G1, store1⟩⟩ :=
-    nestedNewInv (vs := vs) hok hw hi env names route cache tables holder base hW0 store (fun i mem => (indsOK i mem).1) hnew
+      StoreInv (cscope.world (staticWorld inp1.t inp1.env inp.context inp.context.known)) G' checks1 inp1.env := by
+  obtain ⟨shape1, grow1, ⟨pqs, restore1, hParamsNL0⟩, _, checksHolder, hScope1, vk, ⟨G1, store1⟩⟩ :=
+    nestedNewInv (vs := vs) hok hw hi env names route cache tables holder base hScopeIn hScopeBase hW0 store (fun i mem => (indsOK i mem).1) hnew
   obtain ⟨i, _, _, _, _, _, iMem, _, _, _, _, _, _, _, _, safe, localNames, hMapEmpty, copyInds, copyCtors, memo, -⟩ :=
     nestedNewCall hnew
   have pass1 := NestedInputNames.onlyTerms tables compact shape1
@@ -5065,7 +5072,7 @@ private theorem prepareNested {cfg : limits.Config} {u : Bool} {gL : LitGate} {A
       exact ⟨facts.grow hx1 tables.1 pass1.env.tables.1 pass1.env.names, bound, safeC _ mem,
         (fun r' hr' => by rw [RawTermDenotes.functional hr' (hr0.mono hx1.cells)]; exact hCtorsNL _ mem r0 hr0),
         fun hpart => hpart ctor mem⟩
-  exact ⟨pqs, G1, shape1, grow1, ih, checksHolder, vk, store1⟩
+  exact ⟨pqs, G1, shape1, grow1, ih, checksHolder, hScope1, vk, store1⟩
 /-- The nested pass of `generate_nested` on a block it finds nested occurrences in, from a clean idle input
 at its captured context (`inductive.rs:2132-2168`, `2171-2187`, `2310-2343`, `2410-2425`): `Nested::new`
 opens the block's parameters in a checker at the input's captured context, `replace_ctors` rebuilds the
@@ -5080,7 +5087,7 @@ change. The auxiliary block is one `generate_inner` admits over the result, its 
 names it renames them to are unreserved interned names, and its parameters and container applications are
 scoped as `NestedRestoreOK` states. -/
 def NestedPrefixFrameAt (u : Bool) : Prop :=
-  ∀ {cfg : limits.Config} (rows : U32 → Option env.Decl) (inp inp1 inp2 inpR : parse.Input) (inds : Slice inductive.Ind)
+  ∀ {cscope : CheckScope} {cfg : limits.Config} (rows : U32 → Option env.Decl) (inp inp1 inp2 inpR : parse.Input) (inds : Slice inductive.Ind)
     (ctors : Slice inductive.Ctor) (recnames : Slice U32) (nst nst1 nst2 : inductive.Nested) (nested : Usize)
     (auxrecnames : alloc.vec.Vec U32) (recmap : alloc.vec.Vec (U32 × U32)) (G : Ghost) (vs : NativeVerdicts)
     (checks checks1 : nbe.Store),
@@ -5090,7 +5097,9 @@ def NestedPrefixFrameAt (u : Bool) : Prop :=
     CachedContextOK inp →
     HolderOK inp.t inp.env checks.verdict_known checks.native →
     HolderOK inp.t inp.env inp.base_verdicts.1 inp.base_verdicts.2 →
-    StoreInv (staticWorld inp.t inp.env inp.context inp.context.known) G { checks with native := vs } inp.env →
+    ScopeHolder cscope checks.verdict_known checks.native →
+    ScopeHolder cscope inp.base_verdicts.1 inp.base_verdicts.2 →
+    StoreInv (cscope.world (staticWorld inp.t inp.env inp.context inp.context.known)) G { checks with native := vs } inp.env →
     NameTablesOK inp.env → inp.env.compact_name_intern = none →
     (∀ i ∈ inds.val, DeclFacts inp.t inp.env i.d) →
     (∀ c ∈ ctors.val, DeclFacts inp.t inp.env c.d ∧ c.fields.val ≤ 2 ^ 32) →
@@ -5112,7 +5121,8 @@ def NestedPrefixFrameAt (u : Bool) : Prop :=
     CachedContextOK inpR ∧
     HolderOK inpR.t inpR.env checks1.verdict_known checks1.native ∧
     HolderOK inpR.t inpR.env inpR.base_verdicts.1 inpR.base_verdicts.2 ∧
-    (∃ G', StoreInv (staticWorld inpR.t inpR.env inp.context inp.context.known) G' checks1 inpR.env) ∧
+    ScopeHolder cscope checks1.verdict_known checks1.native ∧
+    (∃ G', StoreInv (cscope.world (staticWorld inpR.t inpR.env inp.context inp.context.known)) G' checks1 inpR.env) ∧
     (∀ i ∈ nst2.inds.val, i.d.ty.val < termLen inpR.t.scope ∧ DeclFacts inpR.t inpR.env i.d ∧
       i.d.unsafe_ = u) ∧
     (∀ c ∈ nst2.ctors.val, c.d.ty.val < termLen inpR.t.scope ∧
@@ -5124,7 +5134,7 @@ def NestedPrefixFrameAt (u : Bool) : Prop :=
 /-- A nested prefix (`Nested::new`, `replace_ctors`, `set_nested_count`, `recursor_names`) preserves
 all framing invariants and propagates literal freedom under `gL` and head closure under `Allow` to the
 expanded formers, constructors and `NestedRestoreOKLit` state. -/
-theorem nested_prefix_lit {cfg : limits.Config} {u : Bool} {gL : LitGate} {Allow : U32 → Prop} {W0 : Nbe.World} {rows : U32 → Option env.Decl}
+theorem nested_prefix_lit {cscope : CheckScope} {cfg : limits.Config} {u : Bool} {gL : LitGate} {Allow : U32 → Prop} {W0 : Nbe.World} {rows : U32 → Option env.Decl}
     {inp inp1 inp2 inpR : parse.Input} {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor}
     {recnames : Slice U32} {nst nst1 nst2 : inductive.Nested} {nested : Usize}
     {auxrecnames : alloc.vec.Vec U32} {recmap : alloc.vec.Vec (U32 × U32)} {G : Ghost} {vs : NativeVerdicts}
@@ -5134,7 +5144,9 @@ theorem nested_prefix_lit {cfg : limits.Config} {u : Bool} {gL : LitGate} {Allow
     (names : NameMapTotal inp.env) (route : SpellingRouteTotal inp) (cache : CachedContextOK inp)
     (holder : HolderOK inp.t inp.env checks.verdict_known checks.native)
     (base : HolderOK inp.t inp.env inp.base_verdicts.1 inp.base_verdicts.2)
-    (hW0 : WorldExtends W0 (staticWorld inp.t inp.env inp.context inp.context.known))
+    (hScopeIn : ScopeHolder cscope checks.verdict_known checks.native)
+    (hScopeBase : ScopeHolder cscope inp.base_verdicts.1 inp.base_verdicts.2)
+    (hW0 : WorldExtends W0 (cscope.world (staticWorld inp.t inp.env inp.context inp.context.known)))
     (store : StoreInv W0 G { checks with native := vs } inp.env)
     (tables : NameTablesOK inp.env) (compact : inp.env.compact_name_intern = none)
     (indsOK : ∀ i ∈ inds.val, DeclFacts inp.t inp.env i.d)
@@ -5169,7 +5181,8 @@ theorem nested_prefix_lit {cfg : limits.Config} {u : Bool} {gL : LitGate} {Allow
     CachedContextOK inpR ∧
     HolderOK inpR.t inpR.env checks1.verdict_known checks1.native ∧
     HolderOK inpR.t inpR.env inpR.base_verdicts.1 inpR.base_verdicts.2 ∧
-    (∃ G', StoreInv (staticWorld inpR.t inpR.env inp.context inp.context.known) G' checks1 inpR.env) ∧
+    ScopeHolder cscope checks1.verdict_known checks1.native ∧
+    (∃ G', StoreInv (cscope.world (staticWorld inpR.t inpR.env inp.context inp.context.known)) G' checks1 inpR.env) ∧
     (∀ i ∈ nst2.inds.val, i.d.ty.val < termLen inpR.t.scope ∧ DeclFacts inpR.t inpR.env i.d ∧
       i.d.unsafe_ = u ∧ ∀ r, RawTermDenotes (termCell inpR.t.scope) i.d.ty r → ¬ RawHasLit gL r) ∧
     (∀ c ∈ nst2.ctors.val, c.d.ty.val < termLen inpR.t.scope ∧
@@ -5179,8 +5192,8 @@ theorem nested_prefix_lit {cfg : limits.Config} {u : Bool} {gL : LitGate} {Allow
     nst2.inds.val.length ≤ auxrecnames.val.length ∧ (∀ n ∈ auxrecnames.val, RecGood inpR.env n) ∧
     NestedRestoreOKLit inpR.t gL nst2 ∧ (∀ p ∈ recmap.val, RecGood inpR.env p.2) ∧
     SpellingRouteTotal inpR ∧ inpR.env.compact_name_intern = none ∧ nst2.unsafe_ = u := by
-  obtain ⟨pqs, G1, shape1, grow1, ih, checksHolder, vk, store1⟩ :=
-    prepareNested (vs := vs) hok hw hi env names route cache holder base hW0 store tables compact indsOK ctorsOK safeI safeC
+  obtain ⟨pqs, G1, shape1, grow1, ih, checksHolder, hScope1, vk, store1⟩ :=
+    prepareNested (vs := vs) hok hw hi env names route cache holder base hScopeIn hScopeBase hW0 store tables compact indsOK ctorsOK safeI safeC
       (fun n d hr hAl hk r hrt => not_rawBad_iff.mpr (hRowsNL n d hr hAl hk r hrt)) hRowsInd hFreshAl
       (fun i hi r hrt => not_rawBad_iff.mpr (hIndsNL i hi r hrt))
       (fun c hc r hrt => not_rawBad_iff.mpr (hCtorsNL c hc r hrt)) hnew
@@ -5231,14 +5244,14 @@ theorem nested_prefix_lit {cfg : limits.Config} {u : Bool} {gL : LitGate} {Allow
     exact base.grow hxR hlR (IndexExtends.of_extends pass.env.keys) (IndexExtends.of_extends pass.env.names) pass.rowsKept
   have worldGrow := staticWorld_extends_grow cache.2.1 (ctx1 ▸ env1) (ctx ▸ final.env)
     hx1R hl1R pass1R.env.names pass1R.env.keys (fun _ _ h => h) (kn := inp.context.known)
-  have native : NativeOK (staticWorld inpR.t inpR.env inp.context inp.context.known) ⟨checks1, inp1.env⟩ := by
+  have native : NativeOK (cscope.world (staticWorld inpR.t inpR.env inp.context inp.context.known)) ⟨checks1, inp1.env⟩ := by
     have resolution : KnownResolutions inpR.env inp.context inp.context.known := ctx ▸ cachedR.1
-    exact (finalHolder _ (vk.symm ▸ resolution.headsAt)).nativeOK_static
-  have storeR := StoreInv.env_grow (store1.mono_world_of_native worldGrow native)
+    exact hScope1.nativeOK_static vk cache.2.1 resolution (finalHolder _ (vk.symm ▸ resolution.headsAt))
+  have storeR := StoreInv.env_grow (store1.mono_world_of_native (cscope.mono worldGrow) native)
     (ctx1 ▸ env1) (ctx ▸ final.env) (fun _ _ h => h)
   refine ⟨pass.fields, views, grow, pass.env.names, final.env, sameKnown, pass.env.declarations.1,
     pass.env.total names, final.tables, pass.env.growth, (fun _ => ⟨final.tables.1, pass.env.names⟩),
-    pass.env.keys, pass.env.journaled, cachedR, finalHolder, finalBase, ⟨G1, storeR⟩, ?_, ?_,
+    pass.env.keys, pass.env.journaled, cachedR, finalHolder, finalBase, hScope1, ⟨G1, storeR⟩, ?_, ?_,
     countR, recGood, ⟨pqs, final.restore⟩, recMapGood, pass.route route, final.compact, final.safe⟩
   · intro j mem
     obtain ⟨facts, safe, hnl⟩ := final.inds j mem
@@ -5251,20 +5264,20 @@ theorem nested_prefix_lit {cfg : limits.Config} {u : Bool} {gL : LitGate} {Allow
       (fun r hr => (not_rawBad_iff.mp (hnl r hr)).1), hpart⟩
 
 theorem nestedPrefixFrameAt (u : Bool) : NestedPrefixFrameAt u := by
-  intro cfg rows inp inp1 inp2 inpR inds ctors recnames nst nst1 nst2 nested auxrecnames recmap G vs checks checks1
-    hok hw hi env names route cache holder base store tables compact indsOK ctorsOK safeI safeC len good
+  intro cscope cfg rows inp inp1 inp2 inpR inds ctors recnames nst nst1 nst2 nested auxrecnames recmap G vs checks checks1
+    hok hw hi env names route cache holder base hScopeIn hScopeBase store tables compact indsOK ctorsOK safeI safeC len good
     hnew hreplace hmapping hcount hrec
-  obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, hi', hc',
+  obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a16s, a17, hi', hc',
       a18, a19, ⟨pqs, hr'⟩, a20, a21, a22, _⟩ :=
     nested_prefix_lit (gL := ⟨false, false, false⟩) (Allow := fun _ => True) (vs := vs)
-      hok hw hi env names route cache holder base (.refl _) store tables compact indsOK ctorsOK safeI safeC len good
+      hok hw hi env names route cache holder base hScopeIn hScopeBase (.refl _) store tables compact indsOK ctorsOK safeI safeC len good
       (fun _ _ _ _ _ _ _ => ⟨rawHasLit_off, fun _ _ => trivial⟩)
       (fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ => ⟨fun _ _ => trivial, fun _ _ => trivial⟩)
       (fun _ _ => trivial)
       (fun _ _ _ _ => ⟨rawHasLit_off, fun _ _ => trivial⟩)
       (fun _ _ _ _ => ⟨rawHasLit_off, fun _ _ => trivial⟩)
       hnew hreplace hcount hrec
-  exact ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17,
+  exact ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a16s, a17,
     fun i hi => let ⟨h1, h2, h3, _⟩ := hi' i hi; ⟨h1, h2, h3⟩,
     fun c hc => let ⟨h1, h2, h3, _, _⟩ := hc' c hc; ⟨h1, h2, h3⟩,
     a18, a19, ⟨pqs, hr'.toAt⟩, a20, a21, a22⟩

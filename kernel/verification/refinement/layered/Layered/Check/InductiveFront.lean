@@ -80,7 +80,7 @@ private theorem recursor_decls_inds {self : inductive.Recursors} {inds : List in
     exact List.mem_map_of_mem (List.of_mem_zip hx).1
 
 /-- The recursors' certificates of the block, from what `recursor_declarations_ok` gives. -/
-private theorem rec_decl_certs {rows : U32 → Option env.Decl} {ds : List env.Decl} {ck5 ck7 ck8 : check.Checker}
+private theorem rec_decl_certs {scope : CheckScope} {rows : U32 → Option env.Decl} {ds : List env.Decl} {ck5 ck7 ck8 : check.Checker}
     {selfRec : inductive.Recursors} {NOut : scope_backend.Storage} {LOut : verified_arena.Arena level_ast.Univ}
     {Δ : Ctx} {T : LocalTable} {inds : List inductive.Ind} {ctors : List inductive.Ctor} {i0 : inductive.Ind}
     {levels : Slice U32} {elim : U32} {Pv Miv qsM : List (U32 × RawTerm)}
@@ -90,10 +90,10 @@ private theorem rec_decl_certs {rows : U32 → Option env.Decl} {ds : List env.D
     {crs : List (inductive.Ctor × RawTerm × List (Option (RawTerm × Nat)))}
     {shapes : List (alloc.vec.Vec (Option (U32 × Usize)))} {N7 : scope_backend.Storage}
     {gs : Option inductive.Gadgets} {n0 np : Nat} {lv : List U32} {mqs : List (U32 × RawTerm)}
-    (hPeel : ∃ e', PiPeel (engineWorld ck8.en) T Δ (termCell ck8.en.t.scope) ck8.gadgets i0.d.ty Pv e')
+    (hPeel : ∃ e', PiPeel (scopedEngineWorld scope ck8.en) T Δ (termCell ck8.en.t.scope) ck8.gadgets i0.d.ty Pv e')
     (hPvLen : Pv.length = i0.params.val)
     (hVarP : List.Forall₂ (VarOK ck8.en.t.scope ck8.en.locals) selfRec.params.val Pv)
-    (hMC : List.Forall₂ (fun i info => ∃ n, MotiveCert (engineWorld ck8.en) T Δ ck8.en ck8.gadgets n Pv levels elim i info)
+    (hMC : List.Forall₂ (fun i info => ∃ n, MotiveCert (scopedEngineWorld scope ck8.en) T Δ ck8.en ck8.gadgets n Pv levels elim i info)
       inds infos)
     (hII : List.Forall₂ (InfoIn ck8.en.t.scope ck8.en.locals) infos Is)
     (hqsM : qsM = Is.flatMap (fun iq => iq.1 ++ [iq.2.1, iq.2.2]))
@@ -113,7 +113,7 @@ private theorem rec_decl_certs {rows : U32 → Option env.Decl} {ds : List env.D
     (hxN8O : TermArenasExtend ck8.en.t.scope NOut) (hxL8O : ArenaExtends ck8.en.t.u.levels LOut)
     (hxL78 : ArenaExtends ck7.en.t.u.levels ck8.en.t.u.levels) (hzero : arenaCell LOut 0 = some .Zero)
     (hlv : List.Forall₂ (fun l p => arenaCell LOut l.val = some (.Param p)) levels.val i0.d.params.val) :
-    RecDeclCerts rows ds ck5 ck7 ck8 selfRec NOut LOut Δ inds ctors i0 levels elim Pv (Is.map (·.2.2)) Miv Rs Is := by
+    RecDeclCerts scope rows ds ck5 ck7 ck8 selfRec NOut LOut Δ inds ctors i0 levels elim Pv (Is.map (·.2.2)) Miv Rs Is := by
   obtain ⟨e08, hPeel8⟩ := hPeel
   have h1 : crs.length = (ms.zip (cas.zip opens)).length := hMinC.length_eq
   have h2 : (ctors.zip shapes).length = crs.length := hcrs.length_eq
@@ -127,7 +127,7 @@ private theorem rec_decl_certs {rows : U32 → Option env.Decl} {ds : List env.D
     hxL78.trans hxL8O, hzero, hlv⟩
 
 /-- The certificates `inductive_generate_inner_of_front` gives past the calls of the run of `generate_inner`. -/
-private theorem generate_inner_front_certs {cfg : limits.Config}
+private theorem generate_inner_front_certs {scope : CheckScope} {cfg : limits.Config}
     {rows : U32 → Option env.Decl} {input recorded input3 inp2 out4 : parse.Input}
     {inds : alloc.vec.Vec inductive.Ind} {ctors : alloc.vec.Vec inductive.Ctor} {header : inductive.BlockHeader}
     {recnames : alloc.vec.Vec U32} {decls : alloc.vec.Vec env.Decl} {recursive : Bool}
@@ -155,7 +155,9 @@ private theorem generate_inner_front_certs {cfg : limits.Config}
     (hxL2 : ArenaExtends input3.t.u.levels inp2.t.u.levels)
     (hok2 : StoreOK inp2.t.u.levels inp2.t.scope) (hlw2 : LevelArenaWF inp2.t.u.levels) (hinst2 : InstOK inp2.t)
     (holder2 : HolderOK inp2.t input3.env checks2.verdict_known checks2.native)
-    (hst2 : ∃ G', StoreInv (staticWorld inp2.t input3.env input3.context input3.context.known) G' checks2
+    (hScope2 : ScopeHolder scope checks2.verdict_known checks2.native)
+    (hScopeBase : ScopeHolder scope input3.base_verdicts.1 input3.base_verdicts.2)
+    (hst2 : ∃ G', StoreInv (scope.world (staticWorld inp2.t input3.env input3.context input3.context.known)) G' checks2
       input3.env)
     (hfs : ∀ i ∈ inds.val, DeclFacts recorded.t input3.env i.d)
     (hcfs : ∀ c ∈ ctors.val, (DeclFacts recorded.t input3.env c.d ∧ c.fields.val ≤ 2 ^ 32) ∧ c.d.unsafe_ = false)
@@ -238,25 +240,25 @@ private theorem generate_inner_front_certs {cfg : limits.Config}
     (hir : inductive.install_rules checked rulesChecks (alloc.vec.Vec.deref decls) = Result.ok (out4, checksOut)) :
   ∃ (G1 : Ghost) (Δ1 : Ctx) (ul : Lvl) (pqs : List (U32 × RawTerm)) (ds : List env.Decl)
       (G3 : Ghost) (Δ3 : Ctx) (G7 : Ghost) (Δ7 : Ctx),
-      Inv (engineWorld ck1.en) G1 Δ1 ck1.en ∧ WorldExtends (staticWorld inp2.t inp2.env inp2.context inp2.context.known) (engineWorld ck1.en) ∧
+      Inv (scopedEngineWorld scope ck1.en) G1 Δ1 ck1.en ∧ WorldExtends (scope.world (staticWorld inp2.t inp2.env inp2.context inp2.context.known)) (scopedEngineWorld scope ck1.en) ∧
       EnvOK ck1.en.t ck1.en.env ck1.en.context rows ∧
       (ck1.en.env = inp2.env ∧ ck3.en.env.name_map = inp2.env.name_map) ∧
       Δ1.params = i0.d.params.val ∧ Δ1.unsafe_ = i0.d.unsafe_ ∧ Δ1.partial_ = false ∧
       LvlEval (arenaCell ck1.en.t.u.levels) res ul ∧
       List.Forall₂ (LvlEval (arenaCell ck1.en.t.u.levels)) levels.val (paramLevels i0.d.params.val) ∧
       List.Forall₂ (fun l p => arenaCell ck1.en.t.u.levels l.val = some (.Param p)) levels.val i0.d.params.val ∧
-      (∀ ind ∈ inds.val, FormerCert (engineWorld ck1.en) G1.locals Δ1 ck1.en ck1.gadgets params i0.params.val
+      (∀ ind ∈ inds.val, FormerCert (scopedEngineWorld scope ck1.en) G1.locals Δ1 ck1.en ck1.gadgets params i0.params.val
         ind.d.ty (i0.params.val + ind.indices.val) ul) ∧
       (∀ (s : Fin inds.val.length),
         ∃ xs, xs.length = i0.params.val + (inds.val[s.val]'s.isLt).indices.val ∧
-          FormerCertClean (engineWorld ck1.en) G1.locals Δ1 ck1.en ck1.gadgets params
+          FormerCertClean (scopedEngineWorld scope ck1.en) G1.locals Δ1 ck1.en ck1.gadgets params
             (inds.val[s.val]'s.isLt).d.ty i0.params.val xs ul ∧
           (∀ k (hk : k < xs.length) xi, termCell ck1.en.t.scope (xs[k]'hk).1.val = some (.Free xi) →
             ∀ lid l, G1.locals Δ1.context lid = some l → l.index = xi.val → l.ty.Below 0 ∧ l.value = none) ∧
-          ∀ k (hk : k < xs.length), BinderPolarity (engineWorld ck1.en) G1.locals Δ1 ck1.en ck1.gadgets
+          ∀ k (hk : k < xs.length), BinderPolarity (scopedEngineWorld scope ck1.en) G1.locals Δ1 ck1.en ck1.gadgets
             (decide (s.val = 0)) i0.params.val k (xs[k]'hk)) ∧
       (∀ (s : Fin inds.val.length),
-        ∀ i, ¬ CTermFrees (engineWorld ck1.en).node (inds.val[s.val]'s.isLt).d.ty i) ∧
+        ∀ i, ¬ CTermFrees (scopedEngineWorld scope ck1.en).node (inds.val[s.val]'s.isLt).d.ty i) ∧
       GadgetsInv ck1.en.t rows ck1.gadgets ∧
       OpenedRun ck1.en.t.scope ck1.en.locals params.val pqs ∧ params.val.length = i0.params.val ∧
       (recursive = false → ∀ c ∈ ctors.val, ∀ raw, RawTermDenotes (termCell ck1.en.t.scope) c.d.ty raw →
@@ -290,13 +292,13 @@ private theorem generate_inner_front_certs {cfg : limits.Config}
         i.ctors.val = (ctors.val.filter fun c => decide (c.induct = i.d.name)).map (·.d.name)) ∧
       List.Forall₂ (IndRow i0.params recursive (alloc.vec.Vec.deref names) res) (inds.val.zip ils.val) ds ∧
       ils.val.length = inds.val.length ∧
-      (Inv (engineWorld ck3.en) G3 Δ3 ck3.en ∧
+      (Inv (scopedEngineWorld scope ck3.en) G3 Δ3 ck3.en ∧
         OuterOK (inds.val.foldl (fun (r : U32 → Option env.Decl) (i : inductive.Ind) =>
           Function.update r i.d.name (some (axiomRow i))) rows) ck3.en ∧
         ck3.en.context = p2.ctx ∧ ck3.en.known = p2.ctx.known ∧ ck3.en.env.names = ck1.en.env.names ∧
         (∃ added, ck3.en.locals.val = ck1.en.locals.val ++ added)) ∧
       LevelArenaWF ck3.en.t.u.levels ∧
-      (p2.ctx = p1.ctx → WorldExtends (engineWorld ck1.en) (engineWorld ck3.en)) ∧
+      (p2.ctx = p1.ctx → WorldExtends (scopedEngineWorld scope ck1.en) (scopedEngineWorld scope ck3.en)) ∧
       TermArenasExtend ck1.en.t.scope ck3.en.t.scope ∧
       ArenaExtends ck1.en.t.u.levels ck3.en.t.u.levels ∧
       Δ3.params = i0.d.params.val ∧ Δ3.unsafe_ = i0.d.unsafe_ ∧ Δ3.partial_ = false ∧
@@ -304,11 +306,11 @@ private theorem generate_inner_front_certs {cfg : limits.Config}
         ck0.en.context = p2.ctx ∧
         CtorCert (inds.val.foldl (fun (r : U32 → Option env.Decl) (i : inductive.Ind) =>
             Function.update r i.d.name (some (axiomRow i))) rows)
-          (engineWorld ck3.en) G3.locals Δ3 ck0 ck3 x (alloc.vec.Vec.deref inds) (alloc.vec.Vec.deref params) (alloc.vec.Vec.deref levels)
+          (scopedEngineWorld scope ck3.en) G3.locals Δ3 ck0 ck3 x (alloc.vec.Vec.deref inds) (alloc.vec.Vec.deref params) (alloc.vec.Vec.deref levels)
           ul .Positive sh) ctors.val shapes.val ∧
       t7.scope = ck3.en.t.scope ∧ t7.instance_params = ck3.en.t.instance_params ∧
       ArenaExtends ck3.en.t.u.levels t7.u.levels ∧
-      Inv (engineWorld ck7.en) G7 Δ7 ck7.en ∧
+      Inv (scopedEngineWorld scope ck7.en) G7 Δ7 ck7.en ∧
       OuterOK (ctors.val.foldl
         (fun (r : U32 → Option env.Decl) (c : inductive.Ctor) => Function.update r c.d.name (some (ctorRow i0.params c)))
         (ds.foldl (fun (r : U32 → Option env.Decl) (d : env.Decl) => Function.update r d.name (some d)) rows))
@@ -358,7 +360,7 @@ private theorem generate_inner_front_certs {cfg : limits.Config}
           (Rs : List (inductive.Ctor × List RawTerm × List (U32 × RawTerm) × List RecDec))
           (Is : List (List (U32 × RawTerm) × (U32 × RawTerm) × (U32 × RawTerm))),
         selfRec.names = recnames.slice ∧ selfRec.universes = recps.slice ∧ selfRec.k = i0.is_k ∧
-        RecDeclCerts rows ds ck3 ck7 ck8 selfRec out4.t.scope out4.t.u.levels Δ7 inds.val ctors.val i0
+        RecDeclCerts scope rows ds ck3 ck7 ck8 selfRec out4.t.scope out4.t.u.levels Δ7 inds.val ctors.val i0
           (alloc.vec.Vec.deref levels) elim Pv Mv Miv Rs Is ∧
         List.Forall₂ (DeclOut selfRec inds.val ck8.en.t.scope Pv Mv Miv
           (Pv.map fun q => RawTerm.free q.1) (Mv.map fun q => RawTerm.free q.1)
@@ -380,7 +382,7 @@ private theorem generate_inner_front_certs {cfg : limits.Config}
             ((inds.val.foldl (fun (r : U32 → Option env.Decl) (i : inductive.Ind) =>
               Function.update r i.d.name (some (axiomRow i))) rows) m).isSome) ∧
       NameTablesOK ck3.en.env ∧
-      WorldExtends (engineWorld ck1.en) (engineWorld { ck3.en with known := ck1.en.known }) ∧
+      WorldExtends (scopedEngineWorld scope ck1.en) (scopedEngineWorld scope { ck3.en with known := ck1.en.known }) ∧
       TermArenasExtend inp2.t.scope ck1.en.t.scope ∧
       TeleScoped (fun _ => False) pqs ∧ ValueFree ck1.en.locals pqs ∧
       SpellingAgrees { inp2 with t } p1.ctx ∧ SpellingAgrees tempInp p2.ctx ∧
@@ -443,7 +445,7 @@ private theorem generate_inner_front_certs {cfg : limits.Config}
         ((hrecR n (dR (List.mem_of_getElem? hn))).2 text (by rw [← he2]; exact hc)))
       p1 p2 p3 hiv hpl hws hfd hrec hprojs hk hle (save_decls_step_of_eq hsave) hwritten haxioms hc2 hcc heta hrestore htrunc hrefresh
       hreset hdci hdc hbr hws7 hrd hdep hwr hdcl hcr hir T
-      hHolder hBase (.refl _)
+      hHolder hBase hScope2 (by rw [hb2]; exact hScopeBase) (.refl _)
       (by rw [he2, hctx2]; exact hst2')
   -- the recursors' certificates
   obtain ⟨_, selfRec, i0R, Pv, infos, Is, qsM, _, ms, cas, opens, Miv, Rs,
@@ -460,15 +462,15 @@ private theorem generate_inner_front_certs {cfg : limits.Config}
   -- The selected telescope walks
   have hClean1 : ∀ (s : Fin inds.val.length),
       ∃ xs, xs.length = i0.params.val + (inds.val[s.val]'s.isLt).indices.val ∧
-        FormerCertClean (engineWorld ck1.en) G1.locals Δ1 ck1.en ck1.gadgets params
+        FormerCertClean (scopedEngineWorld scope ck1.en) G1.locals Δ1 ck1.en ck1.gadgets params
           (inds.val[s.val]'s.isLt).d.ty i0.params.val xs ul ∧
         (∀ k (hk : k < xs.length) xi, termCell ck1.en.t.scope (xs[k]'hk).1.val = some (.Free xi) →
           ∀ lid l, G1.locals Δ1.context lid = some l → l.index = xi.val → l.ty.Below 0 ∧ l.value = none) ∧
-        ∀ k (hk : k < xs.length), BinderPolarity (engineWorld ck1.en) G1.locals Δ1 ck1.en ck1.gadgets
+        ∀ k (hk : k < xs.length), BinderPolarity (scopedEngineWorld scope ck1.en) G1.locals Δ1 ck1.en ck1.gadgets
           (decide (s.val = 0)) i0.params.val k (xs[k]'hk) := by
     exact fun s => hCleanRaw1 s.val s.isLt
   have hNoFree1 : ∀ (s : Fin inds.val.length),
-      ∀ i', ¬ CTermFrees (engineWorld ck1.en).node (inds.val[s.val]'s.isLt).d.ty i' := by
+      ∀ i', ¬ CTermFrees (scopedEngineWorld scope ck1.en).node (inds.val[s.val]'s.isLt).d.ty i' := by
     intro s
     obtain ⟨raw, hraw, hfb0⟩ := (hfs2 _ (List.getElem_mem s.isLt)).1
     exact (freeBound_zero_iff_noFrees (fun _ => rfl) (hraw.mono hxNi1.cells)).mp hfb0
@@ -480,7 +482,7 @@ private theorem generate_inner_front_certs {cfg : limits.Config}
   have hMinLen : selfRec.minors.val.length = ctors.val.length := by
     rw [hminEq, hMivVar.length_eq, hMivLen]
   have hDeclInd := recursor_decls_inds hDeclOut hRuleIn
-  have hRecs : RecDeclCerts rows ds ck3 ck7 ck8 selfRec out4.t.scope out4.t.u.levels Δ7 inds.val ctors.val i0
+  have hRecs : RecDeclCerts scope rows ds ck3 ck7 ck8 selfRec out4.t.scope out4.t.u.levels Δ7 inds.val ctors.val i0
       (alloc.vec.Vec.deref levels) elim Pv (Is.map (·.2.2)) Miv Rs Is :=
     rec_decl_certs hPeel hPvLen hVarP hMC hII hqsM hpw hminEq hMivVar hMivLen hMinC hRuleIn hcrs7 hlen7 hMinLen
       hgI8 hxN3O hxL3O hxN8O hxL8O hxL78 hlwO.zeroAt0
@@ -523,7 +525,7 @@ on the flat route of the generated block check, the generation `generate_inner` 
 store `stage_store` selects (`generate_inner_calls`), with every certificate `generate_inner_ok` and
 `recursor_declarations_ok` give, and the caller's tail `Tail` of the run's output, which the caller derives
 from the generation output's physical invariants and its frame (`GenFrame`). -/
-theorem inductive_generate_inner_of_front {cfg : limits.Config}
+theorem inductive_generate_inner_of_front {scope : CheckScope} {cfg : limits.Config}
     {rows : U32 → Option env.Decl} {input recorded input3 inp2 out4 : parse.Input}
     {inds : alloc.vec.Vec inductive.Ind} {ctors : alloc.vec.Vec inductive.Ctor} {header : inductive.BlockHeader}
     {recnames : alloc.vec.Vec U32} {decls : alloc.vec.Vec env.Decl} {recursive : Bool}
@@ -551,7 +553,9 @@ theorem inductive_generate_inner_of_front {cfg : limits.Config}
     (hxL2 : ArenaExtends input3.t.u.levels inp2.t.u.levels)
     (hok2 : StoreOK inp2.t.u.levels inp2.t.scope) (hlw2 : LevelArenaWF inp2.t.u.levels) (hinst2 : InstOK inp2.t)
     (holder2 : HolderOK inp2.t input3.env checks2.verdict_known checks2.native)
-    (hst2 : ∃ G', StoreInv (staticWorld inp2.t input3.env input3.context input3.context.known) G' checks2
+    (hScope2 : ScopeHolder scope checks2.verdict_known checks2.native)
+    (hScopeBase : ScopeHolder scope input3.base_verdicts.1 input3.base_verdicts.2)
+    (hst2 : ∃ G', StoreInv (scope.world (staticWorld inp2.t input3.env input3.context input3.context.known)) G' checks2
       input3.env)
     (hfs : ∀ i ∈ inds.val, DeclFacts recorded.t input3.env i.d)
     (hcfs : ∀ c ∈ ctors.val, (DeclFacts recorded.t input3.env c.d ∧ c.fields.val ≤ 2 ^ 32) ∧ c.d.unsafe_ = false)
@@ -639,25 +643,25 @@ theorem inductive_generate_inner_of_front {cfg : limits.Config}
       inductive.install_rules checked rulesChecks (alloc.vec.Vec.deref decls) = Result.ok (out4, checksOut) ∧
   ∃ (G1 : Ghost) (Δ1 : Ctx) (ul : Lvl) (pqs : List (U32 × RawTerm)) (ds : List env.Decl)
       (G3 : Ghost) (Δ3 : Ctx) (G7 : Ghost) (Δ7 : Ctx),
-      Inv (engineWorld ck1.en) G1 Δ1 ck1.en ∧ WorldExtends (staticWorld inp2.t inp2.env inp2.context inp2.context.known) (engineWorld ck1.en) ∧
+      Inv (scopedEngineWorld scope ck1.en) G1 Δ1 ck1.en ∧ WorldExtends (scope.world (staticWorld inp2.t inp2.env inp2.context inp2.context.known)) (scopedEngineWorld scope ck1.en) ∧
       EnvOK ck1.en.t ck1.en.env ck1.en.context rows ∧
       (ck1.en.env = inp2.env ∧ ck3.en.env.name_map = inp2.env.name_map) ∧
       Δ1.params = i0.d.params.val ∧ Δ1.unsafe_ = i0.d.unsafe_ ∧ Δ1.partial_ = false ∧
       LvlEval (arenaCell ck1.en.t.u.levels) res ul ∧
       List.Forall₂ (LvlEval (arenaCell ck1.en.t.u.levels)) levels.val (paramLevels i0.d.params.val) ∧
       List.Forall₂ (fun l p => arenaCell ck1.en.t.u.levels l.val = some (.Param p)) levels.val i0.d.params.val ∧
-      (∀ ind ∈ inds.val, FormerCert (engineWorld ck1.en) G1.locals Δ1 ck1.en ck1.gadgets params i0.params.val
+      (∀ ind ∈ inds.val, FormerCert (scopedEngineWorld scope ck1.en) G1.locals Δ1 ck1.en ck1.gadgets params i0.params.val
         ind.d.ty (i0.params.val + ind.indices.val) ul) ∧
       (∀ (s : Fin inds.val.length),
         ∃ xs, xs.length = i0.params.val + (inds.val[s.val]'s.isLt).indices.val ∧
-          FormerCertClean (engineWorld ck1.en) G1.locals Δ1 ck1.en ck1.gadgets params
+          FormerCertClean (scopedEngineWorld scope ck1.en) G1.locals Δ1 ck1.en ck1.gadgets params
             (inds.val[s.val]'s.isLt).d.ty i0.params.val xs ul ∧
           (∀ k (hk : k < xs.length) xi, termCell ck1.en.t.scope (xs[k]'hk).1.val = some (.Free xi) →
             ∀ lid l, G1.locals Δ1.context lid = some l → l.index = xi.val → l.ty.Below 0 ∧ l.value = none) ∧
-          ∀ k (hk : k < xs.length), BinderPolarity (engineWorld ck1.en) G1.locals Δ1 ck1.en ck1.gadgets
+          ∀ k (hk : k < xs.length), BinderPolarity (scopedEngineWorld scope ck1.en) G1.locals Δ1 ck1.en ck1.gadgets
             (decide (s.val = 0)) i0.params.val k (xs[k]'hk)) ∧
       (∀ (s : Fin inds.val.length),
-        ∀ i, ¬ CTermFrees (engineWorld ck1.en).node (inds.val[s.val]'s.isLt).d.ty i) ∧
+        ∀ i, ¬ CTermFrees (scopedEngineWorld scope ck1.en).node (inds.val[s.val]'s.isLt).d.ty i) ∧
       GadgetsInv ck1.en.t rows ck1.gadgets ∧
       OpenedRun ck1.en.t.scope ck1.en.locals params.val pqs ∧ params.val.length = i0.params.val ∧
       (recursive = false → ∀ c ∈ ctors.val, ∀ raw, RawTermDenotes (termCell ck1.en.t.scope) c.d.ty raw →
@@ -691,13 +695,13 @@ theorem inductive_generate_inner_of_front {cfg : limits.Config}
         i.ctors.val = (ctors.val.filter fun c => decide (c.induct = i.d.name)).map (·.d.name)) ∧
       List.Forall₂ (IndRow i0.params recursive (alloc.vec.Vec.deref names) res) (inds.val.zip ils.val) ds ∧
       ils.val.length = inds.val.length ∧
-      (Inv (engineWorld ck3.en) G3 Δ3 ck3.en ∧
+      (Inv (scopedEngineWorld scope ck3.en) G3 Δ3 ck3.en ∧
         OuterOK (inds.val.foldl (fun (r : U32 → Option env.Decl) (i : inductive.Ind) =>
           Function.update r i.d.name (some (axiomRow i))) rows) ck3.en ∧
         ck3.en.context = p2.ctx ∧ ck3.en.known = p2.ctx.known ∧ ck3.en.env.names = ck1.en.env.names ∧
         (∃ added, ck3.en.locals.val = ck1.en.locals.val ++ added)) ∧
       LevelArenaWF ck3.en.t.u.levels ∧
-      (p2.ctx = p1.ctx → WorldExtends (engineWorld ck1.en) (engineWorld ck3.en)) ∧
+      (p2.ctx = p1.ctx → WorldExtends (scopedEngineWorld scope ck1.en) (scopedEngineWorld scope ck3.en)) ∧
       TermArenasExtend ck1.en.t.scope ck3.en.t.scope ∧
       ArenaExtends ck1.en.t.u.levels ck3.en.t.u.levels ∧
       Δ3.params = i0.d.params.val ∧ Δ3.unsafe_ = i0.d.unsafe_ ∧ Δ3.partial_ = false ∧
@@ -705,11 +709,11 @@ theorem inductive_generate_inner_of_front {cfg : limits.Config}
         ck0.en.context = p2.ctx ∧
         CtorCert (inds.val.foldl (fun (r : U32 → Option env.Decl) (i : inductive.Ind) =>
             Function.update r i.d.name (some (axiomRow i))) rows)
-          (engineWorld ck3.en) G3.locals Δ3 ck0 ck3 x (alloc.vec.Vec.deref inds) (alloc.vec.Vec.deref params) (alloc.vec.Vec.deref levels)
+          (scopedEngineWorld scope ck3.en) G3.locals Δ3 ck0 ck3 x (alloc.vec.Vec.deref inds) (alloc.vec.Vec.deref params) (alloc.vec.Vec.deref levels)
           ul .Positive sh) ctors.val shapes.val ∧
       t7.scope = ck3.en.t.scope ∧ t7.instance_params = ck3.en.t.instance_params ∧
       ArenaExtends ck3.en.t.u.levels t7.u.levels ∧
-      Inv (engineWorld ck7.en) G7 Δ7 ck7.en ∧
+      Inv (scopedEngineWorld scope ck7.en) G7 Δ7 ck7.en ∧
       OuterOK (ctors.val.foldl
         (fun (r : U32 → Option env.Decl) (c : inductive.Ctor) => Function.update r c.d.name (some (ctorRow i0.params c)))
         (ds.foldl (fun (r : U32 → Option env.Decl) (d : env.Decl) => Function.update r d.name (some d)) rows))
@@ -759,7 +763,7 @@ theorem inductive_generate_inner_of_front {cfg : limits.Config}
           (Rs : List (inductive.Ctor × List RawTerm × List (U32 × RawTerm) × List RecDec))
           (Is : List (List (U32 × RawTerm) × (U32 × RawTerm) × (U32 × RawTerm))),
         selfRec.names = recnames.slice ∧ selfRec.universes = recps.slice ∧ selfRec.k = i0.is_k ∧
-        RecDeclCerts rows ds ck3 ck7 ck8 selfRec out4.t.scope out4.t.u.levels Δ7 inds.val ctors.val i0
+        RecDeclCerts scope rows ds ck3 ck7 ck8 selfRec out4.t.scope out4.t.u.levels Δ7 inds.val ctors.val i0
           (alloc.vec.Vec.deref levels) elim Pv Mv Miv Rs Is ∧
         List.Forall₂ (DeclOut selfRec inds.val ck8.en.t.scope Pv Mv Miv
           (Pv.map fun q => RawTerm.free q.1) (Mv.map fun q => RawTerm.free q.1)
@@ -781,7 +785,7 @@ theorem inductive_generate_inner_of_front {cfg : limits.Config}
             ((inds.val.foldl (fun (r : U32 → Option env.Decl) (i : inductive.Ind) =>
               Function.update r i.d.name (some (axiomRow i))) rows) m).isSome) ∧
       NameTablesOK ck3.en.env ∧
-      WorldExtends (engineWorld ck1.en) (engineWorld { ck3.en with known := ck1.en.known }) ∧
+      WorldExtends (scopedEngineWorld scope ck1.en) (scopedEngineWorld scope { ck3.en with known := ck1.en.known }) ∧
       TermArenasExtend inp2.t.scope ck1.en.t.scope ∧
       TeleScoped (fun _ => False) pqs ∧ ValueFree ck1.en.locals pqs ∧
       SpellingAgrees { inp2 with t } p1.ctx ∧ SpellingAgrees tempInp p2.ctx ∧
@@ -812,7 +816,7 @@ theorem inductive_generate_inner_of_front {cfg : limits.Config}
     by rw [hnmv, vec_deref_val], hpl, hws, hfd, hrec, hprojs, hk, hle, hsave, hwritten, haxioms,
     hc2, hcc, heta, hrestore, htrunc, hrefresh, hreset, hdci, hdc, hbr, hws7, hrd, hdep, hknown, hdeps, hwr,
     hdcl, hcr, hir,
-    generate_inner_front_certs Tail hnames hi0 hrecLen ht3 hxNm3 hE3 cached3 hnames3 hroute3 base3 hnt3 hc3 hrecR hlw3 hxN3 hxL3 hgen hinp2 hxN2 hxL2 hok2 hlw2 hinst2 holder2 hst2 hfs hcfs hflags hTail
+    generate_inner_front_certs Tail hnames hi0 hrecLen ht3 hxNm3 hE3 cached3 hnames3 hroute3 base3 hnt3 hc3 hrecR hlw3 hxN3 hxL3 hgen hinp2 hxN2 hxL2 hok2 hlw2 hinst2 holder2 hScope2 hScopeBase hst2 hfs hcfs hflags hTail
       hpl hws hfd hrec hprojs hk hle hsave hwritten haxioms hc2 hcc heta hrestore htrunc hrefresh hreset hdci hdc hbr hws7 hrd hdep hwr hdcl hcr hir⟩
 
 

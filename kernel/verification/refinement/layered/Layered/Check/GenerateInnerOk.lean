@@ -23,7 +23,7 @@ open Leap.Refinement.Terms Leap.Refinement.Levels Layered.Terms Layered.Nbe Laye
 
 namespace Layered.Check
 
-variable {rows : U32 → Option env.Decl}
+variable {scope : CheckScope} {rows : U32 → Option env.Decl}
 
 
 /-- A continuing checker caches no gadgets. -/
@@ -45,7 +45,7 @@ theorem generate_phase2 {cfg : limits.Config} {ctxW : synthetic.Context} {rows1 
     {s : nbe.Store} {inds : Slice inductive.Ind}
     {ctors : Slice inductive.Ctor} {params levels : Slice U32} {v : alloc.vec.Vec U32}
     {unsafe_ isImp : Bool}
-    (hinv1 : Inv (engineWorld ck1.en) G1 Δ1 ck1.en) (ho1 : OuterOK rows ck1.en)
+    (hinv1 : Inv (scopedEngineWorld scope ck1.en) G1 Δ1 ck1.en) (ho1 : OuterOK rows ck1.en)
     (hEL : EnvOK ck1.en.t inp.env ctxW rows1) (hE1 : EnvOK ck1.en.t inp.env ctx rows1)
     (hsub1 : ∀ n d, rows n = some d → rows1 n = some d)
     (hnames : ArenaExtends ck1.en.env.names inp.env.names)
@@ -56,9 +56,9 @@ theorem generate_phase2 {cfg : limits.Config} {ctxW : synthetic.Context} {rows1 
     {ck2 : check.Checker}
     (hc2 : check.Checker.continuing cfg ck1.en.t inp.env ctx s v unsafe_ ck1.en.locals
       ck1.en.local_binders = Result.ok ck2)
-    (native : NativeOK (engineWorld ck2.en) ⟨s, inp.env⟩)
+    (native : NativeOK (scopedEngineWorld scope ck2.en) ⟨s, inp.env⟩)
     (nativeOld : synthetic.Context.impl.known ctx = Result.ok ck1.en.s.verdict_known →
-      NativeOK (engineWorld ck2.en) ⟨ck1.en.s, inp.env⟩)
+      NativeOK (scopedEngineWorld scope ck2.en) ⟨ck1.en.s, inp.env⟩)
     (hNat : ∀ n, (engineWorld ck2.en).authorized n → NatReservedOK (engineWorld ck2.en))
     (hsafe : ∀ c ∈ ctors.val, c.d.unsafe_ = unsafe_)
     (hctys : ∀ c ∈ ctors.val, c.d.ty.val < termLen ck1.en.t.scope)
@@ -67,23 +67,23 @@ theorem generate_phase2 {cfg : limits.Config} {ctxW : synthetic.Context} {rows1 
     {pqs : List (U32 × RawTerm)} (hps : OpenedRun ck1.en.t.scope ck1.en.locals params.val pqs)
     (hvfp : ValueFree ck1.en.locals pqs) {shapes : alloc.vec.Vec (alloc.vec.Vec (Option (U32 × Usize)))} {ck3 : check.Checker}
     (hcc : inductive.check_ctors ck2 ctors inds params levels res isImp .Positive = Result.ok (.Ok shapes, ck3)) :
-    ∃ (G3 : Ghost) (Δ2 : Ctx), Inv (engineWorld ck3.en) G3 Δ2 ck3.en ∧ OuterOK rows1 ck3.en ∧
+    ∃ (G3 : Ghost) (Δ2 : Ctx), Inv (scopedEngineWorld scope ck3.en) G3 Δ2 ck3.en ∧ OuterOK rows1 ck3.en ∧
       ((ck1.en.s.generation = none ∨ ck1.en.s.generation = some ctx.generation) →
-        WorldExtends (engineWorld ck1.en) (engineWorld ck3.en)) ∧
+        WorldExtends (scopedEngineWorld scope ck1.en) (scopedEngineWorld scope ck3.en)) ∧
       ck3.en.env = inp.env ∧ ck3.en.context = ctx ∧ ck3.en.known = kn2 ∧ Δ2.params = v.val ∧ Δ2.unsafe_ = unsafe_ ∧ Δ2.partial_ = false ∧
       TermArenasExtend ck1.en.t.scope ck3.en.t.scope ∧ ArenaExtends ck1.en.t.u.levels ck3.en.t.u.levels ∧
       (∃ added, ck3.en.locals.val = ck1.en.locals.val ++ added) ∧
       List.Forall₂ (fun x sh => ∃ ck0 : check.Checker, ck0.en.env = inp.env ∧ ck0.en.context = ctx ∧
-        CtorCert rows1 (engineWorld ck3.en) G3.locals Δ2 ck0 ck3 x inds params levels ul .Positive sh)
+        CtorCert rows1 (scopedEngineWorld scope ck3.en) G3.locals Δ2 ck0 ck3 x inds params levels ul .Positive sh)
         ctors.val shapes.val ∧
       EnvOK ck3.en.t inp.env ctxW rows1 ∧
       ck3.en.s.generation = s.generation ∧ ck3.en.s.native = ck2.en.s.native ∧
       ck3.en.s.verdict_known = ck2.en.s.verdict_known := by
   have hk2 : ck2.en.known = kn2 := Result.ok_injective ((checker_continuing_fields hc2).2.2.2.symm.trans hkn)
   obtain ⟨G2, Δ2', hinv2, hX2, ho2, hloc2, ht2, hev2, hctx2, hpar2, huns2, hpart2⟩ :
-      ∃ G2 Δ2', Inv (engineWorld ck2.en) G2 Δ2' ck2.en ∧
+      ∃ G2 Δ2', Inv (scopedEngineWorld scope ck2.en) G2 Δ2' ck2.en ∧
         ((ck1.en.s.generation = none ∨ ck1.en.s.generation = some ctx.generation) →
-          WorldExtends (engineWorld ck1.en) (engineWorld ck2.en)) ∧ OuterOK rows1 ck2.en ∧ ck2.en.locals = ck1.en.locals ∧
+          WorldExtends (scopedEngineWorld scope ck1.en) (scopedEngineWorld scope ck2.en)) ∧ OuterOK rows1 ck2.en ∧ ck2.en.locals = ck1.en.locals ∧
         ck2.en.t = ck1.en.t ∧ ck2.en.env = inp.env ∧ ck2.en.context = ctx ∧ Δ2'.params = v.val ∧ Δ2'.unsafe_ = unsafe_ ∧ Δ2'.partial_ = false := by
     by_cases hr : ck1.en.s.generation = none ∨ ck1.en.s.generation = some ctx.generation
     · obtain ⟨rfl, hauth⟩ := hreuse hr
@@ -280,12 +280,12 @@ theorem generate_phase4 {cfg : limits.Config} {rows2 : U32 → Option env.Decl}
     {kn7 : nbe.Known} (hkn7 : nbe.Known.new inp.env ctx = Result.ok kn7) (hKO7 : KnownOK inp.env ctx kn7)
     (hsel : parse.Input.stage_store inp checks3 ctx = Result.ok (s, rest))
     (hws : check.Checker.with_safety cfg inp.t inp.env ctx s v1 unsafe_ = Result.ok ck7)
-    (native : NativeOK (engineWorld ck7.en) ⟨s, inp.env⟩)
+    (native : NativeOK (scopedEngineWorld scope ck7.en) ⟨s, inp.env⟩)
     (nativeOld : synthetic.Context.impl.known ctx = Result.ok checks3.verdict_known →
-      NativeOK (engineWorld ck7.en) ⟨checks3, inp.env⟩)
+      NativeOK (scopedEngineWorld scope ck7.en) ⟨checks3, inp.env⟩)
     (hNat : ∀ n, (engineWorld ck7.en).authorized n → NatReservedOK (engineWorld ck7.en)) :
-    ∃ (G7 : Ghost) (Δ7 : Ctx), Inv (engineWorld ck7.en) G7 Δ7 ck7.en ∧ OuterOK rows2 ck7.en ∧
-      StoreInv (engineWorld ck7.en) G7 ck7.en.s inp.env ∧
+    ∃ (G7 : Ghost) (Δ7 : Ctx), Inv (scopedEngineWorld scope ck7.en) G7 Δ7 ck7.en ∧ OuterOK rows2 ck7.en ∧
+      StoreInv (scopedEngineWorld scope ck7.en) G7 ck7.en.s inp.env ∧
       ck7.en.t = inp.t ∧ ck7.en.env = inp.env ∧ ck7.en.context = ctx ∧ ck7.en.known = kn7 ∧
       ck7.en.locals.val = [] ∧ Δ7.params = v1.val ∧ Δ7.unsafe_ = unsafe_ ∧
       Δ7.partial_ = false := by
@@ -295,17 +295,17 @@ theorem generate_phase4 {cfg : limits.Config} {rows2 : U32 → Option env.Decl}
     engineWorld_congr (ht'.trans ht.symm) (hev'.trans hev.symm) (hc'.trans hctx.symm) (hk'.trans hkn'.symm)
   obtain ⟨⟨fresh, hdef, hchecks3⟩, _⟩ := reset_keeping_verdicts_spec hreset
   obtain ⟨selected, _, hc, hfields⟩ := stage_store_fields hsel
-  have hs0 := (store_default_inv (W := engineWorld ck7.en) (env := inp.env) hdef).1
-  have oldInv : StoreInv (engineWorld ck7.en) Ghost.init { checks3 with native := s.native } inp.env := by
+  have hs0 := (store_default_inv (W := scopedEngineWorld scope ck7.en) (env := inp.env) hdef).1
+  have oldInv : StoreInv (scopedEngineWorld scope ck7.en) Ghost.init { checks3 with native := s.native } inp.env := by
     rw [hchecks3]
     exact hs0.transport (hnat := native) (by cases hs0.clearable; constructor <;> assumption)
       (fun _ _ h => h) rfl rfl (fun _ _ h => h) hs0.cache.scopes hs0.scopesValid hs0.scopesBound hs0.lastScopeValid
   obtain ⟨G', hinv, _, _, _⟩ := store_for_context_inv (fun _ => ⟨_, oldInv⟩) nativeOld hc
-  have finalInv : StoreInv (engineWorld ck7.en) G' s inp.env := by
+  have finalInv : StoreInv (scopedEngineWorld scope ck7.en) G' s inp.env := by
     rw [hfields]
     exact hinv.mono_world_with_native (.refl _) native
   obtain ⟨G7, Δ7, hinv7, ho7, -, hst7, ht7, hev7, hctx7, hkn7', hloc7, hp7, hu7, hpa7, -⟩ :=
-    checker_with_safety_ok (rows := rows2) hws hok7 hlw7 hinst7 hE7 hkn7 hKO7 hW hNat finalInv
+    checker_with_safety_ok (scope := scope) (rows := rows2) hws hok7 hlw7 hinst7 hE7 hkn7 hKO7 hW hNat finalInv
   exact ⟨G7, Δ7, hinv7, ho7, hst7, ht7, hev7, hctx7, hkn7', hloc7, hp7, hu7, hpa7⟩
 
 /-- The last phase of `generate_inner`: the generated recursors are declared
@@ -320,7 +320,7 @@ theorem generate_phase5 {cfg : limits.Config} {ctx : synthetic.Context} {rows2 :
     (htD : inpD.t = t9) (heD : inpD.env = e)
     (hdc : inductive.declare inpD (alloc.vec.Vec.deref v2) = Result.ok (.Ok (), inp3))
     {checks checks4 checks5 : nbe.Store}
-    (hEntry : GenerationCheckInput inp3 checks
+    (hEntry : GenerationCheckInput scope inp3 checks
       ((decls.val.map clearRules).foldl (fun r d => Function.update r d.name (some d)) rows2))
     (hcr : inductive.check_computation_rules inp3 cfg checks decls = Result.ok (.Ok (), inp4, checks4))
     (hir : inductive.install_rules inp4 checks4 decls = Result.ok (inp5, checks5)) :
@@ -523,7 +523,7 @@ private theorem envOK_of_same_lookup {t : term.Terms} {ev ev' : env.Environment}
 
 open scoped Model.ProofParts
 
-start_proof generate_inner_ok_parts {cfg : limits.Config} {rows : U32 → Option env.Decl} {ctx : synthetic.Context}
+start_proof generate_inner_ok_parts {scope : CheckScope} {cfg : limits.Config} {rows : U32 → Option env.Decl} {ctx : synthetic.Context}
     {inp : parse.Input} {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor} {recnames : Slice U32}
     {G : Ghost}
     (hokI : StoreOK inp.t.u.levels inp.t.scope) (hlwI : LevelArenaWF inp.t.u.levels) (hinstI : InstOK inp.t)
@@ -598,25 +598,27 @@ start_proof generate_inner_ok_parts {cfg : limits.Config} {rows : U32 → Option
     (T : CacheTrack inp inp)
     (holder : HolderOK inp.t inp.env checksIn.verdict_known checksIn.native)
     (base : HolderOK inp.t inp.env inp.base_verdicts.1 inp.base_verdicts.2)
-    {W0 : World} (hW0 : WorldExtends W0 (staticWorld inp.t inp.env inp.context inp.context.known))
+    (hScopeIn : ScopeHolder scope checksIn.verdict_known checksIn.native)
+    (hScopeBase : ScopeHolder scope inp.base_verdicts.1 inp.base_verdicts.2)
+    {W0 : World} (hW0 : WorldExtends W0 (scope.world (staticWorld inp.t inp.env inp.context inp.context.known)))
     (hst : StoreInv W0 G checksIn inp.env) :
     ∃ (G1 : Ghost) (Δ1 : Ctx) (ul : Lvl) (pqs : List (U32 × RawTerm)) (ds : List env.Decl)
       (G3 : Ghost) (Δ3 : Ctx) (G7 : Ghost) (Δ7 : Ctx),
-      Inv (engineWorld ck1.en) G1 Δ1 ck1.en ∧ WorldExtends (staticWorld inp.t inp.env inp.context inp.context.known) (engineWorld ck1.en) ∧
+      Inv (scopedEngineWorld scope ck1.en) G1 Δ1 ck1.en ∧ WorldExtends (scope.world (staticWorld inp.t inp.env inp.context inp.context.known)) (scopedEngineWorld scope ck1.en) ∧
       EnvOK ck1.en.t ck1.en.env ck1.en.context rows ∧
       (ck1.en.env = inp.env ∧ ck3.en.env.name_map = inp.env.name_map) ∧
       Δ1.params = i0.d.params.val ∧ Δ1.unsafe_ = i0.d.unsafe_ ∧ Δ1.partial_ = false ∧
       LvlEval (arenaCell ck1.en.t.u.levels) res ul ∧
       List.Forall₂ (LvlEval (arenaCell ck1.en.t.u.levels)) levels.val (paramLevels i0.d.params.val) ∧
       List.Forall₂ (fun l p => arenaCell ck1.en.t.u.levels l.val = some (.Param p)) levels.val i0.d.params.val ∧
-      (∀ ind ∈ inds.val, FormerCert (engineWorld ck1.en) G1.locals Δ1 ck1.en ck1.gadgets params i0.params.val
+      (∀ ind ∈ inds.val, FormerCert (scopedEngineWorld scope ck1.en) G1.locals Δ1 ck1.en ck1.gadgets params i0.params.val
         ind.d.ty (i0.params.val + ind.indices.val) ul) ∧
       (∀ s (hs : s < inds.val.length), ∃ xs, xs.length = i0.params.val + (inds.val[s]'hs).indices.val ∧
-          FormerCertClean (engineWorld ck1.en) G1.locals Δ1 ck1.en ck1.gadgets params
+          FormerCertClean (scopedEngineWorld scope ck1.en) G1.locals Δ1 ck1.en ck1.gadgets params
             (inds.val[s]'hs).d.ty i0.params.val xs ul ∧
           (∀ k (hk : k < xs.length) xi, termCell ck1.en.t.scope (xs[k]'hk).1.val = some (.Free xi) →
             ∀ lid l, G1.locals Δ1.context lid = some l → l.index = xi.val → l.ty.Below 0 ∧ l.value = none) ∧
-          ∀ k (hk : k < xs.length), BinderPolarity (engineWorld ck1.en) G1.locals Δ1 ck1.en ck1.gadgets
+          ∀ k (hk : k < xs.length), BinderPolarity (scopedEngineWorld scope ck1.en) G1.locals Δ1 ck1.en ck1.gadgets
             (decide (s = 0)) i0.params.val k (xs[k]'hk)) ∧ GadgetsInv ck1.en.t rows ck1.gadgets ∧
       OpenedRun ck1.en.t.scope ck1.en.locals params.val pqs ∧
       (∀ bytes, (∀ ind ∈ inds.val, RawLit bytes inp.t.scope ind.d.ty) →
@@ -654,7 +656,7 @@ start_proof generate_inner_ok_parts {cfg : limits.Config} {rows : U32 → Option
         i.ctors.val = (ctors.val.filter fun c => decide (c.induct = i.d.name)).map (·.d.name)) ∧
       List.Forall₂ (IndRow i0.params recursive (alloc.vec.Vec.deref names) res) (inds.val.zip ils.val) ds ∧
       ils.val.length = inds.val.length ∧
-      (Inv (engineWorld ck3.en) G3 Δ3 ck3.en ∧
+      (Inv (scopedEngineWorld scope ck3.en) G3 Δ3 ck3.en ∧
         OuterOK (inds.val.foldl (fun (r : U32 → Option env.Decl) (i : inductive.Ind) =>
           Function.update r i.d.name (some (axiomRow i))) rows) ck3.en ∧
         ck3.en.context = p2.ctx ∧ ck3.en.known = p2.ctx.known ∧ ck3.en.env.names = ck1.en.env.names ∧
@@ -671,8 +673,8 @@ start_proof generate_inner_ok_parts {cfg : limits.Config} {rows : U32 → Option
               Function.update r i.d.name (some (axiomRow i))) rows) m).isSome) ∧
       NameTablesOK ck3.en.env ∧
       LevelArenaWF ck3.en.t.u.levels ∧
-      (p2.ctx = p1.ctx → WorldExtends (engineWorld ck1.en) (engineWorld ck3.en)) ∧
-      WorldExtends (engineWorld ck1.en) (engineWorld { ck3.en with known := ck1.en.known }) ∧
+      (p2.ctx = p1.ctx → WorldExtends (scopedEngineWorld scope ck1.en) (scopedEngineWorld scope ck3.en)) ∧
+      WorldExtends (scopedEngineWorld scope ck1.en) (scopedEngineWorld scope { ck3.en with known := ck1.en.known }) ∧
       TermArenasExtend inp.t.scope ck1.en.t.scope ∧
       TermArenasExtend ck1.en.t.scope ck3.en.t.scope ∧
       ArenaExtends ck1.en.t.u.levels ck3.en.t.u.levels ∧
@@ -681,11 +683,11 @@ start_proof generate_inner_ok_parts {cfg : limits.Config} {rows : U32 → Option
         ck0.en.context = p2.ctx ∧
         CtorCert (inds.val.foldl (fun (r : U32 → Option env.Decl) (i : inductive.Ind) =>
             Function.update r i.d.name (some (axiomRow i))) rows)
-          (engineWorld ck3.en) G3.locals Δ3 ck0 ck3 x inds (alloc.vec.Vec.deref params) (alloc.vec.Vec.deref levels)
+          (scopedEngineWorld scope ck3.en) G3.locals Δ3 ck0 ck3 x inds (alloc.vec.Vec.deref params) (alloc.vec.Vec.deref levels)
           ul .Positive sh) ctors.val shapes.val ∧
       t7.scope = ck3.en.t.scope ∧ t7.instance_params = ck3.en.t.instance_params ∧
       ArenaExtends ck3.en.t.u.levels t7.u.levels ∧
-      Inv (engineWorld ck7.en) G7 Δ7 ck7.en ∧
+      Inv (scopedEngineWorld scope ck7.en) G7 Δ7 ck7.en ∧
       OuterOK (ctors.val.foldl
         (fun (r : U32 → Option env.Decl) (c : inductive.Ctor) => Function.update r c.d.name (some (ctorRow i0.params c)))
         (ds.foldl (fun (r : U32 → Option env.Decl) (d : env.Decl) => Function.update r d.name (some d)) rows))
@@ -765,15 +767,16 @@ start_proof generate_inner_ok_parts {cfg : limits.Config} {rows : U32 → Option
   have hEI1 := envCtx1 _ _ hEL
   have validAtStart : VerdictsOK inp.t inp.env p1.ctx p1.selected.native := fun m hm =>
     NativeMatch.shrink hokI hlwI hEI1 hxNt0 hxLt0 (valid1 m hm)
-  have nativeStart := validAtStart.nativeOK_static (kn := p1.ctx.known) (reader := inp.env)
-    (s := p1.selected)
+  have hScope1 := ScopeHolder.of_provenance hScopeIn hScopeBase (stage_store_from p1.selectStore).2
+  have nativeStart := hScope1.nativeOK_static (reader := inp.env) key1 (p1.live entry1.cached) (p1.resolutions entry1.cached.1) validAtStart
   have oldStart : synthetic.Context.impl.known p1.ctx = Result.ok checksIn.verdict_known →
-      NativeOK (staticWorld inp.t inp.env p1.ctx p1.ctx.known) ⟨checksIn, inp.env⟩ := by
+      NativeOK (scope.world (staticWorld inp.t inp.env p1.ctx p1.ctx.known)) ⟨checksIn, inp.env⟩ := by
     intro hk0
     have same : p1.ctx.known = checksIn.verdict_known := by
       simpa [synthetic.Context.impl.known, p1.live entry1.cached] using hk0
-    exact (holder p1.ctx (same ▸ (p1.resolutions entry1.cached.1).headsAt)).nativeOK_static
-  have hW0' : WorldExtends W0 (staticWorld inp.t inp.env p1.ctx p1.ctx.known) := by
+    exact hScopeIn.nativeOK_static same.symm (p1.live entry1.cached) (p1.resolutions entry1.cached.1)
+      (holder p1.ctx (same ▸ (p1.resolutions entry1.cached.1).headsAt))
+  have hW0' : WorldExtends W0 (scope.world (staticWorld inp.t inp.env p1.ctx p1.ctx.known)) := by
     rw [p1.ctx_eq]
     exact hW0
   obtain ⟨G1', hst1, _⟩ := stage_store_inv hW0' hst p1.selectStore nativeStart oldStart
@@ -784,13 +787,15 @@ start_proof generate_inner_ok_parts {cfg : limits.Config} {rows : U32 → Option
     intro _ _
     rw [← engineWorld_eq_staticWorld (en := { ck0.en with t := inp.t }) rfl hevc0 hctxc0 hknown0]
     exact captured_nat_reserved p1 entry1 hevc0 hctxc0 hknown0 hEI1
-  have native1 := (p1.checker_native entry1.cached.1 holderT baseT htc0 hevc0 hctxc0).2
+  have native1 := (p1.checker_native entry1.cached.1 entry1.cached.2.1 holderT baseT hScopeIn hScopeBase htc0 hevc0 hctxc0 hknown0).2
   have store1 := checker_with_safety_store hws (by rw [key1]; exact hK1)
   obtain ⟨G1, Δ1, ul, hinv1, ho1, hX1, hev1, hctx1, hkn1, hpar1, huns1, hpart1, hxN1, hxL1, hrl,
     hlv, hlvC, hall, hallC, hgI1, ⟨pqs, hrun, hTP, hlitP, hvfP⟩, hplen, hrecF, hils, hE1Live, hgen1,
     hnat1, hvk1, hxLt1, himpZero, hunif⟩ :=
-    generate_phase1 hokI hlwI hinstI hEL envCtx1 hK1 hKO1 hW1 hst1 nat1 htys hctys hfs hi0 hpl hws native1
+    generate_phase1 (scope := scope) hokI hlwI hinstI hEL envCtx1 hK1 hKO1 hW1 hst1 nat1 htys hctys hfs hi0 hpl hws native1
       hfd hrec
+  have hScopeCk1 : ScopeHolder scope ck1.en.s.verdict_known ck1.en.s.native :=
+    hScope1.of_eq (hnat1.trans store1.1) (hvk1.trans store1.2)
   have hProjsOk := init_projs_eta_ok hprojs
   have hKOk := init_k_target_ok hi0 hk
   have hLEOk := check_large_elim_ok hi0 hle
@@ -800,7 +805,7 @@ start_proof generate_inner_ok_parts {cfg : limits.Config} {rows : U32 → Option
     ck1 ck2 ck3 ck7 ck8 saved evSaved restored truncated savedWritten tempInp inp1 before2 before3
     t7 e7 checksIn checks3 p1 p2 p3 declared checked out rulesChecks checksOut without hi0
     hsave haxioms hc2 hcc hrestore htrunc hrefresh hreset hdci hdc hbr hws7 hrd hwr hdcl hcr hir
-    T holder base start initial entry1 cache hEL hsc0 selected1 store1 G1 Δ1 ul hinv1 ho1 hX1
+    scope T holder base hScopeIn hScopeBase hScopeCk1 start initial entry1 cache hEL hsc0 selected1 store1 G1 Δ1 ul hinv1 ho1 hX1
     hev1 hctx1 hkn1 hpar1 huns1 hpart1 hxN1 hxL1 hrl hlv hlvC hall hallC hgI1 pqs hrun hTP hlitP
     hvfP hplen hrecF hils hE1Live hgen1 hnat1 hvk1 hxLt1 himpZero hunif hProjsOk hKOk hLEOk hEtaOk
 
@@ -854,8 +859,9 @@ resume_proof generate_inner_ok_parts := by
     rw [hTempBase, hTempT]
     exact base.grow hxN1 hxL1 (by rw [hTempKeys]; exact .refl _) (by rw [hTempNames]; exact .refl _)
       (rowsKept_of_rows hEL.table hEAxLive.table hsubAx)
-  have native2 := (p2.checker_native trackedTemp.cached.1 holder2 base2 htc2 hevc2 hctxc2).2
-  have nativeOld2 := p2.nativeOld trackedTemp.cached.1 holder2 htc2 hevc2 hctxc2
+  have hknown2 := Result.ok_injective (hknc2.symm.trans hK2)
+  have native2 := (p2.checker_native trackedTemp.cached.1 trackedTemp.cached.2.1 holder2 base2 hScopeCk1 (by rw [hTempBase]; exact hScopeBase) htc2 hevc2 hctxc2 hknown2).2
+  have nativeOld2 := p2.nativeOld trackedTemp.cached.1 trackedTemp.cached.2.1 holder2 hScopeCk1 htc2 hevc2 hctxc2 hknown2
   have hE2Ctx := envCtx2 _ _ hEAxLive
   have hNat2 : ∀ n, (engineWorld ck2.en).authorized n → NatReservedOK (engineWorld ck2.en) := by
     intro _ _
@@ -889,11 +895,11 @@ resume_proof generate_inner_ok_parts := by
         (arenaLen_le_of_extends hokI.terms.store.packed ho1.store.terms.store.packed hxN1.packed))
       (fun i0' hi0' => by rw [hi0] at hi0'; cases hi0'; rfl)
       hrl (by rw [vec_deref_val]; exact hrun) hvfP hcc
-  clear * - rows ctx inp inds ctors recnames hokI hlwI hEI hntI hcI htys hfs hcfs hrlen hrn hrsv
+  clear * - scope rows ctx inp inds ctors recnames hokI hlwI hEI hntI hcI htys hfs hcfs hrlen hrn hrsv
     t i0 levels params names recps shapes res elim ils recursive decls ck1 ck3 ck7 ck8
     saved evSaved restored truncated savedWritten tempInp inp1 before2 before3 t7 e7 checksIn checks3
     p1 p2 p3 declared checked out rulesChecks checksOut without hi0 hsave haxioms hrestore htrunc
-    hrefresh hreset hdci hdc hbr hws7 hrd hwr hdcl hcr hir T holder base start initial entry1 hEL
+    hrefresh hreset hdci hdc hbr hws7 hrd hwr hdcl hcr hir T holder base hScopeIn hScopeBase start initial entry1 hEL
     store1 G1 Δ1 ul hinv1 ho1 hX1 hev1 hctx1 hkn1 hpar1 huns1 hpart1 hxN1 hxL1 hrl hlv hlvC hall
     hallC hgI1 pqs hrun hTP hlitP hvfP hplen hrecF hils hE1Live hgen1 hnat1 hvk1 himpZero hunif
     hProjsOk hKOk hLEOk hEtaOk hrecordAx hTempNames hTempMap hTempKeys hTempIntern hsubAx hEAxLive
@@ -1031,7 +1037,7 @@ resume_proof generate_inner_ok_parts := by
   clear * - rows ctx inp inds ctors recnames hokI hEI hntI htys hfs hcfs hrlen hrn hrsv
     t i0 levels params names recps shapes res elim ils recursive decls ck1 ck3 ck7 ck8
     tempInp before2 before3 t7 e7 checksIn checks3 p1 p2 p3 declared checked out rulesChecks checksOut
-    without hreset hws7 hrd hwr hdcl hcr hir holder base start entry1 hEL store1 G1 Δ1 ul hinv1 ho1
+    without hreset hws7 hrd hwr hdcl hcr hir scope holder base hScopeIn hScopeBase start entry1 hEL store1 G1 Δ1 ul hinv1 ho1
     hX1 hev1 hctx1 hkn1 hpar1 huns1 hpart1 hxN1 hxL1 hrl hlv hlvC hall hallC hgI1 pqs hrun hTP hlitP
     hvfP hplen hrecF hils hgen1 hnat1 hvk1 himpZero hunif hProjsOk hKOk hLEOk hEtaOk hrecordAx
     hTempNames hTempMap hTempKeys hTempIntern hsubAx hEAxLive trackedTemp store2 G3 Δ3 hinv3 ho3 hX13
@@ -1082,8 +1088,11 @@ resume_proof generate_inner_ok_parts := by
   have hKO3 := p3.knownOK tracked3.cached.1
   have hE7 := envCtx3 _ _ hE7Live
   obtain ⟨htc7, hevc7, hctxc7, hknc7, _⟩ := checker_with_safety_fields hws7
-  have native3 := (p3.checker_native tracked3.cached.1 holder3 base3 htc7 hevc7 hctxc7).2
-  have nativeOld3 := p3.nativeOld tracked3.cached.1 holder3 htc7 hevc7 hctxc7
+  have hScope3 : ScopeHolder scope checks3.verdict_known checks3.native :=
+    ScopeHolder.of_provenance hScopeIn hScopeBase from123
+  have hknown7 := Result.ok_injective (hknc7.symm.trans hK3)
+  have native3 := (p3.checker_native tracked3.cached.1 tracked3.cached.2.1 holder3 base3 hScope3 (by rw [hb3base]; exact hScopeBase) htc7 hevc7 hctxc7 hknown7).2
+  have nativeOld3 := p3.nativeOld tracked3.cached.1 tracked3.cached.2.1 holder3 hScope3 htc7 hevc7 hctxc7 hknown7
   have hNat3 : ∀ n, (engineWorld ck7.en).authorized n → NatReservedOK (engineWorld ck7.en) := by
     intro _ _
     exact captured_nat_reserved p3 tracked3 hevc7 hctxc7 (Result.ok_injective (hknc7.symm.trans hK3))
@@ -1097,9 +1106,9 @@ resume_proof generate_inner_ok_parts := by
       (arenaLen_le_of_extends hokI.terms.store.packed ho7.store.terms.store.packed (hxN13.trans hN37').packed)
   have hcls7 : ∀ i ∈ inds.val, RawScoped ck7.en.t.scope i.d.ty (fun _ => False) :=
     fun i hi => RawScoped.of_closed (hfs i hi).1 (hxN13.trans hN37')
-  clear * - rows ctx inp inds ctors recnames hEI hntI hcfs hrlen hrn hrsv t i0 levels params names
+  clear * - scope rows ctx inp inds ctors recnames hEI hntI hcfs hrlen hrn hrsv t i0 levels params names
     recps shapes res elim ils recursive decls ck1 ck3 ck7 ck8 tempInp before3 t7 e7 checksIn checks3
-    p1 p2 p3 declared checked out rulesChecks checksOut without hws7 hrd hwr hdcl hcr hir holder base
+    p1 p2 p3 declared checked out rulesChecks checksOut without hws7 hrd hwr hdcl hcr hir holder base hScopeIn hScopeBase
     start entry1 hEL G1 Δ1 ul hinv1 ho1 hX1 hev1 hctx1 hkn1 hpar1 huns1 hpart1 hxN1 hxL1 hrl hlv hlvC
     hall hallC hgI1 pqs hrun hTP hlitP hvfP hplen hrecF hils hgen1 himpZero hunif hProjsOk hKOk hLEOk
     hEtaOk hrecordAx hTempNames hTempMap hTempKeys hTempIntern hsubAx hEAxLive trackedTemp G3 Δ3 hinv3
@@ -1152,7 +1161,7 @@ resume_proof generate_inner_ok_parts := by
       exact hrsv i n ind hni hind text hx ht
   clear * - rows ctx inp inds recnames hntI t i0 levels names decls ck1 ck3 ck8 tempInp before3
     e7 checksIn checks3 p1 p2 p3 declared checked out rulesChecks checksOut without hws7 hwr hdcl
-    hcr hir holder base start entry1 hEL G1 Δ1 ul hinv1 ho1 hX1 hev1 hctx1 hkn1 hpar1 huns1 hpart1
+    hcr hir scope holder base hScopeIn hScopeBase start entry1 hEL G1 Δ1 ul hinv1 ho1 hX1 hev1 hctx1 hkn1 hpar1 huns1 hpart1
     hxN1 hrl hlv hlvC hall hallC hgI1 pqs hrun hTP hlitP hvfP hplen hrecF hils hgen1 himpZero hunif
     hProjsOk hKOk hLEOk hEtaOk hrecordAx hTempNames hTempMap hTempKeys hTempIntern hsubAx hEAxLive
     trackedTemp G3 Δ3 hinv3 ho3 hX13 hev3 hctx3 hk3 hpar3 huns3 hpart3 hxN3 hxL3 hloc3 hcerts hxN13
@@ -1206,9 +1215,12 @@ resume_proof generate_inner_ok_parts := by
   have hc8 : ck8.en.context = p3.ctx := hq8.context.trans hctx7
   have hk8 : ck8.en.known = p3.ctx.known :=
     hq8.known.trans (Result.ok_injective (hknc7.symm.trans hK3))
-  have hst8 : StoreInv (staticWorld ck8.en.t e7 p3.ctx p3.ctx.known) G8 ck8.en.s e7 := by
+  have hScope8 : ScopeHolder scope ck8.en.s.verdict_known ck8.en.s.native :=
+    ScopeHolder.of_provenance hScopeIn hScopeBase from8
+  have hst8 : StoreInv (scope.world (staticWorld ck8.en.t e7 p3.ctx p3.ctx.known)) G8 ck8.en.s e7 := by
     have h := hq8.inv.toStoreInv
-    rw [engineWorld_eq_staticWorld rfl he8 hc8 hk8, he8] at h
+    change StoreInv (scope.world (engineWorld ck8.en)) G8 ck8.en.s ck8.en.env at h
+    rw [congrArg scope.world (engineWorld_eq_staticWorld rfl he8 hc8 hk8), he8] at h
     exact h
   have hE8c := hE7.grow hxN78 hlw7.mem hq8.outer.levels.mem hxL78
   obtain ⟨_, _, _, _, _, _, _, hED8, _⟩ := declare_ok hdcl hE8c hrowsW
@@ -1230,14 +1242,18 @@ resume_proof generate_inner_ok_parts := by
       ← engineWorld_eq_staticWorld (en := en1) rfl rfl rfl rfl]
     exact engineWorld_extends_rows (.refl _) (.refl _) hE8c.table hED8.table hsubD hnD rfl
       (fun _ hm => hm.grow (.refl _) (.refl _) keepKeys keepNames keepHeads keepRows)
-  have hstD : StoreInv (staticWorld ck8.en.t declared.env p3.ctx p3.ctx.known) G8 ck8.en.s declared.env := by
+  have hstD : StoreInv (scope.world (staticWorld ck8.en.t declared.env p3.ctx p3.ctx.known)) G8 ck8.en.s declared.env := by
     have valid := VerdictsOK.grow hv8 (.refl _) (.refl _) keepKeys keepNames keepHeads keepRows
-    exact (StoreInv.env_grow hst8 hE8c hED8 hsubD).mono_world_of_native worldGrow valid.nativeOK_static
+    have resD : KnownResolutions declared.env p3.ctx p3.ctx.known := fun i text o ht ho =>
+      (resolve_dead e7 declared.env p3.ctx text (p3.live tracked3.cached)).trans (p3.resolutions tracked3.cached.1 i text o ht ho)
+    have natD := hScope8.nativeOK_static (reader := declared.env) (hq8.verdictKnown.trans (store7.2.trans key8))
+      (p3.live tracked3.cached) resD valid
+    exact (StoreInv.env_grow hst8 hE8c hED8 hsubD).mono_world_of_native (scope.mono worldGrow) natD
   have generation8 : ck8.en.s.generation = some p3.ctx.generation :=
     hq8.generation.trans ((checker_with_safety_generation hws7).trans (stage_store_generation p3.selectStore))
   have hEContextD : EnvOK ck8.en.t declared.env declared.context rowsD :=
     hEDctx (p3.ctx_eq ▸ hE8c) hE9Live
-  clear * - rows ctx inp inds recnames hntI t i0 levels decls ck1 ck3 ck8 tempInp before3
+  clear * - scope rows ctx inp inds recnames hntI t i0 levels decls ck1 ck3 ck8 tempInp before3
     e7 p1 p2 p3 declared hwr hdcl hcr hir start entry1 hEL G1 Δ1 ul hinv1 ho1 hX1 hev1 hctx1 hkn1
     hpar1 huns1 hpart1 hxN1 hrl hlv hlvC hall hallC hgI1 pqs hrun hTP hlitP hvfP hplen hrecF hils
     hgen1 himpZero hunif hProjsOk hKOk hLEOk hEtaOk hrecordAx hTempNames hTempMap hTempKeys
@@ -1245,7 +1261,7 @@ resume_proof generate_inner_ok_parts := by
     hxN3 hxL3 hloc3 hcerts hxN13 hxL13 hMap1 hmap2 hres3 hCtorsFilt ds hds hsub1 hmap3 hsub2 hb3base
     hsc7 hip7 hxL7 hE7Live hnt7 hknE7 hbf hbt hbfe hbte tracked3 G7 Δ7 hinv7 ho7 ht7 hev7 hctx7 hp7
     htys7 hcls7 crs hcrs7 hlen G8 hq8 hsn hdo hcounts hIE hN38 hL38 hE9 hrows trackedD withoutVal
-    progressD hEDLive hDt from8 hkeysI holderD baseD hstD generation8 hEContextD rows3
+    progressD hEDLive hDt hDb from8 hkeysI holderD baseD hScope8 hScopeBase hstD generation8 hEContextD rows3
 
 resume_proof generate_inner_ok_parts := by
   have hNatD : NatReservedOK (staticWorld declared.t declared.env declared.context declared.context.known) := by
@@ -1257,13 +1273,13 @@ resume_proof generate_inner_ok_parts := by
     obtain ⟨o, spelled⟩ := spelling_returns hEDLive.table trackedD.total trackedD.route fixed
     have eq := Result.ok_injective ((trackedD.cached.2.2.2 text fixed o spelled).symm.trans resolves)
     exact (spelling_positive hEDLive.table (eq ▸ spelled)).2.1
-  have entryD : GenerationCheckInput declared ck8.en.s
+  have entryD : GenerationCheckInput scope declared ck8.en.s
       (((alloc.vec.Vec.deref decls).val.map clearRules).foldl
         (fun r d => Function.update r d.name (some d)) rows3) := by
     rw [← withoutVal]
     refine ⟨hDt.symm ▸ hq8.outer.store, hDt.symm ▸ hq8.outer.levels, hDt.symm ▸ hq8.outer.inst,
       hDt.symm ▸ hEContextD, hDt.symm ▸ hEDLive, trackedD.cached.2.1, trackedD.cached.2.2.1, trackedD.cached.1,
-      fun _ => hNatD, ?_, holderD, baseD⟩
+      fun _ => hNatD, ?_, holderD, baseD, hScope8, hDb.symm ▸ hScopeBase⟩
     intro retained
     have genEq := retained_generation generation8 retained
     have contextEq : declared.context = p3.ctx := by
@@ -1309,14 +1325,14 @@ resume_proof generate_inner_ok_parts := by
             Function.update r i.d.name (some (axiomRow i))) rows inds.val n).isSome = true at h
         rw [hfold] at h; exact .inl h)
     hk1s hk3s
-  have hX13k : WorldExtends (engineWorld ck1.en) (engineWorld { ck3.en with known := ck1.en.known }) :=
-    engineWorld_extends_known (added := inds.val.map (·.d.name)) hxN3 hxL3
+  have hX13k : WorldExtends (scopedEngineWorld scope ck1.en) (scopedEngineWorld scope { ck3.en with known := ck1.en.known }) :=
+    scope.mono (engineWorld_extends_known (added := inds.val.map (·.d.name)) hxN3 hxL3
       (by rw [hev1]; exact hEL.table) (by rw [hev3]; exact hEAxLive.table)
       hsubAx (by rw [hev3, hTempNames, hev1]) (by rw [hev3, hTempKeys, hev1])
       (by rw [hev1, hctx1, hkn1]; exact p1.resolutions entry1.cached.1)
       (by rw [hev3, hctx3, hk3]; exact p2.resolutions trackedTemp.cached.1)
-      hcls (by rw [hev1, hev3]; exact rowsKept_of_rows hEL.table hEAxLive.table hsubAx)
-  clear * - inp t levels ck8 before3 e7 p1 p2 p3 entry1 hEL G1 Δ1 ul hinv1 ho1 hX1 hev1 hpar1
+      hcls (by rw [hev1, hev3]; exact rowsKept_of_rows hEL.table hEAxLive.table hsubAx))
+  clear * - scope inp t levels ck8 before3 e7 p1 p2 p3 entry1 hEL G1 Δ1 ul hinv1 ho1 hX1 hev1 hpar1
     huns1 hpart1 hxN1 hrl hlv hlvC hall hallC hgI1 pqs hrun hTP hlitP hvfP hplen hrecF hils hgen1
     himpZero hunif hProjsOk hKOk hLEOk hEtaOk hTempNames hTempMap hsubAx hEAxLive trackedTemp G3 Δ3
     hinv3 ho3 hX13 hev3 hctx3 hk3 hpar3 huns3 hpart3 hxN3 hxL3 hloc3 hcerts hxN13 hxL13 hMap1 hmap2
@@ -1438,25 +1454,27 @@ theorem generate_inner_ok {cfg : limits.Config} {ctx : synthetic.Context}
     (T : CacheTrack inp inp)
     (holder : HolderOK inp.t inp.env checksIn.verdict_known checksIn.native)
     (base : HolderOK inp.t inp.env inp.base_verdicts.1 inp.base_verdicts.2)
-    {W0 : World} (hW0 : WorldExtends W0 (staticWorld inp.t inp.env inp.context inp.context.known))
+    (hScopeIn : ScopeHolder scope checksIn.verdict_known checksIn.native)
+    (hScopeBase : ScopeHolder scope inp.base_verdicts.1 inp.base_verdicts.2)
+    {W0 : World} (hW0 : WorldExtends W0 (scope.world (staticWorld inp.t inp.env inp.context inp.context.known)))
     (hst : StoreInv W0 G checksIn inp.env) :
     ∃ (G1 : Ghost) (Δ1 : Ctx) (ul : Lvl) (pqs : List (U32 × RawTerm)) (ds : List env.Decl)
       (G3 : Ghost) (Δ3 : Ctx) (G7 : Ghost) (Δ7 : Ctx),
-      Inv (engineWorld ck1.en) G1 Δ1 ck1.en ∧ WorldExtends (staticWorld inp.t inp.env inp.context inp.context.known) (engineWorld ck1.en) ∧
+      Inv (scopedEngineWorld scope ck1.en) G1 Δ1 ck1.en ∧ WorldExtends (scope.world (staticWorld inp.t inp.env inp.context inp.context.known)) (scopedEngineWorld scope ck1.en) ∧
       EnvOK ck1.en.t ck1.en.env ck1.en.context rows ∧
       (ck1.en.env = inp.env ∧ ck3.en.env.name_map = inp.env.name_map) ∧
       Δ1.params = i0.d.params.val ∧ Δ1.unsafe_ = i0.d.unsafe_ ∧ Δ1.partial_ = false ∧
       LvlEval (arenaCell ck1.en.t.u.levels) res ul ∧
       List.Forall₂ (LvlEval (arenaCell ck1.en.t.u.levels)) levels.val (paramLevels i0.d.params.val) ∧
       List.Forall₂ (fun l p => arenaCell ck1.en.t.u.levels l.val = some (.Param p)) levels.val i0.d.params.val ∧
-      (∀ ind ∈ inds.val, FormerCert (engineWorld ck1.en) G1.locals Δ1 ck1.en ck1.gadgets params i0.params.val
+      (∀ ind ∈ inds.val, FormerCert (scopedEngineWorld scope ck1.en) G1.locals Δ1 ck1.en ck1.gadgets params i0.params.val
         ind.d.ty (i0.params.val + ind.indices.val) ul) ∧
       (∀ s (hs : s < inds.val.length), ∃ xs, xs.length = i0.params.val + (inds.val[s]'hs).indices.val ∧
-          FormerCertClean (engineWorld ck1.en) G1.locals Δ1 ck1.en ck1.gadgets params
+          FormerCertClean (scopedEngineWorld scope ck1.en) G1.locals Δ1 ck1.en ck1.gadgets params
             (inds.val[s]'hs).d.ty i0.params.val xs ul ∧
           (∀ k (hk : k < xs.length) xi, termCell ck1.en.t.scope (xs[k]'hk).1.val = some (.Free xi) →
             ∀ lid l, G1.locals Δ1.context lid = some l → l.index = xi.val → l.ty.Below 0 ∧ l.value = none) ∧
-          ∀ k (hk : k < xs.length), BinderPolarity (engineWorld ck1.en) G1.locals Δ1 ck1.en ck1.gadgets
+          ∀ k (hk : k < xs.length), BinderPolarity (scopedEngineWorld scope ck1.en) G1.locals Δ1 ck1.en ck1.gadgets
             (decide (s = 0)) i0.params.val k (xs[k]'hk)) ∧ GadgetsInv ck1.en.t rows ck1.gadgets ∧
       OpenedRun ck1.en.t.scope ck1.en.locals params.val pqs ∧
       (∀ bytes, (∀ ind ∈ inds.val, RawLit bytes inp.t.scope ind.d.ty) →
@@ -1494,7 +1512,7 @@ theorem generate_inner_ok {cfg : limits.Config} {ctx : synthetic.Context}
         i.ctors.val = (ctors.val.filter fun c => decide (c.induct = i.d.name)).map (·.d.name)) ∧
       List.Forall₂ (IndRow i0.params recursive (alloc.vec.Vec.deref names) res) (inds.val.zip ils.val) ds ∧
       ils.val.length = inds.val.length ∧
-      (Inv (engineWorld ck3.en) G3 Δ3 ck3.en ∧
+      (Inv (scopedEngineWorld scope ck3.en) G3 Δ3 ck3.en ∧
         OuterOK (inds.val.foldl (fun (r : U32 → Option env.Decl) (i : inductive.Ind) =>
           Function.update r i.d.name (some (axiomRow i))) rows) ck3.en ∧
         ck3.en.context = p2.ctx ∧ ck3.en.known = p2.ctx.known ∧ ck3.en.env.names = ck1.en.env.names ∧
@@ -1511,8 +1529,8 @@ theorem generate_inner_ok {cfg : limits.Config} {ctx : synthetic.Context}
               Function.update r i.d.name (some (axiomRow i))) rows) m).isSome) ∧
       NameTablesOK ck3.en.env ∧
       LevelArenaWF ck3.en.t.u.levels ∧
-      (p2.ctx = p1.ctx → WorldExtends (engineWorld ck1.en) (engineWorld ck3.en)) ∧
-      WorldExtends (engineWorld ck1.en) (engineWorld { ck3.en with known := ck1.en.known }) ∧
+      (p2.ctx = p1.ctx → WorldExtends (scopedEngineWorld scope ck1.en) (scopedEngineWorld scope ck3.en)) ∧
+      WorldExtends (scopedEngineWorld scope ck1.en) (scopedEngineWorld scope { ck3.en with known := ck1.en.known }) ∧
       TermArenasExtend inp.t.scope ck1.en.t.scope ∧
       TermArenasExtend ck1.en.t.scope ck3.en.t.scope ∧
       ArenaExtends ck1.en.t.u.levels ck3.en.t.u.levels ∧
@@ -1521,11 +1539,11 @@ theorem generate_inner_ok {cfg : limits.Config} {ctx : synthetic.Context}
         ck0.en.context = p2.ctx ∧
         CtorCert (inds.val.foldl (fun (r : U32 → Option env.Decl) (i : inductive.Ind) =>
             Function.update r i.d.name (some (axiomRow i))) rows)
-          (engineWorld ck3.en) G3.locals Δ3 ck0 ck3 x inds (alloc.vec.Vec.deref params) (alloc.vec.Vec.deref levels)
+          (scopedEngineWorld scope ck3.en) G3.locals Δ3 ck0 ck3 x inds (alloc.vec.Vec.deref params) (alloc.vec.Vec.deref levels)
           ul .Positive sh) ctors.val shapes.val ∧
       t7.scope = ck3.en.t.scope ∧ t7.instance_params = ck3.en.t.instance_params ∧
       ArenaExtends ck3.en.t.u.levels t7.u.levels ∧
-      Inv (engineWorld ck7.en) G7 Δ7 ck7.en ∧
+      Inv (scopedEngineWorld scope ck7.en) G7 Δ7 ck7.en ∧
       OuterOK (ctors.val.foldl
         (fun (r : U32 → Option env.Decl) (c : inductive.Ctor) => Function.update r c.d.name (some (ctorRow i0.params c)))
         (ds.foldl (fun (r : U32 → Option env.Decl) (d : env.Decl) => Function.update r d.name (some d)) rows))
@@ -1585,7 +1603,7 @@ theorem generate_inner_ok {cfg : limits.Config} {ctx : synthetic.Context}
             ((decls.val.map clearRules).foldl (fun (r : U32 → Option env.Decl) (d : env.Decl) => Function.update r d.name (some d))
               (ctors.val.foldl (fun (r : U32 → Option env.Decl) (c : inductive.Ctor) => Function.update r c.d.name (some (ctorRow i0.params c)))
                 (ds.foldl (fun (r : U32 → Option env.Decl) (d : env.Decl) => Function.update r d.name (some d)) rows))) rule.rhs) :=
-  @generate_inner_ok_parts cfg rows
+  @generate_inner_ok_parts scope cfg rows
     ctx inp inds ctors recnames G hokI hlwI hinstI hEI hntI hcI htys hctys
     hfs hcfs hflags hrlen hrn hrsv t i0 levels params names recps shapes res
     elim ils recursive decls ck0 ck1 ck2 ck3 ck7 ck8 saved evSaved restored
@@ -1593,7 +1611,7 @@ theorem generate_inner_ok {cfg : limits.Config} {ctx : synthetic.Context}
     p1 p2 p3 depCtx declared checked out rulesChecks checksOut without hi0 hpl
     hws hfd hrec hprojs hk hle hsave hwritten haxioms hc2 hcc heta hrestore
     htrunc hrefresh hreset hdci hdc hbr hws7 hrd hdep hwr hdcl hcr hir T holder
-    base W0 hW0 hst
+    base hScopeIn hScopeBase W0 hW0 hst
 
 
 end Layered.Check

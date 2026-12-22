@@ -23,22 +23,88 @@ theorem PackageCapture.ctx_eq {entry : parse.Input} {checks : nbe.Store} (p : Pa
     p.ctx = entry.context :=
   input_context_eq p.capture
 
+/-- Under `scope`, a verdict map `vs` tagged with `k` is eligible whenever a nonlive context resolves `k`. -/
+def ScopeHolder (scope : CheckScope) (k : nbe.Known) (vs : NativeVerdicts) : Prop :=
+  match scope with
+  | .full => True
+  | .package eligible =>
+    ∀ (ev : env.Environment) (c : synthetic.Context), c.live = false →
+      KnownResolutions ev c k → ∀ n, (n, true) ∈ vs.contents.entries → eligible k n
+
+theorem ScopeHolder.of_provenance {scope : CheckScope} {s out : nbe.Store}
+    {base : nbe.Known × NativeVerdicts}
+    (old : ScopeHolder scope s.verdict_known s.native)
+    (imported : ScopeHolder scope base.1 base.2) (src : VerdictsFrom out s base) :
+    ScopeHolder scope out.verdict_known out.native := by
+  cases scope with
+  | full => trivial
+  | package eligible =>
+    intro ev c hlive hres n hmem
+    rcases src n hmem with ⟨h, key⟩ | ⟨h, key⟩
+    · rw [key] at hres ⊢
+      exact old ev c hlive hres n h
+    · rw [key] at hres ⊢
+      exact imported ev c hlive hres n h
+
+theorem ScopeHolder.of_eq {scope : CheckScope} {s out : nbe.Store}
+    (h : ScopeHolder scope s.verdict_known s.native)
+    (hn : out.native = s.native) (hk : out.verdict_known = s.verdict_known) :
+    ScopeHolder scope out.verdict_known out.native := by
+  rw [hn, hk]; exact h
+
+theorem ScopeHolder.nativeOK_static {scope : CheckScope} {t : term.Terms} {ev : env.Environment}
+    {ctx : synthetic.Context} {kn : nbe.Known} {s : nbe.Store} {reader : env.Environment}
+    (hs : ScopeHolder scope s.verdict_known s.native)
+    (hkey : s.verdict_known = kn) (hlive : ctx.live = false) (hres : KnownResolutions ev ctx kn)
+    (hcur : VerdictsOK t ev ctx s.native) :
+    NativeOK (scope.world (staticWorld t ev ctx kn)) ⟨s, reader⟩ := by
+  cases scope with
+  | full => exact hcur.nativeOK_static
+  | package eligible =>
+    intro n yes hmem hy
+    subst yes
+    have hauth : (CheckScope.world (.package eligible) (staticWorld t ev ctx kn)).authorized n :=
+      ⟨hcur n hmem, hkey ▸ hs ev ctx hlive (hkey ▸ hres) n hmem⟩
+    exact ⟨fun _ _ => hauth, fun _ _ => hauth, fun _ => hauth⟩
+
+theorem ScopeHolder.nativeOK_engine {scope : CheckScope} {ck : check.Checker}
+    {s : nbe.Store} {reader : env.Environment}
+    (hs : ScopeHolder scope s.verdict_known s.native)
+    (hkey : s.verdict_known = ck.en.known) (hlive : ck.en.context.live = false)
+    (hres : KnownResolutions ck.en.env ck.en.context ck.en.known)
+    (hcur : VerdictsOK ck.en.t ck.en.env ck.en.context s.native) :
+    NativeOK (scopedEngineWorld scope ck.en) ⟨s, reader⟩ := by
+  cases scope with
+  | full => exact hcur.nativeOK_for
+  | package eligible =>
+    intro n yes hmem hy
+    subst yes
+    have hauth : (scopedEngineWorld (.package eligible) ck.en).authorized n :=
+      ⟨hcur n hmem, by change eligible ck.en.known n; rw [← hkey]; exact hs ck.en.env ck.en.context hlive (hkey ▸ hres) n hmem⟩
+    exact ⟨fun _ _ => hauth, fun _ _ => hauth, fun _ => hauth⟩
+
 /-- The selected store is justified at a checker over the entry's terms and environment at the captured context. -/
-theorem PackageCapture.checker_native {entry : parse.Input} {checks : nbe.Store} (p : PackageCapture entry checks)
+theorem PackageCapture.checker_native {scope : CheckScope} {entry : parse.Input} {checks : nbe.Store} (p : PackageCapture entry checks)
     {ck : check.Checker} (cache : KnownResolutions entry.env entry.context entry.context.known)
+    (hlive : entry.context.live = false)
     (holder : HolderOK entry.t entry.env checks.verdict_known checks.native)
     (base : HolderOK entry.t entry.env entry.base_verdicts.1 entry.base_verdicts.2)
-    (ht : ck.en.t = entry.t) (he : ck.en.env = entry.env) (hc : ck.en.context = p.ctx) :
+    (hS : ScopeHolder scope checks.verdict_known checks.native)
+    (hB : ScopeHolder scope entry.base_verdicts.1 entry.base_verdicts.2)
+    (ht : ck.en.t = entry.t) (he : ck.en.env = entry.env) (hc : ck.en.context = p.ctx)
+    (hkn : ck.en.known = p.ctx.known) :
     VerdictsOK ck.en.t ck.en.env ck.en.context p.selected.native ∧
-    NativeOK (engineWorld ck.en) ⟨p.selected, entry.env⟩ := by
+    NativeOK (scopedEngineWorld scope ck.en) ⟨p.selected, entry.env⟩ := by
   have res : KnownResolutions entry.env p.ctx p.ctx.known := by
     rw [p.ctx_eq]
     exact cache
   obtain ⟨_, _, _, _, _, valid, _⟩ := stage_store_frame res holder base p.selectStore
+  obtain ⟨hKey, hProv⟩ := stage_store_from p.selectStore
   have v : VerdictsOK ck.en.t ck.en.env ck.en.context p.selected.native := by
     rw [ht, he, hc]
     exact valid
-  exact ⟨v, v.nativeOK_for⟩
+  refine ⟨v, (ScopeHolder.of_provenance hS hB hProv).nativeOK_engine (hKey.trans hkn.symm)
+    (by rw [hc, p.ctx_eq]; exact hlive) (by rw [he, hc, hkn]; exact res) v⟩
 
 /-- At an input with a clean cache, the live environment invariant holds at the captured context, over any terms. -/
 theorem PackageCapture.envCtx {entry : parse.Input} {checks : nbe.Store} (p : PackageCapture entry checks)

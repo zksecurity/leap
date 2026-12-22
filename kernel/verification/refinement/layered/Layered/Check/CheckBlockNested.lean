@@ -262,7 +262,7 @@ private theorem with_restored_axiom_formers_step_trackP {P : parse.Input → Pro
 /-- Generalized core of `generate_nested_nested_core` parameterized by an explicit `SaveDeclsStep`
 and the decomposed `generate_inner` call equations (matching both `generate_inner_calls` and
 `generate_inner_calls_reply`). -/
-theorem generate_nested_nested_core_of_steps {cfg : limits.Config} {W0 : Nbe.World}
+theorem generate_nested_nested_core_of_steps {scope : CheckScope} {cfg : limits.Config} {W0 : Nbe.World}
     {rows : U32 → Option env.Decl} {input out inp1 inp2 inputR inp0 inpA inpB inpC input4 input5 input6 input7
       input8 input9 input10 input11 input12 : parse.Input}
     {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor} {recnames : Slice U32}
@@ -277,7 +277,9 @@ theorem generate_nested_nested_core_of_steps {cfg : limits.Config} {W0 : Nbe.Wor
     (cached : CachedContextOK input)
     (holder : HolderOK input.t input.env checks.verdict_known checks.native)
     (base : HolderOK input.t input.env input.base_verdicts.1 input.base_verdicts.2)
-    (hW0 : WorldExtends W0 (staticWorld input.t input.env input.context input.context.known))
+    (hScopeIn : ScopeHolder scope checks.verdict_known checks.native)
+    (hScopeBase : ScopeHolder scope input.base_verdicts.1 input.base_verdicts.2)
+    (hW0 : WorldExtends W0 (scope.world (staticWorld input.t input.env input.context input.context.known)))
     (hst : StoreInv W0 G checks input.env)
     (hnt : NameTablesOK input.env) (hc : input.env.compact_name_intern = none)
     (hfs : ∀ i ∈ inds.val, DeclFacts input.t input.env i.d)
@@ -388,16 +390,17 @@ theorem generate_nested_nested_core_of_steps {cfg : limits.Config} {W0 : Nbe.Wor
       inp0.env.compact_name_intern = none ∧ CacheTrack inp0 inp0 ∧
       HolderOK inp0.t inp0.env checks1.verdict_known checks1.native ∧
       HolderOK inp0.t inp0.env inp0.base_verdicts.1 inp0.base_verdicts.2 ∧
-      StoreInv (staticWorld inp0.t inp0.env inp0.context inp0.context.known) GR checks1 inp0.env ∧
+      ScopeHolder scope checks1.verdict_known checks1.native ∧
+      StoreInv (scope.world (staticWorld inp0.t inp0.env inp0.context inp0.context.known)) GR checks1 inp0.env ∧
       TermsGrow inp0.t inpA.t ∧ TermsGrow inpA.t inpB.t ∧ TermsGrow inpC.t out.t ∧
       ArenaExtends inputR.env.names inpA.env.names ∧ NameTablesOK inpA.env ∧
       (∀ d ∈ generated.val, RowOK inpA.t inpA.env d) ∧
       TermsGrow input.t out.t := by
   obtain ⟨hR, _, hGrowR, hNamesR, hEnvR, _, hDeclR, hTotalR, hTablesR, hKeyGrowR, hNameKeepR, hKeysR, hJournalR,
-    hCacheR, hHolderR, hBaseR, ⟨GR, hInvR⟩, hIndR, hCtorR, hLenR, hGoodR, ⟨pqsR0, hRestoreR0⟩, hRecmapR, hRouteR,
+    hCacheR, hHolderR, hBaseR, hScope1, ⟨GR, hInvR⟩, hIndR, hCtorR, hLenR, hGoodR, ⟨pqsR0, hRestoreR0⟩, hRecmapR, hRouteR,
     hCompactR, nSafe⟩ :=
     nested_prefix_lit (gL := ⟨false, false, false⟩) (Allow := fun _ => True)
-      hok hlw hinst hE names route cached holder base hW0 hst hnt hc hfs hcfs hsI hsC hlenI hrec
+      hok hlw hinst hE names route cached holder base hScopeIn hScopeBase hW0 hst hnt hc hfs hcfs hsI hsC hlenI hrec
       (fun _ _ _ _ _ _ _ => ⟨rawHasLit_off, fun _ _ => trivial⟩)
       (fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ => ⟨fun _ _ => trivial, fun _ _ => trivial⟩) (fun _ _ => trivial)
       (fun _ _ _ _ => ⟨rawHasLit_off, fun _ _ => trivial⟩)
@@ -417,8 +420,8 @@ theorem generate_nested_nested_core_of_steps {cfg : limits.Config} {W0 : Nbe.Wor
       staticWorld inputR.t inputR.env input.context input.context.known := by
     rw [ht0, hctx0, ← hctxR]
     exact staticWorldOfLookupAgreement hEnvR (hctx0 ▸ ht0 ▸ hEnv0) hd0 hc0 hn0 hm0 hk0 hi0env
-  have hStore0 : StoreInv (staticWorld inp0.t inp0.env inp0.context inp0.context.known) GR checks1 inp0.env := by
-    rw [hWorld]
+  have hStore0 : StoreInv (scope.world (staticWorld inp0.t inp0.env inp0.context inp0.context.known)) GR checks1 inp0.env := by
+    rw [congrArg scope.world hWorld]
     exact StoreInv.env_congr_rows hInvR hEnvR hEnv0
   have hTables0 := hTablesR.congr hn0 hm0 hk0 hi0env
   have hCache0 : CachedContextOK inp0 := by
@@ -488,7 +491,7 @@ theorem generate_nested_nested_core_of_steps {cfg : limits.Config} {W0 : Nbe.Wor
     (fun _ _ i _ hi _ _ _ => (hIndR i (memDeref (List.mem_of_getElem? hi))).2.2.1)
     p1 p2 p3 hiA hparams hstart hformers hrecursive hprojsA hkA hleA hsaveA hwrittenA haxiomsA
     hcont2 hctors hetaA hrestoreA htruncA hrefreshA hresetA hdecInds hdecCtors hbranch
-    hstart3 hrecDecl hdep hwithoutA hdeclareA hcheckA hinstallA T0 hHolder0 hBase0 (.refl _) hStore0
+    hstart3 hrecDecl hdep hwithoutA hdeclareA hcheckA hinstallA T0 hHolder0 hBase0 hScope1 (by rw [hbv0, hR]; exact hScopeBase) (.refl _) hStore0
   obtain ⟨G1, D1, ul, pqs, ds, G3, D3, G7, D7, inv1, world1, env1, frame13, p1D, s1D, partial1,
     evalRes, evalLevels, uLevels, formerCerts, formerClean, gadgets, opened, litParams, tele, valueFree, lenParams,
     noRec, _, _, _, _, _, _, indCtors, rowsInd, lenIls, frame3, lookup3, tables3, levels3, world3, world3Old, growN1, growN3,
@@ -632,11 +635,15 @@ theorem generate_nested_nested_core_of_steps {cfg : limits.Config} {W0 : Nbe.Wor
   have heldBase5 : HolderOK input5.t input5.env input5.base_verdicts.1 input5.base_verdicts.2 := by
     rw [env5eq, base5eq]
     exact heldBase4.grow hxN5 hxL5 (.refl _) (.refl _) (rowsKept_refl _)
-  have hEntry5 : GenerationCheckInput input5 checks4 rows := by
+  have hScope4 : ScopeHolder scope checks4.verdict_known checks4.native :=
+    ScopeHolder.of_provenance hScope1 (by rw [hR]; exact hScopeBase) from4
+  have hScopeBase5 : ScopeHolder scope input5.base_verdicts.1 input5.base_verdicts.2 := by
+    rw [base5eq, base4, hR]; exact hScopeBase
+  have hEntry5 : GenerationCheckInput scope input5 checks4 rows := by
     obtain ⟨_, vs, kept⟩ := reset_keeping_verdicts_retained hCheck4
-      (staticWorld input5.t input5.env input5.context input5.context.known) input5.env
+      (scope.world (staticWorld input5.t input5.env input5.context input5.context.known)) input5.env
     exact ⟨hok5, hlw5, hinst5, env5, live5, cache5.2.1, cache5.2.2.1, cache5.1,
-      fun _ => capturedNatReserved env5 cache5 total5 route5, fun _ => ⟨_, vs, kept⟩, holder5, heldBase5⟩
+      fun _ => capturedNatReserved env5 cache5 total5 route5, fun _ => ⟨_, vs, kept⟩, holder5, heldBase5, hScope4, hScopeBase5⟩
   -- `nSafe : nst2.unsafe_ = false` comes directly from `nested_prefix_lit` above.
   have ctorSafety (c : inductive.Ctor) (mem : c ∈ ctors.val) : c.d.unsafe_ = nst2.unsafe_ :=
     (hsC c mem).trans nSafe.symm
@@ -663,7 +670,7 @@ theorem generate_nested_nested_core_of_steps {cfg : limits.Config} {W0 : Nbe.Wor
   have hEntry6 := hEntry5.afterDeclare env6 (terms6.symm ▸ live6) sub6 terms6 names6 keys6 base6 cache6
     (fun _ => nat6) (fun _ => by
       obtain ⟨_, vs, kept⟩ := reset_keeping_verdicts_retained hCheck4
-        (staticWorld input6.t input6.env input6.context input6.context.known) input6.env
+        (scope.world (staticWorld input6.t input6.env input6.context input6.context.known)) input6.env
       exact ⟨_, vs, kept⟩)
   obtain ⟨shape7, grow67, _, hEntry7, _⟩ := occurrencesFrame _ _ _ _ _ _ hocc hEntry6
   have grow57 : TermsGrow input5.t input7.t := terms6 ▸ grow67
@@ -720,7 +727,7 @@ theorem generate_nested_nested_core_of_steps {cfg : limits.Config} {W0 : Nbe.Wor
       cache6 cache10 (fun _ => nat6) (fun _ => nat10) ctorSafety hdeclInds hocc horiginal hdeclCtors
       hwithout hdeclare hcheckRestored hcompRules hinstall
   exact ⟨GR, hok0, hlw0, hinst0,
-    hEnv0.live_of_nameTables hTables0, hTables0, hCompact0, T0, hHolder0, hBase0, hStore0,
+    hEnv0.live_of_nameTables hTables0, hTables0, hCompact0, T0, hHolder0, hBase0, hScope1, hStore0,
     grow0A, growAB, growCOut, namesRA, tablesA, rowsA, growOut⟩
 
 end Layered.Check

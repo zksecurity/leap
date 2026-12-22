@@ -21,7 +21,7 @@ open Leap.Refinement.Terms Leap.Refinement.Levels Layered.Terms Layered.Nbe Laye
 
 namespace Layered.Check
 
-variable {rows : U32 → Option env.Decl}
+variable {scope : CheckScope} {rows : U32 → Option env.Decl}
 
 /-! ### `check_ctor_param_domains` -/
 
@@ -32,8 +32,8 @@ theorem param_domains_closure_ok {G : Ghost} {Δ : Ctx} {np : Usize} {params : S
     {ck ck' : check.Checker} {count : Usize} {a b : U32} {o : Option U32} {s' : inductive.check_ctor_param_domains.closure}
     (h : inductive.check_ctor_param_domains.closure.Insts.CoreOpsFunctionFnMutTupleMut4CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut
       (np, params, c0) (ck, count, a, b) = Result.ok (.Ok o, ck', s'))
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en) :
-    s' = (np, params, c0) ∧ ck'.gadgets = ck.gadgets ∧ ∃ G', QuotePost rows G Δ ck.en ck'.en G' ∧
+    (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en) :
+    s' = (np, params, c0) ∧ ck'.gadgets = ck.gadgets ∧ ∃ G', QuotePost scope rows G Δ ck.en ck'.en G' ∧
       (count = np → o = none) ∧ (count ≠ np → ∃ p, params.val[count.val]? = some p ∧ o = some p) := by
   erw [inductive.check_ctor_param_domains.closure.Insts.CoreOpsFunctionFnMutTupleMut4CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut.eq_def] at h
   change (if count = np then _ else _) = _ at h
@@ -58,7 +58,7 @@ theorem param_domains_closure_ok {G : Ghost} {Δ : Ctx} {np : Usize} {params : S
         | Err _ => cases Result.ok_injective hs1
       · cases Result.ok_injective hs1
     | inl ckB =>
-      have hq0 : ∃ G0, QuotePost rows G Δ ck.en ckB.en G0 ∧ ckB.gadgets = ck.gadgets := by
+      have hq0 : ∃ G0, QuotePost scope rows G Δ ck.en ckB.en G0 ∧ ckB.gadgets = ck.gadgets := by
         split at hs1
         · obtain ⟨⟨r0, ckI⟩, hinf, hs1'⟩ := bind_eq_ok hs1
           cases r0 with
@@ -86,7 +86,7 @@ theorem param_domains_closure_ok {G : Ghost} {Δ : Ctx} {np : Usize} {params : S
           have h' := Result.ok_injective h
           simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at h'
           obtain ⟨rfl, rfl, rfl⟩ := h'
-          obtain ⟨G3, -, -, hp3, hckD, -, -, -⟩ := checker_defeq_true (engineWorld ckB.en) hq0.inv hdq
+          obtain ⟨G3, -, -, hp3, hckD, -, -, -⟩ := checker_defeq_true (scopedEngineWorld scope ckB.en) hq0.inv hdq
           exact ⟨rfl, ((congrArg check.Checker.gadgets hckD).trans rfl).trans hgB, G3, hq0.trans (QuotePost.of_engine hq0.outer hp3), fun heq => absurd heq hne,
             fun _ => ⟨p, Layered.Nbe.slice_index_usize_eq hp, rfl⟩⟩
 
@@ -99,11 +99,11 @@ theorem param_domains_tele_loop_ok (np : Usize) (params : Slice U32) (c0 : induc
       (out : (core.result.Result (alloc.vec.Vec U32 × U32) (error_ast.Error error.Diagnostic)) × check.Checker),
       check.Checker.telescope_loop inductive.check_ctor_param_domains.closure.Insts.CoreOpsFunctionFnMutTupleMut4CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic self next values body = Result.ok out → next = (np, params, c0) →
       ∀ vs rest ck', out = (.Ok (vs, rest), ck') →
-      ∀ (G : Ghost) (Δ : Ctx), Inv (engineWorld self.en) G Δ self.en → OuterOK rows self.en →
+      ∀ (G : Ghost) (Δ : Ctx), Inv (scopedEngineWorld scope self.en) G Δ self.en → OuterOK rows self.en →
         ∀ rb, RawTermDenotes (termCell self.en.t.scope) body rb →
       ∀ pqs, List.Forall₂ (VarOK self.en.t.scope self.en.locals) params.val pqs →
       ∀ m, m ≤ params.val.length → values.val = params.val.take m →
-      ck'.gadgets = self.gadgets ∧ ∃ G', QuotePost rows G Δ self.en ck'.en G' := by
+      ck'.gadgets = self.gadgets ∧ ∃ G', QuotePost scope rows G Δ self.en ck'.en G' := by
   partial_induct check.Checker.telescope_loop
   intro loop ih self next values body out h hnext vs rest ck' hout G Δ hinv ho rb hrb pqs hps m hm hvals
   subst next hout
@@ -187,9 +187,9 @@ theorem check_ctor_param_domains_loop_ok (params : Slice U32) (np : Usize) :
       (out : (core.result.Result Unit (error_ast.Error error.Diagnostic)) × check.Checker),
       inductive.check_ctor_param_domains_loop params iter ck np = Result.ok out →
       ∀ ck', out = (.Ok (), ck') →
-      ∀ (G : Ghost) (Δ : Ctx), Inv (engineWorld ck.en) G Δ ck.en → OuterOK rows ck.en → (∀ c ∈ sliceRest iter, c.d.ty.val < termLen ck.en.t.scope) →
+      ∀ (G : Ghost) (Δ : Ctx), Inv (scopedEngineWorld scope ck.en) G Δ ck.en → OuterOK rows ck.en → (∀ c ∈ sliceRest iter, c.d.ty.val < termLen ck.en.t.scope) →
       ∀ pqs, List.Forall₂ (VarOK ck.en.t.scope ck.en.locals) params.val pqs →
-      ck'.gadgets = ck.gadgets ∧ ∃ G', QuotePost rows G Δ ck.en ck'.en G' := by
+      ck'.gadgets = ck.gadgets ∧ ∃ G', QuotePost scope rows G Δ ck.en ck'.en G' := by
 
   partial_induct inductive.check_ctor_param_domains_loop
   intro loop ih iter ck out h ck' hout G Δ hinv ho htys pqs hps
@@ -229,10 +229,10 @@ theorem check_ctor_param_domains_loop_ok (params : Slice U32) (np : Usize) :
 theorem check_ctor_param_domains_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {ctors : Slice inductive.Ctor}
     {params : Slice U32} {np : Usize}
     (h : inductive.check_ctor_param_domains ck ctors params np = Result.ok (.Ok (), ck'))
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
+    (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     (htys : ∀ c ∈ ctors.val, c.d.ty.val < termLen ck.en.t.scope)
     {pqs : List (U32 × RawTerm)} (hps : List.Forall₂ (VarOK ck.en.t.scope ck.en.locals) params.val pqs) :
-    ck'.gadgets = ck.gadgets ∧ ∃ G', QuotePost rows G Δ ck.en ck'.en G' := by
+    ck'.gadgets = ck.gadgets ∧ ∃ G', QuotePost scope rows G Δ ck.en ck'.en G' := by
   unfold inductive.check_ctor_param_domains at h
   obtain ⟨iter, hiter, h⟩ := bind_eq_ok h
   unfold SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter at hiter
@@ -247,16 +247,16 @@ theorem check_formers_and_domains_ok {G : Ghost} {Δ : Ctx} {ck : check.Checker}
     {ctors : Slice inductive.Ctor} {np : Usize} {params : alloc.vec.Vec U32}
     {out : (core.result.Result (U32 × alloc.vec.Vec U32) (error_ast.Error error.Diagnostic)) ×
       check.Checker × alloc.vec.Vec U32}
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
+    (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     (htys : ∀ ind ∈ inds.val, ind.d.ty.val < termLen ck.en.t.scope)
     (hctys : ∀ c ∈ ctors.val, c.d.ty.val < termLen ck.en.t.scope)
     (hcls : ∀ ind ∈ inds.val, RawScoped ck.en.t.scope ind.d.ty (fun _ => False))
     (hparams : params.val = []) (hgI : GadgetsInv ck.en.t rows ck.gadgets)
     (h : inductive.check_formers_and_domains ck inds ctors np params = Result.ok out) :
     ∀ res ils, out.1 = .Ok (res, ils) →
-      ∃ G' ul, QuotePost rows G Δ ck.en out.2.1.en G' ∧ LvlEval (arenaCell out.2.1.en.t.u.levels) res ul ∧
+      ∃ G' ul, QuotePost scope rows G Δ ck.en out.2.1.en G' ∧ LvlEval (arenaCell out.2.1.en.t.u.levels) res ul ∧
         (∀ ind ∈ inds.val,
-          FormerCert (engineWorld out.2.1.en) G'.locals Δ out.2.1.en out.2.1.gadgets out.2.2 np.val
+          FormerCert (scopedEngineWorld scope out.2.1.en) G'.locals Δ out.2.1.en out.2.1.gadgets out.2.2 np.val
             ind.d.ty (np.val + ind.indices.val) ul) ∧
         (∃ pqs, OpenedRun out.2.1.en.t.scope out.2.1.en.locals out.2.2.val pqs ∧
           TeleScoped (fun _ => False) pqs ∧
@@ -267,10 +267,10 @@ theorem check_formers_and_domains_ok {G : Ghost} {Δ : Ctx} {ck : check.Checker}
         GadgetsInv out.2.1.en.t rows out.2.1.gadgets ∧ (∀ g, ck.gadgets = some g → out.2.1.gadgets = some g) ∧
         (inds.val ≠ [] → out.2.2.val.length = np.val) ∧ ils.val.length = inds.val.length ∧
         (∀ s (hs : s < inds.val.length), ∃ xs, xs.length = np.val + (inds.val[s]'hs).indices.val ∧
-            ∃ l, (s = 0 → l = res) ∧ FormerCertCleanAt (engineWorld out.2.1.en) G'.locals Δ out.2.1.en out.2.1.gadgets out.2.2 (inds.val[s]'hs).d.ty np.val xs ul l ∧
+            ∃ l, (s = 0 → l = res) ∧ FormerCertCleanAt (scopedEngineWorld scope out.2.1.en) G'.locals Δ out.2.1.en out.2.1.gadgets out.2.2 (inds.val[s]'hs).d.ty np.val xs ul l ∧
             (∀ k (hk : k < xs.length) xi, termCell out.2.1.en.t.scope (xs[k]'hk).1.val = some (.Free xi) →
               ∀ ty val, out.2.1.en.locals.val[xi.val]? = some (ty, val) → val = none) ∧
-            ∀ k (hk : k < xs.length), BinderPolarity (engineWorld out.2.1.en) G'.locals Δ out.2.1.en out.2.1.gadgets
+            ∀ k (hk : k < xs.length), BinderPolarity (scopedEngineWorld scope out.2.1.en) G'.locals Δ out.2.1.en out.2.1.gadgets
               (decide (s = 0)) np.val k (xs[k]'hk)) ∧
         (∀ i0, inds.val[0]? = some i0 → (i0.is_impredicative = true → ul = Lvl.zero) ∧
           ∀ ind ∈ inds.val, ind.is_impredicative = i0.is_impredicative ∧ ind.has_large_elim = i0.has_large_elim) := by
