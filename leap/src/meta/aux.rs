@@ -43,6 +43,8 @@ pub struct AuxDecls {
     by_name: FxHashMap<Name, usize>,
     frozen: Snapshot,
     revision: u64,
+    /// Counts the changes that replace a declaration or take one back.
+    replaced: u64,
 }
 
 /// Closed declaration prefixes shared by realization environments. A branch appends its own declarations
@@ -70,6 +72,7 @@ impl AuxDecls {
     pub(super) fn push_entry(&mut self, mut entry: Entry) {
         self.revision += 1;
         entry.revision = self.revision;
+        if self.entry(entry.constant.name).is_some() { self.replaced += 1; }
         self.by_name.insert(entry.constant.name, self.declarations.len());
         Rc::make_mut(&mut self.declarations).push(entry);
     }
@@ -79,6 +82,7 @@ impl AuxDecls {
             return;
         }
         self.revision += 1;
+        self.replaced += 1;
         let inherited = self.inherited.declarations.len();
         let keep = len.checked_sub(inherited).expect("cannot truncate inherited declarations");
         let removed: Vec<Name> = Rc::make_mut(&mut self.declarations).drain(keep..).map(|c| c.constant.name).collect();
@@ -103,6 +107,7 @@ impl AuxDecls {
     pub fn clear(&mut self) {
         if !self.is_empty() {
             self.revision += 1;
+            self.replaced += 1;
         }
         self.inherited = Snapshot::default();
         self.frozen = Snapshot::default();
@@ -114,6 +119,7 @@ impl AuxDecls {
         self.by_name.clear();
     }
     pub(super) fn revision(&self) -> u64 { self.revision }
+    pub(super) fn replaced(&self) -> u64 { self.replaced }
     pub fn len(&self) -> usize { self.inherited.declarations.len() + self.declarations.len() }
     pub fn is_empty(&self) -> bool { self.inherited.declarations.is_empty() && self.declarations.is_empty() }
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Const> {
