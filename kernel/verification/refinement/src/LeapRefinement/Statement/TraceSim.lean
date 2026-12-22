@@ -130,7 +130,7 @@ theorem allPresent_of_identical {es : List Entry} (h : Inv ⟨es, List.nil, fals
     simp only [Decl.sigs, List.map_flatMap, List.mem_flatMap, List.map_cons, List.mem_cons,
       List.map_map] at hn
     obtain ⟨t, ht, hn⟩ := hn
-    obtain ⟨r, hf, -, -, -, ⟨rec, refl, nst, res, idx, hk⟩, hctors⟩ := hall t ht
+    obtain ⟨r, hf, -, -, -, ⟨rec, nst, res, idx, hk⟩, hctors⟩ := hall t ht
     rcases hn with rfl | hn
     · exact found _ r hf fun _ _ _ _ _ _ _ h => by rw [hk] at h; cases h
     · obtain ⟨c, hc, rfl⟩ := List.mem_map.mp hn
