@@ -691,6 +691,8 @@ impl Meta {
             && self.postponed.len() == np
             && self.reduction_complete()
             && let Ok(r) = r
+            // The key has the local instances, and not the `synthPending` depth and limit the searches ran at.
+            && !deps.has_searches()
         {
             self.caches.binding.insert(key, (state, Verdict::new(r, deps), let_mvar));
         }
@@ -1859,7 +1861,8 @@ impl Meta {
                 self.caches.defeq_closed.clear();
             }
         }
-        let cached = if closed { self.caches.defeq_closed.get(&key) } else if perm { self.caches.defeq.get(&key) } else { self.dq.transient.get(&key) };
+        // A closed comparison that ran instance searches is among the call's own: they read the local instances.
+        let cached = if closed { self.caches.defeq_closed.get(&key).or_else(|| self.caches.defeq.get(&key)) } else if perm { self.caches.defeq.get(&key) } else { self.dq.transient.get(&key) };
         if let Some(r) = cached.cloned() {
             return Ok(self.reuse(&r));
         }
@@ -1894,7 +1897,7 @@ impl Meta {
                 if self.can_unfold_custom.is_none() && self.state_id() == state {
                     self.caches.defeq_local.values.insert(local_key, (state, verdict));
                 }
-            } else if closed {
+            } else if closed && verdict.searches.is_none() {
                 self.caches.defeq_closed.insert(key, verdict);
             } else if perm {
                 self.caches.defeq.insert(key, verdict);
