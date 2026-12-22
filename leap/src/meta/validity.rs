@@ -66,7 +66,8 @@ pub(crate) struct Stamp {
     constants: usize,
 }
 
-/// What a declaration's own tables also depend on: which constants are hidden, and its auxiliary declarations.
+/// What a declaration's own tables also depend on: which constants are hidden, and the auxiliary declarations that were
+/// replaced or taken back. A new one is no change.
 type Hidden = (u64, u64);
 
 /// The stamp of a table that lives in one declaration.
@@ -140,7 +141,7 @@ impl Meta {
         self.held(stamp, scope).is_some_and(|constants| stamp.constants <= constants)
     }
 
-    fn hidden_state(&self) -> Hidden { (self.hidden_changes, self.aux.revision()) }
+    fn hidden_state(&self) -> Hidden { (self.hidden_changes, self.aux.replaced()) }
 
     /// The scope's local instances are about to be resolved in the state in force.
     pub(super) fn start_local_instances(&mut self) {

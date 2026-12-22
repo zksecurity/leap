@@ -12,7 +12,7 @@ use crate::record::Record;
 use std::rc::Rc;
 use std::sync::Arc;
 
-const SEQUENCES: u64 = 3000;
+const SEQUENCES: u64 = 6000;
 const LENGTH: usize = 40;
 
 /// An operation and three numbers it reads its choices from.
@@ -152,6 +152,11 @@ impl World {
         self.frames.iter().filter_map(|f| if let Frame::Overlay(_, id) = f { Some(*id) } else { None }).collect()
     }
 
+    /// The innermost frame `kind` accepts, which others opened since can outlast.
+    fn close(&mut self, kind: impl Fn(&Frame) -> bool) -> Option<Frame> {
+        self.frames.iter().rposition(kind).map(|i| self.frames.remove(i))
+    }
+
     fn held(&mut self, layer: u8, record: Record) {
         // The layers of an overlay are its own.
         let depth = self.open_overlays().len() as u32;
@@ -237,7 +242,7 @@ impl World {
                 self.set_scope(&scope);
             }
             Kinds::BeginProof => { let branch = self.m.begin_answer_branch(); self.frames.push(Frame::Proof(branch)); }
-            Kinds::EndProof => if let Some(Frame::Proof(branch)) = self.frames.pop_if(|f| matches!(f, Frame::Proof(_))) {
+            Kinds::EndProof => if let Some(Frame::Proof(branch)) = self.close(|f| matches!(f, Frame::Proof(_))) {
                 self.m.end_answer_branch(branch);
             },
             Kinds::EnterOverlay => {
@@ -250,11 +255,11 @@ impl World {
                 self.overlays += 1;
                 self.frames.push(Frame::Overlay(saved, self.overlays));
             }
-            Kinds::ExitOverlay => if let Some(Frame::Overlay(saved, _)) = self.frames.pop_if(|f| matches!(f, Frame::Overlay(..))) {
+            Kinds::ExitOverlay => if let Some(Frame::Overlay(saved, _)) = self.close(|f| matches!(f, Frame::Overlay(..))) {
                 Core::exit_entries(&mut self.m, saved);
             },
             Kinds::Stash => { let stash = Core::stash_xcache(&mut self.m); self.frames.push(Frame::Stash(stash)); }
-            Kinds::Unstash => if let Some(Frame::Stash(stash)) = self.frames.pop_if(|f| matches!(f, Frame::Stash(_))) {
+            Kinds::Unstash => if let Some(Frame::Stash(stash)) = self.close(|f| matches!(f, Frame::Stash(_))) {
                 Core::restore_xcache(&mut self.m, stash);
             },
             Kinds::Checkpoint => self.checkpoints.push((self.m.environment_checkpoint(), self.open_overlays())),
@@ -412,15 +417,38 @@ fn shrink(mut ops: Vec<Op>, probes: u64) -> Vec<Op> {
     ops
 }
 
+/// A proof can go back to an environment from before its signature. A definition the signature's answers unfolded has
+/// then left, and one of its name can come with another value.
+#[test]
+fn a_signatures_answers_leave_with_its_environment() {
+    for again in [0, 1] {
+        let mut w = World::new();
+        let (member, b) = (w.instances.iter().position(|i| w.m.st.names.display(i.0).to_string() == "member").unwrap() as u8, 1);
+        let (_, goal) = w.goals[5];
+        for op in [(Kinds::Instance, [member, 0, 0]), (Kinds::Forget, [b, 0, 0]), (Kinds::Checkpoint, [0; 3]),
+            (Kinds::AddAgain, [b, 0, 0]), (Kinds::Reducibility, [1, 0, 0])] { w.step(op); }
+        assert_eq!(w.search(goal), "member");
+        for op in [(Kinds::BeginProof, [0; 3]), (Kinds::Restore, [0; 3]), (Kinds::AddAgain, [b, again, 0]),
+            (Kinds::EndProof, [0; 3])] { w.step(op); }
+        let kept = w.search(goal);
+        w.forget_results();
+        assert_eq!(kept, w.search(goal), "the value {again}");
+    }
+}
+
 #[test]
 fn kept_answers_are_those_a_new_search_finds() {
     std::panic::set_hook(Box::new(|_| {}));
     let (mut failures, mut outcomes) = (Vec::new(), Outcomes::default());
     for seed in 0..SEQUENCES {
         let mut random = Random(seed);
+        // Instances and a proof, and a few other kinds of changes for each sequence, which reach longer chains of them
+        // than all kinds do.
+        let kinds: Vec<_> = [Kinds::Instance, Kinds::BeginProof, Kinds::EndProof].into_iter()
+            .chain((0..4).map(|_| KINDS[random.next() as usize % KINDS.len()])).collect();
         let ops: Vec<Op> = (0..LENGTH).map(|_| {
             let r = random.next().to_le_bytes();
-            (KINDS[r[0] as usize % KINDS.len()], [r[1], r[2], r[3]])
+            (kinds[r[0] as usize % kinds.len()], [r[1], r[2], r[3]])
         }).collect();
         if stale_among(&ops, seed, &mut outcomes).is_some() {
             let ops = shrink(ops, seed);

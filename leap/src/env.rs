@@ -1621,8 +1621,6 @@ pub struct Env {
     last_walk: Option<Walk>,
     /// The changes to constants the index already had, which results found before them may depend on.
     pub(crate) changes: crate::meta::validity::ConstantChanges,
-    /// The names [`Env::forget`] dropped, with the first constant each had: one that comes back is a change.
-    forgotten: rustc_hash::FxHashMap<Name, u32>,
     /// The logs of the environments [`Env::enter`] left for a while.
     outer_changes: Vec<crate::meta::validity::ConstantChanges>,
 }
@@ -1668,7 +1666,7 @@ impl Env {
         revisions: Journal<ConstantRevision>, revision: usize) -> Self {
         Self {
             tables, consts, index, index_base, revisions, revision, reader_revision: revision, last_walk: None,
-            changes: Default::default(), forgotten: Default::default(), outer_changes: Vec::new(),
+            changes: Default::default(), outer_changes: Vec::new(),
             lane_decoded: None, lane_memos: Default::default(), lane_wf: None, lane_structural: None,
         }
     }
@@ -2127,20 +2125,12 @@ impl Env {
     }
     /// Drop the constant named `n` from the index: `get` no longer finds it, and a constant of its name may be added.
     pub fn forget(&mut self, n: Name) {
-        if let Some(i) = self.index_of(n) {
-            let first = self.forgotten.entry(n).or_insert(i as u32);
-            *first = (*first).min(i as u32);
-        }
         self.revise(n, u32::MAX);
     }
     fn revise(&mut self, n: Name, value: u32) {
         let old = self.index.as_slice().get(n.0 as usize).copied().unwrap_or(u32::MAX);
-        // A name without a constant so far gets one that no earlier result can depend on, unless it had one before.
-        if old != u32::MAX {
-            self.changes.note(old.min(value) as usize);
-        } else if let Some(&first) = self.forgotten.get(&n) {
-            self.changes.note(first.min(value) as usize);
-        }
+        // No result found while the name had no constant depends on the one it gets.
+        if old != u32::MAX { self.changes.note(old.min(value) as usize); }
         let parent = u32::try_from(self.revision).expect("constant revision count fits in u32");
         let depth = u32::try_from(constant_depth(&self.revisions, self.revision) + 1)
             .expect("constant revision depth fits in u32");

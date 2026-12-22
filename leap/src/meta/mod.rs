@@ -2515,6 +2515,8 @@ impl Meta {
         for c in consts {
             self.aux.push(c.clone(), crate::modules::Exported::AsIs);
         }
+        // They can stand before constants of the environment.
+        self.hidden_changes += 1;
         self.clear_aux_dependent_caches();
         let result = run(self);
         self.truncate_aux(len);
