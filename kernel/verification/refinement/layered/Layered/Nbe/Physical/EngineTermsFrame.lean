@@ -7,6 +7,7 @@ import Layered.Nbe.Physical.CoreBodiesC1
 import Layered.Nbe.Physical.CoreBodiesC2
 import Layered.Nbe.Physical.CoreBodiesD
 import Layered.Nbe.Physical.CoreBodiesE
+import Layered.Nbe.Physical.CoreBodiesP3
 import Layered.Check.Unwind
 
 /-! # Term-field preservation in the evaluator
@@ -407,6 +408,7 @@ derive_terms_frame Kernel.nbe.region.Engine.insert_unfolded
 derive_terms_frame Kernel.nbe.region.Engine.record_congruence_region
 derive_terms_frame Kernel.nbe.region.Engine.insert_conv_verdict
 derive_terms_frame Kernel.nbe.region.Engine.insert_prop
+derive_terms_frame Kernel.nbe.region.Engine.insert_unit_like
 derive_terms_frame Kernel.nbe.region.Engine.insert_checked
 derive_terms_frame Kernel.nbe.region.Engine.insert_type
 derive_terms_frame Kernel.nbe.region.Engine.insert_infer
@@ -477,8 +479,11 @@ derive_terms_frame Kernel.nbe.Engine.check_constant
 derive_terms_frame Kernel.nbe.Engine.impl.known
 derive_terms_frame Kernel.nbe.Engine.constant
 derive_terms_frame Kernel.nbe.Engine.named
-derive_terms_frame Kernel.nbe.Engine.impl.string_expansion_supported
+derive_terms_frame Kernel.nbe.Engine.impl.string_shape_supported
 derive_terms_frame Kernel.nbe.Engine.string_type
+derive_terms_frame Kernel.nbe.Engine.byte_array_type
+derive_terms_frame Kernel.nbe.Engine.byte_array
+derive_terms_frame Kernel.nbe.Engine.native_allowed
 derive_terms_frame Kernel.nbe.Engine.fresh
 derive_terms_frame Kernel.nbe.diagnostic.Engine.binder_failure
 derive_terms_frame Kernel.nbe.Engine.closed_loop
@@ -505,8 +510,12 @@ derive_terms_frame Kernel.nbe.Engine.neutral_apply
 derive_terms_frame Kernel.nbe.Engine.nat_constructor
 derive_terms_frame Kernel.nbe.Engine.value_type_expected
 derive_terms_frame Kernel.nbe.Engine.subst_root
-derive_terms_frame Kernel.nbe.Engine.string_parts
 derive_terms_frame Kernel.nbe.Engine.absent_arguments
+derive_terms_frame Kernel.nbe.Engine.absent_pair_loop
+derive_terms_frame Kernel.nbe.Engine.absent_pair
+derive_terms_frame Kernel.nbe.Engine.congruent_chain_loop0_loop0
+derive_terms_frame Kernel.nbe.Engine.congruent_chain_loop0
+derive_terms_frame Kernel.nbe.Engine.congruent_chain
 derive_terms_frame Kernel.nbe.Engine.infer_compound_loop1_loop1_loop0
 derive_terms_frame Kernel.nbe.Engine.infer_compound_loop1_loop1_loop1
 derive_terms_frame Kernel.nbe.Engine.pi_uses_binder

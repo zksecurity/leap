@@ -136,6 +136,7 @@ theorem exprDenotes_retarget {L : LogicalWorld} {k n mt : Nat}
   | const h h1 h2 h3 h4 => exact .const h h1 h2 h3 h4
   | natLit h h1 => exact .natLit h h1
   | strLit h h1 => exact .strLit h h1
+  | byteArrayLit h h1 => exact .byteArrayLit h h1
   | app h _ _ ihf iha =>
     obtain ⟨D, B, hfTy, haTy, _⟩ := Defeq.app_inv hty
     exact .app h (ihf hΓ hctx hsub hfTy) (iha hΓ hctx hsub haTy)
@@ -263,6 +264,12 @@ theorem exprDenotes_unique_defeq_gen {L : LogicalWorld} {k n : Nat}
   | strLit h h1 =>
     cases h2 with
     | strLit h' h1' =>
+      rw [h] at h'; cases h'; rw [h1] at h1'; cases h1'
+      simpa [Expr.wkClosed_subst] using hty
+    | _ => exfalso; simp_all only [Option.some.injEq, reduceCtorEq]
+  | byteArrayLit h h1 =>
+    cases h2 with
+    | byteArrayLit h' h1' =>
       rw [h] at h'; cases h'; rw [h1] at h1'; cases h1'
       simpa [Expr.wkClosed_subst] using hty
     | _ => exfalso; simp_all only [Option.some.injEq, reduceCtorEq]
@@ -473,6 +480,7 @@ private theorem avoids_node_eq {W : World} {g : GenContextC} {K : Std.U32 → Pr
   | const h => have h1 := hL.nodesAgree e _ h; rw [h1] at hndL; cases hndL; exact h
   | nat h => have h1 := hL.nodesAgree e _ h; rw [h1] at hndL; cases hndL; exact h
   | str h => have h1 := hL.nodesAgree e _ h; rw [h1] at hndL; cases hndL; exact h
+  | byteArray h => have h1 := hL.nodesAgree e _ h; rw [h1] at hndL; cases hndL; exact h
   | app h _ _ => have h1 := hL.nodesAgree e _ h; rw [h1] at hndL; cases hndL; exact h
   | lam h _ _ => have h1 := hL.nodesAgree e _ h; rw [h1] at hndL; cases hndL; exact h
   | pi h _ _ => have h1 := hL.nodesAgree e _ h; rw [h1] at hndL; cases hndL; exact h
@@ -519,6 +527,7 @@ theorem exprDenotes_avoids_defeq {W : World} {g : GenContextC} {K : Std.U32 → 
   | const _ _ _ _ _ => simpa [Expr.wkClosed_instL_subst] using h1
   | natLit _ _ => simpa [Expr.wkClosed_instL_subst] using h1
   | strLit _ _ => simpa [Expr.wkClosed_instL_subst] using h1
+  | byteArrayLit _ _ => simpa [Expr.wkClosed_instL_subst] using h1
   | @app k' _ _ _ e₀ f a f' a' hnd _ _ ihf iha =>
     have hndW := avoids_node_eq hL hnd hav
     obtain ⟨havf, hava⟩ := avoids_app_inv hndW hav
@@ -1201,7 +1210,7 @@ theorem sound_spinesAbsent {W : World} {g : GenContextC} {Δ : Ctx}
           · exact .inr (by omega)))) (fun _ _ h => by cases h) hb1' hb2'
       exact ((((hda.trans hba).trans hmidEq).trans hbb.symm).trans hdb.symm).trans hxb_hyb
     | bound _ hnd₂ | free hnd₂ _ | sort hnd₂ _ | const hnd₂ _ _ _ _ | app hnd₂ _ _
-    | lam hnd₂ _ _ | letE hnd₂ _ _ _ | natLit hnd₂ _ | strLit hnd₂ _
+    | lam hnd₂ _ _ | letE hnd₂ _ _ _ | natLit hnd₂ _ | strLit hnd₂ _ | byteArrayLit hnd₂ _
     | proj hnd₂ _ _ _ _ _ _ _ _ _ _ => rw [hLndPi] at hnd₂; cases hnd₂
 
 /-! ### 6. `checkValueLamSame` (`Derives.checkValueLamSame` → `MotiveCheckValue`) -/
@@ -1568,8 +1577,13 @@ theorem sound_checkValueLamDiff {W : World} {g : GenContextC} {Δ : Ctx}
               .forallE (a'.subst sub) (tb'.subst sub.lift) :=
             Defeq.lamDF ha₁₂ htbSort_a' (Defeq.snocConv ha₁₂ htbSort_a') hb₁₂_a' (Defeq.snocConv ha₁₂ hb₁₂_a')
           exact Defeq.defeqDF hPiEq hlamEq_a'
-        | _ => exfalso; simp_all only [Option.some.injEq, reduceCtorEq]
-    | _ => exfalso; simp_all only [Option.some.injEq, reduceCtorEq]
-  | _ => exfalso; simp_all only [Option.some.injEq, reduceCtorEq]
+        | bound _ hnd' | free hnd' _ | sort hnd' _ | const hnd' _ _ _ _ | app hnd' _ _
+        | pi hnd' _ _ | letE hnd' _ _ _ | natLit hnd' _ | strLit hnd' _ | byteArrayLit hnd' _
+        | proj hnd' _ _ _ _ _ _ _ _ _ _ => rw [hLndV] at hnd'; cases hnd'
+    | const hnd' | natLit hnd' | strLit hnd' | byteArrayLit hnd' =>
+      rw [hLndT] at hnd'; cases hnd'
+  | bound _ hnd' | free hnd' _ | sort hnd' _ | const hnd' _ _ _ _ | app hnd' _ _
+  | lam hnd' _ _ | letE hnd' _ _ _ | natLit hnd' _ | strLit hnd' _ | byteArrayLit hnd' _
+  | proj hnd' _ _ _ _ _ _ _ _ _ _ => rw [hLndT] at hnd'; cases hnd'
 
 end Layered.Nbe.Sound

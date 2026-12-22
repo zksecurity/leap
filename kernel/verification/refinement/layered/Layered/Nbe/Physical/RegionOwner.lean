@@ -17,6 +17,7 @@ theorem InternOK.empty {W G ctx R mark t} (ready : Region.ScratchReady t)
   ready := ready
   closures := by intro k v h; rw [empty.closures] at h; cases h
   props := by intro k v h; rw [empty.props] at h; cases h
+  unit_like := by intro k v h; rw [empty.unit_like] at h; cases h
   types := by intro k v h; rw [empty.types] at h; cases h
   nats := by intro k v h; rw [empty.nat_ids] at h; cases h
   literals := by intro k v h; rw [empty.literals] at h; cases h

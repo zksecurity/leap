@@ -134,6 +134,11 @@ theorem SubstOptReads.toSubstReads {R : Rd} {s : Std.U32} {fo : Option (Assign �
 def NatAt (R : Rd) (i : Std.U32) (n : Nat) : Prop :=
   ∃ b, R.s.nats.val[i.val]? = some b ∧ b.val = n
 
+/-- Entry `i` of the store's byte-array arena reads as `bs`. -/
+def ByteArrayAt (R : Rd) (i : Std.U32) (bs : List UInt8) : Prop :=
+  ∃ b, R.s.byte_arrays.val[i.val]? = some b ∧
+    b.val.map (fun x => UInt8.ofNat x.val) = bs
+
 end Rd
 
 /-- The number of set bits of `m` below bit `i`: a pruned frame's offset for variable `i`. -/
@@ -179,6 +184,8 @@ inductive Reads (R : Rd) : (k : RKind) → k.Handle → k.Code → Prop
   | sort {v l u} : R.slotVal v = some (.«Sort» l) → R.LvlReads l u → Reads R .val v (.sort u)
   | nat {v i n} : R.slotVal v = some (.Nat i) → R.NatAt i n → Reads R .val v (.nat n)
   | str {v e} : R.slotVal v = some (.Str e) → Reads R .val v (.str e)
+  | byteArray {v i bs} : R.slotVal v = some (.ByteArray i) → R.ByteArrayAt i bs →
+      Reads R .val v (.byteArray bs)
   | unused {v} : R.slotVal v = some .Unused → Reads R .val v .unused
   | rigid {k ty τ} : Reads R .val ty τ → Reads R .head (.Var k ty) (.rigid k.val τ)
   | loc {i info τ} : R.s.locals.val[i.val]? = some info → Reads R .val info.ty τ →

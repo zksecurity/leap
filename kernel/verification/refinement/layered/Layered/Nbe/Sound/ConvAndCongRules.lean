@@ -1304,60 +1304,6 @@ theorem sound_convNatR {W : World} {g : GenContextC} {Δ : Ctx}
     · exact hfootC z hz)
   exact ihC L hLC dep Γ ρ e₁ e₂ T₁ T₂ hΓ hρ hloc hxB hcB hr1 hrc h1 h2
 
-theorem sound_convStrL {W : World} {g : GenContextC} {Δ : Ctx}
-    {e : Std.U32} {c c' : CVal} {h : CHead} {args : List CVal}
-    (ihSC : SoundnessMotive W g Δ (.strCtor (.str e) c))
-    (ihW : SoundnessMotive W g Δ (.whnf c c'))
-    (ihC : SoundnessMotive W g Δ (.conv c' (.neutral h args))) :
-    SoundnessMotive W g Δ (.conv (.str e) (.neutral h args)) := by
-  intro L hL dep n Γ ρ e₁ e₂ T₁ T₂ hΓ hρ hloc _ hyB hr1 hr2 h1 h2
-  have hfootSC : ∀ z, Form.inputNames W Δ (.strCtor (.str e) c) z →
-      CFootprint W g (Form.inputNames W Δ (.conv (.str e) (.neutral h args))) z := fun z hz => by
-    rcases hz with hz | hz; exact .ofKey (.inl hz); cases hz
-  have hfootW : ∀ z, Form.inputNames W Δ (.whnf c c') z →
-      CFootprint W g (Form.inputNames W Δ (.conv (.str e) (.neutral h args))) z := fun z hz => by
-    rcases hz with hz | hz; exact .ofKey (.inl hz); exact (ihSC.1 z hz).mono hfootSC
-  have hLSC := hL.mono hfootSC
-  have hLW := hL.mono hfootW
-  have hLC := hL.mono (K₁ := Form.inputNames W Δ (.conv c' (.neutral h args))) (fun z hz => by
-    rcases hz with hz | hz | hz
-    · exact .ofKey (.inl hz)
-    · exact (ihW.1 z hz).mono hfootW
-    · exact .ofKey (.inr (.inr hz)))
-  obtain ⟨hc0, r', hrc, he1r⟩ := ihSC.2 L hLSC dep Γ ρ e₁ hΓ hρ hloc hr1 ⟨T₁, h1⟩
-  have he1r' := he1r T₁ h1
-  obtain ⟨hc'B, c'', hrc', hr'c''⟩ := ihW.2 L hLW dep Γ ρ r' hΓ hρ hloc (hc0.mono (Nat.zero_le dep)) hrc ⟨T₁, he1r'.right⟩
-  have hr'c''' := hr'c'' T₁ he1r'.right
-  have hc''e2 := ihC L hLC dep Γ ρ c'' e₂ T₁ T₂ hΓ hρ hloc hc'B hyB hrc' hr2 hr'c'''.right h2
-  exact (he1r'.trans hr'c''').trans hc''e2
-
-theorem sound_convStrR {W : World} {g : GenContextC} {Δ : Ctx}
-    {e : Std.U32} {c c' : CVal} {h : CHead} {args : List CVal}
-    (ihSC : SoundnessMotive W g Δ (.strCtor (.str e) c))
-    (ihW : SoundnessMotive W g Δ (.whnf c c'))
-    (ihC : SoundnessMotive W g Δ (.conv (.neutral h args) c')) :
-    SoundnessMotive W g Δ (.conv (.neutral h args) (.str e)) := by
-  intro L hL dep n Γ ρ e₁ e₂ T₁ T₂ hΓ hρ hloc hxB _ hr1 hr2 h1 h2
-  have hfootSC : ∀ z, Form.inputNames W Δ (.strCtor (.str e) c) z →
-      CFootprint W g (Form.inputNames W Δ (.conv (.neutral h args) (.str e))) z := fun z hz => by
-    rcases hz with hz | hz; exact .ofKey (.inl hz); cases hz
-  have hfootW : ∀ z, Form.inputNames W Δ (.whnf c c') z →
-      CFootprint W g (Form.inputNames W Δ (.conv (.neutral h args) (.str e))) z := fun z hz => by
-    rcases hz with hz | hz; exact .ofKey (.inl hz); exact (ihSC.1 z hz).mono hfootSC
-  have hLSC := hL.mono hfootSC
-  have hLW := hL.mono hfootW
-  have hLC := hL.mono (K₁ := Form.inputNames W Δ (.conv (.neutral h args) c')) (fun z hz => by
-    rcases hz with hz | hz | hz
-    · exact .ofKey (.inl hz)
-    · exact .ofKey (.inr (.inl hz))
-    · exact (ihW.1 z hz).mono hfootW)
-  obtain ⟨hc0, r', hrc, he2r⟩ := ihSC.2 L hLSC dep Γ ρ e₂ hΓ hρ hloc hr2 ⟨T₂, h2⟩
-  have he2r' := he2r T₂ h2
-  obtain ⟨hc'B, c'', hrc', hr'c''⟩ := ihW.2 L hLW dep Γ ρ r' hΓ hρ hloc (hc0.mono (Nat.zero_le dep)) hrc ⟨T₂, he2r'.right⟩
-  have hr'c''' := hr'c'' T₂ he2r'.right
-  have he1c'' := ihC L hLC dep Γ ρ e₁ c'' T₁ T₂ hΓ hρ hloc hxB hc'B hr1 hrc' h1 hr'c'''.right
-  exact he1c''.trans (Defeq.retype L.hE hΓ (he2r'.trans hr'c''').symm he1c''.right)
-
 /-! ### 4. Structure η & Unit Conversion Rules (6 rules) -/
 
 theorem sound_convStructEta {W : World} {g : GenContextC} {Δ : Ctx} {x y : CVal}
@@ -1375,13 +1321,13 @@ theorem sound_convStructEtaR {W : World} {g : GenContextC} {Δ : Ctx} {x y : CVa
 
 theorem sound_convUnit {W : World} {g : GenContextC} {Δ : Ctx}
     {x y t : CVal} {ind : Std.U32} {is : List Lvl} {targs : List CVal}
-    {d : DeclInfo} {np ni ctors rec refl nst all res idx} {ctor : Std.U32}
-    {cd : DeclInfo} {cparent cparams} {ty : CVal} {dir : Bool}
+    {d : DeclInfo} {np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge}
+    {ctor : Std.U32} {cd : DeclInfo} {cparent cparams} {ty : CVal} {dir : Bool}
     (ihVTx : SoundnessMotive W g Δ (.vtype .io x t))
     (ihW : SoundnessMotive W g Δ (.whnf t (.neutral (.const ind is .Inductive) targs)))
     (hnonrec : NonrecStructure W ind)
     (hdecl : W.decl ind = some d)
-    (hkind : d.kind = .Inductive np ni ctors rec refl nst all res idx)
+    (hkind : d.kind = .Inductive np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge)
     (htargsLenW : targs.length = np.val)
     (hctor : ctors.val[0]? = some ctor)
     (hdeclC : W.decl ctor = some cd)
@@ -1429,20 +1375,19 @@ theorem sound_convUnit {W : World} {g : GenContextC} {Δ : Ctx}
   | @neutral _ _ hind' targs' hIndHead hlenTargs _ =>
     cases hIndHead with
     | @const _ _ _ occI rcI lvList tI hresI hcoI _ hdenI =>
-      obtain ⟨d', params', ctors', refl', nst', all', res', idx', hdecl', hkind', hctorsLen⟩ := hnonrec
+      obtain ⟨d', params', ni', ctors', rec', nst', all', res', idx', isImp', isK', hasProj', hasLarge', hdecl', hkind'⟩ := hnonrec
       rw [hdecl] at hdecl'; cases hdecl'
       rw [hkind] at hkind'; cases hkind'
       obtain ⟨rcI', _, _, _, hcoI', _, _, _, _, _, hindInfo, _, _, _⟩ :=
         hL.declSound ind d occI hdecl hresI
       rw [hcoI] at hcoI'; cases hcoI'
-      obtain ⟨ι, η, sSort, dec, rfl, hdec, hnpEq, hniEq, _, ⟨hctLen, hctRes⟩, hnoRecFn, _, hLevelLe, _⟩ :=
-        hindInfo np 0#usize ctors false refl nst all res idx hkind
-      have hni0 : ι.nindices sSort = 0 := by simpa using hniEq.symm
+      obtain ⟨ι, η, sSort, dec, rfl, hdec, hnpEq, hniEq, _, ⟨hctLen, hctRes⟩, _, _, hLevelLe, _, hEtaInfo, _⟩ :=
+        hindInfo np ni ctors rec nst all res idx isImp isK hasProj true hasLarge hkind
+      obtain ⟨_, hIsImpF, hctors1, hni0, hnnested0, hnrec0All⟩ := hEtaInfo rfl
       have hi : IsEmpty (Fin (ι.nindices sSort)) := ⟨fun z => by have := z.isLt; omega⟩
-      have hctors1 : ι.nctors sSort = 1 := by omega
       let c : Fin (ι.nctors sSort) := ⟨0, by omega⟩
       have hc_uniq : ∀ c' : Fin (ι.nctors sSort), c' = c := fun c' => Fin.ext (by omega)
-      have hnrec0 : (ι.ctors sSort c).nrecFields = 0 := (hnoRecFn rfl).2 sSort c
+      have hnrec0 : (ι.ctors sSort c).nrecFields = 0 := hnrec0All sSort c
       simp only [denoteCoord, Option.map_eq_some_iff] at hdenI
       obtain ⟨lsFun, hlsFun, rfl⟩ := hdenI
       let HI := Metalean.Checker.Value.indHeadSpec L.E η sSort lsFun
@@ -1485,38 +1430,31 @@ theorem sound_convUnit {W : World} {g : GenContextC} {Δ : Ctx}
         have h0 : (0#usize).val = 0 := rfl
         omega
       have he12_ind : L.E[Γ] ⊢ e₁ ≡ e₂ : .ind η sSort lsFun ps_raw hi.elim := by
-        by_cases hblv0 : (L.E.get η).block.level = .zero
-        · have hIndProp : L.E[Γ] ⊢ .ind η sSort lsFun ps_raw hi.elim : .sort .zero := by
-            have h1' := Defeq.indDF (is₁ := hi.elim) (is₂ := hi.elim) hps_raw (fun idx => hi.elim idx)
-            have hz : (Level.zero : Level ι.nlevels){lsFun} = Level.zero := by
-              apply Level.ext; intro ν; exact Level.eval_inst lsFun ν Level.zero
-            rw [hblv0, hz] at h1'; exact h1'
-          exact Defeq.proofIrrel hIndProp he1_ind he2_ind
-        · have hst : (L.E.get η).block.IsStructure sSort c := {
-            ctor_unique := hc_uniq
-            no_nested := (hnoRecFn rfl).1
-            no_indices := hi
-            no_recursive := fun s' c' => ⟨fun z => by have := (hnoRecFn rfl).2 s' c'; have := z.isLt; omega⟩
-            projectable := fun f ν => by
-              have hle := (hLevelLe hblv0).1 sSort c f ν
-              simp only [Level.eval_imax, Nat.imax]
-              split
-              · omega
-              · exact Nat.le_max_left _ _
-          }
-          have hB := L.hE.inductiveWF η
-          have hreb1 : L.E[Γ] ⊢ hst.rebuildTerm η lsFun ps_raw e₁ : .ind η sSort lsFun ps_raw hi.elim :=
-            hst.rebuildTerm_hasType hB hi.elim hΓ hps_raw he1_ind
-          have hreb2 : L.E[Γ] ⊢ hst.rebuildTerm η lsFun ps_raw e₂ : .ind η sSort lsFun ps_raw hi.elim :=
-            hst.rebuildTerm_hasType hB hi.elim hΓ hps_raw he2_ind
-          have heta1 := Defeq.etaStruct hst hps_raw he1_ind hreb1
-          have heta2 := Defeq.etaStruct hst hps_raw he2_ind hreb2
-          have hrebEq : hst.rebuildTerm η lsFun ps_raw e₁ = hst.rebuildTerm η lsFun ps_raw e₂ := by
-            simp only [Inductive.IsStructure.rebuildTerm]
-            congr 1
-            funext f; exact absurd f.isLt (by omega)
-          rw [hrebEq] at heta1
-          exact heta1.symm.trans heta2
+        have hst : (L.E.get η).block.IsStructure sSort c := {
+          ctor_unique := hc_uniq
+          no_nested := hnnested0
+          no_indices := hi
+          no_recursive := fun s' c' => ⟨fun z => by have := hnrec0All s' c'; have := z.isLt; omega⟩
+          projectable := fun f ν => by
+            have hle := (hLevelLe hIsImpF).1 sSort c f ν
+            simp only [Level.eval_imax, Nat.imax]
+            split
+            · omega
+            · exact Nat.le_max_left _ _
+        }
+        have hB := L.hE.inductiveWF η
+        have hreb1 : L.E[Γ] ⊢ hst.rebuildTerm η lsFun ps_raw e₁ : .ind η sSort lsFun ps_raw hi.elim :=
+          hst.rebuildTerm_hasType hB hi.elim hΓ hps_raw he1_ind
+        have hreb2 : L.E[Γ] ⊢ hst.rebuildTerm η lsFun ps_raw e₂ : .ind η sSort lsFun ps_raw hi.elim :=
+          hst.rebuildTerm_hasType hB hi.elim hΓ hps_raw he2_ind
+        have heta1 := Defeq.etaStruct hst hps_raw he1_ind hreb1
+        have heta2 := Defeq.etaStruct hst hps_raw he2_ind hreb2
+        have hrebEq : hst.rebuildTerm η lsFun ps_raw e₁ = hst.rebuildTerm η lsFun ps_raw e₂ := by
+          simp only [Inductive.IsStructure.rebuildTerm]
+          congr 1
+          funext f; exact absurd f.isLt (by omega)
+        rw [hrebEq] at heta1
+        exact heta1.symm.trans heta2
       exact Defeq.retype L.hE hΓ he12_ind h1
 
 /-- The saturated case of structure eta: a constructor application with all its parameters and
@@ -1550,18 +1488,17 @@ private theorem etaConv_saturated_sound {W : World} {g : GenContextC} {Δ : Ctx}
       rw [hcoC] at hcoC'; cases hcoC'
       obtain ⟨ι, η, sSort, cIdx, occI, rfl, hresI, hcoI, hnpEq, hnfAllEq, _⟩ :=
         hctorInfo induct params fields hkindC
-      obtain ⟨dI, paramsI, ctorsI, reflI, nstI, allI, resI, idxI, hdeclI, hkindI, hctorsLen⟩ := hnonrec
+      obtain ⟨dI, paramsI, niI, ctorsI, recI, nstI, allI, resI, idxI, isImpI, isKI, hasProjI, hasLargeI, hdeclI, hkindI⟩ := hnonrec
       obtain ⟨rcI', _, _, _, hcoI', _, _, _, _, _, hindInfo, _, _, _⟩ :=
         hL.declSound induct dI occI hdeclI hresI
       rw [hcoI] at hcoI'; cases hcoI'
-      obtain ⟨ι2, η2, sSort2, dec, hrcEqI, hdec, _, hniEq, _, ⟨hctLen, _⟩, hnoRecFn, hExch0, hLevelLe, _⟩ :=
-        hindInfo paramsI 0#usize ctorsI false reflI nstI allI resI idxI hkindI
+      obtain ⟨ι2, η2, sSort2, dec, hrcEqI, hdec, _, hniEq, _, ⟨hctLen, _⟩, _, hExch0, hLevelLe, _, hEtaInfo, _⟩ :=
+        hindInfo paramsI niI ctorsI recI nstI allI resI idxI isImpI isKI hasProjI true hasLargeI hkindI
       cases hrcEqI
-      have hni0 : ι.nindices sSort = 0 := by simpa using hniEq.symm
+      obtain ⟨_, hIsImpF, hctors1, hni0, hnnested0, hnrec0All⟩ := hEtaInfo rfl
       have hi : IsEmpty (Fin (ι.nindices sSort)) := ⟨fun z => by have := z.isLt; omega⟩
-      have hctors1 : ι.nctors sSort = 1 := by omega
       have hc_uniq : ∀ c' : Fin (ι.nctors sSort), c' = cIdx := fun c' => Fin.ext (by omega)
-      have hnrec0 : (ι.ctors sSort cIdx).nrecFields = 0 := (hnoRecFn rfl).2 sSort cIdx
+      have hnrec0 : (ι.ctors sSort cIdx).nrecFields = 0 := hnrec0All sSort cIdx
       have hnfEq : fields.val = (ι.ctors sSort cIdx).nfields := by
         have h1' : ι.allCtorArity (.inl sSort) cIdx = (ι.ctors sSort cIdx).nfields + (ι.ctors sSort cIdx).nrecFields := rfl
         omega
@@ -1622,11 +1559,11 @@ private theorem etaConv_saturated_sound {W : World} {g : GenContextC} {Δ : Ctx}
           exact Defeq.proofIrrel hIndProp he1_ind he2_ind
         · have hst : (L.E.get η).block.IsStructure sSort cIdx := {
             ctor_unique := hc_uniq
-            no_nested := (hnoRecFn rfl).1
+            no_nested := hnnested0
             no_indices := hi
-            no_recursive := fun s' c' => ⟨fun z => by have := (hnoRecFn rfl).2 s' c'; have := z.isLt; omega⟩
+            no_recursive := fun s' c' => ⟨fun z => by have := hnrec0All s' c'; have := z.isLt; omega⟩
             projectable := fun f ν => by
-              have hle := (hLevelLe hblv0).1 sSort cIdx f ν
+              have hle := (hLevelLe hIsImpF).1 sSort cIdx f ν
               simp only [Level.eval_imax, Nat.imax]
               split
               · omega

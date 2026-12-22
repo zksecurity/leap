@@ -80,6 +80,10 @@ theorem nodesAvoids_nodesV_iff {e : Std.U32} {i : Nat} :
       obtain ⟨Y, hY, hv⟩ := nodesV_inv hX
       cases Y <;> simp [nodeV] at hv
       exact .str hY
+    | bytes hX =>
+      obtain ⟨Y, hY, hv⟩ := nodesV_inv hX
+      cases Y <;> simp [nodeV] at hv
+      exact .byteArray hY
     | app hX _ _ ihf iha =>
       obtain ⟨Y, hY, hv⟩ := nodesV_inv hX
       cases Y <;> simp [nodeV] at hv
@@ -113,6 +117,7 @@ theorem nodesAvoids_nodesV_iff {e : Std.U32} {i : Nat} :
     | const hX => exact .const (nodesV_of hX)
     | nat hX => exact .nat (nodesV_of hX)
     | str hX => exact .str (nodesV_of hX)
+    | byteArray hX => exact .bytes (nodesV_of hX)
     | app hX _ _ ihf iha => exact .app (nodesV_of hX) ihf iha
     | lam hX _ _ ihd ihb => exact .lam (nodesV_of hX) ihd ihb
     | pi hX _ _ ihd ihb => exact .pi (nodesV_of hX) ihd ihb
@@ -136,6 +141,7 @@ theorem projTele_tableT {ζ : Metalean.Sigs} {E : Metalean.Env ζ} {pre : Metale
   | const hX => exact .const (nodesV_of hX)
   | natLit hX => exact .natLit (nodesV_of hX)
   | strLit hX => exact .strLit (nodesV_of hX)
+  | byteArrayLit hX => exact .byteArrayLit (nodesV_of hX)
   | app hX _ _ ihf iha => exact .app (nodesV_of hX) ihf iha
   | lam hX _ _ iht ihb => exact .lam (nodesV_of hX) iht ihb
   | pi hX _ _ iht ihb => exact .pi (nodesV_of hX) iht ihb

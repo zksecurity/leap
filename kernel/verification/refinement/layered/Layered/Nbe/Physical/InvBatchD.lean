@@ -342,6 +342,49 @@ theorem Inv.insertProp {W G Δ} {en out : nbe.Engine} {k : nbe.V} {v : Bool}
     · exact entry
     · exact old.props _ _ keep
 
+theorem Inv.lookupUnitLike {W G Δ} {en : nbe.Engine} {k : nbe.V} {v : Bool}
+    (hinv : Inv W G Δ en) (get : nbe.region.Engine.lookup_unit_like en k = ok (some v)) :
+    UnitLikeEntry W (EngineRd en) G k v := by
+  unfold nbe.region.Engine.lookup_unit_like at get
+  obtain ⟨hit, base, get⟩ := bind_eq_ok get
+  cases hit with
+  | some _ =>
+    cases Result.ok_injective get
+    exact hinv.cache.unit_like _ _ (hashmap_get_mem_v base)
+  | none =>
+    dsimp only at get
+    split at get
+    · cases Result.ok_injective get
+    · rename_i f active
+      obtain ⟨hit, scratch, get⟩ := bind_eq_ok get
+      cases hit with
+      | none => cases Result.ok_injective get
+      | some _ =>
+        cases Result.ok_injective get
+        exact (hinv.intern f active).unit_like _ _ (hashmap_get_mem_v scratch)
+
+theorem Inv.insertUnitLike {W G Δ} {en out : nbe.Engine} {k : nbe.V} {v : Bool}
+    (hinv : Inv W G Δ en) (insert : nbe.region.Engine.insert_unit_like en k v = ok out)
+    (entry : UnitLikeEntry W (EngineRd en) G k v) : EnginePost W G Δ en out G := by
+  unfold nbe.region.Engine.insert_unit_like at insert
+  split at insert
+  · obtain ⟨⟨_, _⟩, write, insert⟩ := bind_eq_ok insert
+    cases Result.ok_injective insert
+    obtain ⟨a, read, ev⟩ := entry
+    exact hinv.setUnitLike (by assumption) (hashmap_insert_mem_v write) read ev
+  · rename_i f active
+    obtain ⟨⟨_, _⟩, write, insert⟩ := bind_eq_ok insert
+    cases Result.ok_injective insert
+    apply hinv.of_scratch (by rw [active]; exact ⟨_, rfl, trivial⟩)
+    intro g hg
+    cases hg
+    have old := hinv.intern f active
+    refine { old with ready := { (old).ready with }, unit_like := ?_ }
+    intro k' v' mem
+    rcases hashmap_insert_mem_v write k' v' mem with ⟨rfl, rfl⟩ | keep
+    · exact entry
+    · exact old.unit_like _ _ keep
+
 theorem Inv.setConstInfer {W G Δ} {en : nbe.Engine}
     {t' : table.Table (nbe.V × nbe.List × U32)} {k : U64}
     {sub e n : U32} {us : expr_ast.universe_args.UniverseArgs} {ls : List Lvl}
@@ -971,31 +1014,6 @@ private theorem lvlEval_eval_one_zero_iff {levels : Nat → Option level_ast.Uni
       · simp only [max_def] at h1; split at h1 <;> omega
     · intro h1; rw [h1]; rfl
 
-theorem Inv.of_terms_level_eq_zero {W G Δ} {en : nbe.Engine} {n : U32} {d : DeclInfo}
-    {np ni : Usize} {ctors : alloc.vec.Vec U32} {rec refl : Bool} {nst : Usize}
-    {all : alloc.vec.Vec U32} {resLvl idx : U32} {b : Bool}
-    (hinv : Inv W G Δ en)
-    (hd : W.decl n = some d)
-    (hkind : d.kind = .Inductive np ni ctors rec refl nst all resLvl idx)
-    (h : universe.Terms.level_eq en.t resLvl 0#u32 = ok b) :
-    ProjectionOwnerSort W n b := by
-  unfold universe.Terms.level_eq term.Universes.level_eq at h
-  obtain ⟨hreslt, hresSome⟩ := hinv.world.indResLevel n d np ni ctors rec refl nst all resLvl idx hd hkind
-  obtain ⟨u, hu⟩ := Option.isSome_iff_exists.mp hresSome
-  have huEval : LvlEval (arenaCell en.t.u.levels) resLvl u := hinv.world.srcLevels.2.2 resLvl u hreslt hu
-  have h0Eval : LvlEval (arenaCell en.t.u.levels) 0#u32 Lvl.zero :=
-    .zero hinv.world.srcLevelArenaWF.zeroAt0
-  refine ⟨d, np, ni, ctors, rec, refl, nst, all, resLvl, idx, u, hd, hkind, hu, ?_⟩
-  cases b with
-  | true =>
-    have hu0 := verified_universe_equivalent_sound_lvlEval huEval h0Eval h
-    simp [hu0, Lvl.zero]
-  | false =>
-    have hne := verified_universe_equivalent_zero_complete hinv.world.srcLevelArenaWF huEval h0Eval h (.inr rfl)
-    simp only [Bool.false_eq_true, iff_false]
-    intro h1
-    exact hne ((lvlEval_eval_one_zero_iff huEval).mp h1)
-
 /-! ### 4. View, Mask, Binder, Root-Of, Peel-Apps, and Reverse-Enumerate Helpers -/
 
 theorem view_mask_zero_avoids {W G Δ} {en : nbe.Engine} {vw : nbe.View} {b : U32} {bits : U64}
@@ -1044,7 +1062,7 @@ theorem binds_unused_spec {W G Δ} {en en' : nbe.Engine} {p : nbe.V} {P : CVal} 
     | pi hv _ =>
       rw [hsv] at hv; cases hv
       exact view_mask_zero_avoids hinv hvw hm h0
-    | neutral hv _ _ | lam hv _ | lamType hv _ _ | sort hv _ | nat hv _ | str hv | unused hv =>
+    | neutral hv _ _ | lam hv _ | lamType hv _ _ | sort hv _ | nat hv _ | str hv | byteArray hv _ | unused hv =>
       rw [hsv] at hv; cases hv
   | LamType d env1 body =>
     obtain ⟨m, hm, h⟩ := bind_eq_ok h
@@ -1056,9 +1074,9 @@ theorem binds_unused_spec {W G Δ} {en en' : nbe.Engine} {p : nbe.V} {P : CVal} 
     | lamType hv _ _ =>
       rw [hsv] at hv; cases hv
       exact view_mask_zero_avoids hinv hvw hm h0
-    | neutral hv _ _ | lam hv _ | pi hv _ | sort hv _ | nat hv _ | str hv | unused hv =>
+    | neutral hv _ _ | lam hv _ | pi hv _ | sort hv _ | nat hv _ | str hv | byteArray hv _ | unused hv =>
       rw [hsv] at hv; cases hv
-  | Neutral _ _ | Lam _ _ _ | «Sort» _ | Nat _ | Str _ | Unused =>
+  | Neutral _ _ | Lam _ _ _ | «Sort» _ | Nat _ | Str _ | ByteArray _ | Unused =>
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     exact ⟨rfl, fun hc => nomatch hc⟩
 
@@ -1258,7 +1276,7 @@ theorem view_peel_apps_from_appChain {W G Δ} {en : nbe.Engine} {vw : nbe.View}
         (pn.kind = .App → nd = .App pn.a pn.b) ∧
         (pn.kind ≠ .App → ∀ f a, nd ≠ .App f a) := by
     intro x pn hpn
-    obtain ⟨nd, hnd, hB, hF, hS, hC, hA, hL, hP, hLt, hPr, hN, hSt⟩ :=
+    obtain ⟨nd, hnd, hB, hF, hS, hC, hA, hL, hP, hLt, hPr, hN, hBa, hSt⟩ :=
       hinv.world.packed vw x pn hvw hpn
     refine ⟨nd, hnd, hA, fun hne f a hApp => ?_⟩
     cases hk : pn.kind with
@@ -1272,6 +1290,7 @@ theorem view_peel_apps_from_appChain {W G Δ} {en : nbe.Engine} {vw : nbe.View}
     | Let => obtain ⟨_, _, hEq, -⟩ := hLt hk; rw [hEq] at hApp; cases hApp
     | Proj => obtain ⟨_, _, hEq, -⟩ := hPr hk; rw [hEq] at hApp; cases hApp
     | Nat => obtain ⟨_, hEq, -⟩ := hN hk; rw [hEq] at hApp; cases hApp
+    | ByteArray => obtain ⟨_, hEq, -⟩ := hBa hk; rw [hEq] at hApp; cases hApp
     | Str => obtain ⟨_, hEq, -⟩ := hSt hk; rw [hEq] at hApp; cases hApp
   obtain ⟨extra, hargs, hpeel, hheadP, hneApp, hheadNd⟩ :=
     view_peel_apps_from_spec hpacked hspNil hn h

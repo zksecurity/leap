@@ -10,7 +10,7 @@ namespace Layered.Nbe.Physical.Region
 
 variable {W : World} {Δ : Ctx} {old start en out : nbe.Engine} {G H : Ghost}
   {frame : nbe.region.RegionFrame} {xs : List Source} {vs es ss ws fs ts : alloc.vec.Vec U32}
-  {ns : alloc.vec.Vec Payload} {iter rest : Cursor} {idx : Usize}
+  {ns : alloc.vec.Vec Payload} {bs : alloc.vec.Vec BytePayload} {iter rest : Cursor} {idx : Usize}
   {e f : nbe.EnvId} {node : nbe.EnvNode} {sr : nbe.region.SubstRef}
   {refs : alloc.vec.Vec nbe.region.ValRef}
 
@@ -55,7 +55,7 @@ theorem dense_step {v0 e0 k0 env ctx stamps roots count}
     (dense : nbe.EnvNode.is_dense node = ok true)
     (cells : Cells (input old frame) xs node node.len refs)
     (position : idx.val = xs.length)
-    (call : installOne en ns stamps roots count vs es ss v0 e0 k0 env ctx iter idx
+    (call : installOne en ns bs stamps roots count vs es ss v0 e0 k0 env ctx iter idx
       (.EnvDense node.len sr refs) = ok (out, ws, fs, ts, rest)) :
     rest = iter ∧ ∃ J, CursorOK W Δ old start G (xs ++ [.environment e]) out J ws fs ts := by
   have kind := (env_node_is_dense_spec dense).symm
@@ -93,7 +93,7 @@ theorem cons_step {v0 e0 k0 env ctx stamps roots count er vr}
     (parent : PlannedEnv frame.envs_mark xs node.parent er)
     (value : Planned frame.vals_mark (ValueAt xs) node.value vr)
     (position : idx.val = xs.length)
-    (call : installOne en ns stamps roots count vs es ss v0 e0 k0 env ctx iter idx
+    (call : installOne en ns bs stamps roots count vs es ss v0 e0 k0 env ctx iter idx
       (.EnvCons er vr node.len sr) = ok (out, ws, fs, ts, rest)) :
     rest = iter ∧ ∃ J, CursorOK W Δ old start G (xs ++ [.environment e]) out J ws fs ts := by
   unfold installOne at call
@@ -134,7 +134,7 @@ theorem pruned_step {v0 e0 k0 env ctx stamps roots count er} {indexed : Bool}
     (cells : SparseCells (input old frame) xs node refs)
     (keyed : indexed = true → EnvIndexHas frame.scratch.frame_ids e)
     (position : idx.val = xs.length)
-    (call : installOne en ns stamps roots count vs es ss v0 e0 k0 env ctx iter idx
+    (call : installOne en ns bs stamps roots count vs es ss v0 e0 k0 env ctx iter idx
       (.EnvPruned indexed er node.len sr node.presence refs) = ok (out, ws, fs, ts, rest)) :
     rest = iter ∧ ∃ J, CursorOK W Δ old start G (xs ++ [.environment e]) out J ws fs ts := by
   have kind := (env_node_is_dense_spec sparse).symm

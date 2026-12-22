@@ -113,6 +113,7 @@ theorem nbe.string_schema.of_list_shape_loop_src {t : term.Terms} {head : U32}
     | Proj _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
     | Nat => exact (MBody.evalWith_lift_ok hrun).1
     | Str => exact (MBody.evalWith_lift_ok hrun).1
+    | ByteArray => exact (MBody.evalWith_lift_ok hrun).1
   exact key.2 hw hwe hq
 
 /-- Replay the level arena reads of `string_schema::closed_level` on a legal cursor. -/
@@ -317,7 +318,7 @@ theorem nbe.string_schema.ground_src {t : term.Terms} {e budget : U32}
         · rw [dite_eq_right fGround] at fRest
           rw [ite_eq_right fGround]
           exact (MBody.evalWith_lift_ok fRest).1
-      | Bound _ | Free _ | «Sort» _ | Lam _ _ | Pi _ _ | Let _ _ _ | Proj _ _ _ | Nat | Str =>
+      | Bound _ | Free _ | «Sort» _ | Lam _ _ | Pi _ _ | Let _ _ _ | Proj _ _ _ | Nat | Str | ByteArray =>
         exact (MBody.evalWith_lift_ok viewRest).1
   exact replay.2 hw hwe hwa hwl hq
 

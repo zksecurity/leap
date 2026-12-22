@@ -52,6 +52,7 @@ theorem Avoids.of_world (hX : WorldExtends W W') {e : U32} {N : Nat} (hN : Avoid
   | const hn => intro i _; exact .const hn
   | nat hn => intro i _; exact .nat hn
   | str hn => intro i _; exact .str hn
+  | byteArray hn => intro i _; exact .byteArray hn
   | app hn _ _ iha ihb =>
     intro i h'; have hn' := hX.node _ _ hn
     cases h' <;> simp_all
@@ -130,7 +131,8 @@ theorem ConstSubstListsOK.mono_world (hX : WorldExtends W W') (h : ConstSubstLis
 
 theorem LiteralsOK.mono_world (hX : WorldExtends W W') (h : LiteralsOK W R) : LiteralsOK W' R :=
   fun id v hm => (h id v hm).imp (fun ⟨k, h1, h2⟩ => ⟨k, hX.node _ _ h1, h2⟩)
-    (fun ⟨s, h1, h2⟩ => ⟨s, hX.node _ _ h1, h2⟩)
+    (fun h' => h'.imp (fun ⟨bs, h1, h2⟩ => ⟨bs, hX.node _ _ h1, h2⟩)
+      (fun ⟨s, h1, h2⟩ => ⟨s, hX.node _ _ h1, h2⟩))
 
 theorem SubstIdsOK.mono_world (hX : WorldExtends W W') (h : SubstIdsOK W R) : SubstIdsOK W' R :=
   fun k s1 hk => by
@@ -159,6 +161,9 @@ theorem CacheOK.mono_world (hX : WorldExtends W W') (h : CacheOK W G R) : CacheO
     props := fun v b hm => by
       obtain ⟨a, h1, h2⟩ := h.props v b hm
       exact ⟨a, h1, h2.mono_world hX⟩
+    unit_like := fun v b hm => by
+      obtain ⟨a, h1, h2⟩ := h.unit_like v b hm
+      exact ⟨a, h1, fun hb => (h2 hb).mono_world hX⟩
     eval := fun k v hk => by
       obtain ⟨env, e, σ, a, h1, h2, h3, h4, h5, h6⟩ := h.eval k v hk
       exact ⟨env, e, σ, a, h1, h2, h3, h4, h5, h6.mono_world hX⟩
@@ -198,7 +203,7 @@ theorem HasFree.of_world (hX : WorldExtends W W') {e : U32} {N : Nat} (hN : Avoi
     HasFree W' e → HasFree W e := by
   induction hN with
   | free hn => intro _; exact .free hn
-  | bound hn _ | sort hn | const hn | nat hn | str hn =>
+  | bound hn _ | sort hn | const hn | nat hn | str hn | byteArray hn =>
     intro h'; have hn' := hX.node _ _ hn
     cases h' <;> simp_all
   | app hn _ _ iha ihb =>
@@ -266,6 +271,9 @@ theorem InternOK.mono_world (hX : WorldExtends W W') {ctx mark t} (hw : ClosureW
     props := fun v b hm => by
       obtain ⟨a, h1, h2⟩ := h.props v b hm
       exact ⟨a, h1, h2.mono_world hX⟩
+    unit_like := fun v b hm => by
+      obtain ⟨a, h1, h2⟩ := h.unit_like v b hm
+      exact ⟨a, h1, fun hb => (h2 hb).mono_world hX⟩
     eval := fun k v hk => by
       obtain ⟨env, e, σ, a, h1, h2, h3, h4, h5, h6⟩ := h.eval k v hk
       exact ⟨env, e, σ, a, h1, h2, h3, h4, h5, h6.mono_world hX⟩
@@ -293,7 +301,8 @@ theorem InternOK.mono_world (hX : WorldExtends W W') {ctx mark t} (hw : ClosureW
     literals := fun id v hm => by
       obtain ⟨entry, org⟩ := h.literals id v hm
       exact ⟨entry.imp (fun ⟨k, h1, h2⟩ => ⟨k, hX.node _ _ h1, h2⟩)
-        (fun ⟨s, h1, h2⟩ => ⟨s, hX.node _ _ h1, h2⟩), org⟩ }
+        (fun h' => h'.imp (fun ⟨bs, h1, h2⟩ => ⟨bs, hX.node _ _ h1, h2⟩)
+          (fun ⟨s, h1, h2⟩ => ⟨s, hX.node _ _ h1, h2⟩)), org⟩ }
 
 theorem ClosureWorldOK.mono_world (hX : WorldExtends W W') (h : ClosureWorldOK W R) : ClosureWorldOK W' R :=
   ⟨fun v d env1 body hsv => by
@@ -325,8 +334,16 @@ theorem ValsStrOK.mono_world (hX : WorldExtends W W') (h : ValsStrOK W R) : Vals
 
 theorem NativeOK.mono_world (hX : WorldExtends W W')
     (href : ∀ n op, (n, true) ∈ R.s.native.contents.entries →
-      W'.natOp n = some op → W.natOp n = some op) (h : NativeOK W R) : NativeOK W' R :=
-  fun n yes hm hy op hop => hX.authorized n (h n yes hm hy op (href n op (hy ▸ hm) hop))
+      W'.natOp n = some op → W.natOp n = some op)
+    (hbref : ∀ n op, (n, true) ∈ R.s.native.contents.entries →
+      W'.byteOp n = some op → W.byteOp n = some op)
+    (hsolref : ∀ n, (n, true) ∈ R.s.native.contents.entries →
+      W'.Known W'.known.string_of_list n → W.Known W.known.string_of_list n)
+    (h : NativeOK W R) : NativeOK W' R :=
+  fun n yes hm hy =>
+    ⟨fun op hop => hX.authorized n ((h n yes hm hy).1 op (href n op (hy ▸ hm) hop)),
+     fun op hop => hX.authorized n ((h n yes hm hy).2.1 op (hbref n op (hy ▸ hm) hop)),
+     fun hsol => hX.authorized n ((h n yes hm hy).2.2 (hsolref n (hy ▸ hm) hsol))⟩
 
 theorem RulesOK.mono_world (hX : WorldExtends W W') (h : RulesOK W G R) : RulesOK W' G R :=
   fun n rhs l v hmem => by
@@ -371,11 +388,15 @@ theorem LocalInferOK.mono_world (hX : WorldExtends W W') (h : LocalInferOK W G �
     exact ⟨root, e, σ, τ, h1, h2, h3, h4, h5, h6.mono_world hX⟩
 
 theorem LocalsAndExtraOK.mono_world (hX : WorldExtends W W')
-    (href : ∀ n op, W'.natOp n = some op → W.natOp n = some op) (h : LocalsAndExtraOK W G Δ en) :
+    (href : ∀ n op, W'.natOp n = some op → W.natOp n = some op)
+    (hbref : ∀ n op, W'.byteOp n = some op → W.byteOp n = some op)
+    (hsolref : ∀ n, W'.Known W'.known.string_of_list n → W.Known W.known.string_of_list n)
+    (h : LocalsAndExtraOK W G Δ en) :
     LocalsAndExtraOK W' G Δ en :=
   { h with
     openLocals := h.openLocals.mono_world hX
-    native := h.native.mono_world hX (fun n op _ => href n op)
+    native := h.native.mono_world hX (fun n op _ => href n op) (fun n op _ => hbref n op)
+      (fun n _ => hsolref n)
     rules := h.rules.mono_world hX
     valsStr := h.valsStr.mono_world hX
     localInfer := h.localInfer.mono_world hX
@@ -385,7 +406,10 @@ theorem LocalsAndExtraOK.mono_world (hX : WorldExtends W W')
 
 /-- The engine invariant holds in every extension of its world that the engine still matches. -/
 theorem Inv.mono_world (hX : WorldExtends W W')
-    (href : ∀ n op, W'.natOp n = some op → W.natOp n = some op) (hw : WorldMatches W' en) (h : Inv W G Δ en) :
+    (href : ∀ n op, W'.natOp n = some op → W.natOp n = some op)
+    (hbref : ∀ n op, W'.byteOp n = some op → W.byteOp n = some op)
+    (hsolref : ∀ n, W'.Known W'.known.string_of_list n → W.Known W.known.string_of_list n)
+    (hw : WorldMatches W' en) (h : Inv W G Δ en) :
     Inv W' G Δ en :=
   { h with
     world := hw
@@ -398,7 +422,7 @@ theorem Inv.mono_world (hX : WorldExtends W W')
     closureOrigin := h.closureOrigin.mono_world hX
     localEval := h.localEval.mono_world hX
     trialEvals := h.trialEvals.mono_world hX
-    extra := h.extra.mono_world hX href }
+    extra := h.extra.mono_world hX href hbref hsolref }
 
 /-- Transport value storage along a world extension using authorization in the target world for the retained verdicts. -/
 theorem StoreInv.mono_world_of_native (hX : WorldExtends W W') {s : nbe.Store} {env : env.Environment}
@@ -417,8 +441,13 @@ theorem StoreInv.mono_world_of_native (hX : WorldExtends W W') {s : nbe.Store} {
 entries are recognized in the source. -/
 theorem StoreInv.mono_world (hX : WorldExtends W W') {s : nbe.Store} {env : env.Environment}
     (href : ∀ n op, (n, true) ∈ s.native.contents.entries →
-      W'.natOp n = some op → W.natOp n = some op) (h : StoreInv W G s env) : StoreInv W' G s env :=
-  h.mono_world_of_native hX (h.native.mono_world hX href)
+      W'.natOp n = some op → W.natOp n = some op)
+    (hbref : ∀ n op, (n, true) ∈ s.native.contents.entries →
+      W'.byteOp n = some op → W.byteOp n = some op)
+    (hsolref : ∀ n, (n, true) ∈ s.native.contents.entries →
+      W'.Known W'.known.string_of_list n → W.Known W.known.string_of_list n)
+    (h : StoreInv W G s env) : StoreInv W' G s env :=
+  h.mono_world_of_native hX (h.native.mono_world hX href hbref hsolref)
 
 
 end Layered.Nbe.Physical

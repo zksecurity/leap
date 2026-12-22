@@ -21,7 +21,7 @@ private theorem domain_tag {R : Rd} {v a slot} (read : ReadsVal R v a)
     (get : R.s.vals.val[v.val]? = some slot) : slot.val.usesDomainMemo = binder a := by
   have raw : R.slotVal v = some slot.val := congrArg (Option.map nbe.Slot.val) get
   cases read with
-  | neutral h _ _ | lam h _ | pi h _ | lamType h _ _ | sort h _ | nat h _ | str h | unused h =>
+  | neutral h _ _ | lam h _ | pi h _ | lamType h _ _ | sort h _ | nat h _ | str h | byteArray h _ | unused h =>
     rw [raw] at h
     rw [Option.some.inj h]
     rfl

@@ -17,8 +17,8 @@ variable {W : World} {Δ : Ctx} {old start out : nbe.Engine} {G : Ghost}
 theorem install_step (snap : Snapshot W Δ old start G frame) (p : nbe.region.EvacPlan) :
   ∀ xs x e vs es ss iter idx item f ws fs ts rest H,
     CursorOK W Δ old start G xs e H vs es ss →
-    Item (input old frame) p.nats.val xs x item → idx.val = xs.length →
-    installOne e p.nats p.whnf_stamps p.root_refs p.evacuated_vals vs es ss
+    Item (input old frame) p.nats.val p.byte_arrays.val xs x item → idx.val = xs.length →
+    installOne e p.nats p.byte_arrays p.whnf_stamps p.root_refs p.evacuated_vals vs es ss
       nbe.UNUSED nbe.ROOT nbe.NONE start.env start.context iter idx item = ok (f, ws, fs, ts, rest) →
     rest = iter ∧ ∃ J, CursorOK W Δ old start G (xs ++ [x]) f J ws fs ts := by
   intro xs x en vs es ss iter idx item out ws fs ts rest H state witness position call
@@ -37,7 +37,7 @@ theorem install_step (snap : Snapshot W Δ old start G frame) (p : nbe.region.Ev
   | subst ge stored keyed => exact substitution_step snap state ge stored keyed position call
 
 theorem reinstall (snap : Snapshot W Δ old start G frame)
-    (trace : Trace (input old frame) plan.nats.val [] plan.items.val xs)
+    (trace : Trace (input old frame) plan.nats.val plan.byte_arrays.val [] plan.items.val xs)
     (refs : List.Forall₂ (Planned frame.vals_mark (ValueAt xs)) roots plan.root_refs.val)
     (edges : ∀ pair ∈ plan.whnf_stamps.val, Stamp frame.vals_mark (ValueAt xs) (Edge (input old frame)) pair)
     (call : nbe.region.Engine.reinstall_plan start plan = ok (output, out)) :

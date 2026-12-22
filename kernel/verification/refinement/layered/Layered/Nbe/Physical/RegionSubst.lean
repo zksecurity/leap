@@ -12,7 +12,7 @@ namespace Layered.Nbe.Physical.Region
 
 variable {W : World} {Δ : Ctx} {old start en out : nbe.Engine} {G H : Ghost}
   {frame : nbe.region.RegionFrame} {xs : List Source} {vs es ss : alloc.vec.Vec U32}
-  {ns : alloc.vec.Vec Payload} {iter rest : Cursor} {k : U32} {key : U64} {sb : nbe.Subst}
+  {ns : alloc.vec.Vec Payload} {bs : alloc.vec.Vec BytePayload} {iter rest : Cursor} {k : U32} {key : U64} {sb : nbe.Subst}
 
 private theorem root_levels (valid : Inv W G Δ old) (live : k ≠ nbe.NONE)
     (stored : old.s.substs.val[k.val]? = some sb) :
@@ -77,7 +77,7 @@ theorem substitution_step {v0 e0 k0 env ctx stamps refs count} {idx : Usize}
     (stored : old.s.substs.val[k.val]? = some sb)
     (keyed : (k, key) ∈ old.region_subst_keys.contents.entries)
     (position : idx.val = xs.length)
-    (call : installOne en ns stamps refs count vs es ss v0 e0 k0 env ctx iter idx
+    (call : installOne en ns bs stamps refs count vs es ss v0 e0 k0 env ctx iter idx
       (.SubstRoot key (alloc.sync.Arc.clone sb.params) sb.levels) = ok (out, ws, fs, ts, rest)) :
     rest = iter ∧ ∃ J, CursorOK W Δ old start G (xs ++ [.substitution k sb.root]) out J ws fs ts := by
   have source := snap.valid.reverseKeys frame.substs_mark (by rw [snap.active]; rfl)
