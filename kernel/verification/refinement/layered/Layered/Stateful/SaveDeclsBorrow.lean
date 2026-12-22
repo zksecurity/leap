@@ -8502,6 +8502,7 @@ private theorem generate_inner_during_save_twin_frame {cfg : limits.Config} {s�
   obtain ⟨c0, hc0, run⟩ := body_bind_lift_ok run
   unfold parse.views.Input.context at hctx0; cases Result.ok_injective hctx0
   simp only [lift] at hc0; cases Result.ok_injective hc0
+  drop_shadowed run
   obtain ⟨⟨st0, _⟩, _, st0Run, run⟩ := body_bind_ok run
   obtain ⟨_, hst0P, hst0L, hst0M, leg2⟩ := save_stage_store_step h0 leg1 st0Run
   obtain ⟨⟨t1, _⟩, _, t0Run, run⟩ := body_bind_ok run
@@ -8695,6 +8696,7 @@ private theorem generate_inner_during_save_twin_frame {cfg : limits.Config} {s�
                     have legF1 := allReplies_suffix (preFr ▸ leg11)
                     obtain ⟨recps2, hins, fRun⟩ := body_bind_lift_ok fRun
                     obtain ⟨⟨elim1, t8⟩, _, lvRun, fRun⟩ := body_bind_ok fRun
+                    dsimp only at lvRun
                     have hlv := term.Terms.level_src h3.store.terms.levels.mem h3.store.levelMap legF1 lvRun
                     obtain ⟨_, preLv⟩ := body_prefix _ _ lvRun
                     have legF2 := allReplies_suffix (preLv ▸ legF1)
@@ -12558,6 +12560,7 @@ theorem inductive_generate_twin_frame {cfg : limits.Config} {s₀ s s' : parse.I
   obtain ⟨c0, hc0, run⟩ := body_bind_lift_ok run
   unfold parse.views.Input.context at hctx0; cases Result.ok_injective hctx0
   simp only [lift] at hc0; cases Result.ok_injective hc0
+  drop_shadowed run
   obtain ⟨⟨st0, _⟩, _, st0Run, run⟩ := body_bind_ok run
   obtain ⟨_, hst0P, hst0L, hst0M, leg2⟩ := h0.stage_store_step leg1 st0Run
   obtain ⟨⟨t1, _⟩, _, t0Run, run⟩ := body_bind_ok run
@@ -12740,6 +12743,7 @@ theorem inductive_generate_twin_frame {cfg : limits.Config} {s₀ s s' : parse.I
                     have legF1 := allReplies_suffix (preFr ▸ leg11)
                     obtain ⟨recps2, hins, fRun⟩ := body_bind_lift_ok fRun
                     obtain ⟨⟨elim1, t8⟩, _, lvRun, fRun⟩ := body_bind_ok fRun
+                    dsimp only at lvRun
                     have hlv := term.Terms.level_src h3.store.terms.levels.mem h3.store.levelMap legF1 lvRun
                     obtain ⟨_, preLv⟩ := body_prefix _ _ lvRun
                     have legF2 := allReplies_suffix (preLv ▸ legF1)
