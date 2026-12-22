@@ -387,7 +387,6 @@ fn sibling_isolation_dep_parsers() {
 // =========================================================================
 
 #[test]
-#[ignore = "tracked by #530 layer 2"]
 fn sibling_isolation_lean_parser() {
     check_sibling_isolation(&SiblingCase {
         name: "sib_lean_parser",
@@ -412,7 +411,6 @@ fn sibling_isolation_lean_parser() {
 }
 
 #[test]
-#[ignore = "tracked by #530 layer 2"]
 fn sibling_isolation_noinline_helper() {
     check_sibling_isolation(&SiblingCase {
         name: "sib_noinline",
@@ -437,7 +435,6 @@ fn sibling_isolation_noinline_helper() {
 }
 
 #[test]
-#[ignore = "tracked by #530 layer 2"]
 fn sibling_isolation_macro() {
     check_sibling_isolation(&SiblingCase {
         name: "sib_macro",
@@ -462,7 +459,6 @@ fn sibling_isolation_macro() {
 }
 
 #[test]
-#[ignore = "tracked by #530 layer 2"]
 fn sibling_isolation_precompile_modules() {
     check_sibling_isolation(&SiblingCase {
         name: "sib_precompile",
@@ -487,22 +483,150 @@ fn sibling_isolation_precompile_modules() {
 }
 
 #[test]
-#[ignore = "tracked by #530 layer 2"]
 fn sibling_isolation_export_attr() {
     check_sibling_isolation(&SiblingCase {
         name: "sib_export",
         files_a: &[
             ("S/DefA.lean", "@[export sib_c_sym] def expA (n : Nat) : Nat := n + 1\n"),
-            ("S/UseA.lean", "import S.DefA\ndef useA : Nat := expA 5\nexample : useA = 6 := rfl\n"),
-            ("S/LateA.lean", "import S.UseA\ndef lateA : Nat := useA + 1\nexample : lateA = 7 := rfl\n"),
+            ("S/WrapA.lean", "import S.DefA\n@[extern \"sib_c_sym\"] opaque callExpA (n : Nat) : Nat\n"),
+            (
+                "S/UseA.lean",
+                "import Lean\nimport S.WrapA\nopen Lean\nmacro \"run_exp_a\" : term => return Syntax.mkNumLit (toString (callExpA 5))\ndef useA : Nat := run_exp_a\nexample : useA = 6 := rfl\n",
+            ),
+            ("S/LateA.lean", "import S.UseA\ndef lateA : Nat := run_exp_a + 1\nexample : lateA = 7 := rfl\n"),
         ],
         files_b: &[
             ("S/DefB.lean", "@[export sib_c_sym] def expB (n : Nat) : Nat := n + 100\n"),
-            ("S/UseB.lean", "import S.DefB\ndef useB : Nat := expB 5\nexample : useB = 105 := rfl\n"),
-            ("S/LateB.lean", "import S.UseB\ndef lateB : Nat := useB + 1\nexample : lateB = 106 := rfl\n"),
+            ("S/WrapB.lean", "import S.DefB\n@[extern \"sib_c_sym\"] opaque callExpB (n : Nat) : Nat\n"),
+            (
+                "S/UseB.lean",
+                "import Lean\nimport S.WrapB\nopen Lean\nmacro \"run_exp_b\" : term => return Syntax.mkNumLit (toString (callExpB 5))\ndef useB : Nat := run_exp_b\nexample : useB = 105 := rfl\n",
+            ),
+            ("S/LateB.lean", "import S.UseB\ndef lateB : Nat := run_exp_b + 1\nexample : lateB = 106 := rfl\n"),
         ],
         precompile: true,
     });
+}
+
+#[test]
+fn sibling_isolation_eval_const_unimported() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_eval_unimp",
+        files_a: &[
+            ("S/DefA.lean", "def onlyInDefA : Nat := 42\n"),
+            (
+                "S/UseA.lean",
+                "import Lean\nimport S.DefA\nopen Lean Elab Term\nelab \"eval_a\" : term => do\n  let env ← getEnv\n  match unsafe env.evalConst Nat {} `onlyInDefA with\n  | .ok n => return mkNatLit n\n  | .error e => throwError e\ndef useA : Nat := eval_a\nexample : useA = 42 := rfl\n",
+            ),
+            ("S/LateA.lean", "import S.UseA\ndef lateA : Nat := eval_a\nexample : lateA = 42 := rfl\n"),
+        ],
+        files_b: &[
+            ("S/DefB.lean", "def onlyInDefB : Nat := 7\n"),
+            (
+                "S/UseB.lean",
+                "import Lean\nimport S.DefB\nopen Lean Elab Term\nelab \"eval_unimp\" : term => do\n  let env ← getEnv\n  match unsafe env.evalConst Nat {} `onlyInDefA with\n  | .ok n => throwError s!\"leaked unimported constant: {n}\"\n  | .error _ => return mkNatLit 1\ndef useB : Nat := eval_unimp\nexample : useB = 1 := rfl\n",
+            ),
+            ("S/LateB.lean", "import S.UseB\ndef lateB : Nat := eval_unimp\nexample : lateB = 1 := rfl\n"),
+        ],
+        precompile: true,
+    });
+}
+
+/// Two sibling modules inside a precompiled dependency package declare colliding `@[noinline]`
+/// helpers and macros. Exercises `rt.ir_dup_collisions`, `dep_dup_fids`, startup `dup_mods`
+/// skipping, and warm dependency-set reuse across separate consumers.
+#[test]
+fn sibling_isolation_dep_runtime() {
+    let fixture = Project::temporary("sib_dep_runtime");
+    let root = &fixture.0;
+    let (leap, base_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+
+    let fresh_home = |tag: &str| {
+        let h = root.join(format!("home-{tag}"));
+        let cache = h.join(".cache/leap");
+        std::fs::create_dir_all(cache.join("toolchains")).unwrap();
+        std::os::unix::fs::symlink(
+            base_home.join(".cache/leap/toolchains").join(toolchain),
+            cache.join("toolchains").join(toolchain),
+        ).unwrap();
+        std::os::unix::fs::symlink(
+            base_home.join(".cache/leap/native"),
+            cache.join("native"),
+        ).unwrap();
+        h
+    };
+
+    let dep_lakefile = "name = \"dep_pkg\"\ndefaultTargets = [\"DepA\", \"DepB\"]\n\n[[lean_lib]]\nname = \"DepA\"\nprecompileModules = true\n\n[[lean_lib]]\nname = \"DepB\"\nprecompileModules = true\n";
+    let app_lakefile = "name = \"app\"\ndefaultTargets = [\"App\"]\n\n[[require]]\nname = \"dep_pkg\"\npath = \"packages/dep_pkg\"\n\n[[lean_lib]]\nname = \"App\"\nglobs = [\"App.+\"]\n";
+    let dep_a = "import Lean\nopen Lean\n@[noinline] def depShared (n : Nat) : Nat := n + 10\nsyntax (name := dSynA) \"run_dep\" : term\n@[macro dSynA] def depMac : Macro := fun _ => return Syntax.mkNumLit (toString (depShared 1))\n";
+    let dep_b = "import Lean\nopen Lean\n@[noinline] def depShared (n : Nat) : Nat := n + 200\nsyntax (name := dSynB) \"run_dep\" : term\n@[macro dSynB] def depMac : Macro := fun _ => return Syntax.mkNumLit (toString (depShared 1))\n";
+    let app_files = [
+        ("App/UseA.lean", "import DepA\ndef useA : Nat := run_dep\nexample : useA = 11 := rfl\n"),
+        ("App/UseB.lean", "import DepB\ndef useB : Nat := run_dep\nexample : useB = 201 := rfl\n"),
+        ("App/LateA.lean", "import DepA\ndef lateA : Nat := run_dep\nexample : lateA = 11 := rfl\n"),
+        ("App/LateB.lean", "import DepB\ndef lateB : Nat := run_dep\nexample : lateB = 201 := rfl\n"),
+    ];
+    let write_ws = |dir: &std::path::Path| {
+        std::fs::create_dir_all(dir.join("packages/dep_pkg")).unwrap();
+        std::fs::create_dir_all(dir.join("App")).unwrap();
+        for (rel, src) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            ("lakefile.toml", app_lakefile),
+            ("packages/dep_pkg/lakefile.toml", dep_lakefile),
+            ("packages/dep_pkg/DepA.lean", dep_a),
+            ("packages/dep_pkg/DepB.lean", dep_b),
+        ] {
+            std::fs::write(dir.join(rel), src).unwrap();
+        }
+        for &(rel, body) in &app_files {
+            std::fs::write(dir.join(rel), body).unwrap();
+        }
+    };
+
+    let ws_stock = root.join("stock");
+    write_ws(&ws_stock);
+    let mut stock_cmd = Command::new(elan.join("toolchains").join(toolchain).join("bin/lake"));
+    stock_cmd
+        .current_dir(&ws_stock)
+        .args(["build"])
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let stock_out = run_fixture_command(&mut stock_cmd);
+    assert!(
+        stock_out.status.success(),
+        "sib_dep_runtime: stock lake build failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&stock_out.stdout),
+        String::from_utf8_lossy(&stock_out.stderr),
+    );
+
+    let ws_j1 = root.join("leap-j1");
+    write_ws(&ws_j1);
+    let r_j1 = run_sibling_leap_build(&leap, &fresh_home("j1"), &elan, &ws_j1, "1", "sib_dep_runtime/j1");
+    for m in ["App.UseA", "App.UseB", "App.LateA", "App.LateB"] {
+        assert!(r_j1.artifacts.contains_key(m), "missing {m} in sib_dep_runtime/j1");
+    }
+
+    let ws_j4 = root.join("leap-j4");
+    write_ws(&ws_j4);
+    let home_j4 = fresh_home("j4");
+    let r_j4 = run_sibling_leap_build(&leap, &home_j4, &elan, &ws_j4, "4", "sib_dep_runtime/j4");
+    assert_eq!(r_j1.artifacts, r_j4.artifacts, "sib_dep_runtime: -j 1 and -j 4 artifact hashes must match");
+    assert_eq!(r_j1.messages, r_j4.messages, "sib_dep_runtime: -j 1 and -j 4 messages must match");
+
+    // Warm incremental build over the cached dependency set.
+    std::fs::write(
+        ws_j4.join("App/WarmA.lean"),
+        "import DepA\ndef warmA : Nat := run_dep\nexample : warmA = 11 := rfl\n",
+    ).unwrap();
+    std::fs::write(
+        ws_j4.join("App/WarmB.lean"),
+        "import DepB\ndef warmB : Nat := run_dep\nexample : warmB = 201 := rfl\n",
+    ).unwrap();
+    let warm = run_sibling_leap_build(&leap, &home_j4, &elan, &ws_j4, "4", "sib_dep_runtime/warm-j4");
+    assert!(warm.artifacts.contains_key("App.WarmA") && warm.artifacts.contains_key("App.WarmB"));
 }
 
 // =========================================================================
@@ -634,7 +758,6 @@ fn sibling_isolation_matcher() {
 // =========================================================================
 
 #[test]
-#[ignore = "tracked by #530 layer 4"]
 fn sibling_isolation_initialize() {
     check_sibling_isolation(&SiblingCase {
         name: "sib_init",
@@ -659,7 +782,6 @@ fn sibling_isolation_initialize() {
 }
 
 #[test]
-#[ignore = "tracked by #530 layer 4"]
 fn sibling_isolation_simp_attr() {
     check_sibling_isolation(&SiblingCase {
         name: "sib_simp_attr",
@@ -678,7 +800,6 @@ fn sibling_isolation_simp_attr() {
 }
 
 #[test]
-#[ignore = "tracked by #530 layer 4"]
 fn sibling_isolation_option() {
     check_sibling_isolation(&SiblingCase {
         name: "sib_option",
@@ -703,7 +824,6 @@ fn sibling_isolation_option() {
 }
 
 #[test]
-#[ignore = "tracked by #530 layer 4"]
 fn sibling_isolation_env_ext() {
     check_sibling_isolation(&SiblingCase {
         name: "sib_env_ext",
@@ -728,7 +848,6 @@ fn sibling_isolation_env_ext() {
 }
 
 #[test]
-#[ignore = "tracked by #530 layer 4"]
 fn sibling_isolation_simproc() {
     check_sibling_isolation(&SiblingCase {
         name: "sib_simproc",
