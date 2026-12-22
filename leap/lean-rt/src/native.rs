@@ -992,7 +992,7 @@ impl<H: Host> Rt<H> {
     /// installing any binding. Returns conflicting earlier `Source::Declarations` module indices
     /// on rejection so ambiguous duplicates are kept interpreted on both sides.
     fn validate_decl_module(
-        &self,
+        &mut self,
         d: LoadedDesc,
         decls: &[Ref<'_, crate::views::IrDecl>],
     ) -> Result<Vec<ValidatedDeclFun>, Vec<usize>> {
