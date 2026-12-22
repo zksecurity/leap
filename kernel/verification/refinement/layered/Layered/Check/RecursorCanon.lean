@@ -242,7 +242,7 @@ theorem maxBound_close_le (v : U32) : ∀ (r : RawTerm) (d : Nat), (r.close v d)
     intro d
     unfold RawTerm.close
     split <;> simp [RawTerm.maxBound]
-  | sort l | const n us | natLit n | strLit s =>
+  | sort l | const n us | natLit n | strLit s | byteArrayLit s =>
     intro d
     simp [RawTerm.close, RawTerm.maxBound]
   | app f a ihf iha =>

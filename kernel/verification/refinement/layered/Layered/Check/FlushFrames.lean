@@ -46,14 +46,14 @@ private theorem classify_decl_meta_ok {d : env.Decl} {cls flags : U8} {hgt : U32
     refine ⟨by simp only [codeClass, classOf, declInfo, hk]; rfl, by decide, ?_⟩
     constructor
     · intro hbad; simp at hbad
-    · rintro ⟨_, _, _, _, _, _, _, hbad, _⟩; rw [hk] at hbad; cases hbad
+    · rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, hbad⟩; rw [hk] at hbad; cases hbad
   | Opaque =>
     rw [hk] at h; dsimp only at h
     obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     refine ⟨by simp only [codeClass, classOf, declInfo, hk]; rfl, by decide, ?_⟩
     constructor
     · intro hbad; simp at hbad
-    · rintro ⟨_, _, _, _, _, _, _, hbad, _⟩; rw [hk] at hbad; cases hbad
+    · rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, hbad⟩; rw [hk] at hbad; cases hbad
   | Definition val hints =>
     rw [hk] at h; dsimp only at h
     cases hints with
@@ -63,7 +63,7 @@ private theorem classify_decl_meta_ok {d : env.Decl} {cls flags : U8} {hgt : U32
       refine ⟨by simp only [codeClass, classOf, declInfo, hk]; rfl, by decide, ?_⟩
       constructor
       · intro hbad; simp at hbad
-      · rintro ⟨_, _, _, _, _, _, _, hbad, _⟩; rw [hk] at hbad; cases hbad
+      · rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, hbad⟩; rw [hk] at hbad; cases hbad
     | Abbrev =>
       dsimp only at h
       obtain ⟨i, hi, h⟩ := bind_eq_ok h
@@ -74,7 +74,7 @@ private theorem classify_decl_meta_ok {d : env.Decl} {cls flags : U8} {hgt : U32
       refine ⟨by simp only [codeClass, classOf, declInfo, hk]; rfl, by decide, ?_⟩
       constructor
       · intro hbad; simp at hbad
-      · rintro ⟨_, _, _, _, _, _, _, hbad, _⟩; rw [hk] at hbad; cases hbad
+      · rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, hbad⟩; rw [hk] at hbad; cases hbad
     | Regular rh =>
       dsimp only at h
       obtain ⟨i, hi, h⟩ := bind_eq_ok h
@@ -85,57 +85,37 @@ private theorem classify_decl_meta_ok {d : env.Decl} {cls flags : U8} {hgt : U32
       refine ⟨by simp only [codeClass, classOf, declInfo, hk]; rfl, by decide, ?_⟩
       constructor
       · intro hbad; simp at hbad
-      · rintro ⟨_, _, _, _, _, _, _, hbad, _⟩; rw [hk] at hbad; cases hbad
+      · rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, hbad⟩; rw [hk] at hbad; cases hbad
   | Constructor _ _ _ =>
     rw [hk] at h; dsimp only at h
     obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     refine ⟨by simp only [codeClass, classOf, declInfo, hk]; rfl, by decide, ?_⟩
     constructor
     · intro hbad; simp at hbad
-    · rintro ⟨_, _, _, _, _, _, _, hbad, _⟩; rw [hk] at hbad; cases hbad
+    · rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, hbad⟩; rw [hk] at hbad; cases hbad
   | Recursor _ _ _ _ _ _ _ =>
     rw [hk] at h; dsimp only at h
     obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     refine ⟨by simp only [codeClass, classOf, declInfo, hk]; rfl, by decide, ?_⟩
     constructor
     · intro hbad; simp at hbad
-    · rintro ⟨_, _, _, _, _, _, _, hbad, _⟩; rw [hk] at hbad; cases hbad
-  | Inductive np ni ctors rec refl nst all res idx =>
+    · rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, hbad⟩; rw [hk] at hbad; cases hbad
+  | Inductive np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge =>
     rw [hk] at h; dsimp only at h
-    by_cases hni : ni = 0#usize
-    · subst hni
-      simp only [↓reduceIte] at h
-      cases rec with
-      | true =>
-        simp only [↓reduceIte] at h
-        obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-        refine ⟨by simp only [codeClass, classOf, declInfo, hk]; rfl, by decide, ?_⟩
-        constructor
-        · intro hbad; simp at hbad
-        · rintro ⟨_, _, _, _, _, _, _, hbad, _⟩; rw [hk] at hbad; cases hbad
-      | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte] at h
-        by_cases hlen : alloc.vec.Vec.len ctors = 1#usize
-        · simp only [hlen, ↓reduceIte, lift, bind_ok] at h
-          obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-          have hclen : ctors.val.length = 1 := by
-            have := congrArg UScalar.val hlen; simpa [alloc.vec.Vec.len] using this
-          refine ⟨by simp only [codeClass, classOf, declInfo, hk]; rfl, by decide, ?_⟩
-          exact ⟨fun _ => ⟨np, ctors, refl, nst, all, res, idx, hk, hclen⟩, fun _ => by decide⟩
-        · simp only [hlen, ↓reduceIte] at h
-          obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-          refine ⟨by simp only [codeClass, classOf, declInfo, hk]; rfl, by decide, ?_⟩
-          constructor
-          · intro hbad; simp at hbad
-          · rintro ⟨_, _, _, _, _, _, _, hbad, hclen⟩
-            rw [hk] at hbad; cases hbad
-            exact (hlen (UScalar.eq_of_val_eq (by simpa [alloc.vec.Vec.len] using hclen))).elim
-    · simp only [hni, ↓reduceIte] at h
+    cases hasEta with
+    | true =>
+      simp only [↓reduceIte, lift, bind_ok] at h
+      obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      refine ⟨by simp only [codeClass, classOf, declInfo, hk]; rfl, by decide, ?_⟩
+      exact ⟨fun _ => ⟨np, ni, ctors, rec, nst, all, res, idx, isImp, isK, hasProj, hasLarge, hk⟩,
+        fun _ => by decide⟩
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte] at h
       obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
       refine ⟨by simp only [codeClass, classOf, declInfo, hk]; rfl, by decide, ?_⟩
       constructor
       · intro hbad; simp at hbad
-      · rintro ⟨_, _, _, _, _, _, _, hbad, _⟩; rw [hk] at hbad; cases hbad; exact (hni rfl).elim
+      · rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, hbad⟩; rw [hk] at hbad; cases hbad
   | Quot q =>
     rw [hk] at h; dsimp only at h
     obtain ⟨s, hs, h⟩ := bind_eq_ok h
@@ -161,7 +141,7 @@ private theorem classify_decl_meta_ok {d : env.Decl} {cls flags : U8} {hgt : U32
       refine ⟨by simp only [codeClass, classOf, declInfo, hk, h1]; rfl, by decide, ?_⟩
       constructor
       · intro hbad; simp at hbad
-      · rintro ⟨_, _, _, _, _, _, _, hbad, _⟩; rw [hk] at hbad; cases hbad
+      · rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, hbad⟩; rw [hk] at hbad; cases hbad
     · simp only [h1, decide_false, Bool.false_eq_true, ↓reduceIte] at h
       rw [hsEq "ind" h3s, bind_ok] at h
       by_cases h2 : q = "ind"
@@ -170,7 +150,7 @@ private theorem classify_decl_meta_ok {d : env.Decl} {cls flags : U8} {hgt : U32
         refine ⟨by simp only [codeClass, classOf, declInfo, hk, h2]; rfl, by decide, ?_⟩
         constructor
         · intro hbad; simp at hbad
-        · rintro ⟨_, _, _, _, _, _, _, hbad, _⟩; rw [hk] at hbad; cases hbad
+        · rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, hbad⟩; rw [hk] at hbad; cases hbad
       · simp only [h2, decide_false, Bool.false_eq_true, ↓reduceIte] at h
         rw [hsEq "ctor" h4c, bind_ok] at h
         by_cases h3 : q = "ctor"
@@ -179,13 +159,13 @@ private theorem classify_decl_meta_ok {d : env.Decl} {cls flags : U8} {hgt : U32
           refine ⟨by simp only [codeClass, classOf, declInfo, hk, h3]; rfl, by decide, ?_⟩
           constructor
           · intro hbad; simp at hbad
-          · rintro ⟨_, _, _, _, _, _, _, hbad, _⟩; rw [hk] at hbad; cases hbad
+          · rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, hbad⟩; rw [hk] at hbad; cases hbad
         · simp only [h3, decide_false, Bool.false_eq_true, ↓reduceIte] at h
           obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
           refine ⟨by simp only [codeClass, classOf, declInfo, hk, h1, h2, h3, ↓reduceIte]; rfl, by decide, ?_⟩
           constructor
           · intro hbad; simp at hbad
-          · rintro ⟨_, _, _, _, _, _, _, hbad, _⟩; rw [hk] at hbad; cases hbad
+          · rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, hbad⟩; rw [hk] at hbad; cases hbad
 
 private theorem checking_tables_loop_ok (e : env.Environment) (n_names : Usize)
     (m : storage.Map U32 (alloc.sync.Arc env.Decl)) :
