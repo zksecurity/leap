@@ -146,7 +146,7 @@ pub(super) mod compiler;
 mod epochs;
 pub(super) mod lifetimes;
 mod maps;
-pub(super) use realize::{BOOTSTRAP_CONTEXT, K_MODULES, cell_context, check_global_constant, enter_cell_invocation, leave_cell_invocation, owned as retain_value, published as publish_value, retain_cell_value};
+pub(super) use realize::{BOOTSTRAP_CONTEXT, K_MODULES, cell_context, check_global_constant, enter_cell_invocation, leave_cell_invocation, owned as retain_value, published as publish_value, retain_cell_value, transient as freeze_value};
 
 pub(super) use async_consts::{K_ASYNC_CONSTS, view_field as async_consts_field};
 
@@ -1641,6 +1641,24 @@ impl Exts {
         self.artifacts.resolved_ir_unknown.len() < self.artifacts.pending_module_ir_unknown.len()
     }
 
+    pub(super) fn declared_realizations(&self) -> Option<State> {
+        self.realizations.declared_clone()
+    }
+
+    pub(super) fn restore_declared_realizations(&mut self, declared: Option<State>) {
+        self.realizations.set_declared(declared);
+        self.envs.clear();
+        self.diagnostic_env = None;
+        self.async_cache = Default::default();
+        loop {
+            let swept = self.realizations.sweep_rollback();
+            self.collect_realizations();
+            if !swept {
+                break;
+            }
+        }
+    }
+
     pub(super) fn memory_counts(&self) -> serde_json::Value {
         serde_json::json!({"baseStates": self.base.len(), "versions": self.versions.len(), "freeVersions": self.free_versions.len(),
             "environments": self.envs.len(), "constants": self.consts.len(), "importedConstants": self.imported_consts.len(),
@@ -1818,6 +1836,7 @@ impl Exts {
         self.realizations.end_module();
         self.retired_bindings.collect();
         self.journal_payloads.collect();
+        self.collect_realizations();
     }
 
     /// Reclaim expired/retired realization contexts, extension versions and retired objects immediately.
