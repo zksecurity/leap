@@ -1242,6 +1242,12 @@ fn a_realization_has_its_own_macro_scopes() {
     check_project(&[("Aeneas", include_str!("../fixtures/realization_scope.lean"))]);
 }
 
+/// Native Meta and simp entries take over environment additions and erasures a metaprogram made in the same command.
+#[test]
+fn metaprogram_environment_overlay_reaches_native_meta_and_simp() {
+    check_project(&[("Aeneas", include_str!("../fixtures/meta_env_overlay.lean"))]);
+}
+
 /// A bare root in a renaming declaration needs the anonymous namespace from imports.
 #[test]
 fn open_root_renaming() {
