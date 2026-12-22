@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# bench/pgo.sh OUT regenerates leap/pgo from a clean checkout and its LEAP_TOOLCHAIN.
-# Train only on files from the pinned Lean distribution. Keep the build, raw counts
-# and hot-function report under a fresh OUT, separate from the measured build.
+# bench/pgo.sh COMMIT OUT trains on seven files from the pinned Lean distribution.
+# Run in a clean checkout of COMMIT with its LEAP_TOOLCHAIN. Commit the two files
+# in OUT under leap/pgo/ as the only changes on top of COMMIT.
 set -euo pipefail
 repo=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
-out=$(realpath -m "$1")
+revision=$(git -C "$repo" rev-parse --verify "$1^{commit}")
+dest=$(realpath -m "$2")
+[[ ! -e $dest ]] || { echo "training output already exists: $dest" >&2; exit 1; }
+[[ $(git -C "$repo" rev-parse HEAD) = "$revision" ]] ||
+  { echo "training needs a checkout of $revision" >&2; exit 1; }
 [ ! -e /home/agent/.remote-env ] || . /home/agent/.remote-env
 LEAP_TOOLCHAIN=$(realpath "${LEAP_TOOLCHAIN:?set LEAP_TOOLCHAIN to the artifact toolchain set}")
 export LEAP_TOOLCHAIN
@@ -15,16 +19,16 @@ test -z "$(git status --porcelain --untracked-files=no)" || { echo "training nee
   echo "LEAP_TOOLCHAIN does not match this checkout's LeapMeta" >&2
   exit 1
 }
-mkdir "$out"
+out=$(mktemp -d)
+trap 'rm -rf -- "$out"' EXIT
 mkdir -p "$out"/{home,raw,discard,bin,train/Train}
 source pgo/profile.sh
 cargo_args=(build --locked -v --profile measure --bin leap-elab --bin leap-launch --target-dir "$out/target")
 pgo_kernel
 host=$(pgo_host)
 llvm=$(rustc --print sysroot)/lib/rustlib/$host/bin
-LEAP_COMMIT=$(git rev-parse HEAD)
 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
-export LEAP_COMMIT=${LEAP_COMMIT:0:10} SOURCE_DATE_EPOCH
+export LEAP_COMMIT=${revision:0:10} SOURCE_DATE_EPOCH
 export LLVM_PROFILE_FILE="$out/discard/%m.profraw"
 RUSTFLAGS="-Ctarget-cpu=x86-64-v3 -Cprofile-generate=$out/discard" cargo "${cargo_args[@]}" 2>"$out/cargo-build.log" ||
   { tail -40 "$out/cargo-build.log" >&2; exit 1; }
@@ -70,13 +74,15 @@ if sorted(r["module"] for r in rows) != sorted(sys.argv[1:]) or any(
 CHECK
 )
 "$llvm/llvm-profdata" merge --failure-mode=any -o "$out/leap.profdata" "$out/raw"
-"$llvm/llvm-profdata" show --topn=40 "$out/leap.profdata" >"$out/top.txt"
-zstd -19 -q -f "$out/leap.profdata" -o pgo/leap.profdata.zst
+"$llvm/llvm-profdata" show --topn=40 "$out/leap.profdata"
+zstd -19 -q "$out/leap.profdata" -o "$out/leap.profdata.zst"
 {
   sha256sum "$out/leap.profdata" | cut -d' ' -f1
   rustc -V
-  git rev-parse HEAD
+  echo "$revision"
   echo "$host"
   cat "$out/crates"
   printf '%s\n' "${files[@]}"
-} >pgo/training.txt
+} >"$out/training.txt"
+mkdir "$dest"
+mv "$out/leap.profdata.zst" "$out/training.txt" "$dest/"

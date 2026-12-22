@@ -24,6 +24,7 @@ line=main
 git -C "$here" fetch -q origin refs/heads/main:refs/remotes/origin/main "refs/heads/$line:refs/remotes/origin/$line"
 git -C "$here" merge-base --is-ancestor "$revision" "origin/$line" ||
   { echo "release/publish.sh: $revision is not on origin/$line" >&2; exit 1; }
+python3 -B "$here/check-pgo.py" "$revision" "$build"
 # A tag that exists names the build's commit (GitHub creates the release at an existing tag, whatever its --target).
 tagged=$(git -C "$here" ls-remote origin "refs/tags/$tag^{}" "refs/tags/$tag" | awk 'END {print $1}')
 [ -z "$tagged" ] || [ "$tagged" = "$revision" ] || { echo "release/publish.sh: $tag names $tagged, not $revision" >&2; exit 1; }
