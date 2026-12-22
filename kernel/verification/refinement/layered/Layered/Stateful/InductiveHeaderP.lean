@@ -225,7 +225,7 @@ private theorem copy_levels_go_tail {own : Option InputId} {t2 t' : term.Terms} 
   subst hs2'
   obtain ⟨b, _, snRun, lrun⟩ := bind_body_ok lrun
   have hsn := scope_backend.Storage.same_node_src ht2.1.packed.base ht2.1.extra.base
-    ht2.1.level_args.base ht2.1.nats.base ht2.1.strs.base legS1 snRun
+    ht2.1.level_args.base ht2.1.nats.base ht2.1.strs.base ht2.1.byte_arrays.base legS1 snRun
   obtain ⟨_, preSn⟩ := body_prefix _ _ snRun
   have legSn := allReplies_suffix (preSn ▸ legS1)
   cases b with
