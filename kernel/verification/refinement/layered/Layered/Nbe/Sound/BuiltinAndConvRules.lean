@@ -273,7 +273,7 @@ theorem sound_inferNat {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : 
 /-! ### 2. `stringFullSchema` (`Derives.stringFullSchema` → `MotiveStringType .full`) -/
 
 /-- Helper: extract the `litC` constant and its `RowReadsAsC` type for a safe known constant. -/
-private theorem known_row_litC {W : World} {g : GenContextC} {K : Std.U32 → Prop}
+theorem known_row_litC {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     {L : LogicalWorld} (hL : WorldAgreesC W g K L)
     {sp : Lean.Name} (hsp : sp ∈ fixedSpellings)
     {slot : Option Std.U32} {n : Std.U32} {d : DeclInfo}
@@ -299,7 +299,7 @@ private theorem known_row_litC {W : World} {g : GenContextC} {K : Std.U32 → Pr
   simp [litC, hsupOcc, hco, hden]
 
 /-- Helper: decode a `SchemaTypeOne` declaration's `ty₀` to `.sort (.succ .zero)`. -/
-private theorem decode_schemaTypeOne {W : World} {g : GenContextC} {K : Std.U32 → Prop}
+theorem decode_schemaTypeOne {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     {L : LogicalWorld} (hL : WorldAgreesC W g K L) {d : DeclInfo}
     (hsch : W.SchemaTypeOne d) (hnd : d.params.Nodup)
     {ty₀ : Expr L.ζ d.params.length 0}
@@ -385,7 +385,7 @@ private theorem decode_schemaListType {W : World} {g : GenContextC} {K : Std.U32
     | _ => simp_all only [Option.some.injEq, reduceCtorEq]
   | _ => simp_all only [Option.some.injEq, reduceCtorEq]
 
-private theorem decode_ofNat {W : World} {g : GenContextC} {K : Std.U32 → Prop}
+theorem decode_ofNat {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     {L : LogicalWorld} (hL : WorldAgreesC W g K L)
     {nNat nChar : Std.U32} {occNat occChar : Occurrence} {rcNat rcChar : RoleCoord (ζ := L.ζ)}
     {natT charT ofNatT : Expr L.ζ L.ps.length 0}
@@ -435,7 +435,7 @@ private theorem decode_ofNat {W : World} {g : GenContextC} {K : Std.U32 → Prop
     | _ => simp_all only [Option.some.injEq, reduceCtorEq]
   | _ => simp_all only [Option.some.injEq, reduceCtorEq]
 
-private theorem decode_nil {W : World} {g : GenContextC} {K : Std.U32 → Prop}
+theorem decode_nil {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     {L : LogicalWorld} (hL : WorldAgreesC W g K L)
     {nList uN : Std.U32} {occList : Occurrence} {rcList : RoleCoord (ζ := L.ζ)}
     {listT0 nilT0 : Expr L.ζ L.ps.length 0}
@@ -466,7 +466,7 @@ private theorem decode_nil {W : World} {g : GenContextC} {K : Std.U32 → Prop}
            Expr.wkClosed, Level.inst_succ, Level.inst_param, hls0, hls0'] using hty
   | _ => simp_all only [Option.some.injEq, reduceCtorEq]
 
-private theorem decode_cons {W : World} {g : GenContextC} {K : Std.U32 → Prop}
+theorem decode_cons {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     {L : LogicalWorld} (hL : WorldAgreesC W g K L)
     {nList uC : Std.U32} {occList : Occurrence} {rcList : RoleCoord (ζ := L.ζ)}
     {listT0 consT0 : Expr L.ζ L.ps.length 0}
