@@ -11,9 +11,9 @@ import Metalean.Builtin.Blocks
 Proves Theorem II.B (`footprint_relative_soundness_and_consistency`) over the
 concrete restricted environment
 `R := footprint_structural_restriction tr Keep seed' hClosed` produced by Theorem II.A,
-together with a concrete, non-vacuous end-to-end `sorryAx` witness (`sorryAx_footprint_witness`)
-demonstrating:
-- an unfiltered operational trace `witnessTrace` containing `Bool`, `False`,
+together with a synthetic `RawOpTrace` constructed in Lean. The theorem
+`sorryAx_footprint_witness` establishes the following facts about this example.
+- The unfiltered trace `witnessTrace` contains `Bool`, `False`,
   `sorryAx.{u} : (α : Sort u) → Bool → α`, a poisoned theorem
   `bad : False := sorryAx.{0} False Bool.false` (which genuinely inhabits `False` in the full
   realized environment `R.E`), and a `sorry`-free theorem
@@ -337,7 +337,7 @@ def dBool : DeclInfo :=
 def dBoolFalse : DeclInfo := ⟨[], eBool, .Constructor nBool 0#usize 0#usize, false, false⟩
 def dBoolTrue : DeclInfo := ⟨[], eBool, .Constructor nBool 0#usize 0#usize, false, false⟩
 def dFalse : DeclInfo :=
-  ⟨[], eProp, .Inductive 0#usize 0#usize vec0 false 0#usize (vec1 nFalse) lZero 0#u32 true false false false true, false, false⟩
+  ⟨[], eProp, .Inductive 0#usize 0#usize vec0 false 0#usize (vec1 nFalse) lZero 0#u32 false false false false true, false, false⟩
 def dSorry : DeclInfo := ⟨[pU], eSorryTy, .Axiom, false, false⟩
 def dBad : DeclInfo := ⟨[], eFalse, .Opaque, false, false⟩
 def dGood : DeclInfo := ⟨[], eGoodTy, .Opaque, false, false⟩
@@ -765,7 +765,7 @@ private def decFalse {ζ : Sigs} {E : Env ζ} :
     | .inl _, c => Fin.elim0 c
     | .inr a, _ => Fin.elim0 a
   onlyProp := false
-  isImpredicative := true
+  isImpredicative := false
   isK := false
   hasProjections := fun _ => false
   hasEta := fun _ => false
@@ -1253,7 +1253,7 @@ private theorem falseFormerRowPost (W₂_cur : World) (L₀ : LogicalWorld)
       cases hk
       exact ⟨rfl, rfl, rfl, ⟨rfl, fun j hj => by simp [vec0] at hj⟩,
         (fun _ => ⟨rfl, fun _ c => Fin.elim0 c⟩),
-        (fun c => Fin.elim0 c), (fun h => by cases h),
+        (fun c => Fin.elim0 c), (fun _ => ⟨fun _ c => Fin.elim0 c, fun _ c => Fin.elim0 c⟩),
         (fun h => by cases h), (fun h => by cases h),
         ⟨Lvl.zero, rfl, .zero rfl, .zero⟩⟩),
     (fun _ _ _ hk => by cases hk),
@@ -1442,7 +1442,7 @@ private theorem check_goodVal :
     (cenv_empty_below 0) (cval_const_nil_below _ _ _ 0)
     (.checkValueBase (dir := true) hInf0 hEvFalse1 (fun _ => .convRefl) (fun h => by cases h))
 
-/-- Concrete 5-step unfiltered operational trace:
+/-- The five steps of the synthetic trace are
 `∅ → Bool → False → sorryAx → (bad : False := sorryAx.{0} False Bool.false) → (good : False → False := fun x => x)`. -/
 def witnessTrace : RawOpTrace S0 S5 :=
   RawOpTrace.snocOpaque tr4 (disabledReplays (fun _ h => h)) nGood dGood occGood eGoodVal true
@@ -1859,7 +1859,7 @@ theorem sorryAx_footprint_witness :
   have hRowFalse' := R.hAgrees'.declSound nFalse dFalse occFalse hDeclFalse' hResFalse'
   obtain ⟨rcF', _, _, _, hcoF', _, _, _, _, _, hIndF', _, _, _⟩ := hRowFalse'
   obtain ⟨ιF, ηF0', sF', _, hrcF', _, hnpF, hniF, hnsF, ⟨hctF, _⟩, hrecF, _, _, _, _, ⟨_, hnlF, _, _⟩⟩ :=
-    hIndF' 0#usize 0#usize vec0 false 0#usize (vec1 nFalse) lZero 0#u32 true false false false true rfl
+    hIndF' 0#usize 0#usize vec0 false 0#usize (vec1 nFalse) lZero 0#u32 false false false false true rfl
   subst hrcF'
   have hιF : ιF = False.sig :=
     indSig_eq_falseSig hnlF hnpF.symm (by simpa [vec1] using hnsF.symm) (hrecF rfl).1
@@ -1996,7 +1996,7 @@ def wNodes : Nat → Option expr_ast.Node
   | _ => none
 
 def dString : DeclInfo :=
-  ⟨List.nil, eProp, .Inductive 0#usize 0#usize vec0 false 0#usize (vec1 nString) lZero 0#u32 true false false false true, false, false⟩
+  ⟨List.nil, eProp, .Inductive 0#usize 0#usize vec0 false 0#usize (vec1 nString) lZero 0#u32 false false false false true, false, false⟩
 def dStrOfList : DeclInfo :=
   ⟨List.nil, eStrOfListTy, .Definition eStrOfListVal (.Regular 0#u32), false, false⟩
 def dSorry : DeclInfo :=
@@ -2095,7 +2095,7 @@ private def decStr {ζ : Sigs} {E : Env ζ} :
   ctorPerm | .inl _, c => Fin.elim0 c | .inr a, _ => Fin.elim0 a
   srcFields | .inl _, c => Fin.elim0 c | .inr a, _ => Fin.elim0 a
   onlyProp := false
-  isImpredicative := true
+  isImpredicative := false
   isK := false
   hasProjections := fun _ => false
   hasEta := fun _ => false
@@ -2330,7 +2330,7 @@ private theorem strFormerRowPost (W₂_cur : World) (L₀ : LogicalWorld)
       cases hk
       exact ⟨rfl, rfl, rfl, ⟨rfl, fun j hj => by simp [vec0] at hj⟩,
         (fun _ => ⟨rfl, fun _ c => Fin.elim0 c⟩),
-        (fun c => Fin.elim0 c), (fun h => by cases h),
+        (fun c => Fin.elim0 c), (fun _ => ⟨fun _ c => Fin.elim0 c, fun _ c => Fin.elim0 c⟩),
         (fun h => by cases h), (fun h => by cases h),
         ⟨Lvl.zero, rfl, .zero rfl, .zero⟩⟩),
     (fun _ _ _ hk => by cases hk),
@@ -2719,7 +2719,7 @@ def wNodes : Nat → Option expr_ast.Node
   | _ => none
 
 def dEq : DeclInfo :=
-  ⟨[pU], eEqTy, .Inductive 2#usize 1#usize (vec1 nEqRefl) false 0#usize (vec1 nEq) lZero 0#u32 true true false false true, false, false⟩
+  ⟨[pU], eEqTy, .Inductive 2#usize 1#usize (vec1 nEqRefl) false 0#usize (vec1 nEq) lZero 0#u32 false true false false true, false, false⟩
 def dEqRefl : DeclInfo :=
   ⟨[pU], eEqReflTy, .Constructor nEq 2#usize 0#usize, false, false⟩
 def dQuot : DeclInfo := ⟨[pU], eQuotTy, .Quot "type", false, false⟩
@@ -2807,7 +2807,7 @@ private def decEq {ζ : Sigs} {E : Env ζ} :
   ctorPerm | .inl ⟨0, _⟩, ⟨0, _⟩ => Perm.id 0 | .inr a, _ => Fin.elim0 a
   srcFields | .inl ⟨0, _⟩, ⟨0, _⟩ => .nil | .inr a, _ => Fin.elim0 a
   onlyProp := false
-  isImpredicative := true
+  isImpredicative := false
   isK := true
   hasProjections := fun _ => false
   hasEta := fun _ => false
@@ -4072,7 +4072,8 @@ private theorem eqFormerRowPost
             subst hj0; exact ⟨occEqRefl, hResRefl, hCoRefl⟩⟩,
           (fun _ => ⟨rfl, fun s c => by fin_cases s; fin_cases c; rfl⟩),
           (fun c => Layered.Nbe.rowFieldExchange_arity_zero hE₁ _ (by fin_cases c; rfl)),
-          (fun h => by cases h),
+          (fun _ => ⟨fun s c f => by fin_cases s; fin_cases c; exact Fin.elim0 f,
+            fun s c r => by fin_cases s; fin_cases c; exact Fin.elim0 r⟩),
           (fun h => by cases h),
           (fun h => by cases h),
           ⟨Lvl.zero, rfl, .zero rfl, .zero⟩⟩),
