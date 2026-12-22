@@ -139,7 +139,7 @@ private theorem init_verdict_known {s out : nbe.Store} (h : nbe.Store.init s = R
 private theorem clear_verdict_known {s out : nbe.Store} (h : nbe.Store.clear s = Result.ok out) :
     out.verdict_known = s.verdict_known := by
   unfold nbe.Store.clear at h
-  iterate 59 obtain ⟨_, _, h⟩ := bind_eq_ok h
+  iterate 61 obtain ⟨_, _, h⟩ := bind_eq_ok h
   generalize hs : s.last_scope = scope at h
   obtain ⟨_, _, _, _⟩ := scope
   have key := init_verdict_known h
