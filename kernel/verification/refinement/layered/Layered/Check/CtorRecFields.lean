@@ -203,7 +203,7 @@ theorem recField_read {W : World} {g : GenContextC} {T : LocalTable} {Δ : Ctx} 
       subst hsubid
       obtain ⟨ra, rb, rfl, hra, _⟩ := rawTermDenotes_pi_inv hr hc
       obtain ⟨e', he', -⟩ := hTele j (hja j _ ra rb hjle hpj rfl) ra rb hpj a' hra Ξ Γ' Y Z hctx hsubEq hYZ hEq
-      refine cleanTerm_of_exprDenotes hnd₀ he' (fun fv v hv => ?_) hRes (fun _ => hStr)
+      refine cleanTerm_of_exprDenotes hnd₀ he' (fun fv v hv => ?_) hRes (fun {kind} _ => hStr.literal kind)
       rw [liftFreeN_apply] at hv
       cases hφv : φ fv with
       | none => rw [hφv] at hv; cases hv
@@ -303,8 +303,8 @@ theorem recField_read {W : World} {g : GenContextC} {T : LocalTable} {Δ : Ctx} 
     obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem hx
     have hk' : k < (RawTerm.spine rbody).2.length := by rw [← hargsR.length_eq]; exact hk
     obtain ⟨e₂, he₂, _⟩ := hArgs k hk' _ (hargsR.get hk hk') ΞF ΓF Y .nil hctxF hsubEqF (by rw [Tele.append_nil]) hEqF
-    exact cleanTerm_of_exprDenotes hnd₀ he₂ hφa hRes (fun _ => hStr)
-  have hdIC : CleanTerm W₀ S F dI.ty := cleanTerm_of_exprDenotes hnd₀ hty'D (fun _ _ h => by simp at h) hRes (fun _ => hStr)
+    exact cleanTerm_of_exprDenotes hnd₀ he₂ hφa hRes (fun {kind} _ => hStr.literal kind)
+  have hdIC : CleanTerm W₀ S F dI.ty := cleanTerm_of_exprDenotes hnd₀ hty'D (fun _ _ h => by simp at h) hRes (fun {kind} _ => hStr.literal kind)
   let Xs := ctxRecast hnl rfl (I.params ++ I.indices t)
   let Ph : Expr L.ζ L.ps.length (n + a) → Prop := fun H =>
     L.E[ΓF] ⊢ H ≡ (Metalean.Ctx.pi (.sort lv₀) Xs).subst Fin.elim0 typ

@@ -42,7 +42,9 @@ theorem genKnownMatch_of_known {W W' : World} {g : GenContextC} (h : W'.known = 
   ⟨by rw [h]; exact hk.nat, by rw [h]; exact hk.nat_zero, by rw [h]; exact hk.nat_succ,
     by rw [h]; exact hk.string, by rw [h]; exact hk.string_of_list, by rw [h]; exact hk.char_,
     by rw [h]; exact hk.char_of_nat, by rw [h]; exact hk.list, by rw [h]; exact hk.list_nil,
-    by rw [h]; exact hk.list_cons, by rw [h]; exact hk.bool_true, by rw [h]; exact hk.bool_false,
+    by rw [h]; exact hk.list_cons, by rw [h]; exact hk.array, by rw [h]; exact hk.array_mk,
+    by rw [h]; exact hk.byte_array, by rw [h]; exact hk.byte_array_mk, by rw [h]; exact hk.uint8,
+    by rw [h]; exact hk.uint8_of_nat, by rw [h]; exact hk.bool_true, by rw [h]; exact hk.bool_false,
     by rw [h]; exact hk.eager_reduce, by rw [h]; exact hk.and_⟩
 
 /-- An edge of an engine's row in a later engine whose arena extends it and which keeps the row is an edge
@@ -111,7 +113,7 @@ theorem maskWorld_decl_eq_of_rows {e₀ e₁ : nbe.Engine} {rows rows₁ : U32 �
 differ from those of the phase-1 engine `e₀` only at the masked block `names`, the masked phase-2 world is
 closed, keeps its known names clean, and agrees with the logical world the masked phase-1 world agrees
 with, read at the phase-2 arenas; a native operation the phase-2 world authorizes on a settled name is one
-the phase-1 world authorizes (`hAuthBack`). -/
+the phase-1 world authorizes (`hAuthBack`). String projections also cover literals first present in the phase-2 arenas. -/
 theorem ctorWorld_masked {e₀ e₁ : nbe.Engine} {rows rows₁ : U32 → Option env.Decl}
     {names : List U32} {g : GenContextC} {S : U32 → Bool} {L : LogicalWorld} {ctx₀ ctx₁ : synthetic.Context}
     (hE₀ : EnvOK e₀.t e₀.env ctx₀ rows)
@@ -128,7 +130,8 @@ theorem ctorWorld_masked {e₀ e₁ : nbe.Engine} {rows rows₁ : U32 → Option
     (hL : WorldAgreesC (maskWorld (engineWorld e₀) S) g (fun c => S c = false) L)
     (hLnd : L.nodes = termCell e₀.t.scope) (hLsrc : L.srcLevels = arenaCell e₀.t.u.levels)
     (hAuthBack : ∀ m occ, L.B.resolve m = some occ → (engineWorld e₁).authorized m →
-      (engineWorld e₀).authorized m) :
+      (engineWorld e₀).authorized m)
+    (hCtorStr : StrProjSound (engineWorld e₁) L) :
     WorldSubClosed (maskWorld (engineWorld e₁) S) (engineWorld e₁) S ∧ KnownClean (engineWorld e₁) S ∧
       StringKnownClean (engineWorld e₁) S ∧ GenKnownMatch (engineWorld e₁) g ∧
       WorldAgreesC (maskWorld (engineWorld e₁) S) g (fun c => S c = false)
@@ -140,12 +143,28 @@ theorem ctorWorld_masked {e₀ e₁ : nbe.Engine} {rows rows₁ : U32 → Option
     fun n => (maskWorld_decl_eq_of_rows hE₀ hE₁ hrows hFresh n).2
   have hK : (engineWorld e₁).known = (engineWorld e₀).known := engineWorld_known_eq hkn
   have hKn₁ : KnownClean (engineWorld e₁) S := by unfold KnownClean; rw [hK]; exact hKn
-  have hStr₁ : StringKnownClean (engineWorld e₁) S := by unfold StringKnownClean; rw [hK]; exact hStr
+  have hStr₁ : StringKnownClean (engineWorld e₁) S := StringKnownClean.of_known_eq hK hStr
   have hkm₁ : GenKnownMatch (engineWorld e₁) g := genKnownMatch_of_known hK hkm
   have hFr := NamesFresh.of_closed (worldSubClosed_engine hE₁)
     (fun n d m hd hsn he => hClosed n d m (by rw [← hDeclClean n hsn]; exact hd) hsn
       (cRowEdge_back_engine hE₀ hxN (hDeclClean n hsn) he)) hKn₁ hStr₁
   have hNatOp : (engineWorld e₁).natOp = (engineWorld e₀).natOp := engineWorld_natOp_of_names hnames
+  have hByteOp : (maskWorld (engineWorld e₁) S).byteOp = (maskWorld (engineWorld e₀) S).byteOp := by
+    change byteOpAt e₁.env = byteOpAt e₀.env
+    unfold byteOpAt
+    rw [hnames]
+  have hByte : ByteOpSound (maskWorld (engineWorld e₁) S) L := by
+    constructor
+    · intro n bs occ rc cls op auth res co
+      refine hL.byteOpSound.1 n bs occ rc ?_ (hByteOp ▸ op) (hAuthBack n occ res auth) res co
+      simpa only [World.ClassIs, World.cls, hDeclEq] using cls
+    · intro n bs i occ rc cls op auth res co
+      refine hL.byteOpSound.2 n bs i occ rc ?_ (hByteOp ▸ op) (hAuthBack n occ res auth) res co
+      simpa only [World.ClassIs, World.cls, hDeclEq] using cls
+  have hProj : StrProjSound (maskWorld (engineWorld e₁) S) L := by
+    intro e s n ol occ ι η ss c hi dec levels params lt cell known schema slot auth
+    exact hCtorStr e s n ol occ η ss c hi dec levels params lt cell known
+      (World.StringTypeSchema.mono_world (maskWorld_extends (engineWorld e₁) S) schema) slot auth
   refine ⟨hFr.1, hKn₁, hStr₁, hkm₁, worldAgreesC_retarget hL (termCell e₁.t.scope)
     (arenaCell e₁.t.u.levels) L.ps L.hnodup L.unsafe_ L.partial_
     (fun e nd h => hxN.cells e nd (by rw [← hLnd]; exact h)) (fun l v h => hxL l v (by rw [← hLsrc]; exact h))
@@ -167,7 +186,7 @@ theorem ctorWorld_masked {e₀ e₁ : nbe.Engine} {rows rows₁ : U32 → Option
     (fun cname op x y r occ _ _ hnop hauth hnr hres _ =>
       ⟨by rw [maskWorld_natOp, hNatOp] at hnop; rw [maskWorld_natOp]; exact hnop,
        by rw [maskWorld_authorized]; exact hAuthBack cname occ hres (by rw [maskWorld_authorized] at hauth; exact hauth),
-       nativeResult_congr hDeclEq (by rw [maskWorld_known, maskWorld_known]; exact hK) hnr⟩)⟩
+       nativeResult_congr hDeclEq (by rw [maskWorld_known, maskWorld_known]; exact hK) hnr⟩) hByte hProj⟩
 
 
 end Layered.Check
