@@ -228,6 +228,20 @@ theorem preModeledOn_of_entriesCovered
 
 /-! ### 2. Concrete Non-Vacuous `sorryAx` Witness -/
 
+private theorem inactiveOfDisabled {W : World} (off : ∀ n, ¬ W.authorized n)
+    (s : String) : ¬ StringActive W s := by
+  rintro ⟨_, _, ol, _, _, _, _, auth⟩
+  exact off ol auth
+
+private def disabledReplays {U W : World} {g : GenContextC} {nodes levels}
+    (off : ∀ n, ¬ W.authorized n) : ProjectionReplays U W g nodes levels :=
+  fun s active _ => False.elim (inactiveOfDisabled off s active)
+
+private theorem disabledClosed {U W : World} {g : GenContextC} {nodes levels drop}
+    {receipts : ProjectionReplays U W g nodes levels} (off : ∀ n, ¬ W.authorized n) :
+    receipts.Closed drop :=
+  fun s active _ _ => False.elim (inactiveOfDisabled off s active)
+
 namespace SorryAxWitness
 
 /-! #### 2.1 Concrete Handles, Levels, Nodes, and Vectors -/
@@ -319,11 +333,11 @@ def wNodes : Nat → Option expr_ast.Node
 
 -- Declaration rows
 def dBool : DeclInfo :=
-  ⟨[], eType0, .Inductive 0#usize 0#usize (vec2 nBoolFalse nBoolTrue) false false 0#usize (vec1 nBool) lOne 0#u32, false, false⟩
+  ⟨[], eType0, .Inductive 0#usize 0#usize (vec2 nBoolFalse nBoolTrue) false 0#usize (vec1 nBool) lOne 0#u32 false false false false true, false, false⟩
 def dBoolFalse : DeclInfo := ⟨[], eBool, .Constructor nBool 0#usize 0#usize, false, false⟩
 def dBoolTrue : DeclInfo := ⟨[], eBool, .Constructor nBool 0#usize 0#usize, false, false⟩
 def dFalse : DeclInfo :=
-  ⟨[], eProp, .Inductive 0#usize 0#usize vec0 false false 0#usize (vec1 nFalse) lZero 0#u32, false, false⟩
+  ⟨[], eProp, .Inductive 0#usize 0#usize vec0 false 0#usize (vec1 nFalse) lZero 0#u32 true false false false true, false, false⟩
 def dSorry : DeclInfo := ⟨[pU], eSorryTy, .Axiom, false, false⟩
 def dBad : DeclInfo := ⟨[], eFalse, .Opaque, false, false⟩
 def dGood : DeclInfo := ⟨[], eGoodTy, .Opaque, false, false⟩
@@ -335,6 +349,7 @@ def mkWorld (hasNodes : Bool) (decl : U32 → Option DeclInfo) : World where
   decl := decl
   known := emptyKnown
   natOp _ := none
+  byteOp _ := none
   authorized _ := False
 
 def decl0 : U32 → Option DeclInfo := fun _ => none
@@ -416,6 +431,12 @@ private theorem genKnownMatch_empty (hasNodes : Bool) (decl : U32 → Option Dec
   list := rfl
   list_nil := rfl
   list_cons := rfl
+  array := rfl
+  array_mk := rfl
+  byte_array := rfl
+  byte_array_mk := rfl
+  uint8 := rfl
+  uint8_of_nat := rfl
   bool_true := rfl
   bool_false := rfl
   eager_reduce := rfl
@@ -432,7 +453,8 @@ private theorem mkRawStepMono {S_a S_b : RawState} {newNames : U32 → Prop}
     (hLvlEq : ∀ l u, S_b.W.level l = some u → RawUnivEval S_b.srcLevels l u)
     (hGenA : S_a.g = emptyGen) (hGenB : S_b.g = emptyGen)
     (hKnownB : GenKnownMatch S_b.W S_b.g)
-    (hNatOp : ∀ n, S_a.W.natOp n = none ∧ S_b.W.natOp n = none ∧ ¬ S_a.W.authorized n ∧ ¬ S_b.W.authorized n)
+    (hOps : ∀ n, S_a.W.natOp n = none ∧ S_b.W.natOp n = none ∧
+      S_b.W.byteOp n = S_a.W.byteOp n ∧ ¬ S_a.W.authorized n ∧ ¬ S_b.W.authorized n)
     (hResMono : ∀ n o, S_a.resOcc n = some o → S_b.resOcc n = some o)
     (hResOld : ∀ n, ¬ newNames n → S_b.resOcc n = S_a.resOcc n)
     (hResFresh : ∀ n, newNames n → ∀ m o, S_a.resOcc m = some o → S_b.resOcc n ≠ some o)
@@ -441,8 +463,8 @@ private theorem mkRawStepMono {S_a S_b : RawState} {newNames : U32 → Prop}
   ⟨hW1, hW2, hFresh, hNodes, fun l u h => hSrc ▸ h, hNodeEq, hSrcEq, hLvlEq, hKnownB,
    (fun sp n h => by rw [hGenA] at h; cases h),
    (fun sp n h => by rw [hGenB] at h; cases h),
-   (fun n _ _ => ⟨(by rw [(hNatOp n).2.1, (hNatOp n).1]),
-     ⟨fun h => ((hNatOp n).2.2.2 h).elim, fun h => ((hNatOp n).2.2.1 h).elim⟩⟩),
+   (fun n _ _ => ⟨(by rw [(hOps n).2.1, (hOps n).1]),
+     (hOps n).2.2.1, ⟨fun h => ((hOps n).2.2.2.2 h).elim, fun h => ((hOps n).2.2.2.1 h).elim⟩⟩),
    hResMono, hResOld, hResFresh, hResInj⟩
 
 private theorem resOcc_extend_fresh {f : U32 → Option Occurrence} {nNew : U32} {occNew : Occurrence}
@@ -560,7 +582,7 @@ private theorem mono00n : RawStepMono S0 S0n (fun _ => False) :=
     (fun _ h => h.elim)
     (fun _ _ h => by cases h)
     rfl (fun _ _ => Iff.rfl) (fun _ _ h => h) wLevel_eval rfl rfl (genKnownMatch_empty true decl0)
-    (fun _ => ⟨rfl, rfl, id, id⟩)
+    (fun _ => ⟨rfl, rfl, rfl, id, id⟩)
     (fun _ _ h => by cases h)
     (fun _ _ => rfl)
     (fun _ h => h.elim)
@@ -581,7 +603,7 @@ private theorem mono01 : RawStepMono S0n S1 (fun n => n = nBool ∨ n = nBoolFal
     (fun _ _ => ⟨rfl, rfl⟩)
     (fun _ _ h => h)
     rfl (fun _ _ => Iff.rfl) (fun _ _ h => h) wLevel_eval rfl rfl (genKnownMatch_empty true decl1)
-    (fun _ => ⟨rfl, rfl, id, id⟩)
+    (fun _ => ⟨rfl, rfl, rfl, id, id⟩)
     (fun _ _ h => by cases h)
     (fun n hnot => by
       have h1 : n ≠ nBool := fun h => hnot (.inl h)
@@ -607,7 +629,7 @@ private theorem mono12 : RawStepMono S1 S2 (fun n => n = nFalse) := by
       · simp only [ite_eq_right hn] at h; exact .inl h)
     (fun n hn => by subst hn; simp [S1, mkWorld, decl1, resOcc1, nFalse, nBool, nBoolFalse, nBoolTrue])
     (fun _ _ h => h) rfl (fun _ _ => Iff.rfl) (fun _ _ h => h) wLevel_eval rfl rfl (genKnownMatch_empty true decl2)
-    (fun _ => ⟨rfl, rfl, id, id⟩)
+    (fun _ => ⟨rfl, rfl, rfl, id, id⟩)
     (fun n o h => by
       simp only [S1] at h
       simp only [S2, resOcc2]
@@ -637,7 +659,7 @@ private theorem mono23 : RawStepMono S2 S3 (· = nSorry) := by
       · simp only [ite_eq_right hn] at h; exact .inl h)
     (fun n hn => by subst hn; simp [S2, mkWorld, decl2, decl1, resOcc2, resOcc1, nSorry, nFalse, nBool, nBoolFalse, nBoolTrue])
     (fun _ _ h => h) rfl (fun _ _ => Iff.rfl) (fun _ _ h => h) wLevel_eval rfl rfl (genKnownMatch_empty true decl3)
-    (fun _ => ⟨rfl, rfl, id, id⟩)
+    (fun _ => ⟨rfl, rfl, rfl, id, id⟩)
     (fun n o h => by
       simp only [S2] at h
       simp only [S3, resOcc3]
@@ -667,7 +689,7 @@ private theorem mono34 : RawStepMono S3 S4 (· = nBad) := by
       · simp only [ite_eq_right hn] at h; exact .inl h)
     (fun n hn => by subst hn; simp [S3, mkWorld, decl3, decl2, decl1, resOcc3, resOcc2, resOcc1, nBad, nSorry, nFalse, nBool, nBoolFalse, nBoolTrue])
     (fun _ _ h => h) rfl (fun _ _ => Iff.rfl) (fun _ _ h => h) wLevel_eval rfl rfl (genKnownMatch_empty true decl4)
-    (fun _ => ⟨rfl, rfl, id, id⟩)
+    (fun _ => ⟨rfl, rfl, rfl, id, id⟩)
     (fun n o h => by
       simp only [S3] at h
       simp only [S4, resOcc4]
@@ -697,7 +719,7 @@ private theorem mono45 : RawStepMono S4 S5 (· = nGood) := by
       · simp only [ite_eq_right hn] at h; exact .inl h)
     (fun n hn => by subst hn; simp [S4, mkWorld, decl4, decl3, decl2, decl1, resOcc4, resOcc3, resOcc2, resOcc1, nGood, nBad, nSorry, nFalse, nBool, nBoolFalse, nBoolTrue])
     (fun _ _ h => h) rfl (fun _ _ => Iff.rfl) (fun _ _ h => h) wLevel_eval rfl rfl (genKnownMatch_empty true decl5)
-    (fun _ => ⟨rfl, rfl, id, id⟩)
+    (fun _ => ⟨rfl, rfl, rfl, id, id⟩)
     (fun n o h => by
       simp only [S4] at h
       simp only [S5, resOcc5]
@@ -729,6 +751,10 @@ private def decBool {ζ : Sigs} {E : Env ζ} :
     | .inl ⟨0, _⟩, ⟨1, _⟩ => .nil
     | .inr a, _ => Fin.elim0 a
   onlyProp := false
+  isImpredicative := false
+  isK := false
+  hasProjections := fun _ => false
+  hasEta := fun _ => false
 
 private def decFalse {ζ : Sigs} {E : Env ζ} :
     IndBlockDecor (E.snoc (.inductive (Metalean.False.block (ζ := ζ)))) .here where
@@ -739,6 +765,10 @@ private def decFalse {ζ : Sigs} {E : Env ζ} :
     | .inl _, c => Fin.elim0 c
     | .inr a, _ => Fin.elim0 a
   onlyProp := false
+  isImpredicative := true
+  isK := false
+  hasProjections := fun _ => false
+  hasEta := fun _ => false
 
 private theorem bool_block_wf {ζ : Sigs} (E : Env ζ) :
     InductiveBlockWF E (Metalean.Bool.block (ζ := ζ)) :=
@@ -894,7 +924,7 @@ private theorem boolCtorRowOfDenotation (W₂_cur : World) (L₀ : LogicalWorld)
       exact hEq.symm ▸ hC
     | cons _ _ => cases hlen
   · intro _ _ hk; rw [hK] at hk; cases hk
-  · intro _ _ _ _ _ _ _ _ _ hk; rw [hK] at hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; rw [hK] at hk; cases hk
   · intro ind np nf hk
     rw [hK] at hk; cases hk
     refine ⟨Bool.sig, .here, ⟨0, by decide⟩, c', occBool, rfl, hResB, hCoB, rfl,
@@ -1014,7 +1044,7 @@ private theorem infer_const_false (W : World) (Δ : Ctx) (σ : CEnv)
       (.sort (hNode eProp) (hLvl lZero) rfl))
 
 private def tr0 : RawOpTrace S0 S0n :=
-  RawOpTrace.snocFlagged (.nil S0) (fun _ => False) (fun _ _ h => h.elim) (fun _ => rfl)
+  RawOpTrace.snocFlagged (.nil S0) (disabledReplays (fun _ h => h)) (fun _ => False) (fun _ _ h => h.elim) (fun _ => rfl)
     mono00n ⟨rfl, rfl, rfl⟩
 
 private theorem inv_denotes_sort0 {L : LogicalWorld} {hps : (List.nil : List U32).Nodup}
@@ -1031,7 +1061,7 @@ private theorem inv_denotes_sort0 {L : LogicalWorld} {hps : (List.nil : List U32
     | zero _ => rfl
     | param hs _ | succ hs _ | max hs _ _ | imax hs _ _ => rw [hsl] at hs; cases hs
   | bound _ h1 | free h1 _ | const h1 _ _ _ _ | app h1 _ _ | pi h1 _ _ | lam h1 _ _
-  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
+  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | byteArrayLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
 
 private theorem inv_denotes_sort1 {L : LogicalWorld} {hps : (List.nil : List U32).Nodup}
     {e : U32} {t : Expr L.ζ 0 0}
@@ -1052,7 +1082,7 @@ private theorem inv_denotes_sort1 {L : LogicalWorld} {hps : (List.nil : List U32
       | param hs' _ | succ hs' _ | max hs' _ _ | imax hs' _ _ => rw [hsl0] at hs'; cases hs'
     | zero hs | param hs _ | max hs _ _ | imax hs _ _ => rw [hsl1] at hs; cases hs
   | bound _ h1 | free h1 _ | const h1 _ _ _ _ | app h1 _ _ | pi h1 _ _ | lam h1 _ _
-  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
+  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | byteArrayLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
 
 private theorem boolRowsSafe : ∀ r ∈ boolRows, r.2.1.Safe ∧ r.2.1.params.Nodup ∧
     S1.W.decl r.1 = some r.2.1 ∧ S1.resOcc r.1 = some r.2.2.1 := by
@@ -1103,7 +1133,7 @@ private theorem boolFormerRowPost (W₂_cur : World) (L₀ : LogicalWorld)
         cases ls with
         | nil => exact ⟨_, hDenBool, by simpa [Expr.instL_param] using hBoolTy (ℓ := ℓ)⟩
         | cons _ _ => cases hlen),
-      (fun np ni ctors rec refl nst all res idx hk => by
+      (fun np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hk => by
         cases hk
         refine ⟨rfl, rfl, rfl,
           ⟨rfl, fun j hj => by
@@ -1116,6 +1146,8 @@ private theorem boolFormerRowPost (W₂_cur : World) (L₀ : LogicalWorld)
             (by fin_cases c <;> rfl)),
           (fun _ => ⟨fun s c f => by fin_cases s; fin_cases c <;> exact Fin.elim0 f,
             fun s c r => by fin_cases s; fin_cases c <;> exact Fin.elim0 r⟩),
+          (fun h => by cases h),
+          (fun h => by cases h),
           ⟨Lvl.zero.succ, rfl, .succ rfl (.zero rfl), .succ .zero⟩⟩),
       (fun _ _ _ hk => by cases hk),
       (fun _ _ _ _ _ _ _ hk => by cases hk),
@@ -1124,7 +1156,7 @@ private theorem boolFormerRowPost (W₂_cur : World) (L₀ : LogicalWorld)
   · cases hrl
 
 private def tr1 : RawOpTrace S0 S1 :=
-  RawOpTrace.snocInductive (S₁ := S0n) (S₂ := S1) tr0 Bool.sig boolRows
+  RawOpTrace.snocInductive (S₁ := S0n) (S₂ := S1) tr0 (disabledReplays (fun _ h => h)) Bool.sig boolRows
     (by decide)
     (by simp [boolRows, nBool, nBoolFalse, nBoolTrue])
     (by simp [boolRows, occBool, occBoolFalse, occBoolTrue])
@@ -1217,18 +1249,19 @@ private theorem falseFormerRowPost (W₂_cur : World) (L₀ : LogicalWorld)
       cases ls with
       | nil => exact ⟨_, hDenFalse, hFalseTy⟩
       | cons _ _ => cases hlen),
-    (fun np ni ctors rec refl nst all res idx hk => by
+    (fun np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hk => by
       cases hk
       exact ⟨rfl, rfl, rfl, ⟨rfl, fun j hj => by simp [vec0] at hj⟩,
         (fun _ => ⟨rfl, fun _ c => Fin.elim0 c⟩),
-        (fun c => Fin.elim0 c), (fun hne => (hne rfl).elim),
+        (fun c => Fin.elim0 c), (fun h => by cases h),
+        (fun h => by cases h), (fun h => by cases h),
         ⟨Lvl.zero, rfl, .zero rfl, .zero⟩⟩),
     (fun _ _ _ hk => by cases hk),
     (fun _ _ _ _ _ _ _ hk => by cases hk),
     (fun _ hk => by cases hk)⟩
 
 private def tr2 : RawOpTrace S0 S2 :=
-  RawOpTrace.snocInductive (S₁ := S1) (S₂ := S2) tr1 False.sig falseRows
+  RawOpTrace.snocInductive (S₁ := S1) (S₂ := S2) tr1 (disabledReplays (fun _ h => h)) False.sig falseRows
     (by decide)
     (by simp [falseRows])
     (by simp [falseRows])
@@ -1293,7 +1326,7 @@ private theorem infer_sorryTy :
     (cenv_empty_below 0) (cval_sort_below _ 0) hInfBody .whnfRefl
 
 private def tr3 : RawOpTrace S0 S3 :=
-  RawOpTrace.snocAxiom tr2 nSorry dSorry occSorry
+  RawOpTrace.snocAxiom tr2 (disabledReplays (fun _ h => h)) nSorry dSorry occSorry
     (List.nodup_singleton pU) ⟨rfl, rfl⟩ rfl
     (by simp [S3, mkWorld, decl3]) (by simp [S3, resOcc3])
     mono23 ⟨rfl, rfl, rfl⟩
@@ -1363,7 +1396,7 @@ private theorem check_badVal :
   exact .checkValueBase (dir := true) hInfBadVal hEvFalse (fun _ => .convRefl) (fun h => by cases h)
 
 private def tr4 : RawOpTrace S0 S4 :=
-  RawOpTrace.snocOpaque tr3 nBad dBad occBad eBadVal true
+  RawOpTrace.snocOpaque tr3 (disabledReplays (fun _ h => h)) nBad dBad occBad eBadVal true
     List.nodup_nil ⟨rfl, rfl⟩ rfl
     (by simp [S4, mkWorld, decl4]) (by simp [S4, resOcc4])
     mono34 ⟨rfl, rfl, rfl⟩
@@ -1412,7 +1445,7 @@ private theorem check_goodVal :
 /-- Concrete 5-step unfiltered operational trace:
 `∅ → Bool → False → sorryAx → (bad : False := sorryAx.{0} False Bool.false) → (good : False → False := fun x => x)`. -/
 def witnessTrace : RawOpTrace S0 S5 :=
-  RawOpTrace.snocOpaque tr4 nGood dGood occGood eGoodVal true
+  RawOpTrace.snocOpaque tr4 (disabledReplays (fun _ h => h)) nGood dGood occGood eGoodVal true
     List.nodup_nil ⟨rfl, rfl⟩ rfl
     (by simp [S5, mkWorld, decl5]) (by simp [S5, resOcc5])
     mono45 ⟨rfl, rfl, rfl⟩
@@ -1436,7 +1469,7 @@ private theorem cleanTerm_eProp (W : World) (S_drop : U32 → Bool) (hNode : W.n
     CleanTerm W S_drop (fun _ => False) eProp :=
   ⟨(fun m h => by cases h <;> simp [hNode] at *),
    (fun k h => by cases h <;> simp [hNode] at *),
-   (fun h => by cases h <;> simp [hNode] at *)⟩
+   (fun {_} h => by cases h <;> simp [hNode] at *)⟩
 
 private theorem cleanTerm_eFalse (W : World) (S_drop : U32 → Bool)
     (hNode : W.node eFalse = some (.Const nFalse none)) (hKeepF : S_drop nFalse = false) :
@@ -1445,14 +1478,14 @@ private theorem cleanTerm_eFalse (W : World) (S_drop : U32 → Bool)
     | const hc => rw [hNode] at hc; cases hc; exact hKeepF
     | _ => simp [hNode] at *),
    (fun k h => by cases h <;> simp [hNode] at *),
-   (fun h => by cases h <;> simp [hNode] at *)⟩
+   (fun {_} h => by cases h <;> simp [hNode] at *)⟩
 
 private theorem cleanTerm_eBound0 (W : World) (S_drop : U32 → Bool)
     (hNode : W.node eBound0 = some (.Bound 0#u32)) :
     CleanTerm W S_drop (fun _ => False) eBound0 :=
   ⟨(fun m h => by cases h <;> simp [hNode] at *),
    (fun k h => by cases h <;> simp [hNode] at *),
-   (fun h => by cases h <;> simp [hNode] at *)⟩
+   (fun {_} h => by cases h <;> simp [hNode] at *)⟩
 
 private theorem cleanTerm_eGoodTy (W : World) (S_drop : U32 → Bool)
     (hNodePi : W.node eGoodTy = some (.Pi eFalse eFalse))
@@ -1467,7 +1500,7 @@ private theorem cleanTerm_eGoodTy (W : World) (S_drop : U32 → Bool)
     | piDom hp h' => rw [hNodePi] at hp; cases hp; exact hF.2.1 k h'
     | piBody hp h' => rw [hNodePi] at hp; cases hp; exact hF.2.1 k h'
     | _ => simp [hNodePi] at *),
-   (fun h => by cases h with
+   (fun {_} h => by cases h with
     | piDom hp h' => rw [hNodePi] at hp; cases hp; exact hF.2.2 h'
     | piBody hp h' => rw [hNodePi] at hp; cases hp; exact hF.2.2 h'
     | _ => simp [hNodePi] at *)⟩
@@ -1487,7 +1520,7 @@ private theorem cleanTerm_eGoodVal (W : World) (S_drop : U32 → Bool)
     | lamDom hl h' => rw [hNodeLam] at hl; cases hl; exact hF.2.1 k h'
     | lamBody hl h' => rw [hNodeLam] at hl; cases hl; exact hB.2.1 k h'
     | _ => simp [hNodeLam] at *),
-   (fun h => by cases h with
+   (fun {_} h => by cases h with
     | lamDom hl h' => rw [hNodeLam] at hl; cases hl; exact hF.2.2 h'
     | lamBody hl h' => rw [hNodeLam] at hl; cases hl; exact hB.2.2 h'
     | _ => simp [hNodeLam] at *)⟩
@@ -1595,7 +1628,7 @@ private theorem statePreErasureClosed_S4 : StatePreErasureClosed S4 witnessKeep 
     rfl (by simp [dropOfKeep, KeepName, S4, resOcc4, resOcc3, resOcc2, witnessKeep, nFalse, nSorry, nBad])
 
 theorem witness_preErasureClosed : PreErasureClosed witnessTrace witnessKeep := by
-  refine ⟨⟨⟨⟨⟨statePreErasureClosed_S0, statePreErasureClosed_S0n, statePreErasureClosed_S1,
+  refine ⟨⟨⟨⟨⟨⟨statePreErasureClosed_S0, disabledClosed (fun _ h => h)⟩, disabledClosed (fun _ h => h), statePreErasureClosed_S0n, statePreErasureClosed_S1,
     fun r₁ hr₁ r₂ hr₂ => by
       simp only [boolRows, List.mem_cons, List.not_mem_nil, or_false] at hr₁ hr₂
       rcases hr₁ with rfl | rfl | rfl <;> rcases hr₂ with rfl | rfl | rfl <;> rfl,
@@ -1603,7 +1636,7 @@ theorem witness_preErasureClosed : PreErasureClosed witnessTrace witnessKeep := 
       simp only [boolRows, List.mem_cons, List.not_mem_nil, or_false] at hr₀
       rcases hr₀ with rfl | rfl | rfl <;>
         simp [witnessKeep, occBool, occBoolFalse, occBoolTrue, occFalse, occGood] at hk⟩,
-    statePreErasureClosed_S1, statePreErasureClosed_S2,
+    disabledClosed (fun _ h => h), statePreErasureClosed_S1, statePreErasureClosed_S2,
     fun r₁ hr₁ r₂ hr₂ => by
       simp only [falseRows, List.mem_cons, List.not_mem_nil, or_false] at hr₁ hr₂
       subst hr₁; subst hr₂; rfl,
@@ -1612,11 +1645,11 @@ theorem witness_preErasureClosed : PreErasureClosed witnessTrace witnessKeep := 
         simp only [falseRows, List.mem_cons, List.not_mem_nil, or_false] at hr; subst hr
         exact ⟨cleanTerm_eProp _ _ rfl, .inl (emptyKnown_clean _ _ rfl)⟩),
        (fun _ hc => by cases hc)⟩⟩,
-    statePreErasureClosed_S2,
+    disabledClosed (fun _ h => h), statePreErasureClosed_S2,
     fun hk => by simp [witnessKeep, occSorry, occFalse, occGood] at hk⟩,
-    statePreErasureClosed_S3,
+    disabledClosed (fun _ h => h), statePreErasureClosed_S3,
     fun hk => by simp [witnessKeep, occBad, occFalse, occGood] at hk⟩,
-    statePreErasureClosed_S4,
+    disabledClosed (fun _ h => h), statePreErasureClosed_S4,
     fun _ =>
       ⟨cleanTerm_eGoodTy _ _ rfl rfl (by simp [dropOfKeep, KeepName, S4, resOcc4, resOcc3, resOcc2, witnessKeep, nFalse, nSorry, nBad]),
        cleanTerm_eGoodVal _ _ rfl rfl rfl (by simp [dropOfKeep, KeepName, S4, resOcc4, resOcc3, resOcc2, witnessKeep, nFalse, nSorry, nBad]),
@@ -1825,8 +1858,8 @@ theorem sorryAx_footprint_witness :
       mkWorld, decl5, decl4, decl3, decl2, nFalse, nSorry, nBad, nGood]
   have hRowFalse' := R.hAgrees'.declSound nFalse dFalse occFalse hDeclFalse' hResFalse'
   obtain ⟨rcF', _, _, _, hcoF', _, _, _, _, _, hIndF', _, _, _⟩ := hRowFalse'
-  obtain ⟨ιF, ηF0', sF', _, hrcF', _, hnpF, hniF, hnsF, ⟨hctF, _⟩, hrecF, _, _, ⟨_, hnlF, _, _⟩⟩ :=
-    hIndF' 0#usize 0#usize vec0 false false 0#usize (vec1 nFalse) lZero 0#u32 rfl
+  obtain ⟨ιF, ηF0', sF', _, hrcF', _, hnpF, hniF, hnsF, ⟨hctF, _⟩, hrecF, _, _, _, _, ⟨_, hnlF, _, _⟩⟩ :=
+    hIndF' 0#usize 0#usize vec0 false 0#usize (vec1 nFalse) lZero 0#u32 true false false false true rfl
   subst hrcF'
   have hιF : ιF = False.sig :=
     indSig_eq_falseSig hnlF hnpF.symm (by simpa [vec1] using hnsF.symm) (hrecF rfl).1
@@ -1963,7 +1996,7 @@ def wNodes : Nat → Option expr_ast.Node
   | _ => none
 
 def dString : DeclInfo :=
-  ⟨List.nil, eProp, .Inductive 0#usize 0#usize vec0 false false 0#usize (vec1 nString) lZero 0#u32, false, false⟩
+  ⟨List.nil, eProp, .Inductive 0#usize 0#usize vec0 false 0#usize (vec1 nString) lZero 0#u32 true false false false true, false, false⟩
 def dStrOfList : DeclInfo :=
   ⟨List.nil, eStrOfListTy, .Definition eStrOfListVal (.Regular 0#u32), false, false⟩
 def dSorry : DeclInfo :=
@@ -2017,6 +2050,7 @@ def mkWorld (hasNodes : Bool) (decl : U32 → Option DeclInfo) (kn : nbe.Known) 
   decl := decl
   known := kn
   natOp _ := none
+  byteOp _ := none
   authorized _ := False
 
 def decl0 : U32 → Option DeclInfo := fun _ => none
@@ -2061,6 +2095,10 @@ private def decStr {ζ : Sigs} {E : Env ζ} :
   ctorPerm | .inl _, c => Fin.elim0 c | .inr a, _ => Fin.elim0 a
   srcFields | .inl _, c => Fin.elim0 c | .inr a, _ => Fin.elim0 a
   onlyProp := false
+  isImpredicative := true
+  isK := false
+  hasProjections := fun _ => false
+  hasEta := fun _ => false
 
 def strRows : List (U32 × DeclInfo × Occurrence × IndBlockRole False.sig) :=
   [(nString, dString, occString, .ind ⟨0, by decide⟩)]
@@ -2069,9 +2107,9 @@ private theorem mono00n : RawStepMono S0 S0n (fun _ => False) :=
   ⟨(fun _ _ h => by cases h), (fun _ _ h => by cases h), (fun _ h => h.elim),
    (fun _ _ h => by cases h), (fun _ _ h => h), (fun _ _ => Iff.rfl), (fun _ _ h => h),
    wLevel_eval,
-   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+   (by constructor <;> rfl),
    (fun _ _ h => by cases h), (fun _ _ h => by cases h),
-   (fun _ _ _ => ⟨rfl, Iff.rfl⟩),
+   (fun _ _ _ => ⟨rfl, rfl, Iff.rfl⟩),
    (fun _ _ h => by cases h), (fun _ _ => rfl), (fun _ h => h.elim),
    (fun _ _ _ h => by cases h)⟩
 
@@ -2084,10 +2122,10 @@ private theorem mono01 : RawStepMono S0n S1 (fun n => n = nString) :=
      · simp [hn] at h),
    (fun _ _ => ⟨rfl, rfl⟩),
    (fun _ _ h => h), (fun _ _ h => h), (fun _ _ => Iff.rfl), (fun _ _ h => h), wLevel_eval,
-   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+   (by constructor <;> rfl),
    (fun _ _ h => by cases h),
    (fun _ _ _ _ => rfl),
-   (fun _ _ _ => ⟨rfl, Iff.rfl⟩),
+   (fun _ _ _ => ⟨rfl, rfl, Iff.rfl⟩),
    (fun _ _ h => by cases h),
    (fun n hne => by simp [S0n, S1, resOcc0, resOcc1, hne]),
    (fun _ _ _ _ h => by cases h),
@@ -2112,7 +2150,7 @@ private theorem mono12 : RawStepMono S1 S2 (· = nStrOfList) :=
      · simp only [ite_eq_right hn] at h; exact .inl h),
    (fun n hn => by subst hn; simp [S1, mkWorld, decl1, resOcc1, nString, nStrOfList]),
    (fun _ _ h => h), (fun _ _ h => h), (fun _ _ => Iff.rfl), (fun _ _ h => h), wLevel_eval,
-   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+   (by constructor <;> rfl),
    (fun sp n h => by
      by_cases hs : sp = `String
      · subst hs; simp [S1, gen1] at h; subst h; simp [S2, gen2]
@@ -2123,7 +2161,7 @@ private theorem mono12 : RawStepMono S1 S2 (· = nStrOfList) :=
      · by_cases ho : sp = `String.ofList
        · subst ho; simp [S2, gen2] at h2; subst h2; simp [S1, mkWorld, decl1, nString, nStrOfList]
        · simp [S2, gen2, beq_iff_eq, hs, ho] at h2),
-   (fun _ _ _ => ⟨rfl, Iff.rfl⟩),
+   (fun _ _ _ => ⟨rfl, rfl, Iff.rfl⟩),
    (fun n o h => by
      simp only [S1, resOcc1] at h
      by_cases hn : n = nString
@@ -2170,10 +2208,10 @@ private theorem mono23 : RawStepMono S2 S3 (· = nSorry) :=
      · simp only [ite_eq_right hn] at h; exact .inl h),
    (fun n hn => by subst hn; simp [S2, mkWorld, decl2, decl1, resOcc2, resOcc1, nSorry, nStrOfList, nString]),
    (fun _ _ h => h), (fun _ _ h => h), (fun _ _ => Iff.rfl), (fun _ _ h => h), wLevel_eval,
-   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+   (by constructor <;> rfl),
    (fun _ _ h => h), (fun sp n h2 h1 => by
      change gen2.resolve sp = some n at h2; change gen2.resolve sp = none at h1; rw [h1] at h2; cases h2),
-   (fun _ _ _ => ⟨rfl, Iff.rfl⟩),
+   (fun _ _ _ => ⟨rfl, rfl, Iff.rfl⟩),
    (fun n o h => by
      simp only [S3, resOcc3]
      by_cases hn : n = nSorry
@@ -2224,7 +2262,7 @@ private theorem infer_const_str (W : World) (Δ : Ctx) (σ : CEnv)
       (.sort (hNode eProp) (hLvl lZero) rfl))
 
 private def tr0 : RawOpTrace S0 S0n :=
-  RawOpTrace.snocFlagged (.nil S0) (fun _ => False) (fun _ _ h => h.elim) (fun _ => rfl)
+  RawOpTrace.snocFlagged (.nil S0) (disabledReplays (fun _ h => h)) (fun _ => False) (fun _ _ h => h.elim) (fun _ => rfl)
     mono00n ⟨rfl, rfl, rfl⟩
 
 private theorem inv_denotes_sort0_str {L : LogicalWorld} {hps : (List.nil : List U32).Nodup}
@@ -2241,7 +2279,7 @@ private theorem inv_denotes_sort0_str {L : LogicalWorld} {hps : (List.nil : List
     | zero _ => rfl
     | param hs _ | succ hs _ | max hs _ _ | imax hs _ _ => rw [hsl] at hs; cases hs
   | bound _ h1 | free h1 _ | const h1 _ _ _ _ | app h1 _ _ | pi h1 _ _ | lam h1 _ _
-  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
+  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | byteArrayLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
 
 private theorem strRowsSafe : ∀ r ∈ strRows, r.2.1.Safe ∧ r.2.1.params.Nodup ∧
     S1.W.decl r.1 = some r.2.1 ∧ S1.resOcc r.1 = some r.2.2.1 := by
@@ -2288,18 +2326,19 @@ private theorem strFormerRowPost (W₂_cur : World) (L₀ : LogicalWorld)
       cases ls with
       | nil => exact ⟨_, hDen, hTy⟩
       | cons _ _ => cases hlen),
-    (fun _ _ _ _ _ _ _ _ _ hk => by
+    (fun _ _ _ _ _ _ _ _ _ _ _ _ _ hk => by
       cases hk
       exact ⟨rfl, rfl, rfl, ⟨rfl, fun j hj => by simp [vec0] at hj⟩,
         (fun _ => ⟨rfl, fun _ c => Fin.elim0 c⟩),
-        (fun c => Fin.elim0 c), (fun hne => (hne rfl).elim),
+        (fun c => Fin.elim0 c), (fun h => by cases h),
+        (fun h => by cases h), (fun h => by cases h),
         ⟨Lvl.zero, rfl, .zero rfl, .zero⟩⟩),
     (fun _ _ _ hk => by cases hk),
     (fun _ _ _ _ _ _ _ hk => by cases hk),
     (fun _ hk => by cases hk)⟩
 
 private def tr1 : RawOpTrace S0 S1 :=
-  RawOpTrace.snocInductive (S₁ := S0n) (S₂ := S1) tr0 False.sig strRows
+  RawOpTrace.snocInductive (S₁ := S0n) (S₂ := S1) tr0 (disabledReplays (fun _ h => h)) False.sig strRows
     (by decide) (by simp [strRows]) (by simp [strRows]) (by simp [strRows])
     strRowsSafe
     (fun r hr _ _ hrc => by simp only [strRows, List.mem_cons, List.not_mem_nil, or_false] at hr; subst hr; cases hrc)
@@ -2329,7 +2368,7 @@ private def tr1 : RawOpTrace S0 S1 :=
          exact (hnot ⟨0, by decide⟩ rfl).elim⟩)
 
 private def tr2 : RawOpTrace S0 S2 :=
-  RawOpTrace.snocDef tr1 nStrOfList dStrOfList occStrOfList eStrOfListVal (.Regular 0#u32)
+  RawOpTrace.snocDef tr1 (disabledReplays (fun _ h => h)) nStrOfList dStrOfList occStrOfList eStrOfListVal (.Regular 0#u32)
     List.nodup_nil ⟨rfl, rfl⟩ rfl
     (by simp [S2, mkWorld, decl2]) (by simp [S2, resOcc2])
     mono12 ⟨rfl, rfl, rfl⟩
@@ -2378,14 +2417,14 @@ private theorem cleanTerm_eProp (W : World) (S_drop : U32 → Bool) (hNode : W.n
     CleanTerm W S_drop (fun _ => False) eProp :=
   ⟨(fun _ h => by cases h <;> simp [hNode] at *),
    (fun _ h => by cases h <;> simp [hNode] at *),
-   (fun h => by cases h <;> simp [hNode] at *)⟩
+   (fun {_} h => by cases h <;> simp [hNode] at *)⟩
 
 private theorem cleanTerm_eString (W : World) (S_drop : U32 → Bool)
     (hNode : W.node eString = some (.Const nString none)) (hKeep : S_drop nString = false) :
     CleanTerm W S_drop (fun _ => False) eString :=
   ⟨(fun _ h => by cases h with | const hc => rw [hNode] at hc; cases hc; exact hKeep | _ => simp [hNode] at *),
    (fun _ h => by cases h <;> simp [hNode] at *),
-   (fun h => by cases h <;> simp [hNode] at *)⟩
+   (fun {_} h => by cases h <;> simp [hNode] at *)⟩
 
 private theorem cleanTerm_eStrOfListTy (W : World) (S_drop : U32 → Bool)
     (hPi : W.node eStrOfListTy = some (.Pi eString eString))
@@ -2400,7 +2439,7 @@ private theorem cleanTerm_eStrOfListTy (W : World) (S_drop : U32 → Bool)
     | piDom hp h' => rw [hPi] at hp; cases hp; exact hS.2.1 k h'
     | piBody hp h' => rw [hPi] at hp; cases hp; exact hS.2.1 k h'
     | _ => simp [hPi] at *),
-   (fun h => by cases h with
+   (fun {_} h => by cases h with
     | piDom hp h' => rw [hPi] at hp; cases hp; exact hS.2.2 h'
     | piBody hp h' => rw [hPi] at hp; cases hp; exact hS.2.2 h'
     | _ => simp [hPi] at *)⟩
@@ -2414,7 +2453,7 @@ private theorem cleanTerm_eStrOfListVal (W : World) (S_drop : U32 → Bool)
   have hB : CleanTerm W S_drop (fun _ => False) eBound0 :=
     ⟨(fun _ h => by cases h <;> simp [hB0] at *),
      (fun _ h => by cases h <;> simp [hB0] at *),
-     (fun h => by cases h <;> simp [hB0] at *)⟩
+     (fun {_} h => by cases h <;> simp [hB0] at *)⟩
   ⟨(fun m h => by cases h with
     | lamDom hl h' => rw [hLam] at hl; cases hl; exact hS.1 m h'
     | lamBody hl h' => rw [hLam] at hl; cases hl; exact hB.1 m h'
@@ -2423,7 +2462,7 @@ private theorem cleanTerm_eStrOfListVal (W : World) (S_drop : U32 → Bool)
     | lamDom hl h' => rw [hLam] at hl; cases hl; exact hS.2.1 k h'
     | lamBody hl h' => rw [hLam] at hl; cases hl; exact hB.2.1 k h'
     | _ => simp [hLam] at *),
-   (fun h => by cases h with
+   (fun {_} h => by cases h with
     | lamDom hl h' => rw [hLam] at hl; cases hl; exact hS.2.2 h'
     | lamBody hl h' => rw [hLam] at hl; cases hl; exact hB.2.2 h'
     | _ => simp [hLam] at *)⟩
@@ -2680,7 +2719,7 @@ def wNodes : Nat → Option expr_ast.Node
   | _ => none
 
 def dEq : DeclInfo :=
-  ⟨[pU], eEqTy, .Inductive 2#usize 1#usize (vec1 nEqRefl) false false 0#usize (vec1 nEq) lZero 0#u32, false, false⟩
+  ⟨[pU], eEqTy, .Inductive 2#usize 1#usize (vec1 nEqRefl) false 0#usize (vec1 nEq) lZero 0#u32 true true false false true, false, false⟩
 def dEqRefl : DeclInfo :=
   ⟨[pU], eEqReflTy, .Constructor nEq 2#usize 0#usize, false, false⟩
 def dQuot : DeclInfo := ⟨[pU], eQuotTy, .Quot "type", false, false⟩
@@ -2696,6 +2735,7 @@ def mkWorld (hasNodes : Bool) (decl : U32 → Option DeclInfo) : World where
   decl := decl
   known := emptyKnown
   natOp _ := none
+  byteOp _ := none
   authorized _ := False
 
 def decl0 : U32 → Option DeclInfo := fun _ => none
@@ -2767,6 +2807,10 @@ private def decEq {ζ : Sigs} {E : Env ζ} :
   ctorPerm | .inl ⟨0, _⟩, ⟨0, _⟩ => Perm.id 0 | .inr a, _ => Fin.elim0 a
   srcFields | .inl ⟨0, _⟩, ⟨0, _⟩ => .nil | .inr a, _ => Fin.elim0 a
   onlyProp := false
+  isImpredicative := true
+  isK := true
+  hasProjections := fun _ => false
+  hasEta := fun _ => false
 
 def eqRows : List (U32 × DeclInfo × Occurrence × IndBlockRole Eq.sig) :=
   [(nEq, dEq, occEq, .ind ⟨0, by decide⟩),
@@ -2774,14 +2818,14 @@ def eqRows : List (U32 × DeclInfo × Occurrence × IndBlockRole Eq.sig) :=
 
 private theorem genKnownMatch_empty (hasNodes : Bool) (decl : U32 → Option DeclInfo) :
     GenKnownMatch (mkWorld hasNodes decl) emptyGen :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  (by constructor <;> rfl)
 
 private theorem mono00n : RawStepMono S0 S0n (fun _ => False) :=
   ⟨(fun _ _ h => by cases h), (fun _ _ h => by cases h), (fun _ h => h.elim),
    (fun _ _ h => by cases h), (fun _ _ h => h), (fun _ _ => Iff.rfl), (fun _ _ h => h),
    wLevel_eval, genKnownMatch_empty true decl0,
    (fun _ _ h => by cases h), (fun _ _ h => by cases h),
-   (fun _ _ _ => ⟨rfl, Iff.rfl⟩),
+   (fun _ _ _ => ⟨rfl, rfl, Iff.rfl⟩),
    (fun _ _ h => by cases h), (fun _ _ => rfl), (fun _ h => h.elim),
    (fun _ _ _ h => by cases h)⟩
 
@@ -2838,7 +2882,7 @@ private theorem mono01 : RawStepMono S0n S1 (fun n => n = nEq ∨ n = nEqRefl) :
    (fun _ _ => ⟨rfl, rfl⟩), (fun _ _ h => h), (fun _ _ h => h), (fun _ _ => Iff.rfl), (fun _ _ h => h),
    wLevel_eval, genKnownMatch_empty true decl1,
    (fun _ _ h => by cases h), (fun _ _ h => by cases h),
-   (fun _ _ _ => ⟨rfl, Iff.rfl⟩),
+   (fun _ _ _ => ⟨rfl, rfl, Iff.rfl⟩),
    (fun _ _ h => by cases h),
    (fun n hnot => by
      have h1 : n ≠ nEq := fun h => hnot (.inl h)
@@ -2871,7 +2915,7 @@ private theorem mono12 : RawStepMono S1 S2 (· = nQuot) :=
    (fun n hn => by subst hn; simp [S1, mkWorld, decl1, resOcc1, nQuot, nEq, nEqRefl]),
    (fun _ _ h => h), (fun _ _ h => h), (fun _ _ => Iff.rfl), (fun _ _ h => h), wLevel_eval,
    genKnownMatch_empty true decl2, (fun _ _ h => by cases h), (fun _ _ h => by cases h),
-   (fun _ _ _ => ⟨rfl, Iff.rfl⟩),
+   (fun _ _ _ => ⟨rfl, rfl, Iff.rfl⟩),
    (fun n o h => by
      simp only [S2, resOcc2]
      by_cases hn : n = nQuot
@@ -2905,7 +2949,7 @@ private theorem mono23 : RawStepMono S2 S3 (· = nQuotMk) :=
    (fun n hn => by subst hn; simp [S2, mkWorld, decl2, decl1, resOcc2, resOcc1, nQuotMk, nQuot, nEq, nEqRefl]),
    (fun _ _ h => h), (fun _ _ h => h), (fun _ _ => Iff.rfl), (fun _ _ h => h), wLevel_eval,
    genKnownMatch_empty true decl3, (fun _ _ h => by cases h), (fun _ _ h => by cases h),
-   (fun _ _ _ => ⟨rfl, Iff.rfl⟩),
+   (fun _ _ _ => ⟨rfl, rfl, Iff.rfl⟩),
    (fun n o h => by
      simp only [S3, resOcc3]
      by_cases hn : n = nQuotMk
@@ -2939,7 +2983,7 @@ private theorem mono34 : RawStepMono S3 S4 (· = nQuotLift) :=
    (fun n hn => by subst hn; simp [S3, mkWorld, decl3, decl2, decl1, resOcc3, resOcc2, resOcc1, nQuotLift, nQuotMk, nQuot, nEq, nEqRefl]),
    (fun _ _ h => h), (fun _ _ h => h), (fun _ _ => Iff.rfl), (fun _ _ h => h), wLevel_eval,
    genKnownMatch_empty true decl4, (fun _ _ h => by cases h), (fun _ _ h => by cases h),
-   (fun _ _ _ => ⟨rfl, Iff.rfl⟩),
+   (fun _ _ _ => ⟨rfl, rfl, Iff.rfl⟩),
    (fun n o h => by
      simp only [S4, resOcc4]
      by_cases hn : n = nQuotLift
@@ -2974,7 +3018,7 @@ private theorem mono45 : RawStepMono S4 S5 (· = nQuotInd) :=
    (fun n hn => by subst hn; simp [S4, mkWorld, decl4, decl3, decl2, decl1, resOcc4, resOcc3, resOcc2, resOcc1, nQuotInd, nQuotLift, nQuotMk, nQuot, nEq, nEqRefl]),
    (fun _ _ h => h), (fun _ _ h => h), (fun _ _ => Iff.rfl), (fun _ _ h => h), wLevel_eval,
    genKnownMatch_empty true decl5, (fun _ _ h => by cases h), (fun _ _ h => by cases h),
-   (fun _ _ _ => ⟨rfl, Iff.rfl⟩),
+   (fun _ _ _ => ⟨rfl, rfl, Iff.rfl⟩),
    (fun n o h => by
      simp only [S5, resOcc5]
      by_cases hn : n = nQuotInd
@@ -3009,7 +3053,7 @@ private theorem mono56 : RawStepMono S5 S6 (· = nSorry) :=
    (fun n hn => by subst hn; simp [S5, mkWorld, decl5, decl4, decl3, decl2, decl1, resOcc5, resOcc4, resOcc3, resOcc2, resOcc1, nSorry, nQuotInd, nQuotLift, nQuotMk, nQuot, nEq, nEqRefl]),
    (fun _ _ h => h), (fun _ _ h => h), (fun _ _ => Iff.rfl), (fun _ _ h => h), wLevel_eval,
    genKnownMatch_empty true decl6, (fun _ _ h => by cases h), (fun _ _ h => by cases h),
-   (fun _ _ _ => ⟨rfl, Iff.rfl⟩),
+   (fun _ _ _ => ⟨rfl, rfl, Iff.rfl⟩),
    (fun n o h => by
      simp only [S6, resOcc6]
      by_cases hn : n = nSorry
@@ -3639,7 +3683,7 @@ private def eqOpenCert : IndOpenCert S0n.W where
   hInf := infer_relPi S0n.W (fun _ => rfl) (fun _ => rfl) (fun _ => rfl) eEqPi1 rfl
 
 private def tr0 : RawOpTrace S0 S0n :=
-  RawOpTrace.snocFlagged (.nil S0) (fun _ => False) (fun _ _ h => h.elim) (fun _ => rfl)
+  RawOpTrace.snocFlagged (.nil S0) (disabledReplays (fun _ h => h)) (fun _ => False) (fun _ _ h => h.elim) (fun _ => rfl)
     mono00n ⟨rfl, rfl, rfl⟩
 
 private theorem eq_block_map {ζ₁ ζ₂ : Sigs} (f : ζ₁ ⟶ ζ₂) :
@@ -3665,7 +3709,7 @@ private theorem inv_denotes_pi {L : LogicalWorld} {ps : List U32} {hps : ps.Nodu
   cases h with
   | pi h1 hd hb => rw [hnd] at h1; cases h1; exact ⟨_, _, rfl, hd, hb⟩
   | bound _ h1 | free h1 _ | sort h1 _ | const h1 _ _ _ _ | app h1 _ _ | lam h1 _ _
-  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
+  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | byteArrayLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
 
 private theorem inv_denotes_app {L : LogicalWorld} {ps : List U32} {hps : ps.Nodup}
     {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ ps.length n m} {φ : U32 → Option (Var n)}
@@ -3679,7 +3723,7 @@ private theorem inv_denotes_app {L : LogicalWorld} {ps : List U32} {hps : ps.Nod
   cases h with
   | app h1 hf ha => rw [hnd] at h1; cases h1; exact ⟨_, _, rfl, hf, ha⟩
   | bound _ h1 | free h1 _ | sort h1 _ | const h1 _ _ _ _ | pi h1 _ _ | lam h1 _ _
-  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
+  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | byteArrayLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
 
 private theorem inv_denotes_bound {L : LogicalWorld} {ps : List U32} {hps : ps.Nodup}
     {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ ps.length n m} {φ : U32 → Option (Var n)}
@@ -3690,7 +3734,7 @@ private theorem inv_denotes_bound {L : LogicalWorld} {ps : List U32} {hps : ps.N
   cases h with
   | bound hlt h1 => rw [hnd] at h1; cases h1; exact ⟨hlt, rfl⟩
   | free h1 _ | sort h1 _ | const h1 _ _ _ _ | app h1 _ _ | pi h1 _ _ | lam h1 _ _
-  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
+  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | byteArrayLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
 
 private theorem inv_denotes_sortParam {L : LogicalWorld} {ps : List U32} {hps : ps.Nodup}
     {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ ps.length n m} {φ : U32 → Option (Var n)}
@@ -3711,7 +3755,7 @@ private theorem inv_denotes_sortParam {L : LogicalWorld} {ps : List U32} {hps : 
       subst hjeq; rfl
     | zero hs | succ hs _ | max hs _ _ | imax hs _ _ => rw [hsl] at hs; cases hs
   | bound _ h1 | free h1 _ | const h1 _ _ _ _ | app h1 _ _ | pi h1 _ _ | lam h1 _ _
-  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
+  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | byteArrayLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
 
 private theorem inv_denotes_sortU {L : LogicalWorld} {hps : (List.cons pU List.nil).Nodup}
     {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ (List.cons pU List.nil).length n m} {φ : U32 → Option (Var n)}
@@ -3757,7 +3801,7 @@ private theorem inv_denotes_sortMaxOneU {L : LogicalWorld} {hps : (List.cons pU 
       | zero hs | param hs _ | max hs _ _ | imax hs _ _ => rw [hsl1] at hs; cases hs
     | zero hs | param hs _ | succ hs _ | imax hs _ _ => rw [hslM] at hs; cases hs
   | bound _ h1 | free h1 _ | const h1 _ _ _ _ | app h1 _ _ | pi h1 _ _ | lam h1 _ _
-  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
+  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | byteArrayLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
 
 private theorem inv_denotes_prop {L : LogicalWorld} {ps : List U32} {hps : ps.Nodup}
     {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ ps.length n m} {φ : U32 → Option (Var n)}
@@ -3774,7 +3818,7 @@ private theorem inv_denotes_prop {L : LogicalWorld} {ps : List U32} {hps : ps.No
     | zero _ => rfl
     | param hs _ | succ hs _ | max hs _ _ | imax hs _ _ => rw [hsl] at hs; cases hs
   | bound _ h1 | free h1 _ | const h1 _ _ _ _ | app h1 _ _ | pi h1 _ _ | lam h1 _ _
-  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
+  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | byteArrayLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
 
 private theorem inv_denotes_quotConst {L : LogicalWorld} {ps : List U32} {hps : ps.Nodup}
     {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ ps.length n m} {φ : U32 → Option (Var n)}
@@ -3808,7 +3852,7 @@ private theorem inv_denotes_quotConst {L : LogicalWorld} {ps : List U32} {hps : 
         cases hden; rfl
       | zero hs | succ hs _ | max hs _ _ | imax hs _ _ => rw [hsl] at hs; cases hs
   | bound _ h1 | free h1 _ | sort h1 _ | app h1 _ _ | pi h1 _ _ | lam h1 _ _
-  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
+  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | byteArrayLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
 
 private theorem inv_denotes_eqConstV {L : LogicalWorld} {hps : (List.cons pU (List.cons pV List.nil)).Nodup}
     {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ (List.cons pU (List.cons pV List.nil)).length n m} {φ : U32 → Option (Var n)}
@@ -3843,7 +3887,7 @@ private theorem inv_denotes_eqConstV {L : LogicalWorld} {hps : (List.cons pU (Li
         congr 1; congr 1; congr 1; funext i; fin_cases i; rfl
       | zero hs | succ hs _ | max hs _ _ | imax hs _ _ => rw [hsl] at hs; cases hs
   | bound _ h1 | free h1 _ | sort h1 _ | app h1 _ _ | pi h1 _ _ | lam h1 _ _
-  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
+  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | byteArrayLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
 
 private theorem inv_denotes_quotMkConst {L : LogicalWorld} {hps : (List.cons pU List.nil).Nodup}
     {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ (List.cons pU List.nil).length n m} {φ : U32 → Option (Var n)}
@@ -3878,7 +3922,7 @@ private theorem inv_denotes_quotMkConst {L : LogicalWorld} {hps : (List.cons pU 
         cases hden; rfl
       | zero hs | succ hs _ | max hs _ _ | imax hs _ _ => rw [hsl] at hs; cases hs
   | bound _ h1 | free h1 _ | sort h1 _ | app h1 _ _ | pi h1 _ _ | lam h1 _ _
-  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
+  | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | byteArrayLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
 
 private theorem eqOpenCert_maskCell (W₁_cur : World) (drop : U32 → Bool) :
     (maskEnv W₁_cur drop (fun _ => True) eqOpenCert.σ).cell 0 = some (.rigidVar 0 (.sort (Lvl.param pU))) := by
@@ -4020,7 +4064,7 @@ private theorem eqFormerRowPost
           have ht := HeadSpec.term_hasType (Γ := .nil) (indHeadSpec E₁ .here ⟨0, by decide⟩ (fun _ => l)) hTele hBody
           refine ⟨_, hDenEq l, ?_⟩
           exact ht),
-      (fun _ _ _ _ _ _ _ _ _ hk => by
+      (fun _ _ _ _ _ _ _ _ _ _ _ _ _ hk => by
         cases hk
         refine ⟨rfl, rfl, rfl,
           ⟨rfl, fun j hj => by
@@ -4028,7 +4072,9 @@ private theorem eqFormerRowPost
             subst hj0; exact ⟨occEqRefl, hResRefl, hCoRefl⟩⟩,
           (fun _ => ⟨rfl, fun s c => by fin_cases s; fin_cases c; rfl⟩),
           (fun c => Layered.Nbe.rowFieldExchange_arity_zero hE₁ _ (by fin_cases c; rfl)),
-          (fun hne => (hne rfl).elim),
+          (fun h => by cases h),
+          (fun h => by cases h),
+          (fun h => by cases h),
           ⟨Lvl.zero, rfl, .zero rfl, .zero⟩⟩),
       (fun _ _ _ hk => by cases hk), (fun _ _ _ _ _ _ _ hk => by cases hk), (fun _ hk => by cases hk)⟩
   · cases hrs
@@ -4222,7 +4268,7 @@ private theorem eqCtorRowPost
             have ht := HeadSpec.term_hasType (Γ := .nil)
               (ctorHeadSpec E₁ .here ⟨0, by decide⟩ ⟨0, by decide⟩ fls (Perm.id 0) fNil) hTele hBody
             exact ⟨_, hDenRefl l, .defeqDF (eqReflType_eq L₀ hBlock l) (by simpa [Expr.wkClosed, fls, fNil] using ht)⟩),
-      (fun _ _ hk => by cases hk), (fun _ _ _ _ _ _ _ _ _ hk => by cases hk),
+      (fun _ _ hk => by cases hk), (fun _ _ _ _ _ _ _ _ _ _ _ _ _ hk => by cases hk),
       (fun _ _ _ hk => by
         cases hk
         exact ⟨Eq.sig, .here, ⟨0, by decide⟩, ⟨0, by decide⟩, occEq, rfl, hResEq, hCoEq, rfl, rfl,
@@ -4246,7 +4292,7 @@ private theorem eqRowsMono : RawStepMono S0n S1 (fun n => ∃ r ∈ eqRows, r.1 
   exact hNames.symm ▸ mono01
 
 private def tr1 : RawOpTrace S0 S1 :=
-  RawOpTrace.snocInductive (S₁ := S0n) (S₂ := S1) tr0 Eq.sig eqRows
+  RawOpTrace.snocInductive (S₁ := S0n) (S₂ := S1) tr0 (disabledReplays (fun _ h => h)) Eq.sig eqRows
     (by decide) (by simp [eqRows, nEq, nEqRefl]) (by simp [eqRows, occEq, occEqRefl]) (by simp [eqRows])
     eqRowsSafe
     (fun r hr s c hrc => by
@@ -4455,7 +4501,7 @@ private theorem quotTerm_instL_one (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.q
   congr 1
 
 private def tr2 : RawOpTrace S0 S2 :=
-  RawOpTrace.snocQuotTy tr1 nQuot nEq dQuot occQuot occEq
+  RawOpTrace.snocQuotTy tr1 (disabledReplays (fun _ h => h)) nQuot nEq dQuot occQuot occEq
     (List.nodup_singleton pU) ⟨rfl, rfl⟩ rfl
     (by simp [S2, mkWorld, decl2]) (by simp [S2, resOcc2])
     (by simp [S1, resOcc1]) ⟨dEq, by simp [S1, mkWorld, decl1], ⟨rfl, rfl⟩⟩ ⟨rfl, rfl⟩
@@ -4496,7 +4542,7 @@ private def tr2 : RawOpTrace S0 S2 :=
           exact Relation.TransGen.single ⟨_, hT⟩)
 
 private def tr3 : RawOpTrace S0 S3 :=
-  RawOpTrace.snocQuotRole tr2 nQuotMk nQuot nEq dQuotMk occQuotMk occQuot occEq "ctor" .mk (.inl ⟨rfl, rfl⟩)
+  RawOpTrace.snocQuotRole tr2 (disabledReplays (fun _ h => h)) nQuotMk nQuot nEq dQuotMk occQuotMk occQuot occEq "ctor" .mk (.inl ⟨rfl, rfl⟩)
     (List.nodup_singleton pU) ⟨rfl, rfl⟩ rfl
     (by simp [S3, mkWorld, decl3]) (by simp [S3, resOcc3])
     (by simp [S2, resOcc2]) ⟨dQuot, by simp [S2, mkWorld, decl2], rfl, ⟨rfl, rfl⟩⟩ ⟨rfl, rfl, rfl, rfl⟩
@@ -4809,7 +4855,7 @@ private theorem tr4_headTy (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .rai
   · exact tr4_headTy_rhs L₀ ηq lu lv
 
 private def tr4 : RawOpTrace S0 S4 :=
-  RawOpTrace.snocQuotRole tr3 nQuotLift nQuot nEq dQuotLift occQuotLift occQuot occEq "lift" .lift (.inr (.inl ⟨rfl, rfl⟩))
+  RawOpTrace.snocQuotRole tr3 (disabledReplays (fun _ h => h)) nQuotLift nQuot nEq dQuotLift occQuotLift occQuot occEq "lift" .lift (.inr (.inl ⟨rfl, rfl⟩))
     (by decide) ⟨rfl, rfl⟩ rfl
     (by simp [S4, mkWorld, decl4]) (by simp [S4, resOcc4])
     (by simp [S3, resOcc3, resOcc2, nQuot, nQuotMk])
@@ -5039,7 +5085,7 @@ private theorem tr5_headTy_at (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .
   exact hPi0
 
 private def tr5 : RawOpTrace S0 S5 :=
-  RawOpTrace.snocQuotRole tr4 nQuotInd nQuot nEq dQuotInd occQuotInd occQuot occEq "ind" .ind (.inr (.inr ⟨rfl, rfl⟩))
+  RawOpTrace.snocQuotRole tr4 (disabledReplays (fun _ h => h)) nQuotInd nQuot nEq dQuotInd occQuotInd occQuot occEq "ind" .ind (.inr (.inr ⟨rfl, rfl⟩))
     (List.nodup_singleton pU) ⟨rfl, rfl⟩ rfl
     (by simp [S5, mkWorld, decl5]) (by simp [S5, resOcc5])
     (by simp [S4, resOcc4, resOcc3, resOcc2, nQuot, nQuotMk, nQuotLift])
@@ -5079,7 +5125,7 @@ private def tr5 : RawOpTrace S0 S5 :=
           exact tr5_headTy_at L₀ ηq l)
 
 def quotTrace : RawOpTrace S0 S6 :=
-  RawOpTrace.snocAxiom tr5 nSorry dSorry occSorry (List.nodup_singleton pU) ⟨rfl, rfl⟩ rfl
+  RawOpTrace.snocAxiom tr5 (disabledReplays (fun _ h => h)) nSorry dSorry occSorry (List.nodup_singleton pU) ⟨rfl, rfl⟩ rfl
     (by simp [S6, mkWorld, decl6]) (by simp [S6, resOcc6])
     mono56 ⟨rfl, rfl, rfl⟩
     ⟨nofun, nofun, nofun, nofun, nofun, nofun, nofun⟩
@@ -5105,7 +5151,7 @@ private def cleanNode (drop : U32 → Bool) : Nat → U32 → Bool
 private theorem cleanNode_sound {W : World} {drop : U32 → Bool} {F : Nat → Prop}
     (hNode : ∀ e, W.node e = wNodes e.val) {fuel : Nat} {e : U32}
     (good : cleanNode drop fuel e = true) : CleanTerm W drop F e := by
-  refine ⟨fun _ h => ?_, fun _ h => ?_, fun h => ?_⟩
+  refine ⟨fun _ h => ?_, fun _ h => ?_, fun {_} h => ?_⟩
   all_goals induction h generalizing fuel
   all_goals cases fuel
   all_goals rw [cleanNode] at good

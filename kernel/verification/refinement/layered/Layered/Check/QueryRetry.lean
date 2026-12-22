@@ -616,7 +616,7 @@ theorem staticWorld_of_cells {t t' : term.Terms} {ev : env.Environment} {ctx : s
     ⟨NativeMatch.of_equal_cells hx.symm hw' hw hl.symm, NativeMatch.of_equal_cells hx hw hw' hl⟩
   unfold staticWorld
   rw [hn, hl]
-  simp only [hm]
+  rw [show NativeMatch t' ev ctx = NativeMatch t ev ctx from funext (fun n => propext (hm n))]
 
 /-- What a query pass needs of its terms and store: the term store's and environment's invariants, closed
 declarations, receipts for the verdict map and a store invariant in the world read off the terms. -/

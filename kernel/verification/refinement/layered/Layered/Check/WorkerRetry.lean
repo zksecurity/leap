@@ -64,6 +64,11 @@ theorem DeclsClosed.grow {t t' ev ctx rows} (closed : DeclsClosed t ev) (env : E
     obtain ⟨_, denotes, _⟩ := env.closed_root row member
     obtain ⟨path, _, old⟩ := below.back growth denotes
     exact closed.str m d row root member e x path (old.trans ((growth.cells _ _ old).symm.trans cell))
+  byteArray := by
+    intro m d row root member e x below cell
+    obtain ⟨_, denotes, _⟩ := env.closed_root row member
+    obtain ⟨path, _, old⟩ := below.back growth denotes
+    exact closed.byteArray m d row root member e x path (old.trans ((growth.cells _ _ old).symm.trans cell))
 
 /-- The state handed to authorization after diagnostic readback carries the actual
 verdicts and the value invariant of the same ghost that witnesses empty locals. -/
