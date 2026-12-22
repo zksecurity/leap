@@ -35,6 +35,9 @@ pub struct State {
     pub pending_depth: u32,
     /// Searches started (`synth_core` calls), counted to tell whether a search ran others inside it.
     searches: u64,
+    /// Requests for an instance, counted to tell whether a comparison made some: its result then depends on the local
+    /// instances and on the `synthPending` depth, which can refuse one.
+    pub(super) requests: u64,
     alpha_keys: super::termcache::ShapeKeys<true>,
     has_binder: FxHashMap<Expr, bool>,
     /// The candidate caches of one instance scope, one per environment view (index: `Meta::exporting`), so
@@ -324,6 +327,7 @@ impl Meta {
 
     fn synth_core(&mut self, ty: Expr) -> R<Option<Expr>> {
         self.synth.searches += 1;
+        self.synth.requests += 1;
         let ty = self.instantiate_mvars(ty);
         let (ty, key_ty, has_outs) = self.tc_preprocess(ty)?;
         let insts = self.ctx_insts(self.lctx);
@@ -2223,6 +2227,7 @@ impl Meta {
             self.lctx = saved;
             return class.map(|_| false);
         }
+        self.synth.requests += 1;
         if self.synth.pending_depth > self.opts.max_synth_pending_depth {
             self.trace_leaf(Class::Pending, |_| "too many nested synthPending invocations".into());
             self.record_synth_pending_failure(ty);
