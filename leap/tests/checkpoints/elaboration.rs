@@ -1247,3 +1247,9 @@ fn a_realization_has_its_own_macro_scopes() {
 fn metaprogram_environment_overlay_reaches_native_meta_and_simp() {
     check_project(&[("Aeneas", include_str!("../fixtures/meta_env_overlay.lean"))]);
 }
+
+/// Typeclass search stays within the default heartbeat budget when a local `let` or `have` carries a delayed proof.
+#[test]
+fn delayed_let_value_does_not_exhaust_synth_heartbeats() {
+    check_project(&[("Aeneas", include_str!("../fixtures/delayed_let_synth_budget.lean"))]);
+}
