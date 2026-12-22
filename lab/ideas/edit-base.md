@@ -61,12 +61,14 @@ Both are estimates until they are measured.
 
 ### Renewing the image
 
-Modules replaced since the image was made are replayed in every build, 13 ms each. The image is renewed before that adds up.
+Modules replaced since the image was made are replayed in every build, 13 ms each. There are two ways to keep that small.
 
-- **From current modules alone.** A new image is made by a second kernel process that starts from the dependencies' image and replays the project's current sections. An image never holds a replaced revision: it would be carried along for good, and each renewal would add one.
-- **By a build that has the time.** For Strata, making one takes about 11 s of one core and a second or two of writing. A build that rebuilds many modules runs longer than that anyway, and does it alongside. A build that would end first does not start it. No build waits for it, and no process outlives its build.
-- **When.** A renewal is due once the replaced modules cost a build more than half a second, about 40 modules. An edit in a file with many dependents reaches that at once, and also has the time to renew. A series of small edits in leaf files adds one or two modules each, and stays below for a day's work.
-- **When it never happens.** Someone who only makes small edits past that point pays for it slowly: 100 replaced modules cost 1.3 s per build. A first build of the day over changes pulled from others is the usual moment for a renewal.
+- **A build writes its own final state.** Its kernel holds the image it loaded and everything it added. Written out, that is an ordinary image for the next build, with the old revisions as modules nobody imports. It takes 1 to 2 s for Strata's 400 MB. A build does this once its replays cost more than half a second, about 40 modules. The user waits for it once in many edits, and it pays for itself within three or four.
+- **A clean image from current modules alone.** A second kernel process starts from the dependencies' image and replays the project's current sections, 11 s of one core for Strata. A build that rebuilds many modules runs longer than that and does it alongside. A build that would end first does not start it. This drops the old revisions.
+
+Old revisions cost disk space, memory for their tables, and time wherever all copies of a repeated name are scanned. An image that holds more than a quarter of old revisions is not written again: the next long build makes a clean one, and until then builds replay. One old revision with an axiom that the project does not have today is reason enough for a clean image, as consistency of the whole history is then no longer stated for it.
+
+The build keeps the complete history of an image in its manifest: every slot with its kernel name, section hash, direct imports and masks. Commits made in lanes are imported into the kernel that writes. No process outlives its build.
 
 ### Elaborator
 
