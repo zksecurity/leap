@@ -2200,7 +2200,7 @@ private theorem boolean_unpack {ev : env.Environment} {kn : nbe.Known} {b ff tt 
             | _ => simp only [hdkF] at hbool; cases Result.ok_injective hbool
         | _ => simp only [hdkT] at hbool; cases Result.ok_injective hbool
 
-private theorem boolean_kept_of_clean {t : term.Terms} {ev : env.Environment}
+theorem boolean_kept_of_clean {t : term.Terms} {ev : env.Environment}
     {kn knW : nbe.Known} {S_drop : U32 → Bool} {b ff tt : U32}
     (hmap : DeclsMapAgree ev) (hknExt : KnownExtends kn knW)
     (hsub : Layered.Check.WorldSubClosed
