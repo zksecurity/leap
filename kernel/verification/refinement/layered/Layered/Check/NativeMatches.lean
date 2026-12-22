@@ -43,7 +43,7 @@ theorem NativeMatch.mono {ts tt : term.Terms} {evs evt : env.Environment} {ctx :
 theorem rawDenotes_children {N : Nat → Option expr_ast.Node} {e : U32} {raw : RawTerm}
     (hd : RawTermDenotes N e raw) : ∃ x, N e.val = some x ∧ ∀ c ∈ nodeChildren x, ∃ raw', RawTermDenotes N c raw' := by
   cases hd with
-  | bound h | free h | sort h | const h | natLit h | strLit h => exact ⟨_, h, by simp [nodeChildren]⟩
+  | bound h | free h | sort h | const h | natLit h | strLit h | byteArrayLit h => exact ⟨_, h, by simp [nodeChildren]⟩
   | app h h1 h2 | lam h h1 h2 | pi h h1 h2 =>
     refine ⟨_, h, ?_⟩
     simp only [nodeChildren, List.mem_cons, List.not_mem_nil, or_false]

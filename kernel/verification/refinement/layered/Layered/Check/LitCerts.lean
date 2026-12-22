@@ -55,6 +55,13 @@ theorem FieldCert.lit (hL : LitFrame W g F k' T Δ) {d : U32} {ul : Lvl} (h : Fi
   obtain ⟨hI', hτ⟩ := Replays.lit_form hL hI ⟨litEnvFor_empty _ _ _ _, hd⟩
   exact ⟨τ, u, hI', (Replays.lit_form hL hWh hτ).1, hlv⟩
 
+theorem FieldCertImp.lit (hL : LitFrame W g F k' T Δ) {d : U32} {ul : Lvl} {isImp : Bool}
+    (h : FieldCertImp W T Δ d ul isImp)
+    (hd : LitTerm W g F d) : FieldCertImp { W with known := k' } T Δ d ul isImp := by
+  obtain ⟨τ, u, hI, hWh, hlv⟩ := h
+  obtain ⟨hI', hτ⟩ := Replays.lit_form hL hI ⟨litEnvFor_empty _ _ _ _, hd⟩
+  exact ⟨τ, u, hI', (Replays.lit_form hL hWh hτ).1, hlv⟩
+
 theorem CtorArg.lit (hL : LitFrame W g F k' T Δ) {ck ck' : check.Checker} {np : Usize} {ps : Slice U32}
     {ul : Lvl} {f : inductive.Fields} {inds : Slice inductive.Ind} {lvls : Slice U32} {count : Nat}
     {ra : RawTerm} {a x : U32} {q : U32 × RawTerm} {qs : List (U32 × RawTerm)} {rf rf' : alloc.vec.Vec U32}
@@ -68,7 +75,7 @@ theorem CtorArg.lit (hL : LitFrame W g F k' T Δ) {ck ck' : check.Checker} {np :
   · obtain ⟨h1, h2, h3, hp⟩ := h.1 hlt
     exact ⟨h1, h2, h3, ParamCert.lit hL hp ha (hpt hlt)⟩
   · obtain ⟨hf, rest⟩ := h.2 hge
-    exact ⟨FieldCert.lit hL hf ha, rest⟩
+    exact ⟨FieldCertImp.lit hL hf ha, rest⟩
 
 theorem CtorStep.lit (hL : LitFrame W g F k' T Δ) {ckF : check.Checker} {np : Usize} {ps : Slice U32} {ul : Lvl}
     {f : inductive.Fields} {inds : Slice inductive.Ind} {lvls : Slice U32}

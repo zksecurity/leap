@@ -89,6 +89,10 @@ theorem exprDenotes_maxBound_le {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
     intro r hr; cases hr with
     | strLit hc' => rw [hc] at hc'; cases hc'; simp [RawTerm.maxBound]
     | _ => simp_all
+  | byteArrayLit hc _ =>
+    intro r hr; cases hr with
+    | byteArrayLit hc' => rw [hc] at hc'; cases hc'; simp [RawTerm.maxBound]
+    | _ => simp_all
   | app hc _ _ ihf iha =>
     intro r hr; cases hr with
     | app hc' hrf hra =>
@@ -371,6 +375,10 @@ theorem exprDenotes_rename_ctx {ζ : Sigs} {E : Env ζ}
     intro _ n₂ m₂ Ξ₂ φ₂ ρ _ _ _ _ _ _ _ _ _ _ _ _ _
     rw [Expr.wkClosed_rename]
     exact ⟨.strLit hc hlit, .strLit hc⟩
+  | @byteArrayLit n₁ m₁ Ξ₁ φ₁ e bs t hc hlit =>
+    intro _ n₂ m₂ Ξ₂ φ₂ ρ _ _ _ _ _ _ _ _ _ _ _ _ _
+    rw [Expr.wkClosed_rename]
+    exact ⟨.byteArrayLit hc hlit, .byteArrayLit hc⟩
   | @app n₁ m₁ Ξ₁ φ₁ e f a f' a' hc _ _ ihf iha =>
     intro hpt n₂ m₂ Ξ₂ φ₂ ρ σ_ctx d r hr hmb hd₁ hd₂ hρb hφ hComm hσWF hok₁ ⟨_, hTy⟩
     obtain ⟨rf, ra, rfl, hrf, hra⟩ := rawTermDenotes_app_inv hc hr
