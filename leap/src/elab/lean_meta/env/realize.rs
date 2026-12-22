@@ -352,7 +352,7 @@ pub(super) fn version_state_value<C: Core>(rt: &mut Rt<H<C>>, v: usize, o: Obj) 
 }
 
 /// Freeze a borrowed value's declaration-local handles without indexing transient nodes in `Published`.
-pub(in crate::elab::lean_meta) fn transient<C: Core, T: lean_rt::verified::Shape>(rt: &mut Rt<H<C>>, value: Ref<'_, T>) -> R<Obj<T>> {
+pub(in crate::elab::lean_meta) fn transient<C: Core, T: lean_rt::verified::Shape + lean_rt::obj::Erasable>(rt: &mut Rt<H<C>>, value: Ref<'_, T>) -> R<Obj<T>> {
     let mut objects = std::mem::take(&mut rt.host.exts.realizations.objects);
     let r = objects.copy_immutable(rt, value.erase());
     rt.host.exts.realizations.objects = objects;

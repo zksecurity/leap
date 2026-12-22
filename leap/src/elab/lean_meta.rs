@@ -7884,7 +7884,7 @@ impl<C: Core> Elab<C> {
             meta.rt.host.fns.compile_command
         };
         let fixed = vec![inlines.erase(), impls.erase(), arr.erase()];
-        let cmd = partial(&meta.rt, f, fixed);
+        let cmd = partial(&mut meta.rt, f, fixed).map_err(|Trap(t)| crate::meta::Ex::error(format!("compileDecls: {t}")))?;
         let mut status = compilation::Status::default();
         let r = compilation::run(&mut meta, cmd, &mut status, if publish { at } else { CompileAt::Use });
         drop(meta);

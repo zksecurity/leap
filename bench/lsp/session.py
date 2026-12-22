@@ -124,7 +124,7 @@ def exercise_rollback_retention(client: LspClient, work: Path) -> None:
         if ver > 1:
             client.did_change(ret_uri, ver, [{'text': text}])
         client.wait_for_diagnostics(ret_uri, ver)
-        errs = [d for d in client.diagnostics.get(ret_uri, []) if d.get('severity') == 1]
+        errs = [d for d in client.diagnostics.get(ret_uri) if d.get('severity') == 1]
         if (ver < 3 and errs) or (ver == 3 and not errs):
             raise RuntimeError(f'redef simp v{ver} unexpected errors: {errs}')
 
