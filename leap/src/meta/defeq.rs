@@ -224,8 +224,10 @@ impl Meta {
     /// `isDefEq`: unify, keeping assignments only on success.
     pub fn is_def_eq(&mut self, t: Expr, s: Expr) -> R<bool> {
         // Lean's `isExprDefEq` resets the permanent cache on every call: a result without metavariables in `t` and
-        // `s` can still depend on metavariables in their free variables' types. Closed problems keep theirs.
+        // `s` can still depend on metavariables in their free variables' types. Closed problems keep theirs. The call
+        // can switch to the caches of another setting, which have an earlier call's results.
         self.caches.clear_defeq_per_call();
+        for (caches, _) in self.config_stash.iter_mut().flatten() { caches.clear_defeq_per_call(); }
         let context = self.defeq_context.replace(super::DefEqContext { lhs: t, rhs: s, local: self.lctx });
         let result = self.checkpoint_defeq(true, |m| m.defeq(t, s));
         self.defeq_context = context;
