@@ -137,8 +137,10 @@ impl<C: Core> Elab<C> {
             Err(e) => return Err(e),
         };
 
-        // Delegate local attributes, `hom`/`hom_pred`, and `?` info display to Lean's handler.
-        if kind == AttrKind::Local || matches!(attr_mod, GrindAttrMod::Homo) {
+        // Delegate local attributes, `hom`/`hom_pred`, and `norm`/`unfold` (which also populate `normSymExt`) to Lean's handler.
+        if kind == AttrKind::Local
+            || matches!(attr_mod, GrindAttrMod::Homo | GrindAttrMod::Norm { .. } | GrindAttrMod::Unfold)
+        {
             return self.lean_meta_grind_attribute(decl, inst, name);
         }
         let is_pattern_or_inj = matches!(
@@ -183,24 +185,6 @@ impl<C: Core> Elab<C> {
                 err(format!("{what} must be set using the default `[grind]` attribute"))
             }
         };
-
-        // `Norm` and `Unfold` emit directly through `grind_norm`/`grind_unfold` (which already
-        // produce stock diagnostics natively and do not delegate after partial writes).
-        match attr_mod {
-            GrindAttrMod::Norm { post, inv } => {
-                only_grind("normalizer")?;
-                self.record_extra_mod_use_from_decl(decl, false)?;
-                let norm_set = self.m.n("Lean.Meta.Grind.normExt");
-                return self.with_exporting(false, |me| me.grind_norm(norm_set, decl, post, inv, kind));
-            }
-            GrindAttrMod::Unfold => {
-                only_grind("declaration to unfold")?;
-                self.record_extra_mod_use_from_decl(decl, false)?;
-                let norm_set = self.m.n("Lean.Meta.Grind.normExt");
-                return self.with_exporting(false, |me| me.grind_unfold(norm_set, decl, kind));
-            }
-            _ => {}
-        }
 
         let barriers = self.realization_barriers.len();
         let saved_block = self.realizations_off.remove(&decl);

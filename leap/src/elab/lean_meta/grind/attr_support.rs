@@ -34,10 +34,9 @@ pub(in crate::elab::lean_meta) struct SymbolPrioCache {
     map: Rc<FxHashMap<Name, u32>>,
 }
 
-/// Cached merged `SimpCtx` simproc tables for `Grind.getSimprocs` (`seval` + grind's 32 builtin
+/// Cached `SimpCtx` simproc tables for `Grind.getSimprocs` (`seval` + grind's 32 builtin
 /// simprocs), keyed by the immutable `seval` `Simprocs` pointer + `simprocDeclExt` pointer +
-/// `builtinSimprocDeclsRef` pointer. Storing the merged `lean_simprocs`/`lean_simproc_pre`/
-/// `lean_simproc_post` avoids O(N) discrimination-tree insertion on every `SimpCtx` build.
+/// `builtinSimprocDeclsRef` pointer.
 pub(in crate::elab::lean_meta) struct GrindAttrSimprocsCache {
     seval_root: Obj,
     decl_root: Obj,
@@ -46,9 +45,7 @@ pub(in crate::elab::lean_meta) struct GrindAttrSimprocsCache {
     erased_simprocs: Vec<Name>,
     listed_simprocs: Vec<Name>,
     native_phases: Vec<(Name, bool)>,
-    lean_simprocs: Rc<Vec<super::super::LeanSimproc>>,
-    lean_simproc_pre: crate::meta::discr::Trie,
-    lean_simproc_post: crate::meta::discr::Trie,
+    lean_simproc_tables: Vec<crate::elab::simp::SimprocTable>,
 }
 
 const GRIND_LISTED_SIMPROCS: &[(&str, bool)] = &[
@@ -189,14 +186,12 @@ fn grind_simprocs_into<C: Core>(rt: &mut Rt<H<C>>, ctx: &mut SimpCtx) -> R<()> {
         && cached.decl_root.borrow().same(decl_state.borrow())
         && cached.builtin_root.borrow().same(builtin_state.borrow())
     {
-        debug_assert!(ctx.lean_simprocs.is_empty());
+        debug_assert!(ctx.lean_simproc_tables.is_empty());
         ctx.simprocs |= cached.simprocs;
         ctx.erased_simprocs.extend(cached.erased_simprocs.iter().copied());
         ctx.listed_simprocs.extend(cached.listed_simprocs.iter().copied());
         ctx.native_phases.extend(cached.native_phases.iter().copied());
-        ctx.lean_simprocs = cached.lean_simprocs.clone();
-        ctx.lean_simproc_pre = cached.lean_simproc_pre.clone();
-        ctx.lean_simproc_post = cached.lean_simproc_post.clone();
+        ctx.lean_simproc_tables = cached.lean_simproc_tables.clone();
         return Ok(());
     }
 
@@ -239,18 +234,14 @@ fn grind_simprocs_into<C: Core>(rt: &mut Rt<H<C>>, ctx: &mut SimpCtx) -> R<()> {
         erased_simprocs: tmp.erased_simprocs.into_iter().collect(),
         listed_simprocs: tmp.listed_simprocs.into_iter().collect(),
         native_phases: tmp.native_phases.into_iter().collect(),
-        lean_simprocs: tmp.lean_simprocs,
-        lean_simproc_pre: tmp.lean_simproc_pre,
-        lean_simproc_post: tmp.lean_simproc_post,
+        lean_simproc_tables: tmp.lean_simproc_tables,
     };
-    debug_assert!(ctx.lean_simprocs.is_empty());
+    debug_assert!(ctx.lean_simproc_tables.is_empty());
     ctx.simprocs |= cache.simprocs;
     ctx.erased_simprocs.extend(cache.erased_simprocs.iter().copied());
     ctx.listed_simprocs.extend(cache.listed_simprocs.iter().copied());
     ctx.native_phases.extend(cache.native_phases.iter().copied());
-    ctx.lean_simprocs = cache.lean_simprocs.clone();
-    ctx.lean_simproc_pre = cache.lean_simproc_pre.clone();
-    ctx.lean_simproc_post = cache.lean_simproc_post.clone();
+    ctx.lean_simproc_tables = cache.lean_simproc_tables.clone();
     rt.host.grind_attr_simprocs = Some(cache);
     Ok(())
 }
