@@ -676,6 +676,7 @@ partial def exExpr (e : Expr) : ExportM Nat := do
     | .proj s k b => do pure ("proj", Json.mkObj [("idx", k), ("struct", ← exExpr b), ("typeName", ← exName s)])
     | .lit (.natVal k) => pure ("natVal", toJson (toString k))
     | .lit (.strVal str) => pure ("strVal", toJson str)
+    | .lit (.byteArrayVal bs) => pure ("byteArrayVal", toJson (bs.toList.map (·.toNat)))
     | _ => pure ("unexported", toJson (toString e))
   let i ← exFresh fun i => Json.mkObj [("ie", toJson i), body]
   modify fun s => { s with exprs := s.exprs.insert e i }
@@ -845,6 +846,7 @@ def keyToString : Meta.DiscrTree.Key → String
   | .fvar .. => "fvar"
   | .lit (.natVal v) => s!"lit:{v}"
   | .lit (.strVal v) => s!"lit:{v.quote}"
+  | .lit (.byteArrayVal bs) => s!"lit:b{bs.toList}"
   | .star => "*"
   | .other => "other"
   | .arrow => "arrow"
@@ -1120,6 +1122,7 @@ partial def exprJson : Expr → Json
   | .letE _ t v b _ => Json.mkObj [("letE", Json.arr #[exprJson t, exprJson v, exprJson b])]
   | .lit (.natVal k) => Json.mkObj [("natVal", toString k)]
   | .lit (.strVal s) => Json.mkObj [("strVal", s)]
+  | .lit (.byteArrayVal bs) => Json.mkObj [("byteArrayVal", toJson (bs.toList.map (·.toNat)))]
   | .mdata d e =>
     let data := d.entries.toArray.map fun (k, v) =>
       let v := match v with
@@ -1140,6 +1143,7 @@ def headJson : HeadIndex → Json
   | .proj s i => Json.mkObj [("proj", Json.arr #[nameToJson s, i])]
   | .lit (.natVal k) => Json.mkObj [("lit", toString k)]
   | .lit (.strVal s) => Json.mkObj [("lit", s)]
+  | .lit (.byteArrayVal bs) => Json.mkObj [("lit", s!"b{bs.toList}")]
   | .fvar _ => "fvar"
   | .mvar _ => "mvar"
   | .sort => "sort"

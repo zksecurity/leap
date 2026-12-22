@@ -95,6 +95,7 @@ partial def rawTerm (mctx : MetavarContext) (lctx : LocalContext) (e : Expr) (fu
   | .letE n _ value body _ => s!"(let {n} := {child value}; {child body})"
   | .lit (.natVal n) => toString n
   | .lit (.strVal str) => (Json.str str).compress
+  | .lit (.byteArrayVal bs) => s!"b{bs.toList}"
   | .proj _ i value => s!"{child value}.{i+1}"
   | .mdata _ value => rawTerm mctx lctx value fuel
 
@@ -114,6 +115,7 @@ partial def termShape (mctx : MetavarContext) (e : Expr) (fuel : Nat := 12) : St
   | .proj _ i x => s!"(proj {i} {child x})"
   | .lit (.natVal n) => toString n
   | .lit (.strVal s) => (Json.str s).compress
+  | .lit (.byteArrayVal bs) => s!"b{bs.toList}"
   | .mdata _ x => termShape mctx x fuel
 
 def dumpTerms (input : InputContext) (h : IO.FS.Handle) (tree : InfoTree) (baseDepth := 0) (syntaxListing := false)

@@ -241,6 +241,7 @@ public partial def dumpExprAux (e : Expr) : M Nat := do
     | .bvar i => record (fun _ => Binary.nat (Binary.tag 11) i) fun _ => .mkObj [("bvar", i)]
     | .lit (.natVal i) => dumpNatDeps; record (fun _ => Binary.nat (Binary.tag 12) i) fun _ => .mkObj [("natVal", s!"{i}")]
     | .lit (.strVal s) => dumpStrDeps; record (fun _ => Binary.str (Binary.tag 13) s) fun _ => .mkObj [("strVal", s)]
+    | .lit (.byteArrayVal bs) => dumpByteArrayDeps; record (fun _ => Binary.bytes (Binary.tag 22) bs) fun _ => .mkObj [("byteArrayVal", toJson (bs.toList.map (·.toNat)))]
     | .sort l =>
       let l ← dumpLevel l
       record (fun _ => Binary.nat (Binary.tag 14) l) fun _ => .mkObj [("sort", l)]
@@ -322,6 +323,10 @@ where
     let stringOfList := ``String.ofList
     if (!(← get).visitedConstants.contains stringOfList) && ((← read).env.find? stringOfList).isSome
     then dumpConstant stringOfList
+  dumpByteArrayDeps : M Unit := do
+    let ba := ``ByteArray
+    if (!(← get).visitedConstants.contains ba) && ((← read).env.find? ba).isSome
+    then dumpConstant ba
 
 public partial def dumpExpr (e : Expr) : M Nat := do
     let aux (e : Expr) : M Expr := do
@@ -467,8 +472,12 @@ public partial def dumpConstant (c : Name) : M Unit := do
           ("ctors", ← dumpNames indVal.ctors),
           ("numNested", indVal.numNested),
           ("isRec", indVal.isRec),
-          ("isReflexive", indVal.isReflexive),
           ("isUnsafe", indVal.isUnsafe),
+          ("isImpredicative", indVal.isImpredicative),
+          ("isK", indVal.isK),
+          ("hasProjections", indVal.hasProjections),
+          ("hasEta", indVal.hasEta),
+          ("hasLargeElim", indVal.hasLargeElim),
       ]
     let ctorValsJson ← ctorVals.mapM <| fun ctorVal => do
       pure <| Json.mkObj [
