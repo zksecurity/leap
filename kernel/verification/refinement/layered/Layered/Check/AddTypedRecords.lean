@@ -18,9 +18,9 @@ constructor, in order, built from `Signature::into_decl` of the constructor's si
 constructor's position among its type's constructors, the block's parameter count and the constructor's fields. -/
 theorem add_typed_ctors_records (input : parse.Input) (i : U32) (names : alloc.vec.Vec U32)
     (inds : alloc.vec.Vec inductive.Ind) (iter1 : alloc.vec.into_iter.IntoIter declaration.Inductive) (i1 : U32)
-    (b : Bool) (nm : U32) :
+    (b b1 b2 b3 b4 b5 : Bool) (nm : U32) :
     ∀ iter (ctors ctors' : alloc.vec.Vec inductive.Ctor),
-      inductive.add_typed_loop0_loop0 iter input i names inds ctors iter1 i1 b nm = Result.ok (.inl ctors') →
+      inductive.add_typed_loop0_loop0 iter input i names inds ctors iter1 i1 b b1 b2 b3 b4 b5 nm = Result.ok (.inl ctors') →
       ∃ tail, ctors'.val = ctors.val ++ tail ∧
         List.Forall₂ (fun (p : declaration.Constructor × Nat) (c : inductive.Ctor) =>
           declaration.Signature.into_decl p.1.signature input .Axiom p.1.unsafe_ false = .ok (.Ok c.d) ∧
