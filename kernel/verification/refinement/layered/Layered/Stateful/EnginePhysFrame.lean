@@ -66,7 +66,8 @@ structure StorePhysOK (s : nbe.Store) (sc : scope_backend.Storage)
   termsIn : StoreTermsIn s sc
   names : StoreNamesOK s names
 
-/-- Every resolved `Option Name` inside a `nbe::Known` is below `arenaLen names`. -/
+/-- The fourteen `Option Name` slots of `nbe::Known` from `nat` through `and` are below
+`arenaLen names` (excluding the six byte/array/uint8 slots). -/
 def KnownNamesIn (k : nbe.Known) (names : verified_arena.Arena (alloc.sync.Arc Str)) : Prop :=
   (∀ n, k.nat = some n → n.val < arenaLen names) ∧
   (∀ n, k.nat_zero = some n → n.val < arenaLen names) ∧
