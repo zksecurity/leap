@@ -134,6 +134,8 @@ pub struct HostFns {
     /// `ConfigWithKey.setTransparency`.
     /// `Leap.compileDeclsInPlace`, which `Lean.compileDecls` runs.
     compile_decls_in_place: u32,
+    /// `Leap.nativeCheckTrustEvalAsAxioms`, which native `addDecl` runs when a declaration mentions a native computation axiom.
+    check_trust_eval_as_axioms: u32,
     /// `Leap.realizationState` and `Leap.endRealizationState`, around a realization Lean code runs.
     realization_state: [u32; 4],
     never_extract_attr: u32,
@@ -2825,7 +2827,7 @@ impl<C: Core> Meta<C> {
             hash_mvar: fun(&mut rt, "Lean.instHashableMVarId"),
         };
         rt.host.term_fns = Some(terms::Fns::resolve(&mut rt));
-        rt.host.fns = HostFns { deriving_command: fun(&mut rt, "Leap.derivingCommand._boxed"), def_deriving_command: fun(&mut rt, "Leap.defDerivingCommand._boxed"), aux_lemma_cache: ["Lean.Meta.auxLemmasExt", "Leap.cachedAuxLemma"].map(|n| fun(&mut rt, n)), find_ir_decl: fun(&mut rt, "_private.Lean.Compiler.IR.CompilerM.0.Lean.IR.findInterpDecl"), ir_uses: fun(&mut rt, "Leap.irUses"), export_ir_entries: fun(&mut rt, "_private.Lean.Compiler.IR.CompilerM.0.Lean.IR.exportIREntries"), decoded_extensions: fun(&mut rt, "Leap.decodedExtensions"), options_empty: fun(&mut rt, "Lean.Options.empty"), changed_native_options: fun(&mut rt, "Leap.changedNativeOptions"), core_options: fun(&mut rt, "Leap.coreOptions"), phm_empty: fun(&mut rt, "Lean.PersistentHashMap.empty"), pexts_ref: fun(&mut rt, "Lean.persistentEnvExtensionsRef"), run_module_inits: fun(&mut rt, "Leap.runModuleInits"), scope_ops: fun(&mut rt, "Leap.scopeOps"), scoped_exts_ref: fun(&mut rt, "Lean.scopedEnvExtensionsRef"), parser_entries_command: fun(&mut rt, "Leap.parserEntriesCommand._boxed"), original_kind: fun(&mut rt, "Lean.getOriginalConstKind?"), io_error_to_string: fun(&mut rt, "IO.Error.toString"), compile_decls_in_place: fun(&mut rt, "Leap.compileDeclsInPlace"), realization_state: ["Leap.realizationState", "Leap.endRealizationState", "Leap.realizationSnapshot?", "Leap.replayRealizationSnapshot"].map(|n| fun(&mut rt, n)),
+        rt.host.fns = HostFns { deriving_command: fun(&mut rt, "Leap.derivingCommand._boxed"), def_deriving_command: fun(&mut rt, "Leap.defDerivingCommand._boxed"), aux_lemma_cache: ["Lean.Meta.auxLemmasExt", "Leap.cachedAuxLemma"].map(|n| fun(&mut rt, n)), find_ir_decl: fun(&mut rt, "_private.Lean.Compiler.IR.CompilerM.0.Lean.IR.findInterpDecl"), ir_uses: fun(&mut rt, "Leap.irUses"), export_ir_entries: fun(&mut rt, "_private.Lean.Compiler.IR.CompilerM.0.Lean.IR.exportIREntries"), decoded_extensions: fun(&mut rt, "Leap.decodedExtensions"), options_empty: fun(&mut rt, "Lean.Options.empty"), changed_native_options: fun(&mut rt, "Leap.changedNativeOptions"), core_options: fun(&mut rt, "Leap.coreOptions"), phm_empty: fun(&mut rt, "Lean.PersistentHashMap.empty"), pexts_ref: fun(&mut rt, "Lean.persistentEnvExtensionsRef"), run_module_inits: fun(&mut rt, "Leap.runModuleInits"), scope_ops: fun(&mut rt, "Leap.scopeOps"), scoped_exts_ref: fun(&mut rt, "Lean.scopedEnvExtensionsRef"), parser_entries_command: fun(&mut rt, "Leap.parserEntriesCommand._boxed"), original_kind: fun(&mut rt, "Lean.getOriginalConstKind?"), io_error_to_string: fun(&mut rt, "IO.Error.toString"), compile_decls_in_place: fun(&mut rt, "Leap.compileDeclsInPlace"), check_trust_eval_as_axioms: fun(&mut rt, "Leap.nativeCheckTrustEvalAsAxioms"), realization_state: ["Leap.realizationState", "Leap.endRealizationState", "Leap.realizationSnapshot?", "Leap.replayRealizationSnapshot"].map(|n| fun(&mut rt, n)),
             realization_helpers: ["Leap.realizationContext?", "Leap.emptyRealizationContexts", "Lean.Environment.enableRealizationsForConst", "Leap.insertRealizationContext", "Leap.realizeValueIsolated", "Leap.realizationNativeOptions"].map(|n| fun(&mut rt, n)),
             never_extract_attr: fun(&mut rt, "Lean.neverExtractAttr"),
            
@@ -8407,6 +8409,38 @@ impl<C: Core> Elab<C> {
         result.map_err(crate::meta::Ex::trap)
     }
 
+    /// Lean's `AddDecl.checkTrustEvalAsAxioms` for declarations added natively that mention native computation axioms.
+    pub(crate) fn check_trust_eval_as_axioms(
+        &mut self,
+        reference: &crate::syntax::Syntax,
+        decl_names: &[crate::name::Name],
+        axs: &[crate::name::Name],
+    ) -> R<()> {
+        if !self.meta_loaded() || axs.is_empty() {
+            return Ok(());
+        }
+        let lctx = self.m.lctx();
+        let Some(mut meta) = Meta::enter(self) else { return Ok(()) };
+        let rt = &mut meta.rt;
+        let result = messages::run_frame(rt, reference, lctx, &[], |rt, spec| {
+            let decl_names = Obj::array_of(decl_names.iter().map(|&n| syntax::lean_name_owned(&mut rt.host, n)));
+            let axs = Obj::array_of(axs.iter().map(|&n| syntax::lean_name_owned(&mut rt.host, n)));
+            let out = rt.call_values(
+                rt.host.fns.check_trust_eval_as_axioms,
+                vec![
+                    lean_rt::typed::Value::Obj(spec.erase()),
+                    lean_rt::typed::Value::Obj(decl_names.erase()),
+                    lean_rt::typed::Value::Obj(axs.erase()),
+                    lean_rt::typed::Value::Scalar(0),
+                ],
+            )?;
+            out.downcast::<lean_rt::view::IoResult<lean_rt::views::FrameOut<lean_rt::obj::Any>>>()
+                .map_err(lean_rt::interp::Trap)
+        });
+        drop(meta);
+        result.map(drop)
+    }
+
     /// Lean's `TryThis.addSuggestion`: the message and code action belong to `keyword`,
     /// and the edit replaces `original` with the pretty-printed tactic.
     pub(crate) fn add_tactic_suggestion(
@@ -9402,10 +9436,14 @@ impl<C: Core> Elab<C> {
 
     /// `withEqnOptions`'s change of the options: `eqnAffectingOptions` at their defaults, then `saved` over them.
     fn set_eqn_options(&mut self, saved: Vec<(String, String)>) {
-        const DEFAULTS: [(&str, &str); 3] = [
+        const DEFAULTS: [(&str, &str); 7] = [
             ("backward.eqns.nonrecursive", "true"),
             ("backward.eqns.deepRecursiveSplit", "true"),
             ("backward.defeqAttrib.useBackward", "false"),
+            ("backward.isDefEq.respectTransparency", "true"),
+            ("backward.isDefEq.respectTransparency.types", "true"),
+            ("backward.whnf.reducibleClassField", "true"),
+            ("smartUnfolding", "true"),
         ];
         let defaults = DEFAULTS.iter().map(|&(k, v)| (k.to_owned(), v.to_owned()));
         for (key, value) in defaults.chain(saved) {

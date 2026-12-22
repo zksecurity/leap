@@ -264,6 +264,11 @@ impl<C: Core> Elab<C> {
     /// propositions and local definitions mentioning a used local; returns the new goal. A `have`'s value is not
     /// looked at (`LocalDecl.value?`).
     pub(in crate::elab) fn mvar_cleanup(&mut self, g: u32) -> R<u32> {
+        self.mvar_cleanup_with(g, true)
+    }
+
+    /// Lean's `MVarId.cleanup (indirectProps := indirect_props)`.
+    pub(in crate::elab) fn mvar_cleanup_with(&mut self, g: u32, indirect_props: bool) -> R<u32> {
         let saved = self.m.lctx();
         let target = self.goal_type(g);
         let lctx = self.m.lctx();
@@ -279,6 +284,9 @@ impl<C: Core> Elab<C> {
                         todo.extend(self.fvars_of(v));
                     }
                 }
+            }
+            if !indirect_props {
+                break;
             }
             let mut changed = false;
             for &x in &decls {

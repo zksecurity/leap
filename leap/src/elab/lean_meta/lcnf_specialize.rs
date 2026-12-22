@@ -501,7 +501,7 @@ impl SpecializeFns {
             mk_key: lookup_priv(
                 "_private.Lean.Compiler.LCNF.Specialize.0.Lean.Compiler.LCNF.Specialize.mkKey",
                 "Lean.Compiler.LCNF.Specialize.mkKey",
-                8,
+                10,
             )?,
             find_spec_cache: lookup("Lean.Compiler.LCNF.Specialize.findSpecCache?", 4)?,
             cache_spec: lookup("Lean.Compiler.LCNF.Specialize.cacheSpec", 5)?,
@@ -1031,11 +1031,13 @@ impl<'a> SpecializeRunner<'a> {
             return Err(Trap("Specialize Collector.collect failed".into()));
         };
 
-        let key_args: Vec<Obj<LcnfArg>> = arg_mask_vec.iter().filter_map(|x| x.clone()).collect();
-        let key_body = Obj::<LcnfLetValue>::const_(
-            dn.to_owned(),
-            c.us().to_owned(),
-            Obj::array_of(key_args.into_iter()),
+        let arg_mask_arr: Obj<Array<Opt<LcnfArg>>> = Obj::array_of(
+            arg_mask_vec
+                .into_iter()
+                .map(|opt| match opt {
+                    Some(a) => Obj::<Opt<LcnfArg>>::some(a),
+                    None => Obj::<Opt<LcnfArg>>::none(),
+                }),
         );
         let params_arr = Obj::array_of(params_vec.iter().cloned());
         let decls_arr = Obj::array_of(decls_vec.into_iter());
@@ -1071,7 +1073,9 @@ impl<'a> SpecializeRunner<'a> {
             vec![
                 Value::Obj(params_arr.clone().erase()),
                 Value::Obj(decls_arr.clone().erase()),
-                Value::Obj(key_body.erase()),
+                Value::Obj(dn_owned.clone().erase()),
+                Value::Obj(us_owned.clone().erase()),
+                Value::Obj(arg_mask_arr.clone().erase()),
                 Value::Obj(self.c_ctx.to_owned().erase()),
                 Value::Obj(self.c_st.to_owned().erase()),
                 Value::Obj(self.core_ctx.to_owned().erase()),
@@ -1171,14 +1175,6 @@ impl<'a> SpecializeRunner<'a> {
         // Sync `processedDecls` & `workingDecls` counts into `spec_state_ref` for `mkSpecDecl`'s name index.
         let st_ref = self.sync_state_ref(rt, false)?;
         let spec_ctx = mk_minimal_spec_ctx(self.cur_decl_name.clone());
-        let arg_mask_arr: Obj<Array<Opt<LcnfArg>>> = Obj::array_of(
-            arg_mask_vec
-                .into_iter()
-                .map(|opt| match opt {
-                    Some(a) => Obj::<Opt<LcnfArg>>::some(a),
-                    None => Obj::<Opt<LcnfArg>>::none(),
-                }),
-        );
 
         self.overlay.flush_for_lean(rt, self.c_st, self.core_st)?;
 

@@ -783,8 +783,8 @@ impl<C: Core> Elab<C> {
             var_namess.push(ns);
         }
         let ap = ArgsPacker { var_namess };
-        let nsv = preds[0].num_section_vars;
-        let preds2: Vec<PreDef> = preds.iter().map(|p| PreDef { value: self.unfold_if_arg_is_app_of(p.value, &names, nsv), ..p.clone() }).collect();
+        let fns: Vec<(Name, usize)> = preds.iter().map(|p| (p.name, p.num_section_vars)).collect();
+        let preds2: Vec<PreDef> = preds.iter().map(|p| PreDef { value: self.unfold_if_arg_is_app_of(p.value, &fns), ..p.clone() }).collect();
         let unary = self.pack_mutual(&perms, &ap, &preds2)?;
         self.fork_on_add_axioms(1);
         // `withoutModifyingEnv`: the unary function's axiom and what preprocessing records are discarded.

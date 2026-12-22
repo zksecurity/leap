@@ -421,7 +421,7 @@ impl<C: Core> Elab<C> {
                 modifiers: Modifiers { attrs: c.to_lift.attrs.clone(), doc: c.to_lift.doc.clone(), ..modifiers.clone() },
                 name: c.to_lift.decl_name,
                 binders: c.to_lift.binders.clone(),
-                num_section_vars: 0,
+                num_section_vars: self.m.st_ref().app_args(c.closed).1.len(),
                 ty,
                 value: val,
                 termination: c.to_lift.termination.clone(),

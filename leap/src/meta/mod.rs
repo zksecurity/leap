@@ -851,6 +851,8 @@ pub struct Opts {
     pub cleanup_let_to_have: bool,
     /// `warn.sorry`
     pub warn_sorry: bool,
+    /// `trustEvalAsAxioms`
+    pub trust_eval_as_axioms: bool,
     /// `backward.proofsInPublic`
     pub proofs_in_public: bool,
     pub check_synth_order: bool,
@@ -957,6 +959,7 @@ impl Default for Opts {
             skip_assigned_instances: true,
             cleanup_let_to_have: true,
             warn_sorry: true,
+            trust_eval_as_axioms: false,
             proofs_in_public: false,
             check_synth_order: true,
             trace_synth_order: false,
@@ -1117,6 +1120,7 @@ impl Opts {
             "linter.unusedSimpArgs" => self.linter_unused_simp_args = Some(on),
             "linter.all" => self.linter_all = Some(on),
             "warn.sorry" => self.warn_sorry = on,
+            "trustEvalAsAxioms" => self.trust_eval_as_axioms = on,
             _ => {}
         }
     }

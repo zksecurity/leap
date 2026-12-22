@@ -525,7 +525,10 @@ impl<C: Core> Elab<C> {
             let saved = el.m.lctx();
             let local = el.m.push_impl_detail(dec.name, dec.ty, Some(sorry), true);
             let id = el.m.fvar_id(local);
-            let result = (dec.k)(el, ctx).and_then(|body| el.m.mk_let_fvars(&[id], body, true));
+            let result = (dec.k)(el, ctx).and_then(|body| {
+                let body = el.m.instantiate_mvars(body);
+                el.m.mk_let_fvars(&[id], body, true)
+            });
             el.m.set_lctx(saved);
             result
         });
@@ -753,16 +756,31 @@ impl<C: Core> Elab<C> {
         r
     }
 
-    /// `bindMutVarsFromTuple`: `k` with the variables `vars` bound to the components of the tuple `tuple`.
+    /// `bindMutVarsFromTuple`: `k` with the variables `vars` bound to the components of the tuple fvar `tuple`.
     fn bind_mut_vars_from_tuple(&mut self, ctx: &DoCtx<C>, vars: &[Name], tuple: Expr, k: impl FnOnce(&mut Self) -> R<Expr>) -> R<Expr> {
+        let tid = self.m.fvar_id(tuple);
+        let d = self.m.fdecl(tid);
+        let (tty, tn) = (d.ty, d.name);
+        self.bind_mut_vars_from_tuple_expr(ctx, vars, tuple, tty, tn, k)
+    }
+
+    /// `bindMutVarsFromTupleExpr`: `k` with the variables `vars` bound to the components of `tuple : tuple_ty`.
+    fn bind_mut_vars_from_tuple_expr(
+        &mut self,
+        ctx: &DoCtx<C>,
+        vars: &[Name],
+        tuple: Expr,
+        tuple_ty: Expr,
+        rest_name: Name,
+        k: impl FnOnce(&mut Self) -> R<Expr>,
+    ) -> R<Expr> {
         let lctx = self.m.lctx();
         let r = (|| {
             let mut lets = Vec::new();
             let mut t = tuple;
+            let mut tty = tuple_ty;
             let mut rest = vars;
             loop {
-                let tid = self.m.fvar_id(t);
-                let tty = self.m.fdecl(tid).ty;
                 match rest {
                     [] => break,
                     [x] => {
@@ -784,16 +802,17 @@ impl<C: Core> Elab<C> {
                         let (fst, fty, snd, sty) = self.prod_fields(t, tty)?;
                         let xf = self.m.push_local(*x, fty, Some(fst), BI::Default, false);
                         self.register_mut_var_alias(ctx, *x)?;
-                        let tn = self.m.fdecl(tid).name;
-                        let r = self.m.push_local(tn, sty, Some(snd), BI::Default, false);
+                        let r = self.m.push_local(rest_name, sty, Some(snd), BI::Default, false);
                         lets.extend([self.m.fvar_id(xf), self.m.fvar_id(r)]);
                         t = r;
+                        tty = sty;
                         rest = xs;
                     }
                 }
             }
             let erased = ctx.muts.iter().filter(|v| v.erased && vars.contains(&v.name)).map(|v| &v.ident);
             let b = self.with_erased_projections(ctx, erased, false, k)?;
+            let b = self.m.instantiate_mvars(b);
             self.m.mk_binding(false, &lets, b, true)
         })();
         self.m.set_lctx(lctx);

@@ -277,6 +277,9 @@ impl<C: Core> Elab<C> {
 
     /// `elabDoLetOrReassign`.
     fn elab_do_let_or_reassign(&mut self, ctx: &DoCtx<C>, cfg: LetConfig, kind: LetKind, decl: &Syntax, reference: &Syntax, dec: DoCont<C>) -> R<Expr> {
+        if let Some(ref h) = cfg.eq {
+            self.check_mut_shadowing(ctx, std::slice::from_ref(h))?;
+        }
         let vars = self.do_let_decl_vars(decl)?;
         match kind {
             LetKind::Reassign => {
@@ -384,6 +387,7 @@ impl<C: Core> Elab<C> {
                 self.add_local_var_info(h, hyp);
                 let ids = [id, self.m.fvar_id(hyp)];
                 let body = self.continue_with_reassignments(ctx, kind, &vars, dec)?;
+                let body = self.m.instantiate_mvars(body);
                 if cfg.zeta || nondep {
                     let refl = self.mk_eq_refl(val)?;
                     if cfg.zeta {
@@ -397,6 +401,7 @@ impl<C: Core> Elab<C> {
                 self.m.mk_let_fvars(&ids, body, cfg.used_only)
             } else {
                 let body = self.continue_with_reassignments(ctx, kind, &vars, dec)?;
+                let body = self.m.instantiate_mvars(body);
                 if cfg.zeta {
                     let body = self.m.elim_mvar_deps(&[id], body)?;
                     let body = self.m.st().abstract_fvars(body, &[id]);
@@ -569,7 +574,8 @@ impl<C: Core> Elab<C> {
     /// `elabDoLetRec`: `let rec decls; body`.
     fn elab_do_let_rec(&mut self, ctx: &DoCtx<C>, stx: &Syntax, dec: DoCont<C>) -> R<Expr> {
         let dec = self.ensure_unit_at(ctx, dec, &stx.arg(0).arg(0))?;
-        self.do_let_rec_vars(&stx.arg(1))?;
+        let vars = self.do_let_rec_vars(&stx.arg(1))?;
+        self.check_mut_shadowing(ctx, &vars)?;
         let mg = self.monad_app(ctx, ctx.block_ty)?;
         self.with_fixed_scope(|me| {
             let body = me.do_elab_to_syntax(ctx, move |me, ctx, _| me.continue_with_unit(ctx, dec.clone()));
@@ -581,6 +587,12 @@ impl<C: Core> Elab<C> {
     /// `elabDoIf`: elaborate a term `if` whose branches resume the shared continuation.
     fn elab_do_if(&mut self, ctx: &DoCtx<C>, stx: &Syntax, dec: DoCont<C>) -> R<Expr> {
         let (cond, then, els) = (stx.arg(1), stx.arg(3), stx.arg(5).arg(1));
+        if cond.arg(0).nargs() > 0 {
+            let h = cond.arg(0).arg(0);
+            if h.ident_name().is_some() {
+                self.check_mut_shadowing(ctx, std::slice::from_ref(&h))?;
+            }
+        }
         let ref_info = stx.synth_info();
         let ti = self.control_info_seq(&then)?;
         let ei = self.control_info_seq(&els)?;

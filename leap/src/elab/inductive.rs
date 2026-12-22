@@ -986,6 +986,25 @@ impl<C: Core> Elab<C> {
     fn check_structure_defaults(&mut self, state: &StructureState) -> R<()> {
         let outer = self.m.lctx();
         self.m.set_lctx(state.field_context);
+        // Lean 4.38 `checkOtherParents`: check non-subobject parents for unassigned (level) metavariables.
+        let mut parent_terms = Vec::new();
+        let mut parent_levels = Vec::new();
+        let mut parent_seen = Default::default();
+        for parent in &state.parents {
+            if let Some([pty, _]) = parent.copied {
+                let pty = self.m.instantiate_mvars(pty);
+                parent_terms.push(pty);
+                self.collect_level_mvars(pty, &mut parent_levels, &mut parent_seen);
+            }
+        }
+        let parent_goals = self.m.st_ref().expr_mvars(parent_terms);
+        let parent_result = self.log_unassigned_using_error_infos(&parent_goals, None).and_then(|logged| {
+            if logged { Ok(()) } else { self.log_unassigned_levels(&parent_levels).map(|_| ()) }
+        });
+        if let Err(ex) = parent_result {
+            self.m.set_lctx(outer);
+            return Err(ex);
+        }
         let mut terms = Vec::new();
         let mut levels = Vec::new();
         let mut seen = Default::default();
@@ -1116,6 +1135,16 @@ impl<C: Core> Elab<C> {
                 return self.with_ref(&p.ty, |me| Err(Ex::error(me.message_from_parts(parts))));
             }
         };
+        // Lean 4.38 `registerFailedToInferParent`.
+        self.register_level_error_data(
+            t,
+            &p.reference,
+            MsgData::Compose(vec![
+                MsgData::Text("Failed to infer universe levels for parent `".into()),
+                MsgData::ConstName(pn),
+                MsgData::Text("`".into()),
+            ]),
+        );
         let (raw_proj, proj) = p.names.unwrap_or_else(|| {
             let names = &self.m.st_ref().names;
             let last = names.last_str(names.erase_macro_scopes(pn)).unwrap_or_default();

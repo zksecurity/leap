@@ -1503,20 +1503,23 @@ def inductiveUniverseWarning (s : FrameSpec) (levels : Array Level) : IO (Out Un
   logWarning <| m!"Inferred universe level for type may be unnecessarily high. The inferred resulting universe is{indentD <| mkSort result}\nbut it possibly could be{indentD <| mkSort ideal}\nExplicitly providing a resulting universe with no metavariables will silence this warning."
     ++ .note m!"The elaborated resulting universe after constructor elaboration is{indentD <| mkSort u}\nThe inference algorithm attempts to compute the smallest level for `{r}` such that all universe constraints for all constructor fields are satisfied, with some approximations. The following derived constraint(s) are the cause of this possible unnecessarily high universe:{MessageData.joinSep constraints.toList ""}\nFor example, if the resulting universe is of the form `Sort (?r + 1)` and a constructor field is in universe `Sort u`, the constraint `u ≤ ?r + 1` leads to the unnecessarily high resulting universe `Sort (u + 1)`. Using `Sort (max 1 u)` avoids this universe bump, if using it is possible."
 
-/-- `addDecl`'s `warnIfUsesSorry (decl)`: under `Elab.async`, a single definition, theorem, opaque or axiom is checked
-in a task (`addDeclCore`'s `addConstAsync` cases) whose snapshot has the warning, logged on top of the messages so
-far (`wrapAsyncAsSnapshot`'s `markAllReported`); other declarations are checked in place. -/
+/-- `addDecl`'s `warnIfUsesSorry (decl)` and `checkTrustEvalAsAxioms (decl)`: under `Elab.async`, a single
+definition, theorem, opaque or axiom is checked in a task (`addDeclCore`'s `addConstAsync` cases) whose snapshot
+has the warning/error, logged on top of the messages so far (`wrapAsyncAsSnapshot`'s `markAllReported`); other
+declarations are checked in place. -/
 def addDeclWarnIfUsesSorry (markerId : Nat) (decl : Declaration) : CoreM Bool := do
   let inTask := Elab.async.get (← getOptions) && match decl with
     | .thmDecl _ | .defnDecl _ | .mutualDefnDecl [_] | .opaqueDecl _ | .axiomDecl _ => true
     | _ => false
   unless inTask do
     warnIfUsesSorry decl
+    checkTrustEvalAsAxioms decl
     return false
   let messages := (← get).messages
   modify fun s => { s with messages := messages.markAllReported }
   try
     warnIfUsesSorry decl
+    checkTrustEvalAsAxioms decl
     let logged := (← get).messages
     if logged.hasUnreported then
       let diagnostics ← Language.Snapshot.Diagnostics.ofMessageLog logged
@@ -1525,6 +1528,41 @@ def addDeclWarnIfUsesSorry (markerId : Nat) (decl : Declaration) : CoreM Bool :=
     return false
   finally
     modify fun s => { s with messages }
+
+/-- `addDecl`'s `checkTrustEvalAsAxioms` for declarations added by the native elaborator whose expressions mention
+native computation axioms (`isNativeComputationAxiomName`). -/
+def nativeCheckTrustEvalAsAxioms (s : FrameSpec) (declNames : Array Name) (axs : Array Name) : IO (Out Unit) :=
+  runFrame s do
+    if trustEvalAsAxioms.get (← getOptions) || axs.isEmpty then
+      return
+    let refs := nativeComputationRefExt.getState (← getEnv)
+    let names := declNames.toList.map (privateToUserName ·.eraseMacroScopes)
+    let isLocal (ax : Name) : Bool := Id.run do
+      let some p := nativeComputationAxiomPrefix? ax | return false
+      return names.any (privateToUserName p).isPrefixOf
+    let mut byRef : Array (Syntax × Array Name) := #[]
+    for ax in axs do
+      let some ref := if isLocal ax then refs.find? ax else none | continue
+      let key := (ref.getPos?, ref.getTailPos?)
+      if let some i := byRef.findIdx? (fun (r, _) => key.1.isSome && (r.getPos?, r.getTailPos?) == key) then
+        byRef := byRef.modify i fun (r, axs) => (r, axs.push ax)
+      else
+        byRef := byRef.push (ref, #[ax])
+    for (ref, axs) in byRef do
+      let axsMsg := MessageData.joinSep (axs.toList.map (m!"`{.ofConstName ·}`")) ", "
+      let axsMsg := if axs.size == 1 then m!"the axiom {axsMsg}" else m!"the axioms {axsMsg}"
+      logErrorAt ref m!"`{ref}` uses native computation, which requires trusting the Lean \
+        compiler\n\n\
+        It proves the goal by evaluating code like `#eval` does, following `@[implemented_by]` and \
+        `@[extern]` implementations, and asserting the result as a new axiom, instead of \
+        constructing a proof that the kernel can check. Relying on such a proof means trusting the \
+        Lean compiler and all `@[implemented_by]` and `@[extern]` implementations involved, \
+        including those introduced by `unsafe` terms, in addition to the kernel. `#print axioms` \
+        lists {axsMsg} for this declaration and every declaration depending on it, and \
+        `lake comparator` and `lake check` fail on them.\n\n\
+        If this is acceptable, native computation can be allowed for a single declaration using \
+        `set_option trustEvalAsAxioms true in`, or for an entire project by setting \
+        `trustEvalAsAxioms` to `true` in the `leanOptions` of the Lake package configuration."
 
 /-- The kernel's refusal of a declaration it checked after the command that added it (`addDeclCore`'s checking task):
 `Kernel.Exception.toMessageData` of `kernelException`, logged as an error at the reference. -/

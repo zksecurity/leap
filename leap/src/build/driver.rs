@@ -2207,7 +2207,7 @@ fn try_extend_parser_export(
     let stamp_bytes = std::fs::read(base_dir.join("stamp.bin")).ok()?;
     let stamp = u64::from_le_bytes(stamp_bytes.try_into().ok()?);
     let env_bytes = std::fs::read(base_dir.join("env.bin")).ok()?;
-    if env_bytes.len() != 24 {
+    if env_bytes.len() != 28 {
         return None;
     }
     let env_names = u32::from_le_bytes(env_bytes[0..4].try_into().ok()?);

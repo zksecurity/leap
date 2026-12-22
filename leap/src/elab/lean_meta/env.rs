@@ -14341,8 +14341,11 @@ lean_rt::prim! {
 
 /// `ParametricAttribute.getParamFromExt?`: imported values follow the extension's ordered or sorted export.
 fn parametric_attribute_get<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
-    let i = a.len() - 4;
-    // The primitive's borrowed arguments: the extension, its order flag, the environment and the name.
+    if a.len() < 5 {
+        return rt.fallback(a);
+    }
+    let i = a.len() - 5;
+    // The primitive's borrowed arguments: the extension, its order flag, the environment, the name and `modIdx?`.
     let (Some(ext), Some(env), Some(name)) = (rt.object_arg(a, i), rt.object_arg(a, i + 2), rt.object_arg(a, i + 3)) else {
         return rt.fallback(a);
     };
@@ -15762,7 +15765,12 @@ fn add_decl_active<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, opts: Ref<'_, 
     // exact same `SnapshotTask` with `marker_id` (`AddDecl.lean:181-198`), keeping warning and refusal together.
     let pre_marker_id = if async_check && !nested_frontend { Some(rt.elab().alloc_decl_kernel_seq()) } else { None };
     let elab = rt.elab();
-    let had_sorry_task = if aux.iter().any(|x| elab.has_sorry(x.ty) || elab.has_sorry(x.value)) {
+    let had_sorry_task = if aux.iter().any(|x| {
+        elab.has_sorry(x.ty)
+            || elab.has_sorry(x.value)
+            || elab.has_native_computation_axiom(x.ty)
+            || elab.has_native_computation_axiom(x.value)
+    }) {
         match warn_if_uses_sorry(rt, call, pre_marker_id.unwrap_or(0))? {
             Ok(pushed) => pushed,
             Err(error) => return Ok(error),

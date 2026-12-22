@@ -1748,13 +1748,18 @@ impl<'a> BorrowCtx<'a> {
         for i in 0..n {
             let p = ps.array_get(i);
             let id = self.fvs.intern(as_name(p.field(0))?);
-            if raw_param_borrow(p) {
+            let is_annotated_borrow = raw_param_borrow(p);
+            if is_annotated_borrow {
                 self.fvs.annotated_borrow[id as usize] = true;
             }
             let ty = p.field(2);
             let is_scalar = raw_impure_type_is_scalar(ty);
             let is_possible_ref = raw_impure_type_is_possible_ref(ty);
-            let init_borrow = if exported { false } else { is_possible_ref };
+            let init_borrow = if exported {
+                is_annotated_borrow && is_possible_ref
+            } else {
+                is_possible_ref
+            };
             out.push(ParamEntry {
                 fvar_id: id,
                 borrow: init_borrow,
@@ -1998,11 +2003,11 @@ impl<'a> BorrowCtx<'a> {
                 self.mark_args(val.field(1), false)?;
             }
             0 => {
-                // Lit(val): Lean 4.37 `LitValue.isPossibleRef` (`.str` or `.nat n` with `n > 2^31 - 1`).
+                // Lit(val): Lean 4.38 `LitValue.isPossibleRef` (`.str`, `.byteArray`, or `.nat n` with `n > 2^31 - 1`).
                 let lit = val.field(0);
                 if !lit.is_scalar() {
                     let is_ref = match lit.tag() {
-                        1 => true, // Str
+                        1 | 7 => true, // Str | ByteArray
                         0 => raw_nat_u64(lit.field(0)).map_or(true, |v| v > (1u64 << 31) - 1),
                         _ => false,
                     };
@@ -2231,6 +2236,15 @@ fn lcnf_infer_borrow<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u64> {
         }
     }
 
+    // Lean 4.38: `infer` returns `(ParamMap, Std.HashMap FVarId OwnReason)` recording any
+    // user-annotated borrowed variable that was forced to be owned. Fall back to Lean if any
+    // annotated borrow was overridden so Lean computes the exact `OwnReason`.
+    if ctx.fvs.annotated_borrow.iter().zip(ctx.fvs.owners.iter()).any(|(&ann, &own)| ann && own) {
+        drop(ctx);
+        drop(env_obj);
+        return rt.fallback(args);
+    }
+
     // 5. Build Lean `ParamMap`.
     let n_groups = ctx.groups.len();
     let needed = n_groups * 4 / 3;
@@ -2310,7 +2324,14 @@ fn lcnf_infer_borrow<C: Core>(rt: &mut Rt<H<C>>, args: &[u64]) -> R<u64> {
     );
 
     let param_map = Obj::ctor(0, [map_obj, ann_obj], 0);
-    Ok(Obj::ctor(0, [param_map], 0).into_raw() as u64)
+    let empty_overridden_buckets: Vec<Obj> = (0..8).map(|_| Obj::scalar(0)).collect();
+    let empty_overridden = Obj::ctor(
+        0,
+        [Obj::small(0).erase(), Obj::array_of(empty_overridden_buckets.into_iter()).erase()],
+        0,
+    );
+    let result_pair = Obj::ctor(0, [param_map, empty_overridden], 0);
+    Ok(Obj::ctor(0, [result_pair], 0).into_raw() as u64)
 }
 
 // ===========================================================================
@@ -2700,7 +2721,7 @@ impl<'a> IrChecker<'a> {
             10 => Ok(ir_type_is_scalar(ty) && self.check_obj_var(e.field(0))),
             11 => {
                 let v = e.field(0);
-                if !v.is_scalar() && v.tag() == 1 {
+                if !v.is_scalar() && matches!(v.tag(), 1 | 2) {
                     Ok(ir_type_is_obj(ty))
                 } else {
                     Ok(true)

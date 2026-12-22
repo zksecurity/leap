@@ -10,6 +10,20 @@ use crate::meta::{Ctx, R};
 use crate::name::Name;
 use crate::syntax::Syntax;
 
+fn is_native_computation_axiom_name(names: &crate::name::Names, n: Name) -> bool {
+    let n = names.erase_macro_scopes(n);
+    let Some(s) = names.last_str(n) else { return false };
+    if !s.starts_with("ax") {
+        return false;
+    }
+    let p1 = names.prefix(n);
+    if names.last_str(p1).is_none() {
+        return false;
+    }
+    let p2 = names.prefix(p1);
+    names.last_str(p2) == Some("_native")
+}
+
 impl<C: Core> Elab<C> {
     /// `addDecl`'s `warnIfUsesSorry` at `reference` for the declaration of the constants `consts`.
     pub(crate) fn warn_if_uses_sorry(&mut self, reference: &Syntax, consts: &[&Const]) -> R<()> {
@@ -24,13 +38,35 @@ impl<C: Core> Elab<C> {
     }
 
     fn warn_if_declaration_uses_sorry(&mut self, reference: &Syntax, consts: &[&Const], realized: bool) -> R<()> {
-        if !self.m.opts().warn_sorry || (!realized && self.has_errors()?) {
+        let check_sorry = self.m.opts().warn_sorry && (realized || !self.has_errors()?);
+        let check_native_eval = !self.m.opts().trust_eval_as_axioms;
+        if !check_sorry && !check_native_eval {
             return Ok(());
         }
         let exprs: Vec<Expr> = consts.iter().flat_map(|c| std::iter::once(c.ty).chain(self.m.const_value(c))).collect();
-        if !exprs.iter().any(|&e| self.has_sorry(e)) {
+        let has_sorry = check_sorry && exprs.iter().any(|&e| self.has_sorry(e));
+        let native_axs = if check_native_eval && exprs.iter().any(|&e| self.has_native_computation_axiom(e)) {
+            self.collect_native_computation_axioms(&exprs)
+        } else {
+            Vec::new()
+        };
+        if !has_sorry && native_axs.is_empty() {
             return Ok(());
         }
+        let decl_names: Vec<Name> = if native_axs.is_empty() {
+            Vec::new()
+        } else {
+            consts.iter().map(|c| c.name).collect()
+        };
+        let run_checks = |me: &mut Self| -> R<()> {
+            if has_sorry {
+                me.log_uses_sorry(reference, exprs)?;
+            }
+            if !native_axs.is_empty() {
+                me.check_trust_eval_as_axioms(reference, &decl_names, &native_axs)?;
+            }
+            Ok(())
+        };
         // A realization reports its messages as a snapshot task (`realizeValue`'s `logSnapshotTask`), and so does an
         // `addDecl` of a theorem, definition, opaque or axiom under `Elab.async` (`addDeclCore`'s): its log is the
         // command's as it stands now, and its messages come after the command's own (`elab_command` reports them).
@@ -39,11 +75,85 @@ impl<C: Core> Elab<C> {
             if async_decl && !realized {
                 let id = self.alloc_decl_kernel_seq();
                 self.sorry_marker_decls.insert(consts[0].name, id);
-                return self.in_task_log_of(None, Some(id), |me| me.log_uses_sorry(reference, exprs));
+                return self.in_task_log_of(None, Some(id), run_checks);
             }
-            return self.in_task_log(|me| me.log_uses_sorry(reference, exprs));
+            return self.in_task_log(run_checks);
         }
-        self.log_uses_sorry(reference, exprs)
+        run_checks(self)
+    }
+
+    /// Lean's `Expr.hasNativeComputationAxiom`: whether `e` mentions a constant whose erased name matches
+    /// `<prefix>._native.<tactic>.ax<suffix>`.
+    pub(crate) fn has_native_computation_axiom(&self, e: Expr) -> bool {
+        let st = self.m.st_ref();
+        let mut stack = vec![e];
+        let mut seen = rustc_hash::FxHashSet::default();
+        while let Some(cur) = stack.pop() {
+            if !seen.insert(cur) {
+                continue;
+            }
+            match st.get(cur) {
+                E::Const(n, _) => {
+                    if is_native_computation_axiom_name(&st.names, n) {
+                        return true;
+                    }
+                }
+                E::App(f, a) => {
+                    stack.push(a);
+                    stack.push(f);
+                }
+                E::Lam(_, _, d, b) | E::Pi(_, _, d, b) => {
+                    stack.push(b);
+                    stack.push(d);
+                }
+                E::Let(_, d, v, b, _) => {
+                    stack.push(b);
+                    stack.push(v);
+                    stack.push(d);
+                }
+                E::MData(_, b) | E::Proj(_, _, b) => stack.push(b),
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Lean's `Declaration.getNativeComputationAxioms`: distinct native computation axioms in `exprs`, in `foldConsts` order.
+    fn collect_native_computation_axioms(&self, exprs: &[Expr]) -> Vec<Name> {
+        let st = self.m.st_ref();
+        let mut out = Vec::new();
+        for &e in exprs {
+            let mut stack = vec![e];
+            let mut seen = rustc_hash::FxHashSet::default();
+            while let Some(cur) = stack.pop() {
+                if !seen.insert(cur) {
+                    continue;
+                }
+                match st.get(cur) {
+                    E::Const(n, _) => {
+                        if is_native_computation_axiom_name(&st.names, n) && !out.contains(&n) {
+                            out.push(n);
+                        }
+                    }
+                    E::App(f, a) => {
+                        stack.push(a);
+                        stack.push(f);
+                    }
+                    E::Lam(_, _, d, b) | E::Pi(_, _, d, b) => {
+                        stack.push(b);
+                        stack.push(d);
+                    }
+                    E::Let(_, d, v, b, _) => {
+                        stack.push(b);
+                        stack.push(v);
+                        stack.push(d);
+                    }
+                    E::MData(_, b) | E::Proj(_, _, b) => stack.push(b),
+                    _ => {}
+                }
+            }
+        }
+        out
     }
 
     /// Run `f` inside a fresh Core message log (`Command.liftCoreM`, `Command.lean:292-315`), preserving

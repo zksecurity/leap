@@ -185,6 +185,8 @@ pub enum UnfoldPre {
     Local(u32),
     /// `Split.simpMatch` visits every matcher in the target.
     Matchers,
+    /// Lean 4.38 `Eqns.simpMatchEqn?`: tries match equations before `reduceRecMatcher?`.
+    MatchersEqn,
     /// SplitIf reduces a conditional before visiting its branches.
     Conditionals { use_decide: bool },
     /// `split`'s `simpMatchCore`: an application of the matcher reduced, or else rewritten by its equation.
@@ -468,7 +470,7 @@ impl SimpCtx {
     /// `Simp.Methods.wellBehavedDischarge`: false for a tactic discharger (`simpLocation`'s discharger), for the
     /// `backward.split` semantics' `SplitIf` discharger, and as the methods of the Lean code that calls `Simp.main` say.
     fn well_behaved_discharge(&self) -> bool {
-        self.disch.is_none() && !self.split_disch_discharges && self.lean_well_behaved_discharge
+        self.disch.is_none() && self.lean_well_behaved_discharge
     }
 
     pub fn add_lean_simproc(&mut self, sp: super::lean_meta::LeanSimproc) {
@@ -1086,6 +1088,17 @@ impl<C: Core> Elab<C> {
                         Some(r) => Step::Done(r),
                         None => Step::Continue(None),
                     });
+                }
+                UnfoldPre::MatchersEqn => {
+                    let Some(app) = self.match_matcher_app(e, false) else { return Ok(Step::Continue(None)) };
+                    let mi = self.m.info().matchers.get(&app.matcher_name).map(|m| m.to_owned());
+                    if let Some(r) = self.try_match_equations(ctx, e, app.matcher_name, mi.as_ref(), app.remaining.len())? {
+                        return Ok(Step::Done(r));
+                    }
+                    if let Some(r) = self.m.reduce_rec_matcher(e)? {
+                        return Ok(Step::Done(SRes::same(r)));
+                    }
+                    return Ok(Step::Continue(None));
                 }
                 UnfoldPre::Match { matcher, eqn, arity } => {
                     let f = self.m.st_ref().app_fn(e);
@@ -3913,7 +3926,7 @@ impl<C: Core> Elab<C> {
         let mv = self.m.new_mvar(e, crate::meta::MKind::SyntheticOpaque);
         let saved = self.m.save();
         let lctx = self.m.lctx();
-        let mut g = self.mvar_id(mv);
+        let mut g = self.mvar_cleanup_with(self.mvar_id(mv), false)?;
         let closed = loop {
             let Ok((xs, g2)) = self.intro_n(g, 1, &[], false, false) else { break false };
             let ty = self.m.fdecl(xs[0]).ty;

@@ -56,7 +56,12 @@ impl<C: Core> Elab<C> {
         let h = (d.arg(0).nargs() > 0).then(|| d.arg(0).arg(0).ident_name().unwrap());
         let body = stx.arg(5);
         let dec = self.ensure_unit_at(ctx, dec, &stx.arg(0))?;
-        self.check_mut_shadowing(ctx, &[d.arg(1)])?;
+        let mut shadowed = Vec::new();
+        if d.arg(0).nargs() > 0 {
+            shadowed.push(d.arg(0).arg(0));
+        }
+        shadowed.push(d.arg(1));
+        self.check_mut_shadowing(ctx, &shadowed)?;
         let mi = ctx.mi;
         let (ua, ur) = (self.m.new_lmvar(), self.m.new_lmvar());
         let (sua, sur) = (self.m.st().lv.succ(ua), self.m.st().lv.succ(ur));
@@ -148,37 +153,37 @@ impl<C: Core> Elab<C> {
             self.m.st().app(app, body_e)
         };
         let gamma = ctx.block_ty;
+        let loop_mut_names: Vec<Name> = loop_muts.iter().map(|v| v.name).collect();
         let rest = (|| {
             let post = self.m.push_local(s, sigma, None, BI::Default, false);
-            let k = self.bind_mut_vars_from_tuple(ctx, &names, post, |me| {
-                if !re {
-                    return me.continue_with_unit(ctx, dec.clone());
-                }
-                let mut r = me.do_local(ret_name)?;
-                if loop_muts.is_empty() {
-                    r = me.prod_fst(r)?;
-                }
-                let rt = me.m.infer(r)?;
-                let mg = me.monad_app(ctx, gamma)?;
-                let mg1 = me.m.st().lift_loose(mg, 0, 1);
-                let us = me.m.n("_");
-                let motive = me.m.st().lam(us, BI::Default, rt, mg1);
-                let v1 = me.m.st().lv.succ(ctx.mi.v);
-                let app = me.mk_const_app("Break.runK.match_1", &[ctx.mi.u, v1], &[old_ret.ty, motive, r]);
-                let none = me.continue_with_unit(ctx, dec.clone())?;
-                let unit = me.mk_const_app("Unit", &[], &[]);
-                let none1 = me.m.st().lift_loose(none, 0, 1);
-                let none = me.m.st().lam(us, BI::Default, unit, none1);
-                let rn = me.fresh_user_name("r");
-                let saved = me.m.lctx();
+            let k = if re {
+                let (ret, ret_ty, muts, muts_ty) = self.prod_fields(post, sigma)?;
+                let mg = self.monad_app(ctx, gamma)?;
+                let mg1 = self.m.st().lift_loose(mg, 0, 1);
+                let us = self.m.n("_");
+                let motive = self.m.st().lam(us, BI::Default, ret_ty, mg1);
+                let v1 = self.m.st().lv.succ(ctx.mi.v);
+                let app = self.mk_const_app("Break.runK.match_1", &[ctx.mi.u, v1], &[old_ret.ty, motive, ret]);
+                let none = self.bind_mut_vars_from_tuple_expr(ctx, &loop_mut_names, muts, muts_ty, s, |me| {
+                    me.continue_with_unit(ctx, dec.clone())
+                })?;
+                let unit = self.mk_const_app("Unit", &[], &[]);
+                let none1 = self.m.st().lift_loose(none, 0, 1);
+                let none = self.m.st().lam(us, BI::Default, unit, none1);
+                let rn = self.fresh_user_name("r");
+                let saved = self.m.lctx();
                 let some = (|| {
-                    let rv = me.m.push_local(rn, old_ret.ty, None, BI::Default, false);
-                    let b = (old_ret.k)(me, ctx, rv)?;
-                    me.m.mk_lambda(&[rv], b)
+                    let rv = self.m.push_local(rn, old_ret.ty, None, BI::Default, false);
+                    let b = self.bind_mut_vars_from_tuple_expr(ctx, &loop_mut_names, muts, muts_ty, s, |me| {
+                        (old_ret.k)(me, ctx, rv)
+                    })?;
+                    self.m.mk_lambda(&[rv], b)
                 })();
-                me.m.set_lctx(saved);
-                Ok(me.m.st().apps(app, &[some?, none]))
-            })?;
+                self.m.set_lctx(saved);
+                self.m.st().apps(app, &[some?, none])
+            } else {
+                self.bind_mut_vars_from_tuple(ctx, &names, post, |me| me.continue_with_unit(ctx, dec.clone()))?
+            };
             self.m.mk_lambda(&[post], k)
         })();
         self.m.set_lctx(lctx);

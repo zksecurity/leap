@@ -133,6 +133,8 @@ kinds! {
     struct_inst_field_eqns = "Lean.Parser.Term.structInstFieldEqns",
     no_index = "Lean.Parser.Term.noindex",
     no_implicit_lambda = "Lean.Parser.Term.noImplicitLambda",
+    raw_term = "Lean.Parser.Term.rawTerm",
+    show_raw_term = "Lean.Parser.Term.showRawTerm",
     coe_notation = "coeNotation",
     coe_fun_notation = "coeFunNotation",
     coe_sort_notation = "coeSortNotation",

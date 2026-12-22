@@ -14,11 +14,28 @@ use crate::name::Name;
 use crate::syntax::Syntax;
 use smallvec::SmallVec;
 
-/// A measure GuessLex considers (Lean's `BasicMeasure`): `natFn` is `fn` with `sizeOf` at the right type.
+/// How `eval_rec_call` compares the values of a `BasicMeasure` (Lean 4.38 `MeasureCmp`).
+#[derive(Clone, Copy)]
+enum MeasureCmp {
+    /// Compare `nat_fn`, which is like `fn_` but unconditionally with `sizeOf` at the right type.
+    Nat(Expr),
+    /// Compare `fn_` using the `WellFoundedRelation` instance of its type.
+    WfRel,
+}
+
+/// What the `WellFoundedRelation` instance of a parameter's type means for the measure `x` (Lean 4.38 `ParamWFRel`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParamWfRel {
+    SizeOf,
+    Custom,
+    Unusable,
+}
+
+/// A measure GuessLex considers (Lean's `BasicMeasure`).
 #[derive(Clone)]
 struct BasicMeasure {
     fn_: Expr,
-    nat_fn: Expr,
+    cmp: MeasureCmp,
 }
 
 /// A recursive call with the context it is made in (Lean's `RecCallWithContext`).
@@ -63,38 +80,33 @@ impl<C: Core> Elab<C> {
         Ok(self.m.st().apps(f, &[t, inst, x]))
     }
 
-    /// Lean's `mayOmitSizeOf`.
-    fn may_omit_size_of(&mut self, is_mutual: bool, args: &[Expr], x: Expr) -> R<bool> {
+    /// Lean 4.38 `paramWFRel`: classifies the `WellFoundedRelation` instance of parameter `x`, given the varying `args`.
+    fn param_wf_rel(&mut self, args: &[Expr], x: Expr) -> R<ParamWfRel> {
         let t = self.m.infer(x)?;
-        if is_mutual {
-            let nat = self.m.k().nat;
-            let nat = self.cnst(nat, &[]);
-            return self.is_def_eq_reducible(t, nat);
-        }
         if args.iter().any(|&a| self.has_local(t, a)) {
-            return Ok(false);
+            return Ok(ParamWfRel::Unusable);
         }
         let s = self.m.save();
-        let r = (|| {
+        let r: R<ParamWfRel> = (|| {
             let u = self.m.get_level(t)?;
             let wfr = self.m.n("WellFoundedRelation");
             let c = self.cnst(wfr, &[u]);
             let g = self.m.st().app(c, t);
-            let Some(wfi) = self.m.synth_instance(g)? else { return Ok(false) };
+            let Some(wfi) = self.m.synth_instance(g)? else { return Ok(ParamWfRel::Unusable) };
             let so = self.m.n("SizeOf");
             let c = self.cnst(so, &[u]);
             let g = self.m.st().app(c, t);
-            let Some(soi) = self.m.synth_instance(g)? else { return Ok(false) };
+            let Some(soi) = self.m.synth_instance(g)? else { return Ok(ParamWfRel::Unusable) };
             let sw = self.m.n("sizeOfWFRel");
             let c = self.cnst(sw, &[u]);
             let r = self.m.st().apps(c, &[t, soi]);
-            self.m.is_def_eq(wfi, r)
+            Ok(if self.m.is_def_eq(wfi, r)? { ParamWfRel::SizeOf } else { ParamWfRel::Custom })
         })();
         match r {
-            Ok(b) => Ok(b),
+            Ok(res) => Ok(res),
             Err(_) => {
                 self.m.restore(s);
-                Ok(false)
+                Ok(ParamWfRel::Unusable)
             }
         }
     }
@@ -152,8 +164,26 @@ impl<C: Core> Elab<C> {
                         continue;
                     }
                     let nat_fn = self.m.mk_lambda(&params, so)?;
-                    let fn_ = if self.may_omit_size_of(is_mutual, &xs, x)? { self.m.mk_lambda(&params, x)? } else { nat_fn };
-                    ret.push(BasicMeasure { fn_, nat_fn });
+                    let x_fn = self.m.mk_lambda(&params, x)?;
+                    if is_mutual {
+                        let t = self.m.infer(x)?;
+                        let nat = self.m.k().nat;
+                        let nat = self.cnst(nat, &[]);
+                        if self.is_def_eq_reducible(t, nat)? {
+                            ret.push(BasicMeasure { fn_: x_fn, cmp: MeasureCmp::Nat(nat_fn) });
+                        } else {
+                            ret.push(BasicMeasure { fn_: nat_fn, cmp: MeasureCmp::Nat(nat_fn) });
+                        }
+                    } else {
+                        match self.param_wf_rel(&xs, x)? {
+                            ParamWfRel::SizeOf => ret.push(BasicMeasure { fn_: x_fn, cmp: MeasureCmp::Nat(nat_fn) }),
+                            ParamWfRel::Custom => {
+                                ret.push(BasicMeasure { fn_: nat_fn, cmp: MeasureCmp::Nat(nat_fn) });
+                                ret.push(BasicMeasure { fn_: x_fn, cmp: MeasureCmp::WfRel });
+                            }
+                            ParamWfRel::Unusable => ret.push(BasicMeasure { fn_: nat_fn, cmp: MeasureCmp::Nat(nat_fn) }),
+                        }
+                    }
                 }
                 Ok(ret)
             })();
@@ -466,7 +496,7 @@ impl<C: Core> Elab<C> {
                             }
                         }
                         if !dup {
-                            measures.push(BasicMeasure { fn_, nat_fn: fn_ });
+                            measures.push(BasicMeasure { fn_, cmp: MeasureCmp::Nat(fn_) });
                         }
                     }
                     Ok::<_, crate::meta::Ex>(())
@@ -485,10 +515,23 @@ impl<C: Core> Elab<C> {
         let s = self.m.save();
         self.m.set_lctx(rc.lctx);
         let r = (|| {
-            let param = self.m.st().beta(caller_m.nat_fn, &rc.params);
-            let arg = self.m.st().beta(callee_m.nat_fn, &rc.args);
-            for rel in [Rel::Eq, Rel::Lt, Rel::Le] {
-                let goal = self.nat_rel(rel, arg, param);
+            let (param, arg, wf_alpha): (Expr, Expr, Option<Expr>) = match (caller_m.cmp, callee_m.cmp) {
+                (MeasureCmp::Nat(cfn), MeasureCmp::Nat(kfn)) => {
+                    (self.m.st().beta(cfn, &rc.params), self.m.st().beta(kfn, &rc.args), None)
+                }
+                (MeasureCmp::WfRel, MeasureCmp::WfRel) => {
+                    let arg = self.m.st().beta(callee_m.fn_, &rc.args);
+                    let alpha = self.m.infer(arg)?;
+                    (self.m.st().beta(caller_m.fn_, &rc.params), arg, Some(alpha))
+                }
+                _ => return err("evalRecCall: measures of caller and callee are compared differently"),
+            };
+            let rels: &[Rel] = if wf_alpha.is_some() { &[Rel::Eq, Rel::Lt] } else { &[Rel::Eq, Rel::Lt, Rel::Le] };
+            for &rel in rels {
+                let goal = match wf_alpha {
+                    Some(alpha) => self.wf_rel_goal(alpha, rel, arg, param)?,
+                    None => self.nat_rel(rel, arg, param),
+                };
                 self.m.check(goal)?;
                 let s2 = self.m.save();
                 let mv = self.m.new_mvar(goal, crate::meta::MKind::SyntheticOpaque);
@@ -515,6 +558,29 @@ impl<C: Core> Elab<C> {
         self.m.restore(s);
         self.m.set_lctx(saved);
         r
+    }
+
+    /// Lean 4.38 `GuessLexRel.toWFRel` applied to `a b`.
+    fn wf_rel_goal(&mut self, alpha: Expr, rel: Rel, a: Expr, b: Expr) -> R<Expr> {
+        let u = self.m.get_level(alpha)?;
+        let u = self.m.normalize_level(u);
+        match rel {
+            Rel::Lt => {
+                let wfr = self.m.n("WellFoundedRelation");
+                let wfr_c = self.cnst(wfr, &[u]);
+                let goal = self.m.st().app(wfr_c, alpha);
+                let Some(inst) = self.m.synth_instance(goal)? else { return err("no WellFoundedRelation instance") };
+                let rel_n = self.m.n("WellFoundedRelation.rel");
+                let rel_c = self.cnst(rel_n, &[u]);
+                Ok(self.m.st().apps(rel_c, &[alpha, inst, a, b]))
+            }
+            Rel::Eq => {
+                let eq = self.m.k().eq;
+                let eq_c = self.cnst(eq, &[u]);
+                Ok(self.m.st().apps(eq_c, &[alpha, a, b]))
+            }
+            Rel::Le | Rel::NoIdea => unreachable!(),
+        }
     }
 
     /// `GuessLexRel.toNatRel` applied to `a b`.

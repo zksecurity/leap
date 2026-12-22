@@ -678,7 +678,7 @@ impl<C: Core> Elab<C> {
         let Some(Kind::Induct { nparams, .. }) = self.m.const_kind(ind).cloned() else { unreachable!() };
         let params = args[..nparams as usize].to_vec();
         if let Some(interesting) = interesting {
-            let hnb = self.m.n("Nat.hasNotBit");
+            let hnb = self.m.n("Lean.HasNotBit");
             let has_ne = self.m.find(hnb).is_some();
             let ctor_idx = self.m.st().names.str(ind, "ctorIdx");
             let has_ctor_idx = self.m.find(ctor_idx).is_some();
@@ -714,7 +714,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// Lean's `mkSparseCasesOn`: a `casesOn` with arms for the constructors `ctors` and a catch-all taking
-    /// `Nat.hasNotBit mask (I.ctorIdx …)`, reused when the module made one for the same constructors.
+    /// `Lean.HasNotBit mask (I.ctorIdx …)`, reused when the module made one for the same constructors.
     pub(super) fn mk_sparse_cases_on(&mut self, ind: Name, ctors: &[Name]) -> R<Name> {
         let is_private = self.module_file && !self.exporting();
         if let Some(n) = self.find_sparse_cases_on(ind, ctors, is_private)? {
@@ -833,7 +833,7 @@ impl<C: Core> Elab<C> {
             kind: Kind::Def { value, hints: crate::env::Hints::Abbrev, all: crate::env::Block::Alone, partial: false } })
     }
 
-    /// Lean's `getSparseCasesOnEq`: the theorem `S.else_eq : ∀ xs (h : Nat.hasNotBit mask (I.ctorIdx … major)),
+    /// Lean's `getSparseCasesOnEq`: the theorem `S.else_eq : ∀ xs (h : Lean.HasNotBit mask (I.ctorIdx … major)),
     /// S xs = else h` of the sparse `casesOn` `S` (`else` its catch-all), proved by cases on the major premise: an arm's
     /// constructor refutes `h`, every other constructor reduces `S` to the catch-all.
     pub(crate) fn sparse_cases_on_eq_decl(&mut self, s: Name) -> R<crate::env::Const> {
@@ -1040,17 +1040,17 @@ impl<C: Core> Elab<C> {
         (xs, t)
     }
 
-    /// Lean's `mkHasNotBit`: `Nat.hasNotBit mask e` with the bits `ns` of `mask` set.
+    /// Lean's `mkHasNotBit`: `Lean.HasNotBit mask e` with the bits `ns` of `mask` set.
     fn mk_has_not_bit(&mut self, e: Expr, ns: &[usize]) -> R<Expr> {
         let mut mask = num_bigint::BigUint::default();
         for &k in ns {
             mask.set_bit(k as u64, true);
         }
         let m = self.m.mk_nat_big(mask);
-        Ok(self.mk_const_app("Nat.hasNotBit", &[], &[m, e]))
+        Ok(self.mk_const_app("Lean.HasNotBit", &[], &[m, e]))
     }
 
-    /// Lean's `mkHasNotBitProof`: `Nat.ne_of_beq_eq_false lhs rhs rfl` for `Nat.hasNotBit mask e`, unfolded to
+    /// Lean's `mkHasNotBitProof`: `Nat.ne_of_beq_eq_false lhs rhs rfl` for `Lean.HasNotBit mask e`, unfolded to
     /// `lhs ≠ rhs`.
     pub(super) fn mk_has_not_bit_proof(&mut self, e: Expr, ns: &[usize]) -> R<Expr> {
         let h = self.mk_has_not_bit(e, ns)?;

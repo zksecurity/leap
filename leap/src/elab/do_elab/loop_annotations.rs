@@ -29,7 +29,7 @@ impl<C: Core> Elab<C> {
     }
 
     fn assertion_language(&mut self, monad: Expr) -> R<Option<Expr>> {
-        let name = self.n("Std.WP.WPMonad");
+        let name = self.n("Std.WP.MonadicWP");
         if self.m.find(name).is_none() { return Ok(None); }
         let cls = self.const_fresh(name);
         let ty = self.m.infer(cls)?;

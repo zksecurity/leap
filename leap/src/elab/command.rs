@@ -2374,6 +2374,11 @@ impl<C: Core> Elab<C> {
         for p in &state.parents {
             let proj = self.m.st().names.append_scoped(s, p.field);
             if let Some(terms) = p.copied {
+                let pty = self.m.instantiate_mvars(terms[0]);
+                if self.m.st_ref().ex.has_any_mvar(pty) {
+                    // The error was already reported by `checkOtherParents`; skip creating this projection.
+                    continue;
+                }
                 self.without_sorry_warning(|me| me.add_copied_parent_projection(s, proj, p.structure, terms, &projs, &order[1..], state.class))?;
                 let range = self.declaration_range_entry(proj, &state.view.reference, &p.reference);
                 self.add_inductive_ranges(vec![range])?;

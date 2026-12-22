@@ -89,6 +89,7 @@ enum NativeLetValue {
     LitNat(u64),
     LitBigNat(num_bigint::BigUint),
     LitStr(String),
+    LitByteArray(Vec<u8>),
     Proj(NativeName, usize, u32, Obj<FVarId>),
     Const(NativeName, SmallVec<[Level; 4]>, SmallVec<[NativeArg; 8]>),
     Fvar(u32, Obj<FVarId>, SmallVec<[NativeArg; 8]>),
@@ -168,6 +169,7 @@ struct SpecialNames {
     nat_expr: Expr,
     string_name: NativeName,
     string_expr: Expr,
+    byte_array_expr: Expr,
     quot_mk: NativeName,
     quot_lift: NativeName,
     quot_lc_inv: NativeName,
@@ -194,6 +196,8 @@ impl SpecialNames {
         let nat_expr = st.cnst(nat_name, &[]);
         let string_name = st.names.of("String");
         let string_expr = st.cnst(string_name, &[]);
+        let byte_array_name = st.names.of("ByteArray");
+        let byte_array_expr = st.cnst(byte_array_name, &[]);
         let quot_mk = st.names.of("Quot.mk");
         let quot_lift = st.names.of("Quot.lift");
         let quot_lc_inv = st.names.of("Quot.lcInv");
@@ -216,6 +220,7 @@ impl SpecialNames {
             nat_expr,
             string_name,
             string_expr,
+            byte_array_expr,
             quot_mk,
             quot_lift,
             quot_lc_inv,
@@ -812,6 +817,7 @@ impl<'a> ToLcnfRunner<'a> {
             NativeLetValue::Erased => Ok(self.names.erased_expr),
             NativeLetValue::LitNat(_) | NativeLetValue::LitBigNat(_) => Ok(self.special.nat_expr),
             NativeLetValue::LitStr(_) => Ok(self.special.string_expr),
+            NativeLetValue::LitByteArray(_) => Ok(self.special.byte_array_expr),
             NativeLetValue::Fvar(nfv, _, args) => {
                 let &fty = self.fvar_lcnf_types.get(nfv).ok_or(ToLcnfErr::BailToLean)?;
                 Ok(self.infer_app_type_core(rt, fty, args))
@@ -855,6 +861,9 @@ impl<'a> ToLcnfRunner<'a> {
                 Obj::<LcnfLetValue>::lit(Obj::<LcnfLitValue>::nat(Obj::<Nat>::of_big(num_bigint::BigInt::from(n.clone()))))
             }
             NativeLetValue::LitStr(s) => Obj::<LcnfLetValue>::lit(Obj::<LcnfLitValue>::str_(Obj::string_of(s))),
+            NativeLetValue::LitByteArray(bs) => {
+                Obj::<LcnfLetValue>::lit(Obj::<LcnfLitValue>::byte_array(Obj::<lean_rt::containers::ByteArray>::of_slice(bs)))
+            }
             NativeLetValue::Proj(s_name, idx, _, s_fv) => {
                 let sn = syntax::lean_name_owned(&mut rt.host, *s_name);
                 Obj::<LcnfLetValue>::proj(sn, Obj::of_u64(*idx as u64), s_fv.clone())
@@ -1842,6 +1851,10 @@ impl<'a> ToLcnfRunner<'a> {
             E::Str(idx) => {
                 let s = rt.elab().m.st_ref().ex.strs[idx as usize].to_string();
                 self.let_value_to_arg(rt, NativeLetValue::LitStr(s))?
+            }
+            E::ByteArray(idx) => {
+                let bs = rt.elab().m.st_ref().ex.byte_arrays[idx as usize].to_vec();
+                self.let_value_to_arg(rt, NativeLetValue::LitByteArray(bs))?
             }
             E::FVar(fv) => {
                 if self.to_any.contains(&fv) {

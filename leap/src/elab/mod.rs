@@ -2511,7 +2511,9 @@ impl<C: Core> Elab<C> {
         let k = stx.kind();
         let kk = &self.k;
         // The parenthesis elaborator performs its expansion before deciding on an implicit lambda for the result.
-        if k == kk.paren || k == kk.explicit || k == kk.no_implicit_lambda || k == kk.type_ascription || k == kk.hole || k == kk.synthetic_hole {
+        if k == kk.paren || k == kk.explicit || k == kk.no_implicit_lambda || k == kk.type_ascription || k == kk.hole || k == kk.synthetic_hole
+            || k == kk.raw_term || k == kk.show_raw_term
+        {
             return true;
         }
         // `isTacticBlock` and `isExplicitApp`.
