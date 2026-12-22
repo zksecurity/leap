@@ -217,13 +217,15 @@ theorem DeclsClosed.grow {t t' : term.Terms} {ev : env.Environment} {ctx : synth
     cases hc
     exact ⟨hb', hy⟩
   refine ⟨h.partialShape, fun m d hd root hr n hn => ?_, h.blockMeta, fun m d hd root hr e k hb hc => ?_,
-    fun m d hd root hr e x hb hc => ?_⟩
+    fun m d hd root hr e x hb hc => ?_, fun m d hd root hr e x hb hc => ?_⟩
   · obtain ⟨raw, hraw⟩ := hroot m d hd root hr
     exact h.consts m d hd root hr n (constReach_back hx hn hraw)
   · obtain ⟨hb', hc'⟩ := hback m d hd root hr e _ hb hc
     exact h.nat m d hd root hr e k hb' hc'
   · obtain ⟨hb', hc'⟩ := hback m d hd root hr e _ hb hc
     exact h.str m d hd root hr e x hb' hc'
+  · obtain ⟨hb', hc'⟩ := hback m d hd root hr e _ hb hc
+    exact h.byteArray m d hd root hr e x hb' hc'
 
 /-! ### The request of a pass -/
 
