@@ -1156,6 +1156,12 @@ impl<H: Host> Rt<H> {
         }
     }
 
+    /// Whether `f` has a pending `Source::Declarations` native binding awaiting its IR declaration.
+    #[inline]
+    pub fn has_pending_decl_native(&self, f: u32) -> bool {
+        self.native.as_ref().is_some_and(|st| st.pending_named.contains_key(&f))
+    }
+
     /// Whether the `Source::Declarations` module owning `f` still has unverified direct callees.
     pub fn has_pending_direct_callees(&self, f: u32) -> bool {
         let Some(st) = self.native.as_ref() else { return false };

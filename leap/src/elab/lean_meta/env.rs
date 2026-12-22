@@ -10352,15 +10352,15 @@ pub(super) fn provider_entries<C: Core>(rt: &mut Rt<H<C>>, definer: Name, ext: &
     Ok([false, true].map(|private| module_entries(rt, id, private, ext)))
 }
 
-/// The IR declaration named `n` (borrowed) from the imported build module that `env`'s
+/// The IR declaration named `n` (borrowed) from the imported precompiled build module that `env`'s
 /// `getModuleIdxFor?` identifies as its owner, using that module's canonical `Section::Ir`.
 ///
 /// For `module`-system build files imported without `meta import`, `findInterpDecl` returns the
 /// duplicate copy (or opaque non-meta stub) compacted into `Section::Entries`, whereas
-/// `precompiled::load` compiles `Section::Ir`. Reading the owning module's `Section::Ir` keeps
-/// both paths on the same object address without shadowing local declarations or cross-module
-/// collisions.
-pub fn imported_build_ir_decl<C: Core>(
+/// `precompiled::load` compiles `Section::Ir`. Scoping to precompiled owners avoids mapping
+/// deferred `Section::Ir` for non-precompiled modules while keeping precompiled declarations on
+/// the same object address without shadowing local declarations or cross-module collisions.
+pub fn precompiled_build_ir_decl<C: Core>(
     rt: &mut Rt<H<C>>,
     env: Ref<'_>,
     n: Ref<'_>,
@@ -10391,6 +10391,9 @@ pub fn imported_build_ir_decl<C: Core>(
     let Some(mod_id) = owner else {
         return Ok(None);
     };
+    if !super::precompiled::is_precompiled(&rt.host.exts.artifacts.module_names.names[mod_id.0 as usize]) {
+        return Ok(None);
+    }
     ensure_module_ir_by_id(rt, mod_id);
     Ok(find_ir_decl_in_module(rt, mod_id, n))
 }
