@@ -300,7 +300,7 @@ theorem inductive.Nested.group_order_loop0_src {n : inductive.Nested} {input : p
       generalize kindEq : row.kind = kind at run ⊢
       cases kind <;> dsimp only at run ⊢
       all_goals try exact (MBody.evalWith_lift_ok run).1
-      rename_i numParams numIndices ctors recursive reflexive nested all result index
+      rename_i numParams numIndices ctors recursive nested all result index isImp isK hasProj hasEta hasLarge
       obtain ⟨usesOwnPrefix, nextCursor, check, run⟩ := MBody.evalWith_bind_ok run
       have prefixReplay :
           (if nested = 0#usize then do

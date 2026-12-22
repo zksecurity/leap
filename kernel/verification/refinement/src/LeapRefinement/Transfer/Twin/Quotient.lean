@@ -1,7 +1,7 @@
 module
 
 public import LeapRefinement.Transfer.Twin.ScopeBackend
-public import LeapRefinement.Host.Twin.Bodies.L003_6
+public import LeapRefinement.Host.Twin.Bodies.L003_7
 
 /-! Transfer lemmas for the `quotient` sources: a returning twin run on a cursor of legal replies is the
 source equation. -/
@@ -75,6 +75,7 @@ private def singleConstantLoopMBody {F : Type}
                     MBody.lift do
                       let todo2 ← a.2.push a_4
                       ok (Sum.inr (Sum.inl (p.2.2.2.1, todo2, a_1.2))))
+                  (MBody.lift (ok (Sum.inr (Sum.inl (p.2.2.2.1, a.2, a_1.2)))))
                   (MBody.lift (ok (Sum.inr (Sum.inl (p.2.2.2.1, a.2, a_1.2)))))
                   (MBody.lift (ok (Sum.inr (Sum.inl (p.2.2.2.1, a.2, a_1.2)))))).bind fun s1 =>
                   (MBody.lift
@@ -161,7 +162,7 @@ private theorem single_constant_loop_src_aux {F : Type}
         | Pi a b1 => exact (MBody.evalWith_lift_ok inspect).1
         | Let a b1 c => exact (MBody.evalWith_lift_ok inspect).1
         | Proj _ _ a => exact (MBody.evalWith_lift_ok inspect).1
-        | Bound _ | Free _ | «Sort» _ | Nat | Str => exact (MBody.evalWith_lift_ok inspect).1
+        | Bound _ | Free _ | «Sort» _ | Nat | Str | ByteArray => exact (MBody.evalWith_lift_ok inspect).1
       · obtain ⟨stop, step, hrun⟩ := bind_lift_ok hrun
         refine (Leap.Host.Accessors.bind_ok_of (a := stop) (by cases action <;> exact step)).trans ?_
         cases stop with
@@ -230,14 +231,14 @@ theorem quotient.single_constant_loop.i833841316_src {todo : alloc.vec.Vec U32}
     (hdecls : ∀ fm, (alloc.sync.Arc.deref input.env.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (hrun : (Leap.Host.Twin.Body.Kernel.quotient.single_constant_loop.i833841316.LeapRefinement.Host.Twin.Bodies.L003_6
+    (hrun : (Leap.Host.Twin.Body.Kernel.quotient.single_constant_loop.i833841316.LeapRefinement.Host.Twin.Bodies.L003_7
         todo input wanted found seen).eval
-      (Leap.Host.Twin.Body.Kernel.quotient.single_constant_loop.i833841316.LeapRefinement.Host.Twin.Bodies.L003_6
+      (Leap.Host.Twin.Body.Kernel.quotient.single_constant_loop.i833841316.LeapRefinement.Host.Twin.Bodies.L003_7
         todo input wanted found seen).entry q = ok (out, rest)) :
     quotient.single_constant_loop
       quotient.family.closure.Insts.CoreOpsFunctionFnTupleShared0KindBool
       todo input wanted found seen = ok out := by
-  rw [Leap.Host.Twin.Body.Kernel.quotient.single_constant_loop.i833841316.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body] at hrun
+  rw [Leap.Host.Twin.Body.Kernel.quotient.single_constant_loop.i833841316.LeapRefinement.Host.Twin.Bodies.L003_7.eq_body] at hrun
   exact single_constant_loop_src_aux _ hpacked hextra hdecls hq hrun
 
 /-- A returning pure run of the `single_constant` body for the `family` predicate on a cursor of legal replies
@@ -249,13 +250,13 @@ theorem quotient.single_constant.i1331080636_src {input : parse.Input} {ty : U32
     (hdecls : ∀ fm, (alloc.sync.Arc.deref input.env.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (hrun : (Leap.Host.Twin.Body.Kernel.quotient.single_constant.i1331080636.LeapRefinement.Host.Twin.Bodies.L003_6
+    (hrun : (Leap.Host.Twin.Body.Kernel.quotient.single_constant.i1331080636.LeapRefinement.Host.Twin.Bodies.L003_7
         input ty wanted).eval
-      (Leap.Host.Twin.Body.Kernel.quotient.single_constant.i1331080636.LeapRefinement.Host.Twin.Bodies.L003_6
+      (Leap.Host.Twin.Body.Kernel.quotient.single_constant.i1331080636.LeapRefinement.Host.Twin.Bodies.L003_7
         input ty wanted).entry q = ok (out, rest)) :
     quotient.single_constant quotient.family.closure.Insts.CoreOpsFunctionFnTupleShared0KindBool
       input ty wanted = ok out := by
-  rw [Leap.Host.Twin.Body.Kernel.quotient.single_constant.i1331080636.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body] at hrun
+  rw [Leap.Host.Twin.Body.Kernel.quotient.single_constant.i1331080636.LeapRefinement.Host.Twin.Bodies.L003_7.eq_body] at hrun
   exact single_constant_src_aux _ (fun _ _ _ _ _ hq' hrun' =>
     quotient.single_constant_loop.i833841316_src hpacked hextra hdecls hq' hrun') hq hrun
 

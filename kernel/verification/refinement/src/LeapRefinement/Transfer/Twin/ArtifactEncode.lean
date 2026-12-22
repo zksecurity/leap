@@ -1726,7 +1726,7 @@ private theorem decls.write_decl_agree {own : Option InputId}
         | Opaque =>
           exact AgreePost.lift fun _ hv => by
             obtain ⟨_, _, hv⟩ := bind_eq_ok hv; cases Result.ok_injective hv; exact ha2'
-        | Inductive _ _ _ _ _ _ _ _ _ =>
+        | Inductive _ _ _ _ _ _ _ _ _ _ _ _ _ =>
           refine AgreePost.bind (AgreePost.lift fun _ _ => trivial) fun _ _ => ?_
           refine AgreePost.bind (AgreePost.lift fun _ _ => trivial) fun r2 _ => ?_
           cases r2.1 with
@@ -1743,7 +1743,6 @@ private theorem decls.write_decl_agree {own : Option InputId}
               cases r4.1 with
               | Err _ => exact AgreePost.lift fun _ hv => by cases Result.ok_injective hv; exact hr4'
               | Ok _ =>
-                refine AgreePost.bind (AgreePost.lift fun _ _ => trivial) fun _ _ => ?_
                 refine AgreePost.bind (AgreePost.lift fun _ _ => trivial) fun _ _ => ?_
                 refine AgreePost.bind (AgreePost.lift fun _ _ => trivial) fun r5 _ => ?_
                 cases r5.1 with
@@ -1768,7 +1767,7 @@ private theorem decls.write_decl_agree {own : Option InputId}
                         cases rr8 with
                         | Err _ => cases Result.ok_injective hv; exact hr8.trans hr7'
                         | Ok _ =>
-                          obtain ⟨_, _, hv⟩ := bind_eq_ok hv
+                          iterate 6 obtain ⟨_, _, hv⟩ := bind_eq_ok hv
                           cases Result.ok_injective hv; exact hr8.trans hr7'
         | Constructor _ _ _ =>
           refine AgreePost.bind (AgreePost.lift fun _ _ => trivial) fun _ _ => ?_
@@ -1864,7 +1863,7 @@ private theorem decls.write_decl_agree {own : Option InputId}
               exact AgreePost.lift fun _ hv => by
                 iterate 4 obtain ⟨_, _, hv⟩ := bind_eq_ok hv
                 cases Result.ok_injective hv; exact hstep
-            | Inductive _ _ _ _ _ _ _ _ =>
+            | Inductive _ _ _ _ _ _ _ _ _ _ _ _ =>
               refine AgreePost.bind (AgreePost.lift fun _ _ => trivial) fun _ _ => ?_
               refine AgreePost.bind (AgreePost.lift fun _ _ => trivial) fun r1 _ => ?_
               cases r1.1 with
@@ -1893,7 +1892,7 @@ private theorem decls.write_decl_agree {own : Option InputId}
                         cases r6 with
                         | Err _ => cases Result.ok_injective hv; exact hr4.trans hr3'
                         | Ok _ =>
-                          iterate 3 obtain ⟨_, _, hv⟩ := bind_eq_ok hv
+                          iterate 7 obtain ⟨_, _, hv⟩ := bind_eq_ok hv
                           cases Result.ok_injective hv; exact hr4.trans hr3'
             | Constructor _ _ _ _ =>
               refine AgreePost.bind (AgreePost.lift fun _ _ => trivial) fun _ _ => ?_
