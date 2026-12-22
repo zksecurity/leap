@@ -43,8 +43,9 @@ build = Path(sys.argv[1])
 state = build / ".lake/leap"
 plan = json.loads((state / "plan.json").read_text())
 rows = {}
-for part in ("dependencies", "build"):
-    for line in (state / part / "status.jsonl").read_text().splitlines():
+# The parts of the build: with Mathlib the workspace, one can hold its packages too.
+for status in (state / part / "status.jsonl" for part in ("dependencies", "build")):
+    for line in status.read_text().splitlines() if status.exists() else []:
         row = json.loads(line)
         # A module the dependencies' part built is the build's from the cache: built by this run once.
         if not (row.get("cached") and row["module"] in rows):
