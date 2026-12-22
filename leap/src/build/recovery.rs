@@ -1157,6 +1157,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
     };
     let mut held_back = false;
     let mut next_sample = std::time::Instant::now();
+    let mut last_launch = next_sample;
     let (census, mut installs) = (super::census::file(), 0usize);
     loop {
         // Between processes: take what the ended lanes learned, reap any exiting lanes that finished, and fork a lane
@@ -1273,6 +1274,17 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 let ready = zygote.ready_count(|k| solo_retry_set.contains(&k));
                 let busy = running.values().chain(leaving.values()).map(LaneProcess::cpu_demand).sum::<usize>()
                     + leaving.values().filter_map(|p| p.offer.as_ref()).map(budget::Offer::reserved).sum::<usize>();
+                // Publication can unblock importers before the process
+                // signals its done pipe. Account for the handoff once.
+                let exiting = leaving.values()
+                    .chain(running.values().filter(|p| zygote.batch_published(&p.modules)))
+                    .map(LaneProcess::cpu_demand).sum();
+                // A burst of short modules can leave slots free between
+                // two forks, only to recall a pool during its startup.
+                // Lend immediately if all the running lanes want readers.
+                // Otherwise wait for a quiet interval between launches.
+                let steady = running.values().all(|p| p.offer.as_ref().is_some_and(budget::Offer::pending))
+                    || batch_now.duration_since(last_launch) >= 3 * POOL_BUILD_POLL;
                 let avail = *avail_batch.get_or_insert_with(|| admission.available_for_batch(batch_now, super::checkpoint::available_memory));
                 let reserve = admission.pending_reserve(batch_now, running.values().map(|p| (p.forked_at, p.is_olean)));
                 let charged = running.values().chain(leaving.values()).filter_map(|p| p.offer.as_ref())
@@ -1283,7 +1295,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                     let k = p.modules[0];
                     Some((zygote.chain(k), k, p.offer.as_mut()?))
                 }).collect();
-                budget::schedule(&lane_pool, budget::Capacity { width, busy, ready, headroom, now: batch_now }, offers);
+                budget::schedule(&lane_pool, budget::Capacity { width, busy, exiting, ready, steady, headroom, now: batch_now }, offers);
             }
             // Count loans through acknowledgement or reap, including a
             // lane between publishing its module and leaving the process.
@@ -1417,6 +1429,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                     lane_pool.disarm_after_fork();
                     return Fork::Lane(i);
                 }
+                last_launch = now;
                 zygote.clear_kernel_lane_extra();
             }
             held_back = held_by_memory || held_by_slot;

@@ -281,20 +281,26 @@ impl Offer {
 pub(super) struct Capacity {
     pub(super) width: usize,
     pub(super) busy: usize,
+    /// CPUs in `busy` belonging to lanes whose batches have been published.
+    pub(super) exiting: usize,
     pub(super) ready: usize,
+    pub(super) steady: bool,
     /// None means past the reserve. Some(0) covers existing reservations.
     pub(super) headroom: Option<u64>,
     pub(super) now: Instant,
 }
 
 pub(super) fn schedule(pool: &MachineLanePool, capacity: Capacity, mut offers: Vec<(u64, usize, &mut Offer)>) {
-    let Capacity { width, busy, ready, headroom, now } = capacity;
+    let Capacity { width, busy, exiting, ready, steady, headroom, now } = capacity;
     // A disconnected lane cannot acknowledge a recall. Until reap,
     // free capacity for a ready module by recalling other live loans.
     let disconnected = offers.iter().filter(|(_, _, o)| o.state == State::Closed)
         .map(|(_, _, o)| o.reserved()).sum::<usize>();
-    // A ready module needs both a frontend and at least one checker.
-    let mut room = width.saturating_sub(busy + disconnected).saturating_sub(ready.saturating_mul(2));
+    // Each ready module needs a frontend and a checker. Count published
+    // lanes against that demand until they exit. The fork loop still
+    // waits for the actual CPUs, including during this handoff.
+    let extra = ready.saturating_mul(2).saturating_sub(exiting);
+    let mut room = width.saturating_sub(busy + disconnected).saturating_sub(extra);
     if pool.build_lock.is_none() || headroom.is_none() { room = 0; }
     // Never preempt a module for a reader. Use the chain estimate only
     // to choose between simultaneous requests for otherwise idle CPUs.
@@ -310,14 +316,21 @@ pub(super) fn schedule(pool: &MachineLanePool, capacity: Capacity, mut offers: V
             }
         }
     }
-    if ready != 0 || recalling { return; }
+    if ready != 0 || recalling || !steady { return; }
     if offers.iter().any(|(_, _, o)| o.reserved() != 0 && !matches!(o.state, State::Active(_))) { return; }
     room = room.min((headroom.unwrap_or(0) / READER_RESERVE) as usize);
+    // A grant lasts until recall. Keep space for whole teams on other
+    // source lanes, including those still measuring their first proofs.
+    // A spare CPU on its own cannot serve the next request.
+    let mut candidates = offers.iter()
+        .filter(|(_, _, o)| matches!(o.state, State::Idle | State::Waiting)).count();
     for (_, _, offer) in offers {
         if room < MIN_READERS { break; }
         if offer.state == State::Waiting {
-            offer.grant(pool, width, room, now);
+            let teams = candidates.min(room / MIN_READERS);
+            offer.grant(pool, width, room - (teams - 1) * MIN_READERS, now);
             room -= offer.reserved();
+            candidates -= 1;
         }
     }
 }
@@ -341,7 +354,7 @@ mod tests {
     }
 
     fn capacity(now: Instant) -> Capacity {
-        Capacity { width: 8, busy: 2, ready: 0, headroom: Some(u64::MAX), now }
+        Capacity { width: 8, busy: 2, exiting: 0, ready: 0, steady: true, headroom: Some(u64::MAX), now }
     }
 
     fn request() -> (Offer, Loan) {
@@ -384,6 +397,58 @@ mod tests {
         assert_eq!(test.0.active_builds(now), 2);
         drop(edit);
         assert_eq!(test.0.active_builds(now + POOL_BUILD_POLL), 1);
+    }
+
+    #[test]
+    fn transient_slack_delays_grants_but_never_recall() {
+        let test = TestPool::new("transient");
+        let (mut offer, mut child) = request();
+        let cap = capacity(Instant::now());
+        let mut tick = |capacity| schedule(&test.0, capacity, vec![(3, 5, &mut offer)]);
+        tick(Capacity { steady: false, ..cap });
+        assert!(!child.recalled(true));
+        assert_eq!(child.request(), None);
+        tick(cap);
+        assert!(!child.recalled(true));
+        assert_eq!(child.request(), Some(3));
+        tick(Capacity { steady: false, ready: 2, ..cap });
+        assert!(child.recalled(true));
+    }
+
+    #[test]
+    fn exiting_frontends_and_their_replacements_share_a_reservation() {
+        let test = TestPool::new("leaving");
+        let (mut offer, mut child) = request();
+        let cap = Capacity { busy: 5, width: 16, ..capacity(Instant::now()) };
+        let mut tick = |capacity| schedule(&test.0, capacity, vec![(3, 5, &mut offer)]);
+        tick(cap);
+        assert!(!child.recalled(true));
+        assert_eq!(child.request(), Some(3));
+        tick(Capacity { busy: 10, exiting: 5, ready: 4, ..cap });
+        assert!(!child.recalled(true));
+        tick(Capacity { busy: 10, exiting: 5, ready: 5, ..cap });
+        assert!(child.recalled(true));
+    }
+
+    #[test]
+    fn successive_requests_can_use_all_four_spare_cpus() {
+        let test = TestPool::new("share");
+        let (mut first, mut a) = request();
+        let (mut second, mut b) = Offer::pair().unwrap();
+        let cap = Capacity { busy: 4, ..capacity(Instant::now()) };
+        let assign = |first: &mut Offer, second: &mut Offer| {
+            schedule(&test.0, cap, vec![(3, 5, first), (5, 6, second)]);
+        };
+        assign(&mut first, &mut second);
+        assert!(!a.recalled(true));
+        assert_eq!(a.request(), Some(2));
+        assert_eq!(second.reserved(), 0);
+        assert_eq!(b.request(), None);
+        second.update();
+        assign(&mut first, &mut second);
+        assert!(!b.recalled(true));
+        assert_eq!(b.request(), Some(2));
+        assert_eq!(first.reserved() + second.reserved(), 4);
     }
 
     #[test]
@@ -459,7 +524,7 @@ mod tests {
         let (mut second, _b) = request();
         let admission = AdmissionController::new(8);
         let now = Instant::now();
-        let headroom = Some(4 * READER_RESERVE);
+        let headroom = Some(3 * READER_RESERVE);
         schedule(&test.0, Capacity { headroom, ..capacity(now) }, vec![(1, 2, &mut second), (2, 1, &mut first)]);
         assert_eq!((first.reserved(), second.reserved()), (3, 0));
         assert_eq!(first.reserve(now, &admission), 3 * READER_RESERVE);

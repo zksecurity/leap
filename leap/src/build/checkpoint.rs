@@ -5017,7 +5017,12 @@ impl<'a> Zygote<'a> {
     /// Whether a lane's process published every module of its batch since: it is about to end.
     fn a_lane_finished(&mut self) -> bool {
         self.lane.drain(&self.stripe);
-        self.lane_modules.iter().any(|ms| !ms.is_empty() && ms.iter().all(|&k| self.lane.is_published(k)))
+        self.lane_modules.iter().any(|ms| self.batch_published(ms))
+    }
+
+    /// The same publication snapshot as `ready_count`, without draining events.
+    pub(super) fn batch_published(&self, modules: &[usize]) -> bool {
+        !modules.is_empty() && modules.iter().all(|&k| self.lane.is_published(k))
     }
 
     /// Whether module `k` has been published, draining watch events and checking the checkpoint directory directly.
