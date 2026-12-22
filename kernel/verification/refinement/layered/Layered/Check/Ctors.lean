@@ -18,7 +18,7 @@ open Leap.Refinement.Terms Leap.Refinement.Levels Layered.Terms Layered.Nbe Laye
 
 namespace Layered.Check
 
-variable {rows : U32 → Option env.Decl}
+variable {scope : CheckScope} {rows : U32 → Option env.Decl}
 
 theorem opt_ne_false {o : Option U32} {x : U32}
     (h : core.cmp.PartialEq.ne.trait_default
@@ -214,12 +214,12 @@ theorem subst_many_nil {t t' : term.Terms} {e r : U32} {values : Slice U32} (hvs
 /-- `Terms::subst_many` on the engine's terms as a checker step: with no values the store is unchanged,
 so the checker needs locals only when there are values. -/
 theorem subst_many_post {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {e r : U32} {values : Slice U32}
-    {t' : term.Terms} {te : RawTerm} {args : List RawTerm} (hinv : Inv (engineWorld en) G Δ en)
+    {t' : term.Terms} {te : RawTerm} {args : List RawTerm} (hinv : Inv (scopedEngineWorld scope en) G Δ en)
     (ho : OuterOK rows en) (_hloc : values.val ≠ [] → en.locals.val ≠ [])
     (he : RawTermDenotes (termCell en.t.scope) e te)
     (hv : List.Forall₂ (RawTermDenotes (termCell en.t.scope)) values.val args)
     (h : term.Terms.subst_many en.t e values = Result.ok (r, t')) :
-    QuotePost rows G Δ en { en with t := t' } G ∧
+    QuotePost scope rows G Δ en { en with t := t' } G ∧
       RawTermDenotes (termCell t'.scope) r (te.substBlock args 0) := by
   obtain ⟨hsc, hok', hx, hr⟩ := terms_subst_many_ok ho.store he hv h
   have hu : t'.u = en.t.u := ScopeOnly.u hsc
@@ -232,12 +232,12 @@ theorem subst_many_post {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {e r : U32} {va
 /-- `Checker::bind` as a checker step, while the checker has locals. -/
 theorem checker_bind_post {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {vars : Slice U32} {body r : U32}
     {lambda : Bool} {xs : List (U32 × RawTerm)} {rb : RawTerm}
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
+    (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     (_hloc : ck.en.locals.val ≠ [])
     (hfor : List.Forall₂ (VarOK ck.en.t.scope ck.en.locals) vars.val xs) (hsmall : vars.val.length < 2 ^ 32)
     (hrb : RawTermDenotes (termCell ck.en.t.scope) body rb)
     (h : check.Checker.bind ck vars body lambda = Result.ok (r, ck')) :
-    QuotePost rows G Δ ck.en ck'.en G ∧ RawTermDenotes (termCell ck'.en.t.scope) r (bindRaw lambda xs rb) := by
+    QuotePost scope rows G Δ ck.en ck'.en G ∧ RawTermDenotes (termCell ck'.en.t.scope) r (bindRaw lambda xs rb) := by
   obtain ⟨tb, hck, hsc⟩ := checker_bind_scope h
   obtain ⟨t', rfl, hok', hx, hu, hr⟩ := checker_bind_ok ho.store hfor hsmall hrb h
   have htb : tb = t' := (congrArg (fun c : check.Checker => c.en.t) hck).symm
@@ -328,7 +328,7 @@ theorem ShapeScope.of_pos {c ck' : check.Checker} {rows : U32 → Option env.Dec
 
 /-- A step that keeps the checker invariant keeps the state `positive` keeps. -/
 theorem PosState.of_quotePost {G G' : Ghost} {Δ : Ctx} {c ck' : check.Checker} {rows : U32 → Option env.Decl}
-    (hq : QuotePost rows G Δ c.en ck'.en G')
+    (hq : QuotePost scope rows G Δ c.en ck'.en G')
     (hg : GadgetsInv c.en.t rows c.gadgets → GadgetsInv ck'.en.t rows ck'.gadgets) (cache : GadgetsStep c ck') : PosState c ck' rows :=
   ⟨hq.outer.store, hq.outer.levels, hq.outer.inst, hq.outer.env, hq.xN, hq.xL, hq.env, hq.context, hq.known, hg,
     cache, hq.locals⟩
@@ -349,7 +349,7 @@ macro "ctor_err " h:ident hro:ident : tactic => `(tactic| (
 position `count`, run on the checker `ck` and read in the later checker `ck'`, world `W` and locals table
 `T`: the conclusion of `ctor_step_ok`. A positive field's positivity walk (`PosOutcome`) holds when the checker
 is safe (`Δ.unsafe_ = false`); its shape's scope (`ShapeScope`) holds for either safety. The positional readers of
-the positive clause: `ctorCert_to_ctorTele_and_pos` (`InductiveEndToEnd`) supplies the safety and reads the walk;
+the positive clause: `Stateful/Inductive` supplies the safety and reads the walk;
 `ctorTele_shapes` (`GenerateInnerOk`) reads the scope; `CtorFieldsWF` (two sites), `CtorTargets` and
 `ctor_tele_loop_ok` read only the shape outcome. -/
 abbrev CtorArg (rows : U32 → Option env.Decl) (W : World) (T : LocalTable) (Δ : Ctx) (ck ck' : check.Checker)
@@ -390,7 +390,7 @@ abbrev CtorArg (rows : U32 → Option env.Decl) (W : World) (T : LocalTable) (Δ
 #decompose CtorStep.field CtorStep.fieldSplit
   afterLets (branch 0 (afterLets (branch 0 (letAt 0 (full))))) => CtorStep.fieldShape
 
-private abbrev CtorStepPost (rows : U32 → Option env.Decl)
+private abbrev CtorStepPost (scope : CheckScope) (rows : U32 → Option env.Decl)
     (ck ck' : check.Checker) (G : Ghost) (Δ : Ctx) (np : Usize) (ps : Slice U32)
     (ctor : inductive.Ctor) (opened : alloc.vec.Vec U32) (isImp : Bool) (rl : U32) (ul : Lvl)
     (f : inductive.Fields) (inds : Slice inductive.Ind) (lvls : Slice U32)
@@ -398,11 +398,11 @@ private abbrev CtorStepPost (rows : U32 → Option env.Decl)
     (shapes : alloc.vec.Vec (Option (U32 × Usize))) (count : Usize) (a : U32)
     (ra : RawTerm) (qs : List (U32 × RawTerm)) (o : Option U32) (c' : inductive.check_ctor.closure)
     (k0 k1 k2 : inductive.check_ctor.closure → inductive.check_ctor.closure) : Prop :=
-  ∃ x G' q, o = some x ∧ QuotePost rows G Δ ck.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep ck ck' ∧
+  ∃ x G' q, o = some x ∧ QuotePost scope rows G Δ ck.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep ck ck' ∧
     OpenedRun ck'.en.t.scope ck'.en.locals (opened.val ++ [x]) (qs ++ [q]) ∧
     ∃ opened' rf' shapes', c' = (np, ps, ctor, opened', isImp, rl, f, inds, lvls, rf', shapes') ∧
       opened'.val = opened.val ++ [x] ∧
-      CtorArg rows (engineWorld ck'.en) G'.locals Δ ck ck' np ps ul f inds lvls count.val ra a x q qs
+      CtorArg rows (scopedEngineWorld scope ck'.en) G'.locals Δ ck ck' np ps ul f inds lvls count.val ra a x q qs
         rf rf' shapes shapes' ∧ StepBacks np ps ctor opened isImp rl f inds lvls rf shapes k0 k1 k2
 
 private theorem ctor_parameter_step_ok
@@ -416,13 +416,13 @@ private theorem ctor_parameter_step_ok
     (h : CtorStep.parameter (np, ps, ctor, opened, isImp, rl, f, inds, lvls, rf, shapes) np ps ctor opened isImp rl f inds lvls rf shapes ck count a =
       .ok (r, ck', c', k0, k1, k2))
     {o : Option U32} (hro : r = .Ok o)
-    {G : Ghost} {Δ : Ctx} (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
+    {G : Ghost} {Δ : Ctx} (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     {ra : RawTerm} {ul : Lvl} {qs : List (U32 × RawTerm)}
     (hopen : OpenedRun ck.en.t.scope ck.en.locals opened.val qs)
     (hpar : count.val < np.val → ∀ p, ps.val[count.val]? = some p →
       ∃ q, VarOK ck.en.t.scope ck.en.locals p q ∧ ∀ t ∈ qs, t.1.val < q.1.val)
     (hgI : GadgetsInv ck.en.t rows ck.gadgets) :
-    CtorStepPost rows ck ck' G Δ np ps ctor opened isImp rl ul f inds lvls rf shapes count a ra qs o c'
+    CtorStepPost scope rows ck ck' G Δ np ps ctor opened isImp rl ul f inds lvls rf shapes count a ra qs o c'
       k0 k1 k2 := by
   unfold CtorStep.parameter at h
   have hlt' : count.val < np.val := hlt
@@ -440,7 +440,7 @@ private theorem ctor_parameter_step_ok
         ctor_err h hro
     · cases Result.ok_injective hs4
   | inl ckA =>
-    have hA : ∃ GA, QuotePost rows G Δ ck.en ckA.en GA ∧ ckA.gadgets = ck.gadgets := by
+    have hA : ∃ GA, QuotePost scope rows G Δ ck.en ckA.en GA ∧ ckA.gadgets = ck.gadgets := by
       split at hs4
       · obtain ⟨⟨r0, ck1⟩, hi, hs4⟩ := bind_eq_ok hs4
         cases r0 with
@@ -470,7 +470,7 @@ private theorem ctor_parameter_step_ok
         obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := h'
         cases hro
         obtain ⟨G2, va, vb, hpB, hckB, hRa, hRb, hconv⟩ :=
-          checker_defeq_true (engineWorld ckA.en) hqA.inv hd
+          checker_defeq_true (scopedEngineWorld scope ckA.en) hqA.inv hd
         have hgB : ckB.gadgets = ck.gadgets := ((congrArg check.Checker.gadgets hckB).trans rfl).trans hgA
         have hqAB := QuotePost.of_engine hqA.outer hpB
         have hqB := hqA.trans hqAB
@@ -497,11 +497,11 @@ private theorem ctor_field_shape_ok
     (hs5 : CtorStep.fieldShape (np, ps, ctor, opened, isImp, rl, f, inds, lvls, rf, shapes) np ps ctor opened isImp rl f inds lvls rf shapes count a ckA =
       .ok (.inl (c3, f1, ckB, shape)))
     {G GA : Ghost} {Δ : Ctx} (hflag : ctor.d.unsafe_ = Δ.unsafe_)
-    (hqA : QuotePost rows G Δ ck.en ckA.en GA) {ra : RawTerm}
+    (hqA : QuotePost scope rows G Δ ck.en ckA.en GA) {ra : RawTerm}
     (ha : RawTermDenotes (termCell ck.en.t.scope) a ra) {qs : List (U32 × RawTerm)}
     (hopen : OpenedRun ck.en.t.scope ck.en.locals opened.val qs) (hvf : ValueFree ck.en.locals qs) :
   c3 = ctor ∧ f1 = f ∧
-        ∃ GB, QuotePost rows GA Δ ckA.en ckB.en GB ∧
+        ∃ GB, QuotePost scope rows GA Δ ckA.en ckB.en GB ∧
           (GadgetsInv ckA.en.t rows ckA.gadgets → GadgetsInv ckB.en.t rows ckB.gadgets) ∧ GadgetsStep ckA ckB ∧
           (f = .Restored → shape = none) ∧
         (f = .Positive → ∃ nm : alloc.vec.Vec U32, nm.val = inds.val.map (·.d.name) ∧
@@ -557,7 +557,7 @@ private theorem ctor_field_step_ok
     (h : CtorStep.field (np, ps, ctor, opened, isImp, rl, f, inds, lvls, rf, shapes) np ps ctor opened isImp rl f inds lvls rf shapes ck count a binder =
       .ok (r, ck', c', k0, k1, k2))
     {o : Option U32} (hro : r = .Ok o)
-    {G : Ghost} {Δ : Ctx} (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
+    {G : Ghost} {Δ : Ctx} (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     {ra : RawTerm} {ul : Lvl} {qs : List (U32 × RawTerm)}
     (hopen : OpenedRun ck.en.t.scope ck.en.locals opened.val qs)
     (hflag : ctor.d.unsafe_ = Δ.unsafe_) (ha : RawTermDenotes (termCell ck.en.t.scope) a ra)
@@ -565,7 +565,7 @@ private theorem ctor_field_step_ok
     (himp0 : ∀ i0, inds.val[0]? = some i0 → i0.is_impredicative = isImp)
     (hvf : ValueFree ck.en.locals qs)
     (hgI : GadgetsInv ck.en.t rows ck.gadgets) :
-    CtorStepPost rows ck ck' G Δ np ps ctor opened isImp rl ul f inds lvls rf shapes count a ra qs o c'
+    CtorStepPost scope rows ck ck' G Δ np ps ctor opened isImp rl ul f inds lvls rf shapes count a ra qs o c'
       k0 k1 k2 := by
   erw [CtorStep.fieldSplit] at h
   have hge : np.val ≤ count.val := Nat.le_of_not_lt hlt
@@ -674,7 +674,7 @@ private theorem ctor_field_step_ok
           checker_local_post (ck := { ckB with gadgets := some g }) hqB.inv hqB.outer hloc
         have hxi' : xi.val = ckB.en.locals.val.length := hxi
         have hlocD' : ckD.en.locals.val = ckB.en.locals.val ++ [(a1, none)] := hlocD
-        have hqBD : QuotePost rows GB Δ ckB.en ckD.en GB := hqD
+        have hqBD : QuotePost scope rows GB Δ ckB.en ckD.en GB := hqD
         have cacheB : GadgetsStep ck ckB :=
           GadgetsStep.trans (.inl ((congrArg check.Checker.gadgets hckA).trans rfl)) cacheAB
             hqAB.xN hqAB.xL hqAB.env hqAB.context
@@ -698,8 +698,8 @@ private theorem ctor_field_step_ok
         have hrunD : OpenedRun ckD.en.t.scope ckD.en.locals (opened.val ++ [x]) (qs ++ [(xi, ra1)]) :=
           (hopen.grow hqCD.xN hqCD.locals).push hvx (fun p hp => by have := hqs_lt p hp; simp only; omega)
         have hlenx : ck.en.locals.val.length ≤ xi.val := by omega
-        have hFC : ∀ {en' : nbe.Engine} {G' : Ghost}, QuotePost rows GB Δ ckD.en en' G' →
-            FieldCertImp (engineWorld en') G'.locals Δ a ul
+        have hFC : ∀ {en' : nbe.Engine} {G' : Ghost}, QuotePost scope rows GB Δ ckD.en en' G' →
+            FieldCertImp (scopedEngineWorld scope en') G'.locals Δ a ul
               (match inds.val[0]? with | some i0 => i0.is_impredicative | none => true) := fun hq =>
           ⟨τ, u, hRinf.mono (hqAD.trans hq).wx (hqAD.trans hq).ghost.locals,
             hRwh.mono (hqAD.trans hq).wx (hqAD.trans hq).ghost.locals, hL⟩
@@ -818,7 +818,7 @@ theorem ctor_step_ok
     (h : inductive.check_ctor.closure.Insts.CoreOpsFunctionFnMutTupleMut12CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut (np, ps, ctor, opened, isImp, rl, f, inds, lvls, rf, shapes) (ck, count, a, binder) =
       Result.ok (r, ck', c', k0, k1, k2))
     {o : Option U32} (hro : r = .Ok o)
-    {G : Ghost} {Δ : Ctx} (hflag : ctor.d.unsafe_ = Δ.unsafe_) (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en) {ra : RawTerm} (ha : RawTermDenotes (termCell ck.en.t.scope) a ra)
+    {G : Ghost} {Δ : Ctx} (hflag : ctor.d.unsafe_ = Δ.unsafe_) (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en) {ra : RawTerm} (ha : RawTermDenotes (termCell ck.en.t.scope) a ra)
     {ul : Lvl} (hrl : LvlEval (arenaCell ck.en.t.u.levels) rl ul)
     (himp0 : ∀ i0, inds.val[0]? = some i0 → i0.is_impredicative = isImp)
     {qs : List (U32 × RawTerm)}
@@ -826,14 +826,14 @@ theorem ctor_step_ok
     (hpar : count.val < np.val → ∀ p, ps.val[count.val]? = some p →
       ∃ q, VarOK ck.en.t.scope ck.en.locals p q ∧ ∀ t ∈ qs, t.1.val < q.1.val)
     (hgI : GadgetsInv ck.en.t rows ck.gadgets) :
-    ∃ x G' q, o = some x ∧ QuotePost rows G Δ ck.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep ck ck' ∧
+    ∃ x G' q, o = some x ∧ QuotePost scope rows G Δ ck.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep ck ck' ∧
       OpenedRun ck'.en.t.scope ck'.en.locals (opened.val ++ [x]) (qs ++ [q]) ∧
       ∃ opened' rf' shapes', c' = (np, ps, ctor, opened', isImp, rl, f, inds, lvls, rf', shapes') ∧
         opened'.val = opened.val ++ [x] ∧
         (count.val < np.val → ps.val[count.val]? = some x ∧ rf' = rf ∧ shapes' = shapes ∧
-          ParamCert (engineWorld ck'.en) G'.locals Δ ck'.en a x) ∧
+          ParamCert (scopedEngineWorld scope ck'.en) G'.locals Δ ck'.en a x) ∧
         (np.val ≤ count.val →
-          FieldCertImp (engineWorld ck'.en) G'.locals Δ a ul
+          FieldCertImp (scopedEngineWorld scope ck'.en) G'.locals Δ a ul
             (match inds.val[0]? with | some i0 => i0.is_impredicative | none => true) ∧
           ck.en.locals.val.length ≤ q.1.val ∧ (∃ a1, ck'.en.locals.val[q.1.val]? = some (a1, none)) ∧
           (∃ g, ck'.gadgets = some g ∧ GadgetsOK ck'.en.t rows g ∧ Unannotates g.unary.val g.binary.val ra q.2) ∧
@@ -1010,7 +1010,7 @@ theorem ctor_tele_loop_ok :
         (shapes : alloc.vec.Vec (Option (U32 × Usize))),
       next = (np, ps, ctor, opened, isImp, rl, f, inds, lvls, rf, shapes) → opened.val = values.val →
       ProjBacks back back1 back2 →
-      ∀ (G : Ghost) (Δ : Ctx), ctor.d.unsafe_ = Δ.unsafe_ → Inv (engineWorld self.en) G Δ self.en →
+      ∀ (G : Ghost) (Δ : Ctx), ctor.d.unsafe_ = Δ.unsafe_ → Inv (scopedEngineWorld scope self.en) G Δ self.en →
         OuterOK rows self.en →
         ∀ rb, RawTermDenotes (termCell self.en.t.scope) body rb →
       ∀ ul, LvlEval (arenaCell self.en.t.u.levels) rl ul →
@@ -1021,12 +1021,12 @@ theorem ctor_tele_loop_ok :
         (values.val.length ≤ np.val → qs = pqs.take values.val.length) →
         (∀ y ∈ rf.val, y ∈ values.val) → GadgetsInv self.en.t rows self.gadgets →
       ∀ vs rest ckF nextF k0 k1 k2, out = (.Ok (vs, rest), ckF, nextF, k0, k1, k2) →
-        ∃ GF xs qsF rfF shF bodyF rbF, QuotePost rows G Δ self.en ckF.en GF ∧
+        ∃ GF xs qsF rfF shF bodyF rbF, QuotePost scope rows G Δ self.en ckF.en GF ∧
           GadgetsInv ckF.en.t rows ckF.gadgets ∧ GadgetsStep self ckF ∧
           nextF = (np, ps, ctor, vs, isImp, rl, f, inds, lvls, rfF, shF) ∧ vs.val = values.val ++ xs ∧
           OpenedRun ckF.en.t.scope ckF.en.locals vs.val qsF ∧
           CtorTele (termCell ckF.en.t.scope)
-            (CtorStep rows (engineWorld ckF.en) GF.locals Δ ckF np ps ul f inds lvls)
+            (CtorStep rows (scopedEngineWorld scope ckF.en) GF.locals Δ ckF np ps ul f inds lvls)
             (qs, rf, shapes) body xs (qsF, rfF, shF) bodyF ∧
           RawTermDenotes (termCell ckF.en.t.scope) bodyF rbF ∧
           RawTermDenotes (termCell ckF.en.t.scope) rest
@@ -1127,13 +1127,13 @@ theorem ctor_tele_loop_ok :
           (hvfp.grow' hps (hqS.trans hq1).locals) hpre1
           (fun y hy => by
             rw [hv1v]
-            rcases CtorArg.rf_sub (rows := rows) (W := engineWorld self1.en) (T := G1.locals) (Δ := Δ)
+            rcases CtorArg.rf_sub (rows := rows) (W := scopedEngineWorld scope self1.en) (T := G1.locals) (Δ := Δ)
                 ⟨hpar1, hfld1⟩ y hy with h1 | rfl
             · exact List.mem_append_left _ (hov ▸ hrfv y h1)
             · exact List.mem_append_right _ (List.mem_singleton_self _))
           hgI1 vs rest ckF nextF k0 k1 k2 rfl
       have hxF : TermArenasExtend self.en.t.scope ckF.en.t.scope := hqS.xN.trans (hq1.xN.trans hqR.xN)
-      have hstep : CtorStep rows (engineWorld ckF.en) GF.locals Δ ckF np ps ul f inds lvls (qs, rf, shapes) a x
+      have hstep : CtorStep rows (scopedEngineWorld scope ckF.en) GF.locals Δ ckF np ps ul f inds lvls (qs, rf, shapes) a x
           (qs ++ [q], rf', shapes') :=
         ⟨{ self with en := { self.en with t := t } }, q, ra, d, rfl,
           (fun y hy => by
@@ -1316,14 +1316,14 @@ theorem check_ctor_ok {ck ck' : check.Checker} {c : inductive.Ctor}
     {inds : Slice inductive.Ind} {params levels : Slice U32} {result : U32} {isImp : Bool}
     {fields : inductive.Fields} {shapes : alloc.vec.Vec (Option (U32 × Usize))}
     (h : inductive.check_ctor ck c inds params levels result isImp fields = Result.ok (.Ok shapes, ck'))
-    {G : Ghost} {Δ : Ctx} (hsafe : c.d.unsafe_ = Δ.unsafe_) (hinv : Inv (engineWorld ck.en) G Δ ck.en)
+    {G : Ghost} {Δ : Ctx} (hsafe : c.d.unsafe_ = Δ.unsafe_) (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en)
     (ho : OuterOK rows ck.en) (hty : c.d.ty.val < termLen ck.en.t.scope)
     {ul : Lvl} (hrl : LvlEval (arenaCell ck.en.t.u.levels) result ul)
     (himp0 : ∀ i0, inds.val[0]? = some i0 → i0.is_impredicative = isImp)
     {pqs : List (U32 × RawTerm)}
     (hps : OpenedRun ck.en.t.scope ck.en.locals params.val pqs) (hvfp : ValueFree ck.en.locals pqs)
     (hgI : GadgetsInv ck.en.t rows ck.gadgets) :
-    ∃ G', QuotePost rows G Δ ck.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep ck ck' ∧ CtorCert rows (engineWorld ck'.en) G'.locals Δ ck ck' c inds params levels ul fields shapes := by
+    ∃ G', QuotePost scope rows G Δ ck.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep ck ck' ∧ CtorCert rows (scopedEngineWorld scope ck'.en) G'.locals Δ ck ck' c inds params levels ul fields shapes := by
   unfold inductive.check_ctor at h
   obtain ⟨i0, hi0, h⟩ := bind_eq_ok h
   obtain ⟨⟨r0, ck1⟩, hinf, h⟩ := bind_eq_ok h
@@ -1429,14 +1429,14 @@ theorem check_ctors_loop_ok (inds : Slice inductive.Ind)
       ∀ shapes' ck', out = (.Ok shapes', ck') →
       ∀ (G : Ghost) (Δ : Ctx),
       (∀ x ∈ sliceRest iter, x.d.unsafe_ = Δ.unsafe_ ∧ ∃ r, RawTermDenotes (termCell c.en.t.scope) x.d.ty r) →
-      Inv (engineWorld c.en) G Δ c.en → OuterOK rows c.en → ∀ ul, LvlEval (arenaCell c.en.t.u.levels) result ul →
+      Inv (scopedEngineWorld scope c.en) G Δ c.en → OuterOK rows c.en → ∀ ul, LvlEval (arenaCell c.en.t.u.levels) result ul →
       (∀ i0, inds.val[0]? = some i0 → i0.is_impredicative = isImp) →
       ∀ pqs, OpenedRun c.en.t.scope c.en.locals params.val pqs → ValueFree c.en.locals pqs →
       GadgetsInv c.en.t rows c.gadgets →
-      ∃ G' shs, QuotePost rows G Δ c.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep c ck' ∧
+      ∃ G' shs, QuotePost scope rows G Δ c.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep c ck' ∧
         shapes'.val = shapes.val ++ shs ∧
         List.Forall₂ (fun x sh => ∃ ck0 : check.Checker, ck0.en.env = c.en.env ∧ ck0.en.context = c.en.context ∧
-          CtorCert rows (engineWorld ck'.en) G'.locals Δ ck0 ck' x inds params levels ul fields sh)
+          CtorCert rows (scopedEngineWorld scope ck'.en) G'.locals Δ ck0 ck' x inds params levels ul fields sh)
           (sliceRest iter) shs := by
   partial_induct inductive.check_ctors_loop
   intro loop ih iter c shapes out h shapes' ck' hout G Δ hall hinv ho ul hrl himp0 pqs hps hvfp hgI
@@ -1489,12 +1489,12 @@ theorem check_ctors_ok {ck ck' : check.Checker} {ctors : Slice inductive.Ctor}
     (h : inductive.check_ctors ck ctors inds params levels result isImp fields = Result.ok (.Ok shapes, ck'))
     {G : Ghost} {Δ : Ctx}
     (hall : ∀ x ∈ ctors.val, x.d.unsafe_ = Δ.unsafe_ ∧ ∃ r, RawTermDenotes (termCell ck.en.t.scope) x.d.ty r)
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en) {ul : Lvl} (hrl : LvlEval (arenaCell ck.en.t.u.levels) result ul)
+    (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en) {ul : Lvl} (hrl : LvlEval (arenaCell ck.en.t.u.levels) result ul)
     (himp0 : ∀ i0, inds.val[0]? = some i0 → i0.is_impredicative = isImp)
     {pqs : List (U32 × RawTerm)} (hps : OpenedRun ck.en.t.scope ck.en.locals params.val pqs)
     (hvfp : ValueFree ck.en.locals pqs) (hgI : GadgetsInv ck.en.t rows ck.gadgets) :
-    ∃ G', QuotePost rows G Δ ck.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep ck ck' ∧ List.Forall₂ (fun x sh => ∃ ck0 : check.Checker, ck0.en.env = ck.en.env ∧ ck0.en.context = ck.en.context ∧
-        CtorCert rows (engineWorld ck'.en) G'.locals Δ ck0 ck' x inds params levels ul fields sh)
+    ∃ G', QuotePost scope rows G Δ ck.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep ck ck' ∧ List.Forall₂ (fun x sh => ∃ ck0 : check.Checker, ck0.en.env = ck.en.env ∧ ck0.en.context = ck.en.context ∧
+        CtorCert rows (scopedEngineWorld scope ck'.en) G'.locals Δ ck0 ck' x inds params levels ul fields sh)
         ctors.val shapes.val := by
   unfold inductive.check_ctors at h
   obtain ⟨iter, hit, h⟩ := bind_eq_ok h

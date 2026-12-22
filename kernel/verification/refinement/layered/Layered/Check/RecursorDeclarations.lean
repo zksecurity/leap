@@ -16,7 +16,7 @@ open Leap.Refinement.Terms Leap.Refinement.Levels Layered.Terms Layered.Nbe Laye
 
 namespace Layered.Check
 
-variable {rows : U32 → Option env.Decl}
+variable {scope : CheckScope} {rows : U32 → Option env.Decl}
 
 theorem param_levels_loop_steps :
     ∀ (iter : core.slice.iter.Iter U32) (u : term.Universes) (acc : alloc.vec.Vec U32)
@@ -157,19 +157,19 @@ theorem terms_param_levels_cells {t t' : term.Terms} {ps : Slice U32} {ls : allo
 checked locals in order, numbered consecutively along the literal Π prefix. -/
 theorem binder_locals_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {ty : U32} {n : Usize}
     {vs : alloc.vec.Vec U32} (h : inductive.binder_locals ck ty n = Result.ok (.Ok vs, ck'))
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
+    (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     (hty : ty.val < termLen ck.en.t.scope) (hgI : GadgetsInv ck.en.t rows ck.gadgets) :
-    ∃ G' qs, QuotePost rows G Δ ck.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep ck ck' ∧
+    ∃ G' qs, QuotePost scope rows G Δ ck.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep ck ck' ∧
       OpenedRun ck'.en.t.scope ck'.en.locals vs.val qs ∧
       (∀ q ∈ qs, ck.en.locals.val.length ≤ q.1.val) ∧
-      (∃ e', PiPeel (engineWorld ck'.en) G'.locals Δ (termCell ck'.en.t.scope) ck'.gadgets ty qs e' ∧
+      (∃ e', PiPeel (scopedEngineWorld scope ck'.en) G'.locals Δ (termCell ck'.en.t.scope) ck'.gadgets ty qs e' ∧
         ∀ F, (∀ i, F i → i < ck.en.locals.val.length) → LocalsScoped ck.en.t.scope ck.en.locals.val F →
           RawScoped ck.en.t.scope ty F → TeleScoped F qs ∧
             RawScoped ck'.en.t.scope e' (addQs F qs) ∧
             LocalsScoped ck'.en.t.scope ck'.en.locals.val (addQs F qs)) ∧
       qs.length = n.val ∧
       (∀ r, RawTermDenotes (termCell ck.en.t.scope) ty r → LiteralBinderIds r ck.en.locals.val.length qs) ∧
-      NewLocalsReplayed ck.en ck'.en G' Δ := by
+      NewLocalsReplayed scope ck.en ck'.en G' Δ := by
   unfold inductive.binder_locals at h
   obtain ⟨G', qs, hq, hgR, hstR, hrun, hfr, hpeel, hlen, hlit, hrep⟩ :=
     binder_locals_loop_ok _ _ _ _ _ h vs ck' rfl G Δ hinv ho hty hgI ([] : List _) ⟨by simp [alloc.vec.Vec.new], .nil⟩
@@ -180,19 +180,19 @@ certificate; all their handles are fresh locals in order. -/
 theorem motive_infos_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {inds : Slice inductive.Ind}
     {params levels : Slice U32} {elim : U32} {infos : alloc.vec.Vec inductive.Info}
     (h : inductive.motive_infos ck inds params levels elim = Result.ok (.Ok infos, ck'))
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
+    (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     (htys : ∀ i ∈ inds.val, i.d.ty.val < termLen ck.en.t.scope)
     {pqs : List (U32 × RawTerm)} (hps : List.Forall₂ (VarOK ck.en.t.scope ck.en.locals) params.val pqs)
     (hpl : ∀ q ∈ pqs, q.1.val < ck.en.locals.val.length)
     (hL : LocalsScoped ck.en.t.scope ck.en.locals.val (addQs (fun _ => False) pqs))
     (hcls : ∀ i ∈ inds.val, RawScoped ck.en.t.scope i.d.ty (fun _ => False))
     (hgI : GadgetsInv ck.en.t rows ck.gadgets) :
-    ∃ G' qs, QuotePost rows G Δ ck.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep ck ck' ∧
+    ∃ G' qs, QuotePost scope rows G Δ ck.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep ck ck' ∧
       List.Forall₂ (fun i info => ∃ n0, ck.en.locals.val.length ≤ n0 ∧
-        MotiveCert (engineWorld ck'.en) G'.locals Δ ck'.en ck'.gadgets n0 pqs levels elim i info) inds.val infos.val ∧
+        MotiveCert (scopedEngineWorld scope ck'.en) G'.locals Δ ck'.en ck'.gadgets n0 pqs levels elim i info) inds.val infos.val ∧
       OpenedRun ck'.en.t.scope ck'.en.locals (infos.val.flatMap infoHandles) qs ∧
       (∀ q ∈ qs, ck.en.locals.val.length ≤ q.1.val) ∧
-      NewLocalsReplayed ck.en ck'.en G' Δ := by
+      NewLocalsReplayed scope ck.en ck'.en G' Δ := by
   unfold inductive.motive_infos at h
   obtain ⟨iter, hiter, h⟩ := bind_eq_ok h
   unfold SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter at hiter
@@ -372,7 +372,7 @@ theorem recursor_declarations_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker}
     {ctors : Slice inductive.Ctor} {shapes : Slice (alloc.vec.Vec (Option (U32 × Usize)))}
     {recnames recps levels : Slice U32} {k has_large_elim : Bool} {elim : U32} {decls : alloc.vec.Vec env.Decl}
     (h : inductive.recursor_declarations ck inds ctors shapes recnames recps levels k has_large_elim elim = Result.ok (.Ok decls, ck'))
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
+    (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     (htys : ∀ i ∈ inds.val, i.d.ty.val < termLen ck.en.t.scope)
     {crs : List (inductive.Ctor × RawTerm × List (Option (RawTerm × Nat)))}
     (hcr : List.Forall₂ (CtorRaw ck.en.t.scope) (ctors.val.zip shapes.val) crs)
@@ -384,13 +384,13 @@ theorem recursor_declarations_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker}
       (qsM : List (U32 × RawTerm)) (n0 : Nat) (ms : List U32) (cas : List CtorArgsT)
       (opens : List (List (U32 × RawTerm))) (Miv : List (U32 × RawTerm))
       (Rs : List (inductive.Ctor × List RawTerm × List (U32 × RawTerm) × List RecDec)),
-      QuotePost rows G Δ ck.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep ck ck' ∧
+      QuotePost scope rows G Δ ck.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep ck ck' ∧
       self.names = recnames ∧ self.universes = recps ∧ self.k = k ∧ inds.val[0]? = some i0 ∧
       List.Forall₂ (fun l p => arenaCell ck'.en.t.u.levels l.val = some (.Param p)) self.levels.val recps.val ∧
       pqs.length = i0.params.val ∧ List.Forall₂ (VarOK ck'.en.t.scope ck'.en.locals) self.params.val pqs ∧
-      (∃ e', PiPeel (engineWorld ck'.en) G'.locals Δ (termCell ck'.en.t.scope) ck'.gadgets i0.d.ty pqs e') ∧
+      (∃ e', PiPeel (scopedEngineWorld scope ck'.en) G'.locals Δ (termCell ck'.en.t.scope) ck'.gadgets i0.d.ty pqs e') ∧
       self.motives.val = infos.map (·.motive) ∧
-      List.Forall₂ (fun i info => ∃ n, MotiveCert (engineWorld ck'.en) G'.locals Δ ck'.en ck'.gadgets n pqs levels elim i info)
+      List.Forall₂ (fun i info => ∃ n, MotiveCert (scopedEngineWorld scope ck'.en) G'.locals Δ ck'.en ck'.gadgets n pqs levels elim i info)
         inds.val infos ∧
       List.Forall₂ (InfoIn ck'.en.t.scope ck'.en.locals) infos Is ∧ (∀ iq ∈ Is, InfoOrd iq) ∧
       qsM = Is.flatMap (fun iq => iq.1 ++ [iq.2.1, iq.2.2]) ∧
@@ -405,7 +405,7 @@ theorem recursor_declarations_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker}
         (Miv.map fun q => RawTerm.free q.1) Rs Is i0.params (Slice.len inds) k has_large_elim) decls.val (inds.val.zipIdx 0) ∧
       TeleScoped (fun _ => False) pqs ∧
       (∀ r, RawTermDenotes (termCell ck.en.t.scope) i0.d.ty r → LiteralBinderIds r ck.en.locals.val.length pqs) ∧
-      NewLocalsReplayed ck.en ck'.en G' Δ := by
+      NewLocalsReplayed scope ck.en ck'.en G' Δ := by
   unfold inductive.recursor_declarations at h
   obtain ⟨⟨reclevels, t⟩, hpl, h⟩ := bind_eq_ok h
   obtain ⟨i0, hi0, h⟩ := bind_eq_ok h
@@ -435,7 +435,7 @@ theorem recursor_declarations_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker}
   subst hd hc4
   -- the universe levels, the parameters and the motive infos
   obtain ⟨hinvT, hoT, hXT, hsT, hxLT⟩ := hinv.level_step ho (terms_param_levels_steps hpl)
-  have hqT : QuotePost rows G Δ ck.en { ck.en with t := t } G :=
+  have hqT : QuotePost scope rows G Δ ck.en { ck.en with t := t } G :=
     QuotePost.of_terms hinvT hoT (by rw [hsT]; exact TermArenasExtend.refl _) hxLT hXT
   have hi0v : inds.val[0]? = some i0 := by
     have := Layered.Nbe.slice_index_usize_eq hi0
@@ -540,7 +540,7 @@ theorem recursor_declarations_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker}
   have hne3 : ck3.en.locals.val ≠ [] := by obtain ⟨ad, had⟩ := hq3.locals; rw [had]; simp [hne2]
   have hq4 := scope_write_post hq3.inv hq3.outer hsc4 hok4 hx4
   have hen : ck4.en = { ck3.en with t := ck4.en.t } := congrArg check.Checker.en hck4
-  have hq4' : QuotePost rows G3 Δ ck3.en ck4.en G3 := by rw [hen]; exact hq4
+  have hq4' : QuotePost scope rows G3 Δ ck3.en ck4.en G3 := by rw [hen]; exact hq4
   have hL : ck4.en.locals = ck3.en.locals := by rw [hen]
   have hq' := hq03.trans hq4'
   have hg43 : ck4.gadgets = ck3.gadgets := by rw [hck4]

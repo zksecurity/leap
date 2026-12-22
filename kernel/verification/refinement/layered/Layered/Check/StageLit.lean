@@ -3,6 +3,7 @@ import Layered.Check.LitCerts
 import Layered.Nbe.LitInfer
 import Layered.Check.EnvGrow
 import Layered.Check.VerdictProvenance
+import Layered.Check.WorldIn
 
 /-!
 # Literal-free rows at a stage
@@ -31,11 +32,13 @@ theorem NodeBelow.lift {nodes : Nat → Option expr_ast.Node} {root c e : U32} {
 theorem RawTermDenotes.litNode {nodes : Nat → Option expr_ast.Node} {g : LitGate} {root : U32} {raw : RawTerm}
     (h : RawTermDenotes nodes root raw) (hl : RawHasLit g raw) :
     ∃ e, NodeBelow nodes root e ∧
-      ((g.nat = true ∧ ∃ k, nodes e.val = some (.Nat k)) ∨ (g.str = true ∧ ∃ s, nodes e.val = some (.Str s))) := by
+      ((g.nat = true ∧ ∃ k, nodes e.val = some (.Nat k)) ∨ (g.str = true ∧ ∃ s, nodes e.val = some (.Str s)) ∨
+        (g.byteArray = true ∧ ∃ bs, nodes e.val = some (.ByteArray bs))) := by
   induction h with
   | bound _ | free _ | sort _ | const _ => exact hl.elim
   | natLit hn => exact ⟨_, .root, .inl ⟨hl, _, hn⟩⟩
-  | strLit hn => exact ⟨_, .root, .inr ⟨hl, _, hn⟩⟩
+  | strLit hn => exact ⟨_, .root, .inr (.inl ⟨hl, _, hn⟩)⟩
+  | byteArrayLit hn => exact ⟨_, .root, .inr (.inr ⟨hl, _, hn⟩)⟩
   | app hn _ _ ih1 ih2 =>
     rcases hl with hl | hl
     · obtain ⟨e, hb, he⟩ := ih1 hl
@@ -65,26 +68,29 @@ support name of each gated kind is not spelled. -/
 theorem rows_lit_of_declsClosed {t : term.Terms} {ev : env.Environment} {rows : U32 → Option env.Decl}
     {g : LitGate} (hDC : DeclsClosed t ev) (hr : EnvRows ev rows)
     (hnat : g.nat = true → ∃ nm ∈ natLitNames, ¬ Spelled ev nm)
-    (hstr : g.str = true → ∃ nm ∈ strLitNames, ¬ Spelled ev nm) :
+    (hstr : g.str = true → ∃ nm ∈ strLitNames, ¬ Spelled ev nm)
+    (hbytes : g.byteArray = true → ∃ nm ∈ byteArrayLitNames, ¬ Spelled ev nm) :
     ∀ n d, rows n = some d → ∀ root ∈ declRoots d, ∀ raw,
       RawTermDenotes (termCell t.scope) root raw → ¬ RawHasLit g raw := by
   intro n d hd root hroot raw hraw hl
   have hlook : lookupDeclInMap ev.decls n = Result.ok (some d) := by rw [hr.map n, hd]
   obtain ⟨e, hb, hlit⟩ := RawTermDenotes.litNode hraw hl
-  rcases hlit with ⟨hg, k, hk⟩ | ⟨hg, s', hs⟩
+  rcases hlit with ⟨hg, k, hk⟩ | ⟨hg, s', hs⟩ | ⟨hg, bs, hbs⟩
   · obtain ⟨nm, hnm, hns⟩ := hnat hg
     exact hns (hDC.nat n d hlook root hroot e k hb hk nm hnm)
   · obtain ⟨nm, hnm, hns⟩ := hstr hg
     exact hns (hDC.str n d hlook root hroot e s' hb hs nm hnm)
+  · obtain ⟨nm, hnm, hns⟩ := hbytes hg
+    exact hns (hDC.byteArray n d hlook root hroot e bs hb hbs nm hnm)
 
 /-- The rows of an engine whose roots decode to terms without a gated literal give a literal-free world. -/
-theorem litWorld_engine_of_rows {en : nbe.Engine} {ctx : synthetic.Context} {rows : U32 → Option env.Decl}
+theorem litWorld_engine_of_rows {scope : CheckScope} {en : nbe.Engine} {ctx : synthetic.Context} {rows : U32 → Option env.Decl}
     {g : LitGate} (hE : EnvOK en.t en.env ctx rows)
     (hR : ∀ n d, rows n = some d → ∀ root ∈ declRoots d, ∀ raw,
       RawTermDenotes (termCell en.t.scope) root raw → ¬ RawHasLit g raw) :
-    LitWorld (engineWorld en) g (fun _ => False) := by
+    LitWorld (scopedEngineWorld scope en) g (fun _ => False) := by
   have hclosed : ∀ n d root, rows n = some d → root ∈ declRoots d → TermClosed en.t root →
-      LitTerm (engineWorld en) g (fun _ => False) root := by
+      LitTerm (scopedEngineWorld scope en) g (fun _ => False) root := by
     intro n d root hd hroot hcl
     obtain ⟨raw, hraw, hfb⟩ := hcl
     refine RawTermDenotes.litTerm (fun _ => rfl) hraw (hR n d hd root hroot raw hraw) fun i hi => ?_
@@ -92,6 +98,7 @@ theorem litWorld_engine_of_rows {en : nbe.Engine} {ctx : synthetic.Context} {row
     have := freeIn_lt hu
     omega
   intro n di hdi
+  change (engineWorld en).decl n = some di at hdi
   rw [engineWorld_decl_rows hE.table] at hdi
   obtain ⟨d, hd, rfl⟩ := Option.map_eq_some_iff.mp hdi
   refine ⟨hclosed n d d.ty hd (List.mem_cons_self ..) (hE.tyClosed n d hd), fun v hints hk => ?_,
@@ -102,23 +109,31 @@ theorem litWorld_engine_of_rows {en : nbe.Engine} {ctx : synthetic.Context} {row
     exact hclosed n d r.rhs hd (by simp [declRoots, hk]; exact .inr ⟨r, hr, rfl⟩)
       (hE.rhsClosed n d np ni nm nmin rules k ind r hd hk hr)
 
-/-- The string schema needs every one of its slots. -/
-theorem stringTypeSchema_slots {W : World} {e : U32} (h : W.StringTypeSchema e) :
-    W.known.nat ≠ none ∧ W.known.string ≠ none ∧ W.known.string_of_list ≠ none ∧ W.known.char_ ≠ none ∧
-      W.known.char_of_nat ≠ none ∧ W.known.list ≠ none ∧ W.known.list_nil ≠ none ∧ W.known.list_cons ≠ none := by
-  obtain ⟨-, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h1, _, _, h2, _, _, h3, _, _, h4, _, _, h5, _, _, h6, _, _, h7, _, _, h8, _, _, _⟩ := h
-  simp [h1, h2, h3, h4, h5, h6, h7, h8]
+/-- The byte-array schema requires all twelve support slots. -/
+theorem byteArrayTypeSchema_slots {W : World} (h : W.ByteArrayTypeSchema) :
+    none ∉ World.byteArraySchemaNames W.known := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
+    hn, _, _, hz, _, _, hs, _, _, hl, _, _, hnil, _, _, hcons, _, _, hu, _, _, hof, _, _,
+    ha, _, _, ham, _, _, hb, _, _, hbm, _⟩ := h
+  simp [World.byteArraySchemaNames, hn, hz, hs, hl, hnil, hcons, hu, hof, ha, ham, hb, hbm]
 
-/-- A fully inferred term reaches no gated literal when its world has no `Nat` for the `Nat` gate and no string
-schema for the string gate. -/
+/-- Strings additionally require the four string and character slots. -/
+theorem stringTypeSchema_slots {W : World} {e : U32} (h : W.StringTypeSchema e) :
+    none ∉ World.stringSchemaNames W.known := by
+  obtain ⟨-, hba, _, _, _, _, _, _, _, _, _, _, _, _, _, hs, _, _, _, hof, _, _, hc, _, _, hn, _⟩ := h
+  simp [World.stringSchemaNames, hs, hof, hc, hn, byteArrayTypeSchema_slots hba]
+
+/-- Fully inferred terms cannot use a gated literal whose schema is unavailable. -/
 theorem Replays.inferFull_noLit {W : World} {T : LocalTable} {Δ : Ctx} {e : U32} {τ : CVal} {g : LitGate}
     (h : Replays W T Δ (.infer .full CEnv.empty e τ)) (hnat : g.nat = true → W.known.nat = none)
-    (hstr : g.str = true → ∀ e', ¬ W.StringTypeSchema e') : ¬ TermHasLit W.node g e := fun ht => by
+    (hstr : g.str = true → ∀ e', ¬ W.StringTypeSchema e')
+    (hbytes : g.byteArray = true → ¬ W.ByteArrayTypeSchema) : ¬ TermHasLit W.node g e := fun ht => by
   have hd := h _ (oframe_of_localTable T Δ)
-  rcases Derives.inferFullLit (g := g) hd ht with ⟨hg, n, hn⟩ | ⟨hg, e', hs⟩
+  rcases Derives.inferFullLit (g := g) hd ht with ⟨hg, n, hn⟩ | ⟨hg, e', hs⟩ | ⟨hg, hb⟩
   · rw [hnat hg] at hn
     cases hn.1
   · exact hstr hg e' hs
+  · exact hbytes hg hb
 
 theorem slice_next_total {α : Type} (it : core.slice.iter.Iter α) :
     ∃ r, core.slice.iter.IteratorSliceIter.next it = Result.ok r := by
@@ -212,40 +227,18 @@ theorem stageGate_literal {k1 k3 : nbe.Known} {added : List U32} {E3names : Nat 
     ((stageGate k1 k3).nat = true →
       inductive.literal_has_occ ev (Array.to_slice term.NAT_LITERAL_NAMES) names = Result.ok true) ∧
     ((stageGate k1 k3).str = true →
-      inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = Result.ok true) := by
-  have go := fun (lits : Slice Str) (i : Nat) (text : Str) ht hlit {o1 o3 : Option U32} h1 h3 hne =>
-    slot_changed_literal (lits := lits) i text hcls hslot3 hget hun hadded ht hlit (o1 := o1) (o3 := o3) h1 h3 hne
-  refine ⟨fun h => ?_, fun h => ?_⟩
-  · simp only [stageGate, decide_eq_true_eq] at h
-    exact go _ 0 (toStr "Nat") (by simp [knownTexts])
-      (by simp [term.NAT_LITERAL_NAMES, Array.to_slice, Array.make]) (by simp [knownOptions])
-      (by simp [knownOptions]) h
-  · simp only [stageGate, decide_eq_true_eq] at h
-    rcases h with h | h | h | h | h | h | h | h
-    · exact go _ 0 (toStr "Nat") (by simp [knownTexts])
-        (by simp [term.STRING_LITERAL_NAMES, Array.to_slice, Array.make]) (by simp [knownOptions])
-        (by simp [knownOptions]) h
-    · exact go _ 3 (toStr "String") (by simp [knownTexts])
-        (by simp [term.STRING_LITERAL_NAMES, Array.to_slice, Array.make]) (by simp [knownOptions])
-        (by simp [knownOptions]) h
-    · exact go _ 4 (toStr "String.ofList") (by simp [knownTexts])
-        (by simp [term.STRING_LITERAL_NAMES, Array.to_slice, Array.make]) (by simp [knownOptions])
-        (by simp [knownOptions]) h
-    · exact go _ 5 (toStr "Char") (by simp [knownTexts])
-        (by simp [term.STRING_LITERAL_NAMES, Array.to_slice, Array.make]) (by simp [knownOptions])
-        (by simp [knownOptions]) h
-    · exact go _ 6 (toStr "Char.ofNat") (by simp [knownTexts])
-        (by simp [term.STRING_LITERAL_NAMES, Array.to_slice, Array.make]) (by simp [knownOptions])
-        (by simp [knownOptions]) h
-    · exact go _ 7 (toStr "List") (by simp [knownTexts])
-        (by simp [term.STRING_LITERAL_NAMES, Array.to_slice, Array.make]) (by simp [knownOptions])
-        (by simp [knownOptions]) h
-    · exact go _ 8 (toStr "List.nil") (by simp [knownTexts])
-        (by simp [term.STRING_LITERAL_NAMES, Array.to_slice, Array.make]) (by simp [knownOptions])
-        (by simp [knownOptions]) h
-    · exact go _ 9 (toStr "List.cons") (by simp [knownTexts])
-        (by simp [term.STRING_LITERAL_NAMES, Array.to_slice, Array.make]) (by simp [knownOptions])
-        (by simp [knownOptions]) h
+      inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = Result.ok true) ∧
+    ((stageGate k1 k3).byteArray = true →
+      inductive.literal_has_occ ev (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) names = Result.ok true) := by
+  have go {spells : List Lean.Name} {slots : List (Option U32)} (lits : Slice Str)
+      (hlits : lits.val = spells.map (fun nm : Lean.Name => toStr (nm.toStringWithSep "." false)))
+      (h : ChangedSlot k1 k3 spells slots) : inductive.literal_has_occ ev lits names = Result.ok true := by
+    obtain ⟨i, nm, o1, o3, mem, _, text, h1, h3, ne⟩ := h
+    exact slot_changed_literal i (toStr (nm.toStringWithSep "." false)) hcls hslot3 hget hun hadded
+      (by simp [text]) (by rw [hlits]; exact List.mem_map_of_mem mem) h1 h3 ne
+  exact ⟨fun h => go _ (by unfold term.NAT_LITERAL_NAMES; rfl) (stageGate_nat h),
+    fun h => go _ (by unfold term.STRING_LITERAL_NAMES; rfl) (stageGate_str h),
+    fun h => go _ (by unfold term.BYTE_ARRAY_LITERAL_NAMES; rfl) (stageGate_bytes h)⟩
 
 /-- A constructor type that `inductive::uniform` accepted holds no literal of a kind the literal check finds in
 the block. -/
@@ -256,6 +249,8 @@ theorem uniform_gate_noLit {t t' : term.Terms} {ev : env.Environment} {names : a
         (inductive.literal_has_occ ev (Array.to_slice term.NAT_LITERAL_NAMES) (alloc.vec.Vec.deref names) =
           Result.ok false)
         (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) (alloc.vec.Vec.deref names) =
+          Result.ok false)
+        (inductive.literal_has_occ ev (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) (alloc.vec.Vec.deref names) =
           Result.ok false) 0 raw)
     (hcl : TermClosed t ty) (hx : TermArenasExtend t.scope t'.scope)
     (hnat : g.nat = true →
@@ -263,15 +258,20 @@ theorem uniform_gate_noLit {t t' : term.Terms} {ev : env.Environment} {names : a
         Result.ok true)
     (hstr : g.str = true →
       inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) (alloc.vec.Vec.deref names) =
+        Result.ok true)
+    (hbytes : g.byteArray = true →
+      inductive.literal_has_occ ev (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) (alloc.vec.Vec.deref names) =
         Result.ok true) :
     ∀ rc, RawTermDenotes (termCell t'.scope) ty rc → ¬ RawHasLit g rc := by
   intro rc hrc hl
   obtain ⟨raw, hraw, -⟩ := hcl
   cases RawTermDenotes.functional hrc (RawTermDenotes.mono hx.cells hraw)
-  rcases Uniform.hasLit (hU rc hraw) hl with ⟨hg, hok⟩ | ⟨hg, hok⟩
+  rcases Uniform.hasLit (hU rc hraw) hl with ⟨hg, hok⟩ | ⟨hg, hok⟩ | ⟨hg, hok⟩
   · rw [hnat hg] at hok
     cases Result.ok_injective hok
   · rw [hstr hg] at hok
+    cases Result.ok_injective hok
+  · rw [hbytes hg] at hok
     cases Result.ok_injective hok
 
 /-- A scoped telescope's binder types reach only the allowed locals and earlier binders. -/
