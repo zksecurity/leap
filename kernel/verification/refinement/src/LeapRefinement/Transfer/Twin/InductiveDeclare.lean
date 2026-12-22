@@ -1,6 +1,7 @@
 import LeapRefinement.Transfer.Twin.EnvInstallM4
 import LeapRefinement.Transfer.Twin.InductiveRecursorNames
 import LeapRefinement.Transfer.Twin.ParseViewsLoops
+import LeapRefinement.Host.Twin.Bodies.L008_0
 import Layered.Check.EnvInsert
 import Layered.Check.KnownResolutions
 import Layered.Check.ModuleDeclareFacts
@@ -414,6 +415,76 @@ theorem inductive.declare_constructors_src
   obtain ⟨_, stepEq, run⟩ := body_bind_lift_ok run
   rw [stepEq, bind_ok]
   exact inductive.declare_constructors_loop_src names nameMap declMap closures legal run
+
+/-- Replay each temporary axiom former insertion and stop on the first refusal. -/
+theorem inductive.declare_inductive_formers_as_axioms_loop_src
+    {s out : parse.Input} {iter : core.slice.iter.Iter inductive.Ind}
+    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    {own : Option InputId} {q rest : Cursor pureSignature}
+    (names : ArenaWF s.env.names)
+    (nameMap : ∀ fm, s.env.name_map.deref.flat = some fm →
+      FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
+    (declMap : ∀ fm, s.env.decls.deref.flat = some fm →
+      FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
+    (closures : ∀ current, s.views.current = some current →
+      FlatBaseOK GetKind.VecU64.kind.record s.views.closures)
+    (legal : AllReplies (LegalReply pureClosures own) q)
+    (run : (Twin.Body.Kernel.inductive.declare_inductive_formers_as_axioms_loop iter s).eval
+      (Twin.Body.Kernel.inductive.declare_inductive_formers_as_axioms_loop iter s).entry q = .ok ((r, out), rest)) :
+    inductive.declare_inductive_formers_as_axioms_loop iter s = .ok (r, out) := by
+  rw [Twin.Body.Kernel.inductive.declare_inductive_formers_as_axioms_loop.eq_body] at run
+  let spec (_ : Unit) (p : core.slice.iter.Iter inductive.Ind × parse.Input)
+      (cursor : Cursor pureSignature) (out : InsertVerdict × parse.Input) (_ : Cursor pureSignature) :=
+    let (iter, input) := p
+    InsertReads input → AllReplies (LegalReply pureClosures own) cursor →
+      inductive.declare_inductive_formers_as_axioms_loop iter input = Result.ok out
+  refine Body.mutual_spec (spec := spec) _ ?_ () (iter, s)
+    q (r, out) rest run ⟨names, nameMap, declMap, closures⟩ legal
+  intro _ ⟨iter, s⟩ calls ih cursor out tail run wf legal
+  dsimp only at wf run ⊢
+  rw [inductive.declare_inductive_formers_as_axioms_loop.eq_def]
+  obtain ⟨⟨next, iter⟩, iterEq, run⟩ := bind_lift_ok run
+  rw [iterEq, bind_ok]
+  simp only [Aeneas.Std.uncurry_apply_pair]
+  cases next with
+  | none => exact (MBody.evalWith_lift_ok run).1
+  | some p =>
+    dsimp only at run ⊢
+    obtain ⟨_, rowEq, run⟩ := bind_lift_ok run
+    rw [rowEq, bind_ok]
+    obtain ⟨⟨verdict, next⟩, _, insert, run⟩ := bind_body_ok run
+    have source := parse.Input.insert_decl_src wf.names wf.nameMap wf.declMap wf.closures legal insert
+    rw [source, bind_ok]
+    simp only [Aeneas.Std.uncurry_apply_pair]
+    cases verdict with
+    | Err err => exact (MBody.evalWith_lift_ok run).1
+    | Ok u =>
+      cases u
+      obtain ⟨_, pre⟩ := body_prefix _ _ insert
+      exact ih () _ _ _ _ (MBody.evalWith_call_ok run)
+        (wf.after_insert source) (allReplies_suffix (pre ▸ legal))
+
+/-- Replay temporary axiom former installation over the submitted inductive slice. -/
+theorem inductive.declare_inductive_formers_as_axioms_src
+    {s out : parse.Input} {inds : Slice inductive.Ind}
+    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    {own : Option InputId} {q rest : Cursor pureSignature}
+    (names : ArenaWF s.env.names)
+    (nameMap : ∀ fm, s.env.name_map.deref.flat = some fm →
+      FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
+    (declMap : ∀ fm, s.env.decls.deref.flat = some fm →
+      FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
+    (closures : ∀ current, s.views.current = some current →
+      FlatBaseOK GetKind.VecU64.kind.record s.views.closures)
+    (legal : AllReplies (LegalReply pureClosures own) q)
+    (run : (Twin.Body.Kernel.inductive.declare_inductive_formers_as_axioms s inds).eval
+      (Twin.Body.Kernel.inductive.declare_inductive_formers_as_axioms s inds).entry q = .ok ((r, out), rest)) :
+    inductive.declare_inductive_formers_as_axioms s inds = .ok (r, out) := by
+  rw [Twin.Body.Kernel.inductive.declare_inductive_formers_as_axioms.eq_body] at run
+  rw [inductive.declare_inductive_formers_as_axioms.eq_def]
+  obtain ⟨_, stepEq, run⟩ := body_bind_lift_ok run
+  rw [stepEq, bind_ok]
+  exact inductive.declare_inductive_formers_as_axioms_loop_src names nameMap declMap closures legal run
 
 /-- Replay each recursor declaration insertion and stop on the first refusal. -/
 theorem inductive.declare_loop_src
