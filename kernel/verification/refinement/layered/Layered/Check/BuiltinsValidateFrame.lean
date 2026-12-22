@@ -1104,13 +1104,12 @@ theorem staticWorld_extends_of_priv_ext {t₀ t₁ : term.Terms}
   have hAuth : ∀ n, (staticWorld t₀ ev ctx kn).authorized n ↔ (staticWorld t₁ ev ctx kn).authorized n := by
     intro n
     unfold staticWorld; dsimp only
-    exact ⟨fun ⟨a, b⟩ => ⟨a, (nativeAuthorizedFrame t₀ t₁ ev ctx rows n hok0 hlw0 hE0 hxN hxL).mpr b⟩,
-           fun ⟨a, b⟩ => ⟨a, (nativeAuthorizedFrame t₀ t₁ ev ctx rows n hok0 hlw0 hE0 hxN hxL).mp b⟩⟩
+    exact (nativeAuthorizedFrame t₀ t₁ ev ctx rows n hok0 hlw0 hE0 hxN hxL).symm
   have hNat : ∀ n op, (staticWorld t₀ ev ctx kn).natOp n = some op → (staticWorld t₁ ev ctx kn).natOp n = some op := by
     intro n op h
     have e : (staticWorld t₁ ev ctx kn).natOp n = (staticWorld t₀ ev ctx kn).natOp n := rfl
     rw [e]; exact h
-  refine ⟨?node, ?src, ?level, fun _ _ h => h, rfl, hNat, fun n h => (hAuth n).mp h⟩
+  refine ⟨?node, ?src, ?level, fun _ _ h => h, rfl, hNat, fun _ _ h => h, fun n h => (hAuth n).mp h⟩
   case node =>
     intro e n h
     unfold staticWorld at h ⊢
@@ -1138,7 +1137,7 @@ theorem staticWorld_extends_of_priv_ext {t₀ t₁ : term.Terms}
 mutual
 def InBaseVal (N : Nat) : CVal → Prop
   | .sort _ => True
-  | .nat _ => True
+  | .nat _ | .byteArray _ => True
   | .unused => True
   | .str e => e.val < N
   | .lam d σ b => d.val < N ∧ b.val < N ∧ InBaseEnv N σ
@@ -1251,7 +1250,7 @@ private theorem inBaseTag_tagRel {N : Nat} {P : U32 → nbe.Class → Prop}
   | lam _ ih => intro ⟨ha, hb, hc⟩; exact ⟨ha, hb, ih hc⟩
   | pi _ ih => intro ⟨ha, hb, hc⟩; exact ⟨ha, hb, ih hc⟩
   | lamType _ _ ih1 ih2 => intro ⟨ha, hb, hc⟩; exact ⟨ih1 ha, hb, ih2 hc⟩
-  | sort | nat | unused | const _ _ | nil | cellsNil => intro _; trivial
+  | sort | nat | byteArray | unused | const _ _ | nil | cellsNil => intro _; trivial
   | str => intro h; exact h
   | rigid _ ih | proj _ ih | stuck _ ih | env _ ih | none _ ih => intro h; exact ih h
   | loc _ ih => intro ⟨ha, hb⟩; exact ⟨ih ha, hb⟩
@@ -1267,6 +1266,7 @@ private theorem tagRel_imp {P Q : U32 → nbe.Class → Prop} (hPQ : ∀ n c, P 
   | sort => exact .sort
   | nat => exact .nat
   | str => exact .str
+  | byteArray => exact .byteArray
   | unused => exact .unused
   | rigid _ ih => exact .rigid ih
   | loc _ ih => exact .loc ih
@@ -1294,7 +1294,7 @@ private theorem inBaseVal_snocApp {N : Nat} {c a : CVal}
   cases c with
   | neutral h args =>
     exact ⟨hc.1, inBaseList_append hc.2 ⟨ha, trivial⟩⟩
-  | sort _ | nat _ | unused | str _ | lam _ _ _ | pi _ _ _ | lamType _ _ _ => exact hc
+  | sort _ | nat _ | unused | str _ | byteArray _ | lam _ _ _ | pi _ _ _ | lamType _ _ _ => exact hc
 
 private theorem inBaseVal_rigidVar {N k : Nat} {ty : CVal} (h : InBaseVal N ty) :
     InBaseVal N (.rigidVar k ty) := ⟨h, trivial⟩
@@ -1334,8 +1334,8 @@ def FormInBase (N : Nat) : Form → Prop
   | .apply f a _ => InBaseVal N f ∧ InBaseVal N a
   | .applySpine f args _ => InBaseVal N f ∧ InBaseList N args
   | .project s _ _ _ => InBaseVal N s
-  | .strList _ _ _ => True
-  | .strCtor s _ => InBaseVal N s
+  | .byteList _ _ | .byteArrayData _ _ => True
+  | .byteArrayType _ s _ => InBaseVal N s
   | .stringType _ s _ => InBaseVal N s
   | .asNat v _ => InBaseVal N v
   | .whnf v _ => InBaseVal N v
@@ -1343,7 +1343,7 @@ def FormInBase (N : Nat) : Form → Prop
   | .iotaK _ _ _ m _ => InBaseVal N m
   | .iotaEta _ m _ => InBaseVal N m
   | .iotaLit m _ => InBaseVal N m
-  | .iotaCheck _ _ _ _ pre m => InBaseList N pre ∧ InBaseVal N m
+  | .iotaCheck _ _ _ pre m => InBaseList N pre ∧ InBaseVal N m
   | .quotCheck _ _ pre m => InBaseList N pre ∧ InBaseVal N m
   | .kCtor _ _ m _ => InBaseVal N m
   | .structEta _ m _ => InBaseVal N m
@@ -1374,6 +1374,10 @@ def FormInBase (N : Nat) : Form → Prop
   | .projType _ s st _ _ _ => InBaseVal N s ∧ InBaseVal N st
   | .projFields s _ _ _ T _ => InBaseVal N s ∧ InBaseVal N T
   | .checkValue _ σ v t => InBaseEnv N σ ∧ v.val < N ∧ t.val < N
+  | .unitLike T => InBaseVal N T
+  | .unitFields T => InBaseVal N T
+  | .partialRec other o_ty s s_ty _ =>
+      InBaseVal N other ∧ InBaseVal N o_ty ∧ InBaseVal N s ∧ InBaseVal N s_ty
 
 /-- Output positions of a `Form` lie in `t₀` (`< N`). -/
 def FormOutInBase (N : Nat) : Form → Prop
@@ -1381,8 +1385,8 @@ def FormOutInBase (N : Nat) : Form → Prop
   | .apply _ _ r => InBaseVal N r
   | .applySpine _ _ r => InBaseVal N r
   | .project _ _ _ r => InBaseVal N r
-  | .strList _ _ r => InBaseVal N r
-  | .strCtor _ r => InBaseVal N r
+  | .byteList _ r | .byteArrayData _ r => InBaseVal N r
+  | .byteArrayType _ _ τ => InBaseVal N τ
   | .stringType _ _ τ => InBaseVal N τ
   | .whnf _ r => InBaseVal N r
   | .step _ r => InBaseVal N r
@@ -1425,7 +1429,7 @@ theorem children_lt_of_storeOK {t : term.Terms} (hok : StoreOK t.u.levels t.scop
     rw [hc] at hc'; cases hc'
     exact ⟨rawTermDenotes_lt hok.terms.store ht, rawTermDenotes_lt hok.terms.store hv, rawTermDenotes_lt hok.terms.store hb⟩
   | proj hc' hs => rw [hc] at hc'; cases hc'; exact rawTermDenotes_lt hok.terms.store hs
-  | bound hc' | free hc' | sort hc' | const hc' | natLit hc' | strLit hc' => rw [hc] at hc'; cases hc'; trivial
+  | bound hc' | free hc' | sort hc' | const hc' | natLit hc' | strLit hc' | byteArrayLit hc' => rw [hc] at hc'; cases hc'; trivial
 
 /-- A node read at the extended store below the old store's length is the old store's node. The old store decodes:
 `TermStoreWF` alone does not make a packed cell decode against its side arenas. Route: `hok0.decodes e he` gives the
@@ -1453,7 +1457,7 @@ private theorem srcLevel_down {t₀ t₁ : term.Terms} {ev : env.Environment} {c
     {l : U32} {u : level_ast.Univ} (hl : l.val < arenaLen t₀.u.levels)
     (h1 : (staticWorld t₁ ev ctx kn).srcLevel l = some u) :
     (staticWorld t₀ ev ctx kn).srcLevel l = some u := by
-  obtain ⟨u0, h0⟩ := arenaCell_of_lt hwf0 hl
+  obtain ⟨u0, h0⟩ := hwf0.cells _ hl
   have h1' := hxL l.val u0 h0
   change arenaCell t₁.u.levels l.val = some u at h1
   rw [h1'] at h1; cases h1; exact h0
@@ -1522,6 +1526,7 @@ private theorem avoids_iff_of_lt {t₀ t₁ : term.Terms} {ev : env.Environment}
     | const hc => exact .const (hxN.cells _ _ hc)
     | nat hc => exact .nat (hxN.cells _ _ hc)
     | str hc => exact .str (hxN.cells _ _ hc)
+    | byteArray hc => exact .byteArray (hxN.cells _ _ hc)
     | app hc _ _ ih1 ih2 =>
       have hch := children_lt_of_storeOK hok0 hc
       exact .app (hxN.cells _ _ hc) (ih1 hch.1) (ih2 hch.2)
@@ -1545,6 +1550,7 @@ private theorem avoids_iff_of_lt {t₀ t₁ : term.Terms} {ev : env.Environment}
     | const hc => exact .const (node_down hok0.terms hxN he hc)
     | nat hc => exact .nat (node_down hok0.terms hxN he hc)
     | str hc => exact .str (node_down hok0.terms hxN he hc)
+    | byteArray hc => exact .byteArray (node_down hok0.terms hxN he hc)
     | app hc _ _ ih1 ih2 =>
       have hc0 := node_down hok0.terms hxN he hc
       have hch := children_lt_of_storeOK hok0 hc0
@@ -1846,10 +1852,12 @@ private theorem formIn_applySpine {N : Nat} {f args x0} :
     FormInBase N (.applySpine f args x0) ↔ (InBaseVal N f ∧ InBaseList N args) := Iff.rfl
 private theorem formIn_project {N : Nat} {s x0 x1 x2} :
     FormInBase N (.project s x0 x1 x2) ↔ (InBaseVal N s) := Iff.rfl
-private theorem formIn_strList {N : Nat} {x0 x1 x2} :
-    FormInBase N (.strList x0 x1 x2) ↔ (True) := Iff.rfl
-private theorem formIn_strCtor {N : Nat} {s x0} :
-    FormInBase N (.strCtor s x0) ↔ (InBaseVal N s) := Iff.rfl
+private theorem formIn_byteList {N : Nat} {bs x} :
+    FormInBase N (.byteList bs x) ↔ (True) := Iff.rfl
+private theorem formIn_byteArrayData {N : Nat} {bs x} :
+    FormInBase N (.byteArrayData bs x) ↔ (True) := Iff.rfl
+private theorem formIn_byteArrayType {N : Nat} {x0 s x1} :
+    FormInBase N (.byteArrayType x0 s x1) ↔ (InBaseVal N s) := Iff.rfl
 private theorem formIn_stringType {N : Nat} {x0 s x1} :
     FormInBase N (.stringType x0 s x1) ↔ (InBaseVal N s) := Iff.rfl
 private theorem formIn_asNat {N : Nat} {v x0} :
@@ -1864,8 +1872,8 @@ private theorem formIn_iotaEta {N : Nat} {x0 m x1} :
     FormInBase N (.iotaEta x0 m x1) ↔ (InBaseVal N m) := Iff.rfl
 private theorem formIn_iotaLit {N : Nat} {m x0} :
     FormInBase N (.iotaLit m x0) ↔ (InBaseVal N m) := Iff.rfl
-private theorem formIn_iotaCheck {N : Nat} {x0 x1 x2 x3 pre m} :
-    FormInBase N (.iotaCheck x0 x1 x2 x3 pre m) ↔ (InBaseList N pre ∧ InBaseVal N m) := Iff.rfl
+private theorem formIn_iotaCheck {N : Nat} {x0 x1 x2 pre m} :
+    FormInBase N (.iotaCheck x0 x1 x2 pre m) ↔ (InBaseList N pre ∧ InBaseVal N m) := Iff.rfl
 private theorem formIn_quotCheck {N : Nat} {x0 x1 pre m} :
     FormInBase N (.quotCheck x0 x1 pre m) ↔ (InBaseList N pre ∧ InBaseVal N m) := Iff.rfl
 private theorem formIn_kCtor {N : Nat} {x0 x1 m x2} :
@@ -1926,6 +1934,13 @@ private theorem formIn_projFields {N : Nat} {s x0 x1 x2 T x3} :
     FormInBase N (.projFields s x0 x1 x2 T x3) ↔ (InBaseVal N s ∧ InBaseVal N T) := Iff.rfl
 private theorem formIn_checkValue {N : Nat} {x0 σ v t} :
     FormInBase N (.checkValue x0 σ v t) ↔ (InBaseEnv N σ ∧ v.val < N ∧ t.val < N) := Iff.rfl
+private theorem formIn_unitLike {N : Nat} {T} :
+    FormInBase N (.unitLike T) ↔ (InBaseVal N T) := Iff.rfl
+private theorem formIn_unitFields {N : Nat} {T} :
+    FormInBase N (.unitFields T) ↔ (InBaseVal N T) := Iff.rfl
+private theorem formIn_partialRec {N : Nat} {other o_ty s s_ty x0} :
+    FormInBase N (.partialRec other o_ty s s_ty x0) ↔
+      (InBaseVal N other ∧ InBaseVal N o_ty ∧ InBaseVal N s ∧ InBaseVal N s_ty) := Iff.rfl
 private theorem formOut_eval {N : Nat} {x0 x1 v} :
     FormOutInBase N (.eval x0 x1 v) ↔ (InBaseVal N v) := Iff.rfl
 private theorem formOut_apply {N : Nat} {x0 x1 r} :
@@ -1934,10 +1949,12 @@ private theorem formOut_applySpine {N : Nat} {x0 x1 r} :
     FormOutInBase N (.applySpine x0 x1 r) ↔ (InBaseVal N r) := Iff.rfl
 private theorem formOut_project {N : Nat} {x0 x1 x2 r} :
     FormOutInBase N (.project x0 x1 x2 r) ↔ (InBaseVal N r) := Iff.rfl
-private theorem formOut_strList {N : Nat} {x0 x1 r} :
-    FormOutInBase N (.strList x0 x1 r) ↔ (InBaseVal N r) := Iff.rfl
-private theorem formOut_strCtor {N : Nat} {x0 r} :
-    FormOutInBase N (.strCtor x0 r) ↔ (InBaseVal N r) := Iff.rfl
+private theorem formOut_byteList {N : Nat} {bs r} :
+    FormOutInBase N (.byteList bs r) ↔ (InBaseVal N r) := Iff.rfl
+private theorem formOut_byteArrayData {N : Nat} {bs r} :
+    FormOutInBase N (.byteArrayData bs r) ↔ (InBaseVal N r) := Iff.rfl
+private theorem formOut_byteArrayType {N : Nat} {x0 x1 τ} :
+    FormOutInBase N (.byteArrayType x0 x1 τ) ↔ (InBaseVal N τ) := Iff.rfl
 private theorem formOut_stringType {N : Nat} {x0 x1 τ} :
     FormOutInBase N (.stringType x0 x1 τ) ↔ (InBaseVal N τ) := Iff.rfl
 private theorem formOut_asNat {N : Nat} {x0 x1} :
@@ -1952,8 +1969,8 @@ private theorem formOut_iotaEta {N : Nat} {x0 x1 m'} :
     FormOutInBase N (.iotaEta x0 x1 m') ↔ (InBaseVal N m') := Iff.rfl
 private theorem formOut_iotaLit {N : Nat} {x0 m'} :
     FormOutInBase N (.iotaLit x0 m') ↔ (InBaseVal N m') := Iff.rfl
-private theorem formOut_iotaCheck {N : Nat} {x0 x1 x2 x3 x4 x5} :
-    FormOutInBase N (.iotaCheck x0 x1 x2 x3 x4 x5) ↔ (True) := Iff.rfl
+private theorem formOut_iotaCheck {N : Nat} {x0 x1 x2 x3 x4} :
+    FormOutInBase N (.iotaCheck x0 x1 x2 x3 x4) ↔ (True) := Iff.rfl
 private theorem formOut_quotCheck {N : Nat} {x0 x1 x2 x3} :
     FormOutInBase N (.quotCheck x0 x1 x2 x3) ↔ (True) := Iff.rfl
 private theorem formOut_kCtor {N : Nat} {x0 x1 x2 c} :
@@ -2014,6 +2031,12 @@ private theorem formOut_projFields {N : Nat} {x0 x1 x2 x3 x4 R} :
     FormOutInBase N (.projFields x0 x1 x2 x3 x4 R) ↔ (InBaseVal N R) := Iff.rfl
 private theorem formOut_checkValue {N : Nat} {x0 x1 x2 x3} :
     FormOutInBase N (.checkValue x0 x1 x2 x3) ↔ (True) := Iff.rfl
+private theorem formOut_unitLike {N : Nat} {x0} :
+    FormOutInBase N (.unitLike x0) ↔ (True) := Iff.rfl
+private theorem formOut_unitFields {N : Nat} {x0} :
+    FormOutInBase N (.unitFields x0) ↔ (True) := Iff.rfl
+private theorem formOut_partialRec {N : Nat} {x0 x1 x2 x3 x4} :
+    FormOutInBase N (.partialRec x0 x1 x2 x3 x4) ↔ (True) := Iff.rfl
 
 open Lean in
 /-- The constructor lemmas of `FormInBase` and `FormOutInBase`. -/
@@ -2022,8 +2045,9 @@ private def formBaseLemmas : Array Name := #[
   ``formIn_apply,
   ``formIn_applySpine,
   ``formIn_project,
-  ``formIn_strList,
-  ``formIn_strCtor,
+  ``formIn_byteList,
+  ``formIn_byteArrayData,
+  ``formIn_byteArrayType,
   ``formIn_stringType,
   ``formIn_asNat,
   ``formIn_whnf,
@@ -2062,12 +2086,16 @@ private def formBaseLemmas : Array Name := #[
   ``formIn_projType,
   ``formIn_projFields,
   ``formIn_checkValue,
+  ``formIn_unitLike,
+  ``formIn_unitFields,
+  ``formIn_partialRec,
   ``formOut_eval,
   ``formOut_apply,
   ``formOut_applySpine,
   ``formOut_project,
-  ``formOut_strList,
-  ``formOut_strCtor,
+  ``formOut_byteList,
+  ``formOut_byteArrayData,
+  ``formOut_byteArrayType,
   ``formOut_stringType,
   ``formOut_asNat,
   ``formOut_whnf,
@@ -2105,7 +2133,10 @@ private def formBaseLemmas : Array Name := #[
   ``formOut_isProp,
   ``formOut_projType,
   ``formOut_projFields,
-  ``formOut_checkValue]
+  ``formOut_checkValue,
+  ``formOut_unitLike,
+  ``formOut_unitFields,
+  ``formOut_partialRec]
 
 open Lean Elab Tactic Meta in
 /-- The `formIn_c` / `formOut_c` lemma instance for `e = FormInBase N (.c ..)` / `FormOutInBase N (.c ..)`. -/
@@ -2286,16 +2317,14 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     (hDeclValLt : ∀ n d val hints, W₁.decl n = some d → d.kind = .Definition val hints → val.val < N)
     (hDeclRhsLt : ∀ n d np ni nm nmin rules k ind rule, W₁.decl n = some d →
       d.kind = .Recursor np ni nm nmin rules k ind → rule ∈ rules.val → rule.rhs.val < N)
-    (hDeclResLt : ∀ n d np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge, W₁.decl n = some d →
-      d.kind = .Inductive np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge → res.val < L)
     (hAgreeDown : ∀ e σ σ', e.val < N → Agree W₁ e σ σ' →
       Agree ({ W₁ with node := nd₀, srcLevel := sl₀, level := lv₀ }) e σ σ')
     (hPiAvoidsDown : ∀ P, InBaseVal N P → PiAvoids W₁ P →
       PiAvoids ({ W₁ with node := nd₀, srcLevel := sl₀, level := lv₀ }) P)
     (hSameClosureDown : ∀ x y, InBaseVal N x → InBaseVal N y → SameClosure W₁ x y →
       SameClosure ({ W₁ with node := nd₀, srcLevel := sl₀, level := lv₀ }) x y)
-    (hStrWrapDown : ∀ ol, W₁.StringWrapper ol →
-      ({ W₁ with node := nd₀, srcLevel := sl₀, level := lv₀ }).StringWrapper ol)
+    (hBytesDown : W₁.ByteArrayTypeSchema →
+      ({ W₁ with node := nd₀, srcLevel := sl₀, level := lv₀ }).ByteArrayTypeSchema)
     (hStrSchemaDown : ∀ e, e.val < N → W₁.StringTypeSchema e →
       ({ W₁ with node := nd₀, srcLevel := sl₀, level := lv₀ }).StringTypeSchema e)
     (hNeverZeroDown : ∀ n, NeverZeroOwner W₁ n →
@@ -2333,6 +2362,8 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
       by rw [h4]; exact ⟨trivial, trivial⟩⟩
   | nat h1 =>
     rintro _ ⟨_, he⟩; exact ⟨.nat (hNodeDown he h1), trivial⟩
+  | byteArray h1 =>
+    rintro _ ⟨_, he⟩; exact ⟨.byteArray (hNodeDown he h1), trivial⟩
   | str h1 =>
     rintro _ ⟨_, he⟩; exact ⟨.str (hNodeDown he h1), he⟩
   | lam h1 h2 h3 =>
@@ -2393,20 +2424,20 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     have p_d2 := ih2 (localsInBase_rescope hLoc) ⟨hs, p_d1.2⟩
     exact ⟨.ctorProjChecked h1 h2 h3 h4 p_d1.1 p_d2.1, inBaseList_iff.mp hs.2 _ (List.mem_of_getElem? h4)⟩
   | neutralProj h1 => intro _ hs; exact ⟨.neutralProj h1, ⟨hs, trivial⟩⟩
-  | strProj _ _ _ ih1 ih2 ih3 =>
-    intro hLoc hs
-    have p_d1 := ih1 hLoc hs
-    have p_d2 := ih2 hLoc p_d1.2
-    have p_d3 := ih3 hLoc p_d2.2
-    exact ⟨.strProj p_d1.1 p_d2.1 p_d3.1, p_d3.2⟩
-  | strNil h1 h2 h3 h4 h5 h6 h7 _ h9 ih1 ih2 =>
+  | strProjBytes h1 h2 h3 h4 h5 =>
+    intro _ he
+    exact ⟨.strProjBytes (hNodeDown he h1) h2 (hStrSchemaDown _ he h3) h4 h5, trivial⟩
+  | byteArrayProj h1 _ _ ih1 ih2 =>
     intro hLoc _
-    have p6 := hNamedP _ _ _ h6
-    have p7 := hNamedP _ _ _ h7
-    have p_d1 := ih1 hLoc ⟨p7.2, p6.2⟩
-    exact ⟨.strNil h1 h2 h3 h4 h5 p6.1 p7.1 p_d1.1
-      (fun hc => (ih2 hc hLoc p_d1.2).1), p_d1.2⟩
-  | strCons _ h2 h3 h4 h5 h6 h7 _ _ _ _ h12 ih1 ih2 ih3 ih4 ih5 ih6 =>
+    have data := ih2 hLoc trivial
+    exact ⟨.byteArrayProj h1 (ih1 hLoc trivial).1 data.1, data.2⟩
+  | byteListNil hu hn h1 h2 _ ih =>
+    intro hLoc _
+    have u := hNamedP _ _ _ h1
+    have n := hNamedP _ _ _ h2
+    have app := ih hLoc ⟨n.2, u.2⟩
+    exact ⟨.byteListNil hu hn u.1 n.1 app.1, app.2⟩
+  | byteListCons _ h2 h3 h4 h5 h6 h7 _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
     intro hLoc _
     have p_d1 := ih1 hLoc trivial
     have p5 := hNamedP _ _ _ h5
@@ -2416,14 +2447,22 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     have p_d3 := ih3 hLoc ⟨p7.2, trivial⟩
     have p_d4 := ih4 hLoc ⟨p_d2.2, p_d3.2⟩
     have p_d5 := ih5 hLoc ⟨p_d4.2, p_d1.2⟩
-    exact ⟨.strCons p_d1.1 h2 h3 h4 p5.1 p6.1 p7.1 p_d2.1 p_d3.1 p_d4.1 p_d5.1
-      (fun hc => (ih6 hc hLoc p_d5.2).1), p_d5.2⟩
-  | strCtor h1 _ h3 h4 _ ih1 ih2 =>
-    intro hLoc he
-    have p_d1 := ih1 hLoc trivial
-    have p4 := hNamedP _ _ _ h4
-    have p_d2 := ih2 hLoc ⟨p4.2, p_d1.2⟩
-    exact ⟨.strCtor (hNodeDown he h1) p_d1.1 (hStrWrapDown _ h3) p4.1 p_d2.1, p_d2.2⟩
+    exact ⟨.byteListCons p_d1.1 h2 h3 h4 p5.1 p6.1 p7.1 p_d2.1 p_d3.1 p_d4.1 p_d5.1, p_d5.2⟩
+  | byteArrayData schema hu hm h1 h2 _ _ ih1 ih2 =>
+    intro hLoc _
+    have u := hNamedP _ _ _ h1
+    have mk := hNamedP _ _ _ h2
+    have elems := ih1 hLoc trivial
+    have app := ih2 hLoc ⟨mk.2, u.2, elems.2, trivial⟩
+    exact ⟨.byteArrayData (hBytesDown schema) hu hm u.1 mk.1 elems.1 app.1, app.2⟩
+  | byteArrayTypeIO hk hn hs =>
+    intro _ _
+    have n := hNamedP _ _ _ hn
+    exact ⟨.byteArrayTypeIO hk n.1 (hBytesDown hs), n.2⟩
+  | byteArrayTypeFull hk hn hs =>
+    intro _ _
+    have n := hNamedP _ _ _ hn
+    exact ⟨.byteArrayTypeFull hk n.1 (hBytesDown hs), n.2⟩
   | stringIO h1 h2 h3 =>
     intro _ he; have p2 := hNamedP _ _ _ h2
     exact ⟨.stringIO h1 p2.1 (hStrSchemaDown _ he h3), p2.2⟩
@@ -2462,6 +2501,12 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     have p_d2 := ih2 hLoc hv.2.2.1
     have p6 := hNatResP _ _ _ _ h6
     exact ⟨.stepNative h1 h2 h3 p_d1.1 p_d2.1 p6.1, p6.2⟩
+  | stepByteSize h1 h2 h3 _ ih =>
+    intro hLoc hv
+    exact ⟨.stepByteSize h1 h2 h3 (ih hLoc hv.2.1).1, trivial⟩
+  | stepByteGet h1 h2 h3 _ _ ih1 ih2 =>
+    intro hLoc hv
+    exact ⟨.stepByteGet h1 h2 h3 (ih1 hLoc hv.2.1).1 (ih2 hLoc hv.2.2.1).1, trivial⟩
   | stepDelta h1 h2 h3 h4 h5 _ _ ih1 ih2 =>
     intro hLoc hv
     have hvalLt := hDeclValLt _ _ _ _ h1 h2
@@ -2499,11 +2544,6 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
   | etaExpand h1 _ ih => intro hLoc hm; have p := ih hLoc hm; exact ⟨.etaExpand h1 p.1, p.2⟩
   | litSame => intro _ hm; exact ⟨.litSame, hm⟩
   | litNat h1 => intro _ _; have p := hNatCtorP _ _ h1; exact ⟨.litNat p.1, p.2⟩
-  | litStr _ _ ih1 ih2 =>
-    intro hLoc hm
-    have p_d1 := ih1 hLoc hm
-    have p_d2 := ih2 hLoc p_d1.2
-    exact ⟨.litStr p_d1.1 p_d2.1, p_d2.2⟩
   | checkK => intro _ _; exact ⟨.checkK, trivial⟩
   | checkPositive _ _ _ h4 h5 h6 h7 _ h9 _ ih1 ih2 ih3 ih4 ih5 =>
     rintro hLoc ⟨hpre, hm⟩
@@ -2666,16 +2706,6 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     rintro hLoc ⟨hn, _⟩
     have p := hNatCtorP _ _ h1
     exact ⟨.convNatR p.1 (ih hLoc ⟨hn, p.2⟩).1, trivial⟩
-  | convStrL _ _ _ ih1 ih2 ih3 =>
-    rintro hLoc ⟨hs, hn⟩
-    have p_d1 := ih1 hLoc hs
-    have p_d2 := ih2 hLoc p_d1.2
-    exact ⟨.convStrL p_d1.1 p_d2.1 (ih3 hLoc ⟨p_d2.2, hn⟩).1, trivial⟩
-  | convStrR _ _ _ ih1 ih2 ih3 =>
-    rintro hLoc ⟨hn, hs⟩
-    have p_d1 := ih1 hLoc hs
-    have p_d2 := ih2 hLoc p_d1.2
-    exact ⟨.convStrR p_d1.1 p_d2.1 (ih3 hLoc ⟨hn, p_d2.2⟩).1, trivial⟩
   | convStructEta _ ih => intro hLoc hxy; exact ⟨.convStructEta (ih hLoc hxy).1, trivial⟩
   | convStructEtaR _ ih => intro hLoc ⟨hx, hy⟩; exact ⟨.convStructEtaR (ih hLoc ⟨hy, hx⟩).1, trivial⟩
   | convUnit h1 h2 _ _ h5 h6 h7 h8 h9 h10 h11 _ _ _ ih1 ih2 ih3 ih4 ih5 =>
@@ -2826,6 +2856,10 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     rintro _ ⟨_, he⟩
     have p3 := hNamedP _ _ _ h3
     exact ⟨.inferNat (hNodeDown he h1) h2 p3.1, p3.2⟩
+  | inferByteArray h1 _ ih =>
+    rintro hLoc ⟨_, he⟩
+    have ty := ih hLoc trivial
+    exact ⟨.inferByteArray (hNodeDown he h1) ty.1, ty.2⟩
   | inferStr h1 _ ih =>
     rintro hLoc ⟨_, he⟩
     have p_d := ih hLoc he
@@ -2941,6 +2975,7 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
   | vSortFull h1 => intro _ _; exact ⟨.vSortFull h1, trivial⟩
   | vNat h1 h2 =>
     intro _ _; have p2 := hNamedP _ _ _ h2; exact ⟨.vNat h1 p2.1, p2.2⟩
+  | vByteArray _ ih => intro hLoc h; have p := ih hLoc h; exact ⟨.vByteArray p.1, p.2⟩
   | vStr _ ih => intro hLoc h; have p := ih hLoc h; exact ⟨.vStr p.1, p.2⟩
   | vLamIO _ ih =>
     intro hLoc hv; have p := ih hLoc hv; exact ⟨.vLamIO p.1, ⟨p.2, hv.2.1, hv.2.2⟩⟩
@@ -3059,31 +3094,101 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     have hch1 := hChildren h10'
     have hch2 := hChildren h20'
     exact restrict_checkValueLamDiff_arm hLoc hσ h10' h20' hch1.1 hch1.2 hch2.1 hch2.2 h3 ih1 ih2 ih3 ih4 ih5 ih6 h10 h11 ih7
+  | unitLikePi _ h2 _ h4 h5 _ _ ih1 ih2 ih3 ih4 =>
+    intro hLoc hT
+    have p_d1 := ih1 hLoc hT
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc ⟨p_d1.2, inBaseVal_rigidVar p_d2.2⟩
+    exact ⟨.unitLikePi p_d1.1 h2 p_d2.1 h4 h5 p_d3.1 (ih4 hLoc p_d3.2).1, trivial⟩
+  | unitLikeStruct _ h2 h3 _ _ _ ih1 ih2 ih3 ih4 =>
+    intro hLoc hT
+    have p_d1 := ih1 hLoc hT
+    have p_d2 := ih2 hLoc trivial
+    have p_d3 := ih3 hLoc ⟨p_d2.2, p_d1.2.2⟩
+    exact ⟨.unitLikeStruct p_d1.1 h2 h3 p_d2.1 p_d3.1 (ih4 hLoc p_d3.2).1, trivial⟩
+  | unitFieldsEnd _ h2 ih1 =>
+    intro hLoc hT
+    exact ⟨.unitFieldsEnd (ih1 hLoc hT).1 h2, trivial⟩
+  | unitFieldsProp _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
+    intro hLoc hT
+    have p_d1 := ih1 hLoc hT
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc p_d2.2
+    have p_d4 := ih4 hLoc ⟨p_d1.2, inBaseVal_rigidVar p_d2.2⟩
+    exact ⟨.unitFieldsProp p_d1.1 h2 p_d2.1 p_d3.1 h5 h6 p_d4.1 (ih5 hLoc p_d4.2).1, trivial⟩
+  | unitFieldsUnit _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
+    intro hLoc hT
+    have p_d1 := ih1 hLoc hT
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc p_d2.2
+    have p_d4 := ih4 hLoc ⟨p_d1.2, inBaseVal_rigidVar p_d2.2⟩
+    exact ⟨.unitFieldsUnit p_d1.1 h2 p_d2.1 p_d3.1 h5 h6 p_d4.1 (ih5 hLoc p_d4.2).1, trivial⟩
+  | convUnitLike h1 h2 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
+    rintro hLoc ⟨hx, hy⟩
+    have p_d1 := ih1 hLoc hx
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc hy
+    exact ⟨.convUnitLike h1 h2 p_d1.1 p_d2.1 p_d3.1
+      (fun h => (ih4 h hLoc ⟨p_d1.2, p_d3.2⟩).1) (fun h => (ih5 h hLoc ⟨p_d3.2, p_d1.2⟩).1), trivial⟩
+  | partialRecBase h1 _ _ _ ih1 ih2 ih3 =>
+    rintro hLoc ⟨ho, _, hs, _⟩
+    have p_d1 := ih1 hLoc hs
+    exact ⟨.partialRecBase h1 p_d1.1
+      (fun h => (ih2 h hLoc ⟨ho, p_d1.2⟩).1) (fun h => (ih3 h hLoc ⟨p_d1.2, ho⟩).1), trivial⟩
+  | partialRecStep _ h2 _ h4 _ _ _ _ h9 h10 h11 h12 h13 h14 h15 h16 _ _ _ _ _ _ _
+      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 =>
+    rintro hLoc ⟨ho, hot, hs, hst⟩
+    have p_d1 := ih1 hLoc hst
+    have p_d2 := ih2 hLoc hot
+    have p_d3 := ih3 hLoc p_d1.2
+    have p_d4 := ih4 hLoc p_d2.2
+    have p_d7 := ih7 hLoc ⟨hs, inBaseVal_rigidVar p_d3.2⟩
+    have p_d8 := ih8 hLoc ⟨ho, inBaseVal_rigidVar p_d3.2⟩
+    have p_d9 := ih9 hLoc ⟨p_d1.2, inBaseVal_rigidVar p_d3.2⟩
+    have p_d10 := ih10 hLoc p_d9.2
+    have p_d11 := ih11 hLoc ⟨p_d2.2, inBaseVal_rigidVar p_d3.2⟩
+    have p_d12 := ih12 hLoc p_d11.2
+    exact ⟨.partialRecStep p_d1.1 h2 p_d2.1 h4 p_d3.1 p_d4.1
+      (fun h => (ih5 h hLoc ⟨p_d4.2, p_d3.2⟩).1) (fun h => (ih6 h hLoc ⟨p_d3.2, p_d4.2⟩).1)
+      h9 h10 h11 h12 h13 h14 h15 h16 p_d7.1 p_d8.1 p_d9.1 p_d10.1 p_d11.1 p_d12.1
+      (ih13 hLoc ⟨p_d8.2, p_d12.2, p_d7.2, p_d10.2⟩).1, trivial⟩
+  | convPartialRec _ _ _ _ ih1 ih2 ih3 ih4 =>
+    rintro hLoc ⟨hx, hy⟩
+    have p_d1 := ih1 hLoc hx
+    have p_d2 := ih2 hLoc hy
+    exact ⟨.convPartialRec p_d1.1 p_d2.1
+      (fun h => (ih3 h hLoc ⟨hx, p_d1.2, hy, p_d2.2⟩).1)
+      (fun h => (ih4 h hLoc ⟨hy, p_d2.2, hx, p_d1.2⟩).1), trivial⟩
 
 end
 
-private theorem stringTypeSchema_restrict_arenas {t₀ t₁ : term.Terms} {ev : env.Environment}
-    {ctx : synthetic.Context} {kn : nbe.Known} {rows : U32 → Option env.Decl}
+private structure SchemaReadsDown (W₀ W₁ : Layered.Nbe.World) (N : Nat) : Prop where
+  hSchemaTypeOne : ∀ {d : DeclInfo}, d.ty.val < N → W₁.SchemaTypeOne d → W₀.SchemaTypeOne d
+  hSchemaDomain : ∀ {a u : U32}, a.val < N → W₁.SchemaDomain a u → W₀.SchemaDomain a u
+  hSchemaList : ∀ {nL a u : U32} {k : Nat}, a.val < N → W₁.SchemaListType nL a u k → W₀.SchemaListType nL a u k
+  head : ∀ {a n : U32}, a.val < N → W₁.SchemaHead a n → W₀.SchemaHead a n
+  piDown : ∀ {e a b : U32}, e.val < N → W₁.node e = some (.Pi a b) →
+      W₀.node e = some (.Pi a b) ∧ a.val < N ∧ b.val < N
+  arrow : ∀ {e n m : U32}, e.val < N →
+      (∃ a b, W₁.node e = some (.Pi a b) ∧ W₁.SchemaHead a n ∧ W₁.SchemaHead b m) →
+      (∃ a b, W₀.node e = some (.Pi a b) ∧ W₀.SchemaHead a n ∧ W₀.SchemaHead b m)
+  appliedArrow : ∀ {e f n m : U32}, e.val < N →
+      (∃ a b, W₁.node e = some (.Pi a b) ∧ W₁.SchemaApplied a f n ∧ W₁.SchemaHead b m) →
+      (∃ a b, W₀.node e = some (.Pi a b) ∧ W₀.SchemaApplied a f n ∧ W₀.SchemaHead b m)
+  family : ∀ {d : DeclInfo}, d.ty.val < N →
+      (∃ u, d.params = [u] ∧ ∃ a b, W₁.node d.ty = some (.Pi a b) ∧ W₁.SchemaDomain a u ∧ W₁.SchemaDomain b u) →
+      (∃ u, d.params = [u] ∧ ∃ a b, W₀.node d.ty = some (.Pi a b) ∧ W₀.SchemaDomain a u ∧ W₀.SchemaDomain b u)
+
+private theorem schemaReads_restrict_arenas {t₀ t₁ : term.Terms} {ev : env.Environment}
+    {ctx : synthetic.Context} {kn : nbe.Known}
     (hok0 : StoreOK t₀.u.levels t₀.scope) (hlw0 : LevelArenaWF t₀.u.levels)
-    (hE0 : EnvOK t₀ ev ctx rows)
     (hxN : TermArenasExtend t₀.scope t₁.scope)
-    (hxL : ArenaExtends t₀.u.levels t₁.u.levels)
-    {e : U32} (he : e.val < termLen t₀.scope)
-    (h : (staticWorld t₁ ev ctx kn).StringTypeSchema e) :
-    (staticWorld t₀ ev ctx kn).StringTypeSchema e := by
+    (hxL : ArenaExtends t₀.u.levels t₁.u.levels) :
+    SchemaReadsDown (staticWorld t₀ ev ctx kn) (staticWorld t₁ ev ctx kn) (termLen t₀.scope) := by
   let W₀ := staticWorld t₀ ev ctx kn
   let W₁ := staticWorld t₁ ev ctx kn
   let N := termLen t₀.scope
   let L := arenaLen t₀.u.levels
-  have hDeclTyLt : ∀ n d, W₀.decl n = some d → d.ty.val < N := fun n d hd => by
-    obtain ⟨r, hr, rfl⟩ := decl_to_rows hE0 hd
-    obtain ⟨raw, hraw, _⟩ := hE0.tyClosed n r hr
-    exact rawTermDenotes_lt hok0.terms.store hraw
-  obtain ⟨⟨s, hs⟩, nStr, nOfList, nChar, nOfNat, nList, nNil, nCons, nNat, nZero, nSucc,
-    dStr, dOfList, dChar, dOfNat, dList, dNil, dCons, dNat, dZero, dSucc,
-    hk1, hd1, hs1, hk2, hd2, hs2, hk3, hd3, hs3, hk4, hd4, hs4, hk5, hd5, hs5,
-    hk6, hd6, hs6, hk7, hd7, hs7, hk8, hd8, hs8, hk9, hd9, hs9, hk10, hd10, hs10,
-    hTyStr, hTyOL, hTyCh, hTyON, hTyList, hTyNil, hTyCons⟩ := h
   have hSchemaTypeOne : ∀ {d : DeclInfo}, d.ty.val < N → W₁.SchemaTypeOne d → W₀.SchemaTypeOne d := by
     intro d hty ⟨hp, l, hnd, hlv⟩
     have hnd0 := node_down hok0.terms hxN hty hnd
@@ -3102,51 +3207,106 @@ private theorem stringTypeSchema_restrict_arenas {t₀ t₁ : term.Terms} {ev : 
     have harg0 := node_down hok0.terms hxN hch.2 harg
     have hus0 := args_down hlw0 hxL (hok0.terms.levelsIn _ _ hf0) hus
     exact ⟨f, arg, us, l, bi, hnd0, hf0, hus0, hl, harg0, hbi⟩
-  refine ⟨⟨s, node_down hok0.terms hxN he hs⟩,
-    nStr, nOfList, nChar, nOfNat, nList, nNil, nCons, nNat, nZero, nSucc,
-    dStr, dOfList, dChar, dOfNat, dList, dNil, dCons, dNat, dZero, dSucc,
-    hk1, hd1, hs1, hk2, hd2, hs2, hk3, hd3, hs3, hk4, hd4, hs4, hk5, hd5, hs5,
-    hk6, hd6, hs6, hk7, hd7, hs7, hk8, hd8, hs8, hk9, hd9, hs9, hk10, hd10, hs10,
-    ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · exact hSchemaTypeOne (hDeclTyLt _ _ hd1) hTyStr
-  · obtain ⟨hp, a, b, f, ch, usL, usC, usS, hpi, happ, hf, huL, hch, huC, hb, huS⟩ := hTyOL
-    have hpi0 := node_down hok0.terms hxN (hDeclTyLt _ _ hd2) hpi
-    have hc1 := children_lt_of_storeOK hok0 hpi0
-    have happ0 := node_down hok0.terms hxN hc1.1 happ
-    have hc2 := children_lt_of_storeOK hok0 happ0
-    have hf0 := node_down hok0.terms hxN hc2.1 hf
-    have hch0 := node_down hok0.terms hxN hc2.2 hch
-    have hb0 := node_down hok0.terms hxN hc1.2 hb
-    exact ⟨hp, a, b, f, ch, usL, usC, usS, hpi0, happ0, hf0,
-      args_down hlw0 hxL (hok0.terms.levelsIn _ _ hf0) huL,
-      hch0, args_down hlw0 hxL (hok0.terms.levelsIn _ _ hch0) huC,
-      hb0, args_down hlw0 hxL (hok0.terms.levelsIn _ _ hb0) huS⟩
-  · exact hSchemaTypeOne (hDeclTyLt _ _ hd3) hTyCh
-  · obtain ⟨hp, a, b, usN, usC, hpi, ha, huN, hb, huC⟩ := hTyON
-    have hpi0 := node_down hok0.terms hxN (hDeclTyLt _ _ hd4) hpi
-    have hc1 := children_lt_of_storeOK hok0 hpi0
-    have ha0 := node_down hok0.terms hxN hc1.1 ha
-    have hb0 := node_down hok0.terms hxN hc1.2 hb
-    exact ⟨hp, a, b, usN, usC, hpi0, ha0, args_down hlw0 hxL (hok0.terms.levelsIn _ _ ha0) huN,
-      hb0, args_down hlw0 hxL (hok0.terms.levelsIn _ _ hb0) huC⟩
-  · obtain ⟨u, hp, a, b, hpi, ha, hb⟩ := hTyList
-    have hpi0 := node_down hok0.terms hxN (hDeclTyLt _ _ hd5) hpi
-    have hc1 := children_lt_of_storeOK hok0 hpi0
-    exact ⟨u, hp, a, b, hpi0, hSchemaDomain hc1.1 ha, hSchemaDomain hc1.2 hb⟩
-  · obtain ⟨u, hp, a, b, hpi, ha, hb⟩ := hTyNil
-    have hpi0 := node_down hok0.terms hxN (hDeclTyLt _ _ hd6) hpi
-    have hc1 := children_lt_of_storeOK hok0 hpi0
-    exact ⟨u, hp, a, b, hpi0, hSchemaDomain hc1.1 ha, hSchemaList hc1.2 hb⟩
-  · obtain ⟨u, hp, a1, b1, a2, b2, a3, b3, hpi1, ha1, hpi2, ha2, hpi3, ha3, hb3⟩ := hTyCons
-    have hpi10 := node_down hok0.terms hxN (hDeclTyLt _ _ hd7) hpi1
-    have hc1 := children_lt_of_storeOK hok0 hpi10
-    have hpi20 := node_down hok0.terms hxN hc1.2 hpi2
-    have hc2 := children_lt_of_storeOK hok0 hpi20
-    have ha20 := node_down hok0.terms hxN hc2.1 ha2
-    have hpi30 := node_down hok0.terms hxN hc2.2 hpi3
-    have hc3 := children_lt_of_storeOK hok0 hpi30
-    exact ⟨u, hp, a1, b1, a2, b2, a3, b3, hpi10, hSchemaDomain hc1.1 ha1, hpi20, ha20, hpi30,
-      hSchemaList hc3.1 ha3, hSchemaList hc3.2 hb3⟩
+  have head : ∀ {a n : U32}, a.val < N → W₁.SchemaHead a n → W₀.SchemaHead a n := by
+    rintro a n ha ⟨us, hc, hu⟩
+    have hc0 := node_down hok0.terms hxN ha hc
+    exact ⟨us, hc0, args_down hlw0 hxL (hok0.terms.levelsIn _ _ hc0) hu⟩
+  have applied : ∀ {e n a : U32}, e.val < N → W₁.SchemaApplied e n a → W₀.SchemaApplied e n a := by
+    rintro e n a he ⟨f, x, us, h, hf, hu, hx⟩
+    have h0 := node_down hok0.terms hxN he h
+    have bounds := children_lt_of_storeOK hok0 h0
+    have hf0 := node_down hok0.terms hxN bounds.1 hf
+    exact ⟨f, x, us, h0, hf0, args_down hlw0 hxL (hok0.terms.levelsIn _ _ hf0) hu, head bounds.2 hx⟩
+  have piDown : ∀ {e a b : U32}, e.val < N → W₁.node e = some (.Pi a b) →
+      W₀.node e = some (.Pi a b) ∧ a.val < N ∧ b.val < N := by
+    intro e a b he h
+    have h0 := node_down hok0.terms hxN he h
+    exact ⟨h0, children_lt_of_storeOK hok0 h0⟩
+  have arrow : ∀ {e n m : U32}, e.val < N →
+      (∃ a b, W₁.node e = some (.Pi a b) ∧ W₁.SchemaHead a n ∧ W₁.SchemaHead b m) →
+      (∃ a b, W₀.node e = some (.Pi a b) ∧ W₀.SchemaHead a n ∧ W₀.SchemaHead b m) := by
+    rintro e n m he ⟨a, b, h, ha, hb⟩
+    obtain ⟨h0, ia, ib⟩ := piDown he h
+    exact ⟨a, b, h0, head ia ha, head ib hb⟩
+  have appliedArrow : ∀ {e f n m : U32}, e.val < N →
+      (∃ a b, W₁.node e = some (.Pi a b) ∧ W₁.SchemaApplied a f n ∧ W₁.SchemaHead b m) →
+      (∃ a b, W₀.node e = some (.Pi a b) ∧ W₀.SchemaApplied a f n ∧ W₀.SchemaHead b m) := by
+    rintro e f n m he ⟨a, b, h, ha, hb⟩
+    obtain ⟨h0, ia, ib⟩ := piDown he h
+    exact ⟨a, b, h0, applied ia ha, head ib hb⟩
+  have family : ∀ {d : DeclInfo}, d.ty.val < N →
+      (∃ u, d.params = [u] ∧ ∃ a b, W₁.node d.ty = some (.Pi a b) ∧ W₁.SchemaDomain a u ∧ W₁.SchemaDomain b u) →
+      (∃ u, d.params = [u] ∧ ∃ a b, W₀.node d.ty = some (.Pi a b) ∧ W₀.SchemaDomain a u ∧ W₀.SchemaDomain b u) := by
+    rintro d he ⟨u, hp, a, b, h, ha, hb⟩
+    obtain ⟨h0, ia, ib⟩ := piDown he h
+    exact ⟨u, hp, a, b, h0, hSchemaDomain ia ha, hSchemaDomain ib hb⟩
+  exact ⟨hSchemaTypeOne, hSchemaDomain, hSchemaList, head, piDown, arrow, appliedArrow, family⟩
+
+private theorem SchemaReadsDown.literalSchemas {W₀ W₁ : Layered.Nbe.World} {N : Nat}
+  (down : SchemaReadsDown W₀ W₁ N) (hk : W₀.known = W₁.known) (hd : W₀.decl = W₁.decl)
+  (hDeclTyLt : ∀ n d, W₁.decl n = some d → d.ty.val < N)
+  (nodeDown : ∀ {e nd}, e.val < N → W₁.node e = some nd → W₀.node e = some nd) :
+    (W₁.ByteArrayTypeSchema → W₀.ByteArrayTypeSchema) ∧
+    (∀ e, e.val < N → W₁.StringTypeSchema e → W₀.StringTypeSchema e) := by
+  have bytes : W₁.ByteArrayTypeSchema → W₀.ByteArrayTypeSchema := by
+    simp only [World.ByteArrayTypeSchema, World.SchemaStructure, hk, hd]
+    rintro ⟨nNat, nZero, nSucc, nList, nNil, nCons, nByte, nOfNat, nArray, nArrayMk, nBytes, nMk,
+      dNat, dZero, dSucc, dList, dNil, dCons, dByte, dOfNat, dArray, dArrayMk, dBytes, dMk,
+      k1, h1, s1, k2, h2, s2, k3, h3, s3, k4, h4, s4, k5, h5, s5, k6, h6, s6,
+      k7, h7, s7, k8, h8, s8, k9, h9, s9, k10, h10, s10, k11, h11, s11, k12, mk,
+      nat, zero, succ, byte, ofNat, arr, ctor, array, arrayMk, list, nil, cons⟩
+    refine ⟨nNat, nZero, nSucc, nList, nNil, nCons, nByte, nOfNat, nArray, nArrayMk, nBytes, nMk,
+      dNat, dZero, dSucc, dList, dNil, dCons, dByte, dOfNat, dArray, dArrayMk, dBytes, dMk,
+      k1, h1, s1, k2, h2, s2, k3, h3, s3, k4, h4, s4, k5, h5, s5, k6, h6, s6,
+      k7, h7, s7, k8, h8, s8, k9, h9, s9, k10, h10, s10, k11, h11, s11, k12, mk,
+      down.hSchemaTypeOne (hDeclTyLt _ _ h1) nat, ⟨zero.1, down.head (hDeclTyLt _ _ h2) zero.2⟩,
+      ⟨succ.1, down.arrow (hDeclTyLt _ _ h3) succ.2⟩, down.hSchemaTypeOne (hDeclTyLt _ _ h7) byte,
+      ⟨ofNat.1, down.arrow (hDeclTyLt _ _ h8) ofNat.2⟩, down.hSchemaTypeOne (hDeclTyLt _ _ h11) arr,
+      down.appliedArrow (hDeclTyLt _ _ mk.2.1) ctor, down.family (hDeclTyLt _ _ h9) array, ?_,
+      down.family (hDeclTyLt _ _ h4) list, ?_, ?_⟩
+    · obtain ⟨u, hp, a, b, x, y, h, ha, h', hx, hy⟩ := arrayMk
+      obtain ⟨hp0, ia, ib⟩ := down.piDown (hDeclTyLt _ _ h10) h
+      obtain ⟨hp1, ix, iy⟩ := down.piDown ib h'
+      exact ⟨u, hp, a, b, x, y, hp0, down.hSchemaDomain ia ha, hp1, down.hSchemaList ix hx, down.hSchemaList iy hy⟩
+    · obtain ⟨u, hp, a, b, h, ha, hb⟩ := nil
+      obtain ⟨hp0, ia, ib⟩ := down.piDown (hDeclTyLt _ _ h5) h
+      exact ⟨u, hp, a, b, hp0, down.hSchemaDomain ia ha, down.hSchemaList ib hb⟩
+    · obtain ⟨u, hp, a, b, x, y, v, w, h, ha, h', hx, h'', hv, hw⟩ := cons
+      obtain ⟨hp0, ia, ib⟩ := down.piDown (hDeclTyLt _ _ h6) h
+      obtain ⟨hp1, ix, iy⟩ := down.piDown ib h'
+      obtain ⟨hp2, iv, iw⟩ := down.piDown iy h''
+      exact ⟨u, hp, a, b, x, y, v, w, hp0, down.hSchemaDomain ia ha, hp1, nodeDown ix hx,
+        hp2, down.hSchemaList iv hv, down.hSchemaList iw hw⟩
+  refine ⟨bytes, ?_⟩
+  simp only [World.StringTypeSchema, World.SchemaStructure, hk, hd]
+  rintro e he ⟨⟨s, hs⟩, hBytes, nStr, nCtor, nOfList, nChar, nOfNat, nList, nNat, nBytes,
+    dStr, dCtor, dOfList, dChar, dOfNat, ks, ds, ss, ctor, kl, dl, sl, kc, dc, sc, ko, dO, so,
+    kList, kNat, kBytes, tyStr, tyChar, tyCtor, tyOfNat, tyOfList⟩
+  refine ⟨⟨s, nodeDown he hs⟩, bytes hBytes,
+    nStr, nCtor, nOfList, nChar, nOfNat, nList, nNat, nBytes, dStr, dCtor, dOfList, dChar, dOfNat,
+    ks, ds, ss, ctor, kl, dl, sl, kc, dc, sc, ko, dO, so, kList, kNat, kBytes,
+    down.hSchemaTypeOne (hDeclTyLt _ _ ds) tyStr, down.hSchemaTypeOne (hDeclTyLt _ _ dc) tyChar, ?_,
+    ⟨tyOfNat.1, down.arrow (hDeclTyLt _ _ dO) tyOfNat.2⟩,
+    ⟨tyOfList.1, down.appliedArrow (hDeclTyLt _ _ dl) tyOfList.2⟩⟩
+  obtain ⟨first, rest, second, result, h, h', hf, hr⟩ := tyCtor
+  obtain ⟨hp0, iFirst, iRest⟩ := down.piDown (hDeclTyLt _ _ ctor.2.1) h
+  obtain ⟨hp1, _, iResult⟩ := down.piDown iRest h'
+  exact ⟨first, rest, second, result, hp0, hp1, down.head iFirst hf, down.head iResult hr⟩
+
+/-- The declarations referenced by either literal package already have their
+types in the base arena. Descending through those types preserves every schema
+test, including the constructor and the level arguments of applied heads. -/
+private theorem literalSchemas_restrict_arenas {t₀ t₁ : term.Terms} {ev : env.Environment}
+    {ctx : synthetic.Context} {kn : nbe.Known}
+    (hok0 : StoreOK t₀.u.levels t₀.scope) (hlw0 : LevelArenaWF t₀.u.levels)
+    (hDeclTyLt : ∀ n d, (staticWorld t₁ ev ctx kn).decl n = some d → d.ty.val < termLen t₀.scope)
+    (hxN : TermArenasExtend t₀.scope t₁.scope)
+    (hxL : ArenaExtends t₀.u.levels t₁.u.levels) :
+    ((staticWorld t₁ ev ctx kn).ByteArrayTypeSchema → (staticWorld t₀ ev ctx kn).ByteArrayTypeSchema) ∧
+    (∀ e, e.val < termLen t₀.scope → (staticWorld t₁ ev ctx kn).StringTypeSchema e →
+      (staticWorld t₀ ev ctx kn).StringTypeSchema e) := by
+  have down := schemaReads_restrict_arenas (ev := ev) (ctx := ctx) (kn := kn) hok0 hlw0 hxN hxL
+  exact down.literalSchemas rfl rfl hDeclTyLt (fun {_ _} he h => node_down hok0.terms hxN he h)
 
 /-- **Downward arena restriction for `Derives`:** if `t₁` extends `t₀` on `nodes` and `levels`
 while keeping `(ev, ctx, kn)` fixed (as after `builtins.validate`), every `Derives` derivation in
@@ -3208,7 +3368,7 @@ theorem derives_restrict_arenas {t₀ t₁ : term.Terms} {ev : env.Environment}
     (fun hl => staticWorld_level_eq_of_lt hlw0 hxL hl)
     (fun hus h => by rw [← hW0Eq]; exact args_down hlw0 hxL hus h)
     (fun h hl => by rw [← hW0Eq]; exact levelUsesOnly_down hlw0 hxL h hl)
-    hDeclTyLt hDeclValLt hDeclRhsLt hDeclResLt
+    hDeclTyLt hDeclValLt hDeclRhsLt
     (fun e σ σ' he ⟨hs, hc⟩ => by
       rw [← hW0Eq]
       exact ⟨hs, fun i hna => hc i (fun ha => hna ((avoids_iff_of_lt hok0 hxN he).mpr ha))⟩)
@@ -3227,11 +3387,10 @@ theorem derives_restrict_arenas {t₀ t₁ : term.Terms} {ev : env.Environment}
       · obtain ⟨hd, hb, h1, h2, h3⟩ := hsc
         exact ⟨hd, hb, fun i hna => h1 i (fun ha => hna ((avoids_iff_of_lt hok0 hxN hx.1).mpr ha)),
           fun i hna => h2 i (fun ha => hna ((avoids_iff_of_lt hok0 hxN hx.2.1).mpr ha)), h3⟩)
-    (fun ol ⟨hk, d, val, hints, dom, body, hd, hdk, hsafe, hnd⟩ => by
+    (by rw [← hW0Eq]; exact (literalSchemas_restrict_arenas (kn := kn) hok0 hlw0 hDeclTyLt hxN hxL).1)
+    (fun e he h => by
       rw [← hW0Eq]
-      exact ⟨hk, d, val, hints, dom, body, hd, hdk, hsafe,
-        node_down hok0.terms hxN (hDeclValLt ol d val hints hd hdk) hnd⟩)
-    (fun e he h => by rw [← hW0Eq]; exact stringTypeSchema_restrict_arenas hok0 hlw0 hE0 hxN hxL he h)
+      exact (literalSchemas_restrict_arenas (kn := kn) hok0 hlw0 hDeclTyLt hxN hxL).2 e he h)
     (fun n ⟨d, np, ni, ctors, rec, nst, all, res, idx, isImp, isK, hasProj, hasEta, hasLarge, u, hd, hk, hlv, hpos⟩ => by
       rw [← hW0Eq]
       exact ⟨d, np, ni, ctors, rec, nst, all, res, idx, isImp, isK, hasProj, hasEta, hasLarge, u, hd, hk,
@@ -3251,13 +3410,11 @@ private theorem nativeOK_restrict_arenas {t₀ t₁ : term.Terms} {ev : env.Envi
     (hxL : ArenaExtends t₀.u.levels t₁.u.levels)
     (hNat1 : NativeOK (staticWorld t₁ ev ctx kn) ⟨s, ev⟩) :
     NativeOK (staticWorld t₀ ev ctx kn) ⟨s, ev⟩ := by
-  intro n yes hm
-  have h1 := hNat1 n yes hm
-  have hAuthEq : (staticWorld t₁ ev ctx kn).authorized n ↔ (staticWorld t₀ ev ctx kn).authorized n := by
-    unfold staticWorld; dsimp only
-    exact ⟨fun ⟨a, b⟩ => ⟨a, (nativeAuthorizedFrame t₀ t₁ ev ctx rows n hok0 hlw0 hE0 hxN hxL).mp b⟩,
-           fun ⟨a, b⟩ => ⟨a, (nativeAuthorizedFrame t₀ t₁ ev ctx rows n hok0 hlw0 hE0 hxN hxL).mpr b⟩⟩
-  exact fun hy op hop => hAuthEq.mp (h1 hy op hop)
+  intro n yes hm hy
+  have auth := hNat1 n yes hm hy
+  have frame := nativeAuthorizedFrame t₀ t₁ ev ctx rows n hok0 hlw0 hE0 hxN hxL
+  exact ⟨fun op hop => frame.mp (auth.1 op hop), fun op hop => frame.mp (auth.2.1 op hop),
+    fun known => frame.mp (auth.2.2 ⟨known.1, known.2⟩)⟩
 
 private theorem signaturesOK_init_restrict_arenas {t₀ t₁ : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {kn : nbe.Known} {rows : U32 → Option env.Decl}
