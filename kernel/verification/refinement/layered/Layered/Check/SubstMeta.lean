@@ -1,7 +1,7 @@
-import Layered.Check.TermsPrivExt
+import Layered.Check.BaseLen
 import Layered.Terms.Substitute
 
-/-! Simultaneous substitution only appends to the term arenas of the caller's fork. -/
+/-! Substitution only appends to the term arenas of the caller's fork. -/
 
 set_option autoImplicit false
 
@@ -33,7 +33,7 @@ private def growthStoreContract (L : verified_arena.Arena level_ast.Univ) (args 
       unfold scope_backend.Storage.Insts.Leap_kernelScope_storeStore.save_block at call
       obtain ⟨_, _, call⟩ := bind_eq_ok call
       cases Result.ok_injective call
-      exact ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, rfl⟩
+      exact ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, .refl _, rfl⟩
     saveSubst_spec := by
       intro a e v d r b te tv inv he hv hr call
       obtain ⟨inv', ext⟩ := C.saveSubst_spec inv he hv hr call
@@ -45,10 +45,10 @@ private def growthStoreContract (L : verified_arena.Arena level_ast.Univ) (args 
       · obtain ⟨_, _, call⟩ := bind_eq_ok call
         obtain ⟨_, _, call⟩ := bind_eq_ok call
         cases Result.ok_injective call
-        exact ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, rfl⟩
+        exact ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, .refl _, rfl⟩
       · obtain ⟨_, _, call⟩ := bind_eq_ok call
         cases Result.ok_injective call
-        exact ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, rfl⟩ }
+        exact ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, .refl _, rfl⟩ }
 
 private theorem single_growth {L : verified_arena.Arena level_ast.Univ} {a b : scope_backend.Storage}
     {e v depth : U32} {o : Option U32} {te tv : RawTerm}
@@ -61,6 +61,22 @@ private theorem single_growth {L : verified_arena.Arena level_ast.Univ} {a b : s
     te tv ⟨hok, hargs⟩ he hv
   exact result.2.1.2
 
+/-- The two substitutions used by the literal verifier preserve the private fork. -/
+theorem terms_subst_priv_ext {t₀ t t' : term.Terms} {e v r : U32}
+    {te tv : RawTerm} (ext : TermsPrivExt t₀ t)
+    (he : RawTermDenotes (termCell t.scope) e te)
+    (hv : RawTermDenotes (termCell t.scope) v tv)
+    (call : term.Terms.subst t e v = Result.ok (r, t')) :
+    TermsPrivExt t₀ t' ∧ t'.u = t.u ∧ r.val < termLen t'.scope := by
+  obtain ⟨scope, ok, frame, raw⟩ := terms_subst_ok ext.1 he hv call
+  have u := ScopeOnly.u scope
+  refine ⟨ext.scope_step ok u scope frame ?_, u, rawTermDenotes_lt ok.terms.store raw⟩
+  unfold term.Terms.subst term.Terms.subst_at term.scope_adapter.single at call
+  obtain ⟨⟨_, _⟩, sub, call⟩ := bind_eq_ok call
+  obtain ⟨_, _, call⟩ := bind_eq_ok call
+  cases Result.ok_injective call
+  exact ⟨single_growth ext.1 he hv sub, scope_single_base_len sub⟩
+
 private theorem set_arguments_growth {a b : scope_backend.Storage} {vs : alloc.vec.Vec U32}
     (h : scope_backend.Storage.set_arguments a vs = Result.ok b) : StorageGrowth a b := by
   unfold scope_backend.Storage.set_arguments at h
@@ -72,7 +88,7 @@ private theorem set_arguments_growth {a b : scope_backend.Storage} {vs : alloc.v
     exact .refl _
   · obtain ⟨_, _, h⟩ := bind_eq_ok h
     cases Result.ok_injective h
-    exact ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, rfl⟩
+    exact ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, .refl _, rfl⟩
 
 private theorem many_growth {L : verified_arena.Arena level_ast.Univ} {a b : scope_backend.Storage}
     {e : U32} {vs : alloc.vec.Vec U32} {o : Option U32} {te : RawTerm} {args : List RawTerm}
