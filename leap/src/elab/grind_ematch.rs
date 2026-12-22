@@ -442,21 +442,11 @@ impl<C: Core> Elab<C> {
     pub(super) fn grind_add_injective_attr(&mut self, set: Name, decl: Name, scope: Scope, out: &mut Vec<Record>) -> R<()> {
         let info = self.m.find(decl).cloned().ok_or_else(|| Ex::error("unknown constant"))?;
         let has_universes = !info.lparams.is_empty();
-        let proof = self.grind_get_proof_for(decl)?;
+        let proof = self.grind_get_proof_for_decl(decl, true)?;
         let ty = self.m.infer(proof)?;
         let saved = self.m.lctx();
         let res = (|| -> R<Vec<Name>> {
-            let mut xs = Vec::new();
-            let mut cur = ty;
-            loop {
-                while let E::MData(_, inner) = self.m.st_ref().get(cur) {
-                    cur = inner;
-                }
-                let E::Pi(n, bi, d, b) = self.m.st_ref().get(cur) else { break };
-                let x = self.m.push_local_raw(n, d, None, bi);
-                xs.push(x);
-                cur = self.m.st().instantiate1(b, x);
-            }
+            let (xs, cur) = self.m.forall_telescope(ty);
             let inj_name = self.m.n("Function.Injective");
             let (head, args) = self.m.st_ref().app_args(cur);
             if self.m.st_ref().const_name(head) != Some(inj_name) || args.len() != 3 {
@@ -524,10 +514,15 @@ impl<C: Core> Elab<C> {
     }
 
     fn grind_get_proof_for(&mut self, decl: Name) -> R<Expr> {
+        self.grind_get_proof_for_decl(decl, false)
+    }
+
+    fn grind_get_proof_for_decl(&mut self, decl: Name, for_grind_decl: bool) -> R<Expr> {
         let info = self.m.find(decl).cloned().ok_or_else(|| Ex::error("unknown constant"))?;
         if !self.grind_was_originally_theorem(decl)? && !self.m.is_prop(info.ty)? {
+            let label = if for_grind_decl { "`grind`" } else { "E-matching" };
             return err(format!(
-                "invalid E-matching theorem `{}`, type is not a proposition",
+                "invalid {label} theorem `{}`, type is not a proposition",
                 self.m.st_ref().names.display(decl)
             ));
         }
@@ -1150,16 +1145,17 @@ impl<C: Core> Elab<C> {
             E::BigNat(i) => return Ok(Some(self.m.st_ref().ex.bignats[i as usize].clone())),
             E::MData(_, inner) => return self.grind_eval_nat(inner),
             E::Const(c, _) if c == self.m.k().nat_zero => return Ok(Some(BigUint::zero())),
+            E::MVar(_) => {
+                let e2 = self.m.instantiate_mvars(e);
+                return if e2 == e { Ok(None) } else { self.grind_eval_nat(e2) };
+            }
             E::App(..) => {}
             _ => return Ok(None),
         }
         let Some((_, c, args)) = self.grind_match_const_app(e) else { return Ok(None) };
         let k = self.m.k();
         if c == k.of_nat && args.len() == 3 {
-            let inst_of_nat = self.m.n("instOfNatNat");
-            let expected = self.m.st().cnst(inst_of_nat, &[]);
-            let expected = self.m.st().app(expected, args[1]);
-            if self.grind_matches_instance(args[2], expected)? {
+            if self.grind_is_inst_structural(args[2], "instOfNatNat", 1) {
                 return self.grind_eval_nat(args[1]);
             }
             return Ok(None);
@@ -1174,14 +1170,12 @@ impl<C: Core> Elab<C> {
         let name_str = self.m.st_ref().names.display(c);
         match (name_str.as_str(), args.len()) {
             ("Add.add", 4) => {
-                let inst = self.grind_mk_inst_add_nat();
-                if !self.grind_matches_instance(args[1], inst)? { return Ok(None); }
+                if !self.grind_is_inst_structural(args[1], "instAddNat", 0) { return Ok(None); }
                 let (Some(a), Some(b)) = (self.grind_eval_nat(args[2])?, self.grind_eval_nat(args[3])?) else { return Ok(None) };
                 Ok(Some(a + b))
             }
             ("HAdd.hAdd", 6) => {
-                let inst = self.grind_mk_inst_hadd_nat();
-                if !self.grind_matches_instance(args[3], inst)? { return Ok(None); }
+                if !self.grind_is_inst_h_binop(args[3], "instHAdd", "instAddNat") { return Ok(None); }
                 let (Some(a), Some(b)) = (self.grind_eval_nat(args[4])?, self.grind_eval_nat(args[5])?) else { return Ok(None) };
                 Ok(Some(a + b))
             }
@@ -1190,22 +1184,12 @@ impl<C: Core> Elab<C> {
                 Ok(Some(if a > b { a - b } else { BigUint::zero() }))
             }
             ("Sub.sub", 4) => {
-                let inst = self.m.n("instSubNat");
-                let inst = self.m.st().cnst(inst, &[]);
-                if !self.grind_matches_instance(args[1], inst)? { return Ok(None); }
+                if !self.grind_is_inst_structural(args[1], "instSubNat", 0) { return Ok(None); }
                 let (Some(a), Some(b)) = (self.grind_eval_nat(args[2])?, self.grind_eval_nat(args[3])?) else { return Ok(None) };
                 Ok(Some(if a > b { a - b } else { BigUint::zero() }))
             }
             ("HSub.hSub", 6) => {
-                let sub = self.m.n("instSubNat");
-                let sub = self.m.st().cnst(sub, &[]);
-                let hsub = self.m.n("instHSub");
-                let z = LevelStore::ZERO;
-                let nat_n = self.m.k().nat;
-                let nat = self.m.st().cnst(nat_n, &[]);
-                let c = self.m.st().cnst(hsub, &[z]);
-                let inst = self.m.st().apps(c, &[nat, sub]);
-                if !self.grind_matches_instance(args[3], inst)? { return Ok(None); }
+                if !self.grind_is_inst_h_binop(args[3], "instHSub", "instSubNat") { return Ok(None); }
                 let (Some(a), Some(b)) = (self.grind_eval_nat(args[4])?, self.grind_eval_nat(args[5])?) else { return Ok(None) };
                 Ok(Some(if a > b { a - b } else { BigUint::zero() }))
             }
@@ -1214,22 +1198,12 @@ impl<C: Core> Elab<C> {
                 Ok(Some(a * b))
             }
             ("Mul.mul", 4) => {
-                let inst = self.m.n("instMulNat");
-                let inst = self.m.st().cnst(inst, &[]);
-                if !self.grind_matches_instance(args[1], inst)? { return Ok(None); }
+                if !self.grind_is_inst_structural(args[1], "instMulNat", 0) { return Ok(None); }
                 let (Some(a), Some(b)) = (self.grind_eval_nat(args[2])?, self.grind_eval_nat(args[3])?) else { return Ok(None) };
                 Ok(Some(a * b))
             }
             ("HMul.hMul", 6) => {
-                let mul = self.m.n("instMulNat");
-                let mul = self.m.st().cnst(mul, &[]);
-                let hmul = self.m.n("instHMul");
-                let z = LevelStore::ZERO;
-                let nat_n = self.m.k().nat;
-                let nat = self.m.st().cnst(nat_n, &[]);
-                let c = self.m.st().cnst(hmul, &[z]);
-                let inst = self.m.st().apps(c, &[nat, mul]);
-                if !self.grind_matches_instance(args[3], inst)? { return Ok(None); }
+                if !self.grind_is_inst_h_binop(args[3], "instHMul", "instMulNat") { return Ok(None); }
                 let (Some(a), Some(b)) = (self.grind_eval_nat(args[4])?, self.grind_eval_nat(args[5])?) else { return Ok(None) };
                 Ok(Some(a * b))
             }
@@ -1237,18 +1211,82 @@ impl<C: Core> Elab<C> {
                 let (Some(a), Some(b)) = (self.grind_eval_nat(args[0])?, self.grind_eval_nat(args[1])?) else { return Ok(None) };
                 Ok(Some(if b.is_zero() { BigUint::zero() } else { a / b }))
             }
+            ("Div.div", 4) => {
+                if !self.grind_is_inst_structural(args[1], "Nat.instDiv", 0) { return Ok(None); }
+                let (Some(a), Some(b)) = (self.grind_eval_nat(args[2])?, self.grind_eval_nat(args[3])?) else { return Ok(None) };
+                Ok(Some(if b.is_zero() { BigUint::zero() } else { a / b }))
+            }
+            ("HDiv.hDiv", 6) => {
+                if !self.grind_is_inst_h_binop(args[3], "instHDiv", "Nat.instDiv") { return Ok(None); }
+                let (Some(a), Some(b)) = (self.grind_eval_nat(args[4])?, self.grind_eval_nat(args[5])?) else { return Ok(None) };
+                Ok(Some(if b.is_zero() { BigUint::zero() } else { a / b }))
+            }
             ("Nat.mod", 2) => {
                 let (Some(a), Some(b)) = (self.grind_eval_nat(args[0])?, self.grind_eval_nat(args[1])?) else { return Ok(None) };
                 Ok(Some(if b.is_zero() { a } else { a % b }))
             }
-            ("Nat.pow", 2) => {
-                let (Some(a), Some(b)) = (self.grind_eval_nat(args[0])?, self.grind_eval_nat(args[1])?) else { return Ok(None) };
-                let Some(exp) = b.to_u32() else { return Ok(None) };
-                if exp > 1 << 24 { return Ok(None); }
-                Ok(Some(a.pow(exp)))
+            ("Mod.mod", 4) => {
+                if !self.grind_is_inst_structural(args[1], "Nat.instMod", 0) { return Ok(None); }
+                let (Some(a), Some(b)) = (self.grind_eval_nat(args[2])?, self.grind_eval_nat(args[3])?) else { return Ok(None) };
+                Ok(Some(if b.is_zero() { a } else { a % b }))
+            }
+            ("HMod.hMod", 6) => {
+                if !self.grind_is_inst_h_binop(args[3], "instHMod", "Nat.instMod") { return Ok(None); }
+                let (Some(a), Some(b)) = (self.grind_eval_nat(args[4])?, self.grind_eval_nat(args[5])?) else { return Ok(None) };
+                Ok(Some(if b.is_zero() { a } else { a % b }))
+            }
+            ("Nat.pow", 2) => self.grind_eval_pow(args[0], args[1]),
+            ("NatPow.pow", 4) => {
+                if !self.grind_is_inst_structural(args[1], "instNatPowNat", 0) { return Ok(None); }
+                self.grind_eval_pow(args[2], args[3])
+            }
+            ("Pow.pow", 5) => {
+                if !self.grind_is_inst_pow_nat(args[2]) { return Ok(None); }
+                self.grind_eval_pow(args[3], args[4])
+            }
+            ("HPow.hPow", 6) => {
+                if !self.grind_is_inst_hpow_nat(args[3]) { return Ok(None); }
+                self.grind_eval_pow(args[4], args[5])
             }
             _ => Ok(None),
         }
+    }
+
+    fn grind_eval_pow(&mut self, base: Expr, exp: Expr) -> R<Option<BigUint>> {
+        let Some(n) = self.grind_eval_nat(exp)? else { return Ok(None) };
+        if !self.m.check_exponent(&n, true) {
+            self.log_refused_exponents()?;
+            return Ok(None);
+        }
+        let Some(exp_u32) = n.to_u32() else { return Ok(None) };
+        let Some(b) = self.grind_eval_nat(base)? else { return Ok(None) };
+        Ok(Some(b.pow(exp_u32)))
+    }
+
+    fn grind_is_inst_structural(&mut self, e: Expr, name: &str, arity: usize) -> bool {
+        let Some((_, c, args)) = self.grind_match_const_app(e) else { return false };
+        args.len() == arity && self.m.st_ref().names.display(c) == name
+    }
+
+    fn grind_is_inst_h_binop(&mut self, e: Expr, outer: &str, inner: &str) -> bool {
+        let Some((_, c, args)) = self.grind_match_const_app(e) else { return false };
+        args.len() == 2
+            && self.m.st_ref().names.display(c) == outer
+            && self.grind_is_inst_structural(args[1], inner, 0)
+    }
+
+    fn grind_is_inst_pow_nat(&mut self, e: Expr) -> bool {
+        let Some((_, c, args)) = self.grind_match_const_app(e) else { return false };
+        args.len() == 2
+            && self.m.st_ref().names.display(c) == "instPowNat"
+            && self.grind_is_inst_structural(args[1], "instNatPowNat", 0)
+    }
+
+    fn grind_is_inst_hpow_nat(&mut self, e: Expr) -> bool {
+        let Some((_, c, args)) = self.grind_match_const_app(e) else { return false };
+        args.len() == 3
+            && self.m.st_ref().names.display(c) == "instHPow"
+            && self.grind_is_inst_pow_nat(args[2])
     }
 
     /// `Lean.Meta.isOffset?` (`Offset.lean:94`).
@@ -1459,7 +1497,7 @@ impl<C: Core> Elab<C> {
                         kinds.push(PatternArgKind::InstImplicit);
                     } else if self.m.is_class(ty)?.is_some() {
                         kinds.push(PatternArgKind::InstImplicit);
-                    } else if self.m.st_ref().const_name(self.m.st_ref().app_fn(ty)) == Some(out_param_n) {
+                    } else if matches!(self.m.st_ref().get(ty), E::App(f, _) if self.m.st_ref().const_name(f) == Some(out_param_n)) {
                         kinds.push(PatternArgKind::OutParam);
                     } else {
                         kinds.push(PatternArgKind::Relevant);
@@ -2149,11 +2187,11 @@ impl<C: Core> Elab<C> {
                     self.grind_add_new_pattern(proof, x_ids.len(), nst, cst, p)?;
                     return Ok(());
                 }
-                for (i, &arg) in args.iter().enumerate() {
+                for (&arg, &arg_kind) in args.iter().zip(arg_kinds.iter()) {
                     if self.grind_is_offset_pattern(arg).is_some() {
                         continue;
                     }
-                    if !arg_kinds.get(i).copied().unwrap_or(PatternArgKind::Relevant).is_support() {
+                    if !arg_kind.is_support() {
                         self.grind_new_collect(proof, x_ids, prios, min_prio, min_indexable, nst, cst, arg)?;
                     }
                 }
@@ -2188,6 +2226,7 @@ impl<C: Core> Elab<C> {
         let state_before = nst.clone();
         let p = match self.grind_norm_go(prios, min_prio, nst, p, false, true) {
             Ok(p) => p,
+            Err(ex) if ex.is_runtime() => return Err(ex),
             Err(_) => {
                 *nst = state_before;
                 return Ok(None);
@@ -2200,8 +2239,8 @@ impl<C: Core> Elab<C> {
         }
         if min_indexable {
             let state_after = nst.clone();
-            for (i, &arg) in args.iter().enumerate() {
-                if arg_kinds.get(i).copied().unwrap_or(PatternArgKind::Relevant).is_support() {
+            for (&arg, &arg_kind) in args.iter().zip(arg_kinds.iter()) {
+                if arg_kind.is_support() {
                     continue;
                 }
                 if matches!(self.m.st_ref().get(arg), E::FVar(_)) {
@@ -2214,9 +2253,13 @@ impl<C: Core> Elab<C> {
                 if self.grind_is_pattern_fn_candidate(x_ids, prios, min_prio, arg_fn) {
                     let p_arg = self.m.st().abstract_fvars(arg, x_ids);
                     *nst = state_before.clone();
-                    if self.grind_norm_go(prios, min_prio, nst, p_arg, false, true).is_err() {
-                        *nst = state_before;
-                        return Ok(None);
+                    match self.grind_norm_go(prios, min_prio, nst, p_arg, false, true) {
+                        Ok(_) => {}
+                        Err(ex) if ex.is_runtime() => return Err(ex),
+                        Err(_) => {
+                            *nst = state_before;
+                            return Ok(None);
+                        }
                     }
                     let num_arg_new = nst.bvars_found.iter().filter(|b| !state_before.bvars_found.contains(b)).count();
                     if num_arg_new == num_new {
@@ -2270,38 +2313,42 @@ impl<C: Core> Elab<C> {
                     let saved = nst.clone();
                     let p = self.m.st().abstract_fvars(e, x_ids);
                     if self.m.st_ref().ex.lbr(p) > 0 {
-                        if let Ok(p) = self.grind_norm_go(prios, min_prio, nst, p, false, true) {
-                            if saved.bvars_found.len() < nst.bvars_found.len() {
-                                let p_bvars: Vec<u32> = self.grind_collect_pattern_bvars(p)
-                                    .into_iter()
-                                    .filter(|b| !saved.bvars_found.contains(b))
-                                    .collect();
-                                let (_, p_args) = self.m.st_ref().app_args(p);
-                                let mut has_child = false;
-                                for (i, &parg) in p_args.iter().enumerate() {
-                                    if arg_kinds.get(i).copied().unwrap_or(PatternArgKind::Relevant).is_support() { continue; }
-                                    if matches!(self.m.st_ref().get(parg), E::BVar(_)) { continue; }
-                                    if self.grind_is_offset_pattern(parg).is_some() { continue; }
-                                    let s_arg: FxHashSet<u32> = self.grind_collect_pattern_bvars(parg)
+                        match self.grind_norm_go(prios, min_prio, nst, p, false, true) {
+                            Ok(p) => {
+                                if saved.bvars_found.len() < nst.bvars_found.len() {
+                                    let p_bvars: Vec<u32> = self.grind_collect_pattern_bvars(p)
                                         .into_iter()
                                         .filter(|b| !saved.bvars_found.contains(b))
                                         .collect();
-                                    if p_bvars.iter().all(|b| s_arg.contains(b)) {
-                                        has_child = true;
-                                        break;
+                                    let (_, p_args) = self.m.st_ref().app_args(p);
+                                    let mut has_child = false;
+                                    for (&parg, &arg_kind) in p_args.iter().zip(arg_kinds.iter()) {
+                                        if arg_kind.is_support() { continue; }
+                                        if matches!(self.m.st_ref().get(parg), E::BVar(_)) { continue; }
+                                        if self.grind_is_offset_pattern(parg).is_some() { continue; }
+                                        let s_arg: FxHashSet<u32> = self.grind_collect_pattern_bvars(parg)
+                                            .into_iter()
+                                            .filter(|b| !saved.bvars_found.contains(b))
+                                            .collect();
+                                        if p_bvars.iter().all(|b| s_arg.contains(b)) {
+                                            has_child = true;
+                                            break;
+                                        }
+                                    }
+                                    if !has_child {
+                                        self.grind_add_new_pattern(proof, x_ids.len(), nst, cst, p)?;
+                                        return Ok(());
                                     }
                                 }
-                                if !has_child {
-                                    self.grind_add_new_pattern(proof, x_ids.len(), nst, cst, p)?;
-                                    return Ok(());
-                                }
                             }
+                            Err(ex) if ex.is_runtime() => return Err(ex),
+                            Err(_) => {}
                         }
                         *nst = saved;
                     }
                 }
-                for (i, &arg) in args.iter().enumerate() {
-                    if !arg_kinds.get(i).copied().unwrap_or(PatternArgKind::Relevant).is_support() {
+                for (&arg, &arg_kind) in args.iter().zip(arg_kinds.iter()) {
+                    if !arg_kind.is_support() {
                         self.grind_old_collect(proof, x_ids, prios, min_prio, nst, cst, arg)?;
                     }
                 }
@@ -2357,8 +2404,8 @@ impl<C: Core> Elab<C> {
                     return Ok(Some(p));
                 }
                 let kinds = self.grind_pattern_arg_kinds(f, args.len())?;
-                for (i, &arg) in args.iter().enumerate() {
-                    if !kinds.get(i).copied().unwrap_or(PatternArgKind::Relevant).is_support()
+                for (&arg, &kind) in args.iter().zip(kinds.iter()) {
+                    if !kind.is_support()
                         && let Some(r) = self.grind_ground_visit(x_ids, prios, min_prio, nst, arg)?
                     {
                         return Ok(Some(r));
@@ -2381,28 +2428,22 @@ impl<C: Core> Elab<C> {
 
     // --- Small expression/telescope helpers ---
 
-    fn grind_forall_telescope_reducing(&mut self, mut ty: Expr) -> R<(Vec<Expr>, Expr)> {
-        let mut xs = Vec::new();
-        loop {
-            if !matches!(self.m.st_ref().get(ty), E::Pi(..)) {
-                ty = self.m.whnf(ty)?;
-            }
-            let E::Pi(n, bi, d, b) = self.m.st_ref().get(ty) else { break };
-            let x = self.m.push_local_raw(n, d, None, bi);
-            xs.push(x);
-            ty = self.m.st().instantiate1(b, x);
-        }
-        Ok((xs, ty))
+    fn grind_forall_telescope_reducing(&mut self, ty: Expr) -> R<(Vec<Expr>, Expr)> {
+        self.m.forall_telescope_reducing(ty)
     }
 
     fn grind_forall_bounded_telescope(&mut self, mut ty: Expr, bound: usize) -> R<(Vec<Expr>, Expr)> {
         let mut xs = Vec::with_capacity(bound);
         while xs.len() < bound {
-            if !matches!(self.m.st_ref().get(ty), E::Pi(..)) {
-                ty = self.m.whnf(ty)?;
+            if let E::Pi(n, bi, d, b) = self.m.st_ref().get(ty) {
+                let x = self.m.push_local(n, d, None, bi, false);
+                xs.push(x);
+                ty = self.m.st().instantiate1(b, x);
+                continue;
             }
-            let E::Pi(n, bi, d, b) = self.m.st_ref().get(ty) else { break };
-            let x = self.m.push_local_raw(n, d, None, bi);
+            let t2 = self.m.whnf(ty)?;
+            let E::Pi(n, bi, d, b) = self.m.st_ref().get(t2) else { break };
+            let x = self.m.push_local(n, d, None, bi, false);
             xs.push(x);
             ty = self.m.st().instantiate1(b, x);
         }

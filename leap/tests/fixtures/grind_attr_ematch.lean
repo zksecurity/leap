@@ -289,4 +289,41 @@ error: symbol priorities must be set using the default `[grind]` attribute
 #guard_msgs in
 attribute [lia symbol 100] f
 
+-- 8. Regression cases: over-applied head, local-instance normalization, non-binder def unfolding,
+-- exponentiation threshold in `evalNat`, and non-proposition `[grind inj]`.
+axiom ax_overapplied (c : Bool) (x : Nat) : (if c then f else g) (g x) = f x
+@[grind .]
+theorem overapplied_head (c : Bool) (x : Nat) : (if c then f else g) (g x) = f x := ax_overapplied c x
+
+class NormCls (α : Type) where
+  op : α → α
+opaque PCls {α : Type} [NormCls α] : α → Prop
+axiom ax_norm_cls_id {α : Type} [NormCls α] (x : α) : NormCls.op (NormCls.op x) = NormCls.op x
+@[grind norm]
+theorem norm_cls_simp {α : Type} [NormCls α] (x : α) : NormCls.op (NormCls.op x) = NormCls.op x := ax_norm_cls_id x
+axiom ax_uses_norm_cls {α : Type} [NormCls α] (x : α) : PCls (NormCls.op (NormCls.op x))
+@[grind .]
+theorem uses_norm_cls {α : Type} [NormCls α] (x : α) : PCls (NormCls.op (NormCls.op x)) := ax_uses_norm_cls x
+
+def MyEq (a b : Nat) : Prop := a = b
+axiom ax_my_eq (x : Nat) : MyEq (f x) (g x)
+/--
+error: invalid E-matching equality theorem, conclusion must be an equality
+  MyEq (f x) (g x)
+-/
+#guard_msgs in
+@[grind =]
+theorem my_eq_thm (x : Nat) : MyEq (f x) (g x) := ax_my_eq x
+
+axiom ax_big_exp (x : Nat) : f (x + 2 ^ 300) = g x
+@[grind =]
+theorem big_exp_pattern (x : Nat) : f (x + 2 ^ 300) = g x := ax_big_exp x
+
+def nonPropVal : Nat := 0
+/--
+error: invalid `grind` theorem `GrindAttrEmatchTest.nonPropVal`, type is not a proposition
+-/
+#guard_msgs in
+attribute [grind inj] nonPropVal
+
 end GrindAttrEmatchTest
