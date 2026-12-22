@@ -616,7 +616,7 @@ pub struct ZetaTrackSaved {
     entry_trail: usize,
     entry_undo: u64,
     caches: Box<inst::Caches>,
-    transient: FxHashMap<defeq::DefEqKey, bool>,
+    transient: FxHashMap<defeq::DefEqKey, defeq::Verdict>,
     memo: WhnfMemo,
     infer_memo: InferMemo,
     synth: synth::Answers,
@@ -643,7 +643,7 @@ pub struct ZetaSaved {
     /// The enclosing frame's caches when not stashed in `config_stash`.
     held: Option<(Box<inst::Caches>, WhnfMemo)>,
     /// The transient defeq cache, set aside while a nonempty `zetaDeltaSet` runs on fresh caches.
-    transient: Option<FxHashMap<defeq::DefEqKey, bool>>,
+    transient: Option<FxHashMap<defeq::DefEqKey, defeq::Verdict>>,
 }
 
 /// The caches of the other `eta_struct` setting, which `exit_eta_struct` brings back.
@@ -1644,7 +1644,7 @@ pub struct TaskRegisters {
 /// The caches valid under a task's settings that depend on them.
 pub struct TaskCaches {
     caches: Box<inst::Caches>,
-    transient: FxHashMap<defeq::DefEqKey, bool>,
+    transient: FxHashMap<defeq::DefEqKey, defeq::Verdict>,
     whnf_memo: WhnfMemo,
     infer_memo: InferMemo,
 }

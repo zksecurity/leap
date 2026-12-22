@@ -1061,3 +1061,10 @@ fn inference_and_checking_report_the_constant_with_its_universe_arguments() {
 fn exporting_unknown_constant_preserves_exporting_reader() {
     check_project(&[("CompPoly", include_str!("../fixtures/exporting_unknown_constant.lean"))]);
 }
+
+/// An instance answer found through a `local unif_hint` ends with the hint, also when its search took the comparison
+/// that used the hint from an earlier one.
+#[test]
+fn instance_answers_end_with_the_unification_hint_they_used() {
+    check_project(&[("CompPoly", include_str!("../fixtures/local_unification_hint.lean"))]);
+}
