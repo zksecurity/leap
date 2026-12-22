@@ -11,8 +11,7 @@
 //! them does not read them, and a retrieval that tried to look up its own declaration's target is not stored.
 //! Listing a candidate is not looking it up: a declaration whose target is an instance filters it out of every
 //! list, and does not share instance answers.
-//! The key assumes a fixed environment, as in the benchmark: where instances or reducibility change, entries
-//! must be keyed by, or cleared on, those changes.
+//! The key assumes a fixed environment: the candidates carry the state they were found under (`super::validity`).
 use super::discr::InstTrie;
 use super::{MKind, Meta, R};
 use crate::expr::Expr;
@@ -28,6 +27,7 @@ const MAX_CANDIDATE_KEY_TOKENS: usize = 256;
 #[derive(Default)]
 pub struct XCands {
     map: FxHashMap<Vec<u32>, (Rc<[u32]>, super::Found)>,
+    pub(super) stamp: Option<super::validity::Stamp>,
     pub hits: u64,
     pub stores: u64,
     /// Candidates not read because the declaration that found them looked up the hidden target.
@@ -79,6 +79,7 @@ impl Meta {
         if self.xcands_key(body, scratch).is_none() {
             return self.inst_unify_go(trie, body);
         }
+        self.settle_candidates();
         let key = &scratch.0;
         if let Some((c, found)) = self.xcands.map.get(key.as_slice()) {
             if self.shared_readable(found) {
@@ -91,7 +92,8 @@ impl Meta {
         let r = self.inst_unify_go(trie, body);
         let found = self.shared_end(mark);
         let c = r?;
-        if let Some(found) = found {
+        if let Some(found) = found && self.may_keep_answer() {
+            self.settle_candidates();
             self.xcands.stores += 1;
             self.xcands.map.insert(scratch.0.clone(), (c.clone(), found));
         }

@@ -580,6 +580,7 @@ impl Meta {
         let Some(modules) = &mut self.modules else { return false };
         let Some(m) = modules.current else { return false };
         modules.set_export(m, i, export);
+        self.env.changes.note(i);
         self.env.point(i);
         self.environment_generation += 1;
         true
@@ -716,7 +717,6 @@ impl Meta {
                 }
                 self.extend_instance_view(first, rebuild);
             }
-            self.registered_view(r);
         }
         // Instance answers and candidates kept across declarations were found under the reducibility settings in force.
         if let crate::record::Record::Reducibility { name, status, scope } = r {
@@ -728,7 +728,6 @@ impl Meta {
             }
             self.xcands.clear();
             self.synth.clear_scope_caches();
-            self.synth.change_view(self.info.red.version());
         }
         if matches!(r, crate::record::Record::UnificationHint { .. }) {
             self.unification_hints_changed();
@@ -773,7 +772,6 @@ impl Meta {
         self.xcache.clear_answers();
         self.xcands.clear();
         self.synth.clear_scope_caches();
-        self.synth.change_view(self.info.red.version());
     }
     /// The constant named `n` loaded in module `m`'s import closure `loaded` (preferring one visible whole in
     /// `visible`, then visible as axiom, then any loaded copy, breaking multi-copy ties by `m`'s import rank).
@@ -907,8 +905,6 @@ impl Meta {
         self.visible_constants = Some(visible.clone());
         self.visible = Some(visible);
         self.initialize_instance_view();
-        self.synth.view = 0;
-        self.synth.change_view(m);
     }
 
     /// Lightweight `enter_module` for `.olean` stand-in conversion (`driver::enter_stand_in`): sets up module
@@ -975,8 +971,6 @@ impl Meta {
         self.visible_constants = Some(visible.clone());
         self.visible = Some(visible);
         self.initialize_instance_view();
-        self.synth.view = 0;
-        self.synth.change_view(m);
     }
 
     /// Set the zygote's current module. Artifact restore computes visibility on demand.
