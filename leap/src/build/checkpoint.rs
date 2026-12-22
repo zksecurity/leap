@@ -3108,7 +3108,7 @@ impl<'a> Zygote<'a> {
             return Some("other imports");
         }
         let changed: Vec<_> = was.iter().zip(&is).filter(|(a, b)| a.hash != b.hash).map(|(a, b)| (a.hash, b.hash)).collect();
-        let cache = self.cache.as_ref()?.cache.store();
+        let cache = self.cache.as_ref().expect("the user's cache the module came from").cache.store();
         let stores = [self.cx.artifacts.dir.as_path(), cache];
         changed.into_iter().find_map(|pair| *self.compared_imports.entry(pair).or_insert_with(|| import_changed_for_kernel(&stores, &pair.0, &pair.1)))
     }
@@ -7437,6 +7437,32 @@ mod tests {
         assert!(lane.is_published(1));
         assert_eq!(stripe.load(1, false).unwrap()["module"], "M1");
         assert!(stripe.load(1, false).unwrap().get("again").is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An import's new artifact asks for no new check of its importers when its kernel section and the forms it exports
+    /// its declarations in are the old one's, whatever else differs.
+    #[test]
+    fn an_import_changes_for_the_kernel_by_its_section_and_its_forms() {
+        use crate::artifact::{Header, Origin, store};
+        let dir = std::env::temp_dir().join(format!("leap-import-changed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (one, two) = (dir.join("one"), dir.join("two"));
+        let make = |at: &Path, kernel: &[u8], module: serde_json::Value| {
+            let header = Header { module: "M".into(), origin: Origin::Built, base: [0; 32], direct: Vec::new() };
+            store(at, &header, &[], &[(Section::Module, module.to_string().as_bytes()), (Section::Kernel, kernel)]).unwrap()
+        };
+        let forms = |axioms: serde_json::Value| serde_json::json!({"module": true, "axioms": axioms});
+        let was = make(&one, b"section", serde_json::json!({"visibility": forms(serde_json::json!([])), "parser": 1}));
+        let compare = |is: &crate::artifact::Hash| import_changed_for_kernel(&[&one, &two], &was, is);
+        assert_eq!(compare(&make(&two, b"section", serde_json::json!({"visibility": forms(serde_json::json!([])), "parser": 2}))), None);
+        assert_eq!(compare(&make(&two, b"another", serde_json::json!({"visibility": forms(serde_json::json!([])), "parser": 1}))),
+            Some("an import's kernel section changed"));
+        assert_eq!(compare(&make(&two, b"section", serde_json::json!({"visibility": forms(serde_json::json!([["M", "hidden"]]))}))),
+            Some("an import exports in other forms"));
+        assert_eq!(compare(&make(&two, b"section", serde_json::json!({"visibility": forms(serde_json::json!([])), "partial_axioms": [["M", "loop"]]}))),
+            Some("an import exports in other forms"));
+        assert_eq!(compare(&[7; 32]), Some("an import's earlier artifact is gone"));
         fs::remove_dir_all(&dir).unwrap();
     }
 
