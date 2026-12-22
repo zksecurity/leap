@@ -612,11 +612,11 @@ private theorem workerQuote_member2 {o : Option InputId} {rows : U32 → Option 
         (ih 0 _ mid (r, en') rest (MBody.evalWith_call_ok run)).2 legal
           first.inv first.outer read (by rw [first.d]; exact scopedVal _ ⟨bv, bx⟩) (use Δ join) (Knot.point_self _ _)
       refine ⟨G₂, first.trans last, bound, fun W T S F hX hT hW hP => ?_,
-        fun W T F hX hT hW hL hP => ?_, refused⟩
+        fun bytes W T F hX hT hW hL hP => ?_, refused⟩
       · obtain ⟨hX₁, hT₁⟩ := last.later hX hT
         exact clean W T S F hX hT hW (clean_out_ev ev join (first.later hX₁ hT₁).1 hT₁ hW hP)
       · obtain ⟨hX₁, hT₁⟩ := last.later hX hT
-        exact lits W T F hX hT hW hL (lit_out_ev ev join (first.later hX₁ hT₁).1 hT₁ hW hL hP)
+        exact lits bytes W T F hX hT hW hL (lit_out_ev ev join (first.later hX₁ hT₁).1 hT₁ hW hL hP)
   · replace run := (evalWith_dite_neg lambda).symm.trans run
     have pi : IsPi a := by
       rcases shape with ⟨d, σ, body, rfl⟩ | pi
@@ -645,11 +645,11 @@ private theorem workerQuote_member2 {o : Option InputId} {rows : U32 → Option 
         (ih 0 _ mid (r, en') rest (MBody.evalWith_call_ok run)).2 legal
           first.inv first.outer read (by rw [first.d]; exact scopedVal _ ⟨bv, bx⟩) (use Δ join) (Knot.point_self _ _)
       refine ⟨G₂, first.trans last, bound, fun W T S F hX hT hW hP => ?_,
-        fun W T F hX hT hW hL hP => ?_, refused⟩
+        fun bytes W T F hX hT hW hL hP => ?_, refused⟩
       · obtain ⟨hX₁, hT₁⟩ := last.later hX hT
         exact clean W T S F hX hT hW (clean_out_ev ev join (first.later hX₁ hT₁).1 hT₁ hW hP)
       · obtain ⟨hX₁, hT₁⟩ := last.later hX hT
-        exact lits W T F hX hT hW hL (lit_out_ev ev join (first.later hX₁ hT₁).1 hT₁ hW hL hP)
+        exact lits bytes W T F hX hT hW hL (lit_out_ev ev join (first.later hX₁ hT₁).1 hT₁ hW hL hP)
 
 
 private theorem quote_spine_tail {rows : U32 → Option env.Decl} {G G' : Ghost} {Δ : Ctx}
@@ -682,7 +682,7 @@ private theorem quote_app_inputs {rows : U32 → Option env.Decl} {G G' : Ghost}
     (append : ReadbackPostIn false rows G' Δ en1 en2 G')
     (found : Found en2.t.scope (.App e val) e2)
     (clean : QuoteCleanIn false en1 G' Δ (fun W S F => CleanVal W S F a) (.Ok val))
-    (lit : QuoteLitIn false en1 G' Δ (fun W F => LitVal W strGate F a) (.Ok val))
+    (lit : QuoteLitIn false en1 G' Δ (fun bytes W F => LitVal W (strGate bytes) F a) (.Ok val))
     (startEq : next.start.val = iter.start.val + 1) (endEq : next.«end» = iter.«end»)
     (nonempty : iter.start.val < iter.«end».val)
     (arg : en.s.spine_args.val[start.val + iter.start.val]? = some w)
@@ -693,18 +693,18 @@ private theorem quote_app_inputs {rows : U32 → Option env.Decl} {G G' : Ghost}
     (∀ W T S F, WorldExtends (worldIn false en2) W → LocalTable.Grows G'.locals T →
       CleanWorld W T Δ.context S F → CleanTerm W S F e ∧ ArgsClean en iter start W S F →
       CleanTerm W S F e2 ∧ ArgsClean en2 next start W S F) ∧
-    (∀ W T F, WorldExtends (worldIn false en2) W → LocalTable.Grows G'.locals T →
-      LitWorld W strGate F → LitTable W strGate F T Δ.context → LitTerm W strGate F e ∧ ArgsLit en iter start W F →
-      LitTerm W strGate F e2 ∧ ArgsLit en2 next start W F) := by
+    (∀ bytes W T F, WorldExtends (worldIn false en2) W → LocalTable.Grows G'.locals T →
+      LitWorld W (strGate bytes) F → LitTable W (strGate bytes) F T Δ.context → LitTerm W (strGate bytes) F e ∧ ArgsLit bytes en iter start W F →
+      LitTerm W (strGate bytes) F e2 ∧ ArgsLit bytes en2 next start W F) := by
   constructor
   · intro W T S F extension grows world inputs
     obtain ⟨priorWorld, priorLocals⟩ := append.later extension grows
     have cleanArg := clean W T S F priorWorld priorLocals world
       (inputs.2 _ _ _ (Nat.le_refl _) nonempty arg reads) val rfl
     exact ⟨clean_foundIn found extension ⟨inputs.1, cleanArg⟩, quote_spine_tail post startEq endEq args inputs.2⟩
-  · intro W T F extension grows world table inputs
+  · intro bytes W T F extension grows world table inputs
     obtain ⟨priorWorld, priorLocals⟩ := append.later extension grows
-    have litArg := lit W T F priorWorld priorLocals world table
+    have litArg := lit bytes W T F priorWorld priorLocals world table
       (inputs.2 _ _ _ (Nat.le_refl _) nonempty arg reads) val rfl
     exact ⟨lit_foundIn found extension ⟨inputs.1, litArg⟩, quote_spine_tail post startEq endEq args inputs.2⟩
 
@@ -723,7 +723,7 @@ private theorem workerQuote_member3 {o : Option InputId} {rows : U32 → Option 
   · obtain ⟨finish, _⟩ := MBody.evalWith_lift_ok run
     cases Result.ok_injective finish
     exact ⟨G, ReadbackPostIn.refl hinv ho, he, fun _ _ _ _ _ _ _ hP _ he' => by cases he'; exact hP.1,
-      fun _ _ _ _ _ _ _ hP _ he' => by cases he'; exact hP.1⟩
+      fun _ _ _ _ _ _ _ _ hP _ he' => by cases he'; exact hP.1⟩
   · dsimp only at hlt hs1 he1
     obtain ⟨i1, hi1, run⟩ := bind_lift_ok run
     obtain ⟨i2, hi2, run⟩ := bind_lift_ok run
@@ -773,16 +773,16 @@ private theorem workerQuote_member3 {o : Option InputId} {rows : U32 → Option 
           obtain ⟨G2, hp3, h3, hcl3, hli3⟩ := hrec
           exact ⟨G2, hp12.trans hp3, h3, fun W T S F hX hT hW hP =>
             let step := hp3.later hX hT
-            hcl3 W T S F hX hT hW (cleanInputs W T S F step.1 step.2 hW hP), fun W T F hX hT hW hL hP =>
+            hcl3 W T S F hX hT hW (cleanInputs W T S F step.1 step.2 hW hP), fun bytes W T F hX hT hW hL hP =>
             let step := hp3.later hX hT
-            hli3 W T F hX hT hW hL (litInputs W T F step.1 step.2 hW hL hP)⟩
+            hli3 bytes W T F hX hT hW hL (litInputs bytes W T F step.1 step.2 hW hL hP)⟩
         | inr p =>
           obtain ⟨G2, hp3, h3, hcl3, hli3, hfa3⟩ := hrec
           exact ⟨G2, hp12.trans hp3, h3, fun W T S F hX hT hW hP =>
             let step := hp3.later hX hT
-            hcl3 W T S F hX hT hW (cleanInputs W T S F step.1 step.2 hW hP), fun W T F hX hT hW hL hP =>
+            hcl3 W T S F hX hT hW (cleanInputs W T S F step.1 step.2 hW hP), fun bytes W T F hX hT hW hL hP =>
             let step := hp3.later hX hT
-            hli3 W T F hX hT hW hL (litInputs W T F step.1 step.2 hW hL hP), hfa3⟩
+            hli3 bytes W T F hX hT hW hL (litInputs bytes W T F step.1 step.2 hW hL hP), hfa3⟩
       · intro j hj1 hj2
         rw [hs1] at hj1
         rw [he1] at hj2
@@ -856,10 +856,10 @@ private def QuoteHeadPost (rows : U32 → Option env.Decl) (G : Ghost) (Δ : Ctx
     (sp : U32) (ch : CHead) (s : QuoteHeadResult) : Prop :=
   (∃ G1 E hd' e1, s = .inl (E, hd', sp, e1) ∧ ReadbackPostIn false rows G Δ en E G1 ∧
       e1.val < termLen E.t.scope ∧ QuoteCleanIn false E G1 Δ (fun W S F => CleanHead W S F ch) (.Ok e1) ∧
-      QuoteLitIn false E G1 Δ (fun W F => LitHead W strGate F ch) (.Ok e1)) ∨
+      QuoteLitIn false E G1 Δ (fun bytes W F => LitHead W (strGate bytes) F ch) (.Ok e1)) ∨
     (∃ G1 p, s = .inr p ∧ ReadbackPostIn false rows G Δ en p.2 G1 ∧ QuoteOut p.1 p.2 ∧
       QuoteCleanIn false p.2 G1 Δ (fun W S F => CleanHead W S F ch) p.1 ∧
-      QuoteLitIn false p.2 G1 Δ (fun W F => LitHead W strGate F ch) p.1 ∧ (∀ f, p.1 = .Err f → FailureAt G1 Δ p.2 f))
+      QuoteLitIn false p.2 G1 Δ (fun bytes W F => LitHead W (strGate bytes) F ch) p.1 ∧ (∀ f, p.1 = .Err f → FailureAt G1 Δ p.2 f))
 
 private theorem workerQuote_var {o : Option InputId} {rows : U32 → Option env.Decl}
     {calls : ∀ i, QuoteIn i → Core pureSignature (QuoteResult i)}
@@ -889,7 +889,7 @@ private theorem workerQuote_var {o : Option InputId} {rows : U32 → Option env.
     cases Result.ok_injective finish
     obtain ⟨hp, hlt, hfd⟩ := readback_node_false hinv ho (n := .Bound i1) (r := .bound i1.val) rfl hn
     exact .inl ⟨G, _, _, _, rfl, hp, hlt, (fun W T S F hX _ _ _ e he => by
-      cases he; exact clean_foundIn hfd hX (by exact trivial)), fun W T F hX _ _ _ _ e he => by
+      cases he; exact clean_foundIn hfd hX (by exact trivial)), fun bytes W T F hX _ _ _ _ e he => by
       cases he; exact lit_foundIn hfd hX (by exact trivial)⟩
 
 private theorem workerQuote_local {o : Option InputId} {rows : U32 → Option env.Decl}
@@ -914,7 +914,7 @@ private theorem workerQuote_local {o : Option InputId} {rows : U32 → Option en
     simp only [lift] at hi; cases Result.ok_injective hi; exact cast_u32_usize_val id
   have hli' : en.s.locals.val[id.val]? = some li := by rw [← hiv]; exact vec_index hli
   obtain ⟨hp, hlt, hfd⟩ := readback_node_false hinv ho (n := .Free li.index) (r := .free li.index) rfl hn
-  refine .inl ⟨G, _, _, _, rfl, hp, hlt, fun W T S F hX _ _ hP e he => ?_, fun W T F hX _ _ _ hP e he => ?_⟩
+  refine .inl ⟨G, _, _, _, rfl, hp, hlt, fun W T S F hX _ _ hP e he => ?_, fun bytes W T F hX _ _ _ hP e he => ?_⟩
   · cases he
     refine clean_foundIn hfd hX ?_
     cases hhr with
@@ -973,13 +973,13 @@ private theorem workerQuote_proj {o : Option InputId} {rows : U32 → Option env
     obtain ⟨rs, hrs'⟩ := hp1.outer.decodes (hout1 val rfl)
     obtain ⟨hp2, hlt, hfd⟩ := readback_node_false hp1.inv hp1.outer (n := .Proj n i val) ⟨rs, rfl, hrs'⟩ hn
     refine .inl ⟨G1, _, _, _, rfl, hp1.trans hp2, hlt, fun W T S F hX hT hW hP e he => ?_,
-      fun W T F hX hT hW hL hP e he => ?_⟩
+      fun bytes W T F hX hT hW hL hP e he => ?_⟩
     · cases he
       obtain ⟨hX1, hT1⟩ := hp2.later hX hT
       exact clean_foundIn hfd hX (by exact ⟨hP.1, hcl1 W T S F hX1 hT1 hW hP.2 val rfl⟩)
     · cases he
       obtain ⟨hX1, hT1⟩ := hp2.later hX hT
-      exact lit_foundIn hfd hX (by exact hli1 W T F hX1 hT1 hW hL hP val rfl)
+      exact lit_foundIn hfd hX (by exact hli1 bytes W T F hX1 hT1 hW hL hP val rfl)
 
 private theorem workerQuote_stuck {o : Option InputId} {rows : U32 → Option env.Decl}
     {calls : ∀ i, QuoteIn i → Core pureSignature (QuoteResult i)}
@@ -1050,7 +1050,7 @@ private theorem workerQuote_const {o : Option InputId} {rows : U32 → Option en
   obtain ⟨ua, _, hcst⟩ := bind_eq_ok hcst
   obtain ⟨hp2, hlt, hfd⟩ := readback_node_false hp1.inv hp1.outer (n := .Const n ua) rfl hcst
   refine .inl ⟨G, _, _, _, rfl, hp1.trans hp2, hlt, fun W T S F hX _ _ hP e he => ?_,
-    fun W T F hX _ _ _ _ e he => by cases he; exact lit_foundIn hfd hX (by exact trivial)⟩
+    fun bytes W T F hX _ _ _ _ e he => by cases he; exact lit_foundIn hfd hX (by exact trivial)⟩
   cases he
   refine clean_foundIn hfd hX ?_
   cases hhr with
@@ -1090,7 +1090,7 @@ private theorem workerQuote_neutral {o : Option InputId} {rows : U32 → Option 
     (h : (quoteMembers 1 (v, en)).evalWith calls (quoteMembers 1 (v, en)).entry q = .ok ((r, en'), rest)) :
     ∃ G', ReadbackPostIn false rows G Δ en en' G' ∧ QuoteOut r en' ∧
       QuoteCleanIn false en' G' Δ (fun W S F => CleanVal W S F a) r ∧
-      QuoteLitIn false en' G' Δ (fun W F => LitVal W strGate F a) r ∧
+      QuoteLitIn false en' G' Δ (fun bytes W F => LitVal W (strGate bytes) F a) r ∧
       ∀ f, r = .Err f → FailureAt G' Δ en' f := by
   change (Twin.Body.Kernel.nbe.Engine.quote.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultU32Fail.call_once.member
     (v, en)).evalWith calls _ q = .ok ((r, en'), rest) at h
@@ -1137,12 +1137,12 @@ private theorem workerQuote_neutral {o : Option InputId} {rows : U32 → Option 
       refine ⟨hcl1 W T S F hX1 hT1 hW hP.1 e1 rfl, fun j w a _ hj hw hra => ?_⟩
       exact cleanSpine_iff.mp hP.2 a (hmem j w a (by rw [← hi1v]; exact hj) hw hra)
     have hpreL : ∀ (G2 : Ghost) (en3 : nbe.Engine), ReadbackPostIn false rows G1 Δ E en3 G2 →
-        ∀ W T F, WorldExtends (worldIn false en3) W → LocalTable.Grows G2.locals T →
-        LitWorld W strGate F → LitTable W strGate F T Δ.context → LitVal W strGate F (.neutral ch es) →
-        LitTerm W strGate F e1 ∧ ArgsLit E { start := 0#usize, «end» := i1 } s1.start W F := by
-      intro G2 en3 hp3 W T F hX hT hW hL hP
+        ∀ bytes W T F, WorldExtends (worldIn false en3) W → LocalTable.Grows G2.locals T →
+        LitWorld W (strGate bytes) F → LitTable W (strGate bytes) F T Δ.context → LitVal W (strGate bytes) F (.neutral ch es) →
+        LitTerm W (strGate bytes) F e1 ∧ ArgsLit bytes E { start := 0#usize, «end» := i1 } s1.start W F := by
+      intro G2 en3 hp3 bytes W T F hX hT hW hL hP
       obtain ⟨hX1, hT1⟩ := hp3.later hX hT
-      refine ⟨hli1 W T F hX1 hT1 hW hL hP.1 e1 rfl, fun j w a _ hj hw hra => ?_⟩
+      refine ⟨hli1 bytes W T F hX1 hT1 hW hL hP.1 e1 rfl, fun j w a _ hj hw hra => ?_⟩
       exact litSpine_iff.mp hP.2 a (hmem j w a (by rw [← hi1v]; exact hj) hw hra)
     cases s2 with
     | inl q =>
@@ -1151,19 +1151,19 @@ private theorem workerQuote_neutral {o : Option InputId} {rows : U32 → Option 
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
       obtain ⟨G2, hp2, hlt, hcl2, hli2⟩ := hrec
       exact ⟨G2, hp1.trans hp2, (fun e he => by cases he; exact hlt), fun W T S F hX hT hW hP =>
-        hcl2 W T S F hX hT hW (hpre' G2 _ hp2 W T S F hX hT hW hP), fun W T F hX hT hW hL hP =>
-        hli2 W T F hX hT hW hL (hpreL G2 _ hp2 W T F hX hT hW hL hP), (fun _ he => by cases he)⟩
+        hcl2 W T S F hX hT hW (hpre' G2 _ hp2 W T S F hX hT hW hP), fun bytes W T F hX hT hW hL hP =>
+        hli2 bytes W T F hX hT hW hL (hpreL G2 _ hp2 bytes W T F hX hT hW hL hP), (fun _ he => by cases he)⟩
     | inr q =>
       simp only at h
       cases Result.ok_injective h
       obtain ⟨G2, hp2, hout, hcl2, hli2, hfa2⟩ := hrec
       exact ⟨G2, hp1.trans hp2, hout, fun W T S F hX hT hW hP =>
-        hcl2 W T S F hX hT hW (hpre' G2 _ hp2 W T S F hX hT hW hP), fun W T F hX hT hW hL hP =>
-        hli2 W T F hX hT hW hL (hpreL G2 _ hp2 W T F hX hT hW hL hP), hfa2⟩
+        hcl2 W T S F hX hT hW (hpre' G2 _ hp2 W T S F hX hT hW hP), fun bytes W T F hX hT hW hL hP =>
+        hli2 bytes W T F hX hT hW hL (hpreL G2 _ hp2 bytes W T F hX hT hW hL hP), hfa2⟩
   · obtain ⟨h, _⟩ := MBody.evalWith_lift_ok h
     cases Result.ok_injective h
     exact ⟨G1, hp1, hout1, fun W T S F hX hT hW hP => hcl1 W T S F hX hT hW hP.1,
-      fun W T F hX hT hW hL hP => hli1 W T F hX hT hW hL hP.1, hfa1⟩
+      fun bytes W T F hX hT hW hL hP => hli1 bytes W T F hX hT hW hL hP.1, hfa1⟩
 
 noncomputable def quoteBinderBody (en : nbe.Engine) (v : nbe.V) :
     MBody pureSignature (Fin 4) QuoteIn QuoteResult (QuoteResult 1) :=
@@ -1206,22 +1206,22 @@ private theorem quote_written_node {rows : U32 → Option env.Decl} {G G' : Ghos
     (bound : out.val < termLen terms.scope) (found : Found terms.scope node out)
     (clean : ∀ W T S F, WorldExtends (worldIn false before) W → LocalTable.Grows G'.locals T →
       CleanWorld W T Δ.context S F → CleanVal W S F a → TermNodeClean W S F node)
-    (lit : ∀ W T F, WorldExtends (worldIn false before) W → LocalTable.Grows G'.locals T →
-      LitWorld W strGate F → LitTable W strGate F T Δ.context → LitVal W strGate F a → TermNodeLit W F node) :
+    (lit : ∀ bytes W T F, WorldExtends (worldIn false before) W → LocalTable.Grows G'.locals T →
+      LitWorld W (strGate bytes) F → LitTable W (strGate bytes) F T Δ.context → LitVal W (strGate bytes) F a → TermNodeLit bytes W F node) :
     ∃ G', ReadbackPostIn false rows G Δ en { before with t := terms } G' ∧
       QuoteOut (.Ok out) { before with t := terms } ∧
       QuoteCleanIn false { before with t := terms } G' Δ (fun W S F => CleanVal W S F a) (.Ok out) ∧
-      QuoteLitIn false { before with t := terms } G' Δ (fun W F => LitVal W strGate F a) (.Ok out) ∧
+      QuoteLitIn false { before with t := terms } G' Δ (fun bytes W F => LitVal W (strGate bytes) F a) (.Ok out) ∧
       ∀ f, core.result.Result.Ok out = .Err f → FailureAt G' Δ { before with t := terms } f := by
   refine ⟨G', post.trans write, (fun _ eq => by cases eq; exact bound), ?_, ?_, fun _ eq => by cases eq⟩
   · intro W T S F hX hT world input e eq
     cases eq
     obtain ⟨priorWorld, priorLocals⟩ := write.later hX hT
     exact clean_foundIn found hX (clean W T S F priorWorld priorLocals world input)
-  · intro W T F hX hT world table input e eq
+  · intro bytes W T F hX hT world table input e eq
     cases eq
     obtain ⟨priorWorld, priorLocals⟩ := write.later hX hT
-    exact lit_foundIn found hX (lit W T F priorWorld priorLocals world table input)
+    exact lit_foundIn found hX (lit bytes W T F priorWorld priorLocals world table input)
 
 private theorem workerQuote_binder {o : Option InputId} {rows : U32 → Option env.Decl}
     {calls : ∀ i, QuoteIn i → Core pureSignature (QuoteResult i)}
@@ -1237,7 +1237,7 @@ private theorem workerQuote_binder {o : Option InputId} {rows : U32 → Option e
     (bodyEq : body = quoteBinderBody en v) :
     ∃ G', ReadbackPostIn false rows G Δ en en' G' ∧ QuoteOut r en' ∧
       QuoteCleanIn false en' G' Δ (fun W S F => CleanVal W S F a) r ∧
-      QuoteLitIn false en' G' Δ (fun W F => LitVal W strGate F a) r ∧
+      QuoteLitIn false en' G' Δ (fun bytes W F => LitVal W (strGate bytes) F a) r ∧
       ∀ f, r = .Err f → FailureAt G' Δ en' f := by
   rw [bodyEq] at h
   unfold quoteBinderBody at h
@@ -1308,15 +1308,15 @@ private theorem workerQuote_binder {o : Option InputId} {rows : U32 → Option e
         have hD : CleanVal W S F D := clean_out_ev hDev ha (hp1.later hX1 hT1).1 hT1 hW hP
         exact ⟨hcl2 W T S F hX2 hT2 hW hD val1 rfl, hcl4 W T S F hX hT hW
           ⟨hP, by simpa [CVal.rigidVar, CleanVal, CleanHead, CleanSpine] using hD⟩⟩
-      have hDclL : ∀ W T F, WorldExtends (worldIn false en4) W → LocalTable.Grows G4.locals T →
-          LitWorld W strGate F → LitTable W strGate F T Δ.context → LitVal W strGate F a →
-          LitTerm W strGate F val1 ∧ ∀ e, res = .Ok e → LitTerm W strGate F e := by
-        intro W T F hX hT hW hL hP
+      have hDclL : ∀ bytes W T F, WorldExtends (worldIn false en4) W → LocalTable.Grows G4.locals T →
+          LitWorld W (strGate bytes) F → LitTable W (strGate bytes) F T Δ.context → LitVal W (strGate bytes) F a →
+          LitTerm W (strGate bytes) F val1 ∧ ∀ e, res = .Ok e → LitTerm W (strGate bytes) F e := by
+        intro bytes W T F hX hT hW hL hP
         obtain ⟨hX3, hT3⟩ := hseg.later hX hT
         obtain ⟨hX2, hT2⟩ := hp3.later hX3 hT3
         obtain ⟨hX1, hT1⟩ := hp2.later hX2 hT2
-        have hD : LitVal W strGate F D := lit_out_ev hDev ha (hp1.later hX1 hT1).1 hT1 hW hL hP
-        exact ⟨hli2 W T F hX2 hT2 hW hL hD val1 rfl, hli4 W T F hX hT hW hL
+        have hD : LitVal W (strGate bytes) F D := lit_out_ev hDev ha (hp1.later hX1 hT1).1 hT1 hW hL hP
+        exact ⟨hli2 bytes W T F hX2 hT2 hW hL hD val1 rfl, hli4 bytes W T F hX hT hW hL
           ⟨hP, by simpa [CVal.rigidVar, LitVal, LitHead, LitSpine] using hD⟩⟩
       cases res with
       | Ok body =>
@@ -1340,8 +1340,8 @@ private theorem workerQuote_binder {o : Option InputId} {rows : U32 → Option e
           · intro W T S F hX hT hW hP
             obtain ⟨hd1, hd2⟩ := hDcl W T S F hX hT hW hP
             exact ⟨hd1, hd2 body rfl⟩
-          · intro W T F hX hT hW hL hP
-            obtain ⟨hd1, hd2⟩ := hDclL W T F hX hT hW hL hP
+          · intro bytes W T F hX hT hW hL hP
+            obtain ⟨hd1, hd2⟩ := hDclL bytes W T F hX hT hW hL hP
             exact ⟨hd1, hd2 body rfl⟩
         · replace h := (evalWith_dite_neg lam).symm.trans h
           obtain ⟨⟨i2, t⟩, _, nodeRun, h⟩ := bind_body_ok h
@@ -1355,8 +1355,8 @@ private theorem workerQuote_binder {o : Option InputId} {rows : U32 → Option e
           · intro W T S F hX hT hW hP
             obtain ⟨hd1, hd2⟩ := hDcl W T S F hX hT hW hP
             exact ⟨hd1, hd2 body rfl⟩
-          · intro W T F hX hT hW hL hP
-            obtain ⟨hd1, hd2⟩ := hDclL W T F hX hT hW hL hP
+          · intro bytes W T F hX hT hW hL hP
+            obtain ⟨hd1, hd2⟩ := hDclL bytes W T F hX hT hW hL hP
             exact ⟨hd1, hd2 body rfl⟩
       | Err f0 =>
         obtain ⟨h, _⟩ := MBody.evalWith_lift_ok h
@@ -1414,7 +1414,7 @@ private theorem workerQuote_member1 {o : Option InputId} {rows : U32 → Option 
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     obtain ⟨hp2, hlt, hfd⟩ := readback_node_false hp1.inv hp1.outer (n := .«Sort» l1) rfl hn
     exact quote_written_node (a := a) hp1 hp2 hlt hfd (fun _ _ _ _ _ _ _ _ => trivial)
-      (fun _ _ _ _ _ _ _ _ => trivial)
+      (fun _ _ _ _ _ _ _ _ _ => trivial)
   case Nat i =>
     obtain ⟨i1, _, h⟩ := bind_lift_ok h
     obtain ⟨a0, _, h⟩ := bind_lift_ok h
@@ -1426,13 +1426,13 @@ private theorem workerQuote_member1 {o : Option InputId} {rows : U32 → Option 
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     obtain ⟨hp, hlt, hfd⟩ := readback_node_false hinv ho (n := .Nat a1) rfl hn
     exact quote_written_node (a := a) (ReadbackPostIn.refl hinv ho) hp hlt hfd (fun _ _ _ _ _ _ _ _ => trivial)
-      (fun _ _ _ _ _ _ _ _ => trivial)
+      (fun _ _ _ _ _ _ _ _ _ => trivial)
   case Str e =>
     obtain ⟨h, _⟩ := MBody.evalWith_lift_ok h
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     obtain ⟨s, hs⟩ := hinv.extra.valsStr v e hsv
     refine ⟨G, ReadbackPostIn.refl hinv ho, fun e' he => ?_, fun W T S F hX _ _ hP e' he => ?_,
-      fun W T F hX _ _ _ hP e' he => ?_, (fun _ he => by cases he)⟩
+      fun bytes W T F hX _ _ _ hP e' he => ?_, (fun _ he => by cases he)⟩
     · cases he
       have hs' := hs
       rw [worldIn_node] at hs'
@@ -1441,13 +1441,34 @@ private theorem workerQuote_member1 {o : Option InputId} {rows : U32 → Option 
       refine CleanTerm.of_node (hX.node _ _ hs) ?_
       cases hr with
       | str _ => exact hP
-      | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | unused hv =>
+      | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | byteArray hv _ | unused hv =>
         rw [hsv] at hv; cases hv
     · exfalso
       cases hr with
       | str _ => simp [LitVal, strGate] at hP
-      | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | unused hv =>
+      | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | byteArray hv _ | unused hv =>
         rw [hsv] at hv; cases hv
+  case ByteArray i =>
+    obtain ⟨i1, _, h⟩ := bind_lift_ok h
+    obtain ⟨a0, _, h⟩ := bind_lift_ok h
+    obtain ⟨a1, _, h⟩ := bind_lift_ok h
+    obtain ⟨⟨i2, t⟩, _, nodeRun, h⟩ := bind_body_ok h
+    have hn := Leap.Host.Transfer.term.Terms.node_src ho.store.terms.store ho.levels.mem
+      legal nodeRun
+    obtain ⟨h, _⟩ := MBody.evalWith_lift_ok h
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+    obtain ⟨hp, hlt, hfd⟩ := readback_node_false hinv ho (n := .ByteArray a1) rfl hn
+    exact quote_written_node (a := a) (ReadbackPostIn.refl hinv ho) hp hlt hfd
+      (fun _ _ _ _ _ _ _ hP => by
+        cases hr with
+        | byteArray _ _ => exact hP
+        | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | str hv | unused hv =>
+          rw [hsv] at hv; cases hv)
+      (fun _ _ _ _ _ _ _ _ hP => by
+        cases hr with
+        | byteArray _ _ => exact hP
+        | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | str hv | unused hv =>
+          rw [hsv] at hv; cases hv)
   case Unused =>
     obtain ⟨h, _⟩ := MBody.evalWith_lift_ok h
     obtain ⟨⟨f, en1⟩, hf, h⟩ := bind_eq_ok h
@@ -1456,7 +1477,7 @@ private theorem workerQuote_member1 {o : Option InputId} {rows : U32 → Option 
     exact ⟨G, hp, (fun _ he => by cases he), QuoteCleanIn.err, QuoteLitIn.err, (fun _ _ => hplain)⟩
   all_goals
     have hshape := reads_shape_of_slot hr hsv (fun _ _ h => by cases h) (fun _ h => by cases h)
-      (fun _ h => by cases h) (fun _ h => by cases h) (fun h => by cases h)
+      (fun _ h => by cases h) (fun _ h => by cases h) (fun _ h => by cases h) (fun h => by cases h)
     dsimp only at h
     refine workerQuote_binder ih legal hinv ho hr hb ha hshape h ?_
     unfold quoteBinderBody
@@ -1694,7 +1715,7 @@ theorem _root_.Layered.Stateful.workerTelescopeInner_frameP {W : Layered.Nbe.Wor
     have hkne : p.kind ≠ .Pi := packedKind_ne_true_ov notPiEq'
     have hnot : ∀ dom body, W.node e ≠ some (.Pi dom body) := by
       intro dom body hc
-      obtain ⟨nd, hW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hSt⟩ :=
+      obtain ⟨nd, hW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBytes, hSt⟩ :=
         inv.world.packed view e p viewEq packedEq
       rw [hc] at hW
       cases hW
@@ -1709,6 +1730,7 @@ theorem _root_.Layered.Stateful.workerTelescopeInner_frameP {W : Layered.Nbe.Wor
       | Let => obtain ⟨_, _, hx, _⟩ := hLet hk; cases hx
       | Proj => obtain ⟨_, _, hx, _⟩ := hPr hk; cases hx
       | Nat => obtain ⟨_, hx, _⟩ := hN hk; cases hx
+      | ByteArray => obtain ⟨_, hx, _⟩ := hBytes hk; cases hx
       | Str => obtain ⟨_, hx, _⟩ := hSt hk; cases hx
     replace run := (evalWith_dite_pos leaf).symm.trans run
     obtain ⟨⟨inferred, e₁⟩, q₂, infer, run⟩ := bind_body_ok run
