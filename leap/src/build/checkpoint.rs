@@ -6,6 +6,7 @@ use super::module_data::ModuleData;
 use super::driver::Cx;
 use super::layout::Layout;
 use crate::artifact::{Artifact, Section};
+use crate::instr::delta;
 use crate::kernel::worker::RequestError;
 use crate::modules::Exported;
 use crate::name::Name;
@@ -808,10 +809,13 @@ fn install_prefetched_artifact_timed(
     meta.kernel_pending.clear();
     let t2 = crate::instr::count_with_workers();
     cx.e.restore_recursion(&output.recursion);
-    let meta = &mut cx.e.m;
-    crate::record_bin::decode_each(meta, |m| &mut m.st.names, &records, |m, record| {
-        m.install_entry(&record);
+    crate::record_bin::decode_each(&mut cx.e, |e| &mut e.m.st.names, &records, |e, record| {
+        if let crate::record::Record::FunIndInfo { name, fun_name, ref level_mask, ref params } = record {
+            e.record_fun_ind_info(name, fun_name, level_mask.clone(), params);
+        }
+        e.m.install_entry(&record);
     }).expect("checkpoint records");
+    let meta = &mut cx.e.m;
     crate::elab::lean_meta::drop_records(module);
     meta.entries_changed();
     let entries: Vec<_> = output.parser.as_array().expect("parser entries").iter()
@@ -845,7 +849,7 @@ fn install_prefetched_artifact_timed(
             crate::elab::lean_meta::warm_restored_module_caches(&mut cx.e, module);
         }
     }
-    Some(([t1 - t0, t2 - t1, crate::instr::count_with_workers() - t2], repacked_hash))
+    Some(([delta(t1, t0), delta(t2, t1), delta(crate::instr::count_with_workers(), t2)], repacked_hash))
 }
 
 /// Install ONLY the kernel, artifact-manifest, and `meta.env` constant-table state of module `k` in the
@@ -1012,7 +1016,7 @@ fn install_repack_only_artifact(
     cx.artifacts.set_digests(k, is_module, self_d);
     cx.e.reset();
     let t2 = crate::instr::count_with_workers();
-    Some(([t1 - t0, t2 - t1, 0], mapped_mod))
+    Some(([delta(t1, t0), delta(t2, t1), 0], mapped_mod))
 }
 
 /// Complete the elaborator-only half of a module previously installed via [`install_repack_only_artifact`]
@@ -1064,10 +1068,13 @@ fn finish_elaborator_restore(
     let t1 = crate::instr::count_with_workers();
     meta.kernel_pending.clear();
     cx.e.restore_recursion(&output.recursion);
-    let meta = &mut cx.e.m;
-    crate::record_bin::decode_each(meta, |m| &mut m.st.names, &records, |m, record| {
-        m.install_entry(&record);
+    crate::record_bin::decode_each(&mut cx.e, |e| &mut e.m.st.names, &records, |e, record| {
+        if let crate::record::Record::FunIndInfo { name, fun_name, ref level_mask, ref params } = record {
+            e.record_fun_ind_info(name, fun_name, level_mask.clone(), params);
+        }
+        e.m.install_entry(&record);
     }).expect("checkpoint records");
+    let meta = &mut cx.e.m;
     crate::elab::lean_meta::drop_records(module);
     meta.entries_changed();
     let entries: Vec<_> = output.parser.as_array().expect("parser entries").iter()
@@ -1092,7 +1099,7 @@ fn finish_elaborator_restore(
     } else if crate::elab::lean_meta::is_precompiled_module(module) {
         crate::elab::lean_meta::warm_restored_module_caches(&mut cx.e, module);
     }
-    [t1 - t0, 0, crate::instr::count_with_workers() - t1]
+    [delta(t1, t0), 0, delta(crate::instr::count_with_workers(), t1)]
 }
 
 impl Stripe {
@@ -3277,9 +3284,9 @@ impl<'a> Zygote<'a> {
                                 }
                                 if let Some(trace) = &mut self.trace {
                                     let unit = serde_json::json!({"unit": format!("{m}/restore"), "module": m, "stage": "restore",
-                                        "instructions": crate::instr::count_with_workers() - start.0, "cycles": crate::instr::cycles_with_workers() - start.1,
+                                        "instructions": delta(crate::instr::count_with_workers(), start.0), "cycles": delta(crate::instr::cycles_with_workers(), start.1),
                                         "after": [format!("{m}/write")], "resource": "zygote"});
-                                    std::io::Write::write_all(trace, format!("{unit}\n").as_bytes()).required("write", || self.root.join("zygote.jsonl"));
+                                    std::io::Write::write_all(trace, output::trace_line(unit).as_bytes()).required("write", || self.root.join("zygote.jsonl"));
                                 }
                                 installed_elab = true;
                                 self.installed_count += 1;
@@ -3461,9 +3468,9 @@ impl<'a> Zygote<'a> {
                     }
                     if let Some(trace) = &mut self.trace {
                         let unit = serde_json::json!({"unit": format!("{m}/restore"), "module": m, "stage": "restore",
-                            "instructions": crate::instr::count_with_workers() - start.0, "cycles": crate::instr::cycles_with_workers() - start.1,
+                            "instructions": delta(crate::instr::count_with_workers(), start.0), "cycles": delta(crate::instr::cycles_with_workers(), start.1),
                             "after": [format!("{m}/write")], "resource": "zygote"});
-                        std::io::Write::write_all(trace, format!("{unit}\n").as_bytes()).required("write", || self.root.join("zygote.jsonl"));
+                        std::io::Write::write_all(trace, output::trace_line(unit).as_bytes()).required("write", || self.root.join("zygote.jsonl"));
                     }
                     *installed_elab = true;
                     self.installed_count += 1;
@@ -3569,9 +3576,9 @@ impl<'a> Zygote<'a> {
                                 }
                                 if let Some(trace) = &mut self.trace {
                                     let unit = serde_json::json!({"unit": format!("{m}/restore"), "module": m, "stage": "restore",
-                                        "instructions": crate::instr::count_with_workers() - start.0, "cycles": crate::instr::cycles_with_workers() - start.1,
+                                        "instructions": delta(crate::instr::count_with_workers(), start.0), "cycles": delta(crate::instr::cycles_with_workers(), start.1),
                                         "after": [format!("{m}/write")], "resource": "zygote"});
-                                    std::io::Write::write_all(trace, format!("{unit}\n").as_bytes()).required("write", || self.root.join("zygote.jsonl"));
+                                    std::io::Write::write_all(trace, output::trace_line(unit).as_bytes()).required("write", || self.root.join("zygote.jsonl"));
                                 }
                                 *installed_elab = true;
                                 self.installed_count += 1;
@@ -3610,9 +3617,9 @@ impl<'a> Zygote<'a> {
                     }
                     if let Some(trace) = &mut self.trace {
                         let unit = serde_json::json!({"unit": format!("{m}/restore"), "module": m, "stage": "restore",
-                            "instructions": crate::instr::count_with_workers() - start.0, "cycles": crate::instr::cycles_with_workers() - start.1,
+                            "instructions": delta(crate::instr::count_with_workers(), start.0), "cycles": delta(crate::instr::cycles_with_workers(), start.1),
                             "after": [format!("{m}/write")], "resource": "zygote"});
-                        std::io::Write::write_all(trace, format!("{unit}\n").as_bytes()).required("write", || self.root.join("zygote.jsonl"));
+                        std::io::Write::write_all(trace, output::trace_line(unit).as_bytes()).required("write", || self.root.join("zygote.jsonl"));
                     }
                     *installed_elab = true;
                     self.installed_count += 1;
@@ -4039,9 +4046,9 @@ impl<'a> Zygote<'a> {
                             self.ws_kernel_fallback = None;
                             if let Some(trace) = &mut self.trace {
                                 let unit = serde_json::json!({"unit": format!("kernel-restage-{}", pending.number), "module": null, "stage": "restore",
-                                    "instructions": crate::instr::count_with_workers() - pending.start.0, "cycles": crate::instr::cycles_with_workers() - pending.start.1,
+                                    "instructions": delta(crate::instr::count_with_workers(), pending.start.0), "cycles": delta(crate::instr::cycles_with_workers(), pending.start.1),
                                     "after": [], "resource": "zygote"});
-                                std::io::Write::write_all(trace, format!("{unit}\n").as_bytes()).required("write", || self.root.join("zygote.jsonl"));
+                                std::io::Write::write_all(trace, output::trace_line(unit).as_bytes()).required("write", || self.root.join("zygote.jsonl"));
                             }
                             eprintln!("kernel restage {}: {} MiB of sections replayed since the last image", pending.number, pending.replayed_bytes >> 20);
                         }
@@ -4064,9 +4071,9 @@ impl<'a> Zygote<'a> {
                 }
                 if let Some(trace) = &mut self.trace {
                     let unit = serde_json::json!({"unit": format!("simp-restage-{}", pending.number), "module": null, "stage": "restore",
-                        "instructions": crate::instr::count_with_workers() - pending.start.0, "cycles": crate::instr::cycles_with_workers() - pending.start.1,
+                        "instructions": delta(crate::instr::count_with_workers(), pending.start.0), "cycles": delta(crate::instr::cycles_with_workers(), pending.start.1),
                         "after": [], "resource": "zygote"});
-                    std::io::Write::write_all(trace, format!("{unit}\n").as_bytes()).required("write", || self.root.join("zygote.jsonl"));
+                    std::io::Write::write_all(trace, output::trace_line(unit).as_bytes()).required("write", || self.root.join("zygote.jsonl"));
                 }
                 eprintln!("simp restage {}: flushed {} added simp theorems to flat file", pending.number, pending.flushed);
             } else {
@@ -4092,9 +4099,9 @@ impl<'a> Zygote<'a> {
                 }
                 if let Some(trace) = &mut self.trace {
                     let unit = serde_json::json!({"unit": format!("inst-restage-{}", pending.number), "module": null, "stage": "restore",
-                        "instructions": crate::instr::count_with_workers() - pending.start.0, "cycles": crate::instr::cycles_with_workers() - pending.start.1,
+                        "instructions": delta(crate::instr::count_with_workers(), pending.start.0), "cycles": delta(crate::instr::cycles_with_workers(), pending.start.1),
                         "after": [], "resource": "zygote"});
-                    std::io::Write::write_all(trace, format!("{unit}\n").as_bytes()).required("write", || self.root.join("zygote.jsonl"));
+                    std::io::Write::write_all(trace, output::trace_line(unit).as_bytes()).required("write", || self.root.join("zygote.jsonl"));
                 }
                 eprintln!("inst restage {}: flushed {} overlay instance-trie nodes to flat file", pending.number, pending.flushed);
             } else {
@@ -4137,9 +4144,9 @@ impl<'a> Zygote<'a> {
                 }
                 if let Some(trace) = &mut self.trace {
                     let unit = serde_json::json!({"unit": format!("inst-restage-{}", self.inst_restages), "module": null, "stage": "restore",
-                        "instructions": crate::instr::count_with_workers() - start.0, "cycles": crate::instr::cycles_with_workers() - start.1,
+                        "instructions": delta(crate::instr::count_with_workers(), start.0), "cycles": delta(crate::instr::cycles_with_workers(), start.1),
                         "after": [], "resource": "zygote"});
-                    std::io::Write::write_all(trace, format!("{unit}\n").as_bytes()).required("write", || self.root.join("zygote.jsonl"));
+                    std::io::Write::write_all(trace, output::trace_line(unit).as_bytes()).required("write", || self.root.join("zygote.jsonl"));
                 }
                 eprintln!("inst restage {}: flushed {} overlay instance-trie nodes to flat file", self.inst_restages, flushed);
                 true
@@ -4308,9 +4315,9 @@ impl<'a> Zygote<'a> {
         if added > 0 || prepared > 0 || resolved > 0 || tables_added > 0 {
             if let Some(trace) = &mut self.trace {
                 let unit = serde_json::json!({"unit": format!("learned-{}", self.learned.len()), "module": null, "stage": "restore",
-                    "instructions": crate::instr::count_with_workers() - start.0, "cycles": crate::instr::cycles_with_workers() - start.1,
+                    "instructions": delta(crate::instr::count_with_workers(), start.0), "cycles": delta(crate::instr::cycles_with_workers(), start.1),
                     "after": modules.iter().map(|m| format!("{m}/write")).collect::<Vec<_>>(), "resource": "zygote"});
-                std::io::Write::write_all(trace, format!("{unit}\n").as_bytes()).required("write", || self.root.join("zygote.jsonl"));
+                std::io::Write::write_all(trace, output::trace_line(unit).as_bytes()).required("write", || self.root.join("zygote.jsonl"));
             }
             eprintln!("[learned] {} modules' processes: {added} declarations, {prepared} functions prepared, {resolved} slots resolved, {tables_added} tables initialized", modules.len());
         }

@@ -795,3 +795,29 @@ fn library_search_checks_binder_visibility_when_exporting() {
         ("CompPoly", include_str!("../fixtures/library_search_visibility.lean")),
     ]);
 }
+
+/// Conditional match equation proving (`proveCondEqThm`) handles `simpIfTarget` and `splitIfTarget?` + `trySubst` natively.
+#[test]
+fn match_cond_eq_if_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/match_cond_eq_if.lean"))]);
+}
+
+#[test]
+fn match_cond_eq_simp_if_state_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/match_cond_eq_simp_if_state.lean"))]);
+}
+
+/// Native `fun_induction` and `fun_cases` match stock Lean across explicit args, bare-identifier call
+/// collection, `generalizing`, non-fvar/let target generalization, `tactic.fun_induction.unfolding`,
+/// multi-LHS alternatives, imported definitions, and error paths.
+#[test]
+fn fun_induction_cases_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/fun_induction_cases.lean"))]);
+}
+
+/// Realizing functional induction and cases principles for imported `.olean` recursive definitions
+/// via `Lean.Meta.getFunInduct?` matches stock Lean.
+#[test]
+fn fun_induction_imported_realize_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/fun_induction_imported_realize.lean"))]);
+}
