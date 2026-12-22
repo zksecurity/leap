@@ -237,7 +237,7 @@ pub struct XKey {
 
 /// A term's shape: its tokens as a tree (`ser`) with its variables and universe metavariables numbered by first
 /// occurrence in it and each subterm written by its shape and where its variables are in the term's, named by the
-/// hash of those tokens (`shape_id`). Two terms' trees are equal under a numbering exactly when their shapes are equal
+/// hash of those tokens (`shape_id`). Up to collisions of that 128-bit hash, two terms' trees are equal under a numbering when their shapes are equal
 /// and their variables are numbered alike: a key writes a term by its shape and the numbers of its variables, as long
 /// as a key with the tree.
 #[derive(Clone)]
