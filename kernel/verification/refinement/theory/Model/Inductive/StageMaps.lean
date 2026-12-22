@@ -379,7 +379,7 @@ private theorem auxIdxEq_pub_container_peel (P : Pred) (b : BlockDecl) (syn : Bl
     hrcKind, _, fDExpr, rDExpr, peeled, copied, hfDExpr, hrDExpr, hpeelC, hcopyC, hpeelF⟩ := hauxLay
   have hrcRow := P.denotes.reads rc hrcMem
   obtain ⟨rcCoord, hndC, ty₀, u₀, hrcCoord, hrcRd, _, hrcTy, hrcDenote, _, hrcFormer, _, _, _⟩ := hrcRow
-  obtain ⟨ι', η', s', dec', hrcEq, _, hnpC, hniC, _, _, _, _, _, _, _, _, _, _, hEqLvl, _⟩ :=
+  obtain ⟨ι', η', s', dec', hrcEq, _, hnpC, hniC, _, _, _, _, _, _, _, _, _, _, _, _, hEqLvl, _⟩ :=
     hrcFormer np_c ni_c cs_c rec_c nst_c all_c res_c idx_c imp_c isK_c hasProj_c hasEta_c large_c hrcKind
   subst hrcEq
   have hentRd := bev.reads.2.2.2.2.2.1 a

@@ -551,10 +551,10 @@ theorem blockOf_recFieldBaseType_sort (P : Pred) (b : BlockDecl) (syn : BlockSyn
   rw [hInstTeleEq]
   exact tele_pi_sort_le_level fd.tele hTele1 hBody hViewLe
 
-/-- Ordinary field levels of the installed block are bounded by the block level. -/
+/-- Ordinary field levels of the installed predicative block are bounded by the block level. -/
 private theorem blockOf_ordinaryLevel_le (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
     (bev : BlockEv P b syn)
-    (hne0 : ((P.E.snoc (.inductive (blockOf P b syn bev))).get .here).block.level ≠ .zero)
+    (himp : syn.isImpredicative = false)
     (s' : Fin (blockSig P b syn bev).nsorts) (c' : Fin ((blockSig P b syn bev).nctors s'))
     (f' : Fin ((blockSig P b syn bev).ctors s' c').nfields) :
     ((((P.E.snoc (.inductive (blockOf P b syn bev))).get .here).block.ctors s' c').ordinary f').level ≤
@@ -564,15 +564,108 @@ private theorem blockOf_ordinaryLevel_le (P : Pred) (b : BlockDecl) (syn : Block
   let preStep : P.E.as ⟶ E₁.as := Env.Prefix.step .refl
   have hblk : (E₁.get .here).block = I.map preStep.sigs := Entry.block_map (.inductive I) preStep.sigs
   have hlvlEq : (E₁.get .here).block.level = bev.fe.level := by rw [hblk]; rfl
-  have hlvlNe : bev.fe.level ≠ .zero := hlvlEq ▸ hne0
   let ev := bev.ctor (Fin.castAdd syn.registry.length s') (c'.cast (bev.dims_prim_ctors s'))
-  have hb := ev.bound (ev.ordFields[f'])
-  rcases hb with h0 | hle
-  · exact absurd h0 hlvlNe
-  · have hordEq : (((E₁.get .here).block.ctors s' c').ordinary f').level = ev.u (ev.ordFields[f']) := by
-      rw [hblk]; rfl
-    change (((E₁.get .here).block.ctors s' c').ordinary f').level ≤ (E₁.get .here).block.level
-    rw [hordEq, hlvlEq]; exact hle
+  have hordEq : (((E₁.get .here).block.ctors s' c').ordinary f').level = ev.u (ev.ordFields[f']) := by
+    rw [hblk]; rfl
+  change (((E₁.get .here).block.ctors s' c').ordinary f').level ≤ (E₁.get .here).block.level
+  rw [hordEq, hlvlEq]
+  exact bev.predicativeBounds himp (Fin.castAdd syn.registry.length s')
+    (c'.cast (bev.dims_prim_ctors s')) (ev.ordFields[f'])
+
+/-- Former-kind obligation for `blockOf_former_rowReadsT`, split out to keep heartbeats low. -/
+private theorem blockOf_former_kind_readsT (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
+    (bev : BlockEv P b syn) {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
+    (s : Fin b.types.length) {r : Row} {idxL : ULevel}
+    (hrKind : r.kind = .former b.params (b.types[s]).indices ((b.types[s]).ctors.map (·.sig.name))
+      syn.recursive syn.registry.length (b.types.map (·.sig.name))
+      syn.resultLevel idxL syn.isImpredicative syn.kFlag
+      (b.types[s]).hasProjections (b.types[s]).hasEta (!syn.onlyProp))
+    (hLvl : ∃ (hEq : (blockSig P b syn bev).nlevels = r.params.length),
+      LvlDenotes r.params syn.resultLevel
+        (hEq ▸ ((P.E.snoc (.inductive (blockOf P b syn bev))).get .here).block.level)) :
+    ∀ np ni ctors rec nst all res idx imp isK hasProj hasEta large,
+      r.kind = .former np ni ctors rec nst all res idx imp isK hasProj hasEta large →
+      ∃ (ι : IndSig) (η : Head (P.ζ.snoc (.inductive (blockSig P b syn bev))) (.inductive ι))
+        (sSort : Fin ι.nsorts) (dec : IndBlockDecor (P.E.snoc (.inductive (blockOf P b syn bev))) η),
+        (@RoleCoord.ind (P.ζ.snoc (.inductive (blockSig P b syn bev))) _ .here s) = .ind η sSort ∧
+        (blockRoles P b syn bev).indDecor η = some dec ∧
+        np = ι.nparams ∧ ni = ι.nindices sSort ∧ all.length = ι.nsorts ∧
+        imp = dec.isImpredicative ∧ isK = dec.isK ∧
+        hasProj = dec.hasProjections sSort ∧ hasEta = dec.hasEta sSort ∧
+        large = !dec.onlyProp ∧
+        (∃ (hct : ctors.length = ι.nctors sSort),
+          ∀ (j : Nat) (hj : j < ctors.length),
+            (blockRoles P b syn bev).coord ctors[j] = some (.ctor η sSort ⟨j, hct ▸ hj⟩)) ∧
+        (rec = false →
+          ι.nnested = 0 ∧
+          ∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')), (ι.ctors s' c).nrecFields = 0) ∧
+        (∀ c : Fin (ι.nctors sSort),
+          RowFieldExchange (P.E.snoc (.inductive (blockOf P b syn bev))) η dec (.inl sSort) c) ∧
+        (imp = false →
+          (∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')) (f : Fin (ι.ctors s' c).nfields),
+            ((((P.E.snoc (.inductive (blockOf P b syn bev))).get η).block.ctors s' c).ordinary f).level ≤
+              ((P.E.snoc (.inductive (blockOf P b syn bev))).get η).block.level) ∧
+          (∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')) (r' : Fin (ι.ctors s' c).nrecFields),
+            ∃ u_r,
+              ((P.E.snoc (.inductive (blockOf P b syn bev)))[((P.E.snoc (.inductive (blockOf P b syn bev))).get η).block.params ++
+                (((P.E.snoc (.inductive (blockOf P b syn bev))).get η).block.ctors s' c).ordinaryTele] ⊢
+                recFieldBaseType (P.E.snoc (.inductive (blockOf P b syn bev))) η s' c r' : .sort u_r) ∧
+              u_r ≤ ((P.E.snoc (.inductive (blockOf P b syn bev))).get η).block.level)) ∧
+        (hasProj = true → imp = false ∧ ι.nctors sSort = 1 ∧ ι.nindices sSort = 0) ∧
+        (hasEta = true →
+          hasProj = true ∧ imp = false ∧ ι.nctors sSort = 1 ∧ ι.nindices sSort = 0 ∧
+          ι.nnested = 0 ∧
+          ∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')), (ι.ctors s' c).nrecFields = 0) ∧
+        (∃ (hEq : ι.nlevels = r.params.length),
+          LvlDenotes r.params res (hEq ▸ ((P.E.snoc (.inductive (blockOf P b syn bev))).get η).block.level)) := by
+  intro np ni ctors rec nst all res idx imp isK hasProj hasEta large hk
+  rw [hrKind] at hk; cases hk
+  let ι := blockSig P b syn bev
+  let dec := blockDecor P b syn bev
+  let j : Fin (b.types.length + syn.registry.length) := Fin.castAdd syn.registry.length s
+  have hidxS : (b.types[s]).indices = ι.nindices s := by
+    have ha := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 s).1
+    have hd := bev.dims_idx j
+    change (b.types[s]).indices = bev.fe.nidx j
+    have hjv : j.val = s.val := rfl
+    rw [hjv] at hd; omega
+  have hflagsS := hlay.2.2.2.2.2.2.1.2 (b.types[s]) (List.getElem_mem _)
+  have hallLen : (b.types.map (·.sig.name)).length = ι.nsorts := List.length_map _
+  have hctLen : ((b.types[s]).ctors.map (·.sig.name)).length = ι.nctors s := List.length_map _
+  have hctors : ∀ (k : Nat) (hk : k < ((b.types[s]).ctors.map (·.sig.name)).length),
+      (blockRoles P b syn bev).coord ((b.types[s]).ctors.map (·.sig.name))[k] = some (.ctor .here s ⟨k, hctLen ▸ hk⟩) := by
+    intro k hk
+    rw [List.getElem_map]
+    exact blockRoles_coord_ctor P b syn bev hlay s ⟨k, by rwa [List.length_map] at hk⟩
+  have hrecF : syn.recursive = false →
+      ι.nnested = 0 ∧ ∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')),
+        (ι.ctors s' c).nrecFields = 0 := by
+    intro hrecFalse
+    have ⟨hreg0, hexOrd⟩ := hlay.2.2.2.2.2.1 hrecFalse
+    exact ⟨by change syn.registry.length = 0; rw [hreg0]; rfl,
+      blockOf_nrecFields_zero P b syn bev hexOrd⟩
+  have hprojOK : (b.types[s]).hasProjections = true →
+      syn.isImpredicative = false ∧ ι.nctors s = 1 ∧ ι.nindices s = 0 := by
+    intro hp
+    obtain ⟨h1, h2, h3⟩ := hflagsS.2.2.2.1 hp
+    exact ⟨h1, h2, hidxS.symm.trans h3⟩
+  have hetaOK : (b.types[s]).hasEta = true →
+      (b.types[s]).hasProjections = true ∧ syn.isImpredicative = false ∧
+      ι.nctors s = 1 ∧ ι.nindices s = 0 ∧ ι.nnested = 0 ∧
+      ∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')),
+        (ι.ctors s' c).nrecFields = 0 := by
+    intro he
+    obtain ⟨h1, h2, h3, h4, hreg0, hexOrd⟩ := hflagsS.2.2.2.2 he
+    exact ⟨h1, h2, h3, hidxS.symm.trans h4,
+      by change syn.registry.length = 0; rw [hreg0]; rfl,
+      blockOf_nrecFields_zero P b syn bev hexOrd⟩
+  exact ⟨ι, .here, s, dec, rfl, blockRoles_indDecor_here P b syn bev, bev.np_eq.symm, hidxS,
+    hallLen, rfl, rfl, rfl, rfl, rfl,
+    ⟨hctLen, hctors⟩, hrecF,
+    fun c' => blockOf_primary_rowFieldExchange P b syn bev hlay s c',
+    fun himpF => ⟨blockOf_ordinaryLevel_le P b syn bev himpF,
+      fun s' c' r' => blockOf_recFieldBaseType_sort P b syn bev hlay s' c' r'⟩,
+    hprojOK, hetaOK, hLvl⟩
 
 /-- Every installed former row `rs[s]` satisfies `RowReadsT` in `(E₁, blockRoles)`. -/
 theorem blockOf_former_rowReadsT (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
@@ -668,26 +761,7 @@ theorem blockOf_former_rowReadsT (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (
   refine ⟨.ind .here s, hnd, ty₀, u, hcoord, hMain.1, hMain.2.1, hMain.2.2.1, hMain.2.2.2.1,
     ?_, ?_, ?_, ?_, ?_⟩
   · intro _ _ hk; rw [hrKind] at hk; cases hk
-  · intro np ni ctors rec nst all res idx imp isK hasProj hasEta large hk
-    rw [hrKind] at hk; cases hk
-    refine ⟨ι, .here, s, dec, rfl, blockRoles_indDecor_here P b syn bev, bev.np_eq.symm, ?_,
-      by dsimp only [ι, blockSig]; simp, rfl, rfl, rfl, rfl, rfl, ?_, ?_, ?_, ?_, hMain.2.2.2.2⟩
-    · have ha := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 s).1
-      have hd := bev.dims_idx j
-      change (b.types[s]).indices = bev.fe.nidx j
-      have hjv : j.val = s.val := rfl
-      rw [hjv] at hd; omega
-    · refine ⟨by dsimp only [ι, blockSig]; simp, fun k hk => ?_⟩
-      simp only [List.getElem_map]
-      exact blockRoles_coord_ctor P b syn bev hlay s ⟨k, by simpa using hk⟩
-    · intro hrecFalse
-      have ⟨hreg0, hexOrd⟩ := hlay.2.2.2.2.2.1 hrecFalse
-      exact ⟨by dsimp only [ι, blockSig]; simp [hreg0], blockOf_nrecFields_zero P b syn bev hexOrd⟩
-    · intro c'
-      exact blockOf_primary_rowFieldExchange P b syn bev hlay s c'
-    · intro hne0
-      exact ⟨blockOf_ordinaryLevel_le P b syn bev hne0,
-        fun s' c' r' => blockOf_recFieldBaseType_sort P b syn bev hlay s' c' r'⟩
+  · exact blockOf_former_kind_readsT P b syn bev hlay s hrKind hMain.2.2.2.2
   · intro _ _ _ hk; rw [hrKind] at hk; cases hk
   · intro _ _ _ _ _ _ _ hk; rw [hrKind] at hk; cases hk
   · intro _ _ _ hk; rw [hrKind] at hk; cases hk
@@ -1729,6 +1803,7 @@ private noncomputable def BlockEv.withCanonFormers {P : Pred} {b : BlockDecl} {s
         exact heq ▸ hpf.fields (Fin.castAdd syn.registry.length s) (c.cast (bev.dims_prim_ctors s)) ⟨g.val, hlt⟩
       exact ⟨⟨x1, dom1, h1, certReads_projFree_ctx_indep hpf1 hr1⟩,
         ⟨x2, dom2, h2, certReads_projFree_ctx_indep (hpf.pubFields s c g x2 dom2 h2) hr2⟩⟩
+    predicativeBounds := bev.predicativeBounds
     elimination := bev.elimination }
 
 /-! #### Syntax inversion helpers for canonical blocks (`Eq`, `Iff`, `Nonempty`) -/
