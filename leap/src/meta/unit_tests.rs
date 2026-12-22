@@ -780,3 +780,37 @@ fn check_pending_decide_without_kernel_records_kernel_missed() {
     m.check_pending_decide(&c).unwrap();
     assert!(m.kernel_missed, "kernel-less check_pending_decide must set kernel_missed");
 }
+
+/// A linter reads the environment frozen at a theorem's signature after the theorem's proof is published: it finds the
+/// declarations the proof made through the theorem, and an environment without the theorem does not.
+#[test]
+fn an_environment_older_than_a_proof_finds_its_declarations_through_the_theorem() {
+    use crate::branch_terms::{BranchTerms, TermRoots};
+    use crate::env::{Block, Const, Env, Kind, LazyExpr, Proof, ProofValue, Store};
+    let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+    let prop = m.st.prop();
+    let ty = m.st.persist(prop).unwrap();
+    let axiom = |name| Const { name, lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false };
+    let (theorem, helper, later) = (m.n("thm"), m.n("thm.match_1"), m.n("thm.later"));
+    let before = m.env.revision();
+    let (proof, writer) = Proof::channel();
+    let i = m.env.push_with_proof(Const {
+        name: theorem, lparams: vec![], ty, unsafe_: false, kind: Kind::Thm { value: LazyExpr::Pending(0), all: Block::Alone },
+    }, Some(proof));
+    let signature = m.env.revision();
+    writer.finish(Some(ProofValue {
+        value: BranchTerms::relative(&m.st, &TermRoots { exprs: vec![ty], ..Default::default() }), nested: None,
+    }));
+    assert!(m.env.complete_proof(&m.st, i));
+    m.env.push(axiom(helper));
+    m.env.note_proof_constants(i, std::iter::once(helper));
+    m.env.push(axiom(later));
+
+    assert!(m.find(helper).is_some());
+    m.env.select(signature);
+    assert!(m.env.index_of(helper).is_none());
+    assert!(m.find(helper).is_some_and(|c| c.name == helper));
+    assert!(m.find(later).is_none(), "a later command's declaration");
+    m.env.select(before);
+    assert!(m.find(helper).is_none(), "an environment without the theorem");
+}

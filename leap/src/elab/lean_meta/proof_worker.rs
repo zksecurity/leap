@@ -580,6 +580,7 @@ impl Effects {
             let limit = a.limit.unwrap_or(limit);
             e.m.limit_pending_declarations(&[n], limit.heartbeats, limit.max_rec_depth);
         }
+        e.m.env.note_proof_constants(index, constants.iter().map(|c| c.name).filter(|&n| n != name));
         let (values, shared) = match returned {
             Values::Local(values) => (values, None),
             Values::Reader(returned) => {

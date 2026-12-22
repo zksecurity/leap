@@ -2623,8 +2623,9 @@ impl Meta {
     /// Nested constants are part of the proof's installation. An earlier
     /// command or a branch hiding that installation cannot see them.
     pub(super) fn pending_nested(&self, n: Name, public: bool) -> Option<&crate::env::Const> {
-        if !self.env.has_pending_theorems() { return None; }
         let public = public && self.is_export_module();
+        if let Some(c) = self.published_nested(n, public) { return Some(c); }
+        if !self.env.has_pending_theorems() { return None; }
         let (parent, i, realized) = if let Some((parent, i)) = self.env.proof_parent(&self.st, n, |p| self.branch_installation(p)) {
             (parent, i, None)
         } else {
@@ -2641,6 +2642,28 @@ impl Meta {
         if self.searching > 0 { self.searched_hidden.set(true); }
         self.found.borrow_mut().aux = true;
         Some(c)
+    }
+
+    /// A finished proof's constant, in an environment that has the theorem and is older than the publication.
+    fn published_nested(&self, n: Name, public: bool) -> Option<&crate::env::Const> {
+        let (theorem, i) = self.env.proof_constant(n)?;
+        let parent = self.env.name_at(theorem);
+        if self.is_hidden(parent) || self.branch_installation(parent) != Some(theorem as u32)
+            || self.seen_form::<false>(parent)?.0 != theorem
+        {
+            return None;
+        }
+        let axiom = public && {
+            let modules = self.modules.as_ref()?;
+            match modules.exported_form(modules.current?, i)? {
+                crate::modules::Exported::AsIs => false,
+                crate::modules::Exported::Axiom => true,
+                crate::modules::Exported::Absent => return None,
+            }
+        };
+        if self.searching > 0 { self.searched_hidden.set(true); }
+        self.found.borrow_mut().aux = true;
+        Some(self.materialized(i, axiom))
     }
 
     #[inline(always)]

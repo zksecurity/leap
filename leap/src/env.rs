@@ -1598,6 +1598,9 @@ pub struct ConstantTables {
     /// Local installations of asynchronous theorems whose signature was committed and whose `commitConst` was never
     /// reached: the elaborator has their signature, Lean's `find?` its fallback constant, the kernel nothing.
     commit_abandoned: crate::shared::Shared<rustc_hash::FxHashSet<usize>>,
+    /// The constants the finished asynchronous proofs published, each with its theorem's local installation and its
+    /// own (`Env::proof_constant`).
+    proof_constants: im::HashMap<Name, (usize, usize), rustc_hash::FxBuildHasher>,
 }
 
 pub struct Env {
@@ -1881,6 +1884,22 @@ impl Env {
     fn pending_signature(&self, i: usize) -> Option<&PendingTheorem> {
         if self.consts.pending.is_empty() { return None; }
         self.consts.pending.get(&i.checked_sub(self.imported_len())?).map(AsRef::as_ref)
+    }
+
+    /// Installation `theorem`'s proof published the constants `names`, now installed.
+    pub(crate) fn note_proof_constants(&mut self, theorem: usize, names: impl Iterator<Item = Name>) {
+        for n in names {
+            let i = self.index_of(n).expect("a proof's published constant");
+            self.tables.proof_constants.insert(n, (theorem, i));
+        }
+    }
+
+    /// The installations of the theorem whose finished proof published `n`, and of `n`. An environment frozen after
+    /// the theorem's signature and before the publication has the constant through the theorem, as a Lean environment
+    /// finds it in the theorem's asynchronous constants.
+    pub(crate) fn proof_constant(&self, n: Name) -> Option<(usize, usize)> {
+        if self.tables.proof_constants.is_empty() { return None; }
+        self.tables.proof_constants.get(&n).copied()
     }
 
     pub(crate) fn has_pending_theorems(&self) -> bool { !self.consts.pending.is_empty() }
