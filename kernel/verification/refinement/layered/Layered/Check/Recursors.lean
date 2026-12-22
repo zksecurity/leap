@@ -1494,8 +1494,8 @@ theorem rec_field_tele_loop_ok (opened : alloc.vec.Vec U32) :
       have := hq.lt_len
       rw [hnil] at this
       simp at this
-    cases nv with
-    | Pi a b =>
+    split at h
+    · rename_i a b
       subst n
       obtain ⟨ra, rb1, rfl, hra, hrb1⟩ := raw_inv hcell hrb
       obtain ⟨⟨d, t⟩, hsm, h⟩ := bind_eq_ok h
@@ -1540,7 +1540,7 @@ theorem rec_field_tele_loop_ok (opened : alloc.vec.Vec U32) :
       have hsub : n' - m = (n' - (m + 1)) + 1 := by omega
       rw [hsub]
       exact .succ hpeel
-    | _ =>
+    · rename_i notPi
       obtain ⟨⟨rest0, t⟩, hsm, h⟩ := bind_eq_ok h
       simp only [Aeneas.Std.uncurry_apply_pair] at h
       have h' := Result.ok_injective h
@@ -1554,7 +1554,7 @@ theorem rec_field_tele_loop_ok (opened : alloc.vec.Vec U32) :
         | pi hc _ _ =>
           rw [hcell] at hc
           obtain rfl := Option.some.inj hc
-          simp only [reduceCtorEq, and_false, false_and, exists_false] at hnv
+          cases nv <;> first | exact notPi _ _ rfl | simp only [reduceCtorEq, and_false, false_and, exists_false] at hnv
       exact ⟨G, m, [], [], rb, rb, hqS, fun hgI => hgI.mono hqS.xN hqS.xL, .inl rfl, le_refl _, hm, fun _ => rfl,
         by rw [hvals, List.append_nil], ⟨.nil, .nil⟩, fun _ hq => (by cases hq),
         by rw [Nat.sub_self]; exact .zero, .nil, hnpB, by rw [List.append_nil]; exact hrS, .of_same_locals rfl⟩

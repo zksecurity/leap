@@ -184,6 +184,18 @@ theorem exprDenotes_rename {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
     | strLit hc₁ =>
       rw [Expr.instL_wkClosed]
       exact .strLit hc₁ (litS_instL ls hlit)
+  | byteArrayLit hc hlit =>
+    intro h₁ raw₁ raw₂ hr₁ hr₂ hmap _
+    have hraw := raw_inv hc hr₂
+    simp only [RawOfNode] at hraw
+    subst hraw
+    cases hmap
+    generalize heq : RawTerm.byteArrayLit _ = raw at hr₁
+    cases hr₁ <;> try contradiction
+    case byteArrayLit hc₁ =>
+      injection heq with heq
+      rw [Expr.instL_wkClosed]
+      exact .byteArrayLit hc₁ (by rw [← heq]; exact litB_instL ls hlit)
   | proj hc hres hco hdec huniq hlt hfi _ hty hK hgp ihs =>
     intro h₁ raw₁ raw₂ hr₁ hr₂ hmap hL
     obtain ⟨rs, rfl, hs⟩ := raw_inv hc hr₂

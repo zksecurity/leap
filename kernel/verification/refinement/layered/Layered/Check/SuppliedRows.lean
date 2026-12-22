@@ -74,6 +74,15 @@ theorem exprProjTeleOK_rename {ζ : Sigs} {E : Env ζ} {pre : Metalean.Checker.V
     cases hmap
     cases hr₁ with
     | strLit hc₁ => exact .strLit hc₁
+  | byteArrayLit hc =>
+    intro h₁ raw₁ raw₂ hr₁ hr₂ hmap
+    have hraw := raw_inv hc hr₂
+    simp only [RawOfNode] at hraw
+    subst hraw
+    cases hmap
+    generalize heq : RawTerm.byteArrayLit _ = raw at hr₁
+    cases hr₁ <;> try contradiction
+    case byteArrayLit hc₁ => exact .byteArrayLit hc₁
   | app hc _ _ ihf iha =>
     intro h₁ raw₁ raw₂ hr₁ hr₂ hmap
     obtain ⟨rf, ra, rfl, hf, ha⟩ := raw_inv hc hr₂
