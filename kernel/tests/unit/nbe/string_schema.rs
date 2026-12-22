@@ -5,6 +5,7 @@ mod tests {
         parse::Input,
     };
     use std::num::NonZeroUsize;
+    use std::sync::Arc;
 
     fn input() -> Input {
         let mut i = Input::new(NonZeroUsize::new(2).unwrap());
@@ -299,10 +300,9 @@ mod tests {
         assert!(!supported(&i.t, &i.env, Known::new(&i.env, &crate::synthetic::Context::LIVE)));
     }
 
-    /// A literal checks in constant space under the supported schema, and
-    /// through its own constructor form otherwise.
+    /// Typechecking is independent of literal length.
     #[test]
-    fn literal_type_check_expands_only_outside_the_schema() {
+    fn literal_type_check_requires_the_schema() {
         for schema_supported in [true, false] {
             let mut i = input();
             if !schema_supported {
@@ -333,7 +333,7 @@ mod tests {
     }
 
     #[test]
-    fn string_projection_typing_and_reduction_follow_the_schema() {
+    fn an_alias_to_a_single_field_box_never_projects_as_a_string() {
         use crate::{
             declaration::{Constructor, Declaration, Inductive, InductiveBlock, Signature},
             env::{Hints, Kind},
@@ -367,6 +367,11 @@ mod tests {
                         unsafe_: false,
                     }],
                     unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: true,
+                    has_eta: true,
+                    has_large_elim: true,
                 }],
             }))
             .unwrap();
@@ -412,23 +417,14 @@ mod tests {
             );
             let reduced = checker.reduce(projection).unwrap();
             let value = checker.en.eval_term(projection).unwrap();
-            if schema_supported {
-                assert!(checker.check_type(projection, nat).unwrap());
-                let value_type = checker.en.checked_type(value).ok().unwrap();
-                let expected_type = checker.en.eval_term(nat).unwrap();
-                assert!(checker.en.types_agree(value_type, expected_type).unwrap());
-                assert!(checker.en.t.same_structure(reduced, zero));
-                assert!(checker.defeq(projection, zero).unwrap());
-            } else {
-                assert!(checker.en.t.same_structure(reduced, projection));
-                let error = checker.check_type(projection, nat).unwrap_err();
-                assert_eq!(error.to_string(), "string literal requires the canonical String package");
-                assert!(checker.en.checked_type(value).is_err());
-                assert!(matches!(checker.en.take_failure(), crate::nbe::Failure::Error(e)
-                    if e.to_string() == "string literal requires the canonical String package"));
-                let error = checker.defeq(projection, zero).unwrap_err();
-                assert_eq!(error.to_string(), "string literal requires the canonical String package");
-            }
+            assert!(checker.en.t.same_structure(reduced, projection));
+            let error = checker.check_type(projection, nat).unwrap_err();
+            assert_eq!(error.to_string(), "string literal requires the canonical String package");
+            assert!(checker.en.checked_type(value).is_err());
+            assert!(matches!(checker.en.take_failure(), crate::nbe::Failure::Error(e)
+                if e.to_string() == "string literal requires the canonical String package"));
+            let error = checker.defeq(projection, zero).unwrap_err();
+            assert_eq!(error.to_string(), "string literal requires the canonical String package");
         }
     }
 }

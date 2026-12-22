@@ -327,6 +327,20 @@ def BlockSyn.EliminationEv {ζ₀ : Sigs} {E₀ : Env ζ₀} {ℓ₀ : Nat} {b :
         ∀ g : Fin (syn.fields j c).length,
           syn.Fixed j c g ∨ (ctor j c).u ⟨g.val, by rw [dims]; exact g.isLt⟩ = .zero)
 
+/-- The predicative checker bounds every expanded domain even at result level zero.
+A large motive additionally needs positivity or a single empty or nonrecursive member. -/
+def BlockSyn.PredicativeEliminationEv {ζ₀ : Sigs} {E₀ : Env ζ₀} {ℓ₀ : Nat} {b : BlockDecl}
+    (syn : BlockSyn b) (fe : FormerEv E₀ ℓ₀ (b.types.length + syn.registry.length))
+    (ctor : (j : Fin (memberCountT b syn.registry)) → Fin (ctorsOfT syn.outss j.val) → CtorEv fe j) :
+    Prop :=
+  (∀ j c g, (ctor j c).u g ≤ fe.level) ∧
+  (syn.onlyProp = false →
+    Level.one ≤ fe.level ∨
+    (memberCountT b syn.registry = 1 ∧
+      ∀ j : Fin (memberCountT b syn.registry), ctorsOfT syn.outss j.val = 0) ∨
+    (memberCountT b syn.registry = 1 ∧ (∀ j c g, syn.exits j c g = .ordinary) ∧
+      ∀ j : Fin (memberCountT b syn.registry), ctorsOfT syn.outss j.val = 1))
+
 /-- The free map of the opened locals `xs`: the `i`-th local is variable `i`. -/
 def localMapT (xs : List Nat) (n : Nat) : Nat → Option (Var n) :=
   fun x => match xs.idxOf? x with
@@ -640,6 +654,6 @@ structure BlockEv (P : Pred) (b : BlockDecl) (syn : BlockSyn b) : Type where
   restrictedReads :
     SupportReadsT P syn universes_nodup primNames_nodup priv priv_inj priv_fresh names_fresh fe ctor
       pubCtor dims_prim_ctors nf_eq support inc
-  elimination : syn.EliminationEv fe ctor dims_ctor
+  elimination : syn.EliminationEv fe ctor dims_ctor ∨ syn.PredicativeEliminationEv fe ctor
 
 end Model

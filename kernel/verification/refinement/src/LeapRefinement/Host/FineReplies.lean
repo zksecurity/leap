@@ -185,7 +185,8 @@ theorem fineOp_replyOK_stateless (closures : PureClosures) (owner : Option Input
     exact .pagesTrim (FinePages.pagesTrim_rule kind h (fun r hr => (hq r hr).exclusiveOK))
   case pagesShare kind => exact .pagesShare (FinePages.pagesShare_rule kind h)
   case pagesRenewed kind =>
-    exact .pagesRenewed (FinePages.pagesRenewed_rule kind h (fun r hr => (hq r hr).mutexNewOK))
+    obtain ⟨h1, h2, h3⟩ := FinePages.pagesRenewed_rule kind h (fun r hr => (hq r hr).mutexNewOK)
+    exact .pagesRenewed ⟨h1, h2, fun _ => h3⟩
   case storeSize => exact .storeSize
   case claimRange => exact .claimRange
   case claimQueueNew => exact .claimQueueNew

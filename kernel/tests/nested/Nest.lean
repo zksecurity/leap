@@ -1,7 +1,7 @@
 import Lean
 open Lean
 
-/-! Nested blocks whose constructor types contain the block's own constructors or recursors, an ill-typed parameter, or an identity function inside a phantom nested parameter. Each case is submitted to Lean's kernel, and the dependencies and block are written as lean4export NDJSON (format 3.1.0) for leap-kernel. -/
+/-! Nested blocks whose constructor types contain the block's own constructors or recursors, an ill-typed parameter, or an identity function inside a phantom nested parameter. The generator writes each block and its dependencies as lean4export 3.2.0 NDJSON for leap-kernel. -/
 
 inductive Phantom (α : Type) : Type
 inductive U : Type
@@ -72,14 +72,14 @@ def ids (ns : List Name) : W String := do return toString (← ns.mapM nm)
 
 /-- An inductive block record with no recursor records. -/
 def block (lps : List Name) (np : Nat) (types : List (Name × Expr × List (Name × Expr × Nat)))
-    (nested : Nat) (isRec : Bool) : W Unit := do
+    (nested : Nat) (isRec hasProjections hasEta : Bool) : W Unit := do
   let all ← ids (types.map (·.1))
   let lpsS ← ids lps
   let mut ts := #[]
   let mut cs := #[]
   for (n, ty, ctors) in types do
     let tyI ← ex ty
-    ts := ts.push s!"\{\"name\":{← nm n},\"levelParams\":{lpsS},\"type\":{tyI},\"numParams\":{np},\"numIndices\":0,\"all\":{all},\"ctors\":{← ids (ctors.map (·.1))},\"numNested\":{nested},\"isRec\":{isRec},\"isUnsafe\":false,\"isReflexive\":false}"
+    ts := ts.push s!"\{\"name\":{← nm n},\"levelParams\":{lpsS},\"type\":{tyI},\"numParams\":{np},\"numIndices\":0,\"all\":{all},\"ctors\":{← ids (ctors.map (·.1))},\"numNested\":{nested},\"isRec\":{isRec},\"isUnsafe\":false,\"isImpredicative\":false,\"isK\":false,\"hasProjections\":{hasProjections},\"hasEta\":{hasEta},\"hasLargeElim\":true}"
     let mut idx := 0
     for (c, cty, nf) in ctors do
       let ctyI ← ex cty
@@ -120,21 +120,22 @@ def cases : List (String × Expr) := [
 ]
 
 def prelude : W Unit := do
-  block [] 1 [(``Phantom, .forallE `α ty1 ty1 .default, [])] 0 false
-  block [] 0 [(``U, ty1, [(``U.star, mkConst ``U, 0)])] 0 false
+  block [] 1 [(``Phantom, .forallE `α ty1 ty1 .default, [])] 0 false false false
+  block [] 0 [(``U, ty1, [(``U.star, mkConst ``U, 0)])] 0 false true true
 
 def caseFile (arg : Expr) : String :=
   let ctorTy := Expr.forallE `a (phantom arg) tT .default
-  let w : W Unit := do prelude; block [] 0 [(`T, ty1, [(`T.mk, ctorTy, 1)])] 1 true
+  let w : W Unit := do prelude; block [] 0 [(`T, ty1, [(`T.mk, ctorTy, 1)])] 1 true false false
   let (_, o) := w.run {}
-  "\n".intercalate (#["{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}"] ++ o.lines).toList ++ "\n"
+  "\n".intercalate (#["{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}"] ++ o.lines).toList ++ "\n"
 
 /-- `T` has a nested field `C T f`, whose second parameter is phantom. -/
 def constructorCase (f : Expr) : InductiveType :=
   { name := `T, type := ty1, ctors := [
     { name := `T.z, type := tT },
     { name := `T.s, type := .forallE `t tT tT .default },
-    { name := `T.mk, type := .forallE `a (mkAppN (mkConst ``C) #[tT, f]) tT .default }] }
+    { name := `T.mk, type := .forallE `a (mkAppN (mkConst ``C) #[tT, f]) tT .default }],
+    isImpredicative := false, isK := false, hasProjections := false, hasEta := false, hasLargeElim := true }
 
 def arrowBinder : Name :=
   .num (.str (.str (.str (.str .anonymous "a") "_@") "_internal") "_hyg") 0
@@ -154,8 +155,8 @@ def main : IO Unit := do
       ("nested-phantom-identity", Expr.lam `t tT (.bvar 0) .default)] do
     let t := constructorCase f
     let w : W Unit := do
-      block [] 2 [(``C, cType, [(``C.nil, cNilType, 0)])] 0 false
-      block [] 0 [(t.name, t.type, t.ctors.map fun c => (c.name, c.type, if c.name == `T.z then 0 else 1))] 1 true
+      block [] 2 [(``C, cType, [(``C.nil, cNilType, 0)])] 0 false true true
+      block [] 0 [(t.name, t.type, t.ctors.map fun c => (c.name, c.type, if c.name == `T.z then 0 else 1))] 1 true false false
     let (_, o) := w.run {}
     IO.FS.writeFile s!"{name}.ndjson"
-      ("\n".intercalate (#["{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}"] ++ o.lines).toList ++ "\n")
+      ("\n".intercalate (#["{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}"] ++ o.lines).toList ++ "\n")

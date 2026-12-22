@@ -617,18 +617,6 @@ axiom Pair.Insts.CoreFmtDebug.fmt
   (U × T) → core.fmt.Formatter → Result ((core.result.Result Unit
     core.fmt.Error) × core.fmt.Formatter)
 
-/-- [core::fmt::{impl core::fmt::Debug for (W, V, U, T)}::fmt]:
-    Source: '/rustc/library/core/src/fmt/mod.rs', lines 3094:16-3094:62; this code is generated from a macro invocation at: '/rustc/library/core/src/fmt/mod.rs', lines 3123:0-3123:46
-    Name pattern: [core::fmt::{core::fmt::Debug<(@W, @V, @U, @T)>}::fmt]
-    Visibility: public -/
-@[rust_fun "core::fmt::{core::fmt::Debug<(@W, @V, @U, @T)>}::fmt"]
-axiom TupleWVUT.Insts.CoreFmtDebug.fmt
-  {W : Type _} {V : Type _} {U : Type _} {T : Type _} (DebugInst :
-  core.fmt.Debug W) (DebugInst1 : core.fmt.Debug V) (DebugInst2 :
-  core.fmt.Debug U) (DebugInst3 : core.fmt.Debug T) :
-  (W × V × U × T) → core.fmt.Formatter → Result ((core.result.Result Unit
-    core.fmt.Error) × core.fmt.Formatter)
-
 /-- [core::fmt::{impl core::fmt::Debug for [T]}::fmt]:
     Source: '/rustc/library/core/src/fmt/mod.rs', lines 3127:4-3127:50
     Name pattern: [core::fmt::{core::fmt::Debug<[@T]>}::fmt]
@@ -5042,16 +5030,6 @@ axiom
   std.collections.hash.map.Keys K V → Result ((Option K) ×
     (std.collections.hash.map.Keys K V))
 
-/-- [std::env::var_os]:
-    Source: '/rustc/library/std/src/env.rs', lines 264:0-264:58
-    Name pattern: [std::env::var_os]
-    Visibility: public -/
-@[rust_fun "std::env::var_os"]
-axiom std.env.var_os
-  {K : Type _} (coreconvertAsRefKOsStrInst : core.convert.AsRef K
-  std.ffi.os_str.OsStr) :
-  K → Result (Option std.ffi.os_str.OsString)
-
 /-- [std::ffi::os_str::{std::ffi::os_str::OsString}::push]:
     Source: '/rustc/library/std/src/ffi/os_str.rs', lines 252:4-252:49
     Name pattern: [std::ffi::os_str::{std::ffi::os_str::OsString}::push]
@@ -5069,15 +5047,6 @@ axiom std.ffi.os_str.OsString.push
 @[rust_fun "std::ffi::os_str::{std::ffi::os_str::OsStr}::to_os_string"]
 axiom std.ffi.os_str.OsStr.to_os_string
   : std.ffi.os_str.OsStr → Result std.ffi.os_str.OsString
-
-/-- [std::ffi::os_str::{impl core::convert::AsRef<std::ffi::os_str::OsStr> for str}::as_ref]:
-    Source: '/rustc/library/std/src/ffi/os_str.rs', lines 1771:4-1771:30
-    Name pattern: [std::ffi::os_str::{core::convert::AsRef<str, std::ffi::os_str::OsStr>}::as_ref]
-    Visibility: public -/
-@[rust_fun
-  "std::ffi::os_str::{core::convert::AsRef<str, std::ffi::os_str::OsStr>}::as_ref"]
-axiom Str.Insts.CoreConvertAsRefOsStr.as_ref
-  : Str → Result std.ffi.os_str.OsStr
 
 /-- [std::ffi::os_str::{impl core::convert::AsRef<std::ffi::os_str::OsStr> for alloc::string::String}::as_ref]:
     Source: '/rustc/library/std/src/ffi/os_str.rs', lines 1779:4-1779:30
@@ -5204,13 +5173,6 @@ axiom std.fs.rename
   std.path.Path) :
   P1 → Q → Result (core.result.Result Unit core.io.error.Error)
 
-/-- [std::io::stdio::_eprint]:
-    Source: '/rustc/library/std/src/io/stdio.rs', lines 1326:0-1326:40
-    Name pattern: [std::io::stdio::_eprint]
-    Visibility: public -/
-@[rust_fun "std::io::stdio::_eprint"]
-axiom std.io.stdio._eprint : core.fmt.Arguments → Result Unit
-
 /-- [std::path::{impl core::convert::From<std::ffi::os_str::OsString> for std::path::PathBuf}::from]:
     Source: '/rustc/library/std/src/path.rs', lines 1999:4-1999:35
     Name pattern: [std::path::{core::convert::From<std::path::PathBuf, std::ffi::os_str::OsString>}::from]
@@ -5258,6 +5220,16 @@ axiom std.path.PathBuf.Insts.CoreConvertAsRefPath.as_ref
 @[rust_fun "std::sync::mpsc::channel"]
 axiom std.sync.mpsc.channel
   (T : Type _) : Result ((std.sync.mpsc.Sender T) × (std.sync.mpsc.Receiver T))
+
+/-- [std::sync::mpsc::sync_channel]:
+    Source: '/rustc/library/std/src/sync/mpsc.rs', lines 576:0-576:68
+    Name pattern: [std::sync::mpsc::sync_channel]
+    Visibility: public -/
+@[rust_fun "std::sync::mpsc::sync_channel"]
+axiom std.sync.mpsc.sync_channel
+  (T : Type _) :
+  Std.Usize → Result ((std.sync.mpsc.SyncSender T) × (std.sync.mpsc.Receiver
+    T))
 
 /-- [std::sync::mpsc::{std::sync::mpsc::Sender<T>}::send]:
     Source: '/rustc/library/std/src/sync/mpsc.rs', lines 617:4-617:56
@@ -5741,14 +5713,6 @@ axiom alloc.vec.Vec.append
   alloc.vec.Vec T → alloc.vec.Vec T → Result ((alloc.vec.Vec T) ×
     (alloc.vec.Vec T))
 
-/-- [memchr::memchr::memchr]:
-    Source: '/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/memchr-2.8.3/src/memchr.rs', lines 27:0-27:59
-    Name pattern: [memchr::memchr::memchr]
-    Visibility: public -/
-@[rust_fun "memchr::memchr::memchr"]
-axiom memchr.memchr'.memchr''
-  : Std.U8 → Slice Std.U8 → Result (Option Std.Usize)
-
 /-- [memchr::memchr::memrchr]:
     Source: '/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/memchr-2.8.3/src/memchr.rs', lines 59:0-59:60
     Name pattern: [memchr::memchr::memrchr]
@@ -5849,7 +5813,7 @@ axiom parse.artifact.io.section_hash
   : Slice Std.U8 → Result (Array Std.U8 32#usize)
 
 /-- [leap_kernel::parse::catch_worker]:
-    Source: 'src/parse.rs', lines 3483:0-3485:1 -/
+    Source: 'src/parse.rs', lines 3507:0-3509:1 -/
 axiom parse.catch_worker
   {S : Type _} {O : Type _} {R : Type _} {F : Type _}
   (coreopsfunctionFnOnceFPairSMut0ORInst : core.ops.function.FnOnce F (S × O)
@@ -5960,25 +5924,6 @@ axiom json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.sum
   json.Value) :
   json.Elements → Result S
 
-/-- [leap_kernel::ingest::blocks]:
-    Source: 'src/ingest.rs', lines 393:0-418:1 -/
-axiom ingest.blocks
-  {T0 : Type _} {T1 : Type _} (allocioreadReadInst : alloc.io.read.Read T0)
-  (coreopsfunctionFnMutT1TupleSharedSliceU8ResultTupleErrorDiagnosticInst :
-  core.ops.function.FnMut T1 (Slice Std.U8) (core.result.Result Unit
-  (error_ast.Error error.Diagnostic))) :
-  T0 → T1 → Result (core.result.Result Unit (error_ast.Error error.Diagnostic))
-
-/-- [leap_kernel::ingest::blocks::<_, leap_kernel::parse::{leap_kernel::parse::Input}::read_inner::{closure}<_, _, _, _, _, _, _>>]:
-    Source: 'src/ingest.rs', lines 393:0-418:1 -/
-axiom ingest.blocksT0read_innerclosure
-  {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0)
-  (allocioreadReadInst1 : alloc.io.read.Read T0) :
-  T0 → parse.Input.read_inner.closure T0 → Result ((core.result.Result Unit
-    (error_ast.Error error.Diagnostic)) × (parse.Input.read_inner.closure T0) ×
-    (parse.Input.read_inner.closure T0) × (parse.Input.read_inner.closure T0) ×
-    (parse.Input.read_inner.closure T0))
-
 /-- [leap_kernel::limits::CONFIG]
     Source: 'src/limits.rs', lines 65:0-65:72 -/
 axiom limits.CONFIG : Result (std.sync.once_lock.OnceLock limits.Config)
@@ -6016,26 +5961,19 @@ axiom limits.CancelToken.Insts.CoreCloneClone.clone
   : limits.CancelToken → Result limits.CancelToken
 
 /-- [leap_kernel::main]:
-    Source: 'src/main.rs', lines 5:0-56:1 -/
+    Source: 'src/main.rs', lines 6:0-66:1 -/
 axiom main : Result Unit
 
 /-- [leap_kernel::snapshot::thaw::refused]:
     Source: 'src/snapshot/thaw.rs', lines 94:0-96:1 -/
 axiom snapshot.thaw.refused : Str → Result core.io.error.Error
 
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::fast_lines_block]:
-    Source: 'src/parse.rs', lines 1064:4-1127:5 -/
-axiom parse.Input.fast_lines_block
+/-- [leap_kernel::prefetch::{impl leap_kernel::ingest::Source for leap_kernel::prefetch::Prefetch}::next]:
+    Source: 'src/prefetch.rs', lines 14:4-19:5 -/
+axiom prefetch.Prefetch.Insts.Leap_kernelIngestSource.next
   :
-  parse.Input → Slice Std.U8 → Std.U64 → Bool → Bool → String → Result (Bool ×
-    parse.Input × (Slice Std.U8) × Std.U64 × String)
-
-/-- [leap_kernel::parse::{leap_kernel::parse::Input}::fast_line_other]:
-    Source: 'src/parse.rs', lines 1211:4-1417:5 -/
-axiom parse.Input.fast_line_other
-  :
-  parse.Input → Slice Std.U8 → Bool → Bool → String → Result ((Option ((Slice
-    Std.U8) × Bool)) × parse.Input × String)
+  prefetch.Prefetch → alloc.vec.Vec Std.U8 → Result ((core.result.Result
+    (Option (alloc.vec.Vec Std.U8)) String) × prefetch.Prefetch)
 
 /-- [leap_kernel::snapshot::path]:
     Source: 'src/snapshot.rs', lines 41:0-46:1

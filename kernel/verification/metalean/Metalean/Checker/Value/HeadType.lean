@@ -274,7 +274,7 @@ theorem checkHeadValid_sound {ζ : Sigs} {kE : KEnv} {E : Env ζ} {ℓ ℓ₀ : 
         refine ⟨_, hhd, ?_⟩
         rw [hspec]
         exact indHeadSpec_wf hE
-      | «axiom» _ _ | «theorem» _ _ | «opaque» _ _ | «def» _ _ _ _ | quot _ =>
+      | «axiom» _ _ | «theorem» _ _ | «opaque» _ _ | «def» _ _ _ _ | quot _ _ =>
         simp [checkHeadValid, hget] at hvalid
   | ctor pos s c fls =>
     cases hget : kE[pos]? with
@@ -307,7 +307,7 @@ theorem checkHeadValid_sound {ζ : Sigs} {kE : KEnv} {E : Env ζ} {ℓ ℓ₀ : 
         refine ⟨_, hhd, ?_⟩
         rw [hspec]
         exact canonCtorHeadSpec_wf hE
-      | «axiom» _ _ | «theorem» _ _ | «opaque» _ _ | «def» _ _ _ _ | quot _ =>
+      | «axiom» _ _ | «theorem» _ _ | «opaque» _ _ | «def» _ _ _ _ | quot _ _ =>
         simp [checkHeadValid, hget] at hvalid
   | recr pos sNat fls fl =>
     cases hget : kE[pos]? with
@@ -346,14 +346,14 @@ theorem checkHeadValid_sound {ζ : Sigs} {kE : KEnv} {E : Env ζ} {ℓ ℓ₀ : 
         refine ⟨_, hhd, ?_⟩
         rw [hspec]
         exact recrHeadSpec_wf hE hallow
-      | «axiom» _ _ | «theorem» _ _ | «opaque» _ _ | «def» _ _ _ _ | quot _ =>
+      | «axiom» _ _ | «theorem» _ _ | «opaque» _ _ | «def» _ _ _ _ | quot _ _ =>
         simp [checkHeadValid, hget] at hvalid
   | quot pos kind fls =>
     cases hget : kE[pos]? with
     | none => simp [checkHeadValid, hget] at hvalid
     | some ent =>
       cases ent with
-      | quot eqPos =>
+      | quot eqPos _ =>
         simp only [checkHeadValid, hget, Bool.and_eq_true, beq_iff_eq] at hvalid
         obtain ⟨hlv, hsz⟩ := hvalid
         obtain ⟨η, hlu, _⟩ := hkE.getQuot hget
@@ -1568,9 +1568,9 @@ private theorem headTypeKExpr_recr_denotes {ζ : Sigs} {kE : KEnv} {E : Env ζ} 
         simp [IndSig.recrBody, Inductive.motiveResult_instL, Expr.inst_var]
 
 private theorem headTypeKExpr_quot_type {ζ : Sigs} {kE : KEnv} {E : Env ζ} {ℓ pos eqPos : Nat}
-    {η : Head ζ .quot} {fls : Array FLevel} {u : RawLevel ℓ} {H : HeadSpec ζ ℓ}
+    {qr : QuotRule} {η : Head ζ (.quot qr)} {fls : Array FLevel} {u : RawLevel ℓ} {H : HeadSpec ζ ℓ}
     {lsEnv : Array FLevel} {tyKExpr : KExpr}
-    (hgetQ : kE[pos]? = some (.quot eqPos))
+    (hgetQ : kE[pos]? = some (.quot eqPos qr))
     (hls : fls.size = 1)
     (hdls : ∀ (j : Nat) (hj : j < 1), FLevel.Denotes (fls[j]'(hls.symm ▸ hj)) ([u][j]'hj))
     (hH : quotHeadSpec E η .type [⟦u⟧] = some H)
@@ -1582,17 +1582,21 @@ private theorem headTypeKExpr_quot_type {ζ : Sigs} {kE : KEnv} {E : Env ζ} {�
   simp only [headTypeKExpr, hgetQ, Option.some.injEq, Prod.mk.injEq] at hty
   obtain ⟨rfl, rfl⟩ := hty
   simp only [quotHeadSpec, Option.some.injEq] at hH; subst hH
-  refine ⟨1, ![u], .forallE (.sort (.param 0)) (.forallE (Quot.relType (.var ⟨0, by omega⟩)) (.sort (.param 0))),
+  refine ⟨1, ![u], .forallE (.sort (.param 0))
+    (.forallE (Quot.relType (.var ⟨0, by omega⟩)) (.sort (qr.level (.param 0)))),
     hls, fun j => by match j with | ⟨0, _⟩ => exact hdls 0 (by simp),
-      .forallE (.sort (.param (by omega))) (.forallE kQuotRelTypeExpr_denotes (.sort (.param (by omega)))), ?_⟩
+      .forallE (.sort (.param (by omega))) (.forallE kQuotRelTypeExpr_denotes ?_), ?_⟩
+  · cases qr with
+    | legacy => exact .sort (.param (by omega))
+    | raised => exact .sort (.max (.succ .zero) (.param (by omega)))
   dsimp only [HeadSpec.type, Ctx.pi, Tele.foldr, Quot.relType, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename]
-  simp only [Expr.inst_forallE, Expr.inst_sort, Expr.inst_var, Level.inst_param, Level.inst_zero, Matrix.cons_val_zero]
+  simp only [Expr.inst_forallE, Expr.inst_sort, Expr.inst_var, Level.inst_param, Level.inst_zero, QuotRule.inst_level, Matrix.cons_val_zero]
 
 private theorem headTypeKExpr_quot_mk {ζ : Sigs} {kE : KEnv} {E : Env ζ} {ℓ pos eqPos : Nat}
-    {η : Head ζ .quot} {fls : Array FLevel} {u : RawLevel ℓ} {H : HeadSpec ζ ℓ}
+    {qr : QuotRule} {η : Head ζ (.quot qr)} {fls : Array FLevel} {u : RawLevel ℓ} {H : HeadSpec ζ ℓ}
     {lsEnv : Array FLevel} {tyKExpr : KExpr}
-    (hlu : ζ.lookup pos = some ⟨.quot, η⟩)
-    (hgetQ : kE[pos]? = some (.quot eqPos))
+    (hlu : ζ.lookup pos = some ⟨.quot qr, η⟩)
+    (hgetQ : kE[pos]? = some (.quot eqPos qr))
     (hls : fls.size = 1)
     (hdls : ∀ (j : Nat) (hj : j < 1), FLevel.Denotes (fls[j]'(hls.symm ▸ hj)) ([u][j]'hj))
     (hH : quotHeadSpec E η .mk [⟦u⟧] = some H)
@@ -1614,10 +1618,10 @@ private theorem headTypeKExpr_quot_mk {ζ : Sigs} {kE : KEnv} {E : Env ζ} {ℓ 
   simp only [Expr.inst_forallE, Expr.inst_sort, Expr.inst_var, Expr.inst_quot, Level.inst_param, Level.inst_zero, Matrix.cons_val_zero]
 
 private theorem headTypeKExpr_quot_lift {ζ : Sigs} {kE : KEnv} {E : Env ζ} {ℓ pos eqPos : Nat}
-    {η : Head ζ .quot} {fls : Array FLevel} {u v : RawLevel ℓ} {H : HeadSpec ζ ℓ}
+    {qr : QuotRule} {η : Head ζ (.quot qr)} {fls : Array FLevel} {u v : RawLevel ℓ} {H : HeadSpec ζ ℓ}
     {lsEnv : Array FLevel} {tyKExpr : KExpr}
-    (hlu : ζ.lookup pos = some ⟨.quot, η⟩)
-    (hgetQ : kE[pos]? = some (.quot eqPos))
+    (hlu : ζ.lookup pos = some ⟨.quot qr, η⟩)
+    (hgetQ : kE[pos]? = some (.quot eqPos qr))
     (heqLu : ζ.lookup eqPos = some ⟨.inductive Eq.sig, (E.get η).eqHead⟩)
     (hls : fls.size = 2)
     (hdls : ∀ (j : Nat) (hj : j < 2), FLevel.Denotes (fls[j]'(hls.symm ▸ hj)) ([u, v][j]'hj))
@@ -1651,10 +1655,10 @@ private theorem headTypeKExpr_quot_lift {ζ : Sigs} {kE : KEnv} {E : Env ζ} {�
     Fin.fun_vecCons, Fin.fun_vecEmpty]
 
 private theorem headTypeKExpr_quot_ind {ζ : Sigs} {kE : KEnv} {E : Env ζ} {ℓ pos eqPos : Nat}
-    {η : Head ζ .quot} {fls : Array FLevel} {u : RawLevel ℓ} {H : HeadSpec ζ ℓ}
+    {qr : QuotRule} {η : Head ζ (.quot qr)} {fls : Array FLevel} {u : RawLevel ℓ} {H : HeadSpec ζ ℓ}
     {lsEnv : Array FLevel} {tyKExpr : KExpr}
-    (hlu : ζ.lookup pos = some ⟨.quot, η⟩)
-    (hgetQ : kE[pos]? = some (.quot eqPos))
+    (hlu : ζ.lookup pos = some ⟨.quot qr, η⟩)
+    (hgetQ : kE[pos]? = some (.quot eqPos qr))
     (hls : fls.size = 1)
     (hdls : ∀ (j : Nat) (hj : j < 1), FLevel.Denotes (fls[j]'(hls.symm ▸ hj)) ([u][j]'hj))
     (hH : quotHeadSpec E η .ind [⟦u⟧] = some H)
@@ -1684,10 +1688,10 @@ private theorem headTypeKExpr_quot_ind {ζ : Sigs} {kE : KEnv} {E : Env ζ} {ℓ
     Level.inst_param, Level.inst_zero, Matrix.cons_val_zero]
 
 private theorem headTypeKExpr_quot_denotes {ζ : Sigs} {kE : KEnv} {E : Env ζ} {ℓ pos : Nat}
-    {η : Head ζ .quot} {kind : KQuotKind} {fls : Array FLevel}
+    {qr : QuotRule} {η : Head ζ (.quot qr)} {kind : KQuotKind} {fls : Array FLevel}
     {rls : List (RawLevel ℓ)} {H : HeadSpec ζ ℓ} {lsEnv : Array FLevel} {tyKExpr : KExpr}
     (hkE : KEnv.Denotes kE E)
-    (hlu : ζ.lookup pos = some ⟨.quot, η⟩)
+    (hlu : ζ.lookup pos = some ⟨.quot qr, η⟩)
     (hls : fls.size = rls.length)
     (hdls : ∀ (j : Nat) (hj : j < rls.length), FLevel.Denotes (fls[j]'(hls.symm ▸ hj)) (rls[j]'hj))
     (hH : quotHeadSpec E η kind (rls.map Quotient.mk') = some H)
@@ -1696,7 +1700,7 @@ private theorem headTypeKExpr_quot_denotes {ζ : Sigs} {kE : KEnv} {E : Env ζ} 
       (∀ j : Fin ℓ₀, FLevel.Denotes (lsEnv[j.val]'(hlsEnv.symm ▸ j.isLt)) (rls₀ j)) ∧
       KExpr.Denotes E ℓ₀ 0 tyKExpr ty' ∧
       ty'{fun j => (⟦rls₀ j⟧ : Level ℓ)} = H.type := by
-  have hget : ∃ eqPos, kE[pos]? = some (.quot eqPos) ∧ ζ.lookup eqPos = some ⟨.inductive Eq.sig, (E.get η).eqHead⟩ := by
+  have hget : ∃ eqPos, kE[pos]? = some (.quot eqPos qr) ∧ ζ.lookup eqPos = some ⟨.inductive Eq.sig, (E.get η).eqHead⟩ := by
     have hlt : pos < kE.size := by
       rw [hkE.size]
       have hgo : ∀ {ζ' : Sigs} {p : Nat} {r : (s : Sig) × Head ζ' s}, ζ'.lookup p = some r → p < ζ'.length := by
@@ -2713,9 +2717,9 @@ private theorem substEq_of_headSpec_eq {ζ : Sigs} {E : Env ζ} {ℓ n : Nat}
   subst h; exact hse
 
 private theorem asHeadApp_forward_quot {ζ : Sigs} {E : Env ζ} {ℓ k pos : Nat}
-    {η : Head ζ .quot} {fl : FLevel} {rl : RawLevel ℓ} {fα fr : KExpr} {α' r' : Expr ζ ℓ k}
+    {qr : QuotRule} {η : Head ζ (.quot qr)} {fl : FLevel} {rl : RawLevel ℓ} {fα fr : KExpr} {α' r' : Expr ζ ℓ k}
     (hE : EnvWF E)
-    (hlu : ζ.lookup pos = some ⟨.quot, η⟩)
+    (hlu : ζ.lookup pos = some ⟨.quot qr, η⟩)
     (hl : FLevel.Denotes fl rl)
     (hα : KExpr.Denotes E ℓ k fα α')
     (hr : KExpr.Denotes E ℓ k fr r') :
@@ -2734,7 +2738,7 @@ private theorem asHeadApp_forward_quot {ζ : Sigs} {E : Env ζ} {ℓ k pos : Nat
   rw [← apps_eq_applySpine_reverse]
   have hHinst : H.instL ls = (quotHeadSpec E η .type [(⟦rl⟧ : Level ℓ){ls}]).get rfl := by
     dsimp only [H, quotHeadSpec, Option.get, HeadSpec.instL, Quot.relType, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename]
-    simp only [Ctx.inst_nil, Ctx.inst_snoc, Expr.inst_sort, Expr.inst_forallE, Expr.inst_var, Expr.inst_quot, Level.inst_zero]
+    simp only [Ctx.inst_nil, Ctx.inst_snoc, Expr.inst_sort, Expr.inst_forallE, Expr.inst_var, Expr.inst_quot, Level.inst_zero, QuotRule.inst_level]
   have ⟨hTele0, hBody0⟩ := quotHeadSpec_wf (η := η) (kind := .type) (ls := [(⟦rl⟧ : Level ℓ){ls}]) hE rfl
   have hTele : E[(H.instL ls).tele] ⊢ ok := hHinst ▸ hTele0
   have hBody : E[(H.instL ls).tele] ⊢ (H.instL ls).body : (H.instL ls).ret := hHinst ▸ hBody0
@@ -2757,9 +2761,9 @@ private theorem asHeadApp_forward_quot {ζ : Sigs} {E : Env ζ} {ℓ k pos : Nat
   exact (H.instL ls).body_defeq_apps hE hΓ hTele hBody hxsWF ht
 
 private theorem asHeadApp_forward_quotMk {ζ : Sigs} {E : Env ζ} {ℓ k pos : Nat}
-    {η : Head ζ .quot} {fl : FLevel} {rl : RawLevel ℓ} {fα fr fa : KExpr} {α' r' a' : Expr ζ ℓ k}
+    {qr : QuotRule} {η : Head ζ (.quot qr)} {fl : FLevel} {rl : RawLevel ℓ} {fα fr fa : KExpr} {α' r' a' : Expr ζ ℓ k}
     (hE : EnvWF E)
-    (hlu : ζ.lookup pos = some ⟨.quot, η⟩)
+    (hlu : ζ.lookup pos = some ⟨.quot qr, η⟩)
     (hl : FLevel.Denotes fl rl)
     (hα : KExpr.Denotes E ℓ k fα α')
     (hr : KExpr.Denotes E ℓ k fr r')
@@ -2854,7 +2858,7 @@ private theorem quotLift_compat_subst {ζ : Sigs} {ℓ' n : Nat}
       subst_lift_castSucc_eq, subst_lift_last_eq, expr_wk_var_lt]; rfl
 
 private theorem asHeadApp_forward_quotLift_se {ζ : Sigs} {E : Env ζ} {ℓ' n : Nat}
-    {Γ : Ctx ζ ℓ' 0 n} {η : Head ζ .quot} {u v : Level ℓ'}
+    {Γ : Ctx ζ ℓ' 0 n} {qr : QuotRule} {η : Head ζ (.quot qr)} {u v : Level ℓ'}
     {α₁ r₁ β₁ f₁ h₁ a₁ α₂ r₂ β₂ f₂ h₂ a₂ : Expr ζ ℓ' n}
     (hαt : E[Γ] ⊢ α₁ ≡ α₂ : .sort u)
     (hrt : E[Γ] ⊢ r₁ ≡ r₂ : Quot.relType α₁)
@@ -2893,10 +2897,10 @@ private theorem asHeadApp_forward_quotLift_se {ζ : Sigs} {E : Env ζ} {ℓ' n :
     exact hat
 
 private theorem asHeadApp_forward_quotLift {ζ : Sigs} {E : Env ζ} {ℓ k pos : Nat}
-    {η : Head ζ .quot} {fl₁ fl₂ : FLevel} {rl₁ rl₂ : RawLevel ℓ}
+    {qr : QuotRule} {η : Head ζ (.quot qr)} {fl₁ fl₂ : FLevel} {rl₁ rl₂ : RawLevel ℓ}
     {fα fr fβ ff fh fa : KExpr} {α' r' β' f' h' a' : Expr ζ ℓ k}
     (hE : EnvWF E)
-    (hlu : ζ.lookup pos = some ⟨.quot, η⟩)
+    (hlu : ζ.lookup pos = some ⟨.quot qr, η⟩)
     (hl₁ : FLevel.Denotes fl₁ rl₁)
     (hl₂ : FLevel.Denotes fl₂ rl₂)
     (hα : KExpr.Denotes E ℓ k fα α')
@@ -2952,7 +2956,7 @@ private theorem asHeadApp_forward_quotLift {ζ : Sigs} {E : Env ζ} {ℓ k pos :
   exact (H.instL ls).body_defeq_apps hE hΓ hTele hBody hxsWF ht
 
 private theorem asHeadApp_forward_quotInd_se {ζ : Sigs} {E : Env ζ} {ℓ' n : Nat}
-    {Γ : Ctx ζ ℓ' 0 n} {η : Head ζ .quot} {u : Level ℓ'}
+    {Γ : Ctx ζ ℓ' 0 n} {qr : QuotRule} {η : Head ζ (.quot qr)} {u : Level ℓ'}
     {α₁ r₁ β₁ f₁ a₁ α₂ r₂ β₂ f₂ a₂ : Expr ζ ℓ' n}
     (hαt : E[Γ] ⊢ α₁ ≡ α₂ : .sort u)
     (hrt : E[Γ] ⊢ r₁ ≡ r₂ : Quot.relType α₁)
@@ -2986,10 +2990,10 @@ private theorem asHeadApp_forward_quotInd_se {ζ : Sigs} {E : Env ζ} {ℓ' n : 
     exact hat
 
 private theorem asHeadApp_forward_quotInd {ζ : Sigs} {E : Env ζ} {ℓ k pos : Nat}
-    {η : Head ζ .quot} {fl : FLevel} {rl : RawLevel ℓ}
+    {qr : QuotRule} {η : Head ζ (.quot qr)} {fl : FLevel} {rl : RawLevel ℓ}
     {fα fr fβ ff fa : KExpr} {α' r' β' f' a' : Expr ζ ℓ k}
     (hE : EnvWF E)
-    (hlu : ζ.lookup pos = some ⟨.quot, η⟩)
+    (hlu : ζ.lookup pos = some ⟨.quot qr, η⟩)
     (hl : FLevel.Denotes fl rl)
     (hα : KExpr.Denotes E ℓ k fα α')
     (hr : KExpr.Denotes E ℓ k fr r')
@@ -3075,19 +3079,19 @@ theorem KExpr.asHeadApp_denotes_forward {ζ : Sigs} {E : Env ζ} {ℓ k : Nat}
     simp only [KExpr.asHeadApp, Option.some.injEq, Prod.mk.injEq] at has
     obtain ⟨rfl, rfl⟩ := has
     exact asHeadApp_forward_recr hE hlu hs hls hdls hdl hps hdps hms hdms hmins hdmins his hdis hdmaj
-  | @quot _ _ η fl rl fα fr α' r' hlu hl hα hr =>
+  | @quot _ _ _ η fl rl fα fr α' r' hlu hl hα hr =>
     simp only [KExpr.asHeadApp, Option.some.injEq, Prod.mk.injEq] at has
     obtain ⟨rfl, rfl⟩ := has
     exact asHeadApp_forward_quot hE hlu hl hα hr
-  | @quotMk _ _ η fl rl fα fr fa α' r' a' hlu hl hα hr ha =>
+  | @quotMk _ _ _ η fl rl fα fr fa α' r' a' hlu hl hα hr ha =>
     simp only [KExpr.asHeadApp, Option.some.injEq, Prod.mk.injEq] at has
     obtain ⟨rfl, rfl⟩ := has
     exact asHeadApp_forward_quotMk hE hlu hl hα hr ha
-  | @quotLift _ _ η fl₁ fl₂ rl₁ rl₂ fα fr fβ ff fh fa α' r' β' f' h' a' hlu hl₁ hl₂ hα hr hβ hf hh ha =>
+  | @quotLift _ _ _ η fl₁ fl₂ rl₁ rl₂ fα fr fβ ff fh fa α' r' β' f' h' a' hlu hl₁ hl₂ hα hr hβ hf hh ha =>
     simp only [KExpr.asHeadApp, Option.some.injEq, Prod.mk.injEq] at has
     obtain ⟨rfl, rfl⟩ := has
     exact asHeadApp_forward_quotLift hE hlu hl₁ hl₂ hα hr hβ hf hh ha
-  | @quotInd _ _ η fl rl fα fr fβ ff fa α' r' β' f' a' hlu hl hα hr hβ hf ha =>
+  | @quotInd _ _ _ η fl rl fα fr fβ ff fa α' r' β' f' a' hlu hl hα hr hβ hf ha =>
     simp only [KExpr.asHeadApp, Option.some.injEq, Prod.mk.injEq] at has
     obtain ⟨rfl, rfl⟩ := has
     exact asHeadApp_forward_quotInd hE hlu hl hα hr hβ hf ha
@@ -3369,7 +3373,7 @@ theorem KExpr.asHeadApp_denotes_backward {ζ : Sigs} {kE : KEnv} {E : Env ζ} {�
   | quot pos fl fα fr =>
     simp only [KExpr.asHeadApp, Option.some.injEq, Prod.mk.injEq] at has
     obtain ⟨rfl, rfl⟩ := has
-    cases hhd with | @quot _ η _ _ rls _ hlu hls hdls hH =>
+    cases hhd with | @quot _ _ η _ _ rls _ hlu hls hdls hH =>
     cases rls with
     | nil => cases hH
     | cons u rest =>
@@ -3386,7 +3390,7 @@ theorem KExpr.asHeadApp_denotes_backward {ζ : Sigs} {kE : KEnv} {E : Env ζ} {�
   | quotMk pos fl fα fr fa =>
     simp only [KExpr.asHeadApp, Option.some.injEq, Prod.mk.injEq] at has
     obtain ⟨rfl, rfl⟩ := has
-    cases hhd with | @quot _ η _ _ rls _ hlu hls hdls hH =>
+    cases hhd with | @quot _ _ η _ _ rls _ hlu hls hdls hH =>
     cases rls with
     | nil => cases hH
     | cons u rest =>
@@ -3403,7 +3407,7 @@ theorem KExpr.asHeadApp_denotes_backward {ζ : Sigs} {kE : KEnv} {E : Env ζ} {�
   | quotLift pos fl₁ fl₂ fα fr fβ ff fh fa =>
     simp only [KExpr.asHeadApp, Option.some.injEq, Prod.mk.injEq] at has
     obtain ⟨rfl, rfl⟩ := has
-    cases hhd with | @quot _ η _ _ rls _ hlu hls hdls hH =>
+    cases hhd with | @quot _ _ η _ _ rls _ hlu hls hdls hH =>
     cases rls with
     | nil => cases hH
     | cons u rest =>
@@ -3424,7 +3428,7 @@ theorem KExpr.asHeadApp_denotes_backward {ζ : Sigs} {kE : KEnv} {E : Env ζ} {�
   | quotInd pos fl fα fr fβ ff fa =>
     simp only [KExpr.asHeadApp, Option.some.injEq, Prod.mk.injEq] at has
     obtain ⟨rfl, rfl⟩ := has
-    cases hhd with | @quot _ η _ _ rls _ hlu hls hdls hH =>
+    cases hhd with | @quot _ _ η _ _ rls _ hlu hls hdls hH =>
     cases rls with
     | nil => cases hH
     | cons u rest =>

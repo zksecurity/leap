@@ -11,7 +11,6 @@ pub(crate) enum EntryRef<'a, T> {
 }
 
 impl<T> EntryRef<'_, T> {
-    #[inline(always)]
     pub(crate) fn as_ref(&self) -> &T {
         match self {
             Self::Borrowed(value) => value,
@@ -39,7 +38,6 @@ impl<T> Base<T> {
     }
 
     /// Read entry `i` without populating packed page caches.
-    #[inline(always)]
     pub(crate) fn get_uncached(&self, i: usize) -> EntryRef<'_, T>
     where
         T: PageRecord,
@@ -62,7 +60,6 @@ impl<T> crate::arena::Arena<T> {
     }
 
     /// Read entry `i` without populating packed page caches in the frozen base.
-    #[inline(always)]
     pub(crate) fn get_uncached(&self, i: usize) -> EntryRef<'_, T>
     where
         T: PageRecord,

@@ -3026,22 +3026,22 @@ private theorem expr_rename_inj {ζ : Sigs} {ℓ m n : Nat} {ρ : Ren m n} (hinj
   | quot _ _ _ _ iha ihr =>
     intro e₂ h; cases e₂ <;> try (dsimp only [Expr.rename] at h; cases h)
     rw [Expr.rename.quot, Expr.rename.quot, Expr.quot.injEq] at h
-    obtain ⟨rfl, rfl, ha, hr⟩ := h
+    obtain ⟨rfl, rfl, rfl, ha, hr⟩ := h
     exact congrArg₂ (Expr.quot _ _) (iha hinj ha) (ihr hinj hr)
   | quotMk _ _ _ _ _ iha ihr ihx =>
     intro e₂ h; cases e₂ <;> try (dsimp only [Expr.rename] at h; cases h)
     rw [Expr.rename.quotMk, Expr.rename.quotMk, Expr.quotMk.injEq] at h
-    obtain ⟨rfl, rfl, ha, hr, hx⟩ := h
+    obtain ⟨rfl, rfl, rfl, ha, hr, hx⟩ := h
     rw [iha hinj ha, ihr hinj hr, ihx hinj hx]
   | quotLift _ _ _ _ _ _ _ _ _ iha ihr ihb ihf ihh ihq =>
     intro e₂ h; cases e₂ <;> try (dsimp only [Expr.rename] at h; cases h)
     rw [Expr.rename.quotLift, Expr.rename.quotLift, Expr.quotLift.injEq] at h
-    obtain ⟨rfl, rfl, rfl, ha, hr, hb, hf, hh, hq⟩ := h
+    obtain ⟨rfl, rfl, rfl, rfl, ha, hr, hb, hf, hh, hq⟩ := h
     rw [iha hinj ha, ihr hinj hr, ihb hinj hb, ihf hinj hf, ihh hinj hh, ihq hinj hq]
   | quotInd _ _ _ _ _ _ _ iha ihr ihb ihh ihq =>
     intro e₂ h; cases e₂ <;> try (dsimp only [Expr.rename] at h; cases h)
     rw [Expr.rename.quotInd, Expr.rename.quotInd, Expr.quotInd.injEq] at h
-    obtain ⟨rfl, rfl, ha, hr, hb, hh, hq⟩ := h
+    obtain ⟨rfl, rfl, rfl, ha, hr, hb, hh, hq⟩ := h
     rw [iha hinj ha, ihr hinj hr, ihb hinj hb, ihh hinj hh, ihq hinj hq]
 
 private theorem expr_rename_eq_wkClosed {ζ : Sigs} {ℓ m n : Nat} {ρ : Ren m n} (hinj : Function.Injective ρ)

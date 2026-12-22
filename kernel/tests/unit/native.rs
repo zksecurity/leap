@@ -17,6 +17,72 @@ mod tests {
     use crate::parse::Input;
     use std::num::NonZeroUsize;
 
+    #[test]
+    fn native_literal_schemas_accept_init() {
+        let mut i = Input::new(NonZeroUsize::MIN);
+        i.read(crate::fixtures::text!("verification/counterexamples/string-ordinary").as_bytes(), None).unwrap();
+        for name in LITERAL_OPERATIONS {
+            let n = i.env.name(name);
+            assert!(verdict(&mut i.t, &i.env, &Context::LIVE, n), "{name}");
+        }
+    }
+
+    #[test]
+    fn literal_native_rules_require_the_checked_equations_and_dependencies() {
+        let mut i = Input::new(NonZeroUsize::MIN);
+        i.read(crate::fixtures::text!("verification/counterexamples/string-ordinary").as_bytes(), None).unwrap();
+        for (name, affected) in [
+            ("ByteArray.size", &["ByteArray.size"][..]),
+            ("ByteArray.getAsNat!", &["ByteArray.getAsNat!"][..]),
+            ("Nat.mod", &["ByteArray.getAsNat!", "String.ofList"][..]),
+            ("Nat.add", &["String.ofList"][..]),
+            ("Nat.ble", &["String.ofList"][..]),
+            ("Nat.div", &["String.ofList"][..]),
+            ("Char.ofNat", &["String.ofList"][..]),
+            ("String.utf8EncodeChar", &["String.ofList"][..]),
+        ] {
+            let key = i.env.name(name);
+            let original = i.env.decls()[&key].clone();
+            replace(&mut i, name, |t, decl| {
+                let body = t.node(Node::Nat(Arc::new(999u32.into())));
+                constant_body(t, decl, body);
+            });
+            for &target in affected {
+                let n = i.env.name(target);
+                assert!(!verdict(&mut i.t, &i.env, &Context::LIVE, n), "{target} using {name}");
+            }
+            i.env.decls_mut().insert(key, original);
+        }
+        let name = i.env.name("String.ofList");
+        let Kind::Definition { value, .. } = i.env.get(name).unwrap().kind else { panic!() };
+        let NodeView::Lam(domain, body) = i.t.view_node(value) else { panic!() };
+        let nil = i.t.constant(i.env.name("List.nil"), &[0]);
+        let char_ = i.t.constant(i.env.name("Char"), &[]);
+        let empty = i.t.app(nil, char_);
+        let body = i.t.subst(body, empty);
+        replace(&mut i, "String.ofList", |t, decl| {
+            let Kind::Definition { hints, .. } = decl.kind else { panic!() };
+            decl.kind = Kind::Definition { value: t.node(Node::Lam(domain, body)), hints };
+        });
+        // The constructor-headed body and signature still match. The flatMap
+        // equation with an arbitrary input list must detect this constant result.
+        assert!(crate::nbe::canonical_string_package(&i.t, &i.env, Known::new(&i.env, &Context::LIVE)));
+        assert!(!verdict(&mut i.t, &i.env, &Context::LIVE, name));
+
+        // Discard every store from checking the original declarations.
+        let cp = i.checkpoint().unwrap();
+        i.rollback(cp).unwrap();
+        assert!(i.pooled_verdicts(i.live_known()).is_empty());
+        let s = i.node(Node::Str(Arc::new("λ".into())));
+        let string = i.env.name("String");
+        let proj = i.node(Node::Proj(string, 0, s));
+        let ty = i.infer_under(vec![], proj, 0).unwrap();
+        let bytes = i.t.constant(i.env.name("ByteArray"), &[]);
+        assert!(i.t.same_structure(ty, bytes));
+        let stuck = i.whnf_under(vec![], proj, 0).unwrap();
+        assert!(i.t.same_structure(stuck, proj));
+    }
+
     const OPERATIONS: [&str; 14] = [
         "add", "sub", "mul", "pow", "div", "mod", "gcd", "beq", "ble", "land", "lor", "xor", "shiftLeft", "shiftRight",
     ];
@@ -149,7 +215,7 @@ mod tests {
             .collect();
         input.declare(Declaration::Inductive(InductiveBlock {
             params,
-            types: vec![Inductive { signature: Signature { name, params: vec![], ty }, indices: 0, constructors, unsafe_: false }],
+            types: vec![Inductive { signature: Signature { name, params: vec![], ty }, indices: 0, constructors, unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true }],
         }))?;
         input.flush()
     }

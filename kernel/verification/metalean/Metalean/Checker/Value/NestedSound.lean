@@ -119,7 +119,7 @@ private theorem khead_denotes_unstep {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : Ind
       .recr hlu₀ hs hls hdls hdl
     have h1 := hd₀.map (E₂ := E₀.snoc (.inductive I)) (.step .refl)
     exact ⟨_, hd₀, (KHead.Denotes.recr hlu hs hls hdls hdl).unique h1⟩
-  | @quot pos η kind fls rls H' hlu hls hdls hH =>
+  | @quot pos _ η kind fls rls H' hlu hls hdls hH =>
     obtain ⟨η₀, hlu₀, rfl⟩ := sigs_lookup_snoc_unstep hlu hne
     cases hq₀ : quotHeadSpec E₀ η₀ kind (rls.map Quotient.mk') with
     | none =>
@@ -1382,7 +1382,7 @@ private theorem kExprSemEq_sound {ζ : Sigs} {E : Env ζ} {ℓ k : Nat} {e₁ e�
     cases h₂ with
     | quot hlu₂ hl₂ hα₂ hr₂ =>
       have hp := Option.some.inj (hlu₁.symm.trans hlu₂)
-      obtain ⟨_, hη⟩ := Sigma.mk.inj hp; cases eq_of_heq hη
+      cases hp
       rw [kLevelEq_sound hlEq hl₁ hl₂, ihα hα₂ hαEq, ihr hr₂ hrEq]
   | quotMk hlu₁ hl₁ hα₁ hr₁ ha₁ ihα ihr iha =>
     cases e₂ <;> simp [kExprSemEq] at heq
@@ -1390,7 +1390,7 @@ private theorem kExprSemEq_sound {ζ : Sigs} {E : Env ζ} {ℓ k : Nat} {e₁ e�
     cases h₂ with
     | quotMk hlu₂ hl₂ hα₂ hr₂ ha₂ =>
       have hp := Option.some.inj (hlu₁.symm.trans hlu₂)
-      obtain ⟨_, hη⟩ := Sigma.mk.inj hp; cases eq_of_heq hη
+      cases hp
       rw [kLevelEq_sound hlEq hl₁ hl₂, ihα hα₂ hαEq, ihr hr₂ hrEq, iha ha₂ haEq]
   | quotLift hlu₁ hl₁a hl₁b hα₁ hr₁ hβ₁ hf₁ hh₁ ha₁ ihα ihr ihβ ihf ihh iha =>
     cases e₂ <;> simp [kExprSemEq] at heq
@@ -1398,7 +1398,7 @@ private theorem kExprSemEq_sound {ζ : Sigs} {E : Env ζ} {ℓ k : Nat} {e₁ e�
     cases h₂ with
     | quotLift hlu₂ hl₂a hl₂b hα₂ hr₂ hβ₂ hf₂ hh₂ ha₂ =>
       have hp := Option.some.inj (hlu₁.symm.trans hlu₂)
-      obtain ⟨_, hη⟩ := Sigma.mk.inj hp; cases eq_of_heq hη
+      cases hp
       rw [kLevelEq_sound hl1 hl₁a hl₂a, kLevelEq_sound hl2 hl₁b hl₂b,
         ihα hα₂ hαE, ihr hr₂ hrE, ihβ hβ₂ hβE, ihf hf₂ hfE, ihh hh₂ hhE, iha ha₂ haE]
   | quotInd hlu₁ hl₁ hα₁ hr₁ hβ₁ hf₁ ha₁ ihα ihr ihβ ihf iha =>
@@ -1407,7 +1407,7 @@ private theorem kExprSemEq_sound {ζ : Sigs} {E : Env ζ} {ℓ k : Nat} {e₁ e�
     cases h₂ with
     | quotInd hlu₂ hl₂ hα₂ hr₂ hβ₂ hf₂ ha₂ =>
       have hp := Option.some.inj (hlu₁.symm.trans hlu₂)
-      obtain ⟨_, hη⟩ := Sigma.mk.inj hp; cases eq_of_heq hη
+      cases hp
       rw [kLevelEq_sound hlE hl₁ hl₂,
         ihα hα₂ hαE, ihr hr₂ hrE, ihβ hβ₂ hβE, ihf hf₂ hfE, iha ha₂ haE]
   | natLit _ => cases e₂ <;> simp [kExprSemEq] at heq
@@ -1549,8 +1549,8 @@ private theorem kExprSemEq_complete {ζ : Sigs} {E : Env ζ} {ℓ k : Nat} {e₁
     simp only [kExprNoLitProjHead, Bool.and_eq_true] at hp₁
     cases h₂ with
     | quot hlu₂ hl₂ hα₂ hr₂ =>
-      injection hxy with _ hη hlEq hαEq hrEq
-      cases hη
+      injection hxy with _ hqr hη hlEq hαEq hrEq
+      cases hqr; cases hη
       simp only [kExprNoLitProjHead, Bool.and_eq_true] at hp₂
       simp only [kExprSemEq, Bool.and_eq_true, beq_iff_eq]
       exact ⟨⟨⟨sigs_lookup_pos_inj hlu₁ hlu₂, kLevelEq_complete hl₁ hl₂ hlEq⟩,
@@ -1564,8 +1564,8 @@ private theorem kExprSemEq_complete {ζ : Sigs} {E : Env ζ} {ℓ k : Nat} {e₁
     simp only [kExprNoLitProjHead, Bool.and_eq_true] at hp₁
     cases h₂ with
     | quotMk hlu₂ hl₂ hα₂ hr₂ ha₂ =>
-      injection hxy with _ hη hlEq hαEq hrEq haEq
-      cases hη
+      injection hxy with _ hqr hη hlEq hαEq hrEq haEq
+      cases hqr; cases hη
       simp only [kExprNoLitProjHead, Bool.and_eq_true] at hp₂
       simp only [kExprSemEq, Bool.and_eq_true, beq_iff_eq]
       exact ⟨⟨⟨⟨sigs_lookup_pos_inj hlu₁ hlu₂, kLevelEq_complete hl₁ hl₂ hlEq⟩,
@@ -1579,8 +1579,8 @@ private theorem kExprSemEq_complete {ζ : Sigs} {E : Env ζ} {ℓ k : Nat} {e₁
     simp only [kExprNoLitProjHead, Bool.and_eq_true] at hp₁
     cases h₂ with
     | quotLift hlu₂ hl₂a hl₂b hα₂ hr₂ hβ₂ hf₂ hh₂ ha₂ =>
-      injection hxy with _ hη hl1Eq hl2Eq hαEq hrEq hβEq hfEq hhEq haEq
-      cases hη
+      injection hxy with _ hqr hη hl1Eq hl2Eq hαEq hrEq hβEq hfEq hhEq haEq
+      cases hqr; cases hη
       simp only [kExprNoLitProjHead, Bool.and_eq_true] at hp₂
       simp only [kExprSemEq, Bool.and_eq_true, beq_iff_eq]
       exact ⟨⟨⟨⟨⟨⟨⟨⟨sigs_lookup_pos_inj hlu₁ hlu₂, kLevelEq_complete hl₁a hl₂a hl1Eq⟩,
@@ -1597,8 +1597,8 @@ private theorem kExprSemEq_complete {ζ : Sigs} {E : Env ζ} {ℓ k : Nat} {e₁
     simp only [kExprNoLitProjHead, Bool.and_eq_true] at hp₁
     cases h₂ with
     | quotInd hlu₂ hl₂ hα₂ hr₂ hβ₂ hf₂ ha₂ =>
-      injection hxy with _ hη hlEq hαEq hrEq hβEq hfEq haEq
-      cases hη
+      injection hxy with _ hqr hη hlEq hαEq hrEq hβEq hfEq haEq
+      cases hqr; cases hη
       simp only [kExprNoLitProjHead, Bool.and_eq_true] at hp₂
       simp only [kExprSemEq, Bool.and_eq_true, beq_iff_eq]
       exact ⟨⟨⟨⟨⟨⟨sigs_lookup_pos_inj hlu₁ hlu₂, kLevelEq_complete hl₁ hl₂ hlEq⟩,

@@ -45,6 +45,11 @@ fn let_before_a_parameter_binder_is_a_parameter_count_error() {
                     fields: 0,
                     unsafe_: false,
                 }],
+                is_impredicative: false,
+                is_k: false,
+                has_projections: true,
+                has_eta: true,
+                has_large_elim: true,
             }],
         }))
         .and_then(|()| input.flush())

@@ -66,7 +66,6 @@ pub(super) struct Installed {
 }
 
 impl crate::storage::PageRecord for (u32, Arc<Installed>) {
-    const PAGE: usize = 64;
     fn decode(_: &crate::flat::Image, _: usize) -> Self {
         unreachable!("imageless base has no packed pages")
     }
@@ -520,6 +519,8 @@ fn replay(
     // view, including support declarations installed by this artifact.
     if literals.string {
         input.literal_dependencies(&STRING_LITERAL_NAMES)?;
+    } else if literals.byte_array {
+        input.literal_dependencies(&crate::term::BYTE_ARRAY_LITERAL_NAMES)?;
     } else if literals.nat {
         input.literal_dependencies(&NAT_LITERAL_NAMES)?;
     }

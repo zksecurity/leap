@@ -141,22 +141,30 @@ pub(super) fn write_decl(
             indices,
             ctors,
             recursive,
-            reflexive,
             nested,
             all,
             result,
             index,
+            is_impredicative,
+            is_k,
+            has_projections,
+            has_eta,
+            has_large_elim,
         } => {
             writer.byte(3);
             writer.count(*params)?;
             writer.count(*indices)?;
             write_names(writer, ctors, encoder, true)?;
             writer.flag(*recursive);
-            writer.flag(*reflexive);
             writer.count(*nested)?;
             write_names(writer, all, encoder, true)?;
             writer.row(encoder.level(*result)?);
             writer.row(encoder.level(*index)?);
+            writer.flag(*is_impredicative);
+            writer.flag(*is_k);
+            writer.flag(*has_projections);
+            writer.flag(*has_eta);
+            writer.flag(*has_large_elim);
         }
         Kind::Constructor {
             induct,
@@ -222,8 +230,12 @@ pub(super) fn write_decl(
             all,
             nested,
             recursive,
-            reflexive,
             unsafe_,
+            is_impredicative,
+            is_k,
+            has_projections,
+            has_eta,
+            has_large_elim,
         }) => {
             writer.byte(3);
             writer.count(*params)?;
@@ -232,8 +244,12 @@ pub(super) fn write_decl(
             write_names(writer, all, encoder, true)?;
             writer.count(*nested)?;
             writer.flag(*recursive);
-            writer.flag(*reflexive);
             writer.flag(*unsafe_);
+            writer.flag(*is_impredicative);
+            writer.flag(*is_k);
+            writer.flag(*has_projections);
+            writer.flag(*has_eta);
+            writer.flag(*has_large_elim);
         }
         Some(Identity::Constructor {
             induct,
@@ -405,6 +421,9 @@ impl BlockReader<'_> {
             if need.nat {
                 input.literal_dependencies(&NAT_LITERAL_NAMES)?;
             }
+            if need.byte_array {
+                input.literal_dependencies(&crate::term::BYTE_ARRAY_LITERAL_NAMES)?;
+            }
             if need.string {
                 input.literal_dependencies(&STRING_LITERAL_NAMES)?;
             }
@@ -477,11 +496,15 @@ impl BlockReader<'_> {
                 indices: reader.u32()? as usize,
                 ctors: self.names(reader, true)?,
                 recursive: reader.flag()?,
-                reflexive: reader.flag()?,
                 nested: reader.u32()? as usize,
                 all: self.names(reader, true)?,
                 result: arena::resolve(reader.row()?, self.rows, self.imported, Table::Levels)?,
                 index: arena::resolve(reader.row()?, self.rows, self.imported, Table::Levels)?,
+                is_impredicative: reader.flag()?,
+                is_k: reader.flag()?,
+                has_projections: reader.flag()?,
+                has_eta: reader.flag()?,
+                has_large_elim: reader.flag()?,
             },
             4 => Kind::Constructor {
                 induct: self.decl(reader.row()?, true)?,
@@ -546,8 +569,12 @@ impl BlockReader<'_> {
                 all: self.names(reader, true)?,
                 nested: reader.u32()? as usize,
                 recursive: reader.flag()?,
-                reflexive: reader.flag()?,
                 unsafe_: reader.flag()?,
+                is_impredicative: reader.flag()?,
+                is_k: reader.flag()?,
+                has_projections: reader.flag()?,
+                has_eta: reader.flag()?,
+                has_large_elim: reader.flag()?,
             }),
             4 => Some(Identity::Constructor {
                 induct: self.decl(reader.row()?, true)?,
@@ -568,8 +595,34 @@ impl BlockReader<'_> {
             (Kind::Opaque, Some(Identity::Theorem { .. })) => {
                 group == Group::Single && !partial && !unsafe_
             }
-            (Kind::Inductive { .. }, Some(Identity::Inductive { .. })) => {
-                group == Group::Inductive && !partial
+            (
+                Kind::Inductive {
+                    recursive: k_rec,
+                    is_impredicative: k_imp,
+                    is_k: k_k,
+                    has_projections: k_projs,
+                    has_eta: k_eta,
+                    has_large_elim: k_large,
+                    ..
+                },
+                Some(Identity::Inductive {
+                    recursive: i_rec,
+                    is_impredicative: i_imp,
+                    is_k: i_k,
+                    has_projections: i_projs,
+                    has_eta: i_eta,
+                    has_large_elim: i_large,
+                    ..
+                }),
+            ) => {
+                group == Group::Inductive
+                    && !partial
+                    && k_rec == i_rec
+                    && k_imp == i_imp
+                    && k_k == i_k
+                    && k_projs == i_projs
+                    && k_eta == i_eta
+                    && k_large == i_large
             }
             (Kind::Constructor { .. }, None | Some(Identity::Constructor { .. })) => {
                 group == Group::Inductive && !partial

@@ -391,8 +391,8 @@ theorem KindOK.map {ζ₀ ζ₁ : Sigs} {E₀ : Env ζ₀} {ρ₀ : Roles E₀} 
   | «theorem» s v => obtain ⟨η, hη⟩ := h; exact ⟨η.map _, hcoord _ _ hη⟩
   | «opaque» s v u => obtain ⟨η, hη⟩ := h; exact ⟨η.map _, hcoord _ _ hη⟩
   | quotient s k =>
-    obtain ⟨η, hη⟩ := h
-    refine ⟨η.map ext.sigs, ?_⟩
+    obtain ⟨qr, η, hη⟩ := h
+    refine ⟨qr, η.map ext.sigs, ?_⟩
     have := hcoord _ _ hη
     cases k <;> exact this
   | «inductive» np types => exact BlockOK.map ⟨ext, hs, hcoord, hdec⟩ h
@@ -566,7 +566,7 @@ theorem RowMatchesEnv.map {ζ₀ ζ₁ : Sigs} {E₀ : Env ζ₀} {ρ₀ : Roles
             Layered.Check.publicRuleSaturatedRedex_map_env ext, Expr.map_apps, Expr.map_wkClosed] at hb'
           exact hb'
     | quotient qk fam eqName =>
-      obtain ⟨η, rfl⟩ := hkind
-      exact ⟨η.map ext.sigs, by cases qk <;> rfl⟩
+      obtain ⟨qr, η, rfl⟩ := hkind
+      exact ⟨qr, η.map ext.sigs, by cases qk <;> rfl⟩
 
 end Leap.Statement

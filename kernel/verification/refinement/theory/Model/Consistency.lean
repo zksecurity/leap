@@ -89,18 +89,18 @@ private theorem expr_map_eq_ind {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ₂} {�
   | _ => cases h
 
 private theorem expr_map_eq_quot {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ₂} {ℓ n : Nat}
-    {e : Expr ζ₁ ℓ n} {η : Head ζ₂ .quot} {u : Level ℓ} {α r : Expr ζ₂ ℓ n}
+    {e : Expr ζ₁ ℓ n} {qr : QuotRule} {η : Head ζ₂ (.quot qr)} {u : Level ℓ} {α r : Expr ζ₂ ℓ n}
     (h : e.map pre = .quot η u α r) :
-    ∃ (η₀ : Head ζ₁ .quot) (α₀ r₀ : Expr ζ₁ ℓ n),
+    ∃ (η₀ : Head ζ₁ (.quot qr)) (α₀ r₀ : Expr ζ₁ ℓ n),
       e = .quot η₀ u α₀ r₀ ∧ η₀.map pre = η ∧ α₀.map pre = α ∧ r₀.map pre = r := by
   cases e with
   | quot η₀ u₀ α₀ r₀ => cases h; exact ⟨η₀, α₀, r₀, rfl, rfl, rfl, rfl⟩
   | _ => cases h
 
 private theorem expr_map_eq_quotMk {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ₂} {ℓ n : Nat}
-    {e : Expr ζ₁ ℓ n} {η : Head ζ₂ .quot} {u : Level ℓ} {α r a : Expr ζ₂ ℓ n}
+    {e : Expr ζ₁ ℓ n} {qr : QuotRule} {η : Head ζ₂ (.quot qr)} {u : Level ℓ} {α r a : Expr ζ₂ ℓ n}
     (h : e.map pre = .quotMk η u α r a) :
-    ∃ (η₀ : Head ζ₁ .quot) (α₀ r₀ a₀ : Expr ζ₁ ℓ n),
+    ∃ (η₀ : Head ζ₁ (.quot qr)) (α₀ r₀ a₀ : Expr ζ₁ ℓ n),
       e = .quotMk η₀ u α₀ r₀ a₀ ∧ η₀.map pre = η ∧ α₀.map pre = α ∧ r₀.map pre = r ∧ a₀.map pre = a := by
   cases e with
   | quotMk η₀ u₀ α₀ r₀ a₀ => cases h; exact ⟨η₀, α₀, r₀, a₀, rfl, rfl, rfl, rfl, rfl⟩
@@ -295,7 +295,7 @@ private def choiceReadExpr {ζ : Sigs} (ηne : Head ζ (.inductive Nonempty.sig)
     (.forallE (.app (nonemptyHeadExpr ηne).wkClosed #0) #0)
 
 private def quotSoundReadExpr {ζ : Sigs} (ηeq : Head ζ (.inductive Eq.sig))
-    (ηquot : Head ζ .quot) : Expr ζ 1 0 :=
+    (ηquot : Head ζ (.quot .legacy)) : Expr ζ 1 0 :=
   let u : Level 1 := .param ⟨0, by decide⟩
   .forallE (.sort u)
     (.forallE (Quot.relType #0)
@@ -469,9 +469,9 @@ private theorem nonemptyHeadExpr_of_map {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ
   exact ⟨η₀, hη, rfl⟩
 
 private theorem quotTySpec_of_map {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ₂} {n : Nat}
-    {e : Expr ζ₁ 1 n} {ηq : Head ζ₂ .quot} {u : Level 1}
+    {e : Expr ζ₁ 1 n} {ηq : Head ζ₂ (.quot .legacy)} {u : Level 1}
     (h : e.map pre = (quotTySpec ηq u).term.wkClosed) :
-    ∃ ηq₀ : Head ζ₁ .quot,
+    ∃ ηq₀ : Head ζ₁ (.quot .legacy),
       ηq₀.map pre = ηq ∧ e = (quotTySpec ηq₀ u).term.wkClosed := by
   have hs : SimpleHeadExpr (quotTySpec ηq u).term := by
     exact ⟨trivial, ⟨trivial, trivial, trivial⟩, trivial, trivial⟩
@@ -491,9 +491,9 @@ private theorem quotTySpec_of_map {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ₂} {
   exact ⟨η₀, hη, rfl⟩
 
 private theorem quotMkSpec_of_map {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ₂} {n : Nat}
-    {e : Expr ζ₁ 1 n} {ηq : Head ζ₂ .quot} {u : Level 1}
+    {e : Expr ζ₁ 1 n} {ηq : Head ζ₂ (.quot .legacy)} {u : Level 1}
     (h : e.map pre = (quotMkSpec ηq u).term.wkClosed) :
-    ∃ ηq₀ : Head ζ₁ .quot,
+    ∃ ηq₀ : Head ζ₁ (.quot .legacy),
       ηq₀.map pre = ηq ∧ e = (quotMkSpec ηq₀ u).term.wkClosed := by
   have hs : SimpleHeadExpr (quotMkSpec ηq u).term := by
     exact ⟨trivial, ⟨trivial, trivial, trivial⟩, trivial, trivial, trivial, trivial⟩
@@ -565,9 +565,9 @@ private theorem choiceReadExpr_of_map {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ�
   exact ⟨ηne₀, hηne, rfl⟩
 
 private theorem quotSoundReadExpr_of_map {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ₂}
-    {ty : Expr ζ₁ 1 0} {ηeq : Head ζ₂ (.inductive Eq.sig)} {ηquot : Head ζ₂ .quot}
+    {ty : Expr ζ₁ 1 0} {ηeq : Head ζ₂ (.inductive Eq.sig)} {ηquot : Head ζ₂ (.quot .legacy)}
     (h : ty.map pre = quotSoundReadExpr ηeq ηquot) :
-    ∃ (ηeq₀ : Head ζ₁ (.inductive Eq.sig)) (ηquot₀ : Head ζ₁ .quot),
+    ∃ (ηeq₀ : Head ζ₁ (.inductive Eq.sig)) (ηquot₀ : Head ζ₁ (.quot .legacy)),
       ηeq₀.map pre = ηeq ∧ ηquot₀.map pre = ηquot ∧ ty = quotSoundReadExpr ηeq₀ ηquot₀ := by
   simp only [quotSoundReadExpr, Quot.relType] at h
   obtain ⟨A₁, b₁, rfl, hA₁, hb₁⟩ := expr_map_eq_forallE h
@@ -761,7 +761,7 @@ private theorem choiceReadExpr_conv {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
   exact pi_conv hNe.left (TypeEq.ofDefEq hNe) (IsType.typeEq ⟨_, hα2⟩)
 
 private theorem quotSoundReadExpr_conv {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
-    {ηeq : Head ζ (.inductive Eq.sig)} {ηquot : Head ζ .quot}
+    {ηeq : Head ζ (.inductive Eq.sig)} {ηquot : Head ζ (.quot .legacy)}
     (heq : (E.get ηeq).block = Eq.block) :
     E[.nil] ⊢ quotSoundReadExpr ηeq ηquot ≡ ClassicalEnv.quotSoundType ηeq ηquot typ := by
   let u : Level 1 := .param ⟨0, by decide⟩
@@ -831,7 +831,7 @@ private theorem quotSoundReadExpr_conv {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
     apply Defeq.indDF
     · intro p
       match p with
-      | ⟨0, _⟩ => simpa [heq, Eq.block, Inductive.paramType] using hQ5
+      | ⟨0, _⟩ => simpa [heq, Eq.block, Inductive.paramType, QuotRule.level] using hQ5
       | ⟨1, _⟩ =>
         have h' : E[Γ5] ⊢ .app (.app (.app (quotMkSpec ηquot u).term.wkClosed #0) #1) #2 ≡
             .quotMk ηquot u #0 #1 #2 : qApp ηquot u 5 (by omega) :=
@@ -983,7 +983,7 @@ private theorem reads_choice_eq (P : Pred) {u : Name} {ty : Expr P.ζ 1 0}
 private theorem reads_quotSound_eq (P : Pred) {u : Name} {ty : Expr P.ζ 1 0}
     (hR : Reads P.E .all P.ρ ([u]) (List.nodup_singleton u) .nil (fun _ => none)
       (expectedType `Quot.sound ([u])) ty) :
-    ∃ (ηeq : Head P.ζ (.inductive Eq.sig)) (ηquot : Head P.ζ .quot),
+    ∃ (ηeq : Head P.ζ (.inductive Eq.sig)) (ηquot : Head P.ζ (.quot .legacy)),
       (P.E.get ηeq).block = Eq.block ∧ ty = quotSoundReadExpr ηeq ηquot := by
   have hco : (∃ rcEq, P.ρ.coord `Eq = some rcEq) ∧
       (∃ rcQ, P.ρ.coord `Quot = some rcQ) ∧
@@ -1007,7 +1007,7 @@ private theorem reads_quotSound_eq (P : Pred) {u : Name} {ty : Expr P.ζ 1 0}
   obtain ⟨ηeq, rfl, hblkEq⟩ := P.denotes.reserved.eq rcEq hcoEq
   obtain ⟨ηquot, rfl⟩ := P.denotes.reserved.quot rcQ hcoQ
   obtain ⟨ηq', rfl, hq'⟩ := P.denotes.reserved.quotMk rcMk hcoMk
-  rw [hcoQ] at hq'; injection hq' with hq'; injection hq' with hq'; subst hq'
+  rw [hcoQ] at hq'; cases Option.some.inj hq'
   have hhdEq : P.ρ.head `Eq ([Level.param (0 : Param 1)]) = some (eqHeadExpr ηeq (.param 0)) := by
     simp only [Roles.head, hcoEq, Bind.bind, Option.bind_some, Roles.denote, listToFinFun,
       List.length_cons, List.length_nil, Eq.sig, ↓reduceDIte, Option.map_some, Option.some.injEq]

@@ -1034,7 +1034,7 @@ def isK (I : KInductive) : Bool :=
       | none => false
     | none => false
 
-/-- Pure decidable check of `Inductive.Subsingleton`. -/
+/-- Sufficient test for `Inductive.Subsingleton` using uniformly proof-valued fields or indices. -/
 def isSubsingleton (I : KInductive) : Bool :=
   I.auxSorts.isEmpty &&
     I.ctors.all fun cs =>
@@ -1049,7 +1049,7 @@ def isSubsingleton (I : KInductive) : Bool :=
                   | .bvar idx => idx == c.ordinary.size - 1 - f
                   | _ => false
 
-/-- Pure decidable check of `Inductive.RecAllowed ls l` at level scope `ℓ`. -/
+/-- Sufficient test for `Inductive.RecAllowed ls l` at level scope `ℓ` using the legacy field criterion. -/
 def recAllowed (I : KInductive) (ℓ : Nat) (ls : Array FLevel) (l : FLevel) : Bool :=
   if kLevelEq ℓ l .zero then true
   else if kLevelLe ℓ l (.imax l (I.level.inst ls)) then true
@@ -1065,7 +1065,7 @@ inductive KEntry where
   | opaque (nlevels : Nat) (ty : KExpr)
   | def (nlevels : Nat) (ty val : KExpr) (height : Nat)
   | inductive (I : KInductive)
-  | quot (eqPos : Nat)
+  | quot (eqPos : Nat) (rule : QuotRule)
   deriving Inhabited
 
 /-- Pure kernel environment (array of entries indexed by position `pos`). -/
@@ -1161,24 +1161,24 @@ inductive KExpr.Denotes {ζ : Sigs} (E : Env ζ) (ℓ : Nat) :
       KExpr.Denotes E ℓ k fmaj maj' →
       KExpr.Denotes E ℓ k (.recr pos sNat fls fl fps fms fmins fis fmaj)
         (.recr η s (fun j => ⟦rls j⟧) ⟦rl⟧ ps' ms' mins' is' maj')
-  | quot {k pos : Nat} {η : Head ζ .quot} {fl : FLevel} {rl : RawLevel ℓ}
+  | quot {k pos : Nat} {qr : QuotRule} {η : Head ζ (.quot qr)} {fl : FLevel} {rl : RawLevel ℓ}
       {fα fr : KExpr} {α' r' : Expr ζ ℓ k} :
-      ζ.lookup pos = some ⟨.quot, η⟩ →
+      ζ.lookup pos = some ⟨.quot qr, η⟩ →
       FLevel.Denotes fl rl →
       KExpr.Denotes E ℓ k fα α' →
       KExpr.Denotes E ℓ k fr r' →
       KExpr.Denotes E ℓ k (.quot pos fl fα fr) (.quot η ⟦rl⟧ α' r')
-  | quotMk {k pos : Nat} {η : Head ζ .quot} {fl : FLevel} {rl : RawLevel ℓ}
+  | quotMk {k pos : Nat} {qr : QuotRule} {η : Head ζ (.quot qr)} {fl : FLevel} {rl : RawLevel ℓ}
       {fα fr fa : KExpr} {α' r' a' : Expr ζ ℓ k} :
-      ζ.lookup pos = some ⟨.quot, η⟩ →
+      ζ.lookup pos = some ⟨.quot qr, η⟩ →
       FLevel.Denotes fl rl →
       KExpr.Denotes E ℓ k fα α' →
       KExpr.Denotes E ℓ k fr r' →
       KExpr.Denotes E ℓ k fa a' →
       KExpr.Denotes E ℓ k (.quotMk pos fl fα fr fa) (.quotMk η ⟦rl⟧ α' r' a')
-  | quotLift {k pos : Nat} {η : Head ζ .quot} {fl₁ fl₂ : FLevel} {rl₁ rl₂ : RawLevel ℓ}
+  | quotLift {k pos : Nat} {qr : QuotRule} {η : Head ζ (.quot qr)} {fl₁ fl₂ : FLevel} {rl₁ rl₂ : RawLevel ℓ}
       {fα fr fβ ff fh fa : KExpr} {α' r' β' f' h' a' : Expr ζ ℓ k} :
-      ζ.lookup pos = some ⟨.quot, η⟩ →
+      ζ.lookup pos = some ⟨.quot qr, η⟩ →
       FLevel.Denotes fl₁ rl₁ →
       FLevel.Denotes fl₂ rl₂ →
       KExpr.Denotes E ℓ k fα α' →
@@ -1189,9 +1189,9 @@ inductive KExpr.Denotes {ζ : Sigs} (E : Env ζ) (ℓ : Nat) :
       KExpr.Denotes E ℓ k fa a' →
       KExpr.Denotes E ℓ k (.quotLift pos fl₁ fl₂ fα fr fβ ff fh fa)
         (.quotLift η ⟦rl₁⟧ ⟦rl₂⟧ α' r' β' f' h' a')
-  | quotInd {k pos : Nat} {η : Head ζ .quot} {fl : FLevel} {rl : RawLevel ℓ}
+  | quotInd {k pos : Nat} {qr : QuotRule} {η : Head ζ (.quot qr)} {fl : FLevel} {rl : RawLevel ℓ}
       {fα fr fβ ff fa : KExpr} {α' r' β' f' a' : Expr ζ ℓ k} :
-      ζ.lookup pos = some ⟨.quot, η⟩ →
+      ζ.lookup pos = some ⟨.quot qr, η⟩ →
       FLevel.Denotes fl rl →
       KExpr.Denotes E ℓ k fα α' →
       KExpr.Denotes E ℓ k fr r' →
@@ -1543,7 +1543,8 @@ theorem KInductive.isSubsingleton_sound {ζ : Sigs} {E : Env ζ} {ι : IndSig}
         rw [hget, hden.nlevelsEq] at hl
         obtain ⟨rl, hrl, heq⟩ := (hcden.ordinary f).level
         rw [← heq]
-        exact kLevelEq_sound hl hrl .zero
+        rw [kLevelEq_sound hl hrl .zero]
+        exact fun _ => Nat.zero_le _
       · right
         have hi' : i < ι.nindices s := by rw [← hcden.targetSize]; exact hi
         refine ⟨⟨i, hi'⟩, ?_⟩
@@ -1628,10 +1629,10 @@ inductive KEntry.Denotes {ζ : Sigs} (E : Env ζ) (pos : Nat) : KEntry → Prop 
       ζ.lookup pos = some ⟨.inductive ι, η⟩ →
       KInductive.Denotes E η kI (E.get η).block →
       KEntry.Denotes E pos (.inductive kI)
-  | quot {eqPos : Nat} {η : Head ζ .quot} :
-      ζ.lookup pos = some ⟨.quot, η⟩ →
+  | quot {eqPos : Nat} {qr : QuotRule} {η : Head ζ (.quot qr)} :
+      ζ.lookup pos = some ⟨.quot qr, η⟩ →
       ζ.lookup eqPos = some ⟨.inductive Eq.sig, (E.get η).eqHead⟩ →
-      KEntry.Denotes E pos (.quot eqPos)
+      KEntry.Denotes E pos (.quot eqPos qr)
 
 /-- Denotation of a full kernel environment `KEnv` into `E : Env ζ`. -/
 structure KEnv.Denotes {ζ : Sigs} (kE : KEnv) (E : Env ζ) : Prop where

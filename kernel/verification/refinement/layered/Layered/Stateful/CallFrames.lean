@@ -883,9 +883,12 @@ private theorem indexMap_insert_first {m m' : parse.IndexMap} (hid : m.identity 
   have hc : UScalar.cast UScalarTy.Usize 0#u64 = 0#usize := UScalar.eq_of_val_eq (by simp)
   have hc32 : UScalar.cast UScalarTy.Usize 0#u32 = 0#usize := UScalar.eq_of_val_eq (by simp)
   have hle : ((0#u64 : U64) : Nat) ≤ UScalar.max UScalarTy.Usize := by simp
+  have room : (0#usize != core.num.Usize.MAX) = true := by
+    rcases System.Platform.numBits_eq with hw | hw <;>
+      simp [core.num.Usize.MAX, Usize.max, Usize.numBits, hw]
   unfold parse.IndexMap.insert at h
   simp only [Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from, core.num.tryFromUScalar,
-    parse.IndexMap.len, hid, bind_ok, hle, ↓reduceIte, hc, hlen, hw, lt_self_iff_false,
+    parse.IndexMap.len, hid, bind_ok, hle, ↓reduceIte, hc, hlen, hw, lt_self_iff_false, room,
     std.collections.hash.map.HashMap.remove, hs, KernelModel.FiniteMap.search, hu] at h
   unfold parse.IndexMap.push_fresh at h
   simp only [alloc.vec.Vec.is_empty, hd, List.isEmpty_nil, lift, hc32, bind_ok, ↓reduceIte] at h

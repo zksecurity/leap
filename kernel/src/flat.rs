@@ -25,12 +25,13 @@ pub(crate) const DECL_INDEX: usize = 17;
 pub(crate) const FREE_NAMES: usize = 18;
 pub(crate) const FREE_BOUNDS: usize = 19;
 pub(crate) const BOOTSTRAP: usize = 20;
-const SECTIONS: usize = 20;
+pub(crate) const BYTE_ARRAYS: usize = 21;
+const SECTIONS: usize = 21;
 const WIDTHS: [u64; SECTIONS] = [
-    16, 8, 4, 8, 12, 12, 12, 32, 32, 4, 1, 8, 4, 8, 8, 8, 4, 8, 8, 1,
+    16, 8, 4, 8, 12, 12, 12, 32, 32, 4, 1, 8, 4, 8, 8, 8, 4, 8, 8, 1, 12,
 ];
 const MAGIC: &[u8; 8] = b"leapbase";
-const VERSION: u64 = 10;
+const VERSION: u64 = 12;
 const HASH: &[u8; 24] = b"leap-splitmix32-v1\0\0\0\0\0\0";
 const HEADER: u64 = 8 + 8 * 7 + 24 + SECTIONS as u64 * 32;
 
@@ -231,6 +232,7 @@ pub(crate) fn read_directory(all: &[u8], source: (u64, u64), fingerprint: u64) -
         || counts[WIDE_MASKS - 1] >= (1 << 31)
         || counts[NATS - 1] > u32::MAX as usize
         || counts[STRS - 1] > u32::MAX as usize
+        || counts[BYTE_ARRAYS - 1] > u32::MAX as usize
         || counts[FREE_BOUNDS - 1] > counts[PACKED_NODES - 1]
         || counts[DECL_INDEX - 1] != counts[NAMES - 1]
         || counts[LEVELS - 1] == 0

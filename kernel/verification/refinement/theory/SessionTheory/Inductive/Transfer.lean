@@ -303,7 +303,7 @@ theorem stage_noRec_le : HeadRuleSet.noRec.Le K := by
     | there _ => trivial
 
 theorem stage_quotRegular : K.QuotRegular := by
-  intro η _
+  intro _ η _
   cases η with
   | there _ => rcases hK with rfl | rfl | rfl <;> trivial
 

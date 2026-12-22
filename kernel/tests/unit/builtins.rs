@@ -57,8 +57,8 @@ mod tests {
                 signature: Signature { name: nat, params: vec![], ty },
                 indices: 0,
                 constructors: vec![constructor(zero, nat_type, 0), constructor(succ, succ_type, 1)],
-                unsafe_,
-            }],
+                unsafe_, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         }
     }
 

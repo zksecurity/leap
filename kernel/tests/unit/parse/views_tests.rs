@@ -243,7 +243,8 @@ fn inductive(input: &mut Input, two: bool) -> Result<()> {
     if two {
         ctors.push(input.declaration_name(mk2));
     }
-    let ty = input.t.node(Node::Sort(0));
+    let one = input.t.succ(0);
+    let ty = input.t.node(Node::Sort(one));
     let former = input.t.constant(t, &[]);
     let constructors = ctors
         .into_iter()
@@ -251,7 +252,7 @@ fn inductive(input: &mut Input, two: bool) -> Result<()> {
         .collect();
     input.declare(Declaration::Inductive(InductiveBlock {
         params: 0,
-        types: vec![Inductive { signature: Signature { name: t, params: vec![], ty }, indices: 0, constructors, unsafe_: false }],
+        types: vec![Inductive { signature: Signature { name: t, params: vec![], ty }, indices: 0, constructors, unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true }],
     }))?;
     input.flush()
 }
@@ -455,7 +456,7 @@ fn only_declaration_name_makes_copy_names() {
     let (p, hp) = (b.p, b.hp);
     let error = module(&mut b.input, 0, &[], |input| theorem(input, copy, p, hp)).unwrap_err().to_string();
     assert!(error.contains("reserved component '_leap_copy'"), "{error}");
-    let ndjson = r#"{"meta":{"format":{"version":"3.1.0"}}}
+    let ndjson = r#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":1,"str":{"pre":0,"str":"x"}}
 {"in":2,"str":{"pre":1,"str":"_leap_copy"}}
 {"in":3,"num":{"pre":2,"i":1}}
@@ -465,7 +466,7 @@ fn only_declaration_name_makes_copy_names() {
     let error = Input::new(NonZeroUsize::MIN).read(ndjson.as_bytes(), None).unwrap_err().to_string();
     assert!(error.contains("reserved component '_leap_copy'"), "{error}");
     let ndjson = ndjson.replace(r#"{"axiom":{"isUnsafe":false,"levelParams":[],"name":3,"type":0}}"#,
-        r#"{"inductive":{"types":[{"name":3,"levelParams":[],"type":0,"numParams":0,"numIndices":0,"all":[3],"ctors":[],"numNested":0,"isRec":false,"isUnsafe":false,"isReflexive":false}],"ctors":[],"recs":[]}}"#);
+        r#"{"inductive":{"types":[{"name":3,"levelParams":[],"type":0,"numParams":0,"numIndices":0,"all":[3],"ctors":[],"numNested":0,"isRec":false,"isUnsafe":false,"isImpredicative":true,"isK":false,"hasProjections":false,"hasEta":false,"hasLargeElim":true}],"ctors":[],"recs":[]}}"#);
     let error = Input::new(NonZeroUsize::MIN).read(ndjson.as_bytes(), None).unwrap_err().to_string();
     assert!(error.contains("reserved component '_leap_copy'"), "{error}");
 }
@@ -514,7 +515,7 @@ fn bool_type(input: &mut Input) -> Result<()> {
         .collect();
     input.declare(Declaration::Inductive(InductiveBlock {
         params: 0,
-        types: vec![Inductive { signature: Signature { name: b, params: vec![], ty }, indices: 0, constructors, unsafe_: false }],
+        types: vec![Inductive { signature: Signature { name: b, params: vec![], ty }, indices: 0, constructors, unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true }],
     }))?;
     input.flush()
 }
@@ -771,7 +772,7 @@ fn a_numeral_is_not_typed_at_a_views_copy_of_nat() {
         let e = input.env.name("E");
         input.declare(Declaration::Inductive(InductiveBlock {
             params: 0,
-            types: vec![Inductive { signature: Signature { name: e, params: vec![], ty: prop }, indices: 0, constructors: vec![], unsafe_: false }],
+            types: vec![Inductive { signature: Signature { name: e, params: vec![], ty: prop }, indices: 0, constructors: vec![], unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true }],
         }))?;
         let et = input.t.constant(e, &[]);
         for name in ["Nat", "Nat.zero", "Nat.succ"] {
@@ -1048,8 +1049,8 @@ fn copied_inductive_can_be_nested() {
                     fields: 0,
                     unsafe_: false,
                 }],
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         }))?;
         input.flush()
     })
@@ -1086,8 +1087,8 @@ fn copied_inductive_can_be_nested() {
                     Constructor { signature: Signature { name: box_mk, params: vec![], ty: mk_ty }, fields: 0, unsafe_: false },
                     Constructor { signature: Signature { name: box_val, params: vec![], ty: val_ty }, fields: 1, unsafe_: false },
                 ],
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         }))?;
         input.flush()?;
         let tree_name = input.env.name("Tree");
@@ -1105,8 +1106,8 @@ fn copied_inductive_can_be_nested() {
                     fields: 1,
                     unsafe_: false,
                 }],
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         }))?;
         input.flush()
     })
@@ -1456,6 +1457,11 @@ fn and_type(input: &mut Input) -> Result<Name> {
             indices: 0,
             constructors: vec![Constructor { signature: Signature { name: intro, params: vec![], ty: ctor }, fields: 2, unsafe_: false }],
             unsafe_: false,
+            is_impredicative: false,
+            is_k: false,
+            has_projections: true,
+            has_eta: true,
+            has_large_elim: true,
         }],
     }))?;
     input.flush()?;
@@ -1489,6 +1495,11 @@ fn an_inductive_check_resolves_spellings_in_its_view() {
                 indices: 0,
                 constructors: vec![Constructor { signature: Signature { name: mk, params: vec![], ty: former }, fields: 0, unsafe_: false }],
                 unsafe_: false,
+                is_impredicative: false,
+                is_k: true,
+                has_projections: false,
+                has_eta: false,
+                has_large_elim: true,
             }],
         }))?;
         input.flush()?;
@@ -1527,8 +1538,8 @@ fn a_numeral_in_the_block_declaring_nat_is_an_inductive_occurrence() {
             signature: Signature { name: nat, params: vec![], ty: type_ },
             indices: 0,
             constructors: vec![constructor(zero, nt, 0), constructor(succ, st, 1), constructor(bad, bt, 1)],
-            unsafe_: false,
-        }],
+            unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
     })).and_then(|()| input.flush());
     assert_eq!(result.map_err(|e| e.to_string()), Err("inductive occurrence in literal expansion".into()));
 }
@@ -1560,8 +1571,8 @@ fn a_string_literal_in_the_block_declaring_list_is_refused() {
             signature: Signature { name: list, params: vec![], ty: type_ },
             indices: 0,
             constructors: vec![constructor(nil, lt, 0), constructor(lit, with_literal, 1)],
-            unsafe_: false,
-        }],
+            unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
     })).and_then(|()| input.flush());
     assert_eq!(result.map_err(|e| e.to_string()), Err("missing literal support: String.ofList".into()));
 }
@@ -1622,6 +1633,11 @@ fn unexposed_def_three_module_bridge_and_direct_query_isolation() {
                 unsafe_: false,
             }],
             unsafe_: false,
+            is_impredicative: false,
+            is_k: true,
+            has_projections: false,
+            has_eta: false,
+            has_large_elim: true,
         }],
     })).unwrap();
     b.input.flush().unwrap();
@@ -1846,6 +1862,11 @@ fn masked_native_op_verifies_cold_and_warm_in_non_live_context() {
                     unsafe_: false,
                 }],
                 unsafe_: false,
+                is_impredicative: false,
+                is_k: true,
+                has_projections: false,
+                has_eta: false,
+                has_large_elim: true,
             }],
         })).unwrap();
         input.flush().unwrap();
@@ -1963,4 +1984,79 @@ fn unexposed_unsafe_definition_keeps_axiom_safety() {
             b.input.rollback(cp).unwrap();
         }
     }
+}
+
+#[test]
+fn masked_byte_operations_compute_only_at_exact_arity() {
+    let mut i = Input::new(NonZeroUsize::MIN);
+    i.read(crate::fixtures::text!("verification/counterexamples/string-ordinary").as_bytes(), None).unwrap();
+    let size = i.env.name("ByteArray.size");
+    let get = i.env.name("ByteArray.getAsNat!");
+    i.base_modules(&[("Bytes".into(), vec![])]).unwrap();
+    i.base_owner(size, 0).unwrap();
+    i.base_owner(get, 0).unwrap();
+    i.register_unexposed_defs(0, &[size, get]).unwrap();
+    let cp = i.checkpoint().unwrap();
+    i.enter_module_view(1, "Consumer", &[0], &[], false, &[]).unwrap();
+    assert!(i.is_opaque_def(size) && i.is_opaque_def(get));
+    let size = i.t.constant(size, &[]);
+    let get = i.t.constant(get, &[]);
+    let bs = i.node(Node::ByteArray(Arc::new(vec![255])));
+    let idx = i.node(Node::Nat(Arc::new(num_bigint::BigUint::from(0u8))));
+    let size_call = i.t.app(size, bs);
+    let partial = i.t.app(get, bs);
+    let get_call = i.t.app(partial, idx);
+    for (call, expected) in [(size_call, 1u8), (get_call, 255)] {
+        let n = i.whnf_under(vec![], call, 0).unwrap();
+        assert!(matches!(i.t.unpack(n), Node::Nat(value) if *value == num_bigint::BigUint::from(expected)));
+    }
+    let extra_size = i.t.app(size_call, idx);
+    let extra_get = i.t.app(get_call, idx);
+    for term in [size, partial, extra_size, extra_get] {
+        let result = i.whnf_under(vec![], term, 0).unwrap();
+        assert!(i.t.same_structure(result, term));
+    }
+    i.rollback(cp).unwrap();
+}
+
+#[test]
+fn denied_byte_operations_respect_the_import_mask() {
+    let mut i = Input::new(NonZeroUsize::MIN);
+    i.read(crate::fixtures::text!("verification/counterexamples/string-ordinary").as_bytes(), None).unwrap();
+    i.clear_checking_stores();
+    assert!(i.pooled_verdicts(i.live_known()).is_empty());
+    let size = i.env.name("ByteArray.size");
+    let get = i.env.name("ByteArray.getAsNat!");
+    let bytes = i.t.constant(i.env.name("ByteArray"), &[]);
+    let nat = i.t.constant(i.env.name("Nat"), &[]);
+    let sentinel = i.node(Node::Nat(Arc::new(999u32.into())));
+    let get_body = i.node(Node::Lam(nat, sentinel));
+    for (n, body) in [(size, sentinel), (get, get_body)] {
+        let mut d = (*i.env.decls()[&n]).clone();
+        let Kind::Definition { hints, .. } = d.kind else { panic!() };
+        d.kind = Kind::Definition { value: i.node(Node::Lam(bytes, body)), hints };
+        i.env.decls_mut().insert(n, Arc::new(d));
+        assert!(!crate::native::verdict(&mut i.t, &i.env, &crate::synthetic::Context::LIVE, n));
+    }
+    let bs = i.node(Node::ByteArray(Arc::new(vec![255])));
+    let idx = i.node(Node::Nat(Arc::new(0u32.into())));
+    let len = i.t.constant(size, &[]);
+    let read = i.t.constant(get, &[]);
+    let calls = [i.t.app(len, bs), i.t.apps(read, &[bs, idx])];
+    for call in calls {
+        let actual = i.whnf_under(vec![], call, 0).unwrap();
+        assert!(i.t.same_structure(actual, sentinel));
+    }
+    i.base_modules(&[("Bytes".into(), vec![])]).unwrap();
+    i.base_owner(size, 0).unwrap();
+    i.base_owner(get, 0).unwrap();
+    i.register_unexposed_defs(0, &[size, get]).unwrap();
+    let cp = i.checkpoint().unwrap();
+    i.enter_module_view(1, "Consumer", &[0], &[], false, &[]).unwrap();
+    assert!(i.is_opaque_def(size) && i.is_opaque_def(get));
+    for call in calls {
+        let actual = i.whnf_under(vec![], call, 0).unwrap();
+        assert!(i.t.same_structure(actual, call));
+    }
+    i.rollback(cp).unwrap();
 }

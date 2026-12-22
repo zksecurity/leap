@@ -7,14 +7,41 @@ public import LeapRefinement.Host.Boundary
 meta import LeapRefinement.Host.Refused
 meta import LeapRefinement.Host.ReadCheck
 
-/-! The opaque in-house items the statement does not use: no constant the statement's entries reach names one. -/
+/-! The opaque items the statement does not use: no constant the statement's entries reach names one. -/
 
-unreached [main, ingest.blocks, ingest.blocksT0read_innerclosure, parse.Input.fast_lines_block, parse.Input.fast_line_other, snapshot.path, limits.CONFIG, limits.configure, limits.with_limits, limits.CancelToken.Insts.CoreCloneClone.clone] from [Leap.EndStatement.sessionEntryCode, Leap.Host.Occurrence.threadEntryCode, Leap.EndStatement.armEquation, Kernel.declaration.Input.declare, Kernel.parse.Input.flush, Kernel.parse.Input.get_decl, Kernel.parse.Input.get_level, Kernel.parse.Input.get_node, Kernel.parse.Input.level, Kernel.parse.Input.name_count, Kernel.parse.Input.name_key, Kernel.parse.Input.name_text, Kernel.parse.Input.new, Kernel.parse.Input.new_root, Kernel.parse.Input.node, Kernel.parse.Input.num_name, Kernel.parse.Input.release_checking_memory, Kernel.parse.Input.str_name, Kernel.parse.Input.take_large_checking_release, Kernel.parse.Input.term_counts, Kernel.parse.artifact.Input.begin_module_artifact, Kernel.parse.artifact.Input.rollback_module_artifact, Kernel.parse.artifact.io.Input.commit_module_artifact, Kernel.parse.artifact.io.Input.import_module_artifact, Kernel.parse.checkers.Checkers.start.closure.Insts.CoreOpsFunctionFnOnceTupleCheckersTuple.call_once, Kernel.parse.checkers.pool, Kernel.parse.query.Input.infer_under, Kernel.parse.query.Input.is_def_eq_under, Kernel.parse.query.Input.whnf_under, Kernel.parse.transaction.Input.checkpoint, Kernel.parse.transaction.Input.commit_checkpoint, Kernel.parse.transaction.Input.rollback, Kernel.parse.views.Input.declaration_name, Kernel.parse.views.Input.declared, Kernel.parse.views.Input.display_name, Kernel.parse.views.Input.enter_root_view, Kernel.parse.views.Input.name_native_module, Kernel.parse.views.Input.register_unexposed_defs, Kernel.parse.views.Input.repeated, Kernel.parse.views.Input.view_generation, Kernel.parse.views.Input.visible_constant, Kernel.snapshot.load_bootstrap_mapped, Kernel.snapshot.load_bootstrap_mapped_root, Kernel.snapshot.thaw.freeze, Kernel.snapshot.thaw.thaw', Kernel.snapshot.write_bootstrap]
+unreached [main, snapshot.path, limits.CONFIG, limits.configure, limits.with_limits, prefetch.Prefetch.Insts.Leap_kernelIngestSource.next, limits.CancelToken.Insts.CoreCloneClone.clone, std.sync.mpsc.sync_channel] from [Leap.EndStatement.sessionEntryCode, Leap.Host.Occurrence.threadEntryCode, Leap.EndStatement.armEquation, Kernel.declaration.Input.declare, Kernel.parse.Input.flush, Kernel.parse.Input.get_decl, Kernel.parse.Input.get_level, Kernel.parse.Input.get_node, Kernel.parse.Input.level, Kernel.parse.Input.name_count, Kernel.parse.Input.name_key, Kernel.parse.Input.name_text, Kernel.parse.Input.new, Kernel.parse.Input.new_root, Kernel.parse.Input.node, Kernel.parse.Input.num_name, Kernel.parse.Input.release_checking_memory, Kernel.parse.Input.str_name, Kernel.parse.Input.take_large_checking_release, Kernel.parse.Input.term_counts, Kernel.parse.artifact.Input.begin_module_artifact, Kernel.parse.artifact.Input.rollback_module_artifact, Kernel.parse.artifact.io.Input.commit_module_artifact, Kernel.parse.artifact.io.Input.import_module_artifact, Kernel.parse.checkers.Checkers.start.closure.Insts.CoreOpsFunctionFnOnceTupleCheckersTuple.call_once, Kernel.parse.checkers.pool, Kernel.parse.query.Input.infer_under, Kernel.parse.query.Input.is_def_eq_under, Kernel.parse.query.Input.whnf_under, Kernel.parse.transaction.Input.checkpoint, Kernel.parse.transaction.Input.commit_checkpoint, Kernel.parse.transaction.Input.rollback, Kernel.parse.views.Input.declaration_name, Kernel.parse.views.Input.declared, Kernel.parse.views.Input.display_name, Kernel.parse.views.Input.enter_root_view, Kernel.parse.views.Input.name_native_module, Kernel.parse.views.Input.register_unexposed_defs, Kernel.parse.views.Input.repeated, Kernel.parse.views.Input.view_generation, Kernel.parse.views.Input.visible_constant, Kernel.snapshot.load_bootstrap_mapped, Kernel.snapshot.load_bootstrap_mapped_root, Kernel.snapshot.thaw.freeze, Kernel.snapshot.thaw.thaw', Kernel.snapshot.write_bootstrap]
 
--- A root that reaches one: the export-text reader's line loop calls the fast path.
-fails_closed "reaches the unused parse.Input.fast_lines_block"
-unreached [main, ingest.blocks, ingest.blocksT0read_innerclosure, parse.Input.fast_lines_block, parse.Input.fast_line_other, snapshot.path, limits.CONFIG, limits.configure, limits.with_limits, limits.CancelToken.Insts.CoreCloneClone.clone] from [Kernel.parse.Input.read_inner.closure.Insts.CoreOpsFunctionFnMutTupleShared6SliceU8ResultTupleErrorDiagnostic.call_mut_loop]
+fails_closed "reaches the unused prefetch.Prefetch.Insts.Leap_kernelIngestSource.next"
+unreached [main, snapshot.path, limits.CONFIG, limits.configure, limits.with_limits, prefetch.Prefetch.Insts.Leap_kernelIngestSource.next, limits.CancelToken.Insts.CoreCloneClone.clone, std.sync.mpsc.sync_channel] from [Kernel.prefetch.Prefetch.Insts.Leap_kernelIngestSource]
+fails_closed "reaches the unused std.sync.mpsc.sync_channel"
+unreached [main, snapshot.path, limits.CONFIG, limits.configure, limits.with_limits, prefetch.Prefetch.Insts.Leap_kernelIngestSource.next, limits.CancelToken.Insts.CoreCloneClone.clone, std.sync.mpsc.sync_channel] from [Kernel.prefetch.channel]
 
--- The reader's own instance of the block reader, a separate declaration from `ingest.blocks`.
-fails_closed "reaches the unused ingest.blocksT0read_innerclosure"
-unreached [ingest.blocksT0read_innerclosure] from [Kernel.parse.Input.read_inner]
+-- The generic reader reaches the extracted line decoders without the concrete transport.
+unreached [main, snapshot.path, limits.CONFIG, limits.configure, limits.with_limits, prefetch.Prefetch.Insts.Leap_kernelIngestSource.next, limits.CancelToken.Insts.CoreCloneClone.clone, std.sync.mpsc.sync_channel] from [Kernel.parse.Input.read, Kernel.parse.Input.read_and_check]
+
+fails_closed "reaches the unused Kernel.parse.Input.read_inner"
+unreached [Kernel.parse.Input.read_inner] from [Kernel.parse.Input.read]
+fails_closed "reaches the unused Kernel.parse.Input.read_inner"
+unreached [Kernel.parse.Input.read_inner] from [Kernel.parse.Input.read_and_check]
+fails_closed "reaches the unused Kernel.parse.Input.begin_read"
+unreached [Kernel.parse.Input.begin_read] from [Kernel.parse.Input.read_inner]
+fails_closed "reaches the unused Kernel.parse.Input.consume_block"
+unreached [Kernel.parse.Input.consume_block] from [Kernel.parse.Input.read_inner]
+fails_closed "reaches the unused Kernel.parse.Input.finish_read"
+unreached [Kernel.parse.Input.finish_read] from [Kernel.parse.Input.read_inner]
+fails_closed "reaches the unused Kernel.parse.Input.fast_lines_block"
+unreached [Kernel.parse.Input.fast_lines_block] from [Kernel.parse.Input.consume_block]
+fails_closed "reaches the unused Kernel.parse.Input.fast_declaration"
+unreached [Kernel.parse.Input.fast_declaration] from [Kernel.parse.Input.consume_block]
+fails_closed "reaches the unused Kernel.parse.Input.general_line"
+unreached [Kernel.parse.Input.general_line] from [Kernel.parse.Input.consume_block]
+fails_closed "reaches the unused Kernel.parse.line_len"
+unreached [Kernel.parse.line_len] from [Kernel.parse.Input.consume_block]
+fails_closed "reaches the unused Kernel.parse.Input.fast_record"
+unreached [Kernel.parse.Input.fast_record] from [Kernel.parse.Input.fast_lines_block]
+fails_closed "reaches the unused Kernel.parse.Input.fast_compound"
+unreached [Kernel.parse.Input.fast_compound] from [Kernel.parse.Input.fast_record]
+fails_closed "reaches the unused Kernel.parse.Input.fast_line_other"
+unreached [Kernel.parse.Input.fast_line_other] from [Kernel.parse.Input.fast_record]
+fails_closed "reaches the unused Kernel.parse.Input.commit"
+unreached [Kernel.parse.Input.commit] from [Kernel.parse.Input.general_line]

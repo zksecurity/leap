@@ -136,7 +136,7 @@ theorem proofConstructor_instance (h : RecData Γ₁ η ls l ps ms mins) (hrel :
   have ⟨hsingle, helig, hno⟩ := h.recovery_eligible hrel herased s c
   have hn : RecoveryNames η s c ls (fun i => Tm.label Γ₂.as (hidx i)) inst.typed.names := by
     intro f hf
-    have ⟨i, hi⟩ := Ctor.recoveryIndex_exists helig ls f hf
+    have ⟨i, hi⟩ := Ctor.recoveryIndex_exists helig ls f herased hf
     exact ⟨i, hi, inst.recovery_index_name σ₁ hps hidx h.toIndData f i hi⟩
   ext Γ₄ σ₃ y
   have hnames := hn.map (σ₃ ≫ σ₂)
@@ -271,7 +271,7 @@ theorem recoveredField_eq_instance (h : RecData Γ₁ η ls l ps ms mins) (hrel 
     simp only [recoveredField, Fin.append_left]
     split
     · rename_i hf
-      have ⟨i, hi⟩ := Ctor.recoveryIndex_exists helig ls f hf
+      have ⟨i, hi⟩ := Ctor.recoveryIndex_exists helig ls f herased hf
       rw [hi]
       exact congrArg (fun e => (rawInterpret (piLimit E₂ ℓ) Γ₁ e).app _ σ.op ρ)
         (Ctor.targetIndex_recovery hi ls ps inst.fds)

@@ -83,7 +83,7 @@ theorem TypeEq.forallE_model_inj
   exact (Ty.pairOfTyping_eq_iff _ ht₁ ht₁' ht₂ ht₂').mp hp
 
 theorem TypeEq.quot_model_inj
-    {η : Head ζ .quot} {u u' : Level ℓ} {α α' r r' : Expr ζ ℓ n} :
+    {qr : QuotRule} {η : Head ζ (.quot qr)} {u u' : Level ℓ} {α α' r r' : Expr ζ ℓ n} :
     EnvWF E →
     E[Δ] ⊢ ok →
     E[Δ] ⊢ .quot η u α r ≡ .quot η u' α' r' typ →

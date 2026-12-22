@@ -19,8 +19,12 @@ struct Ind {
     ctors: Vec<Name>,
     nested: usize,
     recursive: bool,
-    reflexive: bool,
     all: Vec<Name>,
+    is_impredicative: bool,
+    is_k: bool,
+    has_projections: bool,
+    has_eta: bool,
+    has_large_elim: bool,
 }
 #[derive(Clone)]
 struct Ctor {
@@ -239,6 +243,7 @@ fn has_occ_walk(
 ) -> bool {
     let nat_lit = literal_has_occ(env, &NAT_LITERAL_NAMES, names);
     let str_lit = literal_has_occ(env, &STRING_LITERAL_NAMES, names);
+    let bytes_lit = literal_has_occ(env, &BYTE_ARRAY_LITERAL_NAMES, names);
     while let Some(e) = todo.pop() {
         if !seen.insert(e) {
             continue;
@@ -252,6 +257,7 @@ fn has_occ_walk(
             crate::term::NodeView::Nat if nat_lit => {
                 return true;
             }
+            crate::term::NodeView::ByteArray if bytes_lit => return true,
             crate::term::NodeView::Str if str_lit => {
                 return true;
             }
@@ -371,6 +377,9 @@ fn uniform(
     }
     match t.view_node(e) {
         crate::term::NodeView::Nat if literal_has_occ(env, &NAT_LITERAL_NAMES, names) => {
+            return Err("inductive occurrence in literal expansion".into());
+        }
+        crate::term::NodeView::ByteArray if literal_has_occ(env, &BYTE_ARRAY_LITERAL_NAMES, names) => {
             return Err("inductive occurrence in literal expansion".into());
         }
         crate::term::NodeView::Str if literal_has_occ(env, &STRING_LITERAL_NAMES, names) => {
@@ -748,8 +757,12 @@ pub(crate) fn add_typed(
             ctors: ctor_names,
             nested: 0,
             recursive: false,
-            reflexive: false,
             all: names.clone(),
+            is_impredicative: i.is_impredicative,
+            is_k: i.is_k,
+            has_projections: i.has_projections,
+            has_eta: i.has_eta,
+            has_large_elim: i.has_large_elim,
         });
         for (index, c) in i.constructors.into_iter().enumerate() {
             let index = u32::try_from(index).map_err(|_| "too many constructors")?;
@@ -807,11 +820,11 @@ fn check_block_with_store(
     reject_block_nested_names(input, &inds, &ctors)?;
     let recnames = reserved_recursor_names(input, &names);
     check_recursor_names(input, &recnames, &names, &ctors)?;
-    let (generated, recursive, reflexive, nested, result, index_levels) =
+    let (generated, recursive, nested, result, index_levels) =
         generate_nested(input, config, checks, &inds, &ctors, &recnames, &recursors)?;
     match recursors {
         BlockRecords::Export(recs) => {
-            if inds.iter().any(|i| i.recursive != recursive || i.reflexive != reflexive) {
+            if inds.iter().any(|i| i.recursive != recursive) {
                 return Err(package_error(input, &inds, &ctors, &generated, "recursion metadata mismatch".into()));
             }
             verify_recs(input, &recs, &generated, &names)
@@ -823,7 +836,7 @@ fn check_block_with_store(
             }
         }
     }
-    install_inductive_metadata(input, &inds, recursive, reflexive, nested, result, &index_levels);
+    install_inductive_metadata(input, &inds, recursive, nested, result, &index_levels);
     validate_all(input, used)
         .map_err(|error| package_error(input, &inds, &ctors, &generated, error))
 }
@@ -847,14 +860,14 @@ fn check_block_closed(input: &Input, inds: &[Ind], ctors: &[Ctor], recursors: &B
 
 fn check_block_literals(input: &mut Input, inds: &[Ind], ctors: &[Ctor], recursors: &BlockRecords) -> Result<()> {
     for d in inds.iter().map(|i| &i.d).chain(ctors.iter().map(|c| &c.d)) {
-        input.check_string_literals(d.ty)?;
+        input.check_literal_packages(d.ty)?;
     }
     if let BlockRecords::Export(recs) = recursors {
         for r in recs {
-            input.check_string_literals(r.d.ty)?;
+            input.check_literal_packages(r.d.ty)?;
             if let Kind::Recursor { rules, .. } = &r.d.kind {
                 for rule in rules {
-                    input.check_string_literals(rule.rhs)?;
+                    input.check_literal_packages(rule.rhs)?;
                 }
             }
         }
@@ -878,7 +891,11 @@ fn read_inds(input: &mut Input, types: Value<'_>) -> Result<Vec<Ind>> {
                 "numNested",
                 "isRec",
                 "isUnsafe",
-                "isReflexive",
+                "isImpredicative",
+                "isK",
+                "hasProjections",
+                "hasEta",
+                "hasLargeElim",
             ],
         )?;
         let d = input.base_decl(i, Kind::Axiom)?;
@@ -889,8 +906,12 @@ fn read_inds(input: &mut Input, types: Value<'_>) -> Result<Vec<Ind>> {
             ctors: input.constant_names(i.field("ctors")?)?,
             nested: uint(i, "numNested")?,
             recursive: flag(i, "isRec")?,
-            reflexive: flag(i, "isReflexive")?,
             all: input.constant_names(i.field("all")?)?,
+            is_impredicative: flag(i, "isImpredicative")?,
+            is_k: flag(i, "isK")?,
+            has_projections: flag(i, "hasProjections")?,
+            has_eta: flag(i, "hasEta")?,
+            has_large_elim: flag(i, "hasLargeElim")?,
         });
     }
     Ok(inds)
@@ -1211,9 +1232,8 @@ fn generate(
     inds: &[Ind],
     ctors: &[Ctor],
     recnames: &[Name],
-) -> Result<(Vec<Decl>, bool, bool, Level, Vec<Level>)> {
+) -> Result<(Vec<Decl>, bool, Level, Vec<Level>)> {
     generate_inner(input, config, checks, inds, ctors, recnames)
-        .map_err(|error| generation_error(input, inds, ctors, recnames, error))
 }
 
 /// `check_type_formers`, then `check_ctor_param_domains` over the parameters it binds.
@@ -1229,6 +1249,112 @@ fn check_formers_and_domains(
     Ok(formed)
 }
 
+/// Validate `has_projections` and syntactic `has_eta` flags (`inductive.cpp:568-595`).
+fn init_projs_eta(inds: &[Ind], recursive: bool) -> Result<()> {
+    for i in inds {
+        if !i.has_projections {
+            if i.has_eta {
+                return Err("type cannot have eta with no projections".into());
+            }
+            continue;
+        }
+        if i.ctors.len() != 1 {
+            return Err("type cannot have projections: it doesn't have exactly one constructor".into());
+        }
+        if i.indices != 0 {
+            return Err("types cannot have projections: it has indices".into());
+        }
+        if i.is_impredicative {
+            return Err("impredicative types cannot have projections".into());
+        }
+        if i.has_eta && recursive {
+            return Err("recursive types cannot be eta-expandable".into());
+        }
+    }
+    Ok(())
+}
+
+/// Validate the block-wide `is_k` flag (`inductive.cpp:544-566`).
+fn init_k_target(t: &Terms, inds: &[Ind], ctors: &[Ctor], result: Level) -> Result<()> {
+    let is_k = inds[0].is_k;
+    if !is_k {
+        for i in &inds[1..] {
+            if i.is_k {
+                return Err("type is incorrectly marked as K-like: not all types in the mutual block have the same `is_k` flag value".into());
+            }
+        }
+        return Ok(());
+    }
+    if inds.len() != 1 {
+        return Err("type is incorrectly marked as K-like: mutual types cannot be K-like".into());
+    }
+    if !t.level_eq(result, 0) {
+        return Err("type is incorrectly marked as K-like: It doesn't always live in Prop".into());
+    }
+    if inds[0].ctors.len() != 1 {
+        return Err("type is incorrectly marked as K-like: It does not have exactly 1 constructor".into());
+    }
+    if ctors.len() != 1 || ctors[0].fields != 0 {
+        return Err("type is incorrectly marked as K-like: Its constructor has arguments".into());
+    }
+    Ok(())
+}
+
+/// Validate the block-wide `has_large_elim` flag (`inductive.cpp:508-529`).
+fn check_large_elim(t: &Terms, inds: &[Ind], result: Level) -> Result<()> {
+    if !inds[0].has_large_elim {
+        return Ok(());
+    }
+    if inds[0].is_impredicative {
+        return Err("type is incorrectly marked as having large elimination: impredicative types only eliminate to Prop".into());
+    }
+    if t.positive(result) {
+        return Ok(());
+    }
+    if inds.len() > 1 {
+        return Err("type is incorrectly marked as having large elimination: mutually recursive inductive predicates only eliminate to Prop".into());
+    }
+    let num_intros = inds[0].ctors.len();
+    if num_intros == 0 {
+        return Ok(());
+    }
+    if num_intros == 1 {
+        if inds[0].has_eta || inds[0].is_k {
+            return Ok(());
+        }
+        return Err("type is incorrectly marked as having large elimination: It can live in Prop and has one constructor, but is neither a K-like type or eta-expandable".into());
+    }
+    Err("type is incorrectly marked as having large elimination: It can live in Prop but has more than one constructor".into())
+}
+
+/// Block-wide certified-shape nonrecursion check for `has_eta`:
+/// when any member of the block has `has_eta`, require zero nested auxiliaries
+/// (`nested == 0`) on every member and no recursive field tag (`Some`) anywhere
+/// across `shapes` (including siblings with `has_eta = false`).
+fn check_eta_certified_shape(inds: &[Ind], shapes: &[FieldShapes]) -> Result<()> {
+    if !inds.iter().any(|i| i.has_eta) {
+        return Ok(());
+    }
+    if inds.iter().any(|i| i.nested != 0) {
+        return Err("type marked as having eta belongs to a nested inductive block".into());
+    }
+    if shapes.iter().any(|s| s.iter().any(|field| field.is_some())) {
+        return Err("type marked as having eta has a recursive constructor field shape".into());
+    }
+    Ok(())
+}
+
+/// Temporarily declare each inductive former as a `Kind::Axiom` during constructor checking (`#16649`).
+fn declare_inductive_formers_as_axioms(input: &mut Input, inds: &[Ind]) -> Result<()> {
+    for i in inds {
+        let mut d = i.d.clone();
+        d.kind = Kind::Axiom;
+        d.identity = None;
+        input.insert_decl(d)?;
+    }
+    Ok(())
+}
+
 fn generate_inner(
     input: &mut Input,
     config: crate::limits::Config,
@@ -1236,7 +1362,7 @@ fn generate_inner(
     inds: &[Ind],
     ctors: &[Ctor],
     recnames: &[Name],
-) -> Result<(Vec<Decl>, bool, bool, Level, Vec<Level>)> {
+) -> Result<(Vec<Decl>, bool, Level, Vec<Level>)> {
     let names = inds.iter().map(|i| i.d.name).collect::<Vec<_>>();
     let np = inds[0].params;
     let ps = inds[0].d.params.clone();
@@ -1259,48 +1385,60 @@ fn generate_inner(
     let saved_locals = ck.en.locals().to_vec();
     let saved_binders = ck.en.local_binders.clone();
     (input.t, *checks) = ck.into_parts();
-    let (result, index_levels) = result?;
+    let (result, index_levels) =
+        result.map_err(|error| generation_error(input, inds, ctors, recnames, error))?;
     let recursive = has_recursive_ctor(&input.t, &input.env, ctors, &names);
-    declare_checked_inductives(input, inds, ctors, &names, recursive, result, &index_levels)?;
-    let context = input.context();
-    let store = input.stage_store(checks, &context);
-    let mut ck = Checker::continuing(
-        config,
-        std::mem::take(&mut input.t),
-        &input.env,
-        &context,
-        store,
-        ps.clone(),
-        unsafe_,
-        saved_locals,
-        saved_binders,
-    );
-    let checked = check_ctors(&mut ck, ctors, inds, &params, &levels, result, &names, Fields::Positive);
-    let saved_locals = ck.en.locals().to_vec();
-    let saved_binders = ck.en.local_binders.clone();
-    (input.t, *checks) = ck.into_parts();
-    let (reflexive, shapes) = checked?;
-    let context = input.context();
-    let store = input.stage_store(checks, &context);
-    let mut ck = Checker::continuing(
-        config,
-        std::mem::take(&mut input.t),
-        &input.env,
-        &context,
-        store,
-        ps.clone(),
-        unsafe_,
-        saved_locals,
-        saved_binders,
-    );
-    let only_prop = eliminates_only_into_prop(&mut ck, inds, ctors, &params, result);
-    let k =
-        inds.len() == 1 && ck.en.t.level_eq(result, 0) && ctors.len() == 1 && ctors[0].fields == 0;
-    (input.t, *checks) = ck.into_parts();
-    let only_prop = only_prop?;
-    declare_constructors(input, ctors, np)?;
+    init_projs_eta(inds, recursive)
+        .map_err(|error| generation_error(input, inds, ctors, recnames, error))?;
+    init_k_target(&input.t, inds, ctors, result)
+        .map_err(|error| generation_error(input, inds, ctors, recnames, error))?;
+    check_large_elim(&input.t, inds, result)
+        .map_err(|error| generation_error(input, inds, ctors, recnames, error))?;
+    // Check constructors with the formers installed only as temporary axioms (#16649),
+    // unconditionally restoring declarations, write-log, and spelling context on all exits,
+    // then clearing all temporary-axiom-era caches even at unchanged context generation.
+    let checked = input.with_restored_decls(|input| {
+        declare_inductive_formers_as_axioms(input, inds)
+            .map_err(|error| generation_error(input, inds, ctors, recnames, error))?;
+        let context = input.context();
+        let store = input.stage_store(checks, &context);
+        let mut ck = Checker::continuing(
+            config,
+            std::mem::take(&mut input.t),
+            &input.env,
+            &context,
+            store,
+            ps.clone(),
+            unsafe_,
+            saved_locals,
+            saved_binders,
+        );
+        let checked = check_ctors(
+            &mut ck,
+            ctors,
+            inds,
+            &params,
+            &levels,
+            result,
+            inds[0].is_impredicative,
+            Fields::Positive,
+        );
+        (input.t, *checks) = ck.into_parts();
+        let shapes = checked.map_err(|error| generation_error(input, inds, ctors, recnames, error))?;
+        check_eta_certified_shape(inds, &shapes)
+            .map_err(|error| generation_error(input, inds, ctors, recnames, error))?;
+        Ok(shapes)
+    });
+    checks.reset_keeping_verdicts();
+    let shapes = checked?;
+    declare_checked_inductives(input, inds, ctors, &names, recursive, result, &index_levels)
+        .map_err(|error| generation_error(input, inds, ctors, recnames, error))?;
+    declare_constructors(input, ctors, np)
+        .map_err(|error| generation_error(input, inds, ctors, recnames, error))?;
+    let has_large_elim = inds[0].has_large_elim;
+    let k = inds[0].is_k;
     let mut recps = ps.clone();
-    let elim = if only_prop {
+    let elim = if !has_large_elim {
         0
     } else {
         let n = fresh_universe(&mut input.env, &ps);
@@ -1318,38 +1456,33 @@ fn generate_inner(
         recps.clone(),
         unsafe_,
     );
-    let generated =
-        recursor_declarations(&mut ck, inds, ctors, &shapes, recnames, &recps, &levels, k, elim);
+    let generated = recursor_declarations(
+        &mut ck,
+        inds,
+        ctors,
+        &shapes,
+        recnames,
+        &recps,
+        &levels,
+        k,
+        has_large_elim,
+        elim,
+    );
     (input.t, *checks) = ck.into_parts();
-    let generated = generated?;
+    let generated = generated.map_err(|error| generation_error(input, inds, ctors, recnames, error))?;
     let known = input.context().known();
-    dependencies::check(input, known, inds, ctors, &generated)?;
-    declare(input, &without_rules(&generated))?;
-    check_computation_rules(input, config, checks, &generated)?;
+    dependencies::check(input, known, inds, ctors, &generated)
+        .map_err(|error| generation_error(input, inds, ctors, recnames, error))?;
+    declare(input, &without_rules(&generated))
+        .map_err(|error| generation_error(input, inds, ctors, recnames, error))?;
+    check_computation_rules(input, config, checks, &generated)
+        .map_err(|error| generation_error(input, inds, ctors, recnames, error))?;
     install_rules(input, checks, &generated);
-    Ok((generated, recursive, reflexive, result, index_levels))
-}
-/// Whether the block's recursor eliminates only into `Prop`, given the
-/// universe `result` of its type formers.
-fn eliminates_only_into_prop(
-    ck: &mut Checker<'_>,
-    inds: &[Ind],
-    ctors: &[Ctor],
-    params: &[Expr],
-    result: Level,
-) -> Result<bool> {
-    let mut only_prop = !ck.en.t.positive(result);
-    if only_prop && inds.len() == 1 {
-        only_prop = ctors.len() > 1;
-        if ctors.len() == 1 {
-            only_prop = has_unfixed_data_field(ck, &ctors[0], params)?;
-        }
-    }
-    Ok(only_prop)
+    Ok((generated, recursive, result, index_levels))
 }
 /// The recursors of the block, under universe parameters `recps` (whose first
-/// is the elimination universe `elim` unless the block eliminates only into
-/// `Prop`), in a fresh local context.
+/// is the elimination universe `elim` when `has_large_elim` is true), in a
+/// fresh local context.
 #[allow(clippy::too_many_arguments)]
 fn recursor_declarations(
     ck: &mut Checker<'_>,
@@ -1360,6 +1493,7 @@ fn recursor_declarations(
     recps: &[Name],
     levels: &[Level],
     k: bool,
+    has_large_elim: bool,
     elim: Level,
 ) -> Result<Vec<Decl>> {
     let reclevels = ck.en.t.param_levels(recps);
@@ -1373,6 +1507,7 @@ fn recursor_declarations(
         universes: recps,
         levels: &reclevels,
         k,
+        has_large_elim,
         params: &params,
         motives: &motives,
         minors: &minors,
@@ -1425,8 +1560,19 @@ fn check_type_formers(
         let l = ck.ensure_sort(ty)?;
         if idx == 0 {
             result = l;
-        } else if !ck.en.t.level_eq(l, result) {
-            return Err("mutually inductive types must live in the same universe".into());
+            if i.is_impredicative && !ck.en.t.level_eq(result, 0) {
+                return Err("inductive datatype marked as impredicative must always live in Prop".into());
+            }
+        } else {
+            if !ck.en.t.level_eq(l, result) {
+                return Err("mutually inductive types must live in the same universe".into());
+            }
+            if i.is_impredicative != inds[0].is_impredicative {
+                return Err("mutually defined inductive types must all have the same impredicativity tag".into());
+            }
+            if i.has_large_elim != inds[0].has_large_elim {
+                return Err("mutually defined inductive types must all have the same large elimination tag".into());
+            }
         }
     }
     Ok((result, index_levels))
@@ -1467,19 +1613,33 @@ fn declare_checked_inductives(
         }
         let mut d = i.d.clone();
         d.identity = Some(std::sync::Arc::new(Identity::Inductive {
-            params: i.params, indices: i.indices, ctors: i.ctors.clone(), all: i.all.clone(),
-            nested: i.nested, recursive: i.recursive, reflexive: i.reflexive, unsafe_: i.d.unsafe_,
+            params: i.params,
+            indices: i.indices,
+            ctors: i.ctors.clone(),
+            all: i.all.clone(),
+            nested: i.nested,
+            recursive: i.recursive,
+            unsafe_: i.d.unsafe_,
+            is_impredicative: i.is_impredicative,
+            is_k: i.is_k,
+            has_projections: i.has_projections,
+            has_eta: i.has_eta,
+            has_large_elim: i.has_large_elim,
         }));
         d.kind = Kind::Inductive {
             params: inds[0].params,
             indices: i.indices,
             ctors: i.ctors.clone(),
             recursive,
-            reflexive: i.reflexive,
             nested: i.nested,
             all: names.to_vec(),
             result,
             index,
+            is_impredicative: i.is_impredicative,
+            is_k: i.is_k,
+            has_projections: i.has_projections,
+            has_eta: i.has_eta,
+            has_large_elim: i.has_large_elim,
         };
         input.insert_decl(d)?;
     }
@@ -1495,7 +1655,6 @@ fn ctors_of(ctors: &[Ctor], induct: Name) -> Vec<Name> {
     }
     names
 }
-/// Check the constructors' types. Returns whether one is reflexive.
 /// For each field of a constructor, whether it is recursive and if so its
 /// reduced type: the Π telescope over the parameters, the earlier fields and
 /// the field's own arguments, ending in the application of a block type.
@@ -1510,8 +1669,7 @@ enum Fields {
     Positive,
     Restored,
 }
-/// Check the constructors' types. Returns whether one is reflexive, and each
-/// constructor's field shapes.
+/// Check the constructors' types. Returns each constructor's field shapes.
 #[allow(clippy::too_many_arguments)]
 fn check_ctors(
     ck: &mut Checker<'_>,
@@ -1520,29 +1678,23 @@ fn check_ctors(
     params: &[Expr],
     levels: &[Level],
     result: Level,
-    names: &[Name],
+    is_impredicative: bool,
     fields: Fields,
-) -> Result<(bool, Vec<FieldShapes>)> {
-    let mut reflexive = false;
+) -> Result<Vec<FieldShapes>> {
     let mut shapes = Vec::new();
     for c in ctors {
-        let (r, s) = match check_ctor(ck, c, inds, params, levels, result, names, fields) {
+        let s = match check_ctor(ck, c, inds, params, levels, result, is_impredicative, fields) {
             Ok(checked) => checked,
             Err(mut error) => {
                 constructor_field_origins(&ck.en.t, c, &mut error);
                 return Err(error);
             }
         };
-        if r {
-            reflexive = true;
-        }
         shapes.push(s);
     }
-    Ok((reflexive, shapes))
+    Ok(shapes)
 }
-/// Check a constructor's type. Returns whether it is reflexive: whether a
-/// field is a function into one of the block's types; and its field shapes,
-/// none when `fields` is `Restored`.
+/// Check a constructor's type. Returns its field shapes, none when `fields` is `Restored`.
 #[allow(clippy::too_many_arguments)]
 fn check_ctor(
     ck: &mut Checker<'_>,
@@ -1551,12 +1703,11 @@ fn check_ctor(
     params: &[Expr],
     levels: &[Level],
     result: Level,
-    names: &[Name],
+    is_impredicative: bool,
     fields: Fields,
-) -> Result<(bool, FieldShapes)> {
+) -> Result<FieldShapes> {
     let np = inds[0].params;
     ck.infer_sort(c.d.ty, true)?;
-    let mut reflexive = false;
     let mut recursive_fields = Vec::new();
     let mut opened = Vec::new();
     let mut shapes = Vec::new();
@@ -1579,7 +1730,7 @@ fn check_ctor(
             return Ok(Some(p));
         }
         let u = ck.infer_sort(a, true)?;
-        if !ck.en.t.level_eq(result, 0) && !ck.en.t.level_le(u, result) {
+        if !is_impredicative && !ck.en.t.level_le(u, result) {
             return Err(format!("universe level of type_of(arg #{}) of '{}' is too big for the corresponding inductive datatype",
                 count + 1, ck.en.env.names()[c.d.name as usize]).into());
         }
@@ -1590,9 +1741,6 @@ fn check_ctor(
                 positive(ck, a, inds, params, levels, &recursive_fields, Vec::new(), (c.d.name, count))?
             }
         };
-        if matches!(ck.en.t.view_node(a), crate::term::NodeView::Pi(..)) && has_occ(&ck.en.t, ck.en.env, a, names) {
-            reflexive = true;
-        }
         let a = unannotated(ck, a);
         let x = ck.local(a, None, Some(binder));
         match shape {
@@ -1626,21 +1774,7 @@ fn check_ctor(
     {
         return Err("constructor metadata mismatch".into());
     }
-    Ok((reflexive, shapes))
-}
-/// Whether the single constructor `c` of a proposition has a field that is
-/// not a proof and does not occur in the constructor's result type.
-fn has_unfixed_data_field(ck: &mut Checker<'_>, c: &Ctor, params: &[Expr]) -> Result<bool> {
-    let (fields, ret) = ctor_fields(ck, c, params)?;
-    let (_, ra) = ck.en.t.spine(ret);
-    let mut found = false;
-    for f in fields {
-        let ft = ck.annotation(f);
-        if !ck.is_prop(ft)? && !ra.contains(&f) {
-            found = true;
-        }
-    }
-    Ok(found)
+    Ok(shapes)
 }
 /// A universe parameter name not among `ps`: `u`, else the first of `u_1`,
 /// `u_2`, ..., as Lean's kernel names a recursor's elimination universe.
@@ -1871,6 +2005,7 @@ struct Recursors<'r> {
     universes: &'r [Name],
     levels: &'r [Level],
     k: bool,
+    has_large_elim: bool,
     params: &'r [Expr],
     motives: &'r [Expr],
     minors: &'r [Expr],
@@ -1897,8 +2032,13 @@ impl Recursors<'_> {
             let ty = ck.bind(self.minors, ty, false);
             let ty = ck.bind(self.motives, ty, false);
             let ty = ck.bind(self.params, ty, false);
-            let rules = self.rules(ck, i.d.name, ctors, ctor_args, minor_idx);
-            minor_idx += rules.len();
+            let rules = if self.has_large_elim {
+                let rs = self.rules(ck, i.d.name, ctors, ctor_args, minor_idx);
+                minor_idx += rs.len();
+                rs
+            } else {
+                Vec::new()
+            };
             generated.push(Decl {
                 name: self.names[idx],
                 params: self.universes.to_vec(),
@@ -2626,10 +2766,30 @@ impl Nested {
         let mut k_ctors = Vec::new();
         for &j in k_all {
             let jd = input.env.get(j)?.clone();
-            let Kind::Inductive { params, indices, ctors, .. } = &jd.kind else {
+            let Kind::Inductive {
+                params,
+                indices,
+                ctors,
+                is_impredicative,
+                is_k,
+                has_projections,
+                has_eta,
+                has_large_elim,
+                ..
+            } = &jd.kind
+            else {
                 return Err("nested mutual group is not inductive".into());
             };
-            let (params, indices, cs) = (*params, *indices, ctors.clone());
+            let (params, indices, cs, is_impredicative, is_k, has_projections, has_eta, has_large_elim) = (
+                *params,
+                *indices,
+                ctors.clone(),
+                *is_impredicative,
+                *is_k,
+                *has_projections,
+                *has_eta,
+                *has_large_elim,
+            );
             for cidx in 0..cs.len() {
                 let cn = cs[cidx];
                 let cnd = input.env.get(cn)?.clone();
@@ -2651,8 +2811,12 @@ impl Nested {
                 ctors: cs,
                 nested: 0,
                 recursive: false,
-                reflexive: false,
                 all: k_all.to_vec(),
+                is_impredicative,
+                is_k,
+                has_projections,
+                has_eta,
+                has_large_elim,
             });
         }
         let mut tmpl_checks = Store::default();
@@ -2865,7 +3029,6 @@ impl Nested {
     /// Check the original constructors `ctors` of the block `inds`, at the
     /// saved parameters, with every check of `check_ctor` but positivity.
     fn check_original_ctors(&self, input: &mut Input, checks: &mut Store, inds: &[Ind], ctors: &[Ctor], result: Level) -> Result<()> {
-        let names = inds.iter().map(|i| i.d.name).collect::<Vec<_>>();
         let context = input.context();
         let store = input.stage_store(checks, &context);
         let mut ck = Checker::with_safety(
@@ -2884,7 +3047,16 @@ impl Nested {
                 return Err(error);
             }
         };
-        let checked = check_ctors(&mut ck, ctors, inds, &params, &self.levels, result, &names, Fields::Restored);
+        let checked = check_ctors(
+            &mut ck,
+            ctors,
+            inds,
+            &params,
+            &self.levels,
+            result,
+            inds[0].is_impredicative,
+            Fields::Restored,
+        );
         (input.t, *checks) = ck.into_parts();
         match checked {
             Ok(_) => Ok(()),
@@ -3070,11 +3242,16 @@ impl Nested {
     ) -> Result<Name> {
         let jd = input.env.get(j)?.clone();
         let Kind::Inductive {
-            indices, ctors: cs, ..
+            indices,
+            ctors: cs,
+            is_k,
+            has_projections,
+            ..
         } = &jd.kind
         else {
             return Err("nested mutual group is not inductive".into());
         };
+        let (indices, is_k, has_projections) = (*indices, *is_k, *has_projections);
         let aux = self.auxiliary_name(input, j)?;
         let jf = input.t.constant(j, us);
         let nested = input.t.apps(jf, params);
@@ -3087,6 +3264,8 @@ impl Nested {
             auxctors.push(self.add_auxiliary_ctor(input, j, aux, idx, cn, us, params)?);
         }
         self.ind_names.push(aux);
+        let outer_impredicative = self.inds[0].is_impredicative;
+        let outer_large_elim = self.inds[0].has_large_elim;
         self.inds.push(Ind {
             d: Decl {
                 name: aux,
@@ -3098,12 +3277,16 @@ impl Nested {
                 identity: None,
             },
             params: self.np,
-            indices: *indices,
+            indices,
             ctors: auxctors,
             nested: 0,
             recursive: false,
-            reflexive: false,
             all: Vec::new(),
+            is_impredicative: outer_impredicative,
+            is_k,
+            has_projections,
+            has_eta: false,
+            has_large_elim: outer_large_elim,
         });
         Ok(aux)
     }
@@ -3631,15 +3814,15 @@ fn generate_auxiliary(
     ctors: &[Ctor],
     auxrecnames: &[Name],
     recmap: &[(Name, Name)],
-) -> Result<(bool, bool, Level, Vec<Level>, Vec<Decl>)> {
-    let (generated, recursive, reflexive, result, index_levels) =
+) -> Result<(bool, Level, Vec<Level>, Vec<Decl>)> {
+    let (generated, recursive, result, index_levels) =
         generate(input, config, checks, &nested.inds, &nested.ctors, auxrecnames)
             .map_err(|error| nested.source_error(input, inds, ctors, error))?;
     nested.check_container_levels(input, result, &index_levels)?;
     let index_levels = index_levels[..inds.len()].to_vec();
     let restored = nested.restore_recursors(input, generated, recmap)
         .map_err(|error| generation_error(input, &nested.inds, &nested.ctors, auxrecnames, error))?;
-    Ok((recursive, reflexive, result, index_levels, restored))
+    Ok((recursive, result, index_levels, restored))
 }
 /// Match an application `C a_0 ... a_{np-1} ...` whose head `C` is an installed inductive
 /// container (not in `skip_containers`) with `np > 0` parameters, at least `np` arguments, and
@@ -3704,6 +3887,7 @@ fn may_have_nested(
     let names: Vec<Name> = inds.iter().map(|i| i.d.name).collect();
     let nat_lit = literal_has_occ(&input.env, &NAT_LITERAL_NAMES, &names);
     let str_lit = literal_has_occ(&input.env, &STRING_LITERAL_NAMES, &names);
+    let bytes_lit = literal_has_occ(&input.env, &BYTE_ARRAY_LITERAL_NAMES, &names);
     let mut mentions: FxHashMap<Expr, bool> = FxHashMap::default();
     let mut todo: Vec<(Expr, bool)> = Vec::new();
     for body in bodies {
@@ -3719,6 +3903,9 @@ fn may_have_nested(
                     }
                     crate::term::NodeView::Nat => {
                         mentions.insert(e, nat_lit);
+                    }
+                    crate::term::NodeView::ByteArray => {
+                        mentions.insert(e, bytes_lit);
                     }
                     crate::term::NodeView::Str => {
                         mentions.insert(e, str_lit);
@@ -3788,11 +3975,11 @@ fn generate_nested(
     ctors: &[Ctor],
     recnames: &[Name],
     records: &BlockRecords,
-) -> Result<(Vec<Decl>, bool, bool, usize, Level, Vec<Level>)> {
+) -> Result<(Vec<Decl>, bool, usize, Level, Vec<Level>)> {
     if !may_have_nested(input, inds, ctors, records) {
-        let (generated, recursive, reflexive, result, index_levels) =
+        let (generated, recursive, result, index_levels) =
             generate(input, config, checks, inds, ctors, recnames)?;
-        return Ok((generated, recursive, reflexive, 0, result, index_levels));
+        return Ok((generated, recursive, 0, result, index_levels));
     }
     let mut nested = Nested::new(input, config, checks, inds, ctors)?;
     nested.replace_ctors(input)?;
@@ -3810,18 +3997,18 @@ fn generate_nested(
     let (auxrecnames, recmap) = nested.recursor_names(input, inds, recnames)?;
     // The declarations are saved while the auxiliary block is generated and restored once its recursors are; on an
     // error they stay as generation left them, as the error reports.
-    let (recursive, reflexive, result, index_levels, restored) =
+    let (recursive, result, index_levels, restored) =
         input.with_saved_decls(|input| generate_auxiliary(input, config, checks, &nested, inds, ctors, &auxrecnames, &recmap))?;
     nested.check_zero_rank(input, result)?;
-    // Check the original constructors, including their nested parameters,
-    // with only the group's formers declared, so they cannot mention the
-    // group's constructors or recursors.
+    // Re-check nested parameter applications and original constructors
+    // with only the group's formers declared (#16742), so they cannot
+    // mention the group's constructors or recursors.
     checks.reset_keeping_verdicts();
     declare_inductives(input, inds, recursive, result, &index_levels)
         .map_err(|error| package_error(input, inds, ctors, &restored, error))?;
-    nested.check_original_ctors(input, checks, inds, ctors, result)
-        .map_err(|error| package_error(input, inds, ctors, &restored, error))?;
     nested.check_occurrences(input, checks)
+        .map_err(|error| package_error(input, inds, ctors, &restored, error))?;
+    nested.check_original_ctors(input, checks, inds, ctors, result)
         .map_err(|error| package_error(input, inds, ctors, &restored, error))?;
     declare_constructors(input, ctors, inds[0].params)
         .map_err(|error| package_error(input, inds, ctors, &restored, error))?;
@@ -3835,14 +4022,13 @@ fn generate_nested(
     check_computation_rules(input, config, checks, &restored)
         .map_err(|error| package_error(input, inds, ctors, &restored, error))?;
     install_rules(input, checks, &restored);
-    Ok((restored, recursive, reflexive, nnested, result, index_levels))
+    Ok((restored, recursive, nnested, result, index_levels))
 }
 /// Publish the metadata derived from the checked constructor expansion.
 fn install_inductive_metadata(
     input: &mut Input,
     inds: &[Ind],
     recursive: bool,
-    reflexive: bool,
     nested: usize,
     result: Level,
     index_levels: &[Level],
@@ -3855,10 +4041,14 @@ fn install_inductive_metadata(
             ctors: i.ctors.clone(),
             all: i.all.clone(),
             recursive,
-            reflexive,
             nested,
             result,
             index,
+            is_impredicative: i.is_impredicative,
+            is_k: i.is_k,
+            has_projections: i.has_projections,
+            has_eta: i.has_eta,
+            has_large_elim: i.has_large_elim,
         };
         d.identity = Some(std::sync::Arc::new(Identity::Inductive {
             params: i.params,
@@ -3866,9 +4056,13 @@ fn install_inductive_metadata(
             ctors: i.ctors.clone(),
             all: i.all.clone(),
             recursive,
-            reflexive,
             nested,
             unsafe_: i.d.unsafe_,
+            is_impredicative: i.is_impredicative,
+            is_k: i.is_k,
+            has_projections: i.has_projections,
+            has_eta: i.has_eta,
+            has_large_elim: i.has_large_elim,
         }));
         replace(input, d);
     }
@@ -3885,19 +4079,33 @@ fn declare_inductives(
     for (i, &index) in inds.iter().zip(index_levels) {
         let mut d = i.d.clone();
         d.identity = Some(std::sync::Arc::new(Identity::Inductive {
-            params: i.params, indices: i.indices, ctors: i.ctors.clone(), all: i.all.clone(),
-            nested: i.nested, recursive: i.recursive, reflexive: i.reflexive, unsafe_: i.d.unsafe_,
+            params: i.params,
+            indices: i.indices,
+            ctors: i.ctors.clone(),
+            all: i.all.clone(),
+            nested: i.nested,
+            recursive: i.recursive,
+            unsafe_: i.d.unsafe_,
+            is_impredicative: i.is_impredicative,
+            is_k: i.is_k,
+            has_projections: i.has_projections,
+            has_eta: i.has_eta,
+            has_large_elim: i.has_large_elim,
         }));
         d.kind = Kind::Inductive {
             params: inds[0].params,
             indices: i.indices,
             ctors: i.ctors.clone(),
             recursive,
-            reflexive: i.reflexive,
             nested: i.nested,
             all: names.clone(),
             result,
             index,
+            is_impredicative: i.is_impredicative,
+            is_k: i.is_k,
+            has_projections: i.has_projections,
+            has_eta: i.has_eta,
+            has_large_elim: i.has_large_elim,
         };
         input.insert_decl(d)?;
     }

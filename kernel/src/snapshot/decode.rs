@@ -6,11 +6,10 @@ use crate::scope_backend::{
 };
 
 /// Page-cache record decoding for each base `from_image` constructs: `T` decodes records of its section with `decode`
-/// in pages of `PAGE` records and charges their footprint.
+/// and charges their footprint.
 macro_rules! page_records {
-    ($($t:ty = ($page:expr, $decode:ident);)*) => {$(
+    ($($t:ty = $decode:ident;)*) => {$(
         impl PageRecord for $t {
-            const PAGE: usize = $page;
             fn decode(image: &Image, i: usize) -> Self {
                 $decode(image, i)
             }
@@ -21,19 +20,20 @@ macro_rules! page_records {
     )*};
 }
 page_records! {
-    PackedNode = (64, decode_packed_node);
-    [u32; 2] = (64, decode_extra);
-    u32 = (64, decode_level_arg);
-    u64 = (64, decode_wide_mask);
-    Arc<BigUint> = (64, decode_nat);
-    Arc<String> = (8, decode_str);
-    Univ = (64, decode_level);
-    (Univ, u32) = (64, decode_level_entry);
-    Arc<str> = (8, decode_display);
-    NameKey = (8, decode_name);
-    (Arc<str>, u32) = (64, decode_display_entry);
-    (NameKey, u32) = (8, decode_name_entry);
-    (u32, Arc<Decl>) = (4, decode_decl_entry);
+    PackedNode = decode_packed_node;
+    [u32; 2] = decode_extra;
+    u32 = decode_level_arg;
+    u64 = decode_wide_mask;
+    Arc<BigUint> = decode_nat;
+    Arc<String> = decode_str;
+    Arc<Vec<u8>> = decode_byte_array;
+    Univ = decode_level;
+    (Univ, u32) = decode_level_entry;
+    Arc<str> = decode_display;
+    NameKey = decode_name;
+    (Arc<str>, u32) = decode_display_entry;
+    (NameKey, u32) = decode_name_entry;
+    (u32, Arc<Decl>) = decode_decl_entry;
 }
 
 fn record(image: &Image, section: usize, width: usize, i: usize) -> &[u32] {
@@ -50,7 +50,6 @@ fn bytes(image: &Image, lo: u32, hi: u32, len: u32) -> &[u8] {
 fn words(image: &Image, offset: u32, len: u32) -> &[u32] {
     &image.u32s(WORDS)[offset as usize..offset as usize + len as usize]
 }
-#[inline]
 pub(super) fn decode_packed_node(image: &Image, i: usize) -> PackedNode {
     let r = record(image, PACKED_NODES, 4, i);
     let node = PackedNode::from_raw_words([r[0], r[1], r[2], r[3]])
@@ -101,6 +100,12 @@ pub(super) fn decode_packed_node(image: &Image, i: usize) -> PackedNode {
                 "nat literal index out of bounds"
             );
         }
+        PackedKind::ByteArray => {
+            assert!(
+                (node.unary() as usize) < image.records(BYTE_ARRAYS),
+                "byte array literal index out of bounds"
+            );
+        }
         PackedKind::Str => {
             assert!(
                 (node.unary() as usize) < image.records(STRS),
@@ -111,18 +116,15 @@ pub(super) fn decode_packed_node(image: &Image, i: usize) -> PackedNode {
     node
 }
 
-#[inline(always)]
 pub(super) fn decode_extra(image: &Image, i: usize) -> [u32; 2] {
     let r = record(image, EXTRA, 2, i);
     [r[0], r[1]]
 }
 
-#[inline(always)]
 pub(super) fn decode_level_arg(image: &Image, i: usize) -> u32 {
     image.u32s(LEVEL_ARGS)[i]
 }
 
-#[inline(always)]
 pub(super) fn decode_wide_mask(image: &Image, i: usize) -> u64 {
     image.u64s(WIDE_MASKS)[i]
 }
@@ -130,6 +132,11 @@ pub(super) fn decode_wide_mask(image: &Image, i: usize) -> u64 {
 pub(super) fn decode_nat(image: &Image, i: usize) -> Arc<BigUint> {
     let r = record(image, NATS, 3, i);
     Arc::new(BigUint::from_bytes_le(bytes(image, r[0], r[1], r[2])))
+}
+
+pub(super) fn decode_byte_array(image: &Image, i: usize) -> Arc<Vec<u8>> {
+    let r = record(image, BYTE_ARRAYS, 3, i);
+    Arc::new(bytes(image, r[0], r[1], r[2]).to_vec())
 }
 
 pub(super) fn decode_str(image: &Image, i: usize) -> Arc<String> {
@@ -191,17 +198,27 @@ pub(super) fn decode_decl_entry(image: &Image, i: usize) -> (u32, Arc<Decl>) {
             },
         },
         2 => Kind::Opaque,
-        3 => Kind::Inductive {
-            params: p[0] as usize,
-            indices: p[1] as usize,
-            recursive: p[2] != 0,
-            reflexive: p[7] != 0,
-            nested: p[8] as usize,
-            ctors: words(image, p[3], p[4]).to_vec(),
-            all: words(image, p[5], p[6]).to_vec(),
-            result: p[9],
-            index: p[10],
-        },
+        3 => {
+            let strict_flag = |w: u32| {
+                assert!(w <= 1, "invalid base boolean flag");
+                w != 0
+            };
+            Kind::Inductive {
+                params: p[0] as usize,
+                indices: p[1] as usize,
+                recursive: strict_flag(p[2]),
+                ctors: words(image, p[3], p[4]).to_vec(),
+                all: words(image, p[5], p[6]).to_vec(),
+                nested: p[7] as usize,
+                result: p[8],
+                index: p[9],
+                is_impredicative: strict_flag(p[10]),
+                is_k: strict_flag(p[11]),
+                has_projections: strict_flag(p[12]),
+                has_eta: strict_flag(p[13]),
+                has_large_elim: strict_flag(p[14]),
+            }
+        }
         4 => Kind::Constructor {
             induct: p[0],
             params: p[1] as usize,
@@ -238,7 +255,7 @@ pub(super) fn decode_decl_entry(image: &Image, i: usize) -> (u32, Arc<Decl>) {
         ),
         _ => panic!("invalid base declaration tag"),
     };
-    let prefix = match r[4] { 0 | 2 => 0, 1 | 4 | 6 => 3, 3 => 11, 5 => 8, _ => unreachable!() };
+    let prefix = match r[4] { 0 | 2 => 0, 1 | 4 | 6 => 3, 3 => 15, 5 => 8, _ => unreachable!() };
     let identity = &p[prefix..];
     let identity = match identity[0] {
         0 => None,
@@ -246,13 +263,26 @@ pub(super) fn decode_decl_entry(image: &Image, i: usize) -> (u32, Arc<Decl>) {
         5 => Some(Arc::new(Identity::Theorem {
             fingerprint: identity[1..5].iter().fold(0u128, |f, &w| f << 32 | w as u128),
         })),
-        3 => Some(Arc::new(Identity::Inductive {
-            params: identity[1] as usize, indices: identity[2] as usize,
-            nested: identity[3] as usize, recursive: identity[4] != 0, reflexive: identity[5] != 0,
-            ctors: words(image, identity[6], identity[7]).to_vec(),
-            all: words(image, identity[8], identity[9]).to_vec(),
-            unsafe_: identity[10] != 0,
-        })),
+        3 => {
+            let strict_flag = |w: u32| {
+                assert!(w <= 1, "invalid base boolean flag");
+                w != 0
+            };
+            Some(Arc::new(Identity::Inductive {
+                params: identity[1] as usize,
+                indices: identity[2] as usize,
+                nested: identity[3] as usize,
+                recursive: strict_flag(identity[4]),
+                ctors: words(image, identity[5], identity[6]).to_vec(),
+                all: words(image, identity[7], identity[8]).to_vec(),
+                unsafe_: strict_flag(identity[9]),
+                is_impredicative: strict_flag(identity[10]),
+                is_k: strict_flag(identity[11]),
+                has_projections: strict_flag(identity[12]),
+                has_eta: strict_flag(identity[13]),
+                has_large_elim: strict_flag(identity[14]),
+            }))
+        }
         4 => Some(Arc::new(Identity::Constructor {
             induct: identity[1], params: identity[2] as usize, fields: identity[3] as usize, unsafe_: identity[4] != 0,
         })),

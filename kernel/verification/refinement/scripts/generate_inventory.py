@@ -238,8 +238,6 @@ def classify_axiom(kind: str, name: str, defined_in: str, reachable_m3: bool) ->
         return ("H", "host-catch-unwind")
     if name == "core.any.TypeId":
         return ("H", "host-any-typeid")
-    if name in ("std.env.var_os", "std.io.stdio._eprint"):
-        return ("H", "host-env-stderr")
     if name.startswith("core.slice.Slice.sort_unstable"):
         # The order of elements that compare equal is std's choice.
         return ("H", "host-unstable-sort-order")

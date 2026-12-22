@@ -1,7 +1,7 @@
 /-
-Stock Lean 4.36 reference check for `tests/unit/model_tests.rs` and
+Stock Lean 4.38.0-rc1 reference check for `tests/unit/model_tests.rs` and
 `tests/unit/parse/query.rs`. Run with:
-  elan run leanprover/lean4:v4.36.0 lean --run kernel/tests/stock-defeq-lambdas.lean
+  elan run leanprover/lean4:v4.38.0-rc1 lean --run kernel/tests/stock-defeq-lambdas.lean
 Note: `tests/unit/parse/query.rs` matches this file on the two untyped-beta
 lambda pairs and the well-typed eta control, while intentionally diverging on
 `etaIll` vs `BoundaryFamily` (stock answers `true` in both orders; Leap refuses

@@ -67,7 +67,7 @@ theorem recGraph_congr_key
       (model.codeOf s₂ c₂).targetIndex vps args₂ at hkeys
     cases model.large_target_separates hsubsingleton vps hkeys
     have hfields := model.large_ordinary_eq hdecl hrule hE hB
-      (hsubsingleton.eligible s₁ c₁) vps (model.recrParamsReachable s l γ hγ)
+      (hsubsingleton.eligible s₁ c₁) hlevel vps (model.recrParamsReachable s l γ hγ)
       good hgood hargs₁ hargs₂ hkeys
     rw [hiota hargs₁', hiota hargs₂, hlevel]
     exact (model.codeOf s₁ c₁).applyMinor_zero_congr (block₁ := good) (block₂ := block)

@@ -75,7 +75,7 @@ theorem model_sound {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) (m : Env.Model.{u} E
 /-- One of the three standard classical axioms at its declaring predecessor, up to type
 conversion, or an axiom whose type already has a closed proof in `E`. -/
 inductive ClassicalAxiomOK {ζ : Sigs} (E : Env ζ) : {ℓ : Nat} → Expr ζ ℓ 0 → Prop
-  | quotSound {ty : Expr ζ 1 0} (ηeq : Head ζ (.inductive Eq.sig)) (ηquot : Head ζ .quot)
+  | quotSound {ty : Expr ζ 1 0} (ηeq : Head ζ (.inductive Eq.sig)) {qr : QuotRule} (ηquot : Head ζ (.quot qr))
       (heq : (E.get ηeq).block = Eq.block)
       (hty : E[.nil] ⊢ ty ≡ ClassicalEnv.quotSoundType ηeq ηquot typ) : ClassicalAxiomOK E ty
   | propext {ty : Expr ζ 0 0} (ηeq : Head ζ (.inductive Eq.sig)) (ηiff : Head ζ (.inductive Iff.sig))

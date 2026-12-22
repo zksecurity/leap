@@ -38,6 +38,13 @@ pub fn fingerprint(node: &Node) -> u64 {
             }
             hash
         }
+        Node::ByteArray(bs) => {
+            let mut hash = 12u64;
+            for &b in bs.as_slice() {
+                hash = mix_hint(hash, u64::from(b));
+            }
+            hash
+        }
         Node::Str(s) => {
             let bytes = s.as_str().as_bytes();
             let mut hash = 11u64;
@@ -78,6 +85,7 @@ pub fn same(a: &Node, b: &Node) -> bool {
         (Node::Let(a, v, b), Node::Let(c, w, d)) => a == c && v == w && b == d,
         (Node::Proj(n, i, a), Node::Proj(m, j, b)) => n == m && i == j && a == b,
         (Node::Nat(a), Node::Nat(b)) => <BigUint as PartialEq>::eq(a, b),
+        (Node::ByteArray(a), Node::ByteArray(b)) => a.as_slice() == b.as_slice(),
         (Node::Str(a), Node::Str(b)) => a.as_str() == b.as_str(),
         _ => false,
     }
@@ -106,5 +114,6 @@ pub fn clone_hint(node: &Node) -> Node {
         Node::Proj(n, i, a) => Node::Proj(*n, *i, *a),
         Node::Nat(n) => Node::Nat(n.clone()),
         Node::Str(s) => Node::Str(s.clone()),
+        Node::ByteArray(bs) => Node::ByteArray(bs.clone()),
     }
 }

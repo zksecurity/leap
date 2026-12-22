@@ -26,10 +26,10 @@ inductive RoleCoord {ζ : Sigs} : Type where
   | ind {ι : IndSig} (η : Head ζ (.inductive ι)) (s : Fin ι.nsorts)
   | ctor {ι : IndSig} (η : Head ζ (.inductive ι)) (s : Fin ι.nsorts) (c : Fin (ι.nctors s))
   | recr {ι : IndSig} (η : Head ζ (.inductive ι)) (s : ι.SortIdx)
-  | quotTy (η : Head ζ .quot)
-  | quotMk (η : Head ζ .quot)
-  | quotLift (η : Head ζ .quot)
-  | quotInd (η : Head ζ .quot)
+  | quotTy {qr : QuotRule} (η : Head ζ (.quot qr))
+  | quotMk {qr : QuotRule} (η : Head ζ (.quot qr))
+  | quotLift {qr : QuotRule} (η : Head ζ (.quot qr))
+  | quotInd {qr : QuotRule} (η : Head ζ (.quot qr))
 
 /-- Entry position of the underlying logical head for every role constructor. -/
 def RoleCoord.entryIndex {ζ : Sigs} : RoleCoord (ζ := ζ) → Nat

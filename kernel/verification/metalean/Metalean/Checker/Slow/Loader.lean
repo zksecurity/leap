@@ -80,7 +80,7 @@ def stepQuot (st : State) (c : Export.ConstantDecl) : Export.QuotKind → Except
       let ⟨hblock⟩ ← tryCatch (Inductive.decEq? (st.env.get eqHead).block Eq.block)
         fun _ => throw (.reject .eqShape)
       let table ← bind st c.name (.quot st.ζ.length .type)
-      pure (extend { st with table } (.quot eqHead) (.quot hblock))
+      pure (extend { st with table } (.quot (qr := .legacy) eqHead) (.quot hblock))
     else throw (.reject .eqShape)
   | kind => do
     let some (.quot pos .type) := st.table.get? `Quot | throw (.reject .shape)

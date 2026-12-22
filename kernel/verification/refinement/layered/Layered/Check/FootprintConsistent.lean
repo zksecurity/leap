@@ -1707,10 +1707,10 @@ private theorem roleCoord_sig_eq_of_entryIndex {ζ : Sigs} {sig : Sig}
      | .ind (ι := ι) _ _ => sig = .inductive ι
      | .ctor (ι := ι) _ _ _ => sig = .inductive ι
      | .recr (ι := ι) _ _ => sig = .inductive ι
-     | .quotTy _ => sig = .quot
-     | .quotMk _ => sig = .quot
-     | .quotLift _ => sig = .quot
-     | .quotInd _ => sig = .quot) := by
+     | .quotTy (qr := qr) _ => sig = .quot qr
+     | .quotMk (qr := qr) _ => sig = .quot qr
+     | .quotLift (qr := qr) _ => sig = .quot qr
+     | .quotInd (qr := qr) _ => sig = .quot qr) := by
   cases rc with
   | const k nl η' => exact (head_position_inj h).1.symm
   | ind η' s => exact (head_position_inj h).1.symm
@@ -3719,7 +3719,7 @@ private theorem inv_denotes_prop {L : LogicalWorld} {ps : List U32} {hps : ps.No
 
 private theorem inv_denotes_quotConst {L : LogicalWorld} {ps : List U32} {hps : ps.Nodup}
     {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ ps.length n m} {φ : U32 → Option (Var n)}
-    {ηq : Head L.ζ .quot} {j₀ : Fin ps.length} {t : Expr L.ζ ps.length n}
+    {ηq : Head L.ζ (.quot .legacy)} {j₀ : Fin ps.length} {t : Expr L.ζ ps.length n}
     (hnd : L.nodes eQuotConst.val = some (.Const nQuot (some (vec1 lParamU))))
     (hsl : L.srcLevels lParamU.val = some (.Param pU))
     (huniq : ∀ j : Fin ps.length, ps[j.val] = pU → j = j₀)
@@ -3788,7 +3788,7 @@ private theorem inv_denotes_eqConstV {L : LogicalWorld} {hps : (List.cons pU (Li
 
 private theorem inv_denotes_quotMkConst {L : LogicalWorld} {hps : (List.cons pU List.nil).Nodup}
     {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ (List.cons pU List.nil).length n m} {φ : U32 → Option (Var n)}
-    {ηq : Head L.ζ .quot} {t : Expr L.ζ (List.cons pU List.nil).length n}
+    {ηq : Head L.ζ (.quot .legacy)} {t : Expr L.ζ (List.cons pU List.nil).length n}
     (hnd : L.nodes eQuotMkConst.val = some (.Const nQuotMk (some (vec1 lParamU))))
     (hsl : L.srcLevels lParamU.val = some (.Param pU))
     (hMkRes : L.B.resolve nQuotMk = some occQuotMk)
@@ -4229,14 +4229,14 @@ private theorem quot_inst {ζ : Sigs} {ℓ n : Nat} (l : Level ℓ) (α : Expr �
       .forallE (Quot.relType α) (.sort l) := by
   simp only [Expr.inst, Expr.subst_forallE, Expr.subst_var, Expr.subst_sort, Expr.wk_subst_lift, Subst.extend_last, Quot.relType, Expr.prop]
 
-private theorem mk_inst {ζ : Sigs} {ℓ n : Nat} (ηq : Head ζ .quot) (l : Level ℓ) (α : Expr ζ ℓ n) :
+private theorem mk_inst {ζ : Sigs} {ℓ n : Nat} (ηq : Head ζ (.quot .legacy)) (l : Level ℓ) (α : Expr ζ ℓ n) :
     (Expr.forallE (Quot.relType (.var (Fin.last n)))
       (.forallE (.var (Fin.last n).castSucc) (.quot ηq l (.var (Fin.last n).castSucc.castSucc) (.var (Fin.last (n + 1)).castSucc)))).inst α =
     .forallE (Quot.relType α) (.forallE α.wk (.quot ηq l α.wk.wk (.var (Fin.last n).castSucc))) := by
   simp only [Expr.inst, Expr.subst_forallE, Expr.subst_var, Expr.subst_sort, Expr.subst_quot, Expr.wk_subst_lift, Quot.relType, Expr.prop, Subst.lift_castSucc, Subst.lift_last, Subst.extend_last]
   rw [Expr.var_wk]
 
-private theorem mk_inst_rel {ζ : Sigs} {ℓ n : Nat} (ηq : Head ζ .quot) (l : Level ℓ) (α r : Expr ζ ℓ n) :
+private theorem mk_inst_rel {ζ : Sigs} {ℓ n : Nat} (ηq : Head ζ (.quot .legacy)) (l : Level ℓ) (α r : Expr ζ ℓ n) :
     (Expr.forallE α.wk (.quot ηq l α.wk.wk (.var (Fin.last n).castSucc))).inst r =
     .forallE α (.quot ηq l α.wk r.wk) := by
   simp only [Expr.inst, Expr.subst_forallE, Expr.subst_var, Expr.subst_quot, Expr.wk_subst_lift, Expr.wk_subst_extend,
@@ -4258,7 +4258,7 @@ private theorem wkClosed_eq_rename {ζ : Sigs} {ℓ : Nat} (e : Expr ζ ℓ 0) :
     simp only [Expr.wkClosed, wkClosed_eq_rename e (n := n), Expr.wk, Expr.wkFrom, Expr.rename_rename]
     congr 1; funext x; exact Fin.elim0 x
 
-private theorem sat_quot {L₀ : LogicalWorld} {ηq : Head L₀.ζ .quot} {ℓ n : Nat}
+private theorem sat_quot {L₀ : LogicalWorld} {ηq : Head L₀.ζ (.quot .legacy)} {ℓ n : Nat}
     {Γ : Metalean.Ctx L₀.ζ ℓ 0 n} (hΓ : L₀.E[Γ] ⊢ ok) {l : Level ℓ}
     {α r : Expr L₀.ζ ℓ n}
     (hα : L₀.E[Γ] ⊢ α : .sort l) (hr : L₀.E[Γ] ⊢ r : Quot.relType α) :
@@ -4287,7 +4287,7 @@ private theorem sat_quot {L₀ : LogicalWorld} {ηq : Head L₀.ζ .quot} {ℓ n
   rw [hApps] at hSat
   exact hSat
 
-private theorem sat_eq {L₀ : LogicalWorld} {ηq : Head L₀.ζ .quot} {ℓ n : Nat}
+private theorem sat_eq {L₀ : LogicalWorld} {ηq : Head L₀.ζ (.quot .legacy)} {ℓ n : Nat}
     {Γ : Metalean.Ctx L₀.ζ ℓ 0 n} (hΓ : L₀.E[Γ] ⊢ ok) {l : Level ℓ}
     {β a b : Expr L₀.ζ ℓ n}
     (hβ : L₀.E[Γ] ⊢ β : .sort l) (ha : L₀.E[Γ] ⊢ a : β) (hb : L₀.E[Γ] ⊢ b : β) :
@@ -4332,7 +4332,7 @@ private theorem sat_eq {L₀ : LogicalWorld} {ηq : Head L₀.ζ .quot} {ℓ n :
   rw [hBod] at hSat
   exact hSat
 
-private theorem sat_quotMk {L₀ : LogicalWorld} {ηq : Head L₀.ζ .quot} {ℓ n : Nat}
+private theorem sat_quotMk {L₀ : LogicalWorld} {ηq : Head L₀.ζ (.quot .legacy)} {ℓ n : Nat}
     {Γ : Metalean.Ctx L₀.ζ ℓ 0 n} (hΓ : L₀.E[Γ] ⊢ ok) {l : Level ℓ}
     {α r a : Expr L₀.ζ ℓ n}
     (hα : L₀.E[Γ] ⊢ α : .sort l) (hr : L₀.E[Γ] ⊢ r : Quot.relType α) (ha : L₀.E[Γ] ⊢ a : α) :
@@ -4381,7 +4381,7 @@ private theorem sat_quotMk {L₀ : LogicalWorld} {ηq : Head L₀.ζ .quot} {ℓ
   rw [hBod] at hSat
   exact hSat
 
-private def tr4_qTerm (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) (ℓ' : Nat) (l' : Level ℓ') :
+private def tr4_qTerm (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy)) (ℓ' : Nat) (l' : Level ℓ') :
     Expr L₀.ζ ℓ' 0 :=
   HeadSpec.term {
     arity := 2,
@@ -4389,7 +4389,7 @@ private def tr4_qTerm (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) (ℓ' : N
     body := .quot ηq l' (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩),
     ret := .sort l' }
 
-private theorem quotTerm_instL_one (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
+private theorem quotTerm_instL_one (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy))
     {ℓ : Nat} (l : Level ℓ) (n : Nat) :
     ((tr4_qTerm L₀ ηq 1 (.param ⟨0, by decide⟩)).wkClosed (n := n)){fun i : Fin 1 => (List.cons l List.nil : List (Level ℓ))[i.val]} = (tr4_qTerm L₀ ηq ℓ l).wkClosed (n := n) := by
   rw [wkClosed_eq_rename, wkClosed_eq_rename, Expr.instL_rename]
@@ -4426,7 +4426,7 @@ private def tr2 : RawOpTrace S0 S2 :=
             rw [hS1, hS2, hB3, hB4, hP]
             rfl
           subst hTyQEq
-          let E₁ := L₀.E.snoc (.quot ηeq)
+          let E₁ := L₀.E.snoc (.quot (qr := .legacy) ηeq)
           have h0 : E₁[(#t[.sort l] : Metalean.Ctx _ ℓ 0 1)] ⊢ ok := Tele.Forall.snoc .nil ⟨_, .sortDF⟩
           have hv0 : E₁[(#t[.sort l] : Metalean.Ctx _ ℓ 0 1)] ⊢ .var ⟨0, by decide⟩ : .sort l := by
             exact h0.var ⟨0, by decide⟩
@@ -4514,7 +4514,7 @@ private def tr3 : RawOpTrace S0 S3 :=
             refine congrArg₂ Expr.app ?_ rfl
             exact congrArg₂ Expr.app (quotTerm_instL_one L₀ ηq l 3) rfl)
 
-private theorem tr4_eqTerm_instL (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
+private theorem tr4_eqTerm_instL (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy))
     {ℓ : Nat} (lu lv : Level ℓ) (n : Nat) :
     let lsF : Param 2 → Level ℓ := fun i => (List.cons lu (List.cons lv List.nil) : List (Level ℓ))[i.val]
     ((indHeadSpec L₀.E (L₀.E.get ηq).eqHead ⟨0, by decide⟩ (fun _ => (Level.param ⟨1, by decide⟩ : Level 2))).term.wkClosed (n := n)){lsF} =
@@ -4527,7 +4527,7 @@ private theorem tr4_eqTerm_instL (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot
     InstLevel.inst, lsF, Level.inst]
   rfl
 
-private theorem tr4_qTerm_instL (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
+private theorem tr4_qTerm_instL (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy))
     {ℓ : Nat} (lu lv : Level ℓ) (n : Nat) :
     let lsF : Param 2 → Level ℓ := fun i => (List.cons lu (List.cons lv List.nil) : List (Level ℓ))[i.val]
     let qTerm (ℓ' : Nat) (l' : Level ℓ') := (HeadSpec.term {
@@ -4540,11 +4540,11 @@ private theorem tr4_qTerm_instL (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
   rw [wkClosed_eq_rename, wkClosed_eq_rename, Expr.instL_rename]
   congr 1
 
-private def tr4_eqTerm (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) (ℓ' : Nat) (l' : Level ℓ') :
+private def tr4_eqTerm (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy)) (ℓ' : Nat) (l' : Level ℓ') :
     Expr L₀.ζ ℓ' 0 :=
   (indHeadSpec L₀.E (L₀.E.get ηq).eqHead ⟨0, by decide⟩ (fun _ => l')).term
 
-private def tr4_tyCompat (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) (ℓ' : Nat) (l' : Level ℓ') :
+private def tr4_tyCompat (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy)) (ℓ' : Nat) (l' : Level ℓ') :
     Expr L₀.ζ ℓ' 4 :=
   .forallE (.var ⟨0, by decide⟩)
     (.forallE (.var ⟨0, by decide⟩)
@@ -4553,7 +4553,7 @@ private def tr4_tyCompat (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) (ℓ' 
           (.app (.var ⟨3, by decide⟩) (.var ⟨4, by decide⟩)))
           (.app (.var ⟨3, by decide⟩) (.var ⟨5, by decide⟩)))))
 
-private def tr4_tyLift (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) : Expr L₀.ζ 2 0 :=
+private def tr4_tyLift (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy)) : Expr L₀.ζ 2 0 :=
   .forallE (.sort (.param ⟨0, by decide⟩))
     (.forallE (Quot.relType (.var ⟨0, by decide⟩))
       (.forallE (.sort (.param ⟨1, by decide⟩))
@@ -4562,7 +4562,7 @@ private def tr4_tyLift (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) : Expr L
             (.forallE (.app (.app (tr4_qTerm L₀ ηq 2 (.param ⟨0, by decide⟩)).wkClosed (.var ⟨0, by decide⟩)) (.var ⟨1, by decide⟩))
               (.var ⟨2, by decide⟩))))))
 
-private theorem tr4_headTy_denote (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
+private theorem tr4_headTy_denote (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy))
     (hnd : L₀.nodes = S3.nodes) (hsl : L₀.srcLevels = S3.srcLevels)
     (hQRes : L₀.B.resolve nQuot = some occQuot)
     (hQCo : L₀.B.coord occQuot = some (.quotTy ηq))
@@ -4627,7 +4627,7 @@ private theorem tr4_headTy_denote (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quo
     hFAf, hFAa, hFBf, hFBa, hQC, hQ2a, hQ1a, hRet]
   rfl
 
-private theorem tr4_headTy_rhs (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
+private theorem tr4_headTy_rhs (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy))
     {ℓ : Nat} (lu lv : Level ℓ) :
     (tr4_tyLift L₀ ηq){fun i : Fin 2 => (List.cons lu (List.cons lv List.nil) : List (Level ℓ))[i.val]} =
     Expr.forallE (.sort lu)
@@ -4652,7 +4652,7 @@ private theorem tr4_headTy_rhs (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
   refine congrArg₂ Expr.app ?_ rfl
   exact congrArg₂ Expr.app (tr4_qTerm_instL L₀ ηq lu lv 5) rfl
 
-private theorem tr4_headTy (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
+private theorem tr4_headTy (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy))
     (hnd : L₀.nodes = S3.nodes) (hsl : L₀.srcLevels = S3.srcLevels)
     (hQRes : L₀.B.resolve nQuot = some occQuot)
     (hQCo : L₀.B.coord occQuot = some (.quotTy ηq))
@@ -4785,21 +4785,21 @@ private def tr4 : RawOpTrace S0 S4 :=
           | cons _ _ => cases hlen
           | nil => exact tr4_headTy L₀ ηq hnd hsl hQRes hQCo hERes hECo ty₀ htyD lu lv)
 
-private def tr5_qMkTerm (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) (ℓ' : Nat) (l' : Level ℓ') := (HeadSpec.term {
+private def tr5_qMkTerm (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy)) (ℓ' : Nat) (l' : Level ℓ') := (HeadSpec.term {
   arity := 3,
   tele := #t[.sort l', Quot.relType (.var ⟨0, by decide⟩), .var ⟨0, by decide⟩],
   body := .quotMk ηq l' (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩) (.var ⟨2, by decide⟩),
   ret := .quot ηq l' (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩) })
 
-private def tr5_tyMotR (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) (ℓ' : Nat) (l' : Level ℓ') : Expr L₀.ζ ℓ' 2 :=
+private def tr5_tyMotR (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy)) (ℓ' : Nat) (l' : Level ℓ') : Expr L₀.ζ ℓ' 2 :=
   .forallE (.app (.app (tr4_qTerm L₀ ηq ℓ' l').wkClosed (.var ⟨0, by decide⟩)) (.var ⟨1, by decide⟩)) (.sort .zero)
 
-private def tr5_tyMinR (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) (ℓ' : Nat) (l' : Level ℓ') : Expr L₀.ζ ℓ' 3 :=
+private def tr5_tyMinR (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy)) (ℓ' : Nat) (l' : Level ℓ') : Expr L₀.ζ ℓ' 3 :=
   .forallE (.var ⟨0, by decide⟩)
     (.app (.var ⟨2, by decide⟩)
       (.app (.app (.app (tr5_qMkTerm L₀ ηq ℓ' l').wkClosed (.var ⟨0, by decide⟩)) (.var ⟨1, by decide⟩)) (.var ⟨3, by decide⟩)))
 
-private def tr5_tyInd (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) {ℓ : Nat} (l : Level ℓ) : Expr L₀.ζ ℓ 0 :=
+private def tr5_tyInd (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy)) {ℓ : Nat} (l : Level ℓ) : Expr L₀.ζ ℓ 0 :=
   .forallE (.sort l)
     (.forallE (Quot.relType (.var ⟨0, by decide⟩))
       (.forallE (tr5_tyMotR L₀ ηq ℓ l)
@@ -4807,7 +4807,7 @@ private def tr5_tyInd (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) {ℓ : Na
           (.forallE (.app (.app (tr4_qTerm L₀ ηq ℓ l).wkClosed (.var ⟨0, by decide⟩)) (.var ⟨1, by decide⟩))
             (.app (.var ⟨2, by decide⟩) (.var ⟨4, by decide⟩))))))
 
-private theorem tr5_headTy_denote (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
+private theorem tr5_headTy_denote (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy))
     (hnd : L₀.nodes = S4.nodes) (hsl : L₀.srcLevels = S4.srcLevels)
     (hQRes : L₀.B.resolve nQuot = some occQuot)
     (hQCo : L₀.B.coord occQuot = some (.quotTy ηq))
@@ -4860,7 +4860,7 @@ private theorem tr5_headTy_denote (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quo
     hQC4, hQ42a, hQ41a, hBQf, hBQa]
   rfl
 
-private theorem tr5_minor (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) {ℓ : Nat} (l : Level ℓ) :
+private theorem tr5_minor (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy)) {ℓ : Nat} (l : Level ℓ) :
   let Γ₁ : Metalean.Ctx L₀.ζ ℓ 0 1 := #t[.sort l]
   let Γ₂ : Metalean.Ctx L₀.ζ ℓ 0 2 := Γ₁.snoc (Quot.relType (.var ⟨0, by decide⟩))
   let mL : Expr L₀.ζ ℓ 2 := Quot.motiveType ηq l (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩)
@@ -4887,7 +4887,7 @@ private theorem tr5_minor (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) {ℓ 
   have hBody := DefeqR.appDF hd hc hβ3a hMkSat (hc.inst_congr hMkSat)
   exact DefeqR.forallEDF hα3 hBody hBody
 
-private theorem tr5_result (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) {ℓ : Nat} (l : Level ℓ) :
+private theorem tr5_result (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy)) {ℓ : Nat} (l : Level ℓ) :
   let Γ₁ : Metalean.Ctx L₀.ζ ℓ 0 1 := #t[.sort l]
   let Γ₂ : Metalean.Ctx L₀.ζ ℓ 0 2 := Γ₁.snoc (Quot.relType (.var ⟨0, by decide⟩))
   let mL : Expr L₀.ζ ℓ 2 := Quot.motiveType ηq l (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩)
@@ -4916,13 +4916,13 @@ private theorem tr5_result (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) {ℓ
     exact applied hβ5 hq5
   exact DefeqR.forallEDF hQSat4 hRet5 (hQSat4.snocConv hRet5)
 
-private theorem quotMkTerm_instL_one (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
+private theorem quotMkTerm_instL_one (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy))
     {ℓ : Nat} (l : Level ℓ) (n : Nat) :
     ((tr5_qMkTerm L₀ ηq 1 (.param ⟨0, by decide⟩)).wkClosed (n := n)){fun i : Fin 1 => (List.cons l List.nil : List (Level ℓ))[i.val]} = (tr5_qMkTerm L₀ ηq ℓ l).wkClosed (n := n) := by
   rw [wkClosed_eq_rename, wkClosed_eq_rename, Expr.instL_rename]
   congr 1
 
-private theorem tr5_instL (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
+private theorem tr5_instL (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy))
     {ℓ : Nat} (l : Level ℓ) :
     (tr5_tyInd (ℓ := 1) L₀ ηq (.param ⟨0, by decide⟩)){fun i : Fin 1 => (List.cons l List.nil : List (Level ℓ))[i.val]} =
       tr5_tyInd L₀ ηq l := by
@@ -4942,7 +4942,7 @@ private theorem tr5_instL (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
   refine congrArg₂ Expr.app ?_ rfl
   exact congrArg₂ Expr.app (quotTerm_instL_one L₀ ηq l 4) rfl
 
-private theorem tr5_headTy_at (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
+private theorem tr5_headTy_at (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy))
     {ℓ : Nat} (l : Level ℓ) :
     ∃ H : HeadSpec L₀.ζ ℓ,
       quotHeadSpec L₀.E ηq .ind (List.cons l List.nil) = some H ∧

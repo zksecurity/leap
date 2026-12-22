@@ -10,3 +10,6 @@ pub fn is_special_name(text: &str) -> bool {
 #[cfg(test)]
 #[path = "../tests/internal/mod.rs"]
 mod internal;
+
+#[cfg(test)]
+mod prefetch;

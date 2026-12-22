@@ -210,8 +210,22 @@ private theorem lt_arenaLen_of_cell {α : Type} [Leap.EndStatement.ArenaRecord �
 private theorem valid_name_denotes_of_keys {s : parse.Input} {nm : U32}
     (keys : NameKeysOK s.env)
     (hcall : declaration.Input.valid_name s nm = .ok (.Ok ())) :
-    ∃ n, DenotesName s nm n :=
-  denotesName_total_of_wf keys (by rw [← keys.tables.2.2.1]; exact Layered.Check.valid_name_ok hcall)
+    ∃ n, DenotesName s nm n := by
+  unfold declaration.Input.valid_name at hcall
+  simp only [env.Environment.impl.names, lift, bind_ok] at hcall
+  obtain ⟨o, ho, hcall⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hcall
+  cases o with
+  | none =>
+    simp only [core.option.Option.is_none] at hcall
+    obtain ⟨e, -, hcall⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hcall
+    cases Result.ok_injective hcall
+  | some x =>
+    have hcell : Leap.EndStatement.arenaCell s.env.names nm.val = some x := by
+      rw [← arenaCell_of_try_get ho]
+      simp
+    have hlenN : nm.val < Leap.EndStatement.arenaLen s.env.names :=
+      lt_arenaLen_of_cell keys.tables.1 hcell
+    exact denotesName_total_of_wf keys (by rw [← keys.tables.2.2.1]; exact hlenN)
 
 /-- `declaration.Input.valid_name` succeeds only on handles denoting a name in `s.env.names`. -/
 theorem valid_name_denotes {s : parse.Input} {rows : U32 → Option env.Decl} {nm : U32}
@@ -234,7 +248,19 @@ theorem valid_expr_denotes_of_arenas {s : parse.Input} {e : U32}
     obtain ⟨err, -, hcall⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hcall
     cases Result.ok_injective hcall
   | some v =>
-    exact denotesTerm_total_of_arenas hp (Layered.Check.try_view_node_packed ho)
+    unfold scope_backend.Storage.try_view_node at ho
+    simp only [lift, bind_ok] at ho
+    obtain ⟨p, hp0, ho⟩ := Leap.Refinement.Fixpoint.bind_eq_ok ho
+    cases p with
+    | none =>
+      simp only [core.option.Option.map] at ho
+      cases Result.ok_injective ho
+    | some pn =>
+      have hcell : Leap.EndStatement.arenaCell s.t.scope.packed e.val = some pn := by
+        rw [← arenaCell_of_try_get hp0]
+        simp
+      exact denotesTerm_total_of_arenas hp
+        (lt_arenaLen_of_cell hp.terms.store.terms.store.packed hcell)
 
 theorem valid_expr_denotes {s : parse.Input} {rows : U32 → Option env.Decl} {e : U32}
     (hp : RepPhysFailed s rows)
@@ -289,11 +315,14 @@ theorem into_decl_denotes_of_arenas {s : parse.Input}
       obtain ⟨nm, hnm⟩ := valid_name_denotes_of_keys hp.keys hr
       have hpar : ∀ q ∈ raw.params.val, ∃ n, DenotesName s q n := by
         intro q hq
+        obtain ⟨x, hx⟩ := hall q (by simpa [Layered.Check.sliceRest, alloc.vec.Vec.val] using hq)
         have hlen : q.val < Leap.EndStatement.arenaLen s.env.names :=
-          hall q (by simpa [Layered.Check.sliceRest, alloc.vec.Vec.val] using hq)
+          lt_arenaLen_of_cell hp.keys.tables.1 hx
         exact denotesName_total_of_wf hp.keys (by rw [← hp.keys.tables.2.2.1]; exact hlen)
       obtain ⟨names, hnames⟩ := exists_forall₂ raw.params.val hpar
-      obtain ⟨tm, htm⟩ := denotesTerm_total_of_arenas hp hty
+      obtain ⟨x, hx⟩ := hty
+      obtain ⟨tm, htm⟩ := denotesTerm_total_of_arenas hp
+        (lt_arenaLen_of_cell hp.terms.store.terms.store.packed hx)
       exact ⟨⟨nm, names, tm⟩, ⟨hnm, hnames, htm⟩, ⟨hnm, hnames, htm⟩, hnd,
         rfl, rfl, rfl, rfl⟩
 
@@ -2552,7 +2581,7 @@ private theorem flagged_checks {s : parse.Input} {k : Model.K} {g : RepGhost} {c
       RootOK s d.name e := by
     have hnt := ha.2.1.2.2.1.core.keys.tables
     have hlit := ha.2.1.2.2.2.2.2.1.literals.cached
-    obtain ⟨_, _, hreach, hlits⟩ := uninterp_ok hnt ha.2.1.2.2.1.core.terms.store.terms.store hlit call
+    obtain ⟨_, _, hreach, hlits⟩ := uninterp_ok hnt hlit call
     have ht := ha.2.2.1
     have he := ha.2.2.2.1
     have hv := ha.2.2.2.2
@@ -7628,7 +7657,7 @@ theorem quotient_rows_checks {before : List Model.Entry} {sig : Model.Signature}
       r.rename ν ∈ P.rows :=
     hosts r (Model.mem_cone_of_seed mem inSeed)
   have qRole (other : qk ≠ .type) :
-      ∃ η, P.ρ.coord (ν.f fam) = some (.quotTy η) := by
+      ∃ η : Head P.ζ (.quot .legacy), P.ρ.coord (ν.f fam) = some (.quotTy η) := by
     obtain ⟨r, mem, named, shape⟩ := (parent other).1
     have hosted := transported r mem (named.symm ▸ refs _ (.inl rfl))
     have renamed : (r.rename ν).kind = .quotient .type (ν.f fam) (ν.f eqName) := by
@@ -7637,7 +7666,7 @@ theorem quotient_rows_checks {before : List Model.Entry} {sig : Model.Signature}
     obtain ⟨η, type, _, _, _⟩ := roles _ _ _ renamed
     have renName : (r.rename ν).name = ν.f fam := congrArg ν.f named
     exact ⟨η, renName ▸ (type rfl ▸ coordinate)⟩
-  have qEq (hit : qk = .lift) {η : Head P.ζ .quot} (q : P.ρ.coord (ν.f fam) = some (.quotTy η)) :
+  have qEq (hit : qk = .lift) {η : Head P.ζ (.quot .legacy)} (q : P.ρ.coord (ν.f fam) = some (.quotTy η)) :
       ∃ ηEq : Head P.ζ (.inductive Eq.sig),
         P.ρ.coord (ν.f eqName) = some (.ind ηEq ⟨0, by decide⟩) ∧
         (P.E.get ηEq).block = Eq.block ∧ (P.E.get η).eqHead = ηEq := by
@@ -7679,7 +7708,7 @@ theorem quotient_rows_checks {before : List Model.Entry} {sig : Model.Signature}
     dsimp only at one ⊢
     subst one
     intro assemble
-    exact assemble (Model.reads_quotType (ν.f fam) (ν.f mk) (ν.f eqName) p nodup) (quotTypeA_typed (.param 0))
+    exact assemble (Model.reads_quotType (ν.f fam) (ν.f mk) (ν.f eqName) p nodup) (quotTypeA_typed .legacy (.param 0))
   | ctor =>
     obtain ⟨η, q⟩ := qRole (by decide)
     obtain ⟨p, one⟩ := List.length_eq_one_iff.mp arity

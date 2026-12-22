@@ -636,6 +636,7 @@ theorem FCtor.Denotes.eligible {s : Fin ι.nsorts} {c : Fin (ι.nctors s)} {fcto
     · left
       have ⟨l, hl', hl''⟩ := (hc.ordinary ff).level
       rw [← hl'', hl'.interp_eq_zero hz]
+      exact fun _ => Nat.zero_le _
     · right
       refine ⟨⟨i, hc.targetSize ▸ hi⟩, ?_⟩
       rw [hparams] at hfv

@@ -336,6 +336,7 @@ mod tests {
                 Node::Proj(n, i, s) => NodeView::Proj(*n, *i, *s),
                 Node::Nat(_) => NodeView::Nat,
                 Node::Str(_) => NodeView::Str,
+                Node::ByteArray(_) => NodeView::ByteArray,
             }
         }
 
@@ -421,9 +422,8 @@ mod tests {
                         assert_eq!(store.meta_at(id), expected, "meta mismatch for {n:?}");
                         assert_eq!(store.unpack(id), n);
                         assert_eq!(store.view_node(id), expected_view(&n));
-                        let p = store.packed_ref(id);
-                        assert_eq!(store.mask_from_packed(&p), expected.mask());
-                        assert_eq!(store.loose_from_packed(&p), expected.loose());
+                        assert_eq!(store.mask_from_packed(store.packed_ref(id)), expected.mask());
+                        assert_eq!(store.loose_from_packed(store.packed_ref(id)), expected.loose());
                     }
                 }
             }

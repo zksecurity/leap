@@ -743,13 +743,16 @@ resume_proof check_uninterpreted_expr_loop0_repStep := by
 resume_proof check_uninterpreted_expr_loop0_repStep := by
   dsimp only at inspect
   obtain ⟨names, _, inspect⟩ := bind_eq_ok inspect
-  obtain ⟨len, _, inspect⟩ := bind_eq_ok inspect
-  split at inspect
-  case isTrue =>
+  obtain ⟨entry, lookup, inspect⟩ := bind_eq_ok inspect
+  clear lookup
+  cases entry
+  case none =>
+    rw [ite_eq_left (show core.option.Option.is_none (none : Option (alloc.sync.Arc Str)) = true from rfl)] at inspect
     peel inspect as ⟨error, _ignored⟩
     cases Result.ok_injective inspect
     exact RepStep.refl _
-  case' isFalse =>
+  case' some text =>
+    rw [ite_eq_right (show core.option.Option.is_none (some text) ≠ true from Bool.false_ne_true)] at inspect
     clear * - inspect hnt
 
 resume_proof check_uninterpreted_expr_loop0_repStep := by

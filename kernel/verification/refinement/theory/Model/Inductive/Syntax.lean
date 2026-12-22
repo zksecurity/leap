@@ -462,18 +462,6 @@ def GenHead.rename (ν : Renaming) : GenHead → GenHead
   | .privCtor a c => .privCtor a c
   | .privRec a => .privRec a
 
-def DExpr.mapHead {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂) : DExpr Hd₁ → DExpr Hd₂
-  | .bound i => .bound i
-  | .sort u => .sort u
-  | .const hd us => .const (f hd) us
-  | .app fn a => .app (mapHead f fn) (mapHead f a)
-  | .lam t b => .lam (mapHead f t) (mapHead f b)
-  | .pi t b => .pi (mapHead f t) (mapHead f b)
-  | .letE t v b => .letE (mapHead f t) (mapHead f v) (mapHead f b)
-  | .proj o i s => .proj (f o) i (mapHead f s)
-  | .natLit n => .natLit n
-  | .strLit s => .strLit s
-
 def DExpr.rename (ν : Renaming) : DExpr SessionHead → DExpr SessionHead :=
   DExpr.mapHead (SessionHead.rename ν)
 

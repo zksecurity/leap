@@ -120,12 +120,12 @@ def checkOpaque (nlevels : Nat) (ft v : FExpr) :
     ⟨_, .opaque ht'', .opaque hty ⟨l, hsort⟩⟩⟩
 
 def checkQuot (eqPos : Nat) :
-    Except Failure (PLift (EntryWF F (.quot eqPos)) × PLift (EntryWFSpec F (.quot eqPos))) :=
+    Except Failure (PLift (EntryWF F (.quot eqPos .legacy)) × PLift (EntryWFSpec F (.quot eqPos .legacy))) :=
   match hfe : F[eqPos]? with
   | some (.inductive ι I) => do
     let ⟨hι⟩ ← guardProofOr (ι = Eq.sig) (Failure.reject .eqShape)
     let ⟨hI⟩ ← guardProofOr (I = FEq.raw) (Failure.reject .eqShape)
-    let hex : EntryWF F (.quot eqPos) := fun {_} hF => by
+    let hex : EntryWF F (.quot eqPos .legacy) := fun {_} hF => by
       obtain rfl : ι = Eq.sig := hι
       have ⟨η, hη, _⟩ := hF.get hfe
       exact ⟨.quot η, .quot hη⟩

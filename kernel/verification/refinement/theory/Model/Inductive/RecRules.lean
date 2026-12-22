@@ -1743,7 +1743,7 @@ start_proof blockOf_recursor_rules_parts (P : Pred) (b : BlockDecl) (syn : Block
     let sSort := toSortIdx b.types.length syn.registry.length j
     let E₁ := P.E.snoc (.inductive (blockOf P b syn bev))
     let ρ₁ := blockRoles P b syn bev
-    ∃ hlen : rules.length = ι.allNctors sSort,
+    RecursorConvention.legacy.Table syn.onlyProp rules (∃ hlen : rules.length = ι.allNctors sSort,
       ∀ c : Fin rules.length,
         let rule := rules[c]
         let c' : Fin (ι.allNctors sSort) := c.cast hlen
@@ -1754,12 +1754,12 @@ start_proof blockOf_recursor_rules_parts (P : Pred) (b : BlockDecl) (syn : Block
           let aux := (E₁.get .here).block.auxSorts a
           ρ₁.coord rule.ctor = some (.ctor aux.head aux.sort
             ((c'.cast (by rw [ha])).cast aux.nctors_eq.symm))) ∧
-        Model.OrientedRuleRhs ρ₁.coord .here (blockDecor P b syn bev) r.params sSort c' rule.rhs := by
+        Model.OrientedRuleRhs ρ₁.coord .here (blockDecor P b syn bev) r.params sSort c' rule.rhs) := by
   intro ι sSort E₁ ρ₁
   have hgen : GenRestoreOK P.rows b syn rs :=
     hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
   obtain ⟨ctorNames, hctorRows, hgenSorts, -, pkg, hrestPkg, htoMem, hinst⟩ := hgen
-  obtain ⟨hpkgLen, hpkgSpec⟩ := restoreViewsT_unify P b syn bev hlay ctorNames pkg hrestPkg
+  obtain ⟨hpkgLen, hpkgSpec⟩ := restoreViewsT_unify .legacy P b syn bev hlay ctorNames pkg hrestPkg
   let M := restoreMaps b syn ctorNames
   let G := GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
     (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag
@@ -1775,26 +1775,18 @@ start_proof blockOf_recursor_rules_parts (P : Pred) (b : BlockDecl) (syn : Block
     obtain ⟨hn, -, -, -, -, -, -, -, -, -, -⟩ := hpkgSpec t
     obtain ⟨rt, hrt, hrtName, -⟩ := hinst.2 ⟨t.val, by rw [hrestLen']; exact t.isLt⟩
     have hpmt := hrestGet t.val (by omega) (by omega)
-    unfold GeneratedMemberG.toMemberT? at hpmt
+    obtain ⟨pmName, _, hpmN, _, _, _, _, _, hrmEq⟩ := GeneratedMemberG.toMemberT?_parts hpmt
     have hgmName : (G[t.val]'(by rw [hGlen]; exact t.isLt)).name = (syn.genSorts t).recName := by
       simp only [G, GenerateViewsT, List.getElem_map, List.getElem_ofFn, Fin.eta]
-    cases hpmN : (pkg[t.val]'(by rw [hpkgLen]; exact t.isLt)).name with
-    | privFam _ | privCtor _ _ | privRec _ => simp [hpmN] at hpmt
-    | name pmName =>
-      cases hpmO : (pkg[t.val]'(by rw [hpkgLen]; exact t.isLt)).owner with
-      | privFam _ | privCtor _ _ | privRec _ => simp [hpmN, hpmO] at hpmt
-      | name pmOwner =>
-        simp only [hpmN, hpmO, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at hpmt
-        obtain ⟨_, _, _, _, hrmEq⟩ := hpmt
-        have hrtN : rt.name = pmName := by
-          simp only [Fin.getElem_fin] at hrtName
-          rw [hrtName, ← hrmEq]
-        refine ⟨rt, pmName, hrt, hrtN, ?_, ?_⟩
-        · rw [← hgmName, ← hn, hpmN]
-        · rw [← hrtN, hrtName]
-          exact List.mem_map_of_mem (List.getElem_mem _)
+    have hrtN : rt.name = pmName := by
+      simp only [Fin.getElem_fin] at hrtName
+      rw [hrtName, ← hrmEq]
+    refine ⟨rt, pmName, hrt, hrtN, ?_, ?_⟩
+    · rw [← hgmName, ← hn, hpmN]
+    · rw [← hrtN, hrtName]
+      exact List.mem_map_of_mem (List.getElem_mem _)
   -- the row of member `j`
-  obtain ⟨-, -, hpm_univs, -, -, -, -, -, -, hpm_rlen, hpm_rules⟩ := hpkgSpec j
+  obtain ⟨-, -, hpm_univs, -, -, -, -, -, -, hpm_table⟩ := hpkgSpec j
   let pm := pkg[j.val]'(by rw [hpkgLen]; exact j.isLt)
   let gm := G[j.val]'(by rw [hGlen]; exact j.isLt)
   let rm := syn.restored[(⟨j.val, by omega⟩ : Fin syn.restored.length)]
@@ -1805,40 +1797,21 @@ start_proof blockOf_recursor_rules_parts (P : Pred) (b : BlockDecl) (syn : Block
   subst r'
   have hgmUnivs : gm.universes = syn.recUniverses := by
     simp only [gm, G, GenerateViewsT, List.getElem_map, List.getElem_ofFn, Fin.eta]
+  obtain ⟨_, _, _, _, _, _, rmRules, hrmRulesM, hrmEq⟩ :=
+    GeneratedMemberG.toMemberT?_parts hrmSpec
   have hrParamsEq : r.params = syn.recUniverses := by
     rw [hr_params]; change rm.universes = syn.recUniverses
-    unfold GeneratedMemberG.toMemberT? at hrmSpec
-    cases hpmN : pm.name with
-    | privFam _ | privCtor _ _ | privRec _ => simp [hpmN] at hrmSpec
-    | name pmName =>
-      cases hpmO : pm.owner with
-      | privFam _ | privCtor _ _ | privRec _ => simp [hpmN, hpmO] at hrmSpec
-      | name pmOwner =>
-        simp only [hpmN, hpmO, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at hrmSpec
-        obtain ⟨_, _, _, _, hrmEq⟩ := hrmSpec
-        rw [← hrmEq, hpm_univs, hgmUnivs]
+    rw [← hrmEq, hpm_univs, hgmUnivs]
   rw [hk] at hr_kind
   simp only [Kind.recursor.injEq] at hr_kind
   obtain ⟨-, -, -, -, rfl, -, -⟩ := hr_kind
   -- rules and constructors
   have hf2Len : rules.length = rm.rules.length := hr_rules_f2.length_eq
-  have hrmRules : ∃ rmRules, pm.rules.mapM (fun (hd, nf, rhs) => do
-      let .name cn := hd | none
-      let rhs' ← rhs.toTerm?
-      pure (⟨cn, nf, rhs'⟩ : Rule)) = some rmRules ∧ rmRules = rm.rules := by
-    unfold GeneratedMemberG.toMemberT? at hrmSpec
-    cases hpmN : pm.name with
-    | privFam _ | privCtor _ _ | privRec _ => simp [hpmN] at hrmSpec
-    | name pmName =>
-      cases hpmO : pm.owner with
-      | privFam _ | privCtor _ _ | privRec _ => simp [hpmN, hpmO] at hrmSpec
-      | name pmOwner =>
-        simp only [hpmN, hpmO, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at hrmSpec
-        obtain ⟨_, _, rmRules, hrmRulesM, hrmEq⟩ := hrmSpec
-        exact ⟨rmRules, hrmRulesM, congrArg GeneratedMemberT.rules hrmEq⟩
-  obtain ⟨rmRules, hrmRulesM, hrmRulesEq⟩ := hrmRules
+  have hrmRulesEq : rmRules = rm.rules := congrArg GeneratedMemberT.rules hrmEq
   have hrmRulesLen : rm.rules.length = pm.rules.length := by
     rw [← hrmRulesEq]; exact ((list_mapM_getElem hrmRulesM).1).symm
+  refine hpm_table.transport (hf2Len.trans hrmRulesLen) ?_
+  rintro ⟨hpm_rlen, hpm_rules⟩
   have hgmRulesLen : gm.rules.length = (syn.genSorts j).ctors.length := by
     simp only [gm, G, GenerateViewsT, List.getElem_map, List.getElem_ofFn, Fin.eta, List.length_map]
   have hallCtorsEq : (syn.genSorts j).ctors.length = ι.allNctors sSort := by
@@ -1978,9 +1951,8 @@ finish_proof blockOf_recursor_rules_parts := by
   · rw [← hrtN]; exact blockRoles_coord_recRow P b syn bev hlay t hrt
   · rw [hrl_has n ls hhas hmem, hrParamsEq]
 
-/-- D6 at the installing step: the rules of the installed recursor row of member `j` are one per
-constructor, in order, with the constructor's field count and coordinate and an oriented
-right-hand side. -/
+/-- D6 at the installing step: the installed table follows the block convention. In the full
+case each rule has its constructor's field count and coordinate and an oriented right-hand side. -/
 theorem blockOf_recursor_rules (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (j : Fin (memberCountT b syn.registry))
@@ -1991,7 +1963,7 @@ theorem blockOf_recursor_rules (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (be
     let sSort := toSortIdx b.types.length syn.registry.length j
     let E₁ := P.E.snoc (.inductive (blockOf P b syn bev))
     let ρ₁ := blockRoles P b syn bev
-    ∃ hlen : rules.length = ι.allNctors sSort,
+    RecursorConvention.legacy.Table syn.onlyProp rules (∃ hlen : rules.length = ι.allNctors sSort,
       ∀ c : Fin rules.length,
         let rule := rules[c]
         let c' : Fin (ι.allNctors sSort) := c.cast hlen
@@ -2002,7 +1974,7 @@ theorem blockOf_recursor_rules (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (be
           let aux := (E₁.get .here).block.auxSorts a
           ρ₁.coord rule.ctor = some (.ctor aux.head aux.sort
             ((c'.cast (by rw [ha])).cast aux.nctors_eq.symm))) ∧
-        Model.OrientedRuleRhs ρ₁.coord .here (blockDecor P b syn bev) r.params sSort c' rule.rhs := by
+        Model.OrientedRuleRhs ρ₁.coord .here (blockDecor P b syn bev) r.params sSort c' rule.rhs) := by
   exact blockOf_recursor_rules_parts P b syn bev hlay j hr hk
 
 end D6Local
@@ -2044,7 +2016,7 @@ theorem InstalledBlock.recursor_rules_oriented {P : Pred} {ι : IndSig} {η : He
     (hk : r.kind = .recursor np ni nm nmin rules kf ind)
     {idx : ι.SortIdx} {dec : IndBlockDecor P.E η}
     (hc : P.ρ.coord r.name = some (.recr η idx)) (hdec : P.ρ.indDecor η = some dec) :
-    ∃ hlen : rules.length = ι.allNctors idx,
+    RecursorConvention.legacy.Table dec.onlyProp rules (∃ hlen : rules.length = ι.allNctors idx,
       ∀ c : Fin rules.length,
         let rule := rules[c]
         let c' : Fin (ι.allNctors idx) := c.cast hlen
@@ -2055,7 +2027,7 @@ theorem InstalledBlock.recursor_rules_oriented {P : Pred} {ι : IndSig} {η : He
              let aux := (P.E.get η).block.auxSorts a
              P.ρ.coord rule.ctor = some (.ctor aux.head aux.sort
                ((c'.cast (by rw [hidx])).cast aux.nctors_eq.symm))) ∧
-        Model.OrientedRuleRhs P.ρ.coord η dec r.params idx c' rule.rhs := by
+        Model.OrientedRuleRhs P.ρ.coord η dec r.params idx c' rule.rhs) := by
   rcases i with ⟨P₀, b, syn, rs, bev, ext, rfl, layout, rows_sub, rfl, roles⟩
   obtain ⟨j, rfl⟩ : ∃ j, toSortIdx b.types.length syn.registry.length j = idx :=
     ⟨_, toSortIdx_fromSortIdx _ _ idx⟩
@@ -2073,10 +2045,12 @@ theorem InstalledBlock.recursor_rules_oriented {P : Pred} {ι : IndSig} {η : He
     rows_sub _ (List.mem_append_right _ (List.getElem_mem hpos))
   have hrr := row_eq_of_name_eq_nodup P.denotes.nodup hr hr₀P hnm
   subst hrr
-  obtain ⟨hlen, hall⟩ := blockOf_recursor_rules P₀ b syn bev layout j hr₀ hk
+  have htable := blockOf_recursor_rules P₀ b syn bev layout j hr₀ hk
   have hdec₁ := roles.indDecor_mono .here (blockDecor P₀ b syn bev) rfl
   rw [hdec] at hdec₁
   cases hdec₁
+  refine htable.transport rfl ?_
+  rintro ⟨hlen, hall⟩
   refine ⟨hlen, fun c => ?_⟩
   obtain ⟨h1, h2, h3, h4⟩ := hall c
   refine ⟨h1, ?_, orientedRuleRhs_map ext roles.coord_mono h4⟩
@@ -2123,7 +2097,7 @@ theorem Provenance.recursor_rules_oriented {P : Pred} (hprov : P.Provenance) {r 
     (hk : r.kind = .recursor np ni nm nmin rules kf ind)
     {ι : IndSig} {η : Head P.ζ (.inductive ι)} {idx : ι.SortIdx} {dec : IndBlockDecor P.E η}
     (hc : P.ρ.coord r.name = some (.recr η idx)) (hdec : P.ρ.indDecor η = some dec) :
-    ∃ hlen : rules.length = ι.allNctors idx,
+    RecursorConvention.legacy.Table dec.onlyProp rules (∃ hlen : rules.length = ι.allNctors idx,
       ∀ c : Fin rules.length,
         let rule := rules[c]
         let c' : Fin (ι.allNctors idx) := c.cast hlen
@@ -2134,7 +2108,7 @@ theorem Provenance.recursor_rules_oriented {P : Pred} (hprov : P.Provenance) {r 
              let aux := (P.E.get η).block.auxSorts a
              P.ρ.coord rule.ctor = some (.ctor aux.head aux.sort
                ((c'.cast (by rw [hidx])).cast aux.nctors_eq.symm))) ∧
-        Model.OrientedRuleRhs P.ρ.coord η dec r.params idx c' rule.rhs := by
+        Model.OrientedRuleRhs P.ρ.coord η dec r.params idx c' rule.rhs) := by
   obtain ⟨i⟩ := Pred.installed_of_indDecor hprov hdec
   exact i.recursor_rules_oriented hr hk hc hdec
 

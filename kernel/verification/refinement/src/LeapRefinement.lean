@@ -15,6 +15,7 @@ public import LeapRefinement.Terms.Store
 public import LeapRefinement.Levels.Compare
 public import LeapRefinement.Levels.Universe
 public import LeapRefinement.Levels.Store
+public import LeapRefinement.Levels.Completeness
 public import LeapRefinement.Image
 public import LeapRefinement.Host.Boundary
 public import LeapRefinement.Host.Checkpoint

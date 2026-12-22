@@ -746,8 +746,8 @@ private theorem punit_sort_zero_ne_one {u : Level 0}
   simp [Level.eval_zero, Level.eval_succ] at hval
 
 private theorem quotType_headSpec_is_forallE {ζ : Sigs} {E : Env ζ}
-    {ηEq : Head ζ (.«inductive» Eq.sig)} {k : Nat} {Hspec : HeadSpec (ζ.snoc .quot) k}
-    (h : quotHeadSpec (E.snoc (.quot ηEq)) .here .type ((List.finRange k).map Level.param) = some Hspec) :
+    {ηEq : Head ζ (.«inductive» Eq.sig)} {k : Nat} {Hspec : HeadSpec (ζ.snoc (.quot .legacy)) k}
+    (h : quotHeadSpec (E.snoc (.quot (qr := .legacy) ηEq)) .here .type ((List.finRange k).map Level.param) = some Hspec) :
     ∃ A B, Hspec.type = .forallE A B := by
   cases k with
   | zero => simp [quotHeadSpec] at h
@@ -2512,15 +2512,15 @@ private theorem unread_quotient_bound (h : HistoryCut) (W₀ W₁ : World)
 
 private theorem quotient_type_not_sort {ζ : Sigs} {E : Env ζ}
     {ηEq : Head ζ (.«inductive» Eq.sig)} {k : Nat} {l : Level k}
-    {Hspec : HeadSpec (ζ.snoc .quot) k}
+    {Hspec : HeadSpec (ζ.snoc (.quot .legacy)) k}
     (hWF : EnvWF E) (hEqBlock : (E.get ηEq).block = Eq.block)
-    (hSpec : quotHeadSpec (E.snoc (.quot ηEq)) .here .type ((List.finRange k).map Level.param) = some Hspec)
-    (hTeq : TypeEq (E.snoc (.quot ηEq)) (@Ctx.nil (ζ.snoc .quot) k 0) (.sort l) Hspec.type) :
+    (hSpec : quotHeadSpec (E.snoc (.quot (qr := .legacy) ηEq)) .here .type ((List.finRange k).map Level.param) = some Hspec)
+    (hTeq : TypeEq (E.snoc (.quot (qr := .legacy) ηEq)) (@Ctx.nil (ζ.snoc (.quot .legacy)) k 0) (.sort l) Hspec.type) :
     False := by
-  have hWF' := EnvWF.snoc hWF (EntryWF.quot hEqBlock)
+  have hWF' := EnvWF.snoc hWF (EntryWF.quot (qr := .legacy) hEqBlock)
   obtain ⟨A, B, hQTy⟩ := quotType_headSpec_is_forallE hSpec
   rw [hQTy] at hTeq
-  have hnil : (E.snoc (.quot ηEq))[@Ctx.nil _ k 0] ⊢ ok := by constructor
+  have hnil : (E.snoc (.quot (qr := .legacy) ηEq))[@Ctx.nil _ k 0] ⊢ ok := by constructor
   exact typeEq_sort_ne_forallE hWF' hnil hTeq
 
 private theorem unread_quotient_sort (h : HistoryCut) (W₀ W₁ : World)
@@ -2603,7 +2603,7 @@ in a world `W₀` whose `coord` contains no `.quotMk` occurrence, submitting `Qu
 `Quotient .Induction` refutes `StepDeclCore`. -/
 theorem sep_H12_quotientElimBeforeMk (h : HistoryCut) (W₀ W₁ : World)
     (qKey : U32) (a : CapturedArenas)
-    (hNoMk : ∀ sc o (η : Head W₀.ζ .quot), (W₀.atScope sc).coord o ≠ some (.quotMk η)) :
+    (hNoMk : ∀ sc o (η : Head W₀.ζ (.quot .legacy)), (W₀.atScope sc).coord o ≠ some (.quotMk η)) :
     let evLift : SubmittedRecord := {
       epoch := 0
       captured := {

@@ -163,6 +163,7 @@ pub(crate) enum PackedKind {
     Proj = 8,
     Nat = 9,
     Str = 10,
+    ByteArray = 11,
 }
 
 impl PackedKind {
@@ -180,6 +181,7 @@ impl PackedKind {
             Self::Proj => 8,
             Self::Nat => 9,
             Self::Str => 10,
+            Self::ByteArray => 11,
         }
     }
 
@@ -197,6 +199,7 @@ impl PackedKind {
             8 => Some(Self::Proj),
             9 => Some(Self::Nat),
             10 => Some(Self::Str),
+            11 => Some(Self::ByteArray),
             _ => None,
         }
     }
@@ -269,7 +272,7 @@ impl PackedMeta {
 /// - `App(f, x)` / `Lam(d, b)` / `Pi(d, b)`: `a = f/d`, `b = x/b`
 /// - `Let(t, v, b)`: `a = t`, `b = extra_idx` where `extra[b] = [v, b]`
 /// - `Proj(n, i, s)`: `a = s`, `b = extra_idx` where `extra[b] = [n, i]`
-/// - `Nat(idx)` / `Str(idx)`: `a = idx` into `nats`/`strs`, `b = 0`
+/// - `Nat(idx)` / `Str(idx)` / `ByteArray(idx)`: `a = idx` into `nats`/`strs`/`byte_arrays`, `b = 0`
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PackedNode {
     a: u32,
@@ -303,7 +306,7 @@ impl PackedNode {
     }
 
     /// Primary payload (`Bound`/`Free`/`Sort` index, `Const` name, `Let` type,
-    /// `Proj` struct, or `Nat`/`Str` pool index).
+    /// `Proj` struct, or literal pool index).
     #[inline(always)]
     pub(crate) fn unary(&self) -> u32 {
         self.a
@@ -414,6 +417,7 @@ impl PackedNode {
             }
             PackedKind::Nat => NodeView::Nat,
             PackedKind::Str => NodeView::Str,
+            PackedKind::ByteArray => NodeView::ByteArray,
         }
     }
 
@@ -433,7 +437,7 @@ impl PackedNode {
             | PackedKind::Free
             | PackedKind::Sort
             | PackedKind::Nat
-            | PackedKind::Str => {
+            | PackedKind::Str | PackedKind::ByteArray => {
                 if b != 0 {
                     return Err("invalid unary packed node padding");
                 }
@@ -476,6 +480,7 @@ pub(crate) enum NodeView {
     Proj(u32, u32, u32),
     Nat,
     Str,
+    ByteArray,
 }
 
 /// Fast read-only slice view over `Storage` for hot traversals.
@@ -505,10 +510,10 @@ impl<'a> StorageView<'a> {
     }
 
     #[inline(always)]
-    fn packed_ref(self, e: u32) -> PackedNode {
+    fn packed_ref(self, e: u32) -> &'a PackedNode {
         let idx = e as usize;
         if idx < self.packed.len() {
-            self.packed[idx]
+            &self.packed[idx]
         } else {
             self.storage.packed_ref_slow(e)
         }
@@ -516,8 +521,7 @@ impl<'a> StorageView<'a> {
 
     #[inline(always)]
     pub(crate) fn view_node(self, e: u32) -> NodeView {
-        let p = self.packed_ref(e);
-        self.decode_view(&p)
+        self.decode_view(self.packed_ref(e))
     }
 
     #[inline(always)]
@@ -527,7 +531,7 @@ impl<'a> StorageView<'a> {
 
     #[inline(always)]
     pub(crate) fn with_const_universe_args<R>(self, e: u32, f: impl FnOnce(&[u32]) -> R) -> R {
-        self.storage.with_const_universe_args_from_packed(self.packed_ref(e), f)
+        self.storage.with_const_universe_args_from_packed(*self.packed_ref(e), f)
     }
 }
 
@@ -541,6 +545,7 @@ pub(crate) struct StorageCheckpoint {
     pub(crate) wide_masks: usize,
     pub(crate) nats: usize,
     pub(crate) strs: usize,
+    pub(crate) byte_arrays: usize,
 }
 
 /// Sealed, read-only term-storage base shared across thawed inputs.
@@ -551,6 +556,7 @@ pub(crate) struct FrozenStorage {
     wide_masks: crate::storage::Base<u64>,
     nats: crate::storage::Base<Arc<BigUint>>,
     strs: crate::storage::Base<Arc<String>>,
+    byte_arrays: crate::storage::Base<Arc<Vec<u8>>>,
     free_bounds: crate::storage::Base<[u32; 2]>,
     hints: Option<Arc<crate::hint_index::HintIndex>>,
     free_names: Cache,
@@ -564,6 +570,7 @@ impl FrozenStorage {
             + self.wide_masks.shared_page_bytes()
             + self.nats.shared_page_bytes()
             + self.strs.shared_page_bytes()
+            + self.byte_arrays.shared_page_bytes()
             + self.free_bounds.shared_page_bytes()
     }
 
@@ -574,6 +581,7 @@ impl FrozenStorage {
         self.wide_masks.renew_pages();
         self.nats.renew_pages();
         self.strs.renew_pages();
+        self.byte_arrays.renew_pages();
         self.free_bounds.renew_pages();
     }
 
@@ -586,6 +594,7 @@ pub(crate) struct Storage {
     wide_masks: Arena<u64>,
     nats: Arena<Arc<BigUint>>,
     strs: Arena<Arc<String>>,
+    byte_arrays: Arena<Arc<Vec<u8>>>,
     /// Exact `[node_id, free]` bounds for the rare nodes where `free >= FREE_SAT` (`127`),
     /// kept sorted by strictly increasing `node_id`.
     free_bounds: Arena<[u32; 2]>,
@@ -723,6 +732,7 @@ pub(crate) struct StorageLease {
     wide_masks: crate::verified_arena::ArenaLease,
     nats: crate::verified_arena::ArenaLease,
     strs: crate::verified_arena::ArenaLease,
+    byte_arrays: crate::verified_arena::ArenaLease,
     free_bounds: crate::verified_arena::ArenaLease,
     hints: HintsLease,
 }
@@ -756,8 +766,7 @@ pub(crate) fn make_node(shape: Shape) -> Option<Node> {
 
 impl Store for Storage {
     fn shape(&self, e: u32) -> Shape {
-        let p = self.packed_uncached(e as usize);
-        match self.view_packed(&p) {
+        match self.view_packed(&self.packed[e as usize]) {
             NodeView::Bound(i) => Shape::Bound(i),
             NodeView::App(a, b) => Shape::App(a, b),
             NodeView::Lam(a, b) => Shape::Bind(true, a, b),
@@ -768,8 +777,7 @@ impl Store for Storage {
         }
     }
     fn bound(&self, e: u32) -> u64 {
-        let p = self.packed_uncached(e as usize);
-        self.loose_from_packed(&p)
+        self.loose_from_packed(&self.packed[e as usize])
     }
     fn argument_count(&self) -> usize {
         self.values.len()
@@ -779,9 +787,9 @@ impl Store for Storage {
     }
     #[inline(always)]
     fn may_contain_atom(&self, e: u32, target: u32) -> bool {
-        match self.try_packed_uncached(target as usize) {
+        match self.packed.try_get(target as usize) {
             Some(p) if p.kind == PackedKind::Free => {
-                let f = self.packed_uncached(e as usize).inline_free();
+                let f = self.packed[e as usize].inline_free();
                 if f < FREE_SAT {
                     u32::from(f) > p.a
                 } else if p.a < u32::from(FREE_SAT) {
@@ -820,7 +828,7 @@ impl Store for Storage {
             Shape::Bind(true, a, b) => self.intern_binary(PackedKind::Lam, true, 6, a, b),
             Shape::Bind(false, a, b) => self.intern_binary(PackedKind::Pi, true, 7, a, b),
             Shape::Bound(i) => self.intern_bound(i),
-            Shape::Rigid(key) => match self.try_packed_uncached(key as usize) {
+            Shape::Rigid(key) => match self.packed.try_get(key as usize) {
                 Some(p)
                     if !matches!(
                         p.kind,
@@ -854,6 +862,7 @@ impl Default for Storage {
             wide_masks: Arena::default(),
             nats: Arena::default(),
             strs: Arena::default(),
+            byte_arrays: Arena::default(),
             free_bounds: Arena::default(),
             free_tail: Vec::new(),
             free_tail_base: usize::MAX,
@@ -878,6 +887,7 @@ impl Storage {
             wide_masks: self.wide_masks.len(),
             nats: self.nats.len(),
             strs: self.strs.len(),
+            byte_arrays: self.byte_arrays.len(),
         }
     }
 
@@ -891,13 +901,13 @@ impl Storage {
     }
 
     #[inline(always)]
-    pub(crate) fn packed_ref(&self, e: u32) -> PackedNode {
-        self.packed_uncached(e as usize)
+    pub(crate) fn packed_ref(&self, e: u32) -> &PackedNode {
+        &self.packed[e as usize]
     }
 
     #[inline(always)]
     pub(crate) fn extra_pair(&self, idx: u32) -> [u32; 2] {
-        self.extra_uncached(idx as usize)
+        self.extra[idx as usize]
     }
 
     /// Decode the exact loose-variable mask (or `ALL_VARIABLES`) of an already-fetched `PackedNode`.
@@ -906,22 +916,21 @@ impl Storage {
         match p.decode_meta_tag() {
             MaskTag::Inline(u) => u64::from(u),
             MaskTag::AllShort | MaskTag::WideBound(_) => ALL_VARIABLES,
-            MaskTag::WideMask(idx) => self.wide_masks_uncached(idx),
+            MaskTag::WideMask(idx) => self.wide_masks[idx],
         }
     }
 
     /// Decode the exact loose-variable mask (or `ALL_VARIABLES`) of stored node `e`.
     #[inline(always)]
     pub(crate) fn mask_at(&self, e: u32) -> u64 {
-        let p = self.packed_uncached(e as usize);
-        self.mask_from_packed(&p)
+        self.mask_from_packed(&self.packed[e as usize])
     }
 
     /// Decode the exact loose bound of an already-fetched `PackedNode`.
     #[inline(always)]
     pub(crate) fn loose_from_packed(&self, p: &PackedNode) -> u64 {
         match p.decode_meta_tag() {
-            MaskTag::WideBound(idx) => self.wide_masks_uncached(idx),
+            MaskTag::WideBound(idx) => self.wide_masks[idx],
             _ => u64::from(p.rng),
         }
     }
@@ -940,6 +949,7 @@ impl Storage {
         let wide_masks = self.wide_masks.seal_shared()?;
         let nats = self.nats.seal_shared()?;
         let strs = self.strs.seal_shared()?;
+        let byte_arrays = self.byte_arrays.seal_shared()?;
         let free_bounds = self.free_bounds.seal_shared()?;
         Some(FrozenStorage {
             packed,
@@ -948,6 +958,7 @@ impl Storage {
             wide_masks,
             nats,
             strs,
+            byte_arrays,
             free_bounds,
             hints: self.hints.packed.clone(),
             free_names: self.free_names.fork(),
@@ -963,6 +974,7 @@ impl Storage {
             wide_masks: Arena::from_base(base.wide_masks.share()),
             nats: Arena::from_base(base.nats.share()),
             strs: Arena::from_base(base.strs.share()),
+            byte_arrays: Arena::from_base(base.byte_arrays.share()),
             free_bounds: Arena::from_base(base.free_bounds.share()),
             hints: TermHints { packed: base.hints.clone(), ..TermHints::default() },
             free_names: base.free_names.fork(),
@@ -979,6 +991,7 @@ impl Storage {
         wide_masks: Arena<u64>,
         nats: Arena<Arc<BigUint>>,
         strs: Arena<Arc<String>>,
+        byte_arrays: Arena<Arc<Vec<u8>>>,
         hints: crate::hint_index::HintIndex,
         free_names_pairs: &[u32],
         free_bounds_pairs: &[u32],
@@ -991,6 +1004,7 @@ impl Storage {
             wide_masks,
             nats,
             strs,
+            byte_arrays,
             hints: TermHints::from_packed(hints),
             ..Self::default()
         };
@@ -1023,27 +1037,30 @@ impl Storage {
         Ok(storage)
     }
 
-    /// If all 6 image-backed term arenas (and packed hints) share one flat image prefix
+    /// If all 7 image-backed term arenas (and packed hints) share one flat image prefix
     /// matching its section counts, return that image.
     pub(crate) fn image_prefix_all(&self) -> Option<&Arc<crate::flat::Image>> {
-        use crate::flat::{EXTRA, LEVEL_ARGS, NATS, PACKED_NODES, STRS, WIDE_MASKS};
+        use crate::flat::{BYTE_ARRAYS, EXTRA, LEVEL_ARGS, NATS, PACKED_NODES, STRS, WIDE_MASKS};
         let (img, n_packed) = self.packed.image_prefix()?;
         let (e_img, n_extra) = self.extra.image_prefix()?;
         let (la_img, n_level_args) = self.level_args.image_prefix()?;
         let (wm_img, n_wide_masks) = self.wide_masks.image_prefix()?;
         let (nat_img, n_nats) = self.nats.image_prefix()?;
         let (str_img, n_strs) = self.strs.image_prefix()?;
+        let (byte_array_img, n_byte_arrays) = self.byte_arrays.image_prefix()?;
         if Arc::ptr_eq(img, e_img)
             && Arc::ptr_eq(img, la_img)
             && Arc::ptr_eq(img, wm_img)
             && Arc::ptr_eq(img, nat_img)
             && Arc::ptr_eq(img, str_img)
+            && Arc::ptr_eq(img, byte_array_img)
             && n_packed == img.records(PACKED_NODES)
             && n_extra == img.records(EXTRA)
             && n_level_args == img.records(LEVEL_ARGS)
             && n_wide_masks == img.records(WIDE_MASKS)
             && n_nats == img.records(NATS)
             && n_strs == img.records(STRS)
+            && n_byte_arrays == img.records(BYTE_ARRAYS)
             && self
                 .hints
                 .packed
@@ -1060,24 +1077,14 @@ impl Storage {
         self.free_names.get(&(var, 0, 0)) == Some(id)
     }
 
-    #[inline(always)]
     pub(crate) fn packed_uncached(&self, i: usize) -> PackedNode {
         *self.packed.get_uncached(i).as_ref()
-    }
-
-    #[inline(always)]
-    pub(crate) fn try_packed_uncached(&self, i: usize) -> Option<PackedNode> {
-        if i >= self.packed.len() {
-            return None;
-        }
-        Some(*self.packed.get_uncached(i).as_ref())
     }
 
     pub(crate) fn extra_len(&self) -> usize {
         self.extra.len()
     }
 
-    #[inline(always)]
     pub(crate) fn extra_uncached(&self, i: usize) -> [u32; 2] {
         *self.extra.get_uncached(i).as_ref()
     }
@@ -1086,7 +1093,6 @@ impl Storage {
         self.level_args.len()
     }
 
-    #[inline(always)]
     pub(crate) fn level_args_uncached(&self, i: usize) -> u32 {
         *self.level_args.get_uncached(i).as_ref()
     }
@@ -1095,7 +1101,6 @@ impl Storage {
         self.wide_masks.len()
     }
 
-    #[inline(always)]
     pub(crate) fn wide_masks_uncached(&self, i: usize) -> u64 {
         *self.wide_masks.get_uncached(i).as_ref()
     }
@@ -1116,6 +1121,14 @@ impl Storage {
         self.strs.get_uncached(i)
     }
 
+    pub(crate) fn byte_arrays_len(&self) -> usize {
+        self.byte_arrays.len()
+    }
+
+    pub(crate) fn byte_array_uncached(&self, i: usize) -> crate::storage::EntryRef<'_, Arc<Vec<u8>>> {
+        self.byte_arrays.get_uncached(i)
+    }
+
     pub(crate) fn leased(&self) -> bool {
         self.packed.leased()
             || self.extra.leased()
@@ -1123,18 +1136,8 @@ impl Storage {
             || self.wide_masks.leased()
             || self.nats.leased()
             || self.strs.leased()
+            || self.byte_arrays.leased()
             || self.free_bounds.leased()
-    }
-
-    pub(crate) fn allocation_counts(&self) -> ((usize, usize), (usize, usize)) {
-        let p = self.packed.allocation_counts();
-        let e = self.extra.allocation_counts();
-        let l = self.level_args.allocation_counts();
-        let w = self.wide_masks.allocation_counts();
-        let n = self.nats.allocation_counts();
-        let s = self.strs.allocation_counts();
-        let f = self.free_bounds.allocation_counts();
-        (p, (e.0 + l.0 + w.0 + n.0 + s.0 + f.0, e.1 + l.1 + w.1 + n.1 + s.1 + f.1))
     }
 
     pub(crate) fn trim_pass(&mut self, budget: &mut crate::parse::pages::Budget) {
@@ -1144,19 +1147,20 @@ impl Storage {
         budget.visit(&mut self.wide_masks);
         budget.visit(&mut self.nats);
         budget.visit(&mut self.strs);
+        budget.visit(&mut self.byte_arrays);
         budget.visit(&mut self.free_bounds);
     }
 
     #[cold]
     #[inline(never)]
-    pub(crate) fn packed_ref_slow(&self, e: u32) -> PackedNode {
-        self.packed_uncached(e as usize)
+    pub(crate) fn packed_ref_slow(&self, e: u32) -> &PackedNode {
+        &self.packed[e as usize]
     }
 
     #[cold]
     #[inline(never)]
     pub(crate) fn extra_at_slow(&self, idx: u32) -> [u32; 2] {
-        self.extra_uncached(idx as usize)
+        self.extra[idx as usize]
     }
 
     #[inline(always)]
@@ -1172,16 +1176,16 @@ impl Storage {
     /// Decode `PackedNode` into a `NodeView`.
     #[inline(always)]
     pub(crate) fn view_packed(&self, p: &PackedNode) -> NodeView {
-        p.decode_view(|idx| self.extra_uncached(idx as usize))
+        p.decode_view(|idx| self.extra[idx as usize])
     }
 
     /// Element-wise decode of pooled universe arguments at `off`.
     pub(crate) fn level_args_at(&self, off: usize) -> SmallVec<[u32; 4]> {
-        let len = self.level_args_uncached(off) as usize;
+        let len = self.level_args[off] as usize;
         let mut out = SmallVec::with_capacity(len);
         let mut i = 0;
         while i < len {
-            out.push(self.level_args_uncached(off + 1 + i));
+            out.push(self.level_args[off + 1 + i]);
             i += 1;
         }
         out
@@ -1221,7 +1225,7 @@ impl Storage {
     /// Decode a `PackedNode` into an owned `Node`.
     #[inline]
     pub(crate) fn unpack_packed(&self, p: PackedNode) -> Node {
-        match p.decode_view(|idx| self.extra_uncached(idx as usize)) {
+        match p.decode_view(|idx| self.extra[idx as usize]) {
             NodeView::Bound(i) => Node::Bound(i),
             NodeView::Free(i) => Node::Free(i),
             NodeView::Sort(l) => Node::Sort(l),
@@ -1236,13 +1240,14 @@ impl Storage {
             NodeView::Proj(n, i, s) => Node::Proj(n, i, s),
             NodeView::Nat => Node::Nat(self.nats[p.a as usize].clone()),
             NodeView::Str => Node::Str(self.strs[p.a as usize].clone()),
+            NodeView::ByteArray => Node::ByteArray(self.byte_arrays[p.a as usize].clone()),
         }
     }
 
     /// Total node read decoding the stored entry at `e` into a `Node`.
     #[inline]
     pub(crate) fn unpack(&self, e: u32) -> Node {
-        self.unpack_packed(self.packed_uncached(e as usize))
+        self.unpack_packed(self.packed[e as usize])
     }
 
     /// Uncached total node read for snapshot encoding without populating decoded page caches.
@@ -1276,20 +1281,20 @@ impl Storage {
             NodeView::Proj(n, i, s) => Node::Proj(n, i, s),
             NodeView::Nat => Node::Nat(Arc::clone(self.nats.get_uncached(p.a as usize).as_ref())),
             NodeView::Str => Node::Str(Arc::clone(self.strs.get_uncached(p.a as usize).as_ref())),
+            NodeView::ByteArray => Node::ByteArray(Arc::clone(self.byte_arrays.get_uncached(p.a as usize).as_ref())),
         }
     }
 
     /// Allocation-free copy projection of the stored entry at `e`.
     #[inline(always)]
     pub(crate) fn view_node(&self, e: u32) -> NodeView {
-        let p = self.packed_uncached(e as usize);
-        self.view_packed(&p)
+        self.view_packed(&self.packed[e as usize])
     }
 
     /// Checked allocation-free projection of the stored entry at `e`.
     #[inline]
     pub(crate) fn try_view_node(&self, e: u32) -> Option<NodeView> {
-        self.try_packed_uncached(e as usize).map(|p| self.view_packed(&p))
+        self.packed.try_get(e as usize).map(|p| self.view_packed(p))
     }
 
     /// Owned copy of the universe arguments of `Node::Const` at `e`.
@@ -1297,13 +1302,13 @@ impl Storage {
     /// read-only hot loops use [`Self::with_const_universe_args`] to avoid copying.
     #[inline]
     pub(crate) fn const_universe_args(&self, e: u32) -> SmallVec<[u32; 4]> {
-        self.const_universe_args_from_packed(self.packed_uncached(e as usize))
+        self.const_universe_args_from_packed(self.packed[e as usize])
     }
 
     /// Natural literal value of `Node::Nat` at `e`.
     #[inline]
     pub(crate) fn nat_literal(&self, e: u32) -> &BigUint {
-        let p = self.packed_uncached(e as usize);
+        let p = self.packed[e as usize];
         debug_assert_eq!(p.kind, PackedKind::Nat);
         &self.nats[p.a as usize]
     }
@@ -1311,9 +1316,20 @@ impl Storage {
     /// String literal value of `Node::Str` at `e`.
     #[inline]
     pub(crate) fn str_literal(&self, e: u32) -> &str {
-        let p = self.packed_uncached(e as usize);
+        let p = self.packed[e as usize];
         debug_assert_eq!(p.kind, PackedKind::Str);
         &self.strs[p.a as usize]
+    }
+
+    #[inline]
+    pub(crate) fn byte_array_literal(&self, e: u32) -> &Arc<Vec<u8>> {
+        let p = self.packed[e as usize];
+        debug_assert_eq!(p.kind, PackedKind::ByteArray);
+        self.byte_array_literal_at(p.a)
+    }
+
+    pub(crate) fn byte_array_literal_at(&self, index: u32) -> &Arc<Vec<u8>> {
+        &self.byte_arrays[index as usize]
     }
 
     /// Cold path for `meta_from_packed` when `rng == u16::MAX`, `u` is escaped/`U_ALL`, or `free >= FREE_SAT`.
@@ -1330,8 +1346,8 @@ impl Storage {
         match p.decode_meta_tag() {
             MaskTag::Inline(u) => Meta::new(u64::from(p.rng), u64::from(u), free, poly),
             MaskTag::AllShort => Meta::new(u64::from(p.rng), ALL_VARIABLES, free, poly),
-            MaskTag::WideMask(idx) => Meta::new(u64::from(p.rng), self.wide_masks_uncached(idx), free, poly),
-            MaskTag::WideBound(idx) => Meta::new(self.wide_masks_uncached(idx), ALL_VARIABLES, free, poly),
+            MaskTag::WideMask(idx) => Meta::new(u64::from(p.rng), self.wide_masks[idx], free, poly),
+            MaskTag::WideBound(idx) => Meta::new(self.wide_masks[idx], ALL_VARIABLES, free, poly),
         }
     }
 
@@ -1355,13 +1371,13 @@ impl Storage {
     /// Total metadata read at `e`.
     #[inline(always)]
     pub(crate) fn meta_at(&self, e: u32) -> Meta {
-        self.meta_from_packed(e, self.packed_uncached(e as usize))
+        self.meta_from_packed(e, self.packed[e as usize])
     }
 
     /// Checked metadata read returning `None` when `e` is out of bounds.
     #[inline]
     pub(crate) fn try_meta_at(&self, e: u32) -> Option<Meta> {
-        self.try_packed_uncached(e as usize).map(|p| self.meta_from_packed(e, p))
+        self.packed.try_get(e as usize).copied().map(|p| self.meta_from_packed(e, p))
     }
 
     #[inline(always)]
@@ -1376,7 +1392,7 @@ impl Storage {
 
     #[inline(always)]
     pub(crate) fn has_free_at(&self, e: u32) -> bool {
-        self.packed_uncached(e as usize).has_free()
+        self.packed[e as usize].has_free()
     }
 
     #[inline(always)]
@@ -1426,7 +1442,7 @@ impl Storage {
     /// vector first, falling back to binary search over the frozen `free_bounds` prefix.
     #[inline(always)]
     pub(crate) fn free_bound_lookup(&self, e: u32) -> Option<u32> {
-        let p = self.try_packed_uncached(e as usize)?;
+        let p = *self.packed.try_get(e as usize)?;
         if p.inline_free() < FREE_SAT {
             return None;
         }
@@ -1478,24 +1494,24 @@ impl Storage {
 
     #[inline(always)]
     pub(crate) fn free_at(&self, e: u32) -> u32 {
-        self.free_from_packed(e, self.packed_uncached(e as usize))
+        self.free_from_packed(e, self.packed[e as usize])
     }
 
     #[inline(always)]
     pub(crate) fn polymorphic_at(&self, e: u32) -> bool {
-        self.packed_uncached(e as usize).polymorphic()
+        self.packed[e as usize].polymorphic()
     }
 
     #[inline(always)]
     pub(crate) fn short_bound_at(&self, e: u32) -> u16 {
-        self.packed_uncached(e as usize).rng
+        self.packed[e as usize].rng
     }
 
     /// Borrow the universe arguments of `Node::Const` at `e` without copying into a `SmallVec`.
     /// Used in read-only hot loops (`parse.rs` stream checks, `inductive.rs` predicates).
     #[inline(always)]
     pub(crate) fn with_const_universe_args<R>(&self, e: u32, f: impl FnOnce(&[u32]) -> R) -> R {
-        self.with_const_universe_args_from_packed(self.packed_uncached(e as usize), f)
+        self.with_const_universe_args_from_packed(self.packed[e as usize], f)
     }
 
     /// Compare already-fetched packed node `p` against `other` by decoded content without cloning.
@@ -1509,10 +1525,10 @@ impl Storage {
             | (PackedKind::Lam, Node::Lam(a, b))
             | (PackedKind::Pi, Node::Pi(a, b)) => p.a == *a && p.b == *b,
             (PackedKind::Let, Node::Let(t, v, b)) => {
-                p.a == *t && self.extra_uncached(p.b as usize) == [*v, *b]
+                p.a == *t && self.extra[p.b as usize] == [*v, *b]
             }
             (PackedKind::Proj, Node::Proj(n, i, s)) => {
-                p.a == *s && self.extra_uncached(p.b as usize) == [*n, *i]
+                p.a == *s && self.extra[p.b as usize] == [*n, *i]
             }
             (PackedKind::Const, Node::Const(n, us)) => {
                 if p.a != *n {
@@ -1523,13 +1539,13 @@ impl Storage {
                     ConstLevelsTag::Empty => slice.is_empty(),
                     ConstLevelsTag::Single(l) => slice.len() == 1 && slice[0] == l,
                     ConstLevelsTag::Pooled(off) => {
-                        let len = self.level_args_uncached(off) as usize;
+                        let len = self.level_args[off] as usize;
                         if len != slice.len() {
                             return false;
                         }
                         let mut i = 0;
                         while i < len {
-                            if self.level_args_uncached(off + 1 + i) != slice[i] {
+                            if self.level_args[off + 1 + i] != slice[i] {
                                 return false;
                             }
                             i += 1;
@@ -1540,6 +1556,7 @@ impl Storage {
             }
             (PackedKind::Nat, Node::Nat(n)) => *self.nats[p.a as usize] == **n,
             (PackedKind::Str, Node::Str(s)) => *self.strs[p.a as usize] == **s,
+            (PackedKind::ByteArray, Node::ByteArray(s)) => *self.byte_arrays[p.a as usize] == **s,
             _ => false,
         }
     }
@@ -1547,7 +1564,7 @@ impl Storage {
     /// Compare stored node `e` against `other` by decoded content without cloning.
     #[inline]
     pub(crate) fn same_node(&self, e: u32, other: &Node) -> bool {
-        self.same_packed(self.packed_uncached(e as usize), other)
+        self.same_packed(self.packed[e as usize], other)
     }
 
     /// Compare two stored nodes `a` and `b` by decoded content.
@@ -1556,8 +1573,8 @@ impl Storage {
         if a == b {
             return true;
         }
-        let pa = self.packed_uncached(a as usize);
-        let pb = self.packed_uncached(b as usize);
+        let pa = self.packed[a as usize];
+        let pb = self.packed[b as usize];
         if pa.kind != pb.kind {
             return false;
         }
@@ -1565,7 +1582,7 @@ impl Storage {
             PackedKind::Bound | PackedKind::Free | PackedKind::Sort => pa.a == pb.a,
             PackedKind::App | PackedKind::Lam | PackedKind::Pi => pa.a == pb.a && pa.b == pb.b,
             PackedKind::Let | PackedKind::Proj => {
-                pa.a == pb.a && self.extra_uncached(pa.b as usize) == self.extra_uncached(pb.b as usize)
+                pa.a == pb.a && self.extra[pa.b as usize] == self.extra[pb.b as usize]
             }
             PackedKind::Const => {
                 if pa.a != pb.a {
@@ -1575,14 +1592,14 @@ impl Storage {
                     (ConstLevelsTag::Empty, ConstLevelsTag::Empty) => true,
                     (ConstLevelsTag::Single(x), ConstLevelsTag::Single(y)) => x == y,
                     (ConstLevelsTag::Pooled(oa), ConstLevelsTag::Pooled(ob)) => {
-                        let la = self.level_args_uncached(oa) as usize;
-                        let lb = self.level_args_uncached(ob) as usize;
+                        let la = self.level_args[oa] as usize;
+                        let lb = self.level_args[ob] as usize;
                         if la != lb {
                             return false;
                         }
                         let mut i = 0;
                         while i < la {
-                            if self.level_args_uncached(oa + 1 + i) != self.level_args_uncached(ob + 1 + i) {
+                            if self.level_args[oa + 1 + i] != self.level_args[ob + 1 + i] {
                                 return false;
                             }
                             i += 1;
@@ -1594,6 +1611,7 @@ impl Storage {
             }
             PackedKind::Nat => self.nats[pa.a as usize] == self.nats[pb.a as usize],
             PackedKind::Str => self.strs[pa.a as usize] == self.strs[pb.a as usize],
+            PackedKind::ByteArray => self.byte_arrays[pa.a as usize] == self.byte_arrays[pb.a as usize],
         }
     }
 
@@ -1622,7 +1640,7 @@ impl Storage {
         let index = next_index(self.packed.len())?;
 
         // Check side-pool capacities before pushing anything.
-        let (kind, a, b, push_extra, push_levels, push_nat, push_str): (
+        let (kind, a, b, push_extra, push_levels, push_nat, push_str, push_bytes): (
             PackedKind,
             u32,
             u32,
@@ -1630,27 +1648,28 @@ impl Storage {
             Option<UniverseArgs>,
             Option<Arc<BigUint>>,
             Option<Arc<String>>,
+            Option<Arc<Vec<u8>>>,
         ) = match node {
-            Node::Bound(i) => (PackedKind::Bound, i, 0, None, None, None, None),
-            Node::Free(i) => (PackedKind::Free, i, 0, None, None, None, None),
-            Node::Sort(l) => (PackedKind::Sort, l, 0, None, None, None, None),
-            Node::App(f, x) => (PackedKind::App, f, x, None, None, None, None),
-            Node::Lam(d, body) => (PackedKind::Lam, d, body, None, None, None, None),
-            Node::Pi(d, body) => (PackedKind::Pi, d, body, None, None, None, None),
+            Node::Bound(i) => (PackedKind::Bound, i, 0, None, None, None, None, None),
+            Node::Free(i) => (PackedKind::Free, i, 0, None, None, None, None, None),
+            Node::Sort(l) => (PackedKind::Sort, l, 0, None, None, None, None, None),
+            Node::App(f, x) => (PackedKind::App, f, x, None, None, None, None, None),
+            Node::Lam(d, body) => (PackedKind::Lam, d, body, None, None, None, None, None),
+            Node::Pi(d, body) => (PackedKind::Pi, d, body, None, None, None, None, None),
             Node::Let(t, v, body) => {
                 let idx = u32::try_from(self.extra.len()).ok()?;
-                (PackedKind::Let, t, idx, Some([v, body]), None, None, None)
+                (PackedKind::Let, t, idx, Some([v, body]), None, None, None, None)
             }
             Node::Proj(n, i, s) => {
                 let idx = u32::try_from(self.extra.len()).ok()?;
-                (PackedKind::Proj, s, idx, Some([n, i]), None, None, None)
+                (PackedKind::Proj, s, idx, Some([n, i]), None, None, None, None)
             }
             Node::Const(n, us) => {
                 let slice = us.as_slice();
                 if slice.is_empty() {
-                    (PackedKind::Const, n, 0, None, None, None, None)
+                    (PackedKind::Const, n, 0, None, None, None, None, None)
                 } else if slice.len() == 1 && slice[0] < WIDE_BIT {
-                    (PackedKind::Const, n, WIDE_BIT | slice[0], None, None, None, None)
+                    (PackedKind::Const, n, WIDE_BIT | slice[0], None, None, None, None, None)
                 } else {
                     let _len_u32 = u32::try_from(slice.len()).ok()?;
                     let off = self.level_args.len();
@@ -1659,16 +1678,20 @@ impl Storage {
                         return None;
                     }
                     let b = u32::try_from(off + 1).ok()?;
-                    (PackedKind::Const, n, b, None, Some(us), None, None)
+                    (PackedKind::Const, n, b, None, Some(us), None, None, None)
                 }
             }
             Node::Nat(v) => {
                 let idx = u32::try_from(self.nats.len()).ok()?;
-                (PackedKind::Nat, idx, 0, None, None, Some(v), None)
+                (PackedKind::Nat, idx, 0, None, None, Some(v), None, None)
             }
             Node::Str(v) => {
                 let idx = u32::try_from(self.strs.len()).ok()?;
-                (PackedKind::Str, idx, 0, None, None, None, Some(v))
+                (PackedKind::Str, idx, 0, None, None, None, Some(v), None)
+            }
+            Node::ByteArray(v) => {
+                let idx = u32::try_from(self.byte_arrays.len()).ok()?;
+                (PackedKind::ByteArray, idx, 0, None, None, None, None, Some(v))
             }
         };
 
@@ -1713,6 +1736,9 @@ impl Storage {
         if let Some(v) = push_str {
             self.strs.push(v);
         }
+        if let Some(v) = push_bytes {
+            self.byte_arrays.push(v);
+        }
         if let Some(w) = push_wide {
             self.wide_masks.push(w);
         }
@@ -1729,10 +1755,10 @@ impl Storage {
     #[inline(always)]
     pub(crate) fn import_binary(&mut self, kind: PackedKind, a: u32, b: u32, binder: bool) -> u32 {
         let tail = self.packed.unfrozen_tail();
-        let (pa, pb): (PackedNode, PackedNode) = if !tail.is_empty() {
-            (tail[a as usize], tail[b as usize])
+        let (pa, pb): (&PackedNode, &PackedNode) = if !tail.is_empty() {
+            (&tail[a as usize], &tail[b as usize])
         } else {
-            (self.packed_uncached(a as usize), self.packed_uncached(b as usize))
+            (&self.packed[a as usize], &self.packed[b as usize])
         };
         let (pa_u, pb_u) = (pa.u, pb.u);
         let (pa_rng, pb_rng) = (pa.rng, pb.rng);
@@ -1762,6 +1788,8 @@ impl Storage {
             self.packed.push(PackedNode { a, b, u: U_ALL, kind, flags, rng });
             return index;
         }
+        let pa = *pa;
+        let pb = *pb;
         self.import_compound_slow(kind, a, b, pa, pb, binder)
     }
 
@@ -1789,13 +1817,13 @@ impl Storage {
                     u64::from(pa.u)
                 } else {
                     let idx = (pa.u & !WIDE_BIT) as usize;
-                    if !wide.is_empty() { wide[idx] } else { self.wide_masks_uncached(idx) }
+                    if !wide.is_empty() { wide[idx] } else { self.wide_masks[idx] }
                 };
                 let mb = if (pb.u & WIDE_BIT) == 0 {
                     u64::from(pb.u)
                 } else {
                     let idx = (pb.u & !WIDE_BIT) as usize;
-                    if !wide.is_empty() { wide[idx] } else { self.wide_masks_uncached(idx) }
+                    if !wide.is_empty() { wide[idx] } else { self.wide_masks[idx] }
                 };
                 let combined = ma | if binder { mb >> 1 } else { mb };
                 if combined < (1u64 << 31) {
@@ -1865,7 +1893,7 @@ impl Storage {
     }
     pub(crate) fn free_variable(&mut self, var: u32) -> Option<u32> {
         if let Some(index) = self.free_names.get(&(var, 0, 0))
-            && let Some(p) = self.try_packed_uncached(index as usize)
+            && let Some(p) = self.packed.try_get(index as usize)
             && p.kind == PackedKind::Free
             && p.a == var
         {
@@ -1922,12 +1950,12 @@ impl Storage {
                 polymorphic: leaf,
                 ..Meta::default()
             },
-            Node::Nat(_) | Node::Str(_) => Meta::default(),
+            Node::Nat(_) | Node::Str(_) | Node::ByteArray(_) => Meta::default(),
         })
     }
     #[inline(always)]
     fn matches_hint(&self, id: u32, node: &Node, leaf: bool) -> bool {
-        let Some(p) = self.try_packed_uncached(id as usize) else {
+        let Some(&p) = self.packed.try_get(id as usize) else {
             return false;
         };
         self.same_packed(p, node) && (!leaf || p.polymorphic())
@@ -1938,7 +1966,7 @@ impl Storage {
     #[inline(always)]
     pub(crate) fn fingerprint_packed(&self, id: u32) -> u64 {
         use crate::verified_node_eq::mix_hint;
-        let p = self.packed_uncached(id as usize);
+        let p = &self.packed[id as usize];
         match p.kind {
             PackedKind::Bound => mix_hint(1, u64::from(p.a)),
             PackedKind::Free => mix_hint(2, u64::from(p.a)),
@@ -1949,10 +1977,10 @@ impl Storage {
                     ConstLevelsTag::Empty => hash,
                     ConstLevelsTag::Single(l) => mix_hint(hash, u64::from(l)),
                     ConstLevelsTag::Pooled(off) => {
-                        let len = self.level_args_uncached(off) as usize;
+                        let len = self.level_args[off] as usize;
                         let mut i = 0;
                         while i < len {
-                            hash = mix_hint(hash, u64::from(self.level_args_uncached(off + 1 + i)));
+                            hash = mix_hint(hash, u64::from(self.level_args[off + 1 + i]));
                             i += 1;
                         }
                         hash
@@ -1963,11 +1991,11 @@ impl Storage {
             PackedKind::Lam => mix_hint(mix_hint(6, u64::from(p.a)), u64::from(p.b)),
             PackedKind::Pi => mix_hint(mix_hint(7, u64::from(p.a)), u64::from(p.b)),
             PackedKind::Let => {
-                let [v, b] = self.extra_uncached(p.b as usize);
+                let [v, b] = self.extra[p.b as usize];
                 mix_hint(mix_hint(mix_hint(8, u64::from(p.a)), u64::from(v)), u64::from(b))
             }
             PackedKind::Proj => {
-                let [n, i] = self.extra_uncached(p.b as usize);
+                let [n, i] = self.extra[p.b as usize];
                 mix_hint(mix_hint(mix_hint(9, u64::from(n)), u64::from(i)), u64::from(p.a))
             }
             PackedKind::Nat => {
@@ -1977,6 +2005,13 @@ impl Storage {
                 while i < digits.len() {
                     hash = mix_hint(hash, u64::from(digits[i]));
                     i += 1;
+                }
+                hash
+            }
+            PackedKind::ByteArray => {
+                let mut hash = 12u64;
+                for &b in self.byte_arrays[p.a as usize].as_slice() {
+                    hash = mix_hint(hash, u64::from(b));
                 }
                 hash
             }
@@ -2012,7 +2047,7 @@ impl Storage {
         // The index's candidates of another whole fingerprint cannot equal the node: keeping only those of
         // `hash` tries the nodes a fingerprint-keyed table would, in its order.
         for id in self.hints.packed.as_ref()?.candidates(node, hash) {
-            if (id as usize) >= self.packed.len() {
+            if self.packed.try_get(id as usize).is_none() {
                 continue;
             }
             if self.fingerprint_packed(id) == hash && self.matches_hint(id, node, leaf) {
@@ -2049,7 +2084,7 @@ impl Storage {
             self.hints.heads.get_local(&tag).copied()
         };
         while let Some(id) = next {
-            if let Some(p) = self.try_packed_uncached(id as usize)
+            if let Some(&p) = self.packed.try_get(id as usize)
                 && p.kind == kind
                 && p.a == a
                 && p.b == b
@@ -2065,7 +2100,7 @@ impl Storage {
                 _ => Node::Pi(a, b),
             };
             for id in packed_hints.candidates(&node, hash) {
-                if let Some(p) = self.try_packed_uncached(id as usize)
+                if let Some(&p) = self.packed.try_get(id as usize)
                     && p.kind == kind
                     && p.a == a
                     && p.b == b
@@ -2096,7 +2131,7 @@ impl Storage {
         let tag = hash as u32;
         let mut next = self.hints.heads.get(&tag).copied();
         while let Some(id) = next {
-            if let Some(p) = self.try_packed_uncached(id as usize)
+            if let Some(&p) = self.packed.try_get(id as usize)
                 && p.kind == PackedKind::Bound
                 && p.a == i
             {
@@ -2107,7 +2142,7 @@ impl Storage {
         if let Some(packed_hints) = self.hints.packed.as_ref() {
             let node = Node::Bound(i);
             for id in packed_hints.candidates(&node, hash) {
-                if let Some(p) = self.try_packed_uncached(id as usize)
+                if let Some(&p) = self.packed.try_get(id as usize)
                     && p.kind == PackedKind::Bound
                     && p.a == i
                 {
@@ -2168,8 +2203,8 @@ impl Storage {
         a: u32,
         b: u32,
     ) -> Option<Option<u32>> {
-        let pa = self.packed_uncached(a as usize);
-        let pb = self.packed_uncached(b as usize);
+        let pa = self.packed[a as usize];
+        let pb = self.packed[b as usize];
         let u = if ((pa.u | pb.u) & WIDE_BIT) == 0 {
             let right_mask = if binder { pb.u >> 1 } else { pb.u };
             pa.u | right_mask
@@ -2180,12 +2215,12 @@ impl Storage {
                 let ma = if (pa.u & WIDE_BIT) == 0 {
                     u64::from(pa.u)
                 } else {
-                    self.wide_masks_uncached((pa.u & !WIDE_BIT) as usize)
+                    self.wide_masks[(pa.u & !WIDE_BIT) as usize]
                 };
                 let mb = if (pb.u & WIDE_BIT) == 0 {
                     u64::from(pb.u)
                 } else {
-                    self.wide_masks_uncached((pb.u & !WIDE_BIT) as usize)
+                    self.wide_masks[(pb.u & !WIDE_BIT) as usize]
                 };
                 let combined = ma | if binder { mb >> 1 } else { mb };
                 if combined < (1u64 << 31) {
@@ -2325,9 +2360,9 @@ impl Storage {
             Node::Lam(a, b) => return self.push_binary_inline(PackedKind::Lam, true, a, b),
             Node::Pi(a, b) => return self.push_binary_inline(PackedKind::Pi, true, a, b),
             Node::Let(t, v, b) => {
-                let pt = self.packed_uncached(t as usize);
-                let pv = self.packed_uncached(v as usize);
-                let pb = self.packed_uncached(b as usize);
+                let pt = self.packed[t as usize];
+                let pv = self.packed[v as usize];
+                let pb = self.packed[b as usize];
                 let u = if ((pt.u | pv.u | pb.u) & WIDE_BIT) == 0 {
                     pt.u | pv.u | (pb.u >> 1)
                 } else if pt.rng < u16::MAX
@@ -2369,7 +2404,7 @@ impl Storage {
                 return Some(Some(index));
             }
             Node::Proj(n, i, s) => {
-                let ps = self.packed_uncached(s as usize);
+                let ps = self.packed[s as usize];
                 if ps.rng == u16::MAX || ((ps.u & WIDE_BIT) != 0 && ps.u != U_ALL) {
                     return None;
                 }
@@ -2407,6 +2442,24 @@ impl Storage {
                     b: 0,
                     u: 0,
                     kind: PackedKind::Nat,
+                    flags: 0,
+                    rng: 0,
+                });
+                return Some(Some(index));
+            }
+            Node::ByteArray(ref v) => {
+                let Some(index) = next_index(self.packed.len()) else {
+                    return Some(None);
+                };
+                let Ok(byte_array_idx) = u32::try_from(self.byte_arrays.len()) else {
+                    return Some(None);
+                };
+                self.byte_arrays.push(Arc::clone(v));
+                self.packed.push(PackedNode {
+                    a: byte_array_idx,
+                    b: 0,
+                    u: 0,
+                    kind: PackedKind::ByteArray,
                     flags: 0,
                     rng: 0,
                 });
@@ -2495,7 +2548,7 @@ impl Storage {
         let hints = use_hints
             && matches!(
                 node,
-                Node::Bound(_) | Node::Sort(_) | Node::Const(..) | Node::Nat(_) | Node::Str(_)
+                Node::Bound(_) | Node::Sort(_) | Node::Const(..) | Node::Nat(_) | Node::Str(_) | Node::ByteArray(_)
             );
         self.node(node, leaf, hints)
     }
@@ -2570,7 +2623,7 @@ impl Storage {
         let end = self.packed.len().min(start + self.free_tail.len());
         let mut i = start;
         while i < end {
-            if self.packed_uncached(i).inline_free() == FREE_SAT {
+            if self.packed[i].inline_free() == FREE_SAT {
                 let bound = self.free_tail[i - start];
                 debug_assert!(bound >= u32::from(FREE_SAT));
                 self.free_bounds.push([i as u32, bound]);
@@ -2607,6 +2660,7 @@ impl Storage {
             && self.wide_masks.freeze()
             && self.nats.freeze()
             && self.strs.freeze()
+            && self.byte_arrays.freeze()
             && self.free_bounds.freeze()
             && self.hints.heads.freeze()
             && self.hints.previous.freeze();
@@ -2622,6 +2676,7 @@ impl Storage {
         let (wide_masks, wide_masks_lease) = self.wide_masks.fork_leased();
         let (nats, nats_lease) = self.nats.fork_leased();
         let (strs, strs_lease) = self.strs.fork_leased();
+        let (byte_arrays, byte_arrays_lease) = self.byte_arrays.fork_leased();
         let (free_bounds, free_bounds_lease) = self.free_bounds.fork_leased();
         let (hints, hints_lease) = self.hints.fork_leased();
         let fork = Self {
@@ -2631,6 +2686,7 @@ impl Storage {
             wide_masks,
             nats,
             strs,
+            byte_arrays,
             free_bounds,
             free_tail: Vec::new(),
             free_tail_base: usize::MAX,
@@ -2651,6 +2707,7 @@ impl Storage {
                 wide_masks: wide_masks_lease,
                 nats: nats_lease,
                 strs: strs_lease,
+                byte_arrays: byte_arrays_lease,
                 free_bounds: free_bounds_lease,
                 hints: hints_lease,
             },
@@ -2664,6 +2721,7 @@ impl Storage {
         self.wide_masks.retire(lease.wide_masks);
         self.nats.retire(lease.nats);
         self.strs.retire(lease.strs);
+        self.byte_arrays.retire(lease.byte_arrays);
         self.free_bounds.retire(lease.free_bounds);
         self.hints.retire(lease.hints);
     }
@@ -2677,6 +2735,7 @@ impl Storage {
             wide_masks: self.wide_masks.fork(),
             nats: self.nats.fork(),
             strs: self.strs.fork(),
+            byte_arrays: self.byte_arrays.fork(),
             free_bounds: self.free_bounds.fork(),
             free_tail: Vec::new(),
             free_tail_base: usize::MAX,
@@ -2701,6 +2760,7 @@ impl Storage {
             || !self.wide_masks.can_truncate(cp.wide_masks)
             || !self.nats.can_truncate(cp.nats)
             || !self.strs.can_truncate(cp.strs)
+            || !self.byte_arrays.can_truncate(cp.byte_arrays)
             || !self.free_bounds.can_truncate(keep_free_bounds)
         {
             return false;
@@ -2714,6 +2774,7 @@ impl Storage {
                 && self.wide_masks.truncate(cp.wide_masks)
                 && self.nats.truncate(cp.nats)
                 && self.strs.truncate(cp.strs)
+                && self.byte_arrays.truncate(cp.byte_arrays)
                 && self.free_bounds.truncate(keep_free_bounds);
             debug_assert!(ok);
             self.hints.heads.clear_local();
@@ -2747,6 +2808,7 @@ impl Storage {
             && self.wide_masks.truncate(cp.wide_masks)
             && self.nats.truncate(cp.nats)
             && self.strs.truncate(cp.strs)
+            && self.byte_arrays.truncate(cp.byte_arrays)
             && self.free_bounds.truncate(keep_free_bounds);
         debug_assert!(ok);
         self.free_names.retain_below(cp.packed);

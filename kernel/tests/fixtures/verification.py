@@ -241,7 +241,7 @@ def _sorry_use_witness(init_rows, out: Path):
 
 
 def _marker_identity_witness(out: Path):
-    b = Builder([{"meta": {"format": {"version": "3.1.0"}}}], {0: ""})
+    b = Builder([{"meta": {"format": {"version": "3.2.0"}}}], {0: ""})
     one = b.level("succ", 0)
     type_ = b.expr("sort", one)
     prop = b.expr("sort", 0)
@@ -328,7 +328,8 @@ def _string_witness(init_rows, out: Path, with_support=False, primitive="String"
             "types": [{
                 "name": sn, "levelParams": [], "type": type_, "isUnsafe": False,
                 "numParams": 0, "numIndices": 0, "ctors": [], "all": [sn],
-                "numNested": 0, "isRec": False, "isReflexive": False,
+                "numNested": 0, "isRec": False,
+                "isImpredicative": False, "isK": False, "hasProjections": False, "hasEta": False, "hasLargeElim": True,
             }],
             "ctors": [],
             "recs": [{
@@ -375,20 +376,42 @@ def _false_constructor_witness(init_rows, out: Path):
     b.write(out / "false-constructor.ndjson")
 
 
-def _string_control(init_rows, out: Path):
+def _string_prop(init_rows, out: Path):
     b = Builder(*_primitive_prefix(init_rows, {"Nat", "List"}))
-    one = b.level("succ", 0)
-    type_ = b.expr("sort", one)
+    b.declaration("String", b.expr("sort", 0))
     nat = b.c("Nat")
-    b.declaration("String", type_, nat)
-    b.declaration("Char", type_, nat)
+    b.declaration("Char", b.expr("sort", b.level("succ", 0)), nat)
     char, string = b.c("Char"), b.c("String")
     b.declaration("Char.ofNat", b.pi(nat, char), b.lam(nat, b.b(0)))
     chars = b.app(b.c("List", 0), char)
-    b.declaration("String.ofList", b.pi(chars, string), b.lam(chars, b.c("Nat.zero")))
+    b.declaration("String.ofList", b.pi(chars, string))
+    b.declaration("literal", string, b.expr("strVal", ""))
+    b.write(out / "string-prop.ndjson")
+
+
+def _string_control(out: Path):
+    roots = ["ByteArray.size", "ByteArray.getAsNat!", "ByteArray.rec", "String.ofList",
+             "String.rec", "String.toByteArray", "Char.ofNat"]
+    rows = [json.loads(line) for line in export("Init", roots).splitlines()]
+    names = {0: ""}
+    for row in rows:
+        if "in" in row:
+            part = row.get("str", row.get("num"))
+            parent = names[part["pre"]]
+            names[row["in"]] = (parent + "." if parent else "") + str(part.get("str", part.get("i")))
+    b = Builder(rows, names)
+    string = b.c("String")
     for i, text in enumerate(["", "abc", "λ🦀"]):
         b.declaration(f"literal{i}", string, b.expr("strVal", text))
     b.write(out / "string-ordinary.ndjson")
+    # Keep one literal and change only the safety of the real Char.ofNat.
+    for end, row in enumerate(rows, start=1):
+        if "def" in row and names.get(row["def"]["name"]) == "Char.ofNat":
+            row["def"]["safety"] = "unsafe"
+        if "def" in row and row["def"]["name"] == b.names["literal0"]:
+            _dump_rows(out / "string-unsafe-char.ndjson", rows[:end])
+            return
+    raise RuntimeError("Missing first string literal")
 
 
 def _universe_membership_witness(init_rows, out: Path):
@@ -407,7 +430,7 @@ def _universe_membership_witness(init_rows, out: Path):
 
 def _axiom_false_witness(out: Path):
     rows = [
-        {"meta": {"format": {"version": "3.1.0"}}},
+        {"meta": {"format": {"version": "3.2.0"}}},
         {"in": 1, "str": {"pre": 0, "str": "False"}},
         {"in": 2, "str": {"pre": 0, "str": "bad"}},
         {"ie": 0, "sort": 0},
@@ -420,7 +443,7 @@ def _axiom_false_witness(out: Path):
 
 def _flagged_literal_dependency(out: Path):
     rows = [
-        {"meta": {"format": {"version": "3.1.0"}}},
+        {"meta": {"format": {"version": "3.2.0"}}},
         {"in": 1, "str": {"pre": 0, "str": "Nat"}},
         {"in": 2, "str": {"pre": 1, "str": "zero"}},
         {"in": 3, "str": {"pre": 0, "str": "literalValue"}},
@@ -439,7 +462,7 @@ def _flagged_literal_dependency(out: Path):
 
 def _signature_rewind_shadow_source(out: Path):
     rows = [
-        {"meta": {"format": {"version": "3.1.0"}}},
+        {"meta": {"format": {"version": "3.2.0"}}},
         {"in": 1, "str": {"pre": 0, "str": "A"}},
         {"in": 2, "str": {"pre": 0, "str": "P"}},
         {"il": 1, "succ": 0},
@@ -456,7 +479,7 @@ def _signature_rewind_shadow_source(out: Path):
 def _string_literal_missing_nat_support(out: Path):
     # Compact indices match parse.rs::string_literals_require_the_support_of_their_character_codes.
     rows = [
-        {"meta": {"format": {"version": "3.1.0"}}},
+        {"meta": {"format": {"version": "3.2.0"}}},
         {"il": 1, "succ": 0},
         {"ie": 0, "sort": 1},
         {"in": 1, "str": {"pre": 0, "str": "Nat"}},
@@ -684,7 +707,8 @@ def _excluded_definition_cases(init_rows, out: Path):
                     "type": rec_ty,
                 }],
                 "types": [{
-                    "all": [t_id], "ctors": [mk_id], "isRec": False, "isReflexive": False,
+                    "all": [t_id], "ctors": [mk_id], "isRec": False,
+                    "isImpredicative": False, "isK": False, "hasProjections": True, "hasEta": True, "hasLargeElim": True,
                     "isUnsafe": False, "levelParams": [], "name": t_id, "numIndices": 0,
                     "numNested": 0, "numParams": 0, "type": type_,
                 }],
@@ -728,7 +752,8 @@ def _excluded_definition_cases(init_rows, out: Path):
                 "type": rec_ty,
             }],
             "types": [{
-                "all": [t_id], "ctors": [mk_id], "isRec": False, "isReflexive": False,
+                "all": [t_id], "ctors": [mk_id], "isRec": False,
+                "isImpredicative": False, "isK": False, "hasProjections": True, "hasEta": True, "hasLargeElim": True,
                 "isUnsafe": False, "levelParams": [], "name": t_id, "numIndices": 0,
                 "numNested": 0, "numParams": 0, "type": type_,
             }],
@@ -782,7 +807,8 @@ def _excluded_definition_cases(init_rows, out: Path):
                     "type": rec_ty,
                 }],
                 "types": [{
-                    "all": [t_id], "ctors": [mk_id], "isRec": False, "isReflexive": False,
+                    "all": [t_id], "ctors": [mk_id], "isRec": False,
+                    "isImpredicative": False, "isK": False, "hasProjections": False, "hasEta": False, "hasLargeElim": True,
                     "isUnsafe": False, "levelParams": [], "name": t_id, "numIndices": 1,
                     "numNested": 0, "numParams": 0, "type": ind_ty,
                 }],
@@ -842,7 +868,8 @@ def generate(root: Path) -> None:
     _string_witness(init_rows, ce, with_support=True)
     _string_witness(init_rows, ce, with_support=True, axiom_support=True)
     _string_witness(init_rows, ce, primitive="Nat")
-    _string_control(init_rows, ce)
+    _string_prop(init_rows, ce)
+    _string_control(ce)
     _false_constructor_witness(init_rows, ce)
     _universe_membership_witness(init_rows, ce)
     _axiom_false_witness(ce)

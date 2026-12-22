@@ -50,7 +50,7 @@ theorem map_const {kind : ConstKind} {ℓ' : Nat} {entry : Entry ζ₁ (.const k
     have ⟨l, ht⟩ := ht
     exact .def ⟨l, by simpa using Defeq.map pre ht⟩ (by simpa using Defeq.map pre he)
 
-theorem map_quot {entry : Entry ζ₁ .quot} (pre : E₁.as ⟶ E₂.as) :
+theorem map_quot {qr : QuotRule} {entry : Entry ζ₁ (.quot qr)} (pre : E₁.as ⟶ E₂.as) :
     EntryWF E₁ entry →
     EntryWF E₂ (entry.map pre.sigs) := by
   intro h
@@ -84,7 +84,7 @@ theorem EnvWF.constEntryWF {kind : ConstKind} {ℓ' : Nat} (η : Head ζ (.const
     | here => exact hentry.map_const (.step .refl)
     | there η => exact (ih η).map_const (.step .refl)
 
-theorem EnvWF.quotEntryWF (η : Head ζ .quot) :
+theorem EnvWF.quotEntryWF {qr : QuotRule} (η : Head ζ (.quot qr)) :
     EnvWF E →
     EntryWF E (E.get η) := by
   intro hE
@@ -95,7 +95,7 @@ theorem EnvWF.quotEntryWF (η : Head ζ .quot) :
     | here => exact hentry.map_quot (.step .refl)
     | there η => exact (ih η).map_quot (.step .refl)
 
-theorem EnvWF.eqBlock (η : Head ζ .quot) :
+theorem EnvWF.eqBlock {qr : QuotRule} (η : Head ζ (.quot qr)) :
     EnvWF E →
     (E.get (E.get η).eqHead).block = Eq.block := by
   intro hE

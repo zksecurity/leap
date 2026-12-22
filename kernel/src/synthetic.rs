@@ -15,10 +15,12 @@ use std::sync::Arc;
 /// Every spelling a check resolves, [`FIXED`]'s, sorted. A spelling is compared by display string
 /// (`Environment::name_map`), which names one structural name only for strings like these: dotted components, none
 /// empty, without the `«»` quoting or the `#` of numeric components (`a_spelling_displays_one_structural_name`).
-pub(crate) const SPELLINGS: [&str; 25] = [
-    "And", "Bool", "Bool.false", "Bool.true", "Char", "Char.ofNat", "Eq", "Iff", "List", "List.cons", "List.nil",
-    "Nat", "Nat.succ", "Nat.zero", "Nonempty", "Quot", "Quot.mk", "String", "String.ofList", "True", "autoParam",
-    "eagerReduce", "optParam", "outParam", "semiOutParam",
+pub(crate) const SPELLINGS: [&str; 31] = [
+    "And", "Array", "Array.mk", "Bool", "Bool.false", "Bool.true", "ByteArray",
+    "ByteArray.mk", "Char", "Char.ofNat", "Eq", "Iff", "List", "List.cons",
+    "List.nil", "Nat", "Nat.succ", "Nat.zero", "Nonempty", "Quot", "Quot.mk",
+    "String", "String.ofList", "True", "UInt8", "UInt8.ofNat", "autoParam", "eagerReduce",
+    "optParam", "outParam", "semiOutParam",
 ];
 
 /// The position of spelling `text` in [`SPELLINGS`].
@@ -30,22 +32,18 @@ fn position(text: &str) -> Option<usize> {
 /// declares it at its exact key: a spelling a context resolves ([`SPELLINGS`]) or a name an artifact cannot relocate
 /// ([`crate::builtins::fixed_artifact_name`]: the reserved shapes and quotients, literal support, the named reductions).
 pub(crate) fn is_protected(env: &Environment, n: Name) -> bool {
-    let i = n as usize;
-    if i >= env.names().len() {
-        return false;
-    }
-    let text = env.names().get_uncached(i);
-    let s = text.as_ref().as_ref();
-    crate::builtins::fixed_artifact_name(s) || position(s).is_some()
+    env.names().try_get(n as usize).is_some_and(|text| {
+        crate::builtins::fixed_artifact_name(text.as_ref()) || position(text.as_ref()).is_some()
+    })
 }
 
 /// Whether `text` is any display string that checking, builtins, literals, quotients, or native
 /// operations ever look up in `Environment::name_map` by string spelling.
 /// Used only as the fast-path tracking filter in consuming one-shot CLI mode (`drop_ingest`);
-/// every protected name is at most 18 bytes (`"Lean.trustCompiler"`), so long names reject in O(1).
+/// every protected name is at most 19 bytes (`"ByteArray.getAsNat!"`), so long names reject in O(1).
 #[inline(always)]
 pub(crate) fn is_tracked_display(text: &str) -> bool {
-    text.len() <= 18
+    text.len() <= 19
         && (crate::builtins::fixed_artifact_name(text) || position(text).is_some())
 }
 
@@ -53,12 +51,7 @@ pub(crate) fn is_tracked_display(text: &str) -> bool {
 /// only to the declaration spelled exactly so, never to a copy, and the routes of the module views have their own
 /// generation (`Input::context`).
 pub(crate) fn is_spelling(env: &Environment, n: Name) -> bool {
-    let i = n as usize;
-    if i >= env.names().len() {
-        return false;
-    }
-    let text = env.names().get_uncached(i);
-    position(text.as_ref().as_ref()).is_some()
+    env.names().try_get(n as usize).is_some_and(|text| position(text).is_some())
 }
 
 /// How each spelling resolves, by its position in [`SPELLINGS`].
@@ -146,10 +139,10 @@ impl Context {
             opaque: None,
         }
     }
-    /// A hidden native operation can still compute when its operands reduce to numerals.
-    /// The verifier checks the operation against the installed body before use.
-    pub(crate) fn is_hidden_native(&self, n: Name) -> bool {
+    /// A fully applied hidden operation can still compute on literal operands.
+    pub(crate) fn is_hidden_native_call(&self, env: &Environment, n: Name, arity: usize) -> bool {
         self.opaque.as_ref().is_some_and(|mask| mask.unexposed_native.contains(&n))
+            && arity == if env.names()[n as usize].as_ref() == "ByteArray.size" { 1 } else { 2 }
     }
     /// Whether `n` is an imported non-exposed definition whose body is hidden in this checking context.
     #[inline(always)]

@@ -561,7 +561,7 @@ private theorem classIs_quot_kind {W : World} {n : Std.U32} {c : nbe.Class}
 private theorem quotMk_major {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     {L : LogicalWorld} (hL : WorldAgreesC W g K L) {m : Nat}
     {Γ : Metalean.Ctx L.ζ L.ps.length 0 m} {ρ : VarMap L.ζ L.ps.length m}
-    {mc : Std.U32} {mus : List Lvl} {x0 x1 rep : CVal} {η : Head L.ζ .quot}
+    {mc : Std.U32} {mus : List Lvl} {x0 x1 rep : CVal} {qr : QuotRule} {η : Head L.ζ (.quot qr)}
     {u : Level L.ps.length} {α₁ r₁ maj mk' : Expr L.ζ L.ps.length m}
     (hΓ : L.E[Γ] ⊢ ok) (hclsMc : W.ClassIs mc .QuotMk)
     (hmkRep : RepC W L Γ ρ (.neutral (.const mc mus .QuotMk) ([x0, x1, rep])) mk')
@@ -609,9 +609,9 @@ private theorem quotMk_major {W : World} {g : GenContextC} {K : Std.U32 → Prop
           have hbodyMk : HMk0.body.subst ys =
               .quotMk η' uq (ys ⟨0, by decide⟩) (ys ⟨1, by decide⟩) (ys ⟨2, by decide⟩) := rfl
           rw [hbodyMk] at hbetaMk
-          have hηEq : η' = η :=
+          have hηEq : (⟨η'⟩ : QuotHead L.ζ) = ⟨η⟩ :=
             (TypeEq.quot_head_eq L.hE hΓ (Defeq.quotMk_inv hbetaMk.right)).symm
-          rcases hηEq with rfl
+          cases hηEq
           have hmajChain : L.E[Γ] ⊢ maj ≡
               .quotMk η' uq (ys ⟨0, by decide⟩) (ys ⟨1, by decide⟩) (ys ⟨2, by decide⟩) :
               .quot η' u α₁ r₁ := by
@@ -626,7 +626,7 @@ private theorem quotMk_major {W : World} {g : GenContextC} {K : Std.U32 → Prop
 private theorem quotInd_redex {W : World} {g : GenContextC} {K : Std.U32 → Prop} {Δ : Ctx}
     {L : LogicalWorld} (hL : WorldAgreesC W g K L) {m dep : Nat}
     {Γ : Metalean.Ctx L.ζ L.ps.length 0 m} {ρ : VarMap L.ζ L.ps.length m}
-    {mc : Std.U32} {mus : List Lvl} {m0 x0 x1 rep : CVal} {η : Head L.ζ .quot}
+    {mc : Std.U32} {mus : List Lvl} {m0 x0 x1 rep : CVal} {qr : QuotRule} {η : Head L.ζ (.quot qr)}
     {lvN : List (Level L.ps.length)} {tN : Expr L.ζ L.ps.length 0}
     {args : List CVal} {args' : List (Expr L.ζ L.ps.length m)} {T_sat : Expr L.ζ L.ps.length m}
     (hΓ : L.E[Γ] ⊢ ok) (hρ : RigidDomBelow ρ.rigid dep) (hloc : LocalsPartialOK W L Γ ρ Δ.locals)

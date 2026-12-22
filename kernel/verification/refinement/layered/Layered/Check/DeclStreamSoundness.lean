@@ -441,7 +441,7 @@ theorem const_decl_step_def_sound {W₀ W₁ : World} {g₀ g₁ : GenContextC} 
   · exact nativeSound_lift_step (L₁ := L₁) hL₀ (.step .refl) hext hNatStep
 
 /-- **Single-step `Quot` (`kind = "type"`) admission:**
-admits `E₁ = L₀.E.snoc (.quot ηeq)` from a verified `Eq` head (`EntryWF.quot`) and a checked
+admits `E₁ = L₀.E.snoc (.quot (qr := .legacy) ηeq)` from a verified `Eq` head (`EntryWF.quot`) and a checked
 `Quot` type, discharging `RowReadsAsC` via `rowReadsAsC_new_quot`
 and preserving `EnvWF` and `WorldAgreesC`. -/
 theorem quot_decl_step_type_sound {W₀ W₁ : World} {g₀ g₁ : GenContextC} {K₀ K₁ : U32 → Prop}
@@ -456,12 +456,12 @@ theorem quot_decl_step_type_sound {W₀ W₁ : World} {g₀ g₁ : GenContextC} 
     (htyTy : L₀.E[.nil] ⊢ ty₀ : .sort u)
     (nodes₁ : Nat → Option expr_ast.Node) (srcLevels₁ : Nat → Option level_ast.Univ)
     (ps₁ : List U32) (hnodup₁ : ps₁.Nodup) (u₁ p₁ : Bool)
-    (B₁ : BindingTable (L₀.E.snoc (.quot ηeq)) L₀.pre.step)
+    (B₁ : BindingTable (L₀.E.snoc (.quot (qr := .legacy) ηeq)) L₀.pre.step)
     (hext : BindingTableExtends L₀.B B₁ (.step .refl))
     (hndMono : ∀ e nd, L₀.nodes e = some nd → nodes₁ e = some nd)
     (hlevMono : ∀ l v, L₀.srcLevels l = some v → srcLevels₁ l = some v)
     (hdecInj : ∀ {ι : IndSig} (η : Head L₀.ζ (.inductive ι))
-      (dec₁ : IndBlockDecor (L₀.E.snoc (.quot ηeq)) (η.map (.step .refl))),
+      (dec₁ : IndBlockDecor (L₀.E.snoc (.quot (qr := .legacy) ηeq)) (η.map (.step .refl))),
       B₁.indDecor (η.map (.step .refl)) = some dec₁ →
       ∃ dec₀ : IndBlockDecor L₀.E η, L₀.B.indDecor η = some dec₀ ∧ dec₁ = dec₀.map (.step .refl))
     (hcoNew : B₁.coord occNew = some (.quotTy .here))
@@ -497,22 +497,22 @@ theorem quot_decl_step_type_sound {W₀ W₁ : World} {g₀ g₁ : GenContextC} 
         NativeResult W₀ op x y r ∧ L₀.B.resolve cname = some occ ∧ L₀.B.coord occ = some rc₀ ∧
         rc = rc₀.map (.step .refl))
     (hHeadTy : ∀ {ℓ : Nat} (ls : List (Level ℓ)) (hlen : ls.length = dNew.params.length),
-      ∃ H : HeadSpec (L₀.ζ.snoc .quot) ℓ,
-        quotHeadSpec (L₀.E.snoc (.quot ηeq)) .here .type ls = some H ∧
-        ((L₀.E.snoc (.quot ηeq))[.nil] ⊢ H.type ≡
+      ∃ H : HeadSpec (L₀.ζ.snoc (.quot .legacy)) ℓ,
+        quotHeadSpec (L₀.E.snoc (.quot (qr := .legacy) ηeq)) .here .type ls = some H ∧
+        ((L₀.E.snoc (.quot (qr := .legacy) ηeq))[.nil] ⊢ H.type ≡
           (ty₀.map (.step .refl)){fun i : Param dNew.params.length => ls[i.val]'(by have := i.isLt; omega)} typ))
-    (hPropProj : PropProjMotiveOK (LogicalWorld.mk _ (L₀.E.snoc (.quot ηeq))
+    (hPropProj : PropProjMotiveOK (LogicalWorld.mk _ (L₀.E.snoc (.quot (qr := .legacy) ηeq))
       (.snoc L₀.hE (.quot hEq)) L₀.pre.step B₁ nodes₁ srcLevels₁ ps₁ hnodup₁ u₁ p₁)) :
-    let hE₁ : EnvWF (L₀.E.snoc (.quot ηeq)) := .snoc L₀.hE (.quot hEq)
-    let L₁ : LogicalWorld := LogicalWorld.mk _ (L₀.E.snoc (.quot ηeq))
+    let hE₁ : EnvWF (L₀.E.snoc (.quot (qr := .legacy) ηeq)) := .snoc L₀.hE (.quot hEq)
+    let L₁ : LogicalWorld := LogicalWorld.mk _ (L₀.E.snoc (.quot (qr := .legacy) ηeq))
       hE₁ L₀.pre.step B₁ nodes₁ srcLevels₁ ps₁ hnodup₁ u₁ p₁
     WorldAgreesC W₁ g₁ K₁ L₁ := by
-  have hE₁ : EnvWF (L₀.E.snoc (.quot ηeq)) := .snoc L₀.hE (.quot hEq)
-  let L₁ : LogicalWorld := LogicalWorld.mk _ (L₀.E.snoc (.quot ηeq))
+  have hE₁ : EnvWF (L₀.E.snoc (.quot (qr := .legacy) ηeq)) := .snoc L₀.hE (.quot hEq)
+  let L₁ : LogicalWorld := LogicalWorld.mk _ (L₀.E.snoc (.quot (qr := .legacy) ηeq))
     hE₁ L₀.pre.step B₁ nodes₁ srcLevels₁ ps₁ hnodup₁ u₁ p₁
   have hNew : RowReadsAsC L₁ dNew occNew := by
     have ⟨htyD₁, htyP₁, htyTy₁⟩ :=
-      lift_closed_expr_step (E₁ := L₀.E.snoc (.quot ηeq)) (B₁ := B₁) (.step .refl) hext
+      lift_closed_expr_step (E₁ := L₀.E.snoc (.quot (qr := .legacy) ηeq)) (B₁ := B₁) (.step .refl) hext
         hndMono hlevMono htyD htyP htyTy
     refine rowReadsAsC_new_quot (L₁ := L₁) (hnd := hndNew) (η := .here)
       (rc := .quotTy .here) (ty₀ := ty₀.map (.step .refl)) (u := u)
@@ -548,11 +548,11 @@ theorem quot_decl_step_type_sound {W₀ W₁ : World} {g₀ g₁ : GenContextC} 
         .inl (hNatStep cname op x y r occ rc h1 h2 h3 h4 h5 h6))
 
 /-- **Single-step `Quot.mk` / `Quot.lift` / `Quot.ind` admission:**
-attaches a new quotient member binding coordinate to an already-admitted `η : Head L₀.ζ .quot`
+attaches a new quotient member binding coordinate to an already-admitted `η : Head L₀.ζ (.quot .legacy)`
 (keeping `L₁.E = L₀.E`, `stepPre = Env.Prefix.refl`) and preserves `WorldAgreesC`. -/
 theorem quot_decl_step_member_sound {W₀ W₁ : World} {g₀ g₁ : GenContextC} {K₀ K₁ : U32 → Prop}
     {L₀ : LogicalWorld} {nNew : U32} {dNew : DeclInfo} {hndNew : dNew.params.Nodup} {occNew : Occurrence}
-    {q : String} {η : Head L₀.ζ .quot} {rcNew : RoleCoord (ζ := L₀.ζ)}
+    {q : String} {η : Head L₀.ζ (.quot .legacy)} {rcNew : RoleCoord (ζ := L₀.ζ)}
     {ty₀ : Expr L₀.ζ dNew.params.length 0} {u : Level dNew.params.length}
     (hL₀ : WorldAgreesC W₀ g₀ K₀ L₀)
     (hKind : dNew.kind = .Quot q)

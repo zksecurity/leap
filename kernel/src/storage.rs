@@ -26,8 +26,6 @@ pub(crate) use producer::EntryRef;
 
 /// How a page cache reads records of type `Self` from an image.
 pub(crate) trait PageRecord: Sized {
-    /// Records decoded per cache page for this record type.
-    const PAGE: usize;
     /// Record `i` of `image`.
     fn decode(image: &crate::flat::Image, i: usize) -> Self;
     /// The bytes a decoded page of records charges against the cache budget.
@@ -37,7 +35,6 @@ pub(crate) trait PageRecord: Sized {
 macro_rules! imageless_records {
     ($($t:ty),* $(,)?) => {$(
         impl PageRecord for $t {
-            const PAGE: usize = 64;
             fn decode(_: &crate::flat::Image, _: usize) -> Self {
                 unreachable!("imageless base has no packed pages")
             }

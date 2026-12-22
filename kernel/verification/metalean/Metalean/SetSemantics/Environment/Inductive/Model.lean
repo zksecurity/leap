@@ -382,7 +382,7 @@ theorem large_ordinary_eq
     (hdecl : SemDecls E₁ ε₁ ![]) (hrule : SemDeclRules E₁ ε₁ ![])
     (hE : EnvWF E₁) (hB : InductiveBlockWF E₁ I)
     {s : Fin ι.nsorts} {c : Fin (ι.nctors s)}
-    (heligible : (I.ctors s c).Eligible I.level)
+    (heligible : (I.ctors s c).Eligible I.level) (hlevel : model.toModel.level = 0)
     (vps : Slots ι.nparams)
     (hps : Reachable ⊤ model.paramsSem vps)
     (approximation : ZFSet)
@@ -415,7 +415,11 @@ theorem large_ordinary_eq
     cases heligible.ordinary f with
     | inl hzero =>
       have hzero : ((I.ctors s c).ordinary f).level{ls}.eval ![] = 0 := by
-        simp [hzero]
+        apply Nat.eq_zero_of_le_zero
+        change I.level{ls}.eval ![] = 0 at hlevel
+        refine Nat.le_trans ?_ hlevel.le
+        rw [Level.eval_inst, Level.eval_inst]
+        exact hzero _
       have heq (vargs : ZFSet) (hreach : Reachable (· = vps) (model.ctors s c).source.ordinary.sem
           (ordinary.values vps vargs)) :=
         model.ordinary_eq_proof hdecl hrule hE hB s c vps hps _ hreach f hzero

@@ -57,7 +57,7 @@ theorem forallE_inj_at {n : Nat} {Γ : Ctx (ζ₀.snoc (.inductive ι)) ℓ 0 n}
     {u : Level ℓ}
     (h : (E₀.snoc (.inductive I))[Γ] ⊢[K] .forallE A B ≡ .forallE A' B' : .sort u) :
     TypeEqR (E₀.snoc (.inductive I)) K Γ A A' ∧ TypeEqR (E₀.snoc (.inductive I)) K (Γ.snoc A) B B' := by
-  have hQ := stage_quotRegular hK
+  have hQ : K.QuotRegular := stage_quotRegular hK
   have hF := stage_formation hK
   have hHead := headOK_stage (ℓ := ℓ) hE₀ hI hK
   obtain ⟨⟨uA, hA⟩, ⟨uB, hB⟩⟩ := DefeqR.forallE_inv h.left
@@ -139,7 +139,7 @@ theorem ind_idx_inj_at {n : Nat} {Γ : Ctx (ζ₀.snoc (.inductive ι)) ℓ 0 n}
     ∀ i, (E₀.snoc (.inductive I))[Γ] ⊢[K] is₁ i ≡ is₂ i :
       ((E₀.snoc (.inductive I)).get (.there η₀)).block.indexType ls₁ s ps₁ is₁ i := by
   intro i
-  have hQ := stage_quotRegular hK
+  have hQ : K.QuotRegular := stage_quotRegular hK
   have hF := stage_formation hK
   have hHead := headOK_stage (ℓ := ℓ) hE₀ hI hK
   have hB := inductiveWF_stage hE₀ hI hK (.there η₀)
@@ -382,7 +382,7 @@ theorem ordField_params_congr {ζ₀ : Sigs} {E₀ : Env ζ₀} (hE₀ : EnvWF E
       (st.substParams (((E₀.get stK.head).block.ctors stK.sort c).ordinary ⟨k, hk⟩).type)
       (stK.substParams (((E₀.get stK.head).block.ctors stK.sort c).ordinary ⟨k, hk⟩).type) := by
   intro st
-  have hQ := HeadRuleSet.noRec_quotRegular (ζ₀ := ζ₀) (ι := ι)
+  have hQ : (HeadRuleSet.noRec (ζ₀ := ζ₀) (ι := ι)).QuotRegular := HeadRuleSet.noRec_quotRegular
   have hB' : InductiveWF (E₀.snoc (.inductive I)) (.there stK.head) .noRec :=
     (hE₀.inductiveWF stK.head).map (.step .refl) (fun _ _ _ => trivial) HeadRuleSet.noRec_quotRegular
   have hblk : ((E₀.snoc (.inductive I)).get (.there stK.head)).block =

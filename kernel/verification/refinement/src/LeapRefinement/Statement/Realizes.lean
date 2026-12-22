@@ -62,7 +62,7 @@ def Declared {ζ : Sigs} (E : Env ζ) (ρ : Roles E) (s : Signature) (val : Opti
       ∃ w, TypedReads E ρ s.params .nil v w A ∧ (unfolds = true → (E[.nil] ⊢ h ≡ w : A))
 
 /-- Maps a quotient member kind (`type`, `ctor`, `lift`, `ind`) to its role coordinate in quotient entry `η`. -/
-def quotRole {ζ : Sigs} (η : Head ζ .quot) : QuotKind → RoleCoord (ζ := ζ)
+def quotRole {ζ : Sigs} {qr : QuotRule} (η : Head ζ (.quot qr)) : QuotKind → RoleCoord (ζ := ζ)
   | .type => .quotTy η
   | .ctor => .quotMk η
   | .lift => .quotLift η
@@ -95,7 +95,7 @@ def KindOK {ζ : Sigs} (E : Env ζ) (ρ : Roles E) : Decl → Prop
   | .axiom s _ => ∃ η, ρ.coord s.name = some (.const .axiom s.params.length η)
   | .definition s _ _ _ => ∃ η, ρ.coord s.name = some (.const .def s.params.length η)
   | .theorem s _ | .opaque s _ _ => ∃ η, ρ.coord s.name = some (.const .opaque s.params.length η)
-  | .quotient s k => ∃ η, ρ.coord s.name = some (quotRole η k)
+  | .quotient s k => ∃ (qr : QuotRule) (η : Head ζ (.quot qr)), ρ.coord s.name = some (quotRole η k)
   | .inductive np types => BlockOK E ρ np types
   | .mutualDefs .. => True
 

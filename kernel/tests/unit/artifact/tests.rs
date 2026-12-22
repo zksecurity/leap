@@ -9,7 +9,7 @@ use std::num::NonZeroUsize;
 
 const TOOLCHAIN: Digest = [17; 32];
 
-const BOOTSTRAP_FOUNDATION: &str = r#"{"meta":{"format":{"version":"3.1.0"}}}
+const BOOTSTRAP_FOUNDATION: &str = r#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":1,"str":{"pre":0,"str":"Claim"}}
 {"in":2,"str":{"pre":1,"str":"proof"}}
 {"ie":0,"sort":0}
@@ -18,7 +18,7 @@ const BOOTSTRAP_FOUNDATION: &str = r#"{"meta":{"format":{"version":"3.1.0"}}}
 {"axiom":{"name":2,"levelParams":[],"type":1,"isUnsafe":false}}
 "#;
 
-const BOOTSTRAP_DEPENDENT: &str = r#"{"meta":{"format":{"version":"3.1.0"}}}
+const BOOTSTRAP_DEPENDENT: &str = r#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":1,"str":{"pre":0,"str":"Claim"}}
 {"in":2,"str":{"pre":1,"str":"proof"}}
 {"in":3,"str":{"pre":1,"str":"theorem"}}
@@ -206,6 +206,11 @@ pub(crate) fn declare_fragment(input: &mut Input, fragment: &[u8]) -> Result<()>
                                 indices,
                                 constructors: Vec::new(),
                                 unsafe_: flag(rec, "isUnsafe")?,
+                                is_impredicative: flag(rec, "isImpredicative")?,
+                                is_k: flag(rec, "isK")?,
+                                has_projections: flag(rec, "hasProjections")?,
+                                has_eta: flag(rec, "hasEta")?,
+                                has_large_elim: flag(rec, "hasLargeElim")?,
                             });
                         }
                         for rec in block.field("ctors")?.elements()? {
@@ -305,13 +310,13 @@ fn bootstrap_fragments_use_local_indices_and_exact_imports() {
 
 #[test]
 fn bootstrap_scopes_independent_realizations() {
-    let realization = br#"{"meta":{"format":{"version":"3.1.0"}}}
+    let realization = br#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":1,"str":{"pre":0,"str":"Claim"}}
 {"in":2,"str":{"pre":1,"str":"realization"}}
 {"const":{"name":1,"us":[]},"ie":0}
 {"axiom":{"isUnsafe":false,"levelParams":[],"name":2,"type":0}}
 "#;
-    let use_realization = br#"{"meta":{"format":{"version":"3.1.0"}}}
+    let use_realization = br#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":1,"str":{"pre":0,"str":"Claim"}}
 {"in":2,"str":{"pre":1,"str":"realization"}}
 {"in":3,"str":{"pre":1,"str":"useRealization"}}
@@ -443,9 +448,8 @@ fn bootstrap_unsafe_inductives_replay_as_unsafe_axioms() {
                 all: vec![box_name],
                 nested: 0,
                 recursive: false,
-                reflexive: false,
-                unsafe_: true,
-            })),
+                unsafe_: true, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+})),
         },
         Decl {
             name: mk_name,
@@ -638,8 +642,8 @@ fn foundation(input: &mut Input, module: &Module<'_>) -> Section {
                     fields: 0,
                     unsafe_: false,
                 }],
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         }))
         .unwrap();
     input
@@ -1513,16 +1517,19 @@ fn a_term_table_literal_requires_its_support_package_even_when_no_root_reaches_i
     section.count(0).unwrap(); // levels
     section.count(0).unwrap(); // declaration blocks
     section.count(1).unwrap(); // terms
-    section.byte(9);
-    section.blob(b"orphan").unwrap();
-
-    let mut reader_input = input();
-    reader_input.name_native_module(module.index, module.name).unwrap();
-    let error = reader_input
-        .import_module_artifact(&module, &section.bytes, section_hash(&section.bytes))
-        .unwrap_err();
-    assert!(error.to_string().contains("missing literal support"), "{error}");
-    assert!(!reader_input.views.artifacts.contains_key(&module.index));
+    for tag in [9, 10] {
+        let start = section.bytes.len();
+        section.byte(tag);
+        section.blob(b"orphan").unwrap();
+        let mut reader_input = input();
+        reader_input.name_native_module(module.index, module.name).unwrap();
+        let error = reader_input
+            .import_module_artifact(&module, &section.bytes, section_hash(&section.bytes))
+            .unwrap_err();
+        assert!(error.to_string().contains("missing literal support"), "{error}");
+        assert!(!reader_input.views.artifacts.contains_key(&module.index));
+        section.bytes.truncate(start);
+    }
 }
 
 fn declare_pinned_add(input: &mut Input) {
@@ -1559,6 +1566,11 @@ fn declare_pinned_add(input: &mut Input) {
                     indices: uint(record, "numIndices").unwrap() as u32,
                     constructors,
                     unsafe_: flag(record, "isUnsafe").unwrap(),
+                    is_impredicative: flag(record, "isImpredicative").unwrap(),
+                    is_k: flag(record, "isK").unwrap(),
+                    has_projections: flag(record, "hasProjections").unwrap(),
+                    has_eta: flag(record, "hasEta").unwrap(),
+                    has_large_elim: flag(record, "hasLargeElim").unwrap(),
                 }],
             })).unwrap();
         } else if let Some(definition) = v.get("def") {
@@ -1907,7 +1919,7 @@ fn a_bootstrap_image_has_its_golden_digest() {
     write_bootstrap(&replay, &file.0, &[(1, f.hash), (2, d.hash)], TOOLCHAIN).unwrap();
     let mut bytes = std::fs::read(&file.0).unwrap();
     bytes[40..48].fill(0);
-    assert_eq!(blake3::hash(&bytes).to_hex().as_str(), "52762117209a9bacc261b099d2d42cad8b749512f259a5e7a1bf6d2378b02884");
+    assert_eq!(blake3::hash(&bytes).to_hex().as_str(), "42841c9edf4a037b065997f426a994011b79edd30ec2c37abb9eab86ebcca01c");
 }
 
 /// The writer's layout check refuses an input with a module view entered, whatever else holds.
@@ -2009,7 +2021,7 @@ fn an_import_roots_input_declares_only_in_its_view_and_never_at_a_protected_key(
     assert!(file.enter_root_view(0, "Root", &[], &[], true, &[]).unwrap_err().to_string().contains("only an import root's input"));
 }
 
-const ROOT_EXTRA: &str = r#"{"meta":{"format":{"version":"3.1.0"}}}
+const ROOT_EXTRA: &str = r#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":1,"str":{"pre":0,"str":"And"}}
 {"in":2,"str":{"pre":0,"str":"Nat"}}
 {"in":3,"str":{"pre":2,"str":"add"}}
@@ -2136,7 +2148,7 @@ fn an_import_roots_inductive_blocks_are_copies() {
     });
     root.declare(Declaration::Inductive(InductiveBlock {
         params: 0,
-        types: vec![Inductive { signature: Signature { name: nat_key, params: vec![], ty: sort }, indices: 0, constructors: constructors.into(), unsafe_: false }],
+        types: vec![Inductive { signature: Signature { name: nat_key, params: vec![], ty: sort }, indices: 0, constructors: constructors.into(), unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true }],
     }))
     .unwrap();
     root.flush().unwrap();
@@ -2157,7 +2169,7 @@ fn an_import_roots_inductive_blocks_are_copies() {
     });
     root.declare(Declaration::Inductive(InductiveBlock {
         params: 0,
-        types: vec![Inductive { signature: Signature { name: b_key, params: vec![], ty: sort }, indices: 0, constructors: constructors.into(), unsafe_: false }],
+        types: vec![Inductive { signature: Signature { name: b_key, params: vec![], ty: sort }, indices: 0, constructors: constructors.into(), unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true }],
     }))
     .unwrap();
     root.flush().unwrap();
@@ -2174,8 +2186,8 @@ fn an_import_roots_inductive_blocks_are_copies() {
         params: 0,
         types: vec![Inductive {
             signature: Signature { name: p, params: vec![], ty: prop }, indices: 0, unsafe_: false,
-            constructors: vec![Constructor { signature: Signature { name: exact, params: vec![], ty: p_ty }, fields: 0, unsafe_: false }],
-        }],
+            constructors: vec![Constructor { signature: Signature { name: exact, params: vec![], ty: p_ty }, fields: 0, unsafe_: false }], is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
     }));
     let error = block.unwrap_err().to_string();
     assert!(error.contains("does not declare 'Bool.true' at its exact name"), "{error}");
@@ -2328,9 +2340,21 @@ fn declare_eq(input: &mut Input, text: &str, shape: EqShape) -> Name {
         let name = input.declaration_name(display);
         Constructor { signature: Signature { name, params: params.clone(), ty }, fields, unsafe_ }
     }).collect();
+    let is_k = matches!(shape, EqShape::Primitive | EqShape::Unsafe);
+    let is_impredicative = matches!(shape, EqShape::OneParameter | EqShape::WrongRefl);
     input.declare(Declaration::Inductive(InductiveBlock {
         params: nparams,
-        types: vec![Inductive { signature: Signature { name: eq_key, params, ty: eq_ty }, indices: 1, constructors, unsafe_ }],
+        types: vec![Inductive {
+            signature: Signature { name: eq_key, params, ty: eq_ty },
+            indices: 1,
+            constructors,
+            unsafe_,
+            is_impredicative,
+            is_k,
+            has_projections: false,
+            has_eta: false,
+            has_large_elim: is_k,
+        }],
     }))
     .and_then(|()| input.flush())
     .unwrap_or_else(|e| panic!("{text} of shape {shape:?}: {e}"));
@@ -2362,13 +2386,15 @@ fn primitive(input: &mut Input, kind: crate::declaration::QuotientKind, quot: Na
     let quot = if matches!(kind, QuotientKind::Type) { name } else { quot };
     let (u, v) = (input.env.name("u"), input.env.name("v"));
     let (lu, lv) = (input.t.level(crate::term::Univ::Param(u)), input.t.level(crate::term::Univ::Param(v)));
-    let (su, sv) = (input.t.node(Node::Sort(lu)), input.t.node(Node::Sort(lv)));
+    let one = input.t.succ(0);
+    let lw = input.t.level(crate::term::Univ::Max(one, lu));
+    let (su, sv, sw) = (input.t.node(Node::Sort(lu)), input.t.node(Node::Sort(lv)), input.t.node(Node::Sort(lw)));
     let params = if matches!(kind, QuotientKind::Lift) { vec![u, v] } else { vec![u] };
     let prop = input.t.node(Node::Sort(0));
     let (b0, b1, b2, b3, b4) = (var(input, 0), var(input, 1), var(input, 2), var(input, 3), var(input, 4));
     let q = input.t.constant(quot, &[lu]);
     let ty = match kind {
-        QuotientKind::Type => alpha_r(input, su, su),
+        QuotientKind::Type => alpha_r(input, su, sw),
         QuotientKind::Constructor => {
             // `(a : α) → Quot α r`: under a, α #2, r #1.
             let q = apps(input, q, &[b2, b1]);
@@ -2655,8 +2681,15 @@ fn an_import_roots_mutual_eq_carries_no_quotient() {
         let x = pi(&mut root, b0, r);
         let refl_ty = pi(&mut root, sort_u, x);
         types.push(Inductive {
-            signature: Signature { name: key, params: vec![u], ty }, indices: 1, unsafe_: false,
+            signature: Signature { name: key, params: vec![u], ty },
+            indices: 1,
+            unsafe_: false,
             constructors: vec![Constructor { signature: Signature { name: refl, params: vec![u], ty: refl_ty }, fields: 0, unsafe_: false }],
+            is_impredicative: false,
+            is_k: false,
+            has_projections: false,
+            has_eta: false,
+            has_large_elim: false,
         });
     }
     root.declare(Declaration::Inductive(InductiveBlock { params: 2, types })).and_then(|()| root.flush()).unwrap();
@@ -2773,8 +2806,8 @@ fn root_input_can_nest_its_own_copied_protected_container() {
                 Constructor { signature: Signature { name: nil_name, params: vec![], ty: nil_ty }, fields: 0, unsafe_: false },
                 Constructor { signature: Signature { name: cons_name, params: vec![], ty: cons_ty }, fields: 2, unsafe_: false },
             ],
-            unsafe_: false,
-        }],
+            unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
     })).unwrap();
     root.flush().unwrap();
     let tree_disp = root.env.name("Tree");
@@ -2794,8 +2827,8 @@ fn root_input_can_nest_its_own_copied_protected_container() {
                 fields: 1,
                 unsafe_: false,
             }],
-            unsafe_: false,
-        }],
+            unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
     })).unwrap();
     root.flush().unwrap();
     root.rollback(cp).unwrap();
@@ -2833,8 +2866,8 @@ fn replayed_copied_container_nests_and_bootstrap_tracks_later_exact_key() {
                     fields: 1,
                     unsafe_: false,
                 }],
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         })).unwrap();
         producer.commit_module_artifact(cp, &box_mod, Provenance::Source).unwrap()
     };
@@ -2889,8 +2922,8 @@ fn replayed_copied_container_nests_and_bootstrap_tracks_later_exact_key() {
                 fields: 1,
                 unsafe_: false,
             }],
-            unsafe_: false,
-        }],
+            unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
     })).unwrap();
     replayed.flush().unwrap();
     replayed.rollback(cp).unwrap();
@@ -3114,4 +3147,253 @@ fn a_quot_has_its_primitives_from_its_own_module() {
     let mut root = Input::new_root(NonZeroUsize::MIN);
     root.name_native_module(3, "QuotC").unwrap();
     root.import_module_artifact(&c_module, &c.bytes, c.hash).unwrap();
+}
+
+/// Module wire v4 negative matrix for explicit inductive flags:
+/// - round-trip preserves disabled (`false`) and enabled (`true`) flags on an eligible 1-ctor structure;
+/// - mutating EVERY boolean byte singly to `2` on BOTH tag-3 records (`Kind::Inductive` and
+///   `Identity::Inductive`, including retained `recursive` and `unsafe_`) is rejected at wire flag decode;
+/// - truncating the last wire flag byte on tag-3 `Identity` (with valid preceding fields) is rejected;
+/// - well-encoded (`0`/`1`) UNEQUAL `Kind::Inductive` vs `Identity::Inductive` flag pairs (each of
+///   `recursive` and the 5 new flags singly) are rejected separately from invalid flag `2`;
+/// - off-diagonal module wire versions `2` and `3` are rejected separately from toolchain mismatch,
+///   while diagonal `4` succeeds.
+#[test]
+fn inductive_wire_v4_flags_strict_validation_and_version_matrix() {
+    let mut producer = input();
+    let m = module(1, "FlagWire", &[]);
+    let cp = begin(&mut producer, &m);
+    let one = producer.t.succ(0);
+    let type0 = producer.t.node(Node::Sort(one));
+    let box_n = producer.env.name("BoxDisabled");
+    let mk_n = producer.env.str_name(box_n, "mk");
+    let box_c = producer.t.constant(box_n, &[]);
+    // Eligible for projections + eta + large_elim, but explicitly declared with all optional
+    // flags disabled (`has_projections = false`, `has_eta = false`, `has_large_elim = false`)
+    // so both `0` and `1` bits are tested and disabled flags must survive wire round-trip.
+    producer
+        .declare(Declaration::Inductive(InductiveBlock {
+            params: 0,
+            types: vec![Inductive {
+                signature: Signature { name: box_n, params: vec![], ty: type0 },
+                indices: 0,
+                constructors: vec![Constructor {
+                    signature: Signature { name: mk_n, params: vec![], ty: box_c },
+                    fields: 0,
+                    unsafe_: false,
+                }],
+                unsafe_: false,
+                is_impredicative: false,
+                is_k: false,
+                has_projections: false,
+                has_eta: false,
+                has_large_elim: false,
+            }],
+        }))
+        .unwrap();
+    producer.flush().unwrap();
+    let section = producer.commit_module_artifact(cp, &m, Provenance::Source).unwrap();
+
+    // 1. Valid diagonal control (v4 -> v4) preserves all five flags including disabled false bits.
+    let mut consumer = input();
+    import(&mut consumer, &m, &section);
+    let imported = consumer.env.get(consumer.env.name_map()["BoxDisabled"]).unwrap();
+    assert!(matches!(
+        imported.kind,
+        Kind::Inductive {
+            recursive: false,
+            is_impredicative: false,
+            is_k: false,
+            has_projections: false,
+            has_eta: false,
+            has_large_elim: false,
+            ..
+        }
+    ));
+    assert!(matches!(
+        imported.identity.as_deref(),
+        Some(Identity::Inductive {
+            recursive: false,
+            unsafe_: false,
+            is_impredicative: false,
+            is_k: false,
+            has_projections: false,
+            has_eta: false,
+            has_large_elim: false,
+            ..
+        })
+    ));
+
+    let try_import = |bytes: &[u8]| -> Result<Provenance> {
+        let mut lane = input();
+        lane.name_native_module(m.index, m.name).unwrap();
+        let hash = *blake3::hash(bytes).as_bytes();
+        lane.import_module_artifact(&m, bytes, hash)
+    };
+
+    // 2. Off-diagonal module wire versions (2 and 3) rejected separately from toolchain mismatch.
+    let mlen = wire::MAGIC.len();
+    assert_eq!(&section.bytes[0..mlen], wire::MAGIC);
+    assert_eq!(u32::from_le_bytes(section.bytes[mlen..mlen + 4].try_into().unwrap()), 4);
+    for bad_ver in [2u32, 3u32, 5u32] {
+        let mut mutated = section.bytes.clone();
+        mutated[mlen..mlen + 4].copy_from_slice(&bad_ver.to_le_bytes());
+        let err = try_import(&mutated).unwrap_err().to_string();
+        assert!(err.contains("unrecognized kernel artifact version"), "ver={bad_ver}: {err}");
+    }
+    // Control: wrong toolchain gives toolchain mismatch (distinct from version error).
+    {
+        let mut bad_tc = section.bytes.clone();
+        bad_tc[mlen + 4] ^= 1;
+        let err = try_import(&bad_tc).unwrap_err().to_string();
+        assert!(err.contains("toolchain mismatch"), "{err}");
+    }
+
+    // Locate the tag-3 `Kind::Inductive` + `Identity::Inductive` declaration record in `section.bytes`
+    // by running the exact reader prefix up to `decls::read_blocks` on a scratch `Input`.
+    let (kind_flag_offsets, id_flag_offsets, id_end) = {
+        let mut scratch = input();
+        scratch.name_native_module(m.index, m.name).unwrap();
+        let _cp = scratch.begin_module_artifact(&m).unwrap();
+        let mut r = Reader::new(&section.bytes);
+        let prov = manifest::read(&mut r, &m, &[]).unwrap();
+        let _imports = manifest::read_references(&mut r, &scratch, &m).unwrap();
+        let mut rows = Rows::default();
+        arena::read_tables(&mut scratch, &mut r, &[], &mut rows).unwrap();
+        let dir = decls::read_directory(&mut scratch, &mut r, &[], &mut rows, prov).unwrap();
+        let _ = arena::read_terms(&mut scratch, &mut r, &[], &mut rows, &dir.blocks, &dir.arities).unwrap();
+        // Now at declaration 0 (`BoxDisabled`): params, ty, unsafe_, partial, kind=3, identity=3.
+        let np = r.u32().unwrap();
+        for _ in 0..np { let _ = r.row().unwrap(); }
+        let _ = r.row().unwrap(); // ty
+        let _ = r.byte().unwrap(); // unsafe_
+        let _ = r.byte().unwrap(); // partial
+        assert_eq!(r.byte().unwrap(), 3, "Kind::Inductive tag");
+        let _ = r.u32().unwrap(); // params
+        let _ = r.u32().unwrap(); // indices
+        let nc = r.u32().unwrap();
+        for _ in 0..nc { let _ = r.row().unwrap(); }
+        let kind_rec_off = section.bytes.len() - r.remaining_len();
+        assert_eq!(r.byte().unwrap(), 0); // recursive
+        let _ = r.u32().unwrap(); // nested
+        let na = r.u32().unwrap();
+        for _ in 0..na { let _ = r.row().unwrap(); }
+        let _ = r.row().unwrap(); // result
+        let _ = r.row().unwrap(); // index
+        let kind_5_start = section.bytes.len() - r.remaining_len();
+        for _ in 0..5 { assert_eq!(r.byte().unwrap(), 0); }
+        let kind_flags = [
+            kind_rec_off,
+            kind_5_start,
+            kind_5_start + 1,
+            kind_5_start + 2,
+            kind_5_start + 3,
+            kind_5_start + 4,
+        ];
+        assert_eq!(r.byte().unwrap(), 3, "Identity::Inductive tag");
+        let _ = r.u32().unwrap(); // params
+        let _ = r.u32().unwrap(); // indices
+        let nc = r.u32().unwrap();
+        for _ in 0..nc { let _ = r.row().unwrap(); }
+        let na = r.u32().unwrap();
+        for _ in 0..na { let _ = r.row().unwrap(); }
+        let _ = r.u32().unwrap(); // nested
+        let id_flags_start = section.bytes.len() - r.remaining_len();
+        for _ in 0..7 { assert_eq!(r.byte().unwrap(), 0); } // recursive, unsafe_, 5 flags
+        let id_flags = [
+            id_flags_start,     // recursive
+            id_flags_start + 1, // unsafe_
+            id_flags_start + 2, // is_impredicative
+            id_flags_start + 3, // is_k
+            id_flags_start + 4, // has_projections
+            id_flags_start + 5, // has_eta
+            id_flags_start + 6, // has_large_elim
+        ];
+        let id_end = section.bytes.len() - r.remaining_len();
+        (kind_flags, id_flags, id_end)
+    };
+
+    // 3. Single-flag mutation to `2` on EVERY boolean of BOTH tag-3 records -> wire flag error.
+    for (label, off) in [
+        ("Kind.recursive", kind_flag_offsets[0]),
+        ("Kind.is_impredicative", kind_flag_offsets[1]),
+        ("Kind.is_k", kind_flag_offsets[2]),
+        ("Kind.has_projections", kind_flag_offsets[3]),
+        ("Kind.has_eta", kind_flag_offsets[4]),
+        ("Kind.has_large_elim", kind_flag_offsets[5]),
+        ("Identity.recursive", id_flag_offsets[0]),
+        ("Identity.unsafe_", id_flag_offsets[1]),
+        ("Identity.is_impredicative", id_flag_offsets[2]),
+        ("Identity.is_k", id_flag_offsets[3]),
+        ("Identity.has_projections", id_flag_offsets[4]),
+        ("Identity.has_eta", id_flag_offsets[5]),
+        ("Identity.has_large_elim", id_flag_offsets[6]),
+    ] {
+        let mut mutated = section.bytes.clone();
+        mutated[off] = 2;
+        let err = try_import(&mutated).unwrap_err().to_string();
+        assert!(err.contains("invalid kernel artifact flag"), "{label}=2: {err}");
+    }
+
+    // 4. Well-encoded (`0`/`1`) UNEQUAL `Kind` vs `Identity` flag pairs -> rejected by `decls.rs`
+    //    `allowed` check (distinct from structural invalid flag `2`).
+    for (label, k_off, i_off) in [
+        ("recursive", kind_flag_offsets[0], id_flag_offsets[0]),
+        ("is_impredicative", kind_flag_offsets[1], id_flag_offsets[2]),
+        ("is_k", kind_flag_offsets[2], id_flag_offsets[3]),
+        ("has_projections", kind_flag_offsets[3], id_flag_offsets[4]),
+        ("has_eta", kind_flag_offsets[4], id_flag_offsets[5]),
+        ("has_large_elim", kind_flag_offsets[5], id_flag_offsets[6]),
+    ] {
+        for (side, off) in [("Kind", k_off), ("Identity", i_off)] {
+            let mut mutated = section.bytes.clone();
+            mutated[off] ^= 1;
+            let err = try_import(&mutated).unwrap_err().to_string();
+            assert!(
+                err.contains("declaration doesn't match its block or identity"),
+                "{label} flipped on {side}: {err}"
+            );
+        }
+    }
+
+    // 5. Cut the last wire flag byte on tag-3 `Identity` (with valid preceding fields) -> EOF error.
+    let truncated = &section.bytes[..id_end - 1];
+    let err = try_import(truncated).unwrap_err().to_string();
+    assert!(err.contains("truncated kernel artifact"), "truncated last flag byte: {err}");
+}
+
+#[test]
+fn byte_array_wire_tag_and_raw_length_are_strict() {
+    fn decode(bytes: &[u8]) -> Result<Vec<u8>> {
+        let mut dest = input();
+        let mut rows = Rows::default();
+        let mut reader = Reader::new(bytes);
+        let (needs, literals) = arena::read_terms(&mut dest, &mut reader, &[], &mut rows, &[], &[])?;
+        reader.end()?;
+        assert!(literals.byte_array && needs[0].byte_array);
+        assert!(!literals.string && !literals.nat);
+        let Node::ByteArray(bs) = dest.t.unpack(rows.terms[0]) else { panic!("tag 10") };
+        Ok(bs.as_ref().clone())
+    }
+    for raw in [&[][..], &[0, 0x80, 0xff, 1]] {
+        let mut source = input();
+        let value = source.node(Node::ByteArray(Arc::new(raw.to_vec())));
+        let mut encoder = arena::Encoder::new(&source, Default::default(), 0);
+        encoder.term(value).unwrap();
+        let mut wire = Writer::default();
+        encoder.write_terms(&mut wire).unwrap();
+        let mut expected = vec![1, 0, 0, 0, 10, raw.len() as u8, 0, 0, 0];
+        expected.extend_from_slice(raw);
+        assert_eq!(wire.bytes, expected);
+        assert_eq!(decode(&wire.bytes).unwrap(), raw);
+        for n in 0..wire.bytes.len() {
+            assert!(decode(&wire.bytes[..n]).is_err(), "prefix {n}");
+        }
+        let mut bad = wire.bytes.clone();
+        bad[4] = 11;
+        assert!(decode(&bad).unwrap_err().to_string().contains("invalid kernel artifact term tag"));
+        bad[4] = 10;
+        bad[5..9].fill(0xff);
+        assert!(decode(&bad).unwrap_err().to_string().contains("count exceeds available bytes"));
+    }
 }

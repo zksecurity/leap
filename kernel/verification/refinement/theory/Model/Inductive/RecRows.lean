@@ -1,6 +1,7 @@
 module
 
 public import Model.Inductive.RecGen
+public import Model.Inductive.RecursorTables
 
 /-!
 # Generated recursor row correspondence
@@ -1459,18 +1460,17 @@ private theorem eq_getD_self_of_name {f : GenHead → Option GenHead} (hf : ∀ 
     {h : GenHead} {n : Name} (e : h = .name n) : h = (f h).getD h := by
   subst e; rw [hf]; rfl
 
-/-- Unify `RestoreViewsT syn.registry.isEmpty ... = some pkg`: regardless of whether `syn.registry`
-is empty or not, every member `j` in `pkg` is the `restoreBindersT` restoration of the `j`-th
-member of `GenerateViewsT`. -/
-theorem restoreViewsT_unify (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
+/-- Restore each generated member at its own position. Both conventions restore the
+type and retain all minors. Only the full branch needs a restoration for each rule. -/
+theorem restoreViewsT_unify (conv : RecursorConvention) (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (ctorNames : Fin syn.registry.length → List Name)
     (pkg : List GeneratedMemberG)
     (hrest : RestoreViewsT syn.registry.isEmpty syn.genP
       (restoreMaps b syn ctorNames).template (restoreMaps b syn ctorNames).recName
       (restoreMaps b syn ctorNames).ownerName (restoreMaps b syn ctorNames).ctorLabel
-      (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
-        (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag) = some pkg) :
+      (selectTables conv syn.onlyProp (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
+        (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag)) = some pkg) :
     let M := restoreMaps b syn ctorNames
     let G := GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
       (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag
@@ -1487,21 +1487,34 @@ theorem restoreViewsT_unify (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev :
       pm.nminors = gm.nminors ∧
       pm.k = gm.k ∧
       restoreBindersT syn.genP M.template M.recName gm.type = some pm.type ∧
-      ∃ hrl : pm.rules.length = gm.rules.length,
-      ∀ (c : Nat) (hc : c < gm.rules.length),
-        let gr := gm.rules[c]'hc
-        let pr := pm.rules[c]'(by rw [hrl]; exact hc)
-        pr.1 = (M.ctorLabel gr.1).getD gr.1 ∧
-        pr.2.1 = gr.2.1 ∧
-        restoreBindersT syn.genP M.template M.recName gr.2.2 = some pr.2.2 := by
+      conv.Table syn.onlyProp pm.rules (∃ hrl : pm.rules.length = gm.rules.length,
+        ∀ (c : Nat) (hc : c < gm.rules.length),
+          let gr := gm.rules[c]'hc
+          let pr := pm.rules[c]'(by rw [hrl]; exact hc)
+          pr.1 = (M.ctorLabel gr.1).getD gr.1 ∧
+          pr.2.1 = gr.2.1 ∧
+          restoreBindersT syn.genP M.template M.recName gr.2.2 = some pr.2.2) := by
   intro M G
   have hGlen : G.length = memberCountT b syn.registry := by simp [G, GenerateViewsT]
   cases hE : syn.registry.isEmpty
   · -- Nested case: `restoreViewsT_false_unify`
     rw [hE] at hrest
     obtain ⟨hpkgLen, hall⟩ := restoreViewsT_false_unify hrest
-    exact ⟨hpkgLen.trans hGlen, fun j => hall j.val (by rw [hGlen]; exact j.isLt)⟩
-  · -- Flat case: `pkg = G`, and restoration is the identity on every member
+    have hlen := hpkgLen.trans ((selectTables_length G).trans hGlen)
+    refine ⟨hlen, fun j => ?_⟩
+    have hm := hall j.val (by rw [selectTables_length, hGlen]; exact j.isLt)
+    simp only [selectTables_get, GeneratedMemberG.selectRules] at hm
+    obtain ⟨hn, ho, hu, hp, hi, hm, hmin, hk, hty, hrlen, hr⟩ := hm
+    refine ⟨hn, ho, hu, hp, hi, hm, hmin, hk, hty, ?_⟩
+    unfold RecursorConvention.Table
+    split
+    · rename_i h
+      rw [← List.length_eq_zero_iff, hrlen]
+      simp [RecursorConvention.select, h]
+    · rename_i h
+      simp only [RecursorConvention.select, h] at hrlen hr
+      exact ⟨hrlen, hr⟩
+  · -- Flat case: restoration is the identity on the selected package
     rw [hE] at hrest
     simp only [RestoreViewsT, ↓reduceIte, Option.some.injEq] at hrest
     subst hrest
@@ -1517,14 +1530,19 @@ theorem restoreViewsT_unify (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev :
     have hfam := fun j => (genSorts_heads_of_registry_nil P b syn hlay hregNil j).1
     have hrec := fun j => (genSorts_heads_of_registry_nil P b syn hlay hregNil j).2
     have hctor := genSorts_ctor_noPriv_of_registry_nil P b syn bev hlay hregNil
-    refine ⟨hGlen, fun j => ?_⟩
+    refine ⟨(selectTables_length G).trans hGlen, fun j => ?_⟩
+    simp only [selectTables_get, GeneratedMemberG.selectRules]
     obtain ⟨⟨rn, hrn⟩, ⟨fn, hfn⟩, hty⟩ :=
       generateViewsT_restore_type (bl := syn.universes.map ULevel.param)
         (rl := syn.recUniverses.map ULevel.param) (rn := syn.recUniverses) (elim := syn.elim)
         (kf := syn.kFlag) hname hPcl hidx hfam hrec hctor j
     refine ⟨eq_getD_self_of_name (f := M.recName) (fun _ => rfl) hrn,
       eq_getD_self_of_name (f := M.ownerName) (fun _ => rfl) hfn,
-      rfl, rfl, rfl, rfl, rfl, rfl, hty, ⟨rfl, fun c hc => ?_⟩⟩
+      rfl, rfl, rfl, rfl, rfl, rfl, hty, ?_⟩
+    unfold RecursorConvention.Table RecursorConvention.select
+    split
+    · rfl
+    refine ⟨rfl, fun c hc => ?_⟩
     obtain ⟨⟨cn, hcn⟩, hr⟩ := generateViewsT_restore_rule hname hPcl hidx hfam hrec hctor j c hc
     exact ⟨eq_getD_self_of_name (f := M.ctorLabel) (fun _ => rfl) hcn, rfl, hr⟩
 

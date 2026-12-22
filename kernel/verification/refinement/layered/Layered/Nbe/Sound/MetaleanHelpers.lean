@@ -855,9 +855,9 @@ theorem Defeq.not_lam_sort {ζ : Sigs} {E : Env ζ} {ℓ n : Nat} {Γ : Metalean
 
 open CoherentShape Presheaf in
 theorem TypeEq.quot_head_eq {ζ : Sigs} {E : Env ζ} {ℓ n : Nat} {Γ : Metalean.Ctx ζ ℓ 0 n}
-    {η₁ η₂ : Head ζ .quot} {u₁ u₂ : Level ℓ} {α₁ α₂ r₁ r₂ : Expr ζ ℓ n}
+    {qr₁ qr₂ : QuotRule} {η₁ : Head ζ (.quot qr₁)} {η₂ : Head ζ (.quot qr₂)} {u₁ u₂ : Level ℓ} {α₁ α₂ r₁ r₂ : Expr ζ ℓ n}
     (hE : EnvWF E) (hΓ : E[Γ] ⊢ ok)
-    (h : E[Γ] ⊢ .quot η₁ u₁ α₁ r₁ ≡ .quot η₂ u₂ α₂ r₂ typ) : η₁ = η₂ := by
+    (h : E[Γ] ⊢ .quot η₁ u₁ α₁ r₁ ≡ .quot η₂ u₂ α₂ r₂ typ) : (⟨η₁⟩ : QuotHead ζ) = ⟨η₂⟩ := by
   have ⟨_, hl⟩ := h.left
   have ⟨_, hr⟩ := h.right
   have h₁ := QuotTyping.ofTyping ⟨Γ, hΓ⟩ hl
@@ -866,7 +866,7 @@ theorem TypeEq.quot_head_eq {ζ : Sigs} {E : Env ζ} {ℓ n : Nat} {Γ : Metalea
   rw [rawInterpret_quot _ h₁, rawInterpret_quot _ h₂, RawFamily.quot_value,
     RawFamily.quot_value, QuotCode.map_hom_id, QuotCode.map_hom_id] at heq
   have hcode : h₁.code η₁ = h₂.code η₂ := quotAtom_le_iff.mp (by simpa using heq.le)
-  exact congrArg QuotCode.η hcode
+  exact congrArg (fun c => (⟨c.η⟩ : QuotHead ζ)) hcode
 
 theorem PropProjTelescopeOK.instLevel {ζ : Sigs} {E : Env ζ}
     {pre : Metalean.Checker.Value.punitEnv.as ⟶ E.as}

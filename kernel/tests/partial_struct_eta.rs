@@ -86,6 +86,11 @@ impl Env {
                     indices: 0,
                     unsafe_: false,
                     constructors: vec![Constructor { signature: plain(mk, mk_type), fields, unsafe_: false }],
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: true,
+                    has_eta: true,
+                    has_large_elim: true,
                 }],
             }))
             .unwrap();
@@ -199,6 +204,11 @@ fn under_applied_constructor_with_a_different_field_is_rejected() {
                         fields: 0,
                         unsafe_: false,
                     }],
+                    is_impredicative: false,
+                    is_k: true,
+                    has_projections: false,
+                    has_eta: false,
+                    has_large_elim: true,
                 }],
             }))
             .unwrap();

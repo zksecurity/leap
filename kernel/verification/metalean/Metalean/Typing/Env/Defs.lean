@@ -34,8 +34,8 @@ judgement EntryWF (E : Env ζ) : {sig : Sig} → Entry ζ sig → Prop where
   EntryWF E (.def t e)
 
   (E.get η).block = Eq.block
-  ──────────────────── quot {η : Head ζ (.inductive Eq.sig)}
-  EntryWF E (.quot η)
+  ──────────────────── quot {qr : QuotRule} {η : Head ζ (.inductive Eq.sig)}
+  EntryWF E (.quot (qr := qr) η)
 
   InductiveBlockWF E I
   ──────────────────── «inductive» {ι : IndSig} {I : Inductive ζ ι}

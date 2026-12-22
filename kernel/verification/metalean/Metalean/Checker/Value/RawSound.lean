@@ -183,7 +183,7 @@ def KBinding.Valid (kE : KEnv) : KBinding → Prop
     | _ => False
   | .quot pos _ =>
     match kE[pos]? with
-    | some (.quot _) => True
+    | some (.quot _ _) => True
     | _ => False
   | .reserved => True
 
@@ -341,7 +341,7 @@ private theorem const_arity_zero_of_lookup {ζ : Sigs} {E : Env ζ} {kE : KEnv}
     rw [hke] at hent; cases hent with | «opaque» hlu' _ => rw [hlu] at hlu'; cases Option.some.inj hlu'
   | «inductive» _ =>
     rw [hke] at hent; cases hent with | «inductive» hlu' _ => rw [hlu] at hlu'; cases Option.some.inj hlu'
-  | quot _ =>
+  | quot _ _ =>
     rw [hke] at hent; cases hent with | quot hlu' => rw [hlu] at hlu'; cases Option.some.inj hlu'
 
 private theorem throw_eq_error {ε α : Type _} (e : ε) : (throw e : Except ε α) = .error e := rfl
@@ -4935,7 +4935,7 @@ def RawDeclCertified {ζ₀ ζ' : Sigs} (st st' : RawState) (d : Export.Decl)
       (match kind with
        | .type =>
          pos = st.kE.size ∧ ∃ eqPos, st.table.get? `Eq = some (.ind eqPos 0) ∧
-           st'.kE = st.kE.push (.quot eqPos)
+           st'.kE = st.kE.push (.quot eqPos .legacy)
        | .ctor => st.table.get? `Quot = some (.quot pos .type) ∧ st'.kE = st.kE
        | .lift | .ind =>
          st.table.get? `Quot = some (.quot pos .type) ∧

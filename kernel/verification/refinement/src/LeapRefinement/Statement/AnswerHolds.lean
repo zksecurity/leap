@@ -153,7 +153,7 @@ def RowMatchesEnv {ζ : Sigs} (E : Env ζ) (ρ : Roles E) (row : Row)
                   rhsExpr.wkClosed.apps (fun v => .var v) ≡
                     publicRuleSaturatedRedex E η ls l decor idx c' :
                   publicRuleRedexRet E η ls decor idx c')
-    | .quotient qk _ _ => ∃ η, rc = quotRole η qk
+    | .quotient qk _ _ => ∃ (qr : QuotRule) (η : Head ζ (.quot qr)), rc = quotRole η qk
 
 /-- Soundness of a successful type-inference, weak-head-normalization, or positive definitional-equality query (whose local context is encoded as `n` outer binders).
 What a normally returning query establishes at its own post-state `(E, ρ)` and handle

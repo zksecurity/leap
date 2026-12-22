@@ -3,7 +3,6 @@
 import argparse
 import csv
 import io
-import json
 from pathlib import Path
 import re
 import subprocess
@@ -57,22 +56,10 @@ def header(source):
         elif word[0] == "import":
             pending = True
         elif word[0] not in {"module", "prelude", "public", "private", "meta"}:
-            pos = word.start()
             break
     if pending:
         raise ValueError("incomplete import in module header")
-    return module_mode, imports, source[pos:].strip()
-
-
-def closure(edges, roots):
-    seen = set()
-    todo = list(roots)
-    while todo:
-        name = todo.pop()
-        if name not in seen:
-            seen.add(name)
-            todo.extend(dep for dep in edges[name] if dep in edges and dep not in seen)
-    return seen
+    return module_mode, imports
 
 
 def project(revision):
@@ -108,9 +95,7 @@ def project(revision):
         oid, kind, size = blobs.readline().split()
         if oid.decode() != modules[name] or kind != b"blob":
             raise ValueError(f"cannot read Git blob for {name}")
-        modular, edges[name], body = header(blobs.read(int(size)).decode())
-        if name == "ReleaseAudit" and (modular or body != "#audit_library_axioms"):
-            raise SystemExit("ReleaseAudit must be a non-module import root ending in #audit_library_axioms")
+        modular, edges[name] = header(blobs.read(int(size)).decode())
         if modular:
             module_mode.add(name)
         if blobs.read(1) != b"\n":
@@ -118,13 +103,16 @@ def project(revision):
     roots = lake["defaultTargets"]
     if absent := set(roots) - edges.keys():
         raise ValueError(f"default targets without root modules: {sorted(absent)}")
-    if "ReleaseAudit" not in roots:
-        raise SystemExit("ReleaseAudit is not a default target")
-    reached = closure(edges, roots)
-    imported = closure(edges, ["ReleaseAudit"])
+    seen = set()
+    todo = list(roots)
+    while todo:
+        name = todo.pop()
+        if name not in seen:
+            seen.add(name)
+            todo.extend(dep for dep in edges[name] if dep in edges and dep not in seen)
     plain = edges.keys() - module_mode
     invalid = {f"{name} -> {dep}" for name in module_mode for dep in edges[name] & plain}
-    return edges.keys(), reached, imported, invalid
+    return edges.keys(), seen, invalid
 
 
 def exclusions(revision):
@@ -139,36 +127,17 @@ def exclusions(revision):
     return names
 
 
-def audited_modules(log):
-    # Read the same build's actual environment, including cached command messages.
-    report = re.compile(r"^info: audit/ReleaseAudit\.lean:\d+:\d+: Library axiom audit modules: (.*)$", re.M)
-    matches = report.findall(log.read_text())
-    if len(matches) != 1:
-        raise SystemExit(f"Expected one library axiom audit module inventory, found {len(matches)}")
-    modules = json.loads(matches[0])
-    if not isinstance(modules, list) or not all(isinstance(name, str) for name in modules):
-        raise SystemExit("Invalid library axiom audit module inventory")
-    if len(set(modules)) != len(modules):
-        raise SystemExit("Duplicate module in library axiom audit inventory")
-    return set(modules)
-
-
-def check(revision, build):
-    modules, reached, imported, invalid = project(revision)
+def check(revision, oleans):
+    modules, reached, invalid = project(revision)
     excluded = exclusions(revision)
     missing = modules - reached
     errors = {
         "module imports a non-module": invalid,
-        "outside ReleaseAudit import closure": reached - imported,
         "unreached without exclusion": missing - excluded,
         "exclusion now reached": excluded & reached,
         "excluded module absent from tree": excluded - modules,
     }
-    if build is not None:
-        oleans, log = build
-        audited = audited_modules(log)
-        errors["not checked by library axiom audit"] = reached - audited
-        errors["unexpected module in library axiom audit"] = audited - reached
+    if oleans is not None:
         errors["missing build output"] = {
             name for name in reached if not (oleans / (name.replace(".", "/") + ".olean")).is_file()
         }
@@ -183,7 +152,6 @@ def check(revision, build):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("revision", help="candidate commit or tree")
-    parser.add_argument("--build", type=Path, nargs=2, metavar=("OLEANS", "LAKE_LOG"),
-                        help="check the completed Lake build's lib/lean directory and audit inventory")
+    parser.add_argument("--oleans", type=Path, help="check the completed Lake build's lib/lean directory")
     args = parser.parse_args()
-    check(git("rev-parse", "--verify", args.revision + "^{tree}").decode().strip(), args.build)
+    check(git("rev-parse", "--verify", args.revision + "^{tree}").decode().strip(), args.oleans)

@@ -19,12 +19,26 @@ open CategoryTheory ZFSet
 variable {ζ₁ ζ₂ ζ₃ : Sigs} {E₁ : Env ζ₁} {E₂ : Env ζ₂} {E₃ : Env ζ₃}
   {ε₁ : Atom ζ₁ 0 → ZFSet.{v}} {ε₂ : Atom ζ₂ 0 → ZFSet.{v}}
 
+/-- A propositional carrier still belongs to the raised formation universe. -/
+theorem QuotRule.carrier_mem {l : Level 0} (qr : QuotRule) {a : ZFSet.{v}}
+    (ha : a ∈ S_ (l.eval ![])) : a ∈ S_ ((qr.level l).eval ![]) := by
+  rw [QuotRule.eval_level]
+  cases qr with
+  | legacy => exact ha
+  | raised =>
+    cases h : l.eval ![] with
+    | zero => exact mem_type_of_mem_sort (k := 0) (by rw [h]; decide) ha
+    | succ n =>
+      change a ∈ S_ (max 1 (n + 1))
+      rw [max_eq_right (by omega : 1 ≤ n + 1), ← h]
+      exact ha
+
 structure Quot.RulesSound (E₁ : Env ζ₁)
-    (ε₁ : Atom ζ₁ 0 → ZFSet.{v}) (η : Head ζ₁ .quot) : Prop where
+    (ε₁ : Atom ζ₁ 0 → ZFSet.{v}) {qr : QuotRule} (η : Head ζ₁ (.quot qr)) : Prop where
   quotAtom : ∀ (l : Level 0) (a r : ZFSet),
-    ε₁ (.quot η l a r) = quotientCarrier (l.eval ![]) a r
+    ε₁ (.quot η l a r) = quotientCarrier ((qr.level l).eval ![]) a r
   quotMkAtom : ∀ (l : Level 0) (a r x : ZFSet),
-    ε₁ (.quotMk η l a r x) = quotientMk (l.eval ![]) a r x
+    ε₁ (.quotMk η l a r x) = quotientMk ((qr.level l).eval ![]) a r x
   rules : ∀ {ζ₂ : Sigs} {E₂ : Env ζ₂} {ε₂ : Atom ζ₂ 0 → ZFSet.{v}}
     (pre : E₁.as ⟶ E₂.as), AtomsMap pre.sigs ε₁ ε₂ →
     Quot.SemRules ε₂ ![] (η.map pre.sigs) (E₂.get (η.map pre.sigs)).eqHead
@@ -40,7 +54,7 @@ private theorem denote_compatType {ε : Atom ζ₁ 0 → ZFSet.{v}}
     simpa [Fin.const_fin_one] using hequality b x y
   simp! [quotientCompat, heq, Fin.fun_vecCons, Fin.fun_vecEmpty, Fin.const_fin_one]
 
-private theorem denote_compatType_map {η : Head ζ₁ .quot}
+private theorem denote_compatType_map {qr : QuotRule} {η : Head ζ₁ (.quot qr)}
     {pre : E₁.as ⟶ E₂.as} (hatoms : AtomsMap pre.sigs ε₁ ε₂)
     {equality : Level 0 → ZFSet → ZFSet → ZFSet → ZFSet}
     (hequality : ∀ l b xv yv, ε₁ (.ind (E₁.get η).eqHead ⟨0, by decide⟩ (fun _ => l)
@@ -49,21 +63,21 @@ private theorem denote_compatType_map {η : Head ζ₁ .quot}
     ε₂[γ]⟦Quot.compatType (E₂.get (η.map pre.sigs)).eqHead l α r β f⟧ =
       quotientCompat (equality l) ε₂[γ]⟦α⟧ ε₂[γ]⟦r⟧ ε₂[γ]⟦β⟧ ε₂[γ]⟦f⟧ :=
   denote_compatType γ α r β f fun b x y => by
-    simpa! [dsimp% (Env.lookup .quot).naturality_apply pre η,
+    simpa! [dsimp% (Env.lookup (.quot qr)).naturality_apply pre η,
       dsimp% Entry.eqHeadNatTrans.naturality_apply] using
       (congrFun hatoms _).trans (hequality l b x y)
 
 namespace Quot.RulesSound
 
-theorem ofValues (η : Head ζ₁ .quot)
+theorem ofValues {qr : QuotRule} (η : Head ζ₁ (.quot qr))
     (equality : Level 0 → ZFSet → ZFSet → ZFSet → ZFSet)
     (hseparates : ∀ l, EqualitySeparates (l.eval ![]) (equality l))
     (hequality : ∀ l b xv yv, ε₁ (.ind (E₁.get η).eqHead ⟨0, by decide⟩ (fun _ => l)
         ![b, xv] ![yv]) = equality l b xv yv)
-    (hquot : ∀ l a r, ε₁ (.quot η l a r) = quotientCarrier (l.eval ![]) a r)
-    (hquotMk : ∀ l a r x, ε₁ (.quotMk η l a r x) = quotientMk (l.eval ![]) a r x)
+    (hquot : ∀ l a r, ε₁ (.quot η l a r) = quotientCarrier ((qr.level l).eval ![]) a r)
+    (hquotMk : ∀ l a r x, ε₁ (.quotMk η l a r x) = quotientMk ((qr.level l).eval ![]) a r x)
     (hquotLift : ∀ l₁ l₂ a r b fn h c, ε₁ (.quotLift η l₁ l₂ a r b fn h c) =
-      quotientLiftResult (l₁.eval ![]) (l₂.eval ![]) fn c)
+      quotientLiftResult ((qr.level l₁).eval ![]) (l₂.eval ![]) fn c)
     (hquotInd : ∀ l a r motive minor c, ε₁ (.quotInd η l a r motive minor c) = proof) :
     Quot.RulesSound E₁ ε₁ η where
   quotAtom := hquot
@@ -74,7 +88,7 @@ theorem ofValues (η : Head ζ₁ .quot)
         · simp! [hα.eq, hr.eq]
         · change (ε₂ ∘ Atom.map pre.sigs) (.quot η l _ _) ∈ _
           rw [hatoms, hquot]
-          exact quotientCarrier_mem_sort hα.mem
+          exact quotientCarrier_mem_sort (qr.carrier_mem hα.mem)
       quotMk {_n γ l α α' r r' a₁ a₂} hα hr ha := by
         refine ⟨?_, ?_⟩
         · simp! [hα.eq, hr.eq, ha.eq]
@@ -92,23 +106,23 @@ theorem ofValues (η : Head ζ₁ .quot)
           rw [hatoms, hquot] at hcmem
           change (ε₂ ∘ Atom.map pre.sigs) (.quotLift η l₁ l₂ _ _ _ _ _ _) ∈ _
           rw [hatoms, hquotLift]
-          exact quotientLiftResult_mem (hseparates _) hα.mem hβ.mem
+          exact quotientLiftResult_mem (hseparates _) (qr.carrier_mem hα.mem) hβ.mem
             (by simpa! [quotientArrow] using hf.mem) hhmem hcmem
       quotInd {_n γ l α α' r r' β β' f f' a₁ a₂} hα hr hβ hf ha := by
         refine ⟨?_, ?_⟩
         · simp! [hα.eq, hr.eq, hβ.eq, hf.eq, ha.eq]
         · have hq a r : ε₂ (.quot (η.map pre.sigs) l a r) =
-              quotientCarrier (l.eval ![]) a r := (congrFun hatoms _).trans (hquot l a r)
+              quotientCarrier ((qr.level l).eval ![]) a r := (congrFun hatoms _).trans (hquot l a r)
           have hmk a r x : ε₂ (.quotMk (η.map pre.sigs) l a r x) =
-              quotientMk (l.eval ![]) a r x := (congrFun hatoms _).trans (hquotMk l a r x)
+              quotientMk ((qr.level l).eval ![]) a r x := (congrFun hatoms _).trans (hquotMk l a r x)
           change (ε₂ ∘ Atom.map pre.sigs) (.quotInd η l _ _ _ _ _) ∈ _
           rw [hatoms, hquotInd]
-          apply quotientIndResult_mem hα.mem
+          apply quotientIndResult_mem (qr.carrier_mem hα.mem)
           · have hm := hβ.mem
-            simp! [Quot.motiveType, hq] at hm
+            simp only [Expr.denote, hq] at hm
             exact hm
-          · simpa! [Quot.minorType, Quot.minorQuotMk, hmk] using hf.mem
-          · simpa! [hq] using ha.mem
+          · simpa! [Quot.minorType, Quot.minorQuotMk, hmk, -QuotRule.eval_level] using hf.mem
+          · simpa only [Expr.denote, hq] using ha.mem
       quotIota {_n γ l₁ l₂ α r β f h a} hα hr hβ hf hh ha hlift happ := by
         have hhmem := hh.mem
         rw [denote_compatType_map hatoms hequality γ l₂ α r β f] at hhmem
@@ -119,11 +133,11 @@ theorem ofValues (η : Head ζ₁ .quot)
             (.quotLift η l₁ l₂ _ _ _ _ _
               ((ε₂ ∘ Atom.map pre.sigs) (.quotMk η l₁ _ _ _))) = _
           rw [hatoms, hquotMk, hquotLift]
-          exact quotientLiftResult_mk (hseparates _) hα.mem hβ.mem
+          exact quotientLiftResult_mk (hseparates _) (qr.carrier_mem hα.mem) hβ.mem
             (by simpa! [quotientArrow] using hf.mem) hhmem ha.mem
         exact ⟨heq, heq.symm ▸ happ.mem⟩ }
 
-theorem map {η : Head ζ₁ .quot} (pre : E₁.as ⟶ E₂.as) :
+theorem map {qr : QuotRule} {η : Head ζ₁ (.quot qr)} (pre : E₁.as ⟶ E₂.as) :
     AtomsMap pre.sigs ε₁ ε₂ →
     Quot.RulesSound E₁ ε₁ η →
     Quot.RulesSound E₂ ε₂ (η.map pre.sigs) := fun hatoms₁ rules =>

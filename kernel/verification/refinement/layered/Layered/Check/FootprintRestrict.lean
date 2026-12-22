@@ -1155,7 +1155,7 @@ structure SeedData (S₀ : RawState) where
   hResOcc : ∀ n occ, B₀.resolve n = some occ ↔
     S₀.resOcc n = some occ ∧ ∃ d, S₀.W.decl n = some d ∧ d.Safe
   hCoordDom : ∀ o rc, B₀.coord o = some rc → ∃ n, B₀.resolve n = some o
-  hQuotCoord : ∀ o (η : Head ζ₀ .quot),
+  hQuotCoord : ∀ o (η : Head ζ₀ (.quot .legacy)),
     (B₀.coord o = some (.quotMk η) → ∃ m dm, S₀.W.decl m = some dm ∧ dm.kind = .Quot "ctor") ∧
     (B₀.coord o = some (.quotLift η) → ∃ m dm, S₀.W.decl m = some dm ∧ dm.kind = .Quot "lift") ∧
     (B₀.coord o = some (.quotInd η) → ∃ m dm, S₀.W.decl m = some dm ∧ dm.kind = .Quot "ind")
@@ -1164,11 +1164,11 @@ structure SeedData (S₀ : RawState) where
       B₀.resolve nEq = some occEq ∧ B₀.coord occEq = some (.ind ηeq ⟨0, by decide⟩) ∧
       (E₀.get ηeq).block = Eq.block
   hQuotAt : ∀ nQ occQ nEq occEq, S₀.quotAt nQ occQ nEq occEq →
-    ∃ ηq : Head ζ₀ .quot,
+    ∃ ηq : Head ζ₀ (.quot .legacy),
       B₀.resolve nQ = some occQ ∧ B₀.coord occQ = some (.quotTy ηq) ∧
       B₀.resolve nEq = some occEq ∧ B₀.coord occEq = some (.ind (E₀.get ηq).eqHead ⟨0, by decide⟩)
   hQuotMkAt : ∀ nMk occMk nQ occQ, S₀.quotMkAt nMk occMk nQ occQ →
-    ∃ ηq : Head ζ₀ .quot,
+    ∃ ηq : Head ζ₀ (.quot .legacy),
       B₀.resolve nQ = some occQ ∧ B₀.coord occQ = some (.quotTy ηq) ∧
       B₀.resolve nMk = some occMk ∧ B₀.coord occMk = some (.quotMk ηq)
 
@@ -1226,11 +1226,11 @@ structure RestrictedSeed {S₀ : RawState} (seed : SeedData S₀) (Keep : Occurr
       B₀'.resolve nEq = some occEq ∧ B₀'.coord occEq = some (.ind ηeq' ⟨0, by decide⟩) ∧
       (E₀'.get ηeq').block = Eq.block
   hQuotAt' : ∀ nQ occQ nEq occEq, S₀.quotAt nQ occQ nEq occEq → Keep occQ = true →
-    ∃ ηq' : Head ζ₀' .quot,
+    ∃ ηq' : Head ζ₀' (.quot .legacy),
       B₀'.resolve nQ = some occQ ∧ B₀'.coord occQ = some (.quotTy ηq') ∧
       B₀'.resolve nEq = some occEq ∧ B₀'.coord occEq = some (.ind (E₀'.get ηq').eqHead ⟨0, by decide⟩)
   hQuotMkAt' : ∀ nMk occMk nQ occQ, S₀.quotMkAt nMk occMk nQ occQ → Keep occMk = true →
-    ∃ ηq' : Head ζ₀' .quot,
+    ∃ ηq' : Head ζ₀' (.quot .legacy),
       B₀'.resolve nQ = some occQ ∧ B₀'.coord occQ = some (.quotTy ηq') ∧
       B₀'.resolve nMk = some occMk ∧ B₀'.coord occMk = some (.quotMk ηq')
 
@@ -1391,9 +1391,9 @@ inductive RawOpTrace : RawState → RawState → Type 1 where
         ExprDenotes L₀.E .all L₀.B L₀.nodes L₀.srcLevels dNew.params hndNew .nil (fun _ => none) dNew.ty ty₀ →
         (L₀.E[.nil] ⊢ ty₀ : .sort lu) →
         ∀ {ℓ : Nat} (ls : List (Level ℓ)) (hlen : ls.length = dNew.params.length),
-          ∃ H : HeadSpec (L₀.ζ.snoc .quot) ℓ,
-            quotHeadSpec (L₀.E.snoc (.quot ηeq)) .here .type ls = some H ∧
-            ((L₀.E.snoc (.quot ηeq))[.nil] ⊢ H.type ≡
+          ∃ H : HeadSpec (L₀.ζ.snoc (.quot .legacy)) ℓ,
+            quotHeadSpec (L₀.E.snoc (.quot (qr := .legacy) ηeq)) .here .type ls = some H ∧
+            ((L₀.E.snoc (.quot (qr := .legacy) ηeq))[.nil] ⊢ H.type ≡
               (ty₀.map (.step .refl)){fun i : Param dNew.params.length => ls[i.val]'(by have := i.isLt; omega)} typ)) :
       RawOpTrace S₀ S₂
   | snocQuotRole {S₀ S₁ S₂ : RawState}
@@ -1420,7 +1420,7 @@ inductive RawOpTrace : RawState → RawState → Type 1 where
       (τ : CVal) (u : Lvl)
       (hInf : Derives S₁.W Δ (.infer .full CEnv.empty dNew.ty τ))
       (hWhnf : Derives S₁.W Δ (.whnf τ (.sort u)))
-      (hHeadTy : ∀ (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
+      (hHeadTy : ∀ (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy))
         (ty₀ : Expr L₀.ζ dNew.params.length 0) (lu : Level dNew.params.length),
         L₀.nodes = S₁.nodes → L₀.srcLevels = S₁.srcLevels →
         L₀.B.resolve nQuot = some occQuot →
@@ -1755,7 +1755,7 @@ structure FootprintRestriction {S₀ S₁ : RawState} (seed : SeedData S₀)
     B.coord occ = some (roleCoordMapHead ι.toHeadRen rc')
   hCoordDom : ∀ o rc, B.coord o = some rc → ∃ n, B.resolve n = some o
   hCoordDom' : ∀ o rc', B'.coord o = some rc' → ∃ n, B'.resolve n = some o
-  hQuotCoord : ∀ o (η : Head ζ .quot),
+  hQuotCoord : ∀ o (η : Head ζ (.quot .legacy)),
     (B.coord o = some (.quotMk η) → ∃ m dm, S₁.W.decl m = some dm ∧ dm.kind = .Quot "ctor") ∧
     (B.coord o = some (.quotLift η) → ∃ m dm, S₁.W.decl m = some dm ∧ dm.kind = .Quot "lift") ∧
     (B.coord o = some (.quotInd η) → ∃ m dm, S₁.W.decl m = some dm ∧ dm.kind = .Quot "ind")
@@ -1768,24 +1768,24 @@ structure FootprintRestriction {S₀ S₁ : RawState} (seed : SeedData S₀)
       B'.resolve nEq = some occEq ∧ B'.coord occEq = some (.ind ηeq' ⟨0, by decide⟩) ∧
       (E'.get ηeq').block = Eq.block
   hQuotAt : ∀ nQ occQ nEq occEq, S₁.quotAt nQ occQ nEq occEq →
-    ∃ ηq : Head ζ .quot,
+    ∃ ηq : Head ζ (.quot .legacy),
       B.resolve nQ = some occQ ∧ B.coord occQ = some (.quotTy ηq) ∧
       B.resolve nEq = some occEq ∧ B.coord occEq = some (.ind (E.get ηq).eqHead ⟨0, by decide⟩)
   hQuotAt' : ∀ nQ occQ nEq occEq, S₁.quotAt nQ occQ nEq occEq → Keep occQ = true →
-    ∃ ηq' : Head ζ' .quot,
+    ∃ ηq' : Head ζ' (.quot .legacy),
       B'.resolve nQ = some occQ ∧ B'.coord occQ = some (.quotTy ηq') ∧
       B'.resolve nEq = some occEq ∧ B'.coord occEq = some (.ind (E'.get ηq').eqHead ⟨0, by decide⟩)
   hQuotMkAt : ∀ nMk occMk nQ occQ, S₁.quotMkAt nMk occMk nQ occQ →
-    ∃ ηq : Head ζ .quot,
+    ∃ ηq : Head ζ (.quot .legacy),
       B.resolve nQ = some occQ ∧ B.coord occQ = some (.quotTy ηq) ∧
       B.resolve nMk = some occMk ∧ B.coord occMk = some (.quotMk ηq)
   hQuotMkAt' : ∀ nMk occMk nQ occQ, S₁.quotMkAt nMk occMk nQ occQ → Keep occMk = true →
-    ∃ ηq' : Head ζ' .quot,
+    ∃ ηq' : Head ζ' (.quot .legacy),
       B'.resolve nQ = some occQ ∧ B'.coord occQ = some (.quotTy ηq') ∧
       B'.resolve nMk = some occMk ∧ B'.coord occMk = some (.quotMk ηq')
   hQuotRoleAt' : ∀ nRole occRole nQ occQ qRole,
     TraceHasQuotRole tr nRole occRole nQ occQ qRole → Keep occRole = true →
-    ∃ ηq' : Head ζ' .quot,
+    ∃ ηq' : Head ζ' (.quot .legacy),
       B'.resolve nQ = some occQ ∧ B'.coord occQ = some (.quotTy ηq') ∧
       B'.resolve nRole = some occRole ∧
       ((qRole = "ctor" ∧ B'.coord occRole = some (.quotMk ηq')) ∨
@@ -3044,11 +3044,11 @@ private theorem lift_quotAt_snoc {ζ : Sigs} {sig : Sig} {E : Env ζ}
     (hext : BindingTableExtends B B₁ (.step .refl))
     {S₁ S₂ : RawState} (hEq : S₂.quotAt = S₁.quotAt)
     (hOld : ∀ nQ occQ nEq occEq, S₁.quotAt nQ occQ nEq occEq →
-      ∃ ηq : Head ζ .quot,
+      ∃ ηq : Head ζ (.quot .legacy),
         B.resolve nQ = some occQ ∧ B.coord occQ = some (.quotTy ηq) ∧
         B.resolve nEq = some occEq ∧ B.coord occEq = some (.ind (E.get ηq).eqHead ⟨0, by decide⟩)) :
     ∀ nQ occQ nEq occEq, S₂.quotAt nQ occQ nEq occEq →
-      ∃ ηq : Head (ζ.snoc sig) .quot,
+      ∃ ηq : Head (ζ.snoc sig) (.quot .legacy),
         B₁.resolve nQ = some occQ ∧ B₁.coord occQ = some (.quotTy ηq) ∧
         B₁.resolve nEq = some occEq ∧ B₁.coord occEq = some (.ind ((E.snoc e).get ηq).eqHead ⟨0, by decide⟩) := by
   intro nQ occQ nEq occEq h
@@ -3069,11 +3069,11 @@ private theorem lift_quotMkAt_snoc {ζ : Sigs} {sig : Sig} {E : Env ζ}
     (hext : BindingTableExtends B B₁ (.step .refl))
     {S₁ S₂ : RawState} (hEq : S₂.quotMkAt = S₁.quotMkAt)
     (hOld : ∀ nMk occMk nQ occQ, S₁.quotMkAt nMk occMk nQ occQ →
-      ∃ ηq : Head ζ .quot,
+      ∃ ηq : Head ζ (.quot .legacy),
         B.resolve nQ = some occQ ∧ B.coord occQ = some (.quotTy ηq) ∧
         B.resolve nMk = some occMk ∧ B.coord occMk = some (.quotMk ηq)) :
     ∀ nMk occMk nQ occQ, S₂.quotMkAt nMk occMk nQ occQ →
-      ∃ ηq : Head (ζ.snoc sig) .quot,
+      ∃ ηq : Head (ζ.snoc sig) (.quot .legacy),
         B₁.resolve nQ = some occQ ∧ B₁.coord occQ = some (.quotTy ηq) ∧
         B₁.resolve nMk = some occMk ∧ B₁.coord occMk = some (.quotMk ηq) := by
   intro nMk occMk nQ occQ h
@@ -3110,11 +3110,11 @@ private theorem lift_quotAt_snoc_keep {ζ : Sigs} {sig : Sig} {E : Env ζ}
     (hext : BindingTableExtends B B₁ (.step .refl))
     {S₁ S₂ : RawState} {Keep : Occurrence → Bool} (hEq : S₂.quotAt = S₁.quotAt)
     (hOld : ∀ nQ occQ nEq occEq, S₁.quotAt nQ occQ nEq occEq → Keep occQ = true →
-      ∃ ηq : Head ζ .quot,
+      ∃ ηq : Head ζ (.quot .legacy),
         B.resolve nQ = some occQ ∧ B.coord occQ = some (.quotTy ηq) ∧
         B.resolve nEq = some occEq ∧ B.coord occEq = some (.ind (E.get ηq).eqHead ⟨0, by decide⟩)) :
     ∀ nQ occQ nEq occEq, S₂.quotAt nQ occQ nEq occEq → Keep occQ = true →
-      ∃ ηq : Head (ζ.snoc sig) .quot,
+      ∃ ηq : Head (ζ.snoc sig) (.quot .legacy),
         B₁.resolve nQ = some occQ ∧ B₁.coord occQ = some (.quotTy ηq) ∧
         B₁.resolve nEq = some occEq ∧ B₁.coord occEq = some (.ind ((E.snoc e).get ηq).eqHead ⟨0, by decide⟩) := by
   intro nQ occQ nEq occEq h hk
@@ -3135,11 +3135,11 @@ private theorem lift_quotMkAt_snoc_keep {ζ : Sigs} {sig : Sig} {E : Env ζ}
     (hext : BindingTableExtends B B₁ (.step .refl))
     {S₁ S₂ : RawState} {Keep : Occurrence → Bool} (hEq : S₂.quotMkAt = S₁.quotMkAt)
     (hOld : ∀ nMk occMk nQ occQ, S₁.quotMkAt nMk occMk nQ occQ → Keep occMk = true →
-      ∃ ηq : Head ζ .quot,
+      ∃ ηq : Head ζ (.quot .legacy),
         B.resolve nQ = some occQ ∧ B.coord occQ = some (.quotTy ηq) ∧
         B.resolve nMk = some occMk ∧ B.coord occMk = some (.quotMk ηq)) :
     ∀ nMk occMk nQ occQ, S₂.quotMkAt nMk occMk nQ occQ → Keep occMk = true →
-      ∃ ηq : Head (ζ.snoc sig) .quot,
+      ∃ ηq : Head (ζ.snoc sig) (.quot .legacy),
         B₁.resolve nQ = some occQ ∧ B₁.coord occQ = some (.quotTy ηq) ∧
         B₁.resolve nMk = some occMk ∧ B₁.coord occMk = some (.quotMk ηq) := by
   intro nMk occMk nQ occQ h hk
@@ -3725,7 +3725,7 @@ private def step_snocSingle_drop {S₀ S₁ S₂ : RawState} {seed : SeedData S�
     (hDrop : Keep occNew = false)
     (hMono : RawStepMono S₁ S₂ (· = nNew))
     (rcNew : RoleCoord (ζ := R.ζ.snoc sig)) (hrcIdx : rcNew.entryIndex = R.ζ.length)
-    (hNotQuotRole : ∀ η : Head (R.ζ.snoc sig) .quot,
+    (hNotQuotRole : ∀ η : Head (R.ζ.snoc sig) (.quot .legacy),
       rcNew ≠ .quotMk η ∧ rcNew ≠ .quotLift η ∧ rcNew ≠ .quotInd η)
     (hAgrees₁ : WorldAgreesC S₂.W S₂.g (fun _ => True)
       (LogicalWorld.mk _ (R.E.snoc e) hE₁ (seed.preSeed.trans R.pre).step
@@ -3735,11 +3735,11 @@ private def step_snocSingle_drop {S₀ S₁ S₂ : RawState} {seed : SeedData S�
     (hQuotMkEq : S₂.quotMkAt = S₁.quotMkAt)
     (hQuotAt₁ : ∀ nQ occQ nEq occEq, S₂.quotAt nQ occQ nEq occEq →
       let B₁ := extendBindingSnocSingle R.B e S₂.g S₂.W nNew occNew rcNew hrcIdx
-      ∃ ηq : Head (R.ζ.snoc sig) .quot,
+      ∃ ηq : Head (R.ζ.snoc sig) (.quot .legacy),
         B₁.resolve nQ = some occQ ∧ B₁.coord occQ = some (.quotTy ηq) ∧
         B₁.resolve nEq = some occEq ∧ B₁.coord occEq = some (.ind ((R.E.snoc e).get ηq).eqHead ⟨0, by decide⟩))
     (hQuotAt₁' : ∀ nQ occQ nEq occEq, S₂.quotAt nQ occQ nEq occEq → Keep occQ = true →
-      ∃ ηq' : Head R.ζ' .quot,
+      ∃ ηq' : Head R.ζ' (.quot .legacy),
         R.B'.resolve nQ = some occQ ∧ R.B'.coord occQ = some (.quotTy ηq') ∧
         R.B'.resolve nEq = some occEq ∧ R.B'.coord occEq = some (.ind (R.E'.get ηq').eqHead ⟨0, by decide⟩))
     (hPreBodySub : ∀ n d val, TraceHasPreBody tr n d val →
@@ -3857,13 +3857,13 @@ private def step_snocSingle_drop {S₀ S₁ S₂ : RawState} {seed : SeedData S�
       hCoordDom := hCoordDom₁
       hCoordDom' := R.hCoordDom'
       hQuotCoord := fun o η => by
-        have hStep : ∀ (q : String) (mk : ∀ {ζ : Sigs}, Head ζ .quot → RoleCoord (ζ := ζ)),
-            (∀ {ζ : Sigs} (η : Head ζ .quot), (mk η).map (Sigs.Prefix.step (sig := sig) .refl) = mk (.there η)) →
-            (∀ {ζ : Sigs} {rc : RoleCoord (ζ := ζ)} {η : Head (ζ.snoc sig) .quot},
+        have hStep : ∀ (q : String) (mk : ∀ {ζ : Sigs}, Head ζ (.quot .legacy) → RoleCoord (ζ := ζ)),
+            (∀ {ζ : Sigs} (η : Head ζ (.quot .legacy)), (mk η).map (Sigs.Prefix.step (sig := sig) .refl) = mk (.there η)) →
+            (∀ {ζ : Sigs} {rc : RoleCoord (ζ := ζ)} {η : Head (ζ.snoc sig) (.quot .legacy)},
               rc.map (Sigs.Prefix.step (sig := sig) .refl) = mk η →
-              ∃ η₀ : Head ζ .quot, η = .there η₀ ∧ rc = mk η₀) →
+              ∃ η₀ : Head ζ (.quot .legacy), η = .there η₀ ∧ rc = mk η₀) →
             rcNew ≠ mk η →
-            (∀ o' (η₀ : Head R.ζ .quot), R.B.coord o' = some (mk η₀) →
+            (∀ o' (η₀ : Head R.ζ (.quot .legacy)), R.B.coord o' = some (mk η₀) →
               ∃ m dm, S₁.W.decl m = some dm ∧ dm.kind = .Quot q) →
             B₁.coord o = some (mk η) →
             ∃ m dm, S₂.W.decl m = some dm ∧ dm.kind = .Quot q := by
@@ -3879,13 +3879,13 @@ private def step_snocSingle_drop {S₀ S₁ S₂ : RawState} {seed : SeedData S�
             obtain ⟨m, dm, hdm, hk⟩ := hold o η₀ hco₀
             exact ⟨m, dm, hMono.1 m dm hdm, hk⟩
         refine ⟨hStep "ctor" (fun η => .quotMk η) (fun _ => rfl)
-            (fun {ζ rc η} h => by cases rc <;> simp [RoleCoord.map, Head.map] at h; exact ⟨_, h.symm, rfl⟩)
+            (fun {ζ rc η} h => by cases rc <;> simp only [RoleCoord.map, Head.map] at h <;> cases h; exact ⟨_, rfl, rfl⟩)
             (hNotQuotRole η).1 (fun o' η₀ => (R.hQuotCoord o' η₀).1),
           hStep "lift" (fun η => .quotLift η) (fun _ => rfl)
-            (fun {ζ rc η} h => by cases rc <;> simp [RoleCoord.map, Head.map] at h; exact ⟨_, h.symm, rfl⟩)
+            (fun {ζ rc η} h => by cases rc <;> simp only [RoleCoord.map, Head.map] at h <;> cases h; exact ⟨_, rfl, rfl⟩)
             (hNotQuotRole η).2.1 (fun o' η₀ => (R.hQuotCoord o' η₀).2.1),
           hStep "ind" (fun η => .quotInd η) (fun _ => rfl)
-            (fun {ζ rc η} h => by cases rc <;> simp [RoleCoord.map, Head.map] at h; exact ⟨_, h.symm, rfl⟩)
+            (fun {ζ rc η} h => by cases rc <;> simp only [RoleCoord.map, Head.map] at h <;> cases h; exact ⟨_, rfl, rfl⟩)
             (hNotQuotRole η).2.2 (fun o' η₀ => (R.hQuotCoord o' η₀).2.2)⟩
       hDecorInj := hDecorInj₁
       hEqAt := lift_eqAt_snoc hext hEqEq R.hEqAt
@@ -3937,7 +3937,7 @@ private def step_snocSingle_keep {S₀ S₁ S₂ : RawState} {seed : SeedData S�
     (rcNew' : RoleCoord (ζ := R.ζ'.snoc sig)) (rcNew : RoleCoord (ζ := R.ζ.snoc sig))
     (hrcIdx' : rcNew'.entryIndex = R.ζ'.length) (hrcIdx : rcNew.entryIndex = R.ζ.length)
     (hRcEq : roleCoordMapHead (SigsEmb.keep (sig := sig) R.ι).toHeadRen rcNew' = rcNew)
-    (hNotQuotRole : ∀ η : Head (R.ζ.snoc sig) .quot,
+    (hNotQuotRole : ∀ η : Head (R.ζ.snoc sig) (.quot .legacy),
       rcNew ≠ .quotMk η ∧ rcNew ≠ .quotLift η ∧ rcNew ≠ .quotInd η)
     (hAgrees₁' : WorldAgreesC (maskWorld S₂.W (dropOfKeep S₂.resOcc Keep)) S₂.g (fun _ => True)
       (LogicalWorld.mk _ (R.E'.snoc e') hE₁' (seed'.preSeed'.trans R.pre').step
@@ -3953,13 +3953,13 @@ private def step_snocSingle_keep {S₀ S₁ S₂ : RawState} {seed : SeedData S�
     (hQuotAt₁ : ∀ nQ occQ nEq occEq, S₂.quotAt nQ occQ nEq occEq →
       let e := entryMapHead R.ι.toHeadRen e'
       let B₁ := extendBindingSnocSingle R.B e S₂.g S₂.W nNew occNew rcNew hrcIdx
-      ∃ ηq : Head (R.ζ.snoc sig) .quot,
+      ∃ ηq : Head (R.ζ.snoc sig) (.quot .legacy),
         B₁.resolve nQ = some occQ ∧ B₁.coord occQ = some (.quotTy ηq) ∧
         B₁.resolve nEq = some occEq ∧ B₁.coord occEq = some (.ind ((R.E.snoc e).get ηq).eqHead ⟨0, by decide⟩))
     (hQuotAt₁' : ∀ nQ occQ nEq occEq, S₂.quotAt nQ occQ nEq occEq → Keep occQ = true →
       let B₁' := extendBindingSnocSingle R.B' e' S₂.g (maskWorld S₂.W (dropOfKeep S₂.resOcc Keep))
         nNew occNew rcNew' hrcIdx'
-      ∃ ηq' : Head (R.ζ'.snoc sig) .quot,
+      ∃ ηq' : Head (R.ζ'.snoc sig) (.quot .legacy),
         B₁'.resolve nQ = some occQ ∧ B₁'.coord occQ = some (.quotTy ηq') ∧
         B₁'.resolve nEq = some occEq ∧ B₁'.coord occEq = some (.ind ((R.E'.snoc e').get ηq').eqHead ⟨0, by decide⟩))
     (hPreBodyNew : ∀ n d val, TraceHasPreBody tr n d val →
@@ -4124,12 +4124,12 @@ private def step_snocSingle_keep {S₀ S₁ S₂ : RawState} {seed : SeedData S�
       hCoordDom := hCoordDom₁
       hCoordDom' := hCoordDom₁'
       hQuotCoord := fun o η => by
-        have hStep : ∀ (q : String) (mk : ∀ {ζ : Sigs}, Head ζ .quot → RoleCoord (ζ := ζ)),
-            (∀ {ζ : Sigs} {rc : RoleCoord (ζ := ζ)} {η : Head (ζ.snoc sig) .quot},
+        have hStep : ∀ (q : String) (mk : ∀ {ζ : Sigs}, Head ζ (.quot .legacy) → RoleCoord (ζ := ζ)),
+            (∀ {ζ : Sigs} {rc : RoleCoord (ζ := ζ)} {η : Head (ζ.snoc sig) (.quot .legacy)},
               rc.map (Sigs.Prefix.step (sig := sig) .refl) = mk η →
-              ∃ η₀ : Head ζ .quot, η = .there η₀ ∧ rc = mk η₀) →
+              ∃ η₀ : Head ζ (.quot .legacy), η = .there η₀ ∧ rc = mk η₀) →
             rcNew ≠ mk η →
-            (∀ o' (η₀ : Head R.ζ .quot), R.B.coord o' = some (mk η₀) →
+            (∀ o' (η₀ : Head R.ζ (.quot .legacy)), R.B.coord o' = some (mk η₀) →
               ∃ m dm, S₁.W.decl m = some dm ∧ dm.kind = .Quot q) →
             B₁.coord o = some (mk η) →
             ∃ m dm, S₂.W.decl m = some dm ∧ dm.kind = .Quot q := by
@@ -4145,13 +4145,13 @@ private def step_snocSingle_keep {S₀ S₁ S₂ : RawState} {seed : SeedData S�
             obtain ⟨m, dm, hdm, hk⟩ := hold o η₀ hco₀
             exact ⟨m, dm, hMono.1 m dm hdm, hk⟩
         refine ⟨hStep "ctor" (fun η => .quotMk η)
-            (fun {ζ rc η} h => by cases rc <;> simp [RoleCoord.map, Head.map] at h; exact ⟨_, h.symm, rfl⟩)
+            (fun {ζ rc η} h => by cases rc <;> simp only [RoleCoord.map, Head.map] at h <;> cases h; exact ⟨_, rfl, rfl⟩)
             (hNotQuotRole η).1 (fun o' η₀ => (R.hQuotCoord o' η₀).1),
           hStep "lift" (fun η => .quotLift η)
-            (fun {ζ rc η} h => by cases rc <;> simp [RoleCoord.map, Head.map] at h; exact ⟨_, h.symm, rfl⟩)
+            (fun {ζ rc η} h => by cases rc <;> simp only [RoleCoord.map, Head.map] at h <;> cases h; exact ⟨_, rfl, rfl⟩)
             (hNotQuotRole η).2.1 (fun o' η₀ => (R.hQuotCoord o' η₀).2.1),
           hStep "ind" (fun η => .quotInd η)
-            (fun {ζ rc η} h => by cases rc <;> simp [RoleCoord.map, Head.map] at h; exact ⟨_, h.symm, rfl⟩)
+            (fun {ζ rc η} h => by cases rc <;> simp only [RoleCoord.map, Head.map] at h <;> cases h; exact ⟨_, rfl, rfl⟩)
             (hNotQuotRole η).2.2 (fun o' η₀ => (R.hQuotCoord o' η₀).2.2)⟩
       hDecorInj := hDecorInj₁
       hEqAt := lift_eqAt_snoc hext hEqEq R.hEqAt
@@ -4604,17 +4604,17 @@ private theorem agrees_snocQuotTy_world {S₁ S₂ : RawState}
     (htyP : ExprProjTeleOK L₀.E L₀.B L₀.nodes dNew.ty ty₀)
     (htyTy : L₀.E[.nil] ⊢ ty₀ : .sort lu)
     (hHeadTy : ∀ {ℓ : Nat} (ls : List (Level ℓ)) (hlen : ls.length = dNew.params.length),
-      ∃ H : HeadSpec (L₀.ζ.snoc .quot) ℓ,
-        quotHeadSpec (L₀.E.snoc (.quot ηeq)) .here .type ls = some H ∧
-        ((L₀.E.snoc (.quot ηeq))[.nil] ⊢ H.type ≡
+      ∃ H : HeadSpec (L₀.ζ.snoc (.quot .legacy)) ℓ,
+        quotHeadSpec (L₀.E.snoc (.quot (qr := .legacy) ηeq)) .here .type ls = some H ∧
+        ((L₀.E.snoc (.quot (qr := .legacy) ηeq))[.nil] ⊢ H.type ≡
           (ty₀.map (.step .refl)){fun i : Param dNew.params.length => ls[i.val]'(by have := i.isLt; omega)} typ)) :
-    let hE₁ : EnvWF (L₀.E.snoc (.quot ηeq)) := .snoc L₀.hE (.quot hEq)
-    let B₁ := extendBindingSnocSingle L₀.B (.quot ηeq) S₂.g W₂_cur nNew occNew (.quotTy .here) rfl
+    let hE₁ : EnvWF (L₀.E.snoc (.quot (qr := .legacy) ηeq)) := .snoc L₀.hE (.quot hEq)
+    let B₁ := extendBindingSnocSingle L₀.B (.quot (qr := .legacy) ηeq) S₂.g W₂_cur nNew occNew (.quotTy .here) rfl
     WorldAgreesC W₂_cur S₂.g (fun _ => True)
-      (LogicalWorld.mk _ (L₀.E.snoc (.quot ηeq)) hE₁ L₀.pre.step B₁
+      (LogicalWorld.mk _ (L₀.E.snoc (.quot (qr := .legacy) ηeq)) hE₁ L₀.pre.step B₁
         S₂.nodes S₂.srcLevels List.nil .nil false false) := by
-  let B₁ := extendBindingSnocSingle L₀.B (.quot ηeq) S₂.g W₂_cur nNew occNew (.quotTy .here) rfl
-  have hext := bindingTableExtends_snocSingle L₀.B (.quot ηeq) S₁.g S₂.g W₁_cur W₂_cur
+  let B₁ := extendBindingSnocSingle L₀.B (.quot (qr := .legacy) ηeq) S₂.g W₂_cur nNew occNew (.quotTy .here) rfl
+  have hext := bindingTableExtends_snocSingle L₀.B (.quot (qr := .legacy) ηeq) S₁.g S₂.g W₁_cur W₂_cur
     nNew occNew (.quotTy .here) rfl hFreshOcc hFreshRes hSupEq hMono.2.2.2.2.2.2.2.2.2.1 hWMono
   have hResSafe : ∀ n occ, B₁.resolve n = some occ → ∃ d, W₂_cur.decl n = some d ∧ d.Safe := by
     intro n occ hr
@@ -4680,13 +4680,13 @@ private theorem agrees_snocQuotTy_world {S₁ S₂ : RawState}
       have ⟨hop1, hauth1⟩ := hNatOpEq cname d hd1
       exact ⟨rc₀, hcls1, hop1.symm.trans hop, hauth1.mp hauth, hNatBack op x y r hnr, hres, hco₀, rfl⟩)
     hHeadTy
-    (PropProjMotiveOKStable.to_propProjMotiveOK (propProjMotiveOKStable_snoc_nonInd (.quot ηeq) (fun _ h => by cases h) hPropStable))
+    (PropProjMotiveOKStable.to_propProjMotiveOK (propProjMotiveOKStable_snoc_nonInd (.quot (qr := .legacy) ηeq) (fun _ h => by cases h) hPropStable))
 
 /-- Helper: build `WorldAgreesC` for role-only `snocQuotRole` on any `(W₁_cur → W₂_cur)` world. -/
 private theorem agrees_snocQuotRole_world {S₁ S₂ : RawState}
     {W₁_cur W₂_cur : World} {L₀ : LogicalWorld}
     {nNew : U32} {dNew : DeclInfo} {occNew : Occurrence}
-    {q : String} {qk : KQuotKind} {ηq : Head L₀.ζ .quot} {rcNew : RoleCoord (ζ := L₀.ζ)}
+    {q : String} {qk : KQuotKind} {ηq : Head L₀.ζ (.quot .legacy)} {rcNew : RoleCoord (ζ := L₀.ζ)}
     {hndNew : dNew.params.Nodup} {hSafe : dNew.Safe} {hKind : dNew.kind = .Quot q}
     {ty₀ : Expr L₀.ζ dNew.params.length 0} {lu : Level dNew.params.length}
     (hL₀ : WorldAgreesC W₁_cur S₁.g (fun _ => True) L₀)
@@ -4959,17 +4959,17 @@ private theorem snocInductive_quotCoord
     (hMono : RawStepMono S₁ S₂ (fun n => ∃ r ∈ rows, r.1 = n)) :
     ∀ (I : Inductive R.ζ ι) (dec : IndBlockDecor (R.E.snoc (.inductive I)) .here),
       let B₁ := extendBindingSnocInd R.B I dec S₂.g S₂.W rows hRoleInj
-      ∀ o (η : Head (R.ζ.snoc (.inductive ι)) .quot),
+      ∀ o (η : Head (R.ζ.snoc (.inductive ι)) (.quot .legacy)),
         (B₁.coord o = some (.quotMk η) → ∃ m dm, S₂.W.decl m = some dm ∧ dm.kind = .Quot "ctor") ∧
         (B₁.coord o = some (.quotLift η) → ∃ m dm, S₂.W.decl m = some dm ∧ dm.kind = .Quot "lift") ∧
         (B₁.coord o = some (.quotInd η) → ∃ m dm, S₂.W.decl m = some dm ∧ dm.kind = .Quot "ind") := by
   intro I dec B₁ o η
-  have hStep : ∀ (q : String) (mk : ∀ {ζ : Sigs}, Head ζ .quot → RoleCoord (ζ := ζ)),
-      (∀ {ζ : Sigs} {rc : RoleCoord (ζ := ζ)} {η : Head (ζ.snoc (.inductive ι)) .quot},
+  have hStep : ∀ (q : String) (mk : ∀ {ζ : Sigs}, Head ζ (.quot .legacy) → RoleCoord (ζ := ζ)),
+      (∀ {ζ : Sigs} {rc : RoleCoord (ζ := ζ)} {η : Head (ζ.snoc (.inductive ι)) (.quot .legacy)},
         rc.map (Sigs.Prefix.step (sig := .inductive ι) .refl) = mk η →
-        ∃ η₀ : Head ζ .quot, η = .there η₀ ∧ rc = mk η₀) →
+        ∃ η₀ : Head ζ (.quot .legacy), η = .there η₀ ∧ rc = mk η₀) →
       (∀ role : IndBlockRole ι, role.toRoleCoord (ζ := R.ζ) ≠ mk η) →
-      (∀ o' (η₀ : Head R.ζ .quot), R.B.coord o' = some (mk η₀) →
+      (∀ o' (η₀ : Head R.ζ (.quot .legacy)), R.B.coord o' = some (mk η₀) →
         ∃ m dm, S₁.W.decl m = some dm ∧ dm.kind = .Quot q) →
       B₁.coord o = some (mk η) → ∃ m dm, S₂.W.decl m = some dm ∧ dm.kind = .Quot q := by
     intro q mk hinv hne hold hco
@@ -4986,13 +4986,13 @@ private theorem snocInductive_quotCoord
       obtain ⟨m, dm, hdm, hk⟩ := hold o η₀ hco₀
       exact ⟨m, dm, hMono.1 m dm hdm, hk⟩
   refine ⟨hStep "ctor" (fun η => .quotMk η)
-      (fun {ζ rc η} h => by cases rc <;> simp [RoleCoord.map, Head.map] at h; exact ⟨_, h.symm, rfl⟩)
+      (fun {ζ rc η} h => by cases rc <;> simp only [RoleCoord.map, Head.map] at h <;> cases h; exact ⟨_, rfl, rfl⟩)
       (fun role h => by cases role <;> cases h) (fun o' η₀ => (R.hQuotCoord o' η₀).1),
     hStep "lift" (fun η => .quotLift η)
-      (fun {ζ rc η} h => by cases rc <;> simp [RoleCoord.map, Head.map] at h; exact ⟨_, h.symm, rfl⟩)
+      (fun {ζ rc η} h => by cases rc <;> simp only [RoleCoord.map, Head.map] at h <;> cases h; exact ⟨_, rfl, rfl⟩)
       (fun role h => by cases role <;> cases h) (fun o' η₀ => (R.hQuotCoord o' η₀).2.1),
     hStep "ind" (fun η => .quotInd η)
-      (fun {ζ rc η} h => by cases rc <;> simp [RoleCoord.map, Head.map] at h; exact ⟨_, h.symm, rfl⟩)
+      (fun {ζ rc η} h => by cases rc <;> simp only [RoleCoord.map, Head.map] at h <;> cases h; exact ⟨_, rfl, rfl⟩)
       (fun role h => by cases role <;> cases h) (fun o' η₀ => (R.hQuotCoord o' η₀).2.2)⟩
 
 private theorem snocInductive_agrees
@@ -6279,7 +6279,7 @@ private noncomputable def footprint_snocDef
             rw [(hMono.2.2.1 n rfl).1] at hd; cases hd), h'⟩)
       (fun _ _ _ _ h => .inr h) (fun _ _ _ _ _ h => h)
 
-private def quotRole_coord (qk : KQuotKind) {ζ : Sigs} (η : Head ζ .quot) : RoleCoord (ζ := ζ) :=
+private def quotRole_coord (qk : KQuotKind) {ζ : Sigs} (η : Head ζ (.quot .legacy)) : RoleCoord (ζ := ζ) :=
   match qk with
   | .type => .quotTy η
   | .mk => .quotMk η
@@ -6289,7 +6289,7 @@ private def quotRole_coord (qk : KQuotKind) {ζ : Sigs} (η : Head ζ .quot) : R
 private theorem quotRole_coord_cases
     {q : String} {qk : KQuotKind}
     (hqk : (q = "ctor" ∧ qk = .mk) ∨ (q = "lift" ∧ qk = .lift) ∨ (q = "ind" ∧ qk = .ind)) :
-    ∀ {ζ : Sigs} (η : Head ζ .quot),
+    ∀ {ζ : Sigs} (η : Head ζ (.quot .legacy)),
       (q = "type" → quotRole_coord qk η = .quotTy η) ∧ (q = "ctor" → quotRole_coord qk η = .quotMk η) ∧
       (q = "lift" → quotRole_coord qk η = .quotLift η) ∧ (q = "ind" → quotRole_coord qk η = .quotInd η) := fun η => by
     rcases hqk with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
@@ -6300,7 +6300,7 @@ private theorem quotRole_coord_cases
 private theorem quotRole_coord_kind
     {q : String} {qk : KQuotKind}
     (hqk : (q = "ctor" ∧ qk = .mk) ∨ (q = "lift" ∧ qk = .lift) ∨ (q = "ind" ∧ qk = .ind)) :
-    ∀ {ζ : Sigs} (η : Head ζ .quot),
+    ∀ {ζ : Sigs} (η : Head ζ (.quot .legacy)),
       (quotRole_coord qk η = .quotTy η ∧ qk = .type) ∨ (quotRole_coord qk η = .quotMk η ∧ qk = .mk) ∨
       (quotRole_coord qk η = .quotLift η ∧ qk = .lift) ∨ (quotRole_coord qk η = .quotInd η ∧ qk = .ind) := fun η => by
     rcases hqk with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
@@ -6315,7 +6315,7 @@ private theorem quotRole_coord_fresh
     {q : String} {qk : KQuotKind}
     (hqk : (q = "ctor" ∧ qk = .mk) ∨ (q = "lift" ∧ qk = .lift) ∨ (q = "ind" ∧ qk = .ind))
     (hFreshRole : ∀ m dm, S₁.W.decl m = some dm → dm.kind = .Quot q → False) :
-    ∀ (η : Head R.ζ .quot) (o : Occurrence), R.B.coord o ≠ some (quotRole_coord qk η) := by
+    ∀ (η : Head R.ζ (.quot .legacy)) (o : Occurrence), R.B.coord o ≠ some (quotRole_coord qk η) := by
     intro η o hco
     rcases hqk with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
     · obtain ⟨m, dm, hdm, hk⟩ := (R.hQuotCoord o η).1 hco; exact hFreshRole m dm hdm hk
@@ -6326,7 +6326,7 @@ private theorem quotRole_seed_private
     {q : String} {qk : KQuotKind} {occQuot : Occurrence}
     (hqk : (q = "ctor" ∧ qk = .mk) ∨ (q = "lift" ∧ qk = .lift) ∨ (q = "ind" ∧ qk = .ind)) :
     ∀ {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as} (B : BindingTable E pre)
-      (η : Head ζ .quot), B.coord occQuot = some (.quotTy η) →
+      (η : Head ζ (.quot .legacy)), B.coord occQuot = some (.quotTy η) →
       (quotRole_coord qk η).entryIndex ≠ ((Head.here : Head punitSigs (.inductive PUnit.sig)).map pre.sigs).position := by
   intro ζ E pre B η hco
   have hsp := B.seedPriv occQuot (.quotTy η) hco
@@ -6342,7 +6342,7 @@ private theorem quotRole_resOcc
     {qk : KQuotKind}
     (hResNew : S₂.resOcc nNew = some occNew) (hSafe : dNew.Safe)
     (hOldRes : ∀ n, n ≠ nNew → S₂.resOcc n = S₁.resOcc n) :
-    ∀ (ηq : Head R.ζ .quot) (hFreshRc : ∀ o, R.B.coord o ≠ some (quotRole_coord qk ηq))
+    ∀ (ηq : Head R.ζ (.quot .legacy)) (hFreshRc : ∀ o, R.B.coord o ≠ some (quotRole_coord qk ηq))
       (hSP : (quotRole_coord qk ηq).entryIndex ≠ ((Head.here : Head punitSigs (.inductive PUnit.sig)).map (seed.preSeed.trans R.pre).sigs).position),
       let B₁ := extendBindingRoleOnly R.B S₂.g S₂.W nNew occNew (quotRole_coord qk ηq) hFreshRc hSP
       ∀ n occ, B₁.resolve n = some occ ↔ S₂.resOcc n = some occ ∧ ∃ d, S₂.W.decl n = some d ∧ d.Safe := by
@@ -6366,10 +6366,10 @@ private theorem quotRole_quotCoord
     {q : String} {qk : KQuotKind}
     (hKind : dNew.kind = .Quot q)
     (hqk : (q = "ctor" ∧ qk = .mk) ∨ (q = "lift" ∧ qk = .lift) ∨ (q = "ind" ∧ qk = .ind)) :
-    ∀ (ηq : Head R.ζ .quot) (hFreshRc : ∀ o, R.B.coord o ≠ some (quotRole_coord qk ηq))
+    ∀ (ηq : Head R.ζ (.quot .legacy)) (hFreshRc : ∀ o, R.B.coord o ≠ some (quotRole_coord qk ηq))
       (hSP : (quotRole_coord qk ηq).entryIndex ≠ ((Head.here : Head punitSigs (.inductive PUnit.sig)).map (seed.preSeed.trans R.pre).sigs).position),
       let B₁ := extendBindingRoleOnly R.B S₂.g S₂.W nNew occNew (quotRole_coord qk ηq) hFreshRc hSP
-      ∀ o (η : Head R.ζ .quot),
+      ∀ o (η : Head R.ζ (.quot .legacy)),
         (B₁.coord o = some (.quotMk η) → ∃ m dm, S₂.W.decl m = some dm ∧ dm.kind = .Quot "ctor") ∧
         (B₁.coord o = some (.quotLift η) → ∃ m dm, S₂.W.decl m = some dm ∧ dm.kind = .Quot "lift") ∧
         (B₁.coord o = some (.quotInd η) → ∃ m dm, S₂.W.decl m = some dm ∧ dm.kind = .Quot "ind") := by
@@ -6429,7 +6429,7 @@ private noncomputable def footprint_snocQuotRole
     (τ : CVal) (u : Lvl)
     (hInf : Derives S₁.W Δ (.infer .full CEnv.empty dNew.ty τ))
     (hWhnf : Derives S₁.W Δ (.whnf τ (.sort u)))
-    (hHeadTy : ∀ (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
+    (hHeadTy : ∀ (L₀ : LogicalWorld) (ηq : Head L₀.ζ (.quot .legacy))
       (ty₀ : Expr L₀.ζ dNew.params.length 0) (lu : Level dNew.params.length),
       L₀.nodes = S₁.nodes → L₀.srcLevels = S₁.srcLevels →
       L₀.B.resolve nQuot = some occQuot →
@@ -7066,9 +7066,9 @@ private noncomputable def footprint_snocQuotTy
       ExprDenotes L₀.E .all L₀.B L₀.nodes L₀.srcLevels dNew.params hndNew .nil (fun _ => none) dNew.ty ty₀ →
       (L₀.E[.nil] ⊢ ty₀ : .sort lu) →
       ∀ {ℓ : Nat} (ls : List (Level ℓ)) (hlen : ls.length = dNew.params.length),
-        ∃ H : HeadSpec (L₀.ζ.snoc .quot) ℓ,
-          quotHeadSpec (L₀.E.snoc (.quot ηeq)) .here .type ls = some H ∧
-          ((L₀.E.snoc (.quot ηeq))[.nil] ⊢ H.type ≡
+        ∃ H : HeadSpec (L₀.ζ.snoc (.quot .legacy)) ℓ,
+          quotHeadSpec (L₀.E.snoc (.quot (qr := .legacy) ηeq)) .here .type ls = some H ∧
+          ((L₀.E.snoc (.quot (qr := .legacy) ηeq))[.nil] ⊢ H.type ≡
             (ty₀.map (.step .refl)){fun i : Param dNew.params.length => ls[i.val]'(by have := i.isLt; omega)} typ))
     (R : FootprintRestriction seed Keep seed' prev)
     (hClosed : PreErasureClosed (RawOpTrace.snocQuotTy prev nNew nEq dNew occNew occEq hndNew hSafe hKind hDeclNew hResNew hEqRes hEqDecl hEqInstalled hMono hMeta hNotRes Δ hnl huns hΔps τ u hInf hWhnf hHeadTy) Keep) :
@@ -7097,7 +7097,7 @@ private noncomputable def footprint_snocQuotTy
     have hEqEx := R.hEqAt nEq occEq hEqInstalled
     let ηeq := Classical.choose hEqEx
     have hEqSpec := Classical.choose_spec hEqEx
-    have hext := bindingTableExtends_snocSingle R.B (.quot ηeq) S₁.g S₂.g S₁.W S₂.W
+    have hext := bindingTableExtends_snocSingle R.B (.quot (qr := .legacy) ηeq) S₁.g S₂.g S₁.W S₂.W
       nNew occNew (.quotTy .here) rfl hFreshOcc hFreshRes R.hSupportEq
       hMono.2.2.2.2.2.2.2.2.2.1 hMono.1
     have hAg₁ := agrees_snocQuotTy_world (L₀ := L₀) (hndNew := hndNew) (hSafe := hSafe) (hKind := hKind)
@@ -7110,7 +7110,7 @@ private noncomputable def footprint_snocQuotTy
       (fun sp n d hg hd hs hnot => reservedBuiltins_old_only hMono sp (fun m hm => hm ▸ hnot) n d hg hd hs)
       hSpec.1 hSpec.2.1 hSpec.2.2.1
       (hHeadTy L₀ ηeq rfl rfl hEqSpec.1 hEqSpec.2.1 hEqSpec.2.2 ty₀ lu hSpec.1 hSpec.2.2.1)
-    exact step_snocSingle_drop R (.quot ηeq) (.snoc R.hE (.quot hEqSpec.2.2))
+    exact step_snocSingle_drop R (.quot (qr := .legacy) ηeq) (.snoc R.hE (.quot hEqSpec.2.2))
       (fun _ h => by cases h) nNew dNew occNew hSafe hDeclNew hResNew hk hMono
       (.quotTy .here) rfl
       (fun _ => ⟨(fun h => by cases h), (fun h => by cases h), (fun h => by cases h)⟩)
@@ -7153,10 +7153,10 @@ private noncomputable def footprint_snocQuotTy
     have hOldRes : ∀ n, n ≠ nNew → S₂.resOcc n = S₁.resOcc n := hMono.2.2.2.2.2.2.2.2.2.2.2.2.2.1
     have hDeclNew' : (maskWorld S₂.W (dropOfKeep S₂.resOcc Keep)).decl nNew = some dNew := by
       simp [maskWorld, dropOfKeep, KeepName, hResNew, hk, hDeclNew]
-    have hext := bindingTableExtends_snocSingle R.B (.quot ηeq) S₁.g S₂.g S₁.W S₂.W
+    have hext := bindingTableExtends_snocSingle R.B (.quot (qr := .legacy) ηeq) S₁.g S₂.g S₁.W S₂.W
       nNew occNew (.quotTy .here) rfl hFreshOcc hFreshRes R.hSupportEq
       hMono.2.2.2.2.2.2.2.2.2.1 hMono.1
-    have hext' := bindingTableExtends_snocSingle R.B' (.quot ηeq') S₁.g S₂.g
+    have hext' := bindingTableExtends_snocSingle R.B' (.quot (qr := .legacy) ηeq') S₁.g S₂.g
       (maskWorld S₁.W (dropOfKeep S₁.resOcc Keep)) (maskWorld S₂.W (dropOfKeep S₂.resOcc Keep))
       nNew occNew (.quotTy .here) rfl hFreshOcc' hFreshRes' R.hSupportEq'
       hMono.2.2.2.2.2.2.2.2.2.1 (mask_single_wMono hMono)
@@ -7180,7 +7180,7 @@ private noncomputable def footprint_snocQuotTy
       hNotRes5
       (fun sp n d hg hd hs hnot => reservedBuiltins_old_only hMono sp (fun m hm => hm ▸ hnot) n d hg hd hs)
       htyD htyP htyTy (hHeadTy L₀ ηeq rfl rfl hEqResB hEqCo hEqBlk ty₀ lu htyD htyTy)
-    exact step_snocSingle_keep R (.quot ηeq') (.snoc R.hE' (.quot hEqSpec'.2.2))
+    exact step_snocSingle_keep R (.quot (qr := .legacy) ηeq') (.snoc R.hE' (.quot hEqSpec'.2.2))
       (.snoc R.hE (.quot hEqBlk)) (fun _ h => by cases h)
       nNew dNew occNew hSafe hDeclNew hResNew hk hMono
       (.quotTy .here) (.quotTy .here) rfl rfl rfl

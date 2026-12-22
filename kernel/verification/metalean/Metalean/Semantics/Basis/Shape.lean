@@ -25,7 +25,8 @@ structure IndCode (Γ₁ : CtxCat E ℓ) where
   indices : Fin (ι.nindices s) → Tm_ Γ₁
 
 structure QuotCode (Γ₁ : CtxCat E ℓ) where
-  η : Head ζ .quot
+  {rule : QuotRule}
+  η : Head ζ (.quot rule)
   level : Level ℓ
   carrier : Tm_ Γ₁
   relation : Tm_ Γ₁
@@ -70,7 +71,7 @@ inductive Shape (Γ₁ : CtxCat E ℓ) : Type where
   | ctor (head : CtorHead ζ) (names : ¬ head.IsStructural E → Fin head.arity → Tm_ Γ₁)
       (fields : Fin head.arity → Shape Γ₁)
   | quot (code : QuotCode Γ₁)
-  | quotMk (η : Head ζ .quot) (name : Tm_ Γ₁) (value : Shape Γ₁)
+  | quotMk (η : QuotHead ζ) (name : Tm_ Γ₁) (value : Shape Γ₁)
 
 namespace IndCode
 
@@ -102,6 +103,9 @@ theorem map_comp_hom (σ₁ : Γ₂ ⟶ Γ₁) (σ₂ : Γ₃ ⟶ Γ₂) (code :
 end IndCode
 
 namespace QuotCode
+
+/-- The carrier level remains available even when both zero and one give result level one. -/
+def resultLevel (code : QuotCode Γ₁) : Level ℓ := code.rule.level code.level
 
 def map (arg : (Tm_ Γ₁) → Tm_ Γ₂) (code : QuotCode Γ₁) : QuotCode Γ₂ :=
   ⟨code.η, code.level, arg code.carrier, arg code.relation⟩

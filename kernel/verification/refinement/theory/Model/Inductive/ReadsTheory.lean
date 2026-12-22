@@ -930,7 +930,7 @@ private theorem recrHeadSpecWithPerm_instL_rt {ζ : Sigs} (E : Env ζ) {ι : Ind
     rfl
   · exact Inductive.motiveResult_instL ls' _ _ _
 
-private theorem quotHeadSpec_instL_rt {ζ : Sigs} (E : Env ζ) (η : Head ζ .quot)
+private theorem quotHeadSpec_instL_rt {ζ : Sigs} (E : Env ζ) {qr : QuotRule} (η : Head ζ (.quot qr))
     (kq : KQuotKind) {ℓ ℓ' : Nat} (us : List (Level ℓ)) (ls' : Param ℓ → Level ℓ')
     {Hs : HeadSpec ζ ℓ} (h : quotHeadSpec E η kq us = some Hs) :
     quotHeadSpec E η kq (us.map (·{ls'})) = some (Hs.instL ls') := by

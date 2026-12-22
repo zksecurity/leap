@@ -403,7 +403,7 @@ def translateConst {n k : Nat} (pos : Nat) (us : List Export.Level) :
   | _ => throw .internal
 
 def translateSpecialQuotLift {n k : Nat} (pos eqPos : Nat)
-    (hfe : F[pos]? = some (.quot eqPos)) (u v : { l : FLevel // LevelWF lps.length l })
+    {qr : QuotRule} (hfe : F[pos]? = some (.quot eqPos qr)) (u v : { l : FLevel // LevelWF lps.length l })
     (args : List (Witnessed F lps.length n k))
     (eta : Unit → Except Failure (Witnessed F lps.length n k)) :
     Except Failure (Witnessed F lps.length n k) :=
@@ -412,7 +412,7 @@ def translateSpecialQuotLift {n k : Nat} (pos eqPos : Nat)
       WFSpec.quotLift hfe u.2 v.2 a[0].2 a[1].2 a[2].2 a[3].2 a[4].2 a[5].2⟩) eta
 
 def translateSpecialQuotInd {n k : Nat} (pos eqPos : Nat)
-    (hfe : F[pos]? = some (.quot eqPos)) (u : { l : FLevel // LevelWF lps.length l })
+    {qr : QuotRule} (hfe : F[pos]? = some (.quot eqPos qr)) (u : { l : FLevel // LevelWF lps.length l })
     (args : List (Witnessed F lps.length n k))
     (eta : Unit → Except Failure (Witnessed F lps.length n k)) :
     Except Failure (Witnessed F lps.length n k) :=
@@ -423,7 +423,7 @@ def translateSpecialQuotInd {n k : Nat} (pos eqPos : Nat)
 def translateSpecialQuot {n k : Nat} (pos : Nat) (kind : Export.QuotKind) (us : List Export.Level)
     (args : List (Witnessed F lps.length n k)) : Except Failure (Witnessed F lps.length n k) :=
   match hfe : F[pos]? with
-  | some (.quot eqPos) => do
+  | some (.quot eqPos _) => do
     let us ← us.mapM (translateLevel lps)
     let eta := fun () => do
       witness F (← FExpr.quotTerm pos eqPos kind (us.map Subtype.val))
