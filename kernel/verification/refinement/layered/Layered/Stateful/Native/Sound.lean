@@ -4256,6 +4256,266 @@ private theorem origin_worldAgreesC {t₀ t_c : term.Terms} {ev₀ ev_c : env.En
     · intro m d hgres
       simp [originGenCtx, knownNameList] at hgres
 
+section
+open Layered.Check Layered.Terms
+
+/-- Arithmetic readings shared by the literal verifiers at the start of a run.
+The agreement key can extend the verifier's own captured key. -/
+structure LiteralWorld (t : term.Terms) (ev : env.Environment) (ctx : synthetic.Context)
+    (k kw : nbe.Known) (S : U32 → Bool) (g : GenContextC) (K : U32 → Prop)
+    (L : LogicalWorld) (P : Peano L.E) (Bl : Option (Bools L.E)) : Prop where
+  phys : VerifyPhysOK t ev ctx k
+  known : nbe.Known.new ev ctx = .ok k
+  ext : KnownExtends k kw
+  ps : L.ps = List.nil
+  safe : L.unsafe_ = false
+  levels : L.srcLevels = arenaCell t.u.levels
+  sub : WorldSubClosed (maskWorld (natFreeWorld t ev kw) S) (natFreeWorld t ev kw) S
+  clean : KnownClean (maskWorld (natFreeWorld t ev kw) S) S
+  agree : WorldAgreesC (maskWorld (natFreeWorld t ev kw) S) g K (withTerms L t)
+  peano : ∀ nat zero succ, k.nat = some nat → k.nat_zero = some zero → k.nat_succ = some succ →
+    CFootprint (maskWorld (natFreeWorld t ev kw) S) g K nat ∧
+    CFootprint (maskWorld (natFreeWorld t ev kw) S) g K zero ∧
+    CFootprint (maskWorld (natFreeWorld t ev kw) S) g K succ ∧
+    DenotesHead L nat 0 P.nat ∧ DenotesHead L zero 0 P.zero ∧
+    DenotesHead L succ 0 P.succ ∧ ∀ i, litN L.E L.B i = some (P.lit i)
+  bools : ∀ b ff tt, native.boolean ev k = .ok (some (b, ff, tt)) →
+    ∃ B, Bl = some B ∧
+      CFootprint (maskWorld (natFreeWorld t ev kw) S) g K b ∧
+      CFootprint (maskWorld (natFreeWorld t ev kw) S) g K ff ∧
+      CFootprint (maskWorld (natFreeWorld t ev kw) S) g K tt ∧
+      DenotesHead L b 0 B.bool ∧ DenotesHead L ff 0 B.ff ∧ DenotesHead L tt 0 B.tt
+
+/-- The arithmetic and literal verifiers share the same restricted origin table.
+For arithmetic the interpretation is needed for the incoming verdicts. For
+literal calls it is needed for the receipts produced by the dependency loop. -/
+private theorem receipt_origin {t₀ out t_c : term.Terms} {ev₀ ev_c : env.Environment}
+    {ctx₀ ctx_c : synthetic.Context} {kn₀ kn_c : nbe.Known} {n : U32}
+    {rows₀ : U32 → Option env.Decl} {vs₀ after : NativeVerdicts} {owner : Option InputId}
+    {used : Cursor pureSignature} {g_c : GenContextC} {K₀ : U32 → Prop} {S_drop : U32 → Bool}
+    {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)} {s : String} {hOp : Expr L.ζ 0 0}
+    (hs₀ : StoreOK t₀.u.levels t₀.scope) (hl₀ : LevelArenaWF t₀.u.levels) (hi₀ : InstOK t₀)
+    (he₀ : EnvOK t₀ ev₀ ctx₀ rows₀)
+    (hk₀ : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord ev₀.name_keys.base)
+    (hkn₀ : nbe.Known.new ev₀ ctx₀ = .ok kn₀) (hres₀ : KnownResolutions ev₀ ctx₀ kn₀)
+    (hcl₀ : DeclsClosed t₀ ev₀) (hvs₀ : VerdictsOK t₀ ev₀ ctx₀ vs₀)
+    (hrun₀ : NativeVerifierRun t₀ ev₀ ctx₀ vs₀ n out after owner used)
+    (hsim : ReceiptSim t₀ ev₀ ctx₀ t_c ev_c ctx_c)
+    (world : LiteralWorld t_c ev_c ctx_c kn_c kn_c S_drop g_c K₀ L P Bl)
+    (hkeyInj : ∀ sp ∈ strLitNames, ∀ m₁ m₂,
+      NameKeyDenotes (arenaCell ev_c.name_keys) m₁ sp → g_c.resolve sp = some m₂ → m₁ = m₂)
+    (hkept : S_drop n = false) (hsp_c : native.spelling ev_c n = .ok s)
+    (hfoot_c : CFootprint (maskWorld (natFreeWorld t_c ev_c kn_c) S_drop) g_c K₀ n)
+    (hhead_c : DenotesHead L n 0 hOp)
+    (R : U32 → Prop) (members : ∀ m, R m → NativeMatch t₀ ev₀ ctx₀ m)
+    (interpret : ∀ m, R m → ∀ opM hM, S_drop m = false → opOfSpelling ev_c m opM →
+      CFootprint (maskWorld (natFreeWorld t_c ev_c kn_c) S_drop) g_c K₀ m →
+      (∀ d, (maskWorld (natFreeWorld t_c ev_c kn_c) S_drop).decl m = some d → d.Safe) →
+      DenotesHead L m 0 hM → VerifiedClosed P Bl (opToNatBinOp opM) hM) :
+    ∃ g K safeAt kept,
+      let L₀ := { L with B := restrictTable L.B safeAt kept, srcLevels := arenaCell t₀.u.levels }
+      let W₀ := maskWorld (natFreeWorld t₀ ev₀ kn_c) S_drop
+      LiteralWorld t₀ ev₀ ctx₀ kn₀ kn_c S_drop g K L₀ P Bl ∧
+      native.spelling ev₀ n = .ok s ∧ CFootprint W₀ g K n ∧
+      (∀ d, W₀.decl n = some d → d.Safe) ∧ DenotesHead L₀ n 0 hOp ∧
+      ∀ m opM, R m → opOfSpelling ev₀ m opM → S_drop m = false → CFootprint W₀ g K m →
+        ∃ hM : Expr L₀.ζ 0 0, DenotesHead L₀ m 0 hM ∧ VerifiedClosed P Bl (opToNatBinOp opM) hM := by
+  obtain ⟨hphys_c, -, -, hLps, hLsafe, hLsrc, hsub_c, hclean_c, hAg_c, hPeano_c, hBools_c⟩ := world
+  classical
+  obtain ⟨rows_c, envOK_c⟩ := hphys_c.envOK
+  let WOr0 := natFreeWorld t₀ ev₀ kn_c
+  let MOr0 := Layered.Check.maskWorld WOr0 S_drop
+  let W_c := natFreeWorld t_c ev_c kn_c
+  let M_c := Layered.Check.maskWorld W_c S_drop
+  have hmap₀ : DeclsMapAgree ev₀ := declsMapAgree_of_envRows he₀.table
+  have hphys₀ : VerifyPhysOK t₀ ev₀ ctx₀ kn₀ :=
+    ⟨hs₀, hl₀, hi₀, ⟨rows₀, he₀⟩, hk₀, hres₀, hmap₀⟩
+  obtain ⟨kn₀', nat₀, zero₀, succ₀, hkn₀', hnat₀, hzero₀, hsucc₀⟩ :=
+    Layered.Check.nativeVerify_knownNatP he₀.nameMapFlat hrun₀.legal hrun₀.returns
+  have hkn₀Eq : kn₀' = kn₀ := Result.ok_injective (hkn₀'.symm.trans hkn₀)
+  subst kn₀'
+  have hknExt : KnownExtends kn₀ kn_c :=
+    knownExtends_of_headsKept hres₀ hsim.heads hphys_c.knownRes ⟨succ₀, hsucc₀⟩
+  have hEdgeToC : ∀ {m k}, CRowEdge MOr0 m k → CRowEdge M_c m k :=
+    fun he => origin_crowEdge_to_consumer hs₀ he₀ hcl₀ envOK_c hsim he
+  have hsubOr0 : Layered.Check.WorldSubClosed MOr0 WOr0 S_drop :=
+    origin_worldSubClosed hs₀ he₀ hcl₀ envOK_c hsim hsub_c
+  have hcleanOr0 : Layered.Check.KnownClean MOr0 S_drop :=
+    knownClean_of_known_eq (maskWorld_natFreeWorld_known t₀ ev₀ kn_c S_drop) hclean_c
+  let safeAt : U32 → Prop := fun m => ∃ d, MOr0.decl m = some d ∧ d.Safe
+  let kept : Lean.Name → Prop := fun sp => sp ∈ knownNameList ∧ ∃ m, g_c.resolve sp = some m ∧ safeAt m
+  let gOr0 : GenContextC := originGenCtx g_c
+  let BOr0 := restrictTable L.B safeAt kept
+  let LOr0 : LogicalWorld := { L with B := BOr0, srcLevels := arenaCell t₀.u.levels }
+  let K₀Or0 : U32 → Prop := fun m => CFootprint M_c g_c K₀ m ∧ safeAt m
+  have hMC_of_safe₀ : ∀ {m d}, MOr0.decl m = some d → d.Safe → M_c.decl m = some d := by
+    intro m d hdm hsafe
+    obtain ⟨hsd, raw, hlook, rfl⟩ := lookup_of_maskWorld_decl he₀ hdm
+    exact maskWorld_decl_of_lookup envOK_c hsd (hsim.rows.safe hlook hsafe)
+  have hsafe₀_of_lookup_and_C : ∀ {m raw dC}, lookupDeclInMap ev₀.decls m = .ok (some raw) →
+      M_c.decl m = some dC → dC.Safe → MOr0.decl m = some (declInfoOf raw) ∧ (declInfoOf raw).Safe := by
+    intro m raw dC hlook₀ hMC hsC
+    obtain ⟨hsd, rawC, hlookC, rfl⟩ := lookup_of_maskWorld_decl envOK_c hMC
+    obtain ⟨rawC', hlookC', hk⟩ := hsim.rows m raw hlook₀
+    have heq : rawC' = rawC := Option.some.inj (Result.ok_injective (hlookC'.symm.trans hlookC))
+    subst heq
+    have hsafe₀ : Layered.Check.declSafe raw := by
+      by_contra hns
+      exact (hk.2 hns).1 hsC
+    exact ⟨maskWorld_decl_of_lookup he₀ hsd hlook₀, hsafe₀⟩
+  have hsafeAt_of_resolve : ∀ {m raw occ}, lookupDeclInMap ev₀.decls m = .ok (some raw) →
+      L.B.resolve m = some occ → safeAt m := by
+    intro m raw occ hlook₀ hresL
+    obtain ⟨dC, hMC, hsC⟩ := hAg_c.resolveSafe m occ hresL
+    exact ⟨declInfoOf raw, hsafe₀_of_lookup_and_C hlook₀ hMC hsC⟩
+  have hnm₀ : Layered.Check.NativeMatch t₀ ev₀ ctx₀ n :=
+    .run hs₀ hl₀ hi₀ he₀ hk₀ hkn₀ hres₀ hcl₀ hvs₀ hrun₀
+  have hnatRes₀ := hnm₀.natReservedOK he₀ hres₀.knownOK
+  have hsafeZero : safeAt zero₀ := by
+    obtain ⟨_, dz, hdz, _⟩ := hnatRes₀.1 zero₀ hzero₀
+    obtain ⟨dZ, hgetZ⟩ : ∃ d : env.Decl, ev₀.get_opt zero₀ = .ok (some d) := by
+      unfold Layered.Check.staticWorld at hdz; dsimp only at hdz
+      split at hdz
+      · rename_i hex; exact hex
+      · cases hdz
+    have hrowZ : ∃ raw, lookupDeclInMap ev₀.decls zero₀ = .ok (some raw) := by
+      rw [Layered.Check.env_get_opt_rows he₀.table] at hgetZ
+      cases h : rows₀ zero₀ with
+      | none => rw [h] at hgetZ; cases Result.ok_injective hgetZ
+      | some raw => exact ⟨raw, by rw [he₀.table.map zero₀, h]⟩
+    obtain ⟨raw, hlook⟩ := hrowZ
+    obtain ⟨_, _, _, _, hZhead, _, _⟩ :=
+      hPeano_c nat₀ zero₀ succ₀ (hknExt.nat nat₀ hnat₀) (hknExt.nat_zero zero₀ hzero₀)
+        (hknExt.nat_succ.trans hsucc₀)
+    obtain ⟨occZ, _, hresZ, _, _⟩ := hZhead
+    exact hsafeAt_of_resolve hlook hresZ
+  have hsafeSucc : safeAt succ₀ := by
+    obtain ⟨_, ds, hds, _⟩ := hnatRes₀.2 succ₀ hsucc₀
+    obtain ⟨dS, hgetS⟩ : ∃ d : env.Decl, ev₀.get_opt succ₀ = .ok (some d) := by
+      unfold Layered.Check.staticWorld at hds; dsimp only at hds
+      split at hds
+      · rename_i hex; exact hex
+      · cases hds
+    have hrowS : ∃ raw, lookupDeclInMap ev₀.decls succ₀ = .ok (some raw) := by
+      rw [Layered.Check.env_get_opt_rows he₀.table] at hgetS
+      cases h : rows₀ succ₀ with
+      | none => rw [h] at hgetS; cases Result.ok_injective hgetS
+      | some raw => exact ⟨raw, by rw [he₀.table.map succ₀, h]⟩
+    obtain ⟨raw, hlook⟩ := hrowS
+    obtain ⟨_, _, _, _, _, hShead, _⟩ :=
+      hPeano_c nat₀ zero₀ succ₀ (hknExt.nat nat₀ hnat₀) (hknExt.nat_zero zero₀ hzero₀)
+        (hknExt.nat_succ.trans hsucc₀)
+    obtain ⟨occS, _, hresS, _, _⟩ := hShead
+    exact hsafeAt_of_resolve hlook hresS
+  have hsafeNat : safeAt nat₀ := by
+    obtain ⟨nat₁, rawN, hresN1, hlookN⟩ := hnm₀.natDecl
+    have hresN0 := hres₀ 0 (toStr "Nat") (some nat₀) rfl (by simp [Layered.Check.knownOptions, hnat₀])
+    have hnatEq : nat₁ = nat₀ := Option.some.inj (Result.ok_injective (hresN1.symm.trans hresN0))
+    subst hnatEq
+    obtain ⟨_, _, _, hNhead, _, _, _⟩ :=
+      hPeano_c nat₁ zero₀ succ₀ (hknExt.nat nat₁ hnat₀) (hknExt.nat_zero zero₀ hzero₀)
+        (hknExt.nat_succ.trans hsucc₀)
+    obtain ⟨occN, _, hresN, _, _⟩ := hNhead
+    exact hsafeAt_of_resolve hlookN hresN
+  have hkeptZero : kept `Nat.zero :=
+    ⟨by decide, zero₀, hAg_c.knownMatch.nat_zero.symm.trans (hknExt.nat_zero zero₀ hzero₀), hsafeZero⟩
+  have hkeptSucc : kept `Nat.succ :=
+    ⟨by decide, succ₀, hAg_c.knownMatch.nat_succ.symm.trans (hknExt.nat_succ.trans hsucc₀), hsafeSucc⟩
+  have hFootToC : ∀ {m}, CFootprint MOr0 gOr0 K₀Or0 m → CFootprint M_c g_c K₀ m := by
+    intro m hf
+    induction hf with
+    | ofKey hk => exact hk.1
+    | ofSpelling hs =>
+      obtain ⟨sp, hsp, hres⟩ := hs
+      dsimp only [gOr0, originGenCtx] at hres
+      split at hres
+      · exact .ofSpelling ⟨sp, hsp, hres⟩
+      · cases hres
+    | step _ he ih => exact .step ih (hEdgeToC he)
+  have hAgOr0 : WorldAgreesC MOr0 gOr0 K₀Or0 (withTerms LOr0 t₀) :=
+    origin_worldAgreesC hs₀ hl₀ he₀ hcl₀ envOK_c hsim hkeyInj hLsrc hAg_c hEdgeToC
+      hnat₀ hknExt hsafeNat hkeptZero hkeptSucc
+  have hM_of_lookup₀ : ∀ {m raw}, S_drop m = false → lookupDeclInMap ev₀.decls m = .ok (some raw) →
+      MOr0.decl m = some (declInfoOf raw) := fun hsd hlook => maskWorld_decl_of_lookup he₀ hsd hlook
+  have hspOr0 : native.spelling ev₀ n = .ok s := by
+    obtain ⟨spelling, _, _, _, _, _, _, _, _, _, spellRun, _⟩ :=
+      Layered.Check.nativeVerify_dependencies_startP hrun₀.legal hrun₀.returns
+    have hsp0 := native_spelling_srcP hk₀ hrun₀.legal spellRun
+    have hsp0C := native_spelling_mono hsim.nameKeys hsp0
+    exact (Result.ok_injective (hsp0C.symm.trans hsp_c)) ▸ hsp0
+  obtain ⟨rawRoot, hlookRoot, _, hsafeRoot⟩ := hrun₀.queryRow he₀
+  have hsafeAtRoot : safeAt n := ⟨declInfoOf rawRoot, hM_of_lookup₀ hkept hlookRoot, hsafeRoot⟩
+  have hfootOr0 : CFootprint MOr0 gOr0 K₀Or0 n := .ofKey ⟨hfoot_c, hsafeAtRoot⟩
+  have hrootSafeOr0 : ∀ d, MOr0.decl n = some d → d.Safe := fun d hd => by
+    rw [hM_of_lookup₀ hkept hlookRoot] at hd; cases hd; exact hsafeRoot
+  have hdenHeadMove : ∀ {m k hM}, safeAt m → DenotesHead L m k hM → DenotesHead LOr0 m k hM := by
+    intro m k hM hsm ⟨occ, rc, hres, hco, hden⟩
+    exact ⟨occ, rc, by simp [LOr0, BOr0, restrictTable, hsm, hres], hco, hden⟩
+  have hheadOr0 : DenotesHead LOr0 n 0 hOp := hdenHeadMove hsafeAtRoot hhead_c
+  have hPeanoOr0 : ∀ nat zero succ, kn₀.nat = some nat → kn₀.nat_zero = some zero →
+      kn₀.nat_succ = some succ →
+      CFootprint MOr0 gOr0 K₀Or0 nat ∧ CFootprint MOr0 gOr0 K₀Or0 zero ∧ CFootprint MOr0 gOr0 K₀Or0 succ ∧
+      DenotesHead LOr0 nat 0 P.nat ∧ DenotesHead LOr0 zero 0 P.zero ∧
+      DenotesHead LOr0 succ 0 P.succ ∧ ∀ k, litN LOr0.E LOr0.B k = some (P.lit k) := by
+    intro nat zero succ hn hz hs
+    have hnatEq : nat = nat₀ := Option.some.inj (hn.symm.trans hnat₀)
+    have hzeroEq : zero = zero₀ := Option.some.inj (hz.symm.trans hzero₀)
+    have hsuccEq : succ = succ₀ := Option.some.inj (hs.symm.trans hsucc₀)
+    subst hnatEq hzeroEq hsuccEq
+    obtain ⟨hfN, hfZ, hfS, hdN, hdZ, hdS, hlit⟩ :=
+      hPeano_c nat zero succ (hknExt.nat nat hn) (hknExt.nat_zero zero hz) (hknExt.nat_succ.trans hs)
+    exact ⟨.ofKey ⟨hfN, hsafeNat⟩, .ofKey ⟨hfZ, hsafeZero⟩, .ofKey ⟨hfS, hsafeSucc⟩,
+      hdenHeadMove hsafeNat hdN, hdenHeadMove hsafeZero hdZ, hdenHeadMove hsafeSucc hdS,
+      fun k => (litN_restrict (safeAt := safeAt) hkeptZero hkeptSucc k).trans (hlit k)⟩
+  have hBoolsOr0 : ∀ b ff tt, native.boolean ev₀ kn₀ = Result.ok (some (b, ff, tt)) →
+      ∃ B, Bl = some B ∧
+        CFootprint MOr0 gOr0 K₀Or0 b ∧ CFootprint MOr0 gOr0 K₀Or0 ff ∧ CFootprint MOr0 gOr0 K₀Or0 tt ∧
+        DenotesHead LOr0 b 0 B.bool ∧ DenotesHead LOr0 ff 0 B.ff ∧ DenotesHead LOr0 tt 0 B.tt := by
+    intro b ff tt hbool₀
+    have hrowsC_get : ∀ m d, lookupDeclInMap ev_c.decls m = .ok (some d) → env.Environment.get ev_c m = .ok (.Ok d) := by
+      intro m d hl; rw [Layered.Check.env_get_rows envOK_c.table]; exact Result.ok_injective ((envOK_c.table.map m).symm.trans hl)
+    have hget_look₀ : ∀ m d, env.Environment.get ev₀ m = .ok (.Ok d) → lookupDeclInMap ev₀.decls m = .ok (some d) := by
+      intro m d hg; rw [Layered.Check.env_get_rows he₀.table] at hg
+      rw [he₀.table.map m, hg]
+    obtain ⟨hboolC, ⟨dT, npT, nfT, hlookT, hdkT⟩, ⟨dF, npF, nfF, hlookF, hdkF⟩⟩ :=
+      boolean_mono_receipt hmap₀ hphys_c.declsMap hrowsC_get hget_look₀
+        hcl₀.partialShape hsim.rows hknExt hbool₀
+    obtain ⟨B, hBl, hfB, hfF, hfT, hdB, hdF, hdT⟩ := hBools_c b ff tt hboolC
+    obtain ⟨dB, hlookB⟩ := hcl₀.blockMeta tt dT hlookT b (by simp [Layered.Check.declMeta, hdkT])
+    have ⟨occB, _, hresB, _, _⟩ := hdB
+    have ⟨occF, _, hresF, _, _⟩ := hdF
+    have ⟨occT, _, hresT, _, _⟩ := hdT
+    have hsafeB : safeAt b := hsafeAt_of_resolve hlookB hresB
+    have hsafeF : safeAt ff := hsafeAt_of_resolve hlookF hresF
+    have hsafeT : safeAt tt := hsafeAt_of_resolve hlookT hresT
+    exact ⟨B, hBl, .ofKey ⟨hfB, hsafeB⟩, .ofKey ⟨hfF, hsafeF⟩, .ofKey ⟨hfT, hsafeT⟩,
+      hdenHeadMove hsafeB hdB, hdenHeadMove hsafeF hdF, hdenHeadMove hsafeT hdT⟩
+  have hvsOr0 : ∀ (m : U32) (opM : native.Op),
+      R m → opOfSpelling ev₀ m opM → S_drop m = false →
+      CFootprint MOr0 gOr0 K₀Or0 m →
+      ∃ hM : Expr LOr0.ζ 0 0, DenotesHead LOr0 m 0 hM ∧ VerifiedClosed P Bl (opToNatBinOp opM) hM := by
+    intro m opM hmem hspM hkM hfM
+    have hnmM := members m hmem
+    obtain ⟨rawM, hlookM, hparamsM, hsafeM⟩ := hnmM.queryRow
+    have hdmM := hM_of_lookup₀ hkM hlookM
+    have hsmM : safeAt m := ⟨declInfoOf rawM, hdmM, hsafeM⟩
+    obtain ⟨hM, hhMOr0⟩ := denotesHead_of_safe_row hAgOr0 hfM hdmM hsafeM (by simp [declInfoOf, hparamsM])
+    have hhMC : DenotesHead L m 0 hM := by
+      obtain ⟨occ, rc, hres, hco, hden⟩ := hhMOr0
+      simp only [LOr0, BOr0, restrictTable, hsmM, ↓reduceIte] at hres
+      exact ⟨occ, rc, hres, hco, hden⟩
+    have hspMC : opOfSpelling ev_c m opM := by
+      obtain ⟨s, hs, ho⟩ := hspM
+      exact ⟨s, native_spelling_mono hsim.nameKeys hs, ho⟩
+    have hrootSafeM : ∀ d, M_c.decl m = some d → d.Safe := fun d hd => by
+      rw [hMC_of_safe₀ hdmM hsafeM] at hd; cases hd; exact hsafeM
+    have hvM := interpret m hmem opM hM hkM hspMC (hFootToC hfM) hrootSafeM hhMC
+    exact ⟨hM, hhMOr0, hvM⟩
+  exact ⟨gOr0, K₀Or0, safeAt, kept, ⟨hphys₀, hkn₀, hknExt, hLps, hLsafe, rfl, hsubOr0,
+    hcleanOr0, hAgOr0, hPeanoOr0, hBoolsOr0⟩, hspOr0, hfootOr0, hrootSafeOr0, hheadOr0, hvsOr0⟩
+
+end
+
 private theorem nativeMatch_verifiedClosed_aux {t₀ : term.Terms} {ev₀ : env.Environment}
     {ctx₀ : synthetic.Context} {n : U32}
     (hnm : Layered.Check.NativeMatch t₀ ev₀ ctx₀ n) :
@@ -4302,203 +4562,19 @@ private theorem nativeMatch_verifiedClosed_aux {t₀ : term.Terms} {ev₀ : env.
   | @run t₀ t₀' ev₀ ctx₀ rows₀ kn₀ vs₀ vs₀' n owner used hs₀ hl₀ hi₀ he₀ hk₀ hkn₀ hres₀ hcl₀ hvs₀ hrun₀ ihvs =>
     intro t_c ev_c ctx_c kn_c g_c K₀ S_drop L P Bl op hOp hsim hphys_c hkn_c hkeyInj
       hLps hLsafe hLsrc hsub_c hclean_c hkept hAg_c hsp_c hfoot_c hrootSafe_c hhead_c hPeano_c hBools_c
-    classical
-    obtain ⟨rows_c, envOK_c⟩ := hphys_c.envOK
-    let WOr0 := natFreeWorld t₀ ev₀ kn_c
-    let MOr0 := Layered.Check.maskWorld WOr0 S_drop
-    let W_c := natFreeWorld t_c ev_c kn_c
-    let M_c := Layered.Check.maskWorld W_c S_drop
-    have hmap₀ : DeclsMapAgree ev₀ := declsMapAgree_of_envRows he₀.table
-    have hphys₀ : VerifyPhysOK t₀ ev₀ ctx₀ kn₀ :=
-      ⟨hs₀, hl₀, hi₀, ⟨rows₀, he₀⟩, hk₀, hres₀, hmap₀⟩
-    obtain ⟨kn₀', nat₀, zero₀, succ₀, hkn₀', hnat₀, hzero₀, hsucc₀⟩ :=
-      Layered.Check.nativeVerify_knownNatP he₀.nameMapFlat hrun₀.legal hrun₀.returns
-    have hkn₀Eq : kn₀' = kn₀ := Result.ok_injective (hkn₀'.symm.trans hkn₀)
-    subst kn₀'
-    have hknExt : KnownExtends kn₀ kn_c :=
-      knownExtends_of_headsKept hres₀ hsim.heads hphys_c.knownRes ⟨succ₀, hsucc₀⟩
-    have hEdgeToC : ∀ {m k}, CRowEdge MOr0 m k → CRowEdge M_c m k :=
-      fun he => origin_crowEdge_to_consumer hs₀ he₀ hcl₀ envOK_c hsim he
-    have hsubOr0 : Layered.Check.WorldSubClosed MOr0 WOr0 S_drop :=
-      origin_worldSubClosed hs₀ he₀ hcl₀ envOK_c hsim hsub_c
-    have hcleanOr0 : Layered.Check.KnownClean MOr0 S_drop :=
-      knownClean_of_known_eq (maskWorld_natFreeWorld_known t₀ ev₀ kn_c S_drop) hclean_c
-    let safeAt : U32 → Prop := fun m => ∃ d, MOr0.decl m = some d ∧ d.Safe
-    let kept : Lean.Name → Prop := fun sp => sp ∈ knownNameList ∧ ∃ m, g_c.resolve sp = some m ∧ safeAt m
-    let gOr0 : GenContextC := originGenCtx g_c
-    let BOr0 := restrictTable L.B safeAt kept
-    let LOr0 : LogicalWorld := { L with B := BOr0, srcLevels := arenaCell t₀.u.levels }
-    let K₀Or0 : U32 → Prop := fun m => CFootprint M_c g_c K₀ m ∧ safeAt m
-    have hMC_of_safe₀ : ∀ {m d}, MOr0.decl m = some d → d.Safe → M_c.decl m = some d := by
-      intro m d hdm hsafe
-      obtain ⟨hsd, raw, hlook, rfl⟩ := lookup_of_maskWorld_decl he₀ hdm
-      exact maskWorld_decl_of_lookup envOK_c hsd (hsim.rows.safe hlook hsafe)
-    have hsafe₀_of_lookup_and_C : ∀ {m raw dC}, lookupDeclInMap ev₀.decls m = .ok (some raw) →
-        M_c.decl m = some dC → dC.Safe → MOr0.decl m = some (declInfoOf raw) ∧ (declInfoOf raw).Safe := by
-      intro m raw dC hlook₀ hMC hsC
-      obtain ⟨hsd, rawC, hlookC, rfl⟩ := lookup_of_maskWorld_decl envOK_c hMC
-      obtain ⟨rawC', hlookC', hk⟩ := hsim.rows m raw hlook₀
-      have heq : rawC' = rawC := Option.some.inj (Result.ok_injective (hlookC'.symm.trans hlookC))
-      subst heq
-      have hsafe₀ : Layered.Check.declSafe raw := by
-        by_contra hns
-        exact (hk.2 hns).1 hsC
-      exact ⟨maskWorld_decl_of_lookup he₀ hsd hlook₀, hsafe₀⟩
-    have hsafeAt_of_resolve : ∀ {m raw occ}, lookupDeclInMap ev₀.decls m = .ok (some raw) →
-        L.B.resolve m = some occ → safeAt m := by
-      intro m raw occ hlook₀ hresL
-      obtain ⟨dC, hMC, hsC⟩ := hAg_c.resolveSafe m occ hresL
-      exact ⟨declInfoOf raw, hsafe₀_of_lookup_and_C hlook₀ hMC hsC⟩
-    have hnm₀ : Layered.Check.NativeMatch t₀ ev₀ ctx₀ n :=
-      .run hs₀ hl₀ hi₀ he₀ hk₀ hkn₀ hres₀ hcl₀ hvs₀ hrun₀
-    have hnatRes₀ := hnm₀.natReservedOK he₀ hres₀.knownOK
-    have hsafeZero : safeAt zero₀ := by
-      obtain ⟨_, dz, hdz, _⟩ := hnatRes₀.1 zero₀ hzero₀
-      obtain ⟨dZ, hgetZ⟩ : ∃ d : env.Decl, ev₀.get_opt zero₀ = .ok (some d) := by
-        unfold Layered.Check.staticWorld at hdz; dsimp only at hdz
-        split at hdz
-        · rename_i hex; exact hex
-        · cases hdz
-      have hrowZ : ∃ raw, lookupDeclInMap ev₀.decls zero₀ = .ok (some raw) := by
-        rw [Layered.Check.env_get_opt_rows he₀.table] at hgetZ
-        cases h : rows₀ zero₀ with
-        | none => rw [h] at hgetZ; cases Result.ok_injective hgetZ
-        | some raw => exact ⟨raw, by rw [he₀.table.map zero₀, h]⟩
-      obtain ⟨raw, hlook⟩ := hrowZ
-      obtain ⟨_, _, _, _, hZhead, _, _⟩ :=
-        hPeano_c nat₀ zero₀ succ₀ (hknExt.nat nat₀ hnat₀) (hknExt.nat_zero zero₀ hzero₀)
-          (hknExt.nat_succ.trans hsucc₀)
-      obtain ⟨occZ, _, hresZ, _, _⟩ := hZhead
-      exact hsafeAt_of_resolve hlook hresZ
-    have hsafeSucc : safeAt succ₀ := by
-      obtain ⟨_, ds, hds, _⟩ := hnatRes₀.2 succ₀ hsucc₀
-      obtain ⟨dS, hgetS⟩ : ∃ d : env.Decl, ev₀.get_opt succ₀ = .ok (some d) := by
-        unfold Layered.Check.staticWorld at hds; dsimp only at hds
-        split at hds
-        · rename_i hex; exact hex
-        · cases hds
-      have hrowS : ∃ raw, lookupDeclInMap ev₀.decls succ₀ = .ok (some raw) := by
-        rw [Layered.Check.env_get_opt_rows he₀.table] at hgetS
-        cases h : rows₀ succ₀ with
-        | none => rw [h] at hgetS; cases Result.ok_injective hgetS
-        | some raw => exact ⟨raw, by rw [he₀.table.map succ₀, h]⟩
-      obtain ⟨raw, hlook⟩ := hrowS
-      obtain ⟨_, _, _, _, _, hShead, _⟩ :=
-        hPeano_c nat₀ zero₀ succ₀ (hknExt.nat nat₀ hnat₀) (hknExt.nat_zero zero₀ hzero₀)
-          (hknExt.nat_succ.trans hsucc₀)
-      obtain ⟨occS, _, hresS, _, _⟩ := hShead
-      exact hsafeAt_of_resolve hlook hresS
-    have hsafeNat : safeAt nat₀ := by
-      obtain ⟨nat₁, rawN, hresN1, hlookN⟩ := hnm₀.natDecl
-      have hresN0 := hres₀ 0 (toStr "Nat") (some nat₀) rfl (by simp [Layered.Check.knownOptions, hnat₀])
-      have hnatEq : nat₁ = nat₀ := Option.some.inj (Result.ok_injective (hresN1.symm.trans hresN0))
-      subst hnatEq
-      obtain ⟨_, _, _, hNhead, _, _, _⟩ :=
-        hPeano_c nat₁ zero₀ succ₀ (hknExt.nat nat₁ hnat₀) (hknExt.nat_zero zero₀ hzero₀)
-          (hknExt.nat_succ.trans hsucc₀)
-      obtain ⟨occN, _, hresN, _, _⟩ := hNhead
-      exact hsafeAt_of_resolve hlookN hresN
-    have hkeptZero : kept `Nat.zero :=
-      ⟨by decide, zero₀, hAg_c.knownMatch.nat_zero.symm.trans (hknExt.nat_zero zero₀ hzero₀), hsafeZero⟩
-    have hkeptSucc : kept `Nat.succ :=
-      ⟨by decide, succ₀, hAg_c.knownMatch.nat_succ.symm.trans (hknExt.nat_succ.trans hsucc₀), hsafeSucc⟩
-    have hFootToC : ∀ {m}, CFootprint MOr0 gOr0 K₀Or0 m → CFootprint M_c g_c K₀ m := by
-      intro m hf
-      induction hf with
-      | ofKey hk => exact hk.1
-      | ofSpelling hs =>
-        obtain ⟨sp, hsp, hres⟩ := hs
-        dsimp only [gOr0, originGenCtx] at hres
-        split at hres
-        · exact .ofSpelling ⟨sp, hsp, hres⟩
-        · cases hres
-      | step _ he ih => exact .step ih (hEdgeToC he)
-    have hAgOr0 : WorldAgreesC MOr0 gOr0 K₀Or0 (withTerms LOr0 t₀) :=
-      origin_worldAgreesC hs₀ hl₀ he₀ hcl₀ envOK_c hsim hkeyInj hLsrc hAg_c hEdgeToC
-        hnat₀ hknExt hsafeNat hkeptZero hkeptSucc
-    have hM_of_lookup₀ : ∀ {m raw}, S_drop m = false → lookupDeclInMap ev₀.decls m = .ok (some raw) →
-        MOr0.decl m = some (declInfoOf raw) := fun hsd hlook => maskWorld_decl_of_lookup he₀ hsd hlook
-    -- 7. Origin spelling, root safety, footprint, head, Peano, Bools, and incoming cache invariant
-    have hspOr0 : opOfSpelling ev₀ n op := by
-      obtain ⟨spelling, _, _, _, _, _, _, _, _, _, spellRun, _⟩ :=
-        Layered.Check.nativeVerify_dependencies_startP hrun₀.legal hrun₀.returns
-      have hsp0 := native_spelling_srcP hk₀ hrun₀.legal spellRun
-      have hsp0C := native_spelling_mono hsim.nameKeys hsp0
-      obtain ⟨s, hs, ho⟩ := hsp_c
-      have hsame := Result.ok_injective (hs.symm.trans hsp0C)
-      exact ⟨spelling, hsp0, hsame ▸ ho⟩
-    obtain ⟨rawRoot, hlookRoot, _, hsafeRoot⟩ := hrun₀.queryRow he₀
-    have hsafeAtRoot : safeAt n := ⟨declInfoOf rawRoot, hM_of_lookup₀ hkept hlookRoot, hsafeRoot⟩
-    have hfootOr0 : CFootprint MOr0 gOr0 K₀Or0 n := .ofKey ⟨hfoot_c, hsafeAtRoot⟩
-    have hrootSafeOr0 : ∀ d, MOr0.decl n = some d → d.Safe := fun d hd => by
-      rw [hM_of_lookup₀ hkept hlookRoot] at hd; cases hd; exact hsafeRoot
-    have hdenHeadMove : ∀ {m k hM}, safeAt m → DenotesHead L m k hM → DenotesHead LOr0 m k hM := by
-      intro m k hM hsm ⟨occ, rc, hres, hco, hden⟩
-      exact ⟨occ, rc, by simp [LOr0, BOr0, restrictTable, hsm, hres], hco, hden⟩
-    have hheadOr0 : DenotesHead LOr0 n 0 hOp := hdenHeadMove hsafeAtRoot hhead_c
-    have hPeanoOr0 : ∀ nat zero succ, kn₀.nat = some nat → kn₀.nat_zero = some zero →
-        kn₀.nat_succ = some succ →
-        CFootprint MOr0 gOr0 K₀Or0 nat ∧ CFootprint MOr0 gOr0 K₀Or0 zero ∧ CFootprint MOr0 gOr0 K₀Or0 succ ∧
-        DenotesHead LOr0 nat 0 P.nat ∧ DenotesHead LOr0 zero 0 P.zero ∧
-        DenotesHead LOr0 succ 0 P.succ ∧ ∀ k, litN LOr0.E LOr0.B k = some (P.lit k) := by
-      intro nat zero succ hn hz hs
-      have hnatEq : nat = nat₀ := Option.some.inj (hn.symm.trans hnat₀)
-      have hzeroEq : zero = zero₀ := Option.some.inj (hz.symm.trans hzero₀)
-      have hsuccEq : succ = succ₀ := Option.some.inj (hs.symm.trans hsucc₀)
-      subst hnatEq hzeroEq hsuccEq
-      obtain ⟨hfN, hfZ, hfS, hdN, hdZ, hdS, hlit⟩ :=
-        hPeano_c nat zero succ (hknExt.nat nat hn) (hknExt.nat_zero zero hz) (hknExt.nat_succ.trans hs)
-      exact ⟨.ofKey ⟨hfN, hsafeNat⟩, .ofKey ⟨hfZ, hsafeZero⟩, .ofKey ⟨hfS, hsafeSucc⟩,
-        hdenHeadMove hsafeNat hdN, hdenHeadMove hsafeZero hdZ, hdenHeadMove hsafeSucc hdS,
-        fun k => (litN_restrict (safeAt := safeAt) hkeptZero hkeptSucc k).trans (hlit k)⟩
-    have hBoolsOr0 : ∀ b ff tt, native.boolean ev₀ kn₀ = Result.ok (some (b, ff, tt)) →
-        ∃ B, Bl = some B ∧
-          CFootprint MOr0 gOr0 K₀Or0 b ∧ CFootprint MOr0 gOr0 K₀Or0 ff ∧ CFootprint MOr0 gOr0 K₀Or0 tt ∧
-          DenotesHead LOr0 b 0 B.bool ∧ DenotesHead LOr0 ff 0 B.ff ∧ DenotesHead LOr0 tt 0 B.tt := by
-      intro b ff tt hbool₀
-      have hrowsC_get : ∀ m d, lookupDeclInMap ev_c.decls m = .ok (some d) → env.Environment.get ev_c m = .ok (.Ok d) := by
-        intro m d hl; rw [Layered.Check.env_get_rows envOK_c.table]; exact Result.ok_injective ((envOK_c.table.map m).symm.trans hl)
-      have hget_look₀ : ∀ m d, env.Environment.get ev₀ m = .ok (.Ok d) → lookupDeclInMap ev₀.decls m = .ok (some d) := by
-        intro m d hg; rw [Layered.Check.env_get_rows he₀.table] at hg
-        rw [he₀.table.map m, hg]
-      obtain ⟨hboolC, ⟨dT, npT, nfT, hlookT, hdkT⟩, ⟨dF, npF, nfF, hlookF, hdkF⟩⟩ :=
-        boolean_mono_receipt hmap₀ hphys_c.declsMap hrowsC_get hget_look₀
-          hcl₀.partialShape hsim.rows hknExt hbool₀
-      obtain ⟨B, hBl, hfB, hfF, hfT, hdB, hdF, hdT⟩ := hBools_c b ff tt hboolC
-      obtain ⟨dB, hlookB⟩ := hcl₀.blockMeta tt dT hlookT b (by simp [Layered.Check.declMeta, hdkT])
-      have ⟨occB, _, hresB, _, _⟩ := hdB
-      have ⟨occF, _, hresF, _, _⟩ := hdF
-      have ⟨occT, _, hresT, _, _⟩ := hdT
-      have hsafeB : safeAt b := hsafeAt_of_resolve hlookB hresB
-      have hsafeF : safeAt ff := hsafeAt_of_resolve hlookF hresF
-      have hsafeT : safeAt tt := hsafeAt_of_resolve hlookT hresT
-      exact ⟨B, hBl, .ofKey ⟨hfB, hsafeB⟩, .ofKey ⟨hfF, hsafeF⟩, .ofKey ⟨hfT, hsafeT⟩,
-        hdenHeadMove hsafeB hdB, hdenHeadMove hsafeF hdF, hdenHeadMove hsafeT hdT⟩
-    have hvsOr0 : ∀ (m : U32) (opM : native.Op),
-        (m, true) ∈ vs₀.contents.entries → opOfSpelling ev₀ m opM → S_drop m = false →
-        CFootprint MOr0 gOr0 K₀Or0 m →
-        ∃ hM : Expr LOr0.ζ 0 0, DenotesHead LOr0 m 0 hM ∧ VerifiedClosed P Bl (opToNatBinOp opM) hM := by
-      intro m opM hmem hspM hkM hfM
-      have hnmM := hvs₀ m hmem
-      obtain ⟨rawM, hlookM, hparamsM, hsafeM⟩ := hnmM.queryRow
-      have hdmM := hM_of_lookup₀ hkM hlookM
-      have hsmM : safeAt m := ⟨declInfoOf rawM, hdmM, hsafeM⟩
-      obtain ⟨hM, hhMOr0⟩ := denotesHead_of_safe_row hAgOr0 hfM hdmM hsafeM (by simp [declInfoOf, hparamsM])
-      have hhMC : DenotesHead L m 0 hM := by
-        obtain ⟨occ, rc, hres, hco, hden⟩ := hhMOr0
-        simp only [LOr0, BOr0, restrictTable, hsmM, ↓reduceIte] at hres
-        exact ⟨occ, rc, hres, hco, hden⟩
-      have hspMC : opOfSpelling ev_c m opM := by
-        obtain ⟨s, hs, ho⟩ := hspM
-        exact ⟨s, native_spelling_mono hsim.nameKeys hs, ho⟩
-      have hrootSafeM : ∀ d, M_c.decl m = some d → d.Safe := fun d hd => by
-        rw [hMC_of_safe₀ hdmM hsafeM] at hd; cases hd; exact hsafeM
-      have hvM := ihvs m hmem hsim hphys_c hkn_c hkeyInj hLps hLsafe hLsrc hsub_c hclean_c
-        hkM hAg_c hspMC (hFootToC hfM) hrootSafeM hhMC hPeano_c hBools_c
-      exact ⟨hM, hhMOr0, hvM⟩
-    exact (native_verify_verifiedClosed (L := LOr0) (P := P) (Bl := Bl)
-      hrun₀ hphys₀ hkn₀ hknExt hLps hLsafe rfl hsubOr0 hcleanOr0 hkept hAgOr0 hspOr0 hfootOr0 hrootSafeOr0
-      hheadOr0 hPeanoOr0 hBoolsOr0 hvsOr0).1
+    have consumer : LiteralWorld t_c ev_c ctx_c kn_c kn_c S_drop g_c K₀ L P Bl :=
+      ⟨hphys_c, hkn_c, .refl _, hLps, hLsafe, hLsrc, hsub_c, hclean_c, hAg_c, hPeano_c, hBools_c⟩
+    obtain ⟨s, spelling, opRead⟩ := hsp_c
+    obtain ⟨g, K, safeAt, kept, w, sp, foot, safe, head, arith⟩ :=
+      receipt_origin hs₀ hl₀ hi₀ he₀ hk₀ hkn₀ hres₀ hcl₀ hvs₀ hrun₀ hsim consumer
+        hkeyInj hkept spelling hfoot_c hhead_c (fun m => (m, true) ∈ vs₀.contents.entries) hvs₀
+        (fun m mem opM hM => fun km sm fm okM dm =>
+          ihvs m mem (op := opM) (hOp := hM) hsim hphys_c hkn_c hkeyInj hLps hLsafe hLsrc
+            hsub_c hclean_c km hAg_c sm fm okM dm hPeano_c hBools_c)
+    let L₀ := { L with B := restrictTable L.B safeAt kept, srcLevels := arenaCell t₀.u.levels }
+    exact (native_verify_verifiedClosed (L := L₀) (P := P) (Bl := Bl) (op := op)
+      hrun₀ w.phys w.known w.ext w.ps w.safe w.levels w.sub w.clean hkept w.agree
+      ⟨s, sp, opRead⟩ foot safe head w.peano w.bools arith).1
 
 /-- End-to-end induction over `Layered.Check.NativeMatch` (`.run`, `.grow`, `.shrink`):
 interprets any `NativeMatch t ev ctx n` receipt at the caller's current `LogicalWorld` `L`
@@ -4643,4 +4719,55 @@ theorem worldAgrees_nativeSound_of_verified {W : Layered.Nbe.World} {L : Logical
         (fun bname cls h => by rw [h] at hEq; cases hEq; exact ⟨bocc, brc, hrb, hcb, hdb⟩),
         hdef⟩
 
+section
+open Layered.Check
+
+def ArithmeticReceipts (t : term.Terms) (ev : env.Environment) (ctx : synthetic.Context)
+    (kw : nbe.Known) (S : U32 → Bool) (g : GenContextC) (K : U32 → Prop)
+    (L : LogicalWorld) (P : Peano L.E) (Bl : Option (Bools L.E)) : Prop :=
+  ∀ m op, NativeMatch t ev ctx m → opOfSpelling ev m op → S m = false →
+    CFootprint (maskWorld (natFreeWorld t ev kw) S) g K m →
+    ∃ f : Expr L.ζ 0 0, DenotesHead L m 0 f ∧ VerifiedClosed P Bl (opToNatBinOp op) f
+
+/-- Recover the successful run that produced a retained receipt. The origin
+agrees with a restriction of the consumer table. Every retained arithmetic
+dependency can be interpreted there, including ones first checked in the run. -/
+theorem nativeMatch_literal_origin {goal : Prop} {t : term.Terms} {ev : env.Environment}
+    {ctx : synthetic.Context} {k : nbe.Known} {g : GenContextC} {K : U32 → Prop}
+    {S : U32 → Bool} {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
+    {n : U32} {s : String} {f : Expr L.ζ 0 0}
+    (receipt : NativeMatch t ev ctx n) (w : LiteralWorld t ev ctx k k S g K L P Bl)
+    (inj : ∀ sp ∈ strLitNames, ∀ m₁ m₂,
+      NameKeyDenotes (arenaCell ev.name_keys) m₁ sp → g.resolve sp = some m₂ → m₁ = m₂)
+    (visible : S n = false) (spell : native.spelling ev n = .ok s)
+    (foot : CFootprint (maskWorld (natFreeWorld t ev k) S) g K n)
+    (head : DenotesHead L n 0 f)
+    (use : ∀ t₀ ev₀ ctx₀ k₀ g₀ K₀ safeAt kept vs out after owner used,
+      let L₀ := { L with B := restrictTable L.B safeAt kept, srcLevels := arenaCell t₀.u.levels }
+      LiteralWorld t₀ ev₀ ctx₀ k₀ k S g₀ K₀ L₀ P Bl →
+      ArithmeticReceipts t₀ ev₀ ctx₀ k S g₀ K₀ L₀ P Bl →
+      DeclsClosed t₀ ev₀ → VerdictsOK t₀ ev₀ ctx₀ vs →
+      NativeVerifierRun t₀ ev₀ ctx₀ vs n out after owner used → native.spelling ev₀ n = .ok s →
+      CFootprint (maskWorld (natFreeWorld t₀ ev₀ k) S) g₀ K₀ n → DenotesHead L₀ n 0 f → goal) : goal := by
+  suffices ∀ {ts es cs}, NativeMatch ts es cs n → ReceiptSim ts es cs t ev ctx → goal from
+    this receipt (receiptSim_refl t ev ctx)
+  clear receipt
+  intro ts es cs r
+  induction r with
+  | grow hn hl hk hm heads rows _ ih =>
+    exact fun sim => ih visible spell foot head use (receiptSim_pre_grow sim hn hl hk hm heads rows)
+  | shrink hs hl envOK hn hl' _ ih =>
+    exact fun sim => ih visible spell foot head use (receiptSim_pre_shrink sim hs hl envOK hn hl')
+  | @run t₀ out ev₀ ctx₀ rows k₀ vs after n owner used hs hl hi he hk known res cl prior run _ =>
+    intro sim
+    obtain ⟨g₀, K₀, safeAt, kept, world, spelling, originFoot, _, originHead, arith⟩ :=
+      receipt_origin hs hl hi he hk known res cl prior run sim w inj visible spell foot head
+        (NativeMatch t₀ ev₀ ctx₀) (fun _ h => h)
+        (fun _ h op x km sm fm okM dm =>
+          nativeMatch_verifiedClosed_aux h (op := op) (hOp := x) sim w.phys w.known inj w.ps w.safe
+            w.levels w.sub w.clean km w.agree sm fm okM dm w.peano w.bools)
+    exact use t₀ ev₀ ctx₀ k₀ g₀ K₀ safeAt kept vs out after owner used
+      world arith cl prior run spelling originFoot originHead
+
+end
 end Layered.Stateful.Native
