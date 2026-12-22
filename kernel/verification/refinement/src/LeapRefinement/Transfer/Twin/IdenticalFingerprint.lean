@@ -435,7 +435,7 @@ private theorem fingerprint_expr_loop_src {o : Option InputId} {input : parse.In
               obtain ⟨_, _, constant, finish⟩ := bind_body_ok afterSeed
               rw [seed, bind_ok, fingerprint_constant_src names identity legalView constant, bind_ok]
               exact (MBody.evalWith_lift_ok finish).1
-            case Nat | Str =>
+            case Nat | Str | ByteArray =>
               obtain ⟨_, seed, afterSeed⟩ := bind_lift_ok hashRun
               obtain ⟨sc, derefLit, afterDeref⟩ := bind_lift_ok afterSeed
               obtain ⟨_, _, literal, finish⟩ := bind_body_ok afterDeref
@@ -445,6 +445,7 @@ private theorem fingerprint_expr_loop_src {o : Option InputId} {input : parse.In
               first
               | rw [scope_backend.Storage.nat_literal_src scope.packed scope.nats legalView literal, bind_ok]
               | rw [scope_backend.Storage.str_literal_src scope.packed scope.strs legalView literal, bind_ok]
+              | rw [scope_backend.Storage.byte_array_literal_src scope.packed scope.byte_arrays legalView literal, bind_ok]
               exact (MBody.evalWith_lift_ok finish).1
             case Const nm empty =>
               obtain ⟨acc, _, argsRun, finish⟩ := MBody.evalWith_bind_ok hashRun

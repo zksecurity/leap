@@ -40,7 +40,7 @@ private def ViewsBootOK (v : parse.views.ModuleViews) : Prop :=
 
 -- Map.get specialization for `env.name_map` in `parse.views.Input.spelling`.
 derive_transfer_source Leap.Host.Transfer.storage.Map.get.i1040473751_L000_11_src
-  from Leap.Host.Twin.Body.Kernel.storage.Map.get.i1040473751.LeapRefinement.Host.Twin.Bodies.L000_11
+  from Leap.Host.Twin.Body.Kernel.storage.Map.get.i1040473751.LeapRefinement.Host.Twin.Bodies.L000_12
   with "0"
 
 -- Map.get_base and Map.get specializations for `env.decls` in `L000_1` (used by `contains_key` below).
@@ -655,8 +655,8 @@ private theorem refresh_context_post {own : Option InputId} {self : parse.Input}
   refine AgreePost.bind (AgreePost.lift fun _ _ => trivial) fun _ _ => ?_
   refine AgreePost.bind (AgreePost.lift fun _ _ => trivial) fun iter _ => ?_
   have hLoop : PureReplyAgreement own
-      ((Twin.Body.Kernel.parse.views.Input.refresh_context_loop iter self (Array.repeat 25#usize none)).eval
-       (Twin.Body.Kernel.parse.views.Input.refresh_context_loop iter self (Array.repeat 25#usize none)).entry) := by
+      ((Twin.Body.Kernel.parse.views.Input.refresh_context_loop iter self (Array.repeat 31#usize none)).eval
+       (Twin.Body.Kernel.parse.views.Input.refresh_context_loop iter self (Array.repeat 31#usize none)).entry) := by
     rw [Twin.Body.Kernel.parse.views.Input.refresh_context_loop.eq_body]
     refine (AgreePost.mutual (Inv := fun _ st => st.2.1 = self) (Post := fun _ _ _ => True) ?_ rfl).agree
     intro idx st calls oracle hst; cases idx; subst hst

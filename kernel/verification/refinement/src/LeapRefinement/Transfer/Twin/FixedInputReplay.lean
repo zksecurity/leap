@@ -19,7 +19,7 @@ derive_transfer_source Leap.Host.Transfer.FixedInputReplay.inductive.params_with
 
 derive_transfer_source Leap.Host.Transfer.FixedInputReplay.scope_backend.Storage.free_from_packed_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.free_from_packed
-  with "0.6.0"
+  with "0.7.0"
 
 derive_transfer_source Leap.Host.Transfer.FixedInputReplay.parse.Input.params_within_fast.closure.Insts.CoreOpsFunctionFnOnceTupleShared4SliceU32TupleBoolBoolU128.call_once_src
   from Leap.Host.Twin.Body.Kernel.parse.Input.params_within_fast.closure.Insts.CoreOpsFunctionFnOnceTupleShared4SliceU32TupleBoolBoolU128.call_once
@@ -67,7 +67,7 @@ derive_transfer_source Leap.Host.Transfer.FixedInputReplay.inductive.zero_rank_s
 
 derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.free_at_flat_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.free_at
-  with "0.0.0" "0.6.0"
+  with "0.0.0" "0.7.0"
 
 derive_transfer_source Leap.Host.Transfer.verified_structural.head_arity_loop_src
   from Leap.Host.Twin.Body.Kernel.verified_structural.head_arity_loop
@@ -87,15 +87,15 @@ derive_transfer_source Leap.Host.Transfer.check.Checker.consecutive_loop_src
 
 derive_transfer_source Leap.Host.Transfer.FixedInputReplay.unpack_packed_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.unpack_packed
-  with "0.1.0" "0.2.0" "0.4.0" "0.5.0"
+  with "0.1.0" "0.2.0" "0.4.0" "0.5.0" "0.6.0"
 
 derive_transfer_source Leap.Host.Transfer.FixedInputReplay.unpack_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.unpack
-  with "0.0.0" "0.1.0" "0.2.0" "0.4.0" "0.5.0"
+  with "0.0.0" "0.1.0" "0.2.0" "0.4.0" "0.5.0" "0.6.0"
 
 derive_transfer_source Leap.Host.Transfer.error.Diagnostic.attach_loop1_src
   from Leap.Host.Twin.Body.Kernel.error.Diagnostic.attach_loop1
-  with "10.0.0.0" "10.0.1.0" "10.0.2.0" "10.0.4.0" "10.0.5.0"
+  with "10.0.0.0" "10.0.1.0" "10.0.2.0" "10.0.4.0" "10.0.5.0" "10.0.6.0"
 
 derive_transfer_source Leap.Host.Transfer.inductive.constructor_field_origins_src
   from Leap.Host.Twin.Body.Kernel.inductive.constructor_field_origins
@@ -127,23 +127,23 @@ derive_transfer_source Leap.Host.Transfer.FixedInputReplay.try_get_packed_src
 
 derive_transfer_source Leap.Host.Transfer.FixedInputReplay.free_bound_lookup_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.free_bound_lookup
-  with "0.0.0" "0.6.0"
+  with "0.0.0" "0.7.0"
 
 derive_transfer_source Leap.Host.Transfer.FixedInputReplay.meta_slow_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.meta_slow
-  with "0.0.0" "0.3.0" "0.6.0"
+  with "0.0.0" "0.3.0" "0.7.0"
 
 derive_transfer_source Leap.Host.Transfer.FixedInputReplay.meta_from_packed_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.meta_from_packed
-  with "0.0.0" "0.3.0" "0.6.0"
+  with "0.0.0" "0.3.0" "0.7.0"
 
 derive_transfer_source Leap.Host.Transfer.FixedInputReplay.try_meta_at_closure_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.try_meta_at.closure.Insts.CoreOpsFunctionFnOnceTuplePackedNodeMeta.call_once
-  with "0.0.0.0" "0.0.3.0" "0.0.6.0"
+  with "0.0.0.0" "0.0.3.0" "0.0.7.0"
 
 derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.try_meta_at_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.try_meta_at
-  with "0.0.0" "0.3.0" "0.6.0"
+  with "0.0.0" "0.3.0" "0.7.0"
 
 derive_transfer_source Leap.Host.Transfer.scope_backend.StorageView.with_const_universe_args0TupleBoolBoolU128params_within_fastclosure_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.StorageView.with_const_universe_args0TupleBoolBoolU128params_within_fastclosure
