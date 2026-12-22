@@ -9424,9 +9424,6 @@ impl<C: Core> Elab<C> {
         if Meta::enter(self).is_none() {
             return err(format!("attribute {name} needs the meta layer"));
         }
-        if matches!(self.m.env_get(decl).map(|c| &c.kind), Some(crate::env::Kind::Def { .. })) {
-            self.eqns_for(decl)?;
-        }
         let barriers = self.realization_barriers.len();
         if let Some(block) = self.realizations_off.remove(&decl) {
             self.realization_barriers.push(block);
