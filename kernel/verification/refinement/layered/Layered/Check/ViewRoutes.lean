@@ -34,8 +34,8 @@ private theorem includes_total {views : parse.views.ModuleViews} {cur owner : U3
       parse.views.ModuleViews.includes.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U64Bool
       parse.views.ModuleViews.includes.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U64Bool.call_once
     dsimp only
-    have hRem : ∃ r, owner % 64#u32 = ok r := by
-      change ∃ r, UScalar.rem owner 64#u32 = ok r
+    have hRem : ∃ r, owner % 64#u32 = Result.ok r := by
+      change ∃ r, UScalar.rem owner 64#u32 = Result.ok r
       unfold UScalar.rem
       have h64 : (64#u32).val = 64 := rfl
       split
