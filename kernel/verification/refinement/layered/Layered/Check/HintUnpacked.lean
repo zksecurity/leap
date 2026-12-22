@@ -56,6 +56,7 @@ def scopeKey (s : scope_backend.Storage) :=
   ((s.packed.leases, s.packed.base), (s.extra.leases, s.extra.base),
     (s.level_args.leases, s.level_args.base), (s.wide_masks.leases, s.wide_masks.base),
     (s.nats.leases, s.nats.base), (s.strs.leases, s.strs.base),
+    (s.byte_arrays.leases, s.byte_arrays.base),
     (s.free_bounds.leases, s.free_bounds.base),
     (s.hints.heads.leases, s.hints.heads.base.flat.isNone),
     (s.hints.previous.leases, s.hints.previous.base.flat.isNone), s.hints.packed, s.base_len)
@@ -109,10 +110,11 @@ theorem storage_free_variable_key {s s' : scope_backend.Storage} {var : U32}
 theorem pack_and_push_loop_key {mt : scope_backend.Meta} {index : U32}
     {kind : scope_backend.PackedKind} {a b : U32} {pe : Option (Array U32 2#usize)}
     {pnat : Option (alloc.sync.Arc num_bigint.biguint.BigUint)} {pstr : Option (alloc.sync.Arc String)}
+    {pBytes : Option (alloc.sync.Arc (alloc.vec.Vec U8))}
     {rng : U16} {u : U32} {pw : Option U64} {us : expr_ast.universe_args.UniverseArgs}
     {sl : Slice U32} {i1 : U16} :
     ∀ (k : Nat) (s s' : scope_backend.Storage) (i : Usize), sl.val.length - i.val = k →
-      scope_backend.Storage.pack_and_push_loop s mt index kind a b pe pnat pstr rng u pw us sl i i1 =
+      scope_backend.Storage.pack_and_push_loop s mt index kind a b pe pnat pstr pBytes rng u pw us sl i i1 =
         Result.ok s' → scopeKey s' = scopeKey s
   | 0, s, s', i, hk, h => by
     unfold scope_backend.Storage.pack_and_push_loop at h
@@ -137,9 +139,10 @@ theorem pack_and_push_loop_key {mt : scope_backend.Meta} {index : U32}
 theorem pack_and_push_loop_key' {s : scope_backend.Storage} {mt : scope_backend.Meta}
     {index : U32} {kind : scope_backend.PackedKind} {a b : U32} {pe : Option (Array U32 2#usize)}
     {pnat : Option (alloc.sync.Arc num_bigint.biguint.BigUint)} {pstr : Option (alloc.sync.Arc String)}
+    {pBytes : Option (alloc.sync.Arc (alloc.vec.Vec U8))}
     {rng : U16} {u : U32} {pw : Option U64} {us : expr_ast.universe_args.UniverseArgs}
     {sl : Slice U32} {i : Usize} {i1 : U16} {s' : scope_backend.Storage}
-    (h : scope_backend.Storage.pack_and_push_loop s mt index kind a b pe pnat pstr rng u pw us sl i i1 =
+    (h : scope_backend.Storage.pack_and_push_loop s mt index kind a b pe pnat pstr pBytes rng u pw us sl i i1 =
       Result.ok s') : scopeKey s' = scopeKey s :=
   pack_and_push_loop_key _ s s' i rfl h
 
@@ -253,6 +256,13 @@ private theorem tryStr_key {s : scope_backend.Storage} {v : alloc.sync.Arc Strin
   wind_using h [arena_push_backing, record_free_bound_key]
   all_goals key_close h
 
+private theorem tryByteArray_key {s : scope_backend.Storage} {v : alloc.sync.Arc (alloc.vec.Vec U8)}
+    {p : Option (Option U32) × scope_backend.Storage}
+    (h : tryByteArray s v = Result.ok (Sum.inr p)) : scopeKey p.2 = scopeKey s := by
+  unfold tryByteArray at h
+  wind_using h [arena_push_backing, record_free_bound_key]
+  all_goals key_close h
+
 private theorem tryLet_key {s : scope_backend.Storage} {t v b : U32} {p : Option (Option U32) × scope_backend.Storage}
     (h : tryLet s t v b = Result.ok (Sum.inr p)) : scopeKey p.2 = scopeKey s := by
   unfold tryLet at h
@@ -286,6 +296,7 @@ theorem try_push_inline_key {s : scope_backend.Storage} {node : expr_ast.Node} {
     case Proj => exact tryProj_key routeEq
     case Nat => exact tryNat_key routeEq
     case Str => exact tryStr_key routeEq
+    case ByteArray => exact tryByteArray_key routeEq
     all_goals
       obtain ⟨⟨_, _⟩, pushed, routeEq⟩ := bind_eq_ok routeEq
       simp only [Aeneas.Std.uncurry_apply_pair] at routeEq
@@ -295,9 +306,10 @@ theorem try_push_inline_key {s : scope_backend.Storage} {node : expr_ast.Node} {
 private theorem packPush_key {s : scope_backend.Storage} {mt : scope_backend.Meta} {index : U32}
     {kind : scope_backend.PackedKind} {a b : U32} {pe : Option (Array U32 2#usize)}
     {pl : Option expr_ast.universe_args.UniverseArgs} {pn : Option (alloc.sync.Arc num_bigint.biguint.BigUint)}
-    {ps : Option (alloc.sync.Arc String)} {rng : U16} {u : U32} {pw : Option U64} {i1 : U16}
+    {ps : Option (alloc.sync.Arc String)} {pBytes : Option (alloc.sync.Arc (alloc.vec.Vec U8))}
+    {rng : U16} {u : U32} {pw : Option U64} {i1 : U16}
     {r : Option U32 × scope_backend.Storage}
-    (h : packPush s mt index kind a b pe pl pn ps rng (Sum.inl (u, pw, i1)) = Result.ok r) :
+    (h : packPush s mt index kind a b pe pl pn ps pBytes rng (Sum.inl (u, pw, i1)) = Result.ok r) :
     scopeKey r.2 = scopeKey s := by
   unfold packPush at h
   simp only [Aeneas.Std.uncurry_apply_pair] at h
@@ -305,6 +317,7 @@ private theorem packPush_key {s : scope_backend.Storage} {mt : scope_backend.Met
   obtain ⟨a2, h2, h⟩ := bind_eq_ok h
   obtain ⟨a3, h3, h⟩ := bind_eq_ok h
   obtain ⟨a4, h4, h⟩ := bind_eq_ok h
+  obtain ⟨aBytes, hBytes, h⟩ := bind_eq_ok h
   obtain ⟨a5, h5, h⟩ := bind_eq_ok h
   obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨a6, h6, h⟩ := bind_eq_ok h
@@ -315,6 +328,10 @@ private theorem packPush_key {s : scope_backend.Storage} {mt : scope_backend.Met
     cases pn with | none => cases Result.ok_injective h3; exact ⟨rfl, rfl⟩ | some _ => exact arena_push_backing h3
   have g4 : a4.leases = s.strs.leases ∧ a4.base = s.strs.base := by
     cases ps with | none => cases Result.ok_injective h4; exact ⟨rfl, rfl⟩ | some _ => exact arena_push_backing h4
+  have gb : aBytes.leases = s.byte_arrays.leases ∧ aBytes.base = s.byte_arrays.base := by
+    cases pBytes with
+    | none => cases Result.ok_injective hBytes; exact ⟨rfl, rfl⟩
+    | some _ => exact arena_push_backing hBytes
   have g5 : a5.leases = s.wide_masks.leases ∧ a5.base = s.wide_masks.base := by
     cases pw with | none => cases Result.ok_injective h5; exact ⟨rfl, rfl⟩ | some _ => exact arena_push_backing h5
   have g6 := arena_push_backing h6
@@ -336,9 +353,9 @@ private theorem packPush_key {s : scope_backend.Storage} {mt : scope_backend.Met
     cases Result.ok_injective h
     have gr := record_free_bound_key recorded
     rw [gr]
-    simp only [scopeKey, g1.1, g1.2, g2.1, g2.2, g3.1, g3.2, g4.1, g4.2, g5.1, g5.2, g6.1, g6.2]
+    simp only [scopeKey, g1.1, g1.2, g2.1, g2.2, g3.1, g3.2, g4.1, g4.2, gb.1, gb.2, g5.1, g5.2, g6.1, g6.2]
   · cases Result.ok_injective h
-    simp only [scopeKey, g1.1, g1.2, g2.1, g2.2, g3.1, g3.2, g4.1, g4.2, g5.1, g5.2, g6.1, g6.2]
+    simp only [scopeKey, g1.1, g1.2, g2.1, g2.2, g3.1, g3.2, g4.1, g4.2, gb.1, gb.2, g5.1, g5.2, g6.1, g6.2]
 
 theorem pack_and_push_key {s : scope_backend.Storage} {node : expr_ast.Node}
     {mt : scope_backend.Meta} {r : Option U32 × scope_backend.Storage}
@@ -349,7 +366,7 @@ theorem pack_and_push_key {s : scope_backend.Storage} {node : expr_ast.Node}
   rcases o with _ | val
   · cases Result.ok_injective h; rfl
   · obtain ⟨plan, planEq, h⟩ := bind_eq_ok h
-    rcases plan with ⟨index, kind, a, b, pe, pl, pn, ps⟩ | p
+    rcases plan with ⟨index, kind, a, b, pe, pl, pn, ps, pBytes⟩ | p
     · simp only [Aeneas.Std.uncurry_apply_pair] at h
       obtain ⟨_, _, h⟩ := bind_eq_ok h
       obtain ⟨range, rangeEq, h⟩ := bind_eq_ok h
@@ -371,7 +388,7 @@ theorem push_node_slow_key {s : scope_backend.Storage} {node : expr_ast.Node} {l
 theorem scope_key_hints_unpacked {s s' : scope_backend.Storage} (key : scopeKey s' = scopeKey s) :
     HintBasesUnpacked s.hints → HintBasesUnpacked s'.hints := by
   simp only [scopeKey, Prod.mk.injEq] at key
-  obtain ⟨-, -, -, -, -, -, -, ⟨-, heads⟩, ⟨-, previous⟩, -, -⟩ := key
+  obtain ⟨-, -, -, -, -, -, -, -, ⟨-, heads⟩, ⟨-, previous⟩, -, -⟩ := key
   exact HintBasesUnpacked.of_isNone heads previous
 
 theorem storage_try_push_inline_unpacked {s : scope_backend.Storage} {node : expr_ast.Node}

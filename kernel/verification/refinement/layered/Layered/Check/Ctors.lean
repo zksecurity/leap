@@ -158,7 +158,8 @@ theorem check_ctor_loop_ok (inds : Slice inductive.Ind) :
 def PosAvoid (ev : env.Environment) (nm : alloc.vec.Vec U32) (a : RawTerm) : Prop :=
   ¬ Occ (alloc.vec.Vec.deref nm).val
     (inductive.literal_has_occ ev (Array.to_slice term.NAT_LITERAL_NAMES) (alloc.vec.Vec.deref nm) = Result.ok true)
-    (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) (alloc.vec.Vec.deref nm) = Result.ok true) a
+    (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) (alloc.vec.Vec.deref nm) = Result.ok true)
+    (inductive.literal_has_occ ev (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) (alloc.vec.Vec.deref nm) = Result.ok true) a
 
 /-- A term independent of the locals of the earlier fields. -/
 def PosIndep (nodes : scope_backend.Storage) (earlier : Slice U32) (a : RawTerm) : Prop :=
@@ -577,7 +578,7 @@ private theorem ctor_field_step_ok
     have hgIA : GadgetsInv ckA.en.t rows ckA.gadgets :=
       hgI.of_eq ((congrArg check.Checker.gadgets hckA).trans rfl) hqA.xN hqA.xL
     have hulA := hqA.lvl hrl
-    obtain ⟨s4, hs4, h⟩ := bind_eq_ok h
+    obtain ⟨s4, hs4, hAfterLevel⟩ := bind_eq_ok h
     cases s4 with
     | inr t =>
       cases isImp with
@@ -595,7 +596,7 @@ private theorem ctor_field_step_ok
           simp only [Bool.false_eq_true, ↓reduceIte] at hs4
           unwind hs4
           cases Result.ok_injective hs4
-          ctor_err h hro
+          ctor_err hAfterLevel hro
     | inl ck1 =>
       have hck1Eq : ck1 = ckA := by
         cases isImp with
@@ -613,7 +614,7 @@ private theorem ctor_field_step_ok
             simp only [Bool.false_eq_true, ↓reduceIte] at hs4
             unwind hs4
             cases Result.ok_injective hs4
-      subst hck1Eq
+      subst ck1
       have hL : (match inds.val[0]? with | some i0 => i0.is_impredicative | none => true) = true ∨
           ∀ ρ, u ρ ≤ ul ρ := by
         cases hbi : isImp with
@@ -634,7 +635,7 @@ private theorem ctor_field_step_ok
             simp only [Bool.false_eq_true, ↓reduceIte] at hs4
             unwind hs4
             cases Result.ok_injective hs4
-      obtain ⟨s5, hs5, h⟩ := bind_eq_ok h
+      obtain ⟨s5, hs5, h⟩ := bind_eq_ok hAfterLevel
       have hS5e : ∀ t, s5 = .inr t → ∃ e, t.1 = .Err e := by
         intro t hs
         subst hs
@@ -1235,6 +1236,8 @@ abbrev CtorCert (rows : U32 → Option env.Decl) (W : World) (T : LocalTable) (�
           ¬ Occ ns.val
             (inductive.literal_has_occ ck0.en.env (Array.to_slice term.NAT_LITERAL_NAMES) ns = Result.ok true)
             (inductive.literal_has_occ ck0.en.env (Array.to_slice term.STRING_LITERAL_NAMES) ns
+              = Result.ok true)
+            (inductive.literal_has_occ ck0.en.env (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) ns
               = Result.ok true) r) ∧
       (∀ x ∈ indices.val, ∀ raw, RawTermDenotes (termCell ck'.en.t.scope) x raw →
         ∀ y ∈ rfF.val, ∀ j, termCell ck'.en.t.scope y.val = some (.Free j) → ¬ FreeIn j raw) ∧
@@ -1390,7 +1393,7 @@ theorem check_ctor_ok {ck ck' : check.Checker} {c : inductive.Ctor}
           cases (Prod.mk.inj (Result.ok_injective h)).1
         | inr ck5 =>
           have hfin := Result.ok_injective h
-          simp only [Prod.mk.injEq] at hfin
+          simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at hfin
           obtain ⟨rfl, rfl⟩ := hfin
           obtain ⟨rfl, hindep, i1, hi1, hname, hge, hcnt, hctor⟩ :=
             check_ctor_loop_ok inds _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hsl

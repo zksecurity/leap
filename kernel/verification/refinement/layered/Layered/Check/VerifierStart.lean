@@ -35,11 +35,11 @@ theorem verifier_one {rows G Δ en t one} (state : VerifierState rows G Δ en)
 private abbrev Verdicts := std.collections.hash.map.HashMap U32 Bool rustc_hash.FxBuildHasher alloc.alloc.Global
 
 theorem verify_loop_op_calls {t out : term.Terms} {env : env.Environment} {ctx : synthetic.Context}
-    {before after : Verdicts} {declName i op closure deps answer}
+    {before after : Verdicts} {declName i op closure deps answer spelling} {kn : nbe.Known}
     (done_ : ¬ i < Slice.len deps)
-    (call : native.verify_loop t env ctx before declName op closure deps i = Result.ok (Sum.inr (answer, out, after))) :
-    ∃ kn nat zero succ mark hb en one built boolean r v,
-      nbe.Known.new env ctx = Result.ok kn ∧ kn.nat = some nat ∧ kn.nat_zero = some zero ∧ kn.nat_succ = some succ ∧
+    (call : native.verify_loop t env ctx before declName spelling (some op) kn deps closure i = Result.ok (Sum.inr (answer, out, after))) :
+    ∃ nat zero succ mark hb en one built boolean r v,
+      kn.nat = some nat ∧ kn.nat_zero = some zero ∧ kn.nat_succ = some succ ∧
       term.Terms.checkpoint t = Result.ok mark ∧ native.HEARTBEATS = Result.ok hb ∧
       nbe.Engine.without_native t env { ctx with «opaque» := none } hb native.DEPTH = Result.ok en ∧ term.Terms.succ en.t 0#u32 = Result.ok (one, built) ∧
       native.boolean env kn = Result.ok boolean ∧
@@ -47,7 +47,6 @@ theorem verify_loop_op_calls {t out : term.Terms} {env : env.Environment} {ctx :
       answer = r.isSome ∧ term.Terms.rewind v.en.t mark = Result.ok out ∧ after = before := by
   rw [native.verify_loop.eq_def] at call
   simp only [done_, ↓reduceIte] at call
-  obtain ⟨kn, known, call⟩ := bind_eq_ok call
   cases hn : kn.nat with
   | none => simp [hn] at call
   | some nat =>
@@ -66,11 +65,13 @@ theorem verify_loop_op_calls {t out : term.Terms} {env : env.Environment} {ctx :
         obtain ⟨en, engine, call⟩ := bind_eq_ok call
         obtain ⟨⟨one, built⟩, levelCall, call⟩ := bind_eq_ok call
         obtain ⟨boolean, booleanCall, call⟩ := bind_eq_ok call
-        obtain ⟨⟨r, v⟩, checked, call⟩ := bind_eq_ok call
+        obtain ⟨⟨v, r⟩, selected, call⟩ := bind_eq_ok call
+        obtain ⟨⟨_, _⟩, checked, selected⟩ := bind_eq_ok selected
+        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective selected)
         simp only [nbe.Engine.into_parts, bind_ok] at call
         obtain ⟨_, restored, call⟩ := bind_eq_ok call
         cases Result.ok_injective call
-        exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, known, hn, hz, hs, checkpoint, heartbeat, engine, levelCall,
+        exact ⟨_, _, _, _, _, _, _, _, _, _, _, rfl, rfl, rfl, checkpoint, heartbeat, engine, levelCall,
           booleanCall, checked, rfl, restored, rfl⟩
 
 end Layered.Check
