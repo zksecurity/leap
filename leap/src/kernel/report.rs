@@ -49,6 +49,7 @@ pub enum Term {
     Proj(u32, u32, u32),
     Nat(String),
     Str(String),
+    ByteArray(Vec<u8>),
 }
 
 /// A local of the exception's context: its binder, type and value, over the locals before it.
@@ -219,6 +220,7 @@ impl Builder<'_> {
                 Node::Proj(s, i, y) => Term::Proj(self.name(s), i, at(self, y)),
                 Node::Nat(n) => Term::Nat(n.to_string()),
                 Node::Str(s) => Term::Str(s.as_str().to_string()),
+                Node::ByteArray(bs) => Term::ByteArray(bs.as_ref().clone()),
             };
             let i = self.out.terms.len() as u32;
             self.out.terms.push(t);

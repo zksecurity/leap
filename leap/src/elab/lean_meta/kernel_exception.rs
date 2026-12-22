@@ -103,6 +103,10 @@ impl Reader<'_> {
                 let k = m.st().ex.strs.intern(s.as_str().into());
                 m.st().mk(E::Str(k))
             }
+            Term::ByteArray(bs) => {
+                let k = m.st().ex.byte_arrays.intern(bs.as_slice().into());
+                m.st().mk(E::ByteArray(k))
+            }
         };
         self.terms[i as usize] = Some(e);
         e
