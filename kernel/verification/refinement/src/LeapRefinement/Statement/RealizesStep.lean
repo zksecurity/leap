@@ -905,9 +905,9 @@ theorem extendBlock_realizes (P : Pred) {es : List Entry}
       · exact KindOK.map hext (hreal.kinds d' h hs')
       · simp only [List.mem_singleton] at h
         subst h
-        refine ⟨ι, .here, d, hs, hnp, hdec, fun i => ?_, hnested⟩
+        refine ⟨ι, .here, hs, d, hnp, hdec, fun i => ?_, hnested⟩
         obtain ⟨h1, h2, h3, himp, hisK, hproj, heta, hlarge, -, hc, hctors⟩ := htypes i
-        exact ⟨h1, h2, h3, himp, hisK, hproj, heta, hlarge, hc,
+        exact ⟨h1, h2, himp, hisK, hproj, heta, hlarge, h3, hc,
           fun j => ⟨(hctors j).1, (hctors j).2.1⟩⟩
     · rw [hfilt, List.length_append, List.length_singleton]
       have := hreal.entryCount
