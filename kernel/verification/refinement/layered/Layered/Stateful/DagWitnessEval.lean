@@ -133,7 +133,7 @@ public theorem strM_fits : ("M" : String).toUTF8.size ≤ Usize.max := by
 
 @[expose] public def witnessBytesU8 : List U8 :=
   parse.artifact.wire.MAGIC.val ++
-  [2#u8, 0#u8, 0#u8, 0#u8] ++
+  [4#u8, 0#u8, 0#u8, 0#u8] ++
   List.replicate 32 0#u8 ++
   [0#u8] ++
   [1#u8, 0#u8, 0#u8, 0#u8, 77#u8] ++
@@ -336,10 +336,10 @@ private theorem quietEval_emptyStorage_freeze {p : Nat} {tls : ThreadLocal p} :
       apply QuietEval.bind (QuietEval.lift (vec_is_empty_of_nil emptyStorage.packed.tail (vec_new_val _)))
       simp only [↓reduceDIte]; exact QuietEval.lift rfl
     · apply QuietEval.bind (a := (emptyStorage.extra, emptyStorage.level_args, emptyStorage.wide_masks,
-        emptyStorage.nats, emptyStorage.strs, emptyStorage.free_bounds, emptyStorage.hints, true))
+        emptyStorage.nats, emptyStorage.strs, emptyStorage.byte_arrays, emptyStorage.free_bounds, emptyStorage.hints, true))
       · simp only [↓reduceDIte]
         apply QuietEval.bind (a := (true, emptyStorage.extra))
-        · unfold Body.Kernel.verified_arena.Arena.freeze.i1212831201
+        · unfold Body.Kernel.verified_arena.Arena.freeze.i839885201
           apply QuietEval.bind (QuietEval.lift (vec_is_empty_of_nil emptyStorage.extra.tail (vec_new_val _)))
           simp only [↓reduceDIte]; exact QuietEval.lift rfl
         · simp only [↓reduceDIte]
@@ -363,25 +363,30 @@ private theorem quietEval_emptyStorage_freeze {p : Nat} {tls : ThreadLocal p} :
                   apply QuietEval.bind (QuietEval.lift (vec_is_empty_of_nil emptyStorage.strs.tail (vec_new_val _)))
                   simp only [↓reduceDIte]; exact QuietEval.lift rfl
                 · simp only [↓reduceDIte]
-                  apply QuietEval.bind (a := (true, emptyStorage.free_bounds))
-                  · unfold Body.Kernel.verified_arena.Arena.freeze.i1212831201
-                    apply QuietEval.bind (QuietEval.lift (vec_is_empty_of_nil emptyStorage.free_bounds.tail (vec_new_val _)))
+                  apply QuietEval.bind (a := (true, emptyStorage.byte_arrays))
+                  · unfold Body.Kernel.verified_arena.Arena.freeze.i3258205041
+                    apply QuietEval.bind (QuietEval.lift (vec_is_empty_of_nil emptyStorage.byte_arrays.tail (vec_new_val _)))
                     simp only [↓reduceDIte]; exact QuietEval.lift rfl
                   · simp only [↓reduceDIte]
-                    apply QuietEval.bind (a := (true, emptyStorage.hints.heads))
-                    · unfold Body.Kernel.verified_interner.Interner.freeze.i1696678116
-                      apply QuietEval.bind (QuietEval.lift (v := true) (by
-                        unfold emptyStorage emptyTermHints emptyInterner emptyHashMap std.collections.hash.map.HashMap.is_empty
-                        rfl))
+                    apply QuietEval.bind (a := (true, emptyStorage.free_bounds))
+                    · unfold Body.Kernel.verified_arena.Arena.freeze.i839885201
+                      apply QuietEval.bind (QuietEval.lift (vec_is_empty_of_nil emptyStorage.free_bounds.tail (vec_new_val _)))
                       simp only [↓reduceDIte]; exact QuietEval.lift rfl
                     · simp only [↓reduceDIte]
-                      apply QuietEval.bind (a := (true, emptyStorage.hints.previous))
+                      apply QuietEval.bind (a := (true, emptyStorage.hints.heads))
                       · unfold Body.Kernel.verified_interner.Interner.freeze.i1696678116
                         apply QuietEval.bind (QuietEval.lift (v := true) (by
                           unfold emptyStorage emptyTermHints emptyInterner emptyHashMap std.collections.hash.map.HashMap.is_empty
                           rfl))
                         simp only [↓reduceDIte]; exact QuietEval.lift rfl
-                      · exact QuietEval.lift rfl
+                      · simp only [↓reduceDIte]
+                        apply QuietEval.bind (a := (true, emptyStorage.hints.previous))
+                        · unfold Body.Kernel.verified_interner.Interner.freeze.i1696678116
+                          apply QuietEval.bind (QuietEval.lift (v := true) (by
+                            unfold emptyStorage emptyTermHints emptyInterner emptyHashMap std.collections.hash.map.HashMap.is_empty
+                            rfl))
+                          simp only [↓reduceDIte]; exact QuietEval.lift rfl
+                        · exact QuietEval.lift rfl
       · exact QuietEval.lift rfl
 
 private def frozenUniversesInit : term.Universes :=
@@ -771,7 +776,7 @@ private theorem moduleViews_begin_2 :
 
 private def termsCheckpoint0 : term.TermsCheckpoint :=
   { storage := { packed := 0#usize, extra := 0#usize, level_args := 0#usize,
-                 wide_masks := 0#usize, nats := 0#usize, strs := 0#usize },
+                 wide_masks := 0#usize, nats := 0#usize, strs := 0#usize, byte_arrays := 0#usize },
     levels := 1#usize }
 
 private theorem arena_len_empty (α : Type) : verified_arena.Arena.len (emptyArena α) = .ok 0#usize := by
@@ -794,7 +799,7 @@ private theorem terms_checkpoint_frozen :
 private def witnessCp1 : parse.transaction.Checkpoint :=
   { owner := 1#u64, parent := none, terms := termsCheckpoint0, names := 1#usize,
     dependencies := 0#usize, dependency_undo := 0#usize, count := 0#usize,
-    string_package := false, views := viewsMark0 }
+    byte_array_package := false, string_package := false, views := viewsMark0 }
 
 private def witnessCp2 : parse.transaction.Checkpoint :=
   { witnessCp1 with owner := 2#u64, parent := some 1#u64 }
@@ -841,7 +846,7 @@ private theorem qdeval_checkpoint_1 {p : Nat} {tls : ThreadLocal p} :
       let i ← node_memo.NodeMemo.impl.len _ _ witnessInp1M6.dependencies
       let i1 := alloc.vec.Vec.len witnessInp1M6.dependency_undo
       Result.ok (core.result.Result.Ok
-        ({ owner := 1#u64, parent := parent, terms := tc, names := 1#usize, dependencies := i, dependency_undo := i1, count := 0#usize, string_package := false, views := views } : parse.transaction.Checkpoint),
+        ({ owner := 1#u64, parent := parent, terms := tc, names := 1#usize, dependencies := i, dependency_undo := i1, count := 0#usize, byte_array_package := false, string_package := false, views := views } : parse.transaction.Checkpoint),
         ({ witnessInp1M6 with t := frozenTermsInit, env := envTx1, names := im, levels := im1, exprs := im2, transaction := o, views := mv } : parse.Input))) = _
     rw [indexMap_begin_1 initIndexMap rfl rfl, bind_tc_ok, bind_tc_ok,
         indexMap_begin_1 emptyIndexMap rfl rfl, bind_tc_ok,
@@ -873,7 +878,7 @@ private theorem qdeval_checkpoint_2 {p : Nat} {tls : ThreadLocal p} :
       let i ← node_memo.NodeMemo.impl.len _ _ witnessInpCp1.dependencies
       let i1 := alloc.vec.Vec.len witnessInpCp1.dependency_undo
       Result.ok (core.result.Result.Ok
-        ({ owner := 2#u64, parent := parent, terms := tc, names := 1#usize, dependencies := i, dependency_undo := i1, count := 0#usize, string_package := false, views := views } : parse.transaction.Checkpoint),
+        ({ owner := 2#u64, parent := parent, terms := tc, names := 1#usize, dependencies := i, dependency_undo := i1, count := 0#usize, byte_array_package := false, string_package := false, views := views } : parse.transaction.Checkpoint),
         ({ witnessInpCp1 with t := frozenTermsInit, env := envTx2, names := im, levels := im1, exprs := im2, transaction := o, views := mv } : parse.Input))) = _
     rw [indexMap_begin_2 initIndexMap rfl, bind_tc_ok, bind_tc_ok,
         indexMap_begin_2 emptyIndexMap rfl, bind_tc_ok,
@@ -1253,13 +1258,13 @@ private theorem list_set_replicate_self {α : Type} (x : α) :
 private theorem quietEval_refresh_context_loop_empty {p : Nat} {tls : ThreadLocal p}
     (inp : parse.Input)
     (hsp : ∀ text, QuietEval tls (Body.Kernel.parse.views.Input.spelling inp text) none)
-    (s : Slice Str) (hslen : s.val.length = 25) :
-    ∀ (rem k : Nat) (hk : k + rem = 25),
+    (s : Slice Str) (hslen : s.val.length = 31) :
+    ∀ (rem k : Nat) (hk : k + rem = 31),
       QuietEval tls
         (Body.Kernel.parse.views.Input.refresh_context_loop
-          { iter := { slice := s, i := k }, count := UScalar.ofNatCore k (by have : 25 < 2 ^ UScalarTy.Usize.numBits := (by scalar_tac); omega) }
-          inp (Array.repeat 25#usize none))
-        (Array.repeat 25#usize none) := by
+          { iter := { slice := s, i := k }, count := UScalar.ofNatCore k (by have : 31 < 2 ^ UScalarTy.Usize.numBits := (by scalar_tac); omega) }
+          inp (Array.repeat 31#usize none))
+        (Array.repeat 31#usize none) := by
   intro rem
   induction rem with
   | zero =>
@@ -1268,7 +1273,7 @@ private theorem quietEval_refresh_context_loop_empty {p : Nat} {tls : ThreadLoca
     apply QuietEval.ofMutual
     have hnotlt : ¬ (k < s.val.length) := by omega
     apply MQuietEval.bind (MQuietEval.lift
-      (v := (none, { iter := { slice := s, i := k }, count := UScalar.ofNatCore k (by have : 25 < 2 ^ UScalarTy.Usize.numBits := (by scalar_tac); omega) })) (by
+      (v := (none, { iter := { slice := s, i := k }, count := UScalar.ofNatCore k (by have : 31 < 2 ^ UScalarTy.Usize.numBits := (by scalar_tac); omega) })) (by
       unfold core.iter.adapters.enumerate.IteratorEnumerate.next
         core.iter.traits.iterator.IteratorSliceIter core.slice.iter.IteratorSliceIter.next
       simp [hnotlt, bind_ok]))
@@ -1278,11 +1283,11 @@ private theorem quietEval_refresh_context_loop_empty {p : Nat} {tls : ThreadLoca
     unfold Body.Kernel.parse.views.Input.refresh_context_loop
     apply QuietEval.ofMutual
     have hlt : k < s.val.length := by omega
-    have hk_lt : k < 2 ^ UScalarTy.Usize.numBits := by have : 25 < 2 ^ UScalarTy.Usize.numBits := (by scalar_tac); omega
-    have hk1_lt : k + 1 < 2 ^ UScalarTy.Usize.numBits := by have : 25 < 2 ^ UScalarTy.Usize.numBits := (by scalar_tac); omega
+    have hk_lt : k < 2 ^ UScalarTy.Usize.numBits := by have : 31 < 2 ^ UScalarTy.Usize.numBits := (by scalar_tac); omega
+    have hk1_lt : k + 1 < 2 ^ UScalarTy.Usize.numBits := by have : 31 < 2 ^ UScalarTy.Usize.numBits := (by scalar_tac); omega
     have hadd : (UScalar.ofNatCore k hk_lt : Usize) + 1#usize = Result.ok (UScalar.ofNatCore (k + 1) hk1_lt) := by
       have hbound : (UScalar.ofNatCore k hk_lt : Usize).val + (1#usize : Usize).val ≤ Usize.max := by
-        simp [UScalar.ofNatCore_val_eq]; have : 25 ≤ Usize.max := (by scalar_tac); omega
+        simp [UScalar.ofNatCore_val_eq]; have : 31 ≤ Usize.max := (by scalar_tac); omega
       rcases spec_to_exists (Usize.add_bv_spec (x := UScalar.ofNatCore k hk_lt) (y := 1#usize) hbound) with ⟨z, hz, hzval, _⟩
       rw [hz]; exact congrArg Result.ok (uscalar_eq_of_val (by simp [UScalar.ofNatCore_val_eq] at hzval ⊢; omega))
     apply MQuietEval.bind (MQuietEval.lift
@@ -1293,16 +1298,16 @@ private theorem quietEval_refresh_context_loop_empty {p : Nat} {tls : ThreadLoca
       have hlt_len : k < s.len.val := by simp [Slice.len, hslen]; omega
       simp only [hlt_len, ↓reduceDIte, hadd, bind_ok]; rfl))
     apply MQuietEval.bind (MQuietEval.ofBody (hsp (s.val[k]'(by omega))))
-    have hupd : Array.update (Array.repeat 25#usize (none : Option U32)) (UScalar.ofNatCore k hk_lt) none =
-        Result.ok (Array.repeat 25#usize (none : Option U32)) := by
+    have hupd : Array.update (Array.repeat 31#usize (none : Option U32)) (UScalar.ofNatCore k hk_lt) none =
+        Result.ok (Array.repeat 31#usize (none : Option U32)) := by
       unfold Array.update
-      have hk25 : k < 25 := by omega
+      have hk31 : k < 31 := by omega
       simp only [Array.repeat, Array.getElem?_Usize_eq, Array.from_val, UScalar.ofNatCore_val_eq,
-        List.getElem?_replicate, hk25, ↓reduceIte]
+        List.getElem?_replicate, hk31, ↓reduceIte]
       apply congrArg Result.ok
       apply Aeneas.Std.Array.ext
       simp only [Array.from_val]
-      exact list_set_replicate_self (none : Option U32) 25 k
+      exact list_set_replicate_self (none : Option U32) 31 k
     apply MQuietEval.bind (MQuietEval.lift hupd)
     exact MQuietEval.call (ih (k + 1) (by omega))
 
@@ -1316,14 +1321,14 @@ private theorem quietEval_refresh_context_empty {p : Nat} {tls : ThreadLocal p}
   apply QuietEval.bind (QuietEval.lift (v := { slice := synthetic.SPELLINGS.to_slice, i := 0 }) (by simp [core.slice.Slice.iter]))
   apply QuietEval.bind (QuietEval.lift (v := { iter := { slice := synthetic.SPELLINGS.to_slice, i := 0 }, count := 0#usize }) (by
     simp [core.iter.traits.iterator.Iterator.enumerate.trait_default, core.iter.traits.iterator.Iterator.enumerate.default]))
-  have hlen25 : synthetic.SPELLINGS.to_slice.val.length = 25 := by
+  have hlen31 : synthetic.SPELLINGS.to_slice.val.length = 31 := by
     simp [Array.to_slice]
-  apply QuietEval.bind (quietEval_refresh_context_loop_empty inp hsp synthetic.SPELLINGS.to_slice hlen25 25 0 (by omega))
+  apply QuietEval.bind (quietEval_refresh_context_loop_empty inp hsp synthetic.SPELLINGS.to_slice hlen31 31 0 (by omega))
   simp only [Bool.false_eq_true]
   exact QuietEval.lift (by
     rw [hctx]
     simp only [↓reduceIte, lift, alloc.sync.Arc.deref, bind_ok]
-    have hres : synthetic.Context.resolves_as initContext (Array.repeat 25#usize none) = .ok true := by
+    have hres : synthetic.Context.resolves_as initContext (Array.repeat 31#usize none) = .ok true := by
       unfold synthetic.Context.resolves_as initContext
       simp only [core.array.equality.PartialEqArray.eq, ↓reduceIte, Array.repeat]
       have hne_none : core.cmp.PartialEq.ne.default
@@ -1342,7 +1347,7 @@ private theorem quietEval_refresh_context_empty {p : Nat} {tls : ThreadLocal p}
           simp only [List.replicate_succ, List.zip_cons_cons, List.allM_cons]
           rw [hne_none, bind_tc_ok]; simp only [Bool.not_false, bind_tc_ok]
           exact ih
-      exact hall (25#usize).val
+      exact hall (31#usize).val
     rw [hres, bind_ok]; simp)
 
 private theorem quietEval_enter_module_view {p : Nat} {tls : ThreadLocal p} :
@@ -2080,7 +2085,7 @@ private theorem magic_len : parse.artifact.wire.MAGIC.val.length = 19 := by
   unfold parse.artifact.wire.MAGIC; rfl
 
 private theorem ver_le_bytes :
-    (core.num.U32.to_le_bytes parse.artifact.wire.VERSION).val = [2#u8, 0#u8, 0#u8, 0#u8] := by
+    (core.num.U32.to_le_bytes parse.artifact.wire.VERSION).val = [4#u8, 0#u8, 0#u8, 0#u8] := by
   rw [u32_to_le_bytes_eq]; unfold parse.artifact.wire.VERSION; simp [BitVec.toLEBytes]; decide
 
 private theorem u32_1_le_bytes :
@@ -2092,7 +2097,7 @@ private theorem u32_0_le_bytes :
   rw [u32_to_le_bytes_eq]; simp [BitVec.toLEBytes]; decide
 
 private def witnessManifestBytes : List U8 :=
-  parse.artifact.wire.MAGIC.val ++ [2#u8, 0#u8, 0#u8, 0#u8] ++ List.replicate 32 0#u8 ++
+  parse.artifact.wire.MAGIC.val ++ [4#u8, 0#u8, 0#u8, 0#u8] ++ List.replicate 32 0#u8 ++
     [0#u8, 1#u8, 0#u8, 0#u8, 0#u8, 77#u8] ++ List.replicate 8 0#u8
 
 private theorem witnessManifestBytes_len : witnessManifestBytes.length = 69 := by
@@ -2103,7 +2108,7 @@ private theorem witnessManifestBytes_fits : witnessManifestBytes.length ≤ Usiz
   have := witnessManifestBytes_len; have := usize_max_ge_1000; omega
 
 private def witnessTablesBytes : List U8 :=
-  parse.artifact.wire.MAGIC.val ++ [2#u8, 0#u8, 0#u8, 0#u8] ++ List.replicate 32 0#u8 ++
+  parse.artifact.wire.MAGIC.val ++ [4#u8, 0#u8, 0#u8, 0#u8] ++ List.replicate 32 0#u8 ++
     [0#u8, 1#u8, 0#u8, 0#u8, 0#u8, 77#u8] ++ List.replicate 16 0#u8
 
 private theorem witnessTablesBytes_len : witnessTablesBytes.length = 77 := by
@@ -2125,7 +2130,7 @@ private theorem vec_push_u8_eq (v : alloc.vec.Vec U8) (b : U8) (hv : v.val.lengt
   rw [dite_eq_left_of_eq_true (eq_true hcond)]
 
 private def witnessManifestPrefixBytes : List U8 :=
-  parse.artifact.wire.MAGIC.val ++ [2#u8, 0#u8, 0#u8, 0#u8] ++ List.replicate 32 0#u8 ++ [0#u8]
+  parse.artifact.wire.MAGIC.val ++ [4#u8, 0#u8, 0#u8, 0#u8] ++ List.replicate 32 0#u8 ++ [0#u8]
 
 private theorem witnessManifestPrefixBytes_len : witnessManifestPrefixBytes.length = 56 := by
   simp only [witnessManifestPrefixBytes, List.length_append, magic_len, List.length_replicate,
@@ -2567,7 +2572,7 @@ private theorem manifest_read_witness :
   let s_mlen : List U8 := [1#u8, 0#u8, 0#u8, 0#u8] ++ s_m
   let s_prov : List U8 := [0#u8] ++ s_mlen
   let s_tc : List U8 := List.replicate 32 0#u8 ++ s_prov
-  let s_ver : List U8 := [2#u8, 0#u8, 0#u8, 0#u8] ++ s_tc
+  let s_ver : List U8 := [4#u8, 0#u8, 0#u8, 0#u8] ++ s_tc
   have hsplit1 : witnessBytesU8 = parse.artifact.wire.MAGIC.val ++ s_ver := by
     unfold witnessBytesU8 s_ver s_tc s_prov s_mlen s_m s_dir witnessTail20 parse.artifact.wire.MAGIC; rfl
   have h19 : Slice.len parse.artifact.wire.MAGIC = 19#usize := by
@@ -2600,8 +2605,8 @@ private theorem manifest_read_witness :
       slice_ext (by simp [])
     rw [hsfm]; exact partialEqSlice_u8_ne_self parse.artifact.wire.MAGIC
   simp only [hmagic_ne, bind_ok, Bool.false_eq_true, ↓reduceIte]
-  -- Read VERSION = 2#u32
-  rw [reader_u32_eq 2#u8 0#u8 0#u8 0#u8 s_tc parse.artifact.wire.VERSION
+  -- Read the artifact version
+  rw [reader_u32_eq 4#u8 0#u8 0#u8 0#u8 s_tc parse.artifact.wire.VERSION
     (by omega) (by change s_ver.length ≤ Usize.max; omega)
     (by unfold parse.artifact.wire.VERSION; decide), bind_tc_ok_pair]
   simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
@@ -2750,8 +2755,8 @@ private theorem quietEval_replay_witness {p : Nat} {tls : ThreadLocal p} :
       apply QuietEval.ofMutual; simp only [hnotlt0, ↓reduceDIte]; exact MQuietEval.lift rfl
     exact QuietEval.lift rfl
   dsimp only
-  -- 6. read_terms: consumes 4 zero bytes (4 -> 0), returns ([], { block := 0#u32, string := false, nat := false })
-  let noNeeds : parse.artifact.arena.Needs := { block := 0#u32, string := false, nat := false }
+  -- 6. read_terms: consumes 4 zero bytes (4 -> 0), returns ([], { block := 0#u32, string := false, nat := false, byte_array := false })
+  let noNeeds : parse.artifact.arena.Needs := { block := 0#u32, string := false, nat := false, byte_array := false }
   apply QuietEval.bind (a := (.Ok (alloc.vec.Vec.new parse.artifact.arena.Needs, noNeeds),
       witnessInpOpened, { remaining := Slice.from [] htail0 }, emptyArtifactRows))
   · unfold Body.Kernel.parse.artifact.arena.read_terms
