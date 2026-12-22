@@ -663,6 +663,9 @@ impl<H: Host> crate::interp::Rt<H> {
     /// Function `f` on `values` as its last parameters, the leading ones (erased type parameters) a boxed zero:
     /// [`Rt::call_values`] of them.
     pub fn call_objs(&mut self, f: u32, values: Vec<Obj>) -> crate::interp::R<Obj> {
+        if self.fns[f as usize].head.is_none() {
+            H::resolve(self, f)?;
+        }
         let Some(head) = self.fns[f as usize].head.as_ref() else {
             return crate::interp::trap(format!("{} has no declaration", self.name_of(f)));
         };
@@ -718,6 +721,9 @@ impl<H: Host> crate::interp::Rt<H> {
     }
 
     fn values_call_scalar(&mut self, f: u32, values: Vec<Value>, ir: bool) -> crate::interp::R<u64> {
+        if self.fns[f as usize].head.is_none() {
+            H::resolve(self, f)?;
+        }
         let Some(head) = self.fns[f as usize].head.as_ref() else {
             return crate::interp::trap(format!("{} has no declaration", self.name_of(f)));
         };
@@ -752,6 +758,9 @@ impl<H: Host> crate::interp::Rt<H> {
 
     fn values_call_iter(&mut self, f: u32, values: impl ExactSizeIterator<Item = Value>, ir: bool) -> crate::interp::R<Obj> {
         let values: smallvec::SmallVec<[Value; 8]> = values.collect();
+        if self.fns[f as usize].head.is_none() {
+            H::resolve(self, f)?;
+        }
         let Some(head) = self.fns[f as usize].head.as_ref() else {
             return crate::interp::trap(format!("{} has no declaration", self.name_of(f)));
         };
