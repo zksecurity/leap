@@ -2091,6 +2091,8 @@ pub struct Engine<'a> {
     pub lean_error: Option<(Name, String)>,
     /// Parser declarations the parse named (`parserOfStack`) that are not read yet.
     pub needed: Vec<Name>,
+    /// `P::Unsupported` holes hit during this parse that have not yet been tried in Lean.
+    pub needed_unsupported: Vec<(Pid, Name)>,
     /// Deferred scoped parser namespaces opened by `open ... in` during this parse.
     pub needed_scoped: Vec<Name>,
     /// Cached `P::Lean` nodes encountered before their runtime handle was bound in this process.
@@ -2099,7 +2101,7 @@ pub struct Engine<'a> {
 
 impl<'a> Engine<'a> {
     pub fn new(g: &'a Graph, rt: &'a mut dyn Interp, k: &'a Kinds, src: &'a str, lines: &'a [u32], antiquot_expr: Pid) -> Engine<'a> {
-        Engine { g, mapped: g.flat_nodes(), rt, k, src, lines, antiquot_expr, unsupported: FxHashMap::default(), lean_error: None, needed: Vec::new(), needed_scoped: Vec::new(), needed_lean_binds: Vec::new() }
+        Engine { g, mapped: g.flat_nodes(), rt, k, src, lines, antiquot_expr, unsupported: FxHashMap::default(), lean_error: None, needed: Vec::new(), needed_unsupported: Vec::new(), needed_scoped: Vec::new(), needed_lean_binds: Vec::new() }
     }
 
     /// Run a predicate closure; one that fails to evaluate counts as unsupported and is false.
@@ -2785,7 +2787,7 @@ impl<'a> Engine<'a> {
                     return;
                 }
                 let (g, k, src, lines, ae) = (self.g, self.k, self.src, self.lines, self.antiquot_expr);
-                let (mut unsupported, mut needed, mut needed_scoped, mut needed_lean_binds): (FxHashMap<Name, u32>, Vec<Name>, Vec<Name>, Vec<Pid>) = (FxHashMap::default(), Vec::new(), Vec::new(), Vec::new());
+                let (mut unsupported, mut needed, mut needed_unsupported, mut needed_scoped, mut needed_lean_binds): (FxHashMap<Name, u32>, Vec<Name>, Vec<(Pid, Name)>, Vec<Name>, Vec<Pid>) = (FxHashMap::default(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
                 let mut lean_error = None;
                 let mut native = |rt: &mut dyn Interp, id: Pid, input: &str, c: &Ctx, s: &mut St| {
                     let own;
@@ -2801,6 +2803,7 @@ impl<'a> Engine<'a> {
                         *unsupported.entry(n).or_default() += k;
                     }
                     needed.extend(e.needed);
+                    needed_unsupported.extend(e.needed_unsupported);
                     needed_scoped.extend(e.needed_scoped);
                     needed_lean_binds.extend(e.needed_lean_binds);
                     if lean_error.is_none() { lean_error = e.lean_error; }
@@ -2810,6 +2813,7 @@ impl<'a> Engine<'a> {
                     *self.unsupported.entry(n).or_default() += k;
                 }
                 self.needed.extend(needed);
+                self.needed_unsupported.extend(needed_unsupported);
                 self.needed_scoped.extend(needed_scoped);
                 self.needed_lean_binds.extend(needed_lean_binds);
                 if self.lean_error.is_none() { self.lean_error = lean_error; }
@@ -2823,7 +2827,7 @@ impl<'a> Engine<'a> {
                 // Read where Lean did not run (a builtin table): the driver reads it in Lean, then parses again.
                 let (cid, owner) = self.g.decl_node_get(id).map_or((u32::MAX, Name::ANON), |(_, cid, own)| (cid, own));
                 if self.rt.runs_lean() && !self.g.is_lean_unreadable(n, cid, owner) {
-                    self.needed.push(n);
+                    self.needed_unsupported.push((id, n));
                     return s.mk_unexpected("parser not read yet", true);
                 }
                 *self.unsupported.entry(n).or_default() += 1;
