@@ -22,12 +22,12 @@ private abbrev cFootprint_bind := @CFootprint.mono
 /-- Base case (`remaining == 0`): `s` reduces via `step` (iota) to `r`, and `other ≡ r` (or
 `r ≡ other`). No separate `conv_types(o_ty, s_ty)` premise is needed; `Defeq.uniqTy` supplies
 `T_o ≡ T_s typ`. -/
-theorem sound_partialRecBase {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_partialRecBase {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {other o_ty s s_ty r : CVal} {dirB : Bool}
-    (ihStep : SoundnessMotive W g Δ (.step s r))
-    (ihConvF : dirB = true → SoundnessMotive W g Δ (.conv other r))
-    (ihConvR : dirB = false → SoundnessMotive W g Δ (.conv r other)) :
-    SoundnessMotive W g Δ (.partialRec other o_ty s s_ty 0) := by
+    (ihStep : SoundnessMotiveP BInv W g Δ (.step s r))
+    (ihConvF : dirB = true → SoundnessMotiveP BInv W g Δ (.conv other r))
+    (ihConvR : dirB = false → SoundnessMotiveP BInv W g Δ (.conv r other)) :
+    SoundnessMotiveP BInv W g Δ (.partialRec other o_ty s s_ty 0) := by
   have hfoot_step : ∀ x, Form.inputNames W Δ (.step s r) x →
       Form.inputNames W Δ (.partialRec other o_ty s s_ty 0) x := by
     intro x hx
@@ -68,27 +68,27 @@ theorem sound_partialRecBase {W : World} {g : GenContextC} {Δ : Ctx}
 /-- Opening step (`remaining = rem + 1`): expose both Π types, compare domains, open both
 operands and both dependent codomains at the shared fresh rigid variable `k : Ds`, recurse on
 `rem`, and close back at both original types `T_o` and `T_s`. -/
-theorem sound_partialRecStep {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_partialRecStep {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {other o_ty s s_ty Ps Po Ds Do s' o' sTy0 sTy' oTy0 oTy' : CVal}
     {rem k : Nat} {dirD : Bool}
-    (ihWhnfS : SoundnessMotive W g Δ (.whnf s_ty Ps))
+    (ihWhnfS : SoundnessMotiveP BInv W g Δ (.whnf s_ty Ps))
     (hPiS : IsPi Ps)
-    (ihWhnfO : SoundnessMotive W g Δ (.whnf o_ty Po))
+    (ihWhnfO : SoundnessMotiveP BInv W g Δ (.whnf o_ty Po))
     (hPiO : IsPi Po)
-    (ihDomS : SoundnessMotive W g Δ (.dom Ps Ds))
-    (ihDomO : SoundnessMotive W g Δ (.dom Po Do))
-    (ihConvDF : dirD = true → SoundnessMotive W g Δ (.conv Do Ds))
-    (ihConvDR : dirD = false → SoundnessMotive W g Δ (.conv Ds Do))
+    (ihDomS : SoundnessMotiveP BInv W g Δ (.dom Ps Ds))
+    (ihDomO : SoundnessMotiveP BInv W g Δ (.dom Po Do))
+    (ihConvDF : dirD = true → SoundnessMotiveP BInv W g Δ (.conv Do Ds))
+    (ihConvDR : dirD = false → SoundnessMotiveP BInv W g Δ (.conv Ds Do))
     (hoB_k : other.Below k) (_hotB_k : o_ty.Below k) (hsB_k : s.Below k) (_hstB_k : s_ty.Below k)
     (hPsB_k : Ps.Below k) (hPoB_k : Po.Below k) (hDsB_k : Ds.Below k) (_hDoB_k : Do.Below k)
-    (ihAppS : SoundnessMotive W g Δ (.apply s (.rigidVar k Ds) s'))
-    (ihAppO : SoundnessMotive W g Δ (.apply other (.rigidVar k Ds) o'))
-    (ihInstS : SoundnessMotive W g Δ (.inst Ps (.rigidVar k Ds) sTy0))
-    (ihWhnfS' : SoundnessMotive W g Δ (.whnf sTy0 sTy'))
-    (ihInstO : SoundnessMotive W g Δ (.inst Po (.rigidVar k Ds) oTy0))
-    (ihWhnfO' : SoundnessMotive W g Δ (.whnf oTy0 oTy'))
-    (ihRec : SoundnessMotive W g Δ (.partialRec o' oTy' s' sTy' rem)) :
-    SoundnessMotive W g Δ (.partialRec other o_ty s s_ty (rem + 1)) := by
+    (ihAppS : SoundnessMotiveP BInv W g Δ (.apply s (.rigidVar k Ds) s'))
+    (ihAppO : SoundnessMotiveP BInv W g Δ (.apply other (.rigidVar k Ds) o'))
+    (ihInstS : SoundnessMotiveP BInv W g Δ (.inst Ps (.rigidVar k Ds) sTy0))
+    (ihWhnfS' : SoundnessMotiveP BInv W g Δ (.whnf sTy0 sTy'))
+    (ihInstO : SoundnessMotiveP BInv W g Δ (.inst Po (.rigidVar k Ds) oTy0))
+    (ihWhnfO' : SoundnessMotiveP BInv W g Δ (.whnf oTy0 oTy'))
+    (ihRec : SoundnessMotiveP BInv W g Δ (.partialRec o' oTy' s' sTy' rem)) :
+    SoundnessMotiveP BInv W g Δ (.partialRec other o_ty s s_ty (rem + 1)) := by
   -- Footprint inclusions for all sub-derivations
   have hfoot_ws : ∀ x, Form.inputNames W Δ (.whnf s_ty Ps) x →
       Form.inputNames W Δ (.partialRec other o_ty s s_ty (rem + 1)) x := by
@@ -344,13 +344,13 @@ theorem sound_partialRecStep {W : World} {g : GenContextC} {Δ : Ctx}
   exact partialRec_step_close hToPi hTsPi hDs₀Sort hBs₀Sort hDom₀TEq hCodEq_Ds₀ hoTy hsTy hAppEq_Ds₀
 
 /-- Top-level `convPartialRec` rule (`Derives.convPartialRec` → `MotiveConv`). -/
-theorem sound_convPartialRec {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_convPartialRec {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {x y tx ty : CVal} {d : Nat} {dirOuter : Bool}
-    (ihVx : SoundnessMotive W g Δ (.vtype .io x tx))
-    (ihVy : SoundnessMotive W g Δ (.vtype .io y ty))
-    (ihFwd : dirOuter = true → SoundnessMotive W g Δ (.partialRec x tx y ty d))
-    (ihRev : dirOuter = false → SoundnessMotive W g Δ (.partialRec y ty x tx d)) :
-    SoundnessMotive W g Δ (.conv x y) := by
+    (ihVx : SoundnessMotiveP BInv W g Δ (.vtype .io x tx))
+    (ihVy : SoundnessMotiveP BInv W g Δ (.vtype .io y ty))
+    (ihFwd : dirOuter = true → SoundnessMotiveP BInv W g Δ (.partialRec x tx y ty d))
+    (ihRev : dirOuter = false → SoundnessMotiveP BInv W g Δ (.partialRec y ty x tx d)) :
+    SoundnessMotiveP BInv W g Δ (.conv x y) := by
   have hfoot_vx : ∀ c, Form.inputNames W Δ (.vtype .io x tx) c →
       Form.inputNames W Δ (.conv x y) c := by
     intro c hc; rcases hc with hc | hc

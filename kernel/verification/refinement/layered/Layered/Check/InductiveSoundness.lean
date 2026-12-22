@@ -71,6 +71,60 @@ def OpenTermNames (W : World) (Δ' : Ctx) (e : U32) (c : U32) : Prop :=
 def OpenPairNames (W : World) (Δ' : Ctx) (e w : U32) (c : U32) : Prop :=
   CCtxNames W.node Δ' c ∨ CTermNames W.node e c ∨ CTermNames W.node w c
 
+/-- Core `infer_sort` soundness parameterized by an arbitrary binding-table predicate `BInv`
+and `SoundnessMotiveP BInv` witnesses (shared by `replays_infer_sort_sound` and
+`stage1_rekind_infer_sort_sound`). -/
+theorem infer_sort_sound_of_motives {BInv : BindingPred} {W : World} {g : GenContextC}
+    {Δ' : Ctx} {e : U32} {τ : CVal} {u : Lvl}
+    (hMInf : SoundnessMotiveP BInv W g Δ' (.infer .full CEnv.empty e τ))
+    (hMWh : SoundnessMotiveP BInv W g Δ' (.whnf τ (.sort u)))
+    (huns : Δ'.unsafe_ = false)
+    (L : LogicalWorld)
+    (hL : WorldAgreesP BInv W g (OpenTermNames W Δ' e) L)
+    (hLps : L.ps = Δ'.params) (hLu : L.unsafe_ = false)
+    (d : Nat) {n k : Nat}
+    (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
+    (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k n) (φ : U32 → Option (Var k))
+    (sub : Subst L.ζ L.ps.length k n)
+    (hΓ : L.E[Γ] ⊢ ok)
+    (hCtxEq : CtxEquiv L.E Ξ.toCtx Γ)
+    (hSubEq : SubstEquiv L.E Γ sub Ξ.letSubst)
+    (hSubTy : Metalean.Checker.Value.EnvTyped L.E Γ sub)
+    (hβ : RigidDomBelow ρ.rigid d)
+    (hLoc : LocalsOK W L Γ ρ Δ'.locals)
+    (hFree : FreeMapAgrees ρ.loc φ sub)
+    (hav : ∀ i, i < k → Avoids W e i) :
+    ∃ (lv : Level L.ps.length) (e' : Expr L.ζ L.ps.length k),
+      LvlDenotes L.ps u lv ∧
+      ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ e e' ∧
+      ExprProjTeleOK L.E L.B L.nodes e e' ∧
+      (L.E[Γ] ⊢ e'.subst sub : .sort lv) ∧
+      (∀ e₂ : Expr L.ζ L.ps.length k,
+        ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ e e₂ →
+        L.E[Γ] ⊢ e'.subst sub ≡ e₂.subst sub : .sort lv) := by
+  have hL_inf : WorldAgreesP BInv W g (Form.inputNames W Δ' (.infer .full CEnv.empty e τ)) L :=
+    hL.of_sub (fun c hc => by
+      rcases hc with hctx | hce | hct
+      · exact .inl hctx
+      · exact (CEnvNames.empty_cells hce).elim
+      · exact .inr hct)
+  obtain ⟨hτB, e', T', hden, hpt, hTRep, heT, huniq⟩ :=
+    hMInf.2 huns L hL_inf hLps hLu d Γ ρ Ξ φ sub hΓ hCtxEq hSubEq hβ hLoc
+      CEnv.Below.root rfl hFree (cenvRepOn_empty_of_avoids hSubTy hav)
+  have hL_wh : WorldAgreesP BInv W g (Form.inputNames W Δ' (.whnf τ (.sort u))) L :=
+    hL_inf.mono (fun c hc => by
+      rcases hc with hctx | hcv
+      · exact .ofKey (.inl hctx)
+      · exact hMInf.1.1 c hcv)
+  obtain ⟨uT, huT⟩ := heT.regular
+  obtain ⟨_, S', hSRep, hTconv⟩ :=
+    hMWh.2 L hL_wh d Γ ρ T' hΓ hβ hLoc.2 hτB hTRep ⟨.sort uT, huT⟩
+  cases hSRep with
+  | @sort _ lv hlvDen =>
+    have hTsort : L.E[Γ] ⊢ T' ≡ .sort lv : .sort uT := hTconv (.sort uT) huT
+    have heSort : L.E[Γ] ⊢ e'.subst sub : .sort lv := Defeq.defeqDF hTsort heT
+    refine ⟨lv, e', hlvDen, hden, hpt, heSort, fun e₂ hden₂ => Defeq.defeqDF hTsort (huniq e₂ hden₂)⟩
+
 /-- **Open-context `infer_sort` soundness:** `Replays` certificates for `infer .full ∅ e τ` and
 `whnf τ (.sort u)` in an arbitrary open local frame `(Γ, ρ, Ξ, φ, sub)` produce a `Metalean`
 sort level `lv` denoted by `u`, a denotation `e'` of `e`, typing `L.E[Γ] ⊢ e'.subst sub : .sort lv`,
@@ -103,32 +157,99 @@ theorem replays_infer_sort_sound {W : World} {g : GenContextC} {T : LocalTable}
       (L.E[Γ] ⊢ e'.subst sub : .sort lv) ∧
       (∀ e₂ : Expr L.ζ L.ps.length k,
         ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ e e₂ →
-        L.E[Γ] ⊢ e'.subst sub ≡ e₂.subst sub : .sort lv) := by
-  let Δ' : Ctx := { Δ with locals := T Δ.context }
-  have hMInf : MotiveInferFull W g Δ' CEnv.empty e τ := derives_sound hkm hInf.derives_current
-  have hMWh : MotiveWhnf W g Δ' τ (.sort u) := derives_sound hkm hWh.derives_current
-  have hL_inf : WorldAgreesC W g (Form.inputNames W Δ' (.infer .full CEnv.empty e τ)) L :=
+        L.E[Γ] ⊢ e'.subst sub ≡ e₂.subst sub : .sort lv) :=
+  infer_sort_sound_of_motives (BInv := fun _ => True)
+    (derives_sound_P hkm hInf.derives_current)
+    (derives_sound_P hkm hWh.derives_current)
+    huns L ⟨hL, trivial⟩ hLps hLu d Γ ρ Ξ φ sub hΓ hCtxEq hSubEq hSubTy hβ hLoc hFree hav
+
+/-- Core `Checker::defeq` soundness parameterized by an arbitrary binding-table predicate `BInv`
+and `SoundnessMotiveP BInv` witnesses (shared by `checker_defeq_sound` and
+`stage1_rekind_defeq_sound`). -/
+theorem defeq_sound_of_motives {BInv : BindingPred} {W : World} {g : GenContextC}
+    {Δ' : Ctx} {a b : U32} {va vb : CVal}
+    (hMA : SoundnessMotiveP BInv W g Δ' (.eval CEnv.empty a va))
+    (hMB : SoundnessMotiveP BInv W g Δ' (.eval CEnv.empty b vb))
+    (hConv : SoundnessMotiveP BInv W g Δ' (.conv va vb) ∨ SoundnessMotiveP BInv W g Δ' (.conv vb va))
+    (L : LogicalWorld)
+    (hL : WorldAgreesP BInv W g (OpenPairNames W Δ' a b) L)
+    (d : Nat) {n k : Nat}
+    (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
+    (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k n) (φ : U32 → Option (Var k))
+    (sub : Subst L.ζ L.ps.length k n)
+    (a' b' : Expr L.ζ L.ps.length k) (Ta Tb : Expr L.ζ L.ps.length n)
+    (hΓ : L.E[Γ] ⊢ ok)
+    (hSubTy : Metalean.Checker.Value.EnvTyped L.E Γ sub)
+    (hβ : RigidDomBelow ρ.rigid d)
+    (hLoc : LocalsPartialOK W L Γ ρ Δ'.locals)
+    (hFree : FreeMapSound ρ.loc φ sub)
+    (havA : ∀ i, i < k → Avoids W a i)
+    (havB : ∀ i, i < k → Avoids W b i)
+    (hdenA : ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ a a')
+    (hptA : ExprProjTeleOK L.E L.B L.nodes a a')
+    (hdenB : ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ b b')
+    (hptB : ExprProjTeleOK L.E L.B L.nodes b b')
+    (htyA : L.E[Γ] ⊢ a'.subst sub : Ta)
+    (htyB : L.E[Γ] ⊢ b'.subst sub : Tb) :
+    (L.E[Γ] ⊢ a'.subst sub ≡ b'.subst sub : Ta) ∧
+    (L.E[Γ] ⊢ a'.subst sub ≡ b'.subst sub : Tb) := by
+  have hLA : WorldAgreesP BInv W g (Form.inputNames W Δ' (.eval CEnv.empty a va)) L :=
     hL.of_sub (fun c hc => by
       rcases hc with hctx | hce | hct
       · exact .inl hctx
       · exact (CEnvNames.empty_cells hce).elim
-      · exact .inr hct)
-  obtain ⟨hτB, e', T', hden, hpt, hTRep, heT, huniq⟩ :=
-    hMInf.2 huns L hL_inf hLps hLu d Γ ρ Ξ φ sub hΓ hCtxEq hSubEq hβ hLoc
-      CEnv.Below.root rfl hFree (cenvRepOn_empty_of_avoids hSubTy hav)
-  have hL_wh : WorldAgreesC W g (Form.inputNames W Δ' (.whnf τ (.sort u))) L :=
-    hL_inf.mono (fun c hc => by
-      rcases hc with hctx | hcv
+      · exact .inr (.inl hct))
+  have hLB : WorldAgreesP BInv W g (Form.inputNames W Δ' (.eval CEnv.empty b vb)) L :=
+    hL.of_sub (fun c hc => by
+      rcases hc with hctx | hce | hct
+      · exact .inl hctx
+      · exact (CEnvNames.empty_cells hce).elim
+      · exact .inr (.inr hct))
+  have ha'inst : a'{Level.param} = a' := Expr.instL_param a'
+  have hb'inst : b'{Level.param} = b' := Expr.instL_param b'
+  obtain ⟨hvaB, ra, hraRep, hraEq⟩ :=
+    hMA.2 L hLA d Γ ρ L.ps L.hnodup k Ξ φ Level.param sub a' hΓ hβ hLoc CEnv.Below.root
+      hFree (cenvRepOn_empty_of_avoids hSubTy havA) hdenA hptA ⟨Ta, by rwa [ha'inst]⟩
+  obtain ⟨hvbB, rb, hrbRep, hrbEq⟩ :=
+    hMB.2 L hLB d Γ ρ L.ps L.hnodup k Ξ φ Level.param sub b' hΓ hβ hLoc CEnv.Below.root
+      hFree (cenvRepOn_empty_of_avoids hSubTy havB) hdenB hptB ⟨Tb, by rwa [hb'inst]⟩
+  have hEqA : L.E[Γ] ⊢ a'.subst sub ≡ ra : Ta := by
+    have h := hraEq Ta (by rwa [ha'inst]); rwa [ha'inst] at h
+  have hEqB : L.E[Γ] ⊢ b'.subst sub ≡ rb : Tb := by
+    have h := hrbEq Tb (by rwa [hb'inst]); rwa [hb'inst] at h
+  have hL_ab : WorldAgreesP BInv W g (Form.inputNames W Δ' (.conv va vb)) L :=
+    hL.mono (fun c hc => by
+      rcases hc with hctx | hca | hcb
       · exact .ofKey (.inl hctx)
-      · exact hMInf.1.1 c hcv)
-  obtain ⟨uT, huT⟩ := heT.regular
-  obtain ⟨_, S', hSRep, hTconv⟩ :=
-    hMWh.2 L hL_wh d Γ ρ T' hΓ hβ hLoc.2 hτB hTRep ⟨.sort uT, huT⟩
-  cases hSRep with
-  | @sort _ lv hlvDen =>
-    have hTsort : L.E[Γ] ⊢ T' ≡ .sort lv : .sort uT := hTconv (.sort uT) huT
-    have heSort : L.E[Γ] ⊢ e'.subst sub : .sort lv := Defeq.defeqDF hTsort heT
-    refine ⟨lv, e', hlvDen, hden, hpt, heSort, fun e₂ hden₂ => Defeq.defeqDF hTsort (huniq e₂ hden₂)⟩
+      · exact CFootprint.mono (fun _ h => by
+          rcases h with h1 | h2 | h3
+          · exact .ofKey (.inl h1)
+          · exact (CEnvNames.empty_cells h2).elim
+          · exact .ofKey (.inr (.inl h3))) (hMA.1 c hca)
+      · exact CFootprint.mono (fun _ h => by
+          rcases h with h1 | h2 | h3
+          · exact .ofKey (.inl h1)
+          · exact (CEnvNames.empty_cells h2).elim
+          · exact .ofKey (.inr (.inr h3))) (hMB.1 c hcb))
+  have hL_ba : WorldAgreesP BInv W g (Form.inputNames W Δ' (.conv vb va)) L :=
+    hL_ab.of_sub (fun c hc => by
+      rcases hc with hctx | hcb | hca
+      · exact .inl hctx
+      · exact .inr (.inr hcb)
+      · exact .inr (.inl hca))
+  rcases hConv with hMC | hMC
+  · have hrab : L.E[Γ] ⊢ ra ≡ rb : Ta := hMC L hL_ab d Γ ρ ra rb Ta Tb hΓ hβ hLoc hvaB hvbB
+      hraRep hrbRep hEqA.right hEqB.right
+    have hEqB' : L.E[Γ] ⊢ b'.subst sub ≡ rb : Ta :=
+      (Defeq.retype L.hE hΓ hEqB.symm hrab.right).symm
+    have hAtTa : L.E[Γ] ⊢ a'.subst sub ≡ b'.subst sub : Ta := (hEqA.trans hrab).trans hEqB'.symm
+    exact ⟨hAtTa, (Defeq.retype L.hE hΓ hAtTa.symm htyB).symm⟩
+  · have hrba : L.E[Γ] ⊢ rb ≡ ra : Tb := hMC L hL_ba d Γ ρ rb ra Tb Ta hΓ hβ hLoc hvbB hvaB
+      hrbRep hraRep hEqB.right hEqA.right
+    have hEqA' : L.E[Γ] ⊢ a'.subst sub ≡ ra : Tb :=
+      (Defeq.retype L.hE hΓ hEqA.symm hrba.right).symm
+    have hAtTb : L.E[Γ] ⊢ a'.subst sub ≡ b'.subst sub : Tb := (hEqA'.trans hrba.symm).trans hEqB.symm
+    exact ⟨Defeq.retype L.hE hΓ hAtTb htyA, hAtTb⟩
 
 /-- **Open-context `Checker::defeq` soundness:** `Replays` certificates for evaluating `a` and `b`
 plus `ConvReplays` on their values yield `L.E[Γ] ⊢ a'.subst sub ≡ b'.subst sub : T₁` for any typed
@@ -160,69 +281,14 @@ theorem checker_defeq_sound {W : World} {g : GenContextC} {T : LocalTable}
     (htyA : L.E[Γ] ⊢ a'.subst sub : Ta)
     (htyB : L.E[Γ] ⊢ b'.subst sub : Tb) :
     (L.E[Γ] ⊢ a'.subst sub ≡ b'.subst sub : Ta) ∧
-    (L.E[Γ] ⊢ a'.subst sub ≡ b'.subst sub : Tb) := by
-  let Δ' : Ctx := { Δ with locals := T Δ.context }
-  have hMA : MotiveEval W g Δ' CEnv.empty a va := derives_sound hkm hEvA.derives_current
-  have hMB : MotiveEval W g Δ' CEnv.empty b vb := derives_sound hkm hEvB.derives_current
-  have hLA : WorldAgreesC W g (Form.inputNames W Δ' (.eval CEnv.empty a va)) L :=
-    hL.of_sub (fun c hc => by
-      rcases hc with hctx | hce | hct
-      · exact .inl hctx
-      · exact (CEnvNames.empty_cells hce).elim
-      · exact .inr (.inl hct))
-  have hLB : WorldAgreesC W g (Form.inputNames W Δ' (.eval CEnv.empty b vb)) L :=
-    hL.of_sub (fun c hc => by
-      rcases hc with hctx | hce | hct
-      · exact .inl hctx
-      · exact (CEnvNames.empty_cells hce).elim
-      · exact .inr (.inr hct))
-  have ha'inst : a'{Level.param} = a' := Expr.instL_param a'
-  have hb'inst : b'{Level.param} = b' := Expr.instL_param b'
-  obtain ⟨hvaB, ra, hraRep, hraEq⟩ :=
-    hMA.2 L hLA d Γ ρ L.ps L.hnodup k Ξ φ Level.param sub a' hΓ hβ hLoc CEnv.Below.root
-      hFree (cenvRepOn_empty_of_avoids hSubTy havA) hdenA hptA ⟨Ta, by rwa [ha'inst]⟩
-  obtain ⟨hvbB, rb, hrbRep, hrbEq⟩ :=
-    hMB.2 L hLB d Γ ρ L.ps L.hnodup k Ξ φ Level.param sub b' hΓ hβ hLoc CEnv.Below.root
-      hFree (cenvRepOn_empty_of_avoids hSubTy havB) hdenB hptB ⟨Tb, by rwa [hb'inst]⟩
-  have hEqA : L.E[Γ] ⊢ a'.subst sub ≡ ra : Ta := by
-    have h := hraEq Ta (by rwa [ha'inst]); rwa [ha'inst] at h
-  have hEqB : L.E[Γ] ⊢ b'.subst sub ≡ rb : Tb := by
-    have h := hrbEq Tb (by rwa [hb'inst]); rwa [hb'inst] at h
-  have hL_ab : WorldAgreesC W g (Form.inputNames W Δ' (.conv va vb)) L :=
-    hL.mono (fun c hc => by
-      rcases hc with hctx | hca | hcb
-      · exact .ofKey (.inl hctx)
-      · exact CFootprint.mono (fun _ h => by
-          rcases h with h1 | h2 | h3
-          · exact .ofKey (.inl h1)
-          · exact (CEnvNames.empty_cells h2).elim
-          · exact .ofKey (.inr (.inl h3))) (hMA.1 c hca)
-      · exact CFootprint.mono (fun _ h => by
-          rcases h with h1 | h2 | h3
-          · exact .ofKey (.inl h1)
-          · exact (CEnvNames.empty_cells h2).elim
-          · exact .ofKey (.inr (.inr h3))) (hMB.1 c hcb))
-  have hL_ba : WorldAgreesC W g (Form.inputNames W Δ' (.conv vb va)) L :=
-    hL_ab.of_sub (fun c hc => by
-      rcases hc with hctx | hcb | hca
-      · exact .inl hctx
-      · exact .inr (.inr hcb)
-      · exact .inr (.inl hca))
-  rcases hConv.derives_current with hdAB | hdBA
-  · have hMC : MotiveConv W g Δ' va vb := derives_sound hkm hdAB
-    have hrab : L.E[Γ] ⊢ ra ≡ rb : Ta := hMC L hL_ab d Γ ρ ra rb Ta Tb hΓ hβ hLoc hvaB hvbB
-      hraRep hrbRep hEqA.right hEqB.right
-    have hEqB' : L.E[Γ] ⊢ b'.subst sub ≡ rb : Ta :=
-      (Defeq.retype L.hE hΓ hEqB.symm hrab.right).symm
-    have hAtTa : L.E[Γ] ⊢ a'.subst sub ≡ b'.subst sub : Ta := (hEqA.trans hrab).trans hEqB'.symm
-    exact ⟨hAtTa, (Defeq.retype L.hE hΓ hAtTa.symm htyB).symm⟩
-  · have hMC : MotiveConv W g Δ' vb va := derives_sound hkm hdBA
-    have hrba : L.E[Γ] ⊢ rb ≡ ra : Tb := hMC L hL_ba d Γ ρ rb ra Tb Ta hΓ hβ hLoc hvbB hvaB
-      hrbRep hraRep hEqB.right hEqA.right
-    have hEqA' : L.E[Γ] ⊢ a'.subst sub ≡ ra : Tb :=
-      (Defeq.retype L.hE hΓ hEqA.symm hrba.right).symm
-    have hAtTb : L.E[Γ] ⊢ a'.subst sub ≡ b'.subst sub : Tb := (hEqA'.trans hrba.symm).trans hEqB.symm
-    exact ⟨Defeq.retype L.hE hΓ hAtTb htyA, hAtTb⟩
+    (L.E[Γ] ⊢ a'.subst sub ≡ b'.subst sub : Tb) :=
+  defeq_sound_of_motives (BInv := fun _ => True)
+    (derives_sound_P hkm hEvA.derives_current)
+    (derives_sound_P hkm hEvB.derives_current)
+    (hConv.derives_current.elim (fun h => .inl (derives_sound_P hkm h))
+      (fun h => .inr (derives_sound_P hkm h)))
+    L ⟨hL, trivial⟩ d Γ ρ Ξ φ sub a' b' Ta Tb hΓ hSubTy hβ hLoc hFree
+    havA havB hdenA hptA hdenB hptB htyA htyB
 
 /-- **Open-context `WhnfCert` soundness:** any `WhnfCert W T Δ e w` (produced by
 `Checker::certify` / `Checker::whnf`) certifies that `e` and `w` denote well-formed `Metalean`
@@ -335,6 +401,7 @@ theorem stage1_rekind_infer_sort_sound {W : World} {S_new : U32 → Bool}
     (hL : WorldAgreesC (rekindWorld S_new W) g
       (OpenTermNames (rekindWorld S_new W)
         { retagCtx S_new Δ with locals := retagLocalTable S_new T Δ.context } e) L)
+    (hAx : NewHeadsAreAxioms S_new L.B)
     (hLps : L.ps = Δ.params) (hLu : L.unsafe_ = false)
     (d : Nat) {n k : Nat}
     (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
@@ -356,11 +423,62 @@ theorem stage1_rekind_infer_sort_sound {W : World} {S_new : U32 → Bool}
       (∀ e₂ : Expr L.ζ L.ps.length k,
         ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ e e₂ →
         L.E[Γ] ⊢ e'.subst sub ≡ e₂.subst sub : .sort lv) :=
-  replays_infer_sort_sound hkm
-    (replays_infer_rekind_stage1 hS1 hInf)
-    (replays_whnf_rekind_stage1 hS1 hWh)
-    huns L hL hLps hLu d Γ ρ Ξ φ sub hΓ hCtxEq hSubEq hSubTy hβ hLoc hFree
+  infer_sort_sound_of_motives (BInv := NewHeadsAreAxioms S_new)
+    (Δ' := { retagCtx S_new Δ with locals := retagLocalTable S_new T Δ.context })
+    (by simpa [retagForm, retagEnv_empty, retagCtx, retagLocalTable] using
+      derives_rekind_sound hS1 hkm hInf.derives_current)
+    (by simpa [retagForm, retagVal, retagCtx, retagLocalTable] using
+      derives_rekind_sound hS1 hkm hWh.derives_current)
+    huns L ⟨hL, hAx⟩ hLps hLu d Γ ρ Ξ φ sub hΓ hCtxEq hSubEq hSubTy hβ hLoc hFree
     (fun i hi => avoids_rekind_iff.mpr (hav i hi))
+
+/-- **Stage-1 B2-2 `Checker::defeq` soundness:** lifts a Stage-1 `Replays` evaluation pair plus
+`ConvReplays` from `W` through `rekindWorld S_new W` directly via `derives_rekind_sound`. -/
+theorem stage1_rekind_defeq_sound {W : World} {S_new : U32 → Bool}
+    (hS1 : Stage1World W S_new) {g : GenContextC} {T : LocalTable}
+    {Δ : Ctx} {a b : U32} {va vb : CVal}
+    (hkm : GenKnownMatch (rekindWorld S_new W) g)
+    (hEvA : Replays W T Δ (.eval CEnv.empty a va))
+    (hEvB : Replays W T Δ (.eval CEnv.empty b vb))
+    (hConv : ConvReplays W T Δ va vb)
+    (L : LogicalWorld)
+    (hL : WorldAgreesC (rekindWorld S_new W) g
+      (OpenPairNames (rekindWorld S_new W)
+        { retagCtx S_new Δ with locals := retagLocalTable S_new T Δ.context } a b) L)
+    (hAx : NewHeadsAreAxioms S_new L.B)
+    (d : Nat) {n k : Nat}
+    (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
+    (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k n) (φ : U32 → Option (Var k))
+    (sub : Subst L.ζ L.ps.length k n)
+    (a' b' : Expr L.ζ L.ps.length k) (Ta Tb : Expr L.ζ L.ps.length n)
+    (hΓ : L.E[Γ] ⊢ ok)
+    (hSubTy : Metalean.Checker.Value.EnvTyped L.E Γ sub)
+    (hβ : RigidDomBelow ρ.rigid d)
+    (hLoc : LocalsPartialOK (rekindWorld S_new W) L Γ ρ (retagLocalTable S_new T Δ.context))
+    (hFree : FreeMapSound ρ.loc φ sub)
+    (havA : ∀ i, i < k → Avoids W a i)
+    (havB : ∀ i, i < k → Avoids W b i)
+    (hdenA : ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ a a')
+    (hptA : ExprProjTeleOK L.E L.B L.nodes a a')
+    (hdenB : ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ b b')
+    (hptB : ExprProjTeleOK L.E L.B L.nodes b b')
+    (htyA : L.E[Γ] ⊢ a'.subst sub : Ta)
+    (htyB : L.E[Γ] ⊢ b'.subst sub : Tb) :
+    (L.E[Γ] ⊢ a'.subst sub ≡ b'.subst sub : Ta) ∧
+    (L.E[Γ] ⊢ a'.subst sub ≡ b'.subst sub : Tb) :=
+  defeq_sound_of_motives (BInv := NewHeadsAreAxioms S_new)
+    (Δ' := { retagCtx S_new Δ with locals := retagLocalTable S_new T Δ.context })
+    (by simpa [retagForm, retagEnv_empty, retagCtx, retagLocalTable] using
+      derives_rekind_sound hS1 hkm hEvA.derives_current)
+    (by simpa [retagForm, retagEnv_empty, retagCtx, retagLocalTable] using
+      derives_rekind_sound hS1 hkm hEvB.derives_current)
+    (hConv.derives_current.elim
+      (fun h => .inl (by simpa [retagForm, retagCtx, retagLocalTable] using derives_rekind_sound hS1 hkm h))
+      (fun h => .inr (by simpa [retagForm, retagCtx, retagLocalTable] using derives_rekind_sound hS1 hkm h)))
+    L ⟨hL, hAx⟩ d Γ ρ Ξ φ sub a' b' Ta Tb hΓ hSubTy hβ hLoc hFree
+    (fun i hi => avoids_rekind_iff.mpr (havA i hi))
+    (fun i hi => avoids_rekind_iff.mpr (havB i hi))
+    hdenA hptA hdenB hptB htyA htyB
 
 
 
@@ -858,7 +976,7 @@ theorem famAx_whnfCert_to_typeEqNoRec {ζ₀ : Sigs} {ι : IndSig}
 theorem stage1_rekind_whnfCert_to_typeEqNoRec {ζ₀ : Sigs} {ι : IndSig}
     {E₀ : Env ζ₀} {I : Inductive ζ₀ ι} {kf : Nat}
     (T_fam : FamTarget E₀ I kf)
-    {W : World} {S_new : U32 → Bool} (hS1 : Stage1World W S_new)
+    {W : World} {S_new : U32 → Bool} (hS1 : Stage1AxiomWorld W S_new)
     {g : GenContextC} {T : LocalTable} {Δ : Ctx} {e w : U32}
     (hkm : GenKnownMatch (rekindWorld S_new W) g)
     (hcert : WhnfCert W T Δ e w)

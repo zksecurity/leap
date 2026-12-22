@@ -248,11 +248,11 @@ private theorem repC_neutral_three {W : World} {L : LogicalWorld} {m : Nat}
 
 /-! ### 1. `stepSucc` -/
 
-theorem sound_stepSucc {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_stepSucc {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {s : Std.U32} {us : List Lvl} {c : nbe.Class} {a : CVal} {k : Nat}
     (hsucc : W.known.nat_succ = some s)
-    (ihA : SoundnessMotive W g Δ (.asNat a k)) :
-    SoundnessMotive W g Δ
+    (ihA : SoundnessMotiveP BInv W g Δ (.asNat a k)) :
+    SoundnessMotiveP BInv W g Δ
       (.step (.neutral (.const s us c) (a :: List.nil)) (.nat (k + 1))) := by
   refine ⟨(fun _ hc => by cases hc), ?_⟩
   intro L hL dep m Γ ρ e' hΓ hρ hloc heB heRep hty
@@ -273,7 +273,7 @@ theorem sound_stepSucc {W : World} {g : GenContextC} {Δ : Ctx}
             obtain ⟨T₀, hT₀⟩ := hty
             simp only [applyArgs] at hT₀
             obtain ⟨D, B, hfTy, haTy, _⟩ := Defeq.app_inv hT₀
-            have hLA : WorldAgreesC W g (Form.inputNames W Δ (.asNat a k)) L :=
+            have hLA : WorldAgreesP BInv W g (Form.inputNames W Δ (.asNat a k)) L :=
               hL.of_sub (fun x hx => by
                 rcases hx with hx | hx
                 · exact .inl hx
@@ -281,7 +281,7 @@ theorem sound_stepSucc {W : World} {g : GenContextC} {Δ : Ctx}
             obtain ⟨na', haLit, haEq⟩ := ihA L hLA dep Γ ρ a' hΓ hρ hloc haB0 haRep ⟨D, haTy⟩
             obtain ⟨d', hd', hdsafe⟩ := hL.resolveSafe s occ hres
             obtain ⟨occ', hres', hsup⟩ :=
-              resolve_known_safe hL fixed_mem_nat_succ hL.knownMatch.nat_succ hsucc hd' hdsafe
+              resolve_known_safe hL.toWorldAgreesC fixed_mem_nat_succ hL.knownMatch.nat_succ hsucc hd' hdsafe
             rw [hres] at hres'; cases hres'
             have hg : g.resolve `Nat.succ = some s := hL.knownMatch.nat_succ.symm.trans hsucc
             obtain ⟨s₀, hs₀⟩ := hL.reservedBuiltins.2.2.1 s d' hg hd' hdsafe
@@ -305,14 +305,14 @@ theorem sound_stepSucc {W : World} {g : GenContextC} {Δ : Ctx}
 
 /-! ### 2. `strProjBytes`, `byteListNil`, `byteListCons`, `byteArrayData`, `byteArrayProj` -/
 
-theorem sound_strProjBytes {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_strProjBytes {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {e n ol : Std.U32} {s : String}
     (hnd : W.node e = some (.Str s))
     (hstr : W.known.string = some n)
     (hsch : W.StringTypeSchema e)
     (hol : W.known.string_of_list = some ol)
     (hauth : W.authorized ol) :
-    SoundnessMotive W g Δ (.project (.str e) n 0 (.byteArray s.toUTF8.data.toList)) := by
+    SoundnessMotiveP BInv W g Δ (.project (.str e) n 0 (.byteArray s.toUTF8.data.toList)) := by
   refine ⟨(fun _ hx => by cases hx), ?_⟩
   intro L hL dep m Γ ρ hΓ _ _ _
   refine ⟨fun _ _ _ => .byteArray, fun p' hhRep _ => ?_⟩
@@ -407,7 +407,7 @@ private theorem derives_apply_const_cons {W : World} {Δ : Ctx}
   | stuckApp hs => cases hf; cases hs
   | _ => cases hf
 
-theorem sound_byteListNil {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_byteListNil {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {u8 ni : Std.U32} {u8C niC r : CVal}
     (hkm : GenKnownMatch W g)
     (hu8K : W.Known W.known.uint8 u8)
@@ -415,7 +415,7 @@ theorem sound_byteListNil {W : World} {g : GenContextC} {Δ : Ctx}
     (hu8N : W.Named u8 List.nil u8C)
     (hniN : W.Named ni (Lvl.zero :: List.nil) niC)
     (hdApp : Derives W Δ (.apply niC u8C r)) :
-    SoundnessMotive W g Δ (.byteList List.nil r) := by
+    SoundnessMotiveP BInv W g Δ (.byteList List.nil r) := by
   obtain ⟨clsU8, _, rfl⟩ := hu8N
   obtain ⟨clsNi, _, rfl⟩ := hniN
   have hr : r = .neutral (.const ni (Lvl.zero :: List.nil) clsNi)
@@ -473,17 +473,17 @@ theorem sound_byteListNil {W : World} {g : GenContextC} {Δ : Ctx}
             | none => simp [hcoU8] at hu8L
             | some rcU8 =>
               simp only [hcoU8] at hu8L
-              have hresNi := resolve_of_support hL fixed_mem_list_nil hL.knownMatch.list_nil hniK.1 hsupNi
-              have hresU8 := resolve_of_support hL fixed_mem_uint8 hL.knownMatch.uint8 hu8K.1 hsupU8
+              have hresNi := resolve_of_support hL.toWorldAgreesC fixed_mem_list_nil hL.knownMatch.list_nil hniK.1 hsupNi
+              have hresU8 := resolve_of_support hL.toWorldAgreesC fixed_mem_uint8 hL.knownMatch.uint8 hu8K.1 hsupU8
               simpa [Expr.wkClosed] using
                 repC_neutral_one (CHeadRep.const hresNi hcoNi (List.Forall₂.cons LvlDenotes.zero .nil) hniL)
                   (repC_neutral_nil (CHeadRep.const hresU8 hcoU8 .nil hu8L))
 
-theorem sound_byteListCons {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_byteListCons {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {b : UInt8} {bs : List UInt8} {u8 co u8OfNat : Std.U32}
     {u8C coC ofNatC Lval C1 Bv P r : CVal}
     (hkm : GenKnownMatch W g)
-    (ihTail : SoundnessMotive W g Δ (.byteList bs Lval))
+    (ihTail : SoundnessMotiveP BInv W g Δ (.byteList bs Lval))
     (hu8K : W.Known W.known.uint8 u8)
     (hcoK : W.Known W.known.list_cons co)
     (honK : W.Known W.known.uint8_of_nat u8OfNat)
@@ -494,7 +494,7 @@ theorem sound_byteListCons {W : World} {g : GenContextC} {Δ : Ctx}
     (hd2 : Derives W Δ (.apply ofNatC (.nat b.toNat) Bv))
     (hd3 : Derives W Δ (.apply C1 Bv P))
     (hd4 : Derives W Δ (.apply P Lval r)) :
-    SoundnessMotive W g Δ (.byteList (b :: bs) r) := by
+    SoundnessMotiveP BInv W g Δ (.byteList (b :: bs) r) := by
   obtain ⟨clsU8, _, rfl⟩ := hu8N
   obtain ⟨clsCo, _, rfl⟩ := hcoN
   obtain ⟨clsOn, _, rfl⟩ := honN
@@ -530,7 +530,7 @@ theorem sound_byteListCons {W : World} {g : GenContextC} {Δ : Ctx}
       · exact (ihTail.1 x ha).of_sub (fun z hz => by rcases hz with hz | hz; exact .inl hz; cases hz)
   refine ⟨hfoot, ?_⟩
   intro L hL m Γ ρ hΓ hloc
-  have hLtail : WorldAgreesC W g (Form.inputNames W Δ (.byteList bs Lval)) L :=
+  have hLtail : WorldAgreesP BInv W g (Form.inputNames W Δ (.byteList bs Lval)) L :=
     hL.of_sub (fun z hz => by rcases hz with hz | hz; exact .inl hz; cases hz)
   obtain ⟨hLvalB, hTailLit⟩ := ihTail.2 L hLtail Γ ρ hΓ hloc
   have hBvB : Bv.Below 0 := by
@@ -593,9 +593,9 @@ theorem sound_byteListCons {W : World} {g : GenContextC} {Δ : Ctx}
                       | none => simp [hcoOn] at honL
                       | some rcOn =>
                         simp only [hcoOn] at honL
-                        have hresCo := resolve_of_support hL fixed_mem_list_cons hL.knownMatch.list_cons hcoK.1 hsupCo
-                        have hresU8 := resolve_of_support hL fixed_mem_uint8 hL.knownMatch.uint8 hu8K.1 hsupU8
-                        have hresOn := resolve_of_support hL fixed_mem_uint8_of_nat hL.knownMatch.uint8_of_nat honK.1 hsupOn
+                        have hresCo := resolve_of_support hL.toWorldAgreesC fixed_mem_list_cons hL.knownMatch.list_cons hcoK.1 hsupCo
+                        have hresU8 := resolve_of_support hL.toWorldAgreesC fixed_mem_uint8 hL.knownMatch.uint8 hu8K.1 hsupU8
+                        have hresOn := resolve_of_support hL.toWorldAgreesC fixed_mem_uint8_of_nat hL.knownMatch.uint8_of_nat honK.1 hsupOn
                         have hBvRep : RepC W L Γ ρ Bv (Expr.app ofNat_ n_).wkClosed := by
                           rcases hBvOr with rfl | ⟨hsuccEq, rfl⟩
                           · simpa [Expr.wkClosed] using
@@ -603,7 +603,7 @@ theorem sound_byteListCons {W : World} {g : GenContextC} {Δ : Ctx}
                           · have hsupSucc : L.B.support `Nat.succ = some occOn := by
                               obtain ⟨dOn, hdOn, hdsOn⟩ := hL.resolveSafe u8OfNat occOn hresOn
                               obtain ⟨occ', hres', hsup'⟩ :=
-                                resolve_known_safe hL fixed_mem_nat_succ hL.knownMatch.nat_succ hsuccEq hdOn hdsOn
+                                resolve_known_safe hL.toWorldAgreesC fixed_mem_nat_succ hL.knownMatch.nat_succ hsuccEq hdOn hdsOn
                               rw [hresOn] at hres'; cases hres'; exact hsup'
                             have hlitSucc : litN L.E L.B (ℓ := L.ps.length) (b.toNat + 1) = some (.app ofNat_ n_) := by
                               simp [litN, litC, hsupSucc, hcoOn, honL, hnL]
@@ -630,16 +630,16 @@ private theorem derives_applySpine_two_const {W : World} {Δ : Ctx}
       cases hdSp2 with
       | applySpineNil => rfl
 
-theorem sound_byteArrayData {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_byteArrayData {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {bs : List UInt8} {u8 mk : Std.U32} {u8C mkC Lval r : CVal}
     (hkm : GenKnownMatch W g)
     (hu8K : W.Known W.known.uint8 u8)
     (hmkK : W.Known W.known.array_mk mk)
     (hu8N : W.Named u8 List.nil u8C)
     (hmkN : W.Named mk (Lvl.zero :: List.nil) mkC)
-    (ihList : SoundnessMotive W g Δ (.byteList bs Lval))
+    (ihList : SoundnessMotiveP BInv W g Δ (.byteList bs Lval))
     (hdSpine : Derives W Δ (.applySpine mkC (u8C :: Lval :: List.nil) r)) :
-    SoundnessMotive W g Δ (.byteArrayData bs r) := by
+    SoundnessMotiveP BInv W g Δ (.byteArrayData bs r) := by
   obtain ⟨clsU8, _, rfl⟩ := hu8N
   obtain ⟨clsMk, _, rfl⟩ := hmkN
   have hrEq := derives_applySpine_two_const (fun _ h => by cases h) hdSpine
@@ -663,7 +663,7 @@ theorem sound_byteArrayData {W : World} {g : GenContextC} {Δ : Ctx}
       · exact (ihList.1 x ha).of_sub (fun z hz => by rcases hz with hz | hz; exact .inl hz; cases hz)
   refine ⟨hfoot, ?_⟩
   intro L hL m Γ ρ hΓ hloc
-  have hLlist : WorldAgreesC W g (Form.inputNames W Δ (.byteList bs Lval)) L :=
+  have hLlist : WorldAgreesP BInv W g (Form.inputNames W Δ (.byteList bs Lval)) L :=
     hL.of_sub (fun z hz => by rcases hz with hz | hz; exact .inl hz; cases hz)
   obtain ⟨hLvalB, hLlit⟩ := ihList.2 L hLlist Γ ρ hΓ hloc
   have hrB : rVal.Below 0 :=
@@ -691,20 +691,20 @@ theorem sound_byteArrayData {W : World} {g : GenContextC} {Δ : Ctx}
         | none => simp [hcoU8] at hu8L
         | some rcU8 =>
           simp only [hcoU8] at hu8L
-          have hresMk := resolve_of_support hL fixed_mem_array_mk hL.knownMatch.array_mk hmkK.1 hsupMk
-          have hresU8 := resolve_of_support hL fixed_mem_uint8 hL.knownMatch.uint8 hu8K.1 hsupU8
+          have hresMk := resolve_of_support hL.toWorldAgreesC fixed_mem_array_mk hL.knownMatch.array_mk hmkK.1 hsupMk
+          have hresU8 := resolve_of_support hL.toWorldAgreesC fixed_mem_uint8 hL.knownMatch.uint8 hu8K.1 hsupU8
           simpa [Expr.wkClosed] using
             repC_neutral_two
               (CHeadRep.const hresMk hcoMk (List.Forall₂.cons LvlDenotes.zero .nil) harrMkL)
               (repC_neutral_nil (CHeadRep.const hresU8 hcoU8 .nil hu8L))
               hLRep
 
-theorem sound_byteArrayProj {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_byteArrayProj {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {bs : List UInt8} {n : Std.U32} {τ r : CVal}
     (hba : W.known.byte_array = some n)
     (hdType : Derives W Δ (.byteArrayType .io (.byteArray bs) τ))
-    (ihData : SoundnessMotive W g Δ (.byteArrayData bs r)) :
-    SoundnessMotive W g Δ (.project (.byteArray bs) n 0 r) := by
+    (ihData : SoundnessMotiveP BInv W g Δ (.byteArrayData bs r)) :
+    SoundnessMotiveP BInv W g Δ (.project (.byteArray bs) n 0 r) := by
   have hsch : W.ByteArrayTypeSchema := by
     generalize hf : Form.byteArrayType .io (.byteArray bs) τ = f at hdType
     cases hdType with
@@ -717,7 +717,7 @@ theorem sound_byteArrayProj {W : World} {g : GenContextC} {Δ : Ctx}
     · cases hx
   refine ⟨fun x hx => (ihData.1 x hx).of_sub hfoot_data, ?_⟩
   intro L hL dep m Γ ρ hΓ _ hloc _
-  have hLdata : WorldAgreesC W g (Form.inputNames W Δ (.byteArrayData bs r)) L :=
+  have hLdata : WorldAgreesP BInv W g (Form.inputNames W Δ (.byteArrayData bs r)) L :=
     hL.of_sub hfoot_data
   obtain ⟨hrB0, hDataLit⟩ := ihData.2 L hLdata Γ ρ hΓ hloc
   refine ⟨fun _ _ _ => hrB0.mono (Nat.zero_le _), fun p' hhRep hpTy => ?_⟩
@@ -745,7 +745,7 @@ theorem sound_byteArrayProj {W : World} {g : GenContextC} {Δ : Ctx}
         | none => simp [hco_c] at hbaMkL
         | some rc_c =>
           simp only [hco_c] at hbaMkL
-          have hres_c := resolve_of_support hL fixed_mem_byte_array_mk hL.knownMatch.byte_array_mk hnBaMk hsupC
+          have hres_c := resolve_of_support hL.toWorldAgreesC fixed_mem_byte_array_mk hL.knownMatch.byte_array_mk hnBaMk hsupC
           obtain ⟨rc_c', _, _, _, hco_c', _, _, _, _, _, _, hctorInfo, _, _⟩ :=
             hL.declSound nBaMk dBaMk occ_c hdBaMk hres_c
           rw [hco_c] at hco_c'; cases hco_c'
@@ -840,20 +840,20 @@ theorem sound_byteArrayProj {W : World} {g : GenContextC} {Δ : Ctx}
 
 /-! ### 5. `asNatLit`, `asNatZero`, `asNatSucc` -/
 
-theorem sound_asNatLit {W : World} {g : GenContextC} {Δ : Ctx} {v : CVal} {k : Nat}
-    (ihWhnf : SoundnessMotive W g Δ (.whnf v (.nat k))) :
-    SoundnessMotive W g Δ (.asNat v k) := by
+theorem sound_asNatLit {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx} {v : CVal} {k : Nat}
+    (ihWhnf : SoundnessMotiveP BInv W g Δ (.whnf v (.nat k))) :
+    SoundnessMotiveP BInv W g Δ (.asNat v k) := by
   intro L hL dep m Γ ρ e hΓ hρ hloc hvB heRep hTy
   obtain ⟨_, r', hr'Rep, hr'Eq⟩ := ihWhnf.2 L hL dep Γ ρ e hΓ hρ hloc hvB heRep hTy
   cases hr'Rep with
   | nat hlit =>
     exact ⟨_, hlit, hr'Eq⟩
 
-theorem sound_asNatZero {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_asNatZero {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {v : CVal} {z : Std.U32} {us : List Lvl} {c : nbe.Class}
-    (ihWhnf : SoundnessMotive W g Δ (.whnf v (.neutral (.const z us c) List.nil)))
+    (ihWhnf : SoundnessMotiveP BInv W g Δ (.whnf v (.neutral (.const z us c) List.nil)))
     (hz : W.ReservedSafe W.known.nat_zero z) :
-    SoundnessMotive W g Δ (.asNat v 0) := by
+    SoundnessMotiveP BInv W g Δ (.asNat v 0) := by
   intro L hL dep m Γ ρ e hΓ hρ hloc hvB heRep hTy
   obtain ⟨_, r', hr'Rep, hr'Eq⟩ := ihWhnf.2 L hL dep Γ ρ e hΓ hρ hloc hvB heRep hTy
   cases hr'Rep with
@@ -862,7 +862,7 @@ theorem sound_asNatZero {W : World} {g : GenContextC} {Δ : Ctx}
     cases hhRep with | @const _ _ _ _ rc _ z_t hres hco _ hden =>
       obtain ⟨d, hd, hdsafe⟩ := hz.2
       obtain ⟨occ', hres', hsup⟩ :=
-        resolve_known_safe hL fixed_mem_nat_zero hL.knownMatch.nat_zero hz.1 hd hdsafe
+        resolve_known_safe hL.toWorldAgreesC fixed_mem_nat_zero hL.knownMatch.nat_zero hz.1 hd hdsafe
       rw [hres] at hres'; cases hres'
       have hg : g.resolve `Nat.zero = some z := hL.knownMatch.nat_zero.symm.trans hz.1
       obtain ⟨z₀, hz₀⟩ := hL.reservedBuiltins.2.1 z d hg hd hdsafe
@@ -879,12 +879,12 @@ theorem sound_asNatZero {W : World} {g : GenContextC} {Δ : Ctx}
         simpa [litN, htEq] using hzL
       exact ⟨z_t, hlit0, by simpa [applyArgs] using hr'Eq⟩
 
-theorem sound_asNatSucc {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_asNatSucc {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {v a : CVal} {s : Std.U32} {us : List Lvl} {c : nbe.Class} {k : Nat}
-    (ihWhnf : SoundnessMotive W g Δ (.whnf v (.neutral (.const s us c) (a :: List.nil))))
+    (ihWhnf : SoundnessMotiveP BInv W g Δ (.whnf v (.neutral (.const s us c) (a :: List.nil))))
     (hs : W.ReservedSafe W.known.nat_succ s)
-    (ihAsNat : SoundnessMotive W g Δ (.asNat a k)) :
-    SoundnessMotive W g Δ (.asNat v (k + 1)) := by
+    (ihAsNat : SoundnessMotiveP BInv W g Δ (.asNat a k)) :
+    SoundnessMotiveP BInv W g Δ (.asNat v (k + 1)) := by
   intro L hL dep m Γ ρ e hΓ hρ hloc hvB heRep ⟨T₀, hT₀⟩
   obtain ⟨hneuB, r', hr'Rep, hr'Eq⟩ := ihWhnf.2 L hL dep Γ ρ e hΓ hρ hloc hvB heRep ⟨T₀, hT₀⟩
   have hneuTy := (hr'Eq T₀ hT₀).right
@@ -895,7 +895,7 @@ theorem sound_asNatSucc {W : World} {g : GenContextC} {Δ : Ctx}
     rcases hx with hx | hx
     · exact .ofKey (.inl hx)
     · exact ihWhnf.1 x (.neuSpine (by simp) hx)
-  have hLa : WorldAgreesC W g (Form.inputNames W Δ (.asNat a k)) L := hL.mono hfoot_a
+  have hLa : WorldAgreesP BInv W g (Form.inputNames W Δ (.asNat a k)) L := hL.mono hfoot_a
   cases hr'Rep with
   | @neutral _ _ _ a' hhRep hlen hargsRep =>
     cases a' with | nil => simp at hlen | cons arg' ar =>
@@ -904,7 +904,7 @@ theorem sound_asNatSucc {W : World} {g : GenContextC} {Δ : Ctx}
     cases hhRep with | @const _ _ _ _ rc _ s_t hres hco _ hden =>
       obtain ⟨d, hd, hdsafe⟩ := hs.2
       obtain ⟨occ', hres', hsup⟩ :=
-        resolve_known_safe hL fixed_mem_nat_succ hL.knownMatch.nat_succ hs.1 hd hdsafe
+        resolve_known_safe hL.toWorldAgreesC fixed_mem_nat_succ hL.knownMatch.nat_succ hs.1 hd hdsafe
       rw [hres] at hres'; cases hres'
       have hg : g.resolve `Nat.succ = some s := hL.knownMatch.nat_succ.symm.trans hs.1
       obtain ⟨s₀, hs₀⟩ := hL.reservedBuiltins.2.2.1 s d hg hd hdsafe
@@ -932,12 +932,12 @@ theorem sound_asNatSucc {W : World} {g : GenContextC} {Δ : Ctx}
 
 /-! ### 6. `stepLocal`, `stepProj`, `stepNative` -/
 
-theorem sound_stepLocal {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_stepLocal {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {lid i : Nat} {ty : CVal} {value : Std.U32} {args : List CVal} {h r : CVal}
-    (ihEval : SoundnessMotive W g Δ (.eval CEnv.empty value h))
-    (ihSpine : SoundnessMotive W g Δ (.applySpine h args r))
+    (ihEval : SoundnessMotiveP BInv W g Δ (.eval CEnv.empty value h))
+    (ihSpine : SoundnessMotiveP BInv W g Δ (.applySpine h args r))
     (hΔloc : Δ.locals lid = some ⟨i, ty, some value⟩) :
-    SoundnessMotive W g Δ (.step (.neutral (.loc lid i ty (some value)) args) r) := by
+    SoundnessMotiveP BInv W g Δ (.step (.neutral (.loc lid i ty (some value)) args) r) := by
   have hfoot_ev : ∀ x, CValNames W.node h x →
       CFootprint W g (Form.inputNames W Δ (.step (.neutral (.loc lid i ty (some value)) args) r)) x := by
     intro x hx
@@ -964,13 +964,13 @@ theorem sound_stepLocal {W : World} {g : GenContextC} {Δ : Ctx}
       | loc hγ _ _ =>
         obtain ⟨_, _, hvalInfo⟩ := hloc lid ⟨i, ty, some value⟩ h' hΔloc hγ
         obtain ⟨hAvoids, k, mv, Ξ, φ, sub, v', Tv, hET, hfm, hden, hpt, hxeq⟩ := hvalInfo value rfl
-        have hLeval : WorldAgreesC W g (Form.inputNames W Δ (.eval CEnv.empty value h)) L :=
+        have hLeval : WorldAgreesP BInv W g (Form.inputNames W Δ (.eval CEnv.empty value h)) L :=
           hL.of_sub (fun z hz => by
             rcases hz with hz | hz | hz
             · exact .inl hz
             · cases hz with | cell hget _ => simp at hget
             · exact .inl ⟨lid, ⟨i, ty, some value⟩, hΔloc, .inr ⟨value, rfl, hz⟩⟩)
-        have hLsp : WorldAgreesC W g (Form.inputNames W Δ (.applySpine h args r)) L :=
+        have hLsp : WorldAgreesP BInv W g (Form.inputNames W Δ (.applySpine h args r)) L :=
           hL.mono hfoot_sp
         have hσEmpty : CEnvRepOn W L Γ ρ CEnv.empty L.ps L.hnodup k Level.param sub
             (fun j => ¬ Avoids W value j) :=
@@ -996,12 +996,12 @@ theorem sound_stepLocal {W : World} {g : GenContextC} {Δ : Ctx}
         have hHeadT := Defeq.applyArgs_head_congr L.hE hΓ hx_h₁ hT
         exact hHeadT.trans (hr'Eq T hHeadT.right)
 
-theorem sound_stepProj {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_stepProj {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {owner : Std.U32} {field : Nat} {recv recv' gval r : CVal} {args : List CVal}
-    (ihWhnf : SoundnessMotive W g Δ (.whnf recv recv'))
-    (ihProj : SoundnessMotive W g Δ (.project recv' owner field gval))
-    (ihSpine : SoundnessMotive W g Δ (.applySpine gval args r)) :
-    SoundnessMotive W g Δ (.step (.neutral (.proj owner field recv) args) r) := by
+    (ihWhnf : SoundnessMotiveP BInv W g Δ (.whnf recv recv'))
+    (ihProj : SoundnessMotiveP BInv W g Δ (.project recv' owner field gval))
+    (ihSpine : SoundnessMotiveP BInv W g Δ (.applySpine gval args r)) :
+    SoundnessMotiveP BInv W g Δ (.step (.neutral (.proj owner field recv) args) r) := by
   have hfoot_wh : ∀ x, CValNames W.node recv' x →
       CFootprint W g (Form.inputNames W Δ (.step (.neutral (.proj owner field recv) args) r)) x :=
     fun x hx => (ihWhnf.1 x hx).of_sub (fun z hz => by
@@ -1031,12 +1031,12 @@ theorem sound_stepProj {W : World} {g : GenContextC} {Δ : Ctx}
         cases hhRep with
         | @proj ι η _ _ _ s' occ sSort cIdx hi ls₀ v₀ ps_raw fieldIdx dec
             hres hco hdec hc hlt hfi hsRep hsIndTy hSO hgp hpt =>
-          have hLwh : WorldAgreesC W g (Form.inputNames W Δ (.whnf recv recv')) L :=
+          have hLwh : WorldAgreesP BInv W g (Form.inputNames W Δ (.whnf recv recv')) L :=
             hL.of_sub (fun z hz => by
               rcases hz with hz | hz; exact .inl hz; exact .inr (.neuHead (.projRecv hz)))
-          have hLpr : WorldAgreesC W g (Form.inputNames W Δ (.project recv' owner field gval)) L :=
+          have hLpr : WorldAgreesP BInv W g (Form.inputNames W Δ (.project recv' owner field gval)) L :=
             hL.mono hfoot_pr
-          have hLsp : WorldAgreesC W g (Form.inputNames W Δ (.applySpine gval args r)) L :=
+          have hLsp : WorldAgreesP BInv W g (Form.inputNames W Δ (.applySpine gval args r)) L :=
             hL.mono hfoot_sp
           obtain ⟨Tp0, hTp0⟩ := applyArgs_head_typed hT₀
           obtain ⟨hpsTy, _⟩ := canonicalProjTerm_typing_inv L.hE hTp0
@@ -1061,16 +1061,16 @@ theorem sound_stepProj {W : World} {g : GenContextC} {Δ : Ctx}
           have hHeadT := Defeq.applyArgs_head_congr L.hE hΓ hp_g hT
           exact hHeadT.trans (hr'Eq T hHeadT.right)
 
-theorem sound_stepNative {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_stepNative {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {n : Std.U32} {us : List Lvl} {a b r : CVal} {op : native.Op} {x y : Nat}
     (hkm : GenKnownMatch W g)
     (hcls : W.ClassIs n .Definition)
     (hop : W.natOp n = some op)
     (hauth : W.authorized n)
-    (ihA : SoundnessMotive W g Δ (.asNat a x))
-    (ihB : SoundnessMotive W g Δ (.asNat b y))
+    (ihA : SoundnessMotiveP BInv W g Δ (.asNat a x))
+    (ihB : SoundnessMotiveP BInv W g Δ (.asNat b y))
     (hres : NativeResult W op x y r) :
-    SoundnessMotive W g Δ (.step (.neutral (.const n us .Definition) (a :: b :: List.nil)) r) := by
+    SoundnessMotiveP BInv W g Δ (.step (.neutral (.const n us .Definition) (a :: b :: List.nil)) r) := by
   have hfoot : ∀ c, CValNames W.node r c →
       CFootprint W g (Form.inputNames W Δ
         (.step (.neutral (.const n us .Definition) (a :: b :: List.nil)) r)) c := by
@@ -1123,10 +1123,10 @@ theorem sound_stepNative {W : World} {g : GenContextC} {Δ : Ctx}
         have hApp2Ty : L.E[Γ] ⊢ .app (.app h_t.wkClosed a') b' : T₀ := by simpa [applyArgs] using hT₀
         obtain ⟨Db, Bb, hApp1Ty, hbTy, _⟩ := Defeq.app_inv hApp2Ty
         obtain ⟨Da, Ba, hhTy, haTy, _⟩ := Defeq.app_inv hApp1Ty
-        have hLa : WorldAgreesC W g (Form.inputNames W Δ (.asNat a x)) L :=
+        have hLa : WorldAgreesP BInv W g (Form.inputNames W Δ (.asNat a x)) L :=
           hL.of_sub (fun z hz => by
             rcases hz with hz | hz; exact .inl hz; exact .inr (.neuSpine (by simp) hz))
-        have hLb : WorldAgreesC W g (Form.inputNames W Δ (.asNat b y)) L :=
+        have hLb : WorldAgreesP BInv W g (Form.inputNames W Δ (.asNat b y)) L :=
           hL.of_sub (fun z hz => by
             rcases hz with hz | hz; exact .inl hz; exact .inr (.neuSpine (by simp) hz))
         obtain ⟨ax, haxLit, haEq⟩ := ihA L hLa dep Γ ρ a' hΓ hρ hloc haB haRep ⟨Da, haTy⟩
@@ -1181,13 +1181,13 @@ theorem sound_stepNative {W : World} {g : GenContextC} {Δ : Ctx}
         have hEqT := Defeq.retype L.hE hΓ hEqΓ hAppCongr.right
         simpa [applyArgs, htEq] using hAppCongr.trans hEqT
 
-theorem sound_stepByteSize {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_stepByteSize {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {n : Std.U32} {us : List Lvl} {a : CVal} {bs : List UInt8}
     (hcls : W.ClassIs n .Definition)
     (hop : W.byteOp n = some .size)
     (hauth : W.authorized n)
-    (ihA : SoundnessMotive W g Δ (.whnf a (.byteArray bs))) :
-    SoundnessMotive W g Δ (.step (.neutral (.const n us .Definition) (a :: List.nil)) (.nat bs.length)) := by
+    (ihA : SoundnessMotiveP BInv W g Δ (.whnf a (.byteArray bs))) :
+    SoundnessMotiveP BInv W g Δ (.step (.neutral (.const n us .Definition) (a :: List.nil)) (.nat bs.length)) := by
   refine ⟨(fun _ hc => by cases hc), ?_⟩
   intro L hL dep m Γ ρ e hΓ hρ hloc hvB heRep ⟨T₀, hT₀⟩
   cases hvB with
@@ -1212,7 +1212,7 @@ theorem sound_stepByteSize {W : World} {g : GenContextC} {Δ : Ctx}
         have hrL : litN L.E L.B (ℓ := L.ps.length) bs.length = some (r0{ls0}) := litN_instL ls0 hr0
         have hAppTy : L.E[Γ] ⊢ .app h_t.wkClosed a' : T₀ := by simpa [applyArgs] using hT₀
         obtain ⟨Da, Ba, hhTy, haTy, _⟩ := Defeq.app_inv hAppTy
-        have hLa : WorldAgreesC W g (Form.inputNames W Δ (.whnf a (.byteArray bs))) L :=
+        have hLa : WorldAgreesP BInv W g (Form.inputNames W Δ (.whnf a (.byteArray bs))) L :=
           hL.of_sub (fun z hz => by
             rcases hz with hz | hz; exact .inl hz; exact .inr (.neuSpine (by simp) hz))
         obtain ⟨_, b', hb'Rep, haEq⟩ := ihA.2 L hLa dep Γ ρ a' hΓ hρ hloc haB haRep ⟨Da, haTy⟩
@@ -1232,14 +1232,14 @@ theorem sound_stepByteSize {W : World} {g : GenContextC} {Δ : Ctx}
           have hEqT := Defeq.retype L.hE hΓ hEqΓ hAppCongr.right
           simpa [applyArgs, htEq] using hAppCongr.trans hEqT
 
-theorem sound_stepByteGet {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_stepByteGet {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {n : Std.U32} {us : List Lvl} {a idx : CVal} {bs : List UInt8} {i : Nat}
     (hcls : W.ClassIs n .Definition)
     (hop : W.byteOp n = some .getAsNat)
     (hauth : W.authorized n)
-    (ihA : SoundnessMotive W g Δ (.whnf a (.byteArray bs)))
-    (ihIdx : SoundnessMotive W g Δ (.asNat idx i)) :
-    SoundnessMotive W g Δ
+    (ihA : SoundnessMotiveP BInv W g Δ (.whnf a (.byteArray bs)))
+    (ihIdx : SoundnessMotiveP BInv W g Δ (.asNat idx i)) :
+    SoundnessMotiveP BInv W g Δ
       (.step (.neutral (.const n us .Definition) (a :: idx :: List.nil))
         (.nat (if hi : i < bs.length then (bs[i]'hi).toNat else 0))) := by
   refine ⟨(fun _ hc => by cases hc), ?_⟩
@@ -1273,10 +1273,10 @@ theorem sound_stepByteGet {W : World} {g : GenContextC} {Δ : Ctx}
         have hApp2Ty : L.E[Γ] ⊢ .app (.app h_t.wkClosed a') idx' : T₀ := by simpa [applyArgs] using hT₀
         obtain ⟨Di, Bi, hApp1Ty, hidxTy, _⟩ := Defeq.app_inv hApp2Ty
         obtain ⟨Da, Ba, hhTy, haTy, _⟩ := Defeq.app_inv hApp1Ty
-        have hLa : WorldAgreesC W g (Form.inputNames W Δ (.whnf a (.byteArray bs))) L :=
+        have hLa : WorldAgreesP BInv W g (Form.inputNames W Δ (.whnf a (.byteArray bs))) L :=
           hL.of_sub (fun z hz => by
             rcases hz with hz | hz; exact .inl hz; exact .inr (.neuSpine (by simp) hz))
-        have hLi : WorldAgreesC W g (Form.inputNames W Δ (.asNat idx i)) L :=
+        have hLi : WorldAgreesP BInv W g (Form.inputNames W Δ (.asNat idx i)) L :=
           hL.of_sub (fun z hz => by
             rcases hz with hz | hz; exact .inl hz; exact .inr (.neuSpine (by simp) hz))
         obtain ⟨_, b', hb'Rep, haEq⟩ := ihA.2 L hLa dep Γ ρ a' hΓ hρ hloc haB haRep ⟨Da, haTy⟩
