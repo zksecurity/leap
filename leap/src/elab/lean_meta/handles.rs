@@ -132,46 +132,6 @@ impl Drop for Renames {
     }
 }
 
-/// Names first exposed by the native engine in this Lean task, for context writeback.
-#[derive(Default)]
-pub(super) struct NamedLevels {
-    pub(super) log: Vec<u32>,
-    /// Universe metavariable id → epoch in which it was last recorded for writeback.
-    pub(super) seen: FxHashMap<u32, u32>,
-    pub(super) epoch: u32,
-}
-
-impl NamedLevels {
-    /// Start a new empty-context baseline at the current tail of `log`, so prior frames' named
-    /// universe metavariables are not re-declared into unrelated fresh contexts while any universe
-    /// metavariable subsequently reached or projected is logged again.
-    pub(super) fn advance(&mut self) -> usize {
-        self.epoch = self.epoch.wrapping_add(1);
-        if self.epoch == 0 {
-            self.seen.clear();
-            self.epoch = 1;
-        }
-        self.log.len()
-    }
-
-    #[inline(always)]
-    pub(super) fn is_seen(&self, i: u32) -> bool {
-        self.seen.get(&i).copied() == Some(self.epoch)
-    }
-
-    #[inline(always)]
-    pub(super) fn mark_seen(&mut self, i: u32) -> bool {
-        self.seen.insert(i, self.epoch) != Some(self.epoch)
-    }
-
-    #[inline(always)]
-    pub(super) fn record(&mut self, i: u32) {
-        if self.mark_seen(i) {
-            self.log.push(i);
-        }
-    }
-}
-
 /// The active Lean context's bindings are materialized in hash maps. A saved context holds the
 /// persistent history, so a task switch only changes the names since the two contexts diverged.
 #[derive(Default)]
@@ -191,7 +151,6 @@ impl MetavariableNames {
 
 pub(super) struct TaskBindings {
     history: Renames,
-    levels: NamedLevels,
 }
 
 const TERM_FRONT_BITS: u32 = 10;
@@ -257,6 +216,9 @@ pub struct Handles {
     /// Recent applications of two engine terms, each with the slot of its result's handle in the local or lasting
     /// table. Clear these rows before removing or replacing those handles.
     applications: FxHashMap<(u32, u32), usize>,
+    /// The last deep applications compared equal with binders. Holding both roots
+    /// keeps each identity alive and prevents in-place changes to their fields.
+    pub(super) equal_apps: Option<(Obj<lean_rt::views::Expr>, Obj<lean_rt::views::Expr>)>,
     /// The slots of handles by store id: lasting terms', the declaration's terms' (with [`LOCAL`] set). A lasting id
     /// whose term two handles persisted to has the newer one's.
     lasting: FxHashMap<u32, usize>,
@@ -297,6 +259,13 @@ pub struct Handles {
     slots: Vec<Slot>,
     entries: Vec<Option<ExternalEntry>>,
     free_lasting_slots: Vec<usize>,
+    /// Number of lasting slots inherited from the zygote (`layer_for_lane`): the sweep does not
+    /// scan or free inherited slots.
+    zygote_entries_len: usize,
+    /// Lane lasting handles surviving the last sweep; doubling bounds intra-module sweep cost.
+    lasting_live: usize,
+    /// Lasting handle allocations since the last sweep.
+    lasting_since_sweep: usize,
     /// The handles of ended declarations that Lean values still hold, with the fields they lent: released once their
     /// holders are ([`Handles::sweep_retired`]).
     retired: Vec<ExternalEntry>,
@@ -338,13 +307,11 @@ pub struct Handles {
     rebound_names: bool,
     /// The metavariables and universe metavariables of each term `remap_external_expr` resolved in the declaration.
     term_mvars: FxHashMap<Expr, std::rc::Rc<(Vec<u32>, Vec<u32>)>>,
-    level_seen: Option<(Option<u64>, std::rc::Rc<FxHashSet<u32>>)>,
     scoped_aliases: Option<ScopedAliases>,
     /// Whether the declaration's synchronizations took up a value Lean code assigned to a metavariable: until one
     /// has, no term Lean code instantiates can hold a value of its own whose identity Lean's `instantiateMVars` keeps.
     pub lean_assigned_values: bool,
     pub lmvar_name: FxHashMap<u32, NameKey>,
-    pub(super) named_levels: NamedLevels,
     /// Lean's constructors of `Expr` (by tag) and `Level`, which compute `data`.
     pub expr_ctor: [u32; 12],
     pub level_ctor: [u32; 6],
@@ -401,16 +368,19 @@ impl Handles {
     pub(crate) fn swap_metavariable_context(&mut self, other: &mut Self) {
         self.applications.clear();
         other.applications.clear();
+        self.equal_apps = None;
+        other.equal_apps = None;
         self.context_swap_gen = next_alts_generation();
         other.context_swap_gen = next_alts_generation();
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(std::mem::swap(&mut self.$f, &mut other.$f);)* } }
-        fields!(conv, conv_rev, conversions, conv_collected, alpha_shared, mvar_name, lmvar_name, generated_mvar_gen, metavariable_names, named_levels,
-            rebound_names, level_seen, scoped_aliases);
+        fields!(conv, conv_rev, conversions, conv_collected, alpha_shared, mvar_name, lmvar_name, generated_mvar_gen, metavariable_names,
+            rebound_names, scoped_aliases);
     }
     pub(super) fn context_swap_gen(&self) -> u64 { self.context_swap_gen }
-    pub(super) fn advance_named_levels(&mut self) -> usize {
-        self.level_seen = None;
-        self.named_levels.advance()
+    pub(super) fn invalidate_level_inputs(&mut self) {
+        self.context_swap_gen = next_alts_generation();
+        self.invalidate_aliases();
+        if self.rebound_names { self.release_volatile_conversions(); }
     }
 
     pub(super) fn mvar_bindings(&self) -> &NameMap<u32> { &self.metavariable_names.exprs }
@@ -446,17 +416,15 @@ impl Handles {
     }
 
     pub(super) fn fork_task_bindings(&self) -> TaskBindings {
-        TaskBindings { history: self.renames(), levels: NamedLevels::default() }
+        TaskBindings { history: self.renames() }
     }
 
     pub(super) fn exchange_task_bindings(&mut self, task: &mut TaskBindings) {
         let history = self.renames();
         self.rebind_to(&task.history);
         task.history = history;
-        std::mem::swap(&mut self.named_levels, &mut task.levels);
         self.context_swap_gen = next_alts_generation();
         // Scoped aliases depend on the task's synchronized context and named levels, and converted terms on both.
-        self.level_seen = None;
         self.invalidate_aliases();
         self.release_conversions();
     }
@@ -544,6 +512,13 @@ impl Handles {
         assert!(self.retained_lmvars.iter().all(|&name| st.names.is_stable(name)));
     }
 
+    /// Terms, levels, literals and lists enter the lasting tables only
+    /// after a stability check. Temporary names made while closing level
+    /// metavariables belong to the job even when retention failed.
+    pub(super) fn retire_reader_private(&mut self, st: &crate::env::Store) {
+        self.retained_lmvars.retain(|&name| st.names.is_stable(name));
+    }
+
     /// End the declaration: its handles become dead, its names are forgotten.
     pub fn end_declaration(&mut self) {
         self.applications.clear();
@@ -575,6 +550,7 @@ impl Handles {
         crate::shared::clear_map(&mut self.local);
         self.term_front.clear();
         crate::shared::clear_map(&mut self.local_lv);
+        self.sweep_lasting();
         self.expr_data_cache.clear();
         crate::shared::clear_map(&mut self.level_data_cache);
         crate::shared::clear_map(&mut self.name_hash_cache);
@@ -597,13 +573,9 @@ impl Handles {
         self.rebound_names = false;
         self.invalidate_aliases();
         crate::shared::clear_map(&mut self.term_mvars);
-        self.level_seen = None;
         self.lean_assigned_values = false;
         crate::shared::clear_map(&mut self.lmvar_name);
         crate::shared::clear_name_map(&mut self.metavariable_names.levels);
-        crate::shared::clear_vec(&mut self.named_levels.log);
-        crate::shared::clear_map(&mut self.named_levels.seen);
-        self.named_levels.epoch = 0;
         self.metavariable_names.history = Renames::default();
         crate::shared::clear_name_map(&mut self.metavariable_names.retired_exprs);
         crate::shared::clear_name_map(&mut self.metavariable_names.retired_levels);
@@ -637,6 +609,7 @@ impl Handles {
         let is_alt = self.fvar_alts.contains_key(&id);
         let old = self.fvar_of.insert(id, x);
         if old != Some(x) {
+            self.equal_apps = None;
             self.fvar_map_gen = next_alts_generation();
             self.context_swap_gen = next_alts_generation();
             if old.is_some() {
@@ -689,6 +662,7 @@ impl Handles {
             self.fvar_alts_log.push((id.clone(), x));
             self.fvar_alts.get_mut(&id).expect("checked").push(x);
         }
+        self.equal_apps = None;
         self.alts_generation = next_alts_generation();
     }
 
@@ -699,6 +673,7 @@ impl Handles {
 
     /// Forget the converted objects and the alpha-shared forms of handles, releasing them.
     pub fn release_conversions(&mut self) {
+        self.equal_apps = None;
         let _meter = super::meters::enter(super::meters::Kind::Terms);
         for bucket in &mut self.conversions { bucket.clear(); }
         self.conv.clear();
@@ -718,6 +693,7 @@ impl Handles {
     /// Keep a conversion while every binding it observed is still valid.
     #[inline]
     fn forget_bindings(&mut self, changed: u8) {
+        self.equal_apps = None;
         for (deps, bucket) in self.conversions.iter_mut().enumerate() {
             if deps as u8 & changed != 0 {
                 for o in bucket.drain(..) { self.conv.remove(&o.borrow().addr()); }
@@ -755,6 +731,9 @@ impl Handles {
     /// Children enter the memo before their parents. Walk backwards so releasing an unused parent also
     /// exposes children owned only by the memo, without traversing or rebuilding a live expression graph.
     fn collect_conversions(&mut self) {
+        if self.equal_apps.as_ref().is_some_and(|(x, y)| x.borrow().erase().is_sole_reference() || y.borrow().erase().is_sole_reference()) {
+            self.equal_apps = None;
+        }
         self.conv_rev.clear();
         let before = self.conv_tracked_len();
         // Each parent's mask contains every bit in its children. Descending
@@ -840,20 +819,53 @@ impl Handles {
         }
         self.until_collection -= 1;
     }
+    /// Isolate zygote-inherited lasting handle tables for a forked lane so intra-module sweeps
+    /// and new lasting allocations do not CoW-dirty zygote slots or persistent address bitmaps.
+    pub(super) fn layer_for_lane(&mut self) {
+        self.durable.layer_for_lane();
+        self.zygote_entries_len = self.entries.len();
+        self.lasting_live = 0;
+        self.lasting_since_sweep = 0;
+        // Forget inherited free slot indices without touching the zygote Vec buffer so new
+        // lasting slots append to lane-owned tail entries instead of dirtying zygote pages.
+        let inherited_free = std::mem::take(&mut self.free_lasting_slots);
+        std::mem::forget(inherited_free);
+    }
+    /// Release unused lane-allocated lasting handles between declarations once enough have accumulated,
+    /// using doubling over surviving lane handles to keep per-declaration sweep cost amortized O(1).
+    fn sweep_lasting(&mut self) {
+        if self.lasting_since_sweep < self.lasting_live.max(2048) { return; }
+        self.collect_lasting_from(self.zygote_entries_len);
+        self.lasting_live = self.entries[self.zygote_entries_len..].iter().filter(|e| e.is_some()).count();
+        self.lasting_since_sweep = 0;
+    }
     /// Saved Lean values own their handles independently of the cache. Release unread projected fields
     /// when a module ends, following newly unreferenced children without revisiting retained graphs.
     pub(super) fn collect_lasting(&mut self) {
+        self.collect_lasting_from(self.zygote_entries_len);
+        self.lasting_live = self.entries[self.zygote_entries_len..].iter().filter(|e| e.is_some()).count();
+        self.lasting_since_sweep = 0;
+    }
+    fn collect_lasting_from(&mut self, start: usize) {
         self.applications.clear();
+        self.term_front.clear();
         let _meter = super::meters::enter(super::meters::Kind::Terms);
         self.release_retired();
         // The declaration's ids of terms made lasting (`make_lasting`) still find their handles.
-        let pinned: FxHashSet<usize> = self.local.values().chain(self.local_lv.values()).copied().filter(|&d| d & LOCAL == 0).collect();
+        let pinned: FxHashSet<usize> = if self.local.is_empty() && self.local_lv.is_empty() {
+            FxHashSet::default()
+        } else {
+            self.local.values().chain(self.local_lv.values()).copied().filter(|&d| d & LOCAL == 0).collect()
+        };
         let unused = |entry: &Option<ExternalEntry>| entry.as_ref().is_some_and(ExternalEntry::is_unused);
         loop {
-            let mut todo: Vec<usize> = self.entries.iter().enumerate()
-                .filter_map(|(i, entry)| (unused(entry) && !pinned.contains(&i)).then_some(i)).collect();
+            let mut todo: Vec<usize> = self.entries[start..].iter().enumerate()
+                .filter_map(|(offset, entry)| {
+                    let i = start + offset;
+                    (unused(entry) && !pinned.contains(&i)).then_some(i)
+                }).collect();
             while let Some(i) = todo.pop() {
-                if !unused(&self.entries[i]) || pinned.contains(&i) { continue; }
+                if i < start || !unused(&self.entries[i]) || pinned.contains(&i) { continue; }
                 let id = self.slots[i].id;
                 let mut entry = self.entries[i].take().expect("an unused handle");
                 let expr = external_handle(entry.object()).is_some_and(|(k, _)| k == K_EXPR);
@@ -865,7 +877,7 @@ impl Handles {
                     while let Some(child) = children_to_release.pop() {
                         if child.is_scalar() { continue; }
                         match kind_of(child) {
-                            Some((K_EXPR | K_LEVEL, slot)) => if let HandleSlot::Global(j) = slot { todo.push(j); },
+                            Some((K_EXPR | K_LEVEL, slot)) => if let HandleSlot::Global(j) = slot && j >= start { todo.push(j); },
                             _ if child.is_sole_reference() => children_to_release.extend(child.children()),
                             _ => {}
                         }
@@ -966,6 +978,7 @@ impl Handles {
     fn new_slot(&mut self, lasting: bool, id: u32, tag: usize, entry: impl FnOnce(&mut Self, usize) -> ExternalEntry) -> usize {
         let s = Slot { id, tag: tag as u8, data: None };
         let d = if lasting {
+            self.lasting_since_sweep += 1;
             if let Some(i) = self.free_lasting_slots.pop() {
                 self.slots[i] = s;
                 i
@@ -1379,9 +1392,9 @@ pub fn mvar_name<C: Core>(h: &mut MetaHost<C>, i: u32) -> Obj<lean_rt::views::Na
     }
     key.into_inner()
 }
-/// The Lean name of the engine's universe metavariable `i`, as [`fvar_name`].
-pub fn lmvar_name<C: Core>(h: &mut MetaHost<C>, i: u32) -> Obj<lean_rt::views::Name> {
-    h.hs.named_levels.record(i);
+/// Naming a level for hashing, comparison or a saved diagnostic leaves the active
+/// context alone. Only an input or a projection requests a declaration for writeback.
+pub(super) fn level_name<C: Core>(h: &mut MetaHost<C>, i: u32) -> Obj<lean_rt::views::Name> {
     let (key, is_new, prev_back) = var_name_ex(
         &mut h.hs.lmvar_name, &mut h.hs.metavariable_names.levels,
         &mut h.hs.generated_names[2], &mut h.hs.generated_prefixes[2], "_leap_lmvar", i,
@@ -1497,7 +1510,7 @@ pub fn case_tag<C: Core>(rt: &mut Rt<MetaHost<C>>, o: Ref) -> R<usize> {
     }
     match k {
         // `ModuleData`'s one constructor.
-        super::env::K_MODULE_DATA => Ok(0),
+        super::env::K_MODULE_DATA | super::env::reader::K_SAVED_REALIZATION => Ok(0),
         // `DiscrTree.Trie` has two constructors (`chain` = 0, `node` = 1).
         super::simp::trie::lazy::K_LAZY_TRIE | super::simp::trie::lazy::K_LAZY_INST_TRIE => {
             super::simp::trie::lazy::tag(rt, o)
@@ -1513,13 +1526,37 @@ pub fn proj<'a, C: Core>(rt: &mut Rt<MetaHost<C>>, o: Ref<'a>, i: usize) -> R<Re
     let Some((k_full, d)) = o.external_word() else { return Ok(o.field(i)) };
     let k = k_full & 0xff;
     if k == K_EXPR || k == K_LEVEL {
-        if d & LOCAL == 0 && !rt.host.hs.entries.get(d).and_then(Option::as_ref).is_some_and(|entry| entry.object().same(o)) {
-            return trap(format!("term slot {d} belongs to another runtime (kind {k}, id {}): {}", k_full >> 32, rt.current_frames()));
+        let field = read_field(rt, o, i, k_full, d)?;
+        if k == K_LEVEL && handle_tag(k_full) == level_tag(LNode::MVar(0))
+            && let LNode::MVar(m) = rt.host.elab_held().m.st_ref().lv.get(Level(handle_store_id(o)))
+        {
+            expose_mvar(&mut rt.host, m);
         }
-        if let Some(field) = rt.host.hs.entry(d).field_of(o, i) { return Ok(field); }
-        return handle_field(rt, o, i, k, d);
+        return Ok(field);
     }
     proj_other(rt, o, i, k)
+}
+
+/// Inspect the name stored in a level for comparison, printing or substitution
+/// in a snapshot. These reads have no effect on the live metavariable context.
+pub(super) fn inspect_level_id<'a, C: Core>(
+    rt: &mut Rt<MetaHost<C>>, v: lean_rt::views::LevelMvar<'a>,
+) -> R<Ref<'a, lean_rt::views::Name>> {
+    let o = v.this().erase();
+    if let Some((k, d)) = o.external_word() && k & 0xff == K_LEVEL {
+        return read_field(rt, o, 0, k, d)?.downcast().map_err(lean_rt::interp::Trap);
+    }
+    v.field0(rt)
+}
+
+#[inline]
+fn read_field<'a, C: Core>(rt: &mut Rt<MetaHost<C>>, o: Ref<'a>, i: usize, k_full: usize, d: usize) -> R<Ref<'a>> {
+    let k = k_full & 0xff;
+    if d & LOCAL == 0 && !rt.host.hs.entries.get(d).and_then(Option::as_ref).is_some_and(|entry| entry.object().same(o)) {
+        return trap(format!("term slot {d} belongs to another runtime (kind {k}, id {}): {}", k_full >> 32, rt.current_frames()));
+    }
+    if let Some(field) = rt.host.hs.entry(d).field_of(o, i) { return Ok(field); }
+    handle_field(rt, o, i, k, d)
 }
 
 #[cold]
@@ -1530,8 +1567,7 @@ fn proj_other<'a, C: Core>(rt: &mut Rt<MetaHost<C>>, o: Ref<'a>, i: usize, k: us
         let Some((rk_full, rd)) = resolved.external_word() else { return Ok(resolved.field(i)) };
         let rk = rk_full & 0xff;
         if rk == K_EXPR || rk == K_LEVEL {
-            if let Some(field) = rt.host.hs.entry(rd).field_of(resolved, i) { return Ok(field); }
-            return handle_field(rt, resolved, i, rk, rd);
+            return read_field(rt, resolved, i, rk_full, rd);
         }
         return trap(format!("projection of an external object of kind {rk}"));
     }
@@ -1551,9 +1587,11 @@ fn handle_field<'a, C: Core>(rt: &mut Rt<MetaHost<C>>, o: Ref<'a>, i: usize, k: 
     let h = &mut rt.host;
     let id = h.hs.slot(d).id;
     let field = proj_go(h, k, id, i)?;
-    // Projections borrow the field, as they do a Lean constructor's field; the object carries it for native code.
+    // A cached universe name must be observed in each branch that projects it,
+    // including projections from native code. Other fields can be read inline.
+    let scoped = k == K_LEVEL && matches!(h.elab_held().m.st_ref().lv.get(Level(id)), LNode::MVar(_));
     let entry = h.hs.entry_mut(d);
-    entry.set_field(i, field);
+    if scoped { entry.set_host_field(i, field); } else { entry.set_field(i, field); }
     Ok(entry.field_of(o, i).expect("the field just set"))
 }
 
@@ -1593,7 +1631,7 @@ fn proj_go<C: Core>(h: &mut MetaHost<C>, k: usize, id: u32, i: usize) -> R<Obj> 
                 (LNode::Succ(u), 0) | (LNode::Max(u, _), 0) | (LNode::IMax(u, _), 0) => level(h, u).erase(),
                 (LNode::Max(_, v), 1) | (LNode::IMax(_, v), 1) => level(h, v).erase(),
                 (LNode::Param(n), 0) => name_obj(h, n),
-                (LNode::MVar(m), 0) => lmvar_name(h, m).erase(),
+                (LNode::MVar(m), 0) => level_name(h, m).erase(),
                 (n, _) => return trap(format!("field {i} of level {n:?}")),
             })
         }
@@ -1849,10 +1887,10 @@ fn mvar_name_hash<C: Core>(h: &mut MetaHost<C>, i: u32) -> u64 {
 }
 
 fn lmvar_name_hash<C: Core>(h: &mut MetaHost<C>, i: u32) -> u64 {
-    if h.hs.named_levels.is_seen(i) && let Some(name) = h.hs.lmvar_name.get(&i) {
+    if let Some(name) = h.hs.lmvar_name.get(&i) {
         return name.name().hash();
     }
-    lmvar_name(h, i).borrow().hash()
+    level_name(h, i).borrow().hash()
 }
 
 /// Lean's `Level.data` computed directly from `LevelStore` without projecting child handles.
@@ -2296,32 +2334,40 @@ pub fn level_data<C: Core>(rt: &mut Rt<MetaHost<C>>, o: Ref) -> R<u64> {
 
 /// The store term of a Lean `Expr` (a handle or Lean's object, borrowed). `mdata` is dropped: the engine
 /// has no metadata, and Lean's `whnf`, `isDefEq` and `inferType` look through it.
-/// The engine's expression for `o` in O(1) if `o` is already a `K_EXPR` handle or lazy-value root,
-/// without converting ordinary Lean expression objects.
-pub fn handle_expr<C: Core>(h: &mut MetaHost<C>, o: Ref) -> R<Option<Expr>> {
-    if let Some(e) = super::lazy_value::term(h, o) { return Ok(Some(e)); }
-    if o.is_external() {
-        let (kind, slot) = live(o)?;
-        if kind == K_EXPR {
-            let id = h.hs.slot(slot).id;
-            return Ok(Some(remap_external_expr(h, Expr(id))));
-        }
-    }
-    Ok(None)
-}
-
 pub fn to_expr<C: Core>(h: &mut MetaHost<C>, o: Ref) -> R<Expr> {
     let _meter = super::meters::enter(super::meters::Kind::Terms);
-    if let Some(e) = super::lazy_value::term(h, o) { return Ok(e); }
+    if let Some(e) = expr_handle(h, o)? { return Ok(e); }
     if o.is_external() {
         let (kind, _) = live(o)?;
-        return if kind == K_EXPR { Ok(remap_external_expr(h, Expr(handle_store_id(o)))) }
-            else { trap(format!("an external object of kind {kind} as a term")) };
+        return trap(format!("an external object of kind {kind} as a term"));
     }
     if h.hs.conv_tracked_len() > h.hs.conv_collected.saturating_mul(2).max(1 << 16) {
         h.hs.collect_conversions();
     }
-    to_expr_go(h, o)
+    let e = to_expr_go(h, o)?;
+    Ok(expose_expr(h, e))
+}
+
+/// Observe the result once at the conversion boundary. A shared Lean node or an
+/// engine handle can supply the whole term without visiting any of its levels.
+#[inline]
+fn expose_expr<C: Core>(h: &mut MetaHost<C>, e: Expr) -> Expr {
+    if h.elab_held().m.st_ref().ex.has_lmvar(e) {
+        for &i in &term_mvars(h, e).1 { expose_mvar(h, i); }
+    }
+    e
+}
+
+// An external handle keeps its name when Lean binds that name to another universe.
+pub(super) fn visible_level_id<C: Core>(h: &mut MetaHost<C>, i: u32) -> u32 {
+    if h.hs.rebound_names { scoped_level_alias(h, i).unwrap_or(i) } else { i }
+}
+
+pub(super) fn expose_mvar<C: Core>(h: &mut MetaHost<C>, i: u32) {
+    let i = visible_level_id(h, i);
+    if !h.sync.level_declared(i) && h.elab_held().m.lmvar_depth(i) != u32::MAX {
+        h.sync.expose_level(i);
+    }
 }
 
 fn remap_level(lv: &mut crate::level::LevelStore, l: Level, aliases: &FxHashMap<u32, u32>) -> Level {
@@ -2365,16 +2411,11 @@ fn scoped_expr_alias<C: Core>(h: &mut MetaHost<C>, old: u32) -> Option<u32> {
 /// The universe metavariable the engine's `old` stands for in the current Lean context, as `scoped_expr_alias`.
 fn scoped_level_alias<C: Core>(h: &mut MetaHost<C>, old: u32) -> Option<u32> {
     let current = h.hs.level_alias(old)?;
-    if h.elab_held().m.lmvar_depth(old) == u32::MAX { return Some(current); }
-    let seq = h.sync.versions.last().map(|v| v.seq);
-    if h.hs.level_seen.as_ref().is_none_or(|(seen_seq, _)| *seen_seq != seq) {
-        let seen = h.sync.versions.last().map(|v| h.hs.named_levels.log.iter().take(v.llog).copied().collect())
-            .unwrap_or_default();
-        h.hs.level_seen = Some((seq, std::rc::Rc::new(seen)));
-    }
-    let named = h.hs.level_seen.as_ref().expect("level names initialized").1.contains(&old);
-    let realiased = named && h.sync.versions.last().is_some_and(|v| !v.lmvars.contains(&old));
-    realiased.then_some(current)
+    // A name can come from Lean, a saved context or another task. The binding
+    // itself identifies the handle, independently of any pending write-back.
+    let live = h.elab_held().m.lmvar_depth(old) != u32::MAX;
+    let kept = live && (!h.sync.has_level_context() || h.sync.level_declared(old));
+    (!kept).then_some(current)
 }
 
 /// The metavariables and universe metavariables of `e`, which the declaration's terms keep.
@@ -2474,11 +2515,12 @@ fn remap_external_level<C: Core>(h: &mut MetaHost<C>, l: Level) -> Level {
 #[inline]
 pub fn expr_handle<C: Core>(h: &mut MetaHost<C>, o: Ref) -> R<Option<Expr>> {
     if !o.is_external() { return Ok(None); }
-    if let Some(e) = super::lazy_value::term(h, o) { return Ok(Some(e)); }
+    if let Some(e) = super::lazy_value::term(h, o) { return Ok(Some(expose_expr(h, e))); }
     let (k, d) = live(o)?;
     if k != K_EXPR { return Ok(None); }
     let e = Expr(h.hs.slot(d).id);
-    Ok(Some(remap_external_expr(h, e)))
+    let e = remap_external_expr(h, e);
+    Ok(Some(expose_expr(h, e)))
 }
 
 /// The store term of `o` when the engine has a variable for each it mentions; `None` for a term of Lean code's own
@@ -2524,14 +2566,26 @@ pub(super) fn undeclared_fvar<C: Core>(h: &mut MetaHost<C>, id: Ref<lean_rt::vie
 
 /// The engine's metavariable for Lean's `id`, which the metavariable context the engine has seen does not declare
 /// (Lean code made it since): undeclared until a sync does (`state::sync`).
-fn undeclared_mvar<C: Core>(h: &mut MetaHost<C>, id: Ref<lean_rt::views::Name>) -> Expr {
+pub(super) fn undeclared_mvar<C: Core>(h: &mut MetaHost<C>, id: Ref<lean_rt::views::Name>) -> (u32, Expr) {
     let name = native_name_ref(h, id);
     let e = h.elab_held().m.undeclared_mvar(name);
     let m = match h.elab_held().m.st_ref().get(e) { E::MVar(m) => m, _ => unreachable!("a metavariable") };
     let key = NameKey::of(id);
     h.hs.mvar_name.insert(m, key.clone());
     h.hs.bind_lean_mvar(key, m, false);
-    e
+    (m, e)
+}
+
+/// A universe can occur in an expression or assignment before its declaration reaches the engine.
+pub(super) fn undeclared_lmvar<C: Core>(h: &mut MetaHost<C>, id: Ref<lean_rt::views::Name>) -> (u32, Level) {
+    let lean_name = native_name_ref(h, id);
+    let order = lmvar_order(h, lean_name);
+    let l = h.elab_held().m.undeclared_lmvar(order);
+    let LNode::MVar(m) = h.elab_held().m.st_ref().lv.get(l) else { unreachable!("a universe metavariable") };
+    let key = NameKey::of(id);
+    h.hs.lmvar_name.insert(m, key.clone());
+    super::state::bind_level(h, key, m);
+    (m, l)
 }
 
 // The memo stays with its owned objects on Handles so rebinding during this walk also discards earlier conversions.
@@ -2594,7 +2648,7 @@ fn to_expr_go<C: Core>(h: &mut MetaHost<C>, o: Ref) -> R<Expr> {
             match h.hs.metavariable_names.exprs.get(&NameRef(id)) {
                 Some(&m) => h.elab_held().m.st().mvar(m),
                 None if h.hs.known_only => return trap(UNKNOWN),
-                None => undeclared_mvar(h, id),
+                None => undeclared_mvar(h, id).1,
             }
         }
         tags::SORT => {
@@ -2754,6 +2808,29 @@ fn kvmap_go<C: Core>(h: &mut MetaHost<C>, kv: KV) -> Obj {
     l
 }
 
+/// A level returned to the engine may be the only reference to the universes whose
+/// assignments Lean will inspect. Its fields need not have been projected.
+pub(super) fn expose_level<C: Core>(h: &mut MetaHost<C>, l: Level) {
+    let store = &h.elab_held().m.st_ref().lv;
+    if !store.has_mvar(l) { return; }
+    if let LNode::MVar(i) = store.get(l) {
+        expose_mvar(h, i);
+        return;
+    }
+    let mut todo = vec![l];
+    let mut seen = FxHashSet::default();
+    while let Some(u) = todo.pop() {
+        let store = &h.elab_held().m.st_ref().lv;
+        if !store.has_mvar(u) || !seen.insert(u) { continue; }
+        match store.get(u) {
+            LNode::MVar(i) => expose_mvar(h, i),
+            LNode::Succ(u) => todo.push(u),
+            LNode::Max(a, b) | LNode::IMax(a, b) => todo.extend([a, b]),
+            _ => {}
+        }
+    }
+}
+
 pub fn to_level<C: Core>(h: &mut MetaHost<C>, o: Ref) -> R<Level> {
     let _meter = super::meters::enter(super::meters::Kind::Terms);
     if o.is_scalar() {
@@ -2763,7 +2840,10 @@ pub fn to_level<C: Core>(h: &mut MetaHost<C>, o: Ref) -> R<Level> {
     if o.is_external() {
         h.hs.conv_deps |= CONV_MVAR;
         let (k, _) = live(o)?;
-        return if k == K_LEVEL { Ok(remap_external_level(h, Level(handle_store_id(o)))) } else { trap(format!("an external object of kind {k} as a level")) };
+        if k != K_LEVEL { return trap(format!("an external object of kind {k} as a level")); }
+        let l = remap_external_level(h, Level(handle_store_id(o)));
+        expose_level(h, l);
+        return Ok(l);
     }
     let f = |i| o.field(i);
     Ok(match o.tag() {
@@ -2786,24 +2866,16 @@ pub fn to_level<C: Core>(h: &mut MetaHost<C>, o: Ref) -> R<Level> {
             h.hs.conv_deps |= CONV_MVAR;
             let id = typed::<lean_rt::views::Name>(f(0))?;
             match h.hs.metavariable_names.levels.get(&NameRef(id)).copied() {
-                Some(m) => h.elab_held().m.st().lv.mvar(m),
+                Some(m) => {
+                    expose_mvar(h, m);
+                    h.elab_held().m.st().lv.mvar(m)
+                }
                 None if !h.hs.retained_lmvars.is_empty() && { let n = native_name_ref(h, id); h.hs.retained_lmvars.contains(&n) } => {
                     let n = native_name_ref(h, id);
                     h.elab_held().m.st().lv.param(n)
                 }
                 None if h.hs.known_only => return trap(UNKNOWN),
-                // One Lean code made since the engine last saw its metavariable context: undeclared until a sync declares it.
-                None => {
-                    let lean_name = native_name_ref(h, id);
-                    let order = lmvar_order(h, lean_name);
-                    let l = h.elab_held().m.undeclared_lmvar(order);
-                    let LNode::MVar(m) = h.elab_held().m.st_ref().lv.get(l) else { unreachable!("a universe metavariable") };
-                    let key = NameKey::of(id);
-                    h.hs.lmvar_name.insert(m, key.clone());
-                    h.hs.named_levels.mark_seen(m);
-                    h.hs.bind_lean_mvar(key, m, true);
-                    l
-                }
+                None => undeclared_lmvar(h, id).1,
             }
         }
         t => return trap(format!("an object with tag {t} as a level")),
@@ -2878,6 +2950,49 @@ mod tests {
         assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag1_b), &run_counts, &diag_counts, 21), 10);
         assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag2), &run_counts, &diag_counts, 22), 12);
         assert_eq!(lmvar_created_after(lmvar_run_of(&names, info_name), &run_counts, &diag_counts, 99), 99);
+    }
+
+    #[test]
+    #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+    fn restored_level_aliases_follow_the_visible_names() {
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            type Native = crate::meta::Meta;
+            super::super::set_imports(&["Lean".into()]);
+            let mut layer = super::super::Meta::<Native>::load().expect("LEAP_LEAN_PATH");
+            let mut elab = crate::elab::Elab::new(Native::new(crate::env::Store::empty(),
+                crate::env::Env::new(Vec::new()), crate::info::Info::default()));
+            let prop = elab.m.st.prop();
+            let root = elab.m.new_mvar(prop, crate::meta::MKind::Natural);
+            let u = elab.m.new_lmvar();
+            let v = elab.m.new_lmvar();
+            let LNode::MVar(i) = elab.m.st.lv.get(u) else { unreachable!() };
+            let LNode::MVar(j) = elab.m.st.lv.get(v) else { unreachable!() };
+            layer.rt.with_test_elab(&mut elab, |rt| {
+                let key = NameKey::of(name("u").borrow());
+                rt.host.hs.lmvar_name.insert(i, key.clone());
+                rt.host.hs.bind_lean_mvar(key.clone(), i, true);
+                let base = super::super::state::initial(rt, &[root]).unwrap();
+                let revision = rt.elab().m.assignment_revision();
+                let seq = rt.host.sync.versions.last().unwrap().seq;
+                let handle = level(&mut rt.host, u);
+                assert_eq!(remap_external_level(&mut rt.host, u), u);
+                let name = proj(rt, handle.borrow().erase(), 0).unwrap().to_owned();
+                let other = super::super::state::hand_over(rt, base.clone(), &[]).unwrap();
+                assert!(rt.host.sync.versions.last().unwrap().lmvars.contains(&i));
+                super::super::state::sync(rt, base.borrow()).unwrap();
+                assert_eq!(rt.elab().m.assignment_revision(), revision);
+                assert_eq!(rt.host.sync.versions.last().unwrap().seq, seq);
+                rt.host.hs.lmvar_name.insert(j, key.clone());
+                rt.host.hs.bind_lean_mvar(key, j, true);
+                assert_eq!(remap_external_level(&mut rt.host, u), v);
+                assert!(proj(rt, handle.borrow().erase(), 0).unwrap().same(name.borrow()));
+                let visible = super::super::state::hand_over(rt, base, &[]).unwrap();
+                let top = rt.host.sync.versions.last().unwrap();
+                assert!(!top.lmvars.contains(&i) && top.lmvars.contains(&j));
+                drop((handle, visible, other));
+                rt.host.sync.end_declaration();
+            });
+        }).unwrap().join().unwrap();
     }
 
     #[test]
@@ -3735,5 +3850,43 @@ mod tests {
                 }
             });
         }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn layer_for_lane_sweeps_unused_lane_lasting_handles_and_preserves_zygote() {
+        let mut h = Handles::default();
+        // Create two zygote lasting slots, then free one so `free_lasting_slots` is non-empty before fork.
+        let z0 = new_handle(&mut h, K_EXPR, 10, true, tags::BVAR);
+        let z1 = new_handle(&mut h, K_EXPR, 11, true, tags::BVAR);
+        let keep_z0 = h.entry(z0).object().to_owned();
+        h.collect_lasting();
+        assert!(h.entries[z0].is_some());
+        assert!(h.entries[z1].is_none());
+        assert_eq!(h.free_lasting_slots, vec![z1]);
+        // Drop external ref to z0 so z0 is unused in the zygote; lane sweep must still leave it untouched.
+        drop(keep_z0);
+        h.layer_for_lane();
+        assert_eq!(h.zygote_entries_len, 2);
+        assert!(h.free_lasting_slots.is_empty());
+        // Lane allocations append after zygote slots, never reusing z1.
+        let lane_keep = new_handle(&mut h, K_EXPR, 100, true, tags::BVAR);
+        assert!(lane_keep >= 2);
+        let external_ref = h.entry(lane_keep).object().to_owned();
+        for id in 101..(101 + 2050u32) {
+            let slot = new_handle(&mut h, K_EXPR, id, true, tags::BVAR);
+            assert!(slot >= 2);
+        }
+        // `end_declaration` sweeps unreferenced lane lasting handles while preserving `z0` and `lane_keep`.
+        h.end_declaration();
+        assert!(h.entries[z0].is_some(), "zygote slot must not be touched by lane sweep");
+        assert!(h.entries[lane_keep].is_some(), "referenced lane handle must survive");
+        assert_eq!(h.lasting_live, 1);
+        assert_eq!(h.free_lasting_slots.len(), 2050);
+        // Next lane allocation reuses a freed lane slot (>= 2) instead of growing `entries`.
+        let entries_len = h.entries.len();
+        let reused = new_handle(&mut h, K_EXPR, 9999, true, tags::BVAR);
+        assert!(reused >= 2);
+        assert_eq!(h.entries.len(), entries_len);
+        drop(external_ref);
     }
 }

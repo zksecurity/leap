@@ -18,8 +18,9 @@ use num_bigint::BigUint;
 /// Native recursion accounting, with a limit supplied by the active Lean reader when there is one.
 #[derive(Clone, Copy, Default)]
 pub struct RecursionDepth {
-    pub(crate) current: u32,
-    pub(crate) limit: Option<u32>,
+    // Every scalar Lean Nat fits, with room for nested native entries.
+    pub(crate) current: u64,
+    pub(crate) limit: Option<u64>,
 }
 
 impl RecursionDepth {
@@ -35,8 +36,8 @@ impl RecursionDepth {
     /// One level deeper, unless the limit or the native stack is reached: for a step that cannot fail, which records
     /// the limit itself (`Timeout::RecDepth`).
     pub(crate) fn try_enter(&mut self, option_limit: u32) -> bool {
-        let limit = self.limit.unwrap_or(option_limit);
-        if (limit != 0 && self.current == limit) || self.current == u32::MAX || !crate::stack::ok() {
+        let limit = self.limit.unwrap_or(option_limit as u64);
+        if (limit != 0 && self.current == limit) || self.current == u64::MAX || !crate::stack::ok() {
             return false;
         }
         self.current += 1;
@@ -106,6 +107,14 @@ pub trait Core: 'static {
     fn is_hidden(&self, n: Name) -> bool;
     /// See `Meta::branch_hides`.
     fn branch_hides(&self, n: Name) -> bool;
+    /// The installation selected by the current environment.
+    fn branch_installation(&self, n: Name) -> Option<u32>;
+    fn proof_parent(&self, n: Name) -> Option<(Name, usize)> {
+        self.env().proof_parent(self.st_ref(), n, |p| self.branch_installation(p))
+    }
+    fn proof_realization(&self, n: Name, public: bool) -> Option<(Name, usize, &Const)> {
+        self.env().proof_realization(n, public, |p| self.branch_installation(p))
+    }
     /// See `Meta::sees_name_in_view`.
     fn sees_name_in_view(&self, n: Name) -> bool;
     /// See `Meta::suspend_branch_view`.
@@ -212,7 +221,7 @@ pub trait Core: 'static {
     #[inline]
     fn const_value(&self, c: &Const) -> Option<Expr> { self.env().value(self.st_ref(), c) }
     #[inline]
-    fn thm_value(&self, v: &crate::env::LazyExpr) -> Expr { self.env().thm_value(self.st_ref(), v) }
+    fn thm_value(&self, v: &crate::env::LazyExpr) -> Option<Expr> { self.env().thm_value(self.st_ref(), v) }
     #[inline]
     fn wf_info(&self, n: Name) -> Option<&crate::env::WfEqnInfo> { self.env().wf_get(self.st_ref(), n) }
     #[inline]
@@ -466,6 +475,8 @@ pub trait Core: 'static {
     fn instantiate_mvar_decl_mvars(&mut self, m: u32);
     /// Declare metavariable `m` anew (`Meta::redeclare_mvar`).
     fn redeclare_mvar(&mut self, m: u32, ty: Expr, lctx: Ctx, kind: MKind, depth: u32, user_name: Name);
+    /// Mark metavariable `m` undeclared (`Meta::undeclare_mvar`).
+    fn undeclare_mvar(&mut self, m: u32, name: Name);
     /// Set `m`'s `MetavarDecl.numScopeArgs` (`Meta::set_num_scope_args`).
     fn set_num_scope_args(&mut self, m: u32, n: u32);
     /// Declare universe metavariable `m` anew at `depth` (`Meta::redeclare_lmvar`).
@@ -498,6 +509,7 @@ pub trait Core: 'static {
     fn is_assignable(&self, m: u32) -> bool;
     fn delayed(&self, m: u32) -> Option<&Delayed>;
     fn assign_delayed(&mut self, m: u32, fvars: Vec<u32>, pending: u32);
+    fn clear_delayed(&mut self, m: u32);
     /// Replace a metavariable's direct assignment by an equivalent one (path compression).
     fn reassign_pub(&mut self, m: u32, v: Expr);
     /// Replace a universe metavariable's assignment by an equivalent one (path compression).
@@ -506,11 +518,21 @@ pub trait Core: 'static {
     fn trail_len(&self) -> usize;
     /// Expression and universe metavariables compressed since trail index `from`.
     fn reassigned_since(&self, from: usize) -> (Vec<u32>, Vec<u32>);
+    /// Whether any expression metavariable has an active `Undo::Reassign` entry on the trail.
+    fn has_reassigned_mvars(&self) -> bool;
+    /// Whether any universe metavariable has an active `Undo::LReassign` entry on the trail.
+    fn has_reassigned_lmvars(&self) -> bool;
+    /// Whether expression metavariable `m` has an active `Undo::Reassign` entry on the trail.
+    fn is_reassigned_mvar(&self, m: u32) -> bool;
+    /// Whether universe metavariable `m` has an active `Undo::LReassign` entry on the trail.
+    fn is_reassigned_lmvar(&self, m: u32) -> bool;
     fn assign(&mut self, m: u32, v: Expr);
     /// Assign after checking the candidate against the metavariable's local context and occurs check.
     fn checked_assign(&mut self, m: u32, value: Expr) -> R<bool>;
     /// Lean's low-level assignment update, including replacement, restored by saved states and snapshots.
     fn set_assignment(&mut self, m: u32, v: Expr);
+    /// Set or clear a direct expression assignment from Lean's metavariable context.
+    fn set_assignment_opt(&mut self, m: u32, v: Option<Expr>);
     fn lassignment(&self, m: u32) -> Option<Level>;
     fn is_lassignable(&self, m: u32) -> bool;
     fn lassign_set(&mut self, m: u32, l: Level) { self.set_level_assignment(m, Some(l)) }
@@ -559,6 +581,7 @@ pub trait Core: 'static {
     /// `Meta::point`, `Meta::at_point`, `Meta::goto_point`, `Point::saved`.
     fn point(&mut self) -> Self::Point;
     fn at_point(&self, p: &Self::Point) -> bool;
+    fn assignments_unchanged(&self, p: &Self::Point) -> bool;
     fn goto_point(&mut self, p: &Self::Point) -> bool;
     fn point_saved(p: &Self::Point) -> &Self::Saved;
     /// Whether a restore undid metavariable or universe metavariable `id` (`Meta::undone`).
@@ -577,6 +600,8 @@ pub trait Core: 'static {
     /// `Meta::new_task_registers`, `Meta::swap_task_registers`.
     fn new_task_registers(&self) -> crate::meta::TaskRegisters;
     fn swap_task_registers(&mut self, r: &mut crate::meta::TaskRegisters);
+    /// Restart native accounting once the incoming task's world is installed.
+    fn resume_task_heartbeats(&mut self);
     /// `Meta::switch_task_caches`.
     fn switch_task_caches(&mut self, out: &mut crate::meta::TaskRegisters, finished: bool);
     /// `processPostponed (mayPostpone := true) (exceptionOnFailure := true)`: retry the postponed level constraints,
@@ -867,8 +892,14 @@ impl Core for Meta {
         let sources = &self.root_kernels.sources;
         let partial_axioms = crate::build::artifacts::seen_as_axioms(&sources.partial_axioms, modules, &visible);
         let imports: Vec<u32> = imports.iter().map(|&(i, ..)| i).collect();
-        let sections = sources.closure(&imports).into_iter().map(|(module, at, from_user_cache)| {
-            let partial_axioms = crate::build::artifacts::module_partial_axioms(&sources.partial_axioms, modules, module.index);
+        let closure = sources.closure(&imports);
+        let batch_axioms = (!sources.partial_axioms.is_empty() && closure.len() >= crate::build::artifacts::PARTIAL_AXIOM_BATCH_THRESHOLD)
+            .then(|| crate::build::artifacts::PartialAxiomIndex::new(&sources.partial_axioms, modules));
+        let sections = closure.into_iter().map(|(module, at, from_user_cache)| {
+            let partial_axioms = match &batch_axioms {
+                Some(index) => index.seen_axioms(&sources.partial_axioms, modules, module.index),
+                None => crate::build::artifacts::module_partial_axioms(&sources.partial_axioms, modules, module.index),
+            };
             (crate::kernel::worker::NativeModule { partial_axioms, ..module.clone() }, at.clone(), *from_user_cache)
         }).collect();
         let (expose_all, expose_private_of) = modules.body_visibility(r);
@@ -995,6 +1026,9 @@ impl Core for Meta {
     }
     fn branch_hides(&self, n: Name) -> bool {
         Meta::branch_hides(self, n)
+    }
+    fn branch_installation(&self, n: Name) -> Option<u32> {
+        Meta::branch_installation(self, n)
     }
     fn sees_name_in_view(&self, n: Name) -> bool {
         Meta::sees_name_in_view(self, n)
@@ -1742,6 +1776,9 @@ impl Core for Meta {
     fn redeclare_mvar(&mut self, m: u32, ty: Expr, lctx: Ctx, kind: MKind, depth: u32, user_name: Name) {
         Meta::redeclare_mvar(self, m, ty, lctx, kind, depth, user_name)
     }
+    fn undeclare_mvar(&mut self, m: u32, name: Name) {
+        Meta::undeclare_mvar(self, m, name)
+    }
     fn set_num_scope_args(&mut self, m: u32, n: u32) {
         Meta::set_num_scope_args(self, m, n)
     }
@@ -1808,6 +1845,9 @@ impl Core for Meta {
     fn assign_delayed(&mut self, m: u32, fvars: Vec<u32>, pending: u32) {
         Meta::assign_delayed(self, m, fvars, pending)
     }
+    fn clear_delayed(&mut self, m: u32) {
+        Meta::clear_delayed(self, m)
+    }
     fn reassign_pub(&mut self, m: u32, v: Expr) {
         Meta::reassign_pub(self, m, v)
     }
@@ -1820,6 +1860,18 @@ impl Core for Meta {
     fn reassigned_since(&self, from: usize) -> (Vec<u32>, Vec<u32>) {
         Meta::reassigned_since(self, from)
     }
+    fn has_reassigned_mvars(&self) -> bool {
+        Meta::has_reassigned_mvars(self)
+    }
+    fn has_reassigned_lmvars(&self) -> bool {
+        Meta::has_reassigned_lmvars(self)
+    }
+    fn is_reassigned_mvar(&self, m: u32) -> bool {
+        Meta::is_reassigned_mvar(self, m)
+    }
+    fn is_reassigned_lmvar(&self, m: u32) -> bool {
+        Meta::is_reassigned_lmvar(self, m)
+    }
     fn checked_assign(&mut self, m: u32, value: Expr) -> R<bool> {
         let Some(value) = self.check_assignment(m, &[], value)? else { return Ok(false) };
         self.assign(m, value);
@@ -1830,6 +1882,9 @@ impl Core for Meta {
     }
     fn set_assignment(&mut self, m: u32, v: Expr) {
         Meta::set_assignment(self, m, v)
+    }
+    fn set_assignment_opt(&mut self, m: u32, v: Option<Expr>) {
+        Meta::set_assignment_opt(self, m, v)
     }
     fn lassignment(&self, m: u32) -> Option<Level> {
         Meta::lassignment(self, m)
@@ -1910,6 +1965,9 @@ impl Core for Meta {
     fn at_point(&self, p: &std::rc::Rc<crate::meta::Point>) -> bool {
         Meta::at_point(self, p)
     }
+    fn assignments_unchanged(&self, p: &std::rc::Rc<crate::meta::Point>) -> bool {
+        Meta::assignments_unchanged(self, p)
+    }
     fn goto_point(&mut self, p: &std::rc::Rc<crate::meta::Point>) -> bool {
         Meta::goto_point(self, p)
     }
@@ -1948,6 +2006,9 @@ impl Core for Meta {
     }
     fn swap_task_registers(&mut self, r: &mut crate::meta::TaskRegisters) {
         Meta::swap_task_registers(self, r)
+    }
+    fn resume_task_heartbeats(&mut self) {
+        Meta::resume_task_heartbeats(self)
     }
     fn switch_task_caches(&mut self, out: &mut crate::meta::TaskRegisters, finished: bool) {
         Meta::switch_task_caches(self, out, finished)

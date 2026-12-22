@@ -318,16 +318,6 @@ fn body_info_name_obj<C: Core>(rt: &mut Rt<H<C>>) -> Obj<lean::Name> {
     n
 }
 
-fn is_name_path(mut cur: Ref<'_, lean::Name>, parts: &[&[u8]]) -> bool {
-    for &part in parts.iter().rev() {
-        match cur.view() {
-            lean::NameView::Str(s) if s.str().bytes() == part => cur = s.pre(),
-            _ => return false,
-        }
-    }
-    cur.is_scalar()
-}
-
 impl Conv {
     fn new([fvar_prefix, mvar_prefix, lmvar_prefix, ngen_prefix]: [Obj<lean::Name>; 4], var_bases: [u64; 3], env: Obj, mctx: Option<Obj<MetavarContext>>, mctx_shell: Option<Shell>, live: bool, keep_var_names: bool) -> Self {
         let fvar_only_prefix = Obj::<lean::Name>::of_str("_leap_fvar");
@@ -392,7 +382,7 @@ impl Conv {
             }
             LNode::MVar(m) => {
                 let name = if self.keep_var_names {
-                    handles::lmvar_name(&mut rt.host, m)
+                    handles::level_name(&mut rt.host, m)
                 } else {
                     Self::var(&self.lmvar_prefix, self.var_bases[2], m)
                 };
@@ -1110,16 +1100,7 @@ impl Conv {
         }
         let mut v = Vec::new();
         for x in rt.elab().m.ctx_insts(c) {
-            let d = rt.elab().m.fdecl(x).clone();
-            if !d.inst {
-                continue;
-            }
-            let saved = rt.elab().m.lctx();
-            rt.elab().m.set_lctx(c);
-            let cls = rt.elab().m.is_class(d.ty);
-            rt.elab().m.set_lctx(saved);
-            // A local instance's class: `isClass?` answered when the local was declared one.
-            let Ok(Some(cls)) = cls else { continue };
+            let Some(cls) = rt.elab().m.fdecl(x).inst_class else { continue };
             let fv = rt.elab().m.st().fvar(x);
             let fv = self.expr(rt, fv)?;
             v.push(Obj::<lean::LocalInstance>::new(syntax::lean_name_owned(&mut rt.host, cls), fv));
@@ -1225,9 +1206,12 @@ impl Conv {
         for (old, new) in projection_delta(old_exprs, &projection.exprs, |d| d.0) {
             let i = new.or(old).expect("a declaration to update").0;
             let mut id_cache: Option<Obj<lean::Name>> = None;
-            if let Some((_, d, _, _)) = new
-                && decls.get(&i) != Some(d)
-            {
+            if let Some((_, d, _, _)) = new && !d.declared() {
+                if decls.remove(&i).is_some() {
+                    let id = id_cache.get_or_insert_with(|| self.mvar(rt, i));
+                    m = state::erase_field(m, state::mctx::DECLS, id.borrow());
+                }
+            } else if let Some((_, d, _, _)) = new && decls.get(&i) != Some(d) {
                 let id = id_cache.get_or_insert_with(|| self.mvar(rt, i));
                 let user = syntax::lean_name_owned(&mut rt.host, d.user_name);
                 let lctx = self.local_context(rt, d.lctx, true)?;
@@ -1320,15 +1304,15 @@ impl Conv {
             let i = new.or(old).expect("a universe declaration to update").0;
             let mut id_cache: Option<Obj<lean::Name>> = None;
             let make_id = |rt: &mut Rt<H<C>>| if self.live {
-                handles::lmvar_name(&mut rt.host, i)
+                handles::level_name(&mut rt.host, i)
             } else {
                 Self::var(&self.lmvar_prefix, self.var_bases[2], i)
             };
             if let Some(&(_, depth, _)) = new
-                && ldecls.get(&i) != Some(&depth)
+                && ldecls.get(&i).copied().unwrap_or(u32::MAX) != depth
             {
                 let id = id_cache.get_or_insert_with(|| make_id(rt));
-                m = state::add_level_decl(m, id.borrow(), depth, i as usize);
+                m = state::project_level_decl(m, id.borrow(), depth, || i as usize);
                 ldecls.insert(i, depth);
             }
             let value = new.and_then(|d| d.2);
@@ -1353,8 +1337,8 @@ impl Conv {
             }
         }
         // A name can be shared by several metavariables. Rebuild its table in declaration order when the names change.
-        let old_names = old_exprs.iter().filter(|d| !d.1.user_name.is_anon()).map(|d| (d.0, d.1.user_name));
-        let new_names = projection.exprs.iter().filter(|d| !d.1.user_name.is_anon()).map(|d| (d.0, d.1.user_name));
+        let old_names = old_exprs.iter().filter(|d| d.1.declared() && !d.1.user_name.is_anon()).map(|d| (d.0, d.1.user_name));
+        let new_names = projection.exprs.iter().filter(|d| d.1.declared() && !d.1.user_name.is_anon()).map(|d| (d.0, d.1.user_name));
         if !old_names.eq(new_names.clone()) {
             let empty = match &empty_mctx {
                 Some(e) => e,
@@ -1367,8 +1351,8 @@ impl Conv {
                 m = state::add_user_name(m, name, id.borrow());
             }
         }
-        max_expr = max_expr.max(projection.exprs.last().map_or(0, |d| d.0 as usize + 1));
-        max_level = max_level.max(projection.levels.last().map_or(0, |d| d.0 as usize + 1));
+        max_expr = max_expr.max(projection.exprs.iter().rev().find(|d| d.1.declared()).map_or(0, |d| d.0 as usize + 1));
+        max_level = max_level.max(projection.levels.iter().rev().find(|d| d.1 != u32::MAX).map_or(0, |d| d.0 as usize + 1));
         m = state::with_counters(m, max_expr, max_level);
         let out = m.clone();
         self.last_projection = Some(Projection {
@@ -1903,24 +1887,33 @@ pub(super) fn snapshot_command_context<C: Core>(rt: &mut Rt<H<C>>) -> R<LeanCont
     Ok(LeanContext { env: environment.into_obj(), options, namespace, opens })
 }
 
+/// A command split at a theorem signature reserves a conversion epoch
+/// before its attributes can trigger further elaboration. The variable
+/// names in the header and proof must agree even after nested conversions.
+pub(super) fn reserve_epoch<C: Core>(rt: &mut Rt<H<C>>) -> usize {
+    rt.host.info_epoch += 1;
+    rt.host.info_epoch
+}
+
 /// The trees `ts` of the current declaration as Lean's, their holes, also those of the trees Lean code recorded,
 /// filled in by the trees `holes` assigns. Lean's trees are the objects its elaborator made; making them anew is the
 /// boundary's work, which counts no heartbeats, the engine's terms it makes neither.
 pub(super) fn convert<C: Core>(rt: &mut Rt<H<C>>, ts: &[Tree], holes: &InfoAssignment) -> R<Vec<LeanTree>> {
-    convert_keeping(rt, ts, holes, None)
+    let epoch = reserve_epoch(rt);
+    convert_keeping(rt, ts, holes, None, epoch)
 }
 
 /// [`convert`], asynchronous theorems' proof trees kept apart as `elabAsync` keeps them: holes in the trees, each
 /// hole's name and tree in `lazy` (`InfoState.lazyAssignment`).
 pub(super) fn convert_lazy<C: Core>(rt: &mut Rt<H<C>>, ts: &[Tree], holes: &InfoAssignment, lazy: &mut Vec<(Obj<lean::Name>, Obj<lean::InfoTree>)>) -> R<Vec<LeanTree>> {
-    convert_keeping(rt, ts, holes, Some(lazy))
+    let epoch = rt.elab().info.proof_epoch.take().unwrap_or_else(|| reserve_epoch(rt));
+    convert_keeping(rt, ts, holes, Some(lazy), epoch)
 }
 
-fn convert_keeping<C: Core>(rt: &mut Rt<H<C>>, ts: &[Tree], holes: &InfoAssignment, lazy: Option<&mut Vec<(Obj<lean::Name>, Obj<lean::InfoTree>)>>) -> R<Vec<LeanTree>> {
+pub(super) fn convert_keeping<C: Core>(rt: &mut Rt<H<C>>, ts: &[Tree], holes: &InfoAssignment, lazy: Option<&mut Vec<(Obj<lean::Name>, Obj<lean::InfoTree>)>>, epoch: usize) -> R<Vec<LeanTree>> {
     // Already frozen trees have their own context. They need no conversion
     // environment, metavariable projection or declaration walk.
     if ts.iter().all(|t| matches!(t, Tree::Frozen(_))) {
-        rt.host.info_epoch += 1;
         return Ok(ts.iter().map(|t| match t {
             Tree::Frozen(t) => t.clone(),
             _ => unreachable!(),
@@ -1931,7 +1924,7 @@ fn convert_keeping<C: Core>(rt: &mut Rt<H<C>>, ts: &[Tree], holes: &InfoAssignme
     let shell = Shell::of(empty.borrow().erase());
     let mctx = shell.object().downcast::<MetavarContext>().expect("MetavarContext shell");
     drop(empty);
-    let r = convert_with(rt, ts, holes, mctx, Some(shell), false, lazy);
+    let r = convert_with(rt, ts, holes, mctx, Some(shell), false, lazy, epoch);
     // Drop any live instantiation cache populated while freezing Lean info trees so its
     // cached terms and `MetavarContext` maps do not outlive the conversion.
     rt.host.live_inst_cache = None;
@@ -1939,9 +1932,7 @@ fn convert_keeping<C: Core>(rt: &mut Rt<H<C>>, ts: &[Tree], holes: &InfoAssignme
     r
 }
 
-fn convert_with<C: Core>(rt: &mut Rt<H<C>>, ts: &[Tree], holes: &InfoAssignment, mctx: Obj<MetavarContext>, mctx_shell: Option<Shell>, live: bool, lazy: Option<&mut Vec<(Obj<lean::Name>, Obj<lean::InfoTree>)>>) -> R<Vec<LeanTree>> {
-    rt.host.info_epoch += 1;
-    let epoch = rt.host.info_epoch;
+fn convert_with<C: Core>(rt: &mut Rt<H<C>>, ts: &[Tree], holes: &InfoAssignment, mctx: Obj<MetavarContext>, mctx_shell: Option<Shell>, live: bool, lazy: Option<&mut Vec<(Obj<lean::Name>, Obj<lean::InfoTree>)>>, epoch: usize) -> R<Vec<LeanTree>> {
     let module = rt.elab().module;
     let env = env::environment(rt, module)?.into_obj();
     // The variables' names are Lean's `_uniq.n`, each kind of each conversion numbered in a range of 2^32 of its own,
@@ -2046,6 +2037,28 @@ impl CommandInfo {
             complete: Default::default(),
         }));
         Self { stx, trees, bodies }
+    }
+
+    /// The command creates the asynchronous body node and any binder
+    /// information already available at the header. Attach the task's
+    /// children before the first consumer can substitute that assignment.
+    pub(super) fn finish_proof(&mut self, trees: Vec<Obj<lean::InfoTree>>) -> std::result::Result<(), String> {
+        if trees.is_empty() { return Ok(()); }
+        let bodies = self.bodies.as_ref().ok_or("missing proof assignment")?;
+        if bodies.complete.get().is_some() || bodies.lazy.borrow().len() != 1 {
+            return Err("proof assignment is ambiguous or already read".into());
+        }
+        let entry = bodies.lazy.borrow().get(0).expect("one proof");
+        let lean::InfoTreeView::Context(ctx) = entry.snd().view() else { return Err("missing proof context".into()); };
+        let lean::InfoTreeView::Node(node) = ctx.t().view() else { return Err("missing proof body".into()); };
+        let children = trees.into_iter().fold(node.children().to_owned(), state::pa_push);
+        let body = Obj::<lean::InfoTree>::node(node.i().to_owned(), children);
+        let full = Obj::<lean::InfoTree>::context(ctx.i().to_owned(), body);
+        self.bodies = Some(Rc::new(ProofBodies {
+            lazy: Obj::array_of(std::iter::once(Obj::pair(entry.fst().to_owned(), full))),
+            complete: Default::default(),
+        }));
+        Ok(())
     }
 
     pub(super) fn complete(&self) -> Trees {
@@ -2517,14 +2530,14 @@ fn freeze_info_in<C: Core>(rt: &mut Rt<H<C>>, mctx: Option<Ref<'_, MetavarContex
             let ci = v.i();
             let dyn_val: Ref<'_, Prod<lean::Name, Any>> = ci.value().downcast().map_err(Trap)?;
             let type_name = dyn_val.fst();
-            let new_val = if is_name_path(type_name, &[b"Lean", b"Elab", b"Term", b"BodyInfo"]) {
+            let new_val = if syntax::is_name_path(type_name, &[b"Lean", b"Elab", b"Term", b"BodyInfo"]) {
                 let body: Ref<'_, Opt<lean::Expr>> = dyn_val.snd().downcast().map_err(Trap)?;
                 let new_body = freeze_opt_expr_in_mctx(rt, mctx, body)?;
                 if new_body.borrow().same(body) {
                     return Ok(info.to_owned());
                 }
                 Obj::pair(type_name.to_owned(), new_body.erase()).erase()
-            } else if is_name_path(type_name, &[b"Lean", b"Elab", b"InlayHint"]) {
+            } else if syntax::is_name_path(type_name, &[b"Lean", b"Elab", b"InlayHint"]) {
                 let hint: Ref<'_, lean::InlayHint> = dyn_val.snd().downcast().map_err(Trap)?;
                 let new_lctx = freeze_lctx_in_mctx(rt, mctx, hint.lctx())?;
                 let new_hint = if new_lctx.borrow().same(hint.lctx()) {
@@ -2737,7 +2750,8 @@ pub(super) fn push_core_trees<C: Core>(rt: &mut Rt<H<C>>, s_ref: Ref<'_, lean_rt
         return Ok(());
     }
     let all: Vec<Tree> = ts.iter().cloned().chain(filled.iter().map(|(_, t)| (**t).clone())).collect();
-    let converted = convert_with(rt, &all, &InfoAssignment::default(), mctx, None, true, None)?;
+    let epoch = reserve_epoch(rt);
+    let converted = convert_with(rt, &all, &InfoAssignment::default(), mctx, None, true, None, epoch)?;
     let mut iter = converted.into_iter();
     let trees: Vec<Obj<lean::InfoTree>> = iter.by_ref().take(ts.len()).map(|t| t.0).collect();
     let vals: Vec<Obj<lean::InfoTree>> = iter.map(|t| t.0).collect();
@@ -2818,6 +2832,55 @@ mod tests {
 
     #[test]
     #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+    fn frozen_assignments_follow_undeclared_pending_variables() {
+        use crate::elab::lean_meta::lend::Lend as _;
+        use crate::meta::{MKind, projection::TacticVersion};
+        use super::super::phm;
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            super::super::set_imports(&["Lean".into()]);
+            let mut meta = super::super::Meta::<crate::meta::Meta>::load().expect("meta image");
+            let mut elab = crate::elab::Elab::new(crate::meta::Meta::new(
+                crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default(),
+            ));
+            meta.rt.with_test_elab(&mut elab, |rt| {
+                let mut conv = Conv::new(std::array::from_fn(|_| Obj::<lean::Name>::of_str("_uniq")),
+                    [0; 3], Obj::scalar(0), None, None, false, false);
+                let m = &mut rt.elab().m;
+                let prop = m.st.prop();
+                let one = m.st.lv.succ(Level(0));
+                let ty = m.st.sort(one);
+                let tag = m.n("goal");
+                let x = m.new_mvar_named(ty, MKind::Natural, tag);
+                let y = m.new_mvar(ty, MKind::Natural);
+                let E::MVar(a) = m.st.get(x) else { unreachable!() };
+                let E::MVar(b) = m.st.get(y) else { unreachable!() };
+                m.assign(a, prop);
+                m.assign_delayed(b, vec![], a);
+                let before = TacticVersion::capture(m);
+                m.undeclare_mvar(a, tag);
+                m.undeclare_mvar(b, tag);
+                let erased = TacticVersion::capture(m);
+                let mut history = History::default();
+                let ax = conv.mvar(rt, a);
+                let by = conv.mvar(rt, b);
+                let name = syntax::lean_name_owned(&mut rt.host, tag);
+                for (version, declared, next) in [(&erased, false, 0), (&before, true, b + 1), (&erased, false, b + 1)] {
+                    let snapshot = version.project(&mut rt.elab().m, &mut history, vec![y], &[]);
+                    let mctx = conv.projected_context(rt, Rc::new(snapshot)).unwrap();
+                    let m = mctx.borrow();
+                    assert_eq!(m.mvar_counter().small(), Some(next as usize));
+                    assert_eq!(phm::id_value(m.decls(), ax.borrow()).is_some(), declared);
+                    assert_eq!(phm::id_value(m.decls(), by.borrow()).is_some(), declared);
+                    assert_eq!(phm::name_value(m.user_names(), name.borrow()).is_some(), declared);
+                    assert!(phm::id_value(m.e_assignment(), ax.borrow()).is_some());
+                    assert!(phm::id_value(m.d_assignment(), by.borrow()).unwrap().mvar_id_pending().eq(ax.borrow()));
+                }
+            });
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
     fn info_nodes_release_their_temporary_children() {
         std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
             super::super::set_imports(&["Lean".into()]);
@@ -2882,6 +2945,27 @@ mod tests {
                     assert!(!left[33].same(right[33]));
                 }
             });
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+    fn frozen_levels_follow_declaration_erasure_and_reinsertion() {
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            super::super::set_imports(&["Lean".into()]);
+            let mut meta = super::super::Meta::<crate::meta::Meta>::load().expect("meta image");
+            let prefix = Obj::<lean::Name>::of_str("_uniq");
+            let id = Conv::var(&prefix, 0, 3);
+            let mut conv = Conv::new(std::array::from_fn(|_| prefix.clone()), [0; 3], Obj::scalar(0), None, None, false, false);
+            for (depth, next) in [(u32::MAX, 0), (0, 4), (u32::MAX, 4), (1, 4)] {
+                let projection = Rc::new(Metavariables {
+                    depth: 0, level_assign_depth: 0, exprs: vec![], levels: vec![(3, depth, None)], fvar_assignments: im::OrdMap::new(),
+                });
+                let m = conv.projected_context(&mut meta.rt, projection).unwrap();
+                let decl = super::super::phm::id_value(m.borrow().l_decls(), id.borrow());
+                assert_eq!(decl.is_some(), depth != u32::MAX);
+                assert_eq!(conv.last_projection.as_ref().unwrap().next_level, next);
+            }
         }).unwrap().join().unwrap();
     }
 
@@ -3208,7 +3292,7 @@ mod tests {
                 rt.elab().m.set_level_assignment(eng_u_id, Some(eng_one));
                 let eng_sort = rt.elab().m.st().sort(eng_u);
                 let eng_sort_handle = boundary::lean_expr(&mut rt.host, eng_sort);
-                let bound_u_name = handles::lmvar_name(&mut rt.host, eng_u_id);
+                let bound_u_name = handles::level_name(&mut rt.host, eng_u_id);
                 let bound_sort = mk_sort(rt, mk_level_mvar(bound_u_name)).unwrap();
 
                 let id_lean = Obj::<lean::Info>::of_completion_info(Obj::<lean::CompletionInfo>::id_(

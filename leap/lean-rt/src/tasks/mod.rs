@@ -145,6 +145,27 @@ pub struct Tasks {
     pub(crate) sync: sync::Waits,
 }
 
+/// Only the thread running a command can park its runtime. Nested
+/// waits and a command entered without a runtime have nothing to undo.
+pub(crate) fn while_parked<T>(id: usize, wait: impl FnOnce() -> T) -> T {
+    struct Resume(usize);
+    impl Drop for Resume {
+        fn drop(&mut self) {
+            if let Some((_, active)) = SHARED_STATE.lock().unwrap().runtimes.get_mut(&self.0) {
+                *active = true;
+            }
+        }
+    }
+
+    let parked = id != 0 && SHARED_STATE.lock().unwrap().runtimes.get_mut(&id)
+        .is_some_and(|(_, active)| std::mem::take(active));
+    let _resume = parked.then(|| {
+        notify_shared_completion();
+        Resume(id)
+    });
+    wait()
+}
+
 impl Tasks {
     pub(crate) fn new() -> Self {
         let mut tasks = Self::default();
@@ -183,16 +204,10 @@ impl Tasks {
         }
         self.event_completions.clear();
         let s = &mut self.sched;
-        for (i, f) in s.fibers.iter_mut().enumerate() {
-            if i != s.current && i != 0 && f.is_some() {
-                // Its frames hold references that are never released: the fiber never runs again.
-                let f = f.take().unwrap();
-                if let Some(stack) = f.stack {
-                    stack.release();
-                    let mut interp = f.ctx.stack;
-                    interp.release();
-                    s.pool.push((stack, interp));
-                }
+        for i in 1..s.fibers.len() {
+            // Its frames hold references that are never released: the fiber never runs again.
+            if i != s.current && let Some(f) = s.fibers[i].take() && let Some(stack) = f.stack {
+                s.recycle(stack, f.ctx.stack);
             }
         }
         s.runnable.clear();
@@ -205,6 +220,16 @@ impl Tasks {
 // Fibers.
 
 impl Scheduler {
+    /// Only the stack the next spawn will pop keeps any pages, even after a burst of tasks.
+    fn recycle(&mut self, stack: fiber::Stack, mut interp: crate::interp::Stack) {
+        if let Some((idle, _)) = self.pool.last() {
+            idle.release(false);
+        }
+        stack.release(true);
+        interp.release();
+        self.pool.push((stack, interp));
+    }
+
     /// Queue fiber `f` to run, at the back or (`front`) the front, unless it is queued already.
     fn queue(&mut self, f: usize, front: bool) {
         let fb = self.fibers[f].as_mut().unwrap();
@@ -238,11 +263,14 @@ fn current<H: Host>(rt: &mut Rt<H>) -> usize {
 }
 
 /// Exchange the runtime's state with context `ctx`.
-fn swap_context<H: Host>(rt: &mut Rt<H>, ctx: &mut Context) {
+fn swap_context<H: Host>(rt: &mut Rt<H>, ctx: &mut Context, saving: bool) {
     std::mem::swap(&mut rt.stack, &mut ctx.stack);
     std::mem::swap(&mut rt.frames, &mut ctx.frames);
-    let beats = H::heartbeats(rt);
-    H::set_heartbeats(rt, ctx.beats);
+    let beats = if saving { H::heartbeats(rt) } else { 0 };
+    // The host swaps each fiber's fractional work with its registers.
+    // Only the whole counter is thread-local. IO.setNumHeartbeats would
+    // also discard the fraction of the task that is about to resume.
+    crate::obj::set_heartbeats(ctx.beats);
     ctx.beats = beats;
     let streams = rt.io.take_streams();
     rt.io.set_streams(std::mem::replace(&mut ctx.streams, streams));
@@ -258,11 +286,11 @@ fn switch_to<H: Host>(rt: &mut Rt<H>, next: usize) {
     let mut next_ctx = std::mem::replace(&mut rt.tasks.sched.fibers[next].as_mut().unwrap().ctx, Context::new(crate::interp::Stack::none()));
     // `ctx` holds an empty state; exchanging it takes the running fiber's out of the runtime, and exchanging the next
     // fiber's puts it in.
-    swap_context(rt, &mut ctx);
+    swap_context(rt, &mut ctx, true);
     let finished = rt.tasks.sched.finished == Some(cur);
     H::switch_task(rt, &mut ctx.host, &mut next_ctx.host, finished, next_top);
     std::mem::swap(&mut ctx, &mut next_ctx);
-    swap_context(rt, &mut ctx);
+    swap_context(rt, &mut ctx, false);
     // `next_ctx` is the running fiber's state now; `ctx` is the empty one the next fiber's took the place of.
     rt.tasks.sched.fibers[cur].as_mut().unwrap().ctx = next_ctx;
     drop(ctx);
@@ -281,10 +309,7 @@ fn resumed<H: Host>(rt: &mut Rt<H>) {
         s.runnable.retain(|&x| x != i);
         if let Some(f) = s.fibers[i].take() {
             let stack = f.stack.expect("a finished fiber's own stack");
-            stack.release();
-            let mut interp = f.ctx.stack;
-            interp.release();
-            s.pool.push((stack, interp));
+            s.recycle(stack, f.ctx.stack);
         }
     }
     if let Some(p) = s.panic.take() {
@@ -1097,6 +1122,21 @@ mod tests {
         fn ext_tag(_: &mut Rt<Self>, _: Ref<'_>) -> R<usize> { unreachable!() }
         fn ext_proj<'a>(_: &mut Rt<Self>, _: Ref<'a>, _: usize) -> R<Ref<'a>> { unreachable!() }
         fn ext_sproj(_: &mut Rt<Self>, _: Ref<'_>, _: usize, _: usize) -> R<u64> { unreachable!() }
+    }
+
+    #[test]
+    fn only_the_outer_command_wait_reactivates_the_runtime() {
+        let mut tasks = Tasks::new();
+        let id = tasks.owner_id();
+        while_parked(id, || {
+            assert!(!tasks.is_active());
+            while_parked(id, || assert!(!tasks.is_active()));
+            assert!(!tasks.is_active());
+        });
+        assert!(tasks.is_active());
+        tasks.set_active(false);
+        while_parked(id, || assert!(!tasks.is_active()));
+        assert!(!tasks.is_active());
     }
 
     #[test]

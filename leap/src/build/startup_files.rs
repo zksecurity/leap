@@ -72,7 +72,7 @@ std::thread_local! {
 
 /// Private output of a helper build run by `bundle-programs`. Only the packager needs to capture
 /// the complete build, including the pages used lazily by the elaborator.
-pub(crate) const CAPTURE: &str = "LEAP_BUNDLE_STARTUP_CAPTURE";
+pub(crate) use lean_rt::native::BUNDLE_STARTUP_CAPTURE as CAPTURE;
 
 /// Maximum worker threads used by background [`spawn_read`], leaving at least one core for the main startup thread.
 const BG_READ_THREADS: usize = 8;
@@ -264,11 +264,15 @@ fn read_exact_at(file: &std::fs::File, mut buf: &mut [u8], mut offset: u64) -> b
 fn present_mappings(pid: u32, page: u64, out: &mut std::collections::BTreeMap<PathBuf, Vec<(u64, u64)>>) {
     let Ok(maps) = std::fs::read_to_string(format!("/proc/{pid}/maps")) else { return };
     let Ok(pagemap) = std::fs::File::open(format!("/proc/{pid}/pagemap")) else { return };
+    record_mappings(&maps, &pagemap, page, std::env::var_os(CAPTURE).is_some(), out);
+}
+
+fn record_mappings(
+    maps: &str, pagemap: &std::fs::File, page: u64, capture: bool,
+    out: &mut std::collections::BTreeMap<PathBuf, Vec<(u64, u64)>>,
+) {
     let mut buf = Vec::new();
-    // Include writable private mappings during packaging. Lean's compact regions use
-    // these for relocation and fault in their contents as the helper elaborates.
-    let capture = std::env::var_os(CAPTURE).is_some();
-    for line in maps.lines() {
+    'mapping: for line in maps.lines() {
         // `start-end perms offset dev inode path`
         let mut f = line.split_whitespace();
         let (Some(range), Some(perms), Some(offset), Some(_), Some(inode)) = (f.next(), f.next(), f.next(), f.next(), f.next()) else { continue };
@@ -279,7 +283,12 @@ fn present_mappings(pid: u32, page: u64, out: &mut std::collections::BTreeMap<Pa
         let (Ok(start), Ok(end), Ok(file_off)) = (u64::from_str_radix(start, 16), u64::from_str_radix(end, 16), u64::from_str_radix(offset, 16)) else { continue };
         if start >= end || start % page != 0 || end % page != 0 || file_off % page != 0 { continue; }
         let total_pages = ((end - start) / page) as usize;
-        let runs = out.entry(PathBuf::from(path.join(" "))).or_default();
+        let path = PathBuf::from(path.join(" "));
+        // Compact regions are mapped privately for relocation. Capture a touched region as
+        // a unit, independent of how many neighboring pages the kernel faulted in. Test the
+        // mapping here: a read-only constants mapping can share the region's last file page.
+        let compact = capture && perms.starts_with("rw-p") && path.extension().is_some_and(|ext| ext == "oleap");
+        let runs = out.entry(path).or_default();
         let mut done = 0usize;
         while done < total_pages {
             let chunk = PAGEMAP_CHUNK_PAGES.min(total_pages - done);
@@ -288,12 +297,16 @@ fn present_mappings(pid: u32, page: u64, out: &mut std::collections::BTreeMap<Pa
                 buf.resize(want, 0);
             }
             let pm_off = (start / page + done as u64) * 8;
-            if !read_exact_at(&pagemap, &mut buf[..want], pm_off) {
+            if !read_exact_at(pagemap, &mut buf[..want], pm_off) {
                 break;
             }
             for (j, raw) in buf[..want].chunks_exact(8).enumerate() {
                 let entry = u64::from_ne_bytes(raw.try_into().unwrap());
                 if entry & PAGEMAP_PRESENT != 0 {
+                    if compact {
+                        runs.push((file_off, end - start));
+                        continue 'mapping;
+                    }
                     let at = file_off + (done + j) as u64 * page;
                     match runs.last_mut() {
                         Some(last) if last.0 + last.1 == at => last.1 += page,
@@ -343,14 +356,33 @@ fn parse(text: &str) -> (Vec<Listed>, bool) {
     let mut files: Vec<Listed> = Vec::new();
     let mut whole = true;
     for line in text.lines() {
-        let f: Vec<&str> = line.split('\t').collect();
-        let [path, rest @ ..] = f.as_slice() else { whole = false; continue };
-        let Ok(nums) = rest.iter().map(|x| x.parse::<u64>()).collect::<Result<Vec<_>, _>>() else { whole = false; continue };
-        let [size, dev, ino, off, len] = nums[..] else { whole = false; continue };
-        let path = Path::new(path);
+        let mut parts = line.split('\t');
+        let (Some(path), Some(size), Some(dev), Some(ino), Some(off), Some(len), None) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
+            whole = false;
+            continue;
+        };
+        let (Ok(size), Ok(dev), Ok(ino), Ok(off), Ok(len)) = (
+            size.parse::<u64>(),
+            dev.parse::<u64>(),
+            ino.parse::<u64>(),
+            off.parse::<u64>(),
+            len.parse::<u64>(),
+        ) else {
+            whole = false;
+            continue;
+        };
+        let id = [size, dev, ino];
         match files.last_mut() {
-            Some(m) if m.path == path && m.id == [size, dev, ino] => m.ranges.push((off, len)),
-            _ => files.push(Listed { path: path.to_path_buf(), id: [size, dev, ino], ranges: vec![(off, len)] }),
+            Some(m) if m.id == id && m.path.as_os_str() == std::ffi::OsStr::new(path) => m.ranges.push((off, len)),
+            _ => files.push(Listed { path: PathBuf::from(path), id, ranges: vec![(off, len)] }),
         }
     }
     (files, whole)
@@ -804,6 +836,28 @@ mod tests {
     }
 
     #[test]
+    fn capture_distinguishes_a_compact_root_from_constants_on_the_same_page() {
+        let dir = scratch("mapping");
+        let file = std::fs::File::create_new(dir.join("pagemap")).unwrap();
+        file.set_len(8 * 8).unwrap();
+        // A 4-page + 512-byte IR region and the constants after it both map file page 4.
+        let maps = "1000-6000 rw-p 00000000 00:01 1 /tmp/a.oleap\n\
+                    6000-8000 r--p 00004000 00:01 1 /tmp/a.oleap\n";
+        let ranges = |capture| {
+            let mut out = std::collections::BTreeMap::new();
+            record_mappings(maps, &file, 4096, capture, &mut out);
+            out.remove(Path::new("/tmp/a.oleap")).unwrap_or_default()
+        };
+        file.write_all_at(&PAGEMAP_PRESENT.to_ne_bytes(), 6 * 8).unwrap();
+        assert_eq!(ranges(true), [(4 * 4096, 4096)]);
+        file.write_all_at(&0u64.to_ne_bytes(), 6 * 8).unwrap();
+        file.write_all_at(&PAGEMAP_PRESENT.to_ne_bytes(), 5 * 8).unwrap();
+        assert_eq!(ranges(true), [(0, 5 * 4096)]);
+        assert!(ranges(false).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn bundle_merges_helpers_and_excludes_build_host_files() {
         let dir = scratch("helper-ranges").canonicalize().unwrap();
         let base = dir.join("set");
@@ -878,7 +932,10 @@ mod tests {
             Listed { path: "/a/c d".into(), id: [9, 1, 3], ranges: vec![(0, 9)] },
             Listed { path: "/a/tab\there".into(), id: [9, 1, 4], ranges: vec![(0, 9)] },
         ];
-        let text = format!("{}junk\n/a/e\t1\t2\n/a/f\tx\t1\t1\t0\t1\n", to_text(&files));
+        let text = format!(
+            "{}junk\n\n/a/e\t1\t2\n/a/f\tx\t1\t1\t0\t1\n/a/g\t1\t2\t3\t4\t5\textra\n",
+            to_text(&files)
+        );
         assert_eq!(parse(&text), (files[..2].to_vec(), false));
         assert_eq!(parse(&to_text(&files)), (files[..2].to_vec(), true));
     }

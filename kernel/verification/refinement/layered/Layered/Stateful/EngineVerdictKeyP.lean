@@ -441,6 +441,7 @@ derive_source_key Kernel.nbe.region.Engine.insert_type
 derive_source_key Kernel.nbe.region.Engine.insert_infer
 derive_source_key Kernel.nbe.region.Engine.record_expensive_whnf
 
+derive_source_key Kernel.nbe.Engine.absent_pair_loop
 derive_source_key Kernel.nbe.Engine.push
 derive_source_key Kernel.nbe.Engine.nat
 derive_source_key Kernel.nbe.Engine.sort
@@ -839,11 +840,11 @@ elab_rules : tactic
 
 
 
-@[instance_reducible] def memberInput (i : Fin 150) : Fits (EIn i) := (key_carrier% Fits EIn) i
-@[instance_reducible] def memberOutput (i : Fin 150) : Fits (EOut i) := (key_carrier% Fits EOut) i
+@[instance_reducible] def memberInput (i : Fin 149) : Fits (EIn i) := (key_carrier% Fits EIn) i
+@[instance_reducible] def memberOutput (i : Fin 149) : Fits (EOut i) := (key_carrier% Fits EOut) i
 
 
-def MemberSpec (i : Fin 150) (x : EIn i) (_ : Cursor pureSignature)
+def MemberSpec (i : Fin 149) (x : EIn i) (_ : Cursor pureSignature)
     (out : EOut i) (_ : Cursor pureSignature) : Prop :=
   ∀ k, @Fits.fits _ (memberInput i) k x → @Fits.fits _ (memberOutput i) k out
 
@@ -896,6 +897,10 @@ derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.fast_key_env_inline
 derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.levels_eq
 derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.check_proj_opaque
 derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.same_head
+derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.absent_pair
+derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.congruent_chain_loop0_loop0
+derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.congruent_chain_loop0
+derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.congruent_chain
 private theorem evalWith_ite_body {p : Prop} [Decidable p]
     {In : Unit → Type} {cc : ∀ i : Unit, In i → Core pureSignature (Bool × nbe.Engine)}
     {a b : MBody pureSignature Unit In (fun _ => Bool × nbe.Engine) (Bool × nbe.Engine)}
@@ -1066,7 +1071,7 @@ elab "derive_key_members " membersName:ident specName:ident inputName:ident coun
         keep_key_member run ih k))
 
 
-derive_key_members Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.members MemberSpec EIn 150
+derive_key_members Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.members MemberSpec EIn 149
 
 elab "close_scoped_key_members " group:ident : tactic => withMainContext do
   let groupName ← realizeGlobalConstNoOverloadWithInfo group

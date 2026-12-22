@@ -94,12 +94,12 @@ Lean.Meta.Simp.Stats as MetaSimpStats
 Lean.Meta.InstanceEntry
 Lean.Meta.Instances
 Leap.FrameSpec as FrameSpec
-Leap.ScopeParts as ScopeParts
 Leap.Out as FrameOut
 EST.Out as EstOut
 Except
 Lean.ModuleData
 Lean.Import
+Lean.ExtraModUse
 Lean.Elab.WF.EqnInfo as WfEqnInfo
 Lean.Elab.Structural.EqnInfo as StructuralEqnInfo
 Lean.Parser.ParserExtension.OLeanEntry as ParserOLeanEntry
@@ -252,3 +252,8 @@ Lean.Compiler.LCNF.CtorLayout as LcnfCtorLayout
 Lean.Compiler.LCNF.SpecParamInfo as LcnfSpecParamInfo
 Lean.Compiler.LCNF.SpecEntry as LcnfSpecEntry
 Lean.Compiler.LCNF.CacheAuxDeclResult as LcnfCacheAuxDeclResult
+Std.Format as Format
+String.Slice as StringSlice
+Lean.Syntax.Traverser as SyntaxTraverser
+Lean.PrettyPrinter.Formatter.State as FormatterState
+Lean.ModuleHeader
