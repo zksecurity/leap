@@ -8402,14 +8402,10 @@ impl<C: Core> Elab<C> {
     /// published proof does. Conversions inside the body use its own
     /// child generator and cannot advance the parent's supply.
     pub(super) fn with_inline_proof<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        // Only instance registrations cross into a proof branch. An
-        // alpha-equivalent answer can carry the hygiene of its original
-        // binder, so neither branch may inherit the other's answers.
-        let outer = self.m.stash_xcache();
+        // The answers of the signature's environment cross into the proof (`Meta::begin_answer_branch`). Those of the
+        // header's own searches do not, as a proof on another runtime has none.
         self.m.engine().synth.clear_answers();
-        let result = self.with_proof_epoch(f);
-        self.m.restore_xcache(outer);
-        result
+        self.with_proof_epoch(f)
     }
 
     fn with_proof_epoch<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
