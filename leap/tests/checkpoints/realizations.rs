@@ -661,6 +661,180 @@ run_cmd do
     assert_eq!(run("0"), run("2"));
 }
 
+/// A pending proof can be retried before an external effect. Once any
+/// command has performed one, later proofs must stay on the owner.
+#[test]
+fn proof_replay_does_not_repeat_external_writes() {
+    let source = r#"import Lean
+open Lean Elab Tactic
+
+def writeToken (s : String) : IO Unit := do
+  if let some path ← IO.getEnv "LEAP_TEST_EFFECT_PATH" then
+    let h ← IO.FS.Handle.mk path .append
+    h.putStr s
+    h.flush
+
+elab "writeProofToken" s:str : tactic => writeToken s.getString
+"#;
+    let cases = [
+        r#"theorem first : True := by writeProofToken "a"; trivial
+theorem second : True := by writeProofToken "b"; trivial
+run_cmd writeToken "c""#,
+        r#"theorem before : True := True.intro
+run_cmd writeToken "a"
+theorem first : True := by writeProofToken "b"; trivial
+theorem second : True := by writeProofToken "c"; trivial"#,
+    ];
+    for case in cases {
+        let body = format!("import Aeneas\n{case}\n");
+        let project = fixture(&[("Aeneas", source), ("AeneasMeta", &body)]);
+        for width in ["0", "local", "1", "3"] {
+            let path = project.0.join(format!("write-{width}"));
+            let out = project.0.join(width);
+            let log = run_build(&project, &out, "AeneasMeta", &[
+                ("LEAP_TEST_PROOF_WORKERS", width.into()), ("LEAP_TEST_EFFECT_PATH", path.clone())
+            ]);
+            let row = rows(&out).into_iter().find(|r| r["module"] == "AeneasMeta").unwrap();
+            assert_eq!(row["status"], "built", "{row}\n{log}");
+            assert_eq!(std::fs::read_to_string(path).unwrap(), "abc", "{width}: {case}\n{log}");
+            if matches!(width, "1" | "3") {
+                assert!(row["proofReaderRetry"] == true || row["proofReaders"]["completed"].as_u64().unwrap_or(0) > 0, "{row}\n{log}");
+            }
+        }
+    }
+}
+
+/// The build process itself elaborates the sole uncached module. The CLI
+/// can discard it once, before the first irreversible operation.
+#[test]
+fn proof_replay_of_a_single_edit_keeps_the_cached_import() {
+    use std::fs;
+    let project = Project::temporary("proof-edit");
+    let root = &project.0;
+    let (leap, home, elan) = leap_install(root);
+    fs::write(root.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(root.join("lakefile.toml"), r#"name = "proofs"
+[[lean_lib]]
+name = "Signals"
+[[lean_lib]]
+name = "Proofs"
+"#).unwrap();
+    fs::write(root.join("Signals.lean"), r#"import Lean
+open Lean Elab Tactic
+elab "appendToken" : tactic => do
+  let h ← IO.FS.Handle.mk "tokens" .append
+  h.putStr "x"
+  h.flush
+"#).unwrap();
+    let run = |source: &str| {
+        fs::write(root.join("Proofs.lean"), source).unwrap();
+        let output = run_fixture_command(Command::new(&leap).current_dir(root)
+            .args(["build", "--no-cache", "-j", "4", "Proofs"])
+            .env("HOME", &home).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1")
+            .env("LEAP_TEST_PROOF_WORKERS", "local").env_remove("LEAP_BUILD_CACHE")
+            .env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH"));
+        assert!(output.status.success(), "{output:?}");
+    };
+    run("import Signals\ndef seed := 0\n");
+    run("import Signals\ntheorem effect : True := by appendToken; trivial\n");
+    let rows = rows(&root.join(".lake/leap/build"));
+    let row = |name: &str| rows.iter().find(|row| row["module"] == name).unwrap();
+    assert_eq!(row("Signals")["cached"], true, "{rows:?}");
+    assert_eq!(row("Proofs")["proofReaderRetry"], true, "{rows:?}");
+    assert_eq!(fs::read_to_string(root.join("tokens")).unwrap(), "x");
+}
+
+/// A later header can demand a proof inside either a tactic or a message
+/// formatter. The resumed proof owns its messages, trace and native frames.
+/// A read without a demand must also observe the preceding write, whether
+/// it happens in a header, another body or the command linter.
+#[test]
+fn proof_effects_and_callback_contexts_follow_source_order() {
+    let source = r#"import Lean
+open Lean Elab Tactic Command
+
+initialize observations : IO.Ref Nat ← IO.mkRef 0
+
+elab "recordEffect" : tactic => do
+  let mut n := 0
+  for i in [:50000] do
+    n := n + i
+  if n == 1249975000 then observations.modify (· + 1)
+  logInfo "message from proof"
+  trace[Meta.Tactic.simp] "trace from proof"
+
+elab "demandInTactic " n:ident : tactic => do
+  logInfo "enter tactic"
+  let .thmInfo info ← getConstInfo n.getId | throwError "expected theorem"
+  if info.value.hasSorry then throwError "missing value in tactic"
+  logInfo "leave tactic"
+
+elab "demandInFormatter " n:ident : term => do
+  logInfo "enter formatter"
+  let msg ← addMessageContext <| MessageData.lazy fun ctx => do
+    let some (.thmInfo info) := ctx.env.find? n.getId | return "missing theorem"
+    if info.value.hasSorry then return "missing value in formatter"
+    return "found proof"
+  let text ← msg.toString
+  unless text == "found proof" do throwError "{text}"
+  logInfo m!"leave formatter: {text}"
+  return mkConst ``True
+
+elab "readCount" : tactic => do logInfo m!"in later body {← observations.get}"
+
+elab "headerRead" : term => do
+  logInfo m!"in later statement {← observations.get}"
+  return mkConst ``True
+
+initialize addLinter {
+  name := `proofObserver
+  run := fun stx => do
+    unless stx.isOfKind ``Parser.Command.declaration do return
+    logInfoAt stx m!"in linter {← observations.get}"
+}
+"#;
+    let cases = [
+        (r#"theorem fromTactic (p : Prop) (h : p) : p := by recordEffect; exact h
+theorem tacticCaller (x : Nat) : (by demandInTactic fromTactic; exact True) := by
+  let _ := x
+  trivial"#, 2, "leave tactic"),
+        (r#"theorem fromFormatter (p : Prop) (h : p) : p := by recordEffect; exact h
+theorem formatterCaller : demandInFormatter fromFormatter := trivial"#, 2, "leave formatter: found proof"),
+        (r#"theorem changesState : True := by recordEffect; trivial
+theorem expectsState : headerRead := by readCount; trivial
+theorem expectsStateAgain : True := by readCount; trivial"#, 3, "in later statement 1"),
+        (r#"theorem changesBodyState : True := by recordEffect; trivial
+theorem expectsBodyState : True := by readCount; trivial
+theorem anotherBodyRead : True := by readCount; trivial"#, 3, "in later body 1"),
+    ];
+    for (case, declarations, expected) in cases {
+        let body = format!("import Aeneas\nopen Lean Elab Command\nset_option trace.Meta.Tactic.simp true\n\n{case}\n\nrun_cmd logInfo m!\"observations {{← observations.get}}\"\n");
+        let project = fixture(&[("Aeneas", source), ("AeneasMeta", &body)]);
+        let run = |width: &str| {
+            let out = project.0.join(width);
+            let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+            let row = rows(&out).into_iter().find(|r| r["module"] == "AeneasMeta").unwrap();
+            assert_eq!(row["status"], "built", "{row}\n{log}");
+            let messages = std::fs::read_to_string(out.join("AeneasMeta.messages")).unwrap();
+            for label in ["observations 1", "message from proof", "trace from proof"] {
+                assert_eq!(messages.matches(label).count(), 1, "{width}: {messages}");
+            }
+            assert!(messages.contains(expected), "{width}: {messages}");
+            assert_eq!(messages.matches("in linter 1").count(), declarations, "{width}: {messages}");
+            assert_eq!(messages.matches("in later body 1").count(), case.matches("readCount").count(), "{messages}");
+            if matches!(width, "1" | "2" | "3") {
+                assert!(log.contains("command reader retired: initialized reference write"), "{log}");
+                assert_eq!(row["proofReaderRetry"] == true, log.contains("retry in source order"), "{log}");
+            }
+            (messages, row["selfDigests"].clone())
+        };
+        let expected = run("0");
+        for width in ["local", "1", "2", "3"] {
+            assert_eq!(run(width), expected, "proof readers {width}, {case}");
+        }
+    }
+}
+
 /// An initialized reference can hold expressions from a native lookup.
 /// After an owner update the next proof must read those same Lean terms.
 #[test]
@@ -1227,21 +1401,26 @@ theorem nestedBranch (p q : Prop) (h : p ∨ q) : q ∨ p := by
         let row = rows(&out).remove(0);
         assert_eq!(row["status"], "built", "{row}\n{log}");
         let work = &row["proofReaders"];
-        assert_eq!(work["completed"], if width == "local" { 0 } else { 3 }, "{log}");
-        assert_eq!(work["resumed"], if width == "local" { 3 } else { 0 }, "{log}");
+        if width == "0" {
+            assert!(work.is_null(), "{log}");
+        } else {
+            assert_eq!(work["completed"], if width == "local" { 0 } else { 3 }, "{log}");
+            assert_eq!(work["resumed"], if width == "local" { 3 } else { 0 }, "{log}");
+        }
         let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap();
         let names: std::collections::BTreeSet<_> = messages.lines()
             .filter_map(|line| line.split_once("info: task prefix ").map(|(_, id)| id)).collect();
         assert_eq!(names.len(), 3, "{messages}");
         assert_eq!(messages.matches("[Term] id True.intro : True @").count(), 3, "{messages}");
+        assert_eq!(messages.matches("[Term] identityProof (isBinder := true) : ∀ (p : Prop), p → p").count(), 2, "{messages}");
         for probe in ["[Tactic]", "after no goals", "identityProof", "hp", "hq"] {
             assert!(messages.contains(probe), "missing {probe}: {messages}");
         }
         assert!(!messages.contains("<context-not-available>"));
         (messages, row["artifact"].clone(), row["selfDigests"].clone())
     };
-    let expected = run("local");
-    for width in ["1", "2", "3"] {
+    let expected = run("0");
+    for width in ["local", "1", "2", "3"] {
         assert_eq!(run(width), expected, "proof readers {width}");
     }
 }

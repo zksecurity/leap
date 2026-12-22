@@ -9,6 +9,7 @@ description = "Lean 4.35's runtime object model, .olean/.ir reader and IR interp
 [dependencies]
 leap-sys = { path = "../leap-sys" }
 libc = "0.2"
+memmap2 = "0.9"
 blake3 = "1"
 num-bigint = "0.4"
 num-traits = "0.2"

@@ -78,6 +78,9 @@ pub(crate) struct BranchContext {
     dassign: Vec<(u32, Delayed)>,
     lmvars: Vec<(u32, u32, u32)>,
     lassign: Vec<Option<u32>>,
+    // Restored declarations still own their native IDs, but do not
+    // advance the Lean metavariable counters of the proof.
+    undone: (super::UndoneSpan, super::UndoneSpan),
     fvar_alias: FxHashMap<u32, u32>,
 }
 
@@ -197,6 +200,7 @@ impl BranchContext {
             dassign,
             lmvars,
             lassign,
+            undone: (m.undone.0.span(0, m.mvars.len() as u32), m.undone.1.span(0, m.lmvars.len() as u32)),
             fvar_alias: m.st.fvar_alias.clone(),
         }
     }
@@ -315,6 +319,8 @@ impl BranchContext {
             .iter().copied()
             .map(|l| l.map(|i| levels[i as usize]))
             .collect();
+        m.undone.0.set_span(&self.undone.0);
+        m.undone.1.set_span(&self.undone.1);
         m.assign_epoch += 1;
         m.delayed_wb_epoch += 1;
         m.last_lassign_change = m.imv_epoch();
@@ -344,6 +350,23 @@ mod tests {
 
     fn meta() -> Meta {
         Meta::new(Store::empty(), Env::new(Vec::new()), Info::default())
+    }
+
+    #[test]
+    fn restored_header_variables_stay_undone_in_the_proof() {
+        let mut source = meta();
+        let ty = source.st.sort(Level(0));
+        let scope = source.save();
+        source.new_mvar(ty, MKind::Natural);
+        source.new_lmvar();
+        source.restore(scope);
+        source.new_mvar(ty, MKind::Natural);
+        source.new_lmvar();
+        let packet = BranchContext::capture(&source, TermRoots::default());
+        let mut target = meta();
+        packet.replay(&mut target);
+        assert_eq!(target.undone.0.0, [(0, 1)]);
+        assert_eq!(target.undone.1.0, [(0, 1)]);
     }
 
     #[test]

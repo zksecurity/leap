@@ -1084,21 +1084,18 @@ fn activate_command<C: Core, T>(
     let sync = std::mem::replace(&mut rt.host.sync, super::super::state::Sync::for_isolated_scope(fns, mvars, lmvars));
     let reducibility = std::mem::take(&mut rt.host.reducibility);
     let grind = std::mem::take(&mut rt.host.grind_simprocs);
-    let command = std::mem::replace(&mut rt.host.command, false);
-    let lean_frames = std::mem::take(&mut rt.host.lean_frames);
-    let core_state = rt.host.replace_core_state(None);
-    let realizing = std::mem::take(&mut rt.host.realizing);
-    let adds_native = rt.host.adds_native.take();
+    // A proof can be demanded from inside a tactic or a message formatter.
+    // Its callbacks belong to the proof, including during diagnostic conversion.
+    let mut calls = super::super::TaskCalls::empty();
+    calls.exchange(&mut rt.host);
+    let scope_frame = rt.host.scope_frame.take();
     // A native command starts without a Lean metavariable frame.
     // Its first callback establishes the base at that callback's entry,
     // after any intervening native assignments.
     let result = f(rt);
     super::super::messages::freeze(rt);
-    rt.host.adds_native = adds_native;
-    rt.host.realizing = realizing;
-    rt.host.replace_core_state(core_state);
-    rt.host.lean_frames = lean_frames;
-    rt.host.command = command;
+    rt.host.scope_frame = scope_frame;
+    calls.exchange(&mut rt.host);
     rt.host.grind_simprocs = grind;
     rt.host.reducibility = reducibility;
     rt.host.sync.end_declaration();

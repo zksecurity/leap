@@ -68,20 +68,21 @@ impl<S: 'static> CommandWorker<S> {
     ) -> Result<Starting<S>, String> {
         let (jobs, requests) = channel::<Job<S>>();
         let (ready, started) = channel();
-        let thread = Builder::new()
-            .name("Lean command".into())
-            .stack_size(crate::stack::STACK_BYTES)
-            .spawn(move || {
-                // No work can have run on a failed bootstrap. Keep the
-                // installed runtime alive through the state's drop.
-                let mut worker = match bootstrap() {
-                    Ok(worker) => worker,
-                    Err(reason) => { let _ = ready.send(Err(reason)); return; }
-                };
-                if ready.send(Ok(())).is_err() { return; }
+        let thread = crate::stack::spawn(Builder::new().name("Lean command".into()), move || {
+            // No work can have run on a failed bootstrap. Keep the
+            // installed runtime alive through the state's drop.
+            let mut worker = match bootstrap() {
+                Ok(worker) => worker,
+                Err(reason) => { let _ = ready.send(Err(reason)); return; }
+            };
+            if ready.send(Ok(())).is_ok() {
                 for job in requests { job(&mut worker.0); }
-            })
-            .map_err(|error| format!("starting a command reader: {error}"))?;
+            }
+            // The allocator's free lists belong to this thread. Release
+            // its empty chunks after dropping the engine and runtime.
+            drop(worker);
+            lean_rt::obj::reclaim_unused_small_objects_now();
+        }).map_err(|error| format!("starting a command reader: {error}"))?;
         Ok(Starting {
             worker: Self { jobs: Some(jobs), thread: Some(thread) },
             started,
@@ -151,6 +152,26 @@ mod tests {
     fn startup_errors_refuse_the_reader_before_submission() {
         let start = CommandWorker::<()>::start::<()>(|| Err("invalid import".into()));
         assert_eq!(start.err().as_deref(), Some("invalid import"));
+    }
+
+    #[test]
+    fn command_readers_enforce_the_owners_stack_limit() {
+        use crate::stack;
+        let worker = CommandWorker::start(|| Ok(((), ()))).unwrap();
+        let result = worker.submit(|_| {
+            let top = stack::switch(None);
+            assert_ne!(top, 0);
+            let result = stack::isolated(|| {
+                stack::switch(Some(top + stack::STACK_BYTES));
+                assert!(!stack::ok());
+                stack::switch(None);
+                Ok(())
+            });
+            assert!(stack::ok());
+            result
+        }).unwrap().wait().unwrap();
+        assert_eq!(result.unwrap_err(), "declined: recursion depth");
+        assert!(!worker.submit(|_| stack::exceeded()).unwrap().wait().unwrap());
     }
 
     #[test]

@@ -227,11 +227,7 @@ mod branch_body_tests {
             modifiers: super::super::predef::Modifiers::default(),
             fork: true,
         };
-        let commit = AsyncProofCommit {
-            lparams: vec![u], ty, decl_name: name,
-            decl: Syntax::ident(name), decl_id: Syntax::ident(name),
-            fun_local: Some(5), fun_lctx: crate::meta::Ctx(0), info_enabled: true,
-        };
+        let commit = AsyncProofCommit { lparams: vec![u], ty, info_enabled: true };
         let original = inputs.decl.clone();
         let published = source.st.publish();
         let mut owner = Elab::new(source);
@@ -248,13 +244,11 @@ mod branch_body_tests {
         assert_eq!(inputs.ty_stx.unwrap().atom_val(), Some("Nat"));
         assert_eq!(inputs.ty, copied.ty);
         assert!(inputs.fork);
-        assert_eq!(target.st.names.display(copied.decl_name), "Proof.body");
         assert_eq!(target.st.names.display(copied.lparams[0]), "u");
-        assert_eq!(copied.decl.ident_name(), Some(copied.decl_name));
-        assert_eq!(copied.decl_id.ident_name(), Some(copied.decl_name));
+        assert_eq!(inputs.decl.ident_name(), Some(inputs.decl_name));
+        assert_eq!(inputs.decl_id.ident_name(), Some(inputs.decl_name));
         let crate::expr::E::Const(copied_nat, _) = target.st.get(copied.ty) else { panic!("commit type") };
         assert_eq!(target.st.names.display(copied_nat), "Nat");
-        assert_eq!(copied.fun_local, Some(5));
         assert!(copied.info_enabled);
     }
 }
@@ -264,11 +258,6 @@ mod branch_body_tests {
 struct AsyncProofCommit {
     lparams: Vec<Name>,
     ty: Expr,
-    decl_name: Name,
-    decl: Syntax,
-    decl_id: Syntax,
-    fun_local: Option<u32>,
-    fun_lctx: crate::meta::Ctx,
     info_enabled: bool,
 }
 
@@ -2034,10 +2023,9 @@ impl<C: Core> Elab<C> {
             header, ty, ty_stx, saved, header_ids, bfvars, body_lctx, used_for_thm, var_ids,
             fun_local, termination, user_univs, modifiers, fork,
         };
-        let result = if let Some((lparams, ty, export)) = signature {
+        let mut result = if let Some((lparams, ty, export)) = signature {
             let abandoned = crate::env::Const { name: decl_name, lparams: lparams.clone(), ty, kind: crate::env::Kind::Axiom, unsafe_: false };
-            let commit = AsyncProofCommit { lparams, ty, decl_name, decl: decl.clone(), decl_id: decl_id.clone(),
-                fun_local, fun_lctx, info_enabled: proof_info.is_some() };
+            let commit = AsyncProofCommit { lparams, ty, info_enabled: proof_info.is_some() };
             // The signature owns the auxiliaries in its type. Publish them
             // before starting the proof on either schedule, so a realization
             // made in the proof follows the header in the module journal.
@@ -2071,23 +2059,43 @@ impl<C: Core> Elab<C> {
                     ty: crate::env::strip_unexported_mdata(self.m.st(), commit.ty), unsafe_,
                     kind: crate::env::Kind::Thm { value: crate::env::LazyExpr::Pending(index), all: crate::env::Block::Alone },
                 };
+                // Leave the recursive local and the parameters on the
+                // proof branch. The constant's binder is outside both,
+                // as it is when elaborate_decl_body returns inline.
+                let outer = self.m.ctx_erase(inputs.saved, &inputs.header_ids);
                 let body = ProofBody::capture(self, inputs, commit);
+                self.m.set_lctx(outer);
                 let (proof, pending) = reader.submit(self, body, index, decl_name).map_err(Ex::error)?;
                 Ok(Declaration::Scheduled { signature, exported: export, group, proof, pending })
             } else {
-                self.in_decl_task_log(decl_name, |me| me.finish_proof_body(inputs, commit).or_else(|ex| {
+                let run = |me: &mut Self| me.in_decl_task_log(decl_name, |me| me.finish_proof_body(inputs, commit).or_else(|ex| {
                     // A proof exception leaves the main branch's signature available.
                     me.install_abandoned_theorem(abandoned, export)?;
                     me.abandoned_theorem = Some((decl_name, attrs));
                     me.log_async_exception(ex)?;
                     Err(Ex::abort())
-                })).map(Declaration::Complete)
+                })).map(Declaration::Complete);
+                if top_level { self.with_inline_proof(run) } else { run(self) }
             }
         } else {
             self.elaborate_decl_body(inputs).map(Declaration::Complete)
         };
         if let Some(start) = proof_info {
             use super::info_tree::{Context, Info, Tree};
+            // Both binders belong to the proof's final context. Its
+            // constant is visible on the command branch after installation,
+            // but not in the snapshot at which the proof starts.
+            if let Ok(declaration) = &mut result {
+                let (levels, pending) = match declaration {
+                    Declaration::Complete(proof) => (&proof.lparams, None),
+                    Declaration::Scheduled { signature, pending, .. } => (&signature.lparams, Some(pending)),
+                };
+                let before = self.info.trees.len();
+                self.add_proof_binders(decl, decl_id, decl_name, levels, fun_local, fun_lctx);
+                if let Some(pending) = pending {
+                    pending.binders = self.info.trees.len() - before;
+                }
+            }
             let children = self.info.trees.split_off(start);
             let body = Tree::Node(Info::AsyncBody { stx: val.clone() }, children);
             // The proof's tree retains the options in force while its enclosing declaration elaborates.
@@ -2151,7 +2159,9 @@ impl<C: Core> Elab<C> {
         self.register_name_prefixes(name)
     }
 
+    #[inline(never)]
     fn finish_proof_body(&mut self, inputs: DeclBodyInputs, commit: AsyncProofCommit) -> R<Elaborated> {
+        let _budget = (self.commands_running == 1 && !self.in_example).then(crate::stack::proof_budget);
         // Core.wrapAsync gives the task a copy of the macro scope supply.
         // Attributes on the parent resume at the end of the signature.
         let n = self.m.st_ref().ex.len();
@@ -2165,9 +2175,9 @@ impl<C: Core> Elab<C> {
         value
     }
 
-    /// Check a proof against its committed signature and add the branch's binder info.
+    /// Check a proof against its committed signature.
     fn commit_async_decl_body(&mut self, mut proof: Elaborated, commit: AsyncProofCommit) -> R<Elaborated> {
-        let AsyncProofCommit { lparams, ty, decl_name, decl, decl_id, fun_local, fun_lctx, info_enabled } = commit;
+        let AsyncProofCommit { lparams, ty, .. } = commit;
         // `commitConst` requires the proof declaration to agree with the main branch's signature.
         if proof.lparams != lparams {
             let names = |ps: &[Name]| ps.iter().map(|&p| self.m.st_ref().names.display(p)).collect::<Vec<_>>().join(", ");
@@ -2179,27 +2189,23 @@ impl<C: Core> Elab<C> {
         }
         proof.ty = ty;
         proof.lparams = lparams;
-        if info_enabled {
-            use super::info_tree::{Context, Elaborator, Made, Tree};
-            // `addPreDefInfo`: the constant's binder is part of the proof branch.
-            let levels: Vec<_> = proof.lparams.iter().map(|&n| self.m.st().lv.param(n)).collect();
-            let term = self.m.st().cnst(decl_name, &levels);
-            let selection = self.pre_def_ref(&decl);
-            let Made::Node(binder) = self.mk_term_info(Elaborator::Anonymous, &selection, term, None, None, true)
-                else { unreachable!("a constant binder is not postponed") };
-            let context = match self.lean_meta_command_info_context() {
-                Some(Ok(context)) => Context::SavedCommand(context),
-                Some(Err(message)) => return Err(Ex::error(message)),
-                None => Context::Command,
-            };
-            self.info.trees.push(Tree::Context(context, Box::new(Tree::Node(binder, Vec::new()))));
-            // `finishElab` also records the auxiliary local used for recursive references.
-            if let Some(local) = fun_local {
-                let term = self.m.st().fvar(local);
-                self.add_term_info(&decl_id, term, None, Some(fun_lctx), Elaborator::Anonymous, true);
-            }
-        }
         Ok(proof)
+    }
+
+    fn add_proof_binders(&mut self, decl: &Syntax, decl_id: &Syntax, name: Name, lparams: &[Name], fun_local: Option<u32>, fun_lctx: crate::meta::Ctx) {
+        use super::info_tree::{Context, Elaborator, Made, Tree};
+        // `addPreDefInfo` records the constant under the committed signature.
+        let levels: Vec<_> = lparams.iter().map(|&n| self.m.st().lv.param(n)).collect();
+        let term = self.m.st().cnst(name, &levels);
+        let selection = self.pre_def_ref(decl);
+        let Made::Node(binder) = self.mk_term_info(Elaborator::Anonymous, &selection, term, None, None, true)
+            else { unreachable!("a constant binder is not postponed") };
+        self.info.trees.push(Tree::Context(Context::Command, Box::new(Tree::Node(binder, Vec::new()))));
+        // `finishElab` also records the auxiliary local used for recursive references.
+        if let Some(local) = fun_local {
+            let term = self.m.st().fvar(local);
+            self.add_term_info(decl_id, term, None, Some(fun_lctx), Elaborator::Anonymous, true);
+        }
     }
 
     /// Elaborate a declaration body from the state captured after its header.

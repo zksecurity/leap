@@ -67,6 +67,8 @@ pub(crate) struct Pending {
     pub(crate) header_revision: usize,
     pub(in crate::elab) name: Name,
     pub(in crate::elab) goals_accomplished: Option<crate::syntax::Syntax>,
+    /// Final binder nodes made on the command branch after the proof's children.
+    pub(in crate::elab) binders: usize,
     owner: Rc<Owner>,
     tasks_before: usize,
     installed: Option<Box<Report>>,
@@ -669,6 +671,9 @@ impl Input {
         let verify = executor.verify();
         let mut layer = Meta::<C>::enter(e).ok_or("no proof runtime")?;
         let rt = &mut layer.rt;
+        // A conflict can discard the uncommitted lane only until its
+        // first irreversible operation. Later bodies run in source order.
+        if rt.host.proofs.external.get() { return Err("external effects already committed".into()); }
         let frozen = env::freeze_current(rt, module).map_err(|Trap(t)| t)?;
         let frame = Frame {
             command, opts, position, scope, quotation, reference, suppress, parser,
@@ -727,12 +732,16 @@ impl Input {
             reply: RefCell::new(reply),
         });
         let mut layer = Meta::<C>::enter(e).ok_or("no proof runtime")?;
+        if owner.reply.borrow().is_some() {
+            let (gate, _) = layer.rt.shared_ref_state().expect("proof reader gate");
+            gate.submitted(index);
+        }
         layer.rt.host.proofs.add(&owner);
         drop(layer);
         e.info.proof_epoch = Some(epoch);
         Ok((proof, Pending {
             index, name, kernel_position, header_records, header_revision, owner, goals_accomplished: None,
-            tasks_before: self.tasks_before, installed: None,
+            tasks_before: self.tasks_before, installed: None, binders: 0,
         }))
     }
 }
@@ -834,7 +843,8 @@ impl Owner {
             return result.as_ref().map(|_| ()).map_err(Clone::clone);
         }
         let previous = rt.host.proofs.running.replace(self.index);
-        let mut result = self.run(rt);
+        let _reads = lean_rt::interp::RefObservation::on_owner();
+        let mut result = crate::stack::isolated(|| crate::stack::on_owner(rt, |rt| self.run(rt)));
         rt.host.proofs.running = previous;
         let value = result.as_mut().ok().and_then(|(out, _)| out.take_proof());
         self.proof.finish_on_owner(value);
@@ -970,6 +980,7 @@ pub(super) struct Owners {
     // A resumed body owns its original position, even inside a callback
     // using another environment. It can only demand its predecessors.
     running: Option<usize>,
+    external: std::cell::Cell<bool>,
 }
 
 enum Demand { Kernel, Effects }
@@ -996,6 +1007,24 @@ pub(in crate::elab) fn resolve_nested<C: Core>(e: &mut Elab<C>, n: Name) {
 }
 
 impl Owners {
+    /// Reads of initialized references are common in the frontend.
+    /// Validate the rare write after the readers have stopped, before
+    /// the first mutation. A later header or proof may have used its old
+    /// value even if that later task has already finished.
+    pub(super) fn validate_write(&self, read_after: usize) {
+        if self.running.is_some_and(|index| index <= read_after) {
+            crate::build::recovery::retry_in_order("initialized reference read before its write");
+        }
+    }
+
+    pub(super) fn external_effect(&self) {
+        if self.external.get() { return; }
+        if self.jobs.iter().any(|job| job.strong_count() > 0) {
+            crate::build::recovery::retry_in_order("external IO with an outstanding proof");
+        }
+        self.external.set(true);
+    }
+
     fn add(&mut self, owner: &Rc<Owner>) {
         while self.jobs.front().is_some_and(|job| job.strong_count() == 0) { self.jobs.pop_front(); }
         self.jobs.push_back(Rc::downgrade(owner));
@@ -1170,7 +1199,7 @@ impl Pending {
             all.splice(at..at, (0..tasks.len()).map(|i| tasks.get_owned(i)));
             lint.messages.snapshot_tasks = Some(super::LeanSnapshotTasks::from_vec(all));
         }
-        lint.info.finish_proof(trees)?;
+        lint.info.finish_proof(trees, self.binders, e.m.env().is_commit_abandoned(self.index))?;
         if goals_accomplished {
             lint.frame.goals_accomplished = self.goals_accomplished;
         }

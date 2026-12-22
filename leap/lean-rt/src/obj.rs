@@ -5346,6 +5346,7 @@ impl<'a> Ref<'a> {
     #[cold]
     fn read_shared_ref_cell(self, take: bool) -> Obj {
         mark_impure();
+        if !take { crate::interp::observe_ref_read(self.addr()); }
         let payload = self.cell_val_atomic();
         loop {
             // Taking the cell's reference keeps the object alive until we can duplicate it.

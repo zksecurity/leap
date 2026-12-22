@@ -1133,6 +1133,7 @@ fn build_with(
             return Some(0);
         }
         let single_k = if matches!(inputs, super::Inputs::Plan { .. })
+            && Recovery::edit_supervised()
             && !toolchain
             && parser_bootstrap.is_none()
             && zygote.remaining_unpublished() == 1
@@ -1142,6 +1143,7 @@ fn build_with(
             None
         };
         if let Some(only_k) = single_k {
+            recovery = Recovery::start();
             if only_k >= layout.dep_end && can_save_dep_kernel {
                 zygote.save_dependency_kernel_image(&set_hashes, dep_toolchain_len, cache_source, layout.dep_end);
             }
@@ -1583,7 +1585,8 @@ fn build_with(
                     && (in_process_single || stripe.is_none() || lane.is_none())
                     && sequential.len() == 0
                     && cx.reference.is_none();
-                let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, &mut stages, None);
+                let speculative = recovery.active() && !failure.is_some_and(|f| f.in_order);
+                let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, &mut stages, None, speculative);
                 let reads = if cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
                 let file_name = if cache.is_some() { crate::elab::lean_meta::take_file_name_verdict(&mut cx.e) } else { None };
                 cx.e.leave_local_simp_scope(0);
@@ -1718,6 +1721,9 @@ fn build_with(
         line["instructionParts"] = InstructionParts::now().since(&parts_start);
         if stages.proof_readers.max_pending != 0 {
             line["proofReaders"] = json!(stages.proof_readers);
+        }
+        if failure.is_some_and(|f| f.in_order) {
+            line["proofReaderRetry"] = json!(true);
         }
         // The outermost runs of Lean's own elaborators, tactics and commands on the meta layer in the module, each with
         // every instruction of its run, nested work included: `{kind: [runs, instructions]}`.
@@ -3705,7 +3711,7 @@ pub(super) fn enter_module_lean_meta(cx: &Cx) {
 /// With `stop_after`, it stops after that top-level command and its linters, as [`Status::Probed`], its declarations
 /// not submitted to the kernel.
 #[allow(clippy::too_many_arguments)]
-fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usize, settings: Option<&str>, drop_export_after_start: bool, stages: &mut Stages, stop_after: Option<usize>) -> Status {
+fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usize, settings: Option<&str>, drop_export_after_start: bool, stages: &mut Stages, stop_after: Option<usize>, speculative: bool) -> Status {
     use crate::parse::module::Frontend;
     use crate::parse::parsers::Src;
     let mut mod_phase = crate::instr::raw();
@@ -3855,7 +3861,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     let reader_available = matches!(lint_mode.as_deref(), Ok("worker"));
     let mut pipeline = CommandPipeline {
         // A cache probe can precede the real build in the same lane.
-        readers: if stop_after.is_some() || profiling { CommandReaders::default() } else { CommandReaders::new(reader_available, drop_export_after_start) },
+        readers: if !speculative || profiling { CommandReaders::default() } else { CommandReaders::new(reader_available, drop_export_after_start) },
         proofs: Proofs::default(),
         pending_lints: Default::default(), lints: LintResults::default(),
     };
@@ -5179,7 +5185,7 @@ fn verify_prefix(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, star
     // holds; a command that asks the kernel for a check or query fails the verification.
     let kernel = cx.e.m.kernel.take();
     cx.e.m.kernel_missed = false;
-    let s = module(cx, file, m, k, stock, start, settings, false, stages, Some(last));
+    let s = module(cx, file, m, k, stock, start, settings, false, stages, Some(last), false);
     cx.e.m.kernel = kernel;
     let kernel_missed = std::mem::take(&mut cx.e.m.kernel_missed);
     let reads = crate::elab::lean_meta::take_file_reads(&mut cx.e);

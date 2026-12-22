@@ -431,6 +431,7 @@ type TaskMark = (super::TaskEntryMark, usize, Vec<usize>, Option<crate::meta::He
 struct FiberContext<C: Core> {
     hold: lend::Hold<C>,
     task: Option<Box<TaskContext<C>>>,
+    base: usize,
 }
 
 /// What a Lean task's elaboration has of its own while another task runs, as a thread of its own has in stock: the
@@ -449,6 +450,7 @@ struct TaskContext<C: Core> {
     world: Option<C::Snap>,
     elaboration: TaskElaboration<C>,
     calls: TaskCalls<C>,
+    branch_view: crate::meta::BranchState,
 }
 
 /// The part of a task's context that a declaration's terms make up, which ends with the declaration.
@@ -489,7 +491,6 @@ struct TaskCalls<C: Core> {
     command: bool,
     lean_frames: usize,
     command_aux: usize,
-    branch_view: crate::meta::BranchState,
     adds_native: Option<String>,
     eval_envs: Vec<env::State>,
     eval_envs_held: Vec<Obj>,
@@ -501,6 +502,33 @@ struct TaskCalls<C: Core> {
     formatting_message: bool,
     format_names: reserved::FormatNames,
     unfold_reducible_caches: smallvec::SmallVec<[(usize, terms::transform::UnfoldCache); 2]>,
+}
+
+impl<C: Core> TaskCalls<C> {
+    /// An independent command starts without a Lean caller. A child
+    /// task can inherit selected fields from its creator in `fork`.
+    fn empty() -> Self {
+        Self {
+            tasks: Vec::new(), const_inits: Vec::new(), core_depth: 0, in_diagnostic_run: 0,
+            simp_runs: Vec::new(), parsing: Default::default(), core_state: None, info_conv: None,
+            realizing: Vec::new(), command: false, lean_frames: 0, command_aux: 0, adds_native: None,
+            eval_envs: Vec::new(), eval_envs_held: Vec::new(), term_states: Default::default(),
+            unfold_failure: None, fresh_marks: Vec::new(), message_scope: None, forward_depth: 0,
+            formatting_message: false, format_names: Default::default(), unfold_reducible_caches: Default::default(),
+        }
+    }
+
+    fn exchange(&mut self, h: &mut MetaHost<C>) {
+        macro_rules! fields { ($($f:ident),* $(,)?) => { $(std::mem::swap(&mut h.$f, &mut self.$f);)* } }
+        fields!(tasks, const_inits, core_depth, in_diagnostic_run, simp_runs, parsing, info_conv, realizing, command, lean_frames, command_aux, adds_native, eval_envs,
+            eval_envs_held, term_states, unfold_failure, fresh_marks, message_scope, forward_depth, formatting_message, format_names,
+            unfold_reducible_caches);
+        // Native code holds the cell. The task's Lean caller is its value.
+        self.core_state = h.replace_core_state(self.core_state.take());
+        h.reducible_target_cache = None;
+        h.live_inst_cache = None;
+        h.find_neg_cache.clear();
+    }
 }
 
 impl<C: Core> TaskContext<C> {
@@ -526,31 +554,19 @@ impl<C: Core> TaskContext<C> {
             generation: el.reset_generation,
             world: None,
             elaboration: TaskElaboration::fork(rt),
+            branch_view: crate::meta::BranchState { view: h.exts.none_hidden(), aux_revision: 0 },
             calls: TaskCalls {
-                tasks: Vec::new(),
-                const_inits: Vec::new(),
                 core_depth: h.core_depth,
                 in_diagnostic_run: h.in_diagnostic_run,
-                simp_runs: Vec::new(),
-                parsing: Default::default(),
-                core_state: None,
-                info_conv: None,
                 realizing: h.realizing.clone(),
                 command: h.command,
                 lean_frames: h.lean_frames,
                 command_aux: h.command_aux,
-                branch_view: crate::meta::BranchState { view: h.exts.none_hidden(), aux_revision: 0 },
                 adds_native: h.adds_native.clone(),
                 eval_envs: h.eval_envs.clone(),
                 eval_envs_held: held,
                 term_states: h.term_states.fork(),
-                unfold_failure: None,
-                fresh_marks: Vec::new(),
-                message_scope: None,
-                forward_depth: 0,
-                formatting_message: false,
-                format_names: Default::default(),
-                unfold_reducible_caches: smallvec::SmallVec::new(),
+                ..TaskCalls::empty()
             },
         }
     }
@@ -600,18 +616,9 @@ impl<C: Core> TaskContext<C> {
     fn exchange(&mut self, rt: &mut Rt<MetaHost<C>>, finished: bool) {
         use std::mem::swap;
         let h = &mut rt.host;
-        let c = &mut self.calls;
-        macro_rules! fields { ($($f:ident),* $(,)?) => { $(swap(&mut h.$f, &mut c.$f);)* } }
-        fields!(tasks, const_inits, core_depth, in_diagnostic_run, simp_runs, parsing, info_conv, realizing, command, lean_frames, command_aux, adds_native, eval_envs,
-            eval_envs_held, term_states, unfold_failure, fresh_marks, message_scope, forward_depth, formatting_message, format_names,
-            unfold_reducible_caches);
-        // Native code holds the cell; the task's Lean caller is its value.
-        c.core_state = h.replace_core_state(c.core_state.take());
+        self.calls.exchange(h);
         // The engine's view of the module's constants is the running native call's.
-        h.elab_held().m.swap_branch_view(&mut c.branch_view);
-        h.reducible_target_cache = None;
-        h.live_inst_cache = None;
-        h.find_neg_cache.clear();
+        h.elab_held().m.swap_branch_view(&mut self.branch_view);
         let e = &mut self.elaboration;
         h.hs.exchange_task_bindings(&mut e.bindings);
         swap(&mut h.sync, &mut e.sync);
@@ -627,6 +634,8 @@ impl<C: Core> Host for MetaHost<C> {
     fn readers_interrupted(rt: &mut Rt<Self>) -> lean_rt::interp::R<()> {
         proof_worker::Owners::resume(rt)
     }
+    fn validate_ref_write(&self, after: usize) { self.proofs.validate_write(after); }
+    fn external_effect(&self) { self.proofs.external_effect(); }
     fn can_hold_local_handles(&self) -> bool { self.has_elab() }
     fn cell_context(rt: &Rt<Self>) -> &usize { env::cell_context(rt) }
     /// Printed output goes into the message lines of the module elaborating.
@@ -665,19 +674,19 @@ impl<C: Core> Host for MetaHost<C> {
     /// (`TaskContext`), and the stack limit counts from its own stack. A task that has not run holds what the running
     /// one does, in the context it was created with.
     fn switch_task(rt: &mut Rt<Self>, out: &mut lean_rt::tasks::HostState, into: &mut lean_rt::tasks::HostState, finished: bool, stack_top: Option<usize>) {
-        crate::stack::switch(stack_top);
-        let (mut hold, task) = match into.0.take() {
+        let (mut hold, task, base) = match into.0.take() {
             Some(b) if b.is::<FiberContext<C>>() => {
-                let FiberContext { hold, task } = *b.downcast::<FiberContext<C>>().expect("a fiber context");
-                (hold, task)
+                let FiberContext { hold, task, base } = *b.downcast::<FiberContext<C>>().expect("a fiber context");
+                (hold, task, Some(base))
             }
-            Some(b) => (lend::Hold::running(&rt.host), Some(b.downcast::<TaskContext<C>>().expect("the meta layer's task context"))),
-            None => (lend::Hold::running(&rt.host), None),
+            Some(b) => (lend::Hold::running(&rt.host), Some(b.downcast::<TaskContext<C>>().expect("the meta layer's task context")), stack_top),
+            None => (lend::Hold::running(&rt.host), None, stack_top),
         };
+        let base = crate::stack::switch(base);
         let task = TaskContext::switch(rt, task, finished, stack_top.is_some());
         hold.exchange(&mut rt.host);
         if !finished {
-            out.0 = Some(Box::new(FiberContext { hold, task }));
+            out.0 = Some(Box::new(FiberContext { hold, task, base }));
         }
     }
     /// A task runs on its own copy of Lean's state (`Core.wrapAsync`) and names what it adds from a child of the
@@ -8261,6 +8270,31 @@ impl<C: Core> Elab<C> {
             return Err("meta layer unavailable".into());
         };
         lsp_server::encode_module_refs(&mut meta.rt, version, mod_name, header, parts)
+    }
+
+    /// Reserve the command's conversion epoch at the signature, as a
+    /// published proof does. Conversions inside the body use its own
+    /// child generator and cannot advance the parent's supply.
+    pub(super) fn with_inline_proof<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        // Only instance registrations cross into a proof branch. An
+        // alpha-equivalent answer can carry the hygiene of its original
+        // binder, so neither branch may inherit the other's answers.
+        let outer = self.m.stash_xcache();
+        self.m.engine().synth.clear_answers();
+        let result = self.with_proof_epoch(f);
+        self.m.restore_xcache(outer);
+        result
+    }
+
+    fn with_proof_epoch<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        if let Some(mut layer) = Meta::enter(self) {
+            let rt = &mut layer.rt;
+            let epoch = info::reserve_epoch(rt);
+            let value = crate::stack::on_owner(rt, |rt| frame::with_proof_runs(rt, epoch.index, |rt| f(rt.elab())));
+            rt.elab().info.proof_epoch = Some(epoch);
+            return value;
+        }
+        f(self)
     }
 
     /// Freeze native trees and keep async proof bodies behind their holes in `info.lazy`.

@@ -94,6 +94,8 @@ impl Context {
 struct Fiber {
     /// Its machine stack; the first fiber is the thread itself.
     stack: Option<fiber::Stack>,
+    /// The active stack can belong to a nested synchronous call.
+    guard: Option<(usize, usize)>,
     sp: fiber::Sp,
     ctx: Context,
     /// Whether it waits to be woken.
@@ -257,9 +259,30 @@ impl Scheduler {
 fn current<H: Host>(rt: &mut Rt<H>) -> usize {
     let s = &mut rt.tasks.sched;
     if s.fibers.is_empty() {
-        s.fibers.push(Some(Fiber { stack: None, sp: std::ptr::null_mut(), ctx: Context::new(crate::interp::Stack::none()), blocked: false, queued: false, io_request: None, start: None, task: None }));
+        s.fibers.push(Some(Fiber { stack: None, guard: None, sp: std::ptr::null_mut(), ctx: Context::new(crate::interp::Stack::none()), blocked: false, queued: false, io_request: None, start: None, task: None }));
     }
     s.current
+}
+
+/// Give a reentrant command the same machine and interpreter stack
+/// space as a top-level call. Keep the current task's identity, including
+/// across yields to Lean fibers, and restore its caller on either exit.
+pub fn with_fresh_stack<H: Host, T>(rt: &mut Rt<H>, run: impl FnOnce(&mut Rt<H>) -> T) -> T {
+    let cur = current(rt);
+    let (mut stack, mut interp) = rt.tasks.sched.pool.pop().unwrap_or_else(|| (fiber::Stack::new(), crate::interp::Stack::new()));
+    let guard = rt.tasks.sched.fibers[cur].as_mut().unwrap().guard.replace(stack.guard());
+    std::mem::swap(&mut rt.stack, &mut interp);
+    let frames = std::mem::take(&mut rt.frames);
+    let trapped = std::mem::take(&mut rt.trapped_frames);
+    crate::segv::run_on(Some(stack.guard()));
+    let result = fiber::call(&mut stack, || run(rt));
+    crate::segv::run_on(guard);
+    rt.tasks.sched.fibers[cur].as_mut().unwrap().guard = guard;
+    rt.frames = frames;
+    rt.trapped_frames = trapped;
+    std::mem::swap(&mut rt.stack, &mut interp);
+    rt.tasks.sched.recycle(stack, interp);
+    result.unwrap_or_else(|p| std::panic::resume_unwind(p))
 }
 
 /// Exchange the runtime's state with context `ctx`.
@@ -297,7 +320,7 @@ fn switch_to<H: Host>(rt: &mut Rt<H>, next: usize) {
     rt.tasks.sched.current = next;
     let save: *mut fiber::Sp = &mut rt.tasks.sched.fibers[cur].as_mut().unwrap().sp;
     let to = rt.tasks.sched.fibers[next].as_ref().unwrap().sp;
-    crate::segv::run_on(rt.tasks.sched.fibers[next].as_ref().unwrap().stack.as_ref().map(|s| s.guard()));
+    crate::segv::run_on(rt.tasks.sched.fibers[next].as_ref().unwrap().guard);
     unsafe { fiber::switch(save, to) };
     resumed(rt);
 }
@@ -352,7 +375,7 @@ fn spawn<H: Host>(rt: &mut Rt<H>, task: Obj, host: HostState, run: impl FnOnce(&
     let s = &mut rt.tasks.sched;
     let mut ctx = Context::new(interp);
     ctx.host = host;
-    let fiber = Fiber { stack: Some(stack), sp, ctx, blocked: false, queued: false, io_request: None, start: Some(start), task: Some(task) };
+    let fiber = Fiber { guard: Some(stack.guard()), stack: Some(stack), sp, ctx, blocked: false, queued: false, io_request: None, start: Some(start), task: Some(task) };
     let id = match s.fibers.iter().position(|f| f.is_none()) {
         Some(i) => {
             s.fibers[i] = Some(fiber);
@@ -1165,6 +1188,38 @@ mod tests {
         };
         let mut rt = Rt::new(NoHost);
         assert!(task_value(&mut rt, task).is_err());
+    }
+
+    #[test]
+    fn synchronous_calls_own_their_stacks_across_task_switches() {
+        let mut rt = Rt::new(NoHost);
+        rt.frames.push(10);
+        rt.trapped_frames.push(11);
+        let mut result = Vec::new();
+        with_fresh_stack(&mut rt, |rt| {
+            assert!(!rt.stack_in_use());
+            assert!(rt.trapped_frames.is_empty());
+            rt.frames.push(20);
+            let guard = rt.tasks.sched.fibers[0].as_ref().unwrap().guard.unwrap();
+            let task = pending_task(rt, Obj::string("action"));
+            spawn(rt, task, HostState::default(), |rt| {
+                assert!(!rt.stack_in_use());
+                Ok(())
+            });
+            with_fresh_stack(rt, |rt| {
+                assert!(!rt.stack_in_use());
+                rt.trapped_frames.push(31);
+                assert_ne!(rt.tasks.sched.fibers[0].as_ref().unwrap().guard, Some(guard));
+                result.push(30);
+            });
+            assert_eq!(rt.tasks.sched.fibers[0].as_ref().unwrap().guard, Some(guard));
+            assert!(rt.trapped_frames.is_empty());
+            result.extend_from_slice(&rt.frames);
+        });
+        assert_eq!(rt.tasks.sched.fibers[0].as_ref().unwrap().guard, None);
+        assert_eq!(rt.trapped_frames, [11]);
+        result.extend_from_slice(&rt.frames);
+        assert_eq!(result, [30, 20, 10]);
     }
 
     /// A pending task of the waiting runtime that has an action and that another runtime observes completes only

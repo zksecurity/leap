@@ -2045,8 +2045,8 @@ impl CommandInfo {
     /// The command creates the asynchronous body node and any binder
     /// information already available at the header. Attach the task's
     /// children before the first consumer can substitute that assignment.
-    pub(super) fn finish_proof(&mut self, trees: Vec<Obj<lean::InfoTree>>) -> std::result::Result<(), String> {
-        if trees.is_empty() { return Ok(()); }
+    pub(super) fn finish_proof(&mut self, trees: Vec<Obj<lean::InfoTree>>, binders: usize, abandoned: bool) -> std::result::Result<(), String> {
+        if trees.is_empty() && (!abandoned || binders == 0) { return Ok(()); }
         let bodies = self.bodies.as_ref().ok_or("missing proof assignment")?;
         if bodies.complete.get().is_some() || bodies.lazy.borrow().len() != 1 {
             return Err("proof assignment is ambiguous or already read".into());
@@ -2054,7 +2054,15 @@ impl CommandInfo {
         let entry = bodies.lazy.borrow().get(0).expect("one proof");
         let lean::InfoTreeView::Context(ctx) = entry.snd().view() else { return Err("missing proof context".into()); };
         let lean::InfoTreeView::Node(node) = ctx.t().view() else { return Err("missing proof body".into()); };
-        let children = trees.into_iter().fold(node.children().to_owned(), state::pa_push);
+        // The header introduces the parameters. The proof follows them,
+        // and only a committed proof gets the declaration's final binders.
+        let mut saved = Vec::new();
+        state::pa_elems(node.children(), &mut saved);
+        let at = saved.len().checked_sub(binders).ok_or("missing proof binders")?;
+        let (header, end) = saved.split_at(at);
+        let children = header.iter().map(|t| (*t).to_owned()).chain(trees)
+            .chain(end.iter().take(if abandoned { 0 } else { binders }).map(|t| (*t).to_owned()));
+        let children = state::pa_from_vec(children.collect());
         let body = Obj::<lean::InfoTree>::node(node.i().to_owned(), children);
         let full = Obj::<lean::InfoTree>::context(ctx.i().to_owned(), body);
         self.bodies = Some(Rc::new(ProofBodies {

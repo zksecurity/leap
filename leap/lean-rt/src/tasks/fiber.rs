@@ -12,38 +12,34 @@ const GUARD_BYTES: usize = 1 << 16;
 
 /// A reserved stack (`STACK_BYTES`, committed as it is touched) with a guard below it.
 pub struct Stack {
-    base: *mut u8,
+    mapping: memmap2::MmapRaw,
 }
 
 impl Stack {
     pub fn new() -> Stack {
         let size = STACK_BYTES + GUARD_BYTES;
-        let base = unsafe {
-            libc::mmap(std::ptr::null_mut(), size, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE, -1, 0)
-        };
-        assert!(base != libc::MAP_FAILED, "reserving a fiber's stack");
-        unsafe { libc::mprotect(base, GUARD_BYTES, libc::PROT_NONE) };
-        Stack { base: base as *mut u8 }
+        let mapping = memmap2::MmapRaw::from(memmap2::MmapOptions::new().len(size).no_reserve_swap()
+            .map_anon().expect("reserving a fiber's stack"));
+        // SAFETY: the first pages of this private reservation have no users.
+        let protected = unsafe { libc::mprotect(mapping.as_mut_ptr().cast(), GUARD_BYTES, libc::PROT_NONE) };
+        assert_eq!(protected, 0, "protecting the fiber's stack guard");
+        Stack { mapping }
     }
     /// The stack's highest address, where it starts.
     pub fn top(&self) -> usize {
-        self.base as usize + GUARD_BYTES + STACK_BYTES
+        self.mapping.as_ptr() as usize + GUARD_BYTES + STACK_BYTES
     }
     /// The guard below the stack, `[low, high)`.
     pub fn guard(&self) -> (usize, usize) {
-        (self.base as usize, self.base as usize + GUARD_BYTES)
+        let base = self.mapping.as_ptr() as usize;
+        (base, base + GUARD_BYTES)
     }
     /// Discard a finished fiber's pages. Keep the top eight pages on the next stack to run:
     /// short tasks touch these pages on every switch into a fresh fiber.
     pub fn release(&self, keep_top: bool) {
         let discard = if keep_top { STACK_BYTES - (32 << 10) } else { STACK_BYTES };
-        unsafe { libc::madvise(self.base.add(GUARD_BYTES) as *mut libc::c_void, discard, libc::MADV_DONTNEED) };
-    }
-}
-
-impl Drop for Stack {
-    fn drop(&mut self) {
-        unsafe { libc::munmap(self.base as *mut libc::c_void, STACK_BYTES + GUARD_BYTES) };
+        // SAFETY: this stack is idle and has no suspended frames.
+        let _ = unsafe { self.mapping.unchecked_advise_range(memmap2::UncheckedAdvice::DontNeed, GUARD_BYTES, discard) };
     }
 }
 
@@ -104,4 +100,35 @@ pub fn prepare(stack: &Stack, entry: extern "C" fn(usize) -> !, arg: usize) -> S
         *sp.add(7) = trampoline as *const () as usize as u64;
     }
     sp as Sp
+}
+
+/// Run a synchronous call on an idle fiber stack. Its caller stays
+/// suspended until all borrows held by the call have been returned.
+pub(super) fn call<T, F: FnOnce() -> T>(stack: &mut Stack, f: F) -> std::thread::Result<T> {
+    struct Call<F, T> {
+        parent: Sp,
+        run: Option<F>,
+        result: Option<std::thread::Result<T>>,
+    }
+    extern "C" fn enter<T, F: FnOnce() -> T>(arg: usize) -> ! {
+        let mut unused = std::ptr::null_mut();
+        // SAFETY: the caller keeps this Call<F, T> on its suspended
+        // stack and lends it exclusively to this entry. Its parent
+        // pointer was saved by the switch below. Never unwind through
+        // the trampoline or resume the entry after returning the result.
+        unsafe {
+            let call = &mut *(arg as *mut Call<F, T>);
+            let run = call.run.take().expect("one stack entry");
+            call.result = Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)));
+            switch(&mut unused, call.parent);
+        }
+        unreachable!("a completed call resumed")
+    }
+    let mut call: Call<F, T> = Call { parent: std::ptr::null_mut(), run: Some(f), result: None };
+    let arg = std::ptr::from_mut(&mut call);
+    let sp = prepare(stack, enter::<T, F>, arg as usize);
+    // SAFETY: sp is a fresh entry on the exclusively borrowed stack,
+    // and enter returns control to this caller exactly once.
+    unsafe { switch(&raw mut (*arg).parent, sp) };
+    call.result.expect("a completed stack call")
 }

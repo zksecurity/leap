@@ -8515,6 +8515,8 @@ fn run_build_streaming(
     prepare_managed_child(build);
     let log_file = std::fs::File::create(log_path).unwrap_or_else(|e| fail(&format!("{}: {e}", log_path.display())));
     let errors = crate::build::output::Errors::for_build(build).unwrap_or_else(|e| fail(&format!("open abstract Unix socket for build diagnostics: {e}")));
+    let mut edit = crate::build::recovery::Edit::supervise(build, out)
+        .unwrap_or_else(|e| fail(&format!("prepare build recovery: {e}")));
     let mut child = build
         .stdout(log_file.try_clone().expect("the build's log"))
         .stderr(log_file)
@@ -8584,6 +8586,14 @@ fn run_build_streaming(
             log_progress(cfg, "Loading toolchain and dependency snapshot...");
         }
         match child.try_wait().expect("poll the build") {
+            Some(status) if edit.retry(status, out).unwrap_or_else(|e| fail(&format!("retry edit: {e}"))) => {
+                guard.disarm();
+                check_received_signal();
+                child = build.spawn().expect("retry the build in source order");
+                guard = ActiveChildGuard::arm(child.id());
+                progress_offset = 0;
+                status_offset = 0;
+            }
             Some(status) => break status,
             None => std::thread::sleep(stream_poll_interval(started.elapsed(), last_activity.elapsed())),
         }

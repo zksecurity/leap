@@ -290,6 +290,7 @@ dependencies = [
  "hashbrown 0.17.1",
  "leap-sys",
  "libc",
+ "memmap2",
  "num-bigint",
  "num-integer",
  "num-traits",

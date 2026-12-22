@@ -594,6 +594,9 @@ impl Meta {
         assert!(!parent.independent_locals);
         parent.independent_locals = true;
         Self::swap_variables(self, outer);
+        // The realization copied aliases for the caller's variables.
+        // The same IDs now denote unrelated binders in the proof.
+        self.st.clear_fvar_aliases();
     }
 
     fn swap_variables(a: &mut Meta, b: &mut Meta) {
@@ -952,6 +955,31 @@ mod tests {
         assert!(inner.st.aliased_roots.is_empty());
         assert!(inner.st.aliased_root_events.is_empty());
         m.restore_realization(inner);
+    }
+
+    #[test]
+    fn proof_binders_do_not_inherit_the_demanding_contexts_aliases() {
+        let mut outer = Meta::new(Store::empty(), Env::new(Vec::new()), Info::default());
+        let prop = outer.st.prop();
+        let n = outer.st.names.of("x");
+        let local = outer.push_local(n, prop, None, BI::Default, false);
+        let root = outer.fvar_id(local);
+        let scope = outer.lctx;
+        outer.lctx = super::super::Ctx(0);
+        let alias = outer.push_local_alias(scope, root, prop, None, false);
+        let id = outer.fvar_id(alias);
+        let saved = outer.realization_environment(false);
+        let mut proof = outer.fork_realization(&saved);
+        assert_eq!(proof.st.fvar_root(id), root);
+        proof.independent_proof_locals(&mut outer);
+        proof.push_local(n, prop, None, BI::Default, false);
+        let second = proof.push_local(n, prop, None, BI::Default, false);
+        assert_eq!(proof.fvar_id(second), id);
+        assert_eq!(proof.st.fvar_root(id), id);
+        assert!(proof.st.aliased_roots.is_empty());
+        outer.restore_realization(proof);
+        assert_eq!(outer.st.fvar_root(id), root);
+        assert_eq!(outer.fvars_in_context(scope, alias), local);
     }
 
     #[test]

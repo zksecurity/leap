@@ -1277,6 +1277,10 @@ impl<H: Host> std::ops::IndexMut<usize> for Functions<H> {
 pub trait Host: Sized {
     /// Resolve effects deferred to the owner before changing any shared cell.
     fn readers_interrupted(_: &mut Rt<Self>) -> R<()> { Ok(()) }
+    /// Validate a write against reads made ahead of an unfinished proof.
+    fn validate_ref_write(&self, _read_after: usize) {}
+    /// A replay must never repeat an external effect.
+    fn external_effect(&self) {}
     /// Whether values returned by host primitives can contain handles local to the current elaboration.
     fn can_hold_local_handles(&self) -> bool;
     /// Native context in which newly allocated mutable cells may retain external handles: where the host keeps it, so
@@ -1605,6 +1609,7 @@ pub(crate) const UNRESOLVED: u32 = u32::MAX;
 /// Initialized reference cells reachable from values shared by the command owner and reader.
 pub struct SharedRefState {
     cells: std::sync::RwLock<rustc_hash::FxHashSet<usize>>,
+    reads: std::sync::Mutex<FxHashMap<usize, usize>>,
     registered_roots: std::sync::Mutex<rustc_hash::FxHashSet<usize>>,
     image_count: usize,
     paused: std::sync::atomic::AtomicBool,
@@ -1618,10 +1623,17 @@ pub struct SharedRefState {
 /// Keeps the owner gate live until the reader has finished or unwound.
 pub struct SharedRefJob {
     state: std::sync::Arc<SharedRefState>,
+    after: Option<usize>,
     completed: bool,
 }
 
 impl SharedRefJob {
+    /// A reader sees the proof prefix at capture, even if the owner has
+    /// submitted more jobs by the time the reader starts.
+    pub fn observe(&self) -> RefObservation {
+        RefObservation::enter(self.after.map(|at| (self.state.clone(), at)))
+    }
+
     /// A speculative result that needs the owner invalidates the other
     /// readers, which may be waiting for its preliminary proof.
     pub fn interrupt(&self, reason: &'static str) -> bool {
@@ -1643,7 +1655,8 @@ impl Drop for SharedRefJob {
 impl SharedRefState {
     pub fn new(cells: rustc_hash::FxHashSet<usize>, image_count: usize) -> std::sync::Arc<Self> {
         std::sync::Arc::new(Self {
-            cells: std::sync::RwLock::new(cells), registered_roots: std::sync::Mutex::new(rustc_hash::FxHashSet::default()),
+            cells: std::sync::RwLock::new(cells), reads: Default::default(),
+            registered_roots: std::sync::Mutex::new(rustc_hash::FxHashSet::default()),
             image_count, paused: std::sync::atomic::AtomicBool::new(false),
             retired: std::sync::atomic::AtomicBool::new(false),
             interruption: std::sync::OnceLock::new(),
@@ -1669,7 +1682,14 @@ impl SharedRefState {
         let mut active = self.active.lock().expect("command reader gate");
         if self.retired() || self.paused() { return None; }
         *active += 1;
-        Some(SharedRefJob { state: std::sync::Arc::clone(self), completed: false })
+        let after = REF_OBSERVER.with_borrow(|obs| obs.as_ref().map(|(_, i)| *i));
+        Some(SharedRefJob { state: std::sync::Arc::clone(self), after, completed: false })
+    }
+
+    /// Subsequent commands can observe initialized references while this
+    /// proof is running. Keep only the latest observation of each cell.
+    pub fn submitted(self: &std::sync::Arc<Self>, index: usize) {
+        REF_OBSERVER.set(Some((self.clone(), index)));
     }
     pub fn end_job(&self, succeeded: bool) {
         let mut active = self.active.lock().expect("command reader gate");
@@ -1708,6 +1728,39 @@ impl SharedRefState {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SharedRefRole { Owner, Reader }
+
+type Observer = Option<(std::sync::Arc<SharedRefState>, usize)>;
+thread_local! {
+    static REF_OBSERVER: std::cell::RefCell<Observer> = const { std::cell::RefCell::new(None) };
+}
+
+/// Read tracking follows the synchronous call across native and interpreted
+/// code. A resumed owner runs after all predecessors and before its caller.
+#[must_use]
+pub struct RefObservation(Observer, std::marker::PhantomData<std::rc::Rc<()>>);
+
+impl RefObservation {
+    fn enter(observer: Observer) -> Self {
+        Self(REF_OBSERVER.replace(observer), std::marker::PhantomData)
+    }
+
+    pub fn on_owner() -> Self { Self::enter(None) }
+}
+
+impl Drop for RefObservation {
+    fn drop(&mut self) { REF_OBSERVER.set(self.0.take()); }
+}
+
+pub(crate) fn observe_ref_read(addr: usize) {
+    REF_OBSERVER.with_borrow(|obs| {
+        let Some((state, index)) = obs else { return };
+        if state.contains(addr) {
+            let mut reads = state.reads.lock().expect("command reader observations");
+            let last = reads.entry(addr).or_default();
+            *last = (*last).max(*index);
+        }
+    });
+}
 
 pub struct Rt<H: Host> {
     pub fns: Functions<H>,
@@ -1767,7 +1820,7 @@ pub struct Rt<H: Host> {
     /// The IR functions running, innermost last, for the context of a trap.
     pub frames: Vec<u32>,
     /// The live stack at a trap's origin, retained while calls unwind.
-    trapped_frames: Vec<u32>,
+    pub(crate) trapped_frames: Vec<u32>,
     /// The number of `[init]` initializers running (`IO.initializing`).
     pub initializing: u32,
     /// The declarations with initializers (`IO Unit` ones and those giving a declaration's value), in the order stock
@@ -2030,12 +2083,17 @@ impl<H: Host> Rt<H> {
         }
     }
 
+    /// An independent entry must not inherit a suspended Lean call's
+    /// value stack or its native backtrace.
+    pub fn stack_in_use(&self) -> bool { self.stack.top != 0 || !self.frames.is_empty() }
+
     pub fn set_shared_refs(&mut self, state: std::sync::Arc<SharedRefState>, role: SharedRefRole) {
         COMMAND_RUNTIME.set(self.tasks.owner_id());
         self.shared_refs = Some((state, role));
     }
 
     pub fn clear_shared_refs(&mut self) {
+        REF_OBSERVER.set(None);
         COMMAND_RUNTIME.set(0);
         self.shared_refs = None;
         self.shared_init_roots.clear();
@@ -2051,6 +2109,7 @@ impl<H: Host> Rt<H> {
             state.interrupt("external IO");
             return trap("command reader performed external IO");
         }
+        self.host.external_effect();
         Ok(())
     }
 
@@ -2086,6 +2145,8 @@ impl<H: Host> Rt<H> {
                         self.tasks.set_active(active);
                         if state.interrupted() { H::readers_interrupted(self)?; }
                     }
+                    let last = state.reads.lock().expect("command reader observations").get(&reference.addr()).copied();
+                    if let Some(after) = last { self.host.validate_ref_write(after); }
                     // Capture the cell, not the value. Ref.modify can leave it
                     // empty between take and put, and can write other cells.
                     if !state.retired() {
@@ -6115,6 +6176,45 @@ mod tests {
         assert_eq!(linked.find_name(c), Some(2));
         assert!(std::ptr::eq(imported, &linked.fns[first as usize]));
         assert!(linked.fns[2].name().same(c));
+    }
+
+    #[test]
+    fn initialized_reference_observations_follow_the_captured_prefix() {
+        let cell = Obj::new_cell(Obj::scalar(7));
+        cell.mark_mt();
+        let addr = cell.borrow().addr();
+        let state = SharedRefState::new([addr].into_iter().collect(), 0);
+        let mut owner = Rt::new(TestHost);
+        owner.set_shared_refs(state.clone(), SharedRefRole::Owner);
+        let read = || drop(cell.borrow().read_ref_cell(false));
+        let last = || state.reads.lock().unwrap().get(&addr).copied();
+        read();
+        assert_eq!(last(), None);
+        state.submitted(1);
+        let job = state.begin_job().unwrap();
+        state.submitted(2);
+        {
+            let _reader = job.observe();
+            read();
+        }
+        assert_eq!(last(), Some(1));
+        {
+            let _resumed = RefObservation::on_owner();
+            read();
+        }
+        assert_eq!(last(), Some(1));
+        read();
+        assert_eq!(last(), Some(2));
+        {
+            let _reader = job.observe();
+            read();
+        }
+        assert_eq!(last(), Some(2));
+        job.finish(true);
+        owner.clear_shared_refs();
+        state.reads.lock().unwrap().clear();
+        read();
+        assert_eq!(last(), None);
     }
 
     #[test]

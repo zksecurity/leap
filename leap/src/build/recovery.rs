@@ -69,6 +69,9 @@ const KERNEL_LOSSES: u32 = 3;
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Failure {
+    /// An earlier body wrote a value that the frontend had already
+    /// observed or attempted external IO while a proof was outstanding.
+    pub in_order: bool,
     /// Whether the kernel process ended while a request of the module's build ran ([`LOST_IN_REQUEST`]): it builds
     /// again with a kernel process of its own.
     pub kernel_lost: bool,
@@ -143,6 +146,38 @@ fn supervise_worker(args: &[String], out: &Path) -> i32 {
 }
 
 struct WorkDir(PathBuf);
+
+/// When the zygote builds the only uncached module itself, the CLI
+/// already owns the process that can be discarded. Reuse the lane
+/// replay protocol without forking an extra frontend or kernel.
+pub(crate) struct Edit {
+    work: WorkDir,
+    failures: Failures,
+}
+
+impl Edit {
+    pub(crate) fn supervise(build: &mut Command, out: &Path) -> std::io::Result<Self> {
+        fs::create_dir_all(out)?;
+        let dir = out.join(format!(".edit-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let work = WorkDir(dir);
+        fs::write(work.0.join("skips.json"), b"{}")?;
+        build.env(RECOVERY, work.0.canonicalize()?);
+        Ok(Self { work, failures: Failures::new() })
+    }
+
+    pub(crate) fn retry(&mut self, status: ExitStatus, out: &Path) -> std::io::Result<bool> {
+        if status.code() != Some(RETRY_IN_ORDER) || !self.failures.is_empty() { return Ok(false); }
+        let lane = out.join("lanes/0");
+        let active = self.work.0.join("active.json");
+        if !active.is_file() { return Ok(false); }
+        let exit = replay_after(status, false, &self.work.0.join("panic.txt"), &active,
+            &mut self.failures, &mut 0, &lane)?;
+        if exit.is_some() { return Ok(false); }
+        fs::write(self.work.0.join("skips.json"), serde_json::to_vec(&self.failures)?)?;
+        Ok(true)
+    }
+}
 
 impl Drop for WorkDir {
     fn drop(&mut self) {
@@ -435,6 +470,16 @@ fn finalize_terminal_lane_exit(
 fn replay_after(result: ExitStatus, oom_evidence: bool, panic_file: &Path, active_file: &Path,
     failures: &mut Failures, outside_kernel_losses: &mut u32, out: &Path) -> std::io::Result<Option<WorkerExit>> {
     let code = result.code().unwrap_or_else(|| 128 + result.signal().unwrap_or(0));
+    if result.code() == Some(RETRY_IN_ORDER) {
+        let Position { module, phase } = serde_json::from_slice(&fs::read(active_file)?)?;
+        let failure = failures.entry(module.clone()).or_default();
+        if phase != Phase::Build || failure.in_order {
+            return Ok(Some(WorkerExit { code, detail: Some(format!("invalid proof retry in {module}")) }));
+        }
+        failure.in_order = true;
+        remove_outputs(out, &module)?;
+        return Ok(None);
+    }
     // A cache failure ends the build: no verdict on the module, which neither builds again nor stands in.
     if result.code() == Some(super::partial::EXIT) {
         let message = fs::read_to_string(panic_file.with_file_name(super::partial::FAILURE_FILE)).ok();
@@ -544,6 +589,15 @@ impl Watch {
 
 /// A lane process's exit status after the module it built: the zygote forks the lane again for its next one.
 pub(super) const NEXT_MODULE: i32 = 75;
+
+const RETRY_IN_ORDER: i32 = 77;
+
+/// Discard a speculative module before publishing it or performing
+/// external IO. Its supervisor starts the same module once in order.
+pub(crate) fn retry_in_order(reason: &str) -> ! {
+    eprintln!("proof reader: retry in source order: {reason}");
+    end_lane(RETRY_IN_ORDER)
+}
 
 /// End a lane's process with `code`, its output flushed: without the thread-local destructors and exit handlers that
 /// `std::process::exit` runs, which would free the state the process shares with its zygote and so copy its pages.
@@ -1732,6 +1786,8 @@ pub(super) struct Recovery {
 }
 
 impl Recovery {
+    pub(super) fn edit_supervised() -> bool { std::env::var_os(RECOVERY).is_some() }
+
     pub fn start() -> Self {
         let Some(dir) = std::env::var_os(RECOVERY).map(PathBuf::from) else { return Self::default() };
         let failures = serde_json::from_slice(&fs::read(dir.join("skips.json")).expect("read build recovery plan"))
@@ -2316,6 +2372,31 @@ mod tests {
         assert_eq!(plan_oom_retry(false, 0), OomAction::FailPermanent);
         assert_eq!(plan_oom_retry(false, 1), OomAction::FailPermanent);
         assert_eq!(plan_oom_retry(false, 2), OomAction::FailPermanent);
+    }
+
+    #[test]
+    fn proof_conflict_retries_only_the_active_build_once_without_a_stand_in() {
+        let dir = std::env::temp_dir().join(format!("leap-proof-replay-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let active = dir.join("active.json");
+        let position = |module: &str, phase| {
+            fs::write(&active, serde_json::to_vec(&Position { module: module.into(), phase }).unwrap()).unwrap();
+        };
+        let exit = Command::new("sh").arg("-c").arg(format!("exit {RETRY_IN_ORDER}")).status().unwrap();
+        let retry = |failures: &mut Failures| {
+            replay_after(exit, false, &dir.join("panic.txt"), &active, failures, &mut 0, &dir).unwrap()
+        };
+        let mut failures = Failures::new();
+        position("A", Phase::Build);
+        fs::write(dir.join("A.messages"), "uncommitted").unwrap();
+        assert!(retry(&mut failures).is_none());
+        assert!(!dir.join("A.messages").exists());
+        assert!(failures["A"].in_order && failures["A"].build.is_none());
+        assert!(retry(&mut failures).is_some());
+        position("B", Phase::Restore);
+        assert!(retry(&mut failures).is_some());
+        assert!(!failures["B"].in_order);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     /// A build process that ended on a cache failure ends the build: no replay, no stand-in, the failure's message as

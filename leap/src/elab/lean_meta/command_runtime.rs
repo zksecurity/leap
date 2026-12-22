@@ -464,6 +464,7 @@ impl Reader {
         }
         // The small-object free lists are thread-local. Reclaim a finished
         // proof's shared roots in the runtime that allocated them.
+        let _reads = job.observe();
         self.released.try_iter().for_each(drop);
         let mut e = Elab::with_kinds(self.engine.enter(input.environment), self.file.kinds.clone());
         self.file.install(&mut e);
@@ -492,6 +493,9 @@ impl Reader {
         // runtime has the ordered kernel. Discard the whole attempt,
         // even if Lean caught the error or otherwise returned success.
         if e.m.kernel_missed { job.interrupt("command needs a kernel query"); }
+        // A caught exception cannot commit a partial proof. Retry on
+        // its owner under the same limit and report it at that command.
+        if crate::stack::take_exceeded() { job.interrupt("recursion depth"); }
         // A dependent proof may have been awaiting a result that cannot
         // cross runtimes. Invalidate it before waking it. Only the job
         // that interrupted the pool can report the original refusal.
@@ -516,6 +520,7 @@ impl Reader {
             env::reader::verify(&layer.rt);
         }
         self.engine.release(e.m);
+        lean_rt::obj::release_unused_small_objects();
         {
             let mut layer = Meta::<NativeMeta>::enter_alone().expect("reader runtime");
             let (state, _) = layer.rt.shared_ref_state().expect("command reader gate");
