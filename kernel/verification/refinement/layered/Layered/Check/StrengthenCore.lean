@@ -103,6 +103,18 @@ inductive CTermHasLiteral (node : Std.U32 → Option expr_ast.Node) : Std.U32 �
   | letVal {kind e t v b} : node e = some (.Let t v b) → CTermHasLiteral node v kind → CTermHasLiteral node e kind
   | letBody {kind e t v b} : node e = some (.Let t v b) → CTermHasLiteral node b kind → CTermHasLiteral node e kind
 
+/-- Numeral syntax uses the three Nat slots even with all native rules disabled. -/
+def NatSlotsClean (W : World) (S_new : Std.U32 → Bool) : Prop :=
+  (∀ n, W.known.nat = some n → S_new n = false) ∧
+  (∀ n, W.known.nat_zero = some n → S_new n = false) ∧
+  (∀ n, W.known.nat_succ = some n → S_new n = false)
+
+/-- Only an authorized comparison can return a Boolean constructor. -/
+def ComparisonSlotsClean (W : World) (S_new : Std.U32 → Bool) : Prop :=
+  ∀ n op, W.natOp n = some op → W.authorized n → (op = .Beq ∨ op = .Ble) →
+    (∀ m, W.known.bool_true = some m → S_new m = false) ∧
+    (∀ m, W.known.bool_false = some m → S_new m = false)
+
 /-- Cleanliness of `Nat`/`Bool` builtin slots (`S_new` does not contain `Nat`/`Bool` builtins;
 `Nat` and `Bool` self-declaration use the Section 5 direct witnesses). -/
 def KnownClean (W : World) (S_new : Std.U32 → Bool) : Prop :=
@@ -895,7 +907,7 @@ theorem schemaStructure_of {W₀ W : World} {S : U32 → Bool} (sub : WorldSubCl
   exact (sub.decl_clean c keep).trans hc
 
 theorem byteArrayTypeSchema_of {W₀ W : World} {S : U32 → Bool} (sub : WorldSubClosed W₀ W S)
-    (hK : KnownClean W₀ S) (hB : ByteArrayKnownClean W₀ S)
+    (hK : NatSlotsClean W₀ S) (hB : ByteArrayKnownClean W₀ S)
     (h : W.ByteArrayTypeSchema) : W₀.ByteArrayTypeSchema := by
   obtain ⟨nat, zero, succ, list, nil, cons, u8, ofNat, arr, mk, bytes, baMk,
     dNat, dZero, dSucc, dList, dNil, dCons, dU8, dOfNat, dArr, dMk, dBytes, dBaMk,
@@ -908,7 +920,7 @@ theorem byteArrayTypeSchema_of {W₀ W : World} {S : U32 → Bool} (sub : WorldS
     dNat, dZero, dSucc, dList, dNil, dCons, dU8, dOfNat, dArr, dMk, dBytes, dBaMk,
     hk.symm ▸ a, (sub.decl_clean _ (hK.1 _ (hk ▸ a))).trans a1, a2,
     hk.symm ▸ b, (sub.decl_clean _ (hK.2.1 _ (hk ▸ b))).trans b1, b2,
-    hk.symm ▸ c, (sub.decl_clean _ (hK.2.2.1 _ (hk ▸ c))).trans c1, c2,
+    hk.symm ▸ c, (sub.decl_clean _ (hK.2.2 _ (hk ▸ c))).trans c1, c2,
     hk.symm ▸ d, (sub.decl_clean _ (li _ (hk ▸ d))).trans d1, d2,
     hk.symm ▸ e, (sub.decl_clean _ (ln _ (hk ▸ e))).trans e1, e2,
     hk.symm ▸ f, (sub.decl_clean _ (lc _ (hk ▸ f))).trans f1, f2,
@@ -921,7 +933,7 @@ theorem byteArrayTypeSchema_of {W₀ W : World} {S : U32 → Bool} (sub : WorldS
     World.SchemaHead, World.args, sub.node_eq, sub.level_eq] using rest
 
 theorem stringTypeSchema_of {W₀ W : World} {S : U32 → Bool} (sub : WorldSubClosed W₀ W S)
-    (hK : KnownClean W₀ S) (hS : StringKnownClean W₀ S) {e : U32}
+    (hK : NatSlotsClean W₀ S) (hS : StringKnownClean W₀ S) {e : U32}
     (h : W.StringTypeSchema e) : W₀.StringTypeSchema e := by
   obtain ⟨hstr, hba, nStr, nCtor, nOfList, nChar, nOfNat, nList, nNat, nBytes,
     dStr, dCtor, dOfList, dChar, dOfNat, s, s1, s2, hctor, o, o1, o2, c, c1, c2,
@@ -1200,7 +1212,7 @@ private theorem absentArg_of_clean {W₀ W : World} {S_new : Std.U32 → Bool}
     (avoids_world_eq hSub.node_eq).mpr hav2⟩
 
 private theorem natCtor_of_clean {W₀ W : World} {S_new : Std.U32 → Bool} {F_ok : Nat → Prop}
-    (hSub : WorldSubClosed W₀ W S_new) (hKnown : KnownClean W₀ S_new) {k : Nat} {v : CVal}
+    (hSub : WorldSubClosed W₀ W S_new) (hKnown : NatSlotsClean W₀ S_new) {k : Nat} {v : CVal}
     (h : NatCtor W k v) : NatCtor W₀ k (maskVal W₀ S_new F_ok v) ∧ CleanVal W₀ S_new F_ok v := by
   have hk := hSub.known_eq
   cases k with
@@ -1211,7 +1223,7 @@ private theorem natCtor_of_clean {W₀ W : World} {S_new : Std.U32 → Bool} {F_
     exact ⟨⟨z, hSub.reservedSafe_of_clean hfz ⟨hk.symm ▸ hrs.1, hrs.2⟩, hnm'⟩, cc⟩
   | succ k' =>
     obtain ⟨s, hrs, cls, hf, rfl⟩ := h
-    have hfs := hKnown.2.2.1 s (hk ▸ hrs.1)
+    have hfs := hKnown.2.2 s (hk ▸ hrs.1)
     exact ⟨⟨s, hSub.reservedSafe_of_clean hfs ⟨hk.symm ▸ hrs.1, hrs.2⟩,
       cls, hSub.classFits_of_clean hfs hf, rfl⟩, ⟨hfs, ⟨trivial, trivial⟩⟩⟩
 
@@ -1512,7 +1524,7 @@ private theorem strengthen_stepNative
     {S_new : U32 → Bool}
     {F_ok : Nat → Prop}
     (hSub : WorldSubClosed W₀ W S_new)
-    (hKnown : KnownClean W₀ S_new)
+    (hBool : ComparisonSlotsClean W S_new)
     (hk : W₀.known = W.known)
     {Δ : Ctx}
     {n : U32}
@@ -1550,12 +1562,12 @@ private theorem strengthen_stepNative
       by_cases hxy : (x == y) = true
       · simp only [hxy] at h6 ⊢
         obtain ⟨b', hrs, hnm⟩ := h6
-        have hfb := hKnown.2.2.2.1 b' (hk ▸ hrs.1)
+        have hfb := (hBool n _ h2 h3 (Or.inl rfl)).1 b' (hrs.1)
         obtain ⟨hnm', cb⟩ := hSub.named_of_clean (F_ok := F_ok) hfb hnm
         exact ⟨⟨b', hSub.reservedSafe_of_clean hfb ⟨hk.symm ▸ hrs.1, hrs.2⟩, hnm'⟩, cb⟩
       · simp only [hxy] at h6 ⊢
         obtain ⟨b', hrs, hnm⟩ := h6
-        have hfb := hKnown.2.2.2.2 b' (hk ▸ hrs.1)
+        have hfb := (hBool n _ h2 h3 (Or.inl rfl)).2 b' (hrs.1)
         obtain ⟨hnm', cb⟩ := hSub.named_of_clean (F_ok := F_ok) hfb hnm
         exact ⟨⟨b', hSub.reservedSafe_of_clean hfb ⟨hk.symm ▸ hrs.1, hrs.2⟩, hnm'⟩, cb⟩
     | Ble =>
@@ -1563,12 +1575,12 @@ private theorem strengthen_stepNative
       by_cases hxy : x ≤ y
       · simp only [hxy, ↓reduceIte] at h6 ⊢
         obtain ⟨b', hrs, hnm⟩ := h6
-        have hfb := hKnown.2.2.2.1 b' (hk ▸ hrs.1)
+        have hfb := (hBool n _ h2 h3 (Or.inr rfl)).1 b' (hrs.1)
         obtain ⟨hnm', cb⟩ := hSub.named_of_clean (F_ok := F_ok) hfb hnm
         exact ⟨⟨b', hSub.reservedSafe_of_clean hfb ⟨hk.symm ▸ hrs.1, hrs.2⟩, hnm'⟩, cb⟩
       · simp only [hxy, ↓reduceIte] at h6 ⊢
         obtain ⟨b', hrs, hnm⟩ := h6
-        have hfb := hKnown.2.2.2.2 b' (hk ▸ hrs.1)
+        have hfb := (hBool n _ h2 h3 (Or.inr rfl)).2 b' (hrs.1)
         obtain ⟨hnm', cb⟩ := hSub.named_of_clean (F_ok := F_ok) hfb hnm
         exact ⟨⟨b', hSub.reservedSafe_of_clean hfb ⟨hk.symm ▸ hrs.1, hrs.2⟩, hnm'⟩, cb⟩
     | _ => simp only [NativeResult] at h6 ⊢; subst h6; exact ⟨rfl, trivial⟩
@@ -1702,7 +1714,7 @@ private theorem strengthen_litNat
     {S_new : U32 → Bool}
     {F_ok : Nat → Prop}
     (hSub : WorldSubClosed W₀ W S_new)
-    (hKnown : KnownClean W₀ S_new)
+    (hKnown : NatSlotsClean W₀ S_new)
     (hk : W₀.known = W.known)
     {k : Nat}
     {c : CVal}
@@ -1718,7 +1730,7 @@ private theorem strengthen_litNat
     exact ⟨cc, .litNat ⟨z, hSub.reservedSafe_of_clean hfz ⟨hk.symm ▸ hrs.1, hrs.2⟩, hnm'⟩⟩
   | succ k' =>
     obtain ⟨s, hrs, cls, hf, rfl⟩ := h1
-    have hfs := hKnown.2.2.1 s (hk ▸ hrs.1)
+    have hfs := hKnown.2.2 s (hk ▸ hrs.1)
     exact ⟨⟨hfs, ⟨trivial, trivial⟩⟩,
       .litNat ⟨s, hSub.reservedSafe_of_clean hfs ⟨hk.symm ▸ hrs.1, hrs.2⟩,
         cls, hSub.classFits_of_clean hfs hf, rfl⟩⟩
@@ -4117,9 +4129,10 @@ any Stage-1 `Derives W Δ f` on clean inputs (allowing arbitrary dirty cells in 
 avoided by the term) produces clean outputs and replays as `Derives W₀ Δ₀ (maskForm W₀ S_new F_ok f)`
 in the predecessor world `W₀` and ordinary-only local frame `Δ₀` (simultaneously dropping `S_new`,
 earlier recursive-field locals, and avoided dirty `σ` cells). -/
-theorem derives_strengthen_stage1 {W₀ W : World} {S_new : Std.U32 → Bool} {F_ok : Nat → Prop}
+theorem derives_strengthen_with_comparisons {W₀ W : World} {S_new : Std.U32 → Bool} {F_ok : Nat → Prop}
     (hSub : WorldSubClosed W₀ W S_new)
-    (hKnown : KnownClean W₀ S_new)
+    (hKnown : NatSlotsClean W₀ S_new)
+    (hBool : ComparisonSlotsClean W S_new)
     {Δ Δ₀ : Ctx} {f : Form} (h : Derives W Δ f)
     (hLoc : LocalsSubClosed W₀ S_new F_ok Δ₀ Δ)
     (hin : CleanInputs W₀ S_new F_ok f) :
@@ -4255,7 +4268,7 @@ theorem derives_strengthen_stage1 {W₀ W : World} {S_new : Std.U32 → Bool} {F
     exact ⟨trivial, .asNatZero d1 (hSub.reservedSafe_of_clean hfz ⟨hk.symm ▸ h2.1, h2.2⟩)⟩
   | asNatSucc _ h2 _ ih1 ih2 =>
     obtain ⟨cw, d1⟩ := ih1 hLoc hin
-    have hfs := hKnown.2.2.1 _ (hk ▸ h2.1)
+    have hfs := hKnown.2.2 _ (hk ▸ h2.1)
     exact ⟨trivial, .asNatSucc d1 (hSub.reservedSafe_of_clean hfs ⟨hk.symm ▸ h2.1, h2.2⟩)
       (ih2 hLoc cw.2.1).2⟩
   | whnfRefl => exact ⟨hin, .whnfRefl⟩
@@ -4278,7 +4291,7 @@ theorem derives_strengthen_stage1 {W₀ W : World} {S_new : Std.U32 → Bool} {F
     exact ⟨trivial, .stepSucc (hk.symm ▸ h1) (hSub.classIs_of_clean hin.1 h2)
       ((hSub.decl_clean _ hin.1).trans h3) h4 (hk.symm ▸ h5) (ih hLoc hin.2.1).2⟩
   | @stepNative _ n us a b op x y r h1 h2 h3 _ _ h6 ih1 ih2 =>
-    exact strengthen_stepNative hSub hKnown hk h1 h2 h3 h6 ih1 ih2 hLoc hin
+    exact strengthen_stepNative hSub hBool hk h1 h2 h3 h6 ih1 ih2 hLoc hin
   | stepByteSize h1 h2 h3 _ ih =>
     exact ⟨trivial, .stepByteSize (hSub.classIs_of_clean hin.1 h1) (hSub.byteOp_eq.symm ▸ h2)
       ((hSub.authorized_clean _ hin.1).mpr h3) (ih hLoc hin.2.1).2⟩
@@ -4776,4 +4789,16 @@ theorem derives_strengthen_stage1 {W₀ W : World} {S_new : Std.U32 → Bool} {F
     exact ⟨trivial, .convPartialRec d1 d2
       (fun hd => (ih3 hd hLoc ⟨hin.1, ctx, hin.2, cty⟩).2)
       (fun hd => (ih4 hd hLoc ⟨hin.2, cty, hin.1, ctx⟩).2)⟩
+
+/-- Strengthening when all five numeral and comparison slots are retained. -/
+theorem derives_strengthen_stage1 {W₀ W : World} {S_new : Std.U32 → Bool} {F_ok : Nat → Prop}
+    (hSub : WorldSubClosed W₀ W S_new)
+    (hKnown : KnownClean W₀ S_new)
+    {Δ Δ₀ : Ctx} {f : Form} (h : Derives W Δ f)
+    (hLoc : LocalsSubClosed W₀ S_new F_ok Δ₀ Δ)
+    (hin : CleanInputs W₀ S_new F_ok f) :
+    CleanOutputs W₀ S_new F_ok f ∧ Derives W₀ Δ₀ (maskForm W₀ S_new F_ok f) := by
+  exact derives_strengthen_with_comparisons hSub ⟨hKnown.1, hKnown.2.1, hKnown.2.2.1⟩
+    (fun _ _ _ _ _ => by rw [← hSub.known_eq]; exact hKnown.2.2.2) h hLoc hin
+
 end Layered.Check
