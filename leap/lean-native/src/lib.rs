@@ -1607,11 +1607,12 @@ mod tests {
             decls.push(decl(&format!("T.user{n}"), 2, vec![call(&wrap, &[0, 1]), call(&wrap, &[1, 0]), call(&wide, &swapped), tuple(&[2, 3, 4, 0, 1])]));
         }
         let refs: Vec<_> = decls.iter().map(|d| d.borrow()).collect();
+        let content = decls_digest(&refs);
         let through_stubs: rustc_hash::FxHashSet<String> = widths.clone().flat_map(|n| [format!("T.wide{n}"), format!("T.wrap{n}")]).collect();
         let dir = std::env::temp_dir().join(format!("leap-native-stack-arguments-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         for (k, (indirect, optimized)) in [(Default::default(), true), (through_stubs.clone(), true), (Default::default(), false), (through_stubs, false)].into_iter().enumerate() {
-            let code = module_code(Obj::<Name>::of_str("ModWide").borrow(), &refs, indirect);
+            let code = module_code(Obj::<Name>::of_str("ModWide").borrow(), &refs, content, indirect);
             let work = dir.join(k.to_string());
             std::fs::create_dir_all(work.join("work")).unwrap();
             let lib = work.join("mod.so");
@@ -1626,7 +1627,7 @@ mod tests {
             let mut rt = Rt::new(TestHost);
             for d in &refs { rt.add_ir_decl(*d); }
             rt.finish_imports();
-            let loaded = rt.load_native(&lib, &mut |n| (lean_rt::name::to_string(n) == "ModWide").then_some(ModuleSource::Declarations)).unwrap();
+            let loaded = rt.load_native(&lib, &mut |n| (lean_rt::name::to_string(n) == "ModWide").then_some(ModuleSource::Declarations { content, decls: &refs })).unwrap();
             assert_eq!(loaded.functions, decls.len());
             for n in widths.clone() {
                 let f = rt.fun_id_of(Obj::<Name>::of_str(&format!("T.user{n}")).borrow());
