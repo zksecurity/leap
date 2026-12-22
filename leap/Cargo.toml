@@ -17,6 +17,7 @@ num-integer = "0.1"
 rustc-hash = "2"
 hashbrown = "0.15"
 im = { version = "15", features = ["serde"] }
+memchr = "2"
 memmap2 = "0.9"
 bytemuck = { version = "1", features = ["derive", "extern_crate_alloc"] }
 smallvec = "1"

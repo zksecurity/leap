@@ -312,6 +312,7 @@ dependencies = [
  "leap-kernel",
  "leap-sys",
  "libc",
+ "memchr",
  "memmap2",
  "mimalloc",
  "num-bigint",
