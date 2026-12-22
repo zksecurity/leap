@@ -698,11 +698,18 @@ impl<C: Core> Elab<C> {
         let us: Vec<Level> = self.m.st_ref().lv.list_get(us).to_vec();
         let Some(Kind::Induct { nparams, .. }) = self.m.const_kind(ind).cloned() else { unreachable!() };
         let params = args[..nparams as usize].to_vec();
+        let env_contains = |me: &Self, n: Name| -> bool {
+            if me.module_file && me.exporting() {
+                me.m.contains_public(n)
+            } else {
+                me.m.contains(n)
+            }
+        };
         if let Some(interesting) = interesting {
             let hnb = self.m.n("Lean.HasNotBit");
-            let has_ne = self.m.find(hnb).is_some();
+            let has_ne = env_contains(self, hnb);
             let ctor_idx = self.m.st().names.str(ind, "ctorIdx");
-            let has_ctor_idx = self.m.find(ctor_idx).is_some();
+            let has_ctor_idx = env_contains(self, ctor_idx);
             if has_ne && has_ctor_idx && !interesting.is_empty() && interesting.len() < ctors.len() {
                 let cases_on = self.mk_sparse_cases_on(ind, interesting)?;
                 let s = self.meta_induction(g, x, cases_on, names)?;
@@ -711,7 +718,7 @@ impl<C: Core> Elab<C> {
         }
         let nat = self.m.n("Nat");
         let aux = self.m.n("Nat.casesAuxOn");
-        let cases_on = if nat_aux && ind == nat && self.m.find(aux).is_some() { aux } else { self.m.st().names.str(ind, "casesOn") };
+        let cases_on = if nat_aux && ind == nat && env_contains(self, aux) { aux } else { self.m.st().names.str(ind, "casesOn") };
         let s = self.meta_induction(g, x, cases_on, names)?;
         Ok(self.to_cases_subgoals(s, ctors, x, &us, &params))
     }
