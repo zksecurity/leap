@@ -73,7 +73,12 @@ pub(super) fn in_startup_scope(module: &str) -> bool {
 /// Give the runtime the native code of build module `module`, of IR declarations `decls` (an array, borrowed), when
 /// Lake precompiles it.
 pub(super) fn load<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32]) {
-    if PRECOMPILED.with(|p| p.borrow().contains(module)) { install(rt, module, name, decls, exports, content); }
+    if PRECOMPILED.with(|p| p.borrow().contains(module)) { install_inner(rt, module, name, decls, exports, content, true); }
+}
+
+/// Compile and cache the native library of build module `module` without binding into the finishing producer lane.
+pub(super) fn warm<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32]) {
+    if PRECOMPILED.with(|p| p.borrow().contains(module)) { install_inner(rt, module, name, decls, exports, content, false); }
 }
 
 /// The `@[export]` declarations of a module's IR entries `entries` (`Lean.exportAttr`'s, borrowed), with their symbols.
@@ -154,8 +159,12 @@ fn build_once(lib: &std::path::Path, build: impl FnOnce()) {
 /// Give the runtime the native code of module `module`, of IR declarations `decls` (an array, borrowed) in entries of
 /// content hash `content`: once per process, building its library first when no process has.
 pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32]) {
+    install_inner(rt, module, name, decls, exports, content, true);
+}
+
+fn install_inner<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32], load_into_rt: bool) {
     let Some(toolchain) = rt.host.native_lib.clone() else { return };
-    if native_mode() == NativeMode::Off || LOADED.with(|l| l.borrow().contains(module)) { return; }
+    if native_mode() == NativeMode::Off || (load_into_rt && LOADED.with(|l| l.borrow().contains(module))) { return; }
     // Only local function bodies can have direct callers in this library. A build lane can
     // see them before their IR heads are installed, so consult the registered replacements
     // even for names missing from the runtime's function directory.
@@ -170,10 +179,16 @@ pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref
             crate::instr::charged_tools(|| lean_native::build_exports(&code, &dir, &lib))
                 .0.unwrap_or_else(|e| panic!("{module}'s @[export] declarations: {e}"));
         }); }
-        lean_rt::capi::load_exports(&lib).unwrap_or_else(|e| panic!("{module}'s @[export] declarations: {e}"));
+        if load_into_rt {
+            lean_rt::capi::load_exports(&lib).unwrap_or_else(|e| panic!("{module}'s @[export] declarations: {e}"));
+        }
     }
-    load_natives(module);
-    if !lean_rt::native::decls_eligible(rt, &decls) {
+    if load_into_rt {
+        load_natives(module);
+        if !lean_rt::native::decls_eligible(rt, &decls) {
+            return;
+        }
+    } else if !lean_rt::native::decls_unique(&decls) {
         return;
     }
     // Module code can call the host fold projection just like the toolchain library.
@@ -208,6 +223,9 @@ pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref
                 (crate::instr::raw() - own) as f64 / 1e9, tools as f64 / 1e9);
         }
     }); }
+    if !load_into_rt {
+        return;
+    }
     let loaded = rt.load_native(&lib, &mut |n| (n.to_string() == module).then_some(ModuleSource::Declarations { content, decls: &decls }))
         .unwrap_or_else(|e| panic!("native code for {module}: {e}"));
     if loaded.modules > 0 {

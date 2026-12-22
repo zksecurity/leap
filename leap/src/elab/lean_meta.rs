@@ -763,24 +763,42 @@ impl<C: Core> Host for MetaHost<C> {
                     env::environment(rt, module)?
                 }
             };
-            let n = rt.fns[f as usize].name().to_owned();
-            let d = rt.call_values(rt.host.fns.find_ir_decl, vec![lean_rt::typed::Value::Obj(env.into_obj()), lean_rt::typed::Value::Obj(n.erase())])?;
-            // Code a finished build module compiled may be absent from the calling environment's declarations: a closure
-            // an earlier module's initializers registered in the build's process, which its later modules call.
-            let found = !d.borrow().is_scalar();
-            let decl = if !found {
-                match env::build_ir_decl(rt, rt.fns[f as usize].raw_name()) {
-                    Some(decl) => decl,
-                    None => return Ok(false),
+            let resolve_one = |rt: &mut Rt<Self>, id: u32, env: &env::State| -> lean_rt::interp::R<bool> {
+                let n = rt.fns[id as usize].name().to_owned();
+                let d = rt.call_values(rt.host.fns.find_ir_decl, vec![lean_rt::typed::Value::Obj(env.clone().into_obj()), lean_rt::typed::Value::Obj(n.erase())])?;
+                // Code a finished build module compiled may be absent from the calling environment's declarations: a closure
+                // an earlier module's initializers registered in the build's process, which its later modules call.
+                let found = !d.borrow().is_scalar();
+                let decl = if !found {
+                    match env::build_ir_decl(rt, rt.fns[id as usize].raw_name()) {
+                        Some(decl) => decl,
+                        None => return Ok(false),
+                    }
+                } else {
+                    d.borrow().field(0).to_owned().persist()
+                };
+                let ir = decl.downcast::<lean_rt::views::IrDecl>().map_err(Trap)?;
+                rt.add_ir_decl(ir);
+                rt.refuse_signature_errors();
+                if found {
+                    rt.host.exts.resolved_ir.insert(id, decl.addr());
                 }
-            } else {
-                d.borrow().field(0).to_owned().persist()
+                Ok(true)
             };
-            let ir = decl.downcast::<lean_rt::views::IrDecl>().map_err(Trap)?;
-            rt.add_ir_decl(ir);
-            rt.refuse_signature_errors();
-            if found {
-                rt.host.exts.resolved_ir.insert(f, decl.addr());
+            if !resolve_one(rt, f, &env)? {
+                return Ok(false);
+            }
+            // A precompiled build module loaded before its IR declarations were resolved waits to
+            // activate until every intra-module direct callee is verified in this environment.
+            let pending = rt.pending_direct_callees(f);
+            for g in pending {
+                if !rt.has_pending_direct_callees(f) {
+                    break;
+                }
+                if !resolve_one(rt, g, &env)? {
+                    rt.revoke_decl_module_for(f);
+                    break;
+                }
             }
             Ok(true)
         };
