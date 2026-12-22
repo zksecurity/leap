@@ -45,7 +45,7 @@ theorem indBlockDecor_map_self {ζ : Sigs} {E : Env ζ} {ι : IndSig}
       have hA : Expr.map Sigs.Prefix.refl A = A := (Expr.functor ℓ _).map_id_apply ζ A
       rw [ih, hA]
   cases d with
-  | mk perm sf op =>
+  | mk perm sf op imp k hp he =>
     dsimp only [IndBlockDecor.map]
     congr 1; funext s c; exact hTele _
 
@@ -97,7 +97,8 @@ theorem worldAgreesC_retarget {W₀ W₁ : World} {g₀ g₁ : GenContextC}
     (hNatStep : ∀ cname op x y r occ rc,
       W₁.ClassIs cname .Definition → W₁.natOp cname = some op → W₁.authorized cname →
       NativeResult W₁ op x y r → L₀.B.resolve cname = some occ → L₀.B.coord occ = some rc →
-      W₀.natOp cname = some op ∧ W₀.authorized cname ∧ NativeResult W₀ op x y r) :
+      W₀.natOp cname = some op ∧ W₀.authorized cname ∧ NativeResult W₀ op x y r)
+    (hByte : ByteOpSound W₁ L₀) (hStr : StrProjSound W₁ L₀) :
     WorldAgreesC W₁ g₁ K₁
       (LogicalWorld.mk L₀.ζ L₀.E L₀.hE L₀.pre L₀.B nodes₁ srcLevels₁ ps₁ hnodup₁ u₁ p₁) := by
   let L₁ : LogicalWorld := LogicalWorld.mk L₀.ζ L₀.E L₀.hE L₀.pre L₀.B nodes₁ srcLevels₁ ps₁ hnodup₁ u₁ p₁
@@ -111,7 +112,7 @@ theorem worldAgreesC_retarget {W₀ W₁ : World} {g₀ g₁ : GenContextC}
     (fun η dec₁ hdec => ⟨dec₁, hdec, (indBlockDecor_map_self dec₁).symm⟩)
     (fun n d occ hd hres => .inl ⟨hDeclOld n d occ hd hres, hres⟩)
     hResolveSafe hResolvesFoot hSpellings hKnown hNodesAgree hNodesAgreeInv
-    hCtorKind hSrcLevels hLevels ?_ ?_ hL₀.propProjMotiveOK
+    hCtorKind hSrcLevels hLevels ?_ ?_ hByte hStr hL₀.propProjMotiveOK
   · exact reservedBuiltins_lift_step (L₁ := L₁) hL₀ .refl hBExt
       (fun n d hg hd hs => let h := hReservedStep.1 n d hg hd hs; .inl ⟨h.1, d, h.2, hs⟩)
       (fun n d hg hd hs => let h := hReservedStep.2.1 n d hg hd hs; .inl ⟨h.1, d, h.2, hs⟩)
@@ -316,7 +317,7 @@ theorem ordinaryField_step {W : World} {g : GenContextC} {T : LocalTable} {Δ : 
     have hmbQ : q2.maxBound ≤ 0 := Nat.le_trans (unannotates_maxBound_le hUn) hmbRa
     have havTy : ∀ i, Avoids W tyExpr i := fun i => avoids_of_maxBound hnd htyRaw hmbQ (Nat.zero_le i)
     obtain ⟨hCleanTy, T_slot, hRepSlot, hEqT⟩ :=
-      binderLocal_of_open_eval S hSubW hKn (fun _ => hStr) hkm L (fun u => by rw [hnd, hLnd]) hΓ hβ hPart hFree hCleanT
+      binderLocal_of_open_eval S hSubW hKn (fun {kind} _ => hStr.literal kind) hkm L (fun u => by rw [hnd, hLnd]) hΓ hβ hPart hFree hCleanT
         hEval hL hRes havTy hDenSlot hPtSlot hEqSlot'.right (TypeEq.ofDefEq hEqSlot')
     exact ⟨hb0, hvalNone, hCleanTy, T_slot, hRepSlot, hEqT⟩
   exact ⟨lv, A, hlv, hD, hP, hTy, huniq,
@@ -325,13 +326,13 @@ theorem ordinaryField_step {W : World} {g : GenContextC} {T : LocalTable} {Δ : 
 /-- A constructor field's domain whose raw reading names only constants outside `S` or block names, avoids the
 block names, and mentions only allowed locals, is clean for `S`. -/
 theorem fieldDomain_clean {W : World} {S : U32 → Bool} {F : Nat → Prop} {nodes : Nat → Option expr_ast.Node}
-    (hnd : ∀ u : U32, W.node u = nodes u.val) {blk : List U32} {natOcc strOcc : Prop}
+    (hnd : ∀ u : U32, W.node u = nodes u.val) {blk : List U32} {natOcc strOcc bytesOcc : Prop}
     {d : U32} {rr : RawTerm} (hrr : RawTermDenotes nodes d rr)
     (hNames : ∀ c, ConstIn c rr → S c = false ∨ c ∈ blk)
-    (hAvoid : ¬ Occ blk natOcc strOcc rr)
+    (hAvoid : ¬ Occ blk natOcc strOcc bytesOcc rr)
     (hFr : ∀ i : U32, FreeIn i rr → F i.val) (hStr : StringKnownClean W S) :
     CleanTerm W S F d := by
-  refine ⟨fun c hc => ?_, fun i hi => ?_, fun _ => hStr⟩
+  refine ⟨fun c hc => ?_, fun i hi => ?_, fun {kind} _ => hStr.literal kind⟩
   · rcases hNames c (constIn_of_cTermNames hnd hc hrr) with h | h
     · exact h
     · exact (hAvoid (occ_of_constIn h (constIn_of_cTermNames hnd hc hrr))).elim
@@ -431,7 +432,8 @@ theorem ctorFields_walk {rows : U32 → Option env.Decl} {W : World} {g : GenCon
       (∃ t, sF.2.2.val = s'.2.2.val ++ t) →
       RawTermDenotes (termCell ckF.en.t.scope) d (ra.substBlock (s.1.map fun q => RawTerm.free q.1) 0) →
       Replays W T Δ (.infer .full CEnv.empty d τ) → Replays W T Δ (.whnf τ (.sort u)) →
-      (ul = Lvl.zero ∨ ∀ ν, u ν ≤ ul ν) → LvlDenotes L.ps u lv →
+      ((match inds.val[0]? with | some i0 => i0.is_impredicative | none => true) = true ∨ ∀ ν, u ν ≤ ul ν) →
+      LvlDenotes L.ps u lv →
       ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup (varTele Γ) φ d A →
       ExprProjTeleOK L.E L.B L.nodes d A → (L.E[Γ] ⊢ A : .sort lv) →
       (∀ a₂ : Expr L.ζ L.ps.length f,
@@ -444,7 +446,7 @@ theorem ctorFields_walk {rows : U32 → Option env.Decl} {W : World} {g : GenCon
       np.val ≤ s.1.length → rawPiPeel rc s.1.length = some (.pi ra rb) → s'.1 = s.1 ++ [q] →
       s'.2.2.val = s.2.2.val ++ [none] → (∃ t, sF.1 = s'.1 ++ t) → (∃ t, sF.2.2.val = s'.2.2.val ++ t) → nm.val = inds.val.map (·.d.name) →
       RawTermDenotes (termCell ckF.en.t.scope) d (ra.substBlock (s.1.map fun q => RawTerm.free q.1) 0) →
-      FieldCert W T Δ d ul →
+      FieldCertImp W T Δ d ul (match inds.val[0]? with | some i0 => i0.is_impredicative | none => true) →
       ¬ (PosAvoid ckF.en.env nm (ra.substBlock (s.1.map fun q => RawTerm.free q.1) 0) ∧
         PosIndep ckF.en.t.scope (alloc.vec.Vec.deref s.2.1)
           (ra.substBlock (s.1.map fun q => RawTerm.free q.1) 0)) →
@@ -462,7 +464,8 @@ theorem ctorFields_walk {rows : U32 → Option env.Decl} {W : World} {g : GenCon
       (φ : U32 → Option (Var f)) (ra rb : RawTerm) (x d : U32),
       np.val ≤ s.1.length → rawPiPeel rc s.1.length = some (.pi ra rb) →
       RawTermDenotes (termCell ckF.en.t.scope) d (ra.substBlock (s.1.map fun q => RawTerm.free q.1) 0) →
-      FieldCert W T Δ d ul → s'.1 = s.1 ++ [q] →
+      FieldCertImp W T Δ d ul (match inds.val[0]? with | some i0 => i0.is_impredicative | none => true) →
+      s'.1 = s.1 ++ [q] →
       (∃ v, s'.2.2.val = s.2.2.val ++ [some v]) → s'.2.1.val = s.2.1.val ++ [x] →
       termCell ckF.en.t.scope x.val = some (.Free q.1) → φ q.1 = none →
       (∃ t, sF.1 = s'.1 ++ t) → (∃ t, sF.2.2.val = s'.2.2.val ++ t) →
@@ -646,7 +649,7 @@ theorem ctorFields_walk {rows : U32 → Option env.Decl} {W : World} {g : GenCon
           have hmbQ : q.2.maxBound ≤ 0 := Nat.le_trans (unannotates_maxBound_le hUn) hmb0
           have havTy : ∀ i, Avoids W tyExpr i := fun i => avoids_of_maxBound hnd htyRaw hmbQ (Nat.zero_le i)
           obtain ⟨hCleanTy, T_slot, hRepSlot, hEqT⟩ :=
-            binderLocal_of_open_eval S hSubW hKn (fun _ => hStr) hkm L (fun u => by rw [hnd, hLnd]) hΓ hβ hPart hFree hCleanT
+            binderLocal_of_open_eval S hSubW hKn (fun {kind} _ => hStr.literal kind) hkm L (fun u => by rw [hnd, hLnd]) hΓ hβ hPart hFree hCleanT
               hEval hL hRes havTy hDenSlot hPtSlot hEqSlot'.right (TypeEq.ofDefEq hEqSlot')
           exact ⟨hb0, hvalNone, hCleanTy, T_slot, hRepSlot, hEqT⟩
         exact hNext lv A hTy hBind
@@ -754,43 +757,50 @@ theorem getElem_snoc_right {α : Type} {l l' : List α} {a : α} (h : l' = l ++ 
   subst h hjq
   simp
 
-theorem occ_cases {names : List U32} {natOcc strOcc : Prop} {r : RawTerm}
-    (h : Occ names natOcc strOcc r) : natOcc ∨ strOcc ∨ ∃ c ∈ names, ConstIn c r := by
+theorem occ_cases {names : List U32} {natOcc strOcc bytesOcc : Prop} {r : RawTerm}
+    (h : Occ names natOcc strOcc bytesOcc r) : natOcc ∨ strOcc ∨ bytesOcc ∨ ∃ c ∈ names, ConstIn c r := by
   induction h with
-  | const hn => exact .inr (.inr ⟨_, hn, rfl⟩)
-  | projOwner hn => exact .inr (.inr ⟨_, hn, .inl rfl⟩)
+  | const hn => exact .inr (.inr (.inr ⟨_, hn, rfl⟩))
+  | projOwner hn => exact .inr (.inr (.inr ⟨_, hn, .inl rfl⟩))
   | natLit h => exact .inl h
   | strLit h => exact .inr (.inl h)
+  | byteArrayLit h => exact .inr (.inr (.inl h))
   | appF _ ih | lamT _ ih | piT _ ih =>
-    rcases ih with h | h | ⟨c, hc, hci⟩
+    rcases ih with h | h | h | ⟨c, hc, hci⟩
     · exact .inl h
     · exact .inr (.inl h)
-    · exact .inr (.inr ⟨c, hc, .inl hci⟩)
+    · exact .inr (.inr (.inl h))
+    · exact .inr (.inr (.inr ⟨c, hc, .inl hci⟩))
   | appA _ ih | lamB _ ih | piB _ ih =>
-    rcases ih with h | h | ⟨c, hc, hci⟩
+    rcases ih with h | h | h | ⟨c, hc, hci⟩
     · exact .inl h
     · exact .inr (.inl h)
-    · exact .inr (.inr ⟨c, hc, .inr hci⟩)
+    · exact .inr (.inr (.inl h))
+    · exact .inr (.inr (.inr ⟨c, hc, .inr hci⟩))
   | letT _ ih =>
-    rcases ih with h | h | ⟨c, hc, hci⟩
+    rcases ih with h | h | h | ⟨c, hc, hci⟩
     · exact .inl h
     · exact .inr (.inl h)
-    · exact .inr (.inr ⟨c, hc, .inl hci⟩)
+    · exact .inr (.inr (.inl h))
+    · exact .inr (.inr (.inr ⟨c, hc, .inl hci⟩))
   | letV _ ih =>
-    rcases ih with h | h | ⟨c, hc, hci⟩
+    rcases ih with h | h | h | ⟨c, hc, hci⟩
     · exact .inl h
     · exact .inr (.inl h)
-    · exact .inr (.inr ⟨c, hc, .inr (.inl hci)⟩)
+    · exact .inr (.inr (.inl h))
+    · exact .inr (.inr (.inr ⟨c, hc, .inr (.inl hci)⟩))
   | letB _ ih =>
-    rcases ih with h | h | ⟨c, hc, hci⟩
+    rcases ih with h | h | h | ⟨c, hc, hci⟩
     · exact .inl h
     · exact .inr (.inl h)
-    · exact .inr (.inr ⟨c, hc, .inr (.inr hci)⟩)
+    · exact .inr (.inr (.inl h))
+    · exact .inr (.inr (.inr ⟨c, hc, .inr (.inr hci)⟩))
   | projS _ ih =>
-    rcases ih with h | h | ⟨c, hc, hci⟩
+    rcases ih with h | h | h | ⟨c, hc, hci⟩
     · exact .inl h
     · exact .inr (.inl h)
-    · exact .inr (.inr ⟨c, hc, .inr hci⟩)
+    · exact .inr (.inr (.inl h))
+    · exact .inr (.inr (.inr ⟨c, hc, .inr hci⟩))
 
 /-- A constructor walk that has bound all ordinary fields reaches `I`'s whole constructor context. -/
 theorem ctxEquiv_ordinaryTele_full {ζ : Sigs} {E : Env ζ} {ι : IndSig} {ℓ n : Nat} (I : Inductive ζ ι)
@@ -806,18 +816,18 @@ theorem ctxEquiv_ordinaryTele_full {ζ : Sigs} {E : Env ζ} {ι : IndSig} {ℓ n
 with domain `ra` in the constructor type's raw reading `rc`, opened at the locals before it into the node `d`
 that its field certificate covers. -/
 def CtorRecSeen (nodes : Nat → Option expr_ast.Node) (W : World) (T : LocalTable) (Δ : Ctx) (ul : Lvl)
-    (rc : RawTerm) (np : Nat) (st : CtorWalkState) : Prop :=
+    (isImp : Bool) (rc : RawTerm) (np : Nat) (st : CtorWalkState) : Prop :=
   ∀ j : Nat, j < st.2.2.val.countP (·.isSome) → ∃ (p : Nat) (ra rb : RawTerm) (d : U32),
     np ≤ p ∧ p < st.1.length ∧ rawPiPeel rc p = some (.pi ra rb) ∧ (∃ y, st.2.2.val[p - np]? = some (some y)) ∧
     (st.2.2.val.take (p - np)).countP (·.isSome) = j ∧
     RawTermDenotes nodes d (ra.substBlock ((st.1.take p).map fun q => RawTerm.free q.1) 0) ∧
-    FieldCert W T Δ d ul
+    FieldCertImp W T Δ d ul isImp
 
 theorem CtorRecSeen.append {nodes : Nat → Option expr_ast.Node} {W : World} {T : LocalTable} {Δ : Ctx}
-    {ul : Lvl} {rc : RawTerm} {np : Nat} {st st' : CtorWalkState} {q : U32 × RawTerm}
-    {t : List (Option (U32 × Usize))} (h : CtorRecSeen nodes W T Δ ul rc np st) (h1 : st'.1 = st.1 ++ [q])
+    {ul : Lvl} {isImp : Bool} {rc : RawTerm} {np : Nat} {st st' : CtorWalkState} {q : U32 × RawTerm}
+    {t : List (Option (U32 × Usize))} (h : CtorRecSeen nodes W T Δ ul isImp rc np st) (h1 : st'.1 = st.1 ++ [q])
     (h2 : st'.2.2.val = st.2.2.val ++ t) (ht : t.countP (·.isSome) = 0) :
-    CtorRecSeen nodes W T Δ ul rc np st' := by
+    CtorRecSeen nodes W T Δ ul isImp rc np st' := by
   intro j hj
   rw [h2, List.countP_append, ht, Nat.add_zero] at hj
   obtain ⟨p, ra, rb, d, hnp, hp, hpeel, ⟨y, hy⟩, hcnt, hd, hfc⟩ := h j hj
@@ -829,12 +839,12 @@ theorem CtorRecSeen.append {nodes : Nat → Option expr_ast.Node} {W : World} {T
   · rw [h1, List.take_append_of_le_length (by omega)]; exact hd
 
 theorem CtorRecSeen.snoc_rec {nodes : Nat → Option expr_ast.Node} {W : World} {T : LocalTable} {Δ : Ctx}
-    {ul : Lvl} {rc : RawTerm} {np : Nat} {st st' : CtorWalkState} {q : U32 × RawTerm} {v : U32 × Usize}
-    {ra rb : RawTerm} {d : U32} (h : CtorRecSeen nodes W T Δ ul rc np st) (h1 : st'.1 = st.1 ++ [q])
+    {ul : Lvl} {isImp : Bool} {rc : RawTerm} {np : Nat} {st st' : CtorWalkState} {q : U32 × RawTerm} {v : U32 × Usize}
+    {ra rb : RawTerm} {d : U32} (h : CtorRecSeen nodes W T Δ ul isImp rc np st) (h1 : st'.1 = st.1 ++ [q])
     (h2 : st'.2.2.val = st.2.2.val ++ [some v]) (hlen : st.2.2.val.length = st.1.length - np)
     (hnp : np ≤ st.1.length) (hpeel : rawPiPeel rc st.1.length = some (.pi ra rb))
     (hd : RawTermDenotes nodes d (ra.substBlock (st.1.map fun q => RawTerm.free q.1) 0))
-    (hfc : FieldCert W T Δ d ul) : CtorRecSeen nodes W T Δ ul rc np st' := by
+    (hfc : FieldCertImp W T Δ d ul isImp) : CtorRecSeen nodes W T Δ ul isImp rc np st' := by
   intro j hj
   rw [h2, List.countP_append] at hj
   by_cases hjo : j < st.2.2.val.countP (·.isSome)
@@ -916,13 +926,18 @@ theorem ctorOrdinary_wf {rows : U32 → Option env.Decl} {W : World} {g : GenCon
     (hFresh : ∀ m ∈ inds.val.map (·.d.name), S m = true)
     (hLitRaw : ∀ nm : alloc.vec.Vec U32, nm.val = inds.val.map (·.d.name) →
       (inductive.literal_has_occ ckF.en.env (Array.to_slice term.NAT_LITERAL_NAMES)
-          (alloc.vec.Vec.deref nm) = Result.ok true → ¬ RawHasLit ⟨true, false⟩ rc) ∧
+          (alloc.vec.Vec.deref nm) = Result.ok true → ¬ RawHasLit ⟨true, false, false⟩ rc) ∧
         (inductive.literal_has_occ ckF.en.env (Array.to_slice term.STRING_LITERAL_NAMES)
-          (alloc.vec.Vec.deref nm) = Result.ok true → ¬ RawHasLit ⟨false, true⟩ rc))
-    (hNF : sF.2.2.val.countP (·.isNone) = (ι.ctors s c).nfields) (hnpF : np.val ≤ sF.1.length) :
+          (alloc.vec.Vec.deref nm) = Result.ok true → ¬ RawHasLit ⟨false, true, false⟩ rc) ∧
+        (inductive.literal_has_occ ckF.en.env (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES)
+          (alloc.vec.Vec.deref nm) = Result.ok true → ¬ RawHasLit ⟨false, false, true⟩ rc))
+    (hNF : sF.2.2.val.countP (·.isNone) = (ι.ctors s c).nfields) (hnpF : np.val ≤ sF.1.length)
+    (himpZero : (match inds.val[0]? with | some i0 => i0.is_impredicative | none => true) = true → ul = Lvl.zero) :
     (∀ k : Fin (ι.ctors s c).nfields,
-      FieldWF L.E (I.params ++ (I.ctors s c).ordinaryTeleAux k.val (by omega)) ((I.ctors s c).ordinary k) ∧
-      I.LevelOK ((I.ctors s c).ordinary k).level) ∧
+      FieldWF L.E (I.params ++ (I.ctors s c).ordinaryTeleAux k.val k.isLt.le) ((I.ctors s c).ordinary k) ∧
+      I.LevelOK ((I.ctors s c).ordinary k).level ∧
+      ((match inds.val[0]? with | some i0 => i0.is_impredicative | none => true) = false →
+        ((I.ctors s c).ordinary k).level ≤ I.level)) ∧
     ∃ (f' : Nat) (Γ' : Metalean.Ctx L.ζ L.ps.length 0 f') (ρ' : VarMap L.ζ L.ps.length f')
       (φ' : U32 → Option (Var f')) (hk : ι.nparams + (ι.ctors s c).nfields = f'),
       (L.E[Γ'] ⊢ ok) ∧ RigidDomBelow ρ'.rigid 0 ∧ LocalsPartialOK W L Γ' ρ' (T Δ.context) ∧
@@ -933,7 +948,9 @@ theorem ctorOrdinary_wf {rows : U32 → Option env.Decl} {W : World} {g : GenCon
       (∀ idx, (ρ'.loc idx).isSome → ∃ p ∈ sF.1, p.1.val = idx) ∧
       CtorFreeSpec np.val sF.2.2.val sF.1 φ' ∧
       CtxEquiv L.E Γ' (ctxRecast hnl hk (I.params ++ (I.ctors s c).ordinaryTele)) ∧
-      CtorRecSeen (termCell ckF.en.t.scope) W T Δ ul rc np.val sF := by
+      CtorRecSeen (termCell ckF.en.t.scope) W T Δ ul
+        (match inds.val[0]? with | some i0 => i0.is_impredicative | none => true) rc np.val sF := by
+  let isImp := match inds.val[0]? with | some i0 => i0.is_impredicative | none => true
   have hPw := hOR.2
   let P : CtorWalkState → (f : Nat) → Metalean.Ctx L.ζ L.ps.length 0 f → (U32 → Option (Var f)) → Prop :=
     fun st f Γ φ =>
@@ -945,13 +962,14 @@ theorem ctorOrdinary_wf {rows : U32 → Option env.Decl} {W : World} {g : GenCon
           (hk : ι.nparams + st.2.2.val.countP (·.isNone) = f),
         CtxEquiv L.E Γ (ctxRecast hnl hk (I.params ++ (I.ctors s c).ordinaryTeleAux _ hr))) ∧
       (∀ k : Fin (ι.ctors s c).nfields, k.val < st.2.2.val.countP (·.isNone) →
-        FieldWF L.E (I.params ++ (I.ctors s c).ordinaryTeleAux k.val (by omega)) ((I.ctors s c).ordinary k) ∧
-        I.LevelOK ((I.ctors s c).ordinary k).level) ∧
+        FieldWF L.E (I.params ++ (I.ctors s c).ordinaryTeleAux k.val k.isLt.le) ((I.ctors s c).ordinary k) ∧
+        I.LevelOK ((I.ctors s c).ordinary k).level ∧
+        (isImp = false → ((I.ctors s c).ordinary k).level ≤ I.level)) ∧
       (∀ j (hj : j < st.1.length), j < np.val → ∃ y, ps.val[j]? = some y ∧
         termCell ckF.en.t.scope y.val = some (.Free (st.1[j]'hj).1)) ∧
       (∀ y ∈ st.2.1.val, ∃ j, ∃ hj : j < st.1.length,
         termCell ckF.en.t.scope y.val = some (.Free (st.1[j]'hj).1) ∧ φ (st.1[j]'hj).1 = none) ∧
-      CtorRecSeen (termCell ckF.en.t.scope) W T Δ ul rc np.val st
+      CtorRecSeen (termCell ckF.en.t.scope) W T Δ ul isImp rc np.val st
   -- the parameters end at `Δp`, equivalent to `I.params`
   have hEnd : ∀ (m : Nat) (hm : m = np.val) (Γ' : Metalean.Ctx L.ζ L.ps.length 0 m) (hk : ι.nparams + 0 = m)
       (hr : 0 ≤ (ι.ctors s c).nfields),
@@ -994,7 +1012,7 @@ theorem ctorOrdinary_wf {rows : U32 → Option env.Decl} {W : World} {g : GenCon
     intro st st' q f Γ ρ φ x d rr hlt hf hpx hcx hs' hsh hrf hpre1 _ hφq hP _ hβ hPart hFree hCleanT hDom _ _
     obtain ⟨hlen, hspec, hpre, _, _, hhist, hrec, hseen⟩ := hP
     obtain ⟨_, hΓeq⟩ := hpre hlt.le
-    have hfnp : f < np.val := by omega
+    have hfnp : f < np.val := hf.symm ▸ hlt
     obtain ⟨t, ht⟩ := hpre1
     have hsF : sF.1 = st.1 ++ q :: t := by rw [ht, hs']; simp
     obtain ⟨hfr, _⟩ := hFreshQ st q t hsF
@@ -1002,7 +1020,7 @@ theorem ctorOrdinary_wf {rows : U32 → Option env.Decl} {W : World} {g : GenCon
     subst hΓeq
     have hsh0 : st'.2.2.val = [] := by
       rw [hsh]
-      exact List.eq_nil_of_length_eq_zero (by omega)
+      exact List.eq_nil_of_length_eq_zero (hlen.trans (Nat.sub_eq_zero_of_le hlt.le))
     have hpre' : (splitTele0 (p := f + 1) (q := np.val - (f + 1)) (Δp.castEnd (by omega))).1 =
         ((splitTele0 (p := f) (q := np.val - f) (Δp.castEnd (by omega))).1).snoc
           (Metalean.Ctx.entry Δp (Nat.zero_le f) hfnp) := splitTele0_succ Δp f hfnp
@@ -1036,7 +1054,7 @@ theorem ctorOrdinary_wf {rows : U32 → Option env.Decl} {W : World} {g : GenCon
     · intro y hy
       rw [hrf] at hy
       obtain ⟨j, hj, hcy, hφy⟩ := hrec y hy
-      refine ⟨j, by rw [hs']; simp; omega, ?_⟩
+      refine ⟨j, by rw [hs', List.length_append, List.length_singleton]; exact Nat.lt_succ_of_lt hj, ?_⟩
       rw [getElem_snoc_left hs' _ hj]
       refine ⟨hcy, ?_⟩
       have hne : (st.1[j]'hj).1 ≠ q.1 := hfr _ (List.getElem_mem hj)
@@ -1049,7 +1067,7 @@ theorem ctorOrdinary_wf {rows : U32 → Option env.Decl} {W : World} {g : GenCon
       (∃ t, sF.2.2.val = st'.2.2.val ++ t) →
       RawTermDenotes (termCell ckF.en.t.scope) d (ra.substBlock (st.1.map fun q => RawTerm.free q.1) 0) →
       Replays W T Δ (.infer .full CEnv.empty d τ) → Replays W T Δ (.whnf τ (.sort u)) →
-      (ul = Lvl.zero ∨ ∀ ν, u ν ≤ ul ν) → LvlDenotes L.ps u lv →
+      (isImp = true ∨ ∀ ν, u ν ≤ ul ν) → LvlDenotes L.ps u lv →
       ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup (varTele Γ) φ d A →
       ExprProjTeleOK L.E L.B L.nodes d A → (L.E[Γ] ⊢ A : .sort lv) →
       (∀ a₂ : Expr L.ζ L.ps.length f,
@@ -1069,7 +1087,7 @@ theorem ctorOrdinary_wf {rows : U32 → Option env.Decl} {W : World} {g : GenCon
       simp
     let k : Fin (ι.ctors s c).nfields := ⟨_, hrlt⟩
     have hshAt : sF.2.2.val[st.1.length - np.val]? = some none := by
-      rw [hsF2, List.getElem?_append_right (by omega)]
+      rw [hsF2, List.getElem?_append_right hlen.le]
       simp [hlen]
     have htake : (sF.2.2.val.take (st.1.length - np.val)).countP (·.isNone) = k.val := by
       rw [hsF2, ← hlen]
@@ -1084,7 +1102,19 @@ theorem ctorOrdinary_wf {rows : U32 → Option env.Decl} {W : World} {g : GenCon
     have hFW : FieldWF L.E (I.params ++ (I.ctors s c).ordinaryTeleAux k.val (by omega))
         ((I.ctors s c).ordinary k) := ⟨(typing_recast hnl hk _ _ _).mp (ctxEquiv_toRight hEq hTI)⟩
     have hLOK : I.LevelOK ((I.ctors s c).ordinary k).level :=
-      levelOK_of_recast hnl (levelOK_of_fieldCert L.hnodup hLvlK hul hb)
+      levelOK_of_recast hnl (levelOK_of_fieldCert L.hnodup hLvlK hul (hb.imp himpZero id))
+    have hPred : isImp = false → ((I.ctors s c).ordinary k).level ≤ I.level := by
+      intro hni
+      have hle : ∀ ν, u ν ≤ ul ν := hb.resolve_left (by rw [hni]; decide)
+      have hre : levelRecast hnl ((I.ctors s c).ordinary k).level ≤ levelRecast hnl I.level := by
+        intro ν
+        obtain ⟨φv, hφv⟩ := exists_u32_valuation L.hnodup ν
+        rw [← hLvlK ν φv hφv, ← hul ν φv hφv]
+        exact hle φv
+      have recastLe : ∀ {n m : Nat} (e : n = m) (x y : Level n),
+          levelRecast e x ≤ levelRecast e y → x ≤ y := by
+        intro n m e x y h; subst e; exact h
+      exact recastLe hnl _ _ hre
     have hrank : st'.2.2.val.countP (·.isNone) = st.2.2.val.countP (·.isNone) + 1 := by
       rw [hshO]; simp
     refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, hseen.append hs' hshO (by simp)⟩
@@ -1093,7 +1123,7 @@ theorem ctorOrdinary_wf {rows : U32 → Option env.Decl} {W : World} {g : GenCon
       omega
     · rw [hs']
       refine ctorFreeSpec_snoc hspec hfr ?_
-      have hnlt : ¬ st.1.length < np.val := by omega
+      have hnlt : ¬ st.1.length < np.val := Nat.not_lt_of_ge hnp'
       have hkv : k.val = st.2.2.val.countP (·.isNone) := rfl
       simp only [ctorBinderVar, hnlt, ↓reduceIte]
       rw [htake]
@@ -1102,7 +1132,7 @@ theorem ctorOrdinary_wf {rows : U32 → Option env.Decl} {W : World} {g : GenCon
       exfalso
       rw [hs'] at hle
       simp only [List.length_append, List.length_singleton] at hle
-      omega
+      exact Nat.not_lt_of_ge hnp' hle
     · intro _
       rw [hrank]
       refine ⟨hrlt, by omega, ?_⟩
@@ -1117,15 +1147,15 @@ theorem ctorOrdinary_wf {rows : U32 → Option env.Decl} {W : World} {g : GenCon
       · exact hacc k' hlt
       · have hkk : k' = k := Fin.ext (by change k'.val = st.2.2.val.countP (·.isNone); omega)
         subst hkk
-        exact ⟨hFW, hLOK⟩
+        exact ⟨hFW, hLOK, hPred⟩
     · intro j hj hjnp
-      have hjl : j < st.1.length := by omega
+      have hjl : j < st.1.length := Nat.lt_of_lt_of_le hjnp hnp'
       rw [getElem_snoc_left hs' hj hjl]
       exact hhist j hjl hjnp
     · intro y hy
       rw [hrf] at hy
       obtain ⟨j, hj, hcy, hφy⟩ := hrec y hy
-      refine ⟨j, by rw [hs']; simp; omega, ?_⟩
+      refine ⟨j, by rw [hs', List.length_append, List.length_singleton]; exact Nat.lt_succ_of_lt hj, ?_⟩
       rw [getElem_snoc_left hs' _ hj]
       refine ⟨hcy, ?_⟩
       have hne : (st.1[j]'hj).1 ≠ q.1 := hfr _ (List.getElem_mem hj)
@@ -1137,7 +1167,7 @@ theorem ctorOrdinary_wf {rows : U32 → Option env.Decl} {W : World} {g : GenCon
       st'.2.2.val = st.2.2.val ++ [none] → (∃ t, sF.1 = st'.1 ++ t) → (∃ t, sF.2.2.val = st'.2.2.val ++ t) →
       nm.val = inds.val.map (·.d.name) →
       RawTermDenotes (termCell ckF.en.t.scope) d (ra.substBlock (st.1.map fun q => RawTerm.free q.1) 0) →
-      FieldCert W T Δ d ul →
+      FieldCertImp W T Δ d ul isImp →
       ¬ (PosAvoid ckF.en.env nm (ra.substBlock (st.1.map fun q => RawTerm.free q.1) 0) ∧
         PosIndep ckF.en.t.scope (alloc.vec.Vec.deref st.2.1)
           (ra.substBlock (st.1.map fun q => RawTerm.free q.1) 0)) →
@@ -1165,7 +1195,7 @@ theorem ctorOrdinary_wf {rows : U32 → Option env.Decl} {W : World} {g : GenCon
       simp
     let k : Fin (ι.ctors s c).nfields := ⟨_, hrlt⟩
     have hshAt : sF.2.2.val[st.1.length - np.val]? = some none := by
-      rw [hsF2, List.getElem?_append_right (by omega)]
+      rw [hsF2, List.getElem?_append_right hlen.le]
       simp [hlen]
     have htake : (sF.2.2.val.take (st.1.length - np.val)).countP (·.isNone) = k.val := by
       rw [hsF2, ← hlen]
@@ -1175,8 +1205,9 @@ theorem ctorOrdinary_wf {rows : U32 → Option env.Decl} {W : World} {g : GenCon
     have hndL : ∀ u : U32, W.node u = L.nodes u.val := fun u => by rw [hnd, hLnd]
     have hdepth := hLitRaw nm hnm
     refine hAI ⟨fun hocc => ?_, fun y hy i hyi hfi => ?_⟩
-    · rcases occ_cases (Occ.const_of_piPeel hPeel (fun _ => RawHasLit.not_free_map (·.1) st.1) hdepth.1 hdepth.2
-          hocc) with h | h | ⟨c', hc', hci⟩
+    · rcases occ_cases (Occ.const_of_piPeel hPeel (fun _ => RawHasLit.not_free_map (·.1) st.1) hdepth.1 hdepth.2.1 hdepth.2.2
+          hocc) with h | h | h | ⟨c', hc', hci⟩
+      · exact h
       · exact h
       · exact h
       · have hcn : c' ∈ inds.val.map (·.d.name) := by simpa [alloc.vec.Vec.deref, hnm] using hc'
@@ -1199,7 +1230,7 @@ theorem ctorOrdinary_wf {rows : U32 → Option env.Decl} {W : World} {g : GenCon
       (φ : U32 → Option (Var f)) (ra rb : RawTerm) (x d : U32),
       np.val ≤ st.1.length → rawPiPeel rc st.1.length = some (.pi ra rb) →
       RawTermDenotes (termCell ckF.en.t.scope) d (ra.substBlock (st.1.map fun q => RawTerm.free q.1) 0) →
-      FieldCert W T Δ d ul → st'.1 = st.1 ++ [q] →
+      FieldCertImp W T Δ d ul isImp → st'.1 = st.1 ++ [q] →
       (∃ v, st'.2.2.val = st.2.2.val ++ [some v]) → st'.2.1.val = st.2.1.val ++ [x] →
       termCell ckF.en.t.scope x.val = some (.Free q.1) → φ q.1 = none →
       (∃ t, sF.1 = st'.1 ++ t) → (∃ t, sF.2.2.val = st'.2.2.val ++ t) → P st f Γ φ → P st' f Γ φ := by
@@ -1216,41 +1247,43 @@ theorem ctorOrdinary_wf {rows : U32 → Option env.Decl} {W : World} {g : GenCon
       omega
     · rw [hs']
       refine ctorFreeSpec_snoc_rec hspec hnp' ?_
-      rw [hsF2, List.getElem?_append_right (by omega)]
+      rw [hsF2, List.getElem?_append_right hlen.le]
       simp [hlen]
     · intro hle
       exfalso
       rw [hs'] at hle
       simp only [List.length_append, List.length_singleton] at hle
-      omega
+      exact Nat.not_lt_of_ge hnp' hle
     · intro _
       rw [hrank]
       exact hpost hnp'
     · rw [hrank]
       exact hacc
     · intro j hj hjnp
-      have hjl : j < st.1.length := by omega
+      have hjl : j < st.1.length := Nat.lt_of_lt_of_le hjnp hnp'
       rw [getElem_snoc_left hs' hj hjl]
       exact hhist j hjl hjnp
     · intro y hy
       rw [hrf] at hy
       rcases List.mem_append.mp hy with hy | hy
       · obtain ⟨j, hj, hcy, hφy⟩ := hrec y hy
-        refine ⟨j, by rw [hs']; simp; omega, ?_⟩
+        refine ⟨j, by rw [hs', List.length_append, List.length_singleton]; exact Nat.lt_succ_of_lt hj, ?_⟩
         rw [getElem_snoc_left hs' _ hj]
         exact ⟨hcy, hφy⟩
       · rw [List.mem_singleton.mp hy]
         refine ⟨st.1.length, by rw [hs']; simp, ?_⟩
         rw [getElem_snoc_right hs' _ rfl]
         exact ⟨hcx, hφq⟩
+  have emptyEquiv (Γ : Metalean.Ctx L.ζ L.ps.length 0 0) : CtxEquiv L.E .nil Γ := by
+    rw [ctx_zero_eq_nil Γ]
+    exact .nil
   obtain ⟨f', Γ', ρ', φ', hPF, hΓ', hβ', hPart', hFree', hClean', hDom'⟩ :=
     ctorFields_walk S hSubW hKn hStr hkm huns L hL hRes hLps hLu hnd hLnd hGad (Fopen := fun i => ∃ p ∈ sF.1, p.1.val = i) hOpen hBelow
     rc P hParam' hOrd' hExp' hRec' hct hPw (fun p hp => ⟨p, hp, rfl⟩) 0 .nil VarMap.empty (fun _ => none) rc
     ⟨(Nat.zero_sub _).symm, fun j hj => absurd hj (Nat.not_lt_zero _), fun _ => ⟨rfl, (ctx_zero_eq_nil _).symm⟩,
       fun hle => ⟨Nat.zero_le _, by
         have h0 : np.val = 0 := by simpa using hle
-        change ι.nparams + 0 = 0
-        omega, by rw [ctx_zero_eq_nil (ctxRecast hnl _ _)]; exact .nil⟩,
+        exact hnp.trans h0, emptyEquiv _⟩,
       fun _ hk => absurd hk (Nat.not_lt_zero _), fun _ hj => absurd hj (Nat.not_lt_zero _),
       fun _ hy => by simp [alloc.vec.Vec.new] at hy, fun _ hj => by simp [alloc.vec.Vec.new] at hj⟩
     .nil (fun _ h => (h rfl).elim) LocalsPartialOK.of_empty_loc FreeMapAgrees.empty
