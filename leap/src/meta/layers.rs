@@ -257,10 +257,7 @@ impl Meta {
         if self.info.unification_hints.version() != hints_before {
             self.unification_hints_changed();
         }
-        if let Some(mut xc) = restored_xcache {
-            xc.red_version = self.info.red.version();
-            self.xcache = xc;
-        }
+        if let Some(xc) = restored_xcache { self.resume_xcache(xc); }
         self.environment_generation += 1;
         true
     }

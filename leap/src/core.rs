@@ -1420,10 +1420,7 @@ impl Core for Meta {
         let env = self.xcache.environment();
         std::mem::replace(&mut self.xcache, env)
     }
-    fn restore_xcache(&mut self, mut xcache: crate::meta::xcache::XCache) {
-        xcache.red_version = self.info.red.version();
-        self.xcache = xcache;
-    }
+    fn restore_xcache(&mut self, xcache: crate::meta::xcache::XCache) { self.resume_xcache(xcache); }
     fn enter_entries(&mut self, simp: &std::rc::Rc<[crate::record::Record]>, defeq_tags: &std::rc::Rc<[(bool, Name)]>,
         other: &[crate::record::Record],
         instances: Option<&std::sync::Arc<crate::info::InstanceViewChange>>,
@@ -1514,10 +1511,7 @@ impl Core for Meta {
                         self.reducibility_view_changed();
                         self.synth.view = saved_view;
                     }
-                    if let Some(mut xc) = saved.xcache {
-                        xc.red_version = self.info.red.version();
-                        self.xcache = xc;
-                    }
+                    if let Some(xc) = saved.xcache { self.resume_xcache(xc); }
                     return;
                 }
                 crate::meta::localinst::SimpOnlyOverlay::Promoted(entries, hints, xcache) => (entries, hints, xcache),
@@ -1528,10 +1522,7 @@ impl Core for Meta {
         let (hidden, journal_xcache) = self.close_entry_journal(self.overlay_entries.len());
         self.restore_entries(entries);
         self.restore_hint_overlay(hints);
-        if let Some(mut xc) = xcache.or(journal_xcache) {
-            xc.red_version = self.info.red.version();
-            self.xcache = xc;
-        }
+        if let Some(xc) = xcache.or(journal_xcache) { self.resume_xcache(xc); }
         // The caller's entries go; what the native run added stays, also for an enclosing overlay.
         for (layer, r) in &added {
             self.take_overlay_entry(*layer, r, hidden.sees(*layer));
