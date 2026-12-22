@@ -394,7 +394,7 @@ fn sibling_isolation_lean_parser() {
         files_a: &[
             (
                 "S/DefA.lean",
-                "import Lean\nopen Lean Parser\ndef sibLeanFn : ParserFn := fun c s =>\n  let s := tokenFn [] c s\n  if s.hasError then s else\n  match s.stxStack.back with\n  | .atom _ \"lpa\" => s\n  | _ => s.mkUnexpectedError \"expected lpa\"\ndef sibLeanP : Parser := { fn := sibLeanFn }\nsyntax \"use_lp \" sibLeanP : term\nmacro_rules | `(use_lp $_) => `(11)\n",
+                "import Lean\nopen Lean Parser PrettyPrinter\ndef sibLeanFn : ParserFn := fun c s =>\n  let s := tokenFn [] c s\n  if s.hasError then s else\n  match s.stxStack.back with\n  | .atom _ \"lpa\" => s\n  | _ => s.mkUnexpectedError \"expected lpa\"\ndef sibLeanP : Parser := { fn := sibLeanFn }\n@[combinator_formatter sibLeanP] def sibLeanP.formatter : Formatter := pure ()\n@[combinator_parenthesizer sibLeanP] def sibLeanP.parenthesizer : Parenthesizer := pure ()\nsyntax (name := sibLpA) \"use_lp \" sibLeanP : term\n@[macro sibLpA] def sibLpMacA : Macro := fun _ => `(11)\n",
             ),
             ("S/UseA.lean", "import S.DefA\ndef useA : Nat := use_lp lpa\nexample : useA = 11 := rfl\n"),
             ("S/LateA.lean", "import S.UseA\ndef lateA : Nat := use_lp lpa\nexample : lateA = 11 := rfl\n"),
@@ -402,7 +402,7 @@ fn sibling_isolation_lean_parser() {
         files_b: &[
             (
                 "S/DefB.lean",
-                "import Lean\nopen Lean Parser\ndef sibLeanFn : ParserFn := fun c s =>\n  let s := tokenFn [] c s\n  if s.hasError then s else\n  match s.stxStack.back with\n  | .atom _ \"lpb\" => s\n  | _ => s.mkUnexpectedError \"expected lpb\"\ndef sibLeanP : Parser := { fn := sibLeanFn }\nsyntax \"use_lp \" sibLeanP : term\nmacro_rules | `(use_lp $_) => `(22)\n",
+                "import Lean\nopen Lean Parser PrettyPrinter\ndef sibLeanFn : ParserFn := fun c s =>\n  let s := tokenFn [] c s\n  if s.hasError then s else\n  match s.stxStack.back with\n  | .atom _ \"lpb\" => s\n  | _ => s.mkUnexpectedError \"expected lpb\"\ndef sibLeanP : Parser := { fn := sibLeanFn }\n@[combinator_formatter sibLeanP] def sibLeanP.formatter : Formatter := pure ()\n@[combinator_parenthesizer sibLeanP] def sibLeanP.parenthesizer : Parenthesizer := pure ()\nsyntax (name := sibLpB) \"use_lp \" sibLeanP : term\n@[macro sibLpB] def sibLpMacB : Macro := fun _ => `(22)\n",
             ),
             ("S/UseB.lean", "import S.DefB\ndef useB : Nat := use_lp lpb\nexample : useB = 22 := rfl\n"),
             ("S/LateB.lean", "import S.UseB\ndef lateB : Nat := use_lp lpb\nexample : lateB = 22 := rfl\n"),
