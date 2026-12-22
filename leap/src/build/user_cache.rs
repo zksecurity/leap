@@ -1358,7 +1358,10 @@ impl UserCache {
 
     /// Like [`UserCache::record`], with the entry's [`Scope`] `scope`, additionally publishing under `iface_key` and
     /// storing `self_digests` so downstream `module` builds can reuse this artifact across private edits to its
-    /// imports. An absolute read of the module's own tree makes it [`Scope::PathDependent`].
+    /// imports. An absolute read of the module's own tree makes it [`Scope::PathDependent`], but for one of its package by a
+    /// module whose build at another path decides whether it is portable ([`Scope::Conditional`] without a prefix): that
+    /// read is recorded relative to the module, and the entries of two checkouts are the same only when both read the
+    /// same file of the package.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record_with_interface(
         &self,
@@ -1382,6 +1385,7 @@ impl UserCache {
         let norm_ws = normalize_source(workspace);
         let mod_root = module_name.and_then(|n| module_source_root(&norm_src, n));
         let canon_mod_root = mod_root.as_ref().map(|r| canonical_path(r));
+        let whole = scope == Scope::Conditional { prefix: None };
         let mut scope = scope;
         let mut recorded_reads: Vec<serde_json::Value> = Vec::with_capacity(reads.len());
         for read in reads {
@@ -1401,7 +1405,12 @@ impl UserCache {
                 let in_mod_tree = in_ws
                     || mod_root.as_ref().is_some_and(|r| clean_abs.starts_with(r))
                     || canon_mod_root.as_ref().is_some_and(|r| clean_abs.starts_with(r));
-                if read.source_relative {
+                // By a path in the package without `..`, which could lead out of it.
+                let in_package = whole
+                    && clean_raw == clean_abs
+                    && !clean_abs.components().any(|c| c == std::path::Component::ParentDir)
+                    && mod_root.as_ref().is_some_and(|r| clean_abs.starts_with(r));
+                if read.source_relative || in_package {
                     if clean_raw != clean_abs {
                         return false;
                     }
@@ -2271,6 +2280,35 @@ mod tests {
         record(&key, "bb", &other_art, None);
         assert!(cache.lookup(&key, &src("ccc")).is_none());
         assert!(cache.lookup(&key, &src("bb")).is_some_and(|e| e.artifact == other_art));
+
+        // With a file of the package read by its absolute path, found from the module's: the same file at the other
+        // checkout, or another one, or another content.
+        for (n, (file, content, portable)) in [("d", "one", true), ("e", "one", false), ("d", "two", false)].into_iter().enumerate() {
+            let key = [20 + n as u8; 32];
+            for (c, file, content) in [("a", "d", "one"), ("bb", file, content)] {
+                std::fs::write(ws(c).join("Pkg").join(file), content).unwrap();
+                let path = ws(c).join("Pkg").join(file);
+                let read = ObservedRead { raw: path.clone(), abs: path, source_relative: false, redirected_from: None };
+                assert!(cache.record_with_interface(&module, &key, None, None, &art, "", &[read], &src(c), &ws(c), Some("Pkg.M"), &build, Scope::Conditional { prefix: None }));
+                assert!(cache.lookup(&key, &src(c)).is_some_and(|e| e.artifact == art), "its own checkout's");
+            }
+            assert_eq!(cache.lookup(&key, &src("bb")).unwrap().path_dependent, !portable, "{file} {content}");
+        }
+        // Not one of the workspace outside the package, nor by `..`, nor one of a module whose entry a build at
+        // another path does not decide.
+        let whole = Scope::Conditional { prefix: None };
+        std::fs::write(root.join("x"), "one").unwrap();
+        for (n, (file, scope)) in [("../x", whole), ("Pkg/../y", whole), ("Pkg/d", Scope::Conditional { prefix: Some((0, [5; 32])) }), ("Pkg/d", Scope::Portable)].into_iter().enumerate() {
+            let key = [30 + n as u8; 32];
+            for c in ["a", "bb"] {
+                let path = if file == "../x" { root.join("x") } else { ws(c).join(file) };
+                std::fs::write(&path, "one").unwrap();
+                let read = ObservedRead { raw: path.clone(), abs: path, source_relative: false, redirected_from: None };
+                assert!(cache.record_with_interface(&module, &key, None, None, &art, "", &[read], &src(c), &root, Some("Pkg.M"), &build, scope));
+            }
+            // Kept to its path for good: a marker that no build elsewhere verifies.
+            assert_eq!(cache.read_index(&key).unwrap().1, serde_json::json!({"path_dependent": true}), "{file}");
+        }
 
         // A portable entry that is the same stays; another (its reads changed since) gives way.
         let key = [7; 32];
