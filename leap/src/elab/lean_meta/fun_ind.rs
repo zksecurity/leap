@@ -272,6 +272,7 @@ mod tests {
                     Value::Obj(lean_env),
                     Value::Obj(induct_name.clone().erase()),
                     Value::Obj(info_obj),
+                    Value::Scalar(0),
                 ]).unwrap();
                 assert!(
                     env::map_decl_ext_find(rt, ext_ref, env::Env::of(lean_env.borrow()).unwrap(), induct_name.borrow().erase())
