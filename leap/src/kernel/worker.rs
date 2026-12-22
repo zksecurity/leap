@@ -8071,7 +8071,7 @@ mod tests {
     fn scripted_client(replies: Vec<Response>) -> (BuildKernel, std::os::unix::net::UnixStream) {
         use std::os::fd::AsRawFd;
         let (client, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
-        let endpoint = Endpoint::local();
+        let mut endpoint = Endpoint::local();
         send(&mut peer, &endpoint.response(Ok(endpoint.id.bytes().to_vec()), None, false)).unwrap();
         for reply in &replies { send(&mut peer, reply).unwrap(); }
         let fd = client.as_raw_fd();
