@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any, Callable
+from unittest import mock
 
 _spec = importlib.util.spec_from_file_location("cache_portable", Path(__file__).with_name("cache-portable.py"))
 assert _spec is not None and _spec.loader is not None
@@ -37,7 +38,7 @@ class PortableTests(unittest.TestCase):
             source = e["source_path"]
             if n == 1:
                 change(e)
-            (index / cache_portable.path_key(KEY, source, source)).write_text(json.dumps(e))
+            (index / cache_portable.path_key(KEY, source, os.path.realpath(source))).write_text(json.dumps(e))
         cache_portable.portable(self.cache, "p", *self.dirs)
         result: dict[str, Any] = json.loads((index / KEY).read_text())
         return result
@@ -64,6 +65,19 @@ class PortableTests(unittest.TestCase):
     def test_a_marker_leap_verifies_itself_stays(self) -> None:
         marker = {"path_dependent": True, "verify": {"prefix": None}}
         self.assertEqual(self.run_with(marker=copy.deepcopy(marker)), marker)
+
+    def test_a_source_behind_a_link_stays(self) -> None:
+        for directory in self.dirs:
+            package = Path(directory, ".lake/packages/p")
+            (package / "real").mkdir(parents=True)
+            (package / "P").symlink_to("real")
+
+        def linked(directory: str) -> dict[str, Any]:
+            entry = PortableTests.entry(self, directory)
+            return {**entry, "real_source_path": os.path.realpath(entry["source_path"])}
+
+        with mock.patch.object(self, "entry", linked):
+            self.assertEqual(self.run_with(), {"path_dependent": True})
 
     def test_one_parity(self) -> None:
         with self.assertRaises(SystemExit):

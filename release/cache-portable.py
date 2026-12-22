@@ -37,8 +37,9 @@ def path_key(key: str, source: str, real: str) -> str:
 
 def unscoped(entry: Entry, root: str) -> Entry | None:
     """ENTRY without its source path, its absolute reads relative to the module: none when it read a file outside ROOT, the
-    package's directory, by an absolute path, or its source is outside."""
-    if not all(entry[k].startswith(root + "/") for k in SITE):
+    package's directory, by an absolute path, or its source is outside or reached through a symbolic link (from whose
+    directory `..` leads elsewhere)."""
+    if entry["source_path"] != entry["real_source_path"] or not entry["source_path"].startswith(root + "/"):
         return None
     reads = []
     for read in entry["reads"]:
