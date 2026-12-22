@@ -1834,7 +1834,7 @@ private theorem crowEdge_of_node_decl_eq {W₁ W₂ : Layered.Nbe.World}
   | indCtor h1 h2 h3 => exact .indCtor (hDecl.symm ▸ h1) h2 h3
   | indAll h1 h2 h3 => exact .indAll (hDecl.symm ▸ h1) h2 h3
 
-private theorem cfootprint_of_node_decl_eq {W₁ W₂ : Layered.Nbe.World}
+theorem cfootprint_of_node_decl_eq {W₁ W₂ : Layered.Nbe.World}
     {g : GenContextC} {K₀ : U32 → Prop}
     (hNode : W₂.node = W₁.node) (hDecl : W₂.decl = W₁.decl) {m : U32}
     (hf : CFootprint W₁ g K₀ m) : CFootprint W₂ g K₀ m := by
