@@ -21,7 +21,7 @@ namespace Layered.Check
 /-- A marked root of closed marks names only declared constants. -/
 theorem RootMarked.consts {b : parse.Input} {r : U32} (hdc : DepClosed b) (h : RootMarked b r) {n : U32}
     (hn : ConstReach (termCell b.t.scope) r n) : Declared b n := by
-  rcases h with hm | ⟨x, hx, hch, -, -, hk⟩
+  rcases h with hm | ⟨x, hx, hch, -, -, -, hk⟩
   · unfold DepClosed at hdc
     unfold DepMarked at hm
     cases hr : b.recording_deps
