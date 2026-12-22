@@ -769,7 +769,7 @@ impl<C: Core> Elab<C> {
     pub(super) fn congr_fun_res(&mut self, rf: SRes, a: Expr) -> R<SRes> {
         self.congr_fun_res_in(None, rf, a)
     }
-    fn congr_fun_res_in(&mut self, ctx: Option<&SimpCtx>, rf: SRes, a: Expr) -> R<SRes> {
+    pub(super) fn congr_fun_res_in(&mut self, ctx: Option<&SimpCtx>, rf: SRes, a: Expr) -> R<SRes> {
         let e = self.m.st().app(rf.expr, a);
         let proof = match rf.proof {
             None => None,
@@ -1257,8 +1257,12 @@ impl<C: Core> Elab<C> {
         if ctx.ac {
             return self.ac_post(ctx, e);
         }
-        // `Meta.unfold` gives `Simp.main` a `pre` method only; `Methods.post` defaults to `done`.
-        if ctx.unfold_pre.is_some_and(|u| !matches!(u, UnfoldPre::MatcherPushArg)) {
+        // `Meta.unfold`, `zetaDeltaTarget`, `Split.simpMatch` and `Split.simpMatchCore` give
+        // `Simp.main` a `pre` method only; `Methods.post` defaults to `done`.
+        // `SplitIf.simpIfTarget` / `simpIfLocalDecl` (`UnfoldPre::Conditionals`) and
+        // `WF.mkUnfoldProof` (`UnfoldPre::MatcherPushArg`) use `Simp.DefaultMethods.methods`,
+        // whose `post` method is `postDefault`.
+        if ctx.unfold_pre.is_some_and(|u| !matches!(u, UnfoldPre::MatcherPushArg | UnfoldPre::Conditionals { .. })) {
             return Ok(Step::Done(SRes::same(e)));
         }
         if let Some(r) = self.rewrite(ctx, e, true, false)? {
@@ -2866,12 +2870,6 @@ impl<C: Core> Elab<C> {
             ctx.sets.iter().copied().map(Some).collect()
         };
         let active = self.command.scope.active.shared().clone();
-        let scope_hash = {
-            use std::hash::{Hash, Hasher};
-            let mut h = rustc_hash::FxHasher::default();
-            active.as_slice().hash(&mut h);
-            h.finish()
-        };
         for gi in 0..sets.len() {
             let set = sets[gi];
             let simp_sets = self.m.info().simp_sets.clone();
@@ -2884,11 +2882,10 @@ impl<C: Core> Elab<C> {
             }
             let tree = SimpMatchTree {
                 mapped: flat,
-                added: added_nonempty,
+                added: set.zip(added_nonempty),
                 local,
                 post,
                 active: &active,
-                scope_hash,
             };
             let found = self.simp_matches(ctx, &tree, e)?;
             if self.trace_simp {
@@ -3046,12 +3043,6 @@ impl<C: Core> Elab<C> {
             return Ok(());
         }
         let active = self.command.scope.active.shared().clone();
-        let scope_hash = {
-            use std::hash::{Hash, Hasher};
-            let mut h = rustc_hash::FxHasher::default();
-            active.as_slice().hash(&mut h);
-            h.finish()
-        };
         let found = self.with_simp_reductions(ctx.cfg, true, |me| {
             if let Some(set) = set {
                 let simp_sets = me.m.info().simp_sets.clone();
@@ -3059,11 +3050,10 @@ impl<C: Core> Elab<C> {
                 let added = me.m.info().simp_data.get(&set).cloned();
                 let tree = SimpMatchTree {
                     mapped: flat,
-                    added: added.as_deref(),
+                    added: added.as_deref().map(|s| (set, s)),
                     local: None,
                     post,
                     active: &active,
-                    scope_hash,
                 };
                 Ok(me.m.dt_get_match_with_extra(&tree, e)?.iter().any(|&((m, _), _)| matches!(m, SimpMatch::Set(i) if i == id)))
             } else {

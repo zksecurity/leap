@@ -3,6 +3,9 @@
 //! Lean's `Syntax`: `missing` (the scalar 0), `node info kind args` (1), `atom info val` (2) and
 //! `ident info rawVal val preresolved` (3), each with its `SourceInfo`.
 #![forbid(unsafe_code)]
+mod find;
+#[cfg(test)]
+pub(crate) use find::tests::syntax_visit_case;
 mod metadata;
 pub(super) use metadata::{lean_metadata_syntax, metadata_syntax};
 use super::MetaHost;
@@ -17,6 +20,162 @@ use lean_rt::views::{self as lean, PreresolvedView, SourceInfoView, SyntaxView};
 
 const NO_INFO: usize = 2;
 
+impl<'a> crate::pretty::format::Document<'a> for Ref<'a, lean::Format> {
+    fn piece(self) -> Option<crate::pretty::format::Piece<'a, Self>> {
+        use crate::pretty::format::{Flatten, Piece};
+        use lean::FormatView;
+        Some(match self.view() {
+            FormatView::Nil => Piece::Nil,
+            FormatView::Line => Piece::Line,
+            FormatView::Align(a) => Piece::Align(a.force()),
+            FormatView::Text(t) => Piece::Text(t.field0().as_str()),
+            FormatView::Nest(n) => {
+                let indent = n.indent().downcast::<lean_rt::containers::Int>().expect("Std.Format.nest indent");
+                Piece::Nest(indent.small()?, n.f())
+            }
+            FormatView::Append(a) => Piece::Append(a.field0(), a.field1()),
+            FormatView::Group(g) => Piece::Group(g.field0(), if g.behavior() == 0 { Flatten::AllOrNone } else { Flatten::Fill }),
+            FormatView::Tag(t) => Piece::Tag(t.field1()),
+        })
+    }
+}
+
+lean_rt::prim! {
+    /// `Std.Format.pretty` borrows the document until layout is complete.
+    fn format_pretty[C: Core](rt: MetaHost<C>) for lean_rt::overrides::FormatPretty => (f, width, indent, column) -> Obj<Str> {
+        if let (Some(w), Some(i), Some(c)) = (width.to_machine(), indent.borrow().to_machine(), column.borrow().to_machine())
+            && let Some(s) = crate::pretty::format::pretty(f.borrow(), w, i, c)
+        {
+            return Ok(Obj::string_of(&s));
+        }
+        rt.fallback_fn((f, width, indent, column))
+    }
+}
+
+lean_rt::prim! {
+    /// `String.Slice.trimAscii` trims the start first, so an all-whitespace slice
+    /// ends up empty at its original end. All four whitespace characters are single bytes.
+    fn trim_ascii[C: Core](rt: MetaHost<C>) for lean_rt::overrides::TrimAscii => (s) -> Obj<lean::StringSlice> {
+        use crate::parse::chars::is_whitespace;
+        let slice = s.borrow();
+        rt.observe_str(slice.str().addr());
+        let bytes = slice.str().bytes();
+        let start = slice.start_inclusive().small().expect("slice start fits the string");
+        let end = slice.end_exclusive().small().expect("slice end fits the string");
+        let (mut lo, mut hi) = (start, end);
+        while lo < hi && is_whitespace(char::from(bytes[lo])) {
+            lo += 1;
+        }
+        while lo < hi && is_whitespace(char::from(bytes[hi - 1])) {
+            hi -= 1;
+        }
+        if (lo, hi) == (start, end) {
+            return Ok(s);
+        }
+        let mut s = s.into_mut();
+        s.set_start_inclusive(Obj::small(lo));
+        s.set_end_exclusive(Obj::small(hi));
+        Ok(s.into_obj())
+    }
+}
+
+lean_rt::prim! {
+    /// `Syntax.Traverser.left` is `t.up.down (i - 1)`. The formatter and
+    /// parenthesizer visit siblings right to left, leaving a hole at the focus.
+    fn syntax_left[C: Core](rt: MetaHost<C>) for lean_rt::overrides::SyntaxLeft => (t) -> Obj<lean::SyntaxTraverser> {
+        let Some(parent) = t.borrow().parents().as_slice().last() else { return Ok(t) };
+        let Some(i) = t.borrow().idxs().as_slice().last().and_then(|n| n.small()) else {
+            // An empty index stack panics in back!, and indices are unbounded Nats.
+            return rt.fallback_fn((t,));
+        };
+        let SyntaxView::Node(node) = parent.view() else { return rt.fallback_fn((t,)) };
+        // Preserve Array.markLinear diagnostics when Lean copies any of the arrays.
+        if i >= node.args().len() || node.args().is_marked_linear()
+            || t.borrow().parents().is_marked_linear() || t.borrow().idxs().is_marked_linear()
+        {
+            return rt.fallback_fn((t,));
+        }
+        // Nat subtraction saturates. Restoring and then taking the same
+        // child leaves the traverser unchanged if that slot is already missing.
+        if i == 0 && matches!(node.args().as_slice()[0].view(), SyntaxView::Missing) {
+            return Ok(t);
+        }
+        let j = i.saturating_sub(1);
+        let mut t = t.into_mut();
+        let mut cur = t.replace_cur(Obj::<lean::Syntax>::missing());
+        t.update_parents(|mut parents| {
+            let slot = parents.make_mut().last_mut().expect("nonempty parent stack");
+            let parent = std::mem::replace(slot, Obj::<lean::Syntax>::missing());
+            let lean::SyntaxMut::Node(mut node) = parent.into_mut() else { unreachable!() };
+            node.update_args(|mut args| {
+                let children = args.make_mut();
+                std::mem::swap(&mut children[i], &mut cur);
+                cur = std::mem::replace(&mut children[j], Obj::<lean::Syntax>::missing());
+                args
+            });
+            *slot = node.into_obj();
+            parents
+        });
+        t.set_cur(cur);
+        t.update_idxs(|mut idxs| {
+            *idxs.make_mut().last_mut().expect("nonempty index stack") = Obj::small(j);
+            idxs
+        });
+        Ok(t.into_obj())
+    }
+}
+
+/// `Formatter.concat` folds the documents pushed after `start` in stack order,
+/// prepending each to the accumulated document. Even an empty suffix produces
+/// one document. A formatter can replace the stack with a shorter one.
+fn concat_stack(mut stack: Obj<Array<lean::Format>>, start: usize) -> Obj<Array<lean::Format>> {
+    let len = stack.borrow().len();
+    if len == start + 1 && !stack.borrow().is_marked_linear() {
+        return stack;
+    }
+    let mut doc = Obj::<lean::Format>::nil();
+    for piece in stack.borrow().as_slice().iter().skip(start) {
+        doc = if matches!(doc.borrow().view(), lean::FormatView::Nil) {
+            (*piece).to_owned()
+        } else {
+            Obj::<lean::Format>::append((*piece).to_owned(), doc)
+        };
+    }
+    for _ in start..len {
+        stack = stack.pop();
+    }
+    stack.push(doc)
+}
+
+lean_rt::prim! {
+    /// Fold directly over the formatter stack, without extracting a temporary array.
+    fn formatter_concat[C: Core](rt: MetaHost<C>) for lean_rt::overrides::FormatterConcat => (x, ctx, state, core, cs, _w) -> Obj<lean::EstOut<Any, Any, Any>> {
+        let start = state.with_value(rt, |s| s.stack().len());
+        let out: Obj<lean::EstOut<Any, Any, Any>> = rt.apply_obj(x, [
+            ctx.to_owned(), state.erase().to_owned(), core.erase().to_owned(), cs.erase().to_owned(), Obj::scalar(0),
+        ])?;
+        if out.borrow().error().is_some() {
+            return Ok(out);
+        }
+        // Keep getStack and setStack separate for concurrent readers and preserve
+        // Array.markLinear diagnostics when the stack has a linearity mark.
+        let prepared = state.with_value(rt, |s| {
+            let stack = s.stack();
+            (state.erase().is_shared_cell() || stack.is_marked_linear()).then(|| concat_stack(stack.to_owned(), start))
+        });
+        state.modify(rt, |s| {
+            let mut s = s.into_mut();
+            if let Some(stack) = prepared {
+                s.set_stack(stack);
+            } else {
+                s.update_stack(|stack| concat_stack(stack, start));
+            }
+            (s.into_obj(), ())
+        })?;
+        Ok(out)
+    }
+}
+
 lean_rt::prim! {
     /// `FileMap.ofString (s)`.
     fn file_map[C: Core](rt: MetaHost<C>) for lean_rt::overrides::FileMapOfString => (s) -> Obj<lean::FileMap> {
@@ -25,7 +184,14 @@ lean_rt::prim! {
 }
 
 pub(super) fn register<C: Core>(rt: &mut Rt<MetaHost<C>>) {
+    rt.over_sig(find::has_missing::<C>());
+    rt.over_sig(find::global_attribute_in::<C>());
+    rt.over_sig(find::find::<C>());
     rt.over_sig(file_map::<C>());
+    rt.over_sig(trim_ascii::<C>());
+    rt.over_sig(syntax_left::<C>());
+    rt.over_sig(formatter_concat::<C>());
+    rt.over_sig(format_pretty::<C>());
 }
 
 /// The `FileMap` of `source`. Lean strings contain UTF-8: every newline byte is a complete character, and its
@@ -36,6 +202,16 @@ fn file_map_of(source: Obj<Str>) -> Obj<lean::FileMap> {
     positions.extend(bytes.iter().enumerate().filter(|&(_, &b)| b == b'\n').map(|(i, _)| Obj::small(i + 1)));
     positions.push(Obj::small(bytes.len()));
     Obj::<lean::FileMap>::new(source, Obj::array_of(positions.into_iter()))
+}
+
+pub(super) fn is_name_path(mut cur: Ref<'_, lean::Name>, parts: &[&[u8]]) -> bool {
+    for &part in parts.iter().rev() {
+        match cur.view() {
+            lean::NameView::Str(s) if s.str().bytes() == part => cur = s.pre(),
+            _ => return false,
+        }
+    }
+    cur.is_scalar()
 }
 
 /// The Lean name of a native name (persistent, cached).
@@ -360,6 +536,54 @@ fn of<C: Core>(h: &mut MetaHost<C>, s: Ref<'_, lean::Syntax>) -> R<Stx> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+    fn format_layout_matches_lean() {
+        use lean_rt::containers::Int;
+        type F = Obj<lean::Format>;
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            super::super::set_imports(&["Lean".into()]);
+            let mut layer = super::super::Meta::<crate::meta::Meta>::load().expect("meta image");
+            let rt = &mut layer.rt;
+            let ir = rt.ir_fn::<lean_rt::overrides::FormatPretty>().unwrap();
+            let id = super::super::fun(rt, "Std.Format.pretty");
+            let text = |s: &str| F::text(Obj::string_of(s));
+            let nest = |n, f| F::nest(Obj::<Int>::of_i64(n).erase(), f);
+            let join = |fs: Vec<F>| fs.into_iter().fold(F::nil(), F::append);
+            let token = F::tag_(Obj::small(11), text("αβ🙂"));
+            let inner = join(vec![F::align(false), token.clone(), F::line(), text("ab"), F::align(true)]);
+            let mut docs = vec![
+                F::nil(), F::line(), F::align(false), F::align(true), F::tag_(Obj::small(0), F::nil()),
+                text("x\n\nβ\n"), text("α\0β"), nest(-7, inner.clone()), inner.clone(),
+                nest(i64::MIN, inner.clone()), nest(1 << 40, nest(-(1 << 40), inner.clone())),
+            ];
+            for behavior in [0, 1] {
+                let body = F::group(nest(2, inner.clone()), behavior);
+                docs.push(body.clone());
+                docs.push(F::append(body.clone(), text(" tail\n")));
+                docs.push(F::group(join(vec![
+                    text("λ"), F::line(), body.clone(), F::line(), nest(-1, body),
+                    text("\nδ\n "), F::line(), token.clone(), F::line(), text("x"),
+                ]), 1 - behavior));
+                let parts = (0..12).flat_map(|_| [F::line(), token.clone()]);
+                docs.push(F::group(parts.fold(text("("), F::append), behavior));
+            }
+            for w in [0, 1, 3, 5, 6, 8, 11, 120].map(Obj::<Nat>::small).into_iter()
+                .chain([Obj::of_big(num_bigint::BigInt::from(1u8) << 80usize)])
+            {
+                let pretty: lean_rt::typed::Fun<(F, Ref<Nat>, Obj<Nat>, Obj<Nat>), Obj<Str>> = rt.typed_fn(id);
+                for (i, c) in [(0, 0), (2, 0), (3, 3), (2, 7)] {
+                    for (n, f) in docs.iter().enumerate() {
+                        let args = || (f.clone(), w.borrow(), Obj::small(i), Obj::small(c));
+                        let expected = rt.call_ir_sig(ir, args()).unwrap();
+                        let actual = rt.call_fn(pretty, args()).unwrap();
+                        assert_eq!(actual.borrow().as_str(), expected.borrow().as_str(), "doc {n}, width {}, indent {i}, column {c}", w.borrow().big());
+                    }
+                }
+            }
+        }).unwrap().join().unwrap();
+    }
 
     #[test]
     #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]

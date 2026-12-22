@@ -269,7 +269,6 @@ fn discrimination_tree_match_counts_the_keys_it_computes() {
         let mut trie = super::discr::Trie::new();
         let path = m.dt_path(e, false).unwrap();
         trie.insert(&path, 0);
-        trie.prepare_reads();
         m.caches.dt_key.clear();
         let before = by_path();
         assert_eq!(m.dt_get_match(&trie, e).unwrap(), vec![0]);
@@ -299,11 +298,9 @@ fn a_discrimination_tree_match_ignores_invisible_entries_of_other_modules() {
     m.info.set_instance_view(&m.st.names, |module, _| module == 0);
     let mut alone = super::discr::InstTrie::new();
     alone.insert(&vis_path, 0);
-    alone.prepare_reads();
     let mut crowded = super::discr::InstTrie::new();
     crowded.insert(&vis_path, 0);
     crowded.insert(&inv_path, 1);
-    crowded.prepare_reads();
     let count = |m: &mut Meta, trie: &super::discr::InstTrie| {
         m.caches.dt_key.clear();
         let before = by_path();
@@ -546,6 +543,49 @@ fn omega_units_grow_with_constraint_elimination() {
     assert!(small >= 10 && large > small, "{small} {large}");
 }
 
+#[test]
+fn header_units_follow_the_inspected_prefix() {
+    use crate::build::plan::{parse_header, same_header_input};
+    for (input, expected, error) in [
+        (String::new(), 0, false),
+        (format!("module public {}imporX A", " ".repeat(111)), 3, false),
+        (format!("{}import 1", " ".repeat(60)), 2, true),
+    ] {
+        let before = by_path();
+        assert_eq!(parse_header(&input, |_, _, _, _| ()).is_err(), error);
+        assert_eq!(since(before, Path::Scan), expected);
+    }
+    let source = "module\npublic meta imporX A";
+    let (_, _, read) = parse_header(source, |_, _, _, _| ()).unwrap();
+    assert!(!same_header_input(source.as_bytes(), b"module\npublic meta import A", read));
+    assert!(same_header_input(source.as_bytes(), b"module\npublic meta imporX B", read));
+    for (offset, expected) in [(64, 2), (128, 3)] {
+        let a = [b'a'; 129];
+        let mut b = a;
+        b[offset] = b'b';
+        let before = by_path();
+        assert!(!same_header_input(&a, &b, a.len()));
+        assert_eq!(since(before, Path::Compare), expected);
+    }
+    for n in [64, 640] {
+        let mut text = " ".repeat(n) + "def a := 0";
+        let before = by_path();
+        parse_header(&text, |_, _, _, _| ()).unwrap();
+        assert_eq!(since(before, Path::Scan), 1 + n as u64 / 64);
+        let copy = text.clone();
+        let before = by_path();
+        assert!(same_header_input(text.as_bytes(), copy.as_bytes(), text.len()));
+        assert_eq!(since(before, Path::Compare), 1 + n as u64 / 64);
+        let before = by_path();
+        assert!(same_header_input(text.as_bytes(), text.as_bytes(), text.len()));
+        assert!(!same_header_input(text.as_bytes(), b"", text.len()));
+        assert_eq!(since(before, Path::Compare), 0);
+        text.replace_range(0..1, "-");
+        assert!(!same_header_input(text.as_bytes(), copy.as_bytes(), text.len()));
+        assert_eq!(since(before, Path::Compare), 1);
+    }
+}
+
 /// R1 of ideas/heartbeats.md, measured in isolation: each path's instructions per unit on its G4 case, at two sizes to
 /// show it does not grow with the case. A case's instructions less the other paths' units at their costs (measured by
 /// the cases before it) are its path's own; its cost is its own instructions per unit of its path. Prints a row per case
@@ -682,6 +722,21 @@ fn r1_cases() {
         let goal = instance_chain(&mut m, n);
         Box::new(move || assert!(m.synth_instance(goal).unwrap().is_some()))
     });
+    // Scan the import grammar without constructing Lean objects, whose allocations count separately.
+    measure(Path::Scan, [5_000, 50_000], &mut |n| {
+        let input = "import Data.List.Basic\nimport Data.Array.Basic\n".repeat(n as usize);
+        Box::new(move || {
+            let header = crate::build::plan::parse_header(&input, |parts, _, _, _| parts.len()).unwrap();
+            std::hint::black_box(header);
+        })
+    });
+    measure(Path::Compare, [5_000, 50_000], &mut |n| {
+        let input = vec![b'x'; 64 * n as usize];
+        let copy = input.clone();
+        Box::new(move || assert!(crate::build::plan::same_header_input(&input, &copy, input.len())))
+    });
+    measure(Path::SyntaxVisit, [512, 4_096], &mut crate::elab::lean_meta::syntax_visit_case);
+    measure(Path::GuardChar, [1_024, 16_384], &mut crate::elab::lean_meta::guard_char_case);
     for p in crate::units::PATHS {
         if let Some(c) = cost[p as usize] {
             println!("r1 cost {:8} {c:9.1}", p.name());

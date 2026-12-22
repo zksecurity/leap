@@ -15,6 +15,28 @@ use crate::shared::WriterIndex;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, PartialOrd, Ord)]
 pub struct Expr(pub u32);
 
+/// Exact membership for a traversal of one expression DAG. Nearby node IDs share
+/// a word, while sparse IDs from the base, persistent and local stores need no
+/// storage for intervening ranges.
+#[derive(Default)]
+pub(crate) struct VisitedExprs(rustc_hash::FxHashMap<u32, u64>);
+
+impl VisitedExprs {
+    #[inline]
+    pub(crate) fn insert(&mut self, Expr(id): Expr) -> bool {
+        let word = self.0.entry(id >> 6).or_default();
+        let mask = 1u64 << (id & 63);
+        let fresh = *word & mask == 0;
+        *word |= mask;
+        fresh
+    }
+
+    #[inline]
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub enum BI {
     Default,
@@ -769,7 +791,7 @@ impl<'a, T> IntoIterator for &'a Pool<T> {
 /// The expressions available to a reader at publication. Persistent IDs keep the same meaning
 /// while the writer elaborates later declarations.
 pub(crate) struct PublishedExpressions {
-    base: Arc<BaseNodes>,
+    base: BaseNodes,
     base_info: &'static [Info],
     base_properties: &'static [u16],
     base_table: &'static [u32],
@@ -803,7 +825,7 @@ impl<T: Copy> Segment<T> {
     // A reader resolves a store ID against two immutable ranges and
     // two private ones. Keep that selection out of the owner's inlined
     // expression and property loads.
-    #[inline(never)]
+    #[inline]
     fn read<'a>(&'a self, own: &'a Slab<T>, index: usize) -> &'a T {
         if let Some(item) = self.get(index) {
             item
@@ -837,6 +859,15 @@ impl ExprPrefix {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct ExprBuffers(Option<(Slab<StoredNode>, Slab<u32>)>);
+
+impl Exprs {
+    pub(crate) fn into_buffers(self) -> ExprBuffers {
+        ExprBuffers(Some((self.nodes, self.properties)))
+    }
+}
+
 impl PublishedExpressions {
     pub(crate) fn at(&self, expr: Expr) -> Option<(Node, Properties)> {
         let index = expr.0 as usize;
@@ -851,12 +882,12 @@ impl PublishedExpressions {
         Some((node, Properties(properties)))
     }
 
-    pub(crate) fn branch(self) -> Exprs {
+    pub(crate) fn branch(self, buffers: ExprBuffers) -> Exprs {
         let base = Base {
-            nodes: (*self.base).clone(), info: self.base_info, properties: self.base_properties, table: self.base_table,
+            nodes: self.base, info: self.base_info, properties: self.base_properties, table: self.base_table,
         };
         let mut ex = Exprs::from_parts(base, self.bignats.branch(), self.strs.branch(), self.kvs.branch(),
-            Some(Box::new(self.inherited)));
+            Some(Box::new(self.inherited)), buffers);
         ex.base_limits = self.base_limits;
         ex.persist_closed();
         ex
@@ -877,12 +908,16 @@ struct FrontEntry {
 
 const FRONT_MIN_BITS: u32 = 10;
 const APP_TABLE_MIN_BITS: u32 = 11;
-const APP_TABLE_KEEP_BITS: u32 = 14;
-const APP_TABLE_DIRECT_BITS: u32 = 14;
+const APP_TABLE_CACHE_MIN_BITS: u32 = 14;
 const APP_TABLE_MAX_BITS: u32 = 16;
 
+enum NodeRef<'a> {
+    Base(&'a Node),
+    Stored(&'a StoredNode),
+}
+
 pub struct Exprs {
-    base_nodes: std::sync::Arc<BaseNodes>,
+    base_nodes: BaseNodes,
     base_info: &'static [Info],
     base_properties: &'static [u16],
     base_table: &'static [u32],
@@ -891,11 +926,10 @@ pub struct Exprs {
     properties: Slab<u32>,
     local: LocalTable,
     local_hashes: Vec<u32>,
-    /// Generation-tagged open-addressed table for `App(f, a)` interning: `[f, a, result, gen]` (16 bytes/slot).
-    /// While `app_table_exact` is true (`checkpoint.0 == 0` and at most `1 << 17` apps), this table is the sole
-    /// authoritative index for local `App` nodes (avoiding `LocalTable` probes and `StoredNode` reads) and also
-    /// caches closed `base`/`persisted` `App` hits. Past `1 << 17` apps it spills once into `self.local` and falls
-    /// back to a bounded 256 KiB direct-mapped cache.
+    /// Generation-tagged slots `[f, a, result, gen]` for interning applications, bounded by
+    /// `1 << APP_TABLE_MAX_BITS` slots. In exact mode this is the only index of local applications.
+    /// Once the largest table passes half full or terms become lasting, spill into `local` and
+    /// use the same storage as a two-way cache. A rewind with no checkpoint restores exact mode.
     app_table: Box<[[u32; 4]]>,
     app_table_shift: u32,
     app_table_len: usize,
@@ -931,6 +965,10 @@ pub struct Exprs {
     /// The metadata maps (of the environment's terms, the compiler's `borrowed` annotations).
     pub kvs: Pool<Box<[(Name, KVal)]>>,
     base_len: u32,
+    /// All non-base IDs on the owner address its slab directly. A reader
+    /// splits both segments between the published prefix and its private
+    /// suffix, so its direct interval is empty.
+    direct_start: u32,
     /// Counts of the names, levels, level lists, big numbers and strings the
     /// base can mention: a node mentioning a later one is not in the base.
     pub base_limits: [u32; 5],
@@ -955,10 +993,10 @@ impl Exprs {
     pub fn census_node_bytes() -> usize { std::mem::size_of::<StoredNode>() + 4 }
 
     pub fn new(base: Base<'static>, bignats: Vec<BigUint>, strs: Vec<Box<str>>, kvs: Vec<Box<[(Name, KVal)]>>) -> Exprs {
-        Exprs::from_parts(base, Pool::new(bignats), Pool::new(strs), Pool::new(kvs), None)
+        Exprs::from_parts(base, Pool::new(bignats), Pool::new(strs), Pool::new(kvs), None, ExprBuffers::default())
     }
 
-    fn from_parts(base: Base<'static>, bignats: Pool<BigUint>, strs: Pool<Box<str>>, kvs: Pool<Box<[(Name, KVal)]>>, prefix: Option<Box<ExprPrefix>>) -> Exprs {
+    fn from_parts(base: Base<'static>, bignats: Pool<BigUint>, strs: Pool<Box<str>>, kvs: Pool<Box<[(Name, KVal)]>>, prefix: Option<Box<ExprPrefix>>, buffers: ExprBuffers) -> Exprs {
         assert_eq!(base.nodes.len(), base.info.len(), "a base with a node count unlike its info count");
         assert_eq!(base.nodes.len(), base.properties.len());
         let base_len = u32::try_from(base.nodes.len()).expect("the base fits in an expression ID");
@@ -968,14 +1006,19 @@ impl Exprs {
         let private_persist_start = first_persisted + prefix.as_ref().map_or(0, |p| p.nodes.persisted.as_slice().len() as u32);
         let persistent_capacity = (EXPR_ID_END - private_persist_start) as usize;
         assert!(persistent_capacity > 0, "space for persistent expression IDs");
+        let (nodes, properties) = match buffers.0 {
+            Some((nodes, properties)) => (nodes.recycle(persistent_capacity), properties.recycle(persistent_capacity)),
+            None => (Slab::new(persistent_capacity), Slab::new(persistent_capacity)),
+        };
         let mut e = Exprs {
-            base_nodes: std::sync::Arc::new(base.nodes),
+            base_nodes: base.nodes,
+            direct_start: if prefix.is_some() { EXPR_ID_END } else { base_len },
             base_info: base.info,
             base_properties: base.properties,
             base_table: base.table,
             base_id_mask: index_mask(base_len),
-            nodes: Slab::new(persistent_capacity),
-            properties: Slab::new(persistent_capacity),
+            nodes,
+            properties,
             local: LocalTable::new(),
             local_hashes: Vec::new(),
             app_table: vec![[0; 4]; 1 << APP_TABLE_MIN_BITS].into_boxed_slice(),
@@ -1009,51 +1052,69 @@ impl Exprs {
         e
     }
     #[inline(always)]
-    fn stored(&self, e: Expr) -> &StoredNode {
-        let idx = (e.0 - self.base_len) as usize;
-        match &self.prefix {
-            Some(p) => p.nodes.read(&self.nodes, idx),
-            None => self.nodes.at(idx),
+    fn lookup(&self, e: Expr) -> NodeRef<'_> {
+        if let Some(index) = e.0.checked_sub(self.direct_start) {
+            NodeRef::Stored(self.nodes.at(index as usize))
+        } else if let Some(node) = self.base_nodes.get(e.0 as usize) {
+            NodeRef::Base(node)
+        } else {
+            NodeRef::Stored(self.branch_node(e))
         }
+    }
+
+    #[inline(never)]
+    fn branch_node(&self, e: Expr) -> &StoredNode {
+        self.prefix.as_ref().unwrap().nodes.read(&self.nodes, (e.0 - self.base_len) as usize)
     }
 
     #[inline(always)]
     pub fn node(&self, e: Expr) -> Node {
-        if let Some(&n) = self.base_nodes.get(e.0 as usize) {
-            n
-        } else {
-            self.stored(e).unpack()
+        match self.lookup(e) {
+            NodeRef::Base(n) => *n,
+            NodeRef::Stored(n) => n.unpack(),
         }
     }
     #[inline(always)]
     pub fn get(&self, e: Expr) -> E {
-        if let Some(n) = self.base_nodes.get(e.0 as usize) {
-            n.view()
-        } else {
-            self.stored(e).view()
+        match self.lookup(e) {
+            NodeRef::Base(n) => n.view(),
+            NodeRef::Stored(n) => n.view(),
         }
     }
     #[inline]
     pub(crate) fn app_children(&self, e: Expr) -> Option<(Expr, Expr)> {
-        if let Some(n) = self.base_nodes.get(e.0 as usize) {
-            n.application()
-        } else {
-            self.stored(e).application()
+        match self.lookup(e) {
+            NodeRef::Base(n) => n.application(),
+            NodeRef::Stored(n) => n.application(),
+        }
+    }
+    #[inline]
+    pub(crate) fn const_name(&self, e: Expr) -> Option<Name> {
+        match self.lookup(e) {
+            NodeRef::Base(n) => (n.tag == T_CONST).then(|| Name(n.a)),
+            NodeRef::Stored(n) => (u32::from(n.tag) == T_CONST).then(|| Name(n.a)),
         }
     }
     #[inline(always)]
     pub fn properties(&self, e: Expr) -> Properties {
-        if let Some(&short) = self.base_properties.get(e.0 as usize) {
-            if short == u16::MAX {
-                return Properties(self.base_info[e.0 as usize].data);
-            }
+        if let Some(index) = e.0.checked_sub(self.direct_start) {
+            Properties(*self.properties.at(index as usize))
+        } else if let Some(&short) = self.base_properties.get(e.0 as usize)
+            && short != u16::MAX
+        {
             Properties(u32::from(short))
         } else {
-            let idx = (e.0 - self.base_len) as usize;
-            Properties(*match &self.prefix {
-                Some(p) => p.properties.read(&self.properties, idx),
-                None => self.properties.at(idx),
-            })
+            self.other_properties(e)
+        }
+    }
+
+    #[inline(never)]
+    fn other_properties(&self, e: Expr) -> Properties {
+        if let Some(info) = self.base_info.get(e.0 as usize) {
+            Properties(info.data)
+        } else {
+            let prefix = self.prefix.as_ref().unwrap();
+            Properties(*prefix.properties.read(&self.properties, (e.0 - self.base_len) as usize))
         }
     }
     /// The instantiation of `e`'s loose bound variable 0 by `v` made earlier in the declaration, if remembered, as the
@@ -1129,19 +1190,27 @@ impl Exprs {
         n
     }
     /// The head of `e` and its number of arguments.
-    #[inline]
+    #[inline(always)]
     pub fn app_head(&self, e: Expr) -> (Expr, u32) {
-        if e.0 >= self.base_len {
-            let n = self.stored(e);
-            return if u32::from(n.tag) == T_APP { (Expr(n.c), n.d) } else { (e, 0) };
+        match self.lookup(e) {
+            NodeRef::Stored(n) if u32::from(n.tag) == T_APP => (Expr(n.c), n.d),
+            NodeRef::Stored(_) => (e, 0),
+            NodeRef::Base(n) => self.base_app_head(e, n),
         }
-        let (mut e, mut k) = (e, 0);
-        while let E::App(f, _) = self.get(e) {
+    }
+
+    // Children of a dependency node stay in the same segment.
+    #[inline(never)]
+    fn base_app_head<'a>(&'a self, mut e: Expr, mut n: &'a Node) -> (Expr, u32) {
+        let mut k = 0;
+        while let Some((f, _)) = n.application() {
             e = f;
+            n = &self.base_nodes[f.0 as usize];
             k += 1;
         }
         (e, k)
     }
+
     pub(crate) fn publish(&self) -> PublishedExpressions {
         assert!(self.prefix.is_none(), "only the command owner publishes expressions");
         let (checkpoint, b, s, k) = self.checkpoint;
@@ -1348,6 +1417,22 @@ impl Exprs {
         }
     }
 
+    /// A node with a private child cannot occur in the published index,
+    /// even if the child has been persisted by this reader.
+    fn may_be_inherited(&self, lv: &LevelStore, n: &Node) -> bool {
+        let shared = |x| self.is_stable(Expr(x));
+        match n.tag & 0xff {
+            T_SORT => lv.is_stable(crate::level::Level(n.a)),
+            T_CONST => lv.list_is_stable(crate::level::Levels(n.b)),
+            T_APP => shared(n.a) && shared(n.b),
+            T_LAM | T_PI => shared(n.b) && shared(n.c),
+            T_LET => shared(n.b) && shared(n.c) && shared(n.d),
+            T_PROJ => shared(n.c),
+            T_MDATA => shared(n.b),
+            _ => true,
+        }
+    }
+
     /// Whether `n` can be a node of the base (all its parts are).
     #[inline]
     fn may_be_base(&self, n: &Node) -> bool {
@@ -1390,15 +1475,9 @@ impl Exprs {
     }
 
     #[inline(always)]
-    fn clear_app_table(&mut self) {
+    fn clear_app_table(&mut self, exact: bool) {
         self.app_table_len = 0;
-        self.app_table_exact = self.checkpoint.0 == 0;
-        if self.app_table.len() > (1 << APP_TABLE_KEEP_BITS) {
-            self.app_table = vec![[0; 4]; 1 << APP_TABLE_MIN_BITS].into_boxed_slice();
-            self.app_table_shift = 32 - APP_TABLE_MIN_BITS;
-            self.app_table_gen = 1;
-            return;
-        }
+        self.app_table_exact = exact;
         self.app_table_gen = self.app_table_gen.wrapping_add(1);
         if self.app_table_gen == 0 {
             self.app_table.fill([0; 4]);
@@ -1411,24 +1490,16 @@ impl Exprs {
         if !self.app_table_exact {
             return;
         }
-        self.app_table_exact = false;
         let count = self.nodes.len();
         if count > 0 {
             let cap = (count * 2).next_power_of_two().max(self.local.slots.len()).max(1 << 12);
             self.local.rebuild(cap, self.local_hashes.iter().enumerate().map(|(i, &h)| (i as u32, h)));
         }
-        if self.app_table.len() != (1 << APP_TABLE_DIRECT_BITS) {
-            self.app_table = vec![[0; 4]; 1 << APP_TABLE_DIRECT_BITS].into_boxed_slice();
-            self.app_table_shift = 32 - APP_TABLE_DIRECT_BITS;
-            self.app_table_gen = 1;
-        } else {
-            self.app_table_gen = self.app_table_gen.wrapping_add(1);
-            if self.app_table_gen == 0 {
-                self.app_table.fill([0; 4]);
-                self.app_table_gen = 1;
-            }
+        if self.app_table.len() < (1 << APP_TABLE_CACHE_MIN_BITS) {
+            self.app_table = vec![[0; 4]; 1 << APP_TABLE_CACHE_MIN_BITS].into_boxed_slice();
+            self.app_table_shift = 32 - APP_TABLE_CACHE_MIN_BITS;
         }
-        self.app_table_len = 0;
+        self.clear_app_table(false);
     }
 
     #[inline(never)]
@@ -1649,7 +1720,8 @@ impl Exprs {
             Persisted(usize),
         }
         let persist_start = self.persist_start();
-        if let Some(p) = &self.prefix && let Some(e) = p.find(self.base_len, h, &n) {
+        if let Some(p) = &self.prefix && self.may_be_inherited(lv, &n)
+            && let Some(e) = p.find(self.base_len, h, &n) {
             if e.0 >= persist_start {
                 self.note_persisted_use((e.0 - persist_start) as usize);
             }
@@ -2125,7 +2197,7 @@ impl Exprs {
         self.checkpoint = (self.nodes.len(), self.bignats.len(), self.strs.len(), self.kvs.len());
         self.local_has_closed = self.checkpoint.0 > 0;
         self.clear_front();
-        self.clear_app_table();
+        self.clear_app_table(self.checkpoint.0 == 0);
     }
     /// Forget the terms made since the checkpoint, and the first uses of persisted ones.
     pub fn rewind(&mut self) {
@@ -2145,7 +2217,7 @@ impl Exprs {
             self.local.rebuild(cap, self.local_hashes.iter().enumerate().map(|(i, &hh)| (i as u32, hh)));
         }
         self.clear_front();
-        self.clear_app_table();
+        self.clear_app_table(self.checkpoint.0 == 0);
         // Instantiations never cross a rewind. Retain ordinary tables but let a
         // large declaration return its buckets before the next one starts.
         self.inst1_puts = 0;
@@ -2164,9 +2236,7 @@ impl Exprs {
     }
 
     pub(crate) fn release_file_pages(&mut self) {
-        if let Some(base) = std::sync::Arc::get_mut(&mut self.base_nodes) {
-            base.release_pages();
-        }
+        self.base_nodes.release_pages();
     }
 
     /// Return unused local term pages at a module or kernel-request boundary, keeping live and persisted terms.
@@ -2425,6 +2495,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn expression_visits_are_exact_across_sparse_ids_and_table_growth() {
+        let mut visited = VisitedExprs::default();
+        let mut expected = rustc_hash::FxHashSet::default();
+        let ids = [0, 1, 31, 32, 63, 64, u32::MAX, u32::MAX - 1, 1 << 31].into_iter()
+            .chain(0..4096)
+            .chain((0..4096u32).map(|i| i.wrapping_mul(0x1020_0040)));
+        for id in ids.clone().chain(ids.rev()) {
+            assert_eq!(visited.insert(Expr(id)), expected.insert(id), "expression {id}");
+        }
+    }
+
+    #[test]
     fn literal_pool_indexes_values_without_cloning_and_preserves_persisted_shadows() {
         struct Value(u32, std::rc::Rc<std::cell::Cell<usize>>);
         impl Clone for Value {
@@ -2557,6 +2639,73 @@ mod tests {
     }
 
     #[test]
+    fn application_table_reuses_storage_without_reusing_rewound_terms() {
+        let mut st = crate::env::Store::empty();
+        let f = st.fvar(1);
+        let mut t = f;
+        let mut spine = Vec::new();
+        for _ in 0..1 << (APP_TABLE_MAX_BITS - 1) {
+            let next = st.app(t, f);
+            spine.push((t, next));
+            t = next;
+        }
+        assert!(st.ex.app_table_exact);
+        let slots = st.ex.app_table.as_ptr();
+        let last = st.app(t, f);
+        assert!(!st.ex.app_table_exact);
+        assert_eq!(st.ex.app_table.as_ptr(), slots);
+        for &(parent, child) in spine.iter().rev() {
+            assert_eq!(st.app(parent, f), child);
+        }
+        assert_eq!(st.app(t, f), last);
+
+        st.ex.rewind();
+        assert!(st.ex.app_table_exact);
+        assert_eq!(st.ex.app_table.as_ptr(), slots);
+        let x = st.fvar(2);
+        let y = st.fvar(3);
+        assert_eq!((x, y), spine[0]);
+        let xx = st.app(x, x);
+        assert_ne!(xx, y);
+        assert_eq!(st.get(xx), E::App(x, x));
+
+        st.set_checkpoint();
+        assert!(!st.ex.app_table_exact);
+        let fresh = st.fvar(4);
+        let prior = st.app(fresh, xx);
+        st.ex.rewind();
+        assert_eq!(st.app(x, x), xx);
+        let other = st.fvar(5);
+        let z = st.fvar(6);
+        assert_eq!((fresh, prior), (other, z));
+        let after = st.app(other, xx);
+        assert_ne!(after, z);
+        assert_eq!(st.get(after), E::App(other, xx));
+    }
+
+    #[test]
+    fn application_table_wrap_discards_generation_one() {
+        let mut st = crate::env::Store::empty();
+        let x = st.fvar(1);
+        let xx = st.app(x, x);
+        assert_eq!(st.ex.app_table_gen, 1);
+        st.ex.app_table_gen = u32::MAX;
+        st.ex.rewind();
+        let y = st.fvar(2);
+        let z = st.fvar(3);
+        assert_eq!((y, z), (x, xx));
+        assert_eq!(st.ex.app_table_gen, 1);
+        assert_ne!(st.app(y, y), z);
+
+        let b = st.bvar(0);
+        let bb = st.app(b, b);
+        let kept = st.persist(bb).unwrap();
+        st.ex.rewind();
+        let b = st.bvar(0);
+        assert_eq!(st.app(b, b), kept);
+    }
+
+    #[test]
     fn persisted_applications_keep_large_bound_variable_ranges_across_index_growth() {
         let mut st = crate::env::Store::empty();
         let variable = st.bvar(1024);
@@ -2610,6 +2759,42 @@ mod tests {
     }
 
     #[test]
+    fn owner_and_reader_follow_an_application_across_every_segment() {
+        let mut st = crate::env::Store::empty();
+        let name = st.names.of("Example.f");
+        let empty = st.lv.list(&[]);
+        let nodes = [E::Const(name, empty), E::BVar(1023), E::App(Expr(0), Expr(1))].map(Node::of);
+        let full = 1024 << 8;
+        let infos = nodes.iter().enumerate().map(|(i, n)| Info {
+            hash: hash_node(n), data: if i == 0 { 0 } else { full },
+        }).collect::<Vec<_>>();
+        let table = build_table(nodes.len(), infos.iter().map(|i| i.hash));
+        st.ex = Exprs::new(Base {
+            nodes: BaseNodes::from_static(Box::leak(Box::new(nodes))), info: infos.leak(),
+            properties: &[0, u16::MAX, u16::MAX], table: table.leak(),
+        }, Vec::new(), Vec::new(), Vec::new());
+        let checkpoint = st.app(Expr(2), Expr(0));
+        st.set_checkpoint();
+        let persisted = st.app(checkpoint, Expr(1));
+        assert!(st.ex.is_persisted(persisted));
+        let mut reader = st.publish().branch(Default::default());
+        for store in [&mut st, &mut reader] {
+            let tail = store.fvar(7);
+            let spine = store.app(persisted, tail);
+            assert!(store.is_app_of(spine, name, 4));
+            assert!(!store.is_app_of(spine, name, 3));
+            assert_eq!(store.app_arg_rev(spine, 0), tail);
+            assert_eq!(store.app_arg(spine, 1), Expr(0));
+            assert_eq!(store.app_arg(spine, 0), Expr(1));
+            assert_eq!(store.ex.lbr(spine), 1024);
+            assert!(store.ex.has_fvar(spine));
+            assert!(!store.ex.has_fvar(persisted));
+            assert_eq!(store.ex.lbr(Expr(2)), 1024);
+            assert_eq!(store.app_head(Expr(2)), (Expr(0), 1));
+        }
+    }
+
+    #[test]
     fn a_store_version_keeps_one_identity_for_terms_and_literals() {
         let mut st = crate::env::Store::empty();
         let name = st.names.of("Example.x");
@@ -2628,7 +2813,8 @@ mod tests {
         let value = st.mk(E::Str(text));
         let app = st.app(f, value);
         let ptr = st.ex.strs[text as usize].as_ptr() as usize;
-        let node = st.ex.stored(app) as *const _ as usize;
+        let NodeRef::Stored(node) = st.ex.lookup(app) else { panic!() };
+        let node = node as *const _ as usize;
         let scratch = st.fvar(45);
         st.add_fvar_alias(46, 45);
         let published = st.publish();
@@ -2639,10 +2825,11 @@ mod tests {
         let later = st.ex.strs.intern("only in owner".into());
         let owner = st.mk(E::Str(later));
         let old = std::thread::spawn(move || {
-            let mut reader = published.branch();
+            let mut reader = published.branch(Default::default());
             assert_eq!(reader.fvar_root(46), 46);
             assert_eq!(reader.ex.find_fvar(45), None);
-            assert_eq!(reader.ex.stored(app) as *const _ as usize, node);
+            let NodeRef::Stored(shared) = reader.ex.lookup(app) else { panic!() };
+            assert_eq!(shared as *const _ as usize, node);
             assert_eq!(reader.ex.strs[text as usize].as_ptr() as usize, ptr);
             assert_eq!(reader.names.of("Example.x"), name);
             assert_eq!(reader.lv.param(name), u);
@@ -2688,7 +2875,7 @@ mod tests {
         let first = st.nat_lit(10);
         let last = (2 * OPEN_RUN + 30) as u64;
         for i in 11..=last { st.nat_lit(i); }
-        let mut reader = published.branch();
+        let mut reader = published.branch(Default::default());
         assert_eq!(reader.nat_lit(9), known);
         assert_eq!(reader.nat_lit(last), first);
         assert_eq!(reader.nat_lit(10), Expr(first.0 + 1));
