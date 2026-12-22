@@ -349,7 +349,7 @@ macro "ctor_err " h:ident hro:ident : tactic => `(tactic| (
 position `count`, run on the checker `ck` and read in the later checker `ck'`, world `W` and locals table
 `T`: the conclusion of `ctor_step_ok`. A positive field's positivity walk (`PosOutcome`) holds when the checker
 is safe (`Δ.unsafe_ = false`); its shape's scope (`ShapeScope`) holds for either safety. The positional readers of
-the positive clause: `ctorCert_to_ctorTele_and_pos` (`InductiveEndToEnd`) supplies the safety and reads the walk;
+the positive clause: `Stateful/Inductive` supplies the safety and reads the walk;
 `ctorTele_shapes` (`GenerateInnerOk`) reads the scope; `CtorFieldsWF` (two sites), `CtorTargets` and
 `ctor_tele_loop_ok` read only the shape outcome. -/
 abbrev CtorArg (rows : U32 → Option env.Decl) (W : World) (T : LocalTable) (Δ : Ctx) (ck ck' : check.Checker)

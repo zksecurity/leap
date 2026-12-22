@@ -37,7 +37,7 @@ open Leap.SessionTheory (CtxEquiv)
 namespace Layered.Check
 
 /-- Single-rule primary ι-reduction obligation (without `B.RecAllowed`, which
-`recAllowed_of_admission` discharges separately) for `publicRule_iota_sound_primary`. -/
+`Model.Admission.recAllowed` discharges separately) for `publicRule_iota_sound_primary`. -/
 def PrimaryRuleIotaOblig {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig} {I : Inductive ζ₀ ι}
     {pre₁ : punitEnv.as ⟶ (E₀.snoc (.inductive I)).as}
     (B₁ : BindingTable (E₀.snoc (.inductive I)) pre₁)
@@ -171,7 +171,7 @@ def RecrCtorOblig {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig} {I : Inductive
         (inds[s.val]'(hnsorts ▸ s.isLt)).d.name →
       ∀ r ∈ rules.val, PrimaryRuleIotaOblig B₁ (termCell nodesOut) (arenaCell levelsOut) ps hnd s dec hpsLen r
 
-/-- The typing of a block's constructors that `ordinary_block_admit_and_setSupported` consumes: its ordinary
+/-- The direct typing of a block's constructors: its ordinary
 fields and their levels, its recursive fields' telescopes and indices, and its target indices. -/
 def BlockDirectWF {ζ₀ : Sigs} (E₀ : Env ζ₀) {ι : IndSig} (I : Inductive ζ₀ ι) (h0 : ι.nnested = 0) : Prop :=
   (∀ (s : Fin ι.nsorts) (c : Fin (ι.nctors s)) (f : Fin (ι.ctors s c).nfields),
@@ -274,9 +274,9 @@ def RecDeclCerts (scope : CheckScope) (rows : U32 → Option env.Decl) (ds : Lis
 def omittedNames (generated : List env.Decl) (recs : List inductive.Rec) : List U32 :=
   (generated.map (·.name)).filter (fun n => recs.all (·.d.name != n))
 
-/-- Single-constructor row binding obligation (genuinely consumes the constructor telescope,
-`CtorStep` chain, and `PosWalk` decomposition derived by `ctorCert_to_ctorTele_and_pos`
-from Phase 2's `CtorCert`, mirroring `hFormerMatch`, before supplying `rowReadsAsC_new_constructor`). -/
+/-- Single-constructor row binding obligation (consumes the constructor telescope,
+`CtorStep` chain, and `PosWalk` decomposition derived from Phase 2's `CtorCert`
+before supplying `rowReadsAsC_new_constructor`). -/
 def CtorRowBind {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig} {I : Inductive ζ₀ ι}
     {pre₁ : punitEnv.as ⟶ (E₀.snoc (.inductive I)).as}
     (B₁ : BindingTable (E₀.snoc (.inductive I)) pre₁)
