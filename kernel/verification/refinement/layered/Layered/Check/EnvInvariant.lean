@@ -56,10 +56,10 @@ theorem RowsKept.safe {evs evt : env.Environment} (h : RowsKept evs evt) {m : U3
   obtain ⟨d', hd', hk⟩ := h m d hd
   rwa [hk.1 hs] at hd'
 
-/-- A non-recursive inductive of one constructor and no indices (`nbe.rs:1363-1368`). -/
+/-- An eta-enabled inductive declaration (`nbe.rs:1812`: `has_eta = true`). -/
 def NonrecRow : Option env.Decl → Prop
-  | some d => ∃ np ctors refl nst all res idx,
-      d.kind = .Inductive np 0#usize ctors false refl nst all res idx ∧ ctors.val.length = 1
+  | some d => ∃ np ni ctors rec nst all res idx isImp isK hasProj hasLarge,
+      d.kind = .Inductive np ni ctors rec nst all res idx isImp isK hasProj true hasLarge
   | none => False
 
 /-- `rows` is the declaration map of `env`, and the checking tables agree with it. -/
@@ -111,8 +111,9 @@ structure EnvOK (t : term.Terms) (ev : env.Environment) (ctx : synthetic.Context
   valueClosed : ∀ n d val hints, rows n = some d → d.kind = .Definition val hints → ValueClosed t val
   rhsClosed : ∀ n d np ni nm nmin rules k ind r, rows n = some d →
     d.kind = .Recursor np ni nm nmin rules k ind → r ∈ rules.val → TermClosed t r.rhs
-  resLevel : ∀ n d np ni ctors rec refl nst all res idx, rows n = some d →
-    d.kind = .Inductive np ni ctors rec refl nst all res idx → res.val < arenaLen t.u.levels
+  resLevel : ∀ n d np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge, rows n = some d →
+    d.kind = .Inductive np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge →
+    res.val < arenaLen t.u.levels
   ctorFields : ∀ n d parent cparams fields, rows n = some d →
     d.kind = .Constructor parent cparams fields → fields.val ≤ 2 ^ 32
   reservedSafe : ∀ n d text, rows n = some d → arenaCell ev.names n.val = some text → text ∈ reservedTexts →
@@ -217,7 +218,7 @@ def declMeta (d : env.Decl) : List U32 :=
   match d.kind with
   | .Constructor ind _ _ => [ind]
   | .Recursor _ _ _ _ rules _ ind => ind :: rules.val.map (·.ctor)
-  | .Inductive _ _ ctors _ _ _ all _ _ => ctors.val ++ all.val
+  | .Inductive _ _ ctors _ _ all _ _ _ _ _ _ _ => ctors.val ++ all.val
   | _ => []
 
 inductive NodeBelow (nodes : Nat → Option expr_ast.Node) (root : U32) : U32 → Prop
