@@ -2545,12 +2545,13 @@ mod tests {
         let dup_decl = st.names.of("S.Dup.p");
         let a1 = bind_ps.g.add(P::SymbolNoAntiquot("x".into()));
         let a2 = bind_ps.g.add(P::SymbolNoAntiquot("y".into()));
-        let lp1 = bind_ps.g.add(P::Lean(super::super::engine::UNBOUND_LEAN_HANDLE, single_decl, Rc::new(PInfo::default())));
-        let lp2 = bind_ps.g.add(P::Lean(super::super::engine::UNBOUND_LEAN_HANDLE, single_decl, Rc::new(PInfo::default())));
+        let pinfo = Rc::new(PInfo { first: super::super::engine::First::Unknown, tokens: Vec::new(), kinds: Vec::new() });
+        let lp1 = bind_ps.g.add(P::Lean(super::super::engine::UNBOUND_LEAN_HANDLE, single_decl, pinfo.clone()));
+        let lp2 = bind_ps.g.add(P::Lean(super::super::engine::UNBOUND_LEAN_HANDLE, single_decl, pinfo.clone()));
         bind_ps.g.lean_app_insert((LeanParser::Declaration(single_decl, 100), vec![a1]), mod_a, lp1);
         bind_ps.g.lean_app_insert((LeanParser::Declaration(single_decl, 100), vec![a2]), mod_a, lp2);
-        let ld1 = bind_ps.g.add(P::Lean(super::super::engine::UNBOUND_LEAN_HANDLE, dup_decl, Rc::new(PInfo::default())));
-        let ld2 = bind_ps.g.add(P::Lean(super::super::engine::UNBOUND_LEAN_HANDLE, dup_decl, Rc::new(PInfo::default())));
+        let ld1 = bind_ps.g.add(P::Lean(super::super::engine::UNBOUND_LEAN_HANDLE, dup_decl, pinfo.clone()));
+        let ld2 = bind_ps.g.add(P::Lean(super::super::engine::UNBOUND_LEAN_HANDLE, dup_decl, pinfo));
         bind_ps.g.lean_app_insert((LeanParser::Declaration(dup_decl, 200), vec![]), mod_a, ld1);
         bind_ps.g.lean_app_insert((LeanParser::Declaration(dup_decl, 201), vec![]), mod_b, ld2);
         let bindable: Vec<Pid> = bind_ps.g.bindable_lean_apps().into_iter().map(|(_, p)| p).collect();
