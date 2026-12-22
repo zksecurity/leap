@@ -1792,7 +1792,34 @@ impl Parsers {
 
     pub fn read_in_lean(&mut self, src: &mut Src, d: Name) -> R<Vec<(Pid, super::engine::First, Vec<super::tokens::TokenStr>)>> {
         let (const_id, owner) = src.env_decl_id(d).unwrap_or((u32::MAX, Name::ANON));
-        let holes = self.g.unsupported_decl_holes(d, const_id, owner);
+        self.read_in_lean_identity(src, None, d, const_id, owner)
+    }
+
+    /// Upgrade a specific `P::Unsupported` hole (and any sibling holes of the same declaration identity)
+    /// by running the parser in Lean, or mark that exact identity unreadable if Lean fails.
+    pub fn read_in_lean_pid(&mut self, src: &mut Src, pid: Pid, d: Name) -> R<Vec<(Pid, super::engine::First, Vec<super::tokens::TokenStr>)>> {
+        let (const_id, owner) = self.g.decl_node_get(pid).map_or((u32::MAX, Name::ANON), |(_, c, o)| (c, o));
+        self.read_in_lean_identity(src, Some(pid), d, const_id, owner)
+    }
+
+    fn read_in_lean_identity(
+        &mut self,
+        src: &mut Src,
+        pid: Option<Pid>,
+        d: Name,
+        const_id: u32,
+        owner: Name,
+    ) -> R<Vec<(Pid, super::engine::First, Vec<super::tokens::TokenStr>)>> {
+        let mut holes = self.g.unsupported_decl_holes(d, const_id, owner);
+        if let Some(p) = pid
+            && matches!(self.g.node_view(p), super::engine::PView::Unsupported(_))
+            && !holes.contains(&p)
+        {
+            holes.push(p);
+        }
+        if pid.is_some() && holes.is_empty() {
+            return Ok(Vec::new());
+        }
         let r = self.eval(src, |e| e.lean_parser(d, Vec::new()));
         match r {
             Ok(p) => {
@@ -2496,6 +2523,19 @@ mod tests {
         assert_eq!(restored.g.lean_app_get(&(LeanParser::Declaration(r_shared, id_b), Vec::new()), r_mod_b), Some(lean_b));
         assert_eq!(restored.g.unsupported_decl_holes(r_shared, id_a, r_mod_a), vec![hole_a]);
         assert_eq!(restored.g.unsupported_decl_holes(r_shared, id_b, r_mod_b), vec![hole_b]);
+
+        // An `Unsupported` hole saved with `owner = Name::ANON` (e.g. from `PlainStore` / `boot`, such as
+        // Verso doc parsers) must still mark its exact `(d, cid, owner)` unreadable or upgrade cleanly even
+        // when the active host resolves `d` with a non-empty module owner.
+        let mut anon_ps = Parsers::empty(&mut st.names);
+        let verso = st.names.of("Lean.Doc.Parser.versoDocComment");
+        let anon_hole = anon_ps.g.add(P::Unsupported(verso));
+        anon_ps.g.decl_node_insert(anon_hole, verso, u32::MAX, Name::ANON);
+        let env = Env::new(vec![]);
+        let mut host = Plain { names: &mut st.names, ex: &st.ex, env: &env, ns: &TopScope };
+        let mut src = Src::new(&mut host, None);
+        assert!(anon_ps.read_in_lean_pid(&mut src, anon_hole, verso).is_err());
+        assert!(anon_ps.g.is_lean_unreadable(verso, u32::MAX, Name::ANON));
     }
 }
 
