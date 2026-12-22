@@ -161,14 +161,14 @@ fn fork_child_lazy_table_init_and_parent_slot_absorption() {
         let libdir = std::path::PathBuf::from(String::from_utf8(libdir_out.stdout).unwrap().trim());
         let decl_real = mk_decl_call("WarmReal.pred", "Nat.pred");
         let decl_real_unused = mk_decl_str_lit("WarmUnused.leaf", "unused");
-        let build_decl_so = |name: &str, mods: &[(&str, &str, Ref<'_, IrDecl>)]| {
+        let build_decl_so = |name: &str, mods: &[(&str, &str, [u8; 32], Ref<'_, IrDecl>)]| {
             let mut objects = Vec::new();
             let mut symbols = Vec::new();
             let mut all_prims = std::collections::BTreeSet::new();
-            for &(mname, sym, decl) in mods {
+            for &(mname, sym, content, decl) in mods {
                 let emitted = emit::emit_module(
                     Obj::<Name>::of_str(mname).borrow(),
-                    &[0u8; 32],
+                    &content,
                     emit::Source::Declarations,
                     &[decl],
                     sym,
@@ -187,9 +187,11 @@ fn fork_child_lazy_table_init_and_parent_slot_absorption() {
             link(&bin, &dir.join("work"), &symbols, &prims, &objects, &lib, false).unwrap();
             lib
         };
+        let real_hash = [1u8; 32];
+        let unused_hash = [2u8; 32];
         let lib_real = build_decl_so("warm_real.so", &[
-            ("WarmReal", "leap_desc_warm_real", decl_real.borrow()),
-            ("WarmUnused", "leap_desc_warm_unused", decl_real_unused.borrow()),
+            ("WarmReal", "leap_desc_warm_real", real_hash, decl_real.borrow()),
+            ("WarmUnused", "leap_desc_warm_unused", unused_hash, decl_real_unused.borrow()),
         ]);
         let startup_cache = dir.join("startup").join("ir-functions.bin");
         std::fs::create_dir_all(startup_cache.parent().unwrap()).unwrap();
@@ -209,7 +211,15 @@ fn fork_child_lazy_table_init_and_parent_slot_absorption() {
             });
             rt_real.add_ir_decl(decl_real.borrow());
             rt_real.add_ir_decl(decl_real_unused.borrow());
-            rt_real.load_native(&lib_real, &mut |_| Some(ModuleSource::Declarations)).unwrap();
+            let decls_real = [decl_real.borrow()];
+            let decls_unused = [decl_real_unused.borrow()];
+            let loaded = rt_real.load_native(&lib_real, &mut |n| match lean_rt::name::to_string(n).as_str() {
+                "WarmReal" => Some(ModuleSource::Declarations { content: real_hash, decls: &decls_real }),
+                "WarmUnused" => Some(ModuleSource::Declarations { content: unused_hash, decls: &decls_unused }),
+                _ => None,
+            }).unwrap();
+            assert_eq!(loaded.modules, 2);
+            assert_eq!(loaded.functions, 2);
             (rt_real, im)
         };
         let (mut rt_save, _im_save) = load_real_rt();

@@ -196,6 +196,9 @@ pub(crate) struct PendingDeclNative {
     direct: bool,
 }
 
+/// A loaded module: its descriptor, the base of its IR image (`0` for a module compiled from its
+/// declarations), its per-thread call/literal table (initialized lazily on first use), and its
+/// library's index.
 struct Module {
     desc: LoadedDesc,
     begin: usize,
@@ -397,113 +400,14 @@ pub struct Image {
 }
 
 /// Where a library's module comes from, as the host knows it: an IR image (its native code matched by the image's
-/// hash and its declarations' offsets), or the live IR declarations of a module the host built (its native code
-/// matched by declaration digest, index, owner address, and ABI).
+/// hash and its declarations' offsets), or the live IR declarations of a module the host built with its content
+/// hash (matched in constant time by `content`, then validated by declaration index, name, owner address, and ABI).
 pub enum ModuleSource<'a> {
     Image(Image),
-    Declarations(&'a [Ref<'a, crate::views::IrDecl>]),
-}
-
-fn hash_lean_obj(root: Ref<'_>, memo: &mut rustc_hash::FxHashMap<usize, [u8; 32]>) -> [u8; 32] {
-    if root.is_scalar() {
-        let mut h = blake3::Hasher::new();
-        h.update(&[0u8]);
-        h.update(&(root.unbox() as u64).to_le_bytes());
-        return *h.finalize().as_bytes();
-    }
-    let mut stack: Vec<(Ref<'_>, bool)> = vec![(root, false)];
-    while let Some((r, expanded)) = stack.pop() {
-        if r.is_scalar() || memo.contains_key(&r.addr()) {
-            continue;
-        }
-        let tag = r.tag();
-        if !expanded && (tag <= MAX_CTOR_TAG || tag == ARRAY) {
-            stack.push((r, true));
-            if tag <= MAX_CTOR_TAG {
-                for i in (0..r.num_objs()).rev() {
-                    let c = r.field(i);
-                    if !c.is_scalar() && !memo.contains_key(&c.addr()) {
-                        stack.push((c, false));
-                    }
-                }
-            } else {
-                for i in (0..r.array_size()).rev() {
-                    let c = r.array_get(i);
-                    if !c.is_scalar() && !memo.contains_key(&c.addr()) {
-                        stack.push((c, false));
-                    }
-                }
-            }
-            continue;
-        }
-        let mut h = blake3::Hasher::new();
-        h.update(&[1u8, tag]);
-        if tag <= MAX_CTOR_TAG {
-            let n = r.num_objs();
-            h.update(&(n as u64).to_le_bytes());
-            for i in 0..n {
-                let c = r.field(i);
-                if c.is_scalar() {
-                    h.update(&[0u8]);
-                    h.update(&(c.unbox() as u64).to_le_bytes());
-                } else {
-                    h.update(&[1u8]);
-                    h.update(&memo[&c.addr()]);
-                }
-            }
-            let sc = r.scalars();
-            h.update(&(sc.len() as u64).to_le_bytes());
-            h.update(sc);
-        } else if tag == ARRAY {
-            let n = r.array_size();
-            h.update(&(n as u64).to_le_bytes());
-            for i in 0..n {
-                let c = r.array_get(i);
-                if c.is_scalar() {
-                    h.update(&[0u8]);
-                    h.update(&(c.unbox() as u64).to_le_bytes());
-                } else {
-                    h.update(&[1u8]);
-                    h.update(&memo[&c.addr()]);
-                }
-            }
-        } else if tag == STRING {
-            let s = r.str().as_bytes();
-            h.update(&(s.len() as u64).to_le_bytes());
-            h.update(s);
-        } else if tag == SCALAR_ARRAY {
-            let (elem, bytes) = r.scalar_array();
-            h.update(&(elem as u64).to_le_bytes());
-            h.update(&(bytes.len() as u64).to_le_bytes());
-            h.update(bytes);
-        } else if tag == MPZ {
-            let (sign, bytes) = r.big_number().expect("mpz object").to_bytes_le();
-            let s: u8 = match sign {
-                num_bigint::Sign::Minus => 1,
-                num_bigint::Sign::NoSign => 0,
-                num_bigint::Sign::Plus => 2,
-            };
-            h.update(&[s]);
-            h.update(&(bytes.len() as u64).to_le_bytes());
-            h.update(&bytes);
-        } else {
-            h.update(&(r.addr() as u64).to_le_bytes());
-        }
-        memo.insert(r.addr(), *h.finalize().as_bytes());
-    }
-    memo[&root.addr()]
-}
-
-/// Content and ABI digest of a `Source::Declarations` module's IR declarations, written into
-/// [`Desc::image_hash`] at compile time and verified by [`Rt::load_native`] before binding.
-pub fn decls_digest(decls: &[Ref<'_, crate::views::IrDecl>]) -> [u8; 32] {
-    let mut memo = rustc_hash::FxHashMap::default();
-    let mut h = blake3::Hasher::new_derive_key("leap native decls v1");
-    h.update(&(decls.len() as u64).to_le_bytes());
-    for d in decls {
-        h.update(&hash_lean_obj(d.erase(), &mut memo));
-    }
-    *h.finalize().as_bytes()
+    Declarations {
+        content: [u8; 32],
+        decls: &'a [Ref<'a, crate::views::IrDecl>],
+    },
 }
 
 fn ir_decl_name<'a>(d: Ref<'a, crate::views::IrDecl>) -> Ref<'a, crate::views::Name> {
@@ -727,7 +631,7 @@ impl<H: Host> Rt<H> {
             let name = decode_name(d.name());
             match source(name) {
                 Some(ModuleSource::Image(im)) if Some(&im.hash) == d.image_hash() => found.push((d, Matched::Image(im), i)),
-                Some(ModuleSource::Declarations(decls)) if Some(&decls_digest(decls)) == d.image_hash() => {
+                Some(ModuleSource::Declarations { content, decls }) if Some(&content) == d.image_hash() => {
                     found.push((d, Matched::Declarations(decls), i));
                 }
                 _ => loaded.stale.push(crate::name::to_string(name)),
@@ -1185,11 +1089,20 @@ impl<H: Host> Rt<H> {
         };
         let mut installed = 0usize;
         for b in ready {
+            let fun = &self.fns[b.f as usize];
             if b.fallback {
-                self.set_fallback_native(b.f, b.native);
-            } else {
+                if fun.host || matches!(fun.kind, Kind::Expand(_)) {
+                    self.set_fallback_native(b.f, b.native);
+                } else {
+                    self.revoke_decl_module(m_idx);
+                    return 0;
+                }
+            } else if matches!(fun.kind, Kind::Ir) && !fun.host {
                 self.set_native(b.f, b.native, b.has_params);
                 installed += 1;
+            } else {
+                self.revoke_decl_module(m_idx);
+                return 0;
             }
         }
         installed
@@ -1275,8 +1188,8 @@ impl<H: Host> Rt<H> {
             }
             m.pending_direct_callees == 0
         };
-        if should_activate && self.activate_decl_module_ready(p.module) > 0 {
-            self.link_native();
+        if should_activate {
+            self.activate_decl_module_ready(p.module);
         }
     }
 
