@@ -521,9 +521,10 @@ impl<C: Core> Elab<C> {
         let info = self.m.find(decl).cloned().ok_or_else(|| Ex::error("unknown constant"))?;
         if !self.grind_was_originally_theorem(decl)? && !self.m.is_prop(info.ty)? {
             let label = if for_grind_decl { "`grind`" } else { "E-matching" };
+            let shown = self.unresolve_name_global_avoiding_locals(decl);
             return err(format!(
                 "invalid {label} theorem `{}`, type is not a proposition",
-                self.m.st_ref().names.display(decl)
+                self.m.st_ref().names.display(shown)
             ));
         }
         let us: Vec<Level> = info.lparams.iter().map(|&p| self.m.st().lv.param(p)).collect();

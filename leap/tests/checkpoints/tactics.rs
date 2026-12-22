@@ -822,3 +822,10 @@ fn fun_induction_cases_matches_stock() {
 fn grind_attr_ematch_matches_stock() {
     check_project(&[("CompPoly", include_str!("../fixtures/grind_attr_ematch.lean"))]);
 }
+
+/// Realizing functional induction and cases principles for imported `.olean` recursive definitions
+/// via `Lean.Meta.getFunInduct?` matches stock Lean.
+#[test]
+fn fun_induction_imported_realize_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/fun_induction_imported_realize.lean"))]);
+}
