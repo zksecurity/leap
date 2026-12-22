@@ -540,8 +540,21 @@ impl<C: Core> Elab<C> {
     /// a sparse `casesOn` with arms for `interesting` and a catch-all when given and fewer than all constructors;
     /// the fields named by `names` as in `meta_induction`.
     pub(super) fn meta_cases(&mut self, g: u32, x: u32, names: &[(bool, Vec<Name>)], nat_aux: bool, interesting: Option<&[Name]>) -> R<Vec<CasesSubgoal>> {
+        self.meta_cases_with(g, x, names, nat_aux, interesting, false)
+    }
+
+    /// Lean 4.38 `MVarId.cases` with explicit `invertBijections`.
+    pub(super) fn meta_cases_with(
+        &mut self,
+        g: u32,
+        x: u32,
+        names: &[(bool, Vec<Name>)],
+        nat_aux: bool,
+        interesting: Option<&[Name]>,
+        invert_bijections: bool,
+    ) -> R<Vec<CasesSubgoal>> {
         // `throwNestedTacticEx`.
-        match self.meta_cases_core(g, x, names, nat_aux, interesting) {
+        match self.meta_cases_core(g, x, names, nat_aux, interesting, invert_bijections) {
             Err(ex) if ex.is_error() => {
                 let Ok(e) = ex.into_error() else { unreachable!("an error") };
                 self.throw_msg(crate::md!["Tactic `cases` failed with a nested error:\n", crate::meta::msg_data::MsgData::Captured(e)])
@@ -550,7 +563,15 @@ impl<C: Core> Elab<C> {
         }
     }
 
-    fn meta_cases_core(&mut self, g: u32, x: u32, names: &[(bool, Vec<Name>)], nat_aux: bool, interesting: Option<&[Name]>) -> R<Vec<CasesSubgoal>> {
+    fn meta_cases_core(
+        &mut self,
+        g: u32,
+        x: u32,
+        names: &[(bool, Vec<Name>)],
+        nat_aux: bool,
+        interesting: Option<&[Name]>,
+        invert_bijections: bool,
+    ) -> R<Vec<CasesSubgoal>> {
         self.goal_type(g);
         let ty = self.m.fdecl(x).ty;
         let ty = self.m.whnf(ty)?;
@@ -573,7 +594,7 @@ impl<C: Core> Elab<C> {
         let s2 = self.elim_aux_indices(&s1, s2);
         let mut out = Vec::new();
         for s in s2 {
-            if let Some((g, subst)) = self.unify_eqs(s1.num_eqs, s.g, s.subst, s.ctor)? {
+            if let Some((g, subst)) = self.unify_eqs_with(s1.num_eqs, s.g, s.subst, s.ctor, invert_bijections)? {
                 let fields = s.fields.iter().map(|&f| self.fsub_apply(&subst, f)).collect();
                 out.push(CasesSubgoal { g, fields, subst, ctor: s.ctor });
             }

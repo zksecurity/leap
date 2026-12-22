@@ -459,7 +459,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// Lean 4.38 `Cases.unifyEqs?` with explicit `invertBijections`.
-    fn unify_eqs_with(
+    pub(super) fn unify_eqs_with(
         &mut self,
         mut n: usize,
         mut g: u32,
