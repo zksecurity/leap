@@ -102,10 +102,23 @@ pub(crate) struct Answers {
 
 type SealedAnswers = im::HashMap<std::sync::Arc<[u32]>, std::sync::Arc<Sealed>, rustc_hash::FxBuildHasher>;
 
+/// What the persistent answers depend on. Equal settings give the same answers.
+#[derive(PartialEq)]
+struct AnswerSettings {
+    red: u64,
+    hints: u64,
+    instances: usize,
+    default_instances: usize,
+    classes: usize,
+    scope: crate::info::InstanceScope,
+    hint_scope: crate::info::UnificationHintScopes,
+}
+
 /// The answers of the environment an asynchronous proof branches from (`Meta::begin_answer_branch`).
 pub(crate) struct AnswerBranch {
     sealed: SealedAnswers,
     lineage: Rc<()>,
+    settings: AnswerSettings,
     stored: u64,
     /// The enclosing branch's start.
     outer: Option<u64>,
@@ -586,13 +599,23 @@ impl Meta {
         self.xcache.open.insert(k.toks, answer);
     }
 
+    fn answer_settings(&self) -> AnswerSettings {
+        AnswerSettings {
+            red: self.info.red.version(), hints: self.info.unification_hints.version(),
+            instances: self.info.instances.len(), default_instances: self.info.default_instance_record_count(),
+            classes: self.info.classes.len(), scope: self.local.scope.clone(), hint_scope: self.unification_hint_scope.clone(),
+        }
+    }
+
     /// Lean keeps a persistent instance answer in the environment (`Environment.synthCache`). An asynchronous proof
     /// starts from the answers of its signature's environment, and the answers it finds end with its branch.
     pub(crate) fn begin_answer_branch(&mut self) -> AnswerBranch {
+        // The answers are those of the settings in force, which the end of the branch compares with its own.
+        self.sync_reducibility();
         self.xcache.seal(self.answer_branch);
         let stored = self.xcache_store_seq;
         AnswerBranch {
-            sealed: self.xcache.sealed.clone(), lineage: self.xcache.lineage.clone(), stored,
+            sealed: self.xcache.sealed.clone(), lineage: self.xcache.lineage.clone(), settings: self.answer_settings(), stored,
             outer: self.answer_branch.replace(stored), header: self.synth.take_declaration(),
         }
     }
@@ -612,19 +635,23 @@ impl Meta {
 
     pub(crate) fn end_answer_branch(&mut self, saved: AnswerBranch) {
         self.answer_branch = saved.outer;
-        // A proof that changed what answers depend on leaves the header's to be searched again.
-        let header = if Rc::ptr_eq(&self.xcache.lineage, &saved.lineage) { saved.header } else { Default::default() };
-        self.synth.restore_declaration(header);
-        if self.xcache_store_seq == saved.stored && Rc::ptr_eq(&self.xcache.lineage, &saved.lineage) { return; }
+        // A scope the proof opened and closed dropped the answers on its branch alone. They leave with the branch only
+        // where a change to what they depend on stays.
+        let intact = Rc::ptr_eq(&self.xcache.lineage, &saved.lineage);
+        let restored = intact || self.answer_settings() == saved.settings;
+        self.synth.restore_declaration(if restored { saved.header } else { Default::default() });
+        if self.xcache_store_seq == saved.stored && intact { return; }
         // A number of its own ends the range, so that a branch around it that writes nothing more ends later.
         self.xcache_store_seq += 1;
         while self.ended_answers.last().is_some_and(|&(start, _)| start >= saved.stored) { self.ended_answers.pop(); }
         self.ended_answers.push((saved.stored, self.xcache_store_seq));
         let c = &mut self.xcache;
-        if Rc::ptr_eq(&c.lineage, &saved.lineage) {
+        if restored {
             crate::shared::clear_map(&mut c.open);
             c.finder = None;
             c.sealed = saved.sealed;
+            c.lineage = saved.lineage;
+            c.red_version = saved.settings.red;
         } else {
             c.keep_stored_by(saved.stored);
         }
@@ -1238,6 +1265,29 @@ mod tests {
         assert_eq!(m.table_key(proof), representative);
     }
 
+    /// `open Classes in` drops the persistent answers, and so does its end. A proof's stay dropped on its own branch.
+    #[test]
+    fn a_scope_opened_in_a_proof_keeps_the_answers_from_before_it() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let class = m.n("Class");
+        let goal = m.st.cnst(class, &[]);
+        let known = |m: &mut Meta| { let k = m.xkey(goal, &[], true).unwrap(); m.xcache_get(&k).is_some() };
+        let k = m.xkey(goal, &[], true).unwrap();
+        m.xcache_put(k, &None);
+        for closes in [true, false] {
+            let branch = m.begin_answer_branch();
+            assert!(known(&mut m));
+            let outer = m.local.scope.clone();
+            let ns = m.n("Classes");
+            m.xcache.scoped.insert(ns);
+            m.set_scope(&[ns], &[], &[]);
+            assert!(!known(&mut m));
+            if closes { m.set_instance_scope(&outer); }
+            m.end_answer_branch(branch);
+            assert_eq!(known(&mut m), closes);
+        }
+    }
+
     /// A branch that ends inside another takes only its own answers from a cache kept since before it.
     #[test]
     fn a_kept_cache_loses_the_answers_of_every_branch_that_ended() {
@@ -1307,6 +1357,7 @@ mod tests {
         }
         // Changing what the answers depend on takes the exact path back instead of the saved map.
         m.xcache.lineage = Default::default();
+        m.info.red.add_extra(None, target, crate::info::Red::Reducible);
         m.end_answer_branch(branch);
         assert_eq!(known(&mut m), Some(second));
         let answers = m.publish_answers();
