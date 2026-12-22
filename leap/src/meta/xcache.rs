@@ -73,21 +73,48 @@ impl Registrations {
     }
 }
 
-type Answer = (Option<XAnswer>, u64, super::Found, u32, u64);
-
-/// The answers of the environment an asynchronous proof branches from (`Meta::begin_answer_branch`).
-pub(crate) struct AnswerBranch {
-    outer: Option<Vec<(Vec<u32>, Option<Answer>)>>,
-    generation: u32,
+/// An answer, with the class-head mask of subgoals touched in its subtree (`u64::MAX` if not reusable as a subgoal
+/// inside a larger search), and the environment size and write sequence number at the time of storage.
+#[derive(Clone)]
+struct Answer {
+    result: Option<XAnswer>,
+    subtree_classes: u64,
+    consts: u32,
     stored: u64,
 }
 
-#[derive(Clone, Default)]
+/// An answer of a finished declaration, with the constants that declaration looked up. Its key and its terms are the
+/// same in every runtime that shares the store's published prefix.
+struct Sealed {
+    answer: Answer,
+    found: std::sync::Arc<super::FoundSet>,
+}
+
+/// The answers a published signature's environment has, for a proof that runs in another runtime.
+#[derive(Clone)]
+pub(crate) struct Answers(SealedAnswers);
+
+type SealedAnswers = im::HashMap<std::sync::Arc<[u32]>, std::sync::Arc<Sealed>, rustc_hash::FxBuildHasher>;
+
+/// The answers of the environment an asynchronous proof branches from (`Meta::begin_answer_branch`).
+pub(crate) struct AnswerBranch {
+    sealed: SealedAnswers,
+    lineage: Rc<()>,
+    cut: usize,
+    stored: u64,
+}
+
+#[derive(Clone)]
 pub struct XCache {
-    /// Answers by key, with the class-head mask of subgoals touched in its subtree (`u64::MAX` if not reusable as a
-    /// subgoal inside a larger search), the constants looked up by the declaration that found each, and the environment
-    /// size and write sequence number at the time of storage.
-    map: FxHashMap<Vec<u32>, Answer>,
+    /// The answers of finished declarations, a persistent map: the environment versions that share it are cheap.
+    sealed: SealedAnswers,
+    /// The answers the declaration with looked-up constants `finder` has found, not sealed yet.
+    open: FxHashMap<Vec<u32>, Answer>,
+    finder: Option<super::Found>,
+    /// Replaced when every answer is dropped.
+    lineage: Rc<()>,
+    /// The least index `keep_older_than` cut the answers at since the open branch began.
+    cut: usize,
     /// The version of the reducibility statuses (`info::Reducibility::version`) the answers were found under.
     pub(crate) red_version: u64,
     /// The hidden target last checked, and whether it is an instance or a prefix of one.
@@ -101,20 +128,24 @@ pub struct XCache {
     /// The declaration `inst_blocks` and `shaped` belong to, by its set of looked-up constants, and the first term
     /// made after the checkpoint then (a term before it is written by its id).
     blocks_of: (super::Found, u32, u64),
-    /// The interned shapes, which the keys in `map` name, and their generation: keys of an earlier one name shapes
-    /// since forgotten.
-    shapes: FxHashMap<Box<[u32]>, u32>,
-    shape_generation: u32,
-    shape_info: Vec<ShapeInfo>,
     shape_toks: Vec<u32>,
     /// The namespaces that have scoped instances.
     scoped: LayeredSet,
-    /// What the answers of the open branch replaced, newest last (`Meta::begin_answer_branch`).
-    branch: Option<Vec<(Vec<u32>, Option<Answer>)>>,
     pub hits: u64,
     pub stores: u64,
     /// Answers not read because the declaration that found them looked up the hidden target.
     pub refused: u64,
+}
+
+impl Default for XCache {
+    fn default() -> Self {
+        Self {
+            sealed: Default::default(), open: Default::default(), finder: None, lineage: Default::default(), cut: usize::MAX,
+            red_version: 0, hidden_inst: None, inst_prefixes: Default::default(), inst_blocks: Default::default(),
+            shaped: Default::default(), blocks_of: Default::default(), shape_toks: Vec::new(), scoped: Default::default(),
+            hits: 0, stores: 0, refused: 0,
+        }
+    }
 }
 
 /// A block's tokens, variables, universe metavariables, and how many more tokens it has written as a tree.
@@ -133,14 +164,30 @@ impl XCache {
     /// reducibility leaves them valid, as stock's persistent tier keeps an entry whose logged declaration changes are
     /// all about declarations added after it (`Environment.checkDeclChangeLog`).
     pub(crate) fn keep_older_than(&mut self, index: usize) {
-        self.map.retain(|_, (_, _, _, consts, _)| *consts as usize <= index);
+        self.cut = self.cut.min(index);
+        self.retain(|answer| answer.consts as usize <= index);
+    }
+    fn retain(&mut self, keep: impl Fn(&Answer) -> bool) {
+        self.open.retain(|_, answer| keep(answer));
+        if self.sealed.values().any(|sealed| !keep(&sealed.answer)) {
+            self.sealed.retain(|_, sealed| keep(&sealed.answer));
+        }
+    }
+    /// The answers `finder` found are those of a finished declaration, or of its published signature.
+    fn seal(&mut self) {
+        let Some(finder) = self.finder.take() else { return };
+        if self.open.is_empty() { return; }
+        let found = std::sync::Arc::new(finder.borrow().clone());
+        for (key, answer) in self.open.drain() {
+            self.sealed.insert(key.into(), std::sync::Arc::new(Sealed { answer, found: found.clone() }));
+        }
     }
     /// Drop the answers kept for later declarations.
     pub fn clear_answers(&mut self) {
-        crate::shared::clear_map(&mut self.map);
-        crate::shared::clear_map(&mut self.shapes);
-        crate::shared::clear_vec(&mut self.shape_info);
-        self.shape_generation += 1;
+        self.sealed = Default::default();
+        crate::shared::clear_map(&mut self.open);
+        self.finder = None;
+        self.lineage = Default::default();
         for b in &mut self.inst_blocks { crate::shared::clear_map(b); }
         for s in &mut self.shaped { crate::shared::clear_map(s); }
     }
@@ -157,8 +204,6 @@ struct XAnswer {
 /// A problem's key, and its variables in key order: free variables and metavariables (`true` for free
 /// variables), and universe metavariables.
 pub struct XKey {
-    /// The generation of the shapes `toks` names.
-    generation: u32,
     pub(super) alpha: bool,
     toks: Vec<u32>,
     vars: Vec<(bool, u32)>,
@@ -166,21 +211,35 @@ pub struct XKey {
 }
 
 /// A term's shape: its tokens as a tree (`ser`) with its variables and universe metavariables numbered by first
-/// occurrence in it and each subterm written by its shape and where its variables are in the term's, interned. Two
-/// terms' trees are equal under a numbering exactly when their shapes are equal and their variables are numbered
-/// alike: a key writes a term by its shape and the numbers of its variables, as long as a key with the tree.
+/// occurrence in it and each subterm written by its shape and where its variables are in the term's, named by the
+/// hash of those tokens (`shape_id`). Two terms' trees are equal under a numbering exactly when their shapes are equal
+/// and their variables are numbered alike: a key writes a term by its shape and the numbers of its variables, as long
+/// as a key with the tree.
 #[derive(Clone)]
 struct Shaped {
-    id: u32,
+    id: u128,
+    /// Its tree's number of tokens, and where in it the last subterm starts.
+    len: u64,
+    last: u64,
     vars: Option<Rc<[(bool, u32)]>>,
     lvars: Option<Rc<[u32]>>,
 }
 
-/// Of a shape: its tree's number of tokens, and where in it the last subterm starts.
-#[derive(Clone)]
-struct ShapeInfo {
-    len: u64,
-    last: u64,
+fn shape_id(toks: &[u32]) -> u128 {
+    let fold = |x: u64, k: u64| {
+        let p = x as u128 * k as u128;
+        p as u64 ^ (p >> 64) as u64
+    };
+    let (mut a, mut b) = (0x243f_6a88_85a3_08d3_u64, 0x1319_8a2e_0370_7344_u64);
+    for &t in toks {
+        a = fold(a ^ t as u64, 0x9e37_79b9_7f4a_7c15).wrapping_add(0xa409_3822_299f_31d0);
+        b = fold(b ^ t as u64, 0xc2b2_ae3d_27d4_eb4f).wrapping_add(0x082e_fa98_ec4e_6c89);
+    }
+    (a as u128) << 64 | (b ^ toks.len() as u64) as u128
+}
+
+fn id_toks(id: u128) -> [u32; 4] {
+    [id as u32, (id >> 32) as u32, (id >> 64) as u32, (id >> 96) as u32]
 }
 
 /// The tag of a term written by its shape.
@@ -240,7 +299,9 @@ impl Meta {
     /// [`Meta::shared_readable`] for a result whose computation read no auxiliary declaration of the declaration that
     /// made it (`shared_end` gives none for one that did), so that one it read later does not matter.
     pub fn shared_readable_without_aux(&self, found: &super::Found) -> bool {
-        let f = found.borrow();
+        self.found_readable(&found.borrow())
+    }
+    fn found_readable(&self, f: &super::FoundSet) -> bool {
         !self.hidden_names().any(|h| f.contains(h))
             && (!self.branch_viewing || !self.branch_view.keys().any(|&n| f.contains(n)))
     }
@@ -386,7 +447,7 @@ impl Meta {
         toks[scope_len_pos] = (toks.len() - scope_len_pos - 1) as u32;
         toks.push(self.public_scope() as u32);
         toks.push(alpha as u32);
-        Some(XKey { generation: self.xcache.shape_generation, alpha, toks, vars, lvars })
+        Some(XKey { alpha, toks, vars, lvars })
     }
 
     /// The types (and values, kinds and depths) of the variables from `vars[from]` on, adding the variables
@@ -441,21 +502,22 @@ impl Meta {
     }
 
     pub(crate) fn xcache_get_sized(&mut self, k: &XKey) -> Option<(Option<(Cached, u32)>, u64)> {
-        if k.generation != self.xcache.shape_generation {
-            return None;
-        }
-        let (a, subtree_classes, found, _, _) = self.xcache.map.get(&k.toks)?;
         // Only searches that read no auxiliary declaration store answers (`searched_hidden`), so one the declaration
         // read before or after them does not matter.
-        if !self.shared_readable_without_aux(found) {
+        let (answer, readable) = if let Some(answer) = self.xcache.open.get(&k.toks) {
+            (answer, self.shared_readable_without_aux(self.xcache.finder.as_ref()?))
+        } else {
+            let sealed = self.xcache.sealed.get(k.toks.as_slice())?;
+            (&sealed.answer, self.found_readable(&sealed.found))
+        };
+        if !readable {
             self.xcache.refused += 1;
             return None;
         }
-        let a = a.clone();
-        let subtree_classes = *subtree_classes;
+        let Answer { result, subtree_classes, .. } = answer.clone();
         self.xcache.hits += 1;
         Some((
-            a.map(|a| {
+            result.map(|a| {
                 let mut p = 0;
                 let expr = self.deser(&a.expr, &mut p, &k.vars, &k.lvars);
                 (Cached { expr, num_mvars: a.num_mvars, lparams: a.lparams }, a.size)
@@ -469,11 +531,7 @@ impl Meta {
     }
 
     pub(crate) fn xcache_put_sized(&mut self, k: XKey, v: &Option<Cached>, size: u32, subtree_classes: u64) {
-        // A key made before the answers were cleared names forgotten shapes, which later ones may have taken.
-        if k.generation != self.xcache.shape_generation {
-            return;
-        }
-        let a = match v {
+        let result = match v {
             None => None,
             Some(c) => {
                 // An answer mentioning a metavariable of the problem depends on how it is solved.
@@ -492,46 +550,55 @@ impl Meta {
             }
         };
         self.xcache.stores += 1;
-        let found = self.found.clone();
-        let consts = self.env.len() as u32;
-        self.xcache_store_seq += 1;
-        let answer = (a, subtree_classes, found, consts, self.xcache_store_seq);
-        if let Some(branch) = &mut self.xcache.branch {
-            let replaced = self.xcache.map.insert(k.toks.clone(), answer);
-            branch.push((k.toks, replaced));
-        } else {
-            self.xcache.map.insert(k.toks, answer);
+        if self.xcache.finder.as_ref().is_none_or(|finder| !Rc::ptr_eq(finder, &self.found)) {
+            self.xcache.seal();
+            self.xcache.finder = Some(self.found.clone());
         }
+        self.xcache_store_seq += 1;
+        let answer = Answer { result, subtree_classes, consts: self.env.len() as u32, stored: self.xcache_store_seq };
+        self.xcache.open.insert(k.toks, answer);
     }
 
     /// Lean keeps a persistent instance answer in the environment (`Environment.synthCache`). An asynchronous proof
     /// starts from the answers of its signature's environment, and the answers it finds end with its branch.
     pub(crate) fn begin_answer_branch(&mut self) -> AnswerBranch {
+        let c = &mut self.xcache;
+        c.seal();
         AnswerBranch {
-            outer: self.xcache.branch.replace(Vec::new()),
-            generation: self.xcache.shape_generation, stored: self.xcache_store_seq,
+            sealed: c.sealed.clone(), lineage: c.lineage.clone(),
+            cut: std::mem::replace(&mut c.cut, usize::MAX), stored: self.xcache_store_seq,
         }
     }
 
+    pub(crate) fn publish_answers(&mut self) -> Answers {
+        self.xcache.seal();
+        Answers(self.xcache.sealed.clone())
+    }
+
+    /// The engine of a proof's own runtime has found no answers yet. Its registrations are the signature's.
+    pub(crate) fn install_answers(&mut self, answers: Answers) {
+        assert!(self.xcache.open.is_empty() && self.xcache.sealed.is_empty(), "a proof starts from its signature's answers");
+        self.xcache.sealed = answers.0;
+    }
+
     pub(crate) fn end_answer_branch(&mut self, saved: AnswerBranch) {
-        let branch = std::mem::replace(&mut self.xcache.branch, saved.outer);
-        match branch {
-            Some(answers) if self.xcache.shape_generation == saved.generation => {
-                for (key, replaced) in answers.into_iter().rev() {
-                    match replaced {
-                        Some(answer) => { self.xcache.map.insert(key, answer); }
-                        None => { self.xcache.map.remove(&key); }
-                    }
-                }
-            }
-            // The proof changed what the answers depend on, and with it the cache.
-            _ => self.xcache.keep_stored_by(saved.stored),
+        let c = &mut self.xcache;
+        if !Rc::ptr_eq(&c.lineage, &saved.lineage) {
+            // The proof changed what every answer depends on.
+            c.keep_stored_by(saved.stored);
+            c.cut = c.cut.min(saved.cut);
+            return;
         }
+        crate::shared::clear_map(&mut c.open);
+        c.finder = None;
+        c.sealed = saved.sealed;
+        let cut = std::mem::replace(&mut c.cut, saved.cut);
+        if cut != usize::MAX { c.keep_older_than(cut); }
     }
 
     #[inline]
     pub(crate) fn xcache_len(&self) -> usize {
-        self.xcache.map.len()
+        self.xcache.open.len() + self.xcache.sealed.len()
     }
 
     /// `e` in a key: its shape, then the numbers in `vars` and `lvars` of its variables and universe metavariables
@@ -539,14 +606,14 @@ impl Meta {
     /// tokens of the trees written before it.
     fn ser_key(&mut self, e: Expr, out: &mut Vec<u32>, vars: &mut Vec<(bool, u32)>, lvars: &mut Vec<u32>, extra: &mut i64, alpha: bool) -> Option<()> {
         let s = self.shape(e, alpha)?.0;
-        let info = &self.xcache.shape_info[s.id as usize];
         // `ser` refuses a subterm it starts past the limit: the last one starts last.
-        if out.len() as i64 + *extra + info.last as i64 > MAX_KEY_TOKENS as i64 {
+        if out.len() as i64 + *extra + s.last as i64 > MAX_KEY_TOKENS as i64 {
             return None;
         }
-        let len = info.len;
+        let len = s.len;
         let start = out.len();
-        out.extend([SHAPE, s.id]);
+        out.push(SHAPE);
+        out.extend(id_toks(s.id));
         for &v in s.vars.iter().flat_map(|v| v.iter()) {
             out.push(number(vars, v));
         }
@@ -585,10 +652,9 @@ impl Meta {
         let mut toks = std::mem::take(&mut self.xcache.shape_toks);
         toks.clear();
         let leaf = |toks: Vec<u32>, vars: Option<Rc<[(bool, u32)]>>, lvars: Option<Rc<[u32]>>, clean: bool, me: &mut Self| {
-            let len = toks.len() as u64;
-            let id = me.intern_shape(&toks, len, 0);
+            let (id, len) = (shape_id(&toks), toks.len() as u64);
             me.xcache.shape_toks = toks;
-            Some((Shaped { id, vars, lvars }, clean))
+            Some((Shaped { id, len, last: 0, vars, lvars }, clean))
         };
         if self.st.ex.is_before_checkpoint(e) && !self.st.ex.has_fvar(e) && !self.st.ex.has_any_mvar(e) && (!alpha || !self.expr_has_binder(e)) {
             toks.extend([14, e.0]);
@@ -658,29 +724,18 @@ impl Meta {
         toks.extend_from_slice(&fields[..head - 1]);
         let (mut len, mut last) = (head as u64, 0);
         for (j, s) in shaped.iter().enumerate() {
-            toks.push(s.id);
-            let info = &self.xcache.shape_info[s.id as usize];
+            toks.extend(id_toks(s.id));
             if j + 1 == shaped.len() {
-                last = len + info.last;
+                last = len + s.last;
             }
-            len += info.len;
+            len += s.len;
         }
         // The first subterm's variables are the term's first; each later one's are numbered in the term's.
         let vars = merge(&shaped, &mut toks, |s| &s.vars);
         let lvars = merge(&shaped, &mut toks, |s| &s.lvars);
-        let id = self.intern_shape(&toks, len, last);
+        let id = shape_id(&toks);
         self.xcache.shape_toks = toks;
-        Some((Shaped { id, vars, lvars }, clean))
-    }
-
-    fn intern_shape(&mut self, toks: &[u32], len: u64, last: u64) -> u32 {
-        if let Some(&id) = self.xcache.shapes.get(toks) {
-            return id;
-        }
-        let id = self.xcache.shape_info.len() as u32;
-        self.xcache.shape_info.push(ShapeInfo { len, last });
-        self.xcache.shapes.insert(toks.into(), id);
-        id
+        Some((Shaped { id, len, last, vars, lvars }, clean))
     }
 
     /// The tokens `ser_level` writes for `l` into `out`, its metavariables numbered in `lvars`, and whether
@@ -934,7 +989,7 @@ impl XCache {
     }
     /// Drop answers written after the checkpoint, including replacements of older entries.
     pub(crate) fn keep_stored_by(&mut self, stored: u64) {
-        self.map.retain(|_, (_, _, _, _, at)| *at <= stored);
+        self.retain(|answer| answer.stored <= stored);
     }
     pub(super) fn registrations(&self) -> Registrations {
         Registrations { red_version: self.red_version,
@@ -1005,6 +1060,40 @@ mod tests {
         assert!(known(&mut m, &late));
         m.end_answer_branch(branch);
         assert!(!known(&mut m, &late));
+    }
+
+    /// A key names shapes by their contents, whatever other keys its cache has written.
+    #[test]
+    fn published_answers_are_found_by_another_runtime() {
+        let build = |m: &mut Meta, extra: bool| {
+            let names: Vec<_> = ["Class", "f", "x", "y", "inst"].iter().map(|n| m.n(n)).collect();
+            let prop = m.st.prop();
+            if extra {
+                let other = m.st.cnst(names[4], &[]);
+                let other = m.st.app(other, prop);
+                m.xkey(other, &[], true).unwrap();
+            }
+            let (class, f) = (m.st.cnst(names[0], &[]), m.st.cnst(names[1], &[]));
+            let body = m.st.app(f, prop);
+            let arg = m.st.lam(names[if extra { 3 } else { 2 }], BI::Default, prop, body);
+            let goal = m.st.app(class, arg);
+            (goal, m.st.cnst(names[4], &[]))
+        };
+        let mut owner = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let (goal, inst) = build(&mut owner, false);
+        let key = owner.xkey(goal, &[], true).unwrap();
+        owner.xcache_put(key, &Some(Cached { expr: inst, num_mvars: 0, lparams: Vec::new() }));
+        let answers = owner.publish_answers();
+        let found = std::thread::spawn(move || {
+            let mut reader = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+            // The goal differs in a binder name alone, which stock's cache ignores.
+            let (goal, inst) = build(&mut reader, true);
+            reader.xcache.clear_answers();
+            reader.install_answers(answers);
+            let key = reader.xkey(goal, &[], true).unwrap();
+            reader.xcache_get(&key).unwrap().unwrap().expr == inst
+        });
+        assert!(found.join().unwrap());
     }
 
     #[test]

@@ -2064,7 +2064,7 @@ pub struct FindRevision {
 }
 
 /// Looked-up constants and their prefixes, shared by cached results of the declaration.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct FoundSet {
     pub names: rustc_hash::FxHashSet<Name>,
     /// Whether the declaration read one of its own auxiliary declarations: its shared results may depend on
