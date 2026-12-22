@@ -2821,7 +2821,7 @@ impl<'a> Engine<'a> {
             }
             PView::Unsupported(n) => {
                 // Read where Lean did not run (a builtin table): the driver reads it in Lean, then parses again.
-                let (cid, owner) = self.g.decl_node_get(p).map_or((u32::MAX, Name::ANON), |(_, cid, own)| (cid, own));
+                let (cid, owner) = self.g.decl_node_get(id).map_or((u32::MAX, Name::ANON), |(_, cid, own)| (cid, own));
                 if self.rt.runs_lean() && !self.g.is_lean_unreadable(n, cid, owner) {
                     self.needed.push(n);
                     return s.mk_unexpected("parser not read yet", true);
