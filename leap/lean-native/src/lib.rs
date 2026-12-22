@@ -106,13 +106,12 @@ pub struct ModuleCode {
     prims: Vec<(String, String)>,
 }
 
-/// Module `name`'s code from its IR declarations `decls`, the functions the runtime does not run from their IR
-/// (`indirect`) called through its table.
-pub fn module_code(name: Ref<'_, lean_rt::views::Name>, decls: &[Ref<'_, IrDecl>], indirect: rustc_hash::FxHashSet<String>) -> ModuleCode {
+/// Module `name`'s code from its IR declarations `decls` of content hash `content`, the functions the
+/// runtime does not run from their IR (`indirect`) called through its table.
+pub fn module_code(name: Ref<'_, lean_rt::views::Name>, decls: &[Ref<'_, IrDecl>], content: [u8; 32], indirect: rustc_hash::FxHashSet<String>) -> ModuleCode {
     let symbol = format!("leap_desc_{}", hex(&blake3::hash(lean_rt::name::to_string(name).as_bytes()).as_bytes()[..16]));
     let layout = emit::Layout { profile: false, indirect, exported: Default::default() };
-    let digest = lean_rt::native::decls_digest(decls);
-    let emitted = emit::emit_module(name, &digest, emit::Source::Declarations, decls, &symbol, &layout);
+    let emitted = emit::emit_module(name, &content, emit::Source::Declarations, decls, &symbol, &layout);
     let mut h = blake3::Hasher::new();
     h.update(&compiler_id());
     h.update(b"\0fast\0");
@@ -490,7 +489,8 @@ mod tests {
 
         // Fourth runtime: `Source::Declarations` (precompiled module) also uses zero relocs & lazy table init.
         let decl_pre = mk_decl_str_lit("ModPre.val", "precompiled-lazy");
-        let pre_code = module_code(Obj::<Name>::of_str("ModPre").borrow(), &[decl_pre.borrow()], Default::default());
+        let pre_content = [4u8; 32];
+        let pre_code = module_code(Obj::<Name>::of_str("ModPre").borrow(), &[decl_pre.borrow()], pre_content, Default::default());
         let pre_lib = dir.join("test_pre.so");
         build_module(&pre_code, &dir.join("pre_work"), &pre_lib).unwrap();
         let pre_relocs = Command::new("readelf").args(["-r", "-W"]).arg(&pre_lib).output().expect("readelf");
@@ -498,7 +498,7 @@ mod tests {
         let mut rt4 = Rt::new(TestHost);
         rt4.add_ir_decl(decl_pre.borrow());
         let pre_decls = [decl_pre.borrow()];
-        let loaded4 = rt4.load_native(&pre_lib, &mut |n| (lean_rt::name::to_string(n) == "ModPre").then_some(ModuleSource::Declarations(&pre_decls))).unwrap();
+        let loaded4 = rt4.load_native(&pre_lib, &mut |n| (lean_rt::name::to_string(n) == "ModPre").then_some(ModuleSource::Declarations { content: pre_content, decls: &pre_decls })).unwrap();
         assert_eq!(loaded4.modules, 1);
         assert_eq!(loaded4.functions, 1);
         assert_eq!(rt4.initialized_native_tables(), 0);
@@ -1523,7 +1523,8 @@ mod tests {
         let decl = Obj::<IrDecl>::fdecl(Obj::<Name>::of_str("T.countdown"), params, Obj::<IrType>::object(), body, info);
 
         let mod_name = Obj::<Name>::of_str("ModFastPrecompile");
-        let code = module_code(mod_name.borrow(), &[decl.borrow()], Default::default());
+        let fast_content = [7u8; 32];
+        let code = module_code(mod_name.borrow(), &[decl.borrow()], fast_content, Default::default());
         let lib = dir.join("mod.so");
         build_module(&code, &dir, &lib).unwrap();
 
@@ -1538,7 +1539,7 @@ mod tests {
         rt.add_ir_decl(decl.borrow());
         rt.finish_imports();
         let fast_decls = [decl.borrow()];
-        let mut src = |n: Ref<'_, Name>| (lean_rt::name::to_string(n) == "ModFastPrecompile").then_some(ModuleSource::Declarations(&fast_decls));
+        let mut src = |n: Ref<'_, Name>| (lean_rt::name::to_string(n) == "ModFastPrecompile").then_some(ModuleSource::Declarations { content: fast_content, decls: &fast_decls });
         let loaded = rt.load_native(&lib, &mut src).unwrap();
         assert_eq!(loaded.functions, 1);
 
@@ -1741,8 +1742,8 @@ mod tests {
         Obj::<IrDecl>::fdecl(Obj::<Name>::of_str(name), xs, Obj::<IrType>::object(), body, info)
     }
 
-    fn build_decl_lib(dir: &std::path::Path, mod_name: &str, decls: &[Ref<'_, IrDecl>], indirect: rustc_hash::FxHashSet<String>) -> std::path::PathBuf {
-        let code = module_code(Obj::<Name>::of_str(mod_name).borrow(), decls, indirect);
+    fn build_decl_lib(dir: &std::path::Path, mod_name: &str, decls: &[Ref<'_, IrDecl>], content: [u8; 32], indirect: rustc_hash::FxHashSet<String>) -> std::path::PathBuf {
+        let code = module_code(Obj::<Name>::of_str(mod_name).borrow(), decls, content, indirect);
         let lib = dir.join(format!("{mod_name}_{}.so", code.key));
         build_module(&code, &dir.join("work"), &lib).unwrap();
         lib
@@ -1757,15 +1758,17 @@ mod tests {
         let dup_name = "_private.ModDup.0.helper";
         let a_decl = mk_decl_str_lit(dup_name, "from-a");
         let b_decl = mk_decl_str_lit(dup_name, "from-b");
-        let a_lib = build_decl_lib(&dir, "ModA", &[a_decl.borrow()], Default::default());
-        let b_lib = build_decl_lib(&dir, "ModB", &[b_decl.borrow()], Default::default());
+        let a_hash = [11u8; 32];
+        let b_hash = [12u8; 32];
+        let a_lib = build_decl_lib(&dir, "ModA", &[a_decl.borrow()], a_hash, Default::default());
+        let b_lib = build_decl_lib(&dir, "ModB", &[b_decl.borrow()], b_hash, Default::default());
 
         // Import order A then B: A owns `_private.ModDup.0.helper`, loading B must not overwrite it.
         let mut rt_ab = Rt::new(TestHost);
         rt_ab.add_ir_decl(a_decl.borrow());
         rt_ab.add_ir_decl(b_decl.borrow());
         let b_decls = [b_decl.borrow()];
-        let loaded_b = rt_ab.load_native(&b_lib, &mut |n| (lean_rt::name::to_string(n) == "ModB").then_some(ModuleSource::Declarations(&b_decls))).unwrap();
+        let loaded_b = rt_ab.load_native(&b_lib, &mut |n| (lean_rt::name::to_string(n) == "ModB").then_some(ModuleSource::Declarations { content: b_hash, decls: &b_decls })).unwrap();
         assert_eq!(loaded_b.modules, 0);
         assert_eq!(loaded_b.stale, vec!["ModB"]);
         let f_ab = rt_ab.fun_id_of(Obj::<Name>::of_str(dup_name).borrow());
@@ -1777,7 +1780,7 @@ mod tests {
         rt_ba.add_ir_decl(b_decl.borrow());
         rt_ba.add_ir_decl(a_decl.borrow());
         let a_decls = [a_decl.borrow()];
-        let loaded_a = rt_ba.load_native(&a_lib, &mut |n| (lean_rt::name::to_string(n) == "ModA").then_some(ModuleSource::Declarations(&a_decls))).unwrap();
+        let loaded_a = rt_ba.load_native(&a_lib, &mut |n| (lean_rt::name::to_string(n) == "ModA").then_some(ModuleSource::Declarations { content: a_hash, decls: &a_decls })).unwrap();
         assert_eq!(loaded_a.modules, 0);
         assert_eq!(loaded_a.stale, vec!["ModA"]);
         let f_ba = rt_ba.fun_id_of(Obj::<Name>::of_str(dup_name).borrow());
@@ -1788,12 +1791,13 @@ mod tests {
         let intra_first = mk_decl_str_lit("ModIntra.f", "first");
         let intra_second = mk_decl_str_lit("ModIntra.f", "second");
         let intra_decls = [intra_first.borrow(), intra_second.borrow()];
-        let intra_lib = build_decl_lib(&dir, "ModIntra", &intra_decls, Default::default());
+        let intra_hash = [13u8; 32];
+        let intra_lib = build_decl_lib(&dir, "ModIntra", &intra_decls, intra_hash, Default::default());
         let mut rt_intra = Rt::new(TestHost);
         rt_intra.add_ir_decl(intra_first.borrow());
         rt_intra.add_ir_decl(intra_second.borrow());
         assert!(!lean_rt::native::decls_eligible(&rt_intra, &intra_decls));
-        let loaded_intra = rt_intra.load_native(&intra_lib, &mut |n| (lean_rt::name::to_string(n) == "ModIntra").then_some(ModuleSource::Declarations(&intra_decls))).unwrap();
+        let loaded_intra = rt_intra.load_native(&intra_lib, &mut |n| (lean_rt::name::to_string(n) == "ModIntra").then_some(ModuleSource::Declarations { content: intra_hash, decls: &intra_decls })).unwrap();
         assert_eq!(loaded_intra.modules, 0);
         assert_eq!(loaded_intra.stale, vec!["ModIntra"]);
         let f_intra = rt_intra.fun_id_of(Obj::<Name>::of_str("ModIntra.f").borrow());
@@ -1813,11 +1817,12 @@ mod tests {
         let callee_a = mk_decl_str_lit("ModPending.callee", "from-a");
         let callee_b = mk_decl_str_lit("ModPending.callee", "from-b");
         let a_decls = [caller_a.borrow(), callee_a.borrow()];
-        let a_lib = build_decl_lib(&dir, "ModPending", &a_decls, Default::default());
+        let a_hash = [14u8; 32];
+        let a_lib = build_decl_lib(&dir, "ModPending", &a_decls, a_hash, Default::default());
 
         // Load ModPending BEFORE any declaration is added: direct callee is pending, so caller stays inactive.
         let mut rt = Rt::new(TestHost);
-        let loaded = rt.load_native(&a_lib, &mut |n| (lean_rt::name::to_string(n) == "ModPending").then_some(ModuleSource::Declarations(&a_decls))).unwrap();
+        let loaded = rt.load_native(&a_lib, &mut |n| (lean_rt::name::to_string(n) == "ModPending").then_some(ModuleSource::Declarations { content: a_hash, decls: &a_decls })).unwrap();
         assert_eq!(loaded.modules, 1);
         assert_eq!(loaded.functions, 0, "module with pending direct callee must not activate early");
 
@@ -1847,16 +1852,18 @@ mod tests {
         let ext_caller = mk_decl_call("ModExt.entry", "ModDyn.caller");
         let a_decls = [caller_a.borrow(), callee_a.borrow()];
         let ext_decls = [ext_caller.borrow()];
-        let a_lib = build_decl_lib(&dir, "ModDyn", &a_decls, Default::default());
-        let ext_lib = build_decl_lib(&dir, "ModExt", &ext_decls, Default::default());
+        let a_hash = [15u8; 32];
+        let ext_hash = [16u8; 32];
+        let a_lib = build_decl_lib(&dir, "ModDyn", &a_decls, a_hash, Default::default());
+        let ext_lib = build_decl_lib(&dir, "ModExt", &ext_decls, ext_hash, Default::default());
 
         let mut rt = Rt::new(TestHost);
         rt.add_ir_decl(ext_caller.borrow());
-        let loaded_ext = rt.load_native(&ext_lib, &mut |n| (lean_rt::name::to_string(n) == "ModExt").then_some(ModuleSource::Declarations(&ext_decls))).unwrap();
+        let loaded_ext = rt.load_native(&ext_lib, &mut |n| (lean_rt::name::to_string(n) == "ModExt").then_some(ModuleSource::Declarations { content: ext_hash, decls: &ext_decls })).unwrap();
         assert_eq!(loaded_ext.functions, 1);
 
         // Load ModDyn before its declarations are added, then add them in caller-first order.
-        let loaded_a = rt.load_native(&a_lib, &mut |n| (lean_rt::name::to_string(n) == "ModDyn").then_some(ModuleSource::Declarations(&a_decls))).unwrap();
+        let loaded_a = rt.load_native(&a_lib, &mut |n| (lean_rt::name::to_string(n) == "ModDyn").then_some(ModuleSource::Declarations { content: a_hash, decls: &a_decls })).unwrap();
         assert_eq!(loaded_a.modules, 1);
         assert_eq!(loaded_a.functions, 0);
         rt.add_ir_decl(caller_a.borrow());
@@ -1900,25 +1907,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        // Stale content (same name + arity, different body) and ABI mismatch (different arity).
+        // Stale content hash and ABI mismatch (even under matching content hash).
         let v1 = mk_decl_str_lit("ModVer.f", "v1");
         let v2 = mk_decl_str_lit("ModVer.f", "v2");
         let arity2 = mk_decl_str_lit_2("ModVer.f", "arity2");
-        let v1_lib = build_decl_lib(&dir, "ModVer", &[v1.borrow()], Default::default());
+        let h1 = [21u8; 32];
+        let h2 = [22u8; 32];
+        let v1_lib = build_decl_lib(&dir, "ModVer", &[v1.borrow()], h1, Default::default());
 
         let mut rt_v2 = Rt::new(TestHost);
         rt_v2.add_ir_decl(v2.borrow());
         let v2_decls = [v2.borrow()];
-        let loaded_v2 = rt_v2.load_native(&v1_lib, &mut |n| (lean_rt::name::to_string(n) == "ModVer").then_some(ModuleSource::Declarations(&v2_decls))).unwrap();
+        let loaded_v2 = rt_v2.load_native(&v1_lib, &mut |n| (lean_rt::name::to_string(n) == "ModVer").then_some(ModuleSource::Declarations { content: h2, decls: &v2_decls })).unwrap();
         assert_eq!(loaded_v2.modules, 0);
         assert_eq!(loaded_v2.stale, vec!["ModVer"]);
         let f_v2 = rt_v2.fun_id_of(Obj::<Name>::of_str("ModVer.f").borrow());
         assert_eq!(rt_v2.call_values(f_v2, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap().borrow().str(), "v2");
 
+        // Same content hash, mismatched arity: per-function ABI validation still rejects it.
         let mut rt_a2 = Rt::new(TestHost);
         rt_a2.add_ir_decl(arity2.borrow());
         let a2_decls = [arity2.borrow()];
-        let loaded_a2 = rt_a2.load_native(&v1_lib, &mut |n| (lean_rt::name::to_string(n) == "ModVer").then_some(ModuleSource::Declarations(&a2_decls))).unwrap();
+        let loaded_a2 = rt_a2.load_native(&v1_lib, &mut |n| (lean_rt::name::to_string(n) == "ModVer").then_some(ModuleSource::Declarations { content: h1, decls: &a2_decls })).unwrap();
         assert_eq!(loaded_a2.modules, 0);
         assert_eq!(loaded_a2.stale, vec!["ModVer"]);
 
@@ -1927,8 +1937,9 @@ mod tests {
         let h_caller = mk_decl_call("ModHost.caller", "ModHost.callee");
         let h_callee = mk_decl_str_lit("ModHost.callee", "ir-body");
         let h_decls = [h_caller.borrow(), h_callee.borrow()];
-        let direct_lib = build_decl_lib(&dir, "ModHost", &h_decls, Default::default());
-        let indirect_lib = build_decl_lib(&dir, "ModHost", &h_decls, ["ModHost.callee".to_owned()].into_iter().collect());
+        let host_hash = [23u8; 32];
+        let direct_lib = build_decl_lib(&dir, "ModHost", &h_decls, host_hash, Default::default());
+        let indirect_lib = build_decl_lib(&dir, "ModHost", &h_decls, host_hash, ["ModHost.callee".to_owned()].into_iter().collect());
 
         fn host_override(_rt: &mut Rt<TestHost>, _args: &[u64]) -> R<u64> {
             Ok(Obj::string("host-override").into_raw() as u64)
@@ -1938,7 +1949,7 @@ mod tests {
         rt_bad.over("ModHost.callee", host_override, lean_rt::interp::Own::Borrow);
         rt_bad.add_ir_decl(h_caller.borrow());
         rt_bad.add_ir_decl(h_callee.borrow());
-        let loaded_bad = rt_bad.load_native(&direct_lib, &mut |n| (lean_rt::name::to_string(n) == "ModHost").then_some(ModuleSource::Declarations(&h_decls))).unwrap();
+        let loaded_bad = rt_bad.load_native(&direct_lib, &mut |n| (lean_rt::name::to_string(n) == "ModHost").then_some(ModuleSource::Declarations { content: host_hash, decls: &h_decls })).unwrap();
         assert_eq!(loaded_bad.modules, 0, "direct intra-module call to host override must be rejected");
         let f_bad_caller = rt_bad.fun_id_of(Obj::<Name>::of_str("ModHost.caller").borrow());
         assert_eq!(rt_bad.call_values(f_bad_caller, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap().borrow().str(), "host-override");
@@ -1947,7 +1958,7 @@ mod tests {
         rt_ok.over("ModHost.callee", host_override, lean_rt::interp::Own::Borrow);
         rt_ok.add_ir_decl(h_caller.borrow());
         rt_ok.add_ir_decl(h_callee.borrow());
-        let loaded_ok = rt_ok.load_native(&indirect_lib, &mut |n| (lean_rt::name::to_string(n) == "ModHost").then_some(ModuleSource::Declarations(&h_decls))).unwrap();
+        let loaded_ok = rt_ok.load_native(&indirect_lib, &mut |n| (lean_rt::name::to_string(n) == "ModHost").then_some(ModuleSource::Declarations { content: host_hash, decls: &h_decls })).unwrap();
         assert_eq!(loaded_ok.modules, 1);
         assert_eq!(loaded_ok.functions, 1, "caller bound natively; callee bound as fallback");
         let f_ok_caller = rt_ok.fun_id_of(Obj::<Name>::of_str("ModHost.caller").borrow());

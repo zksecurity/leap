@@ -200,7 +200,7 @@ pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref
         // The compile's own instructions are this thread's; its tools' (opt, llc, the linker) are charged with them.
         let own = crate::instr::raw();
         let ((), tools) = crate::instr::charged_tools(|| {
-            let code = lean_native::module_code(name, &decls, indirect);
+            let code = lean_native::module_code(name, &decls, content, indirect);
             lean_native::build_module(&code, &dir, &lib).unwrap_or_else(|e| panic!("native code for {module}: {e}"));
         });
         if std::env::var_os("LEAP_NATIVE_REPORT").is_some() {
@@ -208,7 +208,7 @@ pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref
                 (crate::instr::raw() - own) as f64 / 1e9, tools as f64 / 1e9);
         }
     }); }
-    let loaded = rt.load_native(&lib, &mut |n| (n.to_string() == module).then_some(ModuleSource::Declarations(&decls)))
+    let loaded = rt.load_native(&lib, &mut |n| (n.to_string() == module).then_some(ModuleSource::Declarations { content, decls: &decls }))
         .unwrap_or_else(|e| panic!("native code for {module}: {e}"));
     if loaded.modules > 0 {
         LOADED.with(|l| l.borrow_mut().insert(module.to_string()));

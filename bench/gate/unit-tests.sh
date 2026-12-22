@@ -17,12 +17,13 @@ repo=$(pwd)
 here=$(cd "$(dirname "$0")" && pwd)
 rm -rf "$out"
 mkdir -p "$out"
-units=(leap lean-rt kernel)
+units=(leap lean-rt lean-native kernel)
 grep -q '^fault-injection *=' "$repo/kernel/Cargo.toml" && units+=(kernel-faults)
 for unit in "${units[@]}"; do
   case $unit in
     leap) crate=leap args=(--lib --bins) ;;
     lean-rt) crate=leap/lean-rt args=(--lib --bins --tests) ;;
+    lean-native) crate=leap/lean-native args=(--lib --bins --tests) ;;
     kernel) crate=kernel args=(--locked) ;;
     kernel-faults) crate=kernel args=(--locked --features fault-injection --test cli) ;;
   esac
