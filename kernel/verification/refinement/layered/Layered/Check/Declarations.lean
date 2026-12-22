@@ -486,19 +486,19 @@ theorem declarations_loop_ok (self : inductive.Recursors) (inds : Slice inductiv
             (hR.imp fun _ _ hr => ⟨hr.1, hr.2.1, hr.2.2.1, hr.2.2.2.1,
               hr.2.2.2.2.imp fun _ _ hd => RecDecoded.of_names (self' := { self with k := b, has_large_elim := true }) rfl hd⟩)
             (by rw [hck5]) hokB5 hx06 hbound hrules
-        have hmi1v : mi1.val = minor_idx.val + rs.val.length := by
+        have hmi1v : mi1.val = minor_idx.val + rules.val.length := by
           rw [← Result.ok_injective hmi2]
-          exact Leap.Refinement.Models.usize_wrapping_add_val minor_idx (alloc.vec.Vec.len rs)
+          exact Leap.Refinement.Models.usize_wrapping_add_val minor_idx (alloc.vec.Vec.len rules)
             (hnext.trans self.minors.property)
-        have hrl : rs.val.length = (Rs.filter fun y => decide (y.1.induct = iter.iter.slice.val[iter.iter.i].d.name)).length := by
+        have hrl : rules.val.length = (Rs.filter fun y => decide (y.1.induct = iter.iter.slice.val[iter.iter.i].d.name)).length := by
           rw [hrulesR.length_eq, List.length_zipIdx]
         refine ⟨hck6, hok6, hx6, hu6, fun _ => by rw [hmi1v, hmidx rfl, hrl, prevCtorCount_succ hxk],
           hmi1v.symm ▸ hnext, by rw [← hmidx rfl]; exact hrulesR⟩
       | false =>
         simp only [Bool.false_eq_true, ↓reduceIte] at hbranch ⊢
         obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hbranch)
-        exact ⟨rfl, hokB5, TermArenasExtend.refl _, ScopeOnly.refl _, fun h => by cases h, hbound,
-          by simp [alloc.vec.Vec.new]⟩
+        exact ⟨rfl, hokB5, TermArenasExtend.refl _, ScopeOnly.refl _, False.elim, hbound,
+          .nil⟩
     obtain ⟨hck6, hok6, hx6, hu6, hmiNext, hnext, hrulesR⟩ := hstep
     obtain ⟨i2, hi2, h⟩ := bind_eq_ok h
     obtain ⟨v, hv, h⟩ := bind_eq_ok h
