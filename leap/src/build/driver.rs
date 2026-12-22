@@ -4308,6 +4308,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             cx.e.m.install_checked_const(c.clone());
         }
     }
+    cx.e.finalize_module_exports();
     let i0 = crate::instr::raw();
     let names: Vec<crate::name::Name> = refs.iter().map(|c| c.name).collect();
     let region = crate::elab::lean_meta::export_module_entries(&mut cx.e, &names);

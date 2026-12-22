@@ -3115,12 +3115,15 @@ impl<C: Core> Elab<C> {
         let u = self.m.st().lv.param(u_name);
         let v = self.m.st().lv.param(v_name);
         let sort_u = self.m.st().sort(u);
+        let one = self.m.st().lv.succ(LevelStore::ZERO);
+        let max_1_u = self.m.st().lv.max(one, u);
+        let sort_max_1_u = self.m.st().sort(max_1_u);
         let sort_v = self.m.st().sort(v);
         let prop = self.m.st().sort(LevelStore::ZERO);
         let lctx = self.m.lctx();
         let build = (|| -> R<Vec<Const>> {
             let arrow = |st: &mut crate::env::Store, a, b| st.pi(a_n, BI::Default, a, b);
-            // `Quot.{u} {α : Sort u} (r : α → α → Prop) : Sort u`
+            // `Quot.{u} {α : Sort u} (r : α → α → Prop) : Sort (max 1 u)`
             let alpha = self.m.push_local(alpha_n, sort_u, None, BI::Implicit, false);
             let r_ty = {
                 let st = self.m.st();
@@ -3128,7 +3131,7 @@ impl<C: Core> Elab<C> {
                 arrow(st, alpha, a_prop)
             };
             let r = self.m.push_local(r_n, r_ty, None, BI::Default, false);
-            let quot_ty = self.m.mk_forall(&[alpha, r], sort_u)?;
+            let quot_ty = self.m.mk_forall(&[alpha, r], sort_max_1_u)?;
             let quot_c = self.m.st().cnst(quot, &[u]);
             let quot_r = self.m.st().apps(quot_c, &[alpha, r]);
             let a = self.m.push_local(a_n, alpha, None, BI::Default, false);

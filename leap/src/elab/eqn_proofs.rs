@@ -179,6 +179,21 @@ impl<C: Core> Elab<C> {
         Ok(())
     }
 
+    /// Lean 4.38 `mkModuleData` exports public constants with `env.find? (skipRealize := true) n`,
+    /// withholding realizations triggered only on asynchronous proof branches. During elaboration those
+    /// realizations keep their branch-local visibility so nested realizations and equation proofs can
+    /// see them under `with_exporting(true)`; at module finalization any realization still exclusive to
+    /// `async_realized` becomes `Exported::Absent`.
+    pub(crate) fn finalize_module_exports(&mut self) {
+        if !self.module_file || self.command.async_realized.is_empty() {
+            return;
+        }
+        let async_only: Vec<Name> = self.command.async_realized.iter().copied().collect();
+        for n in async_only {
+            self.m.set_const_export(n, Exported::Absent);
+        }
+    }
+
     /// Hand this command's proof realizations to its linters. Later commands start with their own empty set.
     pub(crate) fn take_lint_realized(&mut self) -> rustc_hash::FxHashSet<Name> {
         std::mem::take(&mut self.unlinted_realizations)
@@ -363,7 +378,7 @@ impl<C: Core> Elab<C> {
             }
             return Exported::AsIs;
         }
-        if self.async_proof {
+        if self.async_proof && !reserved && !(congr && self.m.find(for_const).is_some()) {
             self.command.branch_only_realized.insert(c.name);
             return Exported::Absent;
         }
