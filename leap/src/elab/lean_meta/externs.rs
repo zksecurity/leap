@@ -4,64 +4,65 @@
 #![forbid(unsafe_code)]
 use super::{MetaHost, boundary, env};
 use crate::core::Core;
-use lean_rt::externs::{Extern, Model, t, ts};
+use lean_rt::externs::{Effect, Extern, Model, t, ts};
 use lean_rt::interp::{Own, Rt};
 
 /// The meta layer's externs, by Lean constant.
 pub fn table<C: Core>() -> Vec<Extern<MetaHost<C>>> {
+    use Effect::*;
     use Model::*;
     vec![
-        ts("lean_expr_abstract", Opaque, boundary::abstract_::<C>()),
-        ts("lean_expr_abstract_range", Opaque, boundary::abstract_range::<C>()),
-        ts("lean_expr_data", Definition, boundary::e_data::<C>()),
-        ts("lean_expr_dbg_to_string", Opaque, boundary::dbg_to_string::<C>()),
-        ts("lean_expr_equal", Opaque, boundary::equal::<C>()),
-        ts("lean_expr_eqv", Opaque, boundary::eqv::<C>()),
-        ts("lean_expr_equal_budgeted", Opaque, boundary::equal_budgeted::<C>()),
-        ts("lean_expr_eqv_budgeted", Opaque, boundary::eqv_budgeted::<C>()),
-        ts("lean_expr_instantiate_level_params", Opaque, super::terms::levels::instantiate_level_params_ext::<C>()),
-        ts("lean_find_ext_expr", Opaque, boundary::find_ext::<C>()),
-        ts("lean_find_expr", Opaque, boundary::find::<C>()),
-        ts("lean_expr_has_loose_bvar", Opaque, boundary::has_loose_bvar::<C>()),
-        ts("lean_expr_instantiate", Opaque, boundary::instantiate::<C>()),
-        ts("lean_expr_instantiate1", Opaque, boundary::instantiate1::<C>()),
-        ts("lean_expr_instantiate_range", Opaque, boundary::instantiate_range::<C>()),
-        ts("lean_expr_instantiate_rev", Opaque, boundary::instantiate_rev::<C>()),
-        ts("lean_expr_instantiate_rev_range", Opaque, boundary::instantiate_rev_range::<C>()),
-        ts("lean_expr_lift_loose_bvars", Opaque, boundary::lift_loose::<C>()),
-        ts("lean_expr_lower_loose_bvars", Opaque, boundary::lower_loose::<C>()),
-        ts("lean_expr_lt", Opaque, boundary::expr_lt::<C>()),
-        ts("lean_expr_mk_app_data", Opaque, boundary::mk_app_data::<C>()),
-        ts("lean_expr_mk_data", Opaque, boundary::mk_data::<C>()),
-        ts("lean_expr_quick_lt", Opaque, boundary::expr_quick_lt::<C>()),
-        ts("lean_replace_expr", Opaque, boundary::replace::<C>()),
-        ts("lean_kernel_check", Opaque, env::kernel_check::<C>()),
-        ts("lean_kernel_whnf", Opaque, env::kernel_whnf::<C>()),
-        ts("lean_kernel_is_def_eq", Opaque, env::kernel_is_def_eq::<C>()),
-        t("lean_elab_add_decl", "_private.Lean.Environment.0.Lean.Environment.addDeclCheck", Opaque, env::add_decl_check::<C>()),
-        t("lean_elab_add_decl_without_checking", "_private.Lean.Environment.0.Lean.Environment.addDeclWithoutChecking", Opaque, env::add_decl_without_checking::<C>()),
-        t("lean_add_decl", "Lean.Kernel.Environment.addDeclCore", Opaque, env::kernel_add_decl::<C>()),
-        t("lean_add_decl_without_checking", "Lean.Kernel.Environment.addDeclWithoutChecking", Opaque, env::kernel_add_decl_without_checking::<C>()),
-        ts("lean_level_eq", Opaque, boundary::level_beq::<C>()),
-        t("lean_mk_cases_on", "Lean.mkCasesOnImp", Opaque, env::mk_cases_on_imp::<C>()),
-        ts("lean_level_mk_data", Opaque, boundary::level_mk_data::<C>()),
-        ts("lean_infer_type", Opaque, boundary::infer_type::<C>()),
-        ts("lean_is_expr_def_eq", Opaque, boundary::is_def_eq::<C>()),
-        ts("lean_is_level_def_eq", Opaque, boundary::is_level_def_eq::<C>()),
-        ts("lean_synth_pending", Opaque, boundary::synth_pending::<C>()),
-        ts("lean_whnf", Opaque, boundary::whnf::<C>()),
-        ts("lean_instantiate_expr_mvars", Opaque, boundary::instantiate_mvars::<C>()),
-        ts("lean_instantiate_level_mvars", Opaque, boundary::instantiate_lmvars::<C>()),
-        t("lean_eval_check_meta", "_private.Lean.Environment.0.Lean.Environment.evalCheckMeta", Opaque, env::eval_check_meta::<C>()),
-        ts("lean_eval_const", Opaque, env::eval_const::<C>()),
-        t("lean_eval_main", "_private.Lean.Shell.0.Lean.runMain", Opaque, env::run_main::<C>()),
-        ts("lean_run_init", Opaque, env::run_init::<C>()),
-        ts("lean_mark_non_native_module", Opaque, env::mark_non_native_module::<C>()),
-        ts("lean_imported_consts_cache_new", Opaque, env::imported_consts_cache_new::<C>()),
-        ts("lean_imported_consts_find_entry_cached", Opaque, env::imported_consts_find_entry_cached::<C>()),
-        ts("lean_imported_consts_find_mod_idx_cached", Opaque, env::imported_consts_find_mod_idx_cached::<C>()),
-        ts("lean_imported_extra_consts_find_entry_cached", Opaque, env::imported_extra_consts_find_entry_cached::<C>()),
-        ts("lean_imported_extra_consts_find_mod_idx_cached", Opaque, env::imported_extra_consts_find_mod_idx_cached::<C>()),
+        ts("lean_expr_abstract", Opaque, Pure, boundary::abstract_::<C>()),
+        ts("lean_expr_abstract_range", Opaque, Pure, boundary::abstract_range::<C>()),
+        ts("lean_expr_data", Definition, Pure, boundary::e_data::<C>()),
+        ts("lean_expr_dbg_to_string", Opaque, Pure, boundary::dbg_to_string::<C>()),
+        ts("lean_expr_equal", Opaque, Pure, boundary::equal::<C>()),
+        ts("lean_expr_eqv", Opaque, Pure, boundary::eqv::<C>()),
+        ts("lean_expr_equal_budgeted", Opaque, Pure, boundary::equal_budgeted::<C>()),
+        ts("lean_expr_eqv_budgeted", Opaque, Pure, boundary::eqv_budgeted::<C>()),
+        ts("lean_expr_instantiate_level_params", Opaque, Pure, super::terms::levels::instantiate_level_params_ext::<C>()),
+        ts("lean_find_ext_expr", Opaque, Pure, boundary::find_ext::<C>()),
+        ts("lean_find_expr", Opaque, Pure, boundary::find::<C>()),
+        ts("lean_expr_has_loose_bvar", Opaque, Pure, boundary::has_loose_bvar::<C>()),
+        ts("lean_expr_instantiate", Opaque, Pure, boundary::instantiate::<C>()),
+        ts("lean_expr_instantiate1", Opaque, Pure, boundary::instantiate1::<C>()),
+        ts("lean_expr_instantiate_range", Opaque, Pure, boundary::instantiate_range::<C>()),
+        ts("lean_expr_instantiate_rev", Opaque, Pure, boundary::instantiate_rev::<C>()),
+        ts("lean_expr_instantiate_rev_range", Opaque, Pure, boundary::instantiate_rev_range::<C>()),
+        ts("lean_expr_lift_loose_bvars", Opaque, Pure, boundary::lift_loose::<C>()),
+        ts("lean_expr_lower_loose_bvars", Opaque, Pure, boundary::lower_loose::<C>()),
+        ts("lean_expr_lt", Opaque, Pure, boundary::expr_lt::<C>()),
+        ts("lean_expr_mk_app_data", Opaque, Pure, boundary::mk_app_data::<C>()),
+        ts("lean_expr_mk_data", Opaque, Pure, boundary::mk_data::<C>()),
+        ts("lean_expr_quick_lt", Opaque, Pure, boundary::expr_quick_lt::<C>()),
+        ts("lean_replace_expr", Opaque, Pure, boundary::replace::<C>()),
+        ts("lean_kernel_check", Opaque, Pure, env::kernel_check::<C>()),
+        ts("lean_kernel_whnf", Opaque, Pure, env::kernel_whnf::<C>()),
+        ts("lean_kernel_is_def_eq", Opaque, Pure, env::kernel_is_def_eq::<C>()),
+        t("lean_elab_add_decl", "_private.Lean.Environment.0.Lean.Environment.addDeclCheck", Opaque, Pure, env::add_decl_check::<C>()),
+        t("lean_elab_add_decl_without_checking", "_private.Lean.Environment.0.Lean.Environment.addDeclWithoutChecking", Opaque, Pure, env::add_decl_without_checking::<C>()),
+        t("lean_add_decl", "Lean.Kernel.Environment.addDeclCore", Opaque, Pure, env::kernel_add_decl::<C>()),
+        t("lean_add_decl_without_checking", "Lean.Kernel.Environment.addDeclWithoutChecking", Opaque, Pure, env::kernel_add_decl_without_checking::<C>()),
+        ts("lean_level_eq", Opaque, Pure, boundary::level_beq::<C>()),
+        t("lean_mk_cases_on", "Lean.mkCasesOnImp", Opaque, Pure, env::mk_cases_on_imp::<C>()),
+        ts("lean_level_mk_data", Opaque, Pure, boundary::level_mk_data::<C>()),
+        ts("lean_infer_type", Opaque, Dynamic, boundary::infer_type::<C>()),
+        ts("lean_is_expr_def_eq", Opaque, Dynamic, boundary::is_def_eq::<C>()),
+        ts("lean_is_level_def_eq", Opaque, Dynamic, boundary::is_level_def_eq::<C>()),
+        ts("lean_synth_pending", Opaque, Dynamic, boundary::synth_pending::<C>()),
+        ts("lean_whnf", Opaque, Dynamic, boundary::whnf::<C>()),
+        ts("lean_instantiate_expr_mvars", Opaque, Dynamic, boundary::instantiate_mvars::<C>()),
+        ts("lean_instantiate_level_mvars", Opaque, Dynamic, boundary::instantiate_lmvars::<C>()),
+        t("lean_eval_check_meta", "_private.Lean.Environment.0.Lean.Environment.evalCheckMeta", Opaque, Pure, env::eval_check_meta::<C>()),
+        ts("lean_eval_const", Opaque, Always, env::eval_const::<C>()),
+        t("lean_eval_main", "_private.Lean.Shell.0.Lean.runMain", Opaque, Always, env::run_main::<C>()),
+        ts("lean_run_init", Opaque, Always, env::run_init::<C>()),
+        ts("lean_mark_non_native_module", Opaque, Always, env::mark_non_native_module::<C>()),
+        ts("lean_imported_consts_cache_new", Opaque, Pure, env::imported_consts_cache_new::<C>()),
+        ts("lean_imported_consts_find_entry_cached", Opaque, Pure, env::imported_consts_find_entry_cached::<C>()),
+        ts("lean_imported_consts_find_mod_idx_cached", Opaque, Pure, env::imported_consts_find_mod_idx_cached::<C>()),
+        ts("lean_imported_extra_consts_find_entry_cached", Opaque, Pure, env::imported_extra_consts_find_entry_cached::<C>()),
+        ts("lean_imported_extra_consts_find_mod_idx_cached", Opaque, Pure, env::imported_extra_consts_find_mod_idx_cached::<C>()),
     ]
 }
 
@@ -69,7 +70,7 @@ pub fn table<C: Core>() -> Vec<Extern<MetaHost<C>>> {
 pub fn register<C: Core>(rt: &mut Rt<MetaHost<C>>) {
     for x in table::<C>() {
         let Own::Typed(sig) = x.own else { unreachable!("the meta layer's externs are typed") };
-        rt.over_typed(x.lean, lean_rt::typed::Typed { imp: x.imp, sig });
+        rt.over_typed_with_effect(x.lean, lean_rt::typed::Typed { imp: x.imp, sig }, x.effect == Effect::Always);
     }
 }
 

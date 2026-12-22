@@ -254,7 +254,6 @@ fn prim_table(n: &mut Names) -> FxHashMap<Name, (Prim, usize)> {
         ("Command.commentBody", CommentBody, 0),
         ("Command.versoCommentBody", VersoCommentBody, 0),
         ("evalInsideQuot", Identity, 2),
-        ("dbgTraceState", Identity, 2),
         ("withSetOption", WithSetOption(false), 1),
         ("withSetOptionValue", WithSetOption(true), 1),
         ("fieldIdxFn", FieldIdxFn, 0),
@@ -651,6 +650,21 @@ impl<'a, 'b> Eval<'a, 'b> {
             Opaque,
         }
         let c = self.src.env_get(n).ok_or_else(|| format!("unknown constant {}", self.src.names().display(n)))?;
+        let is_non_pure_kind = matches!(c.kind, Kind::Def { .. } | Kind::Opaque { .. } | Kind::Axiom);
+        let is_parser_ty = is_non_pure_kind
+            && matches!(self.src.ex().get(c.ty), E::Const(t, _) if t == self.kn.parser || t == self.kn.trailing_parser);
+        let is_unsafe = c.unsafe_;
+        if is_unsafe || (is_non_pure_kind && self.src.has_runtime_attr(n)) {
+            if is_parser_ty && self.src.runs_lean() {
+                let p = self.lean_parser(n, Vec::new())?;
+                let v = V::P(p);
+                self.consts.insert(n, v.clone());
+                return Ok(v);
+            }
+            let why = if is_unsafe { "unsafe" } else { "runtime attribute on" };
+            return Err(format!("{why} {}", self.src.names().display(n)));
+        }
+        let c = self.src.env_get(n).unwrap();
         let of = match &c.kind {
             Kind::Ctor { .. } => Of::Ctor,
             Kind::Rec { .. } => Of::Rec,

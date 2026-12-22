@@ -1241,3 +1241,142 @@ fn exporting_unknown_constant_preserves_exporting_reader() {
 fn a_realization_has_its_own_macro_scopes() {
     check_project(&[("Aeneas", include_str!("../fixtures/realization_scope.lean"))]);
 }
+
+/// Impure 0-arg constants (re-evaluated per command, deduplicated within a command) and
+/// imported parsers with side effects (evaluated once per module that uses them, never in
+/// modules that only import them) must match stock Lean across commands and same-lane modules.
+#[test]
+fn impure_constants_and_parsers_match_stock_across_commands_and_modules() {
+    use std::fs;
+    let fixture = Project::temporary("impure_consts_and_parsers");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+
+    let lakefile = "name = \"ImpureParity\"\ndefaultTargets = [\"ImpureParity\"]\n\
+        [[lean_lib]]\nname = \"ImpureParity\"\n";
+    let defs_src = r#"import Lean
+open Lean Parser
+
+def inner : Nat := dbg_trace "computing inner"; 42
+def outer : Nat := inner + 1
+def panicInner : Nat := panic! "boom"
+def panicOuter : Nat := panicInner + 1
+def oobInner : Nat := (#[] : Array Nat)[0]!
+def oobOuter : Nat := oobInner + 1
+
+def localRefPure : Nat := runST fun σ => do
+  let r ← ST.mkRef (σ := σ) 10
+  r.modify (· + 5)
+  r.get
+def localThunkPure : Nat := (Thunk.mk fun _ => 77).get
+
+unsafe def escapingRef : IO.Ref Nat := unsafeBaseIO (IO.mkRef 0)
+def escapingThunk : Thunk Nat := Thunk.mk fun _ => dbg_trace "forcing escaping thunk"; 99
+
+def tracedAtom : String := dbg_trace "traced atom"; "traced_term"
+def indirectAtomBase : String := dbg_trace "indirect atom"; "indirect_term"
+def indirectAtom : String := indirectAtomBase
+@[term_parser] def tracedTerm : Parser := leadingNode `tracedTerm maxPrec (symbol tracedAtom)
+@[macro tracedTerm] def expandTracedTerm : Macro := fun _ => `(1)
+
+@[term_parser] def indirectTerm : Parser := leadingNode `indirectTerm maxPrec (symbol indirectAtom)
+@[macro indirectTerm] def expandIndirectTerm : Macro := fun _ => `(2)
+
+def discardAtom : String :=
+  let _ := dbg_trace "discarded let"; ()
+  "discard_term"
+@[term_parser] def discardTerm : Parser := leadingNode `discardTerm maxPrec (symbol discardAtom)
+@[macro discardTerm] def expandDiscardTerm : Macro := fun _ => `(3)
+
+@[term_parser] def descrTerm : ParserDescr :=
+  .node `descrTerm maxPrec (.symbol (dbg_trace "descr atom"; "descr_term"))
+@[macro descrTerm] def expandDescrTerm : Macro := fun _ => `(4)
+"#;
+    let cmds_src = r#"import ImpureParity.Defs
+#eval inner + inner
+#eval inner
+#eval outer
+#eval (outer, outer)
+#eval (inner, outer)
+#eval outer
+#eval panicInner
+#eval panicOuter
+#eval oobInner
+#eval oobOuter
+#eval localRefPure
+#eval localThunkPure
+#eval escapingThunk.get
+#eval escapingThunk.get
+def bumpEscaping : IO Nat := unsafe do
+  let n ← escapingRef.get
+  escapingRef.set (n + 1)
+  return n
+#eval bumpEscaping
+#eval bumpEscaping
+"#;
+    let use1_src = r#"import ImpureParity.Defs
+example : traced_term = 1 := rfl
+example : traced_term = 1 := rfl
+example : indirect_term = 2 := rfl
+example : discard_term = 3 := rfl
+example : descr_term = 4 := rfl
+"#;
+    let use2_src = r#"import ImpureParity.Defs
+example : traced_term = 1 := rfl
+example : indirect_term = 2 := rfl
+example : discard_term = 3 := rfl
+example : descr_term = 4 := rfl
+"#;
+    let nouse_src = "import ImpureParity.Defs\nexample : 1 + 1 = 2 := rfl\n";
+    let root_src = "import ImpureParity.Cmds\nimport ImpureParity.Use1\nimport ImpureParity.Use2\nimport ImpureParity.NoUse\n";
+
+    let mut logs = Vec::new();
+    for (name, bin) in [("stock", elan.join("toolchains").join(toolchain).join("bin/lake")), ("leap", leap)] {
+        let workspace = root.join(name);
+        fs::create_dir_all(workspace.join("ImpureParity")).unwrap();
+        for (path, source) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            ("lakefile.toml", lakefile),
+            ("ImpureParity/Defs.lean", defs_src),
+            ("ImpureParity/Cmds.lean", cmds_src),
+            ("ImpureParity/Use1.lean", use1_src),
+            ("ImpureParity/Use2.lean", use2_src),
+            ("ImpureParity/NoUse.lean", nouse_src),
+            ("ImpureParity.lean", root_src),
+        ] {
+            fs::write(workspace.join(path), source).unwrap();
+        }
+        let mut command = Command::new(&bin);
+        if name == "leap" {
+            command.env("HOME", &leap_home).env("ELAN_HOME", &elan);
+        }
+        command
+            .current_dir(&workspace)
+            .args(["build"])
+            .env("LAKE_NO_CACHE", "1")
+            .env("LEAP_BUILD_LANES", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE");
+        let out = run_fixture_command(&mut command);
+        let log = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{name} build must succeed:\n{log}");
+        logs.push((name, log));
+    }
+
+    for (name, log) in &logs {
+        assert_eq!(log.matches("computing inner").count(), 6, "{name}: computing inner count:\n{log}");
+        assert_eq!(log.matches("PANIC at panicInner").count(), 2, "{name}: panic count:\n{log}");
+        assert_eq!(log.matches("Error: index out of bounds").count(), 2, "{name}: oob count:\n{log}");
+        assert_eq!(log.matches("forcing escaping thunk").count(), 2, "{name}: escaping thunk count:\n{log}");
+        assert_eq!(log.matches("ImpureParity/Cmds.lean:20:0: 0").count(), 1, "{name}: first bumpEscaping:\n{log}");
+        assert_eq!(log.matches("ImpureParity/Cmds.lean:21:0: 0").count(), 1, "{name}: second bumpEscaping:\n{log}");
+        assert_eq!(log.matches("traced atom").count(), 3, "{name}: traced atom (Defs + Use1 + Use2):\n{log}");
+        assert_eq!(log.matches("indirect atom").count(), 3, "{name}: indirect atom (Defs + Use1 + Use2):\n{log}");
+        assert_eq!(log.matches("discarded let").count(), 0, "{name}: dead let must not print:\n{log}");
+    }
+    let (_, leap_log) = &logs[1];
+    assert!(leap_log.contains("Built ImpureParity.Use1") && leap_log.contains("Built ImpureParity.Use2"), "{leap_log}");
+    assert!(!leap_log.contains("Built ImpureParity.NoUse\ntraced atom"), "{leap_log}");
+}

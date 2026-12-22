@@ -14809,9 +14809,37 @@ lean_rt::prim! {
 pub(super) fn eval_const_at<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Name>) -> R<Obj> {
     // The functions it runs take their IR from `env` when the runtime lacks it (`Host::resolve`).
     rt.host.eval_envs.push(State::of(env));
+    let scope = rt.push_temp_const_scope();
     let r = eval_const_in(rt, env, n);
+    rt.pop_temp_const_scope(scope);
     rt.host.eval_envs.pop();
+    if let Ok(ref out) = r && out.borrow().tag() == 1 {
+        record_current_mod_parser(rt, n, out.borrow().field(0));
+    }
     r
+}
+
+/// If `n` is a `Parser` or `TrailingParser` declared in the current module, keep its evaluated
+/// object for native parser synchronization so its side effects do not execute a second time.
+fn record_current_mod_parser<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_, lean::Name>, val: Ref<'_>) {
+    if !rt.host.has_elab() || rt.elab().module == Name::ANON {
+        return;
+    }
+    let current = rt.elab().module;
+    let native_n = super::syntax::native_name_ref(&mut rt.host, n);
+    if rt.elab().m.defining_module_of(native_n) != Some(current) {
+        return;
+    }
+    let m = &rt.elab().m;
+    let is_parser = m.env_get(native_n).is_some_and(|c| {
+        matches!(m.st_ref().ex.get(c.ty), crate::expr::E::Const(t, _) if {
+            let s = m.st_ref().names.display(t);
+            s == "Lean.Parser.Parser" || s == "Lean.Parser.TrailingParser"
+        })
+    });
+    if is_parser {
+        rt.host.current_mod_parsers.insert(native_n, val.to_owned());
+    }
 }
 
 lean_rt::prim! {
@@ -14819,7 +14847,9 @@ lean_rt::prim! {
     pub(super) fn run_main[C: Core](rt: H<C>, env: Ref, _opts: Ref, args: Ref, _w: Erased) -> u32 {
         let main = Obj::<lean_rt::views::Name>::of_str("main");
         rt.host.eval_envs.push(State::of(env));
+        let scope = rt.push_temp_const_scope();
         let result = run_main_in(rt, env, main.borrow(), args);
+        rt.pop_temp_const_scope(scope);
         rt.host.eval_envs.pop();
         result
     }
@@ -14841,7 +14871,9 @@ pub(super) fn run_module_main<C: Core>(rt: &mut Rt<H<C>>, args: &[String], app_p
     // The program's own executable, which a program that runs itself again (`IO.appPath`) runs.
     let toolchain_app = std::mem::replace(&mut rt.io.app_path, app_path.to_owned());
     rt.host.eval_envs.push(env.clone());
+    let scope = rt.push_temp_const_scope();
     let result = run_inits_and_main(rt, env.ref_handle(), main.borrow(), list.borrow());
+    rt.pop_temp_const_scope(scope);
     rt.host.eval_envs.pop();
     rt.host.console_to_process = to_process;
     rt.io.app_path = toolchain_app;
@@ -15387,6 +15419,132 @@ pub fn run_initializers<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Result<()
     forget_states(rt);
     rt.host.exts.realizations.finish_initializers(module);
     r
+}
+
+/// Whether declaration `decl` carries a runtime attribute (`@[extern]`, `@[implemented_by]`,
+/// `@[init]`, or `@[builtin_init]`) whose runtime evaluation can have side effects or diverge
+/// from its kernel definition.
+pub(super) fn has_runtime_attr<C: Core>(rt: &mut Rt<H<C>>, decl: Name) -> R<bool> {
+    const RUNTIME_ATTR_EXTS: [&str; 4] = [
+        "Lean.externAttr",
+        "Lean.Compiler.implementedByAttr",
+        "Lean.regularInitAttr",
+        "Lean.builtinInitAttr",
+    ];
+    let lean_n = super::syntax::lean_name_owned(&mut rt.host, decl);
+    if let Some(f) = rt.find_name(lean_n.borrow()) {
+        if rt.inits.contains_key(&f) || rt.uninitialized.contains_key(&f) {
+            return Ok(true);
+        }
+        if rt.fns[f as usize].head.as_ref().is_some_and(|h| h.is_extern()) {
+            return Ok(true);
+        }
+    }
+    let Some(owner) = rt.elab().m.defining_module_of(decl) else {
+        return Ok(false);
+    };
+    let current = rt.elab().module;
+    if owner == current {
+        let env = environment(rt, current)?;
+        if lean_rt::calls::lcnf_get_implemented_by(rt, env.ref_handle().to_owned(), lean_n.clone())?
+            .borrow()
+            .get()
+            .is_some()
+        {
+            return Ok(true);
+        }
+        if regular_init_fn(rt, env.ref_handle(), lean_n.borrow())? {
+            return Ok(true);
+        }
+        for ext_name in ["Lean.externAttr", "Lean.builtinInitAttr"] {
+            let Some(idx) = pext_idx_by_name(rt, ext_name)? else { continue; };
+            let Some(Some(state)) = ordinary_ext_state(rt, env.ref_handle(), idx)? else { continue; };
+            // `ParametricAttribute` local state is `(List Name, NameMap α)`.
+            let payload = state.ref_handle().field(1);
+            if payload.is_scalar() || payload.num_objs() < 1 {
+                continue;
+            }
+            let mut list = payload.field(0);
+            while !list.is_scalar() {
+                let item = list.field(0);
+                let name_opt = item.downcast::<lean::Name>().ok().or_else(|| {
+                    (!item.is_scalar() && item.num_objs() >= 1)
+                        .then(|| item.field(0).downcast::<lean::Name>().ok())
+                        .flatten()
+                });
+                if let Some(entry_name) = name_opt && lean_rt::name::eq(entry_name, lean_n.borrow()) {
+                    return Ok(true);
+                }
+                list = list.field(1);
+            }
+        }
+        return Ok(false);
+    }
+    if let Some(set) = rt.host.runtime_attr_decls.get(&owner) {
+        return Ok(set.contains(&decl));
+    }
+    module_indices(rt);
+    let owner_str = rt.elab().m.st_ref().names.display(owner);
+    let build_id = rt.host.exts.artifacts.module_names.ids.get(owner_str.as_str()).copied();
+    let image_idx = rt.host.exts.module_indices.get(owner_str.as_str()).copied();
+    let mut set = rustc_hash::FxHashSet::default();
+    let mut collect_arr = |rt: &mut Rt<H<C>>, arr: Ref<'_>| {
+        for idx in 0..arr.array_size() {
+            let entry = arr.array_get(idx);
+            if !entry.is_scalar()
+                && entry.num_objs() >= 1
+                && let Ok(entry_name) = entry.field(0).downcast::<lean::Name>()
+            {
+                let native = super::syntax::native_name_ref(&mut rt.host, entry_name);
+                set.insert(native);
+            }
+        }
+    };
+    if let Some(id) = build_id {
+        for ext_name in RUNTIME_ATTR_EXTS {
+            for private in [true, false] {
+                let es = module_entries(rt, id, private, ext_name);
+                if es.array_size() > 0 {
+                    collect_arr(rt, es);
+                }
+            }
+            if let Some(es) = module_ir_entries_by_id(rt, id, ext_name) {
+                collect_arr(rt, es);
+            }
+        }
+    }
+    if let Some(i) = image_idx {
+        for ext_name in RUNTIME_ATTR_EXTS {
+            let table = image_entry_table(rt, ext_name)?;
+            for private in [true, false] {
+                if let Some(a) = table.get(i, private) {
+                    collect_arr(rt, a.get());
+                }
+            }
+            if let Some(a) = ir_entries(rt, i, ext_name) {
+                collect_arr(rt, a.get());
+            }
+        }
+    }
+    let found = set.contains(&decl);
+    rt.host.runtime_attr_decls.insert(owner, set);
+    Ok(found)
+}
+
+/// Return `Lean.Parser.parserExtension`'s `(categories, aliases)` tables for `env`.
+pub(super) fn parser_extension_categories_and_aliases<C: Core>(rt: &mut Rt<H<C>>, env_obj: Ref<'_>) -> R<(Obj, Obj)> {
+    let pext_fn = rt.find_str("Lean.Parser.parserExtension")
+        .ok_or_else(|| Trap("Lean.Parser.parserExtension is not loaded".into()))?;
+    let pext: Obj<lean_rt::views::ScopedEnvExtension<Any, Any, Any>> = rt.call_fn(rt.typed_fn(pext_fn), ())?;
+    let checked = Env::resolve(rt, env_obj)?;
+    let stack = persistent_state_default_in(rt, pext.borrow().ext().erase(), checked)?;
+    let stack = stack.downcast::<lean_rt::views::ScopedStateStack<Any, Any, Any>>().map_err(Trap)?;
+    let Some((top, _)) = stack.borrow().state_stack().uncons() else {
+        return Err(Trap("Lean.Parser.parserExtension state stack is empty".into()));
+    };
+    let pstate = top.state();
+    // `ParserExtension.State { tokens(0), kinds(1), categories(2), aliases(3) }`.
+    Ok((pstate.field(2).to_owned(), pstate.field(3).to_owned()))
 }
 
 /// If `decl` is an imported parser declaration with a `Lean.Parser.parserExtension` `OLeanEntry.parser`

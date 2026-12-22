@@ -884,7 +884,7 @@ impl<H: Host> Rt<H> {
             }
             // Not registered yet: as it would be once its declaration is added.
             None => {
-                let (kind, host) = self.registered_kind(name);
+                let (kind, host, _) = self.registered_kind(name);
                 !host && !kind.is_prim()
             }
         }

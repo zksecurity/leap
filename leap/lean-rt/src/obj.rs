@@ -321,6 +321,8 @@ struct Free {
     addr_uses: u64,
     /// Monotonic counter bumped on impure operations (cell allocation, shared-cell read, thunk force, task/promise read, etc.).
     impure_epoch: u64,
+    /// Monotonic counter bumped on observable side effects or reads/writes of pre-existing shared state.
+    effect_epoch: u64,
     /// Bytes in the small-object arena and the unused tails of its completed chunks.
     reserved: usize,
     tails: usize,
@@ -333,7 +335,7 @@ struct Free {
 
 impl Free {
     const fn new() -> Self {
-        Self { heads: [ptr::null_mut(); SMALL / 8 + 1], next: ptr::null_mut(), end: ptr::null_mut(), beats: 0, addr_uses: 0, impure_epoch: 0, reserved: 0, tails: 0,
+        Self { heads: [ptr::null_mut(); SMALL / 8 + 1], next: ptr::null_mut(), end: ptr::null_mut(), beats: 0, addr_uses: 0, impure_epoch: 0, effect_epoch: 0, reserved: 0, tails: 0,
             chunks: Vec::new(), chunk_size: 0, owner: 0, reclaim_at: 8 << 20, permanent: Permanent::new() }
     }
 }
@@ -1066,6 +1068,20 @@ pub fn impure_epoch() -> u64 {
 #[inline(always)]
 pub fn mark_impure() {
     with_free(|f| f.impure_epoch = f.impure_epoch.wrapping_add(1));
+}
+
+/// Monotonic counter bumped whenever the current thread performs an observable side effect
+/// (I/O, tracing, panicking, reading/writing a pre-existing shared/persistent `ST.Ref`, reading
+/// a task/promise, etc.). Narrower than [`impure_epoch`], which also bumps on local cell
+/// allocation and thunk forcing.
+#[inline(always)]
+pub fn effect_epoch() -> u64 {
+    with_free(|f| f.effect_epoch)
+}
+
+#[inline(always)]
+pub fn mark_effect() {
+    with_free(|f| f.effect_epoch = f.effect_epoch.wrapping_add(1));
 }
 
 /// [`impure_epoch`]'s cell, which native code increments when allocating a cell inline.
@@ -5773,6 +5789,7 @@ impl<'a> Ref<'a> {
     #[cold]
     fn read_shared_ref_cell(self, take: bool) -> Obj {
         mark_impure();
+        mark_effect();
         let payload = self.cell_val_atomic();
         loop {
             // Taking the cell's reference keeps the object alive until we can duplicate it.
@@ -5790,6 +5807,7 @@ impl<'a> Ref<'a> {
     }
     /// Store `value` into an empty shared `REF` cell after `take`.
     pub fn put_shared_ref(self, value: Obj) {
+        mark_effect();
         assert!(matches!(self.object_kind(), ObjKind::Ref), "a reference cell");
         value.mark_mt();
         assert!(self.cell_val_atomic().compare_exchange(ptr::null_mut(), value.into_raw(), Ordering::Release, Ordering::Relaxed).is_ok(),
@@ -5798,6 +5816,7 @@ impl<'a> Ref<'a> {
     /// Atomically replace a full shared `REF` cell's value, transferring the previous reference to the caller.
     pub fn swap_shared_ref(self, value: Obj) -> Obj {
         mark_impure();
+        mark_effect();
         assert!(matches!(self.object_kind(), ObjKind::Ref), "a reference cell");
         let v = value.into_raw();
         mark_mt(v);
@@ -5916,6 +5935,7 @@ impl<'a> Ref<'a> {
     /// The task a promise resolves, owned, when it has one.
     pub fn promise_task(self) -> Option<Obj> {
         mark_impure();
+        mark_effect();
         assert!(matches!(self.object_kind(), ObjKind::Promise), "a promise");
         let t = self.cell_val_atomic().load(Ordering::Relaxed);
         (!t.is_null()).then(|| Ref(t, std::marker::PhantomData).to_owned())
@@ -5924,8 +5944,52 @@ impl<'a> Ref<'a> {
     #[inline(always)]
     pub fn promise_task_ref(self) -> Ref<'a> {
         mark_impure();
+        mark_effect();
         assert!(matches!(self.object_kind(), ObjKind::Promise), "a promise");
         Ref(self.cell_val_atomic().load(Ordering::Relaxed), std::marker::PhantomData)
+    }
+    /// Whether this object graph contains any newly-allocated (non-persistent) mutable cell or
+    /// unforced thunk (`Ref`, `Task`, `Promise`, `External`, or unforced `Thunk`).
+    pub fn contains_new_mutable_cell(self) -> bool {
+        if self.is_scalar() || self.is_persistent() {
+            return false;
+        }
+        let mut seen = rustc_hash::FxHashSet::default();
+        self.erase().contains_new_mutable_cell_with(&mut seen)
+    }
+    fn contains_new_mutable_cell_with(self, seen: &mut rustc_hash::FxHashSet<usize>) -> bool {
+        let mut stack: Vec<Ref<'_>> = vec![self];
+        while let Some(cur) = stack.pop() {
+            if cur.is_scalar() || cur.is_persistent() || !seen.insert(cur.addr()) {
+                continue;
+            }
+            match cur.object_kind() {
+                ObjKind::Ref | ObjKind::Task | ObjKind::Promise | ObjKind::External => return true,
+                ObjKind::Thunk => {
+                    let Some(v) = cur.thunk_value_owned() else { return true; };
+                    if v.borrow().erase().contains_new_mutable_cell_with(seen) {
+                        return true;
+                    }
+                }
+                ObjKind::Ctor(_) => {
+                    if let Some(fields) = cur.ctor_fields() {
+                        stack.extend_from_slice(fields);
+                    }
+                }
+                ObjKind::Closure => {
+                    if let Some((_, args)) = cur.closure_parts() {
+                        stack.extend_from_slice(args);
+                    }
+                }
+                ObjKind::Array => {
+                    if let Some((_, elems)) = cur.array_parts() {
+                        stack.extend_from_slice(elems);
+                    }
+                }
+                ObjKind::Scalar | ObjKind::String | ObjKind::BigNum | ObjKind::ScalarArray | ObjKind::StructArray => {}
+            }
+        }
+        false
     }
     /// A task's owning runtime id (`ESCAPED_CONTEXT` if persistent/escaped).
     #[inline(always)]

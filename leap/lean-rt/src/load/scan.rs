@@ -22,6 +22,7 @@ struct Decl<H: Host> {
     ext: bool,
     kind: Kind<H>,
     host: bool,
+    effect: bool,
 }
 
 /// A module's declarations as read, and their packed signatures one after the other.
@@ -45,9 +46,9 @@ fn scan_module<H: Host>(regions: &Regions, registry: &Registry<'_, H>, m: &Modul
         let sig = u32::try_from(out.sigs.len()).expect("packed signatures below 4 GiB");
         crate::ir::pack_signature(d, &mut out.sigs);
         // As `add_ir_decl_checked`: runtime primitives apply to externs; host replacements to both kinds.
-        let (mut kind, host) = registry.kind(name);
+        let (mut kind, host, effect) = registry.kind(name);
         if !host && !ext { kind = Kind::Ir; }
-        out.decls.push(Decl { hash: FxBuildHasher.hash_one(crate::name::hash(name)), name: name_loc, decl: decl_loc, sig, ext, kind, host });
+        out.decls.push(Decl { hash: FxBuildHasher.hash_one(crate::name::hash(name)), name: name_loc, decl: decl_loc, sig, ext, kind, host, effect });
     }
     Ok(out)
 }
@@ -89,7 +90,7 @@ pub(super) struct Scanned<H: Host> {
     pub(super) rows: Vec<u8>,
     pub(super) hashes: Vec<u64>,
     pub(super) signatures: Vec<u8>,
-    pub(super) registered: Vec<(u32, Kind<H>, bool)>,
+    pub(super) registered: Vec<(u32, Kind<H>, bool, bool)>,
     pub(super) exports: Vec<(u32, u32)>,
 }
 
@@ -135,7 +136,7 @@ pub(super) fn link<H: Host>(
                     continue;
                 }
                 let id = u32::try_from(start_fn + names.len()).expect("IR function count");
-                let (kind, host) = (d.kind.clone(), d.host);
+                let (kind, host, effect) = (d.kind.clone(), d.host, d.effect);
                 let sig_end = s.decls.get(j + 1).map_or(s.sigs.len(), |n| n.sig as usize);
                 let sig = &s.sigs[d.sig as usize..sig_end];
                 if let Kind::PrimTyped(b) = &kind
@@ -153,7 +154,7 @@ pub(super) fn link<H: Host>(
                 encode_flat_row(&mut out.rows, d.name, d.decl, binding, offset);
                 out.signatures.extend_from_slice(sig);
                 if is_registered {
-                    out.registered.push((id, kind, host));
+                    out.registered.push((id, kind, host, effect));
                 }
                 let hashes = &out.hashes;
                 by_name.insert_unique(d.hash, names.len() as u32, |&k| hashes[k as usize]);

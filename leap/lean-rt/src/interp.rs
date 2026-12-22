@@ -72,9 +72,22 @@ pub(crate) enum Entry<H: Host> {
     Const(u64),
     /// A constant's shared value, kept alive by a permanent reference and retained for each caller.
     ConstShared(u64),
+    /// A non-`[init]` constant whose computation had an observable effect or returned a mutable cell:
+    /// cached only for the active evaluation/command scope at `self.temp_consts[idx]`.
+    ConstTemp(u32),
     /// Native code, through its adapter.
     Native(crate::native::NativeFn),
 }
+
+struct TempConst<H: Host> {
+    f: u32,
+    prev: Entry<H>,
+    word: u64,
+    obj: Option<Obj>,
+}
+
+/// Suspended outer temporary constants while a nested `evalConst` runs with a fresh table.
+pub struct TempConstScope<H: Host>(Vec<TempConst<H>>);
 
 const ENTRY_CHUNK: usize = 16;
 
@@ -630,6 +643,8 @@ pub struct Fun<H: Host> {
     pub code: Option<&'static Prog>,
     /// Whether the host replaces it (`over`).
     pub host: bool,
+    /// Whether calling this primitive always performs an observable side effect (`Effect::Always`).
+    pub effect: bool,
     /// Whether evaluating this constant in a build zygote failed (so lanes and later absorbs skip retrying it).
     pub(crate) const_failed: bool,
     /// Its native code, when loaded ([`Rt::load_native`]).
@@ -637,12 +652,17 @@ pub struct Fun<H: Host> {
 }
 
 impl<H: Host> Fun<H> {
+    #[cfg(test)]
     pub(crate) fn new(name: Ref<'static, crate::views::Name>, head: Option<Head>, kind: Kind<H>, host: bool) -> Self {
-        Self { name: name.erase(), head, kind, code: None, host, const_failed: false, native: None }
+        Self::new_with_effect(name, head, kind, host, false)
     }
 
-    pub(crate) fn new_deferred(name: Ref<'static>, head: Option<Head>, kind: Kind<H>, host: bool) -> Self {
-        Self { name, head, kind, code: None, host, const_failed: false, native: None }
+    pub(crate) fn new_with_effect(name: Ref<'static, crate::views::Name>, head: Option<Head>, kind: Kind<H>, host: bool, effect: bool) -> Self {
+        Self { name: name.erase(), head, kind, code: None, host, effect, const_failed: false, native: None }
+    }
+
+    pub(crate) fn new_deferred(name: Ref<'static>, head: Option<Head>, kind: Kind<H>, host: bool, effect: bool) -> Self {
+        Self { name, head, kind, code: None, host, effect, const_failed: false, native: None }
     }
 
     #[inline]
@@ -668,7 +688,7 @@ impl<H: Host> Fun<H> {
 impl<H: Host> Clone for Fun<H> {
     fn clone(&self) -> Self {
         Self { name: self.name, head: self.head.clone(),
-            kind: self.kind.clone(), code: self.code, host: self.host, const_failed: self.const_failed, native: self.native }
+            kind: self.kind.clone(), code: self.code, host: self.host, effect: self.effect, const_failed: self.const_failed, native: self.native }
     }
 }
 
@@ -680,14 +700,14 @@ enum ImportedStorage<H: Host> {
     Eager(Box<[Fun<H>]>),
     Mapped {
         src: crate::load::MappedRows,
-        registered: FxHashMap<u32, (Kind<H>, bool)>,
+        registered: FxHashMap<u32, (Kind<H>, bool, bool)>,
         chunks: Box<[std::sync::OnceLock<Box<[Fun<H>]>>]>,
     },
 }
 
 fn decode_mapped_chunk<H: Host>(
     src: &crate::load::MappedRows,
-    registered: &FxHashMap<u32, (Kind<H>, bool)>,
+    registered: &FxHashMap<u32, (Kind<H>, bool, bool)>,
     chunk_idx: usize,
 ) -> Box<[Fun<H>]> {
     let start = chunk_idx * FN_CHUNK;
@@ -835,7 +855,7 @@ impl<H: Host> ImportedFunctions<H> {
             ImportedStorage::Eager(fns) => fun_slot_meta(&fns[id]),
             ImportedStorage::Mapped { src, registered, .. } => {
                 let (arity, is_extern, is_registered, is_missing) = src.quick_slot_info(id);
-                let is_prim = is_registered && registered.get(&(id as u32)).is_some_and(|(k, _)| k.is_prim());
+                let is_prim = is_registered && registered.get(&(id as u32)).is_some_and(|(k, _, _)| k.is_prim());
                 (arity, is_extern, is_prim, is_missing)
             }
         }
@@ -964,7 +984,7 @@ impl<H: Host> Functions<H> {
         self.imported = std::sync::Arc::new(ImportedFunctions { storage: ImportedStorage::Eager(fns), shared_heads });
     }
 
-    fn install_mapped(&mut self, src: crate::load::MappedRows, registered: FxHashMap<u32, (Kind<H>, bool)>) {
+    fn install_mapped(&mut self, src: crate::load::MappedRows, registered: FxHashMap<u32, (Kind<H>, bool, bool)>) {
         let n = src.len();
         let nchunks = n.div_ceil(FN_CHUNK);
         let chunks = (0..nchunks).map(|_| std::sync::OnceLock::new()).collect();
@@ -1367,13 +1387,13 @@ pub trait Host: Sized {
 
 /// Primitives by the text of their name, as `name_string` prints it, found from a name object without building the
 /// text: keyed by a hash of its bytes. Collision checks walk components from the end.
-struct ByText<H: Host>(FxHashMap<u64, Vec<(Box<str>, Prim<H>, Own)>>);
+struct ByText<H: Host>(FxHashMap<u64, Vec<(Box<str>, Prim<H>, Own, bool)>>);
 
 impl<H: Host> ByText<H> {
-    fn insert(&mut self, s: &str, f: Prim<H>, own: Own) {
+    fn insert(&mut self, s: &str, f: Prim<H>, own: Own, effect: bool) {
         let v = self.0.entry(hash_bytes(s.bytes())).or_default();
         v.retain(|e| &*e.0 != s);
-        v.push((s.into(), f, own));
+        v.push((s.into(), f, own, effect));
     }
 
     /// The registered names.
@@ -1382,7 +1402,7 @@ impl<H: Host> ByText<H> {
     }
 
     /// The primitive named `n`, whose `text_hash` is `h`.
-    fn get(&self, h: u64, n: Ref<'_, crate::views::Name>) -> Option<(Prim<H>, Own)> {
+    fn get(&self, h: u64, n: Ref<'_, crate::views::Name>) -> Option<(Prim<H>, Own, bool)> {
         let v = self.0.get(&h)?;
         v.iter()
             .find(|e| {
@@ -1391,7 +1411,7 @@ impl<H: Host> ByText<H> {
                 rev_text(n, |b| eq &= s.next() == Some(b));
                 eq && s.next().is_none()
             })
-            .map(|e| (e.1, e.2))
+            .map(|e| (e.1, e.2, e.3))
     }
 }
 
@@ -1404,19 +1424,20 @@ pub(crate) struct Registry<'a, H: Host> {
 }
 
 impl<H: Host> Registry<'_, H> {
-    /// The implementation registered for function `name`, and whether it replaces the function (host override).
-    pub(crate) fn kind(&self, name: Ref<'_, crate::views::Name>) -> (Kind<H>, bool) {
+    /// The implementation registered for function `name`, whether it replaces the function (host override),
+    /// and whether calling it always performs an observable side effect.
+    pub(crate) fn kind(&self, name: Ref<'_, crate::views::Name>) -> (Kind<H>, bool, bool) {
         if !self.may_be_registered(name) {
-            return (Kind::Missing, false);
+            return (Kind::Missing, false, false);
         }
         let mut prefixes = smallvec::SmallVec::new();
         let h = text_hashes(name, &mut prefixes);
         let over = self.override_of(name, h, &prefixes);
-        let kind = match over.or_else(|| self.prims.get(h, name)) {
-            Some((p, o)) => Kind::prim(p, o),
-            None => Kind::Missing,
+        let (kind, effect) = match over.or_else(|| self.prims.get(h, name)) {
+            Some((p, o, eff)) => (Kind::prim(p, o), eff),
+            None => (Kind::Missing, false),
         };
-        (kind, over.is_some())
+        (kind, over.is_some(), effect)
     }
 
     /// Whether `name` can be a registered primitive, override or specialization of one (`registered_suffixes`), so
@@ -1439,7 +1460,7 @@ impl<H: Host> Registry<'_, H> {
     }
 
     /// The override of function `name`: its own, or that of the function it specializes.
-    fn override_of(&self, name: Ref<'_, crate::views::Name>, h: u64, prefixes: &[(Ref<'_, crate::views::Name>, u64)]) -> Option<(Prim<H>, Own)> {
+    fn override_of(&self, name: Ref<'_, crate::views::Name>, h: u64, prefixes: &[(Ref<'_, crate::views::Name>, u64)]) -> Option<(Prim<H>, Own, bool)> {
         if let Some(o) = self.overrides.get(h, name).or_else(|| self.specialized.get(h, name)) {
             return Some(o);
         }
@@ -1745,6 +1766,7 @@ pub struct Rt<H: Host> {
     pub(crate) stack: Stack,
     /// By function id, how a call from IR runs it, once known.
     entry: Entries<H>,
+    temp_consts: Vec<TempConst<H>>,
     pub host: H,
     /// The externs a primitive implements that the functions run so far call (Lean's `@[extern]` declarations, by
     /// function id), as a compiled program's code references them.
@@ -1866,7 +1888,7 @@ pub(crate) fn observe_str_capi(addr: usize) {
 
 impl<H: Host> Rt<H> {
     pub fn new(host: H) -> Self {
-        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), import_thunks: false, trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), changed_cells: FxHashMap::default(), learning: None, directory_key: None, slots_cache: Default::default(), file_name_ptr: 0, file_name_observed: false, ref_undo_active: false, ref_undo_local_context: None, ref_undo: None, ref_undo_stack: Vec::new(), shared_refs: None }
+        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), temp_consts: Vec::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), import_thunks: false, trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), changed_cells: FxHashMap::default(), learning: None, directory_key: None, slots_cache: Default::default(), file_name_ptr: 0, file_name_observed: false, ref_undo_active: false, ref_undo_local_context: None, ref_undo: None, ref_undo_stack: Vec::new(), shared_refs: None }
     }
 
     /// Configure where resolved native call-slot sidecars are read from and persisted.
@@ -2054,6 +2076,7 @@ impl<H: Host> Rt<H> {
     }
 
     pub fn check_reader_side_effect(&self) -> R<()> {
+        crate::obj::mark_effect();
         if let Some((state, SharedRefRole::Reader)) = &self.shared_refs {
             state.interrupt("external IO");
             return trap("command reader performed external IO");
@@ -2480,9 +2503,13 @@ impl<H: Host> Rt<H> {
 
     /// Register the primitive implementing the extern `name` (Lean's C runtime), before the IR is added.
     pub fn prim(&mut self, name: &str, f: Prim<H>, own: Own) {
+        self.prim_with_effect(name, f, own, false);
+    }
+
+    pub fn prim_with_effect(&mut self, name: &str, f: Prim<H>, own: Own, effect: bool) {
         assert!(self.fns.is_empty(), "primitive {name} registered after the IR");
         self.register_suffixes(name);
-        self.prims.insert(name, f, own);
+        self.prims.insert(name, f, own, effect);
     }
 
     fn register_suffixes(&mut self, name: &str) {
@@ -2499,15 +2526,19 @@ impl<H: Host> Rt<H> {
     pub fn over(&mut self, name: &str, f: Prim<H>, own: Own) {
         assert!(self.fns.is_empty(), "override {name} registered after the IR");
         self.register_suffixes(name);
-        self.overrides.insert(name, f, own);
+        self.overrides.insert(name, f, own, false);
     }
 
     /// Replace the function `name` by a typed primitive, whose signature [`Rt::add_decl`] checks against the IR
     /// declaration, before the IR is added.
     pub fn over_typed(&mut self, name: &str, f: crate::typed::Typed<H>) {
+        self.over_typed_with_effect(name, f, false);
+    }
+
+    pub fn over_typed_with_effect(&mut self, name: &str, f: crate::typed::Typed<H>, effect: bool) {
         assert!(self.fns.is_empty(), "override {name} registered after the IR");
         self.register_suffixes(name);
-        self.overrides.insert(name, f.imp, Own::Typed(f.sig));
+        self.overrides.insert(name, f.imp, Own::Typed(f.sig), effect);
     }
 
     /// Replace the function of generated signature `S` by primitive `f`, before the IR is added.
@@ -2522,7 +2553,7 @@ impl<H: Host> Rt<H> {
     pub fn over_specialized(&mut self, name: &str, f: Prim<H>, own: Own) {
         assert!(self.fns.is_empty(), "override {name} registered after the IR");
         self.register_suffixes(name);
-        self.specialized.insert(name, f, own);
+        self.specialized.insert(name, f, own, false);
     }
 
     /// The names registered as primitives and overrides ([`Rt::prim`], [`Rt::over`], [`Rt::over_typed`],
@@ -2963,8 +2994,8 @@ impl<H: Host> Rt<H> {
             (self.fns.imported_len() + slot) as u32
         } else {
             let i = self.fns.len() as u32;
-            let (kind, host) = self.registered_kind(name);
-            self.install_head(name, None, kind, host);
+            let (kind, host, effect) = self.registered_kind(name);
+            self.install_head_with_effect(name, None, kind, host, effect);
             i
         };
         self.by_name.insert(NameKey::of(name), i);
@@ -2976,8 +3007,8 @@ impl<H: Host> Rt<H> {
     fn reserve_links(&mut self, linked: &LinkNames, end: usize) {
         for slot in self.fns.added.len()..end {
             let name = linked.names[slot].acquire().borrow().lasting();
-            let (kind, host) = self.registered_kind(name);
-            self.install_head(name, None, kind, host);
+            let (kind, host, effect) = self.registered_kind(name);
+            self.install_head_with_effect(name, None, kind, host, effect);
         }
     }
 
@@ -3015,8 +3046,9 @@ impl<H: Host> Rt<H> {
         })
     }
 
-    /// The implementation registered for function `name`, and whether it replaces the function (host override).
-    pub(crate) fn registered_kind(&self, name: Ref<'_, crate::views::Name>) -> (Kind<H>, bool) {
+    /// The implementation registered for function `name`, whether it replaces the function (host override),
+    /// and whether calling it always performs an observable side effect.
+    pub(crate) fn registered_kind(&self, name: Ref<'_, crate::views::Name>) -> (Kind<H>, bool, bool) {
         self.registry().kind(name)
     }
 
@@ -3027,11 +3059,16 @@ impl<H: Host> Rt<H> {
 
     #[cfg(test)]
     fn override_of(&self, name: Ref<'_, crate::views::Name>, h: u64, prefixes: &[(Ref<'_, crate::views::Name>, u64)]) -> Option<(Prim<H>, Own)> {
-        self.registry().override_of(name, h, prefixes)
+        self.registry().override_of(name, h, prefixes).map(|(p, o, _)| (p, o))
     }
 
+    #[cfg(test)]
     pub(crate) fn install_head(&mut self, name: Ref<'static, crate::views::Name>, head: Option<Head>, kind: Kind<H>, host: bool) {
-        self.fns.added.push(Fun::new(name, head, kind, host));
+        self.install_head_with_effect(name, head, kind, host, false);
+    }
+
+    pub(crate) fn install_head_with_effect(&mut self, name: Ref<'static, crate::views::Name>, head: Option<Head>, kind: Kind<H>, host: bool, effect: bool) {
+        self.fns.added.push(Fun::new_with_effect(name, head, kind, host, effect));
         self.entry.push(Entry::Slow);
     }
 
@@ -3047,13 +3084,13 @@ impl<H: Host> Rt<H> {
     pub(crate) fn install_mapped_imports(
         &mut self,
         rows: crate::load::MappedRows,
-        registered: FxHashMap<u32, (Kind<H>, bool)>,
+        registered: FxHashMap<u32, (Kind<H>, bool, bool)>,
     ) {
         debug_assert!(self.fns.is_empty() || self.fns.len() == rows.len());
         self.install_mapped_imports_unchecked(rows, registered);
     }
 
-    fn install_mapped_imports_unchecked(&mut self, rows: crate::load::MappedRows, registered: FxHashMap<u32, (Kind<H>, bool)>) {
+    fn install_mapped_imports_unchecked(&mut self, rows: crate::load::MappedRows, registered: FxHashMap<u32, (Kind<H>, bool, bool)>) {
         self.by_name = Default::default();
         self.entry.resize_slow(rows.len());
         self.fns.install_mapped(rows, registered);
@@ -3064,7 +3101,7 @@ impl<H: Host> Rt<H> {
     pub(crate) fn extend_mapped_imports(
         &mut self,
         rows: crate::load::MappedRows,
-        registered: FxHashMap<u32, (Kind<H>, bool)>,
+        registered: FxHashMap<u32, (Kind<H>, bool, bool)>,
     ) {
         assert!(self.fns.added.is_empty() && self.fns.changed.is_empty() && self.fns.len() <= rows.len(),
             "extending an imported directory that changed");
@@ -3157,8 +3194,8 @@ impl<H: Host> Rt<H> {
         let mut v = Vec::new();
         for (kind, t) in [("prim", &self.prims), ("over", &self.overrides), ("specialized", &self.specialized)] {
             for es in t.0.values() {
-                for (n, _, own) in es {
-                    v.push(format!("{kind} {n} {own:?}"));
+                for (n, _, own, eff) in es {
+                    v.push(format!("{kind} {n} {own:?} {eff}"));
                 }
             }
         }
@@ -3586,6 +3623,7 @@ impl<H: Host> Rt<H> {
     fn resolve_primitive_entry(&mut self, f: u32) {
         let fun = &self.fns[f as usize];
         let Some((p, own)) = fun.kind.as_prim() else { return };
+        if fun.effect { return; }
         if !matches!(self.entry[f as usize], Entry::Slow) { return; }
         let Some(h) = &fun.head else { return };
         if h.params.len() > 64 { return; }
@@ -3635,6 +3673,9 @@ impl<H: Host> Rt<H> {
         if let Some(p) = &mut self.profile { p.call(&self.frames); }
         let fun = &self.fns[f as usize];
         if let Some((p, own)) = fun.kind.as_prim() {
+            if fun.effect {
+                crate::obj::mark_effect();
+            }
             if self.trace {
                 eprintln!("[prim] {}", fun.name().to_string());
             }
@@ -3905,9 +3946,49 @@ impl<H: Host> Rt<H> {
         self.run_init(f)
     }
 
+    /// Clear all temporary effectful constants cached during the current evaluation or command,
+    /// restoring their previous dispatch entries and releasing the cache's references.
+    pub fn clear_temp_consts(&mut self) {
+        while let Some(tc) = self.temp_consts.pop() {
+            self.entry[tc.f as usize] = tc.prev;
+            drop(tc.obj);
+        }
+    }
+
+    /// Suspend any currently cached temporary constants so a nested evaluation starts with a fresh
+    /// constant table, matching stock Lean's per-`evalConst` `m_consts` map.
+    pub fn push_temp_const_scope(&mut self) -> TempConstScope<H> {
+        if self.temp_consts.is_empty() {
+            return TempConstScope(Vec::new());
+        }
+        let outer = std::mem::take(&mut self.temp_consts);
+        for tc in outer.iter().rev() {
+            self.entry[tc.f as usize] = tc.prev;
+        }
+        TempConstScope(outer)
+    }
+
+    /// Clear the active scope's temporary constants and restore the suspended outer scope.
+    pub fn pop_temp_const_scope(&mut self, scope: TempConstScope<H>) {
+        self.clear_temp_consts();
+        if !scope.0.is_empty() {
+            for (idx, tc) in scope.0.iter().enumerate() {
+                self.entry[tc.f as usize] = Entry::ConstTemp(idx as u32);
+            }
+            self.temp_consts = scope.0;
+        }
+    }
+
     /// Run initializer `f` of the image order (`init_order`'s entries): a declaration's initializer, whose value the
     /// declaration then holds, or an `IO Unit` one. `Err`: the `IO.Error` it threw, owned.
     pub fn run_init(&mut self, f: u32) -> R<Result<(), Obj>> {
+        let scope = self.push_temp_const_scope();
+        let res = self.run_init_inner(f);
+        self.pop_temp_const_scope(scope);
+        res
+    }
+
+    fn run_init_inner(&mut self, f: u32) -> R<Result<(), Obj>> {
         if self.inits.contains_key(&f) {
             return Ok(self.initialized_constant(f)?.map(|v| {
                 // The constant table keeps its own lifetime; initialization returns an owned token.
@@ -3960,6 +4041,14 @@ impl<H: Host> Rt<H> {
                 let _ = unsafe { Ref::from_word(v) }.to_owned().into_raw();
                 return Ok(Ok(v));
             }
+            Entry::ConstTemp(idx) => {
+                crate::obj::mark_effect();
+                let tc = &self.temp_consts[idx as usize];
+                if let Some(obj) = &tc.obj {
+                    let _ = obj.clone().into_raw();
+                }
+                return Ok(Ok(tc.word));
+            }
             _ => {}
         }
         // Stock computes a module's constants when it initializes the module, at import: the computation is the
@@ -3993,7 +4082,10 @@ impl<H: Host> Rt<H> {
         if self.uninitialized.contains_key(&f) {
             return trap(format!("cannot evaluate `[init]` declaration '{}' in the same module", self.fns[f as usize].name().to_string()));
         }
+        let is_init = self.inits.contains_key(&f);
         let impure_before = crate::obj::impure_epoch();
+        let effect_before = crate::obj::effect_epoch();
+        let addr_before = crate::obj::addr_uses();
         let mut v = if let Some(&init) = self.inits.get(&f) {
             self.initializing += 1;
             let r = self.call_oneshot_init(init, &[bx(0) as u64]);
@@ -4020,10 +4112,40 @@ impl<H: Host> Rt<H> {
             self.enter(f, &prog, &[])?
         };
         let ret_obj = self.fns.quick_return_type(f as usize).unwrap().is_obj();
+        let obj = if ret_obj && v != 0 && v & 1 == 0 {
+            // SAFETY: the constant's non-scalar object value, owned until persisted or stored in `temp_consts`.
+            Some(unsafe { Obj::from_word(v) })
+        } else {
+            None
+        };
+        if !is_init {
+            let mut had_effect = crate::obj::effect_epoch() != effect_before
+                || crate::obj::addr_uses() != addr_before;
+            if !had_effect
+                && crate::obj::impure_epoch() != impure_before
+                && let Some(ref o) = obj
+                && o.borrow().contains_new_mutable_cell()
+            {
+                had_effect = true;
+            }
+            if had_effect {
+                crate::obj::mark_effect();
+                let prev = self.entry[f as usize];
+                let idx = self.temp_consts.len() as u32;
+                let (word, held) = match obj {
+                    Some(o) => {
+                        let held = o.clone();
+                        (o.into_raw() as u64, Some(held))
+                    }
+                    None => (v, None),
+                };
+                self.temp_consts.push(TempConst { f, prev, word, obj: held });
+                self.entry[f as usize] = Entry::ConstTemp(idx);
+                return Ok(Ok(word));
+            }
+        }
         let mut shared = false;
-        if ret_obj && v != 0 && v & 1 == 0 {
-            // SAFETY: the constant's non-scalar object value, owned until marked persistent below.
-            let obj = unsafe { Obj::from_word(v) };
+        if let Some(obj) = obj {
             let obj = if self.host.can_hold_local_handles() && !obj.borrow().is_persistent() {
                 H::retain_cell_value(self, 0, obj.borrow(), bx(0) as usize)?
             } else {
@@ -8563,6 +8685,134 @@ mod tests {
             rt2.entry[f2 as usize] = Entry::Ir(loaded);
             assert_eq!(rt2.call(f2, &[0, 5]).unwrap(), 5);
             let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn impure_constants_are_cached_within_scope_and_recomputed_across_scopes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static EFFECT_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static LOCAL_REF_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static ESCAPING_CELL_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static INIT_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+        fn bump_effect(_rt: &mut Rt<TestHost>, _: &[u64]) -> R<u64> {
+            let n = EFFECT_CALLS.fetch_add(1, Ordering::Relaxed) + 1;
+            Ok(bx(n) as u64)
+        }
+        fn local_ref_only(_rt: &mut Rt<TestHost>, _: &[u64]) -> R<u64> {
+            LOCAL_REF_CALLS.fetch_add(1, Ordering::Relaxed);
+            // Allocates a local cell (bumps `impure_epoch`, NOT `effect_epoch`), returns pure scalar.
+            let cell = Obj::new_cell(Obj::scalar(7));
+            drop(cell);
+            Ok(bx(15) as u64)
+        }
+        fn escaping_ref(_rt: &mut Rt<TestHost>, _: &[u64]) -> R<u64> {
+            let n = ESCAPING_CELL_CALLS.fetch_add(1, Ordering::Relaxed) + 1;
+            Ok(Obj::new_cell(Obj::scalar(n)).into_raw() as u64)
+        }
+        fn init_with_effect(_rt: &mut Rt<TestHost>, _: &[u64]) -> R<u64> {
+            let n = INIT_CALLS.fetch_add(1, Ordering::Relaxed) + 1;
+            crate::obj::mark_effect();
+            // `EStateM.Result.ok value world` (tag 0, field 0 = value, field 1 = world).
+            Ok(Obj::pair(Obj::scalar(n), Obj::scalar(0)).into_raw() as u64)
+        }
+
+        EFFECT_CALLS.store(0, Ordering::Relaxed);
+        LOCAL_REF_CALLS.store(0, Ordering::Relaxed);
+        ESCAPING_CELL_CALLS.store(0, Ordering::Relaxed);
+        INIT_CALLS.store(0, Ordering::Relaxed);
+
+        let mut rt = Rt::new(TestHost);
+
+        // Effect::Always primitive: `fun.effect = true` keeps `Entry::Slow` and bumps `effect_epoch`.
+        let eff_prim = named(&mut rt, "Test.effPrim");
+        rt.fns[eff_prim as usize].kind = Kind::prim(bump_effect, Own::Borrow);
+        rt.fns[eff_prim as usize].effect = true;
+
+        let inner = ir(&mut rt, "Test.inner", 0, vec![
+            Op::Fap { x: 0, f: eff_prim, a: 0, n: 0 },
+            Op::Ret { y: 0 },
+        ], vec![]);
+        let outer = ir(&mut rt, "Test.outer", 0, vec![
+            Op::Fap { x: 0, f: inner, a: 0, n: 0 },
+            Op::Ret { y: 0 },
+        ], vec![]);
+
+        // Same scope: `inner` runs once, `outer` reuses `inner` and inherits `ConstTemp`.
+        assert_eq!(rt.call(inner, &[]).unwrap(), bx(1) as u64);
+        assert_eq!(rt.call(inner, &[]).unwrap(), bx(1) as u64);
+        assert_eq!(rt.call(outer, &[]).unwrap(), bx(1) as u64);
+        assert_eq!(EFFECT_CALLS.load(Ordering::Relaxed), 1);
+
+        // Nested scope runs fresh and restores the outer scope on pop.
+        let scope = rt.push_temp_const_scope();
+        assert_eq!(rt.call(outer, &[]).unwrap(), bx(2) as u64);
+        assert_eq!(rt.call(inner, &[]).unwrap(), bx(2) as u64);
+        assert_eq!(EFFECT_CALLS.load(Ordering::Relaxed), 2);
+        rt.pop_temp_const_scope(scope);
+        assert_eq!(rt.call(outer, &[]).unwrap(), bx(1) as u64);
+        assert_eq!(EFFECT_CALLS.load(Ordering::Relaxed), 2);
+
+        // Clearing temp constants forces recomputation of both `outer` and `inner`.
+        rt.clear_temp_consts();
+        assert_eq!(rt.call(outer, &[]).unwrap(), bx(3) as u64);
+        assert_eq!(EFFECT_CALLS.load(Ordering::Relaxed), 3);
+        rt.clear_temp_consts();
+
+        // Local-only ref allocation returning a pure value stays permanently cached (`Entry::Const`).
+        let local_prim = named(&mut rt, "Test.localRefPrim");
+        rt.fns[local_prim as usize].kind = Kind::prim(local_ref_only, Own::Borrow);
+        let local_const = ir(&mut rt, "Test.localConst", 0, vec![
+            Op::Fap { x: 0, f: local_prim, a: 0, n: 0 },
+            Op::Ret { y: 0 },
+        ], vec![]);
+        assert_eq!(rt.call(local_const, &[]).unwrap(), bx(15) as u64);
+        rt.clear_temp_consts();
+        assert_eq!(rt.call(local_const, &[]).unwrap(), bx(15) as u64);
+        assert_eq!(LOCAL_REF_CALLS.load(Ordering::Relaxed), 1);
+
+        // Escaping `ST.Ref` is caught by `contains_new_mutable_cell` and recomputed after clear.
+        let esc_prim = named(&mut rt, "Test.escapingRefPrim");
+        rt.fns[esc_prim as usize].kind = Kind::prim(escaping_ref, Own::Borrow);
+        let esc_const = ir(&mut rt, "Test.escapingConst", 0, vec![
+            Op::Fap { x: 0, f: esc_prim, a: 0, n: 0 },
+            Op::Ret { y: 0 },
+        ], vec![]);
+        rt.fns[esc_const as usize].head = Some(DeclHead::new(rt.fns[esc_const as usize].name(), vec![], Ty::Object, None).into());
+        let r1 = rt.call_objs(esc_const, vec![]).unwrap();
+        let r2 = rt.call_objs(esc_const, vec![]).unwrap();
+        assert_eq!(r1.borrow().addr(), r2.borrow().addr(), "escaping ref is shared within one scope");
+        assert_eq!(ESCAPING_CELL_CALLS.load(Ordering::Relaxed), 1);
+        drop((r1, r2));
+        rt.clear_temp_consts();
+        let r3 = rt.call_objs(esc_const, vec![]).unwrap();
+        assert_eq!(ESCAPING_CELL_CALLS.load(Ordering::Relaxed), 2);
+        drop(r3);
+        rt.clear_temp_consts();
+
+        // `[init]` declarations stay permanently cached even when they bump `effect_epoch`.
+        let init_fn = named(&mut rt, "Test.initFn");
+        rt.fns[init_fn as usize].kind = Kind::prim(init_with_effect, Own::Borrow);
+        let init_decl = ir(&mut rt, "Test.initDecl", 0, vec![Op::Ret { y: 0 }], vec![]);
+        rt.fns[init_decl as usize].head = Some(DeclHead::new(rt.fns[init_decl as usize].name(), vec![], Ty::Object, None).into());
+        rt.inits.insert(init_decl, init_fn);
+        assert_eq!(rt.call(init_decl, &[]).unwrap(), bx(1) as u64);
+        rt.clear_temp_consts();
+        assert_eq!(rt.call(init_decl, &[]).unwrap(), bx(1) as u64);
+        assert_eq!(INIT_CALLS.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn no_always_effect_extern_is_inlined_as_prog_builtin() {
+        for ext in crate::externs::table::<TestHost>() {
+            if ext.effect == crate::externs::Effect::Always && ext.lean != "ptrAddrUnsafe" {
+                assert!(
+                    crate::prog::builtin(ext.lean).is_none(),
+                    "Effect::Always extern {} must not bypass call_checked via prog::builtin",
+                    ext.lean,
+                );
+            }
         }
     }
 

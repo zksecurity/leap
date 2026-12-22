@@ -241,7 +241,56 @@ pub fn registered_aliases<C: Core>(e: &mut Elab<C>) -> Result<Vec<(Name, AliasIn
 /// deferred until first execution (`Lean.Parser.ParserExtension.mkLazyImportedParser`).
 pub(super) enum LeanParserSlot {
     Ready(Obj),
-    Lazy(Name),
+    /// Imported parser evaluated at most once per module (matching stock's per-module lazy thunk)
+    /// so side effects run once in each module that uses it and never in modules that don't.
+    Lazy { decl: Name, forced: Option<(Name, Obj)> },
+}
+
+/// Whether `decl` carries a runtime attribute (`@[extern]`, `@[implemented_by]`, `@[init]`, or
+/// `@[builtin_init]`) whose runtime behavior can have side effects or diverge from its kernel def.
+pub fn has_runtime_attr<C: Core>(e: &mut Elab<C>, decl: Name) -> bool {
+    let Ok(mut m) = meta(e) else { return false };
+    super::env::has_runtime_attr(&mut m.rt, decl).unwrap_or(false)
+}
+
+/// Evaluate a `Parser`, `TrailingParser`, `ParserDescr`, or `TrailingParserDescr` declaration `decl`
+/// in Lean, matching `Lean.Parser.mkParserOfConstantCore`.
+fn eval_parser_decl<C: Core>(rt: &mut Rt<H<C>>, decl: Name, args: &[Obj]) -> Result<Obj, String> {
+    let is_descr = args.is_empty() && {
+        let m = &rt.elab().m;
+        m.env_get(decl).is_some_and(|c| {
+            matches!(m.st_ref().ex.get(c.ty), crate::expr::E::Const(t, _) if {
+                let s = m.st_ref().names.display(t);
+                s == "Lean.ParserDescr" || s == "Lean.TrailingParserDescr"
+            })
+        })
+    };
+    if is_descr {
+        let mk_fn = rt.find_str("Lean.Parser.mkParserOfConstantCore")
+            .ok_or_else(|| "Lean.Parser.mkParserOfConstantCore is not loaded".to_string())?;
+        let module = rt.elab().module;
+        let env = super::env::environment(rt, module).map_err(msg)?;
+        let opts = super::options::header(rt).map_err(msg)?;
+        let (categories, aliases) = super::env::parser_extension_categories_and_aliases(rt, env.ref_handle()).map_err(msg)?;
+        let decl_name = super::syntax::lean_name_owned(&mut rt.host, decl).erase();
+        let scope = rt.push_temp_const_scope();
+        let out = rt.call_objs(mk_fn, vec![env.ref_handle().to_owned(), opts.erase(), aliases, categories, decl_name]).map_err(msg);
+        rt.pop_temp_const_scope(scope);
+        let out = out?;
+        if out.borrow().tag() == 0 {
+            return Err(out.borrow().field(0).str().to_string());
+        }
+        return Ok(out.borrow().field(0).field(1).to_owned());
+    }
+    let n = lean_name_ref(&mut rt.host, decl);
+    let f = rt.fun_id_of(n);
+    if rt.arity(f).is_none() && !H::<C>::resolve(rt, f).map_err(msg)? {
+        return Err(format!("no IR for parser {}", lean_rt::name::to_string(n)));
+    }
+    let scope = rt.push_temp_const_scope();
+    let res = rt.call_objs(f, args.to_vec()).map_err(msg);
+    rt.pop_temp_const_scope(scope);
+    res
 }
 
 /// Keep the Lean parser produced by a declaration or alias applied to the supplied parsers.
@@ -253,17 +302,18 @@ pub fn eval_parser<C: Core>(e: &mut Elab<C>, parser: LeanParser, args: &[Obj]) -
         && let Some(first) = super::env::imported_parser_first_tokens(rt, decl).map_err(msg)?
     {
         let info = PInfo { first, tokens: Vec::new(), kinds: Vec::new() };
-        rt.host.lean_parsers.push(LeanParserSlot::Lazy(decl));
+        rt.host.lean_parsers.push(LeanParserSlot::Lazy { decl, forced: None });
         return Ok(((rt.host.lean_parsers.len() - 1) as u32, info));
     }
     let obj = match parser {
         LeanParser::Declaration(decl) => {
-            let n = lean_name_ref(&mut rt.host, decl);
-            let f = rt.fun_id_of(n);
-            if rt.arity(f).is_none() && !H::<C>::resolve(rt, f).map_err(msg)? {
-                return Err(format!("no IR for parser {}", lean_rt::name::to_string(n)));
+            if args.is_empty()
+                && let Some(cached) = rt.host.current_mod_parsers.get(&decl).cloned()
+            {
+                cached
+            } else {
+                eval_parser_decl(rt, decl, args)?
             }
-            rt.call_objs(f, args.to_vec()).map_err(msg)?
         }
         LeanParser::Alias(name) => {
             let name = super::syntax::lean_name_owned(&mut rt.host, name);
@@ -312,18 +362,14 @@ pub fn native_parser<C: Core>(e: &mut Elab<C>, id: u32, info: Option<&PInfo>) ->
 pub fn run_parser_fn<C: Core>(e: &mut Elab<C>, h: u32, input: &str, file: &str, ctx: &Ctx, st: &mut St, native: &mut dyn NativeParsers<C>) -> Result<(), String> {
     let mut m = meta(e)?;
     let rt = &mut m.rt;
+    let current_module = rt.elab().module;
     let p = match &rt.host.lean_parsers[h as usize] {
         LeanParserSlot::Ready(obj) => obj.clone(),
-        LeanParserSlot::Lazy(decl) => {
+        LeanParserSlot::Lazy { forced: Some((module, obj)), .. } if *module == current_module => obj.clone(),
+        LeanParserSlot::Lazy { decl, .. } => {
             let decl = *decl;
-            let n = lean_name_ref(&mut rt.host, decl);
-            let f = rt.fun_id_of(n);
-            if rt.arity(f).is_none() && !H::<C>::resolve(rt, f).map_err(msg)? {
-                return Err(format!("no IR for parser {}", lean_rt::name::to_string(n)));
-            }
-            let obj = rt.call_objs(f, Vec::new()).map_err(msg)?;
-            obj.mark_persistent();
-            rt.host.lean_parsers[h as usize] = LeanParserSlot::Ready(obj.clone());
+            let obj = eval_parser_decl(rt, decl, &[])?;
+            rt.host.lean_parsers[h as usize] = LeanParserSlot::Lazy { decl, forced: Some((current_module, obj.clone())) };
             obj
         }
     };
@@ -331,7 +377,9 @@ pub fn run_parser_fn<C: Core>(e: &mut Elab<C>, h: u32, input: &str, file: &str, 
     let slot = rt.host.parsing.native.clone();
     let r = slot.lend(native, || tokens(rt, &ctx.scope.tokens).and_then(|tokens| {
         rt.host.parsing.ctxs.push((tokens.clone(), ctx.clone()));
+        let scope = rt.push_temp_const_scope();
         let r = run_go(rt, p.borrow(), input, file, ctx, tokens, st);
+        rt.pop_temp_const_scope(scope);
         rt.host.parsing.ctxs.pop();
         r
     }));

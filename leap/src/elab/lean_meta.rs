@@ -294,6 +294,12 @@ pub struct MetaHost<C: Core> {
     parsing: parser::Parsing<C>,
     /// The parsers written in Lean the native parser runs, by handle (persistent or lazy imported).
     lean_parsers: Vec<parser::LeanParserSlot>,
+    /// Current-module `Parser`/`TrailingParser` values already evaluated by `evalConst` (e.g.
+    /// `@[term_parser]`), reused when syncing the native parser table so side effects do not run twice.
+    current_mod_parsers: FxHashMap<crate::name::Name, Obj>,
+    /// Per-imported-module cache of declarations carrying `@[extern]`, `@[implemented_by]`,
+    /// `@[init]`, or `@[builtin_init]`.
+    runtime_attr_decls: FxHashMap<crate::name::Name, rustc_hash::FxHashSet<crate::name::Name>>,
     /// The `Core.State` reference of the Lean code running the native elaborator, whose macro scopes a Lean
     /// tactic the native elaborator runs in turn continues. A shared cell: the native elaborator reads it through the
     /// meta layer's own handle (`Meta::get`) while a primitive's `&mut Rt` is live, which a store through that
@@ -2824,6 +2830,8 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         expanded_macro_decls: Vec::new(),
         parsing: parser::Parsing::default(),
         lean_parsers: Vec::new(),
+        current_mod_parsers: FxHashMap::default(),
+        runtime_attr_decls: FxHashMap::default(),
     };
     let setup = |rt: &mut Rt<MetaHost<C>>| {
         rt.over_typed("leap.macro.expandMacro?", m_expand_macro::<C>());
@@ -3558,6 +3566,9 @@ impl<C: Core> Meta<C> {
             _ => Ok(None),
         };
         rt.host.lean_commands -= 1;
+        if rt.host.lean_commands == 0 {
+            rt.clear_temp_consts();
+        }
         rt.host.parsing.parsed_header = None;
         let scope_frame = std::mem::replace(&mut rt.host.scope_frame, parent_scope_frame).unwrap();
         rt.host.exts.frames_epoch = frames0;
@@ -3861,6 +3872,8 @@ pub fn goals_of<C: Core>(h: &mut MetaHost<C>, goals: Ref<'_, lean_rt::view::List
 /// view in the order of the module's imports (`module_import_order`).
 pub fn enter_module<C: Core>(e: &Elab<C>, view: &[(crate::name::Name, bool)], order: &[(crate::name::Name, bool)]) {
     if let Some(mut m) = Meta::<C>::enter_alone() {
+        m.rt.clear_temp_consts();
+        m.rt.host.current_mod_parsers.clear();
         env::enter_module_names(&mut m.rt, &e.m.st_ref().names, view, order, |module| e.m.loads_module(module));
     }
 }

@@ -68,6 +68,9 @@ impl Host for Elab<Meta> {
         let mut g = crate::elab::resolve::EnvNames { names: &mut self.m.st.names, env: &self.m.env, info: Some(&self.m.info), private_modules, opens };
         crate::elab::resolve::resolve_global_name(&mut g, ns, id)
     }
+    fn has_runtime_attr(&mut self, n: Name) -> bool {
+        lp::has_runtime_attr(self, n)
+    }
     fn runs_lean(&self) -> bool {
         true
     }

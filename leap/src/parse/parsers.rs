@@ -163,6 +163,10 @@ pub trait Host: NsScope {
     /// Lean's `resolveGlobalName` in the host's scope with exporting unset (`resolveParserName (unsetExporting :=
     /// true)`), the namespaces `opened` (an enclosing `open … in`) opened last.
     fn resolve_global(&mut self, id: Name, opened: &[Name]) -> Vec<(Name, Vec<Name>)>;
+    /// Whether constant `n` carries a runtime attribute (`@[extern]`, `@[implemented_by]`,
+    /// `@[init]`, or `@[builtin_init]`) whose runtime behavior may have side effects or diverge
+    /// from its kernel definition.
+    fn has_runtime_attr(&mut self, _n: Name) -> bool { false }
     /// Whether parsers written in Lean run here; without it they are unsupported.
     fn runs_lean(&self) -> bool;
     /// The parser written in Lean `decl` applied to the parsers `args`: a handle to run it by and its registration
@@ -329,6 +333,9 @@ impl<'a> Src<'a> {
     /// Lean's `resolveGlobalName` for a parser name ([`Host::resolve_global`]).
     pub fn resolve_global(&mut self, id: Name, opened: &[Name]) -> Vec<(Name, Vec<Name>)> {
         self.host.resolve_global(id, opened)
+    }
+    pub fn has_runtime_attr(&mut self, n: Name) -> bool {
+        self.host.has_runtime_attr(n)
     }
     pub fn runs_lean(&self) -> bool {
         self.host.runs_lean()
@@ -834,18 +841,27 @@ impl Parsers {
                     let mut e = Eval::new(&mut bsrc, &mut self.g, &self.k, &mut self.memo);
                     let r = e.eval(&Rc::new(Vec::new()), val).and_then(|v| Self::force_descr(&self.c.descr_ctors, &mut e, v));
                     self.failures.append(&mut e.failures);
-                    r?
+                    r
                 } else {
                     let mut memo = Memo::default();
                     let mut e = Eval::new(src, &mut self.g, &self.k, &mut memo);
                     let r = e.eval(&Rc::new(Vec::new()), val).and_then(|v| Self::force_descr(&self.c.descr_ctors, &mut e, v));
                     self.failures.append(&mut e.failures);
-                    r?
+                    r
                 };
-                self.compile_descr(src, cats, descr)?
+                match descr {
+                    Ok(descr) => self.compile_descr(src, cats, descr)?,
+                    Err(_) if src.runs_lean() => self.eval(src, |e| e.lean_parser(decl, Vec::new()))?,
+                    Err(e) => return Err(e),
+                }
             } else {
-                let v = self.eval(src, |e| e.eval(&Rc::new(Vec::new()), val))?;
-                self.compile(src, cats, v)?
+                let r = self.eval(src, |e| e.eval(&Rc::new(Vec::new()), val))
+                    .and_then(|v| self.compile(src, cats, v));
+                match r {
+                    Ok(p) => p,
+                    Err(_) if src.runs_lean() => self.eval(src, |e| e.lean_parser(decl, Vec::new()))?,
+                    Err(e) => return Err(e),
+                }
             };
             (ty == self.c.descr, p)
         } else {

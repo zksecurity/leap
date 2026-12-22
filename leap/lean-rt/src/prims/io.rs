@@ -1130,6 +1130,7 @@ fn write_bytes<H: Host>(rt: &mut Rt<H>, h: Ref<HandleObj>, b: &[u8]) -> R<Obj> {
 }
 /// Write to the process's own standard output (`fd` 1) or error (2).
 pub fn write_process<H: Host>(rt: &mut Rt<H>, fd: i32, b: &[u8]) -> std::io::Result<()> {
+    crate::obj::mark_effect();
     rt.check_reader_side_effect().map_err(|error| std::io::Error::other(error.0))?;
     let b = b.to_vec();
     crate::tasks::blocking(rt, move || {
@@ -1477,6 +1478,7 @@ fn std_stream<H: Host>(rt: &mut Rt<H>, fd: i32) -> R<Obj> {
 /// `IO.eprintln s`: the runtime's own messages (panics, `dbgTrace`) go to the current standard error stream, as
 /// stock's `io_eprintln` sends them, so that `#eval` and `IO.FS.withIsolatedStreams` capture them.
 pub fn eprintln<H: Host>(rt: &mut Rt<H>, s: &str) -> R<()> {
+    crate::obj::mark_effect();
     rt.check_reader_side_effect()?;
     let err = std_stream(rt, 2)?;
     // `IO.FS.Stream.putStr`, the stream's field 4.

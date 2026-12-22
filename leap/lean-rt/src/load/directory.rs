@@ -490,7 +490,7 @@ impl MappedRows {
     }
 
     #[inline]
-    pub(crate) fn decode_fun<H: Host>(&self, id: usize, registered: &FxHashMap<u32, (Kind<H>, bool)>) -> Fun<H> {
+    pub(crate) fn decode_fun<H: Host>(&self, id: usize, registered: &FxHashMap<u32, (Kind<H>, bool, bool)>) -> Fun<H> {
         let base = id * FLAT_ROW_BYTES;
         let chunk = &self.rows[base..base + FLAT_ROW_BYTES];
         let name_region = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
@@ -498,11 +498,11 @@ impl MappedRows {
         let name_offset = u64::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11], chunk[12], chunk[13], chunk[14], chunk[15]]);
         let name = self.resolve_raw(name_region, name_offset).expect("ir-rows name location");
         if !self.is_allowed_region(decl_region) {
-            let (kind, host) = registered
+            let (kind, host, effect) = registered
                 .get(&(id as u32))
                 .cloned()
-                .unwrap_or((Kind::Missing, false));
-            return Fun::new_deferred(name, None, kind, host);
+                .unwrap_or((Kind::Missing, false, false));
+            return Fun::new_deferred(name, None, kind, host, effect);
         }
         let decl_offset = u64::from_le_bytes([chunk[16], chunk[17], chunk[18], chunk[19], chunk[20], chunk[21], chunk[22], chunk[23]]);
         let signature = u32::from_le_bytes([chunk[24], chunk[25], chunk[26], chunk[27]]);
@@ -511,24 +511,24 @@ impl MappedRows {
         let source = self.resolve_raw(decl_region, decl_offset).expect("ir-rows decl location");
         assert!(!source.is_scalar(), "ir-rows decl is scalar");
         let payload = binding_word & BINDING_PAYLOAD_MASK;
-        let (kind, host) = match binding_word & !BINDING_PAYLOAD_MASK {
-            BINDING_IR => (Kind::Ir, false),
-            BINDING_MISSING => (Kind::Missing, false),
+        let (kind, host, effect) = match binding_word & !BINDING_PAYLOAD_MASK {
+            BINDING_IR => (Kind::Ir, false, false),
+            BINDING_MISSING => (Kind::Missing, false, false),
             BINDING_REGISTERED => registered
                 .get(&(id as u32))
                 .cloned()
                 .expect("registered IR function id in directory"),
             BINDING_ALIAS => {
                 assert!((payload as usize) < self.len, "ir-rows alias target out of bounds");
-                (Kind::Alias(payload), false)
+                (Kind::Alias(payload), false, false)
             }
             BINDING_EXPAND => {
                 assert!((payload as usize) < self.len, "ir-rows expand target out of bounds");
-                (Kind::Expand(payload), false)
+                (Kind::Expand(payload), false, false)
             }
             other => panic!("ir-rows unknown binding tag {other:#x}"),
         };
-        Fun::new_deferred(name, Some(Head::from_image_packed(source, self.sig_table, signature)), kind, host)
+        Fun::new_deferred(name, Some(Head::from_image_packed(source, self.sig_table, signature)), kind, host, effect)
     }
 }
 
@@ -1004,9 +1004,9 @@ impl Cache {
             let name = rt.fns.imported_name(id as usize);
             registered.insert(id, rt.registered_kind(name));
         }
-        for (id, kind, host) in scanned.registered {
+        for (id, kind, host, effect) in scanned.registered {
             registered_ids.push(id);
-            registered.insert(id, (kind, host));
+            registered.insert(id, (kind, host, effect));
         }
         let rows: std::sync::Arc<[u8]> = rows.into();
         let sig_table = crate::ir::register_packed_signatures(signatures);
