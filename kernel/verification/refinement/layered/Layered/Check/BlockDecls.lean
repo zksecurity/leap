@@ -21,7 +21,7 @@ namespace Layered.Check
 /-- A marked root of closed marks names only declared constants. -/
 theorem RootMarked.consts {b : parse.Input} {r : U32} (hdc : DepClosed b) (h : RootMarked b r) {n : U32}
     (hn : ConstReach (termCell b.t.scope) r n) : Declared b n := by
-  rcases h with hm | ⟨x, hx, hch, -, -, hk⟩
+  rcases h with hm | ⟨x, hx, hch, -, -, -, hk⟩
   · unfold DepClosed at hdc
     unfold DepMarked at hm
     cases hr : b.recording_deps
@@ -48,15 +48,15 @@ theorem RootMarked.literals {b : parse.Input} {r : U32} (hlit : LiteralAdmission
 /-- `install_inductive_metadata` and `validate_all` (`inductive.rs:795-797`): every name of `used` with a row has
 its type and its rules' right-hand sides marked or quiet leaves, and every mark stays. -/
 theorem block_tail_marks {inX input5 out : parse.Input}
-    {inds : alloc.vec.Vec inductive.Ind} {recursive reflexive : Bool} {nested : Usize} {res : U32}
+    {inds : alloc.vec.Vec inductive.Ind} {recursive : Bool} {nested : Usize} {res : U32}
     {ils : alloc.vec.Vec U32} {used : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
-    (hinst : inductive.install_inductive_metadata inX (alloc.vec.Vec.deref inds) recursive reflexive nested res
+    (hinst : inductive.install_inductive_metadata inX (alloc.vec.Vec.deref inds) recursive nested res
       (alloc.vec.Vec.deref ils) = Result.ok input5)
     (hval : inductive.validate_all input5 used = Result.ok (.Ok (), out)) {R : U32 → Option env.Decl}
     (hokR : StoreOK inX.t.u.levels inX.t.scope) (hlwR : LevelArenaWF inX.t.u.levels) (hinstR : InstOK inX.t)
     (hER : EnvOK inX.t inX.env inX.context R) (hres' : res.val < arenaLen inX.t.u.levels)
     (hfsR : ∀ i ∈ inds.val, DeclFacts inX.t inX.env i.d) (hdc4 : DepClosed inX) :
-    ∃ ds, List.Forall₂ (MetaRow recursive reflexive nested res) (inds.val.zip ils.val) ds ∧
+    ∃ ds, List.Forall₂ (MetaRow recursive nested res) (inds.val.zip ils.val) ds ∧
       EnvRows out.env (ds.foldl (fun (r : U32 → Option env.Decl) (d : env.Decl) => Function.update r d.name (some d)) R) ∧
       ∀ n, SetMem used n → ∀ d,
         (ds.foldl (fun (r : U32 → Option env.Decl) (d : env.Decl) => Function.update r d.name (some d)) R) n = some d →
@@ -128,7 +128,11 @@ theorem DeclsClosed.of_rows {t0 t : term.Terms} {ev0 ev : env.Environment} {ctx 
   · intro m d hit root mem e s below cell nm hm
     obtain ⟨hR, hr | hr⟩ := src hit
     · exact hspell nm hm (hg.str m d (old hr) root mem e s below cell nm hm)
-    · exact ((hnew m d hR hr).2.2 root mem).2 nm ⟨e, below, .inr ⟨⟨s, cell⟩, hm⟩⟩
+    · exact ((hnew m d hR hr).2.2 root mem).2 nm ⟨e, below, .inr (.inl ⟨⟨s, cell⟩, hm⟩)⟩
+  · intro m d hit root mem e bs below cell nm hm
+    obtain ⟨hR, hr | hr⟩ := src hit
+    · exact hspell nm (byteArrayLit_strLit _ hm) (hg.byteArray m d (old hr) root mem e bs below cell nm hm)
+    · exact ((hnew m d hR hr).2.2 root mem).2 nm ⟨e, below, .inr (.inr ⟨⟨bs, cell⟩, hm⟩)⟩
 
 theorem foldl_update_cases {α : Type} (key : α → U32) (val : α → env.Decl) :
     ∀ (ds : List α) {R : U32 → Option env.Decl} {n : U32} {d : env.Decl},
@@ -155,10 +159,10 @@ constants are declared and its literals spelled through the marks, and its metad
 theorem block_tail_declsClosed {input out4 input5 out : parse.Input}
     {ctx : synthetic.Context} {rows R : U32 → Option env.Decl}
     {inds : alloc.vec.Vec inductive.Ind} {ctors : alloc.vec.Vec inductive.Ctor} {decls : alloc.vec.Vec env.Decl}
-    {recursive reflexive : Bool} {nested : Usize} {res : U32} {ils : alloc.vec.Vec U32}
+    {recursive : Bool} {nested : Usize} {res : U32} {ils : alloc.vec.Vec U32}
     {used : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
     (hdc : DeclsClosed input.t input.env) (henv : EnvOK input.t input.env ctx rows)
-    (hinst : inductive.install_inductive_metadata out4 (alloc.vec.Vec.deref inds) recursive reflexive nested res
+    (hinst : inductive.install_inductive_metadata out4 (alloc.vec.Vec.deref inds) recursive nested res
       (alloc.vec.Vec.deref ils) = Result.ok input5)
     (hval : inductive.validate_all input5 used = Result.ok (.Ok (), out))
     (hused : ∀ n, n ∈ blockNames inds.val ctors.val ([]) ∨ n ∈ decls.val.map (·.name) → SetMem used n)

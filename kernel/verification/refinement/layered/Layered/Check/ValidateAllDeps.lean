@@ -119,7 +119,10 @@ private theorem dep_node_memo_continue {self : parse.Input} {todo : alloc.vec.Ve
   unfold DepMemoC.node at h
   unwind h
   all_goals cases Result.ok_injective h
-  all_goals first | rfl | exact InputFrame.stream_memo (string_literal_support_input ‹_›)
+  all_goals first
+    | rfl
+    | exact InputFrame.stream_memo (string_literal_support_input ‹_›)
+    | exact InputFrame.stream_memo (byte_array_literal_support_input ‹_›)
 
 private theorem dep_node_memo_stop {self : parse.Input} {todo : alloc.vec.Vec U32} {tr : Bool}
     {nv : scope_backend.NodeView}
@@ -129,7 +132,10 @@ private theorem dep_node_memo_stop {self : parse.Input} {todo : alloc.vec.Vec U3
   unfold DepMemoC.node at h
   unwind h
   all_goals cases Result.ok_injective h
-  all_goals first | rfl | exact InputFrame.stream_memo (string_literal_support_input ‹_›)
+  all_goals first
+    | rfl
+    | exact InputFrame.stream_memo (string_literal_support_input ‹_›)
+    | exact InputFrame.stream_memo (byte_array_literal_support_input ‹_›)
 
 private theorem dep_next_memo_continue {self : parse.Input} {todo : alloc.vec.Vec U32} {tr : Bool}
     {nv : scope_backend.NodeView}
