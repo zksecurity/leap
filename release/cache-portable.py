@@ -35,12 +35,12 @@ def path_key(key: str, source: str, real: str) -> str:
     return out.hex()
 
 
-def unscoped(entry: Entry, root: str) -> Entry | None:
-    """ENTRY without its source path, its absolute reads relative to the module: none when its source or an absolute read
-    is outside ROOT, the package's directory, or named by a path other than its canonical one. Through a symbolic link or
-    a `..`, the file read is not the one at the path between the two names; a canonical path has neither, also of a file
-    that does not exist."""
-    if entry["source_path"] != entry["real_source_path"] or not entry["source_path"].startswith(root + "/"):
+def unscoped(entry: Entry, source: str, root: str) -> Entry | None:
+    """ENTRY, the one of the module's file SOURCE, without its source path, the path of each absolute read relative to the
+    module: none when its source or an absolute read is outside ROOT, the package's directory, or named by a path other
+    than its canonical one. Through a symbolic link or a `..`, the file read is not the one at the path between the two
+    names; a canonical path has neither, also of a file that does not exist."""
+    if [entry.get(k) for k in SITE] != [source, source] or not source.startswith(root + "/"):
         return None
     reads = []
     for read in entry["reads"]:
@@ -49,42 +49,61 @@ def unscoped(entry: Entry, root: str) -> Entry | None:
         if read["kind"] == "abs":
             if not read["path"].startswith(root + "/") or os.path.realpath(read["path"]) != read["path"]:
                 return None
-            read = {**read, "kind": "parent_rel", "path": os.path.relpath(read["path"], os.path.dirname(entry["source_path"]))}
+            read = {**read, "path": os.path.relpath(read["path"], os.path.dirname(source))}
         reads.append(read)
     rest = {k: v for k, v in entry.items() if k not in SITE}
     return {**rest, "reads": sorted(reads, key=lambda r: json.dumps(r, sort_keys=True))}
 
 
-def portable(cache: Path, name: str, first: str, second: str) -> list[str]:
-    """Make the package's agreeing entries portable: their modules' files, relative to the package."""
+def difference(first: Entry | None, second: Entry | None) -> str:
+    """Why two builds' entries of a module, without their source paths, do not make a portable one; empty when they do."""
+    if first is None or second is None:
+        return "it was not built in both workspaces, or names a file outside the package, through a link or by `..`"
+    fields = sorted(k for k in first.keys() | second.keys() if first.get(k) != second.get(k))
+    if fields:
+        return f"its two builds differ in {', '.join(fields)}"
+    return "" if any(r["kind"] == "abs" for r in first["reads"]) else "no file it read by an absolute path is the reason"
+
+
+def portable(cache: Path, name: str, first: str, second: str) -> tuple[list[str], dict[str, str]]:
+    """Make the package's agreeing entries portable. The files of their modules, relative to the package, and those of the
+    modules that stay at their path, each with the reason."""
     if len(first) % 2 == len(second) % 2:
         raise SystemExit(f"release/cache-portable.py: {first} and {second} have lengths of one parity")
     index = cache / "index"
     entries: dict[str, Entry] = {f.name: json.loads(f.read_text()) for f in index.iterdir() if f.is_file() and len(f.name) == 64}
     roots = [f"{d}/.lake/packages/{name}" for d in (first, second)]
-    # The modules' files that a build in the first workspace kept to their path.
-    files = sorted({e["source_path"][len(roots[0]) + 1:] for e in entries.values()
-                    if e.get("source_path", "").startswith(roots[0] + "/") and any(r["kind"] == "abs" for r in e["reads"])})
-    made = set()
+    files = sorted({e["source_path"][len(root) + 1:] for e in entries.values() for root in roots
+                    if e.get("source_path", "").startswith(root + "/")})
+    made, kept = set(), {}
     for key, marker in entries.items():
-        if marker != {"path_dependent": True}:
+        if marker.get("path_dependent") is not True or "source_path" in marker:
             continue
         for file in files:
-            scoped = []
-            for root in roots:
-                source = f"{root}/{file}"
-                entry = entries.get(path_key(key, source, os.path.realpath(source)))
-                scoped.append(unscoped(entry, root) if entry is not None else None)
-            if scoped[0] is not None and scoped[0] == scoped[1]:
-                staged = index / f"{key}.{os.getpid()}.tmp"
-                staged.write_text(json.dumps(scoped[0], separators=(",", ":")))
-                staged.rename(index / key)
-                made.add(file)
-    return sorted(made)
+            sources = [f"{root}/{file}" for root in roots]
+            scoped = [entries.get(path_key(key, source, os.path.realpath(source))) for source in sources]
+            if scoped == [None, None]:
+                continue
+            relative = [unscoped(e, source, root) if e is not None else None for e, source, root in zip(scoped, sources, roots)]
+            # A marker with more is one leap compares the builds of itself.
+            why = difference(*relative) if marker == {"path_dependent": True} else "leap's own comparison of its builds has not passed"
+            if why or relative[0] is None:
+                kept[file] = why
+                continue
+            reads = [{**r, "kind": "parent_rel"} if r["kind"] == "abs" else r for r in relative[0]["reads"]]
+            staged = index / f"{key}.{os.getpid()}.tmp"
+            staged.write_text(json.dumps({**relative[0], "reads": reads}, separators=(",", ":")))
+            staged.rename(index / key)
+            made.add(file)
+    return sorted(made - kept.keys()), kept
 
 
 if __name__ == "__main__":
     if len(sys.argv) != 5:
         sys.exit("usage: release/cache-portable.py CACHE NAME DIR DIR2")
-    for module in portable(Path(sys.argv[1]), sys.argv[2], os.path.realpath(sys.argv[3]), os.path.realpath(sys.argv[4])):
-        print(f"release/cache-portable.py: {module} is the same in both workspaces: its entry is portable")
+    package = sys.argv[2]
+    made, kept = portable(Path(sys.argv[1]), package, os.path.realpath(sys.argv[3]), os.path.realpath(sys.argv[4]))
+    for file in made:
+        print(f"release/cache-portable.py: {package}: {file} is the same in both workspaces: made portable")
+    for file, why in sorted(kept.items()):
+        print(f"release/cache-portable.py: {package}: {file} stays at its path: {why}")

@@ -96,6 +96,8 @@ grep -q "with the set's snapshot and kernel image" "$log" ||
 # With a module left out as path-dependent, a user's leap lacks part of the set the snapshot and kernel image are of and
 # takes neither: every first build would make them again.
 omitted=$(sed -n 's/.*, \([0-9][0-9]*\) path-dependent omitted.*/\1/p' "$log" | tail -1)
-[ "${omitted:-0}" = 0 ] || { echo "release/cache-package.sh: $name's cache leaves out $omitted path-dependent modules ($log)" >&2; exit 4; }
+[ "${omitted:-0}" = 0 ] ||
+  { echo "release/cache-package.sh: $name's cache leaves out $omitted modules, these and those that import them ($log):" >&2
+    grep '^release/cache-portable.py: .* stays at its path: ' "$log" >&2 || true; exit 4; }
 [ -e "$out/$lean/$published" ] || { echo "release/cache-package.sh: the pack wrote no $archive ($log)" >&2; exit 4; }
 echo "release/cache-package.sh: $name at v$lean for $tag built and packed in $((SECONDS - start)) s: $lean/$archive"

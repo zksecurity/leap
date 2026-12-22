@@ -68,6 +68,8 @@ mkdir -p "$out/$lean"
 (cd "$dir" && "$leap" cache pack "$out/$lean" "$name") >> "$log" 2>&1 || { echo "release/cache-dependency.sh: packing $name failed ($log)" >&2; exit 4; }
 omitted=$(sed -n 's/.*, \([0-9][0-9]*\) path-dependent omitted.*/\1/p' "$log" | tail -1)
 # A module left out here is one a user's leap lacks of the listed package's set, whose snapshot it then refuses.
-[ "${omitted:-0}" = 0 ] || { echo "release/cache-dependency.sh: $name's cache leaves out $omitted path-dependent modules ($log)" >&2; exit 4; }
+[ "${omitted:-0}" = 0 ] ||
+  { echo "release/cache-dependency.sh: $name's cache leaves out $omitted modules, these and those that import them ($log):" >&2
+    grep '^release/cache-portable.py: .* stays at its path: ' "$log" >&2 || true; exit 4; }
 [ -e "$out/$lean/$published" ] || { echo "release/cache-dependency.sh: the pack wrote no $archive ($log)" >&2; exit 4; }
 echo "release/cache-dependency.sh: $name at $rev for $tag built and packed in $((SECONDS - start)) s: $lean/$archive"

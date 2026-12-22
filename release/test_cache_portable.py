@@ -39,12 +39,13 @@ class PortableTests(unittest.TestCase):
             if n == 1:
                 change(e)
             (index / cache_portable.path_key(KEY, source, os.path.realpath(source))).write_text(json.dumps(e))
-        cache_portable.portable(self.cache, "p", *self.dirs)
+        self.made, self.kept = cache_portable.portable(self.cache, "p", *self.dirs)
         result: dict[str, Any] = json.loads((index / KEY).read_text())
         return result
 
     def test_agreeing_builds(self) -> None:
         entry = self.run_with()
+        self.assertEqual((self.made, self.kept), (["P/A/B.lean"], {}))
         self.assertEqual(entry, {"artifact": "11", "messages": "", "self_digests": ["1"], "reads": [
             {"kind": "parent_rel", "path": "../../P.lean", "hash": "22"}, {"kind": "cwd", "path": "x", "hash": None}]})
 
@@ -57,14 +58,31 @@ class PortableTests(unittest.TestCase):
             "artifact": lambda e: e.update(artifact="12"), "messages": lambda e: e.update(messages="1:0: info: x"),
             "interface": lambda e: e.update(self_digests=["2"]), "contents": read(hash="23"), "file": read(path=f"{root}/Q.lean"),
             "outside the package": read(path=f"{self.dirs[1]}/P.lean"), "a neighbour": read(path=f"{root}2/P.lean"),
+            "one names the file relatively": read(kind="parent_rel", path="../../P.lean"),
+            "its source": lambda e: e.update(source_path=f"{root}/P/Other.lean"), "its canonical source": lambda e: e.update(real_source_path=f"{root}/P/Other.lean"),
             "outside the workspace": read(kind="external_abs", path="/etc/x"), "one read more": lambda e: e["reads"].append({"kind": "cwd", "path": "y", "hash": None})}
         for why, change in changes.items():
             with self.subTest(why):
                 self.assertEqual(self.run_with(change), {"path_dependent": True})
+                self.assertEqual((self.made, list(self.kept)), ([], ["P/A/B.lean"]))
+        self.run_with(changes["artifact"])
+        self.assertEqual(self.kept, {"P/A/B.lean": "its two builds differ in artifact"})
+
+    def test_two_keys_of_one_module(self) -> None:
+        # A second entry of the module, whose two builds agree too, that leap keeps to its path without an absolute read.
+        other, index = "cd" * 32, self.cache / "index"
+        (index / other).write_text('{"path_dependent": true}')
+        for directory in self.dirs:
+            entry = {**self.entry(directory), "reads": []}
+            (index / cache_portable.path_key(other, entry["source_path"], entry["source_path"])).write_text(json.dumps(entry))
+        self.assertNotIn("path_dependent", self.run_with())
+        self.assertEqual(json.loads((index / other).read_text()), {"path_dependent": True})
+        self.assertEqual((self.made, list(self.kept)), ([], ["P/A/B.lean"]))
 
     def test_a_marker_leap_verifies_itself_stays(self) -> None:
         marker = {"path_dependent": True, "verify": {"prefix": None}}
         self.assertEqual(self.run_with(marker=copy.deepcopy(marker)), marker)
+        self.assertEqual((self.made, list(self.kept)), ([], ["P/A/B.lean"]))
 
     def test_a_source_behind_a_link_stays(self) -> None:
         for directory in self.dirs:
