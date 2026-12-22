@@ -393,7 +393,7 @@ theorem inductive.dependencies.DependencyWalk.declaration_resolving_src
     rw [hk] at h
     dsimp only at h ⊢
     exact (body_lift_ok h).1
-  | Inductive _ _ _ _ _ _ _ _ _ =>
+  | Inductive _ _ _ _ _ _ _ _ _ _ _ _ _ =>
     rw [hk] at h
     dsimp only at h ⊢
     exact (body_lift_ok h).1
