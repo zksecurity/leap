@@ -4,6 +4,19 @@ A project is built, someone edits a file and builds again. That build should cos
 
 This page describes what such a build pays today and proposes one prepared base for the whole project, in which rebuilt modules are replaced. It has two halves, the kernel's and the elaborator's, which can be built one after the other.
 
+## Against stock Lean
+
+A working session in Strata (Lean 4.37, 8 cores of a quiet Ryzen server): a small theorem added at the end of each of four files in turn, a second round through them, then two more edits in the first file. Seconds per build; both rebuild the same number of modules.
+
+| Edited file (modules rebuilt) | Stock, first | leap, first | Stock, second round | leap, second round |
+|---|---:|---:|---:|---:|
+| `RunTargetSound` (2) | 1.5 | 11.9 | 1.2 | 7.8 |
+| `BetaReduceCorrect` (4) | 3.0 | 11.9 | 2.6 | 3.0 |
+| `PipelinePhaseUnitsProps` (2) | 1.3 | 18.6 | 1.4 | 9.1 |
+| `TypeFactoryTesterProps` (2) | 1.0 | 18.1 | 1.0 | 12.1 |
+
+The two edits after that, in `RunTargetSound`, take leap 11.3 s and 1.4 s, and stock 1.1 s each. The 1.4 s are what an edit costs once its base and images exist: close to stock, but not faster. leap is there only when the same file was edited just before.
+
 ## What an edit pays today
 
 leap starts a build from a prepared base of unchanged modules and loads the others one by one. The base holds the modules that *every* rebuilt module imports (`common_ws_prefix_hits` in `cli.rs`). The kernel has a saved image of the base, or of a larger part of the project, but takes one only if it holds none of the rebuilt modules (`find_covering_kernel_in` in `checkpoint.rs`).
@@ -65,6 +78,8 @@ Private names and compiled function names contain the module's name, so an old a
 2. **Kernel half.** It removes replay, both image writes and the wait at the end. Until the elaborator half exists, the first edit in a file still makes that file's base.
 3. **Take an existing base for the first edit in a file.** With the kernel half, the elaborator can start from the dependencies alone, or from a base that holds a part of what is needed, and load the rest one by one. In the settled edit above that took about 2 ms per module, against 3 to 4 s for making a base. The file's own base is made only by a build that can hide that work behind its own.
 4. **Elaborator half.** Step 3 leaves the cost of loading modules one by one, which grows with the project. Whether this half is worth its risk is decided by measuring step 3 in the largest projects.
+
+5. **The start of every build.** Even a settled edit is slower than stock's. In a project over Mathlib, an edit takes 1.0 s, of which about 0.3 s are the coordinating process loading its state and 0.1 s is the same import setup in each rebuilt module. Being clearly faster than stock needs this part to shrink as well. It is separate work and does not depend on the base.
 
 ## Alternatives
 
