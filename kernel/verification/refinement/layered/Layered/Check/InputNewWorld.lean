@@ -119,7 +119,7 @@ theorem input_new_worldAgreesC {threads : core.num.nonzero.NonZero Usize core.nu
     refine ⟨?_, universes_default_cells hu⟩
     unfold scope_backend.Storage.Insts.CoreDefaultDefault.default at hst
     obtain ⟨an, han, hst⟩ := bind_eq_ok hst
-    iterate 11 obtain ⟨_, _, hst⟩ := bind_eq_ok hst
+    iterate 12 obtain ⟨_, _, hst⟩ := bind_eq_ok hst
     cases Result.ok_injective hst
     exact fun x => by simp [Leap.EndStatement.termCell, (arena_default_wf_empty han).2.2]
   -- 2. Environment: `checking_cache = none` and `decls` is the empty `storage.Map`.
@@ -194,28 +194,10 @@ theorem input_new_worldAgreesC {threads : core.num.nonzero.NonZero Usize core.nu
     simp only [Bool.false_eq_true, ↓reduceIte] at hkn
     cases Result.ok_injective hkn
     unfold nbe.Known.resolved at hk0
-    obtain ⟨o0, ho0, hk0⟩ := bind_eq_ok hk0
-    obtain ⟨o1, ho1, hk0⟩ := bind_eq_ok hk0
-    obtain ⟨o2, ho2, hk0⟩ := bind_eq_ok hk0
-    obtain ⟨o3, ho3, hk0⟩ := bind_eq_ok hk0
-    obtain ⟨o4, ho4, hk0⟩ := bind_eq_ok hk0
-    obtain ⟨o5, ho5, hk0⟩ := bind_eq_ok hk0
-    obtain ⟨o6, ho6, hk0⟩ := bind_eq_ok hk0
-    obtain ⟨o7, ho7, hk0⟩ := bind_eq_ok hk0
-    obtain ⟨o8, ho8, hk0⟩ := bind_eq_ok hk0
-    obtain ⟨o9, ho9, hk0⟩ := bind_eq_ok hk0
-    obtain ⟨o10, ho10, hk0⟩ := bind_eq_ok hk0
-    obtain ⟨o11, ho11, hk0⟩ := bind_eq_ok hk0
-    obtain ⟨o12, ho12, hk0⟩ := bind_eq_ok hk0
-    obtain ⟨o13, ho13, hk0⟩ := bind_eq_ok hk0
+    iterate 20
+      obtain ⟨_, hslot, hk0⟩ := bind_eq_ok hk0
+      obtain rfl := synthetic_context_new_call_none hslot
     cases Result.ok_injective hk0
-    simp only [synthetic_context_new_call_none ho0, synthetic_context_new_call_none ho1,
-      synthetic_context_new_call_none ho2, synthetic_context_new_call_none ho3,
-      synthetic_context_new_call_none ho4, synthetic_context_new_call_none ho5,
-      synthetic_context_new_call_none ho6, synthetic_context_new_call_none ho7,
-      synthetic_context_new_call_none ho8, synthetic_context_new_call_none ho9,
-      synthetic_context_new_call_none ho10, synthetic_context_new_call_none ho11,
-      synthetic_context_new_call_none ho12, synthetic_context_new_call_none ho13]
     rfl
   refine initWorld_worldAgreesC inputNewSrcLevels hDeclNone hTerms.1 ?_ ?_ hKnEq
   · intro l u hsrc

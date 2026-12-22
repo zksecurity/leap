@@ -64,8 +64,8 @@ theorem envOK_of_cells_eq {t t' : term.Terms} {ev ev' : env.Environment}
       rhsClosed := fun n d np ni nm nmin rules k ind r hd hk hr' => by
         obtain ⟨raw, hr, hb⟩ := hE.rhsClosed n d np ni nm nmin rules k ind r hd hk hr'
         exact ⟨raw, by rw [hfnN]; exact hr, hb⟩
-      resLevel := fun n d np ni ctors rec refl nst all res idx hd hk => by
-        rw [hllT']; exact hE.resLevel n d np ni ctors rec refl nst all res idx hd hk
+      resLevel := fun n d np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hd hk => by
+        rw [hllT']; exact hE.resLevel n d np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hd hk
       ctorFields := hE.ctorFields
       reservedSafe := fun n d text hd hc ht => hE.reservedSafe n d text hd (by rw [← hcnE']; exact hc) ht
       reservedNamed := fun text n ht hr => by
@@ -133,40 +133,17 @@ theorem knownOK_of_context_new {ev : env.Environment} {gen : U64}
   obtain ⟨k0, hk0, hc⟩ := bind_eq_ok hc
   cases Result.ok_injective hc
   unfold nbe.Known.resolved at hk0
-  obtain ⟨o0, ho0, hk0⟩ := bind_eq_ok hk0
-  obtain ⟨o1, ho1, hk0⟩ := bind_eq_ok hk0
-  obtain ⟨o2, ho2, hk0⟩ := bind_eq_ok hk0
-  obtain ⟨o3, ho3, hk0⟩ := bind_eq_ok hk0
-  obtain ⟨o4, ho4, hk0⟩ := bind_eq_ok hk0
-  obtain ⟨o5, ho5, hk0⟩ := bind_eq_ok hk0
-  obtain ⟨o6, ho6, hk0⟩ := bind_eq_ok hk0
-  obtain ⟨o7, ho7, hk0⟩ := bind_eq_ok hk0
-  obtain ⟨o8, ho8, hk0⟩ := bind_eq_ok hk0
-  obtain ⟨o9, ho9, hk0⟩ := bind_eq_ok hk0
-  obtain ⟨o10, ho10, hk0⟩ := bind_eq_ok hk0
-  obtain ⟨o11, ho11, hk0⟩ := bind_eq_ok hk0
-  obtain ⟨o12, ho12, hk0⟩ := bind_eq_ok hk0
-  obtain ⟨o13, ho13, hk0⟩ := bind_eq_ok hk0
+  iterate 20 obtain ⟨_, hslot, hk0⟩ := bind_eq_ok hk0
   cases Result.ok_injective hk0
   refine ⟨rfl, rfl, rfl, ?_, ?_, ?_⟩
   · intro slot text hmem
     simp only [knownSlots, List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at hmem
     rcases hmem with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
-    · rw [synthetic_resolve_eq_context_new_call]; exact ho0
-    · rw [synthetic_resolve_eq_context_new_call]; exact ho1
-    · rw [synthetic_resolve_eq_context_new_call]; exact ho2
-    · rw [synthetic_resolve_eq_context_new_call]; exact ho3
-    · rw [synthetic_resolve_eq_context_new_call]; exact ho4
-    · rw [synthetic_resolve_eq_context_new_call]; exact ho5
-    · rw [synthetic_resolve_eq_context_new_call]; exact ho6
-    · rw [synthetic_resolve_eq_context_new_call]; exact ho7
-    · rw [synthetic_resolve_eq_context_new_call]; exact ho8
-    · rw [synthetic_resolve_eq_context_new_call]; exact ho9
-    · rw [synthetic_resolve_eq_context_new_call]; exact ho10
-    · rw [synthetic_resolve_eq_context_new_call]; exact ho11
-  · rw [synthetic_resolve_eq_context_new_call]; exact ho12
-  · rw [synthetic_resolve_eq_context_new_call]; exact ho13
+      ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;>
+      rw [synthetic_resolve_eq_context_new_call] <;> assumption
+  · rwa [synthetic_resolve_eq_context_new_call]
+  · rwa [synthetic_resolve_eq_context_new_call]
 
 private theorem cache_default_empty {c : verified_cache.Cache}
     (h : verified_cache.Cache.Insts.CoreDefaultDefault.default = Result.ok c) :
@@ -201,6 +178,7 @@ theorem storage_default_empty {s : scope_backend.Storage}
   obtain ⟨a4, ha4, h⟩ := bind_eq_ok h
   obtain ⟨a5, ha5, h⟩ := bind_eq_ok h
   obtain ⟨a6, ha6, h⟩ := bind_eq_ok h
+  obtain ⟨a7, ha7, h⟩ := bind_eq_ok h
   obtain ⟨th, -, h⟩ := bind_eq_ok h
   obtain ⟨c, hc, h⟩ := bind_eq_ok h
   obtain ⟨c1, hc1, h⟩ := bind_eq_ok h
@@ -214,11 +192,12 @@ theorem storage_default_empty {s : scope_backend.Storage}
   obtain ⟨hw4, hl4, hc4'⟩ := arena_default_wf_empty ha4
   obtain ⟨hw5, hl5, hc5'⟩ := arena_default_wf_empty ha5
   obtain ⟨hw6, hl6, hc6'⟩ := arena_default_wf_empty ha6
+  obtain ⟨hw7, hl7, hc7'⟩ := arena_default_wf_empty ha7
   refine ⟨fun k => termCell_none_of_ge hwa (by rw [termLen, hla]; exact Nat.zero_le _),
     by rw [termLen, hla], rfl, rfl, cache_default_empty hc, cache_default_empty hc1,
-    cache_default_empty hc2, cache_default_empty hc3, hl6, rfl, ?_⟩
-  exact ⟨hwa, hw1, hw2, hw3, hw4, hw5, hw6,
-    by rw [hla]; exact Nat.zero_le _, by rw [hl1, hla], by rw [hl4, hla], by rw [hl5, hla],
+    cache_default_empty hc2, cache_default_empty hc3, hl7, rfl, ?_⟩
+  exact ⟨hwa, hw1, hw2, hw3, hw4, hw5, hw6, hw7,
+    by rw [hla]; exact Nat.zero_le _, by rw [hl1, hla], by rw [hl4, hla], by rw [hl5, hla], by rw [hl6, hla],
     by rw [hl2]; decide, by rw [hl3]; decide⟩
 
 /-- The default term storage satisfies `StoreOK` over any well-formed level arena. Route, field by field, from
@@ -289,7 +268,7 @@ theorem storeOK_of_storage_default {L : verified_arena.Arena level_ast.Univ} {s 
     cases hh
   · refine HintChainsOK.of_default hbl ?_
     unfold scope_backend.Storage.Insts.CoreDefaultDefault.default at h
-    iterate 7 obtain ⟨_, _, h⟩ := bind_eq_ok h
+    iterate 8 obtain ⟨_, _, h⟩ := bind_eq_ok h
     obtain ⟨th, hth, h⟩ := bind_eq_ok h
     iterate 4 obtain ⟨_, _, h⟩ := bind_eq_ok h
     cases Result.ok_injective h
@@ -699,8 +678,8 @@ theorem input_level_sound {inp inp' : parse.Input} {lv : level_ast.Univ} {idx : 
       valueClosed := fun n d v hints hd hk => by unfold ValueClosed; rw [hscEq]; exact hE.valueClosed n d v hints hd hk
       rhsClosed := fun n d np ni nm nmin rules k ind r hd hk hr' => by
         unfold TermClosed; rw [hscEq]; exact hE.rhsClosed n d np ni nm nmin rules k ind r hd hk hr'
-      resLevel := fun n d np ni ctors rec refl nst all res i hd hk =>
-        Nat.lt_of_lt_of_le (hE.resLevel n d np ni ctors rec refl nst all res i hd hk) hlenLe
+      resLevel := fun n d np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hd hk =>
+        Nat.lt_of_lt_of_le (hE.resLevel n d np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hd hk) hlenLe
       ctorFields := hE.ctorFields
       reservedSafe := hE.reservedSafe
       reservedNamed := hE.reservedNamed
@@ -729,59 +708,14 @@ theorem input_node_sound {inp inp' : parse.Input} {nd : expr_ast.Node} {idx : U3
   have htn : term.Terms.node inp.t nd = Result.ok (idx, inp'.t) ∧ inp' = { inp with t := inp'.t } := by
     unfold parse.Input.node at h
     cases nd <;> simp only [bind_ok, lift] at h
-    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
-      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
-      cases Result.ok_injective hsv
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact ⟨hn, rfl⟩
-    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
-      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
-      cases Result.ok_injective hsv
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact ⟨hn, rfl⟩
-    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
-      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
-      cases Result.ok_injective hsv
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact ⟨hn, rfl⟩
-    · obtain ⟨_, -, h⟩ := bind_eq_ok h
-      obtain ⟨_, -, h⟩ := bind_eq_ok h
-      obtain ⟨⟨i2, t1⟩, hn, h⟩ := bind_eq_ok h
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact ⟨hn, rfl⟩
-    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
-      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
-      cases Result.ok_injective hsv
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact ⟨hn, rfl⟩
-    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
-      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
-      cases Result.ok_injective hsv
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact ⟨hn, rfl⟩
-    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
-      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
-      cases Result.ok_injective hsv
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact ⟨hn, rfl⟩
-    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
-      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
-      cases Result.ok_injective hsv
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact ⟨hn, rfl⟩
-    · obtain ⟨_, -, h⟩ := bind_eq_ok h
-      obtain ⟨_, -, h⟩ := bind_eq_ok h
-      obtain ⟨⟨i2, t1⟩, hn, h⟩ := bind_eq_ok h
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact ⟨hn, rfl⟩
-    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
-      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
-      cases Result.ok_injective hsv
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact ⟨hn, rfl⟩
-    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
-      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
-      cases Result.ok_injective hsv
+    all_goals
+      first
+      | (obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
+         obtain ⟨⟨_, _⟩, hn, hsv⟩ := bind_eq_ok hsv
+         cases Result.ok_injective hsv)
+      | (obtain ⟨_, -, h⟩ := bind_eq_ok h
+         obtain ⟨_, -, h⟩ := bind_eq_ok h
+         obtain ⟨⟨_, _⟩, hn, h⟩ := bind_eq_ok h)
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
       exact ⟨hn, rfl⟩
   obtain ⟨hn, hfr⟩ := htn
@@ -970,7 +904,7 @@ theorem terms_freeze_ok {t t' : term.Terms}
     obtain ⟨s1, -, hsc⟩ := bind_eq_ok hsc
     obtain ⟨⟨b3, a⟩, ha, hsc⟩ := bind_eq_ok hsc
     simp only [Aeneas.Std.uncurry_apply_pair] at hsc
-    obtain ⟨⟨a1, a2, a3, a4, a5, a6, th, ok1⟩, hif, hsc⟩ := bind_eq_ok hsc
+    obtain ⟨⟨a1, a2, a3, a4, a5, aBytes, a6, th, ok1⟩, hif, hsc⟩ := bind_eq_ok hsc
     simp only [Aeneas.Std.uncurry_apply_pair] at hsc
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hsc)
     cases b3
@@ -984,36 +918,12 @@ theorem terms_freeze_ok {t t' : term.Terms}
       simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at hif
     simp only [↓reduceIte] at hif
     have ha1Eq : a7 = a1 := by
-      obtain ⟨⟨b5, _⟩, -, hif⟩ := bind_eq_ok hif
-      simp only [Aeneas.Std.uncurry_apply_pair] at hif
-      cases b5
-      case false => simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at hif
-      simp only [↓reduceIte] at hif
-      obtain ⟨⟨b6, _⟩, -, hif⟩ := bind_eq_ok hif
-      simp only [Aeneas.Std.uncurry_apply_pair] at hif
-      cases b6
-      case false => simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at hif
-      simp only [↓reduceIte] at hif
-      obtain ⟨⟨b7, _⟩, -, hif⟩ := bind_eq_ok hif
-      simp only [Aeneas.Std.uncurry_apply_pair] at hif
-      cases b7
-      case false => simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at hif
-      simp only [↓reduceIte] at hif
-      obtain ⟨⟨b8, _⟩, -, hif⟩ := bind_eq_ok hif
-      simp only [Aeneas.Std.uncurry_apply_pair] at hif
-      cases b8
-      case false => simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at hif
-      simp only [↓reduceIte] at hif
-      obtain ⟨⟨b9, _⟩, -, hif⟩ := bind_eq_ok hif
-      simp only [Aeneas.Std.uncurry_apply_pair] at hif
-      cases b9
-      case false => simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at hif
-      simp only [↓reduceIte] at hif
-      obtain ⟨⟨b10, _⟩, -, hif⟩ := bind_eq_ok hif
-      simp only [Aeneas.Std.uncurry_apply_pair] at hif
-      cases b10
-      case false => simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at hif
-      simp only [↓reduceIte] at hif
+      iterate 7
+        obtain ⟨⟨passed, _⟩, -, hif⟩ := bind_eq_ok hif
+        simp only [Aeneas.Std.uncurry_apply_pair] at hif
+        cases passed
+        case false => simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at hif
+        simp only [↓reduceIte] at hif
       obtain ⟨⟨_, _⟩, -, hif⟩ := bind_eq_ok hif
       exact (Prod.mk.inj (Result.ok_injective hif)).1
     exact ⟨arena_freeze_tail_nil ha, ha1Eq ▸ arena_freeze_tail_nil ha7, hlt⟩

@@ -62,6 +62,7 @@ theorem terms_rewind_restores {t0 t t' : term.Terms} {cp : term.TermsCheckpoint}
   obtain ⟨i3, hi3, hsc⟩ := bind_eq_ok hsc
   obtain ⟨i4, hi4, hsc⟩ := bind_eq_ok hsc
   obtain ⟨i5, hi5, hsc⟩ := bind_eq_ok hsc
+  obtain ⟨i6, hi6, hsc⟩ := bind_eq_ok hsc
   cases Result.ok_injective hsc
   unfold term.Terms.rewind at h
   obtain ⟨t1, ht1, hc1⟩ := bind_eq_ok h
@@ -108,13 +109,13 @@ theorem terms_rewind_restores {t0 t t' : term.Terms} {cp : term.TermsCheckpoint}
   have hLr : Layered.Stateful.ArenaReads t0.u.levels src1 :=
     arenaReads_of_vals hlw0.mem hwL' hvEq
   obtain ⟨hst', -, hEq⟩ := Layered.Stateful.storeOK_rewind hok0 hok
-    hpre.packed hpre.extra hpre.level_args hpre.wide_masks hpre.nats hpre.strs
+    hpre.packed hpre.extra hpre.level_args hpre.wide_masks hpre.nats hpre.strs hpre.byte_arrays
     (arena_len_of_bounded hw0.packed.bounded hi0)
     (arena_len_of_bounded hw0.extra.bounded hi1)
     (arena_len_of_bounded hw0.level_args.bounded hi2)
     (arena_len_of_bounded hw0.wide_masks.bounded hi3)
     (arena_len_of_bounded hw0.nats.bounded hi4)
-    (arena_len_of_bounded hw0.strs.bounded hi5) hbl hLr hs'
+    (arena_len_of_bounded hw0.strs.bounded hi5) (arena_len_of_bounded hw0.byte_arrays.bounded hi6) hbl hLr hs'
   refine ⟨hst', hlw0.of_same hLr, ⟨[], ?_, fun e r hlk => ?_⟩, hEq, hvEq⟩
   · have hveq : vl = alloc.vec.Vec.new U32 := (Result.ok_injective hvl).symm
     rw [hveq]
@@ -207,7 +208,7 @@ private theorem terms_freeze_arenas_base {t t' : term.Terms}
   obtain ⟨⟨fb, ft, ftb, hs1Eq⟩, -, -⟩ := Layered.Terms.flush_free_tail_spec hok.terms hs1
   obtain ⟨⟨b3, a⟩, ha0, hs⟩ := bind_eq_ok hs
   simp only [Aeneas.Std.uncurry_apply_pair] at hs
-  obtain ⟨⟨a1, a2, a3, a4, a5, a6, th, ok1⟩, hch, hs⟩ := bind_eq_ok hs
+  obtain ⟨⟨a1, a2, a3, a4, a5, ab, a6, th, ok1⟩, hch, hs⟩ := bind_eq_ok hs
   simp only [Aeneas.Std.uncurry_apply_pair] at hs
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hs)
   have hfr : verified_arena.Arena.freeze s1.packed = Result.ok (true, a) ∧
@@ -215,60 +216,68 @@ private theorem terms_freeze_arenas_base {t t' : term.Terms}
       verified_arena.Arena.freeze s1.level_args = Result.ok (true, a2) ∧
       verified_arena.Arena.freeze s1.wide_masks = Result.ok (true, a3) ∧
       verified_arena.Arena.freeze s1.nats = Result.ok (true, a4) ∧
-      verified_arena.Arena.freeze s1.strs = Result.ok (true, a5) := by
+      verified_arena.Arena.freeze s1.strs = Result.ok (true, a5) ∧
+      verified_arena.Arena.freeze s1.byte_arrays = Result.ok (true, ab) := by
     cases b3
     case false =>
       rw [ite_eq_right Bool.false_ne_true] at hch
-      cases (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hch)).2).2).2).2).2).2).2
+      simp only [Result.ok.injEq, Prod.mk.injEq, Bool.false_eq_true, and_false] at hch
     rw [ite_eq_left rfl] at hch
     obtain ⟨⟨b4, a7⟩, h1, hch⟩ := bind_eq_ok hch
     simp only [Aeneas.Std.uncurry_apply_pair] at hch
     cases b4
     case false =>
       rw [ite_eq_right Bool.false_ne_true] at hch
-      cases (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hch)).2).2).2).2).2).2).2
+      simp only [Result.ok.injEq, Prod.mk.injEq, Bool.false_eq_true, and_false] at hch
     rw [ite_eq_left rfl] at hch
     obtain ⟨⟨b5, a8⟩, h2, hch⟩ := bind_eq_ok hch
     simp only [Aeneas.Std.uncurry_apply_pair] at hch
     cases b5
     case false =>
       rw [ite_eq_right Bool.false_ne_true] at hch
-      cases (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hch)).2).2).2).2).2).2).2
+      simp only [Result.ok.injEq, Prod.mk.injEq, Bool.false_eq_true, and_false] at hch
     rw [ite_eq_left rfl] at hch
     obtain ⟨⟨b6, a9⟩, h3, hch⟩ := bind_eq_ok hch
     simp only [Aeneas.Std.uncurry_apply_pair] at hch
     cases b6
     case false =>
       rw [ite_eq_right Bool.false_ne_true] at hch
-      cases (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hch)).2).2).2).2).2).2).2
+      simp only [Result.ok.injEq, Prod.mk.injEq, Bool.false_eq_true, and_false] at hch
     rw [ite_eq_left rfl] at hch
     obtain ⟨⟨b7, a10⟩, h4, hch⟩ := bind_eq_ok hch
     simp only [Aeneas.Std.uncurry_apply_pair] at hch
     cases b7
     case false =>
       rw [ite_eq_right Bool.false_ne_true] at hch
-      cases (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hch)).2).2).2).2).2).2).2
+      simp only [Result.ok.injEq, Prod.mk.injEq, Bool.false_eq_true, and_false] at hch
     rw [ite_eq_left rfl] at hch
     obtain ⟨⟨b8, a11⟩, h5, hch⟩ := bind_eq_ok hch
     simp only [Aeneas.Std.uncurry_apply_pair] at hch
     cases b8
     case false =>
       rw [ite_eq_right Bool.false_ne_true] at hch
-      cases (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hch)).2).2).2).2).2).2).2
+      simp only [Result.ok.injEq, Prod.mk.injEq, Bool.false_eq_true, and_false] at hch
+    rw [ite_eq_left rfl] at hch
+    obtain ⟨⟨bBytes, aBytes⟩, hBytes, hch⟩ := bind_eq_ok hch
+    simp only [Aeneas.Std.uncurry_apply_pair] at hch
+    cases bBytes
+    case false =>
+      rw [ite_eq_right Bool.false_ne_true] at hch
+      simp only [Result.ok.injEq, Prod.mk.injEq, Bool.false_eq_true, and_false] at hch
     rw [ite_eq_left rfl] at hch
     obtain ⟨⟨b9, a12⟩, -, hch⟩ := bind_eq_ok hch
     simp only [Aeneas.Std.uncurry_apply_pair] at hch
     cases b9
     case false =>
       rw [ite_eq_right Bool.false_ne_true] at hch
-      cases (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hch)).2).2).2).2).2).2).2
+      simp only [Result.ok.injEq, Prod.mk.injEq, Bool.false_eq_true, and_false] at hch
     rw [ite_eq_left rfl] at hch
     obtain ⟨⟨b10, i⟩, -, hch⟩ := bind_eq_ok hch
     simp only [Aeneas.Std.uncurry_apply_pair] at hch
     cases b10
     case false =>
       rw [ite_eq_right Bool.false_ne_true] at hch
-      cases (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hch)).2).2).2).2).2).2).2
+      simp only [Result.ok.injEq, Prod.mk.injEq, Bool.false_eq_true, and_false] at hch
     rw [ite_eq_left rfl] at hch
     obtain ⟨⟨ok2, i1⟩, -, hch⟩ := bind_eq_ok hch
     simp only [Aeneas.Std.uncurry_apply_pair] at hch
@@ -277,11 +286,12 @@ private theorem terms_freeze_arenas_base {t t' : term.Terms}
     obtain ⟨e2, hinj⟩ := Prod.mk.inj hinj
     obtain ⟨e3, hinj⟩ := Prod.mk.inj hinj
     obtain ⟨e4, hinj⟩ := Prod.mk.inj hinj
-    obtain ⟨e5, -⟩ := Prod.mk.inj hinj
-    subst e1 e2 e3 e4 e5
-    exact ⟨ha0, h1, h2, h3, h4, h5⟩
-  obtain ⟨f0, f1, f2, f3, f4, f5⟩ := hfr
-  rw [hs1Eq] at f0 f1 f2 f3 f4 f5
+    obtain ⟨e5, hinj⟩ := Prod.mk.inj hinj
+    obtain ⟨eb, -⟩ := Prod.mk.inj hinj
+    subst e1 e2 e3 e4 e5 eb
+    exact ⟨ha0, h1, h2, h3, h4, h5, hBytes⟩
+  obtain ⟨f0, f1, f2, f3, f4, f5, fBytes⟩ := hfr
+  rw [hs1Eq] at f0 f1 f2 f3 f4 f5 fBytes
   have hw := hok.terms.store
   obtain ⟨w0, -, c0⟩ := arena_freeze_wf hw.packed f0
   obtain ⟨w1, -, c1⟩ := arena_freeze_wf hw.extra f1
@@ -289,12 +299,14 @@ private theorem terms_freeze_arenas_base {t t' : term.Terms}
   obtain ⟨w3, -, c3⟩ := arena_freeze_wf hw.wide_masks f3
   obtain ⟨w4, -, c4⟩ := arena_freeze_wf hw.nats f4
   obtain ⟨w5, -, c5⟩ := arena_freeze_wf hw.strs f5
+  obtain ⟨wBytes, -, cBytes⟩ := arena_freeze_wf hw.byte_arrays fBytes
   refine ⟨⟨arenaVals_eq_of_cells hw.packed w0 (fun k => congrFun c0 k),
     arenaVals_eq_of_cells hw.extra w1 (fun k => congrFun c1 k),
     arenaVals_eq_of_cells hw.level_args w2 (fun k => congrFun c2 k),
     arenaVals_eq_of_cells hw.wide_masks w3 (fun k => congrFun c3 k),
     arenaVals_eq_of_cells hw.nats w4 (fun k => congrFun c4 k),
-    arenaVals_eq_of_cells hw.strs w5 (fun k => congrFun c5 k)⟩, hvL, ?_⟩
+    arenaVals_eq_of_cells hw.strs w5 (fun k => congrFun c5 k),
+    arenaVals_eq_of_cells hw.byte_arrays wBytes (fun k => congrFun cBytes k)⟩, hvL, ?_⟩
   change s1.base_len = t.scope.base_len
   rw [hs1Eq]
 
@@ -365,7 +377,7 @@ theorem input_rollback_restores {inp inp' : parse.Input}
     have hpref : TermsPrefix t0 tf :=
       ⟨haeqf.packed ▸ hpre.packed, haeqf.extra ▸ hpre.extra,
        haeqf.level_args ▸ hpre.level_args, haeqf.wide_masks ▸ hpre.wide_masks,
-       haeqf.nats ▸ hpre.nats, haeqf.strs ▸ hpre.strs, hlvalsf ▸ hpre.levels⟩
+       haeqf.nats ▸ hpre.nats, haeqf.strs ▸ hpre.strs, haeqf.byte_arrays ▸ hpre.byte_arrays, hlvalsf ▸ hpre.levels⟩
     have hblf : tf.scope.base_len.val ≤ termLen t0.scope := by rw [hbasef]; exact hbl
     obtain ⟨hok1, hlw1, hinst1, haeq1, hlvals1⟩ :=
       terms_rewind_restores hok0 hlw0 hokf hlwf hpref hblf hcp hrw
@@ -412,7 +424,8 @@ theorem terms_checkpoint_spec {t : term.Terms} {cp : term.TermsCheckpoint}
     cp.storage.packed.val = termLen t.scope ∧ cp.storage.extra.val = arenaLen t.scope.extra ∧
       cp.storage.level_args.val = arenaLen t.scope.level_args ∧
       cp.storage.wide_masks.val = arenaLen t.scope.wide_masks ∧ cp.storage.nats.val = arenaLen t.scope.nats ∧
-      cp.storage.strs.val = arenaLen t.scope.strs ∧ cp.levels.val = arenaLen t.u.levels := by
+      cp.storage.strs.val = arenaLen t.scope.strs ∧
+      cp.storage.byte_arrays.val = arenaLen t.scope.byte_arrays ∧ cp.levels.val = arenaLen t.u.levels := by
   unfold term.Terms.checkpoint at h
   obtain ⟨sc, hs, h⟩ := bind_eq_ok h
   obtain ⟨levelCount, levels, h⟩ := bind_eq_ok h
@@ -424,10 +437,12 @@ theorem terms_checkpoint_spec {t : term.Terms} {cp : term.TermsCheckpoint}
   obtain ⟨_, wideMasks, hs⟩ := bind_eq_ok hs
   obtain ⟨_, nats, hs⟩ := bind_eq_ok hs
   obtain ⟨_, strs, hs⟩ := bind_eq_ok hs
+  obtain ⟨_, bytes, hs⟩ := bind_eq_ok hs
   cases Result.ok_injective hs
   exact ⟨arena_len_of_bounded hn.packed.bounded packed, arena_len_of_bounded hn.extra.bounded extra,
     arena_len_of_bounded hn.level_args.bounded levelArgs, arena_len_of_bounded hn.wide_masks.bounded wideMasks,
     arena_len_of_bounded hn.nats.bounded nats, arena_len_of_bounded hn.strs.bounded strs,
+    arena_len_of_bounded hn.byte_arrays.bounded bytes,
     arena_len_of_bounded hl.bounded levels⟩
 
 /-! ### Module views across transactions -/
@@ -995,11 +1010,10 @@ theorem staticWorld_agree {t t' : term.Terms} {ev ev' : env.Environment}
         then some h.choose else none)
     rw [names n]
   · funext n
-    apply propext
-    change ((∃ op s, staticWorldName ev' n = .ok s ∧ native.Op.of s = .ok (some op)) ∧ _) ↔
-      ((∃ op s, staticWorldName ev n = .ok s ∧ native.Op.of s = .ok (some op)) ∧ _)
-    rw [names n, receipt n]
-
+    unfold byteOpAt
+    rw [arenaCell_agree hwN hwN' hE.2.2.2.2.2.2.1]
+  · funext n
+    exact propext (receipt n)
 
 private theorem known_new_agree {ev ev' : env.Environment} (hE : EnvAgrees ev' ev)
     (ctx : synthetic.Context) : nbe.Known.new ev' ctx = nbe.Known.new ev ctx := by
@@ -1245,6 +1259,7 @@ theorem builderRun_inv {rows : U32 → Option env.Decl} {inp inp' : parse.Input}
       ⟨hsc1 ▸ List.prefix_refl _, hsc1 ▸ List.prefix_refl _,
        hsc1 ▸ List.prefix_refl _, hsc1 ▸ List.prefix_refl _,
        hsc1 ▸ List.prefix_refl _, hsc1 ▸ List.prefix_refl _,
+       hsc1 ▸ List.prefix_refl _,
        arenaVals_prefix_of_extends hlw.mem hlw1.mem hlex⟩
     obtain ⟨hok', hlw', hinst', hE', hnt', hc', hj', hpre', hfr'⟩ :=
       ih hok1 hlw1 hinst1 hE1 (hev1 ▸ hnt) (hev1 ▸ hc) (hev1 ▸ hj)
@@ -1261,6 +1276,7 @@ theorem builderRun_inv {rows : U32 → Option env.Decl} {inp inp' : parse.Input}
        arenaVals_prefix_of_extends hok.terms.store.wide_masks hok1.terms.store.wide_masks htex.wide_masks,
        arenaVals_prefix_of_extends hok.terms.store.nats hok1.terms.store.nats htex.nats,
        arenaVals_prefix_of_extends hok.terms.store.strs hok1.terms.store.strs htex.strs,
+       arenaVals_prefix_of_extends hok.terms.store.byte_arrays hok1.terms.store.byte_arrays htex.byte_arrays,
        hu1 ▸ List.prefix_refl _⟩
     obtain ⟨hok', hlw', hinst', hE', hnt', hc', hj', hpre', hfr'⟩ :=
       ih hok1 hlw1 hinst1 hE1 (hev1 ▸ hnt) (hev1 ▸ hc) (hev1 ▸ hj)
@@ -1320,7 +1336,7 @@ private theorem input_new_base_len {threads : core.num.nonzero.NonZero Usize cor
   iterate 4 obtain ⟨_, -, ht⟩ := bind_eq_ok ht
   cases Result.ok_injective ht
   unfold scope_backend.Storage.Insts.CoreDefaultDefault.default at hsc
-  iterate 12 obtain ⟨_, -, hsc⟩ := bind_eq_ok hsc
+  iterate 13 obtain ⟨_, -, hsc⟩ := bind_eq_ok hsc
   cases Result.ok_injective hsc
   rfl
 
@@ -1468,7 +1484,7 @@ private theorem termsPrefix_of_eq {t1 t2 : term.Terms}
     TermsPrefix t1 t2 :=
   ⟨ha.packed ▸ List.prefix_refl _, ha.extra ▸ List.prefix_refl _,
    ha.level_args ▸ List.prefix_refl _, ha.wide_masks ▸ List.prefix_refl _,
-   ha.nats ▸ List.prefix_refl _, ha.strs ▸ List.prefix_refl _, hl ▸ List.prefix_refl _⟩
+   ha.nats ▸ List.prefix_refl _, ha.strs ▸ List.prefix_refl _, ha.byte_arrays ▸ List.prefix_refl _, hl ▸ List.prefix_refl _⟩
 
 /-- A nested transaction over a fresh input, on the path with no batch in flight
 (`parse.rs`, `parse/transaction.rs:508-613`): after `Input::new`, a checkpoint, builder calls, an inner
