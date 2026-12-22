@@ -470,6 +470,15 @@ mod tests {
                     assert_eq!(reference.borrow().ref_count(), 1, "a command closure must consume its arguments");
                     assert_eq!(ctx.ref_count(), references);
                 }
+                for name in ["Leap.parserEntriesCommand", "Leap.recordUsedSyntaxKinds"] {
+                    let f = super::super::fun(rt, name);
+                    let empty = Obj::array(std::iter::empty());
+                    let closure = super::super::partial(rt, f, vec![empty]).unwrap();
+                    let out: Obj = rt.apply_obj(closure, [Obj::scalar(0), ctx.to_owned(), reference.clone().erase(), Obj::scalar(0)]).unwrap();
+                    assert_eq!(out.borrow().tag(), 0);
+                    assert_eq!(reference.borrow().ref_count(), 1, "partial({name}) must box and consume its arguments");
+                    assert_eq!(ctx.ref_count(), references);
+                }
                 let environment = env::environment(rt, crate::name::Name::ANON).unwrap();
                 for name in ["Leap.commandOptions", "Lean.Name.isAnonymous"] {
                     let name_obj = Obj::<lean_rt::views::Name>::of_str(name);
