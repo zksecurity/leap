@@ -36,13 +36,16 @@ derive_source_backing Kernel.nbe.region.Engine.insert_unfolded
 derive_source_backing Kernel.nbe.region.Engine.record_congruence_region
 derive_source_backing Kernel.nbe.region.Engine.insert_conv_verdict
 derive_source_backing Kernel.nbe.region.Engine.insert_prop
+derive_source_backing Kernel.nbe.region.Engine.insert_unit_like
 derive_source_backing Kernel.nbe.region.Engine.insert_checked
 derive_source_backing Kernel.nbe.region.Engine.insert_type
 derive_source_backing Kernel.nbe.region.Engine.insert_infer
 derive_source_backing Kernel.nbe.region.Engine.record_expensive_whnf
 
+derive_source_backing Kernel.nbe.Engine.absent_pair_loop
 derive_source_backing Kernel.nbe.Engine.push
 derive_source_backing Kernel.nbe.Engine.nat
+derive_source_backing Kernel.nbe.Engine.byte_array
 derive_source_backing Kernel.nbe.Engine.sort
 derive_source_backing Kernel.nbe.Engine.fresh
 derive_source_backing Kernel.nbe.Engine.neutral_apply_head_inner
@@ -172,6 +175,10 @@ derive_body_backing Leap.Host.Twin.Body.Kernel.nbe.Engine.nat_constructor
 derive_body_backing Leap.Host.Twin.Body.Kernel.nbe.Engine.fast_key_env_slow
 derive_body_backing Leap.Host.Twin.Body.Kernel.nbe.Engine.fast_key_env_inline
 derive_body_backing Leap.Host.Twin.Body.Kernel.nbe.Engine.levels_eq
+derive_body_backing Leap.Host.Twin.Body.Kernel.nbe.Engine.absent_pair
+derive_body_backing Leap.Host.Twin.Body.Kernel.nbe.Engine.congruent_chain_loop0_loop0
+derive_body_backing Leap.Host.Twin.Body.Kernel.nbe.Engine.congruent_chain_loop0
+derive_body_backing Leap.Host.Twin.Body.Kernel.nbe.Engine.congruent_chain
 derive_body_backing Leap.Host.Twin.Body.Kernel.nbe.Engine.check_proj_opaque
 derive_body_backing Leap.Host.Twin.Body.Kernel.nbe.Engine.same_opaque_atom_loop
 derive_body_backing Leap.Host.Twin.Body.Kernel.nbe.Engine.same_opaque_atom

@@ -120,10 +120,10 @@ private theorem levelExclusiveSource {q rest : Cursor pureSignature}
       alloc.sync.Arc (storage.Map level_ast.Univ U32))}
     {cl : PureClosures} {owner : Option InputId}
     (hleg : AllReplies (LegalReply cl owner) q)
-    (h : runInputBody (Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.i780701875.LeapRefinement.Host.Twin.Bodies.L000_11 a) q
+    (h : runInputBody (Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.i780701875.LeapRefinement.Host.Twin.Bodies.L000_12 a) q
       = Result.ok (out, rest)) :
     verified_exclusive.arc_exclusive_mut a = Result.ok out := by
-  unfold Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.i780701875.LeapRefinement.Host.Twin.Bodies.L000_11 at h
+  unfold Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.i780701875.LeapRefinement.Host.Twin.Bodies.L000_12 at h
   obtain ⟨⟨o, back⟩, mid, hread, h⟩ := body_bind_ok h
   obtain ⟨ticket, hr⟩ := Leap.Host.PureRun.body_read_ok hread
   have legal := hleg _ (hr.symm ▸ List.mem_cons_self ..)
