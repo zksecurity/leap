@@ -553,7 +553,7 @@ theorem rowMatchesE_of_pred {es : List Entry} (h : Inv ⟨es, List.nil, false⟩
     obtain rfl : rc = rc' := Option.some.inj (hrc.symm.trans hc)
     rcases (show BlockRows _ _ _ rs from hrows).kinds row hre with
       ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩
-    · obtain ⟨ι, η, s, d, rfl, hd, hnp, hni, -, himp, hisK, hproj, heta, hlarge, ⟨hct, hctc⟩, -, -, -, ⟨hEq, -⟩⟩ :=
+    · obtain ⟨ι, η, s, d, rfl, hd, hnp, hni, -, himp, hisK, hproj, heta, hlarge, ⟨hct, hctc⟩, -, -, -, -, -, ⟨hEq, -⟩⟩ :=
         hfor _ _ _ _ _ _ _ _ _ _ _ _ _ hk
       obtain ⟨hnst, ha, hac⟩ := Model.Provenance.former_extra hprov hmem₀ hk hc
       refine ⟨hflags.1, hflags.2, hnd, A, hh, u, hty, hhead, hhty, ?_⟩

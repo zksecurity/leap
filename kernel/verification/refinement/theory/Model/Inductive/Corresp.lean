@@ -572,7 +572,7 @@ private theorem blockOf_ordinaryLevel_le (P : Pred) (b : BlockDecl) (syn : Block
   exact bev.predicativeBounds himp (Fin.castAdd syn.registry.length s')
     (c'.cast (bev.dims_prim_ctors s')) (ev.ordFields[f'])
 
-/-- Former-kind obligation for `blockOf_former_rowReadsT`, split out to keep heartbeats low. -/
+/-- The `.former` clause of `RowReadsT` for an installed former row. -/
 private theorem blockOf_former_kind_readsT (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
     (bev : BlockEv P b syn) {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (s : Fin b.types.length) {r : Row} {idxL : ULevel}
