@@ -201,7 +201,7 @@ pub fn load(path: &Path, st: &mut Store) -> Option<Parsers> {
 /// Bind every Lean parser available now (so forked lanes share its handle), and leave any unloaded parser
 /// explicitly marked `UNBOUND_LEAN_HANDLE` so it never aliases a stale handle and binds on demand if invoked.
 pub fn bind(ps: &mut Parsers, src: &mut super::parsers::Src) {
-    let mut apps: Vec<_> = ps.g.lean_apps.iter().map(|(key, &p)| (key.clone(), p)).collect();
+    let mut apps = ps.g.bindable_lean_apps();
     apps.sort_by_key(|(_, p)| *p);
     for ((parser, args), p) in apps {
         match src.lean_eval(parser, &args, &mut ps.g) {
@@ -367,9 +367,9 @@ mod tests {
 
         ps.g.symbol_insert(p_sym, Written { sym: " foo ".into(), ascii: None, preserve: false });
         ps.g.symbol_insert(p_uni, Written { sym: " → ".into(), ascii: Some(" -> ".into()), preserve: true });
-        ps.g.decl_node_insert(p_unsup, decl_unsup);
-        ps.g.decl_node_insert(p_lean, decl_lean);
-        ps.g.lean_app_insert((LeanParser::Declaration(decl_lean), vec![p_sym]), p_lean);
+        ps.g.decl_node_insert(p_unsup, decl_unsup, 10, Name::ANON);
+        ps.g.decl_node_insert(p_lean, decl_lean, 11, Name::ANON);
+        ps.g.lean_app_insert((LeanParser::Declaration(decl_lean, 11), vec![p_sym]), Name::ANON, p_lean);
         ps.g.decl_insert(decl_a, 0, Name::ANON, p_pp);
         ps.g.decl_insert(decl_b, 1, Name::ANON, p_mk);
         ps.g.alias_insert(decl_a, Some(p_pp));
@@ -415,9 +415,9 @@ mod tests {
         assert_eq!(&*restored.builtin.cats[&cat_term].tables.leading_table["foo"], &[(p_pp, 100)]);
         assert_eq!(restored.g.decl_get(decl_a, 0, Name::ANON), Some(p_pp));
         assert_eq!(restored.g.alias_get(&decl_a), Some(Some(p_pp)));
-        assert_eq!(restored.g.decl_node_get(p_unsup), Some(decl_unsup));
-        assert!(restored.g.has_unsupported_decl_hole(decl_unsup));
-        assert_eq!(restored.g.unsupported_decl_holes(decl_unsup), vec![p_unsup]);
+        assert_eq!(restored.g.decl_node_get(p_unsup), Some((decl_unsup, u32::MAX, Name::ANON)));
+        assert!(restored.g.has_unsupported_decl_hole(decl_unsup, 10, Name::ANON));
+        assert_eq!(restored.g.unsupported_decl_holes(decl_unsup, 10, Name::ANON), vec![p_unsup]);
         assert_eq!(restored.g.symbol_get(p_uni).unwrap().ascii.as_deref(), Some(" -> "));
         assert!(restored.g.symbol_get(p_uni).unwrap().preserve);
         assert_eq!(restored.g.info_cached(p_mk).kinds, vec![kind_k]);
@@ -451,7 +451,7 @@ mod tests {
         restored.g.set_lean_handle(p_lean, 99);
         assert!(matches!(restored.g.node_view(p_lean), PView::Lean(99, _, _)));
         restored.g.set(p_unsup, P::Alias(p_sym));
-        assert!(!restored.g.has_unsupported_decl_hole(decl_unsup));
+        assert!(!restored.g.has_unsupported_decl_hole(decl_unsup, 10, Name::ANON));
         assert_eq!(restored.g.info(p_unsup).tokens, vec![TokenStr::new("foo")]);
 
         let resaved = save(&path2, &fresh, first_name, restored);
@@ -459,7 +459,7 @@ mod tests {
         let mut fresh2 = Store::empty();
         fresh2.names.of("Snap.base");
         let mut restored2 = load(&path2, &mut fresh2).unwrap();
-        assert!(!restored2.g.has_unsupported_decl_hole(decl_unsup));
+        assert!(!restored2.g.has_unsupported_decl_hole(decl_unsup, 10, Name::ANON));
         assert!(matches!(restored2.g.node_view(p_lean), PView::Lean(h, _, _) if h == super::super::engine::UNBOUND_LEAN_HANDLE));
         // Test lane-mode isolation on top of flat backing.
         restored2.layer_for_lane();
@@ -514,7 +514,7 @@ mod tests {
         let sym_a = ps_a.g.add(P::SymbolNoAntiquot("tokA".into()));
         let lean_a = ps_a.g.add(P::Lean(11, lean_decl_a, Rc::new(PInfo::new(First::Unknown, Vec::new()))));
         ps_a.g.decl_insert(decl_a, 0, Name::ANON, sym_a);
-        ps_a.g.lean_apps.insert((LeanParser::Declaration(lean_decl_a), Vec::new()), lean_a);
+        ps_a.g.lean_app_insert((LeanParser::Declaration(lean_decl_a, 1), Vec::new()), Name::ANON, lean_a);
         ps_a.builtin.tokens.insert("tokA");
 
         let mut st_b = Store::empty();
@@ -525,7 +525,7 @@ mod tests {
         let sym_b = ps_b.g.add(P::SymbolNoAntiquot("tokB".into()));
         let lean_b = ps_b.g.add(P::Lean(22, lean_decl_b, Rc::new(PInfo::new(First::Unknown, Vec::new()))));
         ps_b.g.decl_insert(decl_b, 0, Name::ANON, sym_b);
-        ps_b.g.lean_apps.insert((LeanParser::Declaration(lean_decl_b), Vec::new()), lean_b);
+        ps_b.g.lean_app_insert((LeanParser::Declaration(lean_decl_b, 2), Vec::new()), Name::ANON, lean_b);
         ps_b.builtin.tokens.insert("tokB");
 
         let mut ps_b_saved = None;
@@ -656,9 +656,9 @@ mod tests {
         let p_loaded = ps.g.add(P::Lean(1, decl_loaded, Rc::new(PInfo::new(First::Unknown, Vec::new()))));
         let p_unloaded = ps.g.add(P::Lean(2, decl_unloaded, Rc::new(PInfo::new(First::Unknown, Vec::new()))));
         let p_missing = ps.g.add(P::Lean(3, decl_missing, Rc::new(PInfo::new(First::Unknown, Vec::new()))));
-        ps.g.lean_apps.insert((LeanParser::Declaration(decl_loaded), Vec::new()), p_loaded);
-        ps.g.lean_apps.insert((LeanParser::Declaration(decl_unloaded), Vec::new()), p_unloaded);
-        ps.g.lean_apps.insert((LeanParser::Declaration(decl_missing), Vec::new()), p_missing);
+        ps.g.lean_app_insert((LeanParser::Declaration(decl_loaded, 1), Vec::new()), Name::ANON, p_loaded);
+        ps.g.lean_app_insert((LeanParser::Declaration(decl_unloaded, 2), Vec::new()), Name::ANON, p_unloaded);
+        ps.g.lean_app_insert((LeanParser::Declaration(decl_missing, 3), Vec::new()), Name::ANON, p_missing);
         let _ = save(&path, &st, first_name, ps);
 
         // Reload in a subset build that only loaded `decl_loaded` (not `decl_unloaded` or `decl_missing`).

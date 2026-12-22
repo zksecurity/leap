@@ -266,7 +266,7 @@ impl Frontend {
             }
             let cats = self.scope().cats.keys().copied().collect();
             for d in std::mem::take(&mut self.file.needed) {
-                if ps.unreadable_without_lean(d) {
+                if ps.unreadable_without_lean(src, d) {
                     match ps.read_in_lean(src, d) {
                         Ok(upgraded) => {
                             for (pid, first, tokens) in upgraded {

@@ -594,12 +594,13 @@ impl<'a, 'b> Eval<'a, 'b> {
 
     /// The node of the parser written in Lean `c` applied to `ps`, made once.
     pub(super) fn lean_parser(&mut self, c: Name, ps: Vec<Pid>) -> R<Pid> {
-        self.lean_application(LeanParser::Declaration(c), ps)
+        let (const_id, owner) = self.src.env_decl_id(c).unwrap_or((u32::MAX, Name::ANON));
+        self.lean_application(LeanParser::Declaration(c, const_id), owner, ps)
     }
 
-    pub(super) fn lean_application(&mut self, parser: LeanParser, ps: Vec<Pid>) -> R<Pid> {
+    pub(super) fn lean_application(&mut self, parser: LeanParser, owner: Name, ps: Vec<Pid>) -> R<Pid> {
         let key = (parser, ps);
-        if let Some(p) = self.g.lean_app_get(&key) {
+        if let Some(p) = self.g.lean_app_get(&key, owner) {
             if matches!(self.g.node_view(p), super::flat_parsers::PView::Lean(h, _, _) if h == super::engine::UNBOUND_LEAN_HANDLE) {
                 let (h, _) = self.src.lean_eval(parser, &key.1, self.g)
                     .map_err(|e| format!("Lean parser {}: {e}", self.src.names().display(parser.name())))?;
@@ -610,7 +611,7 @@ impl<'a, 'b> Eval<'a, 'b> {
         let (h, info) = self.src.lean_eval(parser, &key.1, self.g)
             .map_err(|e| format!("Lean parser {}: {e}", self.src.names().display(parser.name())))?;
         let p = self.g.add(P::Lean(h, parser.name(), Rc::new(info)));
-        self.g.lean_app_insert(key, p);
+        self.g.lean_app_insert(key, owner, p);
         Ok(p)
     }
 
@@ -647,7 +648,7 @@ impl<'a, 'b> Eval<'a, 'b> {
             Partial(Name, Expr, u8),
             Opaque,
         }
-        let (const_id, _, c) = self.src.env_get_id(n).ok_or_else(|| format!("unknown constant {}", self.src.names().display(n)))?;
+        let (const_id, owner, c) = self.src.env_get_id(n).ok_or_else(|| format!("unknown constant {}", self.src.names().display(n)))?;
         if let Some(v) = self.consts.get(&(n, const_id)) {
             return Ok(v.clone());
         }
@@ -684,7 +685,7 @@ impl<'a, 'b> Eval<'a, 'b> {
             Of::Erased => V::Erased,
             Of::Def(value, is_parser) => {
                 if is_parser {
-                    return self.parser_const(n, const_id, value);
+                    return self.parser_const(n, const_id, owner, value);
                 }
                 self.trail.push(n);
                 let empty = self.empty_env.clone();
@@ -701,9 +702,9 @@ impl<'a, 'b> Eval<'a, 'b> {
     }
 
     /// A parser declaration: a node that refers to its definition, so that the definition may refer to it.
-    fn parser_const(&mut self, n: Name, const_id: u32, value: Expr) -> R<V> {
+    fn parser_const(&mut self, n: Name, const_id: u32, owner: Name, value: Expr) -> R<V> {
         let hole = self.g.add(P::Hole(n));
-        self.g.decl_node_insert(hole, n);
+        self.g.decl_node_insert(hole, n, const_id, owner);
         self.consts.insert((n, const_id), V::P(hole));
         self.stack.push(n);
         let empty = self.empty_env.clone();
@@ -1223,15 +1224,16 @@ impl<'a, 'b> Eval<'a, 'b> {
                 }
                 kinds.push(verso_name);
                 let info = PInfo { first: First::Unknown, tokens: Vec::new(), kinds };
+                let (verso_cid, verso_owner) = self.src.env_decl_id(verso_name).unwrap_or((u32::MAX, Name::ANON));
                 let fn_id = if self.src.runs_lean() {
                     self.lean_parser(verso_name, Vec::new()).unwrap_or_else(|_| {
                         let u = self.g.add(P::Unsupported(verso_name));
-                        self.g.decl_node_insert(u, verso_name);
+                        self.g.decl_node_insert(u, verso_name, verso_cid, verso_owner);
                         u
                     })
                 } else {
                     let u = self.g.add(P::Unsupported(verso_name));
-                    self.g.decl_node_insert(u, verso_name);
+                    self.g.decl_node_insert(u, verso_name, verso_cid, verso_owner);
                     u
                 };
                 return self.add(P::Mk(fn_id, Rc::new(info)));
