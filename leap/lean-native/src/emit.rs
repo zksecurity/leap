@@ -496,6 +496,15 @@ impl Fun<'_> {
         self.line(&format!("{w} = zext {ty} {v} to i64"));
         w
     }
+    /// Clear the cooperative visitation mark on an exclusive change to a compound's children.
+    fn forget_children(&mut self, o: &str) {
+        let raw = self.load("i16", o, layout::CS_SZ);
+        let plus_one = self.t();
+        self.line(&format!("{plus_one} = add i64 {raw}, 1"));
+        let size = self.t();
+        self.line(&format!("{size} = and i64 {plus_one}, -2"));
+        self.store("i16", o, layout::CS_SZ, &size);
+    }
     /// The signed reference count of object `o`, which another thread may update.
     fn load_rc(&mut self, o: &str) -> String {
         let p = self.at(o, layout::RC);
@@ -2048,6 +2057,7 @@ impl Fun<'_> {
                 self.line(&format!("{c} = and i1 {e}, {room}"));
                 self.line(&format!("br i1 {c}, label %{fast}, label %{slow}, !prof !2"));
                 self.begin(&fast);
+                self.forget_children(arr);
                 let off = self.t();
                 self.line(&format!("{off} = shl i64 {n}, 3"));
                 let base = self.at(arr, layout::ARRAY_DATA);
@@ -2088,6 +2098,7 @@ impl Fun<'_> {
                 self.line(&format!("{e} = icmp eq i32 {rc}, 1"));
                 self.line(&format!("br i1 {e}, label %{fast}, label %{shared}"));
                 self.begin(&fast);
+                self.forget_children(arr);
                 let off = self.t();
                 self.line(&format!("{off} = shl i64 {i}, 3"));
                 let base = self.at(arr, layout::ARRAY_DATA);
@@ -2862,6 +2873,7 @@ impl Fun<'_> {
             Instr::Set(x, i, y) => {
                 let o = self.rd(*x);
                 self.live(&o);
+                self.forget_children(&o);
                 let v = self.arg(y);
                 self.store("i64", &o, layout::ctor_word(*i as u64), &v);
             }
@@ -2992,6 +3004,7 @@ impl Fun<'_> {
                 self.line(&format!("br label %{done}"));
                 self.begin(&keep);
                 self.live(&o);
+                self.forget_children(&o);
                 if *upd {
                     self.store("i8", &o, layout::TAG, &info.cidx.to_string());
                 }

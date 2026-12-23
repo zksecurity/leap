@@ -70,9 +70,6 @@ pub struct State {
     pub pending_depth: u32,
     /// Searches started (`synth_core` calls), counted to tell whether a search ran others inside it.
     searches: u64,
-    /// Requests for an instance, counted to tell whether a comparison made some: its result then depends on the local
-    /// instances and on the `synthPending` depth, which can refuse one.
-    pub(super) requests: u64,
     alpha_keys: super::termcache::ShapeKeys<true>,
     has_binder: FxHashMap<Expr, bool>,
     /// The candidate caches of one instance scope, one per environment view (index: `Meta::exporting`), so
@@ -357,15 +354,19 @@ impl Meta {
     /// a nonempty set on fresh caches (`withFreshCache`), whose answers stay inside. The set enters as a hash of its
     /// sorted variables, above the flags' bits.
     pub(crate) fn synth_cache_flags(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
         let flags = u64::from(self.opts.synth_options_key()) << 1 | u64::from(self.public_scope());
-        if self.zeta_delta_set.is_empty() {
+        if self.zeta_delta_set.is_empty() && self.opts.synth_max_size == 128 && self.can_unfold_id == 0 {
             return flags;
         }
-        let mut set: Vec<u32> = self.zeta_delta_set.iter().copied().collect();
-        set.sort_unstable();
         let mut h = rustc_hash::FxHasher::default();
-        std::hash::Hash::hash(&set, &mut h);
-        flags | (std::hash::Hasher::finish(&h) | 1) << 17
+        (flags, self.opts.synth_max_size, self.can_unfold_id).hash(&mut h);
+        if !self.zeta_delta_set.is_empty() {
+            let mut set: Vec<u32> = self.zeta_delta_set.iter().copied().collect();
+            set.sort_unstable();
+            set.hash(&mut h);
+        }
+        flags | (h.finish() | 1) << 17
     }
 
     /// Whether something running collects dependencies: a search, or a comparison whose result is kept.
@@ -373,7 +374,6 @@ impl Meta {
 
     fn synth_core(&mut self, ty: Expr) -> R<Option<Expr>> {
         self.synth.searches += 1;
-        self.synth.requests += 1;
         let ty = self.instantiate_mvars(ty);
         let (ty, key_ty, has_outs) = self.tc_preprocess(ty)?;
         let insts = self.ctx_insts(self.lctx);
@@ -398,6 +398,7 @@ impl Meta {
             && !self.expr_has_binder(key_ty);
         if subgoal_eligible
             && let Some(sc) = self.synth.subgoal_cache.get(&(key.0, key.1.clone(), key_ty, key.3, key.4)).cloned()
+            && sc.deps.read_pending_depth.is_none_or(|d| d == self.opts.max_synth_pending_depth)
         {
             match sc.ans {
                 None => {
@@ -423,22 +424,37 @@ impl Meta {
         // An answer stands for a search under the same trace classes (the key has them), as stock's persistent tier
         // serves its entries while tracing. A scope on fresh caches (zeta tracking, a `zetaDeltaSet`) answers for itself
         // alone.
-        let xk = if self.opts.trace_profiler || self.cache_settings().is_none() {
+        let alpha_ok = !self.st.ex.has_any_mvar(ty);
+        let xcache_allowed = !self.opts.trace_profiler
+            && self.zeta_tracked.is_none()
+            && self.zeta_delta_set.is_empty()
+            && (self.can_unfold_custom.is_none() || self.can_unfold_id != 0);
+        let xk = if !xcache_allowed {
             None
         } else {
-            self.xkey(key_ty, own_insts.as_deref().unwrap_or(&key.1), !self.st.ex.has_any_mvar(ty))
+            self.xkey(key_ty, own_insts.as_deref().unwrap_or(&key.1), alpha_ok)
         };
-        if let Some(k) = &xk
-            && let Some(c) = self.xcache_get(k)
+        let outer_deps_before_hit = std::mem::take(&mut self.synth.deps);
+        let xhit = if let Some(k) = &xk {
+            self.xcache_get(k)
+        } else {
+            None
+        };
+        let xhit = match xhit {
+            Some(c) => Ok(Some(c)),
+            None if xcache_allowed && alpha_ok => {
+                self.xcache_get_relevant(key_ty, own_insts.as_deref().unwrap_or(&key.1))
+            }
+            None => Ok(None),
+        };
+        let hit_deps = std::mem::replace(&mut self.synth.deps, outer_deps_before_hit);
+        let xhit = xhit?;
+        if xhit.is_some() && self.records_deps() {
+            self.synth.merge_deps(&hit_deps);
+        }
+        if let Some(c) = xhit
             && self.answer_levels_in_goal(&c, ty)
         {
-            let mut hit_deps = SynthDeps::default();
-            if let Some(class) = self.is_class(key_ty)? {
-                hit_deps.record_class(class);
-            }
-            if self.records_deps() {
-                self.synth.merge_deps(&hit_deps);
-            }
             self.synth.cache.insert(key, (c.clone(), hit_deps));
             let plain = matches!(&c, Some(a) if a.num_mvars == 0 && a.lparams.is_empty());
             let result = self.trace_cached(ty, c)?;
@@ -537,11 +553,15 @@ impl Meta {
                     });
                 }
             }
-            if let Some(k) = xk
-                && !searched_hidden
-                && (k.alpha || !nested)
-            {
-                self.xcache_put_sized(k, &v, summary.size, sc_classes);
+            if !searched_hidden {
+                if let Some(k) = xk
+                    && (k.alpha || !nested)
+                {
+                    self.xcache_put_sized(k, &v, summary.size, sc_classes, &deps);
+                }
+                if xcache_allowed && alpha_ok {
+                    self.xcache_put_relevant(key_ty, own_insts.as_deref().unwrap_or(&key.1), &v, summary.size, sc_classes, &deps)?;
+                }
             }
             self.synth.cache.insert(key, (v, deps));
         }
@@ -1599,18 +1619,20 @@ impl Meta {
                             } else {
                                 (None, u64::MAX)
                             };
+                            let mut deps = self.synth.deps.clone();
+                            deps.finalize();
                             if let Some(skey) = entry.subgoal_cache_key.take() {
                                 self.synth.subgoal_cache.insert(skey, CachedSubgoal {
                                     ans: None,
                                     touched,
                                     subtree_classes,
-                                    deps: SynthDeps::default(),
+                                    deps: deps.clone(),
                                 });
                             }
                             if can_x && self.xcache_len() < 16384
                                 && let Some(xk) = entry.subgoal_xkey.take()
                             {
-                                self.xcache_put_sized(xk, &None, 1, subtree_classes);
+                                self.xcache_put_sized(xk, &None, 1, subtree_classes, &deps);
                             }
                         }
                     }
@@ -1669,12 +1691,17 @@ impl Meta {
                 self.synth.pending_depth,
                 self.synth_cache_flags(),
             );
-            if let Some(hit) = self.synth.subgoal_cache.get(&skey).cloned() {
+            if let Some(hit) = self.synth.subgoal_cache.get(&skey).cloned()
+                && hit.deps.read_pending_depth.is_none_or(|d| d == self.opts.max_synth_pending_depth)
+            {
                 let disjoint = (hit.subtree_classes != u64::MAX && (s.table_classes & hit.subtree_classes) == 0)
                     || hit.touched.as_ref().is_some_and(|ts| ts.iter().all(|k| !s.table.contains_key(k)));
                 if disjoint {
                     match hit.ans {
                         None => {
+                            if self.searching > 0 {
+                                self.synth.merge_deps(&hit.deps);
+                            }
                             self.lctx = saved;
                             Self::record_touched_subtree(s, parent, hit.touched.as_deref(), hit.subtree_classes);
                             s.table_classes |= key_bit;
@@ -1684,6 +1711,9 @@ impl Meta {
                         Some(cached_ans) => {
                             let expr = self.fvars_in_context(self.lctx, cached_ans.res.expr);
                             if self.all_fvars_in_ctx(expr, self.lctx) {
+                                if self.searching > 0 {
+                                    self.synth.merge_deps(&hit.deps);
+                                }
                                 let ans = if expr == cached_ans.res.expr {
                                     cached_ans
                                 } else {
@@ -1715,6 +1745,8 @@ impl Meta {
                     {
                         xcache_present = true;
                         if xc_classes != u64::MAX && (s.table_classes & xc_classes) == 0 {
+                            let mut deps = self.synth.deps.clone();
+                            deps.finalize();
                             let xc_touched = (xc_classes == 0).then(SmallVec::new);
                             match xc {
                                 None => {
@@ -1722,7 +1754,7 @@ impl Meta {
                                         ans: None,
                                         touched: xc_touched.clone(),
                                         subtree_classes: xc_classes,
-                                        deps: SynthDeps::default(),
+                                        deps,
                                     });
                                     self.lctx = saved;
                                     Self::record_touched_subtree(s, parent, xc_touched.as_deref(), xc_classes);
@@ -1745,7 +1777,7 @@ impl Meta {
                                             ans: Some(ans.clone()),
                                             touched: xc_touched.clone(),
                                             subtree_classes: xc_classes,
-                                            deps: SynthDeps::default(),
+                                            deps,
                                         });
                                         self.lctx = saved;
                                         Self::record_touched_subtree(s, parent, xc_touched.as_deref(), xc_classes);
@@ -1791,18 +1823,20 @@ impl Meta {
         self.lctx = saved;
         let (insts, levels) = candidates?;
         if insts.is_empty() {
+            let mut deps = self.synth.deps.clone();
+            deps.finalize();
             if let Some(skey) = subgoal_cache_key {
                 self.synth.subgoal_cache.insert(skey, CachedSubgoal {
                     ans: None,
                     touched: Some(SmallVec::new()),
                     subtree_classes: 0,
-                    deps: SynthDeps::default(),
+                    deps: deps.clone(),
                 });
             }
             if !self.searched_hidden.get() && self.synth.searches == s.start_searches && self.xcache_len() < 16384
                 && let Some(xk) = subgoal_xkey
             {
-                self.xcache_put_sized(xk, &None, 1, 0);
+                self.xcache_put_sized(xk, &None, 1, 0, &deps);
             }
             return Ok(());
         }
@@ -2221,18 +2255,20 @@ impl Meta {
         }
         if (cache_keys.0.is_some() || cache_keys.1.is_some()) && self.all_fvars_below(ans.res.expr, s.base_fvars) {
             let (touched, subtree_classes) = reuse.unwrap_or((None, u64::MAX));
+            let mut deps = self.synth.deps.clone();
+            deps.finalize();
             if let Some(skey) = cache_keys.0 {
                 self.synth.subgoal_cache.insert(skey, CachedSubgoal {
                     ans: Some(ans.clone()),
                     touched,
                     subtree_classes,
-                    deps: SynthDeps::default(),
+                    deps: deps.clone(),
                 });
             }
             if !self.searched_hidden.get() && self.synth.searches == s.start_searches && self.xcache_len() < 16384
                 && let Some(xk) = cache_keys.1
             {
-                self.xcache_put_sized(xk, &Some(ans.res.clone()), ans.size, subtree_classes);
+                self.xcache_put_sized(xk, &Some(ans.res.clone()), ans.size, subtree_classes, &deps);
             }
         }
         Ok(())
@@ -2410,7 +2446,7 @@ mod tests {
         m.env.push(Const { name: instance, lparams: vec![], ty: first_type, kind: Kind::Axiom, unsafe_: false });
         let value = m.st.cnst(instance, &[]);
         let first_key = m.synth_alpha_key(first_type);
-        m.synth.cache.insert((m.synth.view, vec![], first_key, 0, m.synth_cache_flags()), (Some(Cached { expr: value, num_mvars: 0, lparams: vec![] }), Default::default()));
+        m.synth.cache.insert((m.synth.view, vec![], first_key, 0, m.synth_cache_flags()), (Some(Cached { expr: value, num_mvars: 0, lparams: vec![] }), SynthDeps::default()));
         assert_eq!(m.synth_instance(second_type).unwrap(), Some(value));
         assert_eq!(m.table_key(first_type), m.table_key(second_type));
         let different = m.st.lam(y, BI::Default, prop, prop);
@@ -2434,12 +2470,12 @@ mod tests {
         assert_eq!(outside, m.synth_cache_flags());
         let prop = m.st.prop();
         let outer = (m.synth.view, vec![], prop, 0, outside);
-        m.synth.cache.insert(outer.clone(), (None, Default::default()));
+        m.synth.cache.insert(outer.clone(), (None, SynthDeps::default()));
         let saved = m.enter_zeta_tracking();
         assert!(m.synth.cache.is_empty());
         let bvar = m.st.bvar(0);
         let inner = (m.synth.view, vec![], bvar, 0, outside);
-        m.synth.cache.insert(inner.clone(), (None, Default::default()));
+        m.synth.cache.insert(inner.clone(), (None, SynthDeps::default()));
         m.exit_zeta_tracking(saved);
         assert!(m.synth.cache.contains_key(&outer) && !m.synth.cache.contains_key(&inner));
     }
@@ -2693,5 +2729,111 @@ mod tests {
             let ty = m.mvar_ty(i as u32);
             assert!(ty.0 < super::super::LAZY_TY_BASE, "mvar {i} still had unmaterialized lazy type");
         }
+    }
+
+    /// `ctx_filter_insts` omits local instances from synthesis candidates while keeping their fvars in
+    /// `lctx` scope so goals mentioning those fvars still unify and never poison `xcache.relevant`.
+    #[test]
+    fn ctx_filter_insts_preserves_fvar_scope_and_avoids_xcache_poisoning() {
+        use crate::env::{Const, Kind};
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let prop = m.st.prop();
+        let one = m.st.lv.one();
+        let type0 = m.st.sort(one);
+
+        // class DepA (α : Type) : Prop
+        let dep_a = m.n("DepA");
+        let ty_to_prop = m.st.pi(Name::ANON, BI::Default, type0, prop);
+        m.env.push(Const { name: dep_a, lparams: vec![], ty: ty_to_prop, kind: Kind::Axiom, unsafe_: false });
+        m.info.classes.insert(dep_a, crate::info::ClassInfo::default());
+        let dep_a_e = m.st.cnst(dep_a, &[]);
+
+        // class DepB (α : Type) : Prop (local-only instance to verify filtering hides it)
+        let dep_b = m.n("DepB");
+        m.env.push(Const { name: dep_b, lparams: vec![], ty: ty_to_prop, kind: Kind::Axiom, unsafe_: false });
+        m.info.classes.insert(dep_b, crate::info::ClassInfo::default());
+        let dep_b_e = m.st.cnst(dep_b, &[]);
+
+        // axiom Wrap : (α : Type) -> DepA α -> Type
+        let wrap = m.n("Wrap");
+        let a_n = m.n("α");
+        let b0 = m.st.bvar(0);
+        let dep_a_b0 = m.st.app(dep_a_e, b0);
+        let wrap_inner = m.st.pi(Name::ANON, BI::Default, dep_a_b0, type0);
+        let wrap_ty = m.st.pi(a_n, BI::Default, type0, wrap_inner);
+        m.env.push(Const { name: wrap, lparams: vec![], ty: wrap_ty, kind: Kind::Axiom, unsafe_: false });
+        let wrap_e = m.st.cnst(wrap, &[]);
+
+        // class Top (α : Type) : Prop
+        let top = m.n("Top");
+        m.env.push(Const { name: top, lparams: vec![], ty: ty_to_prop, kind: Kind::Axiom, unsafe_: false });
+        m.info.classes.insert(top, crate::info::ClassInfo::default());
+        let top_e = m.st.cnst(top, &[]);
+
+        // instance instTopWrap : ∀ {α : Type} {h : DepA α}, Top (Wrap α h)
+        let h_n = m.n("h");
+        let b1 = m.st.bvar(1);
+        let wrap_b1_b0 = m.st.apps(wrap_e, &[b1, b0]);
+        let top_wrap = m.st.app(top_e, wrap_b1_b0);
+        let inst_inner = m.st.pi(h_n, BI::Implicit, dep_a_b0, top_wrap);
+        let inst_ty = m.st.pi(a_n, BI::Implicit, type0, inst_inner);
+        let inst_top = add_test_inst(
+            &mut m, "instTopWrap", top, inst_ty, 1000, vec![],
+            vec!["const:Top:1".into(), "const:Wrap:2".into(), "*".into(), "*".into()],
+        );
+        m.prepare_instance_indexes();
+
+        // Build lctx: (α : Type) [instA : DepA α] [instB : DepB α]
+        let inst_a_n = m.n("instA");
+        let inst_b_n = m.n("instB");
+        let fv_a = m.push_local(a_n, type0, None, BI::Default, false);
+        let ty_inst_a = m.st.app(dep_a_e, fv_a);
+        let fv_inst_a = m.push_local(inst_a_n, ty_inst_a, None, BI::Inst, false);
+        let ty_inst_b = m.st.app(dep_b_e, fv_a);
+        let fv_inst_b = m.push_local(inst_b_n, ty_inst_b, None, BI::Inst, false);
+        let id_a = m.fvar_id(fv_a);
+        let id_inst_a = m.fvar_id(fv_inst_a);
+        let id_inst_b = m.fvar_id(fv_inst_b);
+        let full_ctx = m.lctx;
+        assert!(!m.is_custom_inst_ctx(full_ctx));
+        assert_eq!(m.ctx_insts(full_ctx), vec![id_inst_b, id_inst_a]);
+
+        // Filter out all local instances (`withLCtx lctx #[]`): fvars remain in scope, candidates are empty.
+        let empty_inst_ctx = m.ctx_filter_insts(full_ctx, &[]);
+        assert!(m.is_custom_inst_ctx(empty_inst_ctx));
+        assert_eq!(m.ctx_fvars(empty_inst_ctx), vec![id_a, id_inst_a, id_inst_b]);
+        assert!(m.ctx_contains(empty_inst_ctx, id_inst_a));
+        assert!(m.ctx_contains(empty_inst_ctx, id_inst_b));
+        assert!(m.ctx_insts(empty_inst_ctx).is_empty());
+
+        let wrap_a_ia = m.st.apps(wrap_e, &[fv_a, fv_inst_a]);
+        let goal_top = m.st.app(top_e, wrap_a_ia);
+        let expected_top = m.st.apps(inst_top, &[fv_a, fv_inst_a]);
+        let goal_b = m.st.app(dep_b_e, fv_a);
+
+        // Under empty localInstances: Top (Wrap α instA) must STILL synthesize (instA is in lctx scope),
+        // while DepB α must NOT see omitted local instance instB.
+        m.lctx = empty_inst_ctx;
+        assert_eq!(m.synth_instance(goal_top).unwrap(), Some(expected_top));
+        assert_eq!(m.synth_instance(goal_b).unwrap(), None);
+
+        // Under full lctx in a fresh declaration cache (relying on xcache.relevant): both must succeed.
+        m.synth.clear_answers();
+        m.lctx = full_ctx;
+        assert_eq!(m.synth_instance(goal_top).unwrap(), Some(expected_top));
+        assert_eq!(m.synth_instance(goal_b).unwrap(), Some(fv_inst_b));
+
+        // Erasing an earlier fvar from a filtered context must keep later omitted instances omitted
+        // and preserve per-context binder-info overrides.
+        let base_a = m.push_named(crate::meta::Ctx(0), id_a, a_n);
+        let base_ia = m.push_named(base_a, id_inst_a, inst_a_n);
+        let base_ib = m.push_named_bi(base_ia, id_inst_b, inst_b_n, BI::Implicit);
+        let filtered_bi = m.ctx_filter_insts(base_ib, &[]);
+        assert!(m.ctx_insts(filtered_bi).is_empty());
+        assert_eq!(m.local_bi(filtered_bi, id_inst_b), BI::Implicit);
+        let erased = m.ctx_erase(filtered_bi, &[id_inst_a]);
+        assert!(m.is_custom_inst_ctx(erased));
+        assert!(m.ctx_insts(erased).is_empty());
+        assert_eq!(m.local_bi(erased, id_inst_b), BI::Implicit);
     }
 }

@@ -5,6 +5,15 @@ use lean_rt::name::mix_hash;
 use lean_rt::view::Str;
 use lean_rt::views::NameView;
 
+/// `lean_nat_hash` over a `BigUint` magnitude: folds little-endian 64-bit limbs with `mix_hash`.
+pub(crate) fn bignat_hash(n: &num_bigint::BigUint) -> u64 {
+    let mut h = 0u64;
+    for (i, w) in n.iter_u64_digits().enumerate() {
+        h = if i == 0 { w } else { mix_hash(h, w) };
+    }
+    h
+}
+
 /// `Level.data` of a level: `zero`'s constant, a handle's or Lean's object's computed field.
 pub(in super::super) fn level_bits<C: Core>(rt: &mut Rt<H<C>>, u: Ref<lean::Level>) -> R<u64> {
     Ok(match u.view(rt)? {

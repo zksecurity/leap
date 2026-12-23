@@ -398,3 +398,7 @@ Lean.instantiateMVarsCore as InstantiateMVarsCore
 Lean.instantiateMVarsCore._lam_0 as InstantiateMVarsCoreST
 Lean.mkAppB as MkAppB
 Leap.deferInfoReport as LeapDeferInfoReport
+Lean.Meta.deltaExpand as MetaDeltaExpand
+Lean.Meta.SimpTheorems.isLemma as SimpTheoremsIsLemma
+Lean.Meta.SimpTheorems.isDeclToUnfold as SimpTheoremsIsDeclToUnfold
+Lean.Meta.SimpTheorems.isLetDeclToUnfold as SimpTheoremsIsLetDeclToUnfold

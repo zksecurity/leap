@@ -48,6 +48,11 @@ pub struct Parsing<C: Core + 'static> {
     ctxs: Vec<(Obj<lean::DataTrie<Str>>, Ctx)>,
     tokens: Option<(TokenTable, Obj<lean::DataTrie<Str>>)>,
     aliases: Option<Obj<lean::TreeImpl<lean::Name, Any>>>,
+    /// Reusable Lean string objects for the current source file and file name across `run_go` calls.
+    input_cache: Option<(Obj<Str>, Obj<Str>)>,
+    /// Last `FileMap.ofString` result, keyed by the owned `Obj<Str>` heap address (which cannot be
+    /// recycled while this cache holds an owned reference).
+    pub(super) file_map_cache: Option<(Obj<Str>, Obj<lean::FileMap>)>,
     /// Last successful header in this task's command. A hit consumes fewer heartbeats, so
     /// switching tasks must preserve the caller's entry and start each child with an empty one.
     pub(super) parsed_header: Option<(Obj<Str>, usize, Obj<lean::ModuleHeader>)>,
@@ -55,7 +60,24 @@ pub struct Parsing<C: Core + 'static> {
 
 impl<C: Core + 'static> Default for Parsing<C> {
     fn default() -> Self {
-        Parsing { native: Rc::default(), ctxs: Vec::new(), tokens: None, aliases: None, parsed_header: None }
+        Parsing {
+            native: Rc::default(),
+            ctxs: Vec::new(),
+            tokens: None,
+            aliases: None,
+            input_cache: None,
+            file_map_cache: None,
+            parsed_header: None,
+        }
+    }
+}
+
+impl<C: Core + 'static> Parsing<C> {
+    /// Drop cached source strings, `FileMap`, and parsed header when leaving a module.
+    pub(super) fn clear_input_cache(&mut self) {
+        self.input_cache = None;
+        self.file_map_cache = None;
+        self.parsed_header = None;
     }
 }
 
@@ -215,10 +237,25 @@ pub fn registered_aliases<C: Core>(e: &mut Elab<C>) -> Result<Vec<(Name, AliasIn
     Ok(result)
 }
 
+/// A Lean parser stored behind a native parser handle: already evaluated, or an imported declaration
+/// deferred until first execution (`Lean.Parser.ParserExtension.mkLazyImportedParser`).
+pub(super) enum LeanParserSlot {
+    Ready(Obj),
+    Lazy(Name),
+}
+
 /// Keep the Lean parser produced by a declaration or alias applied to the supplied parsers.
 pub fn eval_parser<C: Core>(e: &mut Elab<C>, parser: LeanParser, args: &[Obj]) -> Result<(u32, PInfo), String> {
     let mut m = meta(e)?;
     let rt = &mut m.rt;
+    if args.is_empty()
+        && let LeanParser::Declaration(decl) = parser
+        && let Some(first) = super::env::imported_parser_first_tokens(rt, decl).map_err(msg)?
+    {
+        let info = PInfo { first, tokens: Vec::new(), kinds: Vec::new() };
+        rt.host.lean_parsers.push(LeanParserSlot::Lazy(decl));
+        return Ok(((rt.host.lean_parsers.len() - 1) as u32, info));
+    }
     let obj = match parser {
         LeanParser::Declaration(decl) => {
             let n = lean_name_ref(&mut rt.host, decl);
@@ -248,7 +285,7 @@ pub fn eval_parser<C: Core>(e: &mut Elab<C>, parser: LeanParser, args: &[Obj]) -
     let tokens = names(parts.snd().fst());
     let kinds = parts.snd().snd().iter().map(|k| native_name_ref(&mut rt.host, k)).collect();
     let info = PInfo { first, tokens, kinds };
-    rt.host.lean_parsers.push(obj);
+    rt.host.lean_parsers.push(LeanParserSlot::Ready(obj));
     Ok(((rt.host.lean_parsers.len() - 1) as u32, info))
 }
 
@@ -275,7 +312,21 @@ pub fn native_parser<C: Core>(e: &mut Elab<C>, id: u32, info: Option<&PInfo>) ->
 pub fn run_parser_fn<C: Core>(e: &mut Elab<C>, h: u32, input: &str, file: &str, ctx: &Ctx, st: &mut St, native: &mut dyn NativeParsers<C>) -> Result<(), String> {
     let mut m = meta(e)?;
     let rt = &mut m.rt;
-    let p = rt.host.lean_parsers[h as usize].clone();
+    let p = match &rt.host.lean_parsers[h as usize] {
+        LeanParserSlot::Ready(obj) => obj.clone(),
+        LeanParserSlot::Lazy(decl) => {
+            let decl = *decl;
+            let n = lean_name_ref(&mut rt.host, decl);
+            let f = rt.fun_id_of(n);
+            if rt.arity(f).is_none() && !H::<C>::resolve(rt, f).map_err(msg)? {
+                return Err(format!("no IR for parser {}", lean_rt::name::to_string(n)));
+            }
+            let obj = rt.call_objs(f, Vec::new()).map_err(msg)?;
+            obj.mark_persistent();
+            rt.host.lean_parsers[h as usize] = LeanParserSlot::Ready(obj.clone());
+            obj
+        }
+    };
     // The native parsers are lent to the Lean code's callbacks (`native_parser_fn`) for the run.
     let slot = rt.host.parsing.native.clone();
     let r = slot.lend(native, || tokens(rt, &ctx.scope.tokens).and_then(|tokens| {
@@ -290,7 +341,19 @@ pub fn run_parser_fn<C: Core>(e: &mut Elab<C>, h: u32, input: &str, file: &str, 
 fn run_go<C: Core>(rt: &mut Rt<H<C>>, p: Ref<'_>, input: &str, file: &str, ctx: &Ctx, tokens: Obj<lean::DataTrie<Str>>, st: &mut St) -> R<()> {
     // `Parser { info, fn }`.
     let f = p.field(1).to_owned();
-    let inp = Obj::<Str>::string_of(input);
+    let (inp, file_obj) = match &rt.host.parsing.input_cache {
+        Some((cached_inp, cached_file))
+            if cached_inp.borrow().as_str() == input && cached_file.borrow().as_str() == file =>
+        {
+            (cached_inp.clone(), cached_file.clone())
+        }
+        _ => {
+            let inp = Obj::<Str>::string_of(input);
+            let file_obj = Obj::<Str>::string_of(file);
+            rt.host.parsing.input_cache = Some((inp.clone(), file_obj.clone()));
+            (inp, file_obj)
+        }
+    };
     let cc = cacheable(rt, ctx)?;
     let s = encode_state(rt, inp.borrow(), st)?;
     let module = rt.elab().module;
@@ -298,7 +361,7 @@ fn run_go<C: Core>(rt: &mut Rt<H<C>>, p: Ref<'_>, input: &str, file: &str, ctx: 
     let opts = super::options::caller(rt)?;
     let ns = rt.elab().command.scope.ns;
     let ns = super::syntax::lean_name_owned(&mut rt.host, ns);
-    let r = lean_rt::calls::run_parser_fn(rt, f, inp, Obj::string_of(file), env, opts, ns, tokens, cc, s)?;
+    let r = lean_rt::calls::run_parser_fn(rt, f, inp, file_obj, env, opts, ns, tokens, cc, s)?;
     decode_state(rt, r.borrow(), st)
 }
 
@@ -488,3 +551,4 @@ pub(super) fn stx_of<C: Core>(h: &mut H<C>, s: Ref<'_, lean::Syntax>) -> R<Stx> 
         }
     })
 }
+

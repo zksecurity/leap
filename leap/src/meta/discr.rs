@@ -8,7 +8,7 @@ use crate::shared::Shared;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Key {
     Star,
     Other,
@@ -87,7 +87,7 @@ struct Node {
     star: Option<u32>,
     children: Children,
     /// `children` by key, kept for nodes with many children.
-    index: Option<Arc<im::HashMap<Key, u32, rustc_hash::FxBuildHasher>>>,
+    index: Option<Arc<crate::shared::LayeredCopyMap<Key, u32>>>,
 }
 
 impl Default for Node {
@@ -96,6 +96,23 @@ impl Default for Node {
     }
 }
 
+impl Node {
+    /// Clone an inherited zygote node into lane-owned storage without mutating inherited buffers on future edits.
+    fn clone_for_lane_edit(&self) -> Self {
+        let vals = if self.vals.is_empty() { empty_values() } else { Arc::new((*self.vals).clone()) };
+        let children = match &self.children {
+            Children::Empty => Children::Empty,
+            Children::Small(xs) => Children::Small(Arc::new((**xs).clone())),
+            Children::Large(xs) => Children::Large(Arc::new((**xs).clone())),
+        };
+        let index = self.index.as_ref().map(|idx| {
+            let mut copy = (**idx).clone();
+            copy.freeze_for_lane();
+            Arc::new(copy)
+        });
+        Self { vals, star: self.star, children, index }
+    }
+}
 fn empty_values() -> Arc<Vec<u32>> {
     thread_local! { static EMPTY: Arc<Vec<u32>> = Arc::new(Vec::new()); }
     EMPTY.with(Clone::clone)
@@ -637,37 +654,109 @@ type PageGroup = Shared<Vec<NodePage>>;
 /// A snapshot shares all three levels. An edit copies the directory, group and page on its path
 /// the first time that path is written.
 #[derive(Clone, Default)]
+struct LaneNodes {
+    /// Exact 1-bit-per-node bitmap over inherited nodes (`0..frozen_len`) present in `overrides`.
+    /// Frozen tries are the unflushed deltas (`Info::simp_data`, `InstTrie::added`) kept bounded by
+    /// zygote restaging (`LEAP_SIMP_RESTAGE_THMS`, `LEAP_INST_RESTAGE_NODES`), with one bit per node
+    /// of that delta.
+    edited_bits: Shared<Vec<u64>>,
+    /// Lane-local copies of edited inherited nodes (`n < frozen_len`).
+    overrides: im::HashMap<u32, Arc<Node>, rustc_hash::FxBuildHasher>,
+    /// Lane-local appended nodes (`n >= frozen_len`), kept out of inherited `groups`.
+    tail: Shared<Vec<NodePage>>,
+}
+
+#[derive(Clone, Default)]
 struct Nodes {
     groups: Shared<Vec<PageGroup>>,
     len: usize,
+    /// Inherited zygote node count kept read-only in a forked lane (`0` outside a lane).
+    frozen_len: usize,
+    /// Lazily allocated on the first lane mutation so read-only frozen tries pay zero lookup/clone overhead.
+    lane: Option<Shared<LaneNodes>>,
 }
 
 impl Nodes {
+    fn freeze_for_lane(&mut self) {
+        if self.frozen_len == 0 {
+            self.frozen_len = self.len;
+        }
+    }
+
     #[inline]
     fn get(&self, n: u32) -> &Node {
         let i = n as usize;
+        if let Some(lane) = &self.lane {
+            return self.get_layered(lane, i);
+        }
         &self.groups[i / GROUP_NODES][i / PAGE_LEN % GROUP_LEN][i % PAGE_LEN]
+    }
+
+    #[inline]
+    fn get_layered<'a>(&'a self, lane: &'a LaneNodes, i: usize) -> &'a Node {
+        if i < self.frozen_len {
+            if let Some(&word) = lane.edited_bits.get(i >> 6)
+                && (word & (1u64 << (i & 63))) != 0
+            {
+                return lane.overrides.get(&(i as u32)).expect("edited_bits matches overrides");
+            }
+            &self.groups[i / GROUP_NODES][i / PAGE_LEN % GROUP_LEN][i % PAGE_LEN]
+        } else {
+            let j = i - self.frozen_len;
+            &lane.tail[j / PAGE_LEN][j % PAGE_LEN]
+        }
     }
 
     fn get_mut(&mut self, n: u32) -> &mut Node {
         let i = n as usize;
-        &mut self.groups[i / GROUP_NODES][i / PAGE_LEN % GROUP_LEN][i % PAGE_LEN]
+        if self.frozen_len == 0 {
+            return &mut self.groups[i / GROUP_NODES][i / PAGE_LEN % GROUP_LEN][i % PAGE_LEN];
+        }
+        let lane = self.lane.get_or_insert_with(Shared::default);
+        if i < self.frozen_len {
+            let w = i >> 6;
+            let bit = 1u64 << (i & 63);
+            let edited = lane.edited_bits.get(w).copied().unwrap_or(0) & bit != 0;
+            if !edited {
+                let orig = &self.groups[i / GROUP_NODES][i / PAGE_LEN % GROUP_LEN][i % PAGE_LEN];
+                let copy = orig.clone_for_lane_edit();
+                let words = self.frozen_len.div_ceil(64);
+                if lane.edited_bits.len() < words {
+                    lane.edited_bits.resize(words, 0);
+                }
+                lane.edited_bits[w] |= bit;
+                lane.overrides.insert(n, Arc::new(copy));
+            }
+            return Arc::make_mut(lane.overrides.get_mut(&n).expect("override node just inserted"));
+        }
+        let j = i - self.frozen_len;
+        &mut lane.tail[j / PAGE_LEN][j % PAGE_LEN]
     }
 
     fn push(&mut self, node: Node) {
-        if self.len.is_multiple_of(GROUP_NODES) {
-            self.groups.push(PageGroup::default());
+        if self.frozen_len == 0 {
+            if self.len.is_multiple_of(GROUP_NODES) {
+                self.groups.push(PageGroup::default());
+            }
+            let group = self.groups.last_mut().unwrap();
+            if self.len.is_multiple_of(PAGE_LEN) {
+                group.push(NodePage::default());
+            }
+            group.last_mut().unwrap().push(node);
+            self.len += 1;
+            return;
         }
-        let group = self.groups.last_mut().unwrap();
-        if self.len.is_multiple_of(PAGE_LEN) {
-            group.push(NodePage::default());
+        let lane = self.lane.get_or_insert_with(Shared::default);
+        let j = self.len - self.frozen_len;
+        if j.is_multiple_of(PAGE_LEN) {
+            lane.tail.push(NodePage::default());
         }
-        group.last_mut().unwrap().push(node);
+        lane.tail.last_mut().unwrap().push(node);
         self.len += 1;
     }
 
     fn iter(&self) -> impl Iterator<Item = &Node> {
-        self.groups.iter().flat_map(|group| group.iter()).flat_map(|page| page.iter())
+        (0..self.len).map(|i| self.get(i as u32))
     }
 }
 
@@ -806,6 +895,10 @@ impl Trie {
             };
         }
         EMPTY.with(Clone::clone)
+    }
+
+    pub fn freeze_for_lane(&mut self) {
+        self.nodes.freeze_for_lane();
     }
 
     #[inline]
@@ -1228,6 +1321,10 @@ pub struct InstTrie {
 impl InstTrie {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn freeze_for_lane(&mut self) {
+        self.added.freeze_for_lane();
     }
 
     pub fn node_count(&self) -> usize {
@@ -2503,6 +2600,73 @@ impl Meta {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn frozen_trie_isolates_inherited_pages_and_index_on_lane_edits() {
+        use super::*;
+        let mut t = Trie::new();
+        // Create > INDEX_MIN children at root so root gets an `index` map, plus deeper paths.
+        for i in 0..12u32 {
+            t.insert(&[Key::Const(Name(i + 1), 0), Key::Lit(i as u64)], i);
+        }
+        let groups_ptr = t.nodes.groups.as_ptr();
+        let page0_ptr = t.nodes.groups[0][0].as_ptr();
+        let frozen_len = t.node_count();
+        t.freeze_for_lane();
+
+        // Snapshot before lane mutations, then edit existing indexed node (root), existing leaf, and add new nodes.
+        let snap = t.clone();
+        t.insert(&[Key::Const(Name(1), 0), Key::Lit(0)], 999);
+        t.insert(&[Key::Const(Name(100), 1), Key::Star], 1000);
+        t.insert(&[Key::Const(Name(101), 2)], 1001);
+
+        // Inherited backing pages must stay untouched at the same addresses with original values.
+        assert_eq!(t.nodes.groups.as_ptr(), groups_ptr);
+        assert_eq!(t.nodes.groups[0][0].as_ptr(), page0_ptr);
+        assert_eq!(t.nodes.groups[0][0][0].children.len(), 12);
+        assert_eq!(snap.node_count(), frozen_len);
+        assert_eq!(snap.child(0, Key::Const(Name(100), 1)), None);
+
+        // Mutated lane trie sees both inherited and new entries, and flattens cleanly.
+        assert_eq!(t.child(0, Key::Const(Name(1), 0)).is_some(), true);
+        let c1 = t.child(0, Key::Const(Name(1), 0)).unwrap();
+        let leaf = t.child(c1, Key::Lit(0)).unwrap();
+        assert_eq!(t.vals(leaf), &[0, 999]);
+        let c100 = t.child(0, Key::Const(Name(100), 1)).unwrap();
+        let star = t.star(c100).unwrap();
+        assert_eq!(t.vals(star), &[1000]);
+        let c101 = t.child(0, Key::Const(Name(101), 2)).unwrap();
+        assert_eq!(t.vals(c101), &[1001]);
+
+        // Snapshot after an inherited node is already overridden, then edit that same node again
+        // (exercising `Rc::make_mut` on the shared `Rc<Node>` in `overrides`) and verify snapshot isolation.
+        let snap_after_edit = t.clone();
+        t.insert(&[Key::Const(Name(1), 0), Key::Lit(0)], 9999);
+        t.insert(&[Key::Const(Name(102), 3)], 1002);
+        assert_eq!(snap_after_edit.vals(leaf), &[0, 999]);
+        assert_eq!(snap_after_edit.child(0, Key::Const(Name(102), 3)), None);
+        assert_eq!(t.vals(leaf), &[0, 999, 9999]);
+        let c102 = t.child(0, Key::Const(Name(102), 3)).unwrap();
+        assert_eq!(t.vals(c102), &[1002]);
+        // Inherited pages remain unmodified after repeated post-snapshot overrides.
+        assert_eq!(t.nodes.groups[0][0][0].children.len(), 12);
+
+        // Serialized bytes of a frozen/edited trie match an unfrozen trie built with the same operations.
+        let mut plain = Trie::new();
+        for i in 0..12u32 {
+            plain.insert(&[Key::Const(Name(i + 1), 0), Key::Lit(i as u64)], i);
+        }
+        plain.insert(&[Key::Const(Name(1), 0), Key::Lit(0)], 999);
+        plain.insert(&[Key::Const(Name(100), 1), Key::Star], 1000);
+        plain.insert(&[Key::Const(Name(101), 2)], 1001);
+        plain.insert(&[Key::Const(Name(1), 0), Key::Lit(0)], 9999);
+        plain.insert(&[Key::Const(Name(102), 3)], 1002);
+        assert_eq!(bincode::serialize(&t).unwrap(), bincode::serialize(&plain).unwrap());
+
+        let mut flat_arr = FlatArrays::default();
+        let range = t.flatten(&mut flat_arr);
+        assert_eq!((range.1 - range.0) as usize, t.node_count());
+    }
+
     use super::*;
 
     #[test]
