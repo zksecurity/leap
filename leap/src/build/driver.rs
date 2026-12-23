@@ -626,6 +626,7 @@ fn build_with(
         unexposed_defs,
         Some(&set_digests),
     );
+    artifacts.cached = cache.as_ref().map(|c| c.store().to_path_buf());
     if let Some(hashes) = early_kernel_hashes.take() {
         for (k, hash) in hashes {
             artifacts.set_kernel(k as usize, hash);

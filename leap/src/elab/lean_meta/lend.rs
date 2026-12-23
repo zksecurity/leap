@@ -73,6 +73,7 @@ impl<C: Core> Meta<C> {
     /// The thread's meta layer, loaded on first use, working for `e` until the entry is dropped; None when the layer
     /// is off.
     pub(super) fn enter(e: &mut Elab<C>) -> Option<Entered<'_, C>> {
+        e.grind_meta_epoch = e.grind_meta_epoch.wrapping_add(1);
         MutualSlot::enter(&SLOT, Some(e), Self::load).map(Entered)
     }
 

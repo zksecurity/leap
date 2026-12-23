@@ -63,25 +63,70 @@ pub(super) fn smart_unfolding_cached<C: Core>(_rt: &mut Rt<MetaHost<C>>, core: R
     (core.option_flags() & OPT_FLAG_SMART_UNFOLDING) != 0
 }
 
+/// Build a `Lean.Name` with Lean's exact hash from a dot-separated option name.
+fn option_key(name: &str) -> Obj<lean::Name> {
+    let mut key = lean_rt::name::anonymous().to_owned();
+    for part in name.split('.') {
+        key = lean_rt::name::mk_str(key, part);
+    }
+    key
+}
+
+/// The effective value of boolean option `name` (defaulting to `default`), respecting
+/// `ScopeOptions` snapshots, source/project options, and enclosing Lean `set_option ... in`
+/// scopes (`INHERITED`), matching `caller_scope` + `of_scope`.
+pub(in crate::elab) fn read_bool_option<C: Core>(elab: &Elab<C>, name: &str, default: bool) -> bool {
+    let parse = |v: &str| match v {
+        "true" => true,
+        "false" => false,
+        _ => default,
+    };
+    let scope = &elab.command.scope.options;
+    if let Some((opts, from, _)) = inherited().filter(|&(_, _, seq)| !scope.snapshot.as_ref().is_some_and(|s| s.seq > seq)) {
+        if let Some((_, v)) = scope.source().get(from..)
+            .and_then(|tail| tail.iter().rev().find(|(k, _)| k == name))
+        {
+            return parse(v);
+        }
+        let key = option_key(name);
+        return bool_in(opts.borrow(), key.borrow(), default);
+    }
+    if let Some(s) = &scope.snapshot {
+        if let Some((_, v)) = scope.source().iter().rev().find(|(k, _)| k == name) {
+            return parse(v);
+        }
+        let base = s.roots.lock().unwrap().value.acquire();
+        let key = option_key(name);
+        return bool_in(base.borrow(), key.borrow(), default);
+    }
+    elab.scope_option(name).as_deref().map_or(default, parse)
+}
+
+/// Whether tracing is enabled for `class` (e.g. `"grind.ematch.pattern"`), checking `trace.<class>`
+/// and its parent prefixes (`trace.grind.ematch`, `trace.grind`, `trace`) as `Lean.isTracingEnabledFor` does.
+pub(in crate::elab) fn trace_enabled<C: Core>(elab: &Elab<C>, class: &str) -> bool {
+    let full = format!("trace.{class}");
+    let mut cur: &str = &full;
+    loop {
+        // Explicit `false` on a more specific class disables tracing even if a parent is `true`.
+        if read_bool_option(elab, cur, false) {
+            return true;
+        }
+        // Check if `cur` is explicitly set to `false` (stop walking parents).
+        if !read_bool_option(elab, cur, true) {
+            return false;
+        }
+        let Some((parent, _)) = cur.rsplit_once('.') else {
+            return false;
+        };
+        cur = parent;
+    }
+}
+
 /// The effective value of `tactic.fun_induction.unfolding` (default `true`), respecting both
 /// source/project options and enclosing Lean `set_option ... in` scopes (`INHERITED`).
 pub(in crate::elab) fn fun_induction_unfolding<C: Core>(elab: &Elab<C>) -> bool {
-    thread_local! {
-        static KEY: Obj<lean::Name> = {
-            let t = Obj::<lean::Name>::of_str("tactic");
-            let f = Obj::<lean::Name>::str(t, Obj::string_of("fun_induction"));
-            Obj::<lean::Name>::str(f, Obj::string_of("unfolding"))
-        };
-    }
-    if let Some((opts, from, _)) = inherited() {
-        if let Some((_, v)) = elab.command.scope.options.source().get(from..)
-            .and_then(|tail| tail.iter().rev().find(|(k, _)| k == "tactic.fun_induction.unfolding"))
-        {
-            return v != "false";
-        }
-        return KEY.with(|key| bool_in(opts.borrow(), key.borrow(), true));
-    }
-    elab.scope_option("tactic.fun_induction.unfolding").as_deref() != Some("false")
+    read_bool_option(elab, "tactic.fun_induction.unfolding", true)
 }
 
 /// The Lean option reader inherited by a native term and the extent of its source option scope.
