@@ -988,10 +988,8 @@ impl DependencySet {
         // A set names an artifact once: the store's entry of a hash that recurs is its first link.
         let mut seen = rustc_hash::FxHashSet::default();
         links.retain(|(_, hash)| seen.insert(*hash));
-        link_artifacts(links.len(), |i| {
-            let (from, hash) = &links[i];
-            link_artifact(from, &crate::artifact::path(&artifacts, hash))
-        })?;
+        let links: Vec<(PathBuf, PathBuf)> = links.into_iter().map(|(from, hash)| (from, crate::artifact::path(&artifacts, &hash))).collect();
+        link_artifacts(&links)?;
 
         let parser = staging.join(BUILTIN_PARSER);
         std::fs::copy(base.dir.join(BUILTIN_PARSER), &parser).map_err(|e| format!("{}: {e}", parser.display()))?;
@@ -1099,7 +1097,7 @@ impl DependencySet {
                 links.push((resolve_artifact_path(stores, hash), to));
             }
         }
-        link_artifacts(links.len(), |i| link_artifact(&links[i].0, &links[i].1))
+        link_artifacts(&links)
             .unwrap_or_else(|e| crate::cli::fail(&e));
         let replace = |name: &str, bytes: &[u8]| {
             let dest = dir.join(name);
@@ -1442,7 +1440,7 @@ impl DependencySet {
                 links.push((resolve_artifact_path(stores, hash), to));
             }
         }
-        link_artifacts(links.len(), |i| link_artifact(&links[i].0, &links[i].1))
+        link_artifacts(&links)
             .unwrap_or_else(|e| crate::cli::fail(&e));
 
         let ws_prev = prev_idx.modules.split_off(base_len);
@@ -1575,17 +1573,27 @@ fn renew_given_up(dir: &Path, given_up: &std::collections::BTreeSet<Hash>) {
     }
 }
 
-/// Stop placing artifacts on the first failure. Join all the writers before removing the staging directory.
-fn link_artifacts(count: usize, place: impl Fn(usize) -> Result<(), String> + Sync) -> Result<(), String> {
+/// Place each artifact of `links` at the path beside it ([`link_artifact`]), stopping on the first failure. Join all the
+/// writers before removing the staging directory. When an artifact is gone or cannot be read, which only a copy across
+/// filesystems notices, all such ones are given up, and the command runs again (`partial::refused_all`).
+fn link_artifacts(links: &[(PathBuf, PathBuf)]) -> Result<(), String> {
     let failure = std::sync::OnceLock::new();
-    super::par::all_indexed(count, |i| match place(i) {
+    super::par::all_indexed(links.len(), |i| match link_artifact(&links[i].0, &links[i].1) {
         Ok(()) => true,
         Err(e) => {
             let _ = failure.set(e);
             false
         }
     });
-    failure.into_inner().map_or(Ok(()), Err)
+    let Some(failure) = failure.into_inner() else { return Ok(()) };
+    let unreadable = super::par::map(links, |(from, _)| {
+        let e = std::fs::File::open(from).err()?;
+        Some((crate::artifact::hash_of(from)?, None, format!("{}: {e}", from.display())))
+    });
+    let unreadable: Vec<_> = unreadable.into_iter().flatten().collect();
+    if unreadable.is_empty() { return Err(failure); }
+    crate::cli::cleanup_temp_dirs();
+    super::partial::refused_all(&unreadable)
 }
 
 /// The artifact `from` at `to` in a set's store: a hard link on the same filesystem, a copy across filesystems (a set

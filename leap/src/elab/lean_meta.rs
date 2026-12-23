@@ -289,6 +289,9 @@ pub struct MetaHost<C: Core> {
     /// state back (grind's simp calls): the engine terms they hold live until the declaration ends.
     simp_state_caches: Option<(Obj<lean_rt::views::MetaSimpState>, crate::elab::simp::SimpCaches)>,
     grind_simprocs: grind::Simprocs,
+    grind_symbol_prios: Option<grind::SymbolPrioCache>,
+    grind_attr_simprocs: Option<grind::GrindAttrSimprocsCache>,
+    grind_ext_names: FxHashMap<crate::name::Name, Obj<lean_rt::views::Name>>,
     grind_parents: FxHashMap<usize, grind::ParentIndex>,
     /// Instructions synchronizing the engine and Lean's metavariable contexts in the declaration.
     sync_instr: u64,
@@ -800,27 +803,29 @@ impl<C: Core> Host for MetaHost<C> {
                 // calling environment's declarations (e.g. an imported initializer's closure).
                 let found = !d.borrow().is_scalar();
                 let pending_precompiled = rt.has_pending_decl_native(id);
-                let (decl, found_addr, from_build) = if !found {
+                let (decl, found_addr) = if !found {
                     let raw = rt.fns[id as usize].raw_name();
                     let decl = if pending_precompiled {
                         env::precompiled_build_ir_decl(rt, env.ref_handle(), raw).ok().flatten()
                     } else {
                         None
                     };
-                    let decl = match decl {
-                        Some(decl) => decl,
+                    match decl {
+                        Some(decl) => (decl, 0),
                         None => match env::visible_build_ir_decl(rt, raw)
                             .or_else(|| env::visible_dep_ir_decl(rt, id, raw))
                         {
-                            Some(decl) => decl,
-                            None => return Ok(false),
+                            Some(decl) => (decl, 0),
+                            None => match env::enclosing_local_ir_decl(rt, raw) {
+                                Some(decl) => (decl, decl.addr()),
+                                None => return Ok(false),
+                            },
                         },
-                    };
-                    (decl, 0, true)
+                    }
                 } else {
                     let found_decl = d.borrow().field(0).to_owned().persist();
                     let found_addr = found_decl.addr();
-                    let (decl, from_build) = if pending_precompiled && found_decl.tag() == 0 {
+                    let decl = if pending_precompiled && found_decl.tag() == 0 {
                         match env::precompiled_build_ir_decl(rt, env.ref_handle(), rt.fns[id as usize].raw_name()) {
                             Ok(Some(ir)) if ir.tag() == 0 => {
                                 debug_assert!(
@@ -828,19 +833,19 @@ impl<C: Core> Host for MetaHost<C> {
                                     "Section::Entries and Section::Ir fdecl differ for {}",
                                     rt.name_of(id)
                                 );
-                                (ir, true)
+                                ir
                             }
-                            _ => (found_decl, false),
+                            _ => found_decl,
                         }
                     } else {
-                        (found_decl, false)
+                        found_decl
                     };
-                    (decl, found_addr, from_build)
+                    (decl, found_addr)
                 };
                 let ir = decl.downcast::<lean_rt::views::IrDecl>().map_err(Trap)?;
                 rt.add_ir_decl(ir);
                 rt.refuse_signature_errors();
-                if found {
+                if found || found_addr != 0 {
                     rt.host.exts.resolved_ir.insert(id, found_addr);
                 }
                 if (id as usize) < rt.fns.imported_len() {
@@ -2845,6 +2850,9 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         simp_congr_cache: None,
         simp_state_caches: None,
         grind_simprocs: grind::Simprocs::default(),
+        grind_symbol_prios: None,
+        grind_attr_simprocs: None,
+        grind_ext_names: FxHashMap::default(),
         grind_parents: FxHashMap::default(),
         sync_instr: 0,
         core_state: Default::default(),
@@ -9606,9 +9614,6 @@ impl<C: Core> Elab<C> {
     pub(super) fn lean_meta_grind_attribute(&mut self, decl: crate::name::Name, inst: &Stx, name: &str) -> R<()> {
         if Meta::enter(self).is_none() {
             return err(format!("attribute {name} needs the meta layer"));
-        }
-        if matches!(self.m.env_get(decl).map(|c| &c.kind), Some(crate::env::Kind::Def { .. })) {
-            self.eqns_for(decl)?;
         }
         let barriers = self.realization_barriers.len();
         if let Some(block) = self.realizations_off.remove(&decl) {

@@ -977,9 +977,27 @@ fn suspend_live_scope<C: Core>(rt: &mut Rt<H<C>>) -> Option<Rc<Context>> {
     Some(ctx)
 }
 
+fn capture_enclosing_scope<C: Core>(rt: &mut Rt<H<C>>) -> Option<super::EnclosingScope> {
+    let module = rt.elab().module;
+    if module == Name::ANON {
+        return None;
+    }
+    if !rt.host.exts.headers.contains_key(&module.0) {
+        let _ = super::imported(rt, module);
+    }
+    Some(super::EnclosingScope {
+        module,
+        self_mod: super::restored_current_module_id(rt),
+        visible: rt.host.exts.visible.clone(),
+        project: rt.host.exts.project.clone(),
+        base: rt.host.exts.base.clone(),
+    })
+}
+
 #[cold]
 #[inline(never)]
 fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl FnOnce(&mut Rt<H<C>>) -> R<T>) -> R<T> {
+    let enclosing = capture_enclosing_scope(rt);
     let suspended = suspend_live_scope(rt);
     let ctx = rt.host.exts.realizations.context(id);
     let (core, enabled, barriers, initial_view, initial_records) = {
@@ -1007,6 +1025,12 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
             view.layers_ready = true;
         }
         view.swap(&mut rt.host.exts);
+        let pushed_enclosing = if let Some(scope) = enclosing {
+            rt.host.exts.enclosing_scopes.push(scope);
+            true
+        } else {
+            false
+        };
         let revision = super::super::record_revision();
         let records = super::super::RECORDS.with(|r| r.replace(initial_records));
         let active = std::mem::replace(&mut rt.host.exts.realizations.active, id);
@@ -1053,6 +1077,9 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
             // The context's view shares these states: dropping them releases the scope's own copy, if it made one.
             rt.host.exts.applied = Default::default();
         }
+        if pushed_enclosing {
+            rt.host.exts.enclosing_scopes.pop();
+        }
         view.swap(&mut rt.host.exts);
         if view.layers_ready && ctx.cached_layers.get().is_none() {
             ctx.cached_layers.set(Some([
@@ -1085,6 +1112,7 @@ pub(in crate::elab::lean_meta) fn with_command_context<C: Core, T>(
     teardown: impl FnOnce(&mut crate::elab::Elab<C>, &mut crate::elab::Elab<C>),
 ) -> R<T> {
     let id = super::Env::of(frozen_env)?.scope();
+    let enclosing = capture_enclosing_scope(rt);
     let suspended = suspend_live_scope(rt);
     let ctx = rt.host.exts.realizations.context(id);
     let (core, barriers) = {
@@ -1100,7 +1128,7 @@ pub(in crate::elab::lean_meta) fn with_command_context<C: Core, T>(
     // The setup installs the command state captured with this environment, including
     // declaration-time realization visibility.
     setup(&mut elab, rt.elab());
-    let result = rt.with_replaced_elab(&mut elab, |rt| activate_command(rt, id, &ctx, f));
+    let result = rt.with_replaced_elab(&mut elab, |rt| activate_command(rt, id, &ctx, enclosing, f));
     teardown(&mut elab, rt.elab());
     rt.elab().m.restore_realization(elab.m);
     if let Some(ctx) = suspended { *ctx.body.borrow_mut() = None; }
@@ -1119,11 +1147,15 @@ pub(in crate::elab::lean_meta) fn with_reader_context<T>(
     let ctx = rt.host.exts.realizations.context(id);
     rt.elab().realization_barriers = ctx.body().realization_barriers.clone();
     rt.elab().begin_command_records();
-    activate_command(rt, id, &ctx, f)
+    activate_command(rt, id, &ctx, None, f)
 }
 
 fn activate_command<C: Core, T>(
-    rt: &mut Rt<H<C>>, id: usize, ctx: &Context, f: impl FnOnce(&mut Rt<H<C>>) -> R<T>,
+    rt: &mut Rt<H<C>>,
+    id: usize,
+    ctx: &Context,
+    enclosing: Option<super::EnclosingScope>,
+    f: impl FnOnce(&mut Rt<H<C>>) -> R<T>,
 ) -> R<T> {
     let (initial_view, initial_records) = {
         let body = ctx.body();
@@ -1138,6 +1170,12 @@ fn activate_command<C: Core, T>(
         view.layers_ready = true;
     }
     view.swap(&mut rt.host.exts);
+    let pushed_enclosing = if let Some(scope) = enclosing {
+        rt.host.exts.enclosing_scopes.push(scope);
+        true
+    } else {
+        false
+    };
     let records = super::super::RECORDS.with(|r| r.replace(initial_records));
     let active = std::mem::replace(&mut rt.host.exts.realizations.active, id);
     let scopes = &mut rt.host.exts.realizations;
@@ -1176,6 +1214,9 @@ fn activate_command<C: Core, T>(
     rt.host.exts.forget_terms();
     rt.host.exts.base.clear();
     rt.host.exts.applied = Default::default();
+    if pushed_enclosing {
+        rt.host.exts.enclosing_scopes.pop();
+    }
     view.swap(&mut rt.host.exts);
     result
 }
@@ -1273,6 +1314,7 @@ pub(super) fn run_in_command_scope<C: Core>(
     if src_id == 0 || rt.host.exts.realizations.active == src_id {
         return super::super::state::isolated(rt, |rt| f(rt, command_state));
     }
+    let enclosing = capture_enclosing_scope(rt);
     let suspended = suspend_live_scope(rt);
     let src_ctx = rt.host.exts.realizations.context(src_id);
     let run_ctx = register_context(rt, |_slot| Context {
@@ -1312,6 +1354,12 @@ pub(super) fn run_in_command_scope<C: Core>(
             view.layers_ready = true;
         }
         view.swap(&mut rt.host.exts);
+        let pushed_enclosing = if let Some(scope) = enclosing {
+            rt.host.exts.enclosing_scopes.push(scope);
+            true
+        } else {
+            false
+        };
         let records = super::super::RECORDS.with(|r| r.replace(initial_records));
         let active = std::mem::replace(&mut rt.host.exts.realizations.active, run_id);
         let scopes = &mut rt.host.exts.realizations;
@@ -1370,6 +1418,9 @@ pub(super) fn run_in_command_scope<C: Core>(
         rt.host.exts.forget_terms();
         rt.host.exts.base.clear();
         rt.host.exts.applied = Default::default();
+        if pushed_enclosing {
+            rt.host.exts.enclosing_scopes.pop();
+        }
         view.swap(&mut rt.host.exts);
         if view.layers_ready && src_ctx.cached_layers.get().is_none() {
             src_ctx.cached_layers.set(Some([
