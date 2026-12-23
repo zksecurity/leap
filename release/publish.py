@@ -137,7 +137,8 @@ def notes(release: Release) -> str:
 
 def check(release: Release) -> None:
     """RELEASE's commit is on its line and pins its Lean version, its TAG, if there is one, names it, and each build is what
-    its records say: a platform's build of that commit, by the tarball's own metadata too."""
+    its records say: a platform's build of that commit, by the tarball's own metadata too. The x86-64 build used the
+    profile its commit has, trained on the same sources (check-pgo.py)."""
     if subprocess.run(["git", "-C", str(HERE), "merge-base", "--is-ancestor", release.revision, f"origin/{release.line}"]).returncode:
         raise Refused(f"{release.revision} is not on origin/{release.line}")
     if (pinned := git("show", f"{release.revision}:leap/lean-meta/lean-toolchain")) != f"leanprover/lean4:v{release.lean}":
@@ -154,6 +155,10 @@ def check(release: Release) -> None:
             inside = tar.extractfile(f"{name}/metadata.json")
             if inside is None or json.loads(inside.read()) != json.loads((build / "metadata.json").read_text()):
                 raise Refused(f"{build}'s metadata.json is not its tarball's")
+    profile = subprocess.run([sys.executable, "-B", str(HERE / "check-pgo.py"), release.revision, str(release.builds["linux-x86_64"])],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if profile.returncode:
+        raise Refused(f"the profile of {release.builds['linux-x86_64']}: {profile.stdout.strip()}")
 
 
 def make(release: Release, out: Path) -> None:

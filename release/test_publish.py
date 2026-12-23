@@ -67,7 +67,7 @@ class Publish(unittest.TestCase):
         (self.t / "bin/gh").chmod(0o755)
         self.env = dict(os.environ, PATH=f"{self.t}/bin:{os.environ['PATH']}", STATE=str(self.state), OUT=str(self.out), ORIGIN=str(self.t / "origin.git"),
                         T3CODE_THREAD_ID="the-thread", **{f"GIT_{w}_{k}": v for w in ("AUTHOR", "COMMITTER") for k, v in (("NAME", "t"), ("EMAIL", "t@t"))})
-        for name in ("publish.py", "index.sh"):
+        for name in ("publish.py", "check-pgo.py", "index.sh"):
             shutil.copy(HERE / name, self.repo / "release")
         self.write("release/old-branches.txt", "lean-4.36\n")
         self.write("release/tags.txt", "4.36-0.14 4.36.0\n4.37-0.14 4.37.0\n")
@@ -204,6 +204,48 @@ class Publish(unittest.TestCase):
         with open(next(self.b36.glob("*.tar.gz")), "ab") as f:
             f.write(b"x")
         self.refused("SHA256SUMS is not of its", self.b36, self.b37)
+
+    def profiled(self, branch: str, lean: str) -> tuple[Path, dict[str, Any]]:
+        """BRANCH's head with a profile trained on it, on origin, and its build, whose record names that profile."""
+        self.git("switch", "-q", branch)
+        trained = self.git("rev-parse", "HEAD")
+        (self.repo / "leap/pgo").mkdir(exist_ok=True)
+        self.write("leap/pgo/leap.profdata.zst", f"counts {lean}")
+        self.write("leap/pgo/training.txt", f"{lean}sha\nrustc 1\n{trained}\nx86\ncrates\n")
+        self.git("add", "leap/pgo")
+        self.git("commit", "-qm", "profile")
+        self.git("push", "-q", "origin", branch)
+        revision = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", "main")
+        shutil.rmtree(self.t / f"build-{lean}-linux-x86_64")
+        record = {"environment": {"SOURCE_DATE_EPOCH": "1797989055"}, "target": "x86", "rustc": {"version": "rustc 1"},
+                  "pgo": {"hashMismatches": 0, "sha256": f"{lean}sha", "revision": trained, "host": "x86"}}
+        build = self.build(revision, lean)
+        (build / "build.json").write_text(json.dumps(record))
+        return build, record
+
+    def test_builds_with_their_own_lines_profiles_are_published(self) -> None:
+        self.b37, self.b36 = self.profiled("main", "4.37.0")[0], self.profiled("lean-4.36", "4.36.0")[0]
+        self.finishes()
+
+    def test_a_build_without_its_profile_stops_both(self) -> None:
+        self.b37 = self.profiled("main", "4.37.0")[0]
+        self.b36, record = self.profiled("lean-4.36", "4.36.0")
+        for changed, why in (({"pgo": None}, "Missing release profile record"),
+                             ({"pgo": {**record["pgo"], "hashMismatches": 3}}, "Refresh the release profile"),
+                             ({"pgo": {**record["pgo"], "sha256": "4.37.0sha"}}, "does not match the candidate's checked-in profile")):
+            with self.subTest(why=why):
+                (self.b36 / "build.json").write_text(json.dumps({**record, **changed}))
+                self.refused(why, self.b36, self.b37)
+
+    def test_a_change_after_the_training_stops_both(self) -> None:
+        self.b37, record = self.profiled("main", "4.37.0")
+        self.write("leap/fix.rs", "a fix")
+        self.git("add", "leap/fix.rs")
+        self.pushed("a fix without a new profile")
+        build = self.other(self.git("rev-parse", "HEAD"))
+        (build / "build.json").write_text(json.dumps(record))
+        self.refused("Release sources differ from the training revision", self.b36, build)
 
     def drafts(self) -> dict[str, bool]:
         return {t: r["draft"] for t, r in self.releases().items()}
