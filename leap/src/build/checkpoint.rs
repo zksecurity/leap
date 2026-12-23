@@ -1645,10 +1645,7 @@ impl WsKernelCapture {
 /// Dependency kernel image backing a preselected workspace kernel image (either already leased on disk, or built
 /// on demand only if the workspace kernel image fails to load or fails mid-install verification).
 pub(super) enum WsFallbackDep {
-    Ready {
-        path: std::path::PathBuf,
-        sections: Vec<(u32, crate::artifact::Hash)>,
-    },
+    Ready(super::driver::DependencyImage),
     BuildOnDemand {
         source: std::path::PathBuf,
         key: String,
@@ -1662,7 +1659,7 @@ pub(super) enum WsFallbackDep {
 impl WsFallbackDep {
     fn expected_sections(&self) -> &[(u32, crate::artifact::Hash)] {
         match self {
-            Self::Ready { sections, .. } => sections,
+            Self::Ready(image) => &image.sections,
             Self::BuildOnDemand { expected_sections, .. } => expected_sections,
         }
     }
@@ -2095,9 +2092,9 @@ impl<'a> Zygote<'a> {
         ));
     }
 
-    fn materialize_fallback_dep(&mut self, dep: WsFallbackDep) -> (std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>) {
-        match dep {
-            WsFallbackDep::Ready { path, sections } => (path, sections),
+    fn install_fallback_dep(&mut self, dep: WsFallbackDep) {
+        let image = match dep {
+            WsFallbackDep::Ready(image) => image,
             WsFallbackDep::BuildOnDemand {
                 source,
                 key,
@@ -2107,7 +2104,7 @@ impl<'a> Zygote<'a> {
                 ..
             } => {
                 let modules = self.cx.e.m.modules.as_ref().expect("the build's modules");
-                let dep_img = super::driver::build_dep_kernel_image_from_placed(
+                super::driver::build_dep_kernel_image_from_placed(
                     &self.cx.artifacts,
                     modules,
                     &source,
@@ -2115,13 +2112,10 @@ impl<'a> Zygote<'a> {
                     &placed,
                     manifest_meta,
                     Some(dep_partial_axioms_len),
-                );
-                let path = dep_img.lease.path.join("kernel.image");
-                let sections = dep_img.sections.clone();
-                self.fallback_dep_lease = Some(dep_img);
-                (path, sections)
+                )
             }
-        }
+        };
+        self.fallback_dep_lease = super::driver::install_dependencies(self.cx, image);
     }
 
     /// Initialize the zygote's kernel worker from a cached workspace-prefix kernel image when available
@@ -2320,8 +2314,7 @@ impl<'a> Zygote<'a> {
                 ));
             }
         }
-        let (dep_path, dep_secs) = self.materialize_fallback_dep(fallback_dep);
-        super::driver::install_dependencies_from_path(self.cx, &dep_path, dep_secs);
+        self.install_fallback_dep(fallback_dep);
         if let Some(kernel) = self.cx.e.m.kernel.as_mut() {
             let mods: Vec<(u32, String)> = (self.layout.deps..self.layout.names.len())
                 .filter(|&k| self.lane.selected[k])
@@ -2360,17 +2353,13 @@ impl<'a> Zygote<'a> {
         if self.cx.e.m.kernel.is_none() {
             return;
         }
-        let (dep_image_path, dep_sections) = self.materialize_fallback_dep(fb.dep);
-        let Some(kernel) = self.cx.e.m.kernel.as_mut() else { return };
-        let hidden = self.cx.e.m.root_kernels.sources.image_hidden(self.cx.artifacts.unexposed_defs(), &dep_sections);
-        kernel.load_bootstrap_image(&dep_image_path, dep_sections.clone(), hidden)
-            .unwrap_or_else(|e| panic!("falling back to dependency kernel image: {e}"));
+        self.install_fallback_dep(fb.dep);
+        let kernel = self.cx.e.m.kernel.as_mut().expect("the build's kernel");
         let mods: Vec<(u32, String)> = (self.layout.deps..self.layout.names.len())
             .filter(|&k| self.lane.selected[k])
             .map(|k| (k as u32, self.layout.names[k].clone()))
             .collect();
         kernel.register_modules(&mods).expect("register the build's modules on fallback");
-        self.cx.e.m.root_kernels.sources.image = Some((dep_image_path, dep_sections));
         self.cx.e.m.root_kernels.sources.registered = mods;
         self.cx.e.m.root_kernels.sources.imported.clear();
         let kernel_settled: Vec<bool> = (0..self.settled.len()).map(|j| self.is_kernel_settled(j)).collect();
