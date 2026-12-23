@@ -292,6 +292,12 @@ fn synth_cache_spans_cleaned_locals() {
     check_project(&[("Aeneas", include_str!("../fixtures/synth_cache_cleaned_locals.lean"))]);
 }
 
+/// Typeclass search stays within the default heartbeat budget when a local `let` or `have` carries a delayed proof.
+#[test]
+fn delayed_let_value_does_not_exhaust_synth_heartbeats() {
+    check_project(&[("Aeneas", include_str!("../fixtures/delayed_let_synth_budget.lean"))]);
+}
+
 /// Instance retrieval keeps a goal's candidates per reduction settings: a let-bound type a search under simp's
 /// `zetaDelta := false` left folded unfolds in a later search under `zetaDelta := true`.
 #[test]
