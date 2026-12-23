@@ -2167,12 +2167,13 @@ impl<'a> Zygote<'a> {
             Vec::new()
         };
 
-        // Renew images on projected dependencies only during substantial builds.
-        // A short edit may read an image without paying for a new one at shutdown.
         if let WsFallbackDep::Projected { base_key, .. } = &fallback_dep {
             self.shared_base_key = Some(*base_key);
         }
-        let capture = self.shared_base_key.is_none() || self.remaining_unpublished() >= MIN_WS_KERNEL_IMAGE_MODULES;
+        // A short edit may use a shared image without paying for a write at
+        // shutdown, whether the dependencies are built together or projected.
+        let capture = (self.shared_base_key.is_none() && self.dep_kernel_cache.is_none())
+            || self.remaining_unpublished() >= MIN_WS_KERNEL_IMAGE_MODULES;
         let had_preselected = preselected.is_some();
         // 1. Try preselected reusable workspace kernel image (superset or partial prefix aligned with `self.layout`).
         if let Some(cache_source) = ws_kernel_source
