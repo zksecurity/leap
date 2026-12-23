@@ -843,7 +843,7 @@ impl<C: Core> Host for MetaHost<C> {
                 if found {
                     rt.host.exts.resolved_ir.insert(id, found_addr);
                 }
-                if from_build || (id as usize) < rt.fns.imported_len() {
+                if (id as usize) < rt.fns.imported_len() {
                     env::note_build_decl_resolved(rt, id);
                 }
                 Ok(true)

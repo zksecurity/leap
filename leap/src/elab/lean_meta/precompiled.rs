@@ -210,9 +210,16 @@ pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref
                 })
             });
             if let Some((sym, prev_mod)) = &conflicting_sym
-                && NATIVES.with(|n| n.borrow().contains_key(module))
+                && NATIVES.with(|n| {
+                    let n = n.borrow();
+                    n.contains_key(module) || n.contains_key(prev_mod)
+                })
             {
-                panic!("{module}'s @[export] symbol '{sym}' collides with already-loaded module '{prev_mod}' under linked native C libraries");
+                let msg = format!(
+                    "cannot load {module}'s @[export] symbol '{sym}': collides with already-loaded module '{prev_mod}' under linked native C libraries (unsupported)"
+                );
+                crate::build::output::fail_if_supervised(&msg);
+                crate::build::output::stop(None, &msg);
             }
             let global = conflicting_sym.is_none();
             let handle = lean_rt::capi::load_exports_handle(&lib, global)

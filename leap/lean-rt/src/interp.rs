@@ -2692,6 +2692,15 @@ impl<H: Host> Rt<H> {
         }
     }
 
+    /// Undo an `@[export]` link created by [`Self::export`] when a later-loaded module exports the same symbol.
+    pub fn unlink_export(&mut self, f: u32) {
+        if matches!(self.fns[f as usize].kind, Kind::Alias(_)) {
+            self.fns[f as usize].kind = Kind::Missing;
+            self.reset_entry(f);
+        }
+        self.exported_original.remove(&f);
+    }
+
     /// Add an IR declaration (a `Lean.IR.Decl` object).
     pub fn add_ir_decl(&mut self, d: Ref<'_, crate::views::IrDecl>) {
         let _ = self.add_ir_decl_checked(d);
@@ -8653,6 +8662,26 @@ mod tests {
             assert_eq!(rt2.call(f2, &[0, 5]).unwrap(), 5);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn unlink_export_clears_alias_and_exported_original() {
+        let mut rt = Rt::new(TestHost);
+        let imp_n = Obj::<crate::views::Name>::of_str("Test.exportImpl").persist();
+        let ext_n = Obj::<crate::views::Name>::of_str("Test.externCaller").persist();
+        let host_n = Obj::<crate::views::Name>::of_str("Test.hostCaller").persist();
+        let imp = rt.fun_id_of(imp_n);
+        let ext = rt.fun_id_of(ext_n);
+        let host = rt.fun_id_of(host_n);
+        rt.fns[host as usize].host = true;
+        rt.export(ext, imp);
+        rt.export(host, imp);
+        assert!(matches!(rt.fns[ext as usize].kind, Kind::Alias(id) if id == imp));
+        assert_eq!(rt.exported_original.get(&host), Some(&imp));
+        rt.unlink_export(ext);
+        rt.unlink_export(host);
+        assert!(matches!(rt.fns[ext as usize].kind, Kind::Missing));
+        assert!(!rt.exported_original.contains_key(&host));
     }
 
     #[test]

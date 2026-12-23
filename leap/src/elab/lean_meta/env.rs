@@ -1329,7 +1329,6 @@ impl Exts {
 pub struct Exts {
     pub(super) artifacts: BuildImports,
     is_build_image: Vec<bool>,
-    ir_decl_map_cache: Option<(State, lean_rt::name::NameSet)>,
     compiler_entries: compiler::Entries,
     persistent_registry: Option<PersistentRegistry>,
     pub(super) builtin_attributes: reader::Attributes,
@@ -1587,7 +1586,6 @@ pub struct Exts {
     summary_merge_fns: Option<super::simp::trie::summary::SummaryMergeFns>,
     /// Persistent-array-keyed caches for `SimpModuleSummary` / `InstanceModuleSummary` imports.
     pub(in crate::elab::lean_meta) summary_cache: super::simp::trie::summary::SummaryImportCache,
-    ir_decl_map_ext_idx: Option<usize>,
     regular_init_ext_idx: Option<usize>,
     not_regular_init_key: Option<Option<State>>,
     not_regular_init: rustc_hash::FxHashSet<u32>,
@@ -1737,7 +1735,6 @@ impl Exts {
         self.artifacts.module_ir_entries.layer_for_lane();
         self.artifacts.pending_module_ir.layer_for_lane();
         self.realizations.objects_mut().layer_for_lane();
-        self.ir_decl_map_cache = None;
         self.resolve_env = None;
         self.decl_entries_memo_key = None;
         std::mem::forget(std::mem::take(&mut self.decl_entries_memo));
@@ -1966,7 +1963,6 @@ impl Exts {
     }
 
     pub fn forget_terms(&mut self) {
-        self.ir_decl_map_cache = None;
         self.resolve_env = None;
         self.retired_views.clear();
         if let Some(env) = &mut self.diagnostic_env {
@@ -12674,7 +12670,7 @@ pub(super) fn is_multi_owner_encoded<C: Core>(rt: &Rt<H<C>>, encoded: &[u8]) -> 
 
 /// Record an imported dependency function ID shadowed by a build module's IR declaration (e.g. `MetaRuntime`).
 pub(super) fn note_build_decl_resolved<C: Core>(rt: &mut Rt<H<C>>, id: u32) {
-    if (id as usize) < rt.fns.imported_len() {
+    if (id as usize) < rt.fns.imported_len() && !rt.host.exts.artifacts.ir_owners.is_empty() {
         let key = ir_name_key_ref(rt.fns[id as usize].raw_name());
         if rt.host.exts.artifacts.ir_owners.get(key).is_some() {
             rt.host.exts.shadowed_imported_fids.insert(id);
@@ -12797,8 +12793,7 @@ pub fn visible_build_ir_decl<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> Option<R
         ensure_ir_for_name(rt, n, key, cur);
     }
     let owner_ids = smallvec::SmallVec::<[ModuleId; 1]>::from_slice(rt.host.exts.artifacts.ir_owners.get(key)?.as_slice());
-    let has_view = rt.host.exts.visible.is_some();
-    let visible_owners: smallvec::SmallVec<[ModuleId; 1]> = if has_view {
+    let visible_owners: smallvec::SmallVec<[ModuleId; 1]> = if rt.host.exts.visible.is_some() {
         let bp = cur.and_then(|m| rt.host.exts.headers.get(&m.0)).map(|h| &h.build_pos);
         owner_ids.into_iter()
             .filter(|id| bp.map_or_else(|| rt.host.exts.project.iter().any(|&(m, _)| m == *id), |bp| bp.contains_key(id)))
@@ -12832,17 +12827,9 @@ pub struct PendingModuleIr {
 fn index_ir_decls_owners<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId, part: &[(u16, Persistent)]) {
     let Some(ext_id) = rt.host.exts.artifacts.ext_names.get("Lean.IR.declMapExt") else { return };
     let Some(decls) = lookup_entry_part(part, ext_id) else { return };
-    let imported_len = rt.fns.imported_len();
     for k in 0..decls.array_size() {
-        let raw_name = decls.array_get(k).field(0);
-        let name = name_text(raw_name);
+        let name = name_text(decls.array_get(k).field(0));
         rt.host.exts.artifacts.ir_owners.insert(&name, id);
-        if let Ok(lname) = raw_name.downcast::<lean::Name>()
-            && let Some(f) = rt.find_name(lname)
-            && (f as usize) < imported_len
-        {
-            rt.host.exts.shadowed_imported_fids.insert(f);
-        }
     }
     rt.host.exts.artifacts.owners_revision += 1;
 }
@@ -15294,8 +15281,9 @@ fn run_main_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Nam
 /// Give the declarations local to this evaluation their own runtime names
 /// (`Leap.scopeIRDecls`). They include a lakefile's definitions in Lake's
 /// temporary environment and `#eval`'s `_eval` and its closed terms. Returns
-/// the persistent name under which to run `n`.
-fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Name>) -> R<Ref<'static, lean::Name>> {
+/// `Some(name)` under which to run `n`, or `None` when `n` has no IR declaration
+/// in `env` and is not a host primitive.
+fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Name>) -> R<Option<Ref<'static, lean::Name>>> {
     let module = rt.elab().module;
     let module_env = environment(rt, module)?;
     let find = |rt: &mut Rt<H<C>>, env: Ref<'_>, m: Ref<'_, lean::Name>| -> R<Option<Obj<lean::IrDecl>>> {
@@ -15313,9 +15301,16 @@ fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Nam
             continue;
         }
         let decl = find(rt, env, m)?;
+        if decl.is_none() && m.same(n) {
+            let fun = &rt.fns[f as usize];
+            if !fun.host && !fun.kind.is_prim() {
+                return Ok(None);
+            }
+        }
         let changed = decl.as_ref().is_some_and(|d| {
             rt.host.exts.resolved_ir.get(&f).is_some_and(|&prev| prev != d.borrow().addr())
-                || rt.fns.quick_decl_addr(f as usize).is_some_and(|prev| prev != d.borrow().addr())
+                || (is_multi_owner_fun(rt, f, m.erase())
+                    && rt.fns.quick_decl_addr(f as usize).is_some_and(|prev| prev != d.borrow().addr()))
         });
         // An import cannot refer to this evaluation's local declarations. Stop at
         // that edge unless the runtime holds another environment's definition.
@@ -15338,12 +15333,12 @@ fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Nam
         }
     }
     if own.is_empty() {
-        return Ok(n);
+        return Ok(Some(n));
     }
     let own: Vec<Ref<'static, lean::IrDecl>> = own.into_iter().map(Obj::persist).collect();
     let key = (rt.fun_id_of(n), own.iter().map(|d| d.addr()).collect::<Vec<_>>());
     if let Some(&scoped) = rt.host.exts.eval_scoped.get(&key) {
-        return Ok(scoped);
+        return Ok(Some(scoped));
     }
     let k = rt.host.exts.eval_scopes;
     rt.host.exts.eval_scopes += 1;
@@ -15355,7 +15350,7 @@ fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Nam
     }
     rt.refuse_signature_errors();
     rt.host.exts.eval_scoped.insert(key, scoped);
-    Ok(scoped)
+    Ok(Some(scoped))
 }
 /// A `Except String _` error of `msg`.
 fn except_error(msg: &str) -> Obj {
@@ -15409,48 +15404,6 @@ fn ordinary_ext_state_addr<C: Core>(rt: &mut Rt<H<C>>, env_obj: Ref<'_>, idx: us
     Ok(ordinary_ext_state(rt, env_obj, idx)?.map(|s| s.map(|st| st.addr())))
 }
 
-/// Whether `n` is not defined locally in `env`'s `Lean.IR.declMapExt` (so an already-imported
-/// function can be evaluated directly without `ir_get_sorry_dep` / `load_reachable`).
-fn ir_decl_map_allows_direct<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Name>) -> R<bool> {
-    let idx = match rt.host.exts.ir_decl_map_ext_idx {
-        Some(i) => i,
-        None => {
-            let Some(i) = pext_idx_by_name(rt, "Lean.IR.declMapExt")? else { return Ok(false); };
-            rt.host.exts.ir_decl_map_ext_idx = Some(i);
-            i
-        }
-    };
-    let Some(s_env) = ordinary_ext_state(rt, env, idx)? else { return Ok(false); };
-    let base_addr = rt.host.exts.base.get(&idx).map(State::addr);
-    if s_env.as_ref().map(State::addr) == base_addr {
-        return Ok(true);
-    }
-    let Some(state) = s_env else { return Ok(false); };
-    let rebuild = rt.host.exts.ir_decl_map_cache.as_ref().is_none_or(|(cached, _)| cached.addr() != state.addr());
-    if rebuild {
-        let payload = state.ref_handle().field(1);
-        if payload.is_scalar() || payload.num_objs() < 1 {
-            return Ok(false);
-        }
-        let mut names = lean_rt::name::NameSet::default();
-        let mut list = payload.field(0);
-        while !list.is_scalar() {
-            let decl = list.field(0);
-            if decl.is_scalar() || decl.num_objs() < 1 {
-                return Ok(false);
-            }
-            let Ok(dname) = decl.field(0).downcast::<lean::Name>() else {
-                return Ok(false);
-            };
-            names.insert(NameKey::of(dname));
-            list = list.field(1);
-        }
-        rt.host.exts.ir_decl_map_cache = Some((state, names));
-    }
-    let (_, local_names) = rt.host.exts.ir_decl_map_cache.as_ref().expect("ir_decl_map_cache");
-    Ok(!local_names.contains(&NameRef(n)))
-}
-
 fn is_regular_init_cached<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, f: u32, n: Ref<'_, lean::Name>) -> R<bool> {
     let idx = match rt.host.exts.regular_init_ext_idx {
         Some(i) => Some(i),
@@ -15492,20 +15445,14 @@ fn is_imported_for_eval<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lea
         return Ok(false);
     }
     let checked = Env::resolve(rt, env)?;
-    if !checked.engine() {
+    if !checked.engine() || lean_states(checked.exts()) {
         return Ok(false);
     }
     let id = checked.scope();
     if id != 0 && rt.host.exts.realizations.active() != id && realize::context_module(rt, id) != rt.elab().module {
         return Ok(false);
     }
-    if current_module_idx(rt, n.erase(), false)?.is_none() {
-        return Ok(false);
-    }
-    if lean_states(checked.exts()) {
-        return ir_decl_map_allows_direct(rt, env, n);
-    }
-    Ok(true)
+    Ok(current_module_idx(rt, n.erase(), false)?.is_some())
 }
 
 fn eval_const_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Name>) -> R<Obj> {
@@ -15528,23 +15475,17 @@ fn eval_const_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Name
             }
         }
     } else {
-        let in_env = lean_rt::calls::find_ir_decl(rt, env.to_owned(), n.to_owned())?;
-        let is_host_prim = found_f.is_some_and(|f| {
-            let fun = &rt.fns[f as usize];
-            fun.host || fun.kind.is_prim()
-        });
-        if in_env.borrow().get().is_none() && !is_host_prim {
-            return Ok(except_error(&format!("unknown declaration '{}' (no IR)", n.to_string())));
-        }
         let dep = lean_rt::calls::ir_get_sorry_dep(rt, env.to_owned(), n.to_owned())?;
         if let Some(culprit) = dep.borrow().get() {
             return Ok(except_error(&format!("cannot evaluate code because '{}' uses 'sorry' and/or contains errors", culprit.to_string())));
         }
-        let scoped = load_reachable(rt, env, n)?;
+        let Some(scoped) = load_reachable(rt, env, n)? else {
+            return Ok(except_error(&format!("(interpreter) unknown declaration '{}'", n.to_string())));
+        };
         rt.fun_id_of(scoped)
     };
     if !rt.fns.has_head(f as usize) {
-        return Ok(except_error(&format!("unknown declaration '{}' (no IR)", n.to_string())));
+        return Ok(except_error(&format!("(interpreter) unknown declaration '{}'", n.to_string())));
     }
     if direct && let Some(culprit) = rt.fns.quick_sorry_dep(f as usize) {
         return Ok(except_error(&format!("cannot evaluate code because '{culprit}' uses 'sorry' and/or contains errors")));
@@ -15809,17 +15750,20 @@ pub(super) fn imported_parser_first_tokens<C: Core>(
     rt: &mut Rt<H<C>>,
     decl: Name,
 ) -> R<Option<crate::parse::engine::First>> {
-    // Use `defining_module_of` rather than `module_of`: in the zygote right after `enter_module_for_restore`,
-    // `Elab::module` is `Name::ANON` while `modules.current` still points to the just-restored module; warming
-    // that module's parsers in the zygote must still keep them lazy instead of evaluating them eagerly.
+    // A module currently being elaborated has not yet exported its `OLeanEntry.parser` entries,
+    // so its own parsers must be evaluated eagerly. When warming an already-restored module's
+    // parsers in the zygote (`is_restore_view()`), its entries are already installed, so keep
+    // them lazy rather than evaluating them eagerly.
     let Some(owner) = rt.elab().m.defining_module_of(decl) else {
         return Ok(None);
     };
     let current = rt.elab().module;
-    if owner == current {
+    let restoring = rt.elab().m.is_restore_view();
+    if owner == current && !restoring {
         return Ok(None);
     }
     let src_opt = if current != Name::ANON
+        && owner != current
         && let Ok(imp) = imported(rt, current)
     {
         imp.by_native_module.get(&owner).copied().and_then(|k| {

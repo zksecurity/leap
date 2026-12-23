@@ -524,7 +524,7 @@ fn sibling_isolation_eval_const_unimported() {
             ("S/DefB.lean", "def onlyInDefB : Nat := 7\n"),
             (
                 "S/UseB.lean",
-                "import Lean\nimport S.DefB\nopen Lean Elab Term\nelab \"eval_unimp\" : term => do\n  let env ← getEnv\n  match unsafe env.evalConst Nat {} `onlyInDefA with\n  | .ok n => throwError s!\"leaked unimported constant: {n}\"\n  | .error _ => return mkNatLit 1\ndef useB : Nat := eval_unimp\nexample : useB = 1 := rfl\n",
+                "import Lean\nimport S.DefB\nopen Lean Elab Term\nelab \"eval_unimp\" : term => do\n  let env ← getEnv\n  match unsafe env.evalConst Nat {} `onlyInDefA with\n  | .ok n => throwError s!\"leaked unimported constant: {n}\"\n  | .error e =>\n    if e != \"(interpreter) unknown declaration 'onlyInDefA'\" then\n      throwError s!\"unexpected evalConst error: {e}\"\n    logInfo e\n    return mkNatLit 1\ndef useB : Nat := eval_unimp\nexample : useB = 1 := rfl\n",
             ),
             ("S/LateB.lean", "import S.UseB\ndef lateB : Nat := eval_unimp\nexample : lateB = 1 := rfl\n"),
         ],

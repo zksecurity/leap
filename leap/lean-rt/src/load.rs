@@ -173,6 +173,21 @@ fn link<H: Host>(
         exports.remove(sym);
         new_exports.remove(sym);
     }
+    if start_fn > 0 && !colliding_exports.is_empty() {
+        for f in 0..start_fn {
+            if !rt.fns.quick_slot_meta(f).1 {
+                continue;
+            }
+            let hits = rt.fns[f]
+                .head
+                .as_ref()
+                .and_then(|h| h.extern_symbols())
+                .is_some_and(|syms| syms.iter().any(|s| colliding_exports.contains(s)));
+            if hits {
+                rt.unlink_export(f as u32);
+            }
+        }
+    }
     // Link externs in newly scanned functions against all exports (only externs' signatures are read).
     for f in start_fn..rt.fns.len() {
         if !rt.fns.quick_slot_meta(f).1 {
