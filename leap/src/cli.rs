@@ -2972,7 +2972,7 @@ fn publish_cached_plan(cached: &Path, path: &Path) -> std::io::Result<()> {
 }
 
 /// Publish a file only after its writer has finished, including a copy across filesystems.
-fn publish_file(path: &Path, write: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
+pub(crate) fn publish_file(path: &Path, write: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let tmp = path.with_file_name(format!("{name}.tmp-{}", unique_suffix()));
     let result = write(&tmp).and_then(|()| std::fs::rename(&tmp, path));
