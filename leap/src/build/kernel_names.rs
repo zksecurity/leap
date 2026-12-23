@@ -275,10 +275,85 @@ pub fn check(path: &std::path::Path, closure: &[(&str, Hash)], open: impl Fn(&Ha
     });
     let body: FxHashMap<(u32, u32), Body> = need.iter().zip(read).flat_map(|((m, _), v)| v.into_iter().map(move |(i, b)| ((*m, i), b))).collect();
     let mut same = true;
+    let mut mentioned: Vec<u128> = Vec::new();
     for (x, c) in &groups {
         let first = &body[&c[0]];
         same &= index.has(4, *x) || !index.has(5, *x);
-        for at in c { let b = &body[at]; same &= b.theorem && b.params == first.params && b.by_name == first.by_name && !b.mentions.iter().any(|m| { let n = name(m.0, m.1); index.has(4, n) || groups.contains_key(&n) }); }
+        for at in c { let b = &body[at]; mentioned.extend(b.mentions.iter().map(|m| name(m.0, m.1))); same &= b.theorem && b.params == first.params && b.by_name == first.by_name && !b.mentions.iter().any(|m| { let n = name(m.0, m.1); index.has(4, n) || groups.contains_key(&n) }); }
+    }
+    let limit: usize = std::env::var("LEAP_TRIAL_NAMES_UPDATE").ok().map_or(usize::MAX, |n| n.parse().unwrap());
+    if coherent && same && (changed.len() >= limit || closure.len() + limit <= n) {
+        let t = std::time::Instant::now();
+        let sections: Vec<Hash> = arts.iter().map(|a| a.place(Section::Kernel).unwrap().2).collect();
+        let bytes = update(&index, closure, &inside, &changed, &names, &sections, &heads.iter().map(|h| h.imports.iter().map(|(m, _)| place(m)).collect()).collect::<Vec<Vec<u32>>>(), mentioned);
+        let new = path.with_extension(format!("new-{}", std::process::id()));
+        std::fs::write(&new, &bytes).unwrap(); std::fs::rename(&new, path).unwrap();
+        lean_rt::interp::trial_mark(&format!("names index updated in {} us, {} modules changed", t.elapsed().as_micros(), changed.len()));
     }
     (coherent && same, format!("{} of {} modules changed, {} declarations, {} repeated names in {} modules, coherent {coherent}, same {same}", changed.len(), closure.len(), names.iter().map(Vec::len).sum::<usize>(), groups.len(), need.len()))
+}
+
+/// The index of `closure` from that of an earlier one: its modules that are the same keep their part. `changed` are the
+/// others by position (after the index's modules for ones it lacks), with their names, kernel sections and imports.
+#[allow(clippy::too_many_arguments)]
+fn update(index: &Index, closure: &[(&str, Hash)], inside: &[bool], changed: &[(u32, Hash)], names: &[Vec<u128>], sections: &[Hash], imports: &[Vec<u32>], mut mentioned: Vec<u128>) -> Vec<u8> {
+    let n = index.count(0);
+    let now: FxHashMap<u32, usize> = changed.iter().enumerate().map(|(i, c)| (c.0, i)).collect();
+    let order: Vec<u32> = (0..n as u32).filter(|&p| inside[p as usize]).chain(changed.iter().map(|c| c.0).filter(|&p| p as usize >= n)).collect();
+    assert_eq!(order.len(), closure.len());
+    let mut to = vec![u32::MAX; n + changed.len()];
+    for (new, &old) in order.iter().enumerate() { to[old as usize] = new as u32; }
+    let spelled_new: FxHashMap<Hash, u128> = closure.iter().map(|(m, h)| (*h, spelled(m))).collect();
+    let row_at = |p: usize| if p == n { index.count(2) } else { index.u32(index.at(0) + p * MODULE + 84) as usize };
+    let (mut modules, mut edges, mut rows, mut count, mut row) = (Vec::new(), Vec::<u8>::new(), Vec::<u8>::new(), 0u32, 0u32);
+    for &p in &order {
+        let at = index.at(0) + p as usize * MODULE;
+        match now.get(&p) {
+            Some(&i) => { modules.extend(spelled_new[&changed[i].1].to_le_bytes()); modules.extend(changed[i].1); modules.extend(sections[i]); }
+            None => modules.extend(&index.map[at..at + 80]),
+        }
+        modules.extend(count.to_le_bytes()); modules.extend(row.to_le_bytes());
+        match now.get(&p) {
+            Some(&i) => { for &j in &imports[i] { edges.extend(to[j as usize].to_le_bytes()); count += 1; } for x in &names[i] { rows.extend(x.to_le_bytes()); row += 1; } }
+            None => {
+                for j in index.imports(p as usize) { edges.extend(to[j as usize].to_le_bytes()); count += 1; }
+                let (a, b) = (row_at(p as usize), row_at(p as usize + 1)); rows.extend(&index.map[index.at(2) + 16 * a..index.at(2) + 16 * b]); row += (b - a) as u32;
+            }
+        }
+    }
+    let mut fresh: Vec<(u128, u32, u32)> = names.iter().zip(changed).flat_map(|(v, c)| { let m = to[c.0 as usize]; v.iter().enumerate().map(move |(i, &x)| (x, m, i as u32)) }).collect();
+    fresh.sort_unstable();
+    let (mut sorted, mut repeated, mut last, mut fresh) = (Vec::with_capacity(24 * row as usize), Vec::new(), (0u128, u32::MAX), fresh.into_iter().peekable());
+    let mut push = |x: (u128, u32, u32)| {
+        if last.1 != u32::MAX && x.0 == last.0 && x.1 != last.1 && repeated.last() != Some(&x.0) { repeated.push(x.0); }
+        last = (x.0, x.1); sorted.extend(x.0.to_le_bytes()); sorted.extend(x.1.to_le_bytes()); sorted.extend(x.2.to_le_bytes());
+    };
+    let at = index.at(3);
+    for i in 0..index.count(3) {
+        let m = index.u32(at + 24 * i + 16);
+        if !inside[m as usize] || now.contains_key(&m) { continue; }
+        let x = index.u128(at + 24 * i);
+        while fresh.peek().is_some_and(|f| f.0 < x) { push(fresh.next().unwrap()); }
+        push((x, to[m as usize], index.u32(at + 24 * i + 20)));
+    }
+    for f in fresh { push(f); }
+    mentioned.extend((0..index.count(5)).map(|i| index.u128(index.at(5) + 16 * i))); mentioned.sort_unstable(); mentioned.dedup();
+    let mut bytes = Vec::with_capacity(32 + modules.len() + edges.len() + rows.len() + sorted.len());
+    for c in [order.len(), count as usize, row as usize, sorted.len() / 24, repeated.len(), mentioned.len(), 0, 0] { bytes.extend((c as u32).to_le_bytes()); }
+    bytes.extend(modules); bytes.extend(edges); bytes.extend(rows); bytes.extend(sorted);
+    for x in repeated.iter().chain(&mentioned) { bytes.extend(x.to_le_bytes()); }
+    bytes
+}
+
+/// A readable summary of an index, the same for two indexes of the same closure whatever their modules' order, but for the
+/// mentioned names, of which an updated index may keep more.
+pub fn describe(path: &std::path::Path) {
+    let index = Index { map: crate::artifact::map_immutable(&std::fs::File::open(path).unwrap()).unwrap() };
+    let n = index.count(0); let module = |p: usize| index.u128(index.at(0) + p * MODULE);
+    let mut lines: Vec<String> = (0..n).map(|p| { let at = index.at(0) + p * MODULE; let end = if p + 1 == n { index.count(2) } else { index.u32(at + MODULE + 84) as usize };
+        format!("{:032x} {} {} {:?} {}", module(p), crate::artifact::hex(&index.map[at + 16..at + 48].try_into().unwrap()), crate::artifact::hex(&index.map[at + 48..at + 80].try_into().unwrap()), index.imports(p).map(|j| module(j as usize)).collect::<Vec<_>>(), blake3::hash(&index.map[index.at(2) + 16 * index.u32(at + 84) as usize..index.at(2) + 16 * end]).to_hex()) }).collect();
+    let mut by_name: Vec<(u128, u128, u32)> = (0..index.count(3)).map(|i| { let at = index.at(3) + 24 * i; (index.u128(at), module(index.u32(at + 16) as usize), index.u32(at + 20)) }).collect();
+    assert!(by_name.is_sorted_by_key(|x| x.0)); by_name.sort_unstable(); lines.sort();
+    let mut h = blake3::Hasher::new(); for l in &lines { h.update(l.as_bytes()); } for x in &by_name { h.update(format!("{x:?}").as_bytes()); } h.update(&index.map[index.at(4)..index.at(5)]);
+    println!("{} {n} modules, {} declarations, {} repeated, {} mentioned", h.finalize().to_hex(), by_name.len(), index.count(4), index.count(5));
 }

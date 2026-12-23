@@ -4870,6 +4870,28 @@ impl Workspace {
         };
         let prior_set = (!is_deps).then(|| self.set());
         let hits = cached_prefix(&cache, base_view, &unbuilt, &settings, native_keys, &self.dir, prior_set.as_deref(), cfg.no_olean, true, !is_deps, &preferred_stand_ins);
+        // Trial: the misses that may be open roots, each with its module key and its imports, and the artifacts known here.
+        let open_trial = std::env::var_os("LEAP_TRIAL_OPEN_ROOTS").is_some() && !is_deps && matches!(exact_set, ExactSet::None);
+        let mut open_misses: Vec<(String, crate::artifact::Hash, Vec<String>)> = Vec::new();
+        let mut open_known: rustc_hash::FxHashMap<String, crate::artifact::Hash> = Default::default();
+        let open_dir = crate::artifact::user_cache().join("deferred-leaves");
+        if open_trial && hits.len() < unbuilt.len() {
+            let hit: rustc_hash::FxHashSet<&str> = hits.iter().map(|h| h.0.as_str()).collect();
+            let (toolchain, canon_ws) = (base_view.toolchain_key(), crate::build::user_cache::canonical_path(&self.dir));
+            for m in unbuilt.iter().filter(|m| !hit.contains(m.name.as_str())) {
+                let Some(mk) = cache.module_key_for_file(&m.file, &toolchain, &m.name, settings[&m.name].get(), native_keys.get(&m.name).map(String::as_str), &canon_ws) else { continue };
+                open_misses.push((m.name.clone(), mk, m.imports.iter().map(|i| i.module.clone()).collect()));
+            }
+            let wanted: rustc_hash::FxHashSet<&str> = open_misses.iter().flat_map(|m| m.2.iter().map(String::as_str)).collect();
+            open_known.extend(base_view.hashes_map().into_iter().filter(|(n, _)| wanted.contains(n)).map(|(n, h)| (n.to_owned(), h)));
+            open_known.extend(hits.iter().filter(|h| !h.3 && wanted.contains(h.0.as_str())).map(|h| (h.0.clone(), h.2.artifact)));
+        }
+        let open_record = |known: &rustc_hash::FxHashMap<String, crate::artifact::Hash>, (_, mk, imports): &(String, crate::artifact::Hash, Vec<String>)| {
+            let imports: Option<Vec<_>> = imports.iter().map(|i| known.get(i).copied()).collect();
+            imports.map(|i| open_dir.join(crate::artifact::hex(&crate::build::user_cache::UserCache::key(mk, &i))))
+        };
+        let still_open = !open_misses.is_empty() && open_misses.len() == unbuilt.len() - hits.len() && open_misses.iter().all(|m| open_record(&open_known, m).is_some_and(|p| p.exists()));
+        lean_rt::interp::trial_mark(&format!("front looked for open roots: {} misses, all open {still_open}", unbuilt.len() - hits.len()));
         let any_required_iface_hit = match exact_set {
             ExactSet::None => false,
             ExactSet::All => hits.iter().any(|(_, _, _, is_iface)| *is_iface),
@@ -4878,10 +4900,15 @@ impl Workspace {
                 hits.iter().any(|(m, _, _, is_iface)| *is_iface && needed.contains(m.as_str()))
             }
         };
-        if hits.len() == unbuilt.len() && !any_required_iface_hit {
+        if (hits.len() == unbuilt.len() || still_open) && !any_required_iface_hit {
             let hits: Vec<(String, crate::build::user_cache::Entry, bool)> =
                 hits.into_iter().map(|(m, _, entry, is_iface)| (m, entry, is_iface)).collect();
             cached_build(&cache, plan, out, &hits);
+            if still_open {
+                use std::io::Write;
+                let mut status = std::fs::File::options().append(true).open(out.join("status.jsonl")).expect("the build's rows");
+                for (m, ..) in &open_misses { writeln!(status, "{}", serde_json::json!({"module": m, "status": "built", "cached": true, "open": true})).expect("an open root's row"); }
+            }
             if !is_deps && !unbuilt.is_empty() {
                 let n = unbuilt.len();
                 let noun = if n == 1 { "module" } else { "modules" };
@@ -5188,6 +5215,17 @@ impl Workspace {
                 is_deps,
                 &scope,
             );
+            if !open_misses.is_empty() && let Ok(status) = std::fs::read_to_string(out.join("status.jsonl")) {
+                let rows: Vec<serde_json::Value> = status.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+                for r in &rows { if r.get("ifaceHit").is_none() && let (Some(m), Some(a)) = (r["module"].as_str(), r["artifact"].as_str()) { open_known.insert(m.to_owned(), crate::artifact::of_hex(a).expect("an artifact")); } }
+                for r in rows.iter().filter(|r| r["open"] == true && r["status"] == "built" && r.get("ifaceHit").is_none()) {
+                    let m = r["module"].as_str().expect("a module");
+                    let messages = std::fs::metadata(out.join(format!("{m}.messages"))).is_ok_and(|f| f.len() > 0);
+                    if !messages && let Some(record) = open_misses.iter().find(|o| o.0 == m).and_then(|o| open_record(&open_known, o)) {
+                        std::fs::create_dir_all(&open_dir).and_then(|()| std::fs::write(&record, "")).expect("an open root's record");
+                    }
+                }
+            }
             drop(ws_lease);
             drop(stand_ins_spill);
             if let Some(packing) = packing { packing.join().expect("pack beside"); }
