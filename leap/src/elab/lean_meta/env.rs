@@ -1293,12 +1293,53 @@ impl CachedIrDecl {
     }
 }
 
+/// Outer elaboration scope temporarily suspended while running inside a narrower
+/// `realize::isolated_scope`, `run_in_command_scope`, or `with_command_context`.
+/// Captures the outer scope's import visibility and live extension states in O(1) so runtime IR
+/// and precompiled-symbol resolution inside the narrower scope (e.g. `mkEmptyEnvironment` invoking
+/// an enclosing module's `EnvExtension.mkInitial` closure) can resolve functions from the enclosing
+/// scope without exposing unimported siblings.
+pub(super) struct EnclosingScope {
+    pub(super) module: Name,
+    pub(super) self_mod: Option<ModuleId>,
+    pub(super) visible: Option<crate::shared::Shared<FxHashMap<usize, bool>>>,
+    pub(super) project: crate::shared::Shared<Vec<(ModuleId, bool)>>,
+    pub(super) base: ExtensionStates,
+}
+
 impl Exts {
     fn cache_ir_decl(&mut self, module: ModuleId, decl: Ref<'static>) {
         let name = decl.field(0);
         let hash = CachedIrDecl::hash(name);
         self.build_ir_cache.entry(hash, |e| e.matches(hash, name), |e| e.hash)
             .or_insert(CachedIrDecl { hash, module, decl });
+    }
+
+    fn scope_sees_build_module(&self, scope: &EnclosingScope, id: ModuleId) -> bool {
+        if scope.self_mod == Some(id) {
+            return true;
+        }
+        if let Some(h) = self.headers.get(&scope.module.0) && h.from_modules {
+            return h.build_pos.contains_key(&id);
+        }
+        match &scope.visible {
+            None => true,
+            Some(_) => scope.project.iter().any(|&(m, _)| m == id),
+        }
+    }
+
+    fn scope_sees_image(&self, scope: &EnclosingScope, img: usize) -> bool {
+        if let Some(h) = self.headers.get(&scope.module.0) && h.from_modules {
+            return h.image_pos.contains_key(&img);
+        }
+        match &scope.visible {
+            None => true,
+            Some(vis) => vis.contains_key(&img),
+        }
+    }
+
+    fn enclosing_sees_build_module(&self, id: ModuleId) -> bool {
+        self.enclosing_scopes.iter().rev().any(|scope| self.scope_sees_build_module(scope, id))
     }
 
     fn cached_ir_decl(
@@ -1313,11 +1354,14 @@ impl Exts {
             return None;
         }
         if Some(e.module) != self_mod {
-            if let Some(bp) = build_pos {
-                if !bp.contains_key(&e.module) {
-                    return None;
+            let in_cur = match build_pos {
+                Some(bp) => bp.contains_key(&e.module),
+                None => {
+                    (self.visible.is_none() && self.project.is_empty())
+                        || self.project.iter().any(|&(m, _)| m == e.module)
                 }
-            } else if !self.project.is_empty() && !self.project.iter().any(|&(m, _)| m == e.module) {
+            };
+            if !in_cur && !self.enclosing_sees_build_module(e.module) {
                 return None;
             }
         }
@@ -1343,6 +1387,9 @@ pub struct Exts {
     published_declarations: reader::DeclarationCache,
     pub base: ExtensionStates,
     realizations: realize::Scopes,
+    /// Enclosing elaboration scopes temporarily suspended by `realize::isolated_scope`,
+    /// `run_in_command_scope`, or `with_command_context` (outermost first; not swapped by `View::swap`).
+    pub(super) enclosing_scopes: Vec<EnclosingScope>,
     /// The import roots running programs' `importModules` made (`import_modules`), which number the next one's name.
     import_roots: usize,
     /// The evaluations that installed declarations of an environment of their own (`load_reachable`), which number the
@@ -12624,21 +12671,48 @@ fn ir_name_key_encoded(bytes: &[u8]) -> IrNameKey {
     ir_name_key(&text)
 }
 
-/// Whether `module` (a build module or dependency image name) is visible in `host`'s current import view.
+/// Whether `module` (a build module or dependency image name) is visible in `host`'s current import view
+/// or any enclosing elaboration scope suspended around an isolated scope.
 pub(super) fn is_module_visible_by_name<C: Core>(host: &H<C>, module: &str) -> bool {
     if let Some(&mod_id) = host.exts.artifacts.module_names.ids.get(module) {
-        return host.exts.project.iter().any(|&(m, _)| m == mod_id);
+        if host.exts.project.iter().any(|&(m, _)| m == mod_id) {
+            return true;
+        }
+        if host.has_elab() {
+            let cur = host.elab_ref().module;
+            if cur != Name::ANON
+                && let Some(h) = host.exts.headers.get(&cur.0)
+                && h.from_modules
+                && h.build_pos.contains_key(&mod_id)
+            {
+                return true;
+            }
+        }
+        return host.exts.enclosing_sees_build_module(mod_id);
     }
     match &host.exts.visible {
         None => true,
         Some(vis) => {
-            if let Some(&idx) = host.exts.module_indices.get(module) {
-                vis.contains_key(&idx)
-            } else {
-                host.im.modules().iter().enumerate().any(|(i, m)| {
-                    vis.contains_key(&i) && lean_rt::name::to_string(m.name) == module
+            let idx = host.exts.module_indices.get(module).copied().or_else(|| {
+                host.im.modules().iter().enumerate().find_map(|(i, m)| {
+                    (lean_rt::name::to_string(m.name) == module).then_some(i)
                 })
+            });
+            let Some(idx) = idx else { return false; };
+            if vis.contains_key(&idx) {
+                return true;
             }
+            if host.has_elab() {
+                let cur = host.elab_ref().module;
+                if cur != Name::ANON
+                    && let Some(h) = host.exts.headers.get(&cur.0)
+                    && h.from_modules
+                    && h.image_pos.contains_key(&idx)
+                {
+                    return true;
+                }
+            }
+            host.exts.enclosing_scopes.iter().rev().any(|scope| host.exts.scope_sees_image(scope, idx))
         }
     }
 }
@@ -12778,12 +12852,19 @@ fn rebind_multi_owner_fns<C: Core>(rt: &mut Rt<H<C>>) {
     rt.host.exts.eval_scoped.clear();
 }
 
-/// The IR declaration named `n` (borrowed) exported by a colliding dependency image imported by the current module.
+/// The IR declaration named `n` (borrowed) exported by a colliding dependency image imported by the current module
+/// (or by an enclosing elaboration scope when running inside an isolated scope).
 pub fn visible_dep_ir_decl<C: Core>(rt: &mut Rt<H<C>>, f: u32, n: Ref<'_>) -> Option<Ref<'static>> {
     let owners = rt.host.exts.dep_dup_owners.get(&f)?.clone();
-    let cur = rt.host.has_elab().then(|| rt.elab().module).filter(|&m| m != Name::ANON)?;
-    let header = imported(rt, cur).ok()?;
-    let img = owners.into_iter().find(|i| header.image_pos.contains_key(i))?;
+    let cur = rt.host.has_elab().then(|| rt.elab().module).filter(|&m| m != Name::ANON);
+    let img = cur
+        .and_then(|m| imported(rt, m).ok())
+        .and_then(|header| owners.iter().copied().find(|i| header.image_pos.contains_key(i)))
+        .or_else(|| {
+            rt.host.exts.enclosing_scopes.iter().rev().find_map(|scope| {
+                owners.iter().copied().find(|&i| rt.host.exts.scope_sees_image(scope, i))
+            })
+        })?;
     let decls = Images::ir_decls(&rt.host.im.modules()[img])?;
     lookup_ir_decl(decls.erase(), n)
 }
@@ -12791,7 +12872,7 @@ pub fn visible_dep_ir_decl<C: Core>(rt: &mut Rt<H<C>>, f: u32, n: Ref<'_>) -> Op
 /// The build `ModuleId` of the module currently being restored/warmed in the zygote (`is_restore_view()`),
 /// so zygote warming (`warm_module_keyed_decodes`, etc.) can see the restored module's own already-installed IR
 /// without exposing unimported siblings or uncommitted live-module IR.
-fn restored_current_module_id<C: Core>(rt: &Rt<H<C>>) -> Option<ModuleId> {
+pub(super) fn restored_current_module_id<C: Core>(rt: &Rt<H<C>>) -> Option<ModuleId> {
     if !rt.host.has_elab() || !rt.host.elab_ref().m.is_restore_view() {
         return None;
     }
@@ -12806,11 +12887,15 @@ fn restored_current_module_id<C: Core>(rt: &Rt<H<C>>) -> Option<ModuleId> {
 }
 
 /// The IR declaration named `n` (borrowed) exported by a finished build module imported by the current module
-/// (or by the just-restored module itself during zygote warming).
+/// (or by the just-restored module itself during zygote warming, or by an enclosing elaboration scope when
+/// running inside an isolated scope).
 pub fn visible_build_ir_decl<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> Option<Ref<'static>> {
     let cur = rt.host.has_elab().then(|| rt.elab().module).filter(|&m| m != Name::ANON);
     let self_mod = restored_current_module_id(rt);
-    let build_pos = cur.and_then(|m| rt.host.exts.headers.get(&m.0)).map(|h| &h.build_pos);
+    let build_pos = cur
+        .and_then(|m| rt.host.exts.headers.get(&m.0))
+        .filter(|h| h.from_modules)
+        .map(|h| &h.build_pos);
     if let Some(d) = rt.host.exts.cached_ir_decl(n, build_pos, self_mod) {
         return Some(d);
     }
@@ -12820,16 +12905,26 @@ pub fn visible_build_ir_decl<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> Option<R
     }
     let owner_ids = smallvec::SmallVec::<[ModuleId; 1]>::from_slice(rt.host.exts.artifacts.ir_owners.get(key)?.as_slice());
     let visible_owners: smallvec::SmallVec<[ModuleId; 1]> = if rt.host.exts.visible.is_some() {
-        let bp = cur.and_then(|m| rt.host.exts.headers.get(&m.0)).map(|h| &h.build_pos);
+        let bp = cur
+            .and_then(|m| rt.host.exts.headers.get(&m.0))
+            .filter(|h| h.from_modules)
+            .map(|h| &h.build_pos);
         let mut out = smallvec::SmallVec::<[ModuleId; 1]>::new();
         if let Some(sm) = self_mod && owner_ids.contains(&sm) {
             out.push(sm);
         }
-        for id in owner_ids {
+        for &id in &owner_ids {
             if Some(id) != self_mod
                 && bp.map_or_else(|| rt.host.exts.project.iter().any(|&(m, _)| m == id), |bp| bp.contains_key(&id))
             {
                 out.push(id);
+            }
+        }
+        for scope in rt.host.exts.enclosing_scopes.iter().rev() {
+            for &id in &owner_ids {
+                if !out.contains(&id) && rt.host.exts.scope_sees_build_module(scope, id) {
+                    out.push(id);
+                }
             }
         }
         out
@@ -12844,6 +12939,41 @@ pub fn visible_build_ir_decl<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> Option<R
         ensure_module_ir_by_id(rt, id);
         if let Some(d) = find_ir_decl_in_module(rt, id, n) {
             return Some(d);
+        }
+    }
+    None
+}
+
+/// Look up `n` (borrowed) in any enclosing elaboration scope's live `Lean.IR.declMapExt` state
+/// (innermost first), for closures compiled in the outer module itself and invoked inside an
+/// isolated scope (e.g. `mkEmptyEnvironment`).
+pub fn enclosing_local_ir_decl<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> Option<Ref<'static>> {
+    if rt.host.exts.enclosing_scopes.is_empty() {
+        return None;
+    }
+    let ext = compiler::ir_decl_map_ext(rt).ok()??;
+    let ei = ext_idx(ext.field(0));
+    let name_typed = n.downcast::<lean::Name>().ok()?;
+    let hash = lean_rt::name::hash(name_typed);
+    for scope in rt.host.exts.enclosing_scopes.iter().rev() {
+        let Some(st) = scope.base.get(&ei) else { continue };
+        let st_ref = st.ref_handle();
+        if st_ref.is_scalar() || st_ref.num_objs() < 2 {
+            continue;
+        }
+        let smap = st_ref.field(1);
+        if smap.is_scalar() || smap.num_objs() < 2 {
+            continue;
+        }
+        let Ok(local) = smap.field(1).downcast::<lean::PersistentHashMap<lean::Name, Any>>() else {
+            continue;
+        };
+        let entry = super::phm::phm_find(local, hash, |other| {
+            Ok::<_, std::convert::Infallible>(lean_rt::name::eq(name_typed, other))
+        })
+        .unwrap();
+        if let Some((_, value)) = entry {
+            return Some(value.to_owned().persist());
         }
     }
     None
@@ -12942,8 +13072,10 @@ pub(super) fn ensure_module_ir_by_id<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId) {
 /// Fallback for legacy artifacts without `ModuleData.ir_decls`: map pending unknown modules until `key` is found.
 fn ensure_ir_for_name<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>, key: IrNameKey, only_module: Option<Name>) {
     if !rt.host.exts.has_unresolved_ir_unknown() { return; }
+    let has_enclosing = !rt.host.exts.enclosing_scopes.is_empty();
     let unknown_len = rt.host.exts.artifacts.pending_module_ir_unknown.len();
-    if let Some(m) = only_module
+    if !has_enclosing
+        && let Some(m) = only_module
         && let Some(h) = rt.host.exts.headers.get(&m.0)
         && h.ir_unknown_checked_len == unknown_len
     {
@@ -12971,8 +13103,8 @@ fn ensure_ir_for_name<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>, key: IrNameKey, on
         }
         cur = cur.field(0);
     }
-    // Fallback: map remaining unknown pending IR modules (scoped to `only_module`'s imports when known).
-    let to_load: Vec<ModuleId> = match only_module.and_then(|m| rt.host.exts.headers.get(&m.0)) {
+    // Fallback: map remaining unknown pending IR modules (scoped to `only_module`'s and any enclosing scopes' imports).
+    let mut to_load: Vec<ModuleId> = match only_module.and_then(|m| rt.host.exts.headers.get(&m.0)) {
         Some(header) => {
             header.build_pos.keys().copied()
                 .filter(|id| rt.host.exts.artifacts.pending_module_ir_unknown.contains(id)
@@ -12984,13 +13116,32 @@ fn ensure_ir_for_name<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>, key: IrNameKey, on
             .filter(|id| !rt.host.exts.artifacts.resolved_ir_unknown.contains(id))
             .collect(),
     };
+    if has_enclosing && only_module.is_some() {
+        for scope in rt.host.exts.enclosing_scopes.iter().rev() {
+            let candidates: smallvec::SmallVec<[ModuleId; 8]> =
+                if let Some(h) = rt.host.exts.headers.get(&scope.module.0) && h.from_modules {
+                    h.build_pos.keys().copied().collect()
+                } else {
+                    scope.project.iter().map(|&(id, _)| id).collect()
+                };
+            for id in candidates {
+                if rt.host.exts.artifacts.pending_module_ir_unknown.contains(&id)
+                    && !rt.host.exts.artifacts.resolved_ir_unknown.contains(&id)
+                    && !to_load.contains(&id)
+                {
+                    to_load.push(id);
+                }
+            }
+        }
+    }
     for id in to_load {
         ensure_module_ir_by_id(rt, id);
         if rt.host.exts.artifacts.ir_owners.get(key).is_some() {
             return;
         }
     }
-    if let Some(m) = only_module
+    if !has_enclosing
+        && let Some(m) = only_module
         && let Some(h) = rt.host.exts.headers.get_mut(&m.0)
     {
         h.ir_unknown_checked_len = rt.host.exts.artifacts.pending_module_ir_unknown.len();
@@ -18470,6 +18621,29 @@ mod import_tests {
         exts.project = Shared::from(vec![(ModuleId(1), false)]);
         assert!(exts.cached_ir_decl(probe.borrow().erase(), None, None).is_none());
         assert!(exts.cached_ir_decl(probe.borrow().erase(), None, Some(ModuleId(0))).unwrap().same(first));
+        // An empty isolated scope resolves build IR through its enclosing scope without exposing unimported siblings.
+        exts.visible = Some(Shared::from(FxHashMap::default()));
+        exts.project = Shared::default();
+        assert!(exts.cached_ir_decl(probe.borrow().erase(), None, None).is_none());
+        exts.enclosing_scopes.push(EnclosingScope {
+            module: Name(1),
+            self_mod: None,
+            visible: Some(Shared::from(FxHashMap::default())),
+            project: Shared::from(vec![(ModuleId(0), false)]),
+            base: ExtensionStates::default(),
+        });
+        assert!(exts.cached_ir_decl(probe.borrow().erase(), None, None).unwrap().same(first));
+        exts.enclosing_scopes.pop();
+        exts.enclosing_scopes.push(EnclosingScope {
+            module: Name(2),
+            self_mod: None,
+            visible: Some(Shared::from(FxHashMap::default())),
+            project: Shared::from(vec![(ModuleId(2), false)]),
+            base: ExtensionStates::default(),
+        });
+        assert!(exts.cached_ir_decl(probe.borrow().erase(), None, None).is_none());
+        exts.enclosing_scopes.pop();
+        exts.visible = None;
         exts.project = Shared::from(vec![(ModuleId(0), false)]);
         assert!(exts.cached_ir_decl(probe.borrow().erase(), None, None).unwrap().same(first));
         exts.artifacts.ir_owners.insert("decl", ModuleId(0));
