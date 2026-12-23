@@ -4682,12 +4682,12 @@ initialize ranInits : IO.Ref NameSet ← IO.mkRef {}
 /-- Lean's `runInitAttrForMod` for a module of the build that `env` imports as `mod` (at `modIdx`), in the build's one
 process: each `[init]` declaration at most once (`interpretedModInits`, per declaration since each module's importers
 reach it with their own phases), when the import's IR phases run it. -/
-unsafe def runModuleInits (env : Environment) (opts : Options) (mod : EffectiveImport) (modIdx : Nat) : IO Unit := do
+unsafe def runModuleInits (env : Environment) (opts : Options) (mod : EffectiveImport) (modIdx : @& Nat) : IO Unit := do
   let initRuntime := Elab.inServer.get opts || mod.irPhases != .runtime
   let modEntries := regularInitAttr.ext.getModuleEntries env modIdx
   let modEntries := modEntries ++ (regularInitAttr.ext.getModuleIREntries env modIdx).filter (!modEntries.contains ·)
   for (decl, initDecl) in modEntries do
-    if !initRuntime && getIRPhases env decl == .runtime then continue
+    if !initRuntime && getIRPhases env decl (some modIdx) == .runtime then continue
     if (← ranInits.get).contains decl then continue
     ranInits.modify (·.insert decl)
     if initDecl.isAnonymous then

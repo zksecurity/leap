@@ -389,6 +389,10 @@ pub struct MetaHost<C: Core> {
     /// image index: the first import that reaches the image (a module's header, an `importModules` with `loadExts`)
     /// runs them (`env::run_initializers`), as Lean's `runInitAttrs` does at import.
     pending_inits: FxHashMap<usize, Vec<u32>>,
+    /// Modules whose image initializers ran at startup (`STARTUP_ROOTS` closure), matching the native modules
+    /// linked into stock `lean` whose `runModInit` already ran so `runInitAttrForMod` skips re-interpreting their
+    /// `[init]` declarations when they are rebuilt in the same process.
+    startup_initialized_modules: rustc_hash::FxHashSet<String>,
     /// Import initializers completed after startup, in the order their effects became visible.
     initialized_images: std::sync::Arc<Vec<(usize, Vec<u32>)>>,
     initializer_failures: Vec<String>,
@@ -2889,6 +2893,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         native_lib: None,
         native_stale: Vec::new(),
         pending_inits: FxHashMap::default(),
+        startup_initialized_modules: rustc_hash::FxHashSet::default(),
         initialized_images: std::sync::Arc::default(),
         initializer_failures: Vec::new(),
         imported_regular_inits: rustc_hash::FxHashSet::default(),
@@ -3022,6 +3027,11 @@ impl<C: Core> Meta<C> {
             Some(&mod_names),
             STARTUP_ROOTS.with(|c| c.borrow().clone()).as_deref(),
         );
+        rt.host.startup_initialized_modules = mod_names
+            .iter()
+            .zip(&startup_runs)
+            .filter_map(|(name, &ran)| ran.then(|| name.clone()))
+            .collect();
         let mut active_scope: Option<std::sync::Arc<[bool]>> = reused_scope;
         if let Some(scope) = &active_scope { rt.host.active_image_scope = Some(std::sync::Arc::clone(scope)); }
         if let Some(replay) = replay {

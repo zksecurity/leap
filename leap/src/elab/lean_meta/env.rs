@@ -15962,9 +15962,17 @@ pub fn run_initializers<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Result<()
         let i = imported(rt, module)?;
         (i.header.clone(), i.srcs.clone())
     };
-    let waiting = |rt: &Rt<H<C>>, src: &Src| match src {
+    let waiting = |rt: &mut Rt<H<C>>, src: &Src| match src {
         Src::Image(i) => rt.host.pending_inits.contains_key(&(*i as usize)),
-        Src::Build(_, id) => !rt.host.exts.artifacts.ran_build_inits.contains(id) && rt.host.exts.artifacts.build_has_regular_init.get(id).copied().unwrap_or(true),
+        Src::Build(mod_name, id) => {
+            if rt.host.exts.artifacts.ran_build_inits.contains(id)
+                || !rt.host.exts.artifacts.build_has_regular_init.get(id).copied().unwrap_or(true)
+            {
+                return false;
+            }
+            let name = rt.elab().m.st_ref().names.display(*mod_name);
+            !rt.host.startup_initialized_modules.contains(&name)
+        }
     };
     if !srcs.iter().any(|(src, _)| waiting(rt, src)) {
         return Ok(Ok(()));

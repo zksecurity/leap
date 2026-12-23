@@ -845,6 +845,8 @@ pub struct Opts {
     /// `wf.preprocess`
     pub wf_preprocess: bool,
     pub legacy_do: bool,
+    /// `debug.do.eagerAbstraction`
+    pub debug_do_eager_abstraction: bool,
     /// `tactic.simp.trace`
     pub simp_trace: bool,
     /// `simp.rfl.checkTransparency`
@@ -956,6 +958,7 @@ impl Default for Opts {
             check_cache_hits: false,
             wf_preprocess: true,
             legacy_do: false,
+            debug_do_eager_abstraction: false,
             simp_trace: false,
             simp_rfl_check_transparency: false,
             warn_simp_var_head: true,
@@ -1076,6 +1079,7 @@ impl Opts {
             "debug.synthInstance.checkCacheHits" => self.check_cache_hits = on,
             "wf.preprocess" => self.wf_preprocess = on,
             "backward.do.legacy" => self.legacy_do = on,
+            "debug.do.eagerAbstraction" => self.debug_do_eager_abstraction = on,
             "tactic.simp.trace" => self.simp_trace = on,
             "simp.rfl.checkTransparency" => self.simp_rfl_check_transparency = on,
             "warning.simp.varHead" => self.warn_simp_var_head = on,

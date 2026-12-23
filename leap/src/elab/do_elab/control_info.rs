@@ -82,10 +82,24 @@ impl<C: Core> Elab<C> {
 
     /// `InferControlInfo.ofElem`.
     pub(super) fn control_info_elem(&mut self, stx: &Syntax) -> R<ControlInfo> {
-        if let Some(r) = self.lean_meta_expand_macro(stx) {
-            let s = r?;
+        let expanded = self.with_ref(stx, |me| match me.lean_meta_expand_macro(stx) {
+            Some(r) => r.map(Some),
+            None => Ok(None),
+        })?;
+        if let Some(s) = expanded {
             return self.control_info_elem(&s);
         }
+        let (lifts, stx_owned) = self.expand_nested_actions(stx)?;
+        if !lifts.is_empty() {
+            let mut info = ControlInfo::pure();
+            for lift in lifts {
+                let i = self.control_info_elem(&lift)?;
+                info = info.sequence(i);
+            }
+            let i = self.control_info_elem(&stx_owned)?;
+            return Ok(info.sequence(i));
+        }
+        let stx = &stx_owned;
         let k = stx.kind();
         let kk = &self.k;
         if k == kk.do_break {

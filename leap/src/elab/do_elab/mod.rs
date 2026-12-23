@@ -165,9 +165,10 @@ impl<C: Core> Elab<C> {
         let ctx = DoCtx { mi, liveness: CodeLiveness::Alive, muts: Rc::new(Vec::new()), block_ty: ty, ci: Rc::new(ContInfo { ret, brk: None, cont: None }), ops: None };
         let cont = self.pure_cont(ty);
         let res = self.elab_do_seq(&ctx, &stx.arg(1), cont, true)?;
+        let res_inst = self.m.instantiate_mvars(res);
+        self.check_scoped(self.m.lctx(), res_inst)?;
         if self.m.opts().trace_elab_do {
-            let traced = self.m.instantiate_mvars(res);
-            self.capture_trace("Elab.do", &[crate::elab::lean_meta::traces::Part::Expr(traced)])?;
+            self.capture_trace("Elab.do", &[crate::elab::lean_meta::traces::Part::Expr(res_inst)])?;
         }
         Ok(res)
     }
@@ -539,7 +540,109 @@ impl<C: Core> Elab<C> {
     fn continue_with_unit(&mut self, ctx: &DoCtx<C>, dec: DoCont<C>) -> R<Expr> {
         let dec = self.ensure_unit_at(ctx, dec, &self.get_ref().clone())?;
         let (t, v) = (self.punit(ctx), self.punit_unit(ctx));
-        self.map_let_decl_zeta(dec.name, t, v, |me| (dec.k)(me, ctx))
+        self.map_let_decl_zeta(dec.name, t, v, |me| {
+            let b = (dec.k)(me, ctx)?;
+            Ok(me.m.instantiate_mvars(b))
+        })
+    }
+
+    /// The innermost subterm of `e` that contains the free variable `x`, has no loose bound variables and is not `x`.
+    fn enclosing_closed_term(&mut self, x: u32, mut e: Expr) -> Expr {
+        let x_expr = self.m.st().fvar(x);
+        loop {
+            let children: smallvec::SmallVec<[Expr; 3]> = match self.m.st_ref().get(e) {
+                E::App(f, a) | E::Lam(_, _, f, a) | E::Pi(_, _, f, a) => smallvec::smallvec![f, a],
+                E::Let(_, t, v, b, _) => smallvec::smallvec![t, v, b],
+                E::MData(_, b) | E::Proj(_, _, b) => smallvec::smallvec![b],
+                _ => smallvec::SmallVec::new(),
+            };
+            let next = children.into_iter().find(|&c| {
+                c != x_expr
+                    && !self.m.st_ref().has_loose_bvar_below(c, u32::MAX)
+                    && self.m.st().contains_fvar(c, x)
+            });
+            match next {
+                Some(c) => e = c,
+                None => return e,
+            }
+        }
+    }
+
+    /// Throws if `e` refers to a free variable outside of the local context `lctx` (Lean's `checkScoped`).
+    fn check_scoped(&mut self, lctx: Ctx, e: Expr) -> R<()> {
+        if !self.m.st_ref().has_fvar(e) {
+            return Ok(());
+        }
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut stack = vec![e];
+        let mut escaped = None;
+        while let Some(cur) = stack.pop() {
+            if !self.m.st_ref().has_fvar(cur) || !seen.insert(cur) {
+                continue;
+            }
+            match self.m.st_ref().get(cur) {
+                E::FVar(id) => {
+                    if !self.m.ctx_contains(lctx, id) {
+                        escaped = Some((id, cur));
+                        break;
+                    }
+                }
+                E::App(f, a) | E::Lam(_, _, f, a) | E::Pi(_, _, f, a) => {
+                    stack.push(a);
+                    stack.push(f);
+                }
+                E::Let(_, t, v, b, _) => {
+                    stack.push(b);
+                    stack.push(v);
+                    stack.push(t);
+                }
+                E::MData(_, b) | E::Proj(_, _, b) => stack.push(b),
+                _ => {}
+            }
+        }
+        let Some((id, x)) = escaped else { return Ok(()) };
+        let enclosing = self.enclosing_closed_term(id, e);
+        self.throw_msg(crate::md![
+            "Bug in a `do` elaborator. The free variable `",
+            x,
+            "` is not in scope in",
+            MsgData::indent_expr(enclosing),
+        ])
+    }
+
+    /// Runs `k` and reports whether it declared a `let rec` (Lean's `withLetRecDecls`).
+    fn with_let_rec_decls<T>(&mut self, k: impl FnOnce(&mut Self) -> R<T>) -> R<(T, bool)> {
+        let num_let_recs = self.let_recs_to_lift.len();
+        let a = k(self)?;
+        Ok((a, self.let_recs_to_lift.len() != num_let_recs))
+    }
+
+    /// Lean's `mkLambdaFVarsLazily`: returns `fun xs => e` for `e : ty`. When `e` contains expression
+    /// metavariables and `k` declared no `let rec` (and `debug.do.eagerAbstraction` is false), routes the
+    /// abstraction through a delayed-assigned synthetic-opaque metavariable so pending metavariables in `e`
+    /// keep `xs` in their local contexts instead of being eagerly reverted at every enclosing `do` binder.
+    fn mk_lambda_fvars_lazily(&mut self, xs: &[Expr], e: Expr, ty: Expr, declares_let_rec: bool) -> R<Expr> {
+        if !self.m.st_ref().has_mvar(e) || declares_let_rec || self.m.opts().debug_do_eager_abstraction {
+            return self.m.mk_lambda(xs, e);
+        }
+        let body = self.m.new_mvar(ty, MKind::SyntheticOpaque);
+        let body_id = self.mvar_id(body);
+        let lam = self.m.mk_lambda(xs, body)?;
+        self.check_scoped(self.m.lctx(), e)?;
+        self.m.assign(body_id, e);
+        Ok(lam)
+    }
+
+    /// Lean's `mkJoinRhs`: elaborates the right-hand side `e : ty` of a join point with parameters `xs` and
+    /// returns `fun xs => e`, abstracted with `mk_lambda_fvars_lazily` when `lazy` holds.
+    fn mk_join_rhs(&mut self, xs: &[Expr], ty: Expr, lazy: bool, k: impl FnOnce(&mut Self) -> R<Expr>) -> R<Expr> {
+        let (e, declares_let_rec) = self.with_let_rec_decls(k)?;
+        let e = self.m.instantiate_mvars(e);
+        if lazy {
+            self.mk_lambda_fvars_lazily(xs, e, ty, declares_let_rec)
+        } else {
+            self.m.mk_lambda(xs, e)
+        }
     }
 
     /// Visit the continuation after a jump for its warnings. Its terms, assignments,
@@ -575,7 +678,7 @@ impl<C: Core> Elab<C> {
         let lctx = self.m.lctx();
         let r = (|| {
             let xf = self.m.push_binder(x, ety, None, BI::Default, false);
-            let body = (dec.k)(self, ctx)?;
+            let (body, declares_let_rec) = self.with_let_rec_decls(|me| (dec.k)(me, ctx))?;
             let body1 = self.consume_mdata(body);
             if self.is_pure_app(ctx, body1)? == Some(xf) {
                 let body2 = self.mk_pure_app(ctx, ety, xf)?;
@@ -589,17 +692,18 @@ impl<C: Core> Elab<C> {
                 let unit = self.punit(ctx);
                 let (is_pure, is_dup) = self.m.new_depth(|m| -> R<(bool, bool)> { Ok((m.is_def_eq(e, e2)?, m.is_def_eq(ety, unit)?)) })?;
                 if is_pure && is_dup {
-                    // `body.replaceFVarsM #[xFVar] #[eRes]`: `abstractM`, which eliminates the metavariables'
-                    // dependencies on `x` first.
+                    // `(← instantiateMVars body).replaceFVarsM #[xFVar] #[eRes]`
+                    let body = self.m.instantiate_mvars(body);
                     let id = self.m.fvar_id(xf);
                     let b = self.m.elim_mvar_deps(&[id], body)?;
                     let b = self.m.st().abstract_fvars(b, &[id]);
                     return Ok(self.m.st().instantiate1(b, eres));
                 }
             }
-            let mk = self.m.st().app(ctx.mi.m, kty);
-            let body = self.ensure_has_type(Some(mk), body)?;
-            let k = self.m.mk_lambda(&[xf], body)?;
+            let body_ty = self.monad_app(ctx, kty)?;
+            let body = self.ensure_has_type(Some(body_ty), body)?;
+            let body = self.m.instantiate_mvars(body);
+            let k = self.mk_lambda_fvars_lazily(&[xf], body, body_ty, declares_let_rec)?;
             self.mk_bind_app(ctx, ety, kty, e, k)
         })();
         self.m.set_lctx(lctx);
@@ -725,24 +829,19 @@ impl<C: Core> Elab<C> {
                     xs.push(x);
                 }
                 let erased = muts.iter().filter(|v| v.erased).map(|v| &v.ident);
-                let e = self.with_erased_projections(ctx, erased, true, |me| me.continue_after_region(ctx, &nondup.k, info.no_fallthrough))?;
-                self.m.mk_lambda(&xs, e)
+                self.mk_join_rhs(&xs, mg, info.num_regular_exits > 1, |me| {
+                    me.with_erased_projections(ctx, erased, true, |me| me.continue_after_region(ctx, &nondup.k, info.no_fallthrough))
+                })
             })();
             self.m.set_lctx(saved);
             let rhs = rhs?;
-            if !self.m.checked_assign(rhs_id, rhs)? {
-                self.m.set_lctx(mctx);
-                return self.throw_msg(crate::md![
-                    "Bug in a `do` elaborator. Failed to assign join point RHS",
-                    MsgData::indent_expr(rhs),
-                    "\nto metavariable\n",
-                    MsgData::Goal(rhs_id),
-                ]);
-            }
+            // `joinRhs` is checked as part of the enclosing delayed join point body or of the whole `do` block.
+            self.m.assign(rhs_id, rhs);
             let body = match body {
                 Some(b) => b,
                 None => self.postpone_do(ctx, body_k)?,
             };
+            let body = self.m.instantiate_mvars(body);
             let jid = self.m.fvar_id(jp);
             if info.num_regular_exits > 1 {
                 self.m.mk_let_fvars(&[jid], body, true)
@@ -1253,9 +1352,12 @@ mod tests {
                 cont: None,
             }),
         };
-        let dec = DoCont { name: el.m.n("__r"), ty: prop, k: Rc::new(move |_, _| Ok(escaped)), dup: false };
-        let result = el.with_duplicable_cont(&ctx, dec, &ControlInfo::pure(), Rc::new(move |_, _, _| Ok(prop)));
-        assert!(result.as_ref().err().and_then(Ex::error_msg).is_some_and(|msg| msg.native_text().contains("Failed to assign join point RHS")));
+        let mv = el.m.new_mvar(arrow, MKind::Natural);
+        let escaped_app = el.m.st().app(mv, escaped);
+        let dec = DoCont { name: el.m.n("__r"), ty: prop, k: Rc::new(move |_, _| Ok(escaped_app)), dup: false };
+        let multi_exit = ControlInfo { num_regular_exits: 2, ..ControlInfo::pure() };
+        let result = el.with_duplicable_cont(&ctx, dec, &multi_exit, Rc::new(move |_, _, _| Ok(prop)));
+        assert!(result.as_ref().err().and_then(Ex::error_msg).is_some_and(|msg| msg.native_text().contains("is not in scope in")));
         assert_eq!(el.m.lctx(), lctx);
     }
 
