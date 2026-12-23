@@ -73,7 +73,12 @@ pub(super) fn in_startup_scope(module: &str) -> bool {
 /// Give the runtime the native code of build module `module`, of IR declarations `decls` (an array, borrowed), when
 /// Lake precompiles it.
 pub(super) fn load<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32]) {
-    if PRECOMPILED.with(|p| p.borrow().contains(module)) { install(rt, module, name, decls, exports, content); }
+    if PRECOMPILED.with(|p| p.borrow().contains(module)) { install(rt, module, name, decls, exports, content, true); }
+}
+
+/// Compile and cache the native library of build module `module` without binding into the finishing producer lane.
+pub(super) fn warm<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32]) {
+    if PRECOMPILED.with(|p| p.borrow().contains(module)) { install(rt, module, name, decls, exports, content, false); }
 }
 
 /// The `@[export]` declarations of a module's IR entries `entries` (`Lean.exportAttr`'s, borrowed), with their symbols.
@@ -153,15 +158,37 @@ fn build_once(lib: &std::path::Path, build: impl FnOnce()) {
 }
 
 /// Give the runtime the native code of module `module`, of IR declarations `decls` (an array, borrowed) in entries of
-/// content hash `content`: once per process, building its library first when no process has.
-pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32]) {
+/// content hash `content`: once per process, building its library first when no process has. When `load_into_rt` is
+/// false, compiles and caches the library without binding into the current runtime.
+pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32], load_into_rt: bool) {
     let Some(toolchain) = rt.host.native_lib.clone() else { return };
-    if native_mode() == NativeMode::Off || LOADED.with(|l| l.borrow().contains(module)) { return; }
-    LOADED.with(|l| l.borrow_mut().insert(module.to_string()));
+    if native_mode() == NativeMode::Off || (load_into_rt && LOADED.with(|l| l.borrow().contains(module))) { return; }
     // Only local function bodies can have direct callers in this library. A build lane can
     // see them before their IR heads are installed, so consult the registered replacements
     // even for names missing from the runtime's function directory.
     let decls: Vec<_> = decls.iter().map(|d| d.downcast::<IrDecl>().expect("an IR declaration")).collect();
+    let base = super::cache_base_dir();
+    let dir = base.clone().unwrap_or_else(cache_dir).join("native");
+    if !exports.is_empty() {
+        let code = lean_native::export_code(&decls, exports).unwrap_or_else(|e| panic!("{module}'s @[export] declarations: {e}"));
+        let lib = dir.join("precompiled").join(format!("{}.exports.so", code.key));
+        if base.is_some() && !lean_native::used(&lib) { return; }
+        if base.is_none() { build_once(&lib, || {
+            crate::instr::charged_tools(|| lean_native::build_exports(&code, &dir, &lib))
+                .0.unwrap_or_else(|e| panic!("{module}'s @[export] declarations: {e}"));
+        }); }
+        if load_into_rt {
+            lean_rt::capi::load_exports(&lib).unwrap_or_else(|e| panic!("{module}'s @[export] declarations: {e}"));
+        }
+    }
+    if load_into_rt {
+        load_natives(module);
+        if !lean_rt::native::decls_eligible(rt, &decls) {
+            return;
+        }
+    } else if !lean_rt::native::decls_unique(&decls) {
+        return;
+    }
     // Module code can call the host fold projection just like the toolchain library.
     let mut indirect = FxHashSet::from_iter([lean_rt::ir::FOLD_RESULT.to_owned()]);
     let mut key = blake3::Hasher::new_derive_key("leap precompiled module v1");
@@ -180,15 +207,13 @@ pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref
     }
     // A run that caches in its workspace loads the home cache's libraries alone and builds none: one in its own cache
     // the project could have put there. A module without one runs from its IR.
-    let base = super::cache_base_dir();
-    let dir = base.clone().unwrap_or_else(cache_dir).join("native");
     let lib = dir.join("precompiled").join(format!("{}.so", lean_rt::native::hex(&key.finalize().as_bytes()[..16])));
     if base.is_some() && !lean_native::used(&lib) { return; }
     if base.is_none() { build_once(&lib, || {
         // The compile's own instructions are this thread's; its tools' (opt, llc, the linker) are charged with them.
         let own = crate::instr::raw();
         let ((), tools) = crate::instr::charged_tools(|| {
-            let code = lean_native::module_code(name, &decls, indirect);
+            let code = lean_native::module_code(name, &decls, content, indirect);
             lean_native::build_module(&code, &dir, &lib).unwrap_or_else(|e| panic!("native code for {module}: {e}"));
         });
         if std::env::var_os("LEAP_NATIVE_REPORT").is_some() {
@@ -196,19 +221,14 @@ pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref
                 (crate::instr::raw() - own) as f64 / 1e9, tools as f64 / 1e9);
         }
     }); }
-    if !exports.is_empty() {
-        let code = lean_native::export_code(&decls, exports).unwrap_or_else(|e| panic!("{module}'s @[export] declarations: {e}"));
-        let lib = dir.join("precompiled").join(format!("{}.exports.so", code.key));
-        if base.is_some() && !lean_native::used(&lib) { return; }
-        if base.is_none() { build_once(&lib, || {
-            crate::instr::charged_tools(|| lean_native::build_exports(&code, &dir, &lib))
-                .0.unwrap_or_else(|e| panic!("{module}'s @[export] declarations: {e}"));
-        }); }
-        lean_rt::capi::load_exports(&lib).unwrap_or_else(|e| panic!("{module}'s @[export] declarations: {e}"));
+    if !load_into_rt {
+        return;
     }
-    load_natives(module);
-    let loaded = rt.load_native(&lib, &mut |n| (n.to_string() == module).then_some(ModuleSource::Declarations))
+    let loaded = rt.load_native(&lib, &mut |n| (n.to_string() == module).then_some(ModuleSource::Declarations { content, decls: &decls }))
         .unwrap_or_else(|e| panic!("native code for {module}: {e}"));
+    if loaded.modules > 0 {
+        LOADED.with(|l| l.borrow_mut().insert(module.to_string()));
+    }
     if std::env::var_os("LEAP_NATIVE_REPORT").is_some() {
         eprintln!("[native] {module} (precompiled): {} functions installed at load", loaded.functions);
     }

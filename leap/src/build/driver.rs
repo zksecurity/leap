@@ -456,14 +456,7 @@ fn build_with(
     }
     // The modules of the build this process holds: a lane's process inherits those its zygote installed.
     let mut held = super::checkpoint::Held::new(layout.names.len());
-    if is_ws_set && let Some(layers) = set.layers {
-        for j in layers.base..layout.deps.min(set.modules.len()) {
-            let is_stand_in = set.modules[j].header.origin == crate::artifact::Origin::StandIn;
-            held.stand_in[j] = is_stand_in;
-            held.on_stand_ins[j] = is_stand_in
-                || layout.imports[j].iter().any(|&(i, _)| i >= layers.base && held.on_stand_ins[i]);
-        }
-    }
+    seed_dep_stand_ins(&mut held, &set, &layout);
     let (order, mut lane) = stripe.as_ref().map_or_else(
         || ((full_deps..layout.names.len()).filter(|&k| selected[k]).collect(), None),
         |stripe| { let (order, lane) = stripe.plan(&layout, &selected, &held.present); (order, Some(lane)) },
@@ -3748,8 +3741,8 @@ fn cache_scope(
     }
     Some(match verdict {
         FileNameVerdict::Unobserved => Scope::Portable,
-        FileNameVerdict::Prefix { last, digest } => Scope::Conditional { prefix: Some((last, digest)) },
-        FileNameVerdict::Full => Scope::Conditional { prefix: None },
+        FileNameVerdict::Prefix { last, digest } => Scope::Conditional { prefix: Some((last, digest)), named: false },
+        FileNameVerdict::Full { named } => Scope::Conditional { prefix: None, named },
     })
 }
 
@@ -6280,7 +6273,7 @@ impl crate::elab::ParserFrontend<crate::meta::Meta> for CommandParser {
             if *visible && !selected
                 && let crate::elab::command::ParserEffect::Register(crate::parse::state::Entry::Parser { decl, .. }, ..) = effect
             {
-                self.ps.forget_decl(*decl);
+                self.ps.forget_decl_for_owner(*decl, e.module);
             }
             *visible = selected;
         }
@@ -6612,7 +6605,7 @@ fn store_artifact_opt(cx: &mut Cx, k: usize, origin: crate::artifact::Origin, co
     if !unexposed.is_empty() {
         let mapped_k = cx.e.m.root_kernels.sources.image_index(k as u32);
         if let Some(kernel) = cx.e.m.kernel.as_mut() {
-            kernel.register_unexposed_defs(&[(mapped_k, unexposed)])
+            kernel.register_unexposed_defs(mapped_k, unexposed)
                 .unwrap_or_else(|e| panic!("registering unexposed definitions for {}: {e}", cx.artifacts.name(k)));
         }
     }
@@ -6740,6 +6733,42 @@ fn needs_dedicated_kernel(failure: Option<&recovery::Failure>, blocked: bool, th
         && !blocked
         && !theirs
         && failure.is_some_and(|f| f.kernel_lost && f.build.is_none() && f.stand_in.is_none())
+}
+
+/// Seed `held.stand_in` and `held.on_stand_ins` across every non-toolchain module in a layered dependency set
+/// (`layers.toolchain..layout.deps`), propagating stand-in provenance through imports within that range.
+/// Unlayered sets (`layers == None`, such as toolchain sets) leave `held` cleared.
+fn seed_dep_stand_ins(
+    held: &mut super::checkpoint::Held,
+    set: &super::deps::DependencySet,
+    layout: &Layout,
+) {
+    let Some(layers) = set.layers else { return };
+    let end = layout.deps.min(set.modules.len());
+    seed_dep_stand_ins_from(
+        held,
+        layers.toolchain,
+        end,
+        |j| set.modules[j].header.origin == crate::artifact::Origin::StandIn,
+        &layout.imports,
+    );
+}
+
+fn seed_dep_stand_ins_from(
+    held: &mut super::checkpoint::Held,
+    toolchain_len: usize,
+    end: usize,
+    is_stand_in: impl Fn(usize) -> bool,
+    imports: &[Vec<(usize, &'static str)>],
+) {
+    for j in toolchain_len..end {
+        let si = is_stand_in(j);
+        held.stand_in[j] = si;
+        held.on_stand_ins[j] = si
+            || imports[j]
+                .iter()
+                .any(|&(i, _)| i >= toolchain_len && held.on_stand_ins[i]);
+    }
 }
 
 #[cfg(test)]
@@ -6984,20 +7013,22 @@ mod tests {
         let missing_hash = [0xAA; 32];
         assert_eq!(scope(None, &missing_hash, ""), None);
         assert_eq!(scope(Some(Unobserved), &missing_hash, ""), None);
-        assert_eq!(scope(Some(Full), &missing_hash, ""), None);
+        assert_eq!(scope(Some(Full { named: true }), &missing_hash, ""), None);
 
         let hdr = Header { module: "Mod".into(), origin: Origin::Built, base: [1; 32], direct: Vec::new() };
         let pure_hash = crate::artifact::store(&store, &hdr, &[], &[(Section::Constants, b"pure body")]).unwrap();
         assert_eq!(scope(None, &pure_hash, ""), None);
         assert_eq!(scope(Some(Unobserved), &pure_hash, ""), Some(Scope::Portable));
-        assert_eq!(scope(Some(Full), &pure_hash, ""), Some(Scope::Conditional { prefix: None }));
-        assert_eq!(scope(Some(Prefix { last: 3, digest: [7; 32] }), &pure_hash, ""), Some(Scope::Conditional { prefix: Some((3, [7; 32])) }));
+        for named in [true, false] {
+            assert_eq!(scope(Some(Full { named }), &pure_hash, ""), Some(Scope::Conditional { prefix: None, named }));
+        }
+        assert_eq!(scope(Some(Prefix { last: 3, digest: [7; 32] }), &pure_hash, ""), Some(Scope::Conditional { prefix: Some((3, [7; 32])), named: false }));
         assert_eq!(scope(Some(Unobserved), &pure_hash, &format!("1:0: info: {}\n", canon.display())), Some(Scope::PathDependent));
 
         let embedded = format!("prefix {} suffix", canon.display());
         let embed_hash = crate::artifact::store(&store, &hdr, &[], &[(Section::Constants, embedded.as_bytes())]).unwrap();
         assert_eq!(scope(Some(Unobserved), &embed_hash, ""), Some(Scope::PathDependent));
-        assert_eq!(scope(Some(Full), &embed_hash, ""), Some(Scope::PathDependent));
+        assert_eq!(scope(Some(Full { named: true }), &embed_hash, ""), Some(Scope::PathDependent));
         let ws_embedded = format!("ws {}", root.canonicalize().unwrap().display());
         let ws_hash = crate::artifact::store(&store, &hdr, &[], &[(Section::Constants, ws_embedded.as_bytes())]).unwrap();
         assert_eq!(scope(Some(Unobserved), &ws_hash, ""), Some(Scope::PathDependent));
@@ -7733,5 +7764,39 @@ mod tests {
         assert!(!fe.scope().deferred_scoped.contains_key(&ns_fresh));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn seed_dep_stand_ins_covers_layered_deps_and_ws_sets() {
+        // Layout:
+        // 0: Init (toolchain; even if marked StandIn in a reference set, must not taint non-toolchain modules)
+        // 1: Dep.Seed (external dep, Origin::StandIn)
+        // 2: Dep.Mid (external dep, Origin::Built, imports Dep.Seed)
+        // 3: Dep.Clean (external dep, Origin::Built, imports Init)
+        // 4: Ws.OnDep (ws-prefix module, Origin::Built, imports Dep.Mid)
+        // 5: Ws.Clean (ws-prefix module, Origin::Built, imports Dep.Clean)
+        let imports = vec![
+            vec![],
+            vec![(0, "p")],
+            vec![(1, "p")],
+            vec![(0, "p")],
+            vec![(2, "p")],
+            vec![(3, "p")],
+        ];
+        let is_si = |j: usize| j == 0 || j == 1;
+
+        // Layered dep_set (layers.toolchain = 1, deps = 4): Dep.Seed and transitive Dep.Mid are marked;
+        // toolchain module 0 and Dep.Clean stay false.
+        let mut held = super::super::checkpoint::Held::new(6);
+        super::seed_dep_stand_ins_from(&mut held, 1, 4, is_si, &imports);
+        assert_eq!(held.stand_in, vec![false, true, false, false, false, false]);
+        assert_eq!(held.on_stand_ins, vec![false, true, true, false, false, false]);
+
+        // Layered ws_set over dep_set (layers.toolchain = 1, layers.base = 4, deps = 6):
+        // Ws.OnDep inherits provenance from Dep.Mid (which got it from Dep.Seed); Ws.Clean stays false.
+        let mut held_ws = super::super::checkpoint::Held::new(6);
+        super::seed_dep_stand_ins_from(&mut held_ws, 1, 6, is_si, &imports);
+        assert_eq!(held_ws.stand_in, vec![false, true, false, false, false, false]);
+        assert_eq!(held_ws.on_stand_ins, vec![false, true, true, false, true, false]);
     }
 }
