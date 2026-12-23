@@ -741,7 +741,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// `Grind.normalize` (with default `normConfig`: `zeta = true`, `zetaDelta = true`,
-    /// `backward.grind.normalizer = true` via native `self.simp` + `normExt` + `Grind.getSimprocs`).
+    /// `backward.grind.normalizer = true` via native `self.simp_main` + `normExt` + `Grind.getSimprocs`).
     fn grind_normalize(&mut self, e: Expr) -> R<Expr> {
         let scope_depth = self.command.scopes.len();
         let mut ctx = if let Some(cached) = self.grind_norm_cache.take() {
@@ -760,7 +760,7 @@ impl<C: Core> Elab<C> {
         };
         let meta_epoch = self.grind_meta_epoch;
         let norm_gen = self.grind_norm_gen;
-        let res = self.simp(&mut ctx, e);
+        let res = self.simp_main(&mut ctx, e);
         ctx.clear_run_state();
         self.grind_norm_cache = Some(GrindNormCache {
             meta_epoch,
