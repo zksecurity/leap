@@ -6421,3 +6421,123 @@ PY
 dsp_rc=$?
 row dep-standin-provenance $(( dsp_rc == 0 )) "$dsp_detail"
 rm -rf "$dsp_dir" "$dsp_home"
+
+# Second-checkout persistent prefix verification pool: in a same-parity second checkout, path-observing
+# modules whose diagnostic prefixes match are verified and cached (including through an intervening portable
+# direct hit), while a module whose diagnostic prefix differs fails verification and rebuilds cleanly along
+# with its downstream importers without affecting independent siblings.
+pp_dir="$w/prefix-pool"
+pp_home="$w/home-prefix-pool"
+mkdir -p "$pp_dir/ws-aa/Pkg" "$pp_home/.cache/leap/toolchains"
+ln -sfn "$set" "$pp_home/.cache/leap/toolchains/$LEAN_ELAN"
+printf '%s\n' "$LEAN_TOOLCHAIN" > "$pp_dir/ws-aa/lean-toolchain"
+cat > "$pp_dir/ws-aa/lakefile.toml" <<'TOML'
+name = "pkg"
+defaultTargets = ["Pkg"]
+
+[[lean_lib]]
+name = "Pkg"
+TOML
+cat > "$pp_dir/ws-aa/Pkg/Base.lean" <<'LEAN'
+import Lean
+open Lean Elab Command
+elab "diag_const_fn" : command => do
+  let _ ← getFileName
+  logInfo "prefix-const-ok"
+elab "diag_path_fn" : command => do
+  let f ← getFileName
+  logInfo s!"prefix-path={f}"
+LEAN
+cat > "$pp_dir/ws-aa/Pkg/A.lean" <<'LEAN'
+import Pkg.Base
+diag_const_fn
+def valA : Nat := 10
+LEAN
+cat > "$pp_dir/ws-aa/Pkg/B.lean" <<'LEAN'
+import Pkg.A
+diag_const_fn
+def valB : Nat := valA + 1
+LEAN
+cat > "$pp_dir/ws-aa/Pkg/Port.lean" <<'LEAN'
+import Pkg.B
+def valPort : Nat := valB + 1
+LEAN
+cat > "$pp_dir/ws-aa/Pkg/C.lean" <<'LEAN'
+import Pkg.Port
+diag_const_fn
+theorem valC : valPort = 12 := rfl
+LEAN
+cat > "$pp_dir/ws-aa/Pkg/Sib1.lean" <<'LEAN'
+import Pkg.Base
+diag_const_fn
+def sib1 : Nat := 101
+LEAN
+cat > "$pp_dir/ws-aa/Pkg/Sib2.lean" <<'LEAN'
+import Pkg.Base
+diag_const_fn
+def sib2 : Nat := 202
+LEAN
+cat > "$pp_dir/ws-aa/Pkg/Diff.lean" <<'LEAN'
+import Pkg.Base
+diag_path_fn
+def valDiff : Nat := 7
+LEAN
+cat > "$pp_dir/ws-aa/Pkg/DownDiff.lean" <<'LEAN'
+import Pkg.Diff
+diag_const_fn
+theorem valDownDiff : valDiff = 7 := rfl
+LEAN
+cat > "$pp_dir/ws-aa/Pkg.lean" <<'LEAN'
+import Pkg.C
+import Pkg.Sib1
+import Pkg.Sib2
+import Pkg.DownDiff
+LEAN
+
+pp_detail=$(
+  set -e
+  run_pp() {
+    local ws=$1 tag=$2
+    (cd "$ws" && HOME="$pp_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
+      bash -c 'exec -a leap "$0" "$@"' "$BIN" build -j 2 --no-olean) > "$pp_dir/leap-$tag.log" 2>&1 || {
+      echo "leap build ($tag) failed:"; cat "$pp_dir/leap-$tag.log"; exit 1;
+    }
+    cp "$ws/.lake/leap/build/status.jsonl" "$pp_dir/status-$tag.jsonl"
+  }
+
+  run_pp "$pp_dir/ws-aa" aa
+  cp -a "$pp_dir/ws-aa" "$pp_dir/ws-bb"
+  rm -rf "$pp_dir/ws-bb/.lake"
+  run_pp "$pp_dir/ws-bb" bb1
+  run_pp "$pp_dir/ws-bb" bb2
+
+  python3 - "$pp_dir" <<'PY'
+import json, pathlib, sys
+d = pathlib.Path(sys.argv[1])
+def load(tag):
+    return {r["module"]: r for r in map(json.loads, (d / f"status-{tag}.jsonl").read_text().splitlines())}
+
+aa = load("aa")
+bb1 = load("bb1")
+bb2 = load("bb2")
+log_bb1 = (d / "leap-bb1.log").read_text()
+
+for m in ("Pkg.Base", "Pkg.A", "Pkg.B", "Pkg.Port", "Pkg.C", "Pkg.Sib1", "Pkg.Sib2"):
+    assert bb1[m].get("cached") is True, (m, bb1[m])
+    assert bb1[m]["artifact"] == aa[m]["artifact"], (m, aa[m], bb1[m])
+
+assert bb1["Pkg.Diff"].get("cached") is not True, bb1["Pkg.Diff"]
+assert bb1["Pkg.Diff"]["status"] == "built", bb1["Pkg.Diff"]
+assert bb1["Pkg.DownDiff"]["status"] == "built", bb1["Pkg.DownDiff"]
+assert bb1["Pkg"]["status"] == "built", bb1["Pkg"]
+assert "ws-bb/Pkg/Diff.lean" in log_bb1, log_bb1
+assert "ws-aa/Pkg/Diff.lean" not in log_bb1, log_bb1
+
+for m in ("Pkg.Base", "Pkg.A", "Pkg.B", "Pkg.Port", "Pkg.C", "Pkg.Sib1", "Pkg.Sib2", "Pkg.Diff", "Pkg.DownDiff", "Pkg"):
+    assert bb2[m].get("cached") is True, (m, bb2[m])
+PY
+  echo "ok"
+) 2>&1
+pp_rc=$?
+row second-checkout-prefix-pool $(( pp_rc == 0 )) "$pp_detail"
+rm -rf "$pp_dir" "$pp_home"
