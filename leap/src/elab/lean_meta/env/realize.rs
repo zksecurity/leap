@@ -1026,7 +1026,7 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
         }
         view.swap(&mut rt.host.exts);
         let pushed_enclosing = if let Some(scope) = enclosing {
-            rt.host.exts.enclosing_scopes.push(scope);
+            rt.host.exts.push_enclosing_scope(scope);
             true
         } else {
             false
@@ -1078,7 +1078,7 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
             rt.host.exts.applied = Default::default();
         }
         if pushed_enclosing {
-            rt.host.exts.enclosing_scopes.pop();
+            rt.host.exts.pop_enclosing_scope();
         }
         view.swap(&mut rt.host.exts);
         if view.layers_ready && ctx.cached_layers.get().is_none() {
@@ -1171,7 +1171,7 @@ fn activate_command<C: Core, T>(
     }
     view.swap(&mut rt.host.exts);
     let pushed_enclosing = if let Some(scope) = enclosing {
-        rt.host.exts.enclosing_scopes.push(scope);
+        rt.host.exts.push_enclosing_scope(scope);
         true
     } else {
         false
@@ -1215,7 +1215,7 @@ fn activate_command<C: Core, T>(
     rt.host.exts.base.clear();
     rt.host.exts.applied = Default::default();
     if pushed_enclosing {
-        rt.host.exts.enclosing_scopes.pop();
+        rt.host.exts.pop_enclosing_scope();
     }
     view.swap(&mut rt.host.exts);
     result
@@ -1355,7 +1355,7 @@ pub(super) fn run_in_command_scope<C: Core>(
         }
         view.swap(&mut rt.host.exts);
         let pushed_enclosing = if let Some(scope) = enclosing {
-            rt.host.exts.enclosing_scopes.push(scope);
+            rt.host.exts.push_enclosing_scope(scope);
             true
         } else {
             false
@@ -1419,7 +1419,7 @@ pub(super) fn run_in_command_scope<C: Core>(
         rt.host.exts.base.clear();
         rt.host.exts.applied = Default::default();
         if pushed_enclosing {
-            rt.host.exts.enclosing_scopes.pop();
+            rt.host.exts.pop_enclosing_scope();
         }
         view.swap(&mut rt.host.exts);
         if view.layers_ready && src_ctx.cached_layers.get().is_none() {

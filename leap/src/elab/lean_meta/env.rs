@@ -1395,6 +1395,24 @@ impl Exts {
         }
     }
 
+    pub(super) fn push_enclosing_scope(&mut self, scope: EnclosingScope) {
+        let saved_cache = std::mem::take(&mut self.closure_bind_cache);
+        let saved_key = std::mem::replace(&mut self.closure_bind_cache_key, (0, 0));
+        self.enclosing_scopes.push(scope);
+        self.enclosing_bind_caches.push((saved_cache, saved_key));
+    }
+
+    pub(super) fn pop_enclosing_scope(&mut self) {
+        self.enclosing_scopes.pop();
+        if let Some((saved_cache, saved_key)) = self.enclosing_bind_caches.pop() {
+            self.closure_bind_cache = saved_cache;
+            self.closure_bind_cache_key = saved_key;
+        } else {
+            self.closure_bind_cache.clear();
+            self.closure_bind_cache_key = (0, 0);
+        }
+    }
+
     fn cached_ir_decl(
         &self,
         name: Ref<'_>,
@@ -1443,9 +1461,16 @@ pub struct Exts {
     /// Enclosing elaboration scopes temporarily suspended by `realize::isolated_scope`,
     /// `run_in_command_scope`, or `with_command_context` (outermost first; not swapped by `View::swap`).
     pub(super) enclosing_scopes: Vec<EnclosingScope>,
+    /// Per-scope cache of `bind_isolated_closure_target` answers (`g -> bound_fid`, where `bound_fid == g`
+    /// caches a negative "no binding needed" result) for the currently active isolated scope.
+    closure_bind_cache: FxHashMap<u32, u32>,
+    /// `(cur_decl_map_addr, artifacts.owners_revision)` for which `closure_bind_cache` is valid.
+    closure_bind_cache_key: (usize, u64),
+    /// Saved `(closure_bind_cache, closure_bind_cache_key)` for each frame pushed onto `enclosing_scopes`.
+    enclosing_bind_caches: Vec<(FxHashMap<u32, u32>, (usize, u64))>,
     /// Re-entrancy guard while `bind_isolated_closure_target` scopes a closure's reachable IR.
     binding_closure_target: bool,
-    /// Function IDs installed under unique `_scoped_` names by `scope_ir_decls`.
+    /// Function IDs installed under unique `_leap_eval.<k>` names by `scope_ir_decls`.
     scoped_fids: FxHashSet<u32>,
     /// The import roots running programs' `importModules` made (`import_modules`), which number the next one's name.
     import_roots: usize,
@@ -13010,12 +13035,22 @@ pub fn enclosing_local_ir_decl<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> Option
     None
 }
 
+/// Run host bookkeeping inside closure binding without charging the elaborator's heartbeat budget
+/// (stock Lean does no such work), while leaving instructions counted normally.
+fn uncounted_host_work<C: Core, T>(rt: &mut Rt<H<C>>, work: impl FnOnce(&mut Rt<H<C>>) -> T) -> T {
+    let mark = rt.elab().m.import_work_begin();
+    let r = work(rt);
+    rt.elab().m.import_work_end(mark);
+    r
+}
+
 /// When creating a closure inside an isolated scope (`realize::isolated_scope`,
 /// `run_in_command_scope`, or `with_command_context`), bind its target function and any reachable
-/// callees owned by the isolated scope (or colliding across modules) under unique `_scoped_`
-/// runtime names before the closure can escape the isolated scope and lose visibility of those
-/// callees. Matches stock Lean's `mk_stub_closure` tying interpreted closures to their creation
-/// environment.
+/// callees not uniquely visible in every enclosing scope (local declarations absent or differing in
+/// an enclosing scope, multi-owner declarations, or imports of modules hidden from an enclosing
+/// scope) under unique `_leap_eval.<k>` runtime names before the closure can escape. Matches stock
+/// Lean's `mk_stub_closure` for callees not visible in every enclosing scope at creation; callees
+/// visible in every enclosing scope stay unbound and resolve where the closure is called.
 #[cold]
 #[inline(never)]
 pub(super) fn bind_isolated_closure_target<C: Core>(rt: &mut Rt<H<C>>, g: u32) -> R<u32> {
@@ -13030,13 +13065,37 @@ pub(super) fn bind_isolated_closure_target<C: Core>(rt: &mut Rt<H<C>>, g: u32) -
     if cur == Name::ANON {
         return Ok(g);
     }
-    let cur_has_local_decl_map = compiler::cached_ir_decl_map_ext(rt)
-        .map_or(!rt.host.exts.base.is_empty(), |ext| rt.host.exts.base.contains_key(&ext_idx(ext.field(0))));
+    let decl_map_ei = compiler::cached_ir_decl_map_ext(rt).map(|ext| ext_idx(ext.field(0)));
+    let cur_decl_map_addr = decl_map_ei
+        .and_then(|ei| rt.host.exts.base.get(&ei))
+        .map_or(0, |st| st.ref_handle().addr());
+    let cur_has_local_decl_map = if decl_map_ei.is_some() {
+        cur_decl_map_addr != 0
+    } else {
+        !rt.host.exts.base.is_empty()
+    };
     // Empty isolated scopes (e.g. `Lean.mkEmptyEnvironment`) with no local IR declarations cannot
     // supply any function that is not already visible in an enclosing scope.
     if !cur_has_local_decl_map
         && rt.host.exts.project.is_empty()
         && rt.host.exts.visible.as_ref().is_some_and(|v| v.is_empty())
+    {
+        return Ok(g);
+    }
+    // Same-module scopes (`with_command_context`, `run_in_command_scope`, same-module realizations)
+    // whose `declMapExt` and visible module sets are pointer-identical to every enclosing scope
+    // resolve every function identically to their enclosing scopes.
+    if let Some(ei) = decl_map_ei
+        && rt.host.exts.enclosing_scopes.iter().all(|s| {
+            s.module == cur
+                && s.base.get(&ei).map_or(0, |st| st.ref_handle().addr()) == cur_decl_map_addr
+                && Shared::ptr_eq(&s.project, &rt.host.exts.project)
+                && match (&s.visible, &rt.host.exts.visible) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => Shared::ptr_eq(a, b),
+                    _ => false,
+                }
+        })
     {
         return Ok(g);
     }
@@ -13049,9 +13108,27 @@ pub(super) fn bind_isolated_closure_target<C: Core>(rt: &mut Rt<H<C>>, g: u32) -
     {
         return Ok(g);
     }
+    let cache_key = (cur_decl_map_addr, rt.host.exts.artifacts.owners_revision);
+    if rt.host.exts.closure_bind_cache_key != cache_key {
+        rt.host.exts.closure_bind_cache.clear();
+        rt.host.exts.closure_bind_cache_key = cache_key;
+    } else if let Some(&bound) = rt.host.exts.closure_bind_cache.get(&g) {
+        return Ok(bound);
+    }
     rt.host.exts.binding_closure_target = true;
-    let res = import_work(rt, |rt| bind_isolated_closure_target_inner(rt, g, cur));
+    let res = uncounted_host_work(rt, |rt| bind_isolated_closure_target_inner(rt, g, cur));
     rt.host.exts.binding_closure_target = false;
+    if let Ok(bound) = res {
+        let new_decl_map_addr = compiler::cached_ir_decl_map_ext(rt)
+            .and_then(|ext| rt.host.exts.base.get(&ext_idx(ext.field(0))))
+            .map_or(0, |st| st.ref_handle().addr());
+        let new_key = (new_decl_map_addr, rt.host.exts.artifacts.owners_revision);
+        if rt.host.exts.closure_bind_cache_key != new_key {
+            rt.host.exts.closure_bind_cache.clear();
+            rt.host.exts.closure_bind_cache_key = new_key;
+        }
+        rt.host.exts.closure_bind_cache.insert(g, bound);
+    }
     res
 }
 
@@ -13063,6 +13140,9 @@ fn bind_isolated_closure_target_inner<C: Core>(rt: &mut Rt<H<C>>, g: u32, cur: N
     let g_name = g_name.lasting();
     let decl_map_ei = compiler::ir_decl_map_ext(rt)?
         .map(|ext| ext_idx(ext.field(0)));
+    let cur_decl_map_addr = decl_map_ei
+        .and_then(|ei| rt.host.exts.base.get(&ei))
+        .map_or(0, |st| st.ref_handle().addr());
 
     // Whether function `(f, m)` resolved in `cur` is already uniquely visible in every enclosing
     // scope (so leaving the isolated scope cannot hide or rebind it).
@@ -13072,9 +13152,16 @@ fn bind_isolated_closure_target_inner<C: Core>(rt: &mut Rt<H<C>>, g: u32, cur: N
             return Ok(true);
         }
         if let Some(ei) = decl_map_ei
-            && local_ir_decl_in_base(&rt.host.exts.base, ei, m, lean_rt::name::hash(m)).is_some()
+            && cur_decl_map_addr != 0
+            && let Some(cur_decl) = local_ir_decl_in_base(&rt.host.exts.base, ei, m, lean_rt::name::hash(m))
         {
-            return Ok(false);
+            let hash = lean_rt::name::hash(m);
+            let same_in_all = rt.host.exts.enclosing_scopes.iter().all(|s| {
+                s.base.get(&ei).is_some_and(|st| st.ref_handle().addr() == cur_decl_map_addr)
+                    || local_ir_decl_in_base(&s.base, ei, m, hash)
+                        .is_some_and(|d| d.addr() == cur_decl.addr())
+            });
+            return Ok(same_in_all);
         }
         if is_multi_owner_fun(rt, f, m.erase()) {
             return Ok(false);
@@ -18898,6 +18985,40 @@ mod import_tests {
         exts.enclosing_scopes.clear();
         assert_eq!(exts.module_visibility_rank_for(None, None, "Sib.B"), Some(0));
         assert_eq!(exts.module_visibility_rank_for(None, None, "Dep.B"), Some(0));
+    }
+
+    #[test]
+    fn enclosing_scope_push_pop_isolates_closure_bind_cache() {
+        let mut exts = Exts::default();
+        exts.closure_bind_cache.insert(10, 10);
+        exts.closure_bind_cache_key = (111, 1);
+
+        let scope = |module| EnclosingScope {
+            module,
+            self_mod: None,
+            visible: Some(Shared::from(FxHashMap::default())),
+            project: Shared::default(),
+            base: ExtensionStates::default(),
+        };
+        exts.push_enclosing_scope(scope(Name(1)));
+        assert!(exts.closure_bind_cache.is_empty());
+        assert_eq!(exts.closure_bind_cache_key, (0, 0));
+        exts.closure_bind_cache.insert(20, 99);
+        exts.closure_bind_cache_key = (222, 2);
+
+        exts.push_enclosing_scope(scope(Name(2)));
+        assert!(exts.closure_bind_cache.is_empty());
+        exts.closure_bind_cache.insert(30, 30);
+        exts.pop_enclosing_scope();
+
+        assert_eq!(exts.closure_bind_cache.get(&20), Some(&99));
+        assert_eq!(exts.closure_bind_cache.get(&30), None);
+        assert_eq!(exts.closure_bind_cache_key, (222, 2));
+
+        exts.pop_enclosing_scope();
+        assert_eq!(exts.closure_bind_cache.get(&10), Some(&10));
+        assert_eq!(exts.closure_bind_cache.get(&20), None);
+        assert_eq!(exts.closure_bind_cache_key, (111, 1));
     }
 
     #[test]
