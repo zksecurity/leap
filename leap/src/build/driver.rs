@@ -951,7 +951,7 @@ fn build_with(
     };
     startup_phase("parser tables", &mut phase);
     let mut cx = Cx { e, ps: Lent::new(ps), parser_boot, export: pexport, unloaded: None, supervised: recovery.active(), reference, set_renamed, set_renamed_stock, renamed: FxHashMap::default(), stock_ir_heads: FxHashMap::default(), stock_helpers: FxHashMap::default(), stock_oleans: FxHashMap::default(), stock_auxiliaries: FxHashMap::default(),
-        out: out.to_path_buf(), recovery_image: RecoveryImage::new(&set.dir, &artifacts), artifacts };
+        out: out.to_path_buf(), recovery_image: RecoveryImage::new(&set.dir, cache_source, &artifacts), artifacts };
     // From here on the parser reads the elaborator, whose meta layer runs the parsers written in Lean.
     let defer_dep_parsers = lanes.is_some() && parser_cache.is_none() && !toolchain;
     if !toolchain {
@@ -1012,7 +1012,7 @@ fn build_with(
                 );
             }
         } else if cx.e.m.kernel.is_some() {
-            install_dependencies(&mut cx, bootstrap_lease.as_ref().expect("the dependencies' kernel image"));
+            bootstrap_lease = install_dependencies(&mut cx, bootstrap_lease.take().expect("the dependencies' kernel image"));
             if cx.e.m.root_kernels.sources.image_slots.is_some() {
                 replay_projected_modules(&mut cx, projected_replay);
             }
@@ -1091,11 +1091,7 @@ fn build_with(
         let need_image = capture || (!*startup_only && (layout.dep_end > layout.deps || !zygote.done()));
         if defer_kernel_init && need_image {
             let fallback_dep = preselected_ws_fallback_dep.take().unwrap_or_else(|| {
-                let dep_img = bootstrap_lease.as_ref().expect("the dependencies' kernel image");
-                super::checkpoint::WsFallbackDep::Ready {
-                    path: dep_img.lease.path.join("kernel.image"),
-                    sections: dep_img.sections.clone(),
-                }
+                super::checkpoint::WsFallbackDep::Ready(bootstrap_lease.take().expect("the dependencies' kernel image"))
             });
             _ws_kernel_lease = zygote.init_kernel_image(
                 fallback_dep,
@@ -3178,14 +3174,23 @@ fn publish_staged_dep_kernel_image(
     sections: &[(u32, crate::artifact::Hash)],
     manifest_meta: Option<&DepManifestMeta>,
 ) -> std::io::Result<bool> {
+    publish_dep_kernel_image(source, key, sections, manifest_meta, |dst| {
+        std::fs::hard_link(image, dst).or_else(|_| std::fs::rename(image, dst))
+    })
+}
+
+fn publish_dep_kernel_image(
+    source: &Path,
+    key: &str,
+    sections: &[(u32, crate::artifact::Hash)],
+    manifest_meta: Option<&DepManifestMeta>,
+    install: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<bool> {
     let Some(mut lease) = super::cache::Lease::try_acquire_nonblocking(source, key)? else {
         return Ok(false);
     };
     let prepared = lease.try_prepare_snapshot_nonblocking(|staging| {
-        let dst = staging.join("kernel.image");
-        if std::fs::hard_link(image, &dst).is_err() {
-            std::fs::rename(image, &dst)?;
-        }
+        install(&staging.join("kernel.image"))?;
         let section_bytes = encode_kernel_sections_pairs(sections);
         std::fs::write(staging.join(KERNEL_SECTIONS_FILE), &section_bytes)?;
         if let Some((dep_count, base_artifacts, entries)) = manifest_meta
@@ -3422,8 +3427,7 @@ fn finish_live_ws_bootstrap(
             replay.manifest_meta,
             None,
         );
-        install_dependencies(cx, &dep_img);
-        *bootstrap_lease = Some(dep_img);
+        *bootstrap_lease = install_dependencies(cx, dep_img);
         return None;
     }
     // Retain the base-image lease for the full build independently of optional background publication.
@@ -3554,17 +3558,36 @@ pub(super) struct DependencyImage {
     pub(super) sections: Vec<(u32, crate::artifact::Hash)>,
 }
 
-/// Keep the recovery file for import roots and worker restarts. A refused
-/// image can be bundled or leased by other readers, so never overwrite it.
+/// Keep the private recovery file for import roots and worker restarts even
+/// if publication fails or the published image is pruned.
 pub(super) struct RecoveryImage {
+    source: std::path::PathBuf,
     store: std::path::PathBuf,
     partial_axioms_len: usize,
     staging: Option<super::cache::WsDepStaging>,
 }
 
 impl RecoveryImage {
-    pub(super) fn new(dir: &Path, artifacts: &super::artifacts::Artifacts) -> Self {
-        Self { store: dir.join("artifacts"), partial_axioms_len: artifacts.partial_axioms().len(), staging: None }
+    pub(super) fn new(dir: &Path, source: &Path, artifacts: &super::artifacts::Artifacts) -> Self {
+        Self { source: source.to_path_buf(), store: dir.join("artifacts"), partial_axioms_len: artifacts.partial_axioms().len(), staging: None }
+    }
+
+    /// Evict only the refused entry. A projection may have a different
+    /// order or extra modules, so publish under the replay's own key.
+    fn repair(
+        &self,
+        refused: super::cache::Lease,
+        artifacts: &super::artifacts::Artifacts,
+        path: &Path,
+        sections: &[(u32, crate::artifact::Hash)],
+    ) -> std::io::Result<()> {
+        refused.discard_refused()?;
+        let (hash, manifest) = artifacts.recovery_key();
+        let key = KernelImageKeys::dependencies().key(&hash);
+        if !publish_dep_kernel_image(&self.source, &key, sections, manifest.as_ref(), |dst| std::fs::hard_link(path, dst))? {
+            return Err(std::io::Error::other("cache busy"));
+        }
+        Ok(())
     }
 
     /// Reuse a toolchain only if its recorded order matches the requested
@@ -3588,7 +3611,7 @@ impl RecoveryImage {
             Some((lease.path.join("kernel.image"), sections))
         });
         let bootstrap = artifacts.bootstrap_sections_prefix(&placed, modules, self.partial_axioms_len);
-        let staging = super::cache::WsDepStaging::create(&source)
+        let staging = super::cache::WsDepStaging::create(&self.source)
             .unwrap_or_else(|e| output::fatal("create dependency image staging directory", e));
         let path = staging.dir.join("kernel.image");
         let sections = kernel.write_bootstrap_image(&path, bootstrap, base)
@@ -3599,25 +3622,23 @@ impl RecoveryImage {
 }
 
 /// Install the dependencies in the build's kernel from their image ([`prepare_dependencies`]).
-pub(super) fn install_dependencies(cx: &mut Cx, image: &DependencyImage) {
-    install_dependencies_from_path(cx, &image.lease.path.join("kernel.image"), image.sections.clone());
-}
-
-pub(super) fn install_dependencies_from_path(
-    cx: &mut Cx,
-    path: &Path,
-    sections: Vec<(u32, crate::artifact::Hash)>,
-) {
+#[must_use = "retain the image lease for as long as the kernel can reopen it"]
+pub(super) fn install_dependencies(cx: &mut Cx, image: DependencyImage) -> Option<DependencyImage> {
+    let path = image.lease.path.join("kernel.image");
+    let sections = &image.sections;
     let kernel = cx.e.m.kernel.as_mut().expect("the build's kernel");
     let sources = &mut cx.e.m.root_kernels.sources;
     let load = if kernel.has_pending_bootstrap() {
         kernel.await_bootstrap_image()
     } else {
-        let hidden = sources.image_hidden(cx.artifacts.unexposed_defs(), &sections);
-        kernel.load_bootstrap_image(path, sections.clone(), hidden)
+        let hidden = sources.image_hidden(cx.artifacts.unexposed_defs(), sections);
+        kernel.load_bootstrap_image(&path, sections.clone(), hidden)
     };
-    let image = match load {
-        Ok(()) => (path.to_path_buf(), sections),
+    let lease = match load {
+        Ok(()) => {
+            sources.image = Some((path, sections.clone()));
+            Some(image)
+        }
         Err(e) => {
             eprintln!("dependency kernel image unreadable ({e}); replaying dependencies");
             sources.image_slots = None;
@@ -3626,13 +3647,18 @@ pub(super) fn install_dependencies_from_path(
             let hidden = sources.image_hidden(cx.artifacts.unexposed_defs(), &sections);
             kernel.load_bootstrap_image(&path, sections.clone(), hidden)
                 .unwrap_or_else(|e| output::fatal("load rebuilt dependency kernel image", std::io::Error::other(e)));
-            (path, sections)
+            let refused = image.lease.path.join("kernel.image");
+            if let Err(e) = cx.recovery_image.repair(image.lease, &cx.artifacts, &path, &sections) {
+                output::image_warning(&refused, e);
+            }
+            sources.image = Some((path, sections));
+            None
         }
     };
-    sources.image = Some(image);
     sources.partial_axioms = cx.artifacts.partial_axioms().to_vec();
     sources.unexposed_defs = cx.artifacts.unexposed_defs().clone();
     sources.trust_log = kernel.trust_log_path().map(Path::to_path_buf);
+    lease
 }
 
 /// Load the bootstrap set's declarations into a separate expression store and environment sharing `names`,

@@ -521,6 +521,18 @@ impl Artifacts {
         (0 < self.toolchain && self.toolchain < self.deps).then_some((self.toolchain, self.base))
     }
 
+    /// Identity and projection metadata for a compact replay in logical order.
+    pub(super) fn recovery_key(&self) -> (Hash, Option<super::driver::DepManifestMeta>) {
+        let key = super::deps::DependencySet::key_of(self.dep_artifacts.iter().map(|(hash, _)| hash));
+        let manifest = self.toolchain_prefix().map(|(len, base)| {
+            let entries = (len..self.deps).map(|k| {
+                (k as u32, self.names[k].clone(), self.dep_artifacts[k].0, self.kernel[k].expect("replayed dependency"))
+            }).collect();
+            (len, base, entries)
+        });
+        (key, manifest)
+    }
+
     /// Reopen only the build's dependency artifacts, in its logical order. The
     /// leased set may include other modules and a projection can omit whole
     /// subgraphs, so neither the current manifest nor the image gives this order.

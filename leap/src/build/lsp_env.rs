@@ -701,7 +701,7 @@ impl LspBase {
             stock_oleans: FxHashMap::default(),
             stock_auxiliaries: FxHashMap::default(),
             out: work_dir.0.clone(),
-            recovery_image: driver::RecoveryImage::new(&base.dir, &artifacts),
+            recovery_image: driver::RecoveryImage::new(&base.dir, &cache_source, &artifacts),
             artifacts,
         };
         {
@@ -714,7 +714,7 @@ impl LspBase {
         }
 
         lsp_phase("open: elab setup");
-        let kernel_lease = kernel_worker
+        let mut kernel_lease = kernel_worker
             .is_ok()
             .then(|| prepare_dependencies(&mut cx, &base, &cache_source))
             .transpose().map_err(|e| (0, format!("prepare dependency kernel image: {e}")))?;
@@ -726,7 +726,7 @@ impl LspBase {
             Err(reason) => Some(reason),
         };
         if cx.e.m.kernel.is_some() {
-            install_dependencies(&mut cx, kernel_lease.as_ref().expect("kernel image"));
+            kernel_lease = install_dependencies(&mut cx, kernel_lease.take().expect("kernel image"));
         }
         lsp_phase("open: kernel dependencies");
         let base_key = base.key();
