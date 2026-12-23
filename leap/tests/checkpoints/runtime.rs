@@ -282,6 +282,47 @@ def main : List String → IO UInt32
     }
 }
 
+/// Two concurrent `BaseIO.asTask` jobs running compiled native code (here `IO.Process.run`) from `lean --run` keep
+/// their own `NativeCtx.rt` and `NativeCtx.cell_context`: when the first task exits native code, the second task
+/// resuming into native callbacks still sees a live runtime pointer instead of null.
+#[test]
+fn run_main_concurrent_as_task_native_calls() {
+    use std::{fs, os::unix::fs::symlink};
+    let source = r#"def main : IO UInt32 := do
+  let t1 ← BaseIO.asTask (IO.Process.run { cmd := "sh", args := #["-c", "sleep 0.05; exit 1"] }).toBaseIO
+  let t2 ← BaseIO.asTask (IO.Process.run { cmd := "sh", args := #["-c", "sleep 0.1; exit 1"] }).toBaseIO
+  let r1 ← IO.wait t1
+  let r2 ← IO.wait t2
+  let tag : Except IO.Error String → String
+    | .ok _ => "ok"
+    | .error _ => "err"
+  IO.println s!"{tag r1},{tag r2}"
+  return 0
+"#;
+    let fixture = Project::temporary("as-task-native");
+    let root = &fixture.0;
+    let (_leap, leap_home, elan) = leap_install(root);
+    let lean = root.join("bin/lean");
+    symlink(env!("CARGO_BIN_EXE_leap-elab"), &lean).unwrap();
+    fs::write(root.join("Main.lean"), source).unwrap();
+    let mut command = Command::new(&lean);
+    command
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_TOOLCHAIN", toolchain_set())
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env_remove("XDG_CACHE_HOME")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH")
+        .current_dir(root)
+        .args(["--run", "Main.lean"]);
+    let output = run_fixture_command(&mut command);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "lean --run failed: status={:?}\nstdout={stdout}\nstderr={stderr}", output.status);
+    assert_eq!(stdout.trim(), "err,err", "stdout={stdout:?}\nstderr={stderr}");
+}
+
 /// Non-reducing `whnf` on stuck projections charges stock's light cost rather than a reducing step's, so `isDefEq` on
 /// deep `PProdN.proj` chains stays within stock's heartbeat budget.
 #[test]
