@@ -1608,7 +1608,13 @@ pub(super) fn image_below() -> Option<usize> {
 /// Trial (`LEAP_TRIAL_NO_CAPTURE`): the build writes no workspace kernel image.
 fn no_capture() -> bool { std::env::var_os("LEAP_TRIAL_NO_CAPTURE").is_some() }
 
+/// Trial (`LEAP_TRIAL_CUTS=N`): a build that makes many modules writes N kernel images on its way, each of the modules
+/// the kernel has when 1/(N+1), 2/(N+1), ... of those that others import are installed. Any other build writes none.
+fn image_cuts() -> Option<usize> { std::env::var("LEAP_TRIAL_CUTS").ok().map(|n| n.parse().expect("a number of images")) }
+
 struct WsKernelCapture {
+    /// The numbers of workspace modules at which an image is still to be written ([`image_cuts`]).
+    cuts: Vec<usize>,
     cache_source: std::path::PathBuf,
     /// Selected workspace indices (all >= `layout.dep_end`) whose settlement triggers image capture.
     target_indices: Vec<usize>,
@@ -1644,7 +1650,9 @@ impl WsKernelCapture {
         cached_prefix_only: bool,
     ) -> Self {
         let target_set = target_indices.iter().copied().collect();
+        let cuts = image_cuts().filter(|_| !cached_prefix_only).map_or_else(Vec::new, |n| (1..=n).map(|i| i * target_indices.len() / (n + 1)).collect());
         Self {
+            cuts,
             cache_source,
             target_indices,
             target_set,
@@ -2186,8 +2194,10 @@ impl<'a> Zygote<'a> {
         }
         // A short edit may use a shared image without paying for a write at
         // shutdown, whether the dependencies are built together or projected.
-        let capture = (self.shared_base_key.is_none() && self.dep_kernel_cache.is_none())
-            || self.remaining_unpublished() >= MIN_WS_KERNEL_IMAGE_MODULES;
+        let long = self.remaining_unpublished() >= MIN_WS_KERNEL_IMAGE_MODULES;
+        let capture = image_cuts().map_or_else(|| self.shared_base_key.is_none() && self.dep_kernel_cache.is_none() || long, |n| n > 0 && long);
+        let imported: Vec<usize> = (self.layout.dep_end..self.layout.names.len())
+            .filter(|&k| self.lane.selected[k] && self.lane.importers[k].iter().any(|&d| self.lane.selected[d])).collect();
         let had_preselected = preselected.is_some();
         // 1. Try preselected reusable workspace kernel image (superset or partial prefix aligned with `self.layout`).
         if let Some(cache_source) = ws_kernel_source
@@ -2249,7 +2259,9 @@ impl<'a> Zygote<'a> {
                         .filter(|&&(k, _, _)| in_ws_image.contains(&(k as u32)))
                         .count();
                     let delta_count = ws_prefix.len().saturating_sub(preinstalled_prefix_count);
-                    if capture && !no_capture() && delta_count >= MIN_WS_KERNEL_IMAGE_MODULES {
+                    if image_cuts().is_some() {
+                        self.ws_kernel_capture = capture.then(|| WsKernelCapture::new(cache_source.to_path_buf(), imported, pre.manifest.modules, true, false));
+                    } else if capture && !no_capture() && delta_count >= MIN_WS_KERNEL_IMAGE_MODULES {
                         let target_indices: Vec<usize> = ws_prefix.iter().map(|&(k, _, _)| k).collect();
                         self.ws_kernel_capture = Some(WsKernelCapture::new(
                             cache_source.to_path_buf(),
@@ -2359,7 +2371,9 @@ impl<'a> Zygote<'a> {
                 }
             };
             lean_rt::interp::trial_mark(&format!("image of {} modules", if !capture || no_capture() { 0 } else { targets.len() }));
-            if capture && !no_capture() {
+            if image_cuts().is_some() {
+                self.ws_kernel_capture = capture.then(|| WsKernelCapture::new(cache_source.to_path_buf(), imported, Vec::new(), false, false));
+            } else if capture && !no_capture() {
                 self.ws_kernel_capture = Some(WsKernelCapture::new(
                     cache_source.to_path_buf(),
                     targets,
@@ -4973,10 +4987,14 @@ impl<'a> Zygote<'a> {
         if capture.started {
             return;
         }
-        if !at_shutdown && !needed_targets_ready && !capture.target_indices.iter().all(|&k| self.is_kernel_settled(k)) {
+        let dep_end = self.layout.dep_end;
+        let cut = image_cuts().is_some();
+        if cut {
+            let have = self.cx.e.m.kernel.as_ref().unwrap().installed_sections().len().saturating_sub(dep_end);
+            if at_shutdown || capture.cuts.first().is_none_or(|&n| have < n) { return; }
+        } else if !at_shutdown && !needed_targets_ready && !capture.target_indices.iter().all(|&k| self.is_kernel_settled(k)) {
             return;
         }
-        let dep_end = self.layout.dep_end;
         let replayed = self.cx.e.m.kernel.as_ref().unwrap().replayed_since_image();
         let from_ws_image = capture.from_ws_image;
         let strict_target_only = capture.cached_prefix_only;
@@ -4984,7 +5002,7 @@ impl<'a> Zygote<'a> {
         let base_entries = capture.base_entries.clone();
         // Only write a ~0.5–1 GiB workspace kernel image when the replayed delta itself is substantial
         // (avoiding multi-second writes for small 16–64-module incremental prefixes like LSP dep builds).
-        if from_ws_image && replayed < (32 << 20) {
+        if !cut && from_ws_image && replayed < (32 << 20) {
             self.ws_kernel_capture.as_mut().unwrap().started = true;
             return;
         }
@@ -4997,7 +5015,7 @@ impl<'a> Zygote<'a> {
         // A long cold build can amortize the first shared image even if the
         // project contributes few bytes compared with its external dependencies.
         let cold_shared = !strict_target_only && (self.shared_base_key.is_some() || self.dep_kernel_cache.is_some());
-        if image_below().is_none() && ((at_shutdown && self.exact_all) || ws_len < 128
+        if !cut && image_below().is_none() && ((at_shutdown && self.exact_all) || ws_len < 128
             || (!cold_shared && !from_ws_image && ws_len < 256 && replayed < (32 << 20)))
         {
             self.ws_kernel_capture.as_mut().unwrap().started = true;
@@ -5061,7 +5079,10 @@ impl<'a> Zygote<'a> {
         if !validate_ws_sections_for_capture(&installed, dep_end, &prefix_artifacts, &manifest, &self.cx.artifacts, &self.cx.e.m.root_kernels.sources) {
             return;
         }
-        self.ws_kernel_capture.as_mut().unwrap().started = true;
+        let pending = self.ws_kernel_capture.as_mut().unwrap();
+        pending.cuts.retain(|&n| n > ws_len);
+        pending.started = pending.cuts.is_empty();
+        if cut { lean_rt::interp::trial_mark(&format!("cut: an image of {ws_len} modules")); }
         let key_items: Vec<(usize, &str, crate::artifact::Hash)> = manifest.modules.iter()
             .map(|e| (e.index as usize, e.name.as_str(), e.artifact))
             .collect();
