@@ -569,6 +569,9 @@ pub struct Elab<C: Core> {
     /// Available only while the driver elaborates a top-level theorem.
     pub(crate) proof_readers: Option<std::rc::Rc<lean_meta::Lane>>,
     pub(crate) scheduled_proof: Option<lean_meta::proof_worker::Pending>,
+    /// Monotonic counter numbering top-level asynchronous theorem proof bodies in source order so each proof gets a
+    /// schedule-independent Lean run-ID slice.
+    pub(in crate::elab) proof_run_epochs: u32,
     /// Native expressions created by the current inline proof, when sampling its cost.
     pub(crate) proof_nodes: Option<usize>,
     /// Whether the file command leaves its task logs for the frontend to report after its linters, which may run
@@ -1074,6 +1077,7 @@ impl<C: Core> Elab<C> {
             commands_running: 0,
             proof_readers: None,
             scheduled_proof: None,
+            proof_run_epochs: 0,
             proof_nodes: None,
             pending_diagnostics: Default::default(),
             traces: Default::default(),
