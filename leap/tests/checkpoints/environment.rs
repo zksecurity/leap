@@ -929,6 +929,15 @@ fn an_import_root_refuses_an_unimported_build_module_from_earlier_in_lane() {
         .expect("run leap-elab build");
     let stderr = String::from_utf8_lossy(&output.stderr);
     let status = std::fs::read_to_string(out.join("status.jsonl")).unwrap_or_default();
+    let order: Vec<&str> = status
+        .lines()
+        .filter_map(|l| l.split("\"module\":\"").nth(1)?.split('"').next())
+        .collect();
+    let pos = |name: &str| order.iter().position(|&m| m == name).unwrap_or_else(|| panic!("missing {name} in {order:?}"));
+    assert!(
+        pos("Aeneas") < pos("AeneasMeta"),
+        "expected Aeneas to build before AeneasMeta in the single lane, got order: {order:?}"
+    );
     assert!(
         stderr.contains("importModules: Aeneas is not loaded in this process")
             || status.contains("importModules: Aeneas is not loaded in this process"),
