@@ -87,6 +87,19 @@ struct RelevantEntry {
     entry: XEntry,
 }
 
+/// The buckets of answers a proof changed, as they were at its signature.
+#[derive(Clone, Default)]
+struct ProofLog {
+    map: FxHashMap<Box<[u32]>, Vec<XEntry>>,
+    relevant: FxHashMap<Box<[u32]>, Vec<RelevantEntry>>,
+}
+
+/// What an asynchronous proof's answers end with (`Meta::enter_proof_answers`).
+pub(crate) struct ProofAnswers {
+    stored: u64,
+    outer: Option<Box<ProofLog>>,
+}
+
 /// The instance registrations and rollback position at a command boundary.
 /// Answers, in-progress search keys and dependency tracking stay in the evaluator.
 #[derive(Clone)]
@@ -112,6 +125,8 @@ pub struct XCache {
     /// Type-only index for `.noMVars` queries (Lean 4.37's `relevant` tier): answers keyed by the goal type alone
     /// and checked against only the local instances whose classes the search consulted.
     relevant: FxHashMap<Box<[u32]>, Vec<RelevantEntry>>,
+    /// The running proof's changes to both.
+    proof: Option<Box<ProofLog>>,
     /// The version of the reducibility statuses (`info::Reducibility::version`) the answers were found under.
     pub(crate) red_version: u64,
     /// The hidden target last checked, and whether it is an instance or a prefix of one.
@@ -159,43 +174,50 @@ impl XCache {
     /// reducibility leaves them valid, as stock's persistent tier keeps an entry whose logged declaration changes are
     /// all about declarations added after it (`Environment.checkDeclChangeLog`).
     pub(crate) fn keep_older_than(&mut self, index: usize) {
-        self.map.retain(|_, entries| {
-            entries.retain(|e| e.consts as usize <= index);
-            !entries.is_empty()
-        });
-        self.relevant.retain(|_, entries| {
-            entries.retain(|r| r.entry.consts as usize <= index);
-            !entries.is_empty()
-        });
+        self.keep(|e| e.consts as usize <= index);
     }
     /// Drop only the cached answers whose search consulted unification hints (Lean 4.37's
     /// `unificationHintsExtension` dependency tracking).
     pub(crate) fn drop_consulted_hints(&mut self) {
-        self.map.retain(|_, entries| {
-            entries.retain(|e| !e.consulted_hints);
-            !entries.is_empty()
-        });
-        self.relevant.retain(|_, entries| {
-            entries.retain(|r| !r.entry.consulted_hints);
-            !entries.is_empty()
-        });
+        self.keep(|e| !e.consulted_hints);
     }
     /// Drop entries computed under a custom `canUnfold` predicate (called at command end so closure
     /// addresses cannot be reused across commands).
     pub(crate) fn clear_custom_unfold(&mut self) {
+        self.keep(|e| !e.has_custom_unfold);
+    }
+    /// Keep only the answers `keep` holds of, also of those that come back when the running proof ends.
+    fn keep(&mut self, keep: impl Fn(&XEntry) -> bool) {
         self.map.retain(|_, entries| {
-            entries.retain(|e| !e.has_custom_unfold);
+            entries.retain(|e| keep(e));
             !entries.is_empty()
         });
         self.relevant.retain(|_, entries| {
-            entries.retain(|r| !r.entry.has_custom_unfold);
+            entries.retain(|r| keep(&r.entry));
             !entries.is_empty()
         });
+        if let Some(log) = &mut self.proof {
+            for entries in log.map.values_mut() { entries.retain(|e| keep(e)); }
+            for entries in log.relevant.values_mut() { entries.retain(|r| keep(&r.entry)); }
+        }
+    }
+    /// The answers as they were at the signature of the proof that ends. A cache the proof began has none from before.
+    fn leave_proof(&mut self, stored: u64, outer: &mut Option<Box<ProofLog>>) {
+        let Some(log) = self.proof.take() else { return self.keep_stored_by(stored); };
+        fn restore<T>(table: &mut FxHashMap<Box<[u32]>, Vec<T>>, before: FxHashMap<Box<[u32]>, Vec<T>>) {
+            for (key, entries) in before {
+                if entries.is_empty() { table.remove(&key); } else { table.insert(key, entries); }
+            }
+        }
+        restore(&mut self.map, log.map);
+        restore(&mut self.relevant, log.relevant);
+        self.proof = outer.take();
     }
     /// Drop the answers kept for later declarations.
     pub fn clear_answers(&mut self) {
         crate::shared::clear_map(&mut self.map);
         crate::shared::clear_map(&mut self.relevant);
+        if let Some(log) = &mut self.proof { **log = ProofLog::default(); }
         crate::shared::clear_map(&mut self.shapes);
         crate::shared::clear_vec(&mut self.shape_info);
         self.shape_generation += 1;
@@ -593,6 +615,21 @@ impl Meta {
         }
     }
 
+    /// A theorem's asynchronous proof starts: from the answers of its signature's environment, whose own ones Lean keeps
+    /// in the environment (`Environment.synthCache`). Setting the environment drops the declaration's `Meta.Cache`.
+    /// An answer has the binder names of the goal it was found for, so which ones a search finds shows in its result.
+    pub(crate) fn enter_proof_answers(&mut self) -> ProofAnswers {
+        self.synth.leave_environment();
+        ProofAnswers { stored: self.xcache_store_seq, outer: self.xcache.proof.replace(Default::default()) }
+    }
+
+    /// The proof ends, and what it found with it: the main branch's environment is the signature's.
+    pub(crate) fn leave_proof_answers(&mut self, ProofAnswers { stored, mut outer }: ProofAnswers) {
+        self.synth.leave_environment();
+        self.xcache.leave_proof(stored, &mut outer);
+        for cache in self.set_aside_answers() { cache.leave_proof(stored, &mut outer); }
+    }
+
     pub(crate) fn xcache_get(&mut self, k: &XKey) -> Option<Option<Cached>> {
         self.xcache_get_sized(k).map(|(o, _)| o.map(|(c, _)| c))
     }
@@ -785,6 +822,9 @@ impl Meta {
             branch_view,
             has_custom_unfold: self.can_unfold_custom.is_some(),
         };
+        if let Some(log) = &mut self.xcache.proof && !log.map.contains_key(k.toks.as_slice()) {
+            log.map.insert(k.toks.as_slice().into(), self.xcache.map.get(k.toks.as_slice()).cloned().unwrap_or_default());
+        }
         if let Some(bucket) = self.xcache.map.get_mut(k.toks.as_slice()) {
             if let Some(slot) = bucket.iter_mut().find(|e| {
                 e.class_sigs == entry.class_sigs
@@ -874,6 +914,10 @@ impl Meta {
             rel_toks,
             entry,
         };
+        if let Some(log) = &mut self.xcache.proof && !log.relevant.contains_key(base_key.toks.as_slice()) {
+            let before = self.xcache.relevant.get(base_key.toks.as_slice()).cloned().unwrap_or_default();
+            log.relevant.insert(base_key.toks.as_slice().into(), before);
+        }
         if let Some(bucket) = self.xcache.relevant.get_mut(base_key.toks.as_slice()) {
             if let Some(slot) = bucket.iter_mut().find(|r| {
                 r.classes == rel_entry.classes
@@ -1510,14 +1554,7 @@ impl XCache {
     }
     /// Drop answers written after the checkpoint, including replacements of older entries.
     pub(crate) fn keep_stored_by(&mut self, stored: u64) {
-        self.map.retain(|_, entries| {
-            entries.retain(|e| e.stored <= stored);
-            !entries.is_empty()
-        });
-        self.relevant.retain(|_, entries| {
-            entries.retain(|r| r.entry.stored <= stored);
-            !entries.is_empty()
-        });
+        self.keep(|e| e.stored <= stored);
     }
     pub(super) fn registrations(&self) -> Registrations {
         Registrations { stored: self.stores, red_version: self.red_version,
@@ -1571,6 +1608,57 @@ mod tests {
         let key = m.xkey(goal, &[], true).unwrap();
 
         assert_eq!(m.xcache_get(&key).flatten().unwrap().expr, expr);
+    }
+
+    /// A proof starts from the answers of its signature's environment, and what it finds ends with it: new answers, one
+    /// in place of an earlier, and those it cleared the cache for.
+    #[test]
+    fn a_proofs_answers_end_with_it() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let [a, b] = ["A", "B"].map(|n| { let n = m.n(n); m.st.cnst(n, &[]) });
+        let [of_statement, of_proof] = ["statement", "proof"].map(|n| { let n = m.n(n); m.st.cnst(n, &[]) });
+        let put = |m: &mut Meta, goal, expr| {
+            let key = m.xkey(goal, &[], true).unwrap();
+            m.xcache_put(key, &Some(Cached { expr, num_mvars: 0, lparams: Vec::new() }));
+        };
+        let get = |m: &mut Meta, goal| { let key = m.xkey(goal, &[], true).unwrap(); m.xcache_get(&key).flatten().map(|c| c.expr) };
+        put(&mut m, a, of_statement);
+        let outer = m.enter_proof_answers();
+        assert_eq!(get(&mut m, a), Some(of_statement));
+        put(&mut m, b, of_proof);
+        let inner = m.enter_proof_answers();
+        put(&mut m, a, of_proof);
+        assert_eq!((get(&mut m, a), get(&mut m, b)), (Some(of_proof), Some(of_proof)));
+        m.leave_proof_answers(inner);
+        assert_eq!((get(&mut m, a), get(&mut m, b)), (Some(of_statement), Some(of_proof)));
+        m.leave_proof_answers(outer);
+        assert_eq!((get(&mut m, a), get(&mut m, b)), (Some(of_statement), None));
+        let proof = m.enter_proof_answers();
+        put(&mut m, a, of_proof);
+        m.xcache.clear_answers();
+        put(&mut m, b, of_proof);
+        m.leave_proof_answers(proof);
+        assert_eq!((get(&mut m, a), get(&mut m, b)), (None, None));
+    }
+
+    /// Goals equal up to binder names share an answer, with the names of the one it was found for: a proof's own names.
+    #[test]
+    fn a_proof_starts_without_its_statements_goals() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let prop = m.st.prop();
+        let class = m.n("Class");
+        let class = m.st.cnst(class, &[]);
+        let body = m.st.bvar(0);
+        let [statement, proof] = ["statement", "proof"].map(|x| {
+            let x = m.n(x);
+            let f = m.st.lam(x, BI::Default, prop, body);
+            m.st.app(class, f)
+        });
+        assert_eq!((m.synth_alpha_key(statement), m.synth_alpha_key(proof)), (statement, statement));
+        let answers = m.enter_proof_answers();
+        assert_eq!((m.synth_alpha_key(proof), m.synth_alpha_key(statement)), (proof, proof));
+        m.leave_proof_answers(answers);
+        assert_eq!(m.synth_alpha_key(statement), statement);
     }
 
     /// A key made before the answers are cleared is not stored: its shape ids may name other terms' shapes since.

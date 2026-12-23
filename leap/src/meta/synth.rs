@@ -95,6 +95,12 @@ impl State {
         self.subgoal_cache.clear();
     }
 
+    /// Another environment's state follows: no answer, and no goal that stands for those equal to it up to binder names.
+    pub(super) fn leave_environment(&mut self) {
+        self.clear_answers();
+        self.alpha_keys = Default::default();
+    }
+
     /// A new instance scope: both views' candidate caches cleared.
     pub fn clear_scope_caches(&mut self) {
         for scope in &mut self.scopes {
@@ -972,7 +978,7 @@ impl Meta {
         Ok(r)
     }
 
-    fn synth_alpha_key(&mut self, e: Expr) -> Expr {
+    pub(super) fn synth_alpha_key(&mut self, e: Expr) -> Expr {
         self.synth.alpha_keys.key(&self.st, e)
     }
 
