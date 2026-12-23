@@ -71,16 +71,54 @@ lean=$(printf '%s\n' "$tags" | awk -v t="$tag" '$1 == t {print $2; exit}')
 [ -n "$lean" ] || fail "no release $tag in $repo/release/tags.txt"
 toolchain=leanprover--lean4---v$lean
 name=leap-$tag-linux-$arch
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-# SHA256SUMS has a line for the release's tarball of each platform it is built for.
+# Stage on the installation filesystem. The temporary directory is private,
+# executable even with a noexec /tmp, and invisible to the toolchain selector.
+mkdir -p "$home"
+tmp=$(mktemp -d "$home/.install.XXXXXXXX")
+cleanup() {
+  if [ -d "$tmp/old" ] && [ ! -e "$dir" ]; then
+    mv -T "$tmp/old" "$dir" || { echo "install.sh: previous release saved in $tmp/old" >&2; return 1; }
+  fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 asset SHA256SUMS "$tmp/SHA256SUMS" -sS
-awk -v n="$name.tar.gz" '$2 == n' "$tmp/SHA256SUMS" > "$tmp/sum"
-[ -s "$tmp/sum" ] || fail "leap $tag has no build for Linux $arch"
+unpack=leap-unpack-$tag-linux-$arch
+# A release offers exactly one archive for this platform. Older releases
+# have gzip alone. A partial zstd listing must never select gzip.
+archive=$(awk -v n="$name" -v u="$unpack" '
+  $2 == n ".tar.gz" { gz++ }
+  $2 == n ".tar.zst" { zst++ }
+  $2 == u { decoder++ }
+  END {
+    if (gz == 1 && !zst && !decoder) print n ".tar.gz"
+    else if (!gz && zst == 1 && decoder == 1) print n ".tar.zst"
+    else exit 1
+  }' "$tmp/SHA256SUMS") || fail "leap $tag has no complete build for Linux $arch"
+
+checked_asset() {
+  awk -v n="$1" '$2 == n && NF == 2 && length($1) == 64 && $1 ~ /^[[:xdigit:]]+$/ {print $1 "  " n}' \
+    "$tmp/SHA256SUMS" > "$tmp/sum"
+  [ -s "$tmp/sum" ] || fail "missing checksum for $1"
+  asset "$1" "$tmp/$1" --progress-bar
+  (cd "$tmp" && sha256sum -c --quiet sum) || fail "$1 does not match the release's SHA256SUMS"
+}
+
 echo "Downloading leap $tag"
-asset "$name.tar.gz" "$tmp/$name.tar.gz" --progress-bar
-echo "Verifying and extracting leap $tag..."
-(cd "$tmp" && sha256sum -c --quiet sum) || fail "the download does not match the release's SHA256SUMS"
+checked_asset "$archive"
+mkdir "$tmp/stage"
+case $archive in
+  *.tar.zst)
+    checked_asset "$unpack"
+    chmod 700 "$tmp/$unpack"
+    "$tmp/$unpack" "$tmp/$archive" "$tmp/stage"
+    ;;
+  *.tar.gz) tar -C "$tmp/stage" -xzf "$tmp/$archive" ;;
+esac
+staged=$tmp/stage/$name
+[ -x "$staged/bin/leap" ] && [ -x "$staged/bin/leap-launch" ] && [ -d "$staged/toolchain" ] ||
+  fail "incomplete toolchain in $archive"
 
 # An earlier install's releases (releases/TAG, before the layout named the Lean version: all Lean 4.35.0) move to
 # toolchains/4.35.0/TAG, with current and the toolchain link following them. Only a whole release moves, and never over
@@ -104,33 +142,34 @@ fi
 
 dir=$home/toolchains/$lean/$tag
 mkdir -p "$home/toolchains/$lean" "$home/bin"
-rm -rf "$dir.tmp"
-mkdir "$dir.tmp"
-tar -C "$dir.tmp" -xzf "$tmp/$name.tar.gz"
-# Reinstalling a tag replaces the executable and the artifacts its commands open lazily.
+# Prepare the launcher and links before changing the installed release.
+# current follows the newest Lean line, even when installing an older one.
+current_lean=$(readlink "$home/current" 2> /dev/null | cut -d/ -f2)
+front=$home/current/bin/leap-launch
+if [ -z "$current_lean" ] || [ "$(printf '%s\n%s\n' "$current_lean" "$lean" | sort -V | tail -n 1)" = "$lean" ]; then
+  front=$staged/bin/leap-launch
+  ln -s "toolchains/$lean/$tag" "$tmp/current"
+fi
+cp "$front" "$tmp/leap"
+chmod 755 "$tmp/leap"
+mkdir -p "$HOME/.cache/leap/toolchains"
+ln -s "$dir/toolchain" "$tmp/toolchain"
+
+# A reinstall holds the old directory's lock until the replacement is in place.
 if [ -d "$dir" ]; then
   (
-    if ! flock -xn 9; then
-      rm -rf "$dir.tmp"
-      fail "$dir is in use; retry after its commands finish"
-    fi
-    rm -rf "$dir"
+    flock -xn 9 || fail "$dir is in use; retry after its commands finish"
+    mv -T "$dir" "$tmp/old"
+    mv -T "$staged" "$dir"
   ) 9< "$dir"
+else
+  mv -T "$staged" "$dir"
 fi
-mv "$dir.tmp/$name" "$dir"
-rmdir "$dir.tmp"
-# current is the newest line installed: it moves to this release unless that is of an older Lean version.
-current_lean=$(readlink "$home/current" 2> /dev/null | cut -d/ -f2)
-if [ -z "$current_lean" ] || [ "$(printf '%s\n%s\n' "$current_lean" "$lean" | sort -V | tail -n 1)" = "$lean" ]; then
-  ln -sfn "toolchains/$lean/$tag" "$home/current"
+if [ -L "$tmp/current" ]; then
+  mv -fT "$tmp/current" "$home/current"
 fi
-mkdir -p "$HOME/.cache/leap/toolchains"
-ln -sfn "$dir/toolchain" "$HOME/.cache/leap/toolchains/$toolchain"
-
-# The front (`leap-launch`), copied from current beside its place and renamed into it.
-cp "$home/current/bin/leap-launch" "$home/bin/leap.tmp" || fail "missing $home/current/bin/leap-launch"
-chmod 755 "$home/bin/leap.tmp"
-mv -f "$home/bin/leap.tmp" "$home/bin/leap"
+mv -fT "$tmp/toolchain" "$HOME/.cache/leap/toolchains/$toolchain"
+mv -fT "$tmp/leap" "$home/bin/leap"
 mkdir -p "$home/front/bin"
 for command in leap lean lake; do
   ln -sfn ../../bin/leap "$home/front/bin/$command"
