@@ -122,6 +122,7 @@ fn command() {
             // PARSE's builtin state (build/deps.rs).
             build::deps::empty(std::path::Path::new(&args[2]), std::path::Path::new(&args[3]), std::path::Path::new(&args[4]));
         }
+        Some("repeated-names") => build::deps::repeated_names(std::path::Path::new(&args[2]), &args[3..]),
         Some("deps-set") => {
             // deps-set OUT BASE SET: the dependency set of the build in OUT over its dependency set BASE (build/deps.rs).
             let p = |i: usize| std::path::Path::new(&args[i]);
