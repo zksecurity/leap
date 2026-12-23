@@ -1232,10 +1232,10 @@ fn sibling_isolation_simproc() {
     });
 }
 
-/// Realizing a packed well-founded `induct_unfolding` for an imported definition in two `module` files,
-/// where the second imports the first (mirroring `Init.Data.String.Slice.Pattern` -> `TakeDrop.Basic` ->
-/// `Pattern.Char`): the second module adopts the first's private unary principle copy and must still find
-/// its own `FunIndInfo` metadata during `unpack_unary_induction`.
+/// Realizing a packed well-founded `induct_unfolding` for an imported non-exposed definition in two
+/// `module` files, where the second imports the first (mirroring `Init.Data.String.Slice.Pattern` ->
+/// `Pattern.Pred` -> `Pattern.Char`): the second module adopts the first's private unary principle copy
+/// and must still find its own `FunIndInfo` metadata during `unpack_unary_induction`.
 #[test]
 fn fun_induction_realizes_imported_packed_unary_across_modules() {
     let fixture = Project::temporary("fun_ind_adopted_unary");
@@ -1245,19 +1245,19 @@ fn fun_induction_realizes_imported_packed_unary_across_modules() {
     let files: &[(&str, &str)] = &[
         (
             "S/Def.lean",
-            "module\n@[expose] public def wfPair (a b : Nat) : Nat :=\n  match a, b with\n  | 0, _ => 0\n  | _, 0 => 0\n  | a + 1, b + 1 => wfPair a b + 1\ntermination_by a + b\n",
+            "module\npublic def wfPair (a b : Nat) : Nat :=\n  match a, b with\n  | 0, _ => 0\n  | _, 0 => 0\n  | a + 1, b + 1 => wfPair a b + 1\ntermination_by a + b\n",
         ),
         (
             "S/Real1.lean",
-            "module\npublic import S.Def\npublic theorem real1_eq (a b : Nat) : wfPair a b = wfPair a b := by\n  fun_induction wfPair a b with\n  | case1 => rfl\n  | case2 => rfl\n  | case3 _ _ ih => simp [ih]\n",
+            "module\npublic import S.Def\nimport all S.Def\npublic theorem real1_eq (a b : Nat) : wfPair a b = wfPair a b := by\n  fun_induction wfPair a b with\n  | case1 => rfl\n  | case2 => rfl\n  | case3 _ _ _ => rfl\n",
         ),
         (
             "S/Real2.lean",
-            "module\npublic import S.Real1\npublic import S.Def\npublic theorem real2_le (a b : Nat) : wfPair a b ≤ a := by\n  fun_induction wfPair a b with\n  | case1 => exact Nat.zero_le _\n  | case2 => exact Nat.zero_le _\n  | case3 a b ih => exact Nat.succ_le_succ ih\n",
+            "module\npublic import S.Real1\npublic import S.Def\nimport all S.Def\npublic theorem real2_le (a b : Nat) : wfPair a b ≤ a := by\n  fun_induction wfPair a b with\n  | case1 => exact Nat.zero_le _\n  | case2 => exact Nat.zero_le _\n  | case3 a b ih => exact Nat.succ_le_succ ih\n",
         ),
         (
             "S/Down.lean",
-            "module\nimport all S.Real2\npublic import S.Def\npublic theorem down_le (a b : Nat) : wfPair a b ≤ b := by\n  fun_induction wfPair a b with\n  | case1 => exact Nat.zero_le _\n  | case2 => exact Nat.zero_le _\n  | case3 a b ih => exact Nat.succ_le_succ ih\n",
+            "module\nimport all S.Real2\npublic import S.Def\nimport all S.Def\npublic theorem down_le (a b : Nat) : wfPair a b ≤ b := by\n  fun_induction wfPair a b with\n  | case1 => exact Nat.zero_le _\n  | case2 => exact Nat.zero_le _\n  | case3 a b ih => exact Nat.succ_le_succ ih\n",
         ),
     ];
 
