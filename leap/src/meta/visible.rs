@@ -275,11 +275,21 @@ impl Meta {
     }
     /// The well-founded-recursion equation information of function `n` (Lean's `WF.eqnInfoExt`), if it has some.
     pub fn wf_eqn_info(&self, n: Name) -> Option<&crate::env::WfEqnInfo> {
-        self.env.wf_get(&self.st, n)
+        if let (Some(modules), Some(vis)) = (self.modules.as_ref(), self.visible_constants.as_ref()) {
+            let preferred = self.loaded_copy(n).map(|i| modules.of_const(i)).filter(|&m| vis.contains(m));
+            self.env.wf_get_visible(&self.st, n, preferred, |m| m == u32::MAX || vis.contains(m))
+        } else {
+            self.env.wf_get(&self.st, n)
+        }
     }
     /// The structural-recursion equation information of function `n` (Lean's `Structural.eqnInfoExt`), if it has some.
     pub fn structural_eqn_info(&self, n: Name) -> Option<&crate::env::StructuralEqnInfo> {
-        self.env.structural_get(&self.st, n)
+        if let (Some(modules), Some(vis)) = (self.modules.as_ref(), self.visible_constants.as_ref()) {
+            let preferred = self.loaded_copy(n).map(|i| modules.of_const(i)).filter(|&m| vis.contains(m));
+            self.env.structural_get_visible(&self.st, n, preferred, |m| m == u32::MAX || vis.contains(m))
+        } else {
+            self.env.structural_get(&self.st, n)
+        }
     }
     /// Lean's `hasExposedBody`: whether `n` has its value in the current environment's public view.
     pub fn has_exposed_body(&self, n: Name) -> bool {
@@ -1105,6 +1115,8 @@ impl Meta {
         self.import_revision = Some((self.env.revision(), self.env.len()));
         self.loaded = Some(modules.loaded(m));
         if !self.restore_view_only && self.visible.as_ref() == Some(&visible) {
+            let rank = crate::info::EntryRank::new(Some(m), self.import_rank.clone());
+            self.info.set_module_scope(Some(&visible), m, rank);
             self.xcache.red_version = self.info.red.version();
             return;
         }
@@ -1159,6 +1171,7 @@ impl Meta {
         self.inst_trie = Default::default();
         self.environment_generation += 1;
         self.visible_constants = Some(visible.clone());
+        self.info.set_module_scope(Some(&visible), m, crate::info::EntryRank::new(Some(m), self.import_rank.clone()));
         self.visible = Some(visible);
         self.restore_view_only = true;
     }
@@ -1190,8 +1203,13 @@ impl Meta {
     }
 
     /// Set the zygote's current module. Artifact restore computes visibility on demand.
-    /// Before a parallel source fork, warm the import view so lanes can share its prefixes.
-    /// The lane still computes import ranks, resolves repeated constants and activates instances.
+    /// When `warm_views == false`, `visible` and `visible_constants` stay `None`: only artifact
+    /// installation writes (`restore_const`, `restore_recursion`, `restore_info`, `record_fun_ind_info`)
+    /// run in that state, never elaboration lookups, and `ensure_restore_visibility` populates
+    /// visibility lazily before any colliding constant name is resolved.
+    /// Before a parallel source fork (`warm_views == true`), warm the import view so lanes can share
+    /// its prefixes. The lane still computes import ranks, resolves repeated constants and activates
+    /// instances.
     pub fn enter_module_for_restore(&mut self, module: Name, warm_views: bool) {
         self.simp_entries.clear();
         self.settle_record_layers();
@@ -1221,6 +1239,7 @@ impl Meta {
             self.visible_constants = Some(visible.clone());
             self.visible = Some(visible);
         } else {
+            self.info.set_module_scope(None, m, crate::info::EntryRank::new(Some(m), Default::default()));
             self.loaded = None;
             self.visible_constants = None;
             self.visible = None;
@@ -1254,9 +1273,11 @@ impl Meta {
         }
         let modules = self.modules.as_mut().expect("ensure_restore_visibility without the snapshot's modules");
         let visible = modules.visible(m);
+        let rank: std::sync::Arc<[u32]> = modules.import_rank(m).into();
         self.loaded = Some(modules.loaded(m));
         self.visible_constants = Some(visible.clone());
         self.visible = Some(visible.clone());
+        self.info.set_module_scope(Some(&visible), m, crate::info::EntryRank::new(Some(m), rank));
         self.repoint_repeated_for(m, &visible);
     }
 
@@ -1270,7 +1291,9 @@ impl Meta {
         let prev_current = self.modules.as_ref()?.current;
         let prev_visible = self.visible_constants.replace(visible.clone());
         let prev_loaded = self.loaded.replace(loaded);
-        let prev_import_rank = std::mem::replace(&mut self.import_rank, rank);
+        let prev_import_rank = std::mem::replace(&mut self.import_rank, rank.clone());
+        let prev_info_scope = self.info.module_scope();
+        self.info.set_module_scope(Some(&visible), mod_idx, crate::info::EntryRank::new(Some(mod_idx), rank));
         let had_repeated = self.env.has_repeated();
         if had_repeated {
             let modules = self.modules.as_ref().expect("modules");
@@ -1286,6 +1309,7 @@ impl Meta {
             visible_constants: prev_visible,
             loaded: prev_loaded,
             import_rank: prev_import_rank,
+            info_scope: prev_info_scope,
             prev_current,
             had_repeated,
         })
@@ -1296,6 +1320,7 @@ impl Meta {
         self.visible_constants = saved.visible_constants;
         self.loaded = saved.loaded;
         self.import_rank = saved.import_rank;
+        self.info.restore_module_scope(saved.info_scope);
         if saved.had_repeated
             && let (Some(cur), Some(vis)) = (saved.prev_current, self.visible_constants.clone())
         {
@@ -1308,9 +1333,11 @@ impl Meta {
     /// view with the stand-in's own constants, which its lookups then find.
     pub fn enter_stand_in_view(&mut self) {
         let modules = self.modules.as_ref().expect("the build's modules");
-        let visible = modules.visible(modules.current.expect("the stand-in module"));
+        let cur = modules.current.expect("the stand-in module");
+        let visible = modules.visible(cur);
         self.environment_generation += 1;
         self.visible_constants = Some(visible.clone());
+        self.info.set_module_scope(Some(&visible), cur, crate::info::EntryRank::new(Some(cur), self.import_rank.clone()));
         self.visible = Some(visible);
     }
 }
@@ -1320,6 +1347,7 @@ pub struct ParserVisibilitySaved {
     visible_constants: Option<ModuleSet>,
     loaded: Option<ModuleSet>,
     import_rank: std::sync::Arc<[u32]>,
+    info_scope: Option<std::sync::Arc<crate::info::InfoScope>>,
     prev_current: Option<u32>,
     had_repeated: bool,
 }
