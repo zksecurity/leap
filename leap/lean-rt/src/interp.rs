@@ -8674,6 +8674,7 @@ mod tests {
         let ext = rt.fun_id_of(ext_n);
         let host = rt.fun_id_of(host_n);
         rt.fns[host as usize].host = true;
+        rt.fns[host as usize].kind = Kind::Ir;
         rt.export(ext, imp);
         rt.export(host, imp);
         assert!(matches!(rt.fns[ext as usize].kind, Kind::Alias(id) if id == imp));
