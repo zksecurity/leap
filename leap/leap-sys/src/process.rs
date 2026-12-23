@@ -410,18 +410,25 @@ pub fn remove_env_var(key: impl AsRef<OsStr>) {
     }
 }
 
-static ACTIVE_CHILD_PGID: AtomicI32 = AtomicI32::new(0);
+/// Maximum concurrent managed commands, each with its own process group. The
+/// signal handler must be able to visit all of them without taking a lock.
+pub const MANAGED_CHILDREN: usize = 4;
+static ACTIVE_CHILDREN: [AtomicI32; MANAGED_CHILDREN] = [const { AtomicI32::new(0) }; MANAGED_CHILDREN];
 static RECEIVED_SIGNAL: AtomicI32 = AtomicI32::new(0);
 static SIGNALS_INSTALLED: Once = Once::new();
 
 extern "C" fn handle_termination_signal(sig: libc::c_int) {
     let prev = RECEIVED_SIGNAL.swap(sig, Ordering::AcqRel);
-    let pgid = ACTIVE_CHILD_PGID.load(Ordering::Acquire);
-    if pgid > 0 {
-        let _ = kill(-pgid, true);
+    let mut active = false;
+    for slot in &ACTIVE_CHILDREN {
+        let pgid = slot.load(Ordering::Acquire);
+        if pgid > 0 {
+            active = true;
+            let _ = kill(pgid, true);
+        }
     }
     // On a second signal, or when no managed child wait loop is active to run cleanups, exit immediately.
-    if prev != 0 || pgid <= 0 {
+    if prev != 0 || !active {
         exit_now(128 + sig);
     }
 }
@@ -442,14 +449,17 @@ pub fn install_managed_child_signals() {
     });
 }
 
-/// Record the active managed child's process group id (`0` to disarm).
-pub fn set_active_child_pgid(pgid: i32) {
-    ACTIVE_CHILD_PGID.store(pgid, Ordering::Release);
+/// Register a managed child while the caller waits for it.
+pub fn register_child_pgid(pgid: i32) {
+    assert!(pgid > 0);
+    assert!(ACTIVE_CHILDREN.iter().any(|slot| slot.compare_exchange(0, pgid, Ordering::AcqRel, Ordering::Acquire).is_ok()));
 }
 
-/// Clear the active managed child's process group id if it still equals `pgid`.
+/// Unregister just this child, leaving concurrent process groups armed.
 pub fn clear_active_child_pgid(pgid: i32) {
-    let _ = ACTIVE_CHILD_PGID.compare_exchange(pgid, 0, Ordering::AcqRel, Ordering::Acquire);
+    for slot in &ACTIVE_CHILDREN {
+        if slot.compare_exchange(pgid, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() { break; }
+    }
 }
 
 /// The termination signal received so far (`0` if none).

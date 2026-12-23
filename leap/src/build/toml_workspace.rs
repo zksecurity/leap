@@ -25,6 +25,9 @@ pub enum NativeTomlResult {
         /// Whether dependency materialization mutated the filesystem (git clone/checkout or copy).
         mutated: bool,
     },
+    /// Absent Git checkouts required by a package already resolved. The CLI can ask Lake
+    /// to materialize these siblings, then resolve again with fresh observations.
+    MissingSources(Vec<String>),
     /// Workspace cannot be resolved purely via native TOML (e.g. root or dependency uses `lakefile.lean`,
     /// manifest missing/out-of-date with dependencies, malformed TOML, or `frontend-options` needed before cached).
     Fallback,
@@ -1874,6 +1877,37 @@ fn is_full_sha1(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// Independent new checkouts in Lake's dependency order. A stale manifest can name
+/// packages the workspace never uses, so only consider direct requirements of the
+/// configuration we just read. Leave existing paths and nontrivial layouts to Lake.
+fn missing_sources(
+    dir: &Path,
+    deps: &[ParsedDep],
+    loaded: &[ParsedPkgCfg],
+    entries: &FxHashMap<LeanName, ManifestEntry>,
+) -> Vec<String> {
+    let mut names = Vec::new();
+    for dep in deps.iter().rev() {
+        if loaded.iter().any(|pkg| pkg.base_name == dep.name) { continue; }
+        let [NamePart::Str(name)] = dep.name.0.as_slice() else { break };
+        if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')) {
+            break;
+        }
+        let Some(entry) = entries.get(&dep.name) else { break };
+        let ManifestEntrySrc::Git { rev, .. } = &entry.src else { break };
+        if !is_full_sha1(rev) { break; }
+        if !matches!(std::fs::symlink_metadata(dir.join(name)), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            break;
+        }
+        if !names.contains(name) {
+            names.push(name.clone());
+            // Bound the number of simultaneous Lake processes and Git fetches.
+            if names.len() == leap_sys::process::MANAGED_CHILDREN { break; }
+        }
+    }
+    names
+}
+
 /// Fast-verify an already-materialized git dependency without spawning git subprocesses when
 /// `.git/HEAD` is detached at `rev` and `.git/config` has `origin` at `url`; otherwise fall back
 /// to read-only git queries (or return `Fallback` if checkout/fetch/warning is needed).
@@ -2234,6 +2268,7 @@ pub fn resolve_workspace(
         }
         root_pkg.packages_dir.clone()
     };
+    let can_materialize = overrides.is_empty() && rel_pkgs_dir == ".lake/packages";
     for e in overrides {
         pkg_entries.insert(e.name.clone(), e);
     }
@@ -2244,7 +2279,7 @@ pub fn resolve_workspace(
     while queue_idx < pkgs.len() {
         let parent_base = pkgs[queue_idx].base_name.clone();
         let dep_configs = pkgs[queue_idx].deps.clone();
-        for dep in dep_configs.iter().rev() {
+        for (i, dep) in dep_configs.iter().enumerate().rev() {
             if pkgs.iter().any(|p| p.base_name == dep.name) {
                 continue;
             }
@@ -2273,7 +2308,12 @@ pub fn resolve_workspace(
                     let git_dir = join_relative(ws_dir, Path::new(&rel_git));
                     let eff_url = pkg_url_map.get(&entry.name).map(String::as_str).unwrap_or(url.as_str());
                     if !verify_git_dep(&mut obs, &git_dir, eff_url, rev) {
-                        // Dependency not yet materialized or at a different rev/url: fall back to Lake.
+                        if can_materialize {
+                            let missing = missing_sources(&ws_dir.join(&rel_pkgs_dir), &dep_configs[..=i], &pkgs, &pkg_entries);
+                            if !missing.is_empty() {
+                                return NativeTomlResult::MissingSources(missing);
+                            }
+                        }
                         return NativeTomlResult::Fallback;
                     }
                     match sub_dir {
@@ -2643,6 +2683,46 @@ root = "MyLib.Main"
         assert_eq!(catalog.exes[0].root.name, "MyLib.Main");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_missing_pinned_siblings_are_materialized() {
+        let dir = &std::env::temp_dir().join(format!("leap-missing-sources-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(dir);
+        let packages = dir.join(".lake/packages");
+        std::fs::create_dir_all(&packages).unwrap();
+        std::fs::write(dir.join("lakefile.toml"), r#"
+name = "root"
+[[require]]
+name = "one"
+scope = "org"
+[[require]]
+name = "two"
+scope = "org"
+"#).unwrap();
+        let pin = |name: &str| serde_json::json!({
+            "name": name, "type": "git", "inherited": false, "url": format!("https://example.org/{name}"),
+            "rev": "a".repeat(40),
+        });
+        let manifest = serde_json::json!({
+            "version": "1.3.0", "packagesDir": ".lake/packages",
+            "packages": [pin("one"), pin("two"), pin("unused")],
+        });
+        std::fs::write(dir.join("lake-manifest.json"), manifest.to_string()).unwrap();
+        let resolve = || resolve_workspace(dir, Path::new("/opt/lean"), "leap-test", "tc-test", None, &[]);
+        let NativeTomlResult::MissingSources(names) = resolve() else { panic!("expected two missing siblings") };
+        assert_eq!(names, ["two", "one"]);
+        assert_eq!(std::fs::read_dir(&packages).unwrap().count(), 0);
+
+        // A checkout already present, even a dangling symlink, is Lake's to handle.
+        std::os::unix::fs::symlink("missing", packages.join("one")).unwrap();
+        assert!(matches!(resolve(), NativeTomlResult::MissingSources(names) if names == ["two"]));
+        std::fs::create_dir(packages.join("two")).unwrap();
+        assert!(matches!(resolve(), NativeTomlResult::Fallback));
+        std::fs::remove_dir(packages.join("two")).unwrap();
+        std::fs::write(dir.join(".lake/package-overrides.json"), format!("[{}]", pin("two"))).unwrap();
+        assert!(matches!(resolve(), NativeTomlResult::Fallback));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

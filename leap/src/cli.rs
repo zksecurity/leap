@@ -2899,6 +2899,16 @@ fn run_leap_lean(
     build_standalone_file(&base, &file_lex, &ws_lex, raw_target_file, is_module, &imports, cfg, defines, mode, None, &[])
 }
 
+fn print_resolver_output(cfg: BuildCfg, output: &[u8]) {
+    if !output.is_empty() && cfg.show_info() {
+        clear_any_transient();
+        match cfg.stream {
+            LogStream::Build => std::io::Write::write_all(&mut std::io::stdout(), output).expect("print the resolver's output"),
+            LogStream::Other => std::io::Write::write_all(&mut std::io::stderr(), output).expect("print the resolver's output"),
+        }
+    }
+}
+
 enum PlanError {
     UnknownTarget,
     Failed(Vec<u8>),
@@ -3682,7 +3692,7 @@ impl Workspace {
         }
     }
 
-    /// Resolve a `lakefile.toml` workspace directly in Rust without preparing or spawning `LakeOptions`.
+    /// Resolve a `lakefile.toml` workspace in Rust, running Lake for missing Git checkouts.
     #[allow(clippy::too_many_arguments)]
     fn try_plan_from_native_toml(
         &self,
@@ -3699,22 +3709,44 @@ impl Workspace {
         let githash = resolver_githash(resolver);
         let tc_key = crate::artifact::hex(&load_manifest(&self.base).key());
         let frontend = load_frontend_options(resolver);
-        let crate::build::toml_workspace::NativeTomlResult::Resolved {
-            catalog,
-            observed: catalog_obs,
-            snapshot: catalog_snap_opt,
-            mutated,
-        } = crate::build::toml_workspace::resolve_workspace(
-            &self.dir,
-            &self.prefix,
-            &githash,
-            &tc_key,
-            frontend.as_ref(),
-            given,
-        )
-        else {
-            return None;
-        };
+        use crate::build::toml_workspace::{NativeTomlResult, resolve_workspace};
+        let resolve = || resolve_workspace(&self.dir, &self.prefix, &githash, &tc_key, frontend.as_ref(), given);
+        let mut result = resolve();
+        if matches!(result, NativeTomlResult::MissingSources(_)) {
+            let set = self.prepared_resolver(cfg);
+            if !*announced_resolving {
+                log_progress(cfg, "Resolving workspace...");
+                *announced_resolving = true;
+            }
+            // Recheck under the same lock as Lake.loadWorkspace. Another resolver may
+            // have finished a checkout or updated the manifest while we waited.
+            let _lock = self.lock_workspace_dir()?;
+            let mut attempted = std::collections::HashSet::new();
+            result = resolve();
+            while let NativeTomlResult::MissingSources(names) = result {
+                if !names.iter().all(|name| attempted.insert(name.clone())) {
+                    return None;
+                }
+                // Each Lake process owns one new directory. Wait for all of them before
+                // releasing the lock, including on failure. Print diagnostics in Lake order.
+                let dir = &self.dir;
+                let prefix = self.prefix.display().to_string();
+                let results = crate::build::par::map(&names, |name| {
+                    let args = [String::from("fetch-source"), prefix.clone(), name.clone()];
+                    let (code, _, output) = run_resolver(&set, &args, leap, dir, given);
+                    (code, output)
+                });
+                for (code, output) in results {
+                    if code != 0 { return Some(Err(PlanError::Failed(output))); }
+                    print_resolver_output(cfg, &output);
+                }
+                // Only cache observations made after the completed checkouts.
+                result = resolve();
+            }
+        }
+        let NativeTomlResult::Resolved {
+            catalog, observed: catalog_obs, snapshot: catalog_snap_opt, mutated,
+        } = result else { return None };
         let catalog_snap = if !mutated && plan_cache::can_cache(&catalog_obs) {
             catalog_snap_opt
         } else {
@@ -4131,13 +4163,7 @@ impl Workspace {
                 }
                 return Err(PlanError::Failed(output));
             }
-            if !output.is_empty() && cfg.show_info() && !again {
-                clear_any_transient();
-                match cfg.stream {
-                    LogStream::Build => std::io::Write::write_all(&mut std::io::stdout(), &output).expect("print the resolver's output"),
-                    LogStream::Other => std::io::Write::write_all(&mut std::io::stderr(), &output).expect("print the resolver's output"),
-                }
-            }
+            if !again { print_resolver_output(cfg, &output); }
             let (mut plan, plan_bytes, mut scanned, catalog, pkg_configs) = match resolved {
                 Some(Ok(r)) => r,
                 Some(Err(msg)) => return Err(PlanError::Failed(format!("{msg}\n").into_bytes())),
@@ -7775,12 +7801,12 @@ struct ActiveChildGuard {
 impl ActiveChildGuard {
     fn arm(child_pid: u32) -> Self {
         let pgid = child_pid as i32;
-        leap_sys::process::set_active_child_pgid(pgid);
+        leap_sys::process::register_child_pgid(pgid);
         let sig = leap_sys::process::received_signal();
         if sig != 0 {
             #[cfg(unix)]
             let _ = leap_sys::process::kill(pgid, true);
-            leap_sys::process::set_active_child_pgid(0);
+            leap_sys::process::clear_active_child_pgid(pgid);
             exit_clean(128 + sig);
         }
         Self { pgid, disarmed: false }
@@ -7788,14 +7814,14 @@ impl ActiveChildGuard {
 
     fn disarm(&mut self) {
         self.disarmed = true;
-        leap_sys::process::set_active_child_pgid(0);
+        leap_sys::process::clear_active_child_pgid(self.pgid);
     }
 }
 
 impl Drop for ActiveChildGuard {
     fn drop(&mut self) {
         if !self.disarmed {
-            leap_sys::process::set_active_child_pgid(0);
+            leap_sys::process::clear_active_child_pgid(self.pgid);
             #[cfg(unix)]
             if self.pgid > 0 {
                 let _ = leap_sys::process::kill(self.pgid, true);
@@ -10130,7 +10156,7 @@ pub(crate) fn lake_options(dir: &Path, modules: &[&str]) -> serde_json::Map<Stri
             crate::build::toml_workspace::NativeTomlResult::Resolved { catalog, observed: obs, snapshot, mutated } => {
                 crate::build::plan::lake_options_from_catalog(&catalog, &missing).map(|res| (res, obs, snapshot, mutated))
             }
-            crate::build::toml_workspace::NativeTomlResult::Fallback => None,
+            crate::build::toml_workspace::NativeTomlResult::MissingSources(_) | crate::build::toml_workspace::NativeTomlResult::Fallback => None,
         };
         let (resolved, run_and_snap): (
             serde_json::Map<String, serde_json::Value>,
@@ -10895,9 +10921,9 @@ fn rerun_past_cache_misses() -> i32 {
         let mut child = run.spawn().unwrap_or_else(|e| fail(&format!("{}: {e}", exe.display())));
         // The run's pid leads no process group, so that the signal handler's kill of its group reaches nothing and the
         // handler leaves this process to wait for the run.
-        leap_sys::process::set_active_child_pgid(child.id() as i32);
+        leap_sys::process::register_child_pgid(child.id() as i32);
         let status = wait_through_signals(&mut child);
-        leap_sys::process::set_active_child_pgid(0);
+        leap_sys::process::clear_active_child_pgid(child.id() as i32);
         let code = status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
         if code != crate::build::partial::EXIT || leap_sys::process::received_signal() != 0 { break code; }
         if !without_baselines && let Some(module) = crate::build::partial::baseline_failed(&evict) {

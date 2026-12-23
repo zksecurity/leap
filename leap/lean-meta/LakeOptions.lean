@@ -104,6 +104,19 @@ unsafe def loadWorkspaceForCLI (installPath : String) : IO Workspace := do
   let config ← loadConfigHere installPath
   runConfigCLI config (Lake.loadWorkspace config)
 
+/-- Fetch a missing dependency under the caller's workspace lock. Lake's manifest
+decoder, package URL mapping and Git operations are the ones used by loadWorkspace. -/
+unsafe def fetchSource (installPath name : String) : IO Unit := do
+  let config ← loadConfigHere installPath
+  let manifest ← Manifest.load (config.wsDir / defaultManifestFile)
+  let some dir := manifest.packagesDir? | return
+  let some entry := manifest.packages.findRev? (·.name == .mkSimple name) | return
+  let .git .. := entry.src | return
+  if (← (config.wsDir / dir / entry.dirName).pathExists) then return
+  let logger ← ({} : LogConfig).getLogger (m := BaseIO)
+  let some _ ← (entry.materialize config.lakeEnv config.wsDir dir).run?' (@MonadLog.logEntry _ logger)
+    | IO.Process.exit 1
+
 /-- `lake update PACKAGE…` in the current directory, with the toolchain installed at `installPath`: Lake's
 `updateManifest`, which resolves the root's dependencies (all, or `packages` and what they require), materializes them,
 writes the manifest and runs the packages' post-update hooks, its log printed as Lake prints it. Exits 1 when it fails. -/
@@ -1139,12 +1152,13 @@ unsafe def runMain : List String → IO Unit
       stockNative (← loadWorkspaceHere installPath) modules out githash
   | ["driver", kind, out, installPath] => do driver (← loadWorkspaceHere installPath) kind out
   | "script" :: pkg :: name :: installPath :: args => do script (← loadWorkspaceForCLI installPath) pkg name args
+  | ["fetch-source", installPath, name] => fetchSource installPath name
   | "update" :: installPath :: packages => do update installPath packages
   | _ => throw <| IO.userError <|
       "expected `options TARGETS PREFIX`, `plan OUT PREFIX KEEP TARGET…`, `natives LIBRARIES OUT PREFIX`, " ++
       "`custom-targets TARGETS PREFIX`, `stock MODULES OUT PREFIX GITHASH`, " ++
       "`stock-native MODULES OUT PREFIX GITHASH`, `driver KIND OUT PREFIX`, " ++
-      "`script PACKAGE NAME PREFIX ARG…` or `update PREFIX PACKAGE…`"
+      "`script PACKAGE NAME PREFIX ARG…`, `fetch-source PREFIX NAME` or `update PREFIX PACKAGE…`"
 
 end Leap.LakeOptions
 
