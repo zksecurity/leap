@@ -1304,3 +1304,9 @@ fn erased_instances_leave_the_class_they_were_registered_for() {
 fn instance_answers_of_a_proof_end_with_it() {
     check_project(&[("CompPoly", include_str!("../fixtures/instance_answers_of_a_proof.lean"))]);
 }
+
+/// A bare root in a renaming declaration needs the anonymous namespace from imports.
+#[test]
+fn open_root_renaming() {
+    check_project(&[("CompPoly", include_str!("../fixtures/open_root_renaming.lean"))]);
+}
