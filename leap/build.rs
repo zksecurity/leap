@@ -78,7 +78,9 @@ fn main() {
     }
     leapmeta_key(&mut hash);
     toolchain(&mut hash);
-    println!("cargo:rustc-env=LEAP_BUILD_ID={}", hash.finalize());
+    // Trial (`LEAP_TRIAL_BUILD_ID`): another trial binary's identity, to build over what that one cached.
+    println!("cargo:rerun-if-env-changed=LEAP_TRIAL_BUILD_ID");
+    println!("cargo:rustc-env=LEAP_BUILD_ID={}", std::env::var("LEAP_TRIAL_BUILD_ID").unwrap_or_else(|_| hash.finalize().to_string()));
     // The images' startup caches (`startup/`: their extension entry index and the runtime's function directory) are
     // made by lean-rt's loader and the image index alone, so other changes to the binary keep them.
     let mut images = blake3::Hasher::new();

@@ -4927,6 +4927,7 @@ impl Workspace {
             let has_uncovered_scheduled = scheduled
                 .iter()
                 .any(|m| !present.contains(m.as_str()) && !exact_names.contains(m.as_str()));
+            lean_rt::interp::trial_mark(&format!("front hits known: {} exact, {} to build", exact_hits.len(), uncached_names.len()));
             let ws_set = if !is_deps
                 && !cfg.olean_only
                 && has_uncovered_scheduled
@@ -4944,6 +4945,7 @@ impl Workspace {
             } else {
                 None
             };
+            lean_rt::interp::trial_mark(&format!("front base: {}", ws_set.as_ref().map_or("none".into(), |w| format!("{} covering {}", w.dir.file_name().unwrap().to_string_lossy(), w.covered.len()))));
             let unbuilt_len = unbuilt.len();
             let total = replayed_count + unbuilt_len;
             let mut ws_covered_count: usize = 0;
@@ -5031,6 +5033,7 @@ impl Workspace {
             } else {
                 scheduled.iter().filter(|m| !present.contains(m.as_str())).map(String::as_str).collect()
             };
+            lean_rt::interp::trial_mark("front chose the base");
             let run_plan_guard = self.write_run_plan(
                 plan,
                 native_files,
@@ -5038,6 +5041,7 @@ impl Workspace {
                 (!is_deps && oleans.is_empty()).then_some((&present, &ws_covered_names, &*native_keys)),
                 cfg,
             );
+            lean_rt::interp::trial_mark("front wrote the plan");
             let mut build = Command::new(std::env::current_exe().expect("this executable"));
             own_build(&mut build);
             build.arg("build").arg("--plan").arg(run_plan_guard.path()).arg(&build_base).arg(out);
@@ -7740,6 +7744,7 @@ fn log_line(cfg: BuildCfg, line: &str) {
 
 /// Ephemeral build-phase status banner: replaced in place on a TTY, plain line otherwise.
 fn log_progress(cfg: BuildCfg, line: &str) {
+    lean_rt::interp::trial_mark(line);
     if cfg.show_info() {
         write_log_line(cfg, line, true);
     }
@@ -8557,6 +8562,7 @@ fn run_build_streaming(
         .stderr(log_file)
         .spawn()
         .expect("run the build");
+    lean_rt::interp::trial_mark("front spawned the build");
     let mut guard = ActiveChildGuard::arm(child.id());
 
     let plan_warnings: rustc_hash::FxHashMap<&str, &[String]> = stream_warnings
@@ -8608,6 +8614,7 @@ fn run_build_streaming(
                         SeenRow::Cached(index)
                     };
                     seen_modules.insert(module.to_owned(), now);
+                    lean_rt::interp::trial_mark(&format!("front reports {module}"));
                     failed.extend(match now {
                         SeenRow::Held(_) => continue,
                         // Without a look at its messages: a lane may write some now, which the final row tells.
@@ -8646,7 +8653,7 @@ fn run_build_streaming(
             log_progress(cfg, "Loading toolchain and dependency snapshot...");
         }
         match child.try_wait().expect("poll the build") {
-            Some(status) => break status,
+            Some(status) => { lean_rt::interp::trial_mark("front saw the build end"); break status }
             None => std::thread::sleep(stream_poll_interval(started.elapsed(), last_activity.elapsed())),
         }
     };

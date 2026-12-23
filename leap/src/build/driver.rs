@@ -1087,11 +1087,13 @@ fn build_with(
             && cx.e.m.kernel.is_some()
             && cx.e.m.root_kernels.sources.image_slots.is_none();
         let mut zygote = super::checkpoint::Zygote::new(&mut cx, &layout, &selected, lanes, &mut held, cached, dep_kernel_cache, defer_kernel_init, precomputed_user_cache);
+                lean_rt::interp::trial_mark("zygote new");
         zygote.set_pending_dep_write(deferred_dep_write.take());
         zygote.publish_cached();
         // A startup-only run prepares the dependency image on disk and warms the parser and
         // runtime. Only a working lane, a pending repack or a working-set capture needs to
         // install that image in the live checker. Keep dependency image publication intact.
+                lean_rt::interp::trial_mark("published the cached");
         let need_image = capture || (!*startup_only && (layout.dep_end > layout.deps || !zygote.done()));
         if defer_kernel_init && need_image {
             let fallback_dep = preselected_ws_fallback_dep.take().unwrap_or_else(|| {
@@ -1109,6 +1111,7 @@ fn build_with(
         } else if can_arm_ws_capture {
             zygote.arm_ws_kernel_capture(cache_source);
         }
+                lean_rt::interp::trial_mark("kernel image started");
         if zygote.remaining_unpublished() > 1 {
             if zygote.is_remaining_chain() {
                 zygote.finish_before_fork();
@@ -1124,6 +1127,7 @@ fn build_with(
             }
         }
         crate::elab::return_freed_memory();
+                lean_rt::interp::trial_mark("ready to fork");
         super::startup_files::record(inputs, &mut started_list);
         let shared = (difference(crate::instr::count_with_workers(), startup), difference(crate::instr::cycles_with_workers(), startup_cycles));
         if *startup_only {
@@ -1182,6 +1186,7 @@ fn build_with(
                 // The lanes handed the zygote what they prepared and resolved: it keeps them for later runs.
                 // Prefix sets share one learned table keyed by their underlying external dependency set so
                 // non-leaf workspace edits do not accumulate per-prefix `learned/*.bin` files.
+                lean_rt::interp::trial_mark("lanes all ended");
                 let learned_key = is_ws_set.then(|| super::deps::WsSetMeta::read(&set.dir)).flatten()
                     .map(|meta| meta.base_key)
                     .unwrap_or_else(|| super::deps::DependencySet::key_of(&set_hashes));
@@ -1198,6 +1203,7 @@ fn build_with(
                     zygote.prepare_final_capture();
                 }
                 let restage = zygote.detach_kernel_restage(deferred_dep_write.is_none());
+                lean_rt::interp::trial_mark("saved learned and images");
                 crate::elab::lean_meta::finish_run::<crate::meta::Meta>();
                 _fallback_dep_lease = zygote.take_fallback_dep_lease();
                 drop(zygote);
@@ -1206,10 +1212,12 @@ fn build_with(
                 drop(unsettled);
                 drop(deferred_dep_write.take());
                 std::mem::forget(cx);
+                lean_rt::interp::trial_mark("zygote dropped");
                 return Some(code);
             }
             recovery::Fork::Lane(index) => index,
         };
+lean_rt::interp::trial_mark("forked");
         // The parent owns any background workspace-prefix image restage; never await or unlink its staging dir in a lane.
         std::mem::forget(deferred_dep_write.take());
         // Before anything maps an image of the lane's own.
@@ -1862,7 +1870,7 @@ fn build_with(
         eprintln!("runtime small objects: {reserved} bytes reserved, {live} bytes live");
     }
     // A lane's process builds the one module its zygote claimed for it: the lane's next runs in a process forked afresh.
-    if recovery::in_lane() { recovery::end_lane(recovery::NEXT_MODULE); }
+    if recovery::in_lane() { lean_rt::interp::trial_mark("ended"); recovery::end_lane(recovery::NEXT_MODULE); }
     if in_process_single { Some(0) } else { None }
 }
 
@@ -1885,6 +1893,7 @@ fn compare_ir(
 }
 
 fn startup_phase(name: &str, start: &mut u64) {
+    lean_rt::interp::trial_mark(name);
     if std::env::var_os("LEAP_LOG_STARTUP").is_some()
         || crate::cli::is_verbose()
     {
@@ -3865,6 +3874,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         }
     });
     let name = enter_module(cx, m);
+lean_rt::interp::trial_mark("entered");
     stages.load += delta(crate::instr::raw(), i0);
     let text = match text {
         Ok(t) => t,
@@ -3949,6 +3959,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         drain_pending_begin(cx);
         return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
     }
+lean_rt::interp::trial_mark("header");
     if let Err(reason) = crate::elab::lean_meta::begin_module(&mut cx.e, &file.to_string_lossy(), &text, settings) {
         drain_pending_begin(cx);
         return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
@@ -3961,6 +3972,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         crate::elab::return_freed_memory();
     }
     startup_phase("module begin", &mut mod_phase);
+lean_rt::interp::trial_mark("settled");
     // Import initializers register aliases before the imported parser descriptions use them.
     let i0 = crate::instr::raw();
     let aliases = match crate::elab::lean_meta::parser::registered_aliases(&mut cx.e) {

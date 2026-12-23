@@ -35,6 +35,7 @@ mod units;
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
+    lean_rt::interp::trial_mark(&format!("start {:?}", std::env::args().take(2).collect::<Vec<_>>()));
     cli::configure_release_env();
     kernel::configure_rules();
     stack::run(command)
@@ -54,7 +55,7 @@ fn command() {
     let args: Vec<String> = std::env::args().collect();
     // Run as `leap`, the command line that replaces Lake's.
     if std::path::Path::new(&args[0]).file_name().is_some_and(|name| name == "leap") {
-        std::process::exit(cli::main(&args[1..]));
+        let code = cli::main(&args[1..]); lean_rt::interp::trial_mark("front exit"); std::process::exit(code);
     }
     // Run as `lake`, when invoked through an elan custom toolchain (`vscode-lean4` runs `lake serve`).
     if std::path::Path::new(&args[0]).file_name().is_some_and(|name| name == "lake") {
