@@ -958,7 +958,7 @@ impl<H: Host> Rt<H> {
 
     /// Whether `f` (assumed `Kind::Ir` and `!host`) has native code in a loaded image module.
     #[inline]
-    pub(crate) fn has_image_native(&self, f: u32) -> bool {
+    pub fn has_image_native(&self, f: u32) -> bool {
         let Some(decl_addr) = self.fns.quick_decl_addr(f as usize) else { return false };
         self.lookup_image_native_at(decl_addr).is_some()
     }
