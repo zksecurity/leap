@@ -86,6 +86,9 @@ impl Host for Elab<Meta> {
     fn leave_parser_visibility(&mut self, saved: crate::meta::ParserVisibilitySaved) {
         self.m.leave_parser_visibility(saved);
     }
+    fn env_contains(&self, n: Name) -> bool {
+        self.m.contains_non_exporting(n)
+    }
     /// The elaborator's `resolveGlobalName` (aliases, `protected` names, `open`s), with the private names of the
     /// module and its effective `import all` modules whatever the exporting state.
     fn resolve_global(&mut self, id: Name, opened: &[Name]) -> Vec<(Name, Vec<Name>)> {
@@ -124,6 +127,9 @@ impl Host for Elab<Meta> {
     }
     fn lean_run(&mut self, h: u32, input: &str, c: &Ctx, s: &mut St, native: &mut dyn FnMut(&mut dyn Host, Pid, &str, &Ctx, &mut St)) -> Result<(), String> {
         lp::run_parser_fn(self, h, input, "", c, s, &mut Native(native))
+    }
+    fn imported_parser_info(&mut self, module: Option<&str>, decl: Name) -> Option<(bool, crate::parse::engine::First)> {
+        lp::imported_parser_info(self, module, decl)
     }
 }
 
