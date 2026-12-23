@@ -514,6 +514,9 @@ impl<C: Core> Elab<C> {
     /// Look up `FunIndInfo` for realized principle `induct_name` in the current module, any visible
     /// loaded holder module (covering both the original defining module and adopters when a
     /// realization merged with an imported copy), or Lean's `funIndInfoExt` (for dependency images).
+    /// Taking the first visible holder that has an entry matches stock's first-holder lookup because
+    /// every holder that realized an outer principle records identical metadata, while a nested unary
+    /// principle is exported by none.
     pub(in crate::elab) fn lookup_fun_ind_info(&mut self, induct_name: Name) -> R<Option<FunIndInfo>> {
         let cur = self.current_def_owner();
         if let Some(info) = self.command.definitions.fun_ind_infos.get(&(induct_name, cur)) {
@@ -2816,7 +2819,7 @@ mod reserved_tests {
         let found_in_real2 = e.lookup_fun_ind_info(unary_ind).unwrap().expect("must find current module's FunIndInfo on adopted unary");
         assert_eq!(found_in_real2.params, vec!["param", "target"]);
 
-        // `Down` imports `Real2` publicly: `pub_ind` is exposed by adopter `Real2` (while `def_owner` is
+        // `Down` imports `Real2` plainly: `pub_ind` is exposed by adopter `Real2` (while `def_owner` is
         // still `Real1`), whereas `Real2`'s private `unary_ind` is not exposed.
         e.module = down;
         e.m.enter_module(down);
