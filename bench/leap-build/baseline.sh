@@ -110,5 +110,67 @@ edited("Top", "module\nimport all Proj.Base\npublic import Proj.Hub\ntheorem pri
 assert build("private")[0] == ["Top"]
 edited("Base", base(4))
 assert build("a proof below a private import")[0] == ["Base", "Seer", "Top"], "a module that sees the proof was left cached"
+
+# Stamp's statement holds what the environment says as it is built. Watch and Sees import it, Watch with Secret's private
+# part, and Hides is over an earlier Secret. The cache's entry of Stamp is made to name its artifact over an earlier
+# Under, as no build leaves it: Stamp cannot be restored and is built again, and so are its importers, if it changed.
+def artifact(name):
+    rows = [json.loads(l) for l in (proj / ".lake/leap/build/status.jsonl").open()]
+    return next(r["artifact"] for r in rows if r["module"] == f"Proj.{name}")
+
+def spoil_stamp(present, early):
+    entries = [p for p in (work / "home/.cache/leap/index").rglob("*") if p.is_file() and present in p.read_text()]
+    assert present != early and entries, "no cache entry names Stamp's artifact"
+    for p in entries:
+        p.write_text(p.read_text().replace(present, early))
+
+def run(stamp, *targets):
+    return subprocess.run(["leap", "build", "--no-cache", "--offline", *targets], executable=leap, cwd=proj, env=dict(os.environ, STAMP=stamp), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+def secret(n):
+    return f"module\nnoncomputable def secret : Nat := {n}\npublic theorem open_ (n : Nat) : n + 0 = n := Nat.add_zero n\n"
+
+def use(k):
+    return f"module\nimport all Proj.Hides\npublic import Proj.Stamp\npublic theorem use{k} (n : Nat) : n + 0 = n := hides n\n"
+
+os.environ["STAMP"] = "1"
+edited("Secret", secret(0))
+edited("Under", "module\npublic def under : Nat := 0\n")
+edited("Stamp", """module
+public import Proj.Under
+public meta import Lean
+elab "stamped" : term => return Lean.mkNatLit (← IO.getEnv "STAMP").get!.toNat!
+public theorem stamp : stamped > 0 := by decide
+""")
+edited("Hides", "module\npublic import Proj.Secret\npublic theorem hides (n : Nat) : n + 0 = n := open_ n\n")
+build("over the first Secret")
+early = artifact("Stamp")
+edited("Secret", secret(1))
+edited("Watch", "module\nimport all Proj.Secret\npublic import Proj.Stamp\ntheorem watch : secret = 1 := rfl\n")
+edited("Sees", "module\npublic import Proj.Stamp\ntheorem sees : 1 > 0 := stamp\n")
+expect("a private definition that Watch sees", build("the second Secret"), ["Secret", "Sees", "Watch"])
+edited("Under", "module\npublic def under : Nat := 0\npublic def more : Nat := 0\n")
+expect("one more definition in Under", build("under"), ["Sees", "Stamp", "Under", "Watch"])
+
+# Also is to be built and needs Stamp. Sees comes from the cache at first, and fails once it is built over the new Stamp:
+# so does the build.
+spoil_stamp(artifact("Stamp"), early)
+edited("Also", "module\npublic import Proj.Stamp\n")
+out = run("2", "Proj.Sees", "Proj.Also")
+assert out.returncode == 1 and "- Proj.Sees" in out.stdout, f"a module's failure after its restore was not told: {out.stdout}"
+print("baseline: a cached module that fails when it is built again: the build failed")
+(proj / "Proj/Sees.lean").unlink()
+(proj / "Proj/Also.lean").unlink()
+
+# Use finds Hides cached over the earlier Secret, its baseline. No module to build sees Secret privately, until Stamp
+# cannot be restored: Watch must see the present Secret.
+spoil_stamp(artifact("Stamp"), early)
+edited("Use", use(1))
+out = run("3")
+assert out.returncode == 0, f"Watch was built over an earlier Secret: {out.stdout}"
+assert out.stdout.count("Proj.Stamp could not be restored") == 1, out.stdout
+print("baseline: a module that cannot be restored over a baseline: built again over the present artifacts")
+edited("Use", use(2))
+expect("then an edit above", build("after the restart"), ["Use"])
 print("leap-build baseline: pass")
 PY

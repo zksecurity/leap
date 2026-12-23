@@ -8550,13 +8550,15 @@ fn run_build_streaming(
     let mut progress_offset: u64 = 0;
     let mut status_offset: u64 = 0;
     let mut seen: usize = 0;
-    let mut seen_modules: rustc_hash::FxHashSet<String> = Default::default();
+    // Each module whose row was shown, and whether that row took it from the cache: a cached module that could not be
+    // restored is built after all, and its row then shows how that ended.
+    let mut seen_modules: rustc_hash::FxHashMap<String, bool> = Default::default();
     let mut failed: Vec<String> = Vec::new();
     let started = std::time::Instant::now();
     let mut last_activity = started;
     let mut startup_noted = false;
 
-    let drain_file = |path: &Path, offset: &mut u64, seen: &mut usize, seen_modules: &mut rustc_hash::FxHashSet<String>, failed: &mut Vec<String>, startup_noted: &mut bool| {
+    let drain_file = |path: &Path, offset: &mut u64, seen: &mut usize, seen_modules: &mut rustc_hash::FxHashMap<String, bool>, failed: &mut Vec<String>, startup_noted: &mut bool| {
         let Ok(mut f) = std::fs::File::open(path) else { return };
         if f.seek(SeekFrom::Start(*offset)).is_err() { return; }
         let mut buf = String::new();
@@ -8568,8 +8570,13 @@ fn run_build_streaming(
             if line.trim().is_empty() { continue; }
             if let Ok(row) = serde_json::from_str::<serde_json::Value>(line) {
                 if let Some(module) = row["module"].as_str() {
-                    if !seen_modules.insert(module.to_owned()) { continue; }
-                    *seen += 1;
+                    let cached = row["cached"] == true;
+                    match seen_modules.get(module) {
+                        None => *seen += 1,
+                        Some(true) if !cached => {}
+                        Some(_) => continue,
+                    }
+                    seen_modules.insert(module.to_owned(), cached);
                     failed.extend(emit_status_row(display_root, files, &plan_warnings, out, &row, index_offset + *seen, total, cfg, is_deps, scope));
                 } else if let Some(msg) = format_phase_progress(&row) {
                     *startup_noted = true;
@@ -10783,19 +10790,21 @@ fn quiet_build_with_poll(
 /// (`build::partial::EVICT_VAR`), until it ends other than on such a failure: after each, the artifacts are evicted from
 /// the user's store, so that their modules build from source, as they would without the cache, and the command runs
 /// again. Each artifact counts once, and a run that evicts none ends the command with the failure's message, so the
-/// command ends. The run shares this process's terminal and process group, which a terminal's signal reaches whole: this
+/// command ends. A build that could not restore a module while others were restored over a baseline runs again too, once,
+/// without baselines (`build::partial::restart_without_baselines`). The run shares this process's terminal and process group, which a terminal's signal reaches whole: this
 /// process waits for the run to end on it; a signal to this process alone ends the run after a grace period, and this
 /// process's end, the run. Its exit status is the command's.
 fn rerun_past_cache_misses() -> i32 {
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     let evict = std::env::temp_dir().join(format!("leap-cache-evict-{}", unique_suffix()));
-    let _ = std::fs::remove_file(&evict);
+    crate::build::partial::forget_failures(&evict);
     let mut argv = std::env::args_os();
     let arg0 = argv.next().expect("the command's name");
     let rest: Vec<std::ffi::OsString> = argv.collect();
     let exe = std::env::current_exe().unwrap_or_else(|e| fail(&format!("this program's path: {e}")));
     leap_sys::process::install_managed_child_signals();
     let mut retried = std::collections::BTreeSet::new();
+    let mut without_baselines = false;
     let code = loop {
         let mut run = Command::new(&exe);
         run.arg0(&arg0).args(&rest).env(crate::build::partial::EVICT_VAR, &evict);
@@ -10808,6 +10817,11 @@ fn rerun_past_cache_misses() -> i32 {
         leap_sys::process::set_active_child_pgid(0);
         let code = status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
         if code != crate::build::partial::EXIT || leap_sys::process::received_signal() != 0 { break code; }
+        if !without_baselines && let Some(module) = crate::build::partial::baseline_failed(&evict) {
+            without_baselines = true;
+            eprintln!("the leap cache: {module} could not be restored: building again over the present artifacts");
+            continue;
+        }
         match crate::build::partial::evict_failed(&evict, &mut retried, |line| eprintln!("{line}")) {
             Ok(()) => continue,
             Err(message) => {
@@ -10816,7 +10830,7 @@ fn rerun_past_cache_misses() -> i32 {
             }
         }
     };
-    let _ = std::fs::remove_file(&evict);
+    crate::build::partial::forget_failures(&evict);
     code
 }
 

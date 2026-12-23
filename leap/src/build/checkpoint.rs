@@ -3019,7 +3019,14 @@ impl<'a> Zygote<'a> {
     /// Withdraw a published module whose restore/repack returned `Install::Stale`, marking `k` uncached so
     /// `publish_cached` does not re-publish the same stale entry, and cascade-withdrawing any unsettled published
     /// importers so they re-evaluate against `k`'s rebuilt artifact and digests.
+    ///
+    /// The baselines were chosen for the modules that were to be built then ([`resolve_kernel_baseline`]). A withdrawn
+    /// module may be built now as well, and see the private part of a module whose baseline is installed: a build with
+    /// baselines ends here and runs again without them.
     fn withdraw_stale_install(&mut self, k: usize) {
+        if self.baseline_overrides.iter().any(Option::is_some) {
+            super::partial::restart_without_baselines(&self.layout.names[k]);
+        }
         self.ws_kernel_capture = None;
         if !self.uncached[k] {
             self.uncached[k] = true;
@@ -3038,7 +3045,6 @@ impl<'a> Zygote<'a> {
                     queue.push_back(d);
                 }
             }
-            self.baseline_overrides[m] = None;
             self.baseline_consistent[m] = false;
             self.iface_hit[m] = false;
             self.iface_keys[m] = None;
@@ -6611,12 +6617,18 @@ fn repacked_status_row(row: &Value, new_hash: &crate::artifact::Hash, on_baselin
 /// - an exact hit that imports `k` stays on its artifact, which is over `V_1`, or
 /// - an `iface_hit` module that does not fit the baselines chosen so far, and would be checked or built again over them,
 ///   sees the private part of `k`.
+///
+/// Only a build that a command runs again when one of its cached modules cannot be restored takes baselines
+/// ([`super::partial::may_take_baselines`]).
 fn resolve_kernel_baseline(
     layout: &Layout,
     selected: &[bool],
     c: &CacheInputs<'_>,
     hits: &[Option<Option<PrecomputedHit>>],
 ) -> (Vec<Option<crate::artifact::Hash>>, Vec<bool>) {
+    if !super::partial::may_take_baselines() {
+        return (vec![None; layout.names.len()], vec![false; layout.names.len()]);
+    }
     let (exact_all, exact_required) = exact_required_mask(layout, selected);
     resolve_kernel_baseline_with(layout, selected, c, hits, exact_all, exact_required)
 }
