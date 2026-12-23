@@ -593,8 +593,6 @@ fn build_with(
             && let Some(plan) = packed_kernel_image_plan(&set, &layout, cache_source, Projection::Workspace)
                 .or_else(|| packed_kernel_image_plan(&set, &layout, cache_source, Projection::WorkspaceBase))
         {
-            // The packed prefix is itself the base of workspace captures. On subsequent
-            // edits the zygote can select an exact extension of the loaded base.
             projected_prefix = plan.projected_prefix;
             bootstrap_lease_early = Some(plan.image);
             early_kernel_hashes = Some(plan.sections);

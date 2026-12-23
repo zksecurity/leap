@@ -1644,6 +1644,7 @@ enum KernelCacheTarget {
         manifest: Option<WsKernelManifest>,
     },
     Workspace {
+        workspace: std::path::PathBuf,
         cache_source: std::path::PathBuf,
         cache_key: String,
         dep_end: usize,
@@ -1696,7 +1697,7 @@ impl DetachedKernelRestage {
     ) -> Option<Self> {
         let pending = &self.0;
         // A temporary write or a stalled dependency write only needs cleanup after shutdown.
-        let Some(KernelCacheTarget::Workspace { cache_source, cache_key, dep_end, prefix_artifacts, manifest }) = &pending.cache_target else {
+        let Some(KernelCacheTarget::Workspace { workspace, cache_source, cache_key, dep_end, prefix_artifacts, manifest }) = &pending.cache_target else {
             return Some(self);
         };
         if !pending.progress().wait(kernel, out) {
@@ -1707,7 +1708,7 @@ impl DetachedKernelRestage {
             if !output::skip_cache_writes()
                 && validate_ws_sections_for_capture(&pending.snapshot_sections, *dep_end, prefix_artifacts, manifest, artifacts, sources)
             {
-                if let Err(e) = publish_ws_kernel_image_file(cache_source, cache_key, &pending.image, &pending.snapshot_sections, manifest) {
+                if let Err(e) = publish_ws_kernel_image_file(workspace, cache_source, cache_key, &pending.image, &pending.snapshot_sections, manifest) {
                     output::cache_failure(&super::cache::ws_kernel_root(cache_source).join(cache_key), e);
                 }
             }
@@ -2042,7 +2043,8 @@ impl<'a> Zygote<'a> {
     /// Plan one image over the external dependencies. An edit can read an
     /// existing image without paying to write one for its own import closure.
     pub(super) fn arm_ws_kernel_capture(&mut self, cache_source: &Path) {
-        if output::skip_cache_writes() { return; }
+        // A run isolated from the home cache cannot reuse its own images.
+        if output::skip_cache_writes() || crate::elab::lean_meta::cache_base_dir().is_some() { return; }
         let workspace = (self.layout.dep_end..self.layout.names.len()).filter(|&k| self.lane.selected[k]);
         let unpublished = workspace.clone().filter(|&k| !self.lane.is_published(k)).count();
         let imported = workspace.filter(|&k| self.lane.importers[k].iter().any(|&d| self.lane.selected[d])).count();
@@ -2084,7 +2086,7 @@ impl<'a> Zygote<'a> {
 
     /// Initialize the zygote's kernel worker from a cached workspace-prefix kernel image when available
     /// (including a preselected superset or partial-prefix image), falling back to the dependency kernel image
-    /// and scheduling a background workspace-prefix image capture when appropriate.
+    /// and cancelling the planned capture on a hit.
     pub(super) fn init_kernel_image(
         &mut self,
         fallback_dep: WsFallbackDep,
@@ -4053,9 +4055,9 @@ impl<'a> Zygote<'a> {
                             eprintln!("dependency kernel image skipped: boundary snapshot did not match 0..{}", self.layout.dep_end);
                         }
                     }
-                    Some(KernelCacheTarget::Workspace { cache_source, cache_key, dep_end, prefix_artifacts, manifest }) => {
+                    Some(KernelCacheTarget::Workspace { workspace, cache_source, cache_key, dep_end, prefix_artifacts, manifest }) => {
                         if validate_ws_sections_for_capture(&pending.snapshot_sections, *dep_end, prefix_artifacts, manifest, &self.cx.artifacts, &self.cx.e.m.root_kernels.sources) {
-                            if let Err(e) = publish_ws_kernel_image_file(cache_source, cache_key, &pending.image, &pending.snapshot_sections, manifest) {
+                            if let Err(e) = publish_ws_kernel_image_file(workspace, cache_source, cache_key, &pending.image, &pending.snapshot_sections, manifest) {
                                 output::cache_failure(&super::cache::ws_kernel_root(cache_source).join(cache_key), e);
                             }
                         } else {
@@ -4696,9 +4698,7 @@ impl<'a> Zygote<'a> {
     /// No lane waits for the cut or for another writer to release the worker.
     fn try_capture_ws_kernel_image(&mut self) {
         let Some(capture) = self.ws_kernel_capture.as_ref() else { return };
-        if output::skip_cache_writes() || self.any_restage_in_flight()
-            || (self.dep_kernel_cache.is_some() && !self.dep_kernel_boundary_done)
-        {
+        if output::skip_cache_writes() || self.any_restage_in_flight() || self.defer_workspace_kernel() {
             return;
         }
         let dep_end = self.layout.dep_end;
@@ -4787,6 +4787,7 @@ impl<'a> Zygote<'a> {
                     snapshot_replayed_len,
                     start,
                     cache_target: Some(KernelCacheTarget::Workspace {
+                        workspace: self.canon_ws.clone(),
                         cache_source,
                         cache_key,
                         dep_end,
@@ -5999,27 +6000,24 @@ fn validate_ws_sections(
     validate_ws_sections_with(sections, dep_count, prefix_artifacts, |i| artifacts.kernel_hash(i), |i| artifacts.artifact(i))
 }
 
-fn publish_kernel_image_with_lease(
-    mut lease: super::cache::Lease,
+fn stage_kernel_image(
+    staging: &Path,
     image: &Path,
     sections: &[(u32, crate::artifact::Hash)],
     manifest: Option<&WsKernelManifest>,
 ) -> std::io::Result<()> {
-    lease.try_prepare_snapshot(|staging| {
-        let dst = staging.join("kernel.image");
-        match fs::hard_link(image, &dst) {
-            Ok(()) => {}
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded) => return Err(e),
-            Err(_) => { fs::copy(image, &dst)?; }
-        }
-        fs::write(staging.join(super::driver::KERNEL_SECTIONS_FILE), super::driver::encode_kernel_sections_pairs(sections))?;
-        if let Some(manifest) = manifest {
-            let bytes = bincode::serialize(manifest).map_err(std::io::Error::other)?;
-            fs::write(staging.join(WS_MANIFEST_FILE), bytes)?;
-        }
-        Ok(())
-    })?;
-    lease.try_published()
+    let dst = staging.join("kernel.image");
+    match fs::hard_link(image, &dst) {
+        Ok(()) => {}
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded) => return Err(e),
+        Err(_) => { fs::copy(image, &dst)?; }
+    }
+    fs::write(staging.join(super::driver::KERNEL_SECTIONS_FILE), super::driver::encode_kernel_sections_pairs(sections))?;
+    if let Some(manifest) = manifest {
+        let bytes = bincode::serialize(manifest).map_err(std::io::Error::other)?;
+        fs::write(staging.join(WS_MANIFEST_FILE), bytes)?;
+    }
+    Ok(())
 }
 
 pub(super) fn hash_dep_sections(dep_sections: &[(u32, crate::artifact::Hash)]) -> crate::artifact::Hash {
@@ -6996,13 +6994,16 @@ pub(super) fn select_reusable_ws_kernel_for_lsp(
 }
 
 fn publish_ws_kernel_image_file(
+    workspace: &Path,
     cache_source: &Path,
     cache_key: &str,
     image: &Path,
     sections: &[(u32, crate::artifact::Hash)],
     manifest: &WsKernelManifest,
 ) -> std::io::Result<()> {
-    publish_kernel_image_with_lease(super::cache::Lease::try_acquire_ws_kernel(cache_source, cache_key)?, image, sections, Some(manifest))
+    super::cache::publish_ws_kernel(cache_source, cache_key, workspace, image, |staging| {
+        stage_kernel_image(staging, image, sections, Some(manifest))
+    })
 }
 
 fn publish_kernel_image_file(
@@ -7012,7 +7013,9 @@ fn publish_kernel_image_file(
     sections: &[(u32, crate::artifact::Hash)],
     manifest: Option<&WsKernelManifest>,
 ) -> std::io::Result<()> {
-    publish_kernel_image_with_lease(super::cache::Lease::try_acquire(cache_source, cache_key)?, image, sections, manifest)
+    let mut lease = super::cache::Lease::try_acquire(cache_source, cache_key)?;
+    lease.try_prepare_snapshot(|staging| stage_kernel_image(staging, image, sections, manifest))?;
+    lease.try_published()
 }
 
 #[cfg(test)]
@@ -8109,7 +8112,7 @@ mod tests {
             }],
         };
         let key = ws_kernel_image_key(&sections[..1], &[0x01; 32], &[(1, "Ws.A", [0xaa; 32])]);
-        publish_ws_kernel_image_file(&export_src, &key, &src_img, &sections, &manifest).unwrap();
+        publish_ws_kernel_image_file(&dir, &export_src, &key, &src_img, &sections, &manifest).unwrap();
         fs::remove_file(&src_img).unwrap();
         let (snap_dir, _lease) = super::super::cache::try_lease_existing(&ws_root, &key).expect("leased ws kernel image");
         assert_eq!(fs::read(snap_dir.join("kernel.image")).unwrap(), b"fake-ws-kernel-image-bytes");
@@ -8167,7 +8170,7 @@ mod tests {
         fs::write(&src_img, b"fake-img").unwrap();
         let key = ws_kernel_image_key(&dep_sections, &base_artifacts, &[]);
         let foreign = other_image_version(&key);
-        publish_ws_kernel_image_file(&export_src, &foreign, &src_img, &sections, &manifest).unwrap();
+        publish_ws_kernel_image_file(&dir, &export_src, &foreign, &src_img, &sections, &manifest).unwrap();
         assert!(!has_ws_kernel_candidates(&export_src));
 
         // Sibling layout: Dep0, Dep1, Shared0..Shared15, SiblingTarget (note indices shifted by -1 vs image!).
@@ -8235,7 +8238,7 @@ mod tests {
         // 1. Superset hit succeeds even with non-ascending sections.bin replay order and shifted indices.
         let pre = mk_hits(None);
         assert!(select_reusable_ws_kernel(&export_src, &dep_sections, &base_artifacts, &layout, &selected, &pre).is_none());
-        publish_ws_kernel_image_file(&export_src, &key, &src_img, &sections, &manifest).unwrap();
+        publish_ws_kernel_image_file(&dir, &export_src, &key, &src_img, &sections, &manifest).unwrap();
         assert!(has_ws_kernel_candidates(&export_src));
         let chosen = select_reusable_ws_kernel(&export_src, &dep_sections, &base_artifacts, &layout, &selected, &pre)
             .expect("sibling should reuse superset ws kernel image");
