@@ -284,7 +284,8 @@ def main : List String → IO UInt32
 
 /// Two concurrent `BaseIO.asTask` jobs running compiled native code (here `IO.Process.run`) from `lean --run` keep
 /// their own `NativeCtx.rt` and `NativeCtx.cell_context`: when the first task exits native code, the second task
-/// resuming into native callbacks still sees a live runtime pointer instead of null.
+/// resuming into native callbacks still sees a live runtime pointer instead of null. The staggered sleep durations
+/// keep both tasks suspended inside native code at once so the first exits while the second is still suspended.
 #[test]
 fn run_main_concurrent_as_task_native_calls() {
     use std::{fs, os::unix::fs::symlink};

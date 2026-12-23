@@ -81,7 +81,6 @@ pub struct HostState(pub Option<Box<dyn std::any::Any>>);
 struct Context {
     stack: crate::interp::Stack,
     frames: Vec<u32>,
-    trapped_frames: Vec<u32>,
     beats: u64,
     import_thunks: bool,
     streams: [Option<Obj>; 3],
@@ -97,7 +96,6 @@ impl Context {
         Context {
             stack,
             frames: Vec::new(),
-            trapped_frames: Vec::new(),
             beats: 0,
             import_thunks: false,
             streams: [None, None, None],
@@ -285,8 +283,9 @@ fn current<H: Host>(rt: &mut Rt<H>) -> usize {
 fn swap_context<H: Host>(rt: &mut Rt<H>, ctx: &mut Context, saving: bool) {
     std::mem::swap(&mut rt.stack, &mut ctx.stack);
     std::mem::swap(&mut rt.frames, &mut ctx.frames);
-    std::mem::swap(&mut rt.trapped_frames, &mut ctx.trapped_frames);
     std::mem::swap(&mut rt.import_thunks, &mut ctx.import_thunks);
+    // `file_name_ptr` and `file_name_observed` are intentionally shared across fibers of the module:
+    // any task observing the module's `fileName` marks it observed for the module.
     if let Some(st) = rt.native.as_mut() {
         ctx.native_rt = st.ctx.rt.replace(ctx.native_rt);
         ctx.native_cell_context = st.ctx.cell_context.replace(ctx.native_cell_context);
@@ -1352,10 +1351,10 @@ mod tests {
         assert_eq!(st.ctx.cell_context.get(), &ESCAPED_CONTEXT as *const usize);
     }
 
-    /// Pending native trap state (`NativeCtx.trapped`, `native::State.trap`) and interpreter `trapped_frames` belong to
-    /// the fiber that raised them and never leak across fiber switches or outlive a finished fiber.
+    /// Pending native trap state (`NativeCtx.trapped` and `native::State.trap`) belongs to the fiber that raised it
+    /// and never leaks across fiber switches or outlives a finished fiber.
     #[test]
-    fn native_trap_and_trapped_frames_are_isolated_per_fiber() {
+    fn native_trap_state_is_isolated_per_fiber() {
         let mut rt = Rt::new(NoHost);
         rt.native = Some(crate::native::State::new_for_test::<NoHost>());
 
@@ -1372,7 +1371,6 @@ mod tests {
                 st.ctx.trapped.set(1);
                 st.trap = Some(Trap("fiber 1 trap".into()));
             }
-            rt.trapped_frames = vec![11, 12];
             let _ = task_value(rt, p1_wait)?;
             {
                 let st = rt.native.as_mut().unwrap();
@@ -1381,7 +1379,6 @@ mod tests {
                 st.ctx.trapped.set(0);
                 st.trap = None;
             }
-            assert_eq!(rt.trapped_frames, vec![11, 12]);
             complete(rt, t1_handle.borrow(), Obj::scalar(1))
         });
 
@@ -1393,8 +1390,6 @@ mod tests {
                 st.ctx.trapped.set(1);
                 st.trap = Some(Trap("fiber 2 trap".into()));
             }
-            assert!(rt.trapped_frames.is_empty());
-            rt.trapped_frames = vec![21];
             resolve(rt, p1.borrow(), Obj::scalar(0))?;
             // Leave fiber 2's trap state set when it finishes; it must be discarded rather than leaking to fiber 0/1.
             complete(rt, t2_handle.borrow(), Obj::scalar(2))
@@ -1405,6 +1400,5 @@ mod tests {
         let st = rt.native.as_ref().unwrap();
         assert_eq!(st.ctx.trapped.get(), 0);
         assert!(st.trap.is_none());
-        assert!(rt.trapped_frames.is_empty());
     }
 }
