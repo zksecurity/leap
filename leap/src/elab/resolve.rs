@@ -571,6 +571,8 @@ impl<C: Core> GlobalNames for Elab<C> {
 pub(crate) struct EnvNames<'a> {
     pub names: &'a mut crate::name::Names,
     pub env: &'a crate::env::Env,
+    pub modules: Option<&'a crate::modules::Modules>,
+    pub visible: Option<&'a crate::modules::ModuleSet>,
     pub info: Option<&'a crate::info::Info>,
     pub private_modules: Vec<Name>,
     pub opens: std::sync::Arc<Vec<OpenDecl>>,
@@ -581,10 +583,14 @@ impl GlobalNames for EnvNames<'_> {
         self.names
     }
     fn contains(&mut self, n: Name) -> bool {
-        self.env.contains(n)
+        let Some(i) = self.env.index_of(n) else { return false };
+        match (self.modules, self.visible) {
+            (Some(ms), Some(v)) => ms.seen_as(v, i, || false).is_some(),
+            _ => true,
+        }
     }
     fn has_decl(&mut self, n: Name) -> bool {
-        self.env.contains(n)
+        self.contains(n)
     }
     fn is_protected(&self, n: Name) -> bool {
         self.info.is_some_and(|i| i.protected.contains(&n))

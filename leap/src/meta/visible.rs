@@ -1221,18 +1221,81 @@ impl Meta {
         }
     }
 
+    /// Repoint any repeated constant names in `self.env` to the copy visible in `m`.
+    fn repoint_repeated_for(&mut self, m: u32, visible: &ModuleSet) {
+        if !self.env.has_repeated() {
+            return;
+        }
+        let modules = self.modules.as_ref().expect("modules");
+        let rank = modules.import_rank(m);
+        let repeated: Vec<usize> = self.env.repeated()
+            .filter_map(|(_, is)| select_visible_copy(&self.st.names, modules, visible, &rank, is))
+            .collect();
+        for i in repeated {
+            self.env.point(i);
+        }
+    }
+
     /// Populate `loaded` and `visible` lazily during a lightweight restore (`warm_views == false`)
-    /// when a restored constant name already exists in `self.env`.
+    /// when a restored constant name already exists in `self.env`, and point repeated names at
+    /// the current module's visible copies.
     pub(crate) fn ensure_restore_visibility(&mut self) {
-        if self.loaded.is_some() && self.visible.is_some() {
+        let m = self.modules.as_ref().expect("ensure_restore_visibility without the snapshot's modules")
+            .current.expect("ensure_restore_visibility outside a module");
+        if self.loaded.is_some() && let Some(visible) = self.visible.clone() {
+            self.repoint_repeated_for(m, &visible);
             return;
         }
         let modules = self.modules.as_mut().expect("ensure_restore_visibility without the snapshot's modules");
-        let m = modules.current.expect("ensure_restore_visibility outside a module");
         let visible = modules.visible(m);
         self.loaded = Some(modules.loaded(m));
         self.visible_constants = Some(visible.clone());
-        self.visible = Some(visible);
+        self.visible = Some(visible.clone());
+        self.repoint_repeated_for(m, &visible);
+    }
+
+    /// Temporarily scope constant lookups and repeated-name pointers to `module`'s import closure
+    /// for parser compilation outside an active module (or for absorbing another module's parser report).
+    pub(crate) fn enter_parser_visibility(&mut self, module: Name) -> Option<ParserVisibilitySaved> {
+        let mod_idx = self.modules.as_ref()?.index(module)?;
+        let visible = self.modules.as_ref()?.visible_uncached(mod_idx);
+        let loaded = self.modules.as_ref()?.loaded_uncached(mod_idx);
+        let rank: std::sync::Arc<[u32]> = self.modules.as_ref()?.import_rank(mod_idx).into();
+        let prev_current = self.modules.as_ref()?.current;
+        let prev_visible = self.visible_constants.replace(visible.clone());
+        let prev_loaded = self.loaded.replace(loaded);
+        let prev_import_rank = std::mem::replace(&mut self.import_rank, rank);
+        let had_repeated = self.env.has_repeated();
+        if had_repeated {
+            let modules = self.modules.as_ref().expect("modules");
+            let repeated: Vec<usize> = self.env.repeated()
+                .filter_map(|(_, is)| select_visible_copy(&self.st.names, modules, &visible, &self.import_rank, is))
+                .collect();
+            for i in repeated {
+                self.env.point(i);
+            }
+        }
+        self.environment_generation += 1;
+        Some(ParserVisibilitySaved {
+            visible_constants: prev_visible,
+            loaded: prev_loaded,
+            import_rank: prev_import_rank,
+            prev_current,
+            had_repeated,
+        })
+    }
+
+    /// Restore constant visibility saved by [`Self::enter_parser_visibility`].
+    pub(crate) fn leave_parser_visibility(&mut self, saved: ParserVisibilitySaved) {
+        self.visible_constants = saved.visible_constants;
+        self.loaded = saved.loaded;
+        self.import_rank = saved.import_rank;
+        if saved.had_repeated
+            && let (Some(cur), Some(vis)) = (saved.prev_current, self.visible_constants.clone())
+        {
+            self.repoint_repeated_for(cur, &vis);
+        }
+        self.environment_generation += 1;
     }
 
     /// The view of the current module's stand-in (`Modules::stand_in`, current), entered after its module: the module's
@@ -1244,6 +1307,15 @@ impl Meta {
         self.visible_constants = Some(visible.clone());
         self.visible = Some(visible);
     }
+}
+
+/// Saved constant visibility for [`Meta::enter_parser_visibility`] / [`Meta::leave_parser_visibility`].
+pub struct ParserVisibilitySaved {
+    visible_constants: Option<ModuleSet>,
+    loaded: Option<ModuleSet>,
+    import_rank: std::sync::Arc<[u32]>,
+    prev_current: Option<u32>,
+    had_repeated: bool,
 }
 
 impl Meta {

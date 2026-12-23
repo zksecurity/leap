@@ -37,6 +37,7 @@ pub(crate) mod termcache;
 mod visible;
 pub mod layers;
 pub(crate) use visible::alpha_eq;
+pub use visible::ParserVisibilitySaved;
 #[cfg(test)]
 mod assignment_tests;
 #[cfg(test)]
