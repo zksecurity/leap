@@ -180,6 +180,8 @@ pub struct MetaHost<C: Core> {
     pkg_root: Option<std::path::PathBuf>,
     /// What the current module's elaboration did with its `fileName` so far.
     file_name_log: FileNameLog,
+    /// The module could learn a path from something else than its `fileName` ([`take_file_reads`]).
+    paths_not_named: bool,
     proofs: proof_worker::Owners,
     /// While the reference cells Lean code sets are recorded to be set back ([`begin_prefix_refs`]), the cell invocation
     /// before.
@@ -2777,6 +2779,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         file_name_obj: None,
         pkg_root: None,
         file_name_log: FileNameLog::default(),
+        paths_not_named: false,
         proofs: proof_worker::Owners::default(),
         prefix_refs: None,
         diagnostic_file: None,
@@ -4810,8 +4813,8 @@ impl FileNameObservations {
         self.entries.extend(other.entries);
     }
 
-    fn verdict(self, observed: bool) -> FileNameVerdict {
-        if self.full || observed { return FileNameVerdict::Full; }
+    fn verdict(self, observed: bool, named: bool) -> FileNameVerdict {
+        if self.full || observed { return FileNameVerdict::Full { named }; }
         let Some(&(last, _)) = self.entries.last() else { return FileNameVerdict::Unobserved };
         let mut digest = blake3::Hasher::new();
         for (index, hash) in self.entries {
@@ -4845,8 +4848,9 @@ pub enum FileNameVerdict {
     /// `digest` covers), the last of them in top-level command `last`. Its elaboration at another path is the same
     /// when its top-level commands `0..=last` give the same verdict there.
     Prefix { last: usize, digest: [u8; 32] },
-    /// Something else observed it: its elaboration at another path is the same when its outputs there are.
-    Full,
+    /// Something else observed it: its elaboration at another path is the same when its outputs there are. `named` when
+    /// `fileName` is all it can have learnt a path of its checkout from ([`take_file_reads`]).
+    Full { named: bool },
 }
 
 /// A watched command's messages, snapshot tasks and info trees when it started.
@@ -5353,6 +5357,9 @@ pub fn take_file_reads<C: Core>(e: &mut Elab<C>) -> Option<Vec<lean_rt::prims::i
     if observed.cwd || !observed.real.is_empty() {
         meta.rt.set_file_name_observed(true);
     }
+    // They, the environment and other processes can lead to another file elsewhere (the directory a build runs in, a
+    // link's target), which the path of a file read from there does not show.
+    meta.rt.host.paths_not_named = observed.cwd || !observed.real.is_empty() || !observed.env.is_empty() || !observed.spawned.is_empty();
     Some(
         observed
             .read_details
@@ -5398,7 +5405,8 @@ pub fn take_file_name_verdict<C: Core>(e: &mut Elab<C>) -> Option<FileNameVerdic
         ok
     });
     let observed = meta.rt.clear_file_name();
-    restored.then(|| log.observations.verdict(observed))
+    let named = !std::mem::take(&mut meta.rt.host.paths_not_named);
+    restored.then(|| log.observations.verdict(observed, named))
 }
 
 /// Compacted regions exported for a module: its hot `.olean` parts (`Section::Entries`),

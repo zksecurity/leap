@@ -3748,8 +3748,8 @@ fn cache_scope(
     }
     Some(match verdict {
         FileNameVerdict::Unobserved => Scope::Portable,
-        FileNameVerdict::Prefix { last, digest } => Scope::Conditional { prefix: Some((last, digest)) },
-        FileNameVerdict::Full => Scope::Conditional { prefix: None },
+        FileNameVerdict::Prefix { last, digest } => Scope::Conditional { prefix: Some((last, digest)), named: false },
+        FileNameVerdict::Full { named } => Scope::Conditional { prefix: None, named },
     })
 }
 
@@ -6987,20 +6987,22 @@ mod tests {
         let missing_hash = [0xAA; 32];
         assert_eq!(scope(None, &missing_hash, ""), None);
         assert_eq!(scope(Some(Unobserved), &missing_hash, ""), None);
-        assert_eq!(scope(Some(Full), &missing_hash, ""), None);
+        assert_eq!(scope(Some(Full { named: true }), &missing_hash, ""), None);
 
         let hdr = Header { module: "Mod".into(), origin: Origin::Built, base: [1; 32], direct: Vec::new() };
         let pure_hash = crate::artifact::store(&store, &hdr, &[], &[(Section::Constants, b"pure body")]).unwrap();
         assert_eq!(scope(None, &pure_hash, ""), None);
         assert_eq!(scope(Some(Unobserved), &pure_hash, ""), Some(Scope::Portable));
-        assert_eq!(scope(Some(Full), &pure_hash, ""), Some(Scope::Conditional { prefix: None }));
-        assert_eq!(scope(Some(Prefix { last: 3, digest: [7; 32] }), &pure_hash, ""), Some(Scope::Conditional { prefix: Some((3, [7; 32])) }));
+        for named in [true, false] {
+            assert_eq!(scope(Some(Full { named }), &pure_hash, ""), Some(Scope::Conditional { prefix: None, named }));
+        }
+        assert_eq!(scope(Some(Prefix { last: 3, digest: [7; 32] }), &pure_hash, ""), Some(Scope::Conditional { prefix: Some((3, [7; 32])), named: false }));
         assert_eq!(scope(Some(Unobserved), &pure_hash, &format!("1:0: info: {}\n", canon.display())), Some(Scope::PathDependent));
 
         let embedded = format!("prefix {} suffix", canon.display());
         let embed_hash = crate::artifact::store(&store, &hdr, &[], &[(Section::Constants, embedded.as_bytes())]).unwrap();
         assert_eq!(scope(Some(Unobserved), &embed_hash, ""), Some(Scope::PathDependent));
-        assert_eq!(scope(Some(Full), &embed_hash, ""), Some(Scope::PathDependent));
+        assert_eq!(scope(Some(Full { named: true }), &embed_hash, ""), Some(Scope::PathDependent));
         let ws_embedded = format!("ws {}", root.canonicalize().unwrap().display());
         let ws_hash = crate::artifact::store(&store, &hdr, &[], &[(Section::Constants, ws_embedded.as_bytes())]).unwrap();
         assert_eq!(scope(Some(Unobserved), &ws_hash, ""), Some(Scope::PathDependent));

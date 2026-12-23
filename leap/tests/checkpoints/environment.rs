@@ -2754,3 +2754,216 @@ run_cmd do logInfo m!"completed {← observedDecls.get}"
     assert_eq!(run("worker"), expected);
 }
 
+/// A packaged distribution's `programs/lake-config` entries must carry the resolver's real `leap-<key>`
+/// githash so cold builds reuse the shipped `mathlib`/`proofwidgets` configurations, seed `.lake/leap/natives-check`
+/// on the cold build, and skip native rebuilds on the first edit.
+#[test]
+fn bundled_programs_lake_configs_hit_on_cold_build_and_first_rebuild() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Project::temporary("bundled_lake_configs");
+    let root = &fixture.0;
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let elan = std::env::var_os("ELAN_HOME").map_or_else(|| home.join(".elan"), PathBuf::from);
+    let tc = toolchain_set();
+
+    // Real distribution layout: `<dist>/bin/leap-elab` (own binary path so `exe_root()` resolves to `<dist>`),
+    // `<dist>/bin/leap -> leap-elab`, `<dist>/toolchain`, and `<dist>/programs` produced by `bundle-programs`.
+    let dist = root.join("dist");
+    let bin_dir = dist.join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let leap_elab = bin_dir.join("leap-elab");
+    if fs::hard_link(env!("CARGO_BIN_EXE_leap-elab"), &leap_elab).is_err() {
+        fs::copy(env!("CARGO_BIN_EXE_leap-elab"), &leap_elab).unwrap();
+    }
+    let leap = bin_dir.join("leap");
+    std::os::unix::fs::symlink("leap-elab", &leap).unwrap();
+    std::os::unix::fs::symlink(&tc, dist.join("toolchain")).unwrap();
+
+    let bundle_home = root.join("bundle-home");
+    fs::create_dir_all(&bundle_home).unwrap();
+    let programs = dist.join("programs");
+    let mut bundle_cmd = Command::new(&leap_elab);
+    bundle_cmd
+        .args(["bundle-programs", programs.to_str().unwrap()])
+        .current_dir(root)
+        .env("HOME", &bundle_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_TOOLCHAIN", &tc)
+        .env("LEAP_NATIVE", "off")
+        .env_remove("LEAP_BUILD_CACHE")
+        .env_remove("LEAP_RUN_CACHE_DIR");
+    let bundle_out = run_fixture_command(&mut bundle_cmd);
+    assert!(
+        bundle_out.status.success(),
+        "bundle-programs failed:\n{}\n{}",
+        String::from_utf8_lossy(&bundle_out.stdout),
+        String::from_utf8_lossy(&bundle_out.stderr),
+    );
+
+    // Every bundled `programs/lake-config` trace must carry `leap-<resolver_key>`.
+    let resolver_keys: Vec<String> = fs::read_dir(programs.join("resolver"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(resolver_keys.len(), 1, "expected one bundled resolver key: {resolver_keys:?}");
+    let resolver_key = &resolver_keys[0];
+    assert_eq!(resolver_key.len(), 32, "resolver key must be 32-hex: {resolver_key}");
+    let expected_hash = format!("leap-{resolver_key}");
+
+    let lake_cfg_key = |bytes: &[u8]| -> String {
+        let h = blake3::Hasher::new()
+            .update(expected_hash.as_bytes()).update(&[0])
+            .update(b"[anonymous]").update(&[0])
+            .update(bytes)
+            .finalize();
+        h.to_hex()[..32].to_string()
+    };
+    let mathlib_key = lake_cfg_key(include_bytes!("../../lakefiles/mathlib.lean"));
+    let pw_key = lake_cfg_key(include_bytes!("../../lakefiles/proofwidgets.lean"));
+    let lake_cfg_root = programs.join("lake-config");
+    assert!(
+        lake_cfg_root.join(&mathlib_key).join("0/lakefile.olean").is_file(),
+        "missing bundled mathlib lake-config under key {mathlib_key} (githash {expected_hash})",
+    );
+    assert!(
+        lake_cfg_root.join(&pw_key).join("0/lakefile.olean").is_file(),
+        "missing bundled proofwidgets lake-config under key {pw_key} (githash {expected_hash})",
+    );
+    let mut trace_count = 0usize;
+    let mut key_dirs = 0usize;
+    for entry in fs::read_dir(&lake_cfg_root).unwrap() {
+        let entry = entry.unwrap();
+        if !entry.path().is_dir() {
+            continue;
+        }
+        key_dirs += 1;
+        for sub in fs::read_dir(entry.path()).unwrap() {
+            let sub = sub.unwrap();
+            if !sub.path().is_dir() {
+                continue;
+            }
+            let trace_path = sub.path().join("lakefile.olean.trace");
+            let olean_path = sub.path().join("lakefile.olean");
+            assert!(olean_path.is_file(), "missing bundled {}", olean_path.display());
+            let trace: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&trace_path).unwrap()).unwrap();
+            assert_eq!(
+                trace["leanHash"].as_str(),
+                Some(expected_hash.as_str()),
+                "bundled trace {} has wrong leanHash: {trace}",
+                trace_path.display(),
+            );
+            trace_count += 1;
+        }
+    }
+    assert!(key_dirs >= 2, "expected bundled mathlib and proofwidgets lake-configs, found {key_dirs}");
+    assert!(trace_count >= 3, "expected default + mathlib-opts bundled lake-configs, found {trace_count}");
+
+    // Build a minimal `lakefile.toml` workspace depending on the shipped `proofwidgets` lakefile.lean.
+    let ws = root.join("ws");
+    let pw = ws.join("packages/proofwidgets");
+    let pw_widget = pw.join("widget");
+    fs::create_dir_all(pw_widget.join("src")).unwrap();
+    fs::create_dir_all(pw_widget.join("js")).unwrap();
+    fs::write(ws.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(
+        ws.join("lakefile.toml"),
+        "name = \"app\"\ndefaultTargets = [\"App\"]\n\
+         [[require]]\nname = \"proofwidgets\"\npath = \"packages/proofwidgets\"\n\
+         [[lean_lib]]\nname = \"App\"\n",
+    )
+    .unwrap();
+    fs::write(ws.join("App.lean"), "import ProofWidgets\ndef x : Nat := 1\n").unwrap();
+    fs::write(pw.join("lakefile.lean"), include_bytes!("../../lakefiles/proofwidgets.lean")).unwrap();
+    fs::write(pw.join("ProofWidgets.lean"), "def pwVal : Nat := 42\n").unwrap();
+    fs::write(pw_widget.join("package.json"), "{}\n").unwrap();
+    fs::write(pw_widget.join("package-lock.json"), "{}\n").unwrap();
+    fs::write(pw_widget.join("rollup.config.js"), "export default {};\n").unwrap();
+    fs::write(pw_widget.join("tsconfig.json"), "{}\n").unwrap();
+
+    // Seed ProofWidgets' `widget/js/lake.trace` with a stub `npm` once, then wipe `.lake/leap` and use a fresh HOME.
+    let fake_bin = root.join("fake-bin");
+    fs::create_dir_all(&fake_bin).unwrap();
+    let fake_npm = fake_bin.join("npm");
+    fs::write(&fake_npm, "#!/bin/sh\nif [ \"$1\" = \"install\" ]; then printf '{}\\n' > package-lock.json; fi\nexit 0\n").unwrap();
+    fs::set_permissions(&fake_npm, fs::Permissions::from_mode(0o755)).unwrap();
+    let prep_path = format!("{}:{}", fake_bin.display(), std::env::var("PATH").unwrap_or_default());
+    let prep_home = root.join("prep-home");
+    fs::create_dir_all(&prep_home).unwrap();
+    let mut prep_cmd = Command::new(&leap);
+    prep_cmd
+        .args(["build", "--no-cache"])
+        .current_dir(&ws)
+        .env("HOME", &prep_home)
+        .env("ELAN_HOME", &elan)
+        .env("PATH", &prep_path)
+        .env("LAKE_NO_CACHE", "1")
+        .env("LEAP_NATIVE", "off")
+        .env_remove("LEAP_TOOLCHAIN")
+        .env_remove("LEAP_BUILD_CACHE")
+        .env_remove("LEAP_RUN_CACHE_DIR");
+    let prep_out = run_fixture_command(&mut prep_cmd);
+    assert!(
+        prep_out.status.success(),
+        "prep build failed:\n{}\n{}",
+        String::from_utf8_lossy(&prep_out.stdout),
+        String::from_utf8_lossy(&prep_out.stderr),
+    );
+    assert!(pw_widget.join("js/lake.trace").is_file(), "prep build must produce widget/js/lake.trace");
+
+    // Cold build from the packaged distribution with a clean HOME and clean `.lake/leap`.
+    fs::remove_dir_all(ws.join(".lake/leap")).unwrap();
+    let user_home = root.join("user-home");
+    fs::create_dir_all(&user_home).unwrap();
+    let run_ws = || {
+        let mut cmd = Command::new(&leap);
+        cmd.args(["build", "--no-cache"])
+            .current_dir(&ws)
+            .env("HOME", &user_home)
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env("LEAP_NATIVE", "off")
+            .env_remove("LEAP_TOOLCHAIN")
+            .env_remove("LEAP_BUILD_CACHE")
+            .env_remove("LEAP_RUN_CACHE_DIR");
+        let out = run_fixture_command(&mut cmd);
+        let log = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        (out.status.success(), log)
+    };
+
+    let (ok_cold, log_cold) = run_ws();
+    assert!(ok_cold, "cold build from bundled distribution failed:\n{log_cold}");
+    let nc_dir = ws.join(".lake/leap/natives-check");
+    assert!(
+        nc_dir.is_dir(),
+        "cold build must seed .lake/leap/natives-check when bundled proofwidgets lake-config hits:\n{log_cold}",
+    );
+    let has_pw_check = fs::read_dir(&nc_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .any(|e| {
+            let tbl = e.path().join("table.json");
+            tbl.is_file()
+                && fs::read_to_string(&tbl)
+                    .map(|s| s.contains("proofwidgets ProofWidgets"))
+                    .unwrap_or(false)
+        });
+    assert!(has_pw_check, "natives-check table.json must record proofwidgets ProofWidgets after cold build");
+
+    // First rebuild after an edit must reuse the cached plan and natives-check without rebuilding natives.
+    fs::write(ws.join("App.lean"), "import ProofWidgets\ndef x : Nat := 2\n").unwrap();
+    let (ok_edit1, log_edit1) = run_ws();
+    assert!(ok_edit1, "first rebuild failed:\n{log_edit1}");
+    assert!(
+        log_edit1.contains("Using cached workspace plan."),
+        "first rebuild should use cached workspace plan:\n{log_edit1}",
+    );
+    assert!(
+        !log_edit1.contains("Building native libraries..."),
+        "first rebuild must not re-run Building native libraries:\n{log_edit1}",
+    );
+}

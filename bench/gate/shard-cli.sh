@@ -32,19 +32,11 @@ if bash bench/leap-build/smoke.sh; then
   smoke_ok=1
 fi
 python3 -B bench/gate/pr-performance.py "$tmp" "$out"
-cutoff_ok=0
-if bash bench/leap-build/early-cutoff.sh; then
-  cutoff_ok=1
-fi
-exact_ok=0
-if bash bench/leap-build/exact-manifests.sh; then
-  exact_ok=1
-fi
-readonly_ok=0
-if bash bench/leap-build/readonly-dist.sh; then
-  readonly_ok=1
-fi
-if [ "$smoke_ok" = 1 ] && [ "$cutoff_ok" = 1 ] && [ "$exact_ok" = 1 ] && [ "$readonly_ok" = 1 ]; then
+scripts_ok=1
+for script in early-cutoff exact-manifests readonly-dist plan-cache; do
+  bash "bench/leap-build/$script.sh" || { echo "shard-cli: $script failed" >&2; scripts_ok=0; }
+done
+if [ "$smoke_ok" = 1 ] && [ "$scripts_ok" = 1 ]; then
   touch "$out/smoke-passed"
 fi
 test -f "$out/smoke-passed"
