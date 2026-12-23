@@ -2989,7 +2989,10 @@ fn replay_projected_modules(cx: &mut Cx, replay: Vec<(usize, crate::kernel::work
         let registration = (mapped.index, mapped.name.clone());
         kernel.register_modules(std::slice::from_ref(&registration)).expect("register a workspace dependency");
         kernel.import_cached_section(mapped, at.clone())
-            .unwrap_or_else(|e| panic!("replaying workspace dependency {}: {e}", native.name));
+            .unwrap_or_else(|e| match crate::artifact::hash_of(&at.path) {
+                Some(artifact) if kernel.alive() => super::partial::refused(&artifact, Some(&native.name), &e),
+                _ => panic!("replaying workspace dependency {}: {e}", native.name),
+            });
         sources.registered.push(registration);
         meta.kernel_replayed.push((native.index, at.clone(), true));
         native.partial_axioms.clear();
@@ -3799,6 +3802,7 @@ pub(super) fn enter_module_name(cx: &mut Cx, name: crate::name::Name) {
     cx.e.m.project_opts = Default::default();
     cx.e.project_options.clear();
     cx.e.m.opts = cx.e.m.project_opts;
+    cx.e.module = name;
     cx.e.m.enter_module(name);
     cx.e.refused_consts.clear();
     cx.e.simp_const_thms.clear();
@@ -3812,6 +3816,7 @@ pub(super) fn enter_module_engine(cx: &mut Cx, m: &str) -> crate::name::Name {
     cx.e.project_options.clear();
     cx.e.m.opts = cx.e.m.project_opts;
     let name = crate::meta::discr::parse_name(&mut cx.e.m.st.names, m);
+    cx.e.module = name;
     cx.e.m.enter_module(name);
     cx.e.refused_consts.clear();
     // Theorems made of constants under one module's entries.
@@ -3824,6 +3829,7 @@ pub(super) fn enter_module_restore(cx: &mut Cx, m: &str, warm_views: bool) -> cr
     cx.e.project_options.clear();
     cx.e.m.opts = cx.e.m.project_opts;
     let name = crate::meta::discr::parse_name(&mut cx.e.m.st.names, m);
+    cx.e.module = name;
     cx.e.m.enter_module_for_restore(name, warm_views);
     cx.e.refused_consts.clear();
     cx.e.simp_const_thms.clear();
