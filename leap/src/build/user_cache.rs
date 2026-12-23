@@ -262,6 +262,20 @@ pub(crate) struct Unverified {
     scoped: serde_json::Value,
 }
 
+/// An unvalidated prefix-verifiable entry read from another source path's index record (before file-stamp validation).
+pub(crate) struct UnverifiedCandidate {
+    cand: CandidateEntry,
+    pub(crate) prefix: (usize, Hash),
+    path: PathBuf,
+    text: String,
+}
+
+impl UnverifiedCandidate {
+    pub(crate) fn artifact(&self) -> Hash { self.cand.artifact }
+    pub(crate) fn self_digests(&self) -> Option<crate::build::interface::SelfDigests> { self.cand.self_digests }
+    pub(crate) fn needs_file_stamps(&self) -> bool { self.cand.needs_file_stamps() }
+}
+
 #[derive(Default)]
 enum RawReadHash {
     #[default]
@@ -1566,6 +1580,45 @@ impl UserCache {
         self.write_index(key, &serde_json::json!({"path_dependent": true, "verify": verify}));
     }
 
+    /// Unvalidated prefix-verifiable entry read from another source path's index record (without file-stamp I/O).
+    pub(crate) fn read_unverified_prefix(&self, key: &Hash, norm_src: &Path) -> Option<UnverifiedCandidate> {
+        let (_, marker) = self.read_index(key)?;
+        let verify = marker.get("verify")?;
+        let other_src = verify.get("source_path").and_then(|v| v.as_str())?;
+        let other_real = verify.get("real_source_path").and_then(|v| v.as_str())?;
+        if other_src == norm_src.to_string_lossy() {
+            return None;
+        }
+        let prefix = match verify.get("prefix")? {
+            serde_json::Value::Null => None,
+            p => Some((p.get(0)?.as_u64()? as usize, crate::artifact::of_hex(p.get(1)?.as_str()?).ok()?)),
+        }?;
+        let (other_src, other_real) = (Path::new(other_src), Path::new(other_real));
+        let (path, text) = self.read_index_text(&key_for_path(key, other_src, other_real))?;
+        let raw_entry: RawIndexEntry = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        if raw_entry
+            .reads
+            .as_ref()?
+            .iter()
+            .any(|r| matches!(r, RawReadItem::Obj(e) if e.kind.as_deref() == Some("abs")))
+        {
+            return None;
+        }
+        let cand = self.parse_candidate(raw_entry, &path, norm_src, Some((other_src, other_real)), Vec::new(), true, false)?;
+        Some(UnverifiedCandidate { cand, prefix, path, text })
+    }
+
+    /// Validate an unverified prefix candidate against current on-disk file stamps and `leap_only`.
+    pub(crate) fn validate_unverified_prefix(&self, u: &UnverifiedCandidate, canon_ws: &Path, leap_only: bool) -> Option<Unverified> {
+        let mut entry = self.validate_candidate_ref(&u.cand, canon_ws)?;
+        if leap_only && !leap_built(self, &entry) {
+            return None;
+        }
+        let scoped: serde_json::Value = serde_json::from_str(&u.text).unwrap_or_else(|e| panic!("{}: {e}", u.path.display()));
+        entry.path_dependent = true;
+        Some(Unverified { entry, prefix: Some(u.prefix), scoped })
+    }
+
     /// The entry of `key` another source path made, which serves `source` in `workspace` once the module is verified
     /// here ([`Scope::Conditional`]): its artifact is in the store and the files it read, relative to `source`, are
     /// unchanged.
@@ -1611,8 +1664,25 @@ impl UserCache {
         let norm_src = normalize_source(source);
         let real_src = canonical_path(&norm_src);
         let canon_ws = canonical_path(workspace);
-        let root = module_source_root(&norm_src, module_name);
-        let site = Site { source: &norm_src, real_source: &real_src, workspace: &canon_ws, package_root: root.as_deref() };
+        self.record_verified_precomputed(module, key, iface_key, u, &norm_src, &real_src, &canon_ws, module_name);
+    }
+
+    /// Like [`UserCache::record_verified`], reusing already-normalized/canonicalized source and workspace paths.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_verified_precomputed(
+        &self,
+        module: &Hash,
+        key: &Hash,
+        iface_key: Option<&Hash>,
+        u: &Unverified,
+        norm_src: &Path,
+        real_src: &Path,
+        canon_ws: &Path,
+        module_name: &str,
+    ) {
+        if output::skip_cache_writes() { return; }
+        let root = module_source_root(norm_src, module_name);
+        let site = Site { source: norm_src, real_source: real_src, workspace: canon_ws, package_root: root.as_deref() };
         let mut entry = u.scoped.clone();
         let fields = entry.as_object_mut().expect("an index entry");
         fields.remove("source_path");

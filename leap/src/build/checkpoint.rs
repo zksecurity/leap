@@ -215,7 +215,21 @@ pub(super) fn restore_lsp_prefetched(
     prefetched: PrefetchedArtifact,
     mut timings: Option<&mut RestoreTimings>,
 ) -> Option<[u64; 3]> {
-    install_prefetched_artifact_timed(cx, k, module, hash, prefetched, true, false, false, RestoreWarmup::None, false, true, timings.as_deref_mut()).map(|(c, _)| c)
+    install_prefetched_artifact_timed(cx, k, module, hash, prefetched, true, false, false, RestoreWarmup::None, false, true, false, timings.as_deref_mut()).map(|(c, _)| c)
+}
+
+/// Install a cached workspace import into a persistent no-kernel prefix-verification worker: validates section
+/// hashes, installs constants, records, `lean_meta` entries, and parser exports without warming zygote caches or
+/// talking to a kernel worker.
+pub(super) fn restore_for_verify_prefix(
+    cx: &mut Cx,
+    store: &Path,
+    k: usize,
+    module: &str,
+    hash: &crate::artifact::Hash,
+) -> bool {
+    let prefetched = prefetch_artifact(store, module, hash, Verify::Alloc);
+    install_prefetched_artifact_timed(cx, k, module, hash, prefetched, true, false, false, RestoreWarmup::None, false, false, true, None).is_some()
 }
 
 /// Like [`restore_artifact`], reading the artifact from `store` and optionally skipping section verification or
@@ -444,7 +458,7 @@ fn install_prefetched_artifact(
     warmup: RestoreWarmup,
     allow_repack: bool,
 ) -> Option<([u64; 3], Option<crate::artifact::Hash>)> {
-    install_prefetched_artifact_timed(cx, k, module, hash, prefetched, load_entries, from_user_cache, defer_kernel, warmup, allow_repack, false, None)
+    install_prefetched_artifact_timed(cx, k, module, hash, prefetched, load_entries, from_user_cache, defer_kernel, warmup, allow_repack, false, false, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -460,6 +474,7 @@ fn install_prefetched_artifact_timed(
     warmup: RestoreWarmup,
     allow_repack: bool,
     pipeline_kernel: bool,
+    skip_kernel: bool,
     mut timings: Option<&mut RestoreTimings>,
 ) -> Option<([u64; 3], Option<crate::artifact::Hash>)> {
     let PrefetchedArtifact { artifact, verified: verified_manifest, in_kernel, mut output, records } = prefetched;
@@ -758,7 +773,9 @@ fn install_prefetched_artifact_timed(
         let at = crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: kernel_offset as u64, len: kernel_len as u64, hash: kernel_hash };
         let modules = meta.modules.as_ref().expect("the build's modules");
         let native = cx.artifacts.native(k, modules);
-        if is_zygote && defer_kernel {
+        if skip_kernel {
+            // No-kernel prefix-verification worker: skip kernel section import and kernel source tracking.
+        } else if is_zygote && defer_kernel {
             meta.kernel_deferred.push_back((native.index, at.clone(), from_user_cache));
         } else {
             let mapped = meta.root_kernels.sources.image_module(native.clone());
@@ -3014,6 +3031,285 @@ impl<'a> Zygote<'a> {
             }
             self.publish_hit_batch(hits_batch);
         }
+    }
+
+    /// Speculatively discover path-dependent modules whose other-checkout entries carry a `FileNameVerdict::Prefix`,
+    /// verify them in a small pool of persistent no-kernel worker processes, record the topologically confirmed
+    /// entries into the user cache, and publish them via [`Zygote::publish_cached`].
+    pub(super) fn verify_unverified_prefixes(
+        &mut self,
+        max_workers: usize,
+        defer_dep_parsers: &mut bool,
+        settings: &super::driver::Settings,
+    ) -> bool {
+        if self.cache.is_none() || max_workers == 0 || super::output::skip_cache_writes() {
+            return false;
+        }
+        let unpub_selected: Vec<usize> = (self.layout.deps..self.layout.names.len())
+            .filter(|&k| self.lane.selected[k] && !self.lane.is_published(k) && !self.lane.is_claimed(k))
+            .collect();
+        if unpub_selected.is_empty() {
+            return false;
+        }
+        self.ensure_source_paths(&unpub_selected);
+
+        // Phase 1: topological speculative discovery over remaining unpublished modules.
+        let n = self.layout.names.len();
+        let mut published_flags = vec![false; n];
+        let mut spec_artifacts: Vec<Option<crate::artifact::Hash>> = vec![None; n];
+        let mut spec_digests: Vec<Option<super::interface::ModuleDigests>> = vec![None; n];
+        for k in 0..self.layout.deps {
+            published_flags[k] = true;
+            spec_artifacts[k] = self.published_artifact(k);
+            spec_digests[k] = self.published_digests(k);
+        }
+        for k in self.layout.deps..n {
+            if self.lane.is_published(k) && !self.iface_hit[k] {
+                published_flags[k] = true;
+                spec_artifacts[k] = self.published_artifact(k);
+                spec_digests[k] = self.published_digests(k);
+            }
+        }
+
+        enum SpecRead {
+            DirectHit(usize, super::user_cache::CandidateEntry),
+            Unverified {
+                k: usize,
+                module_key: crate::artifact::Hash,
+                exact_key: crate::artifact::Hash,
+                iface_key: Option<crate::artifact::Hash>,
+                raw: super::user_cache::UnverifiedCandidate,
+            },
+        }
+        let mut spec_reads: Vec<SpecRead> = Vec::new();
+        {
+            let c = self.cache.as_ref().expect("the user's cache");
+            let layout = self.layout;
+            for &k in &unpub_selected {
+                if !layout.imports[k].iter().all(|&(j, _)| spec_artifacts[j].is_some()) {
+                    continue;
+                }
+                let Some(module) = self.module_keys[k] else { continue };
+                let Some((norm_src, real_src)) = self.source_paths[k].as_ref() else { continue };
+                let Some(exact_key) = super::driver::cache_key(layout, &module, c.set_hashes, k, |j| spec_artifacts[j]) else {
+                    continue;
+                };
+                let trans_info = layout.imports[k]
+                    .iter()
+                    .map(|(j, flags)| {
+                        let dep_md = spec_digests[*j]?;
+                        Some((
+                            super::interface::ImportEdge {
+                                module: &layout.names[*j],
+                                public: flags.contains('p'),
+                                all: flags.contains('a'),
+                                meta: flags.contains('m'),
+                            },
+                            dep_md,
+                        ))
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .map(|edges| super::interface::compute_import_and_trans(layout.module[k], edges));
+                let iface_key = trans_info
+                    .as_ref()
+                    .map(|(trace, _)| super::user_cache::UserCache::interface_key(&module, layout.module[k], trace));
+                let reject_stand_in = c.native_keys.get(&layout.names[k]).is_some_and(|nk| nk.starts_with("u:"))
+                    && layout.oleans[k].is_none();
+                let pref = (!reject_stand_in)
+                    .then(|| c.preferred_stand_ins.get(&layout.names[k]))
+                    .flatten();
+
+                // A module downstream of an unverified module may itself already have a portable hit.
+                if let Some(cand) = c.cache.read_candidate(&exact_key, norm_src, real_src, &self.canon_ws, c.leap_only, pref)
+                    && !(reject_stand_in && (cand.from_stand_in || super::user_cache::stand_in_artifact(c.cache, &cand.artifact)))
+                {
+                    let self_d = if k < layout.dep_end {
+                        super::interface::SelfDigests::opaque(cand.artifact)
+                    } else {
+                        cand.self_digests.unwrap_or_else(|| super::interface::SelfDigests::opaque(cand.artifact))
+                    };
+                    let trans_d = trans_info.map(|(_, t)| t).unwrap_or(super::interface::TransDigests {
+                        pub_hash: [0; 32], meta_hash: [0; 32], all_hash: [0; 32], legacy_hash: [0; 32],
+                    });
+                    spec_artifacts[k] = Some(cand.artifact);
+                    spec_digests[k] = Some(super::interface::ModuleDigests { self_d, trans_d });
+                    spec_reads.push(SpecRead::DirectHit(k, cand));
+                    continue;
+                }
+
+                if let Some(raw) = c.cache.read_unverified_prefix(&exact_key, norm_src) {
+                    let art = raw.artifact();
+                    let self_d = if k < layout.dep_end {
+                        super::interface::SelfDigests::opaque(art)
+                    } else {
+                        raw.self_digests().unwrap_or_else(|| super::interface::SelfDigests::opaque(art))
+                    };
+                    let trans_d = trans_info.map(|(_, t)| t).unwrap_or(super::interface::TransDigests {
+                        pub_hash: [0; 32], meta_hash: [0; 32], all_hash: [0; 32], legacy_hash: [0; 32],
+                    });
+                    spec_artifacts[k] = Some(art);
+                    spec_digests[k] = Some(super::interface::ModuleDigests { self_d, trans_d });
+                    spec_reads.push(SpecRead::Unverified { k, module_key: module, exact_key, iface_key, raw });
+                }
+            }
+        }
+        if !spec_reads.iter().any(|r| matches!(r, SpecRead::Unverified { .. })) {
+            return false;
+        }
+
+        // Phase 2: validate file stamps in parallel, cascading any validation failure downstream.
+        let validated: Vec<Option<Option<super::user_cache::Unverified>>> = {
+            let c = self.cache.as_ref().expect("the user's cache");
+            let needs_stamps = spec_reads.iter().any(|r| match r {
+                SpecRead::DirectHit(_, cand) => cand.needs_file_stamps(),
+                SpecRead::Unverified { raw, .. } => raw.needs_file_stamps(),
+            });
+            if needs_stamps && c.cache.has_index_entries() {
+                c.cache.preload_stamps(&self.canon_ws);
+            }
+            let canon_ws = &self.canon_ws;
+            let leap_only = c.leap_only;
+            let check = |r: &SpecRead| -> Option<Option<super::user_cache::Unverified>> {
+                match r {
+                    SpecRead::DirectHit(_, cand) => c.cache.validate_candidate_ref(cand, canon_ws).map(|_| None),
+                    SpecRead::Unverified { raw, .. } => c.cache.validate_unverified_prefix(raw, canon_ws, leap_only).map(Some),
+                }
+            };
+            if spec_reads.len() >= 4 {
+                super::par::map(&spec_reads, check)
+            } else {
+                spec_reads.iter().map(check).collect()
+            }
+        };
+
+        struct ItemMeta {
+            k: usize,
+            module_key: crate::artifact::Hash,
+            exact_key: crate::artifact::Hash,
+            iface_key: Option<crate::artifact::Hash>,
+            unverified: super::user_cache::Unverified,
+        }
+        let mut valid_mod = published_flags.clone();
+        let mut direct_hits: Vec<usize> = Vec::new();
+        let mut items: Vec<super::verify_pool::VerifyItem> = Vec::new();
+        let mut item_meta: Vec<ItemMeta> = Vec::new();
+        for (sr, val) in spec_reads.into_iter().zip(validated) {
+            let k = match &sr {
+                SpecRead::DirectHit(k, _) | SpecRead::Unverified { k, .. } => *k,
+            };
+            let deps_ok = self.layout.imports[k].iter().all(|&(j, _)| valid_mod[j]);
+            if !deps_ok {
+                spec_artifacts[k] = None;
+                continue;
+            }
+            match (sr, val) {
+                (SpecRead::DirectHit(k, _), Some(None)) => {
+                    valid_mod[k] = true;
+                    direct_hits.push(k);
+                }
+                (SpecRead::Unverified { k, module_key, exact_key, iface_key, .. }, Some(Some(unverified))) => {
+                    let Some((last, digest)) = unverified.prefix else {
+                        spec_artifacts[k] = None;
+                        continue;
+                    };
+                    valid_mod[k] = true;
+                    items.push(super::verify_pool::VerifyItem { k, last, digest });
+                    item_meta.push(ItemMeta { k, module_key, exact_key, iface_key, unverified });
+                }
+                _ => {
+                    spec_artifacts[k] = None;
+                }
+            }
+        }
+        if items.is_empty() {
+            return false;
+        }
+
+        // Phase 3: flush stamps before fork, compile dependency parsers once in the zygote, warm the common settings,
+        // and verify the speculative items in a small pool of persistent no-kernel workers.
+        if let Some(c) = &self.cache {
+            c.cache.flush_and_release_stamps();
+        }
+        if *defer_dep_parsers {
+            self.compile_dependency_parsers();
+            *defer_dep_parsers = false;
+        }
+        let mut setting_counts: rustc_hash::FxHashMap<Option<&str>, usize> = rustc_hash::FxHashMap::default();
+        for it in &items {
+            let s = settings.get(&self.layout.names[it.k]).map(|raw| raw.get());
+            *setting_counts.entry(s).or_default() += 1;
+        }
+        if let Some((&common, _)) = setting_counts.iter().max_by_key(|&(_, &cnt)| cnt) {
+            crate::elab::lean_meta::warm_import_settings(&mut self.cx.e, common);
+        }
+        let cache_store = self.cache.as_ref().expect("the user's cache").cache.store().to_path_buf();
+        let stripe_store = self.cx.artifacts.dir.clone();
+        let raw_verdicts = super::verify_pool::run_verify_pool(
+            self.cx,
+            self.layout,
+            &self.held.present,
+            settings,
+            &cache_store,
+            &stripe_store,
+            &spec_artifacts,
+            &items,
+            max_workers,
+        );
+
+        // Phase 4: confirm topologically, record confirmed entries into the user cache, and publish via publish_cached.
+        let confirmed = super::verify_pool::confirm_topologically(
+            &items,
+            &direct_hits,
+            &published_flags,
+            &self.layout.imports,
+            self.layout.deps,
+            &raw_verdicts,
+        );
+        let to_record: Vec<usize> = confirmed.iter().enumerate().filter_map(|(i, &ok)| ok.then_some(i)).collect();
+        if to_record.is_empty() {
+            return false;
+        }
+        {
+            let c = self.cache.as_ref().expect("the user's cache");
+            let layout = self.layout;
+            let source_paths = &self.source_paths;
+            let canon_ws = &self.canon_ws;
+            let record_one = |&idx: &usize| {
+                let meta = &item_meta[idx];
+                let (norm_src, real_src) = source_paths[meta.k].as_ref().expect("source path resolved");
+                c.cache.record_verified_precomputed(
+                    &meta.module_key,
+                    &meta.exact_key,
+                    meta.iface_key.as_ref(),
+                    &meta.unverified,
+                    norm_src,
+                    real_src,
+                    canon_ws,
+                    &layout.names[meta.k],
+                );
+            };
+            if to_record.len() < 4 {
+                for idx in &to_record {
+                    record_one(idx);
+                }
+            } else {
+                super::par::map(&to_record, record_one);
+            }
+        }
+        self.uncached.fill(false);
+        self.uncached_count = 0;
+        self.lane.newly_ready.clear();
+        for k in self.layout.deps..n {
+            if self.lane.selected[k]
+                && !self.lane.is_published(k)
+                && !self.lane.is_claimed(k)
+                && self.lane.unpublished_imports[k] == 0
+            {
+                self.lane.newly_ready.push(k);
+            }
+        }
+        self.publish_cached();
+        true
     }
 
     /// Withdraw a published module whose restore/repack returned `Install::Stale`, marking `k` uncached so

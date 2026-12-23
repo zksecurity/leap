@@ -1255,7 +1255,7 @@ pub(super) struct BuildImports {
     /// Whether an installed build module may carry `Lean.regularInitAttr` entries in its entries or IR sections.
     build_has_regular_init: crate::shared::LaneMap<ModuleId, bool>,
     /// Build modules whose `Lean.regularInitAttr` initializers already ran in this process.
-    ran_build_inits: Shared<FxHashSet<ModuleId>>,
+    pub(super) ran_build_inits: Shared<FxHashSet<ModuleId>>,
     /// Incremented whenever `module_entries` / `pending_module_entries` changes, to invalidate `project_ext_index`.
     entries_revision: usize,
     /// Changes of `ir_owners` and of the modules' headers, which `lean_module_idx` answers from.

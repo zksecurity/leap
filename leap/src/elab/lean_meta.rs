@@ -1171,6 +1171,10 @@ fn resume_logged(module: &str, restored: &[std::sync::Arc<Logged>]) {
 
 /// Forget the records module `module` took up: when it ends (its importers take what it exports), and when a stand-in
 /// takes stock's in place of those its failed build made.
+pub fn has_records(module: &str) -> bool {
+    RECORDS.with(|r| r.borrow().get(module).is_some_and(|log| !log.entries.is_empty()))
+}
+
 pub fn drop_records(module: &str) {
     RECORDS.with(|r| {
         if let Some(log) = r.borrow_mut().get_mut(module) {
@@ -5337,6 +5341,13 @@ pub fn take_file_reads<C: Core>(e: &mut Elab<C>) -> Option<Vec<lean_rt::prims::i
             .cloned()
             .collect(),
     )
+}
+
+/// Count of unrun image initializers and executed build initializers, used to detect whether a prefix verification ran
+/// any `[init]` initializer that mutated process-global state.
+pub fn init_counts<C: Core>(e: &mut Elab<C>) -> Option<(usize, usize)> {
+    let meta = Meta::enter(e)?;
+    Some((meta.rt.host.pending_inits.len(), meta.rt.host.exts.artifacts.ran_build_inits.len()))
 }
 
 /// Record the reference cells Lean code sets from here on, to set them back ([`undo_prefix_refs`]): the first commands

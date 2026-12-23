@@ -959,7 +959,7 @@ fn build_with(
     let mut cx = Cx { e, ps: Lent::new(ps), parser_boot, export: pexport, unloaded: None, supervised: recovery.active(), reference, set_renamed, set_renamed_stock, renamed: FxHashMap::default(), stock_ir_heads: FxHashMap::default(), stock_helpers: FxHashMap::default(), stock_oleans: FxHashMap::default(), stock_auxiliaries: FxHashMap::default(),
         out: out.to_path_buf(), artifacts };
     // From here on the parser reads the elaborator, whose meta layer runs the parsers written in Lean.
-    let defer_dep_parsers = lanes.is_some() && parser_cache.is_none() && !toolchain;
+    let mut defer_dep_parsers = lanes.is_some() && parser_cache.is_none() && !toolchain;
     if !toolchain {
         let boot = cx.parser_boot.as_deref().map(|(ex, env)| (ex, env));
         let aliases = crate::elab::lean_meta::parser::registered_aliases(&mut cx.e).expect("read startup parser aliases");
@@ -1089,6 +1089,9 @@ fn build_with(
         let mut zygote = super::checkpoint::Zygote::new(&mut cx, &layout, &selected, lanes, &mut held, cached, dep_kernel_cache, defer_kernel_init, precomputed_user_cache);
         zygote.set_pending_dep_write(deferred_dep_write.take());
         zygote.publish_cached();
+        if !*startup_only && !olean_only && !zygote.done() {
+            zygote.verify_unverified_prefixes(lanes.count, &mut defer_dep_parsers, &settings);
+        }
         // A startup-only run prepares the dependency image on disk and warms the parser and
         // runtime. Only a working lane, a pending repack or a working-set capture needs to
         // install that image in the live checker. Keep dependency image publication intact.
@@ -5251,6 +5254,20 @@ fn discard_build(cx: &mut Cx, m: &str, start: usize) {
 fn verify_prefix(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usize, settings: Option<&str>, stages: &mut Stages,
     last: usize, digest: crate::artifact::Hash) -> bool
 {
+    verify_prefix_checked(cx, file, m, k, stock, start, settings, stages, last, digest).0
+}
+
+/// Like [`verify_prefix`], also reporting whether the worker's in-memory state stayed clean enough to verify
+/// subsequent modules in the same process (no constants, elaboration `Info` records, parser aliases, Lean extension
+/// records, or non-undoable reference-cell mutations left behind).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn verify_prefix_checked(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usize, settings: Option<&str>, stages: &mut Stages,
+    last: usize, digest: crate::artifact::Hash) -> (bool, bool)
+{
+    let env_len_before = cx.e.m.env.len();
+    let info_stamp_before = cx.e.m.info.mutation_stamp();
+    let aliases_len_before = cx.ps.alias_info.len();
+    let inits_before = crate::elab::lean_meta::init_counts(&mut cx.e);
     drop(cx.e.take_module_messages());
     crate::elab::lean_meta::record_file_reads(&mut cx.e);
     // The commands run with no kernel: the build's kernel installs the module's artifact after, which it refuses for a
@@ -5263,13 +5280,23 @@ fn verify_prefix(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, star
     let kernel_missed = std::mem::take(&mut cx.e.m.kernel_missed);
     let reads = crate::elab::lean_meta::take_file_reads(&mut cx.e);
     let verdict = crate::elab::lean_meta::take_file_name_verdict(&mut cx.e);
+    let had_records = crate::elab::lean_meta::has_records(m);
+    let inits_after = crate::elab::lean_meta::init_counts(&mut cx.e);
     drop(cx.e.take_module_messages());
     let undone = discard_prefix(cx, m, start);
-    undone
+    let clean = undone
+        && !had_records
+        && inits_before.is_some()
+        && inits_before == inits_after
+        && cx.e.m.env.len() == env_len_before
+        && cx.e.m.info.mutation_stamp() == info_stamp_before
+        && cx.ps.alias_info.len() == aliases_len_before;
+    let same = undone
         && !kernel_missed
         && matches!(s, Status::Probed)
         && reads.is_some()
-        && verdict == Some(crate::elab::lean_meta::FileNameVerdict::Prefix { last, digest })
+        && verdict == Some(crate::elab::lean_meta::FileNameVerdict::Prefix { last, digest });
+    (same, clean)
 }
 
 /// Undo the first commands of module `m` that [`verify_prefix`] elaborated, its constants from the `start`-th on, so

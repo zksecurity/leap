@@ -2581,6 +2581,18 @@ impl Info {
         self.views.layers.shrink_to_fit();
     }
 
+    /// Monotonic stamp over the fields a module's commands can mutate when installing elaboration records.
+    /// Used by persistent prefix-verification workers to detect any prefix that mutated `Info`.
+    pub(crate) fn mutation_stamp(&self) -> (usize, usize, u64, usize, usize) {
+        (
+            self.added.len(),
+            self.instances.len(),
+            self.red.version(),
+            self.simprocs.len(),
+            self.simp_data.len(),
+        )
+    }
+
     /// Mark this `Info` as belonging to a forked single-module lane: freeze layered base maps and keep inherited
     /// view caches read-only so the lane neither mutates nor retires zygote pages.
     pub fn layer_for_lane(&mut self) {
