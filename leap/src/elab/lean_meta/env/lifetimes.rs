@@ -719,7 +719,7 @@ pub(in crate::elab::lean_meta) fn warm_module_parser_decodes<C: Core>(
         if !warm_module_keyed_decodes(rt, id)? {
             return Ok(false);
         }
-        rt.host.exts.envs.clear();
+        rt.host.exts.clear_envs();
         rt.host.exts.headers.clear();
         rt.host.exts.imported_states.clear();
         rt.host.exts.ordered_entries.clear();
@@ -782,7 +782,7 @@ pub(in crate::elab::lean_meta) fn warm_module_parser_decodes<C: Core>(
     }
     let _ = warm_module_keyed_decodes(rt, id)?;
     // Leave no restored module's environment or header cached in the zygote across forks.
-    rt.host.exts.envs.clear();
+    rt.host.exts.clear_envs();
     rt.host.exts.headers.clear();
     rt.host.exts.imported_states.clear();
     rt.host.exts.ordered_entries.clear();
