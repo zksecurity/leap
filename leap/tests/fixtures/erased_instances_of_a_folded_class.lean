@@ -26,20 +26,22 @@ theorem withoutSecond : Unfolded := inferInstance
 end
 end
 
-attribute [instance] first second
+axiom third : Wrap
+axiom fourth : Wrap
+attribute [instance] third fourth
 attribute [local instance_reducible] Wrap
 
 section
-attribute [-instance] first
-/-- info: second -/
+attribute [-instance] third
+/-- info: fourth -/
 #guard_msgs in
 #synth Unfolded
 theorem globalWithoutFirst : Unfolded := inferInstance
 end
 
 section
-attribute [-instance] second
-/-- info: first -/
+attribute [-instance] fourth
+/-- info: third -/
 #guard_msgs in
 #synth Unfolded
 theorem globalWithoutSecond : Unfolded := inferInstance
