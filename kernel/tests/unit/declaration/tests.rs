@@ -1715,3 +1715,37 @@ fn reserved_nested_root_is_checked_on_every_mutual_member() {
         }
     }
 }
+
+#[test]
+fn mutual_nested_guard_uses_the_root_component_and_reports_the_display() {
+    for safety in [Safety::Unsafe, Safety::Partial] {
+        let mut i = input();
+        let root = i.env.name("_nested");
+        let numbered = i.env.num_name(root, 1u64.into());
+        let child = i.env.str_name(numbered, "rec");
+        let dotted = i.env.str_name(0, "_nested.M");
+        let internal = i.env.name("X._nested.M");
+        let make = |i: &mut Input, a, b| {
+            let sort = i.t.node(Node::Sort(0));
+            let defs = [(a, b), (b, a)].into_iter().map(|(name, target)| MutualDefinition {
+                signature: sig(name, &[], sort),
+                value: i.t.constant(target, &[]),
+                hints: Hints::Opaque,
+            }).collect();
+            Declaration::MutualDefinitions { defs, safety }
+        };
+        let cp = i.checkpoint().unwrap();
+        i.enter_module(0, "Owner", &[]).unwrap();
+        let marked = i.declaration_name(child);
+        assert_ne!(marked, child);
+        let decl = make(&mut i, internal, marked);
+        let err = i.declare(decl).unwrap_err().to_string();
+        assert!(err.contains("reserved prefix '_nested'"), "{err}");
+        assert!(err.contains(i.env.names()[child as usize].as_ref()), "{err}");
+        assert!(!err.contains("_leap_copy"), "{err}");
+        i.rollback(cp).unwrap();
+        let decl = make(&mut i, internal, dotted);
+        i.declare(decl).unwrap();
+        i.flush().unwrap();
+    }
+}
