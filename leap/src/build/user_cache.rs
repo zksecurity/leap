@@ -1503,8 +1503,10 @@ impl UserCache {
     /// Write the [`Scope::Conditional`] entry `entry` (unscoped) of the module at `site` under `key`: scoped to its
     /// source path, with a marker at `key` naming it for verification at other paths. When the marker names an entry
     /// that is this one, made at another site whose paths all differ from this one's with lengths of the other parity,
-    /// `key` gets the entry, portable: the module's elaboration was the same at both, as far as its `fileName`, its
-    /// resolved path and its working directory could tell them apart. A portable entry the cache has for `key` stays.
+    /// `key` gets the entry, portable. This two-sample opposite-parity promotion is a heuristic (not a proof of
+    /// path-independence): it relies on checkouts whose paths differ in length parity (such as the release archive
+    /// builder's second checkout at a path one character longer) agreeing on the output, matching stock Lean's
+    /// path-independent build cache. A portable entry the cache has for `key` stays.
     /// The interface key `iface_key` gets the portable entry when `key` does, else a scoped one.
     fn write_conditional(&self, key: &Hash, iface_key: Option<&Hash>, entry: serde_json::Value, site: &Site<'_>, prefix: Option<(usize, Hash)>) {
         let scoped = self.write_scoped(key, entry.clone(), site.source);
@@ -1802,7 +1804,11 @@ impl<'a> Site<'a> {
         Some(Site { source: path("source_path")?, real_source: path("real_source_path")?, workspace: path("workspace")?, package_root: path("package_root") })
     }
 
-    /// Whether each path of the two sites has lengths of opposite parity (so differs), a package root on both.
+    /// Heuristic for promoting a conditional entry to portable: whether each path of the two sites has lengths of
+    /// opposite parity (so differs), with a package root on both. Two samples of opposite length parity do not prove
+    /// path-independence in general (e.g. a metaprogram branching on a path substring); this relies on the release
+    /// pipeline building each package twice at paths one character apart so published archives can carry portable
+    /// entries for modules that observe `fileName`, matching stock Lean's path-independent cache.
     fn apart_from(&self, other: &Site<'_>) -> bool {
         let opposite = |a: &Path, b: &Path| a.as_os_str().len() % 2 != b.as_os_str().len() % 2;
         let (Some(root), Some(other_root)) = (self.package_root, other.package_root) else { return false };
