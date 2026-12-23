@@ -7,7 +7,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::ExitStatus;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Mutex, Once};
 
 /// How a child's standard stream is set up.
@@ -414,6 +414,7 @@ pub fn remove_env_var(key: impl AsRef<OsStr>) {
 /// signal handler must be able to visit all of them without taking a lock.
 pub const MANAGED_CHILDREN: usize = 4;
 static ACTIVE_CHILDREN: [AtomicI32; MANAGED_CHILDREN] = [const { AtomicI32::new(0) }; MANAGED_CHILDREN];
+static JOINING_CHILDREN: AtomicBool = AtomicBool::new(false);
 static RECEIVED_SIGNAL: AtomicI32 = AtomicI32::new(0);
 static SIGNALS_INSTALLED: Once = Once::new();
 
@@ -427,6 +428,9 @@ extern "C" fn handle_termination_signal(sig: libc::c_int) {
             let _ = kill(pgid, true);
         }
     }
+    // A worker between spawn and registration still has to stop its group.
+    // The coordinator handles the signal after every worker has joined.
+    if JOINING_CHILDREN.load(Ordering::Acquire) { return; }
     // On a second signal, or when no managed child wait loop is active to run cleanups, exit immediately.
     if prev != 0 || !active {
         exit_now(128 + sig);
@@ -447,6 +451,16 @@ pub fn install_managed_child_signals() {
             libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
         }
     });
+}
+
+/// Defer signal exits across concurrent spawns, including the intervals when
+/// no child is registered yet. The caller checks the signal on return.
+pub fn join_managed_children<T>(work: impl FnOnce() -> T) -> T {
+    install_managed_child_signals();
+    assert!(!JOINING_CHILDREN.swap(true, Ordering::AcqRel));
+    let result = work();
+    JOINING_CHILDREN.store(false, Ordering::Release);
+    result
 }
 
 /// Register a managed child while the caller waits for it.

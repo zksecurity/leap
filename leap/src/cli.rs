@@ -3729,14 +3729,9 @@ impl Workspace {
                 }
                 // Each Lake process owns one new directory. Wait for all of them before
                 // releasing the lock, including on failure. Print diagnostics in Lake order.
-                let dir = &self.dir;
-                let prefix = self.prefix.display().to_string();
-                let results = crate::build::par::map(&names, |name| {
-                    let args = [String::from("fetch-source"), prefix.clone(), name.clone()];
-                    let (code, _, output) = run_resolver(&set, &args, leap, dir, given);
-                    (code, output)
-                });
-                for (code, output) in results {
+                let results = fetch_sources(&set, &names, &self.prefix, leap, &self.dir, given);
+                for result in results {
+                    let (code, output) = result.unwrap_or_else(|e| e.exit());
                     if code != 0 { return Some(Err(PlanError::Failed(output))); }
                     print_resolver_output(cfg, &output);
                 }
@@ -7802,13 +7797,8 @@ impl ActiveChildGuard {
     fn arm(child_pid: u32) -> Self {
         let pgid = child_pid as i32;
         leap_sys::process::register_child_pgid(pgid);
-        let sig = leap_sys::process::received_signal();
-        if sig != 0 {
-            #[cfg(unix)]
-            let _ = leap_sys::process::kill(pgid, true);
-            leap_sys::process::clear_active_child_pgid(pgid);
-            exit_clean(128 + sig);
-        }
+        // The wait loop checks the signal immediately after registration, so
+        // a signal between spawn and arm still kills and reaps this child.
         Self { pgid, disarmed: false }
     }
 
@@ -10745,6 +10735,7 @@ impl ProgramError {
     }
 
     fn exit(self) -> ! {
+        check_received_signal();
         match self {
             Self::Other(message) => fail(&message),
             Self::Cache(message) => {
@@ -10848,7 +10839,7 @@ fn quiet_build_with_poll(
     mut follow: Option<Follow>,
     mut on_poll: impl FnMut(&mut Option<std::process::ChildStdin>),
 ) -> Result<std::process::ExitStatus, ProgramError> {
-    check_received_signal();
+    if leap_sys::process::received_signal() != 0 { return Err("interrupted".to_string().into()); }
     prepare_managed_child(build);
     // An internal helper build (`program_set`, `run_main`) can be invoked from inside an outer build
     // (for example `options::resolve` -> `lake_options` during a checkpointed dependency run); isolate it
@@ -10872,22 +10863,32 @@ fn quiet_build_with_poll(
             }
             let _ = child.wait();
             guard.disarm();
-            check_received_signal();
+            return Err("interrupted".to_string().into());
         }
         on_poll(&mut stdin);
         if let Some(f) = follow.as_mut() { f.pump(); }
-        match child.try_wait().expect("wait for the build") {
-            Some(status) => break status,
-            None => {
+        match child.try_wait() {
+            Err(e) => {
+                let _ = leap_sys::process::kill(guard.pgid, true);
+                let _ = child.wait();
+                guard.disarm();
+                return Err(format!("wait for the build: {e}").into());
+            }
+            Ok(Some(status)) => break status,
+            Ok(None) => {
                 let delay = if stdin.is_some() { 5 } else { 25 };
                 std::thread::sleep(std::time::Duration::from_millis(delay));
             }
         }
     };
+    if !status.success() {
+        // A failed helper may have left a Git subprocess in its group.
+        let _ = leap_sys::process::kill(guard.pgid, true);
+    }
     on_poll(&mut stdin);
     if let Some(f) = follow.as_mut() { f.pump(); }
     guard.disarm();
-    check_received_signal();
+    if leap_sys::process::received_signal() != 0 { return Err("interrupted".to_string().into()); }
     report_build_output(&errors)?;
     check_cache_failure(status.code(), log)?;
     Ok(status)
@@ -11032,6 +11033,26 @@ pub fn run_main_live(set: &Path, module: &str, args: &[String], app: &Path, cwd:
     run_program(set, module, args, app, cwd, &env, true).0
 }
 
+/// Run independent checkouts while the caller owns the workspace lock. A
+/// worker returns errors to the caller, which can exit only after all the
+/// children have stopped and their temporary directories have been dropped.
+fn fetch_sources(
+    set: &Path, names: &[String], prefix: &Path, app: &Path, cwd: &Path, given: &[(&str, String)],
+) -> Vec<Result<(i32, Vec<u8>), ProgramError>> {
+    let env: Vec<_> = given.iter().map(|(k, v)| ((*k).to_owned(), Some(v.clone()))).collect();
+    plan_cache::invalidate_query_cache();
+    let results = leap_sys::process::join_managed_children(|| {
+        crate::build::par::map(names, |name| {
+            let args = [String::from("fetch-source"), prefix.display().to_string(), name.clone()];
+            run_program_core(set, "LakeOptions", &args, app, cwd, &env, false, false, true, |_| {})
+                .map(|(code, _, output)| (code, output))
+        })
+    });
+    check_received_signal();
+    plan_cache::invalidate_query_cache();
+    results
+}
+
 /// Run Leap's internal `LakeOptions` resolver in workspace `cwd`, isolating its Lake config cache under
 /// `.lake/leap/config` and enforcing Leap's `LEAN_GITHASH` override so user programs (even one named `LakeOptions`)
 /// are never affected.
@@ -11040,7 +11061,7 @@ fn run_resolver(set: &Path, args: &[String], app: &Path, cwd: &Path, env: &[(&st
 {
     plan_cache::invalidate_query_cache();
     let env: Vec<(String, Option<String>)> = env.iter().map(|(k, v)| ((*k).to_owned(), Some(v.clone()))).collect();
-    let res = run_program_core(set, "LakeOptions", args, app, cwd, &env, false, false, true, |_| {});
+    let res = run_program_core(set, "LakeOptions", args, app, cwd, &env, false, false, true, |_| {}).unwrap_or_else(|e| e.exit());
     plan_cache::invalidate_query_cache();
     res
 }
@@ -11049,7 +11070,7 @@ fn run_resolver(set: &Path, args: &[String], app: &Path, cwd: &Path, env: &[(&st
 fn run_resolver_live(set: &Path, args: &[String], app: &Path, cwd: &Path, env: &[(&str, String)]) -> i32 {
     plan_cache::invalidate_query_cache();
     let env: Vec<(String, Option<String>)> = env.iter().map(|(k, v)| ((*k).to_owned(), Some(v.clone()))).collect();
-    let code = run_program_core(set, "LakeOptions", args, app, cwd, &env, true, false, true, |_| {}).0;
+    let code = run_program_core(set, "LakeOptions", args, app, cwd, &env, true, false, true, |_| {}).unwrap_or_else(|e| e.exit()).0;
     plan_cache::invalidate_query_cache();
     code
 }
@@ -11066,7 +11087,7 @@ fn run_resolver_interactive(
 ) -> (i32, Option<lean_rt::prims::io::Observed>, Vec<u8>) {
     plan_cache::invalidate_query_cache();
     let env: Vec<(String, Option<String>)> = env.iter().map(|(k, v)| ((*k).to_owned(), Some(v.clone()))).collect();
-    let res = run_program_core(set, "LakeOptions", args, app, cwd, &env, false, true, true, on_poll);
+    let res = run_program_core(set, "LakeOptions", args, app, cwd, &env, false, true, true, on_poll).unwrap_or_else(|e| e.exit());
     plan_cache::invalidate_query_cache();
     res
 }
@@ -11075,7 +11096,7 @@ fn run_resolver_interactive(
 fn run_program(set: &Path, module: &str, args: &[String], app: &Path, cwd: &Path, env: &[(String, Option<String>)], live: bool)
     -> (i32, Option<lean_rt::prims::io::Observed>, Vec<u8>)
 {
-    run_program_core(set, module, args, app, cwd, env, live, false, false, |_| {})
+    run_program_core(set, module, args, app, cwd, env, live, false, false, |_| {}).unwrap_or_else(|e| e.exit())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -11090,21 +11111,22 @@ fn run_program_core(
     pipe_stdin: bool,
     isolate_lake_config: bool,
     on_poll: impl FnMut(&mut Option<std::process::ChildStdin>),
-) -> (i32, Option<lean_rt::prims::io::Observed>, Vec<u8>) {
-    let temp = TempDir::new("leap-run");
+) -> Result<(i32, Option<lean_rt::prims::io::Observed>, Vec<u8>), ProgramError> {
+    let temp = TempDir::try_new("leap-run")?;
     let dir = temp.path();
     // The program's module, named apart from every workspace's (`Leap` names leap's own).
     let file = dir.join("RunMain.lean");
-    write_output(&file, format!("import {module}\n"));
+    write_atomic(&file, format!("import {module}\n").as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
     // Lean's header of `import MODULE` (`HeaderSyntax.imports`): Init, Init for `meta`, then MODULE.
     let import = |m: &str, meta: bool| serde_json::json!({"module": m, "importAll": false, "isExported": true, "isMeta": meta});
     let plan = serde_json::json!({"targets": [], "env": [], "natives": [], "modules": [{"name": "Leap.RunMain", "file": file, "package": null, "module": false,
         "imports": [import("Init", false), import("Init", true), import(module, false)], "settings": [], "precompile": false}]});
-    write_output(&dir.join("plan.json"), plan.to_string());
+    let plan_path = dir.join("plan.json");
+    write_atomic(&plan_path, plan.to_string().as_bytes()).map_err(|e| format!("{}: {e}", plan_path.display()))?;
     let out = dir.join("build");
-    let mut build = Command::new(std::env::current_exe().expect("this executable"));
+    let mut build = Command::new(std::env::current_exe().map_err(|e| format!("this executable: {e}"))?);
     own_build(&mut build);
-    build.arg("build").arg("--plan").arg(dir.join("plan.json")).arg(set).arg(&out).arg("Leap.RunMain").arg("--app-path").arg(app)
+    build.arg("build").arg("--plan").arg(plan_path).arg(set).arg(&out).arg("Leap.RunMain").arg("--app-path").arg(app)
         .arg("--run-main").args(args)
         .env_remove("LEAP_LEAN_PATH")
         .env_remove("LEAP_OBSERVED_UNTIL")
@@ -11140,24 +11162,24 @@ fn run_program_core(
     let follow = live.then(|| Follow { path: out.join("Leap.RunMain.run"), offset: 0 });
     let stdin = if pipe_stdin { Stdio::piped() } else if live { Stdio::inherit() } else { Stdio::null() };
     let log = dir.join("build.log");
-    let status = quiet_build_with_poll(build.current_dir(cwd).stdin(stdin), &log, follow, on_poll)
-        .unwrap_or_else(|e| e.exit());
+    let status = quiet_build_with_poll(build.current_dir(cwd).stdin(stdin), &log, follow, on_poll)?;
     if !status.success() || !out.join("status.jsonl").is_file() {
-        fail_with_log(&format!("the build ended with {status}"), &log);
+        return Err(error_with_log(&format!("the build ended with {status}"), &log).into());
     }
-    let row: serde_json::Value = serde_json::from_str(std::fs::read_to_string(out.join("status.jsonl")).expect("the run's status").trim())
-        .expect("the run's status row");
+    let row: serde_json::Value = serde_json::from_str(std::fs::read_to_string(out.join("status.jsonl"))
+        .map_err(|e| format!("read {module} status: {e}"))?.trim())
+        .map_err(|e| format!("parse {module} status: {e}"))?;
     if row["status"] != "built" {
-        fail_with_log(
+        return Err(error_with_log(
             &format!("{module}: {}", row["reason"].as_str().unwrap_or("the program's module did not load")),
-            &dir.join("build.log"),
-        );
+            &log,
+        ).into());
     }
     let (code, output) = program_exit(&out, "Leap.RunMain", &dir.join("build.log"));
     let observed = std::fs::read(out.join("Leap.RunMain.observed")).ok()
-        .map(|o| serde_json::from_slice(&o).expect("the program's observations"));
+        .map(|o| serde_json::from_slice(&o)).transpose().map_err(|e| format!("parse {module} observations: {e}"))?;
     drop(temp);
-    (code, observed, output)
+    Ok((code, observed, output))
 }
 
 /// The shared library of a library's link inputs, `objects` (its `moreLinkObjs` and its package's `extern_lib`s) and
