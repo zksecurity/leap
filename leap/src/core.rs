@@ -1142,13 +1142,19 @@ impl Core for Meta {
     fn truncate_aux(&mut self, len: usize) {
         Meta::truncate_aux(self, len);
     }
+    fn wf_info(&self, n: Name) -> Option<&crate::env::WfEqnInfo> {
+        Meta::wf_eqn_info(self, n)
+    }
+    fn structural_info(&self, n: Name) -> Option<&crate::env::StructuralEqnInfo> {
+        Meta::structural_eqn_info(self, n)
+    }
     fn register_structural_eqn(&mut self, name: Name, mut info: crate::env::StructuralEqnInfo) {
         info.ty = self.instantiate_mvars(info.ty);
         info.value = self.instantiate_mvars(info.value);
         info.ty = self.st.persist(info.ty).expect("persistent structural type");
         info.value = self.st.persist(info.value).expect("persistent structural value");
         info.module = self.modules.as_ref().and_then(|modules| modules.current).unwrap_or(u32::MAX);
-        self.env.tables.structural.insert(name, info);
+        self.env.insert_structural(name, info);
         self.environment_generation += 1;
     }
     fn register_wf_eqn(&mut self, name: Name, mut info: crate::env::WfEqnInfo) {
@@ -1157,7 +1163,7 @@ impl Core for Meta {
         info.ty = self.st.persist(info.ty).expect("persistent well-founded recursion type");
         info.value = self.st.persist(info.value).expect("persistent well-founded recursion value");
         info.module = self.modules.as_ref().and_then(|modules| modules.current).unwrap_or(u32::MAX);
-        self.env.tables.wf.insert(name, info);
+        self.env.insert_wf(name, info);
         self.environment_generation += 1;
     }
     fn add_const(&mut self, c: Const, export: crate::modules::Exported) {

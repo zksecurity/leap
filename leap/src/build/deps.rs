@@ -1739,7 +1739,7 @@ impl WsSetMeta {
     }
 }
 
-const SET_DATA_BIN_MAGIC: &[u8; 8] = b"LSDT0002";
+const SET_DATA_BIN_MAGIC: &[u8; 8] = b"LSDT0003";
 
 /// The part of a set module's data ([`ModuleData`]) a build reads at startup: its auxiliary renaming, its recursion
 /// metadata and whether it is a module of the module system. The rest of its JSON is skipped, not built.
@@ -1761,9 +1761,9 @@ impl SetModuleData {
     }
 }
 
-/// Binary dependency-snapshot module-data file (`set-data.bin`, `LSDT0002`): holds per-module `is_module`
+/// Binary dependency-snapshot module-data file (`set-data.bin`, `LSDT0003`): holds per-module `is_module`
 /// flags, sparse binary auxiliary renames, and a packed binary `RecEqnInfo` clique blob with a sorted
-/// `(name_hash, clique_offset)` index for O(log N) lazy lookup without JSON parsing at startup.
+/// `(name_hash, clique_offset, module_idx)` index for O(log N) lazy lookup without JSON parsing at startup.
 pub(crate) struct SetDataBin {
     is_module: Vec<bool>,
     /// Sparse `(mod_idx, n_pairs, encoded_pairs_bytes)` for modules with non-empty auxiliary renames.
@@ -1780,12 +1780,12 @@ impl SetDataBin {
         is_module: Vec<bool>,
         renames: Vec<(u32, u32, Vec<u8>)>,
         blob: &[u8],
-        mut index: Vec<(u64, u32)>,
+        mut index: Vec<(u64, u32, u32)>,
     ) -> Self {
         index.sort_unstable();
         let renames_bytes: usize = renames.iter().map(|(_, _, b)| 8 + b.len()).sum();
         let mut out = Vec::with_capacity(
-            8 + 4 + is_module.len() + 4 + renames_bytes + 4 + blob.len() + 4 + index.len() * 12,
+            8 + 4 + is_module.len() + 4 + renames_bytes + 4 + blob.len() + 4 + index.len() * 16,
         );
         out.extend_from_slice(SET_DATA_BIN_MAGIC);
         out.extend_from_slice(&(is_module.len() as u32).to_le_bytes());
@@ -1804,9 +1804,10 @@ impl SetDataBin {
         let blob_end = out.len();
         out.extend_from_slice(&(index.len() as u32).to_le_bytes());
         let index_start = out.len();
-        for &(h, off) in &index {
+        for &(h, off, module) in &index {
             out.extend_from_slice(&h.to_le_bytes());
             out.extend_from_slice(&off.to_le_bytes());
+            out.extend_from_slice(&module.to_le_bytes());
         }
         Self {
             is_module,
@@ -1819,7 +1820,7 @@ impl SetDataBin {
         }
     }
 
-    /// Encode a slice of [`SetModuleData`] into the `LSDT0002` binary format.
+    /// Encode a slice of [`SetModuleData`] into the `LSDT0003` binary format.
     pub(crate) fn from_slice(data: &[SetModuleData]) -> Self {
         let mut is_module = Vec::with_capacity(data.len());
         let mut renames = Vec::new();
@@ -1835,7 +1836,7 @@ impl SetDataBin {
                 }
                 renames.push((i as u32, d.renames.len() as u32, buf));
             }
-            crate::elab::predef::fun_ind::encode_cliques_json_into(&d.recursion, &mut blob, &mut index);
+            crate::elab::predef::fun_ind::encode_cliques_json_into(i as u32, &d.recursion, &mut blob, &mut index);
         }
         Self::build(is_module, renames, &blob, index)
     }
@@ -1852,12 +1853,14 @@ impl SetDataBin {
         blob.extend_from_slice(base_blob);
         let mut index = Vec::with_capacity(self.index_count);
         for i in 0..self.index_count {
-            let p = self.index_start + i * 12;
+            let p = self.index_start + i * 16;
             let h = u64::from_le_bytes(self.raw[p..p + 8].try_into().unwrap());
             let off = u32::from_le_bytes(self.raw[p + 8..p + 12].try_into().unwrap());
-            index.push((h, off));
+            let module = u32::from_le_bytes(self.raw[p + 12..p + 16].try_into().unwrap());
+            index.push((h, off, module));
         }
         for (k, d) in suffix.iter().enumerate() {
+            let mod_idx = (base_count + k) as u32;
             is_module.push(d.visibility.module);
             if !d.renames.is_empty() {
                 let mut buf = Vec::new();
@@ -1865,19 +1868,19 @@ impl SetDataBin {
                     crate::elab::predef::fun_ind::encode_json_name(stock, &mut buf);
                     crate::elab::predef::fun_ind::encode_json_name(ours, &mut buf);
                 }
-                renames.push(((base_count + k) as u32, d.renames.len() as u32, buf));
+                renames.push((mod_idx, d.renames.len() as u32, buf));
             }
-            crate::elab::predef::fun_ind::encode_cliques_json_into(&d.recursion, &mut blob, &mut index);
+            crate::elab::predef::fun_ind::encode_cliques_json_into(mod_idx, &d.recursion, &mut blob, &mut index);
         }
         Self::build(is_module, renames, &blob, index)
     }
 
-    /// The encoded `LSDT0002` bytes of this snapshot module data.
+    /// The encoded `LSDT0003` bytes of this snapshot module data.
     pub(crate) fn as_bytes(&self) -> &[u8] {
         &self.raw
     }
 
-    /// Decode and validate a `LSDT0002` binary buffer without decoding individual recursion cliques.
+    /// Decode and validate a `LSDT0003` binary buffer without decoding individual recursion cliques.
     pub(crate) fn decode(bytes: Vec<u8>) -> Option<Self> {
         let total = bytes.len();
         let mut cur: &[u8] = bytes.strip_prefix(SET_DATA_BIN_MAGIC)?;
@@ -1926,22 +1929,23 @@ impl SetDataBin {
         let _ = take(&mut cur, blob_len)?;
         let blob_end = blob_start + blob_len;
         let index_count = read_u32(&mut cur)? as usize;
-        let index_bytes = index_count.checked_mul(12)?;
+        let index_bytes = index_count.checked_mul(16)?;
         if cur.len() != index_bytes {
             return None;
         }
         let index_start = total - cur.len();
-        let mut prev: Option<(u64, u32)> = None;
-        for rec in cur.chunks_exact(12) {
+        let mut prev: Option<(u64, u32, u32)> = None;
+        for rec in cur.chunks_exact(16) {
             let h = u64::from_le_bytes(rec[0..8].try_into().unwrap());
             let off = u32::from_le_bytes(rec[8..12].try_into().unwrap());
-            if (off as usize) >= blob_len {
+            let module = u32::from_le_bytes(rec[12..16].try_into().unwrap());
+            if (off as usize) >= blob_len || (module as usize) >= count {
                 return None;
             }
-            if let Some(p) = prev && (h, off) < p {
+            if let Some(p) = prev && (h, off, module) < p {
                 return None;
             }
-            prev = Some((h, off));
+            prev = Some((h, off, module));
         }
         Some(Self {
             is_module,
@@ -2533,17 +2537,20 @@ mod tests {
         let n_ack = names.str(n_b, "ack");
         let n_missing = names.str(crate::name::Name::ANON, "Missing");
 
-        assert!(base_rec.contains(&names, n_even));
-        assert!(base_rec.contains(&names, n_odd));
-        assert!(base_rec.contains(&names, n_ack));
-        assert!(!base_rec.contains(&names, n_missing));
+        assert!(base_rec.contains(&names, n_even, None));
+        assert!(base_rec.contains(&names, n_odd, None));
+        assert!(base_rec.contains(&names, n_ack, None));
+        assert!(!base_rec.contains(&names, n_missing, None));
+        assert!(base_rec.contains(&names, n_ack, Some(3)));
+        assert!(base_rec.contains(&names, n_ack, Some(4)));
+        assert!(!base_rec.contains(&names, n_ack, Some(2)));
 
-        assert!(base_rec.is_mutual_head(&names, n_even));
-        assert!(!base_rec.is_mutual_head(&names, n_odd));
-        assert!(!base_rec.is_mutual_head(&names, n_ack));
+        assert!(base_rec.is_mutual_head(&names, n_even, None));
+        assert!(!base_rec.is_mutual_head(&names, n_odd, None));
+        assert!(!base_rec.is_mutual_head(&names, n_ack, None));
 
         assert_eq!(
-            *base_rec.get(&mut names, n_even).unwrap(),
+            *base_rec.get(&mut names, n_even, Some(2)).unwrap(),
             RecEqnInfo::Structural {
                 decl_names: vec![n_even, n_odd],
                 rec_arg_pos: vec![1, 1],
@@ -2554,9 +2561,9 @@ mod tests {
                 },
             }
         );
-        // Last-wins override for `B.ack` (module 4 overwrites module 3).
+        // Last-wins override for `B.ack` when owner is unfiltered, while per-module lookup isolates module 3 vs module 4.
         assert_eq!(
-            *base_rec.get(&mut names, n_ack).unwrap(),
+            *base_rec.get(&mut names, n_ack, None).unwrap(),
             RecEqnInfo::Structural {
                 decl_names: vec![n_ack],
                 rec_arg_pos: vec![2],
@@ -2567,13 +2574,38 @@ mod tests {
                 },
             }
         );
-        // Also check Wf decoding directly on a non-overridden subset.
-        let wf_only = SetDataBin::from_slice(&sample[..4]).into_base_recursion().unwrap();
+        assert_eq!(
+            *base_rec.get(&mut names, n_ack, Some(4)).unwrap(),
+            RecEqnInfo::Structural {
+                decl_names: vec![n_ack],
+                rec_arg_pos: vec![2],
+                perms: FixedParamPerms {
+                    num_fixed: 0,
+                    perms: vec![vec![None]],
+                    rev_deps: vec![vec![vec![]]],
+                },
+            }
+        );
         let n_unary = names.str(n_ack, "_unary");
         let n_x = names.str(crate::name::Name::ANON, "x");
         let n_y = names.str(crate::name::Name::ANON, "y");
         assert_eq!(
-            *wf_only.get(&mut names, n_ack).unwrap(),
+            *base_rec.get(&mut names, n_ack, Some(3)).unwrap(),
+            RecEqnInfo::Wf {
+                decl_names: vec![n_ack],
+                non_rec: n_unary,
+                ap: ArgsPacker { var_namess: vec![vec![n_x, n_y]] },
+                perms: FixedParamPerms {
+                    num_fixed: 0,
+                    perms: vec![vec![None, None]],
+                    rev_deps: vec![vec![vec![], vec![]]],
+                },
+            }
+        );
+        // Also check Wf decoding directly on a non-overridden subset.
+        let wf_only = SetDataBin::from_slice(&sample[..4]).into_base_recursion().unwrap();
+        assert_eq!(
+            *wf_only.get(&mut names, n_ack, None).unwrap(),
             RecEqnInfo::Wf {
                 decl_names: vec![n_ack],
                 non_rec: n_unary,
@@ -2598,9 +2630,12 @@ mod tests {
         assert!(SetDataBin::decode(bad_flag).is_none());
         let mut bad_off = encoded.clone();
         let last = bad_off.len();
-        bad_off[last - 4..last].copy_from_slice(&u32::MAX.to_le_bytes());
+        bad_off[last - 8..last - 4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(SetDataBin::decode(bad_off).is_none());
-        std::fs::write(&path, b"LSDT0002\xff\xff").unwrap();
+        let mut bad_mod = encoded.clone();
+        bad_mod[last - 4..last].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(SetDataBin::decode(bad_mod).is_none());
+        std::fs::write(&path, b"LSDT0003\xff\xff").unwrap();
         assert!(SetDataBin::read(&path).is_err());
         assert!(SetDataBin::read(&dir.join("missing.bin")).is_err());
 

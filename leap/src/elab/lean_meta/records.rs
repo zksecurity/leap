@@ -336,7 +336,8 @@ pub(super) fn native<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, r: &Record) -> R<
         Record::Tag(Tag::PartialFixpoint, name) => {
             // The clique's cleaned definitions, which native declarations keep in the file's fixpoint information
             // before publishing this record.
-            let Some(info) = rt.elab().command.definitions.pf_eqn_infos.get(name).cloned() else {
+            let pf_owner = rt.elab().def_owner(*name);
+            let Some(info) = rt.elab().command.definitions.pf_eqn_infos.get(&(*name, pf_owner)).cloned() else {
                 return trap(format!("a partial fixpoint record without its definition: {}", rt.elab().m.st_ref().names.display(*name)));
             };
             let i = info.decl_names.iter().position(|n| n == name).expect("a function of its clique");
@@ -353,7 +354,7 @@ pub(super) fn native<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, r: &Record) -> R<
         Record::Tag(Tag::WfRec, name) => {
             // Native declarations register the cleaned definitions in the persistent store before publishing this
             // record; their argument packer stays with the file's recursion information.
-            let wf_info = rt.elab().m.env().tables.wf.get(name).cloned();
+            let wf_info = rt.elab().m.wf_info(*name).cloned();
             let eqns = rt.elab().rec_eqn_info(*name);
             let (Some(info), Some(eqns)) = (wf_info, eqns) else {
                 return trap(format!("a well-founded recursion record without its definition: {}", rt.elab().m.st_ref().names.display(*name)));
@@ -493,7 +494,7 @@ pub(super) fn native<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, r: &Record) -> R<
         Record::StructuralRec { name, .. } => {
             // Interpreted declarations supply their entry with the record. Native declarations register the
             // complete predefinition in the persistent store before publishing this record.
-            let Some(info) = rt.elab().m.env().tables.structural.get(name).cloned() else {
+            let Some(info) = rt.elab().m.structural_info(*name).cloned() else {
                 return Ok((none(), false));
             };
             let perms = Obj::array_of(info.perms.iter().map(|perm| opt_nats(perm.iter().map(|x| x.map(|k| k as u64)))));
