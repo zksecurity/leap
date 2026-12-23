@@ -394,7 +394,6 @@ fn shrink(mut ops: Vec<Op>, probes: u64) -> Vec<Op> {
 
 #[test]
 fn kept_answers_are_those_a_new_search_finds() {
-    std::panic::set_hook(Box::new(|_| {}));
     let (mut failures, mut outcomes) = (Vec::new(), Outcomes::default());
     for seed in 0..SEQUENCES {
         let mut random = Random(seed);
@@ -414,7 +413,6 @@ fn kept_answers_are_those_a_new_search_finds() {
             if failures.len() == 12 { break; }
         }
     }
-    let _ = std::panic::take_hook();
     assert!(failures.is_empty(), "stale answers:\n{}", failures.join("\n"));
     // The changes reach every goal: a goal with one result would not tell a stale answer.
     for (goal, results) in &outcomes {
