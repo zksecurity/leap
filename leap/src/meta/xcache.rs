@@ -1208,29 +1208,33 @@ mod invalidation_tests {
         m.assign(p, big);
         let delayed_val = m.st.app(delayed, arg);
 
-        // 1. Dependent `let` whose value reaches a delayed assignment skips `xkey(..., false)`
-        //    without instantiating or expanding the delayed term.
+        // 1. Dependent `let` whose value reaches a delayed assignment skips both `xkey(..., false)`
+        //    and `xkey(..., true)` (whose alpha fallback tries non-alpha) without expanding.
         let dep_delayed = m.push_local(dep_del_n, prop, Some(delayed_val), BI::Default, false);
         let ex_len_before = m.st.ex.len();
         assert!(m.xkey(dep_delayed, &[], false).is_none());
+        assert!(m.xkey(dep_delayed, &[], true).is_none());
         assert_eq!(m.st.ex.len(), ex_len_before, "xkey must not expand delayed let values");
 
         // 2. Non-dependent `have` (`nondep = true`) ignores its value in non-alpha mode without
-        //    expanding the delayed term (in 4.36 alpha mode still bails on any local with a value).
+        //    expanding the delayed term (in 4.36 alpha mode bails on any local with a value, and
+        //    `xkey(..., true)` falls back to a non-alpha key).
         let have_delayed = m.push_local(have_del_n, prop, Some(delayed_val), BI::Default, true);
         let ex_len_before = m.st.ex.len();
         assert!(m.xkey(have_delayed, &[], false).is_some());
-        assert!(m.xkey(have_delayed, &[], true).is_none());
+        assert!(m.xkey_mode(have_delayed, &[], true).is_none());
+        assert!(m.xkey(have_delayed, &[], true).is_some_and(|k| !k.alpha));
         assert_eq!(m.st.ex.len(), ex_len_before, "xkey must not expand nondep have values");
 
         // 3. Dependent `let` whose value contains an ordinary (non-delayed) assigned metavariable
-        //    still produces a non-alpha key (while alpha mode bails on dependent lets as in stock).
+        //    bails in alpha mode and still produces a non-alpha key (and falls back via `xkey`).
         let direct_mv = m.new_mvar(prop, MKind::Natural);
         let E::MVar(dm) = m.st.get(direct_mv) else { unreachable!() };
         m.assign(dm, arg);
         let direct_val = m.st.app(f_cnst, direct_mv);
         let dep_direct = m.push_local(dep_dir_n, prop, Some(direct_val), BI::Default, false);
-        assert!(m.xkey(dep_direct, &[], true).is_none());
+        assert!(m.xkey_mode(dep_direct, &[], true).is_none());
+        assert!(m.xkey(dep_direct, &[], true).is_some_and(|k| !k.alpha));
         assert!(m.xkey(dep_direct, &[], false).is_some());
 
         // 4. Dependent `let` whose value reaches a delayed mvar indirectly through a direct mvar
