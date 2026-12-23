@@ -38,3 +38,31 @@ attribute [local instance] member
 #synth Family a
 theorem again : Family a := inferInstance
 end
+
+-- A key's constant can have an opening guillemet in its name.
+axiom «a«b» : Nat
+axiom quoted : Family «a«b»
+section
+attribute [local instance] quoted
+/-- info: quoted -/
+#guard_msgs in
+#synth Family «a«b»
+end
+attribute [instance] quoted
+theorem «global» : Family «a«b» := inferInstance
+
+-- A type without a constant at its root has no class to be found by.
+class Plain : Prop
+axiom rootless : no_index Plain
+/--
+error: invalid instance `rootless`, its type does not reduce to an application of a constant at reducible transparency
+  Plain
+-/
+#guard_msgs in
+attribute [local instance] rootless
+/--
+error: invalid instance `rootless`, its type does not reduce to an application of a constant at reducible transparency
+  Plain
+-/
+#guard_msgs in
+attribute [instance] rootless

@@ -1,7 +1,6 @@
 //! The imported instance index and the current module's activations and local attribute operations.
 use super::discr::{InstTrie, Key};
-use super::{MKind, Meta, Transparency as T, R};
-use crate::expr::E;
+use super::Meta;
 use crate::info::{Info, InstanceScope, InstanceScopeAction, InstanceScopeEvent, InstanceViewChange, LocalInstance};
 use crate::name::Name;
 use rustc_hash::FxHashMap;
@@ -41,8 +40,8 @@ pub struct LocalInsts {
     next: u32,
     /// The current view's registrations made since importing.
     records: im::Vector<u32>,
-    /// The class of a constant as an instance, `None` when its type is not a class.
-    classes: FxHashMap<Name, Option<Name>>,
+    /// The classes of an instance's imported registrations.
+    imported_classes: FxHashMap<Name, smallvec::SmallVec<[Name; 1]>>,
     /// Cached result of the leading `Open`-only prefix of `scope`, shared across snapshots of the same module view.
     open_prefix: Arc<std::sync::Mutex<Option<OpenPrefixCache>>>,
     /// Per-class hash of instance activations/erasures since import (Lean 4.37's `Instances.classChanges`),
@@ -51,7 +50,7 @@ pub struct LocalInsts {
     class_sig: im::HashMap<Name, u64, rustc_hash::FxBuildHasher>,
     /// Cumulative hash across all classes (fallback when an entry has no recorded consulted classes).
     pub(super) all_classes_sig: u64,
-    /// Bumped only when an erasure's class could not be resolved.
+    /// Hash of the erasures and restorations of constants without a registration.
     pub(super) global_sig: u64,
 }
 
@@ -305,11 +304,7 @@ impl Meta {
                 }
                 InstanceScopeAction::Erase(name) => {
                     self.erased_insts.push(*name);
-                    if let Some(class) = self.instance_class(*name) {
-                        self.local.mix_class_sig(class, 2, *name, &[]);
-                    } else {
-                        self.local.global_sig += 1;
-                    }
+                    self.mix_instance_change(2, *name);
                 }
                 InstanceScopeAction::View(change) => self.apply_instance_view_change(change),
             }
@@ -329,21 +324,13 @@ impl Meta {
         }
         self.erased_insts.retain(|name| !change.restored.contains(name));
         for &name in &change.restored {
-            if let Some(class) = self.instance_class(name) {
-                self.local.mix_class_sig(class, 5, name, &[]);
-            } else {
-                self.local.global_sig = self.local.global_sig.wrapping_add(1);
-            }
+            self.mix_instance_change(5, name);
         }
         for &name in &change.erased {
             if !self.erased_insts.contains(&name) {
                 self.erased_insts.push(name);
             }
-            if let Some(class) = self.instance_class(name) {
-                self.local.mix_class_sig(class, 4, name, &[]);
-            } else {
-                self.local.global_sig = self.local.global_sig.wrapping_add(1);
-            }
+            self.mix_instance_change(4, name);
         }
         for leaf in &change.leaves {
             let keys: Vec<_> = leaf.keys.iter().map(|key| {
@@ -445,50 +432,23 @@ impl Meta {
         index
     }
 
-    /// The class of `n`'s type with its binders as fresh metavariables, at reducible transparency.
-    /// The metavariables are made and dropped here, with the epochs moved on, and no query is logged: the state the
-    /// declaration sees is unchanged.
-    fn instance_class(&mut self, n: Name) -> Option<Name> {
-        if let Some(&class) = self.local.classes.get(&n) {
-            return class;
-        }
-        let ty = self.env.get(&self.st, n)?.ty;
-        let (nm, nl, lctx) = (self.mvars.len(), self.lmvars.len(), self.lctx);
-        let user_names = self.user_names.clone();
-        let r = self.with_transparency(T::Reducible, |m| {
-            let mut t = ty;
-            loop {
-                if !matches!(m.st.get(t), E::Pi(..)) {
-                    t = m.whnf(t)?;
-                }
-                let E::Pi(_, _, d, b) = m.st.get(t) else { break };
-                let x = m.new_mvar_in(d, lctx, MKind::Natural, Name::ANON);
-                t = m.st.instantiate1(b, x);
-            }
-            m.is_class(t)
+    /// An erasure or restoration of instance `name`, by its `tag`: the classes are those it was registered for, which
+    /// its type alone does not tell once the reducibility statuses have changed.
+    fn mix_instance_change(&mut self, tag: u8, name: Name) {
+        let instances = &self.info.instances;
+        let of = |indices: std::ops::Range<usize>| indices.filter_map(|i| {
+            let instance = instances.at(i);
+            (instance.name == name).then_some(instance.class)
         });
-        let r = r.ok().flatten();
-        self.mvars.truncate(nm);
-        self.user_names = user_names;
-        self.massign.truncate(nm);
-        self.massign_epoch.truncate(nm);
-        self.lmvars.truncate(nl);
-        if self.lassign.len() > nl {
-            self.lassign.truncate(nl);
-            self.lassign_epoch.truncate(nl);
-            self.assign_epoch += 1;
-            self.last_lassign_change = self.imv_epoch();
-        }
-        self.freeze_points_undone_m(nm as u32);
-        self.freeze_points_undone_l(nl as u32);
-        self.undone.0.forget_from(nm as u32);
-        self.undone.1.forget_from(nl as u32);
-        self.bump_epoch();
-        self.local.classes.insert(n, r);
-        r
+        let imported = instances.base_len();
+        let mut classes = self.local.imported_classes.entry(name).or_insert_with(|| of(0..imported).collect()).clone();
+        classes.extend(of(imported..instances.len()));
+        classes.sort_unstable();
+        classes.dedup();
+        if classes.is_empty() { self.local.mix_global_sig(tag, name); }
+        for class in classes { self.local.mix_class_sig(class, tag, name, &[]); }
     }
 }
-
 
 /// The namespaces open after `scope`'s events, as `Meta::rebuild_instance_view` opens them.
 fn scope_namespaces(scope: &InstanceScope) -> Vec<Name> {
@@ -544,6 +504,14 @@ impl LocalInsts {
     #[inline]
     pub(super) fn class_sig(&self, class: Name) -> u64 {
         self.class_sig.get(&class).copied().unwrap_or(0)
+    }
+
+    /// A change to instance `name`, which has no class.
+    fn mix_global_sig(&mut self, tag: u8, name: Name) {
+        use std::hash::{Hash, Hasher};
+        let mut h = rustc_hash::FxHasher::default();
+        (self.global_sig, tag, name).hash(&mut h);
+        self.global_sig = h.finish().max(1);
     }
 
     fn mix_class_sig(&mut self, class: Name, tag: u8, name: Name, prio: &[u32]) {
