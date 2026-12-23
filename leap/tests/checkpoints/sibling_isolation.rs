@@ -972,7 +972,7 @@ fn sibling_isolation_escaping_closure() {
         "def localBuildHelper (x : Nat) : Nat := x + 7\n",
         "initialize\n  hookRef.set (fun x => localBuildHelper x)\n",
     );
-    let app_keep = "import Dep.Target\ndef keepDummy : Nat := 0\n";
+    let app_keep = "import Dep.Target\nimport App.LocalTarget\ndef keepDummy : Nat := 0\n";
     let app_keep2 = "import Dep.Target2\ndef keepDummy2 : Nat := 0\n";
     let app_use = concat!(
         "import Lean\n",
