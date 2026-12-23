@@ -932,6 +932,22 @@ fn contains_imported_fast_path_respects_exporting_extra_and_async_realized() {
             assert_eq!(call_contains(rt, &env_priv, &nat_name, 1), 1);
             assert_eq!(call_contains(rt, &env_pub, &nat_name, 1), 1);
 
+            // `resolve_environment` builds an environment with `with_async_consts = false`, leaving
+            // `Environment.ofKernelEnv`'s empty `AsyncConsts`: it must report `has_lean_async == false`
+            // on both private and exporting views so fast paths (`FastParserDecoder`, etc.) stay active.
+            let cur_mod = rt.elab().module;
+            let (res_env_priv, fresh) = build_module_environment(rt, cur_mod, false).unwrap();
+            assert!(fresh, "test expects a fresh resolve_environment without active realization");
+            let res_env_priv = res_env_priv.into_obj();
+            assert!(!res_env_priv.borrow().field(3).field(0).is_external(),
+                "with_async_consts = false must leave Lean's empty AsyncConsts (not a View)");
+            let mut res_env_pub = res_env_priv.borrow().copy_ctor();
+            res_env_pub.set_scalar_field::<u8>(13, 0, 1);
+            assert!(!has_lean_async(super::Env::of(res_env_priv.borrow()).unwrap()),
+                "resolve_environment (empty AsyncConsts) must report has_lean_async == false");
+            assert!(!has_lean_async(super::Env::of(res_env_pub.borrow()).unwrap()),
+                "exporting view of resolve_environment must report has_lean_async == false");
+
             // Real Lean `asyncConstsMap` (`has_lean_async(env) == true` via `Lean.Environment.addConstAsync`):
             // imported hits stay fast, Lean-only async constants are found, misses stay false,
             // repeated lookups against the same environment (hitting `checked_env` with `no_lean_async = false`)
@@ -1022,12 +1038,12 @@ fn scoped_evaluation_checks_imported_callees_in_a_lane() {
             let previous = caller.borrow().copy_ctor();
             rt.host.exts.resolved_ir.insert(f, previous.borrow().addr());
             rt.host.exts.resolved_ir.insert(g, body.borrow().addr());
-            let first = load_reachable(rt, env, root).unwrap();
+            let first = load_reachable(rt, env, root).unwrap().expect("scoped root");
             assert!(!first.same(root));
             assert!(rt.host.exts.eval_scoped.contains_key(&(f, vec![caller.borrow().addr()])));
             let alternate = body.borrow().copy_ctor();
             rt.host.exts.resolved_ir.insert(g, alternate.borrow().addr());
-            let second = load_reachable(rt, env, root).unwrap();
+            let second = load_reachable(rt, env, root).unwrap().expect("scoped root");
             assert!(!second.same(first));
             assert!(rt.host.exts.eval_scoped.contains_key(&(f, vec![caller.borrow().addr(), body.borrow().addr()])));
         });

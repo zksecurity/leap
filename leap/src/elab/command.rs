@@ -1125,6 +1125,7 @@ impl<C: Core> Elab<C> {
     /// Restore registrations shadowed by local simp attributes in the scopes being left.
     pub(crate) fn leave_local_simp_scope(&mut self, depth: usize) {
         self.m.leave_local_simp_scope(depth);
+        self.grind_norm_gen = self.grind_norm_gen.wrapping_add(1);
     }
 
     /// Lean's `elabDeclaration`: elaborate a definition, axiom or inductive declaration with its modifiers,
@@ -3473,6 +3474,24 @@ impl<C: Core> Elab<C> {
     /// extension puts its entry in the environment it makes, and taken up natively when the command commits it
     /// (`publish_pending_entries`).
     pub(super) fn pend_entry(&mut self, rec: crate::record::Record) {
+        match &rec {
+            crate::record::Record::SimpThm { set, .. }
+            | crate::record::Record::SimpUnfold { set, .. }
+            | crate::record::Record::SimpUnfoldThms { set, .. } => {
+                if *set == self.m.n("Lean.Meta.Grind.normExt") {
+                    self.grind_norm_gen = self.grind_norm_gen.wrapping_add(1);
+                }
+            }
+            crate::record::Record::Simproc { set, .. } => {
+                if *set == self.m.n("seval") {
+                    self.grind_norm_gen = self.grind_norm_gen.wrapping_add(1);
+                }
+            }
+            crate::record::Record::GrindSymbolPrio { .. } => {
+                self.grind_prio_gen = self.grind_prio_gen.wrapping_add(1);
+            }
+            _ => {}
+        }
         let layer = self.m.log_entry(&rec);
         self.new_entries.push_at(layer, rec);
     }
@@ -3759,11 +3778,10 @@ impl<C: Core> Elab<C> {
         Ok(())
     }
 
-    /// Lean's `registerNamespace`: `ns` a namespace for the rest of the file, and for importers unless it is the
-    /// anonymous one (which a top-level `section` registers, and which the module's records never carry) or an
-    /// exported import declares it.
+    /// Lean's `registerNamespace`: export even the anonymous namespace registered by a top-level
+    /// section. Importers need it to resolve a bare `_root_` in open declarations.
     pub(super) fn register_namespace(&mut self, ns: Name) -> R<()> {
-        if self.command.file_namespaces.insert(ns).is_none() && ns != Name::ANON && !self.m.namespace_exported(ns) {
+        if self.command.file_namespaces.insert(ns).is_none() && !self.m.namespace_exported(ns) {
             self.new_namespaces.push(ns);
         }
         Ok(())
