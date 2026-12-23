@@ -532,6 +532,8 @@ fn build_with(
     let mut deferred_dep_replay: Option<DeferredDepKernelReplay> = None;
     let mut early_kernel_hashes: Option<Vec<(u32, crate::artifact::Hash)>> = None;
     let mut projected_replay = Vec::new();
+    let mut projected_write = None;
+    let mut projected_prefix = false;
     let mut early_sources = crate::kernel::worker::KernelSources::default();
     let mut pending_live_ws_placed: Option<Vec<crate::kernel::worker::SectionAt>> = None;
     if is_ws_set
@@ -563,12 +565,21 @@ fn build_with(
         && kernel_worker.is_ok();
     if early_live_ws {
         if set.layers.is_some()
-            && let Some(plan) = packed_kernel_image_plan(&set, &layout, cache_source, true)
+            && let Some(plan) = packed_kernel_image_plan(&set, &layout, cache_source, Projection::Workspace)
+                .or_else(|| packed_kernel_image_plan(&set, &layout, cache_source, Projection::WorkspaceBase))
         {
-            bootstrap_lease_early = Some(plan.image);
+            // The packed prefix is itself the base of workspace captures. On subsequent
+            // edits let the zygote select an exact extension of it before loading the base.
+            projected_prefix = plan.projected_prefix;
+            if projected_prefix {
+                preselected_dep_lease = Some(plan.image);
+            } else {
+                bootstrap_lease_early = Some(plan.image);
+            }
             early_kernel_hashes = Some(plan.sections);
             early_sources.image_slots = Some(plan.slots);
             projected_replay = plan.replay;
+            projected_write = plan.write_key;
         } else {
             let placed = place_kernel_sections(&set);
             if let Some(dep_img) = try_cached_ws_bootstrap(&set, &placed, cache_source) {
@@ -1013,6 +1024,11 @@ fn build_with(
         } else if cx.e.m.kernel.is_some() {
             install_dependencies(&mut cx, bootstrap_lease.as_ref().expect("the dependencies' kernel image"));
             replay_projected_modules(&mut cx, projected_replay);
+            if let Some(key) = projected_write && !output::skip_cache_writes() {
+                deferred_dep_write = stage_workspace_prefix(
+                    cx.e.m.kernel.as_mut().expect("the build's kernel"), cache_source.to_path_buf(), key, None,
+                );
+            }
         }
         if let Some(kernel) = &mut cx.e.m.kernel {
             // The kernel knows the build's own modules by their index here, which their sections name.
@@ -1069,7 +1085,7 @@ fn build_with(
             && !toolchain
             && parser_bootstrap.is_none()
             && cached.is_some()
-            && cx.e.m.root_kernels.sources.image_slots.is_none())
+            && (cx.e.m.root_kernels.sources.image_slots.is_none() || projected_prefix))
             .then_some(cache_source);
         let can_arm_ws_capture = !defer_kernel_init
             && is_ws_set
@@ -1194,7 +1210,7 @@ fn build_with(
                 crate::elab::lean_meta::finish_run::<crate::meta::Meta>();
                 _fallback_dep_lease = zygote.take_fallback_dep_lease();
                 drop(zygote);
-                let unsettled = restage.and_then(|write| write.finish_workspace(&mut cx.e.m.kernel, &cx.artifacts, top_out));
+                let unsettled = restage.and_then(|write| write.finish_workspace(&mut cx.e.m.kernel, &cx.artifacts, &cx.e.m.root_kernels.sources, top_out));
                 drop(cx.e.m.kernel.take());
                 drop(unsettled);
                 drop(deferred_dep_write.take());
@@ -1817,7 +1833,7 @@ fn build_with(
         super::census::append(&path, &cx.e.m, &cx.ps, "lane", m);
     }
     let unsettled_restage = deferred_restage.take()
-        .and_then(|write| write.finish_workspace(&mut cx.e.m.kernel, &cx.artifacts, top_out));
+        .and_then(|write| write.finish_workspace(&mut cx.e.m.kernel, &cx.artifacts, &cx.e.m.root_kernels.sources, top_out));
     let unsettled_dep_write = if single_failed {
         deferred_dep_write.take()
     } else {
@@ -2847,7 +2863,16 @@ fn expected_ws_dep_kernel_sections(
     Some(merge_base_dep_order(&placed, base.as_ref().map(|(_, secs, _)| secs.as_slice())))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Projection {
+    Dependencies,
+    Workspace,
+    WorkspaceBase,
+}
+
 struct PackedKernelPlan {
+    projected_prefix: bool,
+    write_key: Option<String>,
     image: DependencyImage,
     sections: Vec<(u32, crate::artifact::Hash)>,
     slots: (Vec<u32>, u32),
@@ -2894,20 +2919,38 @@ fn packed_kernel_image_plan(
     set: &super::deps::DependencySet,
     layout: &Layout,
     cache_source: &Path,
-    is_ws_set: bool,
+    projection: Projection,
 ) -> Option<PackedKernelPlan> {
     let layers = set.layers?;
-    let base = if is_ws_set { layers.base } else { layers.toolchain };
+    let base = if projection == Projection::Workspace { layers.base } else { layers.toolchain };
     let suffix = set.modules.get(base..)?;
     if suffix.is_empty() { return None; }
+    // A compact bootstrap can replay just the workspace if its dependencies occupy the
+    // requested slots. Otherwise look for the authorized dependency image in its own order.
+    let through = if projection == Projection::WorkspaceBase {
+        if layers.base <= layers.toolchain || layers.base >= set.modules.len()
+            || try_read_dep_kernel_sections(&set.key(), set.modules.len(), cache_source).is_some()
+        {
+            return None;
+        }
+        let key = super::deps::DependencySet::key_of(set.modules[..layers.base].iter().map(|m| &m.hash));
+        if try_read_dep_kernel_sections(&key, layers.base, &crate::elab::lean_meta::cache_dir()).is_some() {
+            return None;
+        }
+        layers.base
+    } else {
+        set.modules.len()
+    };
     let sections = set.modules.iter().enumerate().map(|(k, m)| {
         let (_, _, hash) = m.directory.place(crate::artifact::Section::Kernel).ok()?;
         Some((k as u32, hash))
     }).collect::<Option<Vec<_>>>()?;
     let base_artifacts = super::deps::DependencySet::key_of(set.modules[..base].iter().map(|m| &m.hash));
-    let wanted = suffix.iter().map(|m| (m.header.module.as_str(), Some(m.hash)))
-        .chain(layout.names[set.modules.len()..].iter().map(|name| (name.as_str(), None))).collect();
-    let (touch_root, pre) = if is_ws_set {
+    // Workspace modules cannot authorize a downloaded dependency image. Their names,
+    // including the packed prefix, must be free in that image.
+    let wanted = set.modules[base..through].iter().map(|m| (m.header.module.as_str(), Some(m.hash)))
+        .chain(layout.names[through..].iter().map(|name| (name.as_str(), None))).collect();
+    let (touch_root, pre) = if projection == Projection::Workspace {
         let source = crate::elab::lean_meta::cache_dir();
         let min_matches = super::checkpoint::workspace_projection_min_matches(suffix.len());
         let pre = super::checkpoint::find_ws_kernel(&source, &sections[..base], &base_artifacts, &wanted, min_matches)?;
@@ -2921,8 +2964,15 @@ fn packed_kernel_image_plan(
             }
             Ok(sets)
         };
-        let pre = super::checkpoint::find_dep_kernel(cache_source, &sections[..base], &base_artifacts, &wanted, suffix.len(), &downloaded)?;
-        (super::cache::cache_root(cache_source), pre)
+        let home;
+        let source = if projection == Projection::WorkspaceBase {
+            home = crate::elab::lean_meta::cache_dir();
+            home.as_path()
+        } else {
+            cache_source
+        };
+        let pre = super::checkpoint::find_dep_kernel(source, &sections[..base], &base_artifacts, &wanted, through - base, &downloaded)?;
+        (super::cache::cache_root(source), pre)
     };
     let (slots, end, missing) = project_kernel_slots(
         base, next_image_slot(&pre.sections), &pre.manifest.modules,
@@ -2930,12 +2980,35 @@ fn packed_kernel_image_plan(
     )?;
     if !missing.is_empty() {
         // Prefer an exact snapshot. An installed module cannot import one absent from its image.
-        if !is_ws_set || try_read_dep_kernel_sections(&set.key(), set.modules.len(), cache_source).is_some() {
+        if projection == Projection::Dependencies || (projection == Projection::Workspace
+            && try_read_dep_kernel_sections(&set.key(), set.modules.len(), cache_source).is_some())
+        {
             return None;
         }
         if !projection_is_closed(&layout.imports[..set.modules.len()], base, &missing) {
             return None;
         }
+    }
+    let mut write_key = None;
+    if projection == Projection::WorkspaceBase {
+        // The image may permute dependencies, but workspace slots must keep their
+        // indices for subsequent captures, exact lookup and recovery.
+        if pre.sections.len() != through || end as usize != set.modules.len()
+            || !missing.iter().copied().eq(through..set.modules.len())
+        {
+            return None;
+        }
+        // The base is leased and authorized afresh even on a hit. Bind the extension to
+        // both its physical image and the complete logical set. A compact reader must
+        // never mistake these remapped slots for its own.
+        let key = projected_prefix_key(&pre.cache_key, &pre.sections, &set.key());
+        if let Some(lease) = super::cache::Lease::try_acquire_existing(cache_source, &key) {
+            let mut installed = pre.sections;
+            installed.extend(missing.iter().map(|&k| (slots[k], sections[k].1)));
+            let image = DependencyImage { lease, sections: installed };
+            return Some(PackedKernelPlan { image, sections, slots: (slots, end), replay: vec![], write_key: None, projected_prefix: true });
+        }
+        write_key = Some(key);
     }
     let replay = missing.into_iter().map(|k| {
         let m = &set.modules[k];
@@ -2954,7 +3027,22 @@ fn packed_kernel_image_plan(
     super::cache::touch_lease(&touch_root, &pre.cache_key);
     let lease = super::cache::Lease::reader(pre.dir, pre.lease_file);
     let image = DependencyImage { lease, sections: pre.sections };
-    Some(PackedKernelPlan { image, sections, slots: (slots, end), replay })
+    Some(PackedKernelPlan { image, sections, slots: (slots, end), replay, write_key, projected_prefix: false })
+}
+
+fn projected_prefix_key(
+    base_image: &str,
+    installed: &[(u32, crate::artifact::Hash)],
+    set: &crate::artifact::Hash,
+) -> String {
+    let mut h = blake3::Hasher::new_derive_key("leap projected workspace prefix v1");
+    h.update(base_image.as_bytes());
+    for (index, hash) in installed {
+        h.update(&index.to_le_bytes());
+        h.update(hash);
+    }
+    h.update(set);
+    format!("projected-{}", h.finalize().to_hex())
 }
 
 fn next_image_slot(sections: &[(u32, crate::artifact::Hash)]) -> u32 {
@@ -2969,7 +3057,8 @@ fn packed_kernel_image(
     sources: &mut crate::kernel::worker::KernelSources,
     artifacts: &mut super::artifacts::Artifacts,
 ) -> Option<KernelImagePrep> {
-    let plan = packed_kernel_image_plan(set, layout, cache_source, is_ws_set)?;
+    let projection = if is_ws_set { Projection::Workspace } else { Projection::Dependencies };
+    let plan = packed_kernel_image_plan(set, layout, cache_source, projection)?;
     if !plan.replay.is_empty() { return None; }
     for (k, hash) in plan.sections { artifacts.set_kernel(k as usize, hash); }
     sources.image_slots = Some(plan.slots);
@@ -3436,25 +3525,34 @@ fn finish_live_ws_bootstrap(
         return None;
     }
 
+    let mut write = stage_workspace_prefix(kernel, replay.source, replay.key, replay.manifest_meta)?;
+    if write.sections.len() != replay.recorded_order.len() {
+        write.sections = replay.recorded_order;
+    }
+    Some(write)
+}
+
+fn stage_workspace_prefix(
+    kernel: &mut crate::kernel::worker::BuildKernel,
+    source: std::path::PathBuf,
+    key: String,
+    manifest_meta: Option<DepManifestMeta>,
+) -> Option<DetachedDepKernelWrite> {
     // Stage outside the pruned `ws-snapshots` root (on the same filesystem) with an exclusive lock
     // so `cache::prune` never touches it and future runs sweep any staging dir left by an aborted build.
     let worker_pid = kernel.worker_pid()?;
-    let staging = super::cache::WsDepStaging::create(&replay.source)
-        .inspect_err(|e| output::cache_failure(&super::cache::cache_root(&replay.source), e)).ok()?;
+    let staging = super::cache::WsDepStaging::create(&source)
+        .inspect_err(|e| output::cache_failure(&super::cache::cache_root(&source), e)).ok()?;
     let image = staging.dir.join("kernel.image");
     match kernel.start_restage(&image) {
         Ok(snapshot_sections) => Some(DetachedDepKernelWrite {
             worker_pid,
             _staging: staging,
             image,
-            source: replay.source,
-            key: replay.key,
-            sections: if snapshot_sections.len() == replay.recorded_order.len() {
-                snapshot_sections
-            } else {
-                replay.recorded_order
-            },
-            manifest_meta: replay.manifest_meta,
+            source,
+            key,
+            sections: snapshot_sections,
+            manifest_meta,
         }),
         Err(e) => {
             eprintln!("workspace dependency kernel image restage skipped: {e}");
@@ -7510,6 +7608,22 @@ mod tests {
         for bad in [("A", [9; 32], [11; 32]), ("B", [2; 32], [0; 32])] {
             assert!(super::project_kernel_slots(2, 8, &entries, [bad].into_iter()).is_none());
         }
+    }
+
+    #[test]
+    fn projected_prefix_separates_base_images_replay_orders_and_workspace_revisions() {
+        let sections = [(0, [1; 32]), (2, [3; 32]), (1, [2; 32])];
+        let key = super::projected_prefix_key("base", &sections, &[4; 32]);
+        assert_ne!(key, super::projected_prefix_key("other", &sections, &[4; 32]));
+        assert_ne!(key, super::projected_prefix_key("base", &sections, &[5; 32]));
+        let mut reordered = sections;
+        reordered.swap(1, 2);
+        assert_ne!(key, super::projected_prefix_key("base", &reordered, &[4; 32]));
+        let mut moved = sections;
+        moved[1].0 = 5;
+        assert_ne!(key, super::projected_prefix_key("base", &moved, &[4; 32]));
+        assert!(!super::KernelImageKeys::dependencies().matches(&key));
+        assert!(!super::KernelImageKeys::workspace().matches(&key));
     }
 
     #[test]

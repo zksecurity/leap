@@ -1643,6 +1643,7 @@ impl DetachedKernelRestage {
         self,
         kernel: &mut Option<crate::kernel::worker::BuildKernel>,
         artifacts: &super::artifacts::Artifacts,
+        sources: &crate::kernel::worker::KernelSources,
         out: &Path,
     ) -> Option<Self> {
         let pending = &self.0;
@@ -1656,7 +1657,7 @@ impl DetachedKernelRestage {
         let err_path = pending.image.with_extension("err");
         if pending.image.exists() {
             if !output::skip_cache_writes()
-                && validate_ws_sections_for_capture(&pending.snapshot_sections, *dep_end, prefix_artifacts, manifest, artifacts)
+                && validate_ws_sections_for_capture(&pending.snapshot_sections, *dep_end, prefix_artifacts, manifest, artifacts, sources)
             {
                 if let Err(e) = publish_ws_kernel_image_file(cache_source, cache_key, &pending.image, &pending.snapshot_sections, manifest) {
                     output::cache_failure(&super::cache::ws_kernel_root(cache_source).join(cache_key), e);
@@ -2220,7 +2221,9 @@ impl<'a> Zygote<'a> {
                 false,
                 true,
             ));
-        } else if let Some(cache_source) = ws_kernel_source {
+        } else if let Some(cache_source) = ws_kernel_source
+            && self.cx.e.m.root_kernels.sources.image_slots.is_none()
+        {
             // 3. Cold / initial build (including combined dep+workspace first use): capture the shared workspace
             // prefix (every selected workspace module imported by another selected module) once settled, overlapping
             // the image write with leaf target elaboration.
@@ -2308,11 +2311,12 @@ impl<'a> Zygote<'a> {
             let at = crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: offset as u64, len: len as u64, hash: k_hash };
             let modules = self.cx.e.m.modules.as_ref().expect("the build's modules");
             let native = self.cx.artifacts.native(j, modules);
+            let mapped = self.cx.e.m.root_kernels.sources.image_module(native.clone());
             self.cx.e.m.with_live_kernel(|kernel| {
                 if from_user_cache {
-                    kernel.import_cached_section_async(native.clone(), at.clone())
+                    kernel.import_cached_section_async(mapped.clone(), at.clone())
                 } else {
-                    kernel.import_section_async(native.clone(), at.clone())
+                    kernel.import_section_async(mapped.clone(), at.clone())
                 }
             }).expect("fallback imports use the kernel")
                 .unwrap_or_else(|e| panic!("{m}: fallback kernel import: {e}"));
@@ -2325,11 +2329,12 @@ impl<'a> Zygote<'a> {
         for (index, at, from_user_cache) in prior_replayed {
             let native = self.cx.artifacts.native(index as usize, self.cx.e.m.modules.as_ref().expect("the build's modules"));
             let name = native.name.clone();
+            let mapped = self.cx.e.m.root_kernels.sources.image_module(native.clone());
             self.cx.e.m.with_live_kernel(|kernel| {
                 if from_user_cache {
-                    kernel.import_cached_section_async(native.clone(), at.clone())
+                    kernel.import_cached_section_async(mapped.clone(), at.clone())
                 } else {
-                    kernel.import_section_async(native.clone(), at.clone())
+                    kernel.import_section_async(mapped.clone(), at.clone())
                 }
             }).expect("fallback non-prefix imports use the kernel")
                 .unwrap_or_else(|e| panic!("{name}: fallback non-prefix kernel import: {e}"));
@@ -2479,7 +2484,14 @@ impl<'a> Zygote<'a> {
     /// The identity of modules `0..n`, the base a kernel image is over ([`base_identity`]).
     fn base_artifacts(&mut self, n: usize) -> Option<crate::artifact::Hash> {
         let (deps, set_hashes) = (self.layout.deps, self.cache.as_ref().map(|c| c.set_hashes));
-        base_identity(n, deps, set_hashes, |j| self.built_artifact(j))
+        let base = base_identity(n, deps, set_hashes, |j| self.built_artifact(j))?;
+        let Some((slots, _)) = &self.cx.e.m.root_kernels.sources.image_slots else { return Some(base) };
+        // Isolate extensions of a permuted base from compact workspace images,
+        // even for modules whose section hashes coincide.
+        let mut h = blake3::Hasher::new_derive_key("leap workspace base permutation v1");
+        h.update(&base);
+        for slot in slots { h.update(&slot.to_le_bytes()); }
+        Some(*h.finalize().as_bytes())
     }
 
     /// The artifact of published module `j`, from its checkpoint: none for one without (a module that failed).
@@ -4097,7 +4109,7 @@ impl<'a> Zygote<'a> {
                         }
                     }
                     Some(KernelCacheTarget::Workspace { cache_source, cache_key, dep_end, prefix_artifacts, manifest }) => {
-                        if validate_ws_sections_for_capture(&pending.snapshot_sections, *dep_end, prefix_artifacts, manifest, &self.cx.artifacts) {
+                        if validate_ws_sections_for_capture(&pending.snapshot_sections, *dep_end, prefix_artifacts, manifest, &self.cx.artifacts, &self.cx.e.m.root_kernels.sources) {
                             if let Err(e) = publish_ws_kernel_image_file(cache_source, cache_key, &pending.image, &pending.snapshot_sections, manifest) {
                                 output::cache_failure(&super::cache::ws_kernel_root(cache_source).join(cache_key), e);
                             }
@@ -4810,7 +4822,7 @@ impl<'a> Zygote<'a> {
             return;
         }
         let dep_sections = &installed[..dep_end];
-        if !validate_dep_sections_with(dep_sections, dep_end, |i| self.cx.artifacts.kernel_hash(i)) {
+        if !validate_workspace_base(dep_sections, dep_end, &self.cx.e.m.root_kernels.sources, |i| self.cx.artifacts.kernel_hash(i)) {
             return;
         }
         let mut by_idx: rustc_hash::FxHashMap<u32, WsKernelManifestEntry> =
@@ -4864,7 +4876,7 @@ impl<'a> Zygote<'a> {
             base_artifacts,
             modules: manifest_modules,
         };
-        if !validate_ws_sections_for_capture(&installed, dep_end, &prefix_artifacts, &manifest, &self.cx.artifacts) {
+        if !validate_ws_sections_for_capture(&installed, dep_end, &prefix_artifacts, &manifest, &self.cx.artifacts, &self.cx.e.m.root_kernels.sources) {
             return;
         }
         self.ws_kernel_capture.as_mut().unwrap().started = true;
@@ -6232,14 +6244,34 @@ fn validate_ws_manifest_against_sections(
     true
 }
 
+/// Only an exact permutation of the dependency slots leaves workspace indices unchanged.
+fn validate_workspace_base(
+    sections: &[(u32, crate::artifact::Hash)],
+    dep_end: usize,
+    sources: &crate::kernel::worker::KernelSources,
+    kernel_hash: impl Fn(usize) -> Option<crate::artifact::Hash>,
+) -> bool {
+    let Some((slots, end)) = &sources.image_slots else {
+        return validate_dep_sections_with(sections, dep_end, kernel_hash);
+    };
+    if slots.len() != dep_end || *end as usize != dep_end { return false; }
+    let mut logical = vec![None; dep_end];
+    for (index, &slot) in slots.iter().enumerate() {
+        let Some(entry) = logical.get_mut(slot as usize) else { return false };
+        if entry.replace(index).is_some() { return false; }
+    }
+    validate_dep_sections_with(sections, dep_end, |i| kernel_hash(logical[i]?))
+}
+
 fn validate_ws_sections_for_capture(
     sections: &[(u32, crate::artifact::Hash)],
     dep_end: usize,
     prefix_artifacts: &[(usize, crate::artifact::Hash)],
     manifest: &WsKernelManifest,
     artifacts: &super::artifacts::Artifacts,
+    sources: &crate::kernel::worker::KernelSources,
 ) -> bool {
-    if sections.len() < dep_end || !validate_dep_sections_with(&sections[..dep_end], dep_end, |i| artifacts.kernel_hash(i)) {
+    if sections.len() < dep_end || !validate_workspace_base(&sections[..dep_end], dep_end, sources, |i| artifacts.kernel_hash(i)) {
         return false;
     }
     if !validate_ws_manifest_against_sections(manifest, sections, &sections[..dep_end]) {
@@ -7625,6 +7657,21 @@ mod tests {
         assert_eq!(base_identity(3, 3, Some(&set), built), Some(super::super::deps::DependencySet::key_of(&set)));
         assert_eq!(base_identity(5, 3, Some(&set), |k| (k == 3).then_some([4u8; 32])), None, "a built module without an artifact");
         assert_eq!(base_identity(2, 3, None, built), None, "no set's hashes");
+    }
+
+    #[test]
+    fn workspace_base_requires_exact_dependency_permutation_and_matching_sections() {
+        let mut sources = crate::kernel::worker::KernelSources::default();
+        let physical = [(0, [0; 32]), (2, [1; 32]), (1, [2; 32])];
+        let lookup = |i: usize| Some([i as u8; 32]);
+        assert!(!validate_workspace_base(&physical, 3, &sources, lookup));
+        sources.image_slots = Some((vec![0, 2, 1], 3));
+        assert!(validate_workspace_base(&physical, 3, &sources, lookup));
+        for slots in [(vec![0, 1, 2], 3), (vec![0, 2, 1], 4), (vec![0, 2, 2], 3),
+                      (vec![0, 3, 1], 3), (vec![0, 1], 2)] {
+            sources.image_slots = Some(slots);
+            assert!(!validate_workspace_base(&physical, 3, &sources, lookup));
+        }
     }
 
     #[test]
