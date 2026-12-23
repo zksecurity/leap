@@ -1050,12 +1050,16 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
         let core_state = rt.host.replace_core_state(None);
         let realizing = std::mem::take(&mut rt.host.realizing);
         let adds_native = rt.host.adds_native.take();
+        let prev_realize_runs = std::mem::replace(&mut rt.host.realize_runs, 0);
+        let prev_realize_lmvars = std::mem::take(&mut rt.host.realize_run_lmvar_counts);
         rt.host.in_realize_run += 1;
         let result = super::super::state::initial(rt, &[]).and_then(|initial| {
             drop(initial);
             f(rt)
         });
         rt.host.in_realize_run -= 1;
+        rt.host.realize_runs = prev_realize_runs;
+        rt.host.realize_run_lmvar_counts = prev_realize_lmvars;
         super::super::messages::freeze(rt);
         rt.host.adds_native = adds_native;
         rt.host.realizing = realizing;

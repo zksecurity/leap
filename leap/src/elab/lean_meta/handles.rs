@@ -2901,6 +2901,7 @@ fn lmvar_created_after(
     run: Option<usize>,
     run_lmvar_counts: &[u32],
     diagnostic_run_lmvar_counts: &[u32],
+    in_realize_run: usize,
     realize_run_lmvar_counts: &[u32],
     proof_run_lmvar_counts: &FxHashMap<usize, u32>,
     fallback: u32,
@@ -2909,8 +2910,10 @@ fn lmvar_created_after(
         if r >= super::frame::PROOF_RUN_BASE {
             proof_run_lmvar_counts.get(&r)
         } else if r >= super::frame::REALIZE_RUN_BASE {
-            r.checked_sub(super::frame::REALIZE_RUN_BASE + 1)
-                .and_then(|i| realize_run_lmvar_counts.get(i))
+            let offset = r - super::frame::REALIZE_RUN_BASE;
+            let depth = offset / super::frame::REALIZE_DEPTH_STRIDE + 1;
+            let local = offset % super::frame::REALIZE_DEPTH_STRIDE;
+            (depth == in_realize_run).then(|| realize_run_lmvar_counts.get(local)).flatten()
         } else if r >= super::frame::DIAGNOSTIC_RUN_BASE {
             r.checked_sub(super::frame::DIAGNOSTIC_RUN_BASE + 1)
                 .and_then(|i| diagnostic_run_lmvar_counts.get(i))
@@ -2934,6 +2937,7 @@ pub(super) fn lmvar_order<C: Core>(h: &mut MetaHost<C>, lean_name: crate::name::
         run,
         &h.run_lmvar_counts,
         &h.diagnostic_run_lmvar_counts,
+        h.in_realize_run,
         &h.realize_run_lmvar_counts,
         &h.proof_run_lmvar_counts,
         fallback,
@@ -2959,7 +2963,13 @@ mod tests {
         let diag1_a = names.num(uniq, ((super::super::frame::DIAGNOSTIC_RUN_BASE + 1) * super::super::frame::RUN_NAMES + 3) as u64);
         let diag1_b = names.num(uniq, ((super::super::frame::DIAGNOSTIC_RUN_BASE + 1) * super::super::frame::RUN_NAMES + 9) as u64);
         let diag2 = names.num(uniq, ((super::super::frame::DIAGNOSTIC_RUN_BASE + 2) * super::super::frame::RUN_NAMES + 1) as u64);
-        let real1 = names.num(uniq, ((super::super::frame::REALIZE_RUN_BASE + 1) * super::super::frame::RUN_NAMES + 7) as u64);
+        let real_d1 = names.num(uniq, (super::super::frame::REALIZE_RUN_BASE * super::super::frame::RUN_NAMES + 7) as u64);
+        let real_d2 = names.num(
+            uniq,
+            ((super::super::frame::REALIZE_RUN_BASE + super::super::frame::REALIZE_DEPTH_STRIDE + 1)
+                * super::super::frame::RUN_NAMES
+                + 4) as u64,
+        );
         let proof1_run = super::super::frame::PROOF_RUN_BASE;
         let proof2_run = super::super::frame::PROOF_RUN_BASE + super::super::frame::PROOF_RUN_STRIDE + 1;
         let proof1_a = names.num(uniq, (proof1_run * super::super::frame::RUN_NAMES + 2) as u64);
@@ -2969,18 +2979,20 @@ mod tests {
 
         let run_counts = [4, 7];
         let diag_counts = [10, 12];
-        let real_counts = [14];
+        let real_counts = [14, 16];
         let proof_counts = FxHashMap::from_iter([(proof1_run, 15), (proof2_run, 18)]);
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, elab_name), &run_counts, &diag_counts, &real_counts, &proof_counts, 99), 4);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, elab_name), &run_counts, &diag_counts, 0, &real_counts, &proof_counts, 99), 4);
         // Multiple universe metavariables from one diagnostic, realization, or proof run share their run's `created_after` even as `fallback` grows.
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag1_a), &run_counts, &diag_counts, &real_counts, &proof_counts, 20), 10);
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag1_b), &run_counts, &diag_counts, &real_counts, &proof_counts, 21), 10);
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag2), &run_counts, &diag_counts, &real_counts, &proof_counts, 22), 12);
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, real1), &run_counts, &diag_counts, &real_counts, &proof_counts, 25), 14);
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, proof1_a), &run_counts, &diag_counts, &real_counts, &proof_counts, 30), 15);
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, proof1_b), &run_counts, &diag_counts, &real_counts, &proof_counts, 31), 15);
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, proof2), &run_counts, &diag_counts, &real_counts, &proof_counts, 32), 18);
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, info_name), &run_counts, &diag_counts, &real_counts, &proof_counts, 99), 99);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag1_a), &run_counts, &diag_counts, 0, &real_counts, &proof_counts, 20), 10);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag1_b), &run_counts, &diag_counts, 0, &real_counts, &proof_counts, 21), 10);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag2), &run_counts, &diag_counts, 0, &real_counts, &proof_counts, 22), 12);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, real_d1), &run_counts, &diag_counts, 1, &real_counts, &proof_counts, 25), 14);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, real_d1), &run_counts, &diag_counts, 2, &real_counts, &proof_counts, 25), 25);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, real_d2), &run_counts, &diag_counts, 2, &real_counts, &proof_counts, 25), 16);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, proof1_a), &run_counts, &diag_counts, 0, &real_counts, &proof_counts, 30), 15);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, proof1_b), &run_counts, &diag_counts, 0, &real_counts, &proof_counts, 31), 15);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, proof2), &run_counts, &diag_counts, 0, &real_counts, &proof_counts, 32), 18);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, info_name), &run_counts, &diag_counts, 0, &real_counts, &proof_counts, 99), 99);
     }
 
     #[test]

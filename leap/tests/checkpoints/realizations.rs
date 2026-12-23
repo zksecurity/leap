@@ -1541,3 +1541,102 @@ theorem needs_kernel : 1 + 1 = 2 := by
         }
     }
 }
+
+/// Realizations executed inside `isolated_scope` (such as `Lean.Meta.realizeValue`) must produce the same `_uniq`
+/// names and `Std.HashSet FVarId` iteration order whether earlier proofs realized declarations inline on the owner
+/// or on separate proof readers, both inside a later proof and in a subsequent top-level command.
+#[test]
+fn isolated_realization_scope_keeps_fvar_hashset_order_schedule_independent() {
+    let source = r#"import Lean
+open Lean Elab Command Meta Tactic
+
+structure ProbeKey where
+  tag : Nat
+  deriving BEq, Hashable, TypeName
+
+structure ProbeVal where
+  order : String
+  deriving TypeName
+
+def probeOrder : MetaM (Array (Array Nat)) := do
+  let mut order := #[]
+  for _ in [:5] do
+    let pair ← withLocalDeclD `x (mkConst ``Nat) fun x =>
+      withLocalDeclD `y (mkConst ``Nat) fun y => do
+        let ids : Std.HashSet FVarId := ({} : Std.HashSet FVarId).insert x.fvarId! |>.insert y.fvarId!
+        return ids.toArray.map fun id => if id == x.fvarId! then 0 else 1
+    order := order.push pair
+  return order
+
+elab "probe_term" : term => do
+  let order ← probeOrder
+  return mkStrLit (toString order)
+
+def runProbeTerm : MetaM String := do
+  let e ← (Lean.Elab.Term.elabTerm (← `(probe_term)) none).run'
+  match e with
+  | .lit (.strVal s) => return s
+  | _ => return toString e
+
+def pairLists {α β} : List α → List β → List (α × β)
+  | [], _ => []
+  | _, [] => []
+  | a :: as, b :: bs => (a, b) :: pairLists as bs
+termination_by structural x => x
+
+def anchorT1 : Nat := 0
+def anchorA : Nat := 1
+def anchorB : Nat := 2
+def anchorInner : Nat := 3
+
+run_cmd liftCoreM do
+  enableRealizationsForConst ``anchorT1
+  enableRealizationsForConst ``anchorA
+  enableRealizationsForConst ``anchorB
+  enableRealizationsForConst ``anchorInner
+
+elab "warm_realize_in_t1" : tactic => do
+  let _ : ProbeVal ← Lean.Meta.realizeValue ``anchorT1 (ProbeKey.mk 0) do
+    return ⟨← runProbeTerm⟩
+
+elab "probe_realize_in_proof" : tactic => do
+  let val : ProbeVal ← Lean.Meta.realizeValue ``anchorA (ProbeKey.mk 1) do
+    let inner : ProbeVal ← Lean.Meta.realizeValue ``anchorInner (ProbeKey.mk 10) do
+      return ⟨← runProbeTerm⟩
+    let outer ← runProbeTerm
+    return ⟨inner.order ++ "|" ++ outer⟩
+  logInfo m!"proof realize order {val.order}"
+
+theorem t1 {α β} (xs : List α) (ys : List β) :
+    (pairLists xs ys).length = xs.length.min ys.length := by
+  warm_realize_in_t1
+  induction xs, ys using pairLists.induct <;> simp [pairLists, *]
+
+theorem t2 : 1 = 1 := by
+  probe_realize_in_proof
+  rfl
+
+run_cmd do
+  let val : ProbeVal ← liftTermElabM <| Lean.Meta.realizeValue ``anchorB (ProbeKey.mk 2) do
+    return ⟨← runProbeTerm⟩
+  logInfo m!"cmd realize order {val.order}"
+"#;
+    let project = fixture_header_references(&[("Aeneas", source)]);
+    let mut reference = None;
+    for width in ["0", "1", "2"] {
+        let out = project.0.join(width);
+        let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+        let row = rows(&out).remove(0);
+        assert_eq!(row["status"], "built", "{width}: {log}");
+        assert_eq!(log.contains("proof reader: completed=2 resumed=0 "), width != "0", "{width}: {log}");
+        let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap();
+        assert!(messages.contains("proof realize order ") && messages.contains("cmd realize order "), "{width}: {messages}");
+        match &reference {
+            None => reference = Some((messages, row["artifact"].clone())),
+            Some((ref_messages, ref_artifact)) => {
+                assert_eq!(&messages, ref_messages, "{width}: isolated-scope messages differed from inline");
+                assert_eq!(&row["artifact"], ref_artifact, "{width}: isolated-scope artifact differed from inline");
+            }
+        }
+    }
+}
