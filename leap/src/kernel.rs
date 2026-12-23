@@ -92,8 +92,7 @@ pub struct ToKernel {
     name_log: Vec<Name>,
     level_log: Vec<Level>,
     expr_log: Vec<Expr>,
-    /// Incremented whenever `exprs` is cleared wholesale (on `view_generation()` change or rollback across one),
-    /// so rolling back to an earlier checkpoint never drains an unrelated `expr_log` slice or shifts `name_log`/`level_log`.
+    /// Counts wholesale clears of `exprs`; a checkpoint from another epoch has no offset in `expr_log`.
     expr_epoch: u64,
     /// Constants declared under another name; while there are any, every term is the declaration's own (a lasting
     /// term may mention a renamed constant).
@@ -175,7 +174,6 @@ impl ToKernel {
             self.exprs = ExprMemo::default();
             self.expr_log.clear();
             self.expr_epoch += 1;
-            self.view = u64::MAX;
         }
         self.reset();
     }
