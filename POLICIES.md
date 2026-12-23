@@ -18,6 +18,10 @@ We maintain an [explicit list of old-version branches](release/old-branches.txt)
 
 Improvements and speed/memory optimizations target `main`, and `next` keeps merging them. Regular large-scale speed, memory and coverage regression tests monitor both `main` and `next`. For older version branches, we run only coverage regression tests, and only when such a branch changes.
 
+Changes flow in one direction. A change that isn't specific to one Lean version lands once, on `main`, and `main` is merged into `next` and into every maintained old-version branch after each landing. A change that only concerns one Lean version lands on that version's branch. Old-version branches are never merged into `main`.
+
+When `main` moves to a new Lean version, the old-version branch starts from `main`'s last commit before the move. It then merges the move itself with `git merge -s ours`, which records it as merged but keeps the old version's files, so that later merges of `main` bring only what came after. That skips everything in the move, so `next` may be ahead of `main` only by what its Lean version needs; this is checked before each move.
+
 The only changes that specifically target old-version branches are when they need critical correctness fixes. That means, even as an old-version branch merges `main`, we don't validate that the speed improvements that helped main also help that old-version branch.
 
 Each branch's kernel implements the kernel rules of that branch's Lean version, and only those: every leap release ships its own kernel build for its Lean version. `next` carries its Lean version's kernel rule changes on top of `main`'s kernel until it becomes `main`, and when `main` moves to a new Lean version, the previous version's branch keeps the kernel rules of its version.
