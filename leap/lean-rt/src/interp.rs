@@ -1813,7 +1813,10 @@ pub struct Rt<H: Host> {
     /// The constants forked processes learned as computed without an effect, which [`Rt::absorb`] may compute.
     pub(crate) pure_constants: rustc_hash::FxHashSet<u32>,
     /// Whether [`Rt::absorb`] computes a constant now: one outside [`Self::pure_constants`] is not computed on the way.
+    /// Computing learned pure constants ahead in [`Rt::absorb`]: reject unlearned constants and stdio.
     pub(crate) absorbing: bool,
+    /// Preparing learned code or computing pure constants in [`Rt::absorb`]: the zygote has no active module.
+    pub(crate) absorbing_learned: bool,
     /// The key of the function directory the imports were numbered by, when they come from or go to the directory
     /// cache: runs under the same key number every imported function alike.
     pub(crate) directory_key: Option<blake3::Hash>,
@@ -1881,7 +1884,7 @@ pub(crate) fn observe_str_capi(addr: usize) {
 
 impl<H: Host> Rt<H> {
     pub fn new(host: H) -> Self {
-        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), import_thunks: false, trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), changed_cells: FxHashMap::default(), learning: None, pure_constants: Default::default(), absorbing: false, directory_key: None, slots_cache: Default::default(), file_name_ptr: 0, file_name_observed: false, ref_undo_active: false, ref_undo_local_context: None, ref_undo: None, ref_undo_stack: Vec::new(), shared_refs: None }
+        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), import_thunks: false, trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), changed_cells: FxHashMap::default(), learning: None, pure_constants: Default::default(), absorbing: false, absorbing_learned: false, directory_key: None, slots_cache: Default::default(), file_name_ptr: 0, file_name_observed: false, ref_undo_active: false, ref_undo_local_context: None, ref_undo: None, ref_undo_stack: Vec::new(), shared_refs: None }
     }
 
     /// Configure where resolved native call-slot sidecars are read from and persisted.
@@ -3225,10 +3228,34 @@ impl<H: Host> Rt<H> {
         v
     }
 
+    /// Whether [`Rt::absorb`] is currently preparing learned code or computing pure constants in the zygote.
+    #[inline]
+    pub fn is_absorbing_learned(&self) -> bool {
+        self.absorbing_learned
+    }
+
     /// Prepare `f`'s code now ([`crate::learned`]).
+    #[cfg(test)]
     pub(crate) fn code_of(&mut self, f: u32) { self.cached_code(f); }
 
+    /// Prepare `f`'s code now ([`crate::learned`]), returning `false` without caching when ownership checking had to
+    /// defer because a callee signature could not be resolved during absorption.
+    pub(crate) fn try_code_of(&mut self, f: u32) -> bool {
+        if self.fns[f as usize].code.is_some() {
+            return true;
+        }
+        let Some((p, _)) = self.code_checked(f, true) else {
+            return false;
+        };
+        self.install_cached_code(f, p);
+        true
+    }
+
     fn code(&mut self, f: u32) -> Prog {
+        self.code_checked(f, false).expect("unchecked code returned").0
+    }
+
+    fn code_checked(&mut self, f: u32, defer_unchecked: bool) -> Option<(Prog, bool)> {
         // Preparing an IR function body on first call (decoding literals / interning names) is runtime setup, not
         // command work (ideas/heartbeats.md, rule 6): restore the heartbeat counter on every exit from the slow path.
         struct RestoreBeats(u64);
@@ -3236,13 +3263,14 @@ impl<H: Host> Rt<H> {
             fn drop(&mut self) { crate::obj::set_heartbeats(self.0); }
         }
         let _restore_beats = RestoreBeats(crate::obj::heartbeats());
-        if self.check_ownership {
-            self.check_function(f);
+        let checked = !self.check_ownership || self.check_function(f);
+        if !checked && defer_unchecked {
+            return None;
         }
-        if self.prepared.is_some()
+        if checked && self.prepared.is_some()
             && let Some(p) = self.prepared_code(f)
         {
-            return p;
+            return Some((p, true));
         }
         struct Res<'a, H: Host>(&'a mut Rt<H>, Vec<u32>);
         impl<H: Host> Resolve for Res<'_, H> {
@@ -3278,10 +3306,10 @@ impl<H: Host> Rt<H> {
         let lits = if self.prepared.is_some() { crate::prepared::literals(&tree) } else { Vec::new() };
         let bi = |g: u32| self.builtin(g);
         let p = flatten(f, tree, &bi);
-        if self.prepared.is_some() {
+        if checked && self.prepared.is_some() {
             self.record_prepared(f, &p, &decoded, &inlined, &lits);
         }
-        p
+        Some((p, checked))
     }
 
     // Recognize a fold in the function that projects its accumulator, before inlining can
@@ -3295,11 +3323,8 @@ impl<H: Host> Rt<H> {
         });
     }
 
-    fn cached_code(&mut self, f: u32) -> &'static Prog {
-        if let Some(c) = self.fns[f as usize].code {
-            return c;
-        }
-        let c: &'static Prog = Box::leak(Box::new(self.code(f)));
+    fn install_cached_code(&mut self, f: u32, p: Prog) -> &'static Prog {
+        let c: &'static Prog = Box::leak(Box::new(p));
         self.fns.set_code(f as usize, c);
         let fun = &self.fns[f as usize];
         if matches!(fun.kind, Kind::Ir) && c.np > 0 && fun.native.is_none() && !self.has_image_native(f) {
@@ -3307,6 +3332,18 @@ impl<H: Host> Rt<H> {
         }
         self.learn_code(f);
         c
+    }
+
+    fn cached_code(&mut self, f: u32) -> &'static Prog {
+        if let Some(c) = self.fns[f as usize].code {
+            return c;
+        }
+        let (p, checked) = self.code_checked(f, false).expect("unchecked code returned");
+        if checked {
+            self.install_cached_code(f, p)
+        } else {
+            Box::leak(Box::new(p))
+        }
     }
 
     /// The body that calls of `g` from `f` run inline: a small function run from its IR (not a constant, nor `f`
@@ -3586,6 +3623,9 @@ impl<H: Host> Rt<H> {
             self.unwind_frames(base, result.is_err());
             return result;
         }
+        if self.fns[f as usize].head.is_none() {
+            let _ = H::resolve(self, f)?;
+        }
         if let Some(h) = self.fns[f as usize].head.as_ref() {
             for (p, &a) in h.params.iter().zip(args) {
                 if p.ty.is_obj() && !p.borrow {
@@ -3735,27 +3775,31 @@ impl<H: Host> Rt<H> {
             Kind::PrimBorrow(_) | Kind::PrimDecl(_) | Kind::PrimTyped(_) => unreachable!(),
             Kind::Alias(imp) => {
                 let imp = *imp;
+                if self.fns[f as usize].head.is_none() {
+                    let _ = H::resolve(self, f)?;
+                }
+                if self.fns[imp as usize].head.is_none() {
+                    let _ = H::resolve(self, imp)?;
+                }
                 // The caller passed arguments as the extern declares them. The implementation takes the relevant ones
                 // (stock's `emitSimpleExternalCall` drops the erased ones), each owned or borrowed as it declares.
                 let (ext, own) = (&self.fns[f as usize].head, &self.fns[imp as usize].head);
+                let (Some(e), Some(i)) = (ext, own) else {
+                    return trap(format!("missing declaration for alias {}", self.fns[f as usize].name().to_string()));
+                };
                 let mut passed = Vec::with_capacity(args.len());
                 let mut after = Vec::new();
-                match (ext, own) {
-                    (Some(e), Some(i)) => {
-                        let relevant = e.params.iter().zip(args).filter(|(pe, _)| pe.ty != Ty::Erased);
-                        for ((pe, &a), pi) in relevant.zip(&i.params) {
-                            if pe.ty.is_obj() {
-                                if pe.borrow && !pi.borrow {
-                                    // SAFETY: `a` is a live borrowed object argument retained for the callee's owned parameter.
-                                    unsafe { Ref::from_word(a) }.retain_n(1);
-                                } else if !pe.borrow && pi.borrow {
-                                    after.push(a);
-                                }
-                            }
-                            passed.push(a);
+                let relevant = e.params.iter().zip(args).filter(|(pe, _)| pe.ty != Ty::Erased);
+                for ((pe, &a), pi) in relevant.zip(&i.params) {
+                    if pe.ty.is_obj() {
+                        if pe.borrow && !pi.borrow {
+                            // SAFETY: `a` is a live borrowed object argument retained for the callee's owned parameter.
+                            unsafe { Ref::from_word(a) }.retain_n(1);
+                        } else if !pe.borrow && pi.borrow {
+                            after.push(a);
                         }
                     }
-                    _ => passed.extend_from_slice(args),
+                    passed.push(a);
                 }
                 let r = self.call(imp, &passed);
                 for a in after {
@@ -3766,7 +3810,15 @@ impl<H: Host> Rt<H> {
             }
             Kind::Expand(full) => {
                 let full = *full;
-                let (red, fh) = (self.fns[f as usize].head.as_ref().unwrap(), self.fns[full as usize].head.as_ref().unwrap());
+                if self.fns[f as usize].head.is_none() {
+                    let _ = H::resolve(self, f)?;
+                }
+                if self.fns[full as usize].head.is_none() {
+                    let _ = H::resolve(self, full)?;
+                }
+                let (Some(red), Some(fh)) = (self.fns[f as usize].head.as_ref(), self.fns[full as usize].head.as_ref()) else {
+                    return trap(format!("missing declaration for {}", self.fns[f as usize].name().to_string()));
+                };
                 let mut all = Vec::with_capacity(fh.params.len());
                 let mut after = Vec::new();
                 let mut it = red.params.iter().zip(args);
@@ -8765,6 +8817,183 @@ mod tests {
         // `Some(Some(addr))` routes directly to the visible module's handle address.
         let (rt_visible, f3) = make_rt(Some(Some(0x1234)));
         assert_eq!(rt_visible.foreign_address(f3), Some(0x1234));
+    }
+
+    #[test]
+    fn absorbed_ownership_check_resolves_available_and_defers_unresolved_callees() {
+        use crate::views::{IrArg, IrDecl, IrDeclInfo, IrExpr, IrFnBody, IrParam, IrType, Name};
+        struct ResolveHost {
+            decl: Option<(u32, Obj<IrDecl>)>,
+            saw_absorbing: bool,
+        }
+        impl Host for ResolveHost {
+            fn can_hold_local_handles(&self) -> bool { false }
+            fn ext_tag(_: &mut Rt<Self>, _: Ref<'_>) -> R<usize> { unreachable!() }
+            fn ext_proj<'a>(_: &mut Rt<Self>, _: Ref<'a>, _: usize) -> R<Ref<'a>> { unreachable!() }
+            fn ext_sproj(_: &mut Rt<Self>, _: Ref<'_>, _: usize, _: usize) -> R<u64> { unreachable!() }
+            fn resolve(rt: &mut Rt<Self>, f: u32) -> R<bool> {
+                if rt.is_absorbing_learned() {
+                    rt.host.saw_absorbing = true;
+                }
+                if let Some((target, decl)) = &rt.host.decl && *target == f {
+                    let d = decl.clone();
+                    rt.add_ir_decl(d.borrow());
+                    return Ok(true);
+                }
+                Ok(false)
+            }
+        }
+        let id = Obj::<crate::view::Nat>::small;
+        let mk_callee = |name: &str| {
+            let params = Obj::array_of([Obj::<IrParam>::new(id(0), true, Obj::<IrType>::object())].into_iter());
+            let body = Obj::<IrFnBody>::ret(Obj::<IrArg>::erased());
+            let info = Obj::<IrDeclInfo>::new(Obj::none(), id(0), id(1));
+            Obj::<IrDecl>::fdecl(Obj::<Name>::of_str(name), params, Obj::<IrType>::object(), body, info)
+        };
+        let mk_caller = |name: &str, callee: &str| {
+            // `x_0` is borrowed; calling `callee x_0` without `inc` is valid only when `callee` borrows `x_0`.
+            let params = Obj::array_of([Obj::<IrParam>::new(id(0), true, Obj::<IrType>::object())].into_iter());
+            let body = Obj::<IrFnBody>::vdecl(
+                id(1),
+                Obj::<IrType>::object(),
+                Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), Obj::array_of([Obj::<IrArg>::var(id(0))].into_iter())),
+                Obj::<IrFnBody>::ret(Obj::<IrArg>::var(id(1))),
+            );
+            let info = Obj::<IrDeclInfo>::new(Obj::none(), id(0), id(2));
+            Obj::<IrDecl>::fdecl(Obj::<Name>::of_str(name), params, Obj::<IrType>::object(), body, info)
+        };
+        let learned = |name| (crate::native::encode_name(Obj::<Name>::of_str(name).borrow()), 0, false);
+
+        // 1. Unresolved callee during absorb (e.g. multi-owner callee): defer preparing rather than aborting,
+        //    then check cleanly once the callee resolves in a lane.
+        let mut rt = Rt::new(ResolveHost { decl: None, saw_absorbing: false });
+        rt.check_ownership = true;
+        rt.add_ir_decl(mk_caller("Test.absorbCallerUnres", "Test.absorbCalleeUnres").borrow());
+        let caller = rt.find_str("Test.absorbCallerUnres").unwrap();
+        let callee = rt.fun_id_of(Obj::<Name>::of_str("Test.absorbCalleeUnres").borrow());
+        let (_, prepared) = rt.absorb(&[learned("Test.absorbCallerUnres")]);
+        assert!(rt.host.saw_absorbing);
+        assert_eq!(prepared, 0, "caller with unresolved callee must defer during absorb");
+        assert!(rt.fns[caller as usize].code.is_none());
+        rt.host.decl = Some((callee, mk_callee("Test.absorbCalleeUnres")));
+        let arg = Obj::string("borrowed");
+        assert_eq!(rt.call(caller, &[arg.borrow().addr() as u64]).unwrap(), bx(0) as u64);
+        assert!(rt.fns[caller as usize].code.is_some());
+        assert_eq!(arg.borrow().ref_count(), 1);
+        drop(arg);
+
+        // 2. Single-owner callee resolved via `Host::resolve` during absorb: check and prepare cleanly.
+        let mut rt2 = Rt::new(ResolveHost { decl: None, saw_absorbing: false });
+        rt2.check_ownership = true;
+        rt2.add_ir_decl(mk_caller("Test.absorbCallerRes", "Test.absorbCalleeRes").borrow());
+        let caller2 = rt2.find_str("Test.absorbCallerRes").unwrap();
+        let callee2 = rt2.fun_id_of(Obj::<Name>::of_str("Test.absorbCalleeRes").borrow());
+        rt2.host.decl = Some((callee2, mk_callee("Test.absorbCalleeRes")));
+        let (_, prepared2) = rt2.absorb(&[learned("Test.absorbCallerRes")]);
+        assert!(rt2.host.saw_absorbing);
+        assert_eq!(prepared2, 1, "caller with resolved callee prepares during absorb");
+        assert!(rt2.fns[caller2 as usize].code.is_some());
+    }
+
+    #[test]
+    fn call_borrowing_alias_and_expand_resolve_unloaded_declarations() {
+        use crate::views::{IrArg, IrDecl, IrDeclInfo, IrFnBody, IrParam, IrType, Name};
+        struct RebindHost {
+            decls: FxHashMap<u32, Obj<IrDecl>>,
+        }
+        impl Host for RebindHost {
+            fn can_hold_local_handles(&self) -> bool { false }
+            fn ext_tag(_: &mut Rt<Self>, _: Ref<'_>) -> R<usize> { unreachable!() }
+            fn ext_proj<'a>(_: &mut Rt<Self>, _: Ref<'a>, _: usize) -> R<Ref<'a>> { unreachable!() }
+            fn ext_sproj(_: &mut Rt<Self>, _: Ref<'_>, _: usize, _: usize) -> R<u64> { unreachable!() }
+            fn resolve(rt: &mut Rt<Self>, f: u32) -> R<bool> {
+                if let Some(d) = rt.host.decls.get(&f).cloned() {
+                    rt.add_ir_decl(d.borrow());
+                    return Ok(true);
+                }
+                Ok(false)
+            }
+        }
+        let id = Obj::<crate::view::Nat>::small;
+        // 1. `call_borrowing` on a reset function taking an owned object argument must resolve `head`
+        //    and retain the argument before calling, so the caller keeps its reference alive.
+        let mut rt = Rt::new(RebindHost { decls: FxHashMap::default() });
+        let consume_decl = {
+            let params = Obj::array_of([Obj::<IrParam>::new(id(0), false, Obj::<IrType>::object())].into_iter());
+            let body = Obj::<IrFnBody>::dec(id(0), id(1), false, false, Obj::<IrFnBody>::ret(Obj::<IrArg>::erased()));
+            let info = Obj::<IrDeclInfo>::new(Obj::none(), id(0), id(1));
+            Obj::<IrDecl>::fdecl(Obj::<Name>::of_str("Test.rebindConsume"), params, Obj::<IrType>::object(), body, info)
+        };
+        let f_consume = rt.fun_id_of(Obj::<Name>::of_str("Test.rebindConsume").borrow());
+        rt.add_ir_decl(consume_decl.borrow());
+        rt.reset_fun_for_rebind(f_consume);
+        rt.host.decls.insert(f_consume, consume_decl);
+        let arg = Obj::string("keep alive");
+        assert_eq!(rt.call_borrowing(f_consume, &[arg.borrow().addr() as u64]).unwrap(), bx(0) as u64);
+        assert_eq!(arg.borrow().ref_count(), 1, "caller must retain its reference after call_borrowing");
+        drop(arg);
+
+        // 2. `Kind::Alias` with an unloaded implementation must resolve `imp` and retain/drop across
+        //    borrowed-vs-owned boundaries and drop erased arguments.
+        let alias_ext_decl = {
+            let params = Obj::array_of([
+                Obj::<IrParam>::new(id(0), false, Obj::<IrType>::erased()),
+                Obj::<IrParam>::new(id(1), true, Obj::<IrType>::object()),
+            ].into_iter());
+            let ext_list = Obj::scalar(0).downcast().unwrap();
+            Obj::<IrDecl>::extern_(Obj::<Name>::of_str("Test.rebindExt"), params, Obj::<IrType>::object(), ext_list)
+        };
+        let alias_imp_decl = {
+            let params = Obj::array_of([Obj::<IrParam>::new(id(0), false, Obj::<IrType>::object())].into_iter());
+            let body = Obj::<IrFnBody>::dec(id(0), id(1), false, false, Obj::<IrFnBody>::ret(Obj::<IrArg>::erased()));
+            let info = Obj::<IrDeclInfo>::new(Obj::none(), id(0), id(1));
+            Obj::<IrDecl>::fdecl(Obj::<Name>::of_str("Test.rebindImp"), params, Obj::<IrType>::object(), body, info)
+        };
+        let f_ext = rt.fun_id_of(Obj::<Name>::of_str("Test.rebindExt").borrow());
+        let f_imp = rt.fun_id_of(Obj::<Name>::of_str("Test.rebindImp").borrow());
+        rt.add_ir_decl(alias_ext_decl.borrow());
+        rt.add_ir_decl(alias_imp_decl.borrow());
+        rt.export(f_ext, f_imp);
+        rt.reset_fun_for_rebind(f_imp);
+        rt.host.decls.insert(f_imp, alias_imp_decl);
+        let arg2 = Obj::string("alias borrowed");
+        assert_eq!(rt.call(f_ext, &[bx(0) as u64, arg2.borrow().addr() as u64]).unwrap(), bx(0) as u64);
+        assert_eq!(arg2.borrow().ref_count(), 1, "alias must retain borrowed arg for owned imp");
+        drop(arg2);
+
+        // 3. `Kind::Expand` with unloaded reduced and full declarations must resolve both without panicking,
+        //    and trap cleanly when a declaration is genuinely missing.
+        let full_decl = {
+            let params = Obj::array_of([
+                Obj::<IrParam>::new(id(0), false, Obj::<IrType>::erased()),
+                Obj::<IrParam>::new(id(1), false, Obj::<IrType>::object()),
+            ].into_iter());
+            let body = Obj::<IrFnBody>::dec(id(1), id(1), false, false, Obj::<IrFnBody>::ret(Obj::<IrArg>::erased()));
+            let info = Obj::<IrDeclInfo>::new(Obj::none(), id(0), id(2));
+            Obj::<IrDecl>::fdecl(Obj::<Name>::of_str("Test.rebindFull"), params, Obj::<IrType>::object(), body, info)
+        };
+        let red_decl = {
+            let params = Obj::array_of([Obj::<IrParam>::new(id(0), true, Obj::<IrType>::object())].into_iter());
+            let body = Obj::<IrFnBody>::ret(Obj::<IrArg>::erased());
+            let info = Obj::<IrDeclInfo>::new(Obj::none(), id(0), id(1));
+            Obj::<IrDecl>::fdecl(Obj::<Name>::of_str("Test.rebindFull._redArg"), params, Obj::<IrType>::object(), body, info)
+        };
+        let f_full = rt.fun_id_of(Obj::<Name>::of_str("Test.rebindFull").borrow());
+        let f_red = rt.fun_id_of(Obj::<Name>::of_str("Test.rebindFull._redArg").borrow());
+        rt.add_ir_decl(full_decl.borrow());
+        rt.add_ir_decl(red_decl.borrow());
+        rt.fns[f_red as usize].kind = Kind::Expand(f_full);
+        rt.reset_fun_for_rebind(f_red);
+        rt.reset_fun_for_rebind(f_full);
+        // Without declarations available, `Kind::Expand` traps instead of panicking.
+        assert!(rt.call(f_red, &[bx(0) as u64]).is_err());
+        // With declarations available, `Kind::Expand` resolves both and converts borrowed -> owned.
+        rt.host.decls.insert(f_red, red_decl);
+        rt.host.decls.insert(f_full, full_decl);
+        let arg3 = Obj::string("expand borrowed");
+        assert_eq!(rt.call(f_red, &[arg3.borrow().addr() as u64]).unwrap(), bx(0) as u64);
+        assert_eq!(arg3.borrow().ref_count(), 1, "expand must retain borrowed arg for owned full");
+        drop(arg3);
     }
 
 }

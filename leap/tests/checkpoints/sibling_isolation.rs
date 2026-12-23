@@ -1231,3 +1231,116 @@ fn sibling_isolation_simproc() {
         precompile: false,
     });
 }
+
+/// Absorbing learned macros in the zygote under `LEAP_CHECK_OWNERSHIP=1`:
+/// 1. A `module` file's public macro calls a private `meta def` with a borrowed parameter whose IR lives
+///    in `Section::Ir`. After an unrelated module is restored last in the zygote (`exts.visible`/`project`
+///    no longer includes the macro's module while `e.module == Name::ANON`), absorption must still resolve
+///    the unique private callee's signature instead of assuming owned arguments and aborting.
+/// 2. A single-owner macro calling a colliding multi-owner helper with a borrowed parameter must defer
+///    preparing/checking to lanes (where the visible owner resolves) rather than aborting in the zygote.
+#[test]
+fn sibling_isolation_absorb_ownership_check() {
+    let fixture = Project::temporary("sib_absorb_rc");
+    let root = &fixture.0;
+    let stock_inst = root.join("install-stock");
+    std::fs::create_dir_all(&stock_inst).unwrap();
+    let (_, _, elan) = leap_install(&stock_inst);
+    let toolchain = env!("LEAN_ELAN");
+    let files: &[(&str, &str)] = &[
+        (
+            "S/Unrolled.lean",
+            "module\npublic meta import Lean\nopen Lean\n@[noinline] private meta def shapeOf (n : Name) : MacroM Nat :=\n  match n with\n  | .str _ \"a\" => pure 11\n  | _ => pure 22\npublic section\nsyntax \"p2_partial%\" ident : term\nmacro_rules\n  | `(p2_partial% $id:ident) => do\n    let n := id.getId\n    let a ← shapeOf n\n    let b ← shapeOf n\n    return Syntax.mkNumLit (toString (a + b))\nend\n",
+        ),
+        (
+            "S/SibA.lean",
+            "module\npublic meta import Lean\nopen Lean\n@[noinline] public meta def sharedBorrow (n : Name) : MacroM Nat :=\n  match n with\n  | .str _ \"a\" => pure 10\n  | _ => pure 20\n",
+        ),
+        (
+            "S/SibB.lean",
+            "module\npublic meta import Lean\nopen Lean\n@[noinline] public meta def sharedBorrow (n : Name) : MacroM Nat :=\n  match n with\n  | .str _ \"a\" => pure 100\n  | _ => pure 200\n",
+        ),
+        (
+            "S/CallA.lean",
+            "module\npublic meta import S.SibA\npublic meta import Lean\nopen Lean\npublic section\nsyntax \"call_sib_a%\" ident : term\nmacro_rules\n  | `(call_sib_a% $id:ident) => do\n    let n := id.getId\n    let a ← sharedBorrow n\n    let b ← sharedBorrow n\n    return Syntax.mkNumLit (toString (a + b))\nend\n",
+        ),
+        (
+            "S/CallB.lean",
+            "module\npublic meta import S.SibB\npublic meta import Lean\nopen Lean\npublic section\nsyntax \"call_sib_b%\" ident : term\nmacro_rules\n  | `(call_sib_b% $id:ident) => do\n    let n := id.getId\n    let a ← sharedBorrow n\n    let b ← sharedBorrow n\n    return Syntax.mkNumLit (toString (a + b))\nend\n",
+        ),
+        (
+            "S/Use1.lean",
+            "module\nimport S.Unrolled\nimport S.CallA\ndef use1 : Nat := (p2_partial% a) + (call_sib_a% a)\nexample : use1 = 42 := rfl\n",
+        ),
+        (
+            "S/Unrelated.lean",
+            "module\n@[expose] public def unrelatedVal : Nat := 7\n",
+        ),
+        (
+            "S/Join.lean",
+            "module\nimport S.Use1\nimport S.Unrelated\nimport S.Unrolled\nimport S.CallA\ndef joinVal : Nat := (p2_partial% b) + (call_sib_a% b) + unrelatedVal\nexample : joinVal = 91 := rfl\n",
+        ),
+        (
+            "S/Leaf1.lean",
+            "module\nimport S.Join\nimport S.Unrolled\ndef leaf1 : Nat := p2_partial% a\nexample : leaf1 = 22 := rfl\n",
+        ),
+        (
+            "S/Leaf2.lean",
+            "module\nimport S.Unrelated\nimport S.CallB\ndef leaf2 : Nat := (call_sib_b% a) + unrelatedVal\nexample : leaf2 = 207 := rfl\n",
+        ),
+    ];
+
+    let ws_stock = root.join("stock");
+    write_sibling_workspace(&ws_stock, files, false);
+    let mut stock_cmd = Command::new(elan.join("toolchains").join(toolchain).join("bin/lake"));
+    stock_cmd
+        .current_dir(&ws_stock)
+        .args(["build"])
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let stock_out = run_fixture_command(&mut stock_cmd);
+    assert!(
+        stock_out.status.success(),
+        "sib_absorb_rc: stock lake build failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&stock_out.stdout),
+        String::from_utf8_lossy(&stock_out.stderr),
+    );
+
+    for (label, lanes, interp) in [("j1-rc", "1", false), ("j1-rc-interp", "1", true)] {
+        let ws = root.join(label);
+        let inst = root.join(format!("install-{label}"));
+        std::fs::create_dir_all(&inst).unwrap();
+        let (leap, leap_home, elan) = leap_install(&inst);
+        write_sibling_workspace(&ws, files, false);
+        let mut cmd = Command::new(&leap);
+        cmd.current_dir(&ws)
+            .args(["build"])
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+            .env("LEAP_BUILD_LANES", lanes)
+            .env("LEAP_CHECK_OWNERSHIP", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE");
+        if interp {
+            cmd.env("LEAP_NATIVE", "off");
+        }
+        let out = run_fixture_command(&mut cmd);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "sib_absorb_rc/{label}: leap build failed (exit {:?})\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            out.status.code()
+        );
+        let build_log = std::fs::read_to_string(ws.join(".lake/leap/build.log")).unwrap_or_default();
+        assert!(
+            build_log.contains("[learned] "),
+            "sib_absorb_rc/{label}: expected zygote learned absorption to run\nbuild.log:\n{build_log}",
+        );
+    }
+}

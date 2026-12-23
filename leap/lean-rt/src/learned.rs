@@ -210,11 +210,11 @@ impl<H: Host> Rt<H> {
                 entries.push((f, *computed));
             }
         }
+        self.absorbing_learned = true;
         for (f, computed) in entries {
             // Decode the signature (`Head`'s `Deref`) here, before the fork, rather than in each process.
             if let Some(h) = &self.fns[f as usize].head { let _: &crate::ir::DeclHead = h; }
-            if self.fns[f as usize].code.is_none() && self.preparable(f) {
-                self.code_of(f);
+            if self.fns[f as usize].code.is_none() && self.preparable(f) && self.try_code_of(f) {
                 prepared += 1;
             }
             if computed {
@@ -238,6 +238,7 @@ impl<H: Host> Rt<H> {
             }
         }
         self.absorbing = false;
+        self.absorbing_learned = false;
         self.refuse_signature_errors();
         (added, prepared)
     }

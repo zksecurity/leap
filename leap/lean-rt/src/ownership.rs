@@ -456,8 +456,22 @@ impl Check<'_> {
 
 impl<H: crate::interp::Host> crate::interp::Rt<H> {
     /// Check function `f`'s ownership discipline when it runs from an IR declaration: a violation ends the process
-    /// with a report.
-    pub(crate) fn check_function(&mut self, f: u32) {
+    /// with a report. During [`Rt::absorb`], returns `false` without checking when a callee called with variable
+    /// arguments still has no declaration (for example, a multi-owner callee skipped in the zygote), so lanes check
+    /// `f` once in scope rather than assuming all arguments are owned.
+    pub(crate) fn check_function(&mut self, f: u32) -> bool {
+        fn collect_fap_callees(b: &Block, out: &mut Vec<u32>) {
+            for i in &b.instrs {
+                if let Instr::VDecl(_, _, Expr::Fap(g, ys)) = i
+                    && ys.iter().any(|a| matches!(a, Arg::Var(_)))
+                {
+                    out.push(*g);
+                }
+            }
+            if let Term::Case(_, _, _, alts) = &*b.term {
+                for (_, _, a) in alts { collect_fap_callees(a, out); }
+            }
+        }
         struct Res<'a, H: crate::interp::Host>(&'a mut crate::interp::Rt<H>, Vec<u32>);
         impl<H: crate::interp::Host> Resolve for Res<'_, H> {
             fn fun(&mut self, name: crate::obj::Ref<'_, crate::views::Name>) -> u32 {
@@ -469,7 +483,7 @@ impl<H: crate::interp::Host> crate::interp::Rt<H> {
         let fun = &self.fns[f as usize];
         let name = fun.name().to_string();
         if !matches!(fun.kind, crate::interp::Kind::Ir) || fun.host || exempt(&name) || !fun.head.as_ref().is_some_and(|h| !h.is_extern()) {
-            return;
+            return true;
         }
         let head = self.fns[f as usize].head.take().unwrap();
         let mut res = Res(self, Vec::new());
@@ -483,6 +497,16 @@ impl<H: crate::interp::Host> crate::interp::Rt<H> {
                 let _ = H::resolve(self, g);
             }
         }
+        if self.absorbing_learned {
+            let mut fap_callees = Vec::new();
+            collect_fap_callees(&code.body, &mut fap_callees);
+            for jp in &code.jps {
+                collect_fap_callees(&jp.body, &mut fap_callees);
+            }
+            if fap_callees.into_iter().any(|g| self.fns[g as usize].head.is_none()) {
+                return false;
+            }
+        }
         let own = self.fns[f as usize].head.as_ref().unwrap().params.clone();
         let params = |g: u32| self.fns[g as usize].head.as_ref().map(|h| h.params.clone());
         let callee = |g: u32| self.fns[g as usize].name().to_string();
@@ -491,5 +515,6 @@ impl<H: crate::interp::Host> crate::interp::Rt<H> {
             eprintln!("ownership: {name}: {e}");
             std::process::abort();
         }
+        true
     }
 }

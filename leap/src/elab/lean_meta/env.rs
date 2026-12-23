@@ -12938,6 +12938,29 @@ pub(super) fn restored_current_module_id<C: Core>(rt: &Rt<H<C>>) -> Option<Modul
     })
 }
 
+/// The IR declaration named `n` (borrowed) from its unique owning build module, used while absorbing
+/// learned functions in the zygote where no module is active (`exts.visible`/`project` may still hold
+/// the last restored module's view). Returns `None` when multiple build modules own `n`.
+pub fn unambiguous_build_ir_decl<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> Option<Ref<'static>> {
+    let key = ir_name_key_ref(n);
+    if rt.host.exts.artifacts.ir_owners.has_multi() && rt.host.exts.artifacts.ir_owners.is_multi(key) {
+        return None;
+    }
+    let hash = CachedIrDecl::hash(n);
+    if let Some(e) = rt.host.exts.build_ir_cache.find(hash, |e| e.matches(hash, n)) {
+        return Some(e.decl);
+    }
+    if rt.host.exts.has_unresolved_ir_unknown() && rt.host.exts.artifacts.ir_owners.get(key).is_none() {
+        ensure_ir_for_name(rt, n, key, None);
+    }
+    let owners = rt.host.exts.artifacts.ir_owners.get(key)?;
+    let [id] = *owners.as_slice() else {
+        return None;
+    };
+    ensure_module_ir_by_id(rt, id);
+    find_ir_decl_in_module(rt, id, n)
+}
+
 /// The IR declaration named `n` (borrowed) exported by a finished build module imported by the current module
 /// (or by the just-restored module itself during zygote warming, or by an enclosing elaboration scope when
 /// running inside an isolated scope).
