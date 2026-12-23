@@ -64,12 +64,12 @@ def aliasNat : Type := Nat
 unif_hint aliasHint (x : Type) where
   x =?= aliasNat |- x =?= Nat
 
-theorem afterUnrelatedHint {ι : Type} {π : ι → Type} [∀ a, ExtRel (π a)] (f g : ∀ a, π a) :
+theorem afterUnrelatedHint {ι : Type} {π : ι → Type} [∀ b, ExtRel (π b)] (f g : ∀ b, π b) :
     BaseRel.rel f g → True := fun _ => trivial
 
 /--
-info: @afterUnrelatedHint : ∀ {ι : Type} {π : ι → Type} [inst : (a : ι) → ExtRel (π a)] (f g : (a : ι) → π a),
-  @BaseRel.rel ((a : ι) → π a) (@ExtRel.toBaseRel ((a : ι) → π a) (@piExtRel ι π inst)) f g → True
+info: @afterUnrelatedHint : ∀ {ι : Type} {π : ι → Type} [inst : (b : ι) → ExtRel (π b)] (f g : (b : ι) → π b),
+  @BaseRel.rel ((b : ι) → π b) (@ExtRel.toBaseRel ((b : ι) → π b) (@piExtRel ι π inst)) f g → True
 -/
 #guard_msgs in
 set_option pp.all true in
