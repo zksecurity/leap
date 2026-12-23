@@ -2465,6 +2465,7 @@ mod invalidation_tests {
 
     #[test]
     fn synth_436_xcache_hit_preserves_consulted_classes_for_defeq_deps() {
+        use crate::expr::BI;
         let (mut m, my_lt, _my_dec, _my_sup, my_lt_e, _my_dec_e) = setup_pi_binder_synth();
         let one = m.st.lv.one();
         let type0 = m.st.sort(one);
@@ -2485,7 +2486,11 @@ mod invalidation_tests {
         m.synth.clear_answers();
         let hits_before = m.xcache.hits;
 
-        let (res, deps) = m.with_own_deps(|m| m.synth_instance(goal));
+        m.synth.comparing += 1;
+        let outer = std::mem::take(&mut m.synth.deps);
+        let res = m.synth_instance(goal);
+        m.synth.comparing -= 1;
+        let deps = std::mem::replace(&mut m.synth.deps, outer);
         assert!(res.unwrap().is_some());
         assert_eq!(m.xcache.hits, hits_before + 1);
         assert!(deps.has_searches(), "xcache hit must report consulted classes to enclosing defeq comparisons");
