@@ -1511,6 +1511,13 @@ impl PrecomputedUserCache {
     }
 }
 
+/// Trial (`LEAP_TRIAL_IMAGE_BELOW=H`): the build's kernel image holds the workspace's modules of a height below H, where a
+/// module that imports none of the workspace has height 0 and any other one more than its highest import.
+pub(super) fn image_below() -> Option<usize> { std::env::var("LEAP_TRIAL_IMAGE_BELOW").ok().map(|h| h.parse().expect("a height")) }
+
+/// Trial (`LEAP_TRIAL_NO_CAPTURE`): the build writes no workspace kernel image.
+fn no_capture() -> bool { std::env::var_os("LEAP_TRIAL_NO_CAPTURE").is_some() }
+
 struct WsKernelCapture {
     cache_source: std::path::PathBuf,
     /// Selected workspace indices (all >= `layout.dep_end`) whose settlement triggers image capture.
@@ -2083,6 +2090,7 @@ impl<'a> Zygote<'a> {
             };
             match load_res {
                 Ok(()) => {
+                    lean_rt::interp::trial_mark(&format!("loaded an image of {} modules", pre.manifest.modules.len()));
                     super::cache::touch_lease(&ws_root, &pre.cache_key);
                     self.cx.e.m.root_kernels.sources.image = Some((ws_img_path, pre.sections.clone()));
                     self.cx.e.m.root_kernels.sources.partial_axioms = self.cx.artifacts.partial_axioms().to_vec();
@@ -2121,7 +2129,7 @@ impl<'a> Zygote<'a> {
                         .filter(|&&(k, _, _)| in_ws_image.contains(&(k as u32)))
                         .count();
                     let delta_count = ws_prefix.len().saturating_sub(preinstalled_prefix_count);
-                    if delta_count >= MIN_WS_KERNEL_IMAGE_MODULES {
+                    if delta_count >= MIN_WS_KERNEL_IMAGE_MODULES && !no_capture() {
                         let target_indices: Vec<usize> = ws_prefix.iter().map(|&(k, _, _)| k).collect();
                         self.ws_kernel_capture = Some(WsKernelCapture::new(
                             cache_source.to_path_buf(),
@@ -2216,9 +2224,18 @@ impl<'a> Zygote<'a> {
                     }
                 }
             }
-            self.ws_kernel_capture = Some(WsKernelCapture::new(
+            let targets: Vec<usize> = match image_below() {
+                None => prefix_indices,
+                Some(below) => {
+                    let mut height = vec![0usize; self.layout.names.len()];
+                    for k in self.layout.deps..height.len() { height[k] = self.lane.imports[k].iter().filter(|&&j| j >= self.layout.deps).map(|&j| height[j] + 1).max().unwrap_or(0); }
+                    prefix_indices.into_iter().filter(|&k| height[k] < below).collect()
+                }
+            };
+            lean_rt::interp::trial_mark(&format!("image of {} modules", if no_capture() { 0 } else { targets.len() }));
+            self.ws_kernel_capture = (!no_capture()).then(|| WsKernelCapture::new(
                 cache_source.to_path_buf(),
-                prefix_indices,
+                targets,
                 Vec::new(),
                 false,
                 true,
@@ -6913,7 +6930,7 @@ pub(super) fn select_reusable_ws_kernel(
         }
         selected_by_name.insert(layout.names[k].as_str(), art);
     }
-    if !uncached_selected || cached_needed_count < MIN_WS_KERNEL_IMAGE_MODULES {
+    if !uncached_selected || cached_needed_count < MIN_WS_KERNEL_IMAGE_MODULES || image_below().is_some() {
         return None;
     }
     find_ws_kernel(cache_source, dep_sections, base_artifacts, &selected_by_name, MIN_WS_KERNEL_IMAGE_MODULES)
