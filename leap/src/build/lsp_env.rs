@@ -701,6 +701,7 @@ impl LspBase {
             stock_oleans: FxHashMap::default(),
             stock_auxiliaries: FxHashMap::default(),
             out: work_dir.0.clone(),
+            recovery_image: driver::RecoveryImage::new(&base.dir, &artifacts),
             artifacts,
         };
         {
@@ -958,7 +959,7 @@ impl LspSession {
         let set = DependencySet::load(&config.set_dir);
         let (base_deps, of, extra, _) = partition_dependency_set(set, &config.module_name, &direct_imports).map_err(unknown_imports)?;
         let learned_dir = base.learned_dir();
-        let dep_sections = base.kernel_lease.as_ref().map(|k| k.sections.clone());
+        let dep_sections = base.cx.e.m.root_kernels.sources.image.as_ref().map(|(_, sections)| sections.clone());
         let LspBase { mut cx, base_key, of: base_of, work_dir, deps_lease, kernel_lease, set_reader_lease: base_reader_lease } = base;
         std::mem::forget((work_dir, deps_lease, kernel_lease, base_reader_lease));
         // The base the template loaded, whose kernel sections and artifacts the session takes, is the set's base now.

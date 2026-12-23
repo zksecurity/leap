@@ -517,6 +517,28 @@ impl Artifacts {
         (self.native(*index as usize, modules), at.clone(), *cached)
     }
 
+    pub(super) fn toolchain_prefix(&self) -> Option<(usize, Hash)> {
+        (0 < self.toolchain && self.toolchain < self.deps).then_some((self.toolchain, self.base))
+    }
+
+    /// Reopen only the build's dependency artifacts, in its logical order. The
+    /// leased set may include other modules and a projection can omit whole
+    /// subgraphs, so neither the current manifest nor the image gives this order.
+    pub(super) fn recovery_sections(&self, store: &std::path::Path) -> Vec<SectionAt> {
+        self.dep_artifacts.iter().enumerate().map(|(k, &(artifact, _))| {
+            let path = crate::artifact::path(store, &artifact);
+            let name = &self.names[k];
+            let (header, directory) = crate::artifact::Artifact::header(&path, &artifact)
+                .unwrap_or_else(|e| super::partial::refused(&artifact, Some(name), &e));
+            let (offset, len, hash) = directory.place(crate::artifact::Section::Kernel)
+                .unwrap_or_else(|e| super::partial::refused(&artifact, Some(name), &e));
+            if header.module != *name || self.kernel_hash(k) != Some(hash) {
+                super::partial::refused(&artifact, Some(name), "dependency changed during image recovery");
+            }
+            SectionAt { path, offset: offset as u64, len: len as u64, hash }
+        }).collect()
+    }
+
     /// The dependency set's modules, whose kernel sections are `placed`, as the kernel's bootstrap replay takes them.
     pub(super) fn bootstrap_sections(&self, placed: &[SectionAt], modules: &crate::modules::Modules) -> BootstrapSections {
         bootstrap_sections_from(&self.names, &self.direct, &self.partial_axioms, &self.unexposed_defs, placed, modules, 0)

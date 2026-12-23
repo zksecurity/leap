@@ -2361,16 +2361,13 @@ impl<'a> Zygote<'a> {
             return;
         }
         let (dep_image_path, dep_sections) = self.materialize_fallback_dep(fb.dep);
-        let Some(kernel) = self.cx.e.m.kernel.as_mut() else { return };
-        let hidden = self.cx.e.m.root_kernels.sources.image_hidden(self.cx.artifacts.unexposed_defs(), &dep_sections);
-        kernel.load_bootstrap_image(&dep_image_path, dep_sections.clone(), hidden)
-            .unwrap_or_else(|e| panic!("falling back to dependency kernel image: {e}"));
+        super::driver::install_dependencies_from_path(self.cx, &dep_image_path, dep_sections);
+        let kernel = self.cx.e.m.kernel.as_mut().expect("the build's kernel");
         let mods: Vec<(u32, String)> = (self.layout.deps..self.layout.names.len())
             .filter(|&k| self.lane.selected[k])
             .map(|k| (k as u32, self.layout.names[k].clone()))
             .collect();
         kernel.register_modules(&mods).expect("register the build's modules on fallback");
-        self.cx.e.m.root_kernels.sources.image = Some((dep_image_path, dep_sections));
         self.cx.e.m.root_kernels.sources.registered = mods;
         self.cx.e.m.root_kernels.sources.imported.clear();
         let kernel_settled: Vec<bool> = (0..self.settled.len()).map(|j| self.is_kernel_settled(j)).collect();
