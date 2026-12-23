@@ -817,9 +817,16 @@ fn serve(l: Loop, mut session: Option<LspSession>) -> i32 {
                         learned_saved = true;
                     }
                     if stats_enabled {
+                        let counts = crate::elab::lean_meta::memory_counts::<crate::meta::Meta>();
+                        let exts = &counts["extensions"];
+                        let ctxs = exts["realizationContexts"].as_u64().unwrap_or(0);
+                        let active_vers = exts["versions"].as_u64().unwrap_or(0)
+                            .saturating_sub(exts["freeVersions"].as_u64().unwrap_or(0));
+                        let memo_cells = exts["memoCells"].as_u64().unwrap_or(0);
                         eprintln!(
-                            "leap-lsp-stats: uri={} version={} reused={} elaborated={} kernel_resubmitted={}",
-                            io_out.uri, version, reused_commands, elaborated_commands, kernel_resubmitted
+                            "leap-lsp-stats: uri={} version={} reused={} elaborated={} kernel_resubmitted={} realization_contexts={} active_versions={} memo_cells={}",
+                            io_out.uri, version, reused_commands, elaborated_commands, kernel_resubmitted,
+                            ctxs, active_vers, memo_cells
                         );
                     }
                     if io_out.emit_progress(version, Vec::new()).is_err() {
