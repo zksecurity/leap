@@ -626,6 +626,7 @@ fn build_with(
         unexposed_defs,
         Some(&set_digests),
     );
+    artifacts.cached = cache.as_ref().map(|c| c.store().to_path_buf());
     if let Some(hashes) = early_kernel_hashes.take() {
         for (k, hash) in hashes {
             artifacts.set_kernel(k as usize, hash);
@@ -965,7 +966,7 @@ fn build_with(
     };
     startup_phase("parser tables", &mut phase);
     let mut cx = Cx { e, ps: Lent::new(ps), parser_boot, export: pexport, unloaded: None, supervised: recovery.active(), reference, set_renamed, set_renamed_stock, renamed: FxHashMap::default(), stock_ir_heads: FxHashMap::default(), stock_helpers: FxHashMap::default(), stock_oleans: FxHashMap::default(), stock_auxiliaries: FxHashMap::default(),
-        out: out.to_path_buf(), artifacts };
+        out: out.to_path_buf(), recovery_image: RecoveryImage::new(&set.dir, cache_source, &artifacts), artifacts };
     // From here on the parser reads the elaborator, whose meta layer runs the parsers written in Lean.
     let defer_dep_parsers = lanes.is_some() && parser_cache.is_none() && !toolchain;
     if !toolchain {
@@ -1009,31 +1010,11 @@ fn build_with(
         Err(reason) => Some(reason),
     };
     if projected_prefix.is_some() {
-        let kernel = cx.e.m.kernel.as_mut().expect("projecting into the live kernel");
-        let sources = &mut cx.e.m.root_kernels.sources;
-        match kernel.await_projected_bootstrap(sources) {
-            Ok(()) => {
-                let image = bootstrap_lease.as_ref().expect("the projected image");
-                record_dependency_image(sources, &cx.artifacts, kernel, image.lease.path.join("kernel.image"), image.sections.clone());
-            }
-            Err(e) => {
-                eprintln!("projected kernel image unreadable ({e}); replaying dependencies");
-                projected_prefix = None;
-                projected_replay.clear();
-                // The meta layer owns the headers now. Reopen the leased set only
-                // on refusal, so compact replay can still start from the toolchain.
-                let compact = super::deps::DependencySet::load(&set.dir);
-                if compact.layers != set.layers || !compact.modules.iter()
-                    .map(|m| (&m.header.module, &m.hash)).eq(layout.names.iter().zip(&set_hashes))
-                {
-                    output::fatal("recover workspace dependency set",
-                        std::io::Error::other("dependency set changed during startup"));
-                }
-                let modules = cx.e.m.modules.as_ref().expect("the build's modules");
-                bootstrap_lease = Some(start_prepare_dependencies(
-                    &mut cx.artifacts, modules, &compact, &layout, cache_source, false, sources,
-                ).finish());
-            }
+        // An extension is valid only over the exact projected base. Recovery
+        // installs all dependencies in compact order, including the suffix.
+        bootstrap_lease = install_dependencies(&mut cx, bootstrap_lease.take().expect("the projected image"));
+        if bootstrap_lease.is_none() {
+            projected_prefix = None;
         }
         startup_phase("projected load", &mut phase);
     }
@@ -1057,13 +1038,15 @@ fn build_with(
             }
         } else if cx.e.m.kernel.is_some() {
             if cx.e.m.root_kernels.sources.image.is_none() {
-                install_dependencies(&mut cx, bootstrap_lease.as_ref().expect("the dependencies' kernel image"));
+                bootstrap_lease = install_dependencies(&mut cx, bootstrap_lease.take().expect("the dependencies' kernel image"));
             }
-            replay_projected_modules(&mut cx, projected_replay);
-            if let Some(ProjectedPrefix::Extend(key)) = projected_prefix && !output::skip_cache_writes() {
-                deferred_dep_write = stage_workspace_prefix(
-                    cx.e.m.kernel.as_mut().expect("the build's kernel"), super::cache::projected_source(), key, None,
-                );
+            if cx.e.m.root_kernels.sources.image_slots.is_some() {
+                replay_projected_modules(&mut cx, projected_replay);
+                if let Some(ProjectedPrefix::Extend(key)) = projected_prefix && !output::skip_cache_writes() {
+                    deferred_dep_write = stage_workspace_prefix(
+                        cx.e.m.kernel.as_mut().expect("the build's kernel"), super::cache::projected_source(), key, None,
+                    );
+                }
             }
         }
         if let Some(kernel) = &mut cx.e.m.kernel {
@@ -1140,11 +1123,7 @@ fn build_with(
         let need_image = capture || (!*startup_only && (layout.dep_end > layout.deps || !zygote.done()));
         if defer_kernel_init && need_image {
             let fallback_dep = preselected_ws_fallback_dep.take().unwrap_or_else(|| {
-                let dep_img = bootstrap_lease.as_ref().expect("the dependencies' kernel image");
-                super::checkpoint::WsFallbackDep::Ready {
-                    path: dep_img.lease.path.join("kernel.image"),
-                    sections: dep_img.sections.clone(),
-                }
+                super::checkpoint::WsFallbackDep::Ready(bootstrap_lease.take().expect("the dependencies' kernel image"))
             });
             _ws_kernel_lease = zygote.init_kernel_image(
                 fallback_dep,
@@ -1174,7 +1153,7 @@ fn build_with(
         if *startup_only {
             drop(zygote);
             drop(cx.e.m.kernel.take());
-            std::mem::forget(cx);
+            cx.forget();
             return Some(0);
         }
         let single_k = if matches!(inputs, super::Inputs::Plan { .. })
@@ -1250,7 +1229,7 @@ fn build_with(
                 drop(cx.e.m.kernel.take());
                 drop(unsettled);
                 drop(deferred_dep_write.take());
-                std::mem::forget(cx);
+                cx.forget();
                 return Some(code);
             }
             recovery::Fork::Lane(index) => index,
@@ -1324,7 +1303,7 @@ fn build_with(
         }
     } else if *startup_only {
         drop(cx.e.m.kernel.take());
-        std::mem::forget(cx);
+        cx.forget();
         return Some(0);
     } else {
         if order.len() == 1
@@ -1877,7 +1856,7 @@ fn build_with(
     };
     if recovery::in_lane() {
         // `_exit` closes the lane's kernel session socket and the zygote cancels it immediately: skip the synchronous `Quit` RPC.
-        std::mem::forget(cx);
+        cx.forget();
     } else if !profiling {
         // The process ends here and the OS reclaims its memory: only shut its kernel worker down rather than walk
         // and free the loaded environment. Shut the worker down before dropping any unfinished image write so no
@@ -1885,7 +1864,7 @@ fn build_with(
         drop(cx.e.m.kernel.take());
         drop(unsettled_restage);
         drop(unsettled_dep_write);
-        std::mem::forget(cx);
+        cx.forget();
     } else {
         drop(cx);
         drop(unsettled_restage);
@@ -3317,14 +3296,23 @@ fn publish_staged_dep_kernel_image(
     sections: &[(u32, crate::artifact::Hash)],
     manifest_meta: Option<&DepManifestMeta>,
 ) -> std::io::Result<bool> {
+    publish_dep_kernel_image(source, key, sections, manifest_meta, |dst| {
+        std::fs::hard_link(image, dst).or_else(|_| std::fs::rename(image, dst))
+    })
+}
+
+fn publish_dep_kernel_image(
+    source: &Path,
+    key: &str,
+    sections: &[(u32, crate::artifact::Hash)],
+    manifest_meta: Option<&DepManifestMeta>,
+    install: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<bool> {
     let Some(mut lease) = super::cache::Lease::try_acquire_nonblocking(source, key)? else {
         return Ok(false);
     };
     let prepared = lease.try_prepare_snapshot_nonblocking(|staging| {
-        let dst = staging.join("kernel.image");
-        if std::fs::hard_link(image, &dst).is_err() {
-            std::fs::rename(image, &dst)?;
-        }
+        install(&staging.join("kernel.image"))?;
         let section_bytes = encode_kernel_sections_pairs(sections);
         std::fs::write(staging.join(KERNEL_SECTIONS_FILE), &section_bytes)?;
         if let Some((dep_count, base_artifacts, entries)) = manifest_meta
@@ -3551,6 +3539,21 @@ fn finish_live_ws_bootstrap(
     let await_elapsed = await_start.elapsed();
     if let Err(e) = await_res {
         eprintln!("workspace prefix kernel image unreadable ({e}); rebuilding dependencies' kernel image");
+        // A live replay can also fail in its suffix. Discard the leased base
+        // only if the kernel refuses that image on its own.
+        let (path, sections) = replay.base_image;
+        let sources = &cx.e.m.root_kernels.sources;
+        let hidden = sources.image_hidden(cx.artifacts.unexposed_defs(), &sections);
+        let kernel = cx.e.m.kernel.as_mut().expect("the build's kernel");
+        if kernel.alive() && kernel.load_bootstrap_image(&path, sections, hidden).is_err() && kernel.alive() {
+            let removed = match replay.base_lease {
+                Some(file) => super::cache::Lease::reader(path.parent().unwrap().to_path_buf(), file).discard_refused(),
+                None => Err(std::io::Error::other("read-only bundled snapshot")),
+            };
+            if let Err(e) = removed {
+                output::image_warning(&path, e);
+            }
+        }
         let modules = cx.e.m.modules.as_ref().expect("the build's modules");
         let dep_img = build_dep_kernel_image_from_placed(
             &cx.artifacts,
@@ -3561,8 +3564,7 @@ fn finish_live_ws_bootstrap(
             replay.manifest_meta,
             None,
         );
-        install_dependencies(cx, &dep_img);
-        *bootstrap_lease = Some(dep_img);
+        *bootstrap_lease = install_dependencies(cx, dep_img);
         return None;
     }
     // Retain the base-image lease for the full build independently of optional background publication.
@@ -3725,38 +3727,101 @@ impl DependencyImage {
     }
 }
 
-/// Install the dependencies in the build's kernel from their image ([`prepare_dependencies`]).
-pub(super) fn install_dependencies(cx: &mut Cx, image: &DependencyImage) {
-    install_dependencies_from_path(cx, &image.lease.path.join("kernel.image"), image.sections.clone());
+/// Keep the private recovery file for import roots and worker restarts even
+/// if publication fails or the published image is pruned.
+pub(super) struct RecoveryImage {
+    source: std::path::PathBuf,
+    store: std::path::PathBuf,
+    partial_axioms_len: usize,
+    staging: Option<super::cache::WsDepStaging>,
 }
 
-pub(super) fn install_dependencies_from_path(
-    cx: &mut Cx,
-    path: &Path,
-    sections: Vec<(u32, crate::artifact::Hash)>,
-) {
+impl RecoveryImage {
+    pub(super) fn new(dir: &Path, source: &Path, artifacts: &super::artifacts::Artifacts) -> Self {
+        Self { source: source.to_path_buf(), store: dir.join("artifacts"), partial_axioms_len: artifacts.partial_axioms().len(), staging: None }
+    }
+
+    /// Evict only the refused entry. A projection may have a different
+    /// order or extra modules, so publish under the replay's own key.
+    fn repair(
+        &self,
+        refused: super::cache::Lease,
+        artifacts: &super::artifacts::Artifacts,
+        path: &Path,
+        sections: &[(u32, crate::artifact::Hash)],
+    ) -> std::io::Result<()> {
+        refused.discard_refused()?;
+        let (hash, manifest) = artifacts.recovery_key();
+        let key = KernelImageKeys::dependencies().key(&hash);
+        if !publish_dep_kernel_image(&self.source, &key, sections, manifest.as_ref(), |dst| std::fs::hard_link(path, dst))? {
+            return Err(std::io::Error::other("cache busy"));
+        }
+        Ok(())
+    }
+
+    /// Reuse a toolchain only if its recorded order matches the requested
+    /// sections. The worker replays from zero if it rejects that prefix too.
+    fn rebuild(
+        &mut self,
+        artifacts: &super::artifacts::Artifacts,
+        modules: &crate::modules::Modules,
+        kernel: &mut crate::kernel::worker::BuildKernel,
+    ) -> (std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>) {
+        use super::cache::Lease;
+        let source = crate::elab::lean_meta::cache_dir();
+        let placed = artifacts.recovery_sections(&self.store);
+        let prefix = artifacts.toolchain_prefix().and_then(|(len, hash)| {
+            let key = KernelImageKeys::dependencies().key(&hash);
+            let lease = Lease::try_acquire_bundled(&key).or_else(|| Lease::try_acquire_existing(&source, &key))?;
+            Some((lease, len))
+        });
+        let base = prefix.as_ref().and_then(|(lease, len)| {
+            let sections = read_kernel_sections(&lease.path, &placed, *len)?;
+            Some((lease.path.join("kernel.image"), sections))
+        });
+        let bootstrap = artifacts.bootstrap_sections_prefix(&placed, modules, self.partial_axioms_len);
+        let staging = super::cache::WsDepStaging::create(&self.source)
+            .unwrap_or_else(|e| output::fatal("create dependency image staging directory", e));
+        let path = staging.dir.join("kernel.image");
+        let sections = kernel.write_bootstrap_image(&path, bootstrap, base)
+            .unwrap_or_else(|e| output::fatal("rebuild dependency kernel image", build_image_error(e)));
+        self.staging = Some(staging);
+        (path, sections)
+    }
+}
+
+/// Install the dependencies in the build's kernel from their image ([`prepare_dependencies`]).
+#[must_use = "retain the image lease for as long as the kernel can reopen it"]
+pub(super) fn install_dependencies(cx: &mut Cx, image: DependencyImage) -> Option<DependencyImage> {
+    let path = image.lease.path.join("kernel.image");
+    let sections = &image.sections;
     let kernel = cx.e.m.kernel.as_mut().expect("the build's kernel");
     let sources = &mut cx.e.m.root_kernels.sources;
-    if kernel.has_pending_bootstrap() {
-        kernel.await_bootstrap_image()
-    } else {
-        let hidden = sources.image_hidden(cx.artifacts.unexposed_defs(), &sections);
-        kernel.load_bootstrap_image(path, sections.clone(), hidden)
-    }.unwrap_or_else(|e| panic!("loading the dependencies' kernel image: {e}"));
-    record_dependency_image(sources, &cx.artifacts, kernel, path.to_path_buf(), sections);
-}
-
-fn record_dependency_image(
-    sources: &mut crate::kernel::worker::KernelSources,
-    artifacts: &super::artifacts::Artifacts,
-    kernel: &crate::kernel::worker::BuildKernel,
-    path: std::path::PathBuf,
-    sections: Vec<(u32, crate::artifact::Hash)>,
-) {
-    sources.image = Some((path, sections));
-    sources.partial_axioms = artifacts.partial_axioms().to_vec();
-    sources.unexposed_defs = artifacts.unexposed_defs().clone();
+    let load = kernel.load_dependency_image(sources, &path, sections, cx.artifacts.unexposed_defs());
+    let lease = match load {
+        Ok(()) => {
+            sources.image = Some((path, sections.clone()));
+            Some(image)
+        }
+        Err(e) => {
+            eprintln!("dependency kernel image unreadable ({e}); replaying dependencies");
+            let modules = cx.e.m.modules.as_ref().expect("the build's modules");
+            let (path, sections) = cx.recovery_image.rebuild(&cx.artifacts, modules, kernel);
+            let hidden = sources.image_hidden(cx.artifacts.unexposed_defs(), &sections);
+            kernel.load_bootstrap_image(&path, sections.clone(), hidden)
+                .unwrap_or_else(|e| output::fatal("load rebuilt dependency kernel image", std::io::Error::other(e)));
+            let refused = image.lease.path.join("kernel.image");
+            if let Err(e) = cx.recovery_image.repair(image.lease, &cx.artifacts, &path, &sections) {
+                output::image_warning(&refused, e);
+            }
+            sources.image = Some((path, sections));
+            None
+        }
+    };
+    sources.partial_axioms = cx.artifacts.partial_axioms().to_vec();
+    sources.unexposed_defs = cx.artifacts.unexposed_defs().clone();
     sources.trust_log = kernel.trust_log_path().map(Path::to_path_buf);
+    lease
 }
 
 /// Load the bootstrap set's declarations into a separate expression store and environment sharing `names`,
@@ -3849,11 +3914,19 @@ pub(super) struct Cx {
     /// and name: none when neither build has one; else none when stock's is leap's, or how it differs.
     pub(super) stock_auxiliaries: FxHashMap<(Name, Name), Option<Option<String>>>,
     pub(super) out: std::path::PathBuf,
+    pub(super) recovery_image: RecoveryImage,
     /// The build's module artifacts.
     pub(super) artifacts: super::artifacts::Artifacts,
 }
 
 impl Cx {
+    /// Release any private replay file even when leaving the in-memory state
+    /// for the operating system to reclaim at process exit.
+    fn forget(mut self) {
+        drop(self.recovery_image.staging.take());
+        std::mem::forget(self);
+    }
+
     /// A failed installation cannot be rolled back. Supervised workers restart from their
     /// recovery position. A direct build records the failure without reusing the kernel.
     fn retire_kernel(&mut self, reason: String) {

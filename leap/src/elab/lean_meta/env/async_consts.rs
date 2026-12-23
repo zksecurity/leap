@@ -88,13 +88,24 @@ pub(super) fn parts(o: Ref<'_>) -> (bool, Ref<'_>, Option<Ref<'_>>) {
     (v.public, v.consts.as_ref().expect("view constants").borrow(), v.base.as_ref().map(Obj::borrow))
 }
 
+/// Whether `level` is Lean's empty `AsyncConsts` (`size := 0, revList := [], map := empty`),
+/// as left by `Environment.ofKernelEnv` (used by `resolve_environment` with `with_async_consts = false`).
+fn is_empty_lean_async_consts(level: Ref<'_>) -> bool {
+    !level.is_scalar()
+        && level.obj_tag() == 0
+        && level.num_objs() == 4
+        && level.field(0).same(Ref::scalar(0))
+        && level.field(1).is_scalar()
+        && level.field(2).is_scalar()
+}
+
 /// The base a collection `level` (borrowed) of an environment's `asyncConstsMap` gives the collections that follow it
-/// (borrowed): a view's base, the collection Lean code made, or `None`.
+/// (borrowed): a view's base, the non-empty collection Lean code made, or `None`.
 fn base_of<'a>(level: Ref<'a>) -> Option<Ref<'a>> {
     if level.is_scalar() { return None; }
     match view_of(level) {
         Some(view) => view.base.as_ref().map(Obj::borrow),
-        None => Some(level),
+        None => (!is_empty_lean_async_consts(level)).then_some(level),
     }
 }
 
@@ -107,11 +118,16 @@ pub(super) fn template_async_consts_map(map: Ref<'_>) -> Obj {
     Obj::ctor(0, levels, 0)
 }
 
-/// Whether the collection of `asyncConstsMap` environment `env` (borrowed) reads is one the engine makes, whose constants
-/// report no extension states (`AsyncConst.exts?`) and are not realized on another branch (`isRealized`).
+/// Whether the collection of `asyncConstsMap` environment `env` (borrowed) reads is empty or one the engine makes,
+/// whose constants report no extension states (`AsyncConst.exts?`) and are not realized on another branch (`isRealized`).
 pub(super) fn reports_no_states(env: super::Env<'_>) -> bool {
-    let level = env.full().then(|| env.get().field(3).field(usize::from(env.exporting())));
-    level.and_then(view_of).is_some_and(|view| view.base.is_none())
+    let Some(level) = env.full().then(|| env.get().field(3).field(usize::from(env.exporting()))) else {
+        return false;
+    };
+    match view_of(level) {
+        Some(view) => view.base.is_none(),
+        None => is_empty_lean_async_consts(level),
+    }
 }
 
 /// Field `i` of the collection view `o` (borrowed; the field is borrowed from it).

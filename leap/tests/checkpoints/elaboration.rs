@@ -740,6 +740,11 @@ fn outer_tactic_info_resumes_after_nested_commands() {
     assert!(!messages.contains("is not explicitly referenced"), "{messages}");
 }
 
+#[test]
+fn focused_tactic_goals_keep_shared_assignments() {
+    check_project(&[("Aeneas", include_str!("../fixtures/focused_tactic_assignments.lean"))]);
+}
+
 /// Lean starts each liftTermElabM with its own Core budget, including native Meta calls.
 #[test]
 fn lifted_term_uses_its_own_heartbeat_origin() {
@@ -1303,4 +1308,10 @@ fn erased_instances_leave_the_class_they_were_registered_for() {
 #[test]
 fn instance_answers_of_a_proof_end_with_it() {
     check_project(&[("CompPoly", include_str!("../fixtures/instance_answers_of_a_proof.lean"))]);
+}
+
+/// A bare root in a renaming declaration needs the anonymous namespace from imports.
+#[test]
+fn open_root_renaming() {
+    check_project(&[("CompPoly", include_str!("../fixtures/open_root_renaming.lean"))]);
 }
