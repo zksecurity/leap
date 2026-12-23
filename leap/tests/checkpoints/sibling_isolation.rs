@@ -940,23 +940,8 @@ fn sibling_isolation_env_ext_isolated_scope_precompiled() {
 fn sibling_isolation_escaping_closure() {
     let fixture = Project::temporary("sib_escape_closure");
     let root = &fixture.0;
-    let (leap, base_home, elan) = leap_install(root);
+    let (leap, home, elan) = leap_install(root);
     let toolchain = env!("LEAN_ELAN");
-
-    let fresh_home = |tag: &str| {
-        let h = root.join(format!("home-{tag}"));
-        let cache = h.join(".cache/leap");
-        std::fs::create_dir_all(cache.join("toolchains")).unwrap();
-        std::os::unix::fs::symlink(
-            base_home.join(".cache/leap/toolchains").join(toolchain),
-            cache.join("toolchains").join(toolchain),
-        ).unwrap();
-        std::os::unix::fs::symlink(
-            base_home.join(".cache/leap/native"),
-            cache.join("native"),
-        ).unwrap();
-        h
-    };
 
     let dep_lakefile = "name = \"dep_esc\"\ndefaultTargets = [\"Dep\"]\n\n[[lean_lib]]\nname = \"Dep\"\nglobs = [\"Dep.+\"]\n";
     let app_lakefile = "name = \"app\"\ndefaultTargets = [\"App\"]\n\n[[require]]\nname = \"dep_esc\"\npath = \"packages/dep_esc\"\n\n[[lean_lib]]\nname = \"App\"\nglobs = [\"App.+\"]\n";
@@ -1059,7 +1044,6 @@ fn sibling_isolation_escaping_closure() {
     // loaded from the dependency cache together alongside workspace module App.LocalTarget.
     let ws_leap = root.join("leap");
     write_ws(&ws_leap);
-    let home = fresh_home("leap");
     let mut step1 = Command::new(&leap);
     step1
         .current_dir(&ws_leap)
