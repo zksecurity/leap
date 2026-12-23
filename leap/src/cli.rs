@@ -4871,14 +4871,16 @@ impl Workspace {
         let prior_set = (!is_deps).then(|| self.set());
         let hits = cached_prefix(&cache, base_view, &unbuilt, &settings, native_keys, &self.dir, prior_set.as_deref(), cfg.no_olean, true, !is_deps, &preferred_stand_ins);
         // Trial: the misses that may be open roots, each with its module key and its imports, and the artifacts known here.
-        let open_trial = std::env::var_os("LEAP_TRIAL_OPEN_ROOTS").is_some() && !is_deps && matches!(exact_set, ExactSet::None);
+        let open_trial = std::env::var_os("LEAP_TRIAL_OPEN_ROOTS").is_some() && !is_deps && !matches!(exact_set, ExactSet::All);
+        // What an executable's root needs is committed in the build: never open.
+        let committed = match exact_set { ExactSet::Targets(roots) if open_trial => transitive_module_closure(plan, roots), _ => Default::default() };
         let mut open_misses: Vec<(String, crate::artifact::Hash, Vec<String>)> = Vec::new();
         let mut open_known: rustc_hash::FxHashMap<String, crate::artifact::Hash> = Default::default();
         let open_dir = crate::artifact::user_cache().join("deferred-leaves");
         if open_trial && hits.len() < unbuilt.len() {
             let hit: rustc_hash::FxHashSet<&str> = hits.iter().map(|h| h.0.as_str()).collect();
             let (toolchain, canon_ws) = (base_view.toolchain_key(), crate::build::user_cache::canonical_path(&self.dir));
-            for m in unbuilt.iter().filter(|m| !hit.contains(m.name.as_str())) {
+            for m in unbuilt.iter().filter(|m| !hit.contains(m.name.as_str()) && !committed.contains(m.name.as_str())) {
                 let Some(mk) = cache.module_key_for_file(&m.file, &toolchain, &m.name, settings[&m.name].get(), native_keys.get(&m.name).map(String::as_str), &canon_ws) else { continue };
                 open_misses.push((m.name.clone(), mk, m.imports.iter().map(|i| i.module.clone()).collect()));
             }
