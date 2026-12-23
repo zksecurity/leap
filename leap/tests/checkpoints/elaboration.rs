@@ -1272,3 +1272,10 @@ fn comparisons_with_instance_searches_follow_the_local_instances() {
 fn comparisons_forget_an_earlier_calls_results_in_every_setting() {
     check_project(&[("Aeneas", include_str!("../fixtures/comparison_cache_sets.lean"))]);
 }
+
+/// Two scoped registrations of one instance, before and after its type's constant became reducible, have different
+/// keys, and an answer found with one is no answer for the other.
+#[test]
+fn instance_answers_tell_registrations_with_other_keys_apart() {
+    check_project(&[("CompPoly", include_str!("../fixtures/scoped_instance_keys.lean"))]);
+}
