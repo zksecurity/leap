@@ -37,10 +37,13 @@ pub(crate) mod termcache;
 mod visible;
 pub mod layers;
 pub(crate) use visible::alpha_eq;
+pub use visible::ParserVisibilitySaved;
 #[cfg(test)]
 mod assignment_tests;
 #[cfg(test)]
 mod unit_tests;
+#[cfg(test)]
+mod stale_answers;
 
 use crate::env::{Env, Store};
 use crate::expr::{Expr, BI, E};
@@ -2022,6 +2025,9 @@ pub struct Meta {
     /// Order of instance answer writes in this engine. Stashing or restoring
     /// the cache must not reuse a number held by a live checkpoint.
     xcache_store_seq: u64,
+    /// The asynchronous proofs running, one inside another's command, by their number (`Meta::enter_proof_answers`).
+    running_proofs: Vec<u32>,
+    proofs_started: u32,
     /// The environment's modules, for per-module environments (`enter_module`).
     pub modules: Option<crate::modules::Modules>,
     /// The kernel declarations are checked with, when a run has one (a file build does).
@@ -2043,6 +2049,9 @@ pub struct Meta {
     pub(crate) kernel_preinstalled: rustc_hash::FxHashSet<u32>,
     /// Workspace module indices preinstalled from a cached workspace-prefix kernel image.
     pub(crate) ws_kernel_preinstalled: rustc_hash::FxHashSet<u32>,
+    /// Whether a record made while each open overlay is the innermost changed what instance answers outside it depend on,
+    /// besides the instances, which each answer names (`XEntry::class_sigs`).
+    pub(crate) overlay_touched: Vec<bool>,
     /// The records `add_entry` added since each open overlay (`Core::enter_entries`) began, innermost last, each with
     /// its layer: what the native run itself added, which stays when the overlay's entries go.
     pub overlay_entries: Vec<Vec<(crate::record::RecordLayer, crate::record::Record)>>,
@@ -2328,6 +2337,8 @@ impl Meta {
             dirty_l: Vec::new(),
             xcache: xcache::XCache::with_red_version(caches_red),
             xcache_store_seq: 0,
+            running_proofs: Vec::new(),
+            proofs_started: 0,
             environment_generation: 0,
             branch_view_changes: 0,
             entries_version: 0,
@@ -2342,6 +2353,7 @@ impl Meta {
             kernel_preinstalled: Default::default(),
             ws_kernel_preinstalled: Default::default(),
             overlay_entries: Vec::new(),
+            overlay_touched: Vec::new(),
             simp_only_overlay: None,
             record_layer: crate::record::MODULE_LAYER,
             layer_used: false,
