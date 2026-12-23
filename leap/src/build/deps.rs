@@ -149,7 +149,8 @@ pub struct Module {
 
 impl Module {
     pub fn open(&self) -> Artifact {
-        Artifact::remap(&self.path, &self.hash, &self.header, &self.directory).unwrap_or_else(|e| panic!("{}: {e}", self.header.module))
+        Artifact::remap(&self.path, &self.hash, &self.header, &self.directory)
+            .unwrap_or_else(|e| super::partial::refused(&self.hash, Some(&self.header.module), &e))
     }
 
     /// [`Module::open`], the artifact completed first when partial (`super::partial::whole_artifact`), for a reader of
@@ -624,6 +625,15 @@ impl DependencySet {
             && dir.join("artifacts").is_dir()
     }
 
+    /// Bring the complete set `dir`, which a build found and uses again, up to date with the artifacts that were given up
+    /// ([`renew_given_up`]).
+    pub(crate) fn renew(dir: &Path) {
+        let given_up = super::partial::given_up(&crate::artifact::user_cache());
+        if given_up.is_empty() { return; }
+        let _update_guard = lock_update(dir, true);
+        renew_given_up(dir, &given_up);
+    }
+
     pub fn load(dir: &Path) -> DependencySet {
         Self::load_with_cache(dir, true)
     }
@@ -1043,6 +1053,7 @@ impl DependencySet {
                 .unwrap_or_else(|e| crate::cli::fail(&e));
         }
         let _update_guard = lock_update(dir, true);
+        renew_given_up(dir, &super::partial::given_up(&crate::artifact::user_cache()));
         let artifacts = dir.join("artifacts");
         let total = base.modules.len() + modules.len();
         let mut manifest = String::with_capacity(total * 80);
@@ -1264,6 +1275,7 @@ impl DependencySet {
             (base_manifest, bp_bytes, base_layers, base_lossy_raw)
         };
         let _update_guard = lock_update(dir, true);
+        renew_given_up(dir, &super::partial::given_up(&crate::artifact::user_cache()));
         let Ok(prev_manifest) = std::fs::read_to_string(dir.join("modules.txt")) else {
             return false;
         };
@@ -1539,6 +1551,28 @@ fn resolve_artifact_path(stores: &[&Path], hash: &Hash) -> PathBuf {
         }
     }
     crate::artifact::path(stores[0], hash)
+}
+
+/// Put the user's cache's artifact in the place of each of `given_up` in the set `dir`, whose update lock the caller holds,
+/// that is not the whole artifact there: the set's link is to the file the cache gave up, and the cache has the one a build
+/// made since. The bytes that are put there are checked against the artifact's hash; without such a file in the cache, the
+/// set's stays. A reader of the set finds one of the two at the artifact's name.
+fn renew_given_up(dir: &Path, given_up: &std::collections::BTreeSet<Hash>) {
+    let (artifacts, store) = (dir.join("artifacts"), crate::artifact::user_cache().join("artifacts"));
+    for hash in given_up {
+        let (from, to) = (crate::artifact::path(&store, hash), crate::artifact::path(&artifacts, hash));
+        let whole = |path: &Path| super::partial::is_whole(path, hash);
+        if std::fs::symlink_metadata(&to).is_err() || whole(&to) || !std::fs::symlink_metadata(&from).is_ok_and(|m| m.is_file()) { continue; }
+        let Ok(bytes) = std::fs::read(&from) else { continue };
+        let put = crate::cli::publish_file(&to, |staged| {
+            std::fs::write(staged, &bytes)?;
+            if whole(staged) { Ok(()) } else { Err(std::io::ErrorKind::InvalidData.into()) }
+        });
+        match put {
+            Err(e) if e.kind() != std::io::ErrorKind::InvalidData => crate::cli::fail(&format!("{}: {e}", to.display())),
+            _ => {}
+        }
+    }
 }
 
 /// Stop placing artifacts on the first failure. Join all the writers before removing the staging directory.
@@ -2640,6 +2674,54 @@ mod tests {
         assert!(SetDataBin::read(&dir.join("missing.bin")).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A set takes the cache's file for an artifact that was given up only when its own is damaged, and only one that has
+    /// the artifact's bytes, all of them.
+    #[test]
+    fn a_set_takes_no_other_file_for_an_artifact_given_up() {
+        use super::*;
+        use crate::build::partial;
+        partial::tests::in_home("build::deps::tests::a_set_takes_no_other_file_for_an_artifact_given_up", 0, &[], || {
+            let cache = crate::artifact::user_cache();
+            let store = cache.join("artifacts");
+            let (hash, other) = (partial::tests::artifact(&store, b"records"), partial::tests::artifact(&store, b"others"));
+            let (kept, elsewhere) = (crate::artifact::path(&store, &hash), crate::artifact::path(&store, &other));
+            let good = std::fs::read(&kept).unwrap();
+            let copy = cache.join("copy");
+            std::fs::write(&copy, &good).unwrap();
+            let dir = cache.join("set");
+            let held = crate::artifact::path(&dir.join("artifacts"), &hash);
+            std::fs::create_dir_all(held.parent().unwrap()).unwrap();
+            let failed = partial::Failed { artifact: crate::artifact::hex(&hash), module: None, cause: "damaged".into(), message: "error".into(), refused: true };
+            partial::evict_failures(&[failed], &mut Default::default(), |_| {}).unwrap();
+            assert!(partial::given_up(&cache).contains(&hash) && !kept.exists());
+
+            let mut flipped = good.clone();
+            *flipped.last_mut().unwrap() ^= 1;
+            let sources: [(&str, &dyn Fn()); 6] = [
+                ("none", &|| {}),
+                ("a link to a copy", &|| std::os::unix::fs::symlink(&copy, &kept).unwrap()),
+                ("a link to another", &|| std::os::unix::fs::symlink(&elsewhere, &kept).unwrap()),
+                ("another's bytes", &|| { std::fs::copy(&elsewhere, &kept).unwrap(); }),
+                ("cut short", &|| std::fs::write(&kept, &good[..good.len() / 2]).unwrap()),
+                ("a flipped bit", &|| std::fs::write(&kept, &flipped).unwrap()),
+            ];
+            for (label, source) in sources {
+                let _ = std::fs::remove_file(&kept);
+                source();
+                for had in [&good, &flipped] {
+                    std::fs::write(&held, had).unwrap();
+                    DependencySet::renew(&dir);
+                    assert!(std::fs::read(&held).unwrap() == *had, "{label}: taken");
+                }
+            }
+            let _ = std::fs::remove_file(&kept);
+            std::fs::write(&kept, &good).unwrap();
+            DependencySet::renew(&dir);
+            assert!(std::fs::read(&held).unwrap() == good, "the artifact made again was not taken");
+            assert_eq!(std::fs::read_dir(held.parent().unwrap()).unwrap().count(), 1, "a staged copy stays");
+        });
     }
 
     #[test]
