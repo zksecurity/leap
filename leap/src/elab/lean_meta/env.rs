@@ -8728,10 +8728,10 @@ fn ensure_scoped_descrs<C: Core>(rt: &mut Rt<H<C>>) -> R<()> {
                     simp_decode = Some(descr.field(2).addr());
                 } else if ext_name == "Lean.Elab.macroAttribute" {
                     macro_decode = descr.field(2).closure_info().map(|(f, _, _)| f);
-                    macro_add = descr.field(5).closure_info().and_then(|(f, ar, fx)| (ar == 2 && fx == 0).then_some(f));
+                    macro_add = descr.field(4).closure_info().and_then(|(f, ar, fx)| (ar == 2 && fx == 0).then_some(f));
                 } else if ext_name == "Lean.Elab.Tactic.tacticElabAttribute" {
                     tactic_decode = descr.field(2).closure_info().map(|(f, _, _)| f);
-                    tactic_add = descr.field(5).closure_info().and_then(|(f, ar, fx)| (ar == 2 && fx == 0).then_some(f));
+                    tactic_add = descr.field(4).closure_info().and_then(|(f, ar, fx)| (ar == 2 && fx == 0).then_some(f));
                 }
             }
             descrs.insert(ext_idx(ext.field(0)), (State::of(descr), State::of(scoped)));
@@ -8760,17 +8760,10 @@ fn scoped_ext<C: Core>(rt: &mut Rt<H<C>>, i: usize) -> R<Option<State>> {
     Ok(rt.host.exts.scoped_descrs.as_ref().expect("scoped descriptors").get(&i).map(|(_, e)| e.clone()))
 }
 
-/// The partial application of `ScopedEnvExtension.addImportedGlobals`: three erased type arguments,
-/// then its own initializer, decoder and insertion function. Other callbacks, including those for
-/// module summaries, must see the entire ordered array through the registered `addImportedFn`.
-fn scoped_globals<'a, C: Core>(rt: &Rt<H<C>>, descr: Ref<'a>) -> Option<[Ref<'a>; 3]> {
-    let globals = descr.field(9);
-    let (f, 9, 6) = globals.closure_info()? else { return None };
-    if f != rt.find_str("Lean.ScopedEnvExtension.addImportedGlobals._boxed").expect("scoped global fold") {
-        return None;
-    }
-    let [_, _, _, initial, decode, add] = globals.children_slice() else { return None };
-    Some([*initial, *decode, *add])
+/// In Lean 4.36, `ScopedEnvExtension.Descr` always folds global entries with `mkInitial` (1),
+/// `ofOLeanEntry` (2), and `addEntry` (4).
+fn scoped_globals<'a, C: Core>(_rt: &Rt<H<C>>, descr: Ref<'a>) -> Option<[Ref<'a>; 3]> {
+    Some([descr.field(1), descr.field(2), descr.field(4)])
 }
 
 /// Whether `decode` is a pure 4-argument `ImportM` identity `(state, alpha, ctx, world) -> EStateM.Result.ok alpha`,
@@ -8910,7 +8903,7 @@ fn ensure_scoped_imports<C: Core>(rt: &mut Rt<H<C>>, i: usize, p: Ref<'_>, descr
         && realize::is_immutable_graph(rt, scoped.ref_handle())
         && realize::is_immutable_graph(rt, active.ref_handle())
         && realize::is_immutable_graph(rt, add)
-        && realize::is_immutable_graph(rt, descr.field(6));
+        && realize::is_immutable_graph(rt, descr.field(5));
     if pure_closures && !lean_rt::obj::global_has_impure() {
         realize::certify_pure_root(rt, state.ref_handle());
         realize::certify_pure_root(rt, scoped.ref_handle());
@@ -9300,7 +9293,7 @@ fn scoped_state<C: Core>(rt: &mut Rt<H<C>>, p: Ref<'_>, descr: Ref<'_>, ctx: Ref
             Err((s, ns, b)) => helper_obj(rt, insert, [s, ns, b])?,
         };
     }
-    let finalize = descr.field(6).to_owned();
+    let finalize = descr.field(5).to_owned();
     let active = template.ref_handle().field(0).field(0).field(1).downcast::<lean::TreeImpl<lean::Name, Any>>().map_err(Trap)?.to_owned();
     let finalized: Obj = rt.apply_obj(finalize, [state])?;
     if pure && (lean_rt::obj::impure_epoch() != epoch || lean_rt::obj::global_has_impure()) {
