@@ -3557,7 +3557,7 @@ impl<'a> Zygote<'a> {
     }
 
     fn finish_install_housekeeping(&mut self, installed_elab: bool, installed_kernel: bool, installed_before: usize, paused: bool, remaining: usize, needed_targets_ready: bool) {
-        if self.ws_kernel_fallback.is_some() && !self.has_reachable_ws_preinstalled() {
+        if self.ws_kernel_fallback.is_some() && !self.has_reachable_ws_preinstalled() && std::env::var_os("LEAP_TRIAL_LEAVE_IMAGE").is_none() {
             self.ws_kernel_fallback = None;
         }
         // The restored terms stay in the file the lanes map; their pages are the page cache's.
