@@ -974,9 +974,10 @@ fn sibling_isolation_escaping_closure() {
     );
     let app_keep = "import Dep.Target\nimport App.LocalTarget\ndef keepDummy : Nat := 0\n";
     let app_keep2 = "import Dep.Target2\ndef keepDummy2 : Nat := 0\n";
+    let app_wave0 = "import Dep.Shared\ndef wave0Dummy : Nat := 0\n";
     let app_use = concat!(
         "import Lean\n",
-        "import Dep.Shared\n",
+        "import App.Wave0\n",
         "open Lean Elab Term\n",
         "elab \"run_escaped%\" : term => do\n",
         "  unsafe enableInitializersExecution\n",
@@ -1010,6 +1011,7 @@ fn sibling_isolation_escaping_closure() {
             ("App/LocalTarget.lean", app_local_target),
             ("App/Keep.lean", app_keep),
             ("App/Keep2.lean", app_keep2),
+            ("App/Wave0.lean", app_wave0),
             ("App/Use.lean", app_use),
         ] {
             std::fs::write(dir.join(rel), src).unwrap();
@@ -1040,8 +1042,8 @@ fn sibling_isolation_escaping_closure() {
     }
 
     // Leap: first build App.Keep/App.Keep2/App.LocalTarget to populate dep_esc and App.LocalTarget,
-    // then rebuild App.Keep/App.Keep2/App.Use in one process so Dep.Target and Dep.Target2 are
-    // loaded from the dependency cache together alongside workspace module App.LocalTarget.
+    // then rebuild App.Keep/App.Keep2/App.Wave0/App.Use in one process so Dep.Target, Dep.Target2,
+    // and workspace module App.LocalTarget are all loaded in the lane before App.Use runs.
     let ws_leap = root.join("leap");
     write_ws(&ws_leap);
     let mut step1 = Command::new(&leap);
@@ -1065,6 +1067,7 @@ fn sibling_isolation_escaping_closure() {
     );
     std::fs::write(ws_leap.join("App/Keep.lean"), format!("{app_keep}def keepBump : Nat := 1\n")).unwrap();
     std::fs::write(ws_leap.join("App/Keep2.lean"), format!("{app_keep2}def keepBump2 : Nat := 1\n")).unwrap();
+    std::fs::write(ws_leap.join("App/Wave0.lean"), format!("{app_wave0}def wave0Bump : Nat := 1\n")).unwrap();
     let res = run_sibling_leap_build(&leap, &home, &elan, &ws_leap, "1", "sib_escape_closure/j1");
     assert!(res.artifacts.contains_key("App.Use"));
 }
