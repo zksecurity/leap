@@ -48,6 +48,19 @@ class ServeTests(unittest.TestCase):
         url = self.url({"f/manifests/old": "published"}, {"cache-old/old.log": ""})
         self.assertEqual(self.get(f"{url}/f/manifests/old"), "published")
 
+    def test_a_range_of_a_file(self) -> None:
+        url = self.url({"f/packs/old.deferred": "0123456789"}, {"cache-new/4.37.0/f/packs/new.deferred": "abcdefghij"})
+        for file, text in (("new", "abcdefghij"), ("old", "0123456789")):
+            for asked, first, last in (("0-0", 0, 0), ("3-6", 3, 6), ("7-", 7, 9), ("8-20", 8, 9), ("0-9", 0, 9)):
+                with self.subTest(file=file, asked=asked):
+                    request = urllib.request.Request(f"{url}/f/packs/{file}.deferred", headers={"Range": f"bytes={asked}"})
+                    with urllib.request.urlopen(request, timeout=10) as answer:
+                        self.assertEqual((answer.status, answer.read().decode()), (206, text[first:last + 1]))
+                        self.assertEqual(answer.headers["Content-Range"], f"bytes {first}-{last}/10")
+        beyond = urllib.request.Request(f"{url}/f/packs/new.deferred", headers={"Range": "bytes=10-12"})
+        with self.assertRaisesRegex(urllib.error.HTTPError, "416"):
+            urllib.request.urlopen(beyond, timeout=10)
+
     def test_a_file_neither_has(self) -> None:
         url = self.url({}, {"cache-new/4.37.0/f/x": "made"})
         for path in ("f/y", "../cache-new/4.37.0/f/x"):
