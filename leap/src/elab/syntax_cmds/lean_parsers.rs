@@ -51,12 +51,12 @@ impl Host for Elab<Meta> {
         self.env_get_id(n).map(|(_, _, c)| c)
     }
     fn env_get_id(&self, n: Name) -> Option<(u32, Name, &crate::env::Const)> {
-        let (i, _) = self.m.seen_form_unset_exporting(n)?;
+        let i = self.m.loaded_copy(n).filter(|&i| !self.m.is_kernel_only(i))?;
         let owner = self.m.modules.as_ref().map_or(Name::ANON, |ms| ms.name(ms.of_const(i)));
         Some((i as u32, owner, self.m.env.at(&self.m.st, i)))
     }
     fn env_decl_id(&self, n: Name) -> Option<(u32, Name)> {
-        let (i, _) = self.m.seen_form_unset_exporting(n)?;
+        let i = self.m.loaded_copy(n).filter(|&i| !self.m.is_kernel_only(i))?;
         let owner = self.m.modules.as_ref().map_or(Name::ANON, |ms| ms.name(ms.of_const(i)));
         Some((i as u32, owner))
     }
@@ -71,14 +71,14 @@ impl Host for Elab<Meta> {
         Some((i as u32, owner))
     }
     fn enter_parser_visibility_str(&mut self, module: &str) -> Option<crate::meta::ParserVisibilitySaved> {
-        if self.m.visible_constants.is_some() || !self.m.env.has_repeated() {
+        if self.m.loaded.is_some() || self.m.visible_constants.is_some() || !self.m.env.has_repeated() {
             return None;
         }
         let name = crate::meta::discr::parse_name(&mut self.m.st.names, module);
         self.m.enter_parser_visibility(name)
     }
     fn enter_parser_visibility(&mut self, module: Name) -> Option<crate::meta::ParserVisibilitySaved> {
-        if self.m.visible_constants.is_none() && !self.m.env.has_repeated() {
+        if self.m.loaded.is_none() && self.m.visible_constants.is_none() && !self.m.env.has_repeated() {
             return None;
         }
         self.m.enter_parser_visibility(module)
