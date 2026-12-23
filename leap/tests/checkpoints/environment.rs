@@ -899,6 +899,43 @@ fn an_import_root_refuses_a_build_module_its_module_does_not_import() {
         "{stderr}\n{status}");
 }
 
+/// Building an unrelated module earlier in the same process must not make it visible to a later module's
+/// `importModules` (#643): availability depends on the current module's imports, never on lane order or saved images.
+#[test]
+fn an_import_root_refuses_an_unimported_build_module_from_earlier_in_lane() {
+    let files = [
+        ("Aeneas", include_str!("../fixtures/root_build_module_producer.lean")),
+        ("AeneasMeta", include_str!("../fixtures/root_build_module_consumer.lean")),
+    ];
+    let project = fixture(&files);
+    let out = project.0.join("out");
+    let scratch = scratch();
+    let lean_path = project.lean_path(&scratch);
+    let bin = env!("CARGO_BIN_EXE_leap-elab");
+    let output = Command::new(bin)
+        .arg("build")
+        .arg(&project.0)
+        .arg(scratch.join(format!("deps/{}", project.1)))
+        .arg(project.0.join("export"))
+        .arg(project.0.join("meta"))
+        .arg(project.0.join("parse.jsonl"))
+        .arg(&out)
+        .arg("Aeneas")
+        .arg("AeneasMeta")
+        .env("LEAP_TOOLCHAIN", toolchain_set())
+        .env("LEAP_LEAN_PATH", &lean_path)
+        .env("LEAP_LANES", "1")
+        .output()
+        .expect("run leap-elab build");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let status = std::fs::read_to_string(out.join("status.jsonl")).unwrap_or_default();
+    assert!(
+        stderr.contains("importModules: Aeneas is not loaded in this process")
+            || status.contains("importModules: Aeneas is not loaded in this process"),
+        "{stderr}\n{status}"
+    );
+}
+
 /// An importer's `#print axioms` of a structure reads the axioms its module exported for it, which stock collects
 /// walking the module's constants in its constant map's order: a structure first reached from its constructor's
 /// type has none of its fields' axioms (`S9`, `S15` and `S27` of the fixture's).

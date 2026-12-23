@@ -478,6 +478,7 @@ impl Scopes {
     pub(super) fn finish_initializers(&mut self, module: Name) { self.imported.remove(&module.0); }
     pub(super) fn end_module(&mut self) {
         self.objects.end_module();
+        self.import_roots.clear();
         self.memo_cells.retain(|_, (v, _)| v.ref_handle().ref_count() != 1);
         self.declared = None;
     }
