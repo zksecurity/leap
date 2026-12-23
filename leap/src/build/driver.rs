@@ -3417,6 +3417,21 @@ fn finish_live_ws_bootstrap(
     let await_elapsed = await_start.elapsed();
     if let Err(e) = await_res {
         eprintln!("workspace prefix kernel image unreadable ({e}); rebuilding dependencies' kernel image");
+        // A live replay can also fail in its suffix. Discard the leased base
+        // only if the kernel refuses that image on its own.
+        let (path, sections) = replay.base_image;
+        let sources = &cx.e.m.root_kernels.sources;
+        let hidden = sources.image_hidden(cx.artifacts.unexposed_defs(), &sections);
+        let kernel = cx.e.m.kernel.as_mut().expect("the build's kernel");
+        if kernel.alive() && kernel.load_bootstrap_image(&path, sections, hidden).is_err() && kernel.alive() {
+            let removed = match replay.base_lease {
+                Some(file) => super::cache::Lease::reader(path.parent().unwrap().to_path_buf(), file).discard_refused(),
+                None => Err(std::io::Error::other("read-only bundled snapshot")),
+            };
+            if let Err(e) = removed {
+                output::image_warning(&path, e);
+            }
+        }
         let modules = cx.e.m.modules.as_ref().expect("the build's modules");
         let dep_img = build_dep_kernel_image_from_placed(
             &cx.artifacts,
