@@ -12943,15 +12943,15 @@ pub(super) fn restored_current_module_id<C: Core>(rt: &Rt<H<C>>) -> Option<Modul
 /// the last restored module's view). Returns `None` when multiple build modules own `n`.
 pub fn unambiguous_build_ir_decl<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> Option<Ref<'static>> {
     let key = ir_name_key_ref(n);
+    if rt.host.exts.has_unresolved_ir_unknown() {
+        ensure_ir_for_name(rt, n, key, None);
+    }
     if rt.host.exts.artifacts.ir_owners.has_multi() && rt.host.exts.artifacts.ir_owners.is_multi(key) {
         return None;
     }
     let hash = CachedIrDecl::hash(n);
     if let Some(e) = rt.host.exts.build_ir_cache.find(hash, |e| e.matches(hash, n)) {
         return Some(e.decl);
-    }
-    if rt.host.exts.has_unresolved_ir_unknown() && rt.host.exts.artifacts.ir_owners.get(key).is_none() {
-        ensure_ir_for_name(rt, n, key, None);
     }
     let owners = rt.host.exts.artifacts.ir_owners.get(key)?;
     let [id] = *owners.as_slice() else {

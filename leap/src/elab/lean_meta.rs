@@ -812,9 +812,13 @@ impl<C: Core> Host for MetaHost<C> {
                     let Some(decl) = env::unambiguous_build_ir_decl(rt, raw) else {
                         return Ok(false);
                     };
+                    let ir_addr = decl.addr();
                     let ir = decl.downcast::<lean_rt::views::IrDecl>().map_err(Trap)?;
                     rt.add_ir_decl(ir);
                     rt.refuse_signature_errors();
+                    if ir_addr != 0 {
+                        rt.host.exts.resolved_ir.insert(id, ir_addr);
+                    }
                     Ok(true)
                 };
                 if !resolve_absorbed(rt, f)? {

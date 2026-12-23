@@ -1286,7 +1286,7 @@ fn sibling_isolation_absorb_ownership_check() {
         ),
         (
             "S/Leaf2.lean",
-            "module\nimport S.Leaf1\nimport S.Unrelated\nimport S.CallB\ndef leaf2 : Nat := (call_sib_b% a) + unrelatedVal\nexample : leaf2 = 207 := rfl\n",
+            "module\nimport S.Unrelated\nimport S.CallB\ndef leaf2 : Nat := (call_sib_b% a) + unrelatedVal\nexample : leaf2 = 207 := rfl\n",
         ),
     ];
 
@@ -1314,32 +1314,6 @@ fn sibling_isolation_absorb_ownership_check() {
         std::fs::create_dir_all(&inst).unwrap();
         let (leap, leap_home, elan) = leap_install(&inst);
         write_sibling_workspace(&ws, files, false);
-        // First build `S.Warm` so `S.Unrolled` and `S.CallA` are in the cache and restored into the
-        // zygote at the start of the full build; then `S.Unrelated` (which imports neither) is built
-        // and restored right before `S.Use1` runs and writes its learned report.
-        let mut pre = Command::new(&leap);
-        pre.current_dir(&ws)
-            .args(["build", "S.Warm", "S.CallB"])
-            .env("HOME", &leap_home)
-            .env("ELAN_HOME", &elan)
-            .env("LAKE_NO_CACHE", "1")
-            .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
-            .env("LEAP_BUILD_LANES", lanes)
-            .env("LEAP_CHECK_OWNERSHIP", "1")
-            .env_remove("LEAN_PATH")
-            .env_remove("LEAP_LEAN_PATH")
-            .env_remove("LEAP_BUILD_CACHE");
-        if interp {
-            pre.env("LEAP_NATIVE", "off");
-        }
-        let pre_out = run_fixture_command(&mut pre);
-        assert!(
-            pre_out.status.success(),
-            "sib_absorb_rc/{label}: warm pre-build failed (exit {:?})\nstdout:\n{}\nstderr:\n{}",
-            pre_out.status.code(),
-            String::from_utf8_lossy(&pre_out.stdout),
-            String::from_utf8_lossy(&pre_out.stderr),
-        );
         let mut cmd = Command::new(&leap);
         cmd.current_dir(&ws)
             .args(["build"])

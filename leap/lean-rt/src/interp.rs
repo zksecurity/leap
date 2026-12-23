@@ -1812,7 +1812,6 @@ pub struct Rt<H: Host> {
     pub(crate) learning: Option<Box<crate::learned::Learning>>,
     /// The constants forked processes learned as computed without an effect, which [`Rt::absorb`] may compute.
     pub(crate) pure_constants: rustc_hash::FxHashSet<u32>,
-    /// Whether [`Rt::absorb`] computes a constant now: one outside [`Self::pure_constants`] is not computed on the way.
     /// Computing learned pure constants ahead in [`Rt::absorb`]: reject unlearned constants and stdio.
     pub(crate) absorbing: bool,
     /// Preparing learned code or computing pure constants in [`Rt::absorb`]: the zygote has no active module.
