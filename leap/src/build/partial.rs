@@ -1066,7 +1066,7 @@ pub(crate) mod tests {
             let sections = [at(&partial), at(&short), at(&other), at(&whole)];
             let (path, _, _) = install(&cache, &partial, "http://127.0.0.1:1/deferred", false);
             let bytes = std::fs::read(&sections[1].1.path).unwrap();
-            std::fs::write(&sections[1].1.path, &bytes[..bytes.len() / 2]).unwrap();
+            std::fs::write(&sections[1].1.path, &bytes[..sections[1].1.offset as usize]).unwrap();
             let mut bytes = std::fs::read(&sections[2].1.path).unwrap();
             bytes[sections[2].1.offset as usize] ^= 1;
             std::fs::write(&sections[2].1.path, bytes).unwrap();
