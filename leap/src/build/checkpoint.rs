@@ -6609,8 +6609,8 @@ fn repacked_status_row(row: &Value, new_hash: &crate::artifact::Hash, on_baselin
 ///   ([`sees_present_bodies`]),
 /// - `k` is required to hold an exact manifest via `LEAP_EXACT_SET=1` or `LEAP_EXACT_TARGETS`,
 /// - an exact hit that imports `k` stays on its artifact, which is over `V_1`, or
-/// - an `iface_hit` module that no choice of baselines makes consistent, which the build therefore checks or builds
-///   again, sees the private part of `k`.
+/// - an `iface_hit` module that does not fit the baselines chosen so far, and would be checked or built again over them,
+///   sees the private part of `k`.
 fn resolve_kernel_baseline(
     layout: &Layout,
     selected: &[bool],
@@ -6674,17 +6674,17 @@ fn resolve_kernel_baseline_with(
         }
         for &(j, _) in &layout.imports[d] { needed[j] = true; }
     }
-    // The modules whose present artifact the build needs as it is.
-    let exact = |k: usize| hits[k].as_ref().and_then(|o| o.as_ref()).is_some_and(|h| !h.from_iface);
-    let over_present: Vec<usize> = unpublished.into_iter().chain((layout.dep_end..n).filter(|&k| needed[k] && exact(k))).collect();
-    let mut present = sees_present_bodies(layout, &over_present);
-    for (p, exact) in present.iter_mut().zip(exact_required) { *p |= exact; }
     let iface_needed: Vec<usize> = (layout.dep_end..n)
         .filter(|&k| needed[k] && hits[k].as_ref().and_then(|o| o.as_ref()).is_some_and(|h| h.from_iface))
         .collect();
     if iface_needed.is_empty() {
         return empty();
     }
+    // The modules whose present artifact the build needs as it is.
+    let exact = |k: usize| hits[k].as_ref().and_then(|o| o.as_ref()).is_some_and(|h| !h.from_iface);
+    let over_present: Vec<usize> = unpublished.into_iter().chain((layout.dep_end..n).filter(|&k| needed[k] && exact(k))).collect();
+    let mut present = sees_present_bodies(layout, &over_present);
+    for (p, exact) in present.iter_mut().zip(exact_required) { *p |= exact; }
     let store = c.cache.store();
     let manifests_vec: Vec<Option<Vec<crate::artifact::Import>>> = super::par::map(&iface_needed, |&k| {
         let art_hash = hits[k].as_ref()?.as_ref()?.entry.artifact;
