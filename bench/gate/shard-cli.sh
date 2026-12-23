@@ -26,21 +26,17 @@ base_crate=$([ -f "$tree/leap/Cargo.toml" ] && echo leap || echo elab)
 )
 ln -sf leap-elab "$tree/$base_crate/target/release/leap"
 ln -sf leap-elab "$PWD/leap/target/release/leap"
-# Record CLI smoke and early-cutoff results independently so a failure still gives the contributor measurements.
+# Record the results of CLI smoke and of each build script independently so a failure still gives the contributor measurements.
 smoke_ok=0
 if bash bench/leap-build/smoke.sh; then
   smoke_ok=1
 fi
 python3 -B bench/gate/pr-performance.py "$tmp" "$out"
-cutoff_ok=0
-if bash bench/leap-build/early-cutoff.sh; then
-  cutoff_ok=1
-fi
-readonly_ok=0
-if bash bench/leap-build/readonly-dist.sh; then
-  readonly_ok=1
-fi
-if [ "$smoke_ok" = 1 ] && [ "$cutoff_ok" = 1 ] && [ "$readonly_ok" = 1 ]; then
+scripts_ok=1
+for script in early-cutoff baseline exact-manifests readonly-dist plan-cache; do
+  bash "bench/leap-build/$script.sh" || { echo "shard-cli: $script failed" >&2; scripts_ok=0; }
+done
+if [ "$smoke_ok" = 1 ] && [ "$scripts_ok" = 1 ]; then
   touch "$out/smoke-passed"
 fi
 test -f "$out/smoke-passed"

@@ -118,6 +118,40 @@ pub(crate) fn fatal_all(errors: &[CacheError]) -> ! {
 /// builds from source, as the build would without the cache. The processes the command starts inherit it.
 pub(crate) const EVICT_VAR: &str = "LEAP_CACHE_EVICT";
 
+/// The mark beside the failures' file `file` ([`EVICT_VAR`]) that a build which restored modules over a baseline ended on
+/// a module it could not restore ([`restart_without_baselines`]), whose name it holds.
+fn baseline_mark(file: &Path) -> PathBuf {
+    let mut mark = file.as_os_str().to_owned();
+    mark.push(".baseline");
+    mark.into()
+}
+
+/// Whether this build may restore modules over a baseline: a command runs it again without one if it must
+/// ([`restart_without_baselines`]), and has not yet.
+pub(crate) fn may_take_baselines() -> bool {
+    std::env::var_os(EVICT_VAR).is_some_and(|file| !baseline_mark(Path::new(&file)).exists())
+}
+
+/// End this build, which restored modules over a baseline ([`may_take_baselines`]) and could not restore `module`, so
+/// that the command that started it runs it again over the present artifacts alone.
+pub(crate) fn restart_without_baselines(module: &str) -> ! {
+    let mark = baseline_mark(Path::new(&std::env::var_os(EVICT_VAR).expect("a build over a baseline is run again")));
+    std::fs::write(&mark, module).unwrap_or_else(|e| super::output::fatal(format_args!("write {}", mark.display()), e));
+    leap_sys::process::exit_now(EXIT)
+}
+
+/// The module that a build over a baseline ended on ([`restart_without_baselines`]), if one did, whose command records
+/// its failures in `file`.
+pub(crate) fn baseline_failed(file: &Path) -> Option<String> {
+    std::fs::read_to_string(baseline_mark(file)).ok()
+}
+
+/// Remove the failures' file `file` ([`EVICT_VAR`]) and its mark, at the command's end.
+pub(crate) fn forget_failures(file: &Path) {
+    let _ = std::fs::remove_file(file);
+    let _ = std::fs::remove_file(baseline_mark(file));
+}
+
 /// A cache failure [`fatal`] recorded ([`EVICT_VAR`]).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Failed {
