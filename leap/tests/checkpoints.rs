@@ -495,3 +495,4 @@ include!("checkpoints/extra_mod_uses.rs");
 include!("checkpoints/tactics.rs");
 include!("checkpoints/elaboration.rs");
 include!("checkpoints/runtime.rs");
+include!("checkpoints/sibling_isolation.rs");
