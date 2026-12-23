@@ -3099,8 +3099,9 @@ impl<'a> Zygote<'a> {
     }
 
     /// Why the kernel must check module `k` again over its imports' present artifacts, going by its artifact `old`; none
-    /// when each import has the kernel section it had and exports its declarations in the forms it did. The forms are
-    /// compared here because a section does not bind them all.
+    /// when each import has the kernel section it had, and what a section does not bind is the same too: how the import
+    /// imports others, and the forms in which it exports its declarations ([`import_changed_for_kernel`]). `k` is an
+    /// interface hit: its source, its settings and the interfaces of its imports are those it was built with.
     fn kernel_inputs_changed(&mut self, k: usize, old: &Artifact) -> Option<&'static str> {
         let was = old.manifest().unwrap_or_else(|e| panic!("{}: {e}", self.layout.names[k]));
         let is = self.cx.artifacts.manifest_refs(k);
@@ -5399,7 +5400,7 @@ impl<'a> Zygote<'a> {
 }
 
 /// What the kernel sees differently of an import whose artifact was `was` and is `is`, each in one of `stores`: its
-/// section, or the forms in which it exports its declarations (`None` when neither changed).
+/// section, the flags of its own imports, or the forms in which it exports its declarations (`None` when none changed).
 fn import_changed_for_kernel(stores: &[&Path], was: &crate::artifact::Hash, is: &crate::artifact::Hash) -> Option<&'static str> {
     let open = |hash| stores.iter().find_map(|store| Artifact::open(store, hash).ok());
     let (Some(was), Some(is)) = (open(was), open(is)) else { return Some("an import's earlier artifact is gone") };
@@ -5408,6 +5409,7 @@ fn import_changed_for_kernel(stores: &[&Path], was: &crate::artifact::Hash, is: 
         (Ok(a), Ok(b)) if a == b => {}
         _ => return Some("an import's kernel section changed"),
     }
+    if was.header.direct != is.header.direct { return Some("an import imports others in another way"); }
     if section(&was, Section::Module) == section(&is, Section::Module) { return None; }
     let forms = |a: &Artifact| crate::json::from_slice_deep::<RepackModuleData>(a.section(Section::Module).ok()?).ok().map(|m| (m.visibility, m.partial_axioms));
     match (forms(&was), forms(&is)) {
@@ -7440,11 +7442,11 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// An import's new artifact asks for no new check of its importers when its kernel section and the forms it exports
-    /// its declarations in are the old one's, whatever else differs.
+    /// An import's new artifact asks for no new check of its importers when its kernel section, its own imports' flags and
+    /// the forms it exports its declarations in are the old one's, whatever else differs.
     #[test]
-    fn an_import_changes_for_the_kernel_by_its_section_and_its_forms() {
-        use crate::artifact::{Header, Origin, store};
+    fn an_import_changes_for_the_kernel_by_its_section_its_imports_and_its_forms() {
+        use crate::artifact::{DirectImport, Header, Origin, store};
         let dir = std::env::temp_dir().join(format!("leap-import-changed-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let (one, two) = (dir.join("one"), dir.join("two"));
@@ -7462,6 +7464,11 @@ mod tests {
             Some("an import exports in other forms"));
         assert_eq!(compare(&make(&two, b"section", serde_json::json!({"visibility": forms(serde_json::json!([])), "partial_axioms": [["M", "loop"]]}))),
             Some("an import exports in other forms"));
+        let direct = vec![DirectImport { module: "N".into(), public: true, all: false, meta: false }];
+        let header = Header { module: "M".into(), origin: Origin::Built, base: [0; 32], direct };
+        let module = serde_json::json!({"visibility": forms(serde_json::json!([])), "parser": 1}).to_string();
+        let other = store(&two, &header, &[], &[(Section::Module, module.as_bytes()), (Section::Kernel, b"section")]).unwrap();
+        assert_eq!(compare(&other), Some("an import imports others in another way"));
         assert_eq!(compare(&[7; 32]), Some("an import's earlier artifact is gone"));
         fs::remove_dir_all(&dir).unwrap();
     }

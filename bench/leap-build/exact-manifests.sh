@@ -2,9 +2,10 @@
 # Exact builds (`LEAP_EXACT_SET=1`, as the editor's dependency builds) after edits that rebuild one module and leave its
 # importers to the cache. Where no import's kernel section changed, each importer gets a present manifest without a check
 # by the kernel, and its artifact keeps every section it had. It is the artifact a check writes (the same edit from the
-# same state, with the import's earlier artifact taken from the cache, which makes the build check again), but for the
-# order of the kernel section of a module with unsafe definitions, which a check moves to its end. Where a section did
-# change, the kernel checks the importers again. The build after either finds every module as it is.
+# same state, with the import's earlier artifact taken from the cache, which makes the build check again). Only the
+# kernel section of a module with unsafe definitions may differ, of which the length is compared: a check puts those
+# definitions last. Where a section did change, the kernel checks the importers again. The build after either finds every
+# module as it is.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
