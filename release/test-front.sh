@@ -49,7 +49,10 @@ STUB
   cp "$root/bin/leap" "$root/bin/lake"
   cp "$launch" "$root/bin/leap-launch"
   tar -C "$tmp/build" -czf "$dir/$name.tar.gz" "$name"
-  (cd "$dir" && sha256sum "$name.tar.gz" > SHA256SUMS)
+  printf 'debug info for %s\n' "$name" > "$dir/$name.debug"
+  (cd "$dir" && sha256sum "$name.tar.gz" "$name.debug" > SHA256SUMS)
+  # Neither installation nor update needs to fetch this asset.
+  rm "$dir/$name.debug"
   bash "$here/index.sh" "$site/release" "$tag" "$lean"
 }
 project() { mkdir -p "$tmp/$1/sub" && echo "leanprover/lean4:v$2" > "$tmp/$1/lean-toolchain"; }
