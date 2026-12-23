@@ -114,7 +114,6 @@ manifest["packages"].append(dict(manifest["packages"][0], name="unused", url="/m
 with open(path, "w") as out:
     json.dump(manifest, out)
 PY
-python3 "$here/checkout-lock.py" "$leap"
 for format in toml lean; do
   if [ "$format" = lean ]; then
     rm -rf .lake
@@ -123,6 +122,7 @@ for format in toml lean; do
       printf 'require %s from git "%s" @ "main"\n' "$pkg" "$work/$pkg" >>lakefile.lean
     done
   fi
+  python3 "$here/checkout-lock.py" "$leap"
   expect miss "pinned siblings ($format)" -- --offline Pinned
   for pkg in left right; do
     test "$(git -C ".lake/packages/$pkg" rev-parse HEAD)" = "$(git -C "$work/$pkg" rev-parse HEAD)"
