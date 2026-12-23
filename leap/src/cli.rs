@@ -7913,7 +7913,9 @@ fn pack_canonical_dependency_set_in(
     }
     key.update(crate::build::deps::Layers::over(base).text().as_bytes());
     let dir = sets_root.join(key.finalize().to_hex().as_str());
-    if !crate::build::deps::DependencySet::is_complete(&dir) {
+    if crate::build::deps::DependencySet::is_complete(&dir) {
+        crate::build::deps::DependencySet::renew(&dir);
+    } else {
         crate::build::deps::DependencySet::write(
             &dir,
             base,
@@ -9745,6 +9747,7 @@ fn select_or_create_ws_prefix_set_in(
             }
         }
         if let Some((_, _, chosen)) = best {
+            crate::build::deps::DependencySet::renew(&chosen.dir);
             let _ = std::fs::File::options()
                 .write(true)
                 .open(chosen.dir.join("ws-meta.bin"))
@@ -9773,6 +9776,7 @@ fn select_or_create_ws_prefix_set_in(
         && meta.base_key == base_key
     {
         let lease = crate::build::deps::acquire_reader_lease(&dir);
+        crate::build::deps::DependencySet::renew(&dir);
         let _ = std::fs::File::options()
             .write(true)
             .open(dir.join("ws-meta.bin"))

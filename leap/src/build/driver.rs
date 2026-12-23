@@ -2990,7 +2990,7 @@ fn replay_projected_modules(cx: &mut Cx, replay: Vec<(usize, crate::kernel::work
         kernel.register_modules(std::slice::from_ref(&registration)).expect("register a workspace dependency");
         kernel.import_cached_section(mapped, at.clone())
             .unwrap_or_else(|e| match crate::artifact::hash_of(&at.path) {
-                Some(artifact) if kernel.alive() => super::partial::refused(&artifact, &native.name, &e),
+                Some(artifact) if kernel.alive() => super::partial::refused(&artifact, Some(&native.name), &e),
                 _ => panic!("replaying workspace dependency {}: {e}", native.name),
             });
         sources.registered.push(registration);

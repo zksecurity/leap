@@ -824,9 +824,9 @@ impl BuildKernel {
             };
             worker.request(&req);
             worker.pending_imports += 1;
+            worker.pending_cached.push_back(None);
             if worker.pending_imports >= 16 {
-                worker.pending_imports -= 1;
-                worker.answer()??;
+                worker.drain_one_import()?;
             }
         }
         worker.finish_pending()?;
@@ -3118,7 +3118,7 @@ impl Worker {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(e)) => {
                 if let Some((artifact, module)) = cached && self.import_failure.is_none() && self.internal_failure().is_none() {
-                    crate::build::partial::refused(&artifact, &module, &e);
+                    crate::build::partial::refused(&artifact, Some(&module), &e);
                 }
                 self.import_failure.get_or_insert_with(|| e.clone());
                 Err(e)

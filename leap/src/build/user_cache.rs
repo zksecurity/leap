@@ -1329,9 +1329,13 @@ impl UserCache {
 
     /// The store's artifact `artifact` in the build's store `build` as well.
     pub(crate) fn fetch(&self, artifact: &Hash, build: &Path) {
-        let target = crate::artifact::path(build, artifact);
-        link(&crate::artifact::path(&self.read_store, artifact), &target)
-            .unwrap_or_else(|e| output::fatal(format_args!("fetch artifact into {}", target.display()), e));
+        let (source, target) = (crate::artifact::path(&self.read_store, artifact), crate::artifact::path(build, artifact));
+        let Err(e) = link(&source, &target) else { return };
+        // A copy, across filesystems, reads the artifact: one that cannot be read is made again.
+        if let Err(unreadable) = std::fs::File::open(&source) {
+            super::partial::refused(artifact, None, &format!("{}: {unreadable}", source.display()));
+        }
+        output::fatal(format_args!("fetch artifact into {}", target.display()), e)
     }
 
     /// Record the artifact `artifact` of the build's store `build` as `key`'s, a key of module key `module`, with the

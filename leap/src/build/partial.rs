@@ -100,13 +100,14 @@ pub(crate) fn fatal_all(errors: &[CacheError]) -> ! {
     end(&failures)
 }
 
-/// End the process as [`fatal`] does, on the artifact `artifact` of `module`, which is no part of one but cannot be used,
+/// End the process as [`fatal`] does, on the artifact `artifact`, of `module` when known, which is no part of one but cannot be used,
 /// because of `cause`: its file cannot be read or has other bytes, or the kernel refuses its section. The command that
 /// runs this build removes it from the user's cache ([`forget`]) and runs again.
-pub(crate) fn refused(artifact: &Hash, module: &str, cause: &str) -> ! {
+pub(crate) fn refused(artifact: &Hash, module: Option<&str>, cause: &str) -> ! {
     let artifact = crate::artifact::hex(artifact);
-    let message = format!("{MESSAGE}module {module} (artifact {artifact}) cannot be used: {cause}");
-    end(&[Failed { artifact, module: Some(module.to_owned()), cause: cause.to_owned(), message, refused: true }])
+    let of = module.map_or_else(|| format!("artifact {artifact}"), |m| format!("module {m} (artifact {artifact})"));
+    let message = format!("{MESSAGE}{of} cannot be used: {cause}");
+    end(&[Failed { artifact, module: module.map(str::to_owned), cause: cause.to_owned(), message, refused: true }])
 }
 
 /// End the process on the cache failures `failures`, told and recorded as [`fatal`] says.
@@ -214,16 +215,16 @@ pub(crate) fn evict(cache: &Path, hash: &Hash) -> Result<Eviction, String> {
 }
 
 /// Remove the artifact `hash`, which cannot be used ([`refused`]), from the user's cache `cache`: the file at its place, or
-/// the link there, not what that names. A lookup of the module misses, and what the build makes of it takes the place.
+/// the link there, not what that names. A lookup of the module misses, and what the build makes of it takes the place, and
+/// that of the links that sets have to the file ([`given_up`]): it may be one of those that cannot be used.
 fn forget(cache: &Path, hash: &Hash) -> Result<Eviction, String> {
     let _lock = lock(cache, hash)?;
-    match std::fs::remove_file(crate::artifact::path(&cache.join("artifacts"), hash)) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Eviction::Settled),
-        Err(_) => return Ok(Eviction::Stuck),
-    }
     log_eviction(cache, hash)?;
-    Ok(Eviction::Marked)
+    match std::fs::remove_file(crate::artifact::path(&cache.join("artifacts"), hash)) {
+        Ok(()) => Ok(Eviction::Marked),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Eviction::Settled),
+        Err(_) => Ok(Eviction::Stuck),
+    }
 }
 
 /// Count the eviction of the artifact `hash` ([`evictions`]): what a build chose from the cache before (a dependency set it
@@ -249,6 +250,14 @@ pub(crate) fn evicted(hash: &Hash, stored: &Path) -> bool {
 
 /// The log of the evictions from the user's store ([`evict`]), in its records' directory.
 const EVICTIONS: &str = "evictions";
+
+/// The artifacts the user's cache `cache` gave up ([`evict`], [`forget`]), of which a set may hold a link to the file it had:
+/// none, as a rule.
+pub(crate) fn given_up(cache: &Path) -> std::collections::BTreeSet<Hash> {
+    if evictions(cache) == 0 { return Default::default(); }
+    let text = std::fs::read_to_string(records(cache).join(EVICTIONS)).unwrap_or_default();
+    text.lines().filter_map(|l| crate::artifact::of_hex(l).ok()).collect()
+}
 
 /// How many evictions the user's cache `cache` has seen ([`evict`]): an input of what a build remembers it chose from
 /// the cache, which an eviction changes.

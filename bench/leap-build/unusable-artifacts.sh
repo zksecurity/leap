@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Artifacts in the user's cache that a build cannot use: a symbolic link out of the cache, whose kernel section the kernel
 # refuses, a file cut short, one with other bytes, one that cannot be read. `leap build` makes their modules from source,
-# puts what it makes at their place, and uses that the next time.
+# puts what it makes at their place, and uses that the next time. The same where the damaged file is also in a set, the
+# workspace's for `leap lean` and the editor or the dependencies', and where the project is on another filesystem than the
+# cache, so that a build copies artifacts.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -20,10 +22,10 @@ mkdir -p "$(dirname "$base")" "$work/proj/Proj" "$work/outside"
 ln -s "$scratch/deps/leap/$name" "$base"
 cp "$here/root/lean-toolchain" "$work/proj/lean-toolchain"
 python3 -B - "$leap" "$work" <<'PY'
-import json, os, shutil, subprocess, sys
+import json, os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
-leap, work = sys.argv[1], Path(sys.argv[2])
+binary, work = sys.argv[1], Path(sys.argv[2])
 proj, store, outside = work / "proj", work / "home/.cache/leap/artifacts", work / "outside"
 (proj / "lakefile.toml").write_text('name = "proj"\ndefaultTargets = ["Proj"]\n[[lean_lib]]\nname = "Proj"\nglobs = ["Proj.+"]\n')
 NAMES = [f"M{i}" for i in range(6)]
@@ -37,7 +39,7 @@ def comment(edit):
 
 def build(edit):
     (proj / "Proj/Top.lean").write_text(f"module\npublic import Proj.M5\npublic theorem top{edit} (n : Nat) : n + 0 = n := t5 n\n")
-    p = subprocess.run(["leap", "build", "--no-cache", "--offline"], executable=leap, cwd=proj, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    p = subprocess.run(["leap", "build", "--no-cache", "--offline"], executable=binary, cwd=proj, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     log = proj / ".lake/leap/build.log"
     assert p.returncode == 0, f"edit {edit}: exit {p.returncode}\n{p.stdout}\n{log.read_text()[-3000:] if log.exists() else ''}"
     rows = [json.loads(l) for l in (proj / ".lake/leap/build/status.jsonl").open()]
@@ -79,5 +81,76 @@ for label, spoil in [("a link out of the cache", link), ("cut short", cut), ("ot
         artifacts, built, _ = build(edit)
         assert built == ["Top"], f"{label}: built once more: {built}"
 assert len(list(outside.iterdir())) > 0, "what the links named is gone"
+
+# The same file in the user's cache and in a set, damaged where it is.
+def in_place(path):
+    with path.open("r+b") as f:
+        f.seek(-100, os.SEEK_END)
+        byte = f.read(1)
+        f.seek(-1, os.SEEK_CUR)
+        f.write(bytes([byte[0] ^ 1]))
+
+def cut_in_place(path):
+    os.truncate(path, path.stat().st_size // 2)
+
+def leap(*args, cwd=proj, home=None, **env):
+    p = subprocess.run(["leap", *args], executable=binary, cwd=cwd, env=dict(os.environ, **({"HOME": str(home)} if home else {}), **env), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    assert p.returncode == 0, f"leap {' '.join(args)}: exit {p.returncode}\n{p.stdout[-3000:]}"
+    return p.stdout
+
+def healthy(files, label):
+    first = files[0].read_bytes()
+    assert all(f.read_bytes() == first for f in files), f"{label}: a set kept the damaged file"
+
+(proj / "Use.lean").write_text("module\nimport Proj.M5\nexample : 1 + 0 = 1 := t5 1\n")
+for label, spoil in [("no permission", unreadable), ("cut short", cut_in_place)]:
+    leap("build", "--no-cache", "--offline", LEAP_EXACT_SET="1")
+    linked = [d / f"{artifacts['M2']}.oleap" for d in (store, proj / ".lake/leap/set/artifacts")]
+    assert linked[0].samefile(linked[1]), "the workspace's set has a file of its own"
+    spoil(linked[0])
+    out = leap("lean", "Use.lean")
+    leap("build", "--no-cache", "--offline", LEAP_EXACT_SET="1")
+    healthy(linked, label)
+    print(f"unusable-artifacts: {label}, in the workspace's set: {out.count('cannot be used')} restarts")
+
+# A dependency's module.
+dep = work / "dep"
+(dep / "Dep").mkdir(parents=True)
+shutil.copy(proj / "lean-toolchain", dep)
+(dep / "lakefile.toml").write_text('name = "dep"\n[[lean_lib]]\nname = "Dep"\nglobs = ["Dep.+"]\n')
+for i in range(3):
+    (dep / f"Dep/D{i}.lean").write_text("module\n" + (f"public import Dep.D{i - 1}\n" if i else "") + f"public theorem d{i} (n : Nat) : n + 0 = n := {f'd{i - 1} n' if i else 'Nat.add_zero n'}\n")
+user = work / "user"
+(user / "User").mkdir(parents=True)
+shutil.copy(proj / "lean-toolchain", user)
+(user / "lakefile.toml").write_text('name = "user"\ndefaultTargets = ["User"]\n[[require]]\nname = "dep"\npath = "../dep"\n[[lean_lib]]\nname = "User"\nglobs = ["User.+"]\n')
+def use(k):
+    (user / "User/U.lean").write_text(f"module\npublic import Dep.D2\npublic theorem u{k} (n : Nat) : n + 0 = n := d2 n\n")
+use(0)
+leap("build", "--no-cache", cwd=user)
+sets = lambda h: [p for root in ("sets", "ws-sets") for p in (work / "home/.cache/leap" / root).glob(f"*/artifacts/{h}.oleap")]
+for k, (label, spoil) in enumerate([("no permission", unreadable), ("cut short", cut_in_place), ("other bytes", in_place)]):
+    hashes = [p.stem for p in store.iterdir() if p.suffix == ".oleap" and b"Dep.D1" in p.read_bytes()[:4000] and sets(p.stem)]
+    assert hashes, "no set has the dependency's artifact"
+    for h in hashes: spoil(store / f"{h}.oleap")
+    for edit in (1, 2):
+        use(10 * k + edit)
+        out = leap("build", "--no-cache", "--offline", cwd=user)
+        print(f"unusable-artifacts: {label}, in a dependency's set, edit {edit}: {out.count('cannot be used')} restarts")
+
+# The user's cache on another filesystem than the project, which gets copies: an unchanged build, all of it cached.
+shm = Path("/dev/shm")
+if shm.is_dir() and os.access(shm, os.W_OK) and shm.stat().st_dev != work.stat().st_dev:
+    home = Path(tempfile.mkdtemp(dir=shm))
+    try:
+        (home / ".cache/leap/toolchains").mkdir(parents=True)
+        for t in (work / "home/.cache/leap/toolchains").iterdir(): (home / ".cache/leap/toolchains" / t.name).symlink_to(os.readlink(t))
+        shutil.rmtree(proj / ".lake")
+        leap("build", "--no-cache", "--offline", home=home)
+        unreadable(home / f".cache/leap/artifacts/{artifacts['M2']}.oleap")
+        out = leap("build", "--no-cache", "--offline", home=home)
+        print(f"unusable-artifacts: no permission, on another filesystem: {out.count('cannot be used')} restarts")
+    finally:
+        shutil.rmtree(home)
 print("leap-build unusable-artifacts: pass")
 PY

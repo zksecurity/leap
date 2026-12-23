@@ -149,7 +149,8 @@ pub struct Module {
 
 impl Module {
     pub fn open(&self) -> Artifact {
-        Artifact::remap(&self.path, &self.hash, &self.header, &self.directory).unwrap_or_else(|e| panic!("{}: {e}", self.header.module))
+        Artifact::remap(&self.path, &self.hash, &self.header, &self.directory)
+            .unwrap_or_else(|e| super::partial::refused(&self.hash, Some(&self.header.module), &e))
     }
 
     /// [`Module::open`], the artifact completed first when partial (`super::partial::whole_artifact`), for a reader of
@@ -624,6 +625,15 @@ impl DependencySet {
             && dir.join("artifacts").is_dir()
     }
 
+    /// Bring the complete set `dir`, which a build found and uses again, up to date with the artifacts that were given up
+    /// ([`renew_given_up`]).
+    pub(crate) fn renew(dir: &Path) {
+        let given_up = super::partial::given_up(&crate::artifact::user_cache());
+        if given_up.is_empty() { return; }
+        let _update_guard = lock_update(dir, true);
+        renew_given_up(dir, &given_up);
+    }
+
     pub fn load(dir: &Path) -> DependencySet {
         Self::load_with_cache(dir, true)
     }
@@ -1043,6 +1053,7 @@ impl DependencySet {
                 .unwrap_or_else(|e| crate::cli::fail(&e));
         }
         let _update_guard = lock_update(dir, true);
+        renew_given_up(dir, &super::partial::given_up(&crate::artifact::user_cache()));
         let artifacts = dir.join("artifacts");
         let total = base.modules.len() + modules.len();
         let mut manifest = String::with_capacity(total * 80);
@@ -1264,6 +1275,7 @@ impl DependencySet {
             (base_manifest, bp_bytes, base_layers, base_lossy_raw)
         };
         let _update_guard = lock_update(dir, true);
+        renew_given_up(dir, &super::partial::given_up(&crate::artifact::user_cache()));
         let Ok(prev_manifest) = std::fs::read_to_string(dir.join("modules.txt")) else {
             return false;
         };
@@ -1539,6 +1551,20 @@ fn resolve_artifact_path(stores: &[&Path], hash: &Hash) -> PathBuf {
         }
     }
     crate::artifact::path(stores[0], hash)
+}
+
+/// Put the user's cache's artifact in the place of each of `given_up` in the set `dir`, whose update lock the caller holds,
+/// that has other bytes there or cannot be read: the set's link is to the file the cache gave up, and the cache has the one
+/// a build made since. A reader of the set finds one of the two at the artifact's name.
+fn renew_given_up(dir: &Path, given_up: &std::collections::BTreeSet<Hash>) {
+    let (artifacts, store) = (dir.join("artifacts"), crate::artifact::user_cache().join("artifacts"));
+    for hash in given_up {
+        let (from, to) = (crate::artifact::path(&store, hash), crate::artifact::path(&artifacts, hash));
+        if std::fs::symlink_metadata(&to).is_err() { continue; }
+        let Ok(made) = std::fs::read(&from) else { continue };
+        if std::fs::read(&to).is_ok_and(|had| had == made) { continue; }
+        crate::cli::copy_atomic(&from, &to).unwrap_or_else(|e| crate::cli::fail(&format!("{}: {e}", to.display())));
+    }
 }
 
 /// Stop placing artifacts on the first failure. Join all the writers before removing the staging directory.
