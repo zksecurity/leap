@@ -543,12 +543,17 @@ impl<H: crate::interp::Host> crate::interp::Rt<H> {
         for jp in &code.jps {
             collect_fap_callees(&jp.body, &mut fap_callees);
         }
+        let mut extra_params: FxHashMap<u32, Vec<Param>> = FxHashMap::default();
         let mut unresolved = Vec::new();
         for g in fap_callees {
-            if self.fns[g as usize].head.is_none() {
-                let gname = self.fns[g as usize].name().to_string();
-                if !unresolved.contains(&gname) {
-                    unresolved.push(gname);
+            if self.fns[g as usize].head.is_none() && !extra_params.contains_key(&g) {
+                if let Some(ps) = H::callee_params_for_check(self, g) {
+                    extra_params.insert(g, ps);
+                } else {
+                    let gname = self.fns[g as usize].name().to_string();
+                    if !unresolved.contains(&gname) {
+                        unresolved.push(gname);
+                    }
                 }
             }
         }
@@ -562,7 +567,13 @@ impl<H: crate::interp::Host> crate::interp::Rt<H> {
             return;
         }
         let own = self.fns[f as usize].head.as_ref().unwrap().params.clone();
-        let params = |g: u32| self.fns[g as usize].head.as_ref().map(|h| h.params.clone());
+        let params = |g: u32| {
+            self.fns[g as usize]
+                .head
+                .as_ref()
+                .map(|h| h.params.clone())
+                .or_else(|| extra_params.get(&g).cloned())
+        };
         let callee = |g: u32| self.fns[g as usize].name().to_string();
         let r = check(&code, &own, &params, &callee);
         if let Err(e) = r {

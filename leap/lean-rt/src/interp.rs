@@ -1313,6 +1313,11 @@ pub trait Host: Sized {
     fn resolve(_: &mut Rt<Self>, _f: u32) -> R<bool> {
         Ok(false)
     }
+    /// Read a single-owner callee's parameter borrow flags for `ownership::check_function` without
+    /// installing its declaration into `rt.fns`.
+    fn callee_params_for_check(_: &mut Rt<Self>, _f: u32) -> Option<Vec<crate::ir::Param>> {
+        None
+    }
     /// Resolve an `@[export]` C symbol scoped to the current module's visible imports:
     /// `None` means `sym` is not a loaded Lean `@[export]` symbol (fall back to process `dlsym`),
     /// `Some(addr)` is authoritative (`Some(Some(p))` = visible export address, `Some(None)` = hidden).

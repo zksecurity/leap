@@ -871,6 +871,18 @@ impl<C: Core> Host for MetaHost<C> {
         };
         if rt.host.has_elab() { env::import_work(rt, work) } else { work(rt) }
     }
+    fn callee_params_for_check(rt: &mut Rt<Self>, f: u32) -> Option<Vec<lean_rt::ir::Param>> {
+        if !rt.host.has_elab() {
+            return None;
+        }
+        let raw = rt.fns[f as usize].raw_name();
+        if env::is_multi_owner_fun(rt, f, raw) || (f as usize) < rt.fns.imported_len() {
+            return None;
+        }
+        let decl = env::unambiguous_build_ir_decl(rt, raw)?;
+        let ir = decl.downcast::<lean_rt::views::IrDecl>().ok()?;
+        Some(lean_rt::ir::decode_head(ir).params)
+    }
     #[inline(always)]
     fn ext_tag(rt: &mut Rt<Self>, o: Ref<'_>) -> lean_rt::interp::R<usize> {
         let t = handles::case_tag(rt, o);
