@@ -183,10 +183,10 @@ theorem storage.arc_pair_pages_mut_branches {value : alloc.sync.Arc (storage.Bas
     {own : Option InputId} {q : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureClosures own) q)
     (run : bodyAt
-      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1458559391.LeapRefinement.Host.Twin.Bodies.L000_11 value)
+      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1458559391.LeapRefinement.Host.Twin.Bodies.L000_9 value)
       q = ok (page, back)) :
     BasePagesBorrow value id (fun _ updated => updated) id page back := by
-  rw [Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1458559391.LeapRefinement.Host.Twin.Bodies.L000_11.eq_body] at run
+  rw [Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1458559391.LeapRefinement.Host.Twin.Bodies.L000_9.eq_body] at run
   exact basePagesBorrow_of_run .pairBase id (fun _ updated => updated) id legal run
 
 theorem storage.arc_nats_pages_mut_branches {value : alloc.sync.Arc (storage.Base (alloc.sync.Arc num_bigint.biguint.BigUint))}
@@ -195,10 +195,10 @@ theorem storage.arc_nats_pages_mut_branches {value : alloc.sync.Arc (storage.Bas
     {own : Option InputId} {q : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureClosures own) q)
     (run : bodyAt
-      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1688405007.LeapRefinement.Host.Twin.Bodies.L000_11 value)
+      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1688405007.LeapRefinement.Host.Twin.Bodies.L000_9 value)
       q = ok (page, back)) :
     BasePagesBorrow value id (fun _ updated => updated) id page back := by
-  rw [Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1688405007.LeapRefinement.Host.Twin.Bodies.L000_11.eq_body] at run
+  rw [Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1688405007.LeapRefinement.Host.Twin.Bodies.L000_9.eq_body] at run
   exact basePagesBorrow_of_run .natsBase id (fun _ updated => updated) id legal run
 
 theorem storage.arc_levelArgs_pages_mut_branches {value : alloc.sync.Arc (storage.Base (U32))}
@@ -207,10 +207,10 @@ theorem storage.arc_levelArgs_pages_mut_branches {value : alloc.sync.Arc (storag
     {own : Option InputId} {q : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureClosures own) q)
     (run : bodyAt
-      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1685856456.LeapRefinement.Host.Twin.Bodies.L000_11 value)
+      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1685856456.LeapRefinement.Host.Twin.Bodies.L000_9 value)
       q = ok (page, back)) :
     BasePagesBorrow value id (fun _ updated => updated) id page back := by
-  rw [Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1685856456.LeapRefinement.Host.Twin.Bodies.L000_11.eq_body] at run
+  rw [Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1685856456.LeapRefinement.Host.Twin.Bodies.L000_9.eq_body] at run
   exact basePagesBorrow_of_run .levelArgsBase id (fun _ updated => updated) id legal run
 
 theorem storage.arc_wideMasks_pages_mut_branches {value : alloc.sync.Arc (storage.Base (U64))}
@@ -219,10 +219,10 @@ theorem storage.arc_wideMasks_pages_mut_branches {value : alloc.sync.Arc (storag
     {own : Option InputId} {q : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureClosures own) q)
     (run : bodyAt
-      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1788638063.LeapRefinement.Host.Twin.Bodies.L000_11 value)
+      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1788638063.LeapRefinement.Host.Twin.Bodies.L000_9 value)
       q = ok (page, back)) :
     BasePagesBorrow value id (fun _ updated => updated) id page back := by
-  rw [Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1788638063.LeapRefinement.Host.Twin.Bodies.L000_11.eq_body] at run
+  rw [Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1788638063.LeapRefinement.Host.Twin.Bodies.L000_9.eq_body] at run
   exact basePagesBorrow_of_run .wideMasksBase id (fun _ updated => updated) id legal run
 
 theorem storage.arc_strings_pages_mut_branches {value : alloc.sync.Arc (storage.Base (alloc.sync.Arc String))}
@@ -231,10 +231,10 @@ theorem storage.arc_strings_pages_mut_branches {value : alloc.sync.Arc (storage.
     {own : Option InputId} {q : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureClosures own) q)
     (run : bodyAt
-      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i2189042690.LeapRefinement.Host.Twin.Bodies.L000_11 value)
+      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i2189042690.LeapRefinement.Host.Twin.Bodies.L000_9 value)
       q = ok (page, back)) :
     BasePagesBorrow value id (fun _ updated => updated) id page back := by
-  rw [Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i2189042690.LeapRefinement.Host.Twin.Bodies.L000_11.eq_body] at run
+  rw [Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i2189042690.LeapRefinement.Host.Twin.Bodies.L000_9.eq_body] at run
   exact basePagesBorrow_of_run .strsBase id (fun _ updated => updated) id legal run
 
 theorem storage.arc_nameKeys_pages_mut_branches {value : alloc.sync.Arc (storage.Base (env.NameKey))}
@@ -255,10 +255,10 @@ theorem storage.arc_packedNodes_pages_mut_branches {value : alloc.sync.Arc (stor
     {own : Option InputId} {q : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureClosures own) q)
     (run : bodyAt
-      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i4120713175.LeapRefinement.Host.Twin.Bodies.L000_11 value)
+      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i4120713175.LeapRefinement.Host.Twin.Bodies.L000_9 value)
       q = ok (page, back)) :
     BasePagesBorrow value id (fun _ updated => updated) id page back := by
-  rw [Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i4120713175.LeapRefinement.Host.Twin.Bodies.L000_11.eq_body] at run
+  rw [Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i4120713175.LeapRefinement.Host.Twin.Bodies.L000_9.eq_body] at run
   exact basePagesBorrow_of_run .packedBase id (fun _ updated => updated) id legal run
 
 theorem storage.arc_levels_pages_mut_branches {value : alloc.sync.Arc (storage.Base (level_ast.Univ))}
@@ -267,10 +267,10 @@ theorem storage.arc_levels_pages_mut_branches {value : alloc.sync.Arc (storage.B
     {own : Option InputId} {q : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureClosures own) q)
     (run : bodyAt
-      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i3310733411.LeapRefinement.Host.Twin.Bodies.L001_5 value)
+      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i3310733411.LeapRefinement.Host.Twin.Bodies.L001_4 value)
       q = ok (page, back)) :
     BasePagesBorrow value id (fun _ updated => updated) id page back := by
-  rw [Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i3310733411.LeapRefinement.Host.Twin.Bodies.L001_5.eq_body] at run
+  rw [Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i3310733411.LeapRefinement.Host.Twin.Bodies.L001_4.eq_body] at run
   exact basePagesBorrow_of_run .levelBase id (fun _ updated => updated) id legal run
 
 theorem storage.arc_names_pages_mut_branches {value : alloc.sync.Arc (storage.Base (alloc.sync.Arc Str))}
@@ -349,10 +349,10 @@ theorem storage.level_map_pages_mut_branches {self : storage.Map (level_ast.Univ
     {own : Option InputId} {q : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureClosures own) q)
     (run : bodyAt
-      (Twin.Body.Kernel.storage.Map.Insts.Leap_kernelStoragePageCachePair.pages_mut.i3513541095.LeapRefinement.Host.Twin.Bodies.L001_5 self)
+      (Twin.Body.Kernel.storage.Map.Insts.Leap_kernelStoragePageCachePair.pages_mut.i3513541095.LeapRefinement.Host.Twin.Bodies.L001_4 self)
       q = ok (page, back)) :
     MapPagesBorrow self page back := by
-  rw [Twin.Body.Kernel.storage.Map.Insts.Leap_kernelStoragePageCachePair.pages_mut.i3513541095.LeapRefinement.Host.Twin.Bodies.L001_5.eq_body] at run
+  rw [Twin.Body.Kernel.storage.Map.Insts.Leap_kernelStoragePageCachePair.pages_mut.i3513541095.LeapRefinement.Host.Twin.Bodies.L001_4.eq_body] at run
   finish_map_page_borrow (.flatLevel) self legal run
 
 theorem storage.arc_level_map_pages_mut_branches {self : alloc.sync.Arc (storage.Map (level_ast.Univ) (U32))}
@@ -360,13 +360,13 @@ theorem storage.arc_level_map_pages_mut_branches {self : alloc.sync.Arc (storage
     {own : Option InputId} {q : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureClosures own) q)
     (run : bodyAt
-      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1516972294.LeapRefinement.Host.Twin.Bodies.L001_5 self)
+      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1516972294.LeapRefinement.Host.Twin.Bodies.L001_4 self)
       q = ok (page, back)) :
     ArcPagesBorrow
-      (Twin.Body.Kernel.storage.Map.Insts.Leap_kernelStoragePageCachePair.pages_mut.i3513541095.LeapRefinement.Host.Twin.Bodies.L001_5 self)
+      (Twin.Body.Kernel.storage.Map.Insts.Leap_kernelStoragePageCachePair.pages_mut.i3513541095.LeapRefinement.Host.Twin.Bodies.L001_4 self)
       self own page back := by
-  rw [Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1516972294.LeapRefinement.Host.Twin.Bodies.L001_5.eq_body] at run
-  exact arcPagesBorrow_of_run .levelInterner Twin.Body.Kernel.storage.Map.Insts.Leap_kernelStoragePageCachePair.pages_mut.i3513541095.LeapRefinement.Host.Twin.Bodies.L001_5 legal run
+  rw [Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1516972294.LeapRefinement.Host.Twin.Bodies.L001_4.eq_body] at run
+  exact arcPagesBorrow_of_run .levelInterner Twin.Body.Kernel.storage.Map.Insts.Leap_kernelStoragePageCachePair.pages_mut.i3513541095.LeapRefinement.Host.Twin.Bodies.L001_4 legal run
 
 /-- A page operation on an arena or interner preserves the child's page
 option and rebuilds the owner with exactly the child's write-back. -/
@@ -394,12 +394,12 @@ theorem storage.arena_pair_pages_mut_run {self : verified_arena.Arena (Array U32
     {page : PageOption (Array U32 2#usize)} {back : PageOption (Array U32 2#usize) → verified_arena.Arena (Array U32 2#usize)}
     {q : Cursor pureSignature}
     (run : bodyAt
-      (Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i734584529.LeapRefinement.Host.Twin.Bodies.L000_11 self)
+      (Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i734584529.LeapRefinement.Host.Twin.Bodies.L000_9 self)
       q = ok (page, back)) :
     OwnerPagesBorrow
-      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1458559391.LeapRefinement.Host.Twin.Bodies.L000_11 self.base)
+      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1458559391.LeapRefinement.Host.Twin.Bodies.L000_9 self.base)
       (fun updated => { self with base := updated }) q page back := by
-  rw [Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i734584529.LeapRefinement.Host.Twin.Bodies.L000_11.eq_body] at run
+  rw [Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i734584529.LeapRefinement.Host.Twin.Bodies.L000_9.eq_body] at run
   exact ownerPagesBorrow_of_run _ (fun updated => { self with base := updated }) run
 
 
@@ -407,12 +407,12 @@ theorem storage.arena_nats_pages_mut_run {self : verified_arena.Arena (alloc.syn
     {page : PageOption (alloc.sync.Arc num_bigint.biguint.BigUint)} {back : PageOption (alloc.sync.Arc num_bigint.biguint.BigUint) → verified_arena.Arena (alloc.sync.Arc num_bigint.biguint.BigUint)}
     {q : Cursor pureSignature}
     (run : bodyAt
-      (Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i3656721854.LeapRefinement.Host.Twin.Bodies.L000_11 self)
+      (Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i3656721854.LeapRefinement.Host.Twin.Bodies.L000_9 self)
       q = ok (page, back)) :
     OwnerPagesBorrow
-      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1688405007.LeapRefinement.Host.Twin.Bodies.L000_11 self.base)
+      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1688405007.LeapRefinement.Host.Twin.Bodies.L000_9 self.base)
       (fun updated => { self with base := updated }) q page back := by
-  rw [Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i3656721854.LeapRefinement.Host.Twin.Bodies.L000_11.eq_body] at run
+  rw [Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i3656721854.LeapRefinement.Host.Twin.Bodies.L000_9.eq_body] at run
   exact ownerPagesBorrow_of_run _ (fun updated => { self with base := updated }) run
 
 
@@ -420,12 +420,12 @@ theorem storage.arena_levelArgs_pages_mut_run {self : verified_arena.Arena (U32)
     {page : PageOption (U32)} {back : PageOption (U32) → verified_arena.Arena (U32)}
     {q : Cursor pureSignature}
     (run : bodyAt
-      (Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i1585774436.LeapRefinement.Host.Twin.Bodies.L000_11 self)
+      (Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i1585774436.LeapRefinement.Host.Twin.Bodies.L000_9 self)
       q = ok (page, back)) :
     OwnerPagesBorrow
-      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1685856456.LeapRefinement.Host.Twin.Bodies.L000_11 self.base)
+      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1685856456.LeapRefinement.Host.Twin.Bodies.L000_9 self.base)
       (fun updated => { self with base := updated }) q page back := by
-  rw [Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i1585774436.LeapRefinement.Host.Twin.Bodies.L000_11.eq_body] at run
+  rw [Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i1585774436.LeapRefinement.Host.Twin.Bodies.L000_9.eq_body] at run
   exact ownerPagesBorrow_of_run _ (fun updated => { self with base := updated }) run
 
 
@@ -433,12 +433,12 @@ theorem storage.arena_wideMasks_pages_mut_run {self : verified_arena.Arena (U64)
     {page : PageOption (U64)} {back : PageOption (U64) → verified_arena.Arena (U64)}
     {q : Cursor pureSignature}
     (run : bodyAt
-      (Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i4002152244.LeapRefinement.Host.Twin.Bodies.L000_11 self)
+      (Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i4002152244.LeapRefinement.Host.Twin.Bodies.L000_9 self)
       q = ok (page, back)) :
     OwnerPagesBorrow
-      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1788638063.LeapRefinement.Host.Twin.Bodies.L000_11 self.base)
+      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1788638063.LeapRefinement.Host.Twin.Bodies.L000_9 self.base)
       (fun updated => { self with base := updated }) q page back := by
-  rw [Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i4002152244.LeapRefinement.Host.Twin.Bodies.L000_11.eq_body] at run
+  rw [Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i4002152244.LeapRefinement.Host.Twin.Bodies.L000_9.eq_body] at run
   exact ownerPagesBorrow_of_run _ (fun updated => { self with base := updated }) run
 
 
@@ -446,12 +446,12 @@ theorem storage.arena_strings_pages_mut_run {self : verified_arena.Arena (alloc.
     {page : PageOption (alloc.sync.Arc String)} {back : PageOption (alloc.sync.Arc String) → verified_arena.Arena (alloc.sync.Arc String)}
     {q : Cursor pureSignature}
     (run : bodyAt
-      (Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i3759648656.LeapRefinement.Host.Twin.Bodies.L000_11 self)
+      (Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i3759648656.LeapRefinement.Host.Twin.Bodies.L000_9 self)
       q = ok (page, back)) :
     OwnerPagesBorrow
-      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i2189042690.LeapRefinement.Host.Twin.Bodies.L000_11 self.base)
+      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i2189042690.LeapRefinement.Host.Twin.Bodies.L000_9 self.base)
       (fun updated => { self with base := updated }) q page back := by
-  rw [Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i3759648656.LeapRefinement.Host.Twin.Bodies.L000_11.eq_body] at run
+  rw [Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i3759648656.LeapRefinement.Host.Twin.Bodies.L000_9.eq_body] at run
   exact ownerPagesBorrow_of_run _ (fun updated => { self with base := updated }) run
 
 
@@ -472,12 +472,12 @@ theorem storage.arena_packedNodes_pages_mut_run {self : verified_arena.Arena (sc
     {page : PageOption (scope_backend.PackedNode)} {back : PageOption (scope_backend.PackedNode) → verified_arena.Arena (scope_backend.PackedNode)}
     {q : Cursor pureSignature}
     (run : bodyAt
-      (Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i3134639538.LeapRefinement.Host.Twin.Bodies.L000_11 self)
+      (Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i3134639538.LeapRefinement.Host.Twin.Bodies.L000_9 self)
       q = ok (page, back)) :
     OwnerPagesBorrow
-      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i4120713175.LeapRefinement.Host.Twin.Bodies.L000_11 self.base)
+      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i4120713175.LeapRefinement.Host.Twin.Bodies.L000_9 self.base)
       (fun updated => { self with base := updated }) q page back := by
-  rw [Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i3134639538.LeapRefinement.Host.Twin.Bodies.L000_11.eq_body] at run
+  rw [Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i3134639538.LeapRefinement.Host.Twin.Bodies.L000_9.eq_body] at run
   exact ownerPagesBorrow_of_run _ (fun updated => { self with base := updated }) run
 
 
@@ -485,12 +485,12 @@ theorem storage.arena_levels_pages_mut_run {self : verified_arena.Arena (level_a
     {page : PageOption (level_ast.Univ)} {back : PageOption (level_ast.Univ) → verified_arena.Arena (level_ast.Univ)}
     {q : Cursor pureSignature}
     (run : bodyAt
-      (Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i3409193514.LeapRefinement.Host.Twin.Bodies.L001_5 self)
+      (Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i3409193514.LeapRefinement.Host.Twin.Bodies.L001_4 self)
       q = ok (page, back)) :
     OwnerPagesBorrow
-      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i3310733411.LeapRefinement.Host.Twin.Bodies.L001_5 self.base)
+      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i3310733411.LeapRefinement.Host.Twin.Bodies.L001_4 self.base)
       (fun updated => { self with base := updated }) q page back := by
-  rw [Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i3409193514.LeapRefinement.Host.Twin.Bodies.L001_5.eq_body] at run
+  rw [Twin.Body.Kernel.verified_arena.Arena.Insts.Leap_kernelStoragePageCache.pages_mut.i3409193514.LeapRefinement.Host.Twin.Bodies.L001_4.eq_body] at run
   exact ownerPagesBorrow_of_run _ (fun updated => { self with base := updated }) run
 
 
@@ -511,12 +511,12 @@ theorem storage.level_interner_pages_mut_run {self : verified_interner.Interner 
     {page : PageOption (level_ast.Univ × U32)} {back : PageOption (level_ast.Univ × U32) → verified_interner.Interner level_ast.Univ U32}
     {q : Cursor pureSignature}
     (run : bodyAt
-      (Twin.Body.Kernel.verified_interner.Interner.Insts.Leap_kernelStoragePageCachePair.pages_mut.i3170974163.LeapRefinement.Host.Twin.Bodies.L001_5 self)
+      (Twin.Body.Kernel.verified_interner.Interner.Insts.Leap_kernelStoragePageCachePair.pages_mut.i3170974163.LeapRefinement.Host.Twin.Bodies.L001_4 self)
       q = ok (page, back)) :
     OwnerPagesBorrow
-      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1516972294.LeapRefinement.Host.Twin.Bodies.L001_5 self.base)
+      (Twin.Body.Kernel.alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut.i1516972294.LeapRefinement.Host.Twin.Bodies.L001_4 self.base)
       (fun updated => { self with base := updated }) q page back := by
-  rw [Twin.Body.Kernel.verified_interner.Interner.Insts.Leap_kernelStoragePageCachePair.pages_mut.i3170974163.LeapRefinement.Host.Twin.Bodies.L001_5.eq_body] at run
+  rw [Twin.Body.Kernel.verified_interner.Interner.Insts.Leap_kernelStoragePageCachePair.pages_mut.i3170974163.LeapRefinement.Host.Twin.Bodies.L001_4.eq_body] at run
   exact ownerPagesBorrow_of_run _ (fun updated => { self with base := updated }) run
 
 end Leap.Host.Transfer

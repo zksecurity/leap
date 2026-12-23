@@ -3,7 +3,7 @@ import Layered.Nbe.Physical.Contracts
 import Layered.Nbe.Physical.ContractsP3
 import Layered.Nbe.Physical.PureHelpers
 import LeapRefinement.Host.PureRun
-import LeapRefinement.Host.Twin.Bodies.L015_0
+import LeapRefinement.Host.Twin.Bodies.L016_1
 
 /-!
 # Physical-Half Step Theorems for Partial Recursor Eta-Iota
@@ -82,7 +82,7 @@ private theorem neu_recursor_info_pr {W G Δ} {en : nbe.Engine} {s : nbe.V}
     cases hhd with
     | const hlsR =>
       obtain ⟨spVs, hspH, _⟩ := SpineHandles.of_reads hspR
-      obtain ⟨hno, huVs⟩ := hinv.neuOrigin s (.Const sn sls .Recursor) sp spVs hslot hspH
+      obtain ⟨hno, huVs, _⟩ := hinv.neuOrigin s (.Const sn sls .Recursor) sp spVs hslot hspH
       have hfits := hinv.valsClass s _ sp sn sls .Recursor hslot rfl
       have hclsIs : W.ClassIs sn .Recursor :=
         ⟨(hfits.resolve_right (by intro hc; cases hc)).symm, by intro hc; cases hc⟩

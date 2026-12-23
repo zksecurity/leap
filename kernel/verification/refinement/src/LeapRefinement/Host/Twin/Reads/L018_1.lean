@@ -3,7 +3,6 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L018_1
 public import LeapRefinement.Host.ReadsWithin
-public import LeapRefinement.Host.Twin.Reads.L001_2
 public import LeapRefinement.Host.Twin.Reads.L012_0
 public import LeapRefinement.Host.Twin.Reads.L014_0
 public import LeapRefinement.Host.Twin.Reads.L015_0
@@ -16,6 +15,7 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_1 Kernel.native.Verifier.lt
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_1 Kernel.native.Verifier.mod_fits
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_1 Kernel.native.Verifier.mod_short
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_1 Kernel.native.Verifier.mu
@@ -26,6 +26,5 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_1 Kernel.native.Verif
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_1 Kernel.native.Verifier.on_zero
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_1 Kernel.native.Verifier.relation
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_1 Kernel.native.literals.Verifier.utf8_branch
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_1 Kernel.nbe.Engine.check_telescope
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_1 Kernel.nbe.Engine.check_value_binders
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_1 Kernel.nbe.Engine.check_telescope_inner
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L018_1

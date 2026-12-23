@@ -371,16 +371,18 @@ theorem open_else_read {self out : native.Verifier} {value dite n : U32}
   obtain ⟨_, hd, h⟩ := body_bind_lift_ok call
   cases terms_deref_eq hd
   obtain ⟨nv, _, view, h⟩ := body_bind_ok h
-  have lamCell := view_node_spec (Leap.Host.Transfer.scope_backend.Storage.view_node_src
-    store.terms.store.packed store.terms.store.extra legal view)
+  have lamCell := view_node_spec store.terms.store.packed store.terms.store.extra
+    (Leap.Host.Transfer.scope_backend.Storage.view_node_src
+      store.terms.store.packed store.terms.store.extra legal view)
   obtain ⟨_, cut⟩ := body_prefix _ _ view
   have hq := allReplies_suffix (cut ▸ legal)
   cases nv <;> try (obtain ⟨h, _⟩ := body_lift_ok h; cases Result.ok_injective h; exact .inl ⟨rfl, rfl⟩)
   obtain ⟨_, hd, h⟩ := body_bind_lift_ok h
   cases terms_deref_eq hd
   obtain ⟨nv, _, app, h⟩ := body_bind_ok h
-  have appCell := view_node_spec (Leap.Host.Transfer.scope_backend.Storage.view_node_src
-    store.terms.store.packed store.terms.store.extra hq app)
+  have appCell := view_node_spec store.terms.store.packed store.terms.store.extra
+    (Leap.Host.Transfer.scope_backend.Storage.view_node_src
+      store.terms.store.packed store.terms.store.extra hq app)
   obtain ⟨_, cut⟩ := body_prefix _ _ app
   have hq' := allReplies_suffix (cut ▸ hq)
   cases nv <;> try (obtain ⟨h, _⟩ := body_lift_ok h; cases Result.ok_injective h; exact .inl ⟨rfl, rfl⟩)

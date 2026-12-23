@@ -361,25 +361,25 @@ local macro "release_arena_lemma " declName:ident " for " elem:term
     release_arena_visit $visit $wrapper $arc at run with cache, legal)
 
 release_arena_lemma trimPackedNodes for scope_backend.PackedNode by
-  i4227463359.LeapRefinement.Host.Twin.Bodies.L000_11 i3134639538.LeapRefinement.Host.Twin.Bodies.L000_11 i4120713175.LeapRefinement.Host.Twin.Bodies.L000_11
+  i4227463359.LeapRefinement.Host.Twin.Bodies.L000_9 i3134639538.LeapRefinement.Host.Twin.Bodies.L000_9 i4120713175.LeapRefinement.Host.Twin.Bodies.L000_9
 release_arena_lemma trimPairs for (Array U32 2#usize) by
-  i2163598328.LeapRefinement.Host.Twin.Bodies.L000_11 i734584529.LeapRefinement.Host.Twin.Bodies.L000_11 i1458559391.LeapRefinement.Host.Twin.Bodies.L000_11
+  i2163598328.LeapRefinement.Host.Twin.Bodies.L000_9 i734584529.LeapRefinement.Host.Twin.Bodies.L000_9 i1458559391.LeapRefinement.Host.Twin.Bodies.L000_9
 release_arena_lemma trimLevelArgs for U32 by
-  i1273455923.LeapRefinement.Host.Twin.Bodies.L000_11 i1585774436.LeapRefinement.Host.Twin.Bodies.L000_11 i1685856456.LeapRefinement.Host.Twin.Bodies.L000_11
+  i1273455923.LeapRefinement.Host.Twin.Bodies.L000_9 i1585774436.LeapRefinement.Host.Twin.Bodies.L000_9 i1685856456.LeapRefinement.Host.Twin.Bodies.L000_9
 release_arena_lemma trimWideMasks for U64 by
-  i3390629112.LeapRefinement.Host.Twin.Bodies.L000_11 i4002152244.LeapRefinement.Host.Twin.Bodies.L000_11 i1788638063.LeapRefinement.Host.Twin.Bodies.L000_11
+  i3390629112.LeapRefinement.Host.Twin.Bodies.L000_9 i4002152244.LeapRefinement.Host.Twin.Bodies.L000_9 i1788638063.LeapRefinement.Host.Twin.Bodies.L000_9
 release_arena_lemma trimNats for (alloc.sync.Arc num_bigint.biguint.BigUint) by
-  i2867786309.LeapRefinement.Host.Twin.Bodies.L000_11 i3656721854.LeapRefinement.Host.Twin.Bodies.L000_11 i1688405007.LeapRefinement.Host.Twin.Bodies.L000_11
+  i2867786309.LeapRefinement.Host.Twin.Bodies.L000_9 i3656721854.LeapRefinement.Host.Twin.Bodies.L000_9 i1688405007.LeapRefinement.Host.Twin.Bodies.L000_9
 release_arena_lemma trimStrs for (alloc.sync.Arc String) by
-  i4170767556.LeapRefinement.Host.Twin.Bodies.L000_11 i3759648656.LeapRefinement.Host.Twin.Bodies.L000_11 i2189042690.LeapRefinement.Host.Twin.Bodies.L000_11
+  i4170767556.LeapRefinement.Host.Twin.Bodies.L000_9 i3759648656.LeapRefinement.Host.Twin.Bodies.L000_9 i2189042690.LeapRefinement.Host.Twin.Bodies.L000_9
 release_arena_lemma trimBytes for (alloc.sync.Arc (alloc.vec.Vec U8)) by
-  i3043381895.LeapRefinement.Host.Twin.Bodies.L000_11 i3780790392.LeapRefinement.Host.Twin.Bodies.L000_11 i2100825847.LeapRefinement.Host.Twin.Bodies.L000_11
+  i3043381895.LeapRefinement.Host.Twin.Bodies.L000_9 i3780790392.LeapRefinement.Host.Twin.Bodies.L000_9 i2100825847.LeapRefinement.Host.Twin.Bodies.L000_9
 release_arena_lemma trimNames for (alloc.sync.Arc Str) by
   i2295365121.LeapRefinement.Host.Twin.Bodies.L000_1 i2066494994.LeapRefinement.Host.Twin.Bodies.L000_1 i1762170487.LeapRefinement.Host.Twin.Bodies.L000_1
 release_arena_lemma trimNameKeys for env.NameKey by
   i2545694986.LeapRefinement.Host.Twin.Bodies.L000_1 i242107515.LeapRefinement.Host.Twin.Bodies.L000_1 i2267234824.LeapRefinement.Host.Twin.Bodies.L000_1
 release_arena_lemma trimLevels for level_ast.Univ by
-  i1226498283.LeapRefinement.Host.Twin.Bodies.L001_5 i3409193514.LeapRefinement.Host.Twin.Bodies.L001_5 i3310733411.LeapRefinement.Host.Twin.Bodies.L001_5
+  i1226498283.LeapRefinement.Host.Twin.Bodies.L001_4 i3409193514.LeapRefinement.Host.Twin.Bodies.L001_4 i3310733411.LeapRefinement.Host.Twin.Bodies.L001_4
 
 private structure ScopeSamePages (src out : scope_backend.Storage) : Prop where
   shape : out = { src with
@@ -526,21 +526,21 @@ private theorem trimInterner {o : Option InputId} {q rest : Cursor pureSignature
     {cache : verified_interner.Interner level_ast.Univ U32}
     {budget : parse.pages.Budget} {out : parse.pages.Budget × verified_interner.Interner level_ast.Univ U32}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : evalRelease (i2808477289.LeapRefinement.Host.Twin.Bodies.L001_5 budget cache) q =
+    (run : evalRelease (i2808477289.LeapRefinement.Host.Twin.Bodies.L001_4 budget cache) q =
       .ok (out, rest)) :
     MapSamePages cache.base out.2.base ∧ out.2 = {cache with base := out.2.base} := by
-  unfold i2808477289.LeapRefinement.Host.Twin.Bodies.L001_5 at run
+  unfold i2808477289.LeapRefinement.Host.Twin.Bodies.L001_4 at run
   let rel (a b : verified_interner.Interner level_ast.Univ U32) :=
     MapSamePages a.base b.base ∧ b = {a with base := b.base}
   have refl : rel cache cache := ⟨MapSamePages.refl _, rfl⟩
   refine visitFrame (R := rel) legal refl ?_ ?_ ?_ run
   · intro p tail hmut
-    unfold i3170974163.LeapRefinement.Host.Twin.Bodies.L001_5 at hmut
+    unfold i3170974163.LeapRefinement.Host.Twin.Bodies.L001_4 at hmut
     refine loanFrameBind (rel := MapSamePages) (rel' := rel)
       (wrap := fun x => {cache with base := x}) ?_ (fun h => ⟨h, rfl⟩) hmut
     intro result remain harc
-    release_arc_map i1516972294.LeapRefinement.Host.Twin.Bodies.L001_5
-      i3513541095.LeapRefinement.Host.Twin.Bodies.L001_5 at harc with cache.base, legal
+    release_arc_map i1516972294.LeapRefinement.Host.Twin.Bodies.L001_4
+      i3513541095.LeapRefinement.Host.Twin.Bodies.L001_4 at harc with cache.base, legal
   · intro loan p q rest r hlegal hp frame h
     exact visitPageFrame hlegal refl hp frame h
   · intro cache p q rest out h
@@ -679,7 +679,7 @@ private theorem ScopeSamePages.storeSame {src out : scope_backend.Storage}
     · rwa [same.strs.cell]
     · rwa [same.byte_arrays.cell]
   exact ⟨same, by rw [pages.shape], by rw [pages.shape], by rw [pages.shape], by rw [pages.shape],
-    by rw [pages.shape], store.hints.of_arenas_extend grow same.termLen.ge (by rw [pages.shape]) (by rw [pages.shape])⟩
+    by rw [pages.shape], store.hints.of_arenas_extend wf (same.wf wf) grow same.termLen.ge (by rw [pages.shape]) (by rw [pages.shape])⟩
 
 private theorem envRows_trim {src out : env.Environment} {rows : U32 → Option env.Decl}
     (h : EnvRows src rows) (same : EnvSamePages src out)

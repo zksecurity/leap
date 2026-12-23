@@ -70,6 +70,7 @@ theorem derives_sound_P {BInv : BindingPred} {W : World} {g : GenContextC} {Δ :
   | whnfRefl => exact sound_whnfRefl
   | whnfStep _ _ ih1 ih2 => exact sound_whnfStep ih1 ih2
   | stepLocal _ _ h3 ih1 ih2 => exact sound_stepLocal ih1 ih2 h3
+  | stepLet _ ih1 => exact sound_stepLet ih1
   | stepProj _ _ _ ih1 ih2 ih3 => exact sound_stepProj ih1 ih2 ih3
   | stepNative h1 h2 h3 _ _ h6 ih1 ih2 => exact sound_stepNative hkm h1 h2 h3 ih1 ih2 h6
   | stepByteSize h1 h2 h3 _ ih1 => exact sound_stepByteSize h1 h2 h3 ih1
@@ -123,8 +124,8 @@ theorem derives_sound_P {BInv : BindingPred} {W : World} {g : GenContextC} {Δ :
   | convNatZero h1 h2 => exact sound_convNatZero h1 h2
   | convNatPred h1 h2 _ _ ih1 ih2 => exact sound_convNatPred h1 h2 ih1 ih2
   | convProof _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 => exact sound_convProof ih1 ih2 ih3 ih4 ih5
-  | convEta _ _ h3 _ _ _ _ h8 h9 _ h11 _ _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 => exact sound_convEta ih1 ih2 h3 ih3 ih4 ih5 ih6 h8 h9 h11 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14
-  | convEtaR _ _ h3 _ _ _ _ h8 h9 _ h11 _ _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 => exact sound_convEtaR ih1 ih2 h3 ih3 ih4 ih5 ih6 h8 h9 h11 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14
+  | convEta _ _ h3 _ _ _ _ h8 h9 _ h11 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 => exact sound_convEta ih1 ih2 h3 ih3 ih4 ih5 ih6 h8 h9 h11 ih7 ih8 ih9 ih10
+  | convEtaR _ _ h3 _ _ _ _ h8 h9 _ h11 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 => exact sound_convEtaR ih1 ih2 h3 ih3 ih4 ih5 ih6 h8 h9 h11 ih7 ih8 ih9 ih10
   | convNatL h1 _ ih => exact sound_convNatL h1 ih
   | convNatR h1 _ ih => exact sound_convNatR h1 ih
   | convStructEta _ ih => exact sound_convStructEta ih
@@ -167,6 +168,7 @@ theorem derives_sound_P {BInv : BindingPred} {W : World} {g : GenContextC} {Δ :
   | headConst h1 h2 h3 _ ih => exact sound_headConst h1 h2 h3 ih
   | headProj _ _ ih1 ih2 => exact sound_headProj ih1 ih2
   | headStuck _ ih1 => exact sound_headStuck ih1
+  | headLet => exact sound_headLet
   | inferBound h1 h2 _ ih => exact sound_inferBound h1 h2 ih
   | inferFree h1 h2 h3 =>
     exact sound_inferFree h1 h2 h3

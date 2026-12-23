@@ -3,10 +3,7 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L017_2
 public import LeapRefinement.Host.ReadsWithin
-public import LeapRefinement.Host.Twin.Reads.L000_10
-public import LeapRefinement.Host.Twin.Reads.L001_3
-public import LeapRefinement.Host.Twin.Reads.L004_8
-public import LeapRefinement.Host.Twin.Reads.L010_0
+public import LeapRefinement.Host.Twin.Reads.L005_7
 public import LeapRefinement.Host.Twin.Reads.L011_0
 public import LeapRefinement.Host.Twin.Reads.L012_0
 public import LeapRefinement.Host.Twin.Reads.L012_1
@@ -19,7 +16,6 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_2 Kernel.parse.Input.check_universe_scope
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_2 Kernel.parse.query.open_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L017_2 Kernel.quotient.check_eq
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L017_2

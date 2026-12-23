@@ -897,14 +897,14 @@ pub(crate) fn some(v: Obj) -> Obj {
 }
 /// `EST.Out.ok v`.
 pub(crate) fn ok(v: Obj) -> R<Obj> {
-    Ok(Obj::<IoResult<Any>>::ok(v).erase())
+    Ok(Obj::<IoResult<Any>>::ok(v).erase_any())
 }
 pub(crate) fn unit() -> R<Obj> {
     ok(Obj::scalar(0))
 }
 /// `EST.Out.error e`.
 pub(crate) fn fail(e: Obj) -> R<Obj> {
-    Ok(Obj::<IoResult<Any>>::error(e).erase())
+    Ok(Obj::<IoResult<Any>>::error(e).erase_any())
 }
 /// The error of `errno` now, about file `file`.
 fn os_fail(file: Option<Ref>) -> R<Obj> {
@@ -1001,6 +1001,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.Handle.mk (path : @&) (mode : FS.Mode) (world)`.
     pub(crate) fn handle_mk(rt, path: Ref, mode: u8, _w: Erased) -> Obj {
+        if mode != 0 { rt.check_reader_side_effect()?; }
         use std::os::unix::ffi::OsStrExt;
         let (resolved, redirected) = fs_path!(rt, path);
         let p = match CString::new(resolved.as_os_str().as_bytes()) {
@@ -1110,6 +1111,7 @@ crate::prim! {
 }
 /// Write `b` to handle `h`.
 fn write_bytes<H: Host>(rt: &mut Rt<H>, h: Ref<HandleObj>, b: &[u8]) -> R<Obj> {
+    rt.check_reader_side_effect()?;
     match handle(h) {
         Handle::Std(fd) => {
             let fd = *fd;
@@ -1128,6 +1130,7 @@ fn write_bytes<H: Host>(rt: &mut Rt<H>, h: Ref<HandleObj>, b: &[u8]) -> R<Obj> {
 }
 /// Write to the process's own standard output (`fd` 1) or error (2).
 pub fn write_process<H: Host>(rt: &mut Rt<H>, fd: i32, b: &[u8]) -> std::io::Result<()> {
+    rt.check_reader_side_effect().map_err(|error| std::io::Error::other(error.0))?;
     let b = b.to_vec();
     crate::tasks::blocking(rt, move || {
         if fd == 1 { std::io::stdout().write_all(&b) } else { std::io::stderr().write_all(&b) }
@@ -1136,6 +1139,7 @@ pub fn write_process<H: Host>(rt: &mut Rt<H>, fd: i32, b: &[u8]) -> std::io::Res
 crate::prim! {
     /// `IO.FS.Handle.putStr (h : @&) (s : @&)`.
     pub(crate) fn put_str(rt, h: Ref<HandleObj>, s: Ref<crate::view::Str>, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         rt.observe_str(s.addr());
         write_bytes(rt, h, s.bytes())
     }
@@ -1143,11 +1147,13 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.Handle.write (h : @&) (b : @&)`.
     pub(crate) fn write(rt, h: Ref<HandleObj>, b: Ref<crate::containers::ByteArray>, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         write_bytes(rt, h, b.as_slice())
     }
 }
 crate::prim! {
     pub(crate) fn flush(rt, h: Ref<HandleObj>, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         match handle(h) {
             Handle::Std(fd) => {
                 let fd = *fd;
@@ -1363,6 +1369,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.Handle.truncate (h : @&)`: cut the file at the current position.
     pub(crate) fn truncate(rt, h: Ref<HandleObj>, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let fp = stream!(h);
         let (result, error) = on_stream(rt, &Arc::clone(&fp), move || fp.truncate())?;
         if result == 0 { unit() } else { fail(io_error(error, None)) }
@@ -1417,6 +1424,7 @@ fn on_lock_acquired<H: Host>(rt: &mut Rt<H>, h: Ref<HandleObj>) {
 crate::prim! {
     /// `IO.FS.Handle.lock (h : @&) (exclusive)`.
     pub(crate) fn handle_lock(rt, h: Ref<HandleObj>, exclusive: u8, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         match flock(rt, h, if exclusive != 0 { libc::LOCK_EX } else { libc::LOCK_SH }) {
             Ok((0, _)) => {
                 on_lock_acquired(rt, h);
@@ -1430,6 +1438,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.Handle.tryLock (h : @&) (exclusive)`: whether the lock was taken.
     pub(crate) fn handle_try_lock(rt, h: Ref<HandleObj>, exclusive: u8, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         match flock(rt, h, (if exclusive != 0 { libc::LOCK_EX } else { libc::LOCK_SH }) | libc::LOCK_NB) {
             Ok((0, _)) => {
                 on_lock_acquired(rt, h);
@@ -1443,6 +1452,7 @@ crate::prim! {
 }
 crate::prim! {
     pub(crate) fn handle_unlock(rt, h: Ref<HandleObj>, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         match flock(rt, h, libc::LOCK_UN) {
             Ok((0, _)) => unit(),
             Ok((_, e)) => fail(io_error(e, None)),
@@ -1467,6 +1477,7 @@ fn std_stream<H: Host>(rt: &mut Rt<H>, fd: i32) -> R<Obj> {
 /// `IO.eprintln s`: the runtime's own messages (panics, `dbgTrace`) go to the current standard error stream, as
 /// stock's `io_eprintln` sends them, so that `#eval` and `IO.FS.withIsolatedStreams` capture them.
 pub fn eprintln<H: Host>(rt: &mut Rt<H>, s: &str) -> R<()> {
+    rt.check_reader_side_effect()?;
     let err = std_stream(rt, 2)?;
     // `IO.FS.Stream.putStr`, the stream's field 4.
     let put = err.borrow().field(4).to_owned();
@@ -1517,6 +1528,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.Prim.setAccessRights (path : @&) (mode : UInt32)`.
     pub(crate) fn chmod(rt, path: Ref, mode: u32, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         use std::os::unix::fs::PermissionsExt;
         let (p, _) = fs_path!(rt, path);
         io_status(std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)), Some(path))
@@ -1695,6 +1707,7 @@ crate::prim! {
 }
 crate::prim! {
     pub(crate) fn create_dir(rt, path: Ref, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let (p, redirected) = fs_path!(rt, path);
         // When `IO.FS.createDirAll` creates the redirected root itself (e.g. `.lake/config` -> `.lake/leap/config`),
         // its intermediate parent (`.lake/leap`) may not exist yet because Lean only created `.lake`.
@@ -1719,6 +1732,7 @@ crate::prim! {
 }
 crate::prim! {
     pub(crate) fn remove_dir(rt, path: Ref, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let (p, _) = fs_path!(rt, path);
         let abs = lexical_abs(&p);
         observe(rt, |o| { if !o.is_created_temp(&abs) { o.wrote_non_temp = true; } });
@@ -1737,6 +1751,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.rename (old new : @&)`.
     pub(crate) fn rename(rt, from: Ref, to: Ref, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let (from_p, _) = fs_path!(rt, from);
         let (to_p, _) = fs_path!(rt, to);
         let (from_abs, to_abs) = (lexical_abs(&from_p), lexical_abs(&to_p));
@@ -1768,9 +1783,28 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.renameIfNew (old new : @&)`.
     pub(crate) fn rename_if_new(rt, from: Ref, to: Ref, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let (from_p, _) = fs_path!(rt, from);
         let (to_p, _) = fs_path!(rt, to);
+        let (from_abs, to_abs) = (lexical_abs(&from_p), lexical_abs(&to_p));
+        observe(rt, |o| {
+            if !o.is_created_temp(&from_abs) || !o.is_created_temp(&to_abs) {
+                o.wrote_non_temp = true;
+            }
+        });
         let Err(code) = leap_sys::fs::rename_if_new(&from_p, &to_p) else {
+            if rt.io.is_capturing_values() {
+                let cap_from = absolute_path(&from_p);
+                let cap_to = absolute_path(&to_p);
+                observe(rt, |o| {
+                    if !o.is_created_temp(&from_abs) {
+                        o.captured.changed_paths.insert(cap_from);
+                    }
+                    if !o.is_created_temp(&to_abs) {
+                        o.captured.changed_paths.insert(cap_to);
+                    }
+                });
+            }
             rt.io.note_rename(&to_p);
             return unit();
         };
@@ -1881,6 +1915,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.hardLink (orig link : @&)`.
     pub(crate) fn hard_link(rt, orig: Ref, link: Ref, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let (orig_p, _) = fs_path!(rt, orig);
         let (link_p, _) = fs_path!(rt, link);
         let link_abs = lexical_abs(&link_p);
@@ -1899,6 +1934,7 @@ crate::prim! {
 }
 crate::prim! {
     pub(crate) fn remove_file(rt, path: Ref, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let (p, _) = fs_path!(rt, path);
         let abs = lexical_abs(&p);
         observe(rt, |o| { if !o.is_created_temp(&abs) { o.wrote_non_temp = true; } });
@@ -1931,6 +1967,7 @@ fn temp_template() -> CString {
 crate::prim! {
     /// `IO.FS.createTempFile`: a new file, open for reading and writing, and its path.
     pub(crate) fn create_temp_file(rt, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let (fd, t) = match leap_sys::fs::temp_file(temp_template()) {
             Ok(made) => made,
             Err(e) => return fail(uv_error(-e, e, None)),
@@ -1944,6 +1981,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.createTempDir`: a new directory's path.
     pub(crate) fn create_temp_dir(rt, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let t = match leap_sys::fs::temp_dir(temp_template()) {
             Ok(t) => t,
             Err(e) => return fail(uv_error(-e, e, None)),
@@ -1980,6 +2018,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.Process.setCurrentDir (path : @&)`.
     pub(crate) fn set_current_dir(rt, path: Ref, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let (p, _) = fs_path!(rt, path);
         observe(rt, |o| o.cwd = true);
         io_status(std::env::set_current_dir(&p), Some(path))
@@ -2019,6 +2058,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.Process.exit (code)`: the process ends, its output flushed.
     pub(crate) fn exit(rt, _t: Erased, code: u8, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let _ = std::io::stdout().flush();
         std::process::exit(code as i32)
     }
@@ -2026,6 +2066,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.Process.forceExit (code)`: the process ends at once.
     pub(crate) fn force_exit(rt, _t: Erased, code: u8, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         leap_sys::process::exit_now(code as i32)
     }
 }
@@ -2118,6 +2159,7 @@ fn exec_candidates(program: &CString, env: &[CString]) -> Vec<CString> {
 crate::prim! {
     /// `IO.Process.spawn (args)`: `SpawnArgs` { stdio config; cmd, args, cwd, env; inheritEnv, setsid }.
     pub(crate) fn spawn(rt, spawn_args: Obj, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let sa = spawn_args.borrow();
         let cfg = sa.field(0);
         let modes = [0, 1, 2].map(|k| stdio(cfg.scalar_field::<u8>(0, k)));
@@ -2280,6 +2322,7 @@ crate::prim! {
 crate::prim! {
     /// `Child.kill (cfg : @&) (child : @&) (force : Bool)`: `SIGKILL` (when `force`) or `SIGTERM` to the child or its session.
     pub(crate) fn child_kill(rt, _cfg: Ref, child: Ref, force: u8, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let pid = child_pid(child) as i32;
         let setsid = child_setsid(child) != 0;
         match leap_sys::process::kill_force(pid, setsid, force != 0) {
@@ -2297,6 +2340,7 @@ crate::prim! {
 crate::prim! {
     /// `Child.takeStdin (cfg : @&) (child)`: the child's standard input and the child without it.
     pub(crate) fn take_stdin(rt, _cfg: Ref, child: Obj, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let c = child.borrow();
         let mut rest = Obj::ctor(0, [Obj::scalar(0), c.field(1).to_owned(), c.field(2).to_owned()], 5);
         rest.set_scalar_field(3, 0, child_pid(c));
@@ -2347,6 +2391,7 @@ fn three_digits(x: f64) -> String {
 crate::prim! {
     /// `timeit (msg : @&) (f : IO α)`: `f`, its time printed after `msg` on the standard error stream.
     pub(crate) fn timeit(rt, _t: Erased, msg: Ref, f: Obj, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let start = std::time::Instant::now();
         let r: Obj = rt.apply_obj(f, [Obj::scalar(0)])?;
         let d = start.elapsed().as_secs_f64();
@@ -2359,6 +2404,7 @@ crate::prim! {
     /// `allocprof (msg : @&) (f : IO α)`: `f`, then `msg` and, as from a runtime built without allocation statistics,
     /// that there are none.
     pub(crate) fn allocprof(rt, _t: Erased, msg: Ref, f: Obj, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let r: Obj = rt.apply_obj(f, [Obj::scalar(0)])?;
         eprintln(rt, &format!("{}\nAllocation profiling data is not available, compile lean using `-D RUNTIME_STATS=ON`\n", msg.str()))?;
         Ok(r)
@@ -2571,5 +2617,50 @@ mod tests {
         // Once post-build `natives-check` / `@STOCK` starts (after_rename): overrides deactivate again.
         io.note_rename(&natives);
         assert!(io.active_post_freeze_child_env().is_empty());
+    }
+
+    #[test]
+    fn rename_if_new_checks_reader_side_effect_and_observes_paths() {
+        struct NoHost;
+        impl Host for NoHost {
+            fn can_hold_local_handles(&self) -> bool { false }
+            fn ext_tag(_: &mut Rt<Self>, _: Ref<'_>) -> R<usize> { unreachable!() }
+            fn ext_proj<'a>(_: &mut Rt<Self>, _: Ref<'a>, _: usize) -> R<Ref<'a>> { unreachable!() }
+            fn ext_sproj(_: &mut Rt<Self>, _: Ref<'_>, _: usize, _: usize) -> R<u64> { unreachable!() }
+        }
+        let dir = std::env::temp_dir().join(format!("leap-rename-if-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("src.txt");
+        let dst = dir.join("dst.txt");
+        std::fs::write(&src, "hello").unwrap();
+
+        let mut rt = Rt::new(NoHost);
+        let src_obj = Obj::string(src.to_str().unwrap());
+        let dst_obj = Obj::string(dst.to_str().unwrap());
+        let args = [src_obj.borrow().addr() as u64, dst_obj.borrow().addr() as u64, 1];
+
+        // Reader role must trap before renaming on disk.
+        let state = crate::interp::SharedRefState::new(rustc_hash::FxHashSet::default(), 0);
+        rt.set_shared_refs(state.clone(), crate::interp::SharedRefRole::Reader);
+        let err = (rename_if_new().imp)(&mut rt, &args)
+            .err()
+            .expect("reader rename_if_new must trap");
+        assert!(err.0.contains("command reader performed external IO"), "unexpected trap: {}", err.0);
+        assert!(src.exists() && !dst.exists());
+        rt.clear_shared_refs();
+
+        // Owner/normal execution records wrote_non_temp and changed_paths.
+        rt.io.start_observing_with_values(None, None, None);
+        let word = (rename_if_new().imp)(&mut rt, &args).unwrap();
+        let res = <Obj as crate::typed::Plain>::decode(word).expect("EST.Out result");
+        assert_eq!(res.borrow().tag(), 0);
+        assert!(!src.exists() && dst.exists());
+        let obs = rt.io.take_observed().expect("observed IO");
+        assert!(obs.wrote_non_temp);
+        assert!(obs.captured.changed_paths.contains(&absolute_path(&src)));
+        assert!(obs.captured.changed_paths.contains(&absolute_path(&dst)));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

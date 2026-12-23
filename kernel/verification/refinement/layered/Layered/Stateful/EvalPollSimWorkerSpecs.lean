@@ -5,10 +5,10 @@ import Layered.Stateful.EvalPollSim
 import Layered.Stateful.Flush
 import LeapRefinement.Host.Twin.Bodies.L013_0
 import LeapRefinement.Host.Twin.Bodies.L014_0
-import LeapRefinement.Host.Twin.Bodies.L015_0
+import LeapRefinement.Host.Twin.Bodies.L016_1
 import LeapRefinement.Host.Twin.Bodies.L015_1
 import LeapRefinement.Host.Twin.Bodies.L016_2
-import LeapRefinement.Host.Twin.Bodies.L017_1
+import LeapRefinement.Host.Twin.Bodies.L018_2
 import LeapRefinement.Host.Twin.Bodies.L018_1
 import LeapRefinement.Host.Twin.Bodies.L019_1
 import LeapRefinement.Transfer.Twin.NbeViewImpl
@@ -941,16 +941,16 @@ private theorem worker_infer_bound (own : Option InputId) (t : term.Terms) (ev :
           fun ctx ht hk h => (tail.2.2.1 ctx ht hk h).2, (tail.2.2.2 _ rfl).2⟩
       cases value with
       | Neutral hd spine =>
-        cases hd with
-        | Var _ _ =>
-          by_cases empty : spine = 0#u32
-          · subst spine
+        by_cases empty : spine = 0#u32
+        · subst spine
+          cases hd with
+          | Var _ _ | Let _ _ =>
             cases Result.ok_injective (MBody.evalWith_lift_ok run).1
             exact front
-          have nz : spine.bv ≠ 0#32 := fun h => empty (congrArg UScalar.mk h)
+          | _ => exact checked (MBody.evalWith_call_ok run)
+        · have nz : spine.bv ≠ 0#32 := fun h => empty (congrArg UScalar.mk h)
           dsimp only at run
           exact checked (MBody.evalWith_call_ok ((evalWith_dite_neg nz).symm.trans run))
-        | _ => exact checked (MBody.evalWith_call_ok run)
       | _ => exact checked (MBody.evalWith_call_ok run)
 
 private theorem worker_infer_sort (own : Option InputId) (t : term.Terms) (ev : env.Environment)
@@ -2000,14 +2000,14 @@ private noncomputable def workerSpineTail := worker_branch_body spine
 
 private theorem worker_let_tail (own : Option InputId) (t : term.Terms) (ev : env.Environment)
     (c : synthetic.Context) (en : nbe.Engine) (ck : Bool) (env₁ : nbe.EnvId) (e : U32)
-    (p : scope_backend.PackedNode) (next : nbe.Engine) (value body : U32)
+    (p : scope_backend.PackedNode) (next : nbe.Engine) (value body : U32) (letTy : Option nbe.V)
     (front : CompoundKept p en next) (ready : TEUCFrame.holds t ev c next) :
     MBodySpec (workerSpec own t ev c)
       (fun q out _ => AllReplies (LegalReply pureClosures own) q →
         workerPhys Engine.infer_compound.index (en, ck, env₁, e, p) out ∧
         workerNames Engine.infer_compound.index (en, ck, env₁, e, p) out ∧
         workerKey Engine.infer_compound.index (en, ck, env₁, e, p) out)
-      (workerLetTail (en, ck, env₁, e, p) (next, value, body)) := by
+      (workerLetTail (en, ck, env₁, e, p) (next, value, body, letTy)) := by
   intro calls ih q out rest run legal
   unfold workerLetTail at run
   obtain ⟨⟨r, next⟩, mid, step, run⟩ := bind_call_ok run
@@ -2023,16 +2023,36 @@ private theorem worker_let_tail (own : Option InputId) (t : term.Terms) (ev : en
   case' Ok =>
     obtain ⟨_, cut⟩ := child.1
     have legal := allReplies_suffix (cut ▸ legal)
-    obtain ⟨⟨_, extended⟩, extend, run⟩ := bind_lift_ok run
-    have fixed := (WF.nbe.Engine.extend.teuc_wf t ev c _ _ _ _ post.1.2 extend).2
-    have added := front.thenKept (d := extended)
-      ⟨fun t ht h => (nbe.Engine.extend.phys_kept t _ _ _ _ extend ht h).2,
-        fun ctx ht hk h => (nbe.Engine.extend.names_kept ctx _ _ _ _ extend ht hk h).2,
-        (nbe.Engine.extend.key_kept _ _ _ _ _ extend rfl).2⟩
-    have tail := (ih _ _ _ _ _ (MBody.evalWith_call_ok run)).2 legal ⟨fixed, trivial, trivial, trivial⟩
-    exact ⟨fun t ht h hp _ => tail.2.1 t ht (added.1 t ht h hp),
-      fun ctx ht hk h _ => tail.2.2.1 ctx ht hk (added.2.1 ctx ht hk h),
-      fun k h => tail.2.2.2 k (added.2.2.trans h)⟩
+    cases letTy with
+    | none =>
+      obtain ⟨⟨_, extended⟩, extend, run⟩ := bind_lift_ok run
+      have fixed := (WF.nbe.Engine.extend.teuc_wf t ev c _ _ _ _ post.1.2 extend).2
+      have added := front.thenKept (d := extended)
+        ⟨fun t ht h => (nbe.Engine.extend.phys_kept t _ _ _ _ extend ht h).2,
+          fun ctx ht hk h => (nbe.Engine.extend.names_kept ctx _ _ _ _ extend ht hk h).2,
+          (nbe.Engine.extend.key_kept _ _ _ _ _ extend rfl).2⟩
+      have tail := (ih _ _ _ _ _ (MBody.evalWith_call_ok run)).2 legal ⟨fixed, trivial, trivial, trivial⟩
+      exact ⟨fun t ht h hp _ => tail.2.1 t ht (added.1 t ht h hp),
+        fun ctx ht hk h _ => tail.2.2.1 ctx ht hk (added.2.1 ctx ht hk h),
+        fun k h => tail.2.2.2 k (added.2.2.trans h)⟩
+    | some tyVal =>
+      obtain ⟨_, _, run⟩ := bind_lift_ok run
+      obtain ⟨⟨_, wrapped⟩, hwrap, run⟩ := bind_lift_ok run
+      have fixed1 := (WF.nbe.Engine.neutral_apply_head.teuc_wf t ev c _ _ _ _ post.1.2 hwrap).2
+      have added1 := front.thenKept (d := wrapped)
+        ⟨fun t ht h => (nbe.Engine.neutral_apply_head.phys_kept t _ _ _ _ hwrap ht h).2,
+          fun ctx ht hk h => (nbe.Engine.neutral_apply_head.names_kept ctx _ _ _ _ hwrap ht hk h trivial).2,
+          (nbe.Engine.neutral_apply_head.key_kept _ _ _ _ _ hwrap rfl).2⟩
+      obtain ⟨⟨_, extended⟩, extend, run⟩ := bind_lift_ok run
+      have fixed := (WF.nbe.Engine.extend.teuc_wf t ev c _ _ _ _ fixed1 extend).2
+      have added := added1.thenKept (d := extended)
+        ⟨fun t ht h => (nbe.Engine.extend.phys_kept t _ _ _ _ extend ht h).2,
+          fun ctx ht hk h => (nbe.Engine.extend.names_kept ctx _ _ _ _ extend ht hk h).2,
+          (nbe.Engine.extend.key_kept _ _ _ _ _ extend rfl).2⟩
+      have tail := (ih _ _ _ _ _ (MBody.evalWith_call_ok run)).2 legal ⟨fixed, trivial, trivial, trivial⟩
+      exact ⟨fun t ht h hp _ => tail.2.1 t ht (added.1 t ht h hp),
+        fun ctx ht hk h _ => tail.2.2.1 ctx ht hk (added.2.1 ctx ht hk h),
+        fun k h => tail.2.2.2 k (added.2.2.trans h)⟩
 
 private theorem worker_compound_let (own : Option InputId) (t : term.Terms) (ev : env.Environment)
     (c : synthetic.Context) : WorkerCompoundArm own t ev c .Let := by
@@ -2054,7 +2074,7 @@ private theorem worker_compound_let (own : Option InputId) (t : term.Terms) (ev 
   case neg =>
     obtain ⟨ret, rfl⟩ := MBody.evalWith_lift_ok ((evalWith_dite_neg check).symm.trans guardRun)
     cases Result.ok_injective ret
-    exact worker_let_tail own t ev c en ck env₁ e p _ value body front ready calls ih _ _ _ run legal
+    exact worker_let_tail own t ev c en ck env₁ e p _ value body none front ready calls ih _ _ _ run legal
   replace guardRun := (evalWith_dite_pos check).symm.trans guardRun
   let_guard_child
   obtain ⟨⟨r, checked⟩, mid, step, guardRun⟩ := bind_call_ok guardRun
@@ -2099,7 +2119,7 @@ private theorem worker_compound_let (own : Option InputId) (t : term.Terms) (ev 
     obtain ⟨_, cut⟩ := child.1
     have legal := allReplies_suffix (cut ▸ legal)
     have ready : TEUCFrame.holds t ev c last := post.1.2
-    exact worker_let_tail own t ev c en ck env₁ e p _ value body front ready calls ih _ _ _ run legal
+    exact worker_let_tail own t ev c en ck env₁ e p _ value body (some _) front ready calls ih _ _ _ run legal
 
 private abbrev WorkerPeel :=
   (U32 × scope_backend.PackedNode × Slice U32) × Std.Array U32 16#usize × alloc.vec.Vec U32
@@ -2794,7 +2814,7 @@ worker_member Engine.lam_domain (en, v) ih legal ready run =>
 
 worker_member Engine.head_type (en, head) ih legal ready run =>
   cases head with
-  | Var _ _ =>
+  | Var _ _ | Let _ _ =>
     cases Result.ok_injective (MBody.evalWith_lift_ok run).1
     exact ⟨fun _ _ h => ⟨trivial, h⟩, fun _ _ _ h _ => ⟨trivial, h⟩, fun _ h => ⟨trivial, h⟩⟩
   | Local _ =>
@@ -3555,7 +3575,7 @@ private theorem Worker.Engine.checked_head_type (own : Option InputId) (t : term
     have post := (ih Engine.checked_type.index _ _ _ _ (MBody.evalWith_call_ok run)).2 legal ⟨ready.1, trivial⟩
     exact ⟨fun t ht h => post.2.1 t ht h, fun ctx ht hk h _ => post.2.2.1 ctx ht hk h,
       fun k h => post.2.2.2 k h⟩
-  | Var _ _ | Local _ =>
+  | Var _ _ | Local _ | Let _ _ =>
     unfold Engine.checked_head_type.member at run
     have post := (ih Engine.head_type.index _ _ _ _ (MBody.evalWith_call_ok run)).2 legal fallthrough
     exact ⟨fun t ht h => post.2.1 t ht h, fun ctx ht hk h hn => post.2.2.1 ctx ht hk h hn,
@@ -4510,15 +4530,9 @@ worker_member Engine.conv_eta.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineV
     (capture, en, arg) ih legal ready run =>
   have fixed := ready.2.1
   have kept := WorkerKept.refl en
-  iterate 5 worker_frame_child (exact ⟨fun t ht h => ⟨trivial, kept.1 t ht h.1⟩, fun ctx ht hk h => ⟨trivial, kept.2.1 ctx ht hk h.1⟩,
+  iterate 2 worker_frame_child (exact ⟨fun t ht h => ⟨trivial, kept.1 t ht h.1⟩, fun ctx ht hk h => ⟨trivial, kept.2.1 ctx ht hk h.1⟩,
       fun k h => ⟨trivial, kept.2.2.trans h.1⟩⟩)
-  rename_i equal _
-  by_cases yes : equal = true
-  case neg =>
-    cases Result.ok_injective (MBody.evalWith_lift_ok ((evalWith_dite_neg yes).symm.trans run)).1
-    exact ⟨fun t ht h => ⟨trivial, kept.1 t ht h.1⟩, fun ctx ht hk h => ⟨trivial, kept.2.1 ctx ht hk h.1⟩,
-      fun k h => ⟨trivial, kept.2.2.trans h.1⟩⟩
-  have tail := (ih _ _ _ _ _ (MBody.evalWith_call_ok ((evalWith_dite_pos yes).symm.trans run))).2
+  have tail := (ih _ _ _ _ _ (MBody.evalWith_call_ok run)).2
     legal ⟨fixed, trivial, trivial⟩
   exact ⟨fun t ht h => tail.2.1 t ht (kept.1 t ht h.1),
     fun ctx ht hk h => tail.2.2.1 ctx ht hk (kept.2.1 ctx ht hk h.1),
@@ -4674,20 +4688,6 @@ private theorem Worker.Engine.conv_eta (own : Option InputId) (t : term.Terms) (
     cases Result.ok_injective (MBody.evalWith_lift_ok ((evalWith_dite_neg yes).symm.trans run)).1
     exact kept
   worker_binder_tail ((evalWith_dite_pos yes).symm.trans run)
-
-worker_member Engine.body_type (en, lam, arg) ih legal ready run =>
-  obtain ⟨_, _, run⟩ := bind_lift_ok run
-  obtain ⟨node, _, run⟩ := bind_lift_ok run
-  cases node with
-  | Lam _ _ _ =>
-    obtain ⟨⟨_, _⟩, grow, run⟩ := bind_lift_ok run
-    have fixed := (WF.nbe.Engine.extend.teuc_wf _ _ _ _ _ _ _ ready.1 grow).2
-    have post := (ih _ _ _ _ _ (MBody.evalWith_call_ok run)).2 legal ⟨fixed, trivial, trivial, trivial⟩
-    refine ⟨?_, fun ctx ht hk h => post.2.2.1 ctx ht hk (nbe.Engine.extend.names_kept ctx _ _ _ _ grow ht hk h).2,
-      fun k h => post.2.2.2 k (nbe.Engine.extend.key_kept k _ _ _ _ grow h).2⟩
-    intro t ht h
-    exact post.2.1 t ht (nbe.Engine.extend.phys_kept t _ _ _ _ grow ht h).2
-  | _ => exact (vis_not_ok (MBody.evalWith_lift_ok run).1).elim
 
 worker_member Engine.telescope_signature.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultSignatureFail.call_once
     (capture, en, arg) ih legal ready run =>
@@ -5408,8 +5408,8 @@ private theorem worker_scan (own : Option InputId) (t : term.Terms) (ev : env.En
     rcases v3 with ⟨hd3, sp3⟩ | _ | _ | _ | _ | _ | _ | _
     rotate_left
     all_goals try exact .inl (leaf gate)
-    rcases hd3 with _ | _ | _ | _ | ⟨n3, l3, c3⟩
-    rotate_left 4
+    rcases hd3 with _ | _ | _ | _ | _ | ⟨n3, l3, c3⟩
+    rotate_left 5
     all_goals try exact .inl (leaf gate)
     cases c3
     all_goals try exact .inl (leaf gate)
@@ -5781,6 +5781,24 @@ private theorem Worker.Engine.step.closure.Insts.CoreOpsFunctionFnOnceTupleMut6E
     cases Result.ok_injective (MBody.evalWith_lift_ok run).1
     exact ⟨fun _ _ h => ⟨fun _ _ => trivial, h⟩, fun _ _ _ _ h => ⟨fun _ _ => trivial, h⟩,
       fun _ h => ⟨trivial, h⟩⟩
+  | Let val0 _ =>
+    apply worker_step (ArbL014.Teuc.Engine.step.closure.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultOptionVFail.call_once own t ev c hst _)
+    intro calls ih q out rest run legal ready
+    rw [show members Engine.step.closure.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultOptionVFail.call_once.index = Engine.step.closure.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultOptionVFail.call_once.member from member_eq% Engine.step.closure.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultOptionVFail.call_once.index] at run
+    unfold Engine.step.closure.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultOptionVFail.call_once.member at run
+    have fixed := ready.2
+    have kept := WorkerKept.refl en
+    rcases out with ⟨result, final⟩
+    suffices frame : WorkerKept en final by
+      exact ⟨fun t ht h => ⟨by cases result <;> first | exact trivial | exact fun _ _ => trivial, frame.1 t ht h⟩,
+        fun ctx ht hk _ h => ⟨by cases result <;> first | exact trivial | exact fun _ _ => trivial, frame.2.1 ctx ht hk h⟩,
+        fun k h => ⟨trivial, frame.2.2.trans h⟩⟩
+    obtain ⟨⟨_, _⟩, _, call, run⟩ := bind_call_ok run
+    have post := (ih _ _ _ _ _ call).2 legal ⟨fixed, trivial, trivial⟩
+    obtain ⟨_, _, ret⟩ := bind_eq_ok (MBody.evalWith_lift_ok run).1
+    cases Result.ok_injective ret
+    exact kept.trans ⟨fun t ht h => (post.2.1 t ht h).2, fun ctx ht hk h => (post.2.2.1 ctx ht hk h).2,
+      (post.2.2.2 _ rfl).2⟩
   | Local a =>
     apply worker_step (ArbL014.Teuc.Engine.step.closure.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultOptionVFail.call_once own t ev c hst _)
     intro calls ih q out rest run legal ready
@@ -6222,7 +6240,16 @@ private theorem Worker.Engine.static_proof (own : Option InputId) (t : term.Term
       iterate 5 obtain ⟨_, _, ret⟩ := bind_eq_ok ret
       cases Result.ok_injective ret
       exact kept
-    all_goals worker_family_exit
+    case Let =>
+      obtain ⟨ret, _⟩ := MBody.evalWith_lift_ok run
+      split at ret
+      · iterate 3 obtain ⟨_, _, ret⟩ := bind_eq_ok ret
+        split at ret <;> cases Result.ok_injective ret <;> exact kept
+      cases Result.ok_injective ret
+      exact kept
+    all_goals
+      obtain ⟨ret, _⟩ := MBody.evalWith_lift_ok run
+      split at ret <;> (cases Result.ok_injective ret; exact kept)
   all_goals worker_family_exit
 
 private theorem WorkerKept.clearFailure {en first : nbe.Engine} (kept : WorkerKept en first) :
@@ -7098,6 +7125,32 @@ private theorem worker_probe_stop (x : In Engine.probe_spines_loop.index)
         trivial⟩,
     fun _ h _ _ _ _ => kept.2.2.trans h⟩
 
+private theorem worker_probe_dispatch {α β γ : Type} {P : Prop}
+    {b : Bool} {r : core.result.Result Bool nbe.Fail}
+    {p1 : Bool → α} {p2 : Bool → β} {p3 : Bool → γ} {path : Sum α (Sum β γ)}
+    (finish : (do
+      let (b2, b3) ← core.mem.take Bool.Insts.CoreDefaultDefault b
+      if b2 = true then Result.ok (Sum.inl (p1 b3))
+      else match r with
+        | .Ok val => if val = true then Result.ok (Sum.inr (Sum.inl (p2 b3)))
+                     else Result.ok (Sum.inr (Sum.inr (p3 b3)))
+        | .Err _ => Result.ok (Sum.inr (Sum.inr (p3 b3)))) = Result.ok path)
+    (habort : path = Sum.inl (p1 false) → P)
+    (hok : path = Sum.inr (Sum.inl (p2 false)) → P)
+    (hstop : path = Sum.inr (Sum.inr (p3 false)) → P) : P := by
+  obtain ⟨⟨b2, b3⟩, take_eq, finish⟩ := bind_eq_ok finish
+  simp only [core.mem.take, core.default.DefaultBool.default, bind_ok] at take_eq
+  cases Result.ok_injective take_eq
+  cases b
+  case true => exact habort (Result.ok_injective finish).symm
+  case false =>
+    cases r with
+    | Ok val =>
+      cases val with
+      | true => exact hok (Result.ok_injective finish).symm
+      | false => exact hstop (Result.ok_injective finish).symm
+    | Err _ => exact hstop (Result.ok_injective finish).symm
+
 private theorem Worker.Engine.probe_spines_loop (own : Option InputId) (t : term.Terms) (ev : env.Environment)
     (c : synthetic.Context) (hst : StaticTransferWF t ev) (x : In Engine.probe_spines_loop.index) :
     MBodySpec (workerSpec own t ev c) (workerSpec own t ev c Engine.probe_spines_loop.index x)
@@ -7131,31 +7184,24 @@ private theorem Worker.Engine.probe_spines_loop (own : Option InputId) (t : term
     cases Result.ok_injective ret
     exact ((recur _ _ _ _ (MBody.evalWith_call_ok run)).2 legal ready).2
   obtain ⟨⟨r, first⟩, _, call, step⟩ := bind_call_ok ((evalWith_dite_neg equal).symm.trans step)
+  obtain ⟨finish, rfl⟩ := MBody.evalWith_lift_ok step
   have child := ih _ _ _ _ _ call
   have post := child.2 legal ⟨ready.2.1, trivial, trivial⟩
+  obtain ⟨_, cut⟩ := child.1
+  have legal := allReplies_suffix (cut ▸ legal)
   have kept : WorkerKept x.2.1 first :=
     ⟨fun t ht h => (post.2.1 t ht h).2, fun ctx ht hk h => (post.2.2.1 ctx ht hk h).2,
       (post.2.2.2 _ rfl).2⟩
-  obtain ⟨_, cut⟩ := child.1
-  have legal := allReplies_suffix (cut ▸ legal)
-  obtain ⟨finish, rfl⟩ := MBody.evalWith_lift_ok step
-  simp only [core.mem.take, core.default.DefaultBool.default, bind_ok, Aeneas.Std.uncurry_apply_pair] at finish
-  by_cases exhausted : first.aborted = true
-  · erw [ite_eq_left exhausted] at finish
-    cases Result.ok_injective finish
+  clear step call child cut equal skip
+  refine worker_probe_dispatch finish (fun h => ?_) (fun h => ?_) (fun h => ?_)
+  · cases h
     have kept := kept.clearFailure
     exact worker_probe_next (next := { first with probe := none, aborted := false, failure := none })
       x kept post.1.2 ready legal (recur _ _ _ _ (MBody.evalWith_call_ok run))
-  erw [ite_eq_right exhausted] at finish
-  cases r
-  case' Ok =>
-    dsimp only at finish
-    split at finish
-    · cases Result.ok_injective finish
-      exact worker_probe_next (next := { first with probe := none, aborted := false })
-        x kept post.1.2 ready legal (recur _ _ _ _ (MBody.evalWith_call_ok run))
-  all_goals
-    cases Result.ok_injective finish
+  · cases h
+    exact worker_probe_next (next := { first with probe := none, aborted := false })
+      x kept post.1.2 ready legal (recur _ _ _ _ (MBody.evalWith_call_ok run))
+  · cases h
     cases Result.ok_injective (MBody.evalWith_lift_ok run).1
     exact worker_probe_stop x first _ _ kept
 
@@ -7465,9 +7511,10 @@ private theorem Worker.Engine.eval_lam_args_loop0 (own : Option InputId) (t : te
   case neg =>
     obtain ⟨ret, rfl⟩ := MBody.evalWith_lift_ok ((evalWith_dite_neg more).symm.trans step)
     exact stop (Result.ok_injective ret).symm legal
-  obtain ⟨_, _, step⟩ := bind_lift_ok ((evalWith_dite_pos more).symm.trans step)
+  obtain ⟨vw, hvw, step⟩ := bind_lift_ok ((evalWith_dite_pos more).symm.trans step)
   obtain ⟨_, _, packed, step⟩ := bind_body_ok step
   obtain ⟨_, cut⟩ := body_prefix _ _ packed
+  have legal0 := legal
   have legal := allReplies_suffix (cut ▸ legal)
   obtain ⟨_, _, step⟩ := bind_lift_ok step
   obtain ⟨done, _, step⟩ := bind_lift_ok step
@@ -7504,21 +7551,27 @@ private theorem Worker.Engine.eval_lam_args_loop0 (own : Option InputId) (t : te
   obtain ⟨⟨_, _⟩, scan, roll⟩ := bind_eq_ok roll
   cases Result.ok_injective roll
   have fixed := (WF.nbe.Engine.eval_lam_args_loop0_loop0.teuc_wf t ev c
-      _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ post.1.2 envOK ctxOK
+      _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ post.1.2 envOK ctxOK
     ready.2.1.2.1 ready.2.1.2.2.1 scan).1
   have tail := recur ⟨trivial, fixed, ready.2.2⟩
   refine ⟨?_, ?_, ?_⟩
   · intro t ht h
+    have hv := nbe.Engine.view.phys_kept t en vw hvw ht h
+    have hsrc := Leap.Host.Transfer.nbe.View.impl.packed_src
+      (hv.1 ▸ ht.store.terms.store.packed) legal0 packed
     exact tail.2.1 t ht (nbe.Engine.eval_lam_args_loop0_loop0.phys_kept t
-      _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ scan ht
-      (post.2.1 t ht h).2 h.2.2.2.1 h.2.2.2.2.1).1
+      _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ scan ht
+      (post.2.1 t ht h).2 (view_packed_fact t hsrc hv ht).2 h.2.2.2.1 h.2.2.2.2.1).1
   · intro ctx ht hk h he
+    have hv := nbe.Engine.view.names_kept ctx en vw hvw ht hk h
+    have hsrc := Leap.Host.Transfer.nbe.View.impl.packed_src
+      (hv.1 ▸ ht.store.terms.store.packed) legal0 packed
     exact tail.2.2.1 ctx ht hk (nbe.Engine.eval_lam_args_loop0_loop0.names_kept ctx
-      _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ scan ht hk
-      (post.2.2.1 ctx ht hk h).2 he h.2.2.1 h.2.2.2.1 h.2.1).1 he
+      _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ scan ht hk
+      (post.2.2.1 ctx ht hk h).2 (view_names_packed_fact ctx hsrc hv ht) he h.2.2.1 h.2.2.2.1 h.2.1).1 he
   intro k h he hc
   exact tail.2.2.2 k (nbe.Engine.eval_lam_args_loop0_loop0.key_kept k
-      _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ scan
+      _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ scan
     (post.2.2.2 k h).2 he hc (congrArg Prod.fst h) (congrArg (fun x => x.2.2.1) h)).1 he hc
 
 private theorem Worker.Engine.eval_compound (own : Option InputId) (t : term.Terms) (ev : env.Environment)
@@ -13810,6 +13863,25 @@ theorem engine_apply_worker_phys_runP {own : Option InputId} {rows : U32 → Opt
   rw [Engine.apply.eq_body] at hrun
   obtain ⟨teuc, p, n, k⟩ := (worker_run own en.t en.env en.context
     (WF.EvalTransferWF.toStatic hwf) Engine.apply.index (en, f, a) q (res, en') rest hrun).2 hleg
+    ⟨teuc_of_evalTransferWF en hwf, trivial, trivial⟩
+  exact worker_fixed_post hwf hp teuc.2
+    (same_names_key (k (en.env, en.known, en.context, en.params, en.locals) rfl).2)
+    (p en.t hp.terms hp.keeps).2
+    (fun key held => (n ⟨en.t, NamesKey.of en, rows⟩ hp.terms key held).2)
+
+/-- Worker physical run frame for `nbe.Engine.apply_spine en f sp` on an arbitrary returning legal run.
+Leaves `en.t` unchanged. -/
+theorem engine_apply_spine_worker_phys_runP {own : Option InputId} {rows : U32 → Option env.Decl}
+    {en en' : nbe.Engine} {f : nbe.V} {sp : U32} {res : core.result.Result nbe.V nbe.Fail}
+    {q rest : Cursor pureSignature}
+    (hwf : EvalTransferWF en) (hp : EngineTermsPhysOK en)
+    (hleg : AllReplies (LegalReply pureClosures own) q)
+    (hrun : (Leap.Host.Twin.Body.Kernel.nbe.Engine.apply_spine en f sp).eval
+      (Leap.Host.Twin.Body.Kernel.nbe.Engine.apply_spine en f sp).entry q = .ok ((res, en'), rest)) :
+    WorkerEnginePhysRunPost rows en en' ∧ en'.t = en.t := by
+  rw [Engine.apply_spine.eq_body] at hrun
+  obtain ⟨teuc, p, n, k⟩ := (worker_run own en.t en.env en.context
+    (WF.EvalTransferWF.toStatic hwf) Engine.apply_spine.index (en, f, sp) q (res, en') rest hrun).2 hleg
     ⟨teuc_of_evalTransferWF en hwf, trivial, trivial⟩
   exact worker_fixed_post hwf hp teuc.2
     (same_names_key (k (en.env, en.known, en.context, en.params, en.locals) rfl).2)

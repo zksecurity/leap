@@ -8,16 +8,16 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.free_variable
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.from_frozen
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.from_image_parts_loop1
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.has_free_at
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.image_prefix_all.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ArcHintIndexBool.call_once
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.intern_binary_loop0_loop0
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.intern_bound_loop0_loop0
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.level_args_at_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.level_args_uncached
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.loose_from_packed
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.mask_from_packed
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.nat_literal
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.packed_uncached
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.str_literal_at
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.str_uncached
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.trim_pass
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.try_packed_uncached
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.unpack_uncached.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.unpack_uncached_loop
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.wide_masks_uncached
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.TermHints.insert
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.TermHints.pop
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.snapshot.STAGING_LOCK
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.snapshot.Staged.discard
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L000_9

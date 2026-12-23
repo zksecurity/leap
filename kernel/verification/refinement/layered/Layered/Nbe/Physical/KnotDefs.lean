@@ -1,7 +1,7 @@
 import Layered.Stateful.KeyDispatch
 import Layered.Nbe.Physical.Contracts
 import LeapRefinement.Host.PureRun
-import LeapRefinement.Host.Twin.Bodies.L015_0
+import LeapRefinement.Host.Twin.Bodies.L016_1
 
 /-! The evaluator group's knot on the twin: each of the members' contract is its `Proof.Core` field's spec read
 pointwise (one input, one returning value), and `Body.mutual_spec` gives every member's run its contract from the
@@ -340,10 +340,6 @@ def Post.Engine_conv_lambdas_closure_Insts_CoreOpsFunctionFnMutTupleResultBoolFa
 /-- `conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop` satisfies `ConvLambdasLoopSpec` at one call. -/
 def Post.Engine_conv_lambdas_closure_Insts_CoreOpsFunctionFnMutTupleResultBoolFail_call_mut_loop (W : World) (x : In Engine.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop.index) (w : Out Engine.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop.index) : Prop :=
   ConvLambdasLoopSpec W (fun a1 a2 a3 a4 => point x w (show In Engine.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop.index from (a1, a2, a3, a4)))
-
-/-- `body_type` satisfies `BodyTypeSpec` at one call. -/
-def Post.Engine_body_type (W : World) (x : In Engine.body_type.index) (w : Out Engine.body_type.index) : Prop :=
-  BodyTypeSpec W (fun a1 a2 a3 => point x w (show In Engine.body_type.index from (a1, a2, a3)))
 
 /-- `byte_array_data` satisfies `ByteArrayDataSpec` at one call. -/
 def Post.Engine_byte_array_data (W : World) (x : In Engine.byte_array_data.index) (w : Out Engine.byte_array_data.index) : Prop :=
@@ -2456,29 +2452,6 @@ theorem of_post.Engine_conv_lambdas_closure_Insts_CoreOpsFunctionFnMutTupleResul
   obtain ⟨mid, hF⟩ := of_atCursor hfn
   have hP : Post.Engine_conv_lambdas_closure_Insts_CoreOpsFunctionFnMutTupleResultBoolFail_call_mut_loop W _ _ := h _ _ _ hF
   unfold Post.Engine_conv_lambdas_closure_Insts_CoreOpsFunctionFnMutTupleResultBoolFail_call_mut_loop ConvLambdasLoopSpec at hP
-  apply hP <;> (try exact point_self _ _)
-  all_goals assumption
-
-theorem post_of.Engine_body_type {W : World} {F : In Engine.body_type.index → Core pureSignature (Out Engine.body_type.index)}
-    {q mid : Cursor pureSignature} {x : In Engine.body_type.index} {w : Out Engine.body_type.index}
-    (hS : BodyTypeSpec W (fun a1 a2 a3 => atCursor F q (show In Engine.body_type.index from (a1, a2, a3)))) (hF : F x q = ok (w, mid)) : Post.Engine_body_type W x w := by
-  unfold Post.Engine_body_type BodyTypeSpec at *
-  intros
-  rename_i hp
-  obtain ⟨hx, hw⟩ := point_ok hp
-  subst hx; subst hw
-  apply hS <;> (try exact atCursor_of hF)
-  all_goals assumption
-
-theorem of_post.Engine_body_type {W : World} {F : In Engine.body_type.index → Core pureSignature (Out Engine.body_type.index)}
-    {q : Cursor pureSignature}
-    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.body_type.index x w) : BodyTypeSpec W (fun a1 a2 a3 => atCursor F q (show In Engine.body_type.index from (a1, a2, a3))) := by
-  unfold BodyTypeSpec
-  intros
-  rename_i hfn
-  obtain ⟨mid, hF⟩ := of_atCursor hfn
-  have hP : Post.Engine_body_type W _ _ := h _ _ _ hF
-  unfold Post.Engine_body_type BodyTypeSpec at hP
   apply hP <;> (try exact point_self _ _)
   all_goals assumption
 

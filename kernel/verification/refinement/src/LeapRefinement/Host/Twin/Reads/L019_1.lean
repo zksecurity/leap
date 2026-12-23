@@ -3,14 +3,13 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L019_1
 public import LeapRefinement.Host.ReadsWithin
-public import LeapRefinement.Host.Twin.Reads.L001_2
-public import LeapRefinement.Host.Twin.Reads.L004_3
+public import LeapRefinement.Host.Twin.Reads.L002_2
+public import LeapRefinement.Host.Twin.Reads.L011_0
 public import LeapRefinement.Host.Twin.Reads.L012_0
-public import LeapRefinement.Host.Twin.Reads.L014_0
+public import LeapRefinement.Host.Twin.Reads.L012_1
 public import LeapRefinement.Host.Twin.Reads.L015_0
 public import LeapRefinement.Host.Twin.Reads.L016_0
 public import LeapRefinement.Host.Twin.Reads.L016_1
-public import LeapRefinement.Host.Twin.Reads.L016_2
 public import LeapRefinement.Host.Twin.Reads.L017_1
 public import LeapRefinement.Host.Twin.Reads.L018_0
 public import LeapRefinement.Host.Twin.Reads.L018_1
@@ -20,10 +19,11 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.native.Verifier.rec_ty
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.native.Verifier.recursion
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.native.Verifier.start
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.native.literals.Verifier.char_schemas_loop0_loop0
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.nbe.Engine.check_value
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.nbe.diagnostic.build_diagnostic
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.nbe.Engine.check_telescope
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.nbe.Engine.check_value_binders
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.nbe.diagnostic.diagnostic_term
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.parse.Input.check_dependencies
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L019_1

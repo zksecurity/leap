@@ -2798,8 +2798,8 @@ theorem work_run_soundP {o : Option InputId} {s₀ : parse.Input} {k : Model.K} 
     have orderRead : work.order = os := Result.ok_injective hos
     subst ev js os
     first
-    | rw [Twin.Body.Kernel.parse.worker_entry.i463611463.LeapRefinement.Host.Twin.Bodies.L038_0.eq_body] at run
-    | rw [Twin.Body.Kernel.parse.worker_entry.i443521468.LeapRefinement.Host.Twin.Bodies.L038_0.eq_body] at run
+    | rw [Twin.Body.Kernel.parse.worker_entry.i463611463.LeapRefinement.Host.Twin.Bodies.L039_0.eq_body] at run
+    | rw [Twin.Body.Kernel.parse.worker_entry.i443521468.LeapRefinement.Host.Twin.Bodies.L039_0.eq_body] at run
   all_goals
     obtain ⟨base, cp, run⟩ := body_bind_lift_ok run
     obtain ⟨budget, _, run⟩ := body_bind_lift_ok run
@@ -2826,7 +2826,7 @@ theorem work_run_soundP {o : Option InputId} {s₀ : parse.Input} {k : Model.K} 
         obtain ⟨hout, _⟩ := Leap.Host.PureRun.body_lift_ok tail
         cases Result.ok_injective hout
         exact worker_panic_outcome (Leap.Host.Transfer.nbe.Store.Insts.CoreDefaultDefault.default_src (Leap.Host.PureRun.SimpleReplies.allLegal hrest) defaultRun)
-          (error_str_fact s₀.t errSrc)
+          (diagnostic_str_fact s₀.t errSrc)
 
 /-- Physical growth and field transport shared by the session and module wrappers. -/
 structure FlushFrame (s out : parse.Input) (g : RepGhost) : Prop where
@@ -3649,7 +3649,7 @@ resume_proof recheck_phys_frame_proof := by
       refine ⟨act.withPool remaining, ?_⟩
       intro e he
       cases Option.some.inj he
-      have storage : errorStorage err = none := error_str_fact s₀.t plain
+      have storage : errorStorage (.Internal err) = none := diagnostic_str_fact s₀.t plain
       exact SettlementErrorOK.without_storage storage
     case' catchOk _ _ _ _ result caughtRun caught =>
       obtain ⟨childPhys, childNames, sameNodes, sameLevels, _, _, _, _, _, _⟩ :=
@@ -3831,7 +3831,7 @@ private theorem settle_worker_outcomeP {o : Option InputId} {s₀ : parse.Input}
   | none =>
     obtain ⟨err, herr, hcall⟩ := bind_eq_ok hcall
     cases Result.ok_injective hcall
-    have plain : errorStorage err = none := error_str_fact s₀.t herr
+    have plain : errorStorage (.Internal err) = none := diagnostic_str_fact s₀.t herr
     refine ⟨by simp, by simp [CoveredJobsCheckedP, alloc.vec.Vec.new], ?_, ?_⟩
     · intro idx e hf
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj hf)
@@ -4222,7 +4222,7 @@ theorem settle_batch_loop_frameP
         apply hreg worker (hcons ▸ List.mem_cons_of_mem _ hw) work
         exact hsub _ hwork
 local notation "settleMapError" =>
-  Leap.Host.Twin.Body.Kernel.core.result.Result.map_errT0ErrorDiagnosticErrorDiagnosticsettle_batchclosure_1.i355998548.LeapRefinement.Host.Twin.Bodies.L040_0
+  Leap.Host.Twin.Body.Kernel.core.result.Result.map_errT0ErrorDiagnosticErrorDiagnosticsettle_batchclosure_1.i355998548.LeapRefinement.Host.Twin.Bodies.L041_0
 
 private theorem settle_batch_exitP
     {o : Option InputId} {used rest : Cursor pureSignature} {σ σ' : ReplyState}
@@ -4360,11 +4360,11 @@ private theorem settle_batch_exitP
               rw [List.getElem?_eq_getElem inside]
               exact congrArg some (seenTrue _ (List.getElem_mem inside))) hit
           · obtain ⟨_, text, htail⟩ := htail.lift_bind
-            exact finishErr active (noStorage _ (error_str_fact s₀.t text)) legal htail
+            exact finishErr active (noStorage (.Internal _) (diagnostic_str_fact s₀.t text)) legal htail
         · obtain ⟨_, text, htail⟩ := htail.lift_bind
-          exact finishErr active (noStorage _ (error_str_fact s₀.t text)) legal htail
+          exact finishErr active (noStorage (.Internal _) (diagnostic_str_fact s₀.t text)) legal htail
       · obtain ⟨_, text, htail⟩ := htail.lift_bind
-        exact finishErr active (noStorage _ (error_str_fact s₀.t text)) legal htail
+        exact finishErr active (noStorage (.Internal _) (diagnostic_str_fact s₀.t text)) legal htail
 
 private theorem released_spelling_agree {a b : parse.Input} (hE : EnvAgrees b.env a.env)
     (hloc : b.views.local = a.views.local) (hcur : b.views.current = a.views.current)
@@ -4810,7 +4810,7 @@ private theorem settleMapError_frameP
     FlushFrame s₀ { released with t := post } g ∧
       (r = .Ok () → verdict = .Ok () ∧ post = released.t) := by
   obtain ⟨rest, run⟩ := of_bodyAt run
-  rw [Twin.Body.Kernel.core.result.Result.map_errT0ErrorDiagnosticErrorDiagnosticsettle_batchclosure_1.i355998548.LeapRefinement.Host.Twin.Bodies.L040_0.eq_body] at run
+  rw [Twin.Body.Kernel.core.result.Result.map_errT0ErrorDiagnosticErrorDiagnosticsettle_batchclosure_1.i355998548.LeapRefinement.Host.Twin.Bodies.L041_0.eq_body] at run
   cases verdict with
   | Ok u =>
     obtain ⟨out, ret, run⟩ := body_bind_lift_ok run
@@ -5253,18 +5253,18 @@ local macro "replay_arena_freeze" kind:term " with " appendSource:ident " using 
 private theorem base_append_level_src {base : storage.Base (level_ast.Univ)}
     {tail : alloc.vec.Vec (level_ast.Univ)} {q rest : Cursor pureSignature}
     {out : storage.Base (level_ast.Univ) × alloc.vec.Vec (level_ast.Univ)}
-    (run : let b := Twin.Body.Kernel.storage.Base.append.i2962644282.LeapRefinement.Host.Twin.Bodies.L000_12 base tail
+    (run : let b := Twin.Body.Kernel.storage.Base.append.i2962644282.LeapRefinement.Host.Twin.Bodies.L000_10 base tail
       b.eval b.entry q = .ok (out, rest)) :
     storage.Base.append base tail = .ok out := by
-  replay_base_append .level using Twin.Body.Kernel.storage.Base.append.i2962644282.LeapRefinement.Host.Twin.Bodies.L000_12.eq_body
+  replay_base_append .level using Twin.Body.Kernel.storage.Base.append.i2962644282.LeapRefinement.Host.Twin.Bodies.L000_10.eq_body
 
 private theorem arena_freeze_level_src {o : Option InputId} {a : verified_arena.Arena (level_ast.Univ)}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena (level_ast.Univ)}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i2547216067.LeapRefinement.Host.Twin.Bodies.L000_12 a
+    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i2547216067.LeapRefinement.Host.Twin.Bodies.L000_10 a
       b.eval b.entry q = .ok (out, rest)) :
     verified_arena.Arena.freeze a = .ok out := by
-  replay_arena_freeze .levelBase with base_append_level_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i2547216067.LeapRefinement.Host.Twin.Bodies.L000_12.eq_body
+  replay_arena_freeze .levelBase with base_append_level_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i2547216067.LeapRefinement.Host.Twin.Bodies.L000_10.eq_body
 
 private theorem free_tail_loop_src {o : Option InputId} {q rest : Cursor pureSignature}
     {s out : scope_backend.Storage} {start stop i : Usize}
@@ -5288,9 +5288,8 @@ private theorem free_tail_loop_src {o : Option InputId} {q rest : Cursor pureSig
   by_cases inside : index < upper
   · replace run := (evalWith_dite_pos inside).symm.trans run
     obtain ⟨node, mid, read, run⟩ := bind_body_ok run
-    have readSource : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-        scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord inp.packed index = .ok node :=
-      Leap.Host.Accessors.arena_index_transfer .PackedNode (a := inp.packed) (i := index) hf legal read
+    have readSource : scope_backend.Storage.packed_uncached inp index = .ok node :=
+      Leap.Host.Transfer.scope_backend.Storage.packed_uncached_src hf legal read
     obtain ⟨front, eq⟩ := body_prefix _ _ read
     have afterRead : AllReplies (LegalReply pureSessionProgram.closures o) mid := by
       rw [eq] at legal
@@ -5362,114 +5361,114 @@ private theorem universes_freeze_src {o : Option InputId} {q rest : Cursor pureS
 private theorem base_append_packed_src {base : storage.Base (scope_backend.PackedNode)}
     {tail : alloc.vec.Vec (scope_backend.PackedNode)} {q rest : Cursor pureSignature}
     {out : storage.Base (scope_backend.PackedNode) × alloc.vec.Vec (scope_backend.PackedNode)}
-    (run : let b := Twin.Body.Kernel.storage.Base.append.i2092928578.LeapRefinement.Host.Twin.Bodies.L002_6 base tail
+    (run : let b := Twin.Body.Kernel.storage.Base.append.i2092928578.LeapRefinement.Host.Twin.Bodies.L003_6 base tail
       b.eval b.entry q = .ok (out, rest)) :
     storage.Base.append base tail = .ok out := by
-  replay_base_append .packed using Twin.Body.Kernel.storage.Base.append.i2092928578.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
+  replay_base_append .packed using Twin.Body.Kernel.storage.Base.append.i2092928578.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body
 
 private theorem arena_freeze_packed_src {o : Option InputId} {a : verified_arena.Arena (scope_backend.PackedNode)}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena (scope_backend.PackedNode)}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i3142323339.LeapRefinement.Host.Twin.Bodies.L002_6 a
+    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i3142323339.LeapRefinement.Host.Twin.Bodies.L003_6 a
       b.eval b.entry q = .ok (out, rest)) :
     verified_arena.Arena.freeze a = .ok out := by
-  replay_arena_freeze .packedBase with base_append_packed_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i3142323339.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
+  replay_arena_freeze .packedBase with base_append_packed_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i3142323339.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body
 
 private theorem base_append_pair_src {base : storage.Base (Array U32 2#usize)}
     {tail : alloc.vec.Vec (Array U32 2#usize)} {q rest : Cursor pureSignature}
     {out : storage.Base (Array U32 2#usize) × alloc.vec.Vec (Array U32 2#usize)}
-    (run : let b := Twin.Body.Kernel.storage.Base.append.i2217315144.LeapRefinement.Host.Twin.Bodies.L000_9 base tail
+    (run : let b := Twin.Body.Kernel.storage.Base.append.i2217315144.LeapRefinement.Host.Twin.Bodies.L000_8 base tail
       b.eval b.entry q = .ok (out, rest)) :
     storage.Base.append base tail = .ok out := by
-  replay_base_append .pair using Twin.Body.Kernel.storage.Base.append.i2217315144.LeapRefinement.Host.Twin.Bodies.L000_9.eq_body
+  replay_base_append .pair using Twin.Body.Kernel.storage.Base.append.i2217315144.LeapRefinement.Host.Twin.Bodies.L000_8.eq_body
 
 private theorem arena_freeze_pair_src {o : Option InputId} {a : verified_arena.Arena (Array U32 2#usize)}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena (Array U32 2#usize)}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i839885201.LeapRefinement.Host.Twin.Bodies.L000_9 a
+    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i839885201.LeapRefinement.Host.Twin.Bodies.L000_8 a
       b.eval b.entry q = .ok (out, rest)) :
     verified_arena.Arena.freeze a = .ok out := by
-  replay_arena_freeze .pairBase with base_append_pair_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i839885201.LeapRefinement.Host.Twin.Bodies.L000_9.eq_body
+  replay_arena_freeze .pairBase with base_append_pair_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i839885201.LeapRefinement.Host.Twin.Bodies.L000_8.eq_body
 
 private theorem base_append_level_args_src {base : storage.Base (U32)}
     {tail : alloc.vec.Vec (U32)} {q rest : Cursor pureSignature}
     {out : storage.Base (U32) × alloc.vec.Vec (U32)}
-    (run : let b := Twin.Body.Kernel.storage.Base.append.i1315402836.LeapRefinement.Host.Twin.Bodies.L002_6 base tail
+    (run : let b := Twin.Body.Kernel.storage.Base.append.i1315402836.LeapRefinement.Host.Twin.Bodies.L003_6 base tail
       b.eval b.entry q = .ok (out, rest)) :
     storage.Base.append base tail = .ok out := by
-  replay_base_append .levelArgs using Twin.Body.Kernel.storage.Base.append.i1315402836.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
+  replay_base_append .levelArgs using Twin.Body.Kernel.storage.Base.append.i1315402836.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body
 
 private theorem arena_freeze_level_args_src {o : Option InputId} {a : verified_arena.Arena (U32)}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena (U32)}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i82244405.LeapRefinement.Host.Twin.Bodies.L002_6 a
+    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i82244405.LeapRefinement.Host.Twin.Bodies.L003_6 a
       b.eval b.entry q = .ok (out, rest)) :
     verified_arena.Arena.freeze a = .ok out := by
-  replay_arena_freeze .levelArgsBase with base_append_level_args_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i82244405.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
+  replay_arena_freeze .levelArgsBase with base_append_level_args_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i82244405.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body
 
 private theorem base_append_wide_masks_src {base : storage.Base (U64)}
     {tail : alloc.vec.Vec (U64)} {q rest : Cursor pureSignature}
     {out : storage.Base (U64) × alloc.vec.Vec (U64)}
-    (run : let b := Twin.Body.Kernel.storage.Base.append.i590386116.LeapRefinement.Host.Twin.Bodies.L002_6 base tail
+    (run : let b := Twin.Body.Kernel.storage.Base.append.i590386116.LeapRefinement.Host.Twin.Bodies.L003_6 base tail
       b.eval b.entry q = .ok (out, rest)) :
     storage.Base.append base tail = .ok out := by
-  replay_base_append .wideMasks using Twin.Body.Kernel.storage.Base.append.i590386116.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
+  replay_base_append .wideMasks using Twin.Body.Kernel.storage.Base.append.i590386116.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body
 
 private theorem arena_freeze_wide_masks_src {o : Option InputId} {a : verified_arena.Arena (U64)}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena (U64)}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i3878722405.LeapRefinement.Host.Twin.Bodies.L002_6 a
+    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i3878722405.LeapRefinement.Host.Twin.Bodies.L003_6 a
       b.eval b.entry q = .ok (out, rest)) :
     verified_arena.Arena.freeze a = .ok out := by
-  replay_arena_freeze .wideMasksBase with base_append_wide_masks_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i3878722405.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
+  replay_arena_freeze .wideMasksBase with base_append_wide_masks_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i3878722405.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body
 
 private theorem base_append_nats_src {base : storage.Base (alloc.sync.Arc num_bigint.biguint.BigUint)}
     {tail : alloc.vec.Vec (alloc.sync.Arc num_bigint.biguint.BigUint)} {q rest : Cursor pureSignature}
     {out : storage.Base (alloc.sync.Arc num_bigint.biguint.BigUint) × alloc.vec.Vec (alloc.sync.Arc num_bigint.biguint.BigUint)}
-    (run : let b := Twin.Body.Kernel.storage.Base.append.i3149401678.LeapRefinement.Host.Twin.Bodies.L002_6 base tail
+    (run : let b := Twin.Body.Kernel.storage.Base.append.i3149401678.LeapRefinement.Host.Twin.Bodies.L003_6 base tail
       b.eval b.entry q = .ok (out, rest)) :
     storage.Base.append base tail = .ok out := by
-  replay_base_append .nats using Twin.Body.Kernel.storage.Base.append.i3149401678.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
+  replay_base_append .nats using Twin.Body.Kernel.storage.Base.append.i3149401678.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body
 
 private theorem arena_freeze_nats_src {o : Option InputId} {a : verified_arena.Arena (alloc.sync.Arc num_bigint.biguint.BigUint)}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena (alloc.sync.Arc num_bigint.biguint.BigUint)}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i3901739823.LeapRefinement.Host.Twin.Bodies.L002_6 a
+    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i3901739823.LeapRefinement.Host.Twin.Bodies.L003_6 a
       b.eval b.entry q = .ok (out, rest)) :
     verified_arena.Arena.freeze a = .ok out := by
-  replay_arena_freeze .natsBase with base_append_nats_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i3901739823.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
+  replay_arena_freeze .natsBase with base_append_nats_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i3901739823.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body
 
 private theorem base_append_strs_src {base : storage.Base (alloc.sync.Arc String)}
     {tail : alloc.vec.Vec (alloc.sync.Arc String)} {q rest : Cursor pureSignature}
     {out : storage.Base (alloc.sync.Arc String) × alloc.vec.Vec (alloc.sync.Arc String)}
-    (run : let b := Twin.Body.Kernel.storage.Base.append.i3031011712.LeapRefinement.Host.Twin.Bodies.L002_6 base tail
+    (run : let b := Twin.Body.Kernel.storage.Base.append.i3031011712.LeapRefinement.Host.Twin.Bodies.L003_6 base tail
       b.eval b.entry q = .ok (out, rest)) :
     storage.Base.append base tail = .ok out := by
-  replay_base_append .strs using Twin.Body.Kernel.storage.Base.append.i3031011712.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
+  replay_base_append .strs using Twin.Body.Kernel.storage.Base.append.i3031011712.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body
 
 private theorem arena_freeze_strs_src {o : Option InputId} {a : verified_arena.Arena (alloc.sync.Arc String)}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena (alloc.sync.Arc String)}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i303975177.LeapRefinement.Host.Twin.Bodies.L002_6 a
+    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i303975177.LeapRefinement.Host.Twin.Bodies.L003_6 a
       b.eval b.entry q = .ok (out, rest)) :
     verified_arena.Arena.freeze a = .ok out := by
-  replay_arena_freeze .strsBase with base_append_strs_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i303975177.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
+  replay_arena_freeze .strsBase with base_append_strs_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i303975177.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body
 
 private theorem base_append_byteArrays_src {base : storage.Base (alloc.sync.Arc (alloc.vec.Vec U8))}
     {tail : alloc.vec.Vec (alloc.sync.Arc (alloc.vec.Vec U8))} {q rest : Cursor pureSignature}
     {out : storage.Base (alloc.sync.Arc (alloc.vec.Vec U8)) × alloc.vec.Vec (alloc.sync.Arc (alloc.vec.Vec U8))}
-    (run : let b := Twin.Body.Kernel.storage.Base.append.i1906575336.LeapRefinement.Host.Twin.Bodies.L002_6 base tail
+    (run : let b := Twin.Body.Kernel.storage.Base.append.i1906575336.LeapRefinement.Host.Twin.Bodies.L003_6 base tail
       b.eval b.entry q = .ok (out, rest)) :
     storage.Base.append base tail = .ok out := by
-  replay_base_append .byteArrays using Twin.Body.Kernel.storage.Base.append.i1906575336.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
+  replay_base_append .byteArrays using Twin.Body.Kernel.storage.Base.append.i1906575336.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body
 
 private theorem arena_freeze_byteArrays_src {o : Option InputId} {a : verified_arena.Arena (alloc.sync.Arc (alloc.vec.Vec U8))}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena (alloc.sync.Arc (alloc.vec.Vec U8))}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i3258205041.LeapRefinement.Host.Twin.Bodies.L002_6 a
+    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i3258205041.LeapRefinement.Host.Twin.Bodies.L003_6 a
       b.eval b.entry q = .ok (out, rest)) :
     verified_arena.Arena.freeze a = .ok out := by
-  replay_arena_freeze .byteArraysBase with base_append_byteArrays_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i3258205041.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
+  replay_arena_freeze .byteArraysBase with base_append_byteArrays_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i3258205041.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body
 
 private noncomputable abbrev scopeFreezeTail (s : scope_backend.Storage) (packedReady : Bool) :
     Result (verified_arena.Arena (Array U32 2#usize) × verified_arena.Arena U32 ×
@@ -6839,7 +6838,7 @@ private theorem dispatch_loop1_phys_frameP
     (hreg : ∀ d ∈ dispatched.val, (∃ w, (d.handle, w) ∈ σ.handles) ∧
       ∀ w, (d.handle, w) ∈ σ.handles → WorkRunsOK o s₀ g.rows batch w)
     (hq : SimpleReplies pureSessionProgram.closures o σ used σ')
-    (hrun : BodyRun (Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L008_1
+    (hrun : BodyRun (Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L009_1
       iter s work dispatched) used rest (r, s')) :
     (∀ dVec, r = .Ok dVec →
       ActiveBatch s₀ k g batch s' dVec.val.length ∧
@@ -6866,7 +6865,7 @@ private theorem dispatch_loop1_phys_frameP
     have hu := List.append_cancel_right hcur
     subst consumed
     exact post σ σ' hq hact hwork hreg
-  erw [Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L008_1.eq_body] at hrun
+  erw [Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L009_1.eq_body] at hrun
   refine Body.mutual_spec (spec := spec) _ ?_ () _ _ _ _ hrun
   intro _ args calls ih start out tail run
   rcases args with ⟨it, cur, wClos, disp⟩
@@ -6973,7 +6972,7 @@ private theorem dispatch_loop3_phys_frameP
     (hreg : ∀ d ∈ dispatched.val, (∃ w, (d.handle, w) ∈ σ.handles) ∧
       ∀ w, (d.handle, w) ∈ σ.handles → WorkRunsOK o s₀ g.rows batch w)
     (hq : SimpleReplies pureSessionProgram.closures o σ used σ')
-    (hrun : BodyRun (Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L008_1
+    (hrun : BodyRun (Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L009_1
       iter s work dispatched) used rest (r, s')) :
     (∀ dVec, r = .Ok dVec →
       ActiveBatch s₀ k g batch s' dVec.val.length ∧
@@ -7000,7 +6999,7 @@ private theorem dispatch_loop3_phys_frameP
     have hu := List.append_cancel_right hcur
     subst consumed
     exact post σ σ' hq hact hwork hreg
-  erw [Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L008_1.eq_body] at hrun
+  erw [Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L009_1.eq_body] at hrun
   refine Body.mutual_spec (spec := spec) _ ?_ () _ _ _ _ hrun
   intro _ args calls ih start out tail run
   rcases args with ⟨it, cur, wClos, disp⟩
@@ -7180,7 +7179,7 @@ theorem dispatch_batch_phys_frameP
     · have hD : BodyRun _ _ _ _ := (body_dite_pos hOne).symm.trans dispRun
       obtain ⟨⟨dRes, s2⟩, loopRun, retLift⟩ := hD.bind_lift
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective retLift)
-      unfold Twin.Body.Kernel.parse.Input.dispatch.i957972759.LeapRefinement.Host.Twin.Bodies.L008_1 at loopRun
+      unfold Twin.Body.Kernel.parse.Input.dispatch.i957972759.LeapRefinement.Host.Twin.Bodies.L009_1 at loopRun
       exact dispatch_loop1_phys_frameP (batch := batch)
         (by simpa [alloc.vec.Vec.with_capacity] using hAct0)
         ⟨rfl, rfl, rfl⟩ (by simp [alloc.vec.Vec.with_capacity]) afterSnapLegal loopRun
@@ -7191,7 +7190,7 @@ theorem dispatch_batch_phys_frameP
       obtain ⟨_, _, hD⟩ := hD.lift_bind
       obtain ⟨⟨dRes, s2⟩, loopRun, retLift⟩ := hD.bind_lift
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective retLift)
-      unfold Twin.Body.Kernel.parse.Input.dispatch.i3750508433.LeapRefinement.Host.Twin.Bodies.L008_1 at loopRun
+      unfold Twin.Body.Kernel.parse.Input.dispatch.i3750508433.LeapRefinement.Host.Twin.Bodies.L009_1 at loopRun
       exact dispatch_loop3_phys_frameP (batch := batch)
         (by simpa [alloc.vec.Vec.with_capacity] using hAct0)
         ⟨rfl, rfl, rfl⟩ (by simp [alloc.vec.Vec.with_capacity]) afterColLegal loopRun
@@ -7203,7 +7202,11 @@ theorem dispatch_batch_phys_frameP
     exact hDispatch.1 dispatched1 rfl
   | Err e1 =>
     obtain ⟨self2, hRel, finalLift⟩ := bind_eq_ok finalLift
-    obtain ⟨e2, _, finalLift⟩ := bind_eq_ok finalLift
+    obtain ⟨_, _, finalLift⟩ := bind_eq_ok finalLift
+    obtain ⟨_, _, finalLift⟩ := bind_eq_ok finalLift
+    obtain ⟨_, _, finalLift⟩ := bind_eq_ok finalLift
+    obtain ⟨_, _, finalLift⟩ := bind_eq_ok finalLift
+    obtain ⟨_, _, finalLift⟩ := bind_eq_ok finalLift
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective finalLift)
     refine ⟨(fun _ _ he => by cases he), fun _ _ => ?_⟩
     exact (releasedBatch_post (hDispatch.2 e1 rfl) hRel).1
@@ -7222,7 +7225,7 @@ theorem check_queued_with_order_simP
   obtain ⟨empty, hempty, run⟩ := run.lift_bind
   cases empty
   · rw [dite_eq_right Bool.false_ne_true] at run
-    erw [Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L042_0.eq_body] at run
+    erw [Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L043_0.eq_body] at run
     obtain ⟨⟨settled, guarded⟩, body, ret⟩ := run.bind_lift
     have result : Result.ok (settled, { guarded with transaction_failed := false }) = .ok (r, out) := by
       simp only [core.mem.replace, entry.notFailed.1] at ret
@@ -7285,10 +7288,10 @@ theorem flush_with_order_simP
   obtain ⟨⟨checked, mid⟩, first, last, rfl, hcheck, hfinish⟩ := BodyRun.bind hrun
   obtain ⟨_, hfirst, _⟩ := SimpleReplies.split legal
   obtain ⟨frame, hok⟩ := check_queued_with_order_simP hrep safe inv hfirst hcheck
-  change BodyRun ((Leap.Host.Twin.Body.Kernel.core.result.Result.and_then.i3263203804.LeapRefinement.Host.Twin.Bodies.L043_0
+  change BodyRun ((Leap.Host.Twin.Body.Kernel.core.result.Result.and_then.i3263203804.LeapRefinement.Host.Twin.Bodies.L044_0
     checked mid).bind fun result => Body.lift (parse.transaction.Input.transaction_result mid result)) _ _ _ at hfinish
   obtain ⟨post, hand, htransaction⟩ := BodyRun.bind_lift hfinish
-  rw [Leap.Host.Twin.Body.Kernel.core.result.Result.and_then.i3263203804.LeapRefinement.Host.Twin.Bodies.L043_0.eq_body] at hand
+  rw [Leap.Host.Twin.Body.Kernel.core.result.Result.and_then.i3263203804.LeapRefinement.Host.Twin.Bodies.L044_0.eq_body] at hand
   cases checked with
   | Ok u =>
     cases u
@@ -7979,18 +7982,18 @@ local macro "unpacked_arc_map " arc:ident mapBody:ident " at " run:ident
 private theorem unpackedVisitLevelInterner {o : Option InputId} {q rest : Cursor pureSignature}
     {cache : verified_interner.Interner level_ast.Univ U32} {budget : parse.pages.Budget} {out}
     (hq : AllReplies (LegalReply pureSessionProgram.closures o) q) (hf : cache.base.flat = none)
-    (h : evalReleaseBody (i2808477289.LeapRefinement.Host.Twin.Bodies.L001_5
+    (h : evalReleaseBody (i2808477289.LeapRefinement.Host.Twin.Bodies.L001_4
       budget cache) q = .ok (out, rest)) : out = (budget, cache) := by
-  unfold i2808477289.LeapRefinement.Host.Twin.Bodies.L001_5 at h
+  unfold i2808477289.LeapRefinement.Host.Twin.Bodies.L001_4 at h
   refine unpackedVisit ?_ ?_ h
   · intro p tail hmut
-    unfold i3170974163.LeapRefinement.Host.Twin.Bodies.L001_5 at hmut
+    unfold i3170974163.LeapRefinement.Host.Twin.Bodies.L001_4 at hmut
     refine unpackedCachePagesMut (wrap := fun base => { cache with base := base }) ?_ hmut
     intro result remain harc
-    unpacked_arc_map i1516972294.LeapRefinement.Host.Twin.Bodies.L001_5
-      i3513541095.LeapRefinement.Host.Twin.Bodies.L001_5 at harc with hq, hf
+    unpacked_arc_map i1516972294.LeapRefinement.Host.Twin.Bodies.L001_4
+      i3513541095.LeapRefinement.Host.Twin.Bodies.L001_4 at harc with hq, hf
   · simp only [
-      Twin.Body.Kernel.verified_interner.Interner.Insts.Leap_kernelStoragePageCachePair.pages.i3267826927.LeapRefinement.Host.Twin.Bodies.L001_5,
+      Twin.Body.Kernel.verified_interner.Interner.Insts.Leap_kernelStoragePageCachePair.pages.i3267826927.LeapRefinement.Host.Twin.Bodies.L001_4,
       alloc.sync.Arc.deref, lift, bind_ok, storage.Map.Insts.Leap_kernelStoragePageCachePair.pages,
       hf, core.option.Option.as_ref]
 
@@ -8004,16 +8007,16 @@ start_proof unpackedScopeTrimPass {o : Option InputId} {q rest : Cursor pureSign
   obtain ⟨a, q₁, run, h⟩ := body_bind_ok h
   have legal₁ := releaseCursorSuffix hq run
   have eq : a = (budget, s.t.scope.packed) := by
-    unpacked_arena_visit i4227463359.LeapRefinement.Host.Twin.Bodies.L000_11
-      i3134639538.LeapRefinement.Host.Twin.Bodies.L000_11
-      i4120713175.LeapRefinement.Host.Twin.Bodies.L000_11 at run with s.t.scope.packed, hq, hp
+    unpacked_arena_visit i4227463359.LeapRefinement.Host.Twin.Bodies.L000_9
+      i3134639538.LeapRefinement.Host.Twin.Bodies.L000_9
+      i4120713175.LeapRefinement.Host.Twin.Bodies.L000_9 at run with s.t.scope.packed, hq, hp
   subst a
   obtain ⟨a, q₂, run, h⟩ := body_bind_ok h
   have legal₂ := releaseCursorSuffix legal₁ run
   have eq : a = (budget, s.t.scope.extra) := by
-    unpacked_arena_visit i2163598328.LeapRefinement.Host.Twin.Bodies.L000_11
-      i734584529.LeapRefinement.Host.Twin.Bodies.L000_11
-      i1458559391.LeapRefinement.Host.Twin.Bodies.L000_11 at run with s.t.scope.extra, legal₁, he
+    unpacked_arena_visit i2163598328.LeapRefinement.Host.Twin.Bodies.L000_9
+      i734584529.LeapRefinement.Host.Twin.Bodies.L000_9
+      i1458559391.LeapRefinement.Host.Twin.Bodies.L000_9 at run with s.t.scope.extra, legal₁, he
   subst a
   obtain ⟨a, q₃, run, h⟩ := body_bind_ok h
   clear * - ha hw hn hs hbytes hb h run legal₂
@@ -8021,16 +8024,16 @@ start_proof unpackedScopeTrimPass {o : Option InputId} {q rest : Cursor pureSign
 resume_proof unpackedScopeTrimPass := by
   have legal₃ := releaseCursorSuffix legal₂ run
   have eq : a = (budget, s.t.scope.level_args) := by
-    unpacked_arena_visit i1273455923.LeapRefinement.Host.Twin.Bodies.L000_11
-      i1585774436.LeapRefinement.Host.Twin.Bodies.L000_11
-      i1685856456.LeapRefinement.Host.Twin.Bodies.L000_11 at run with s.t.scope.level_args, legal₂, ha
+    unpacked_arena_visit i1273455923.LeapRefinement.Host.Twin.Bodies.L000_9
+      i1585774436.LeapRefinement.Host.Twin.Bodies.L000_9
+      i1685856456.LeapRefinement.Host.Twin.Bodies.L000_9 at run with s.t.scope.level_args, legal₂, ha
   subst a
   obtain ⟨a, q₄, run, h⟩ := body_bind_ok h
   have legal₄ := releaseCursorSuffix legal₃ run
   have eq : a = (budget, s.t.scope.wide_masks) := by
-    unpacked_arena_visit i3390629112.LeapRefinement.Host.Twin.Bodies.L000_11
-      i4002152244.LeapRefinement.Host.Twin.Bodies.L000_11
-      i1788638063.LeapRefinement.Host.Twin.Bodies.L000_11 at run with s.t.scope.wide_masks, legal₃, hw
+    unpacked_arena_visit i3390629112.LeapRefinement.Host.Twin.Bodies.L000_9
+      i4002152244.LeapRefinement.Host.Twin.Bodies.L000_9
+      i1788638063.LeapRefinement.Host.Twin.Bodies.L000_9 at run with s.t.scope.wide_masks, legal₃, hw
   subst a
   obtain ⟨a, q₅, run, h⟩ := body_bind_ok h
   clear * - hn hs hbytes hb h run legal₄
@@ -8038,16 +8041,16 @@ resume_proof unpackedScopeTrimPass := by
 resume_proof unpackedScopeTrimPass := by
   have legal₅ := releaseCursorSuffix legal₄ run
   have eq : a = (budget, s.t.scope.nats) := by
-    unpacked_arena_visit i2867786309.LeapRefinement.Host.Twin.Bodies.L000_11
-      i3656721854.LeapRefinement.Host.Twin.Bodies.L000_11
-      i1688405007.LeapRefinement.Host.Twin.Bodies.L000_11 at run with s.t.scope.nats, legal₄, hn
+    unpacked_arena_visit i2867786309.LeapRefinement.Host.Twin.Bodies.L000_9
+      i3656721854.LeapRefinement.Host.Twin.Bodies.L000_9
+      i1688405007.LeapRefinement.Host.Twin.Bodies.L000_9 at run with s.t.scope.nats, legal₄, hn
   subst a
   obtain ⟨a, q₆, run, h⟩ := body_bind_ok h
   have legal₆ := releaseCursorSuffix legal₅ run
   have eq : a = (budget, s.t.scope.strs) := by
-    unpacked_arena_visit i4170767556.LeapRefinement.Host.Twin.Bodies.L000_11
-      i3759648656.LeapRefinement.Host.Twin.Bodies.L000_11
-      i2189042690.LeapRefinement.Host.Twin.Bodies.L000_11 at run with s.t.scope.strs, legal₅, hs
+    unpacked_arena_visit i4170767556.LeapRefinement.Host.Twin.Bodies.L000_9
+      i3759648656.LeapRefinement.Host.Twin.Bodies.L000_9
+      i2189042690.LeapRefinement.Host.Twin.Bodies.L000_9 at run with s.t.scope.strs, legal₅, hs
   subst a
   obtain ⟨a, _, run, h⟩ := body_bind_ok h
   clear * - hbytes hb h run legal₆
@@ -8055,15 +8058,15 @@ resume_proof unpackedScopeTrimPass := by
 finish_proof unpackedScopeTrimPass := by
   have legal₇ := releaseCursorSuffix legal₆ run
   have eq : a = (budget, s.t.scope.byte_arrays) := by
-    unpacked_arena_visit i3043381895.LeapRefinement.Host.Twin.Bodies.L000_11
-      i3780790392.LeapRefinement.Host.Twin.Bodies.L000_11
-      i2100825847.LeapRefinement.Host.Twin.Bodies.L000_11 at run with s.t.scope.byte_arrays, legal₆, hbytes
+    unpacked_arena_visit i3043381895.LeapRefinement.Host.Twin.Bodies.L000_9
+      i3780790392.LeapRefinement.Host.Twin.Bodies.L000_9
+      i2100825847.LeapRefinement.Host.Twin.Bodies.L000_9 at run with s.t.scope.byte_arrays, legal₆, hbytes
   subst a
   obtain ⟨a, _, run, h⟩ := body_bind_ok h
   have eq : a = (budget, s.t.scope.free_bounds) := by
-    unpacked_arena_visit i2163598328.LeapRefinement.Host.Twin.Bodies.L000_11
-      i734584529.LeapRefinement.Host.Twin.Bodies.L000_11
-      i1458559391.LeapRefinement.Host.Twin.Bodies.L000_11 at run with s.t.scope.free_bounds, legal₇, hb
+    unpacked_arena_visit i2163598328.LeapRefinement.Host.Twin.Bodies.L000_9
+      i734584529.LeapRefinement.Host.Twin.Bodies.L000_9
+      i1458559391.LeapRefinement.Host.Twin.Bodies.L000_9 at run with s.t.scope.free_bounds, legal₇, hb
   subst a
   exact (Result.ok_injective (Leap.Host.PureRun.body_lift_ok h).1).symm
 
@@ -8140,9 +8143,9 @@ private theorem unpackedVisitInput {o : Option InputId} {q rest : Cursor pureSig
   obtain ⟨a, _, run, h⟩ := body_bind_ok h
   have legal₂ := releaseCursorSuffix legal₁ run
   have eq : a = (budget, s.t.u.levels) := by
-    unpacked_arena_visit i1226498283.LeapRefinement.Host.Twin.Bodies.L001_5
-      i3409193514.LeapRefinement.Host.Twin.Bodies.L001_5
-      i3310733411.LeapRefinement.Host.Twin.Bodies.L001_5 at run with s.t.u.levels, legal₁, hlevels
+    unpacked_arena_visit i1226498283.LeapRefinement.Host.Twin.Bodies.L001_4
+      i3409193514.LeapRefinement.Host.Twin.Bodies.L001_4
+      i3310733411.LeapRefinement.Host.Twin.Bodies.L001_4 at run with s.t.u.levels, legal₁, hlevels
   subst a
   obtain ⟨a, _, run, h⟩ := body_bind_ok h
   have legal₃ := releaseCursorSuffix legal₂ run
@@ -9029,10 +9032,10 @@ theorem query_loop_simP {cfg : limits.Config} {mask : Option (alloc.sync.Arc syn
             scope_backend.Storage.has_free_at t2.scope b = .ok false := by
       cases q with
       | Whnf e | Infer e =>
-        exact has_free_at_of_extends hgrow2.2.2.1 hnoFree
+        exact has_free_at_of_extends hrep.phys.terms.store.terms.store.packed hp3.store.terms.store.packed hgrow2.2.2.1 hnoFree
       | DefEq a b =>
-        exact ⟨has_free_at_of_extends hgrow2.2.2.1 hnoFree.1,
-          has_free_at_of_extends hgrow2.2.2.1 hnoFree.2⟩
+        exact ⟨has_free_at_of_extends hrep.phys.terms.store.terms.store.packed hp3.store.terms.store.packed hgrow2.2.2.1 hnoFree.1,
+          has_free_at_of_extends hrep.phys.terms.store.terms.store.packed hp3.store.terms.store.packed hgrow2.2.2.1 hnoFree.2⟩
     have hnext := ih () ({ s with t := t2 }, params, q, n, { ck2.en.s with native := hm1 }, c, liveContext mask)
       mid3 (r, out) rest (MBody.evalWith_call_ok run)
       k g ps kn rfl hrep2 hsafe2 hinv hquiesc hps2 hnd hst2Phys hhold2' hkn hkr hstate2
@@ -9077,22 +9080,8 @@ def QuerySimPost (s : parse.Input) (k : Model.K) (g : RepGhost) (ctr : Nat) (par
 /-- A name index accepted by `Input.valid_name` lies in the name arena and denotes a model name. -/
 private theorem query_validName_denotes {s : parse.Input} {nm : U32}
     (keys : NameKeysOK s.env) (hcall : declaration.Input.valid_name s nm = .ok (.Ok ())) :
-    ∃ n, DenotesName s nm n := by
-  unfold declaration.Input.valid_name at hcall
-  simp only [env.Environment.impl.names, lift, bind_ok] at hcall
-  obtain ⟨o, ho, hcall⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hcall
-  cases o with
-  | none =>
-    simp only [core.option.Option.is_none] at hcall
-    obtain ⟨e, -, hcall⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hcall
-    cases Result.ok_injective hcall
-  | some x =>
-    have hcell : Leap.EndStatement.arenaCell s.env.names nm.val = some x := by
-      rw [← arenaCell_of_try_get ho]
-      simp
-    have hlenN : nm.val < Leap.EndStatement.arenaLen s.env.names :=
-      keys.tables.1.some_lt hcell
-    exact denotesName_total_of_wf keys (by rw [← keys.tables.2.2.1]; exact hlenN)
+    ∃ n, DenotesName s nm n :=
+  denotesName_total_of_wf keys (by rw [← keys.tables.2.2.1]; exact Layered.Check.valid_name_ok hcall)
 
 private theorem query_validExpr_bound {s : parse.Input} {rows : U32 → Option env.Decl} {e : U32}
     (phys : FlushPhysical s rows) (hcall : declaration.Input.valid_expr s e = .ok (.Ok ())) :
@@ -9115,8 +9104,9 @@ private theorem query_validExpr_bound {s : parse.Input} {rows : U32 → Option e
       cases Result.ok_injective ho
     | some pn =>
       have hcell : Leap.EndStatement.arenaCell s.t.scope.packed e.val = some pn := by
-        rw [← arenaCell_of_try_get hp0]
-        simp
+        have h := phys.terms.store.terms.store.packed.try_packed_uncached_eq (UScalar.cast .Usize e)
+        rw [cast_usize_val] at h
+        exact Result.ok_injective (h.symm.trans hp0)
       exact phys.terms.store.terms.store.packed.some_lt hcell
 
 private theorem query_forall_denotesName {s : parse.Input} :
@@ -9390,13 +9380,7 @@ start_proof query_simP_proof {o : Option InputId} {used rest : Cursor pureSignat
         simpa [hslice] using hp'
       · cases (Prod.mk.inj (Result.ok_injective hnext)).1
     obtain ⟨hlt, hparamEq, hslice1, hi1⟩ := hstep
-    obtain ⟨vRes, mid, vRun, run1⟩ := bind_body_ok run0
-    obtain ⟨uV, hmid⟩ := body_prefix _ _ vRun
-    obtain ⟨uRest, hrest⟩ := member_prefix hpre _ _ run1
-    have hused : used = uV ++ uRest :=
-      List.append_cancel_right (by simpa [List.append_assoc, hrest] using hmid)
-    subst hused
-    obtain ⟨σMid, hqV, hqRest⟩ := SimpleReplies.split hq
+    obtain ⟨vRes, hvSrc, run1⟩ := bind_lift_ok run0
     cases vRes with
     | Err err =>
       dsimp only at run1
@@ -9406,8 +9390,6 @@ start_proof query_simP_proof {o : Option InputId} {used rest : Cursor pureSignat
     | Ok u =>
       cases u
       dsimp only at run1
-      have hvSrc := Leap.Host.Transfer.declaration.Input.valid_name_src
-        hrep.phys.keys.tables.1 (SimpleReplies.allLegal hqV) (body_truncate _ (hmid ▸ vRun))
       obtain ⟨nm, hnm⟩ := query_validName_denotes hrep.phys.keys hvSrc
       have hseen1 : ∀ x ∈ params.val.take iter1.i, ∃ nm, DenotesName s x nm := by
         rw [hi1, List.take_add_one]
@@ -9418,8 +9400,8 @@ start_proof query_simP_proof {o : Option InputId} {used rest : Cursor pureSignat
         · rw [List.getElem?_eq_getElem hlt] at hx
           simp only [Option.toList_some, List.mem_singleton] at hx
           exact ⟨nm, hx ▸ hparamEq ▸ hnm⟩
-      exact (ih () (iter1, s, params, qry, n) mid (outR, outS) tail (MBody.evalWith_call_ok run1)).2
-        uRest σMid σ' hrest hqRest rfl rfl rfl rfl hslice1 hseen1
+      exact (ih () (iter1, s, params, qry, n) (used ++ tail) (outR, outS) tail (MBody.evalWith_call_ok run1)).2
+        used σ σ' rfl hq rfl rfl rfl rfl hslice1 hseen1
   case' none =>
     dsimp only at run0
     have hge : params.val.length ≤ iter.i := by

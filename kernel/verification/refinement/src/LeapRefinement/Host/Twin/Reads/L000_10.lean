@@ -8,16 +8,16 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.scope_backend.Storage.nat_literal_at
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.scope_backend.Storage.nat_uncached
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.scope_backend.Storage.nodes_equal_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.scope_backend.Storage.packed_ref
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.scope_backend.Storage.packed_ref_slow
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.scope_backend.Storage.packed_uncached
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.scope_backend.Storage.polymorphic_at
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.scope_backend.Storage.same_packed_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.scope_backend.Storage.short_bound_at
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.scope_backend.Storage.str_literal
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.scope_backend.Storage.str_literal_at
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.scope_backend.Storage.str_uncached
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.snapshot.encode.write_hints_fresh_loop0_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.synthetic.Context.is_hidden_native_call
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.synthetic.is_protected
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.synthetic.is_spelling
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.synthetic.known.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32.call
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.synthetic.resolve
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.term.Universes.freeze
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.verified_cache.Cache.release
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.verified_level_scope.allowed
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.verified_level_store.intern
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.verified_level_store.rewind_loop
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.verified_level_subst.identity_loop
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L000_10

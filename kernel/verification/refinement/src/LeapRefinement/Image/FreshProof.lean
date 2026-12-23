@@ -52,12 +52,12 @@ theorem idxAfter_length {α : Type} : ∀ (es : List (U32 × α)) (l : List Nat)
   | e :: es, l, w => by simp only [idxAfter]; rw [idxAfter_length]; simp
 
 /-- `Pages::get` of a record of a sequence all of whose records decode. -/
-theorem pageGet_of_all {α : Type} {decode : Nat → Option α} {len i : Nat} (hi : i < len)
-    (hall : ∀ j, j < len → (decode j).isSome) : pageGet decode len i = decode i := by
+theorem pageGet_of_all {α : Type} {pageLen : Nat} {decode : Nat → Option α} {len i : Nat} (hi : i < len)
+    (hall : ∀ j, j < len → (decode j).isSome) : pageGet pageLen decode len i = decode i := by
   unfold pageGet
   rw [ite_eq_left hi]
-  have : (List.range (min len (i / pageSize * pageSize + pageSize) - i / pageSize * pageSize)).all
-      (fun k => (decode (i / pageSize * pageSize + k)).isSome) = true := by
+  have : (List.range (min len (i / pageLen * pageLen + pageLen) - i / pageLen * pageLen)).all
+      (fun k => (decode (i / pageLen * pageLen + k)).isSome) = true := by
     rw [List.all_eq_true]
     intro k hk
     simp only [List.mem_range] at hk
@@ -526,6 +526,25 @@ private theorem fresh_suffix (hs : SinkFollows wi si abs)
     simp [sec_DECLS_val, sec_WORDS_val, sec_BYTES_val, sec_DECL_INDEX_val, alloc.vec.Vec.deref, Slice.from_val]
   exact ⟨out, dF, cF, hxF, hf, v8, v9, v10, v16⟩
 
+private theorem stream_bootstrap_modules_empty {W : Type}
+    (wi : Kernel.core.io.write.Write W) (si : Kernel.core.io.seek.Seek W)
+    (out : Kernel.flat.writer.Writer W) (input : Kernel.parse.Input)
+    {r : core.result.Result Unit core.io.error.Error}
+    {out' : Kernel.flat.writer.Writer W}
+    (h : Kernel.parse.artifact.io.bootstrap.stream_bootstrap_modules wi si out input
+        (Slice.from [] (Nat.zero_le _)) = Result.ok (r, out')) :
+    r = .Ok () ∧ out' = out := by
+  unfold Kernel.parse.artifact.io.bootstrap.stream_bootstrap_modules at h
+  unfold SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter at h
+  simp only [Std.bind_ok] at h
+  rw [Kernel.parse.artifact.io.bootstrap.stream_bootstrap_modules_loop0.eq_def] at h
+  have hnext : core.slice.iter.IteratorSliceIter.next
+      { slice := Slice.from ([] : List (U32 × Array U8 32#usize)) (Nat.zero_le _), i := 0 } =
+      Result.ok (none, { slice := Slice.from [] (Nat.zero_le _), i := 0 }) := by
+    unfold core.slice.iter.IteratorSliceIter.next; simp
+  rw [hnext, Std.bind_ok] at h
+  exact Prod.mk.inj (Result.ok_injective h).symm
+
 /-- `FreshWriter` holds, conditional on the sink premise `SinkFollows`, with the input invariants
 (`WriterInputOK` and the directory checks) as hypotheses whose producers are separate. -/
 theorem fresh_writer : FreshWriter := by
@@ -649,10 +668,12 @@ theorem fresh_writer : FreshWriter := by
   cases r19 with
   | Err e => exact absurd (Result.ok_injective h) (by simp)
   | Ok u19 =>
-  obtain ⟨_, hs15, h⟩ := bind_eq_ok h
+  obtain ⟨⟨r20, x20⟩, h20, hafter⟩ := bind_eq_ok h
+  rcases stream_bootstrap_modules_empty wi si x19 input h20 with ⟨rfl, rfl⟩
+  obtain ⟨_, hs15, hafter⟩ := bind_eq_ok hafter
   cases Result.ok_injective hs15
-  obtain ⟨_, -, h⟩ := bind_eq_ok h
-  obtain ⟨tail, ht, hfin⟩ := bind_eq_ok h
+  obtain ⟨_, -, hafter⟩ := bind_eq_ok hafter
+  obtain ⟨tail, ht, hfin⟩ := bind_eq_ok hafter
   clear * - hs hfp hok hchk hx0 hp0 hextBytes hnc h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14
     h15 h16 h17 h18 h19 ht hfin
   -- the declaration visit

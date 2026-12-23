@@ -488,7 +488,7 @@ theorem check_block_literals_src {inp s' : parse.Input} {rows : U32 → Option e
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h1)
     rfl
 
-/-- S0 literal check on the generated run (`inductive.rs:838-853`, `.Generated`): a run on a legal cursor is
+/-- S0 literal check on the generated run (`inductive.check_block_literals`, `.Generated`): a run on a legal cursor is
 the source call for the same result and input (so it changes only the literal package flags,
 `check_block_literals_spk`), and an accepting run keeps the literal admission of its input. The common core and the
 view reads supply the guarded backing of the row T transfer of `check_literal_packages`; on a false-to-true flag change the
@@ -626,7 +626,7 @@ private theorem validate_rules_src {s : parse.Input} {rows : U32 → Option env.
       exact ih () _ _ _ _ (MBody.evalWith_call_ok run0) (sameEnv.trans env0) (sameViews.trans views0)
         (sameT ▸ scope0) (sameT ▸ levels0) legal1
 
-/-- `inductive.validate_all` (`inductive.rs:1038-1055`): a returning legal twin run is the source's result. Each used
+/-- `inductive.validate_all`: a returning legal twin run is the source's result. Each used
 row is looked up, the dependencies of its type and of every rule right-hand side are walked, and the row is validated
 against the reserved signatures on the updated input. -/
 theorem inductive.validate_all_src {s out : parse.Input} {rows : U32 → Option env.Decl}

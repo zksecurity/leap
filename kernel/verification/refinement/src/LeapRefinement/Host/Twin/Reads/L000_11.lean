@@ -8,16 +8,6 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.scope_backend.Storage.trim_pass
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.scope_backend.Storage.unpack_uncached.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.scope_backend.Storage.unpack_uncached_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.scope_backend.Storage.wide_masks_uncached
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.scope_backend.TermHints.insert
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.scope_backend.TermHints.pop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.snapshot.STAGING_LOCK
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.snapshot.Staged.discard
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.snapshot.encode.write_hints_fresh_loop0_loop0
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.synthetic.Context.is_hidden_native_call
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.verified_universe.definitely_positive
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.verified_universe.normalize
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L000_11

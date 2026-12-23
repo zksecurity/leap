@@ -967,11 +967,15 @@ def OrientedRuleRhs {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig} {I : Inducti
 - Exact public role ordinals `[T_0..T_{m-1}, ctors..., T_0.rec..T_{m-1}.rec, T_0.rec_1..T_0.rec_N]`
   matching decoded names (`NameKeyDenotes`), kinds, arities, owner (both primary and auxiliary
   containers), `kFlag`, metadata, and `SafeDecl`.
-- Recursor signature checked in `stageCRules` and `.all`, matching `recrHeadSpecWithPerm`.
-- Positionwise rule vector over `Fin (ι.allNctors idx)` matching constructor label (`rule.ctor` for
-  both primary and auxiliary container constructors), `rule.nfields`, pre-conversion `OrientedRuleRhs`
-  (including IH domains & index arguments), `stageR0Rules` typing at `publicRuleRedexPiType`, and
-  completed `.all` equality with `publicRuleSaturatedRedex`. -/
+- Decoration flags `decor.isK` and `decor.onlyProp` tied to submitted `is_k` and `!has_large_elim`.
+- Recursor signature checked in `stageCRules` and `.all`, matching `recrHeadSpecWithPerm`, with
+  checked K correspondence `RecursorConvention.checked.KMatches decor.isK kFlag`.
+- Presentation `nIhs` and `targets` clauses held for all constructors independently of rule emission,
+  and computation-table correspondence via `RecursorConvention.checked.Table decor.onlyProp rules.val`
+  (empty rule list when `decor.onlyProp = true`; full positionwise rule vector over
+  `Fin (ι.allNctors idx)` matching constructor label, `rule.nfields`, pre-conversion `OrientedRuleRhs`,
+  `stageR0Rules` typing at `publicRuleRedexPiType`, and completed `.all` equality with
+  `publicRuleSaturatedRedex` when `decor.onlyProp = false`). -/
 structure GeneratedRecCorresp {ζ₀ : Sigs} (E₀ : Env ζ₀) {ι : IndSig} (I : Inductive ζ₀ ι)
     {pre₁ : punitEnv.as ⟶ (E₀.snoc (.«inductive» I)).as}
     (B₁ : BindingTable (E₀.snoc (.«inductive» I)) pre₁)
@@ -982,6 +986,10 @@ structure GeneratedRecCorresp {ζ₀ : Sigs} (E₀ : Env ζ₀) {ι : IndSig} (I
   roleCountEq :
     installed.rows.length = ι.nsorts + indTotalCtors block + ι.nsorts + ι.nnested
   nsortsEq : ι.nsorts = block.types.val.length
+  flagsMatch :
+    ∀ (s : Fin ι.nsorts),
+      let ind := block.types.val[s.val]'(by omega)
+      decor.isK = ind.is_k ∧ decor.onlyProp = !ind.has_large_elim
   recursorsMatch :
     ∃ (recNameFor : ι.SortIdx → U32),
       (∀ (s : Fin ι.nsorts),
@@ -996,8 +1004,7 @@ structure GeneratedRecCorresp {ζ₀ : Sigs} (E₀ : Env ζ₀) {ι : IndSig} (I
           (nParams nIndices nMotives nMinors : Usize) (rules : alloc.vec.Vec Kernel.env.Rule)
           (kFlag : Bool) (indName : U32)
           (psRec : List U32) (hnodup : psRec.Nodup) (psNames : List Lean.Name)
-          (hpsLen : psRec.length = (if decor.onlyProp then ι.nlevels else ι.nlevels + 1))
-          (hrulesLen : rules.val.length = ι.allNctors idx),
+          (hpsLen : psRec.length = (if decor.onlyProp then ι.nlevels else ι.nlevels + 1)),
           installed.rows[rowPos]? = some (recNameFor idx, recDecl) ∧
           SafeDecl recDecl ∧
           recDecl.params.val = psRec ∧ List.Forall₂ (NameKeyDenotes installed.postArenas.keys) psRec psNames ∧
@@ -1006,10 +1013,10 @@ structure GeneratedRecCorresp {ζ₀ : Sigs} (E₀ : Env ζ₀) {ι : IndSig} (I
           nIndices.val = ι.allNindices idx ∧
           nMotives.val = ι.nsorts + ι.nnested ∧
           nMinors.val = Fin.sum ι.nctors + Fin.sum ι.auxNctors ∧
-          (kFlag = true ↔
-            ι.nsorts = 1 ∧ ι.nnested = 0 ∧ (∀ ν, I.level.eval ν = 0) ∧
-            ∃ (h0 : 0 < ι.nsorts), ι.nctors ⟨0, h0⟩ = 1 ∧
-              ∃ (hc0 : 0 < ι.nctors ⟨0, h0⟩), ι.allCtorArity (.inl ⟨0, h0⟩) ⟨0, hc0⟩ = 0) ∧
+          RecursorConvention.checked.KMatches decor.isK kFlag
+            (ι.nsorts = 1 ∧ ι.nnested = 0 ∧ (∀ ν, I.level.eval ν = 0) ∧
+              ∃ (h0 : 0 < ι.nsorts), ι.nctors ⟨0, h0⟩ = 1 ∧
+                ∃ (hc0 : 0 < ι.nctors ⟨0, h0⟩), ι.allCtorArity (.inl ⟨0, h0⟩) ⟨0, hc0⟩ = 0) ∧
           -- Owner family name matches submitted primary former OR restored container former:
           (match idx with
            | .inl s =>
@@ -1035,61 +1042,66 @@ structure GeneratedRecCorresp {ζ₀ : Sigs} (E₀ : Env ζ₀) {ι : IndSig} (I
               (recrHeadSpecWithPerm (E₀.snoc (.«inductive» I)) .here idx ls l decor).type ∧
             (E₀.snoc (.«inductive» I))[.nil] ⊢ R_ty ≡
               (recrHeadSpecWithPerm (E₀.snoc (.«inductive» I)) .here idx ls l decor).type typ) ∧
-          ∀ (c : Fin (ι.allNctors idx)),
-            let rule := rules.val[c.val]'(by omega)
-            rule.nfields.val = ι.allCtorArity idx c ∧
+          (∀ (c : Fin (ι.allNctors idx)),
             pres.nIhs (SessionTheory.sortMember ι idx) c.val = ι.allCtorNIhs idx c ∧
             (∀ q : Fin (ι.allCtorNIhs idx c), pres.targets (SessionTheory.sortMember ι idx) c.val q.val =
-              SessionTheory.sortMember ι (ι.allCtorIhTarget idx c (publicIhCoreIdx decor idx c q))) ∧
-            -- Positionwise constructor label match (primary ctor OR restored container ctor):
-            (match idx, c with
-             | .inl s, c =>
-               let ind := block.types.val[s.val]'(by omega)
-               ∃ hc : c.val < ind.constructors.val.length,
-                 NameHandleEq preArenas.keys installed.postArenas.keys
-                   (ind.constructors.val[c.val]'hc).signature.«name» rule.ctor
-             | .inr a, c =>
-               ∃ ctorOcc,
-                 B₁.resolve rule.ctor = some ctorOcc ∧
-                 B₁.coord ctorOcc =
-                   some (.ctor (I.auxSorts a).head.there (I.auxSorts a).sort
-                     (c.cast (I.auxSorts a).nctors_eq.symm))) ∧
-            -- Pre-conversion oriented RHS syntax (refutes `Sort 0`, self-redex, swapped IHs,
-            -- and non-structural index/domain aliases):
-            (∃ ihSpecs,
-              (∀ q : Fin (ι.allCtorNIhs idx c),
-                let coreIdx := publicIhCoreIdx decor idx c q
-                (ihSpecs q).1.length = ι.allCtorIhArity idx c coreIdx ∧
-                (ihSpecs q).2.length = ι.allNindices (ι.allCtorIhTarget idx c coreIdx) ∧
-                SessionTheory.TreesAtLevelsEq psNames (decodeSession installed.postArenas (ihSpecs q).1)
-                  (pres.domains (SessionTheory.sortMember ι idx) c.val q.val) ∧
-                SessionTheory.TreesAtLevelsEq psNames (decodeSession installed.postArenas (ihSpecs q).2)
-                  (pres.indices (SessionTheory.sortMember ι idx) c.val q.val)) ∧
-              OrientedRuleRhs decor installed.postArenas recNameFor psRec idx c ihSpecs rule.rhs) ∧
-            -- Symbolic redex typing in `stageR0Rules` at `publicRuleRedexPiType` AND completed
-            -- equality with `publicRuleSaturatedRedex`:
-            let redexPi := publicRuleRedexPiType (E₀.snoc (.«inductive» I)) .here ls l decor idx c
-            let redexCtx := publicRuleRedexCtx (E₀.snoc (.«inductive» I)) .here ls l decor idx c
-            let redexRet := publicRuleRedexRet (E₀.snoc (.«inductive» I)) .here ls decor idx c
-            let satRedex := publicRuleSaturatedRedex (E₀.snoc (.«inductive» I)) .here ls l decor idx c
-            ∃ (rhsExpr : Expr (ζ₀.snoc (.«inductive» ι)) psRec.length 0),
-              TypedRead (E₀.snoc (.«inductive» I)) stageR0Rules B₁ installed.postArenas.nodes
-                installed.postArenas.levels psRec hnodup .nil (fun _ => none)
-                rule.rhs rhsExpr redexPi ∧
-              TypedRead (E₀.snoc (.«inductive» I)) .all B₁ installed.postArenas.nodes
-                installed.postArenas.levels psRec hnodup .nil (fun _ => none)
-                rule.rhs rhsExpr redexPi ∧
-              let allVars : Fin (ι.casesEnd + ι.allCtorArity idx c) →
-                  Expr (ζ₀.snoc (.«inductive» ι)) psRec.length (ι.casesEnd + ι.allCtorArity idx c) :=
-                fun v => .var v
-              (E₀.snoc (.«inductive» I))[redexCtx] ⊢
-                (rhsExpr.wkClosed.apps allVars) ≡ satRedex : redexRet
+              SessionTheory.sortMember ι (ι.allCtorIhTarget idx c (publicIhCoreIdx decor idx c q)))) ∧
+          RecursorConvention.checked.Table decor.onlyProp rules.val
+            (∃ (hrulesLen : rules.val.length = ι.allNctors idx),
+              ∀ (c : Fin (ι.allNctors idx)),
+                let rule := rules.val[c.val]'(by omega)
+                rule.nfields.val = ι.allCtorArity idx c ∧
+                -- Positionwise constructor label match (primary ctor OR restored container ctor):
+                (match idx, c with
+                 | .inl s, c =>
+                   let ind := block.types.val[s.val]'(by omega)
+                   ∃ hc : c.val < ind.constructors.val.length,
+                     NameHandleEq preArenas.keys installed.postArenas.keys
+                       (ind.constructors.val[c.val]'hc).signature.«name» rule.ctor
+                 | .inr a, c =>
+                   ∃ ctorOcc,
+                     B₁.resolve rule.ctor = some ctorOcc ∧
+                     B₁.coord ctorOcc =
+                       some (.ctor (I.auxSorts a).head.there (I.auxSorts a).sort
+                         (c.cast (I.auxSorts a).nctors_eq.symm))) ∧
+                -- Pre-conversion oriented RHS syntax (refutes `Sort 0`, self-redex, swapped IHs,
+                -- and non-structural index/domain aliases):
+                (∃ ihSpecs,
+                  (∀ q : Fin (ι.allCtorNIhs idx c),
+                    let coreIdx := publicIhCoreIdx decor idx c q
+                    (ihSpecs q).1.length = ι.allCtorIhArity idx c coreIdx ∧
+                    (ihSpecs q).2.length = ι.allNindices (ι.allCtorIhTarget idx c coreIdx) ∧
+                    SessionTheory.TreesAtLevelsEq psNames (decodeSession installed.postArenas (ihSpecs q).1)
+                      (pres.domains (SessionTheory.sortMember ι idx) c.val q.val) ∧
+                    SessionTheory.TreesAtLevelsEq psNames (decodeSession installed.postArenas (ihSpecs q).2)
+                      (pres.indices (SessionTheory.sortMember ι idx) c.val q.val)) ∧
+                  OrientedRuleRhs decor installed.postArenas recNameFor psRec idx c ihSpecs rule.rhs) ∧
+                -- Symbolic redex typing in `stageR0Rules` at `publicRuleRedexPiType` AND completed
+                -- equality with `publicRuleSaturatedRedex`:
+                let redexPi := publicRuleRedexPiType (E₀.snoc (.«inductive» I)) .here ls l decor idx c
+                let redexCtx := publicRuleRedexCtx (E₀.snoc (.«inductive» I)) .here ls l decor idx c
+                let redexRet := publicRuleRedexRet (E₀.snoc (.«inductive» I)) .here ls decor idx c
+                let satRedex := publicRuleSaturatedRedex (E₀.snoc (.«inductive» I)) .here ls l decor idx c
+                ∃ (rhsExpr : Expr (ζ₀.snoc (.«inductive» ι)) psRec.length 0),
+                  TypedRead (E₀.snoc (.«inductive» I)) stageR0Rules B₁ installed.postArenas.nodes
+                    installed.postArenas.levels psRec hnodup .nil (fun _ => none)
+                    rule.rhs rhsExpr redexPi ∧
+                  TypedRead (E₀.snoc (.«inductive» I)) .all B₁ installed.postArenas.nodes
+                    installed.postArenas.levels psRec hnodup .nil (fun _ => none)
+                    rule.rhs rhsExpr redexPi ∧
+                  let allVars : Fin (ι.casesEnd + ι.allCtorArity idx c) →
+                      Expr (ζ₀.snoc (.«inductive» ι)) psRec.length (ι.casesEnd + ι.allCtorArity idx c) :=
+                    fun v => .var v
+                  (E₀.snoc (.«inductive» I))[redexCtx] ⊢
+                    (rhsExpr.wkClosed.apps allVars) ≡ satRedex : redexRet)
 
 /-- Weaker positional inductive clause:
-ties `kI : KInductive` to the installed package's arities/counts, binds each recursor at its
-exact ordinal row (preventing row reuse across families), checks recursor signature formation,
-and types every actual rule RHS at the public redex Π-type `publicRuleRedexPiType` of the installed
-decoration. -/
+ties `kI : KInductive` to the installed package's arities/counts, ties `decor.isK` and
+`decor.onlyProp` to submitted `is_k` and `!has_large_elim`, binds each recursor at its
+exact ordinal row (preventing row reuse across families), checks recursor signature formation
+at the universe choice fixed by `decor.onlyProp`, and enforces the checked computation table
+`RecursorConvention.checked.Table decor.onlyProp rules.val` (empty when `decor.onlyProp = true`,
+full rule list typed at `publicRuleRedexPiType` when `decor.onlyProp = false`). -/
 structure PositionalIndCorresp {ζ₀ : Sigs} (E₀ : Env ζ₀) {ι : IndSig} (I : Inductive ζ₀ ι)
     {pre₁ : punitEnv.as ⟶ (E₀.snoc (.«inductive» I)).as}
     (B₁ : BindingTable (E₀.snoc (.«inductive» I)) pre₁)
@@ -1102,6 +1114,10 @@ structure PositionalIndCorresp {ζ₀ : Sigs} (E₀ : Env ζ₀) {ι : IndSig} (
   nparamsEq : ι.nparams = block.params.val
   roleCountEq :
     installed.rows.length = ι.nsorts + indTotalCtors block + ι.nsorts + ι.nnested
+  flagsMatch :
+    ∀ (s : Fin ι.nsorts),
+      let ind := block.types.val[s.val]'(by omega)
+      decor.isK = ind.is_k ∧ decor.onlyProp = !ind.has_large_elim
   kIndDenotes :
     ∃ (kI : KInductive)
       (hctSz : kI.ctors.size = block.types.val.length)
@@ -1123,9 +1139,7 @@ structure PositionalIndCorresp {ζ₀ : Sigs} (E₀ : Env ζ₀) {ι : IndSig} (
       ∃ (recName : U32) (recDecl : Kernel.env.Decl)
         (nParams nIndices nMotives nMinors : Usize) (rules : alloc.vec.Vec Kernel.env.Rule)
         (kFlag : Bool) (indName : U32) (psRec : List U32) (hnodup : psRec.Nodup)
-        (onlyProp : Bool)
-        (hpsLen : psRec.length = (if onlyProp then ι.nlevels else ι.nlevels + 1))
-        (hrulesLen : rules.val.length = ι.allNctors idx),
+        (hpsLen : psRec.length = (if decor.onlyProp then ι.nlevels else ι.nlevels + 1)),
         installed.rows[rowPos]? = some (recName, recDecl) ∧
         SafeDecl recDecl ∧
         recDecl.params.val = psRec ∧
@@ -1139,21 +1153,23 @@ structure PositionalIndCorresp {ζ₀ : Sigs} (E₀ : Env ζ₀) {ι : IndSig} (
             installed.postArenas.levels psRec hnodup .nil (fun _ => none)
             recDecl.ty R_ty (.sort uR)) ∧
         let ls : Fin ι.nlevels → Level psRec.length := fun j =>
-          if hop : onlyProp then
+          if hop : decor.onlyProp then
             .param ⟨j.val, by have := j.isLt; simp [hop] at hpsLen; omega⟩
           else
             .param ⟨j.val + 1, by have := j.isLt; simp [hop] at hpsLen; omega⟩
         let l : Level psRec.length :=
-          if hop : onlyProp then .zero
+          if hop : decor.onlyProp then .zero
           else .param ⟨0, by simp [hop] at hpsLen; omega⟩
-        ∀ (c : Fin (ι.allNctors idx)),
-          let rule := rules.val[c.val]'(by omega)
-          let redexPi := publicRuleRedexPiType (E₀.snoc (.«inductive» I)) .here ls l decor idx c
-          rule.nfields.val = ι.allCtorArity idx c ∧
-          ∃ rhsExpr,
-            TypedRead (E₀.snoc (.«inductive» I)) .all B₁ installed.postArenas.nodes
-              installed.postArenas.levels psRec hnodup .nil (fun _ => none)
-              rule.rhs rhsExpr redexPi
+        RecursorConvention.checked.Table decor.onlyProp rules.val
+          (∃ (hrulesLen : rules.val.length = ι.allNctors idx),
+            ∀ (c : Fin (ι.allNctors idx)),
+              let rule := rules.val[c.val]'(by omega)
+              let redexPi := publicRuleRedexPiType (E₀.snoc (.«inductive» I)) .here ls l decor idx c
+              rule.nfields.val = ι.allCtorArity idx c ∧
+              ∃ rhsExpr,
+                TypedRead (E₀.snoc (.«inductive» I)) .all B₁ installed.postArenas.nodes
+                  installed.postArenas.levels psRec hnodup .nil (fun _ => none)
+                  rule.rhs rhsExpr redexPi)
 
 /-! ### `StepDecl` (full vs positional-only inductive clause) -/
 

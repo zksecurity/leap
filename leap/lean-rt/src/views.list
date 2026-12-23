@@ -99,6 +99,7 @@ EST.Out as EstOut
 Except
 Lean.ModuleData
 Lean.Import
+Lean.ExtraModUse
 Lean.Elab.WF.EqnInfo as WfEqnInfo
 Lean.Elab.Structural.EqnInfo as StructuralEqnInfo
 Lean.Parser.ParserExtension.OLeanEntry as ParserOLeanEntry
@@ -265,3 +266,6 @@ Lean.ModuleHeader
 Lean.Meta.SimpModuleSummary as SimpModuleSummary
 Lean.Meta.InstanceModuleSummary as InstanceModuleSummary
 Std.Format as Format
+String.Slice as StringSlice
+Lean.Syntax.Traverser as SyntaxTraverser
+Lean.PrettyPrinter.Formatter.State as FormatterState

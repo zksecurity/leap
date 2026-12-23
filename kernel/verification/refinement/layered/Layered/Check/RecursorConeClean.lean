@@ -963,6 +963,7 @@ private theorem goodVal_mono_free_aux {W : World} {K P_proj : U32 → Prop} {All
       | const _ _ _ => exact hg
       | proj _ _ recv => exact ⟨hg.1, ihV recv (by simp at hs; omega) hg.2⟩
       | stuck fn => exact ihV fn (by simp at hs; omega) hg
+      | letVal v ty => exact ⟨ihV v (by simp at hs; omega) hg.1, ihV ty (by simp at hs; omega) hg.2⟩
     · intro v hs hg
       cases v with
       | neutral h args =>
@@ -973,6 +974,7 @@ private theorem goodVal_mono_free_aux {W : World} {K P_proj : U32 → Prop} {All
         | loc _ _ _ _ => exact ihS args (by simp at hs; omega) hg.2
         | proj _ _ _ => exact ihS args (by simp at hs; omega) hg.2
         | stuck _ => exact ihS args (by simp at hs; omega) hg.2
+        | letVal _ _ => exact ihS args (by simp at hs; omega) hg.2
       | lam _ σ _ =>
         cases σ with
         | mk _ cs =>
@@ -1434,7 +1436,7 @@ private theorem checker_pi_cone {rows : U32 → Option env.Decl} {G : Ghost} {Δ
       obtain ⟨⟨rfl, rfl, rfl⟩, rfl⟩ := h'
       obtain ⟨rawW, hrawW⟩ := hq.outer.store.terms.decodes _ hlt
       obtain ⟨node, hcell⟩ := rawTermDenotes_cell hrawW
-      refine ⟨G1, hq, hck, (view_node_cell hn hcell) ▸ hcell, fun F hF hLS hLC hRS hRC => ?_⟩
+      refine ⟨G1, hq, hck, (view_node_cell hq.outer.store.terms.store.packed hq.outer.store.terms.store.extra hn hcell) ▸ hcell, fun F hF hLS hLC hRS hRC => ?_⟩
       have hTAw := hcone F hF hLS hLC hRS hRC
       refine ⟨⟨rawW, hrawW, fun v hv => hTAw.2.1 v.val (cTermFrees_of_freeIn (fun _ => rfl) hrawW hv)⟩,
         rawLeafIn_of_termAllowed hrawW hTAw⟩
@@ -1718,7 +1720,7 @@ private theorem index_locals_loop_cone {rows : U32 → Option env.Decl} {K : U32
     obtain ⟨nv, hview, hs⟩ := bind_eq_ok hs
     obtain ⟨rawW, hrawW⟩ := hq1.outer.store.terms.decodes _ hltw
     obtain ⟨nd, hcell0⟩ := rawTermDenotes_cell hrawW
-    have hnv := view_node_cell hview hcell0
+    have hnv := view_node_cell hq1.outer.store.terms.store.packed hq1.outer.store.terms.store.extra hview hcell0
     cases nv with
     | Pi a b =>
       subst nd

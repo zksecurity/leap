@@ -292,6 +292,12 @@ theorem engine_apply_keeps_key {en en' : nbe.Engine} {f x : nbe.V} {r : core.res
     (h : nbe.Engine.apply en f x = .ok (r, en')) : NamesKey.of en' = NamesKey.of en := by
   exact namesKey_of_eq (Kernel.nbe.Engine.apply.key_kept _ _ _ _ _ h rfl).2
 
+/-- `Engine.apply_spine` keeps the engine's fixed parts. Route: as `engine_eval_keeps_key`. -/
+theorem engine_apply_spine_keeps_key {en en' : nbe.Engine} {f : nbe.V} {sp : U32}
+    {r : core.result.Result nbe.V nbe.Fail}
+    (h : nbe.Engine.apply_spine en f sp = .ok (r, en')) : NamesKey.of en' = NamesKey.of en := by
+  exact namesKey_of_eq (Kernel.nbe.Engine.apply_spine.key_kept _ _ _ _ _ h rfl).2
+
 /-- `Engine.instantiate` keeps the engine's fixed parts. Route: as `engine_eval_keeps_key`. -/
 theorem engine_instantiate_keeps_key {en en' : nbe.Engine} {f x : nbe.V} {r : core.result.Result nbe.V nbe.Fail}
     (h : nbe.Engine.instantiate en f x = .ok (r, en')) : NamesKey.of en' = NamesKey.of en := by
@@ -598,6 +604,16 @@ theorem engine_apply_names_frame {rows : U32 → Option env.Decl} {en en' : nbe.
   have hf := Kernel.nbe.Engine.apply.names_kept ⟨en.t, NamesKey.of en, rows⟩ _ _ _ _ h
     hp.terms hk (keepEngineNames hp hn)
   exact EngineNamesIn.core hf.2 (engine_apply_keeps_key h)
+
+/-- The name frame of `Engine.apply_spine`. -/
+theorem engine_apply_spine_names_frame {rows : U32 → Option env.Decl} {en en' : nbe.Engine}
+    {f : nbe.V} {sp : U32} {r : core.result.Result nbe.V nbe.Fail}
+    (hp : EngineTermsPhysOK en) (hk : NamesKeyOK rows en.t (NamesKey.of en))
+    (hn : EngineNamesCore (NamesKey.of en) en)
+    (h : nbe.Engine.apply_spine en f sp = .ok (r, en')) : EngineNamesCore (NamesKey.of en) en' := by
+  have hf := Kernel.nbe.Engine.apply_spine.names_kept ⟨en.t, NamesKey.of en, rows⟩ _ _ _ _ h
+    hp.terms hk (keepEngineNames hp hn)
+  exact EngineNamesIn.core hf.2 (engine_apply_spine_keeps_key h)
 
 /-- The name frame of `Engine.instantiate`. -/
 theorem engine_instantiate_names_frame {rows : U32 → Option env.Decl} {en en' : nbe.Engine}
@@ -992,6 +1008,19 @@ private theorem quote_terms_mutual :
           obtain ⟨e, t⟩ := built
           cases Result.ok_injective hstep
           exact quoteNode hp hnode
+        | Let val0 _ =>
+          peel hstep as ⟨applied, happ⟩
+          obtain ⟨r, en'⟩ := applied
+          have hc := nbe.Engine.apply_spine.phys_kept en.t _ _ _ _ happ hp.terms (toFixed hp)
+          obtain ⟨hp', hpre⟩ := fromFixed hp hc.2
+          cases r with
+          | Err _ =>
+            cases Result.ok_injective hstep
+            exact ⟨hp', hpre, fun _ h => by cases h⟩
+          | Ok v' =>
+            peel hstep as ⟨quoted, hquote⟩
+            cases Result.ok_injective hstep
+            exact (ihQuote en' v' quoted hquote hp').prepend hpre
         | Proj n i base =>
           peel hstep as ⟨quoted, hquote⟩
           obtain ⟨r, en'⟩ := quoted
@@ -1582,6 +1611,22 @@ private theorem quote_phys_mutual (rows : U32 → Option env.Decl) :
           obtain ⟨e, t⟩ := built
           cases Result.ok_injective hstep
           exact quotePhysNode hp hnode (by trivial)
+        | Let val0 _ =>
+          peel hstep as ⟨applied, happ⟩
+          obtain ⟨r, en'⟩ := applied
+          have hc := nbe.Engine.apply_spine.phys_kept en.t _ _ _ _ happ hp.terms.terms (toFixed hp.terms)
+          obtain ⟨hpTerms, hpre⟩ := fromFixed hp.terms hc.2
+          have hp' := (hp.ofFixedTerms ⟨hpTerms, hc.2.1⟩ (fun hk hn =>
+            engine_apply_spine_names_frame hp.terms hk hn happ)).1
+          have henv : en'.env = en.env := congrArg NamesKey.env (engine_apply_spine_keeps_key happ)
+          cases r with
+          | Err _ =>
+            cases Result.ok_injective hstep
+            exact quotePhysErr hp' hpre henv
+          | Ok v' =>
+            peel hstep as ⟨quoted, hquote⟩
+            cases Result.ok_injective hstep
+            exact (ihQuote en' v' quoted hquote hp').prepend hpre henv
         | Proj n i base =>
           peel hstep as ⟨quoted, hquote⟩
           obtain ⟨r, en'⟩ := quoted
@@ -3232,8 +3277,8 @@ private theorem diagnosticAttachStoragePhys {t : term.Terms} {ev : env.Environme
   obtain ⟨⟨finished, _, _⟩, hfinish, h⟩ := bind_eq_ok h
   have finishedOK := diagnostic_attach_loop0_ok ht hn _ _ _ _ hfinish imported
   obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨⟨_, _⟩, _, h⟩ := bind_eq_ok h
-  iterate 4 obtain ⟨_, _, h⟩ := bind_eq_ok h
+  obtain ⟨_, _, h⟩ := bind_eq_ok h
+  obtain ⟨⟨_, _, _⟩, _, h⟩ := bind_eq_ok h
   cases Result.ok_injective h
   intro st hs
   cases Option.some.inj hs
@@ -4173,7 +4218,7 @@ theorem error_import_phys_frame {t t' : term.Terms}
     TermsPhysOK t' ∧ TermNamesIn t' names ∧ TermsPrefix t t' := by
   unfold error.ErrorDiagnostic.import at hcall
   cases err with
-  | Invalid d | Unsupported d =>
+  | Invalid d | Unsupported d | Internal d =>
     simp only [error.ErrorDiagnostic.diagnostic_mut, bind_ok] at hcall
     simp only [ErrorPhysOK, errorStorage] at herr
     conv at hcall => lhs; whnf

@@ -17,6 +17,9 @@
 # reason: a fold of constants over a mapped expression visits one node per traversal-cache probe, including hits, as for a traversal of an interned expression (lab/ideas/heartbeats.md, rules 3 and 4).
 # reason: rule 5 of lab/ideas/heartbeats.md assigns LazyDiscrTree construction from imported constants to the import, as in Lean's createImportedDiscrTree tasks. Local entries, query selection, key extraction and matching stay with the command.
 # reason: the frontend formats trace.Elab.info after the command sample, when Lean.Language.Lean reports the finished info tree. In-command traces and diagnostics still count toward elaboration (lab/ideas/heartbeats.md, G2).
+# reason: the borrowed find?, hasMissing and global attribute searches share one SyntaxVisit per syntax node examined, including the match (lab/ideas/heartbeats.md, rules 2–4).
+# reason: A fiber switch transfers the whole counter and preserves the task's fractional native work in its registers. Only a public set clears the fraction (lab/ideas/heartbeats.md, rules 1, 5 and 6).
+# reason: Measure checker instructions once per endpoint reply in read_done, including across restage and replace_lost, without changing any heartbeat costs in lab/ideas/heartbeats.md
 leap/lean-native/src/emit.rs	alloc_ctor	native	58c1844ae1764170	1
 leap/lean-rt/src/externs.rs	table	read		1
 leap/lean-rt/src/externs.rs	table	set		1
@@ -31,7 +34,7 @@ leap/lean-rt/src/obj.rs	count_object	add	1	1
 leap/lean-rt/src/prims/sys.rs	heartbeats	read	rt	1
 leap/lean-rt/src/prims/sys.rs	set_heartbeats	set	rt, if n.is_scalar() { n.unbox() as u64 } else { u64::MAX }	1
 leap/lean-rt/src/tasks/mod.rs	swap_context	read	rt	1
-leap/lean-rt/src/tasks/mod.rs	swap_context	set	rt, ctx.beats	1
+leap/lean-rt/src/tasks/mod.rs	swap_context	set	ctx.beats	1
 leap/lean-rt/src/tasks/mod.rs	with_task	read		1
 leap/lean-rt/src/tasks/mod.rs	with_task	set	0	1
 leap/lean-rt/src/tasks/mod.rs	with_task	set	heartbeats	1
@@ -52,7 +55,7 @@ leap/src/elab/lean_meta/handles.rs	kvmap	set	beats	1
 leap/src/elab/lean_meta/handles.rs	uncounted	read		1
 leap/src/elab/lean_meta/handles.rs	uncounted	set	beats	1
 leap/src/elab/lean_meta/precompiled.rs	install	instructions		2
-leap/src/elab/lean_meta/syntax/find.rs	find_kind	unit	crate::units::Path::SyntaxVisit	1
+leap/src/elab/lean_meta/syntax/find.rs	find_first	unit	crate::units::Path::SyntaxVisit	1
 leap/src/elab/lean_meta/terms.rs	eq	unit	crate::units::Path::Eqv	1
 leap/src/elab/lean_meta/traces.rs	with_trace_node	read		1
 leap/src/elab/omega.rs	fourier_motzkin	unit	crate::units::Path::Order	1
@@ -71,8 +74,6 @@ leap/src/expr.rs	intern	unit	crate::units::Path::Store	1
 leap/src/expr.rs	intern_slow	unit	crate::units::Path::Store	1
 leap/src/expr.rs	note_persisted_use	unit	crate::units::Path::Store	1
 leap/src/kernel/worker.rs	read_done	instructions		1
-leap/src/kernel/worker.rs	replace_lost	instructions		1
-leap/src/kernel/worker.rs	restage	instructions		1
 leap/src/meta/defeq.rs	defeq_binding_go	unit	crate::units::Path::Defeq	1
 leap/src/meta/defeq.rs	defeq_go	unit	crate::units::Path::Defeq	1
 leap/src/meta/defeq.rs	eqv_go	unit	crate::units::Path::Eqv	1

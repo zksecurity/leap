@@ -968,7 +968,7 @@ private theorem queryGuardNoFree {s : scope_backend.Storage} {L : verified_arena
   unfold scope_backend.Storage.has_free_at at guard
   simp only [lift, bind_ok] at guard
   obtain ⟨p, readP, noFree⟩ := bind_eq_ok guard
-  have cell := arenaCell_of_index readP
+  have cell := store.store.packed.arenaCell_of_packed_uncached readP
   rw [cast_usize_val] at cell
   simp only [scope_backend.PackedNode.has_free, lift, bind_ok] at noFree
   change Result.ok (inlineFree p != 0#u8) = Result.ok false at noFree
@@ -1867,7 +1867,7 @@ theorem query_answer_infer_pos_of_sem {s : parse.Input} {k : Model.K} {g : RepGh
   have wfH : LocalContextWF P.E ΞH := queryTeleWF eq.symm wf
   have noFree : ∀ raw, RawTermDenotes L.nodes rawBody raw → ∀ i, ¬ FreeIn i raw := by
     obtain ⟨root, readRoot⟩ := store.terms.decodes e (queryOperandBound store grow.2.2.1 hdenE)
-    have guard := has_free_at_of_extends grow.2.2.1 hnoFree
+    have guard := has_free_at_of_extends store0.terms.store.packed store.terms.store.packed grow.2.2.1 hnoFree
     have zero := queryGuardNoFree store.terms guard readRoot
     intro raw readRaw i hi
     have r : CTermFrees (fun u => L.nodes u.val) rawBody i.val := cTermFrees_of_freeIn (fun _ => rfl) readRaw hi

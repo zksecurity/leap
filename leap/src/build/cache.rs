@@ -242,9 +242,33 @@ pub(crate) fn bundled_startup_roots() -> Vec<PathBuf> {
     roots
 }
 
+/// Immutable read-only native slot sidecar roots shipped beside the executable (`<root>/programs/native-slots`)
+/// or inside `LEAP_TOOLCHAIN` (`$LEAP_TOOLCHAIN/native-slots`).
+pub(crate) fn bundled_native_slots_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(root) = crate::cli::exe_root() {
+        let p = root.join("programs/native-slots");
+        if p.is_dir() {
+            roots.push(p);
+        }
+    }
+    if let Some(tc) = std::env::var_os("LEAP_TOOLCHAIN") {
+        let p = PathBuf::from(tc).join("native-slots");
+        if p.is_dir() && !roots.contains(&p) {
+            roots.push(p);
+        }
+    }
+    roots
+}
+
 impl Lease {
     pub(super) fn reader(path: PathBuf, file: File) -> Self {
         Self { path, file: Some(file), writer: None, maker_slot: None, exclusive_lease: AtomicBool::new(false), owner: std::process::id() }
+    }
+
+    /// Whether this lease points at an immutable bundled/read-only snapshot (`file` is `None`).
+    pub(crate) fn is_bundled(&self) -> bool {
+        self.file.is_none()
     }
 
     /// Acquire a read-only lease on a complete snapshot bundled in `<root>/programs/snapshots` or
@@ -1046,6 +1070,30 @@ pub(super) fn dependencies(dirs: &[&Path]) -> String {
     key.finish()
 }
 
+/// Seal the snapshot in `dir` as the one of the name `key`: its files with their lengths, in `snapshot.json`.
+pub(crate) fn seal(dir: &Path, key: &str) -> io::Result<()> {
+    SnapshotFiles::seal(dir, key)
+}
+
+/// The files the seal of the complete snapshot in `dir` of the name `key` lists, `snapshot.json` among them: none when it
+/// is not complete. Files a process adds to a snapshot after its seal (its parser and visibility caches) are not of it.
+pub(crate) fn sealed_files(dir: &Path, key: &str) -> io::Result<Option<Vec<String>>> {
+    if !SnapshotFiles::complete(dir, key)? { return Ok(None); }
+    let manifest: SnapshotFiles = serde_json::from_slice(&fs::read(dir.join("snapshot.json"))?).map_err(io::Error::other)?;
+    Ok(Some(manifest.files.into_keys().chain(["snapshot.json".to_string()]).collect()))
+}
+
+/// The files the seal of the snapshot in `dir` of the name `key` lists, without `snapshot.json`, read alone: none when it has
+/// no seal of that name.
+pub(crate) fn seal_names(dir: &Path, key: &str) -> io::Result<Option<Vec<String>>> {
+    let bytes = match fs::read(dir.join("snapshot.json")) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        result => result?,
+    };
+    let Ok(manifest) = serde_json::from_slice::<SnapshotFiles>(&bytes) else { return Ok(None) };
+    Ok((manifest.key == key).then(|| manifest.files.into_keys().collect()))
+}
+
 /// Install `staged`, a sealed snapshot that `leap cache get` downloaded (a set's dependency snapshot or kernel image), as
 /// the entry of its name in the user's snapshot cache `root` (`~/.cache/leap/snapshots`), unless the cache has that
 /// entry complete: false when `staged` is not a complete snapshot of its name. Its files are synced first, as those of a
@@ -1145,7 +1193,7 @@ pub(super) fn base_parsers(export_key: &str, pexport: &crate::parse::state::Expo
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1686,6 +1734,51 @@ mod tests {
         let _ = shared_probe.unlock();
     }
 
+    /// Opens `path` in a dedicated post-`exec` child so the test runner itself never holds the descriptor
+    /// (preventing concurrent tests' `fork()` calls from inheriting it until `exec` and flaking post-drop checks).
+    pub(crate) struct ChildFdHolder {
+        child: Option<std::process::Child>,
+    }
+
+    impl ChildFdHolder {
+        pub(crate) fn open(path: &Path) -> Self {
+            use std::io::Read as _;
+            let mut child = std::process::Command::new("sh")
+                .args(["-c", "exec 3>\"$1\" && printf r && { read _ || true; }", "holder"])
+                .arg(path)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("spawn fd holder");
+            let mut ready = [0u8; 1];
+            child.stdout.as_mut().unwrap().read_exact(&mut ready).expect("fd holder ready");
+            assert_eq!(ready, *b"r");
+            Self { child: Some(child) }
+        }
+
+        pub(crate) fn release(mut self) {
+            use std::io::Write as _;
+            let mut child = self.child.take().unwrap();
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin.write_all(b"\n").expect("signal fd holder");
+            }
+            let status = child.wait().expect("reap fd holder");
+            assert!(status.success(), "fd holder exited with {status}");
+        }
+    }
+
+    impl Drop for ChildFdHolder {
+        fn drop(&mut self) {
+            use std::io::Write as _;
+            if let Some(mut child) = self.child.take() {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(b"\n");
+                }
+                let _ = child.wait();
+            }
+        }
+    }
+
     #[test]
     fn ws_kernel_staging_reclaims_abandoned_nested_tmps_and_preserves_active_and_published() {
         let project = Project::new();
@@ -1733,7 +1826,7 @@ mod tests {
 
         // Also test an unlocked legacy file with dead PIDs that is STILL held open by a live process fd.
         let held_legacy = ws_root.join(format!("ws-staging-{dead_pid_a}-5.tmp.{dead_pid_b}.tmp"));
-        let held_legacy_fd = File::create(&held_legacy).unwrap();
+        let held_legacy_holder = ChildFdHolder::open(&held_legacy);
 
         sweep_ws_kernel_staging_in(&ws_root);
 
@@ -1747,8 +1840,8 @@ mod tests {
         assert!(held_legacy.is_file(), "open-fd legacy staging file must be preserved via process_holds");
         assert!(published_img.is_file(), "published kernel image must be preserved");
 
-        // Once the open fd closes, a subsequent sweep reclaims the dead-PID file.
-        drop(held_legacy_fd);
+        // Once the child holding the fd exits and is reaped, a subsequent sweep reclaims the dead-PID file.
+        held_legacy_holder.release();
         sweep_ws_kernel_staging_in(&ws_root);
         assert!(!held_legacy.exists(), "released dead-PID legacy staging file must be reclaimed");
 
@@ -1763,9 +1856,9 @@ mod tests {
     fn process_holds_matches_regular_file_fd() {
         let project = Project::new();
         let file_path = project.0.join("held.tmp");
-        let f = File::create(&file_path).unwrap();
+        let holder = ChildFdHolder::open(&file_path);
         assert_eq!(process_holds(&file_path).unwrap(), true);
-        drop(f);
+        holder.release();
         assert_eq!(process_holds(&file_path).unwrap(), false);
     }
 

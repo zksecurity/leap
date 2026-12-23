@@ -938,11 +938,11 @@ private theorem same_opaque_atom_body_key
             nbe.Val.rec
               (fun hdy i7 =>
                 nbe.Head.rec
-                  (fun _ _ => retF) (fun _ => retF)
+                  (fun _ _ => retF) (fun _ => retF) (fun _ _ => retF)
                   (fun nx ix sx =>
                     if i6.bv = 0#32 then
                       nbe.Head.rec
-                        (fun _ _ => retF) (fun _ => retF)
+                        (fun _ _ => retF) (fun _ => retF) (fun _ _ => retF)
                         (fun ny iy sy =>
                           if i7.bv = 0#32 then
                             if nx = ny then
@@ -956,7 +956,7 @@ private theorem same_opaque_atom_body_key
                   (fun _ _ cx =>
                     if i6.bv = 0#32 then
                       nbe.Head.rec
-                        (fun _ _ => retF) (fun _ => retF) (fun _ _ _ => retF) (fun _ => retF)
+                        (fun _ _ => retF) (fun _ => retF) (fun _ _ => retF) (fun _ _ _ => retF) (fun _ => retF)
                         (fun _ _ cy =>
                           if i7.bv = 0#32 then
                             nbe.Class.rec retF retF retF retF retF retF retF
@@ -1301,7 +1301,7 @@ private theorem workerCheckTyped_key {o : Option InputId}
             split at done <;> cases Result.ok_injective done <;> exact valueKey
           | Err err =>
             cases err with
-            | Unsupported d =>
+            | Unsupported d | Internal d =>
               obtain ⟨done, _⟩ := body_lift_ok nextRun
               cases Result.ok_injective done
               exact valueKey

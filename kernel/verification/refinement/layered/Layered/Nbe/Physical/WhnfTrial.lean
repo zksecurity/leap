@@ -1,5 +1,5 @@
 import LeapRefinement.Host.PureRun
-import LeapRefinement.Host.Twin.Bodies.L015_0
+import LeapRefinement.Host.Twin.Bodies.L016_1
 import Layered.Nbe.Physical.Contracts
 
 /-! # Scoped WHNF trials and observation

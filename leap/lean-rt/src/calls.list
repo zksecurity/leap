@@ -5,6 +5,7 @@ Leap.runCommand as run_command
 Leap.derivingCommand as deriving_command
 Leap.derivingHandlersAreToolchain as deriving_handlers_are_toolchain
 Leap.defDerivingCommand as def_deriving_command
+Leap.compileCommand as compile_command
 Leap.runCompileCommand as run_compile_command
 Leap.simprocsArray as simprocs_array
 Leap.isSimprocDecl as is_simproc_decl
@@ -574,4 +575,11 @@ Lean.NameSet.ofArray as name_set_of_array
 Leap.extendLibraryTree as extend_library_tree
 Lean.Meta.LibrarySearch.libSearchFindDecls as library_search_find_decls
 Leap.logLibraryFailures as log_library_failures
+Leap.methodSpecsEntries as method_specs_entries
 Leap.declValueInfo as decl_value_info
+Leap.guardedCommand as guarded_command
+Leap.collectGuardedCommand as collect_guarded_command
+Leap.registerPersistentExtension._redArg as register_persistent_extension
+Lean.Meta.LazyDiscrTree.blacklistInsertion as lazy_discr_blacklist
+Lean.Linter.isDeprecated as library_deprecated
+Lean.Meta.LazyDiscrTree.PreDiscrTree.push as lazy_discr_pre_push

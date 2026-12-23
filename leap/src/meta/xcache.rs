@@ -27,12 +27,12 @@ use crate::name::Name;
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
 
-/// Append-only set backed by a shared base (`Rc`) and a small local overlay, so cloning for view switches
+/// Append-only set backed by a shared base (`Arc`) and a small local overlay, so cloning for view switches
 /// (`XCache::environment`) or mutating in a forked lane never clones or CoWs the inherited base table.
 #[derive(Clone, Default)]
 struct LayeredSet {
-    base: Rc<rustc_hash::FxHashSet<Name>>,
-    own: rustc_hash::FxHashSet<Name>,
+    base: std::sync::Arc<rustc_hash::FxHashSet<Name>>,
+    own: im::HashSet<Name, rustc_hash::FxBuildHasher>,
     frozen: bool,
 }
 
@@ -45,7 +45,7 @@ impl LayeredSet {
     #[inline]
     fn insert(&mut self, key: Name) {
         if self.contains(&key) { return; }
-        if !self.frozen && self.own.is_empty() && let Some(base) = Rc::get_mut(&mut self.base) {
+        if !self.frozen && self.own.is_empty() && let Some(base) = std::sync::Arc::get_mut(&mut self.base) {
             base.insert(key);
         } else {
             self.own.insert(key);
@@ -66,7 +66,7 @@ struct XEntry {
     stored: u64,
     /// `(class, class_sig)` for every class consulted during the search (or `(Name::ANON, all_classes_sig)`
     /// when none were recorded, e.g. direct test seeding).
-    class_sigs: smallvec::SmallVec<[(Name, u64); 4]>,
+    class_sigs: Box<[(Name, u64)]>,
     consulted_hints: bool,
     /// `maxSynthPendingDepth` value if the search actually read it via `synthPending`.
     read_pending_depth: Option<u32>,
@@ -82,19 +82,36 @@ struct XEntry {
 
 #[derive(Clone)]
 struct RelevantEntry {
-    classes: smallvec::SmallVec<[Name; 8]>,
+    classes: Box<[Name]>,
     rel_toks: Option<Rc<[u32]>>,
     entry: XEntry,
+}
+
+/// The instance registrations and rollback position at a command boundary.
+/// Answers, in-progress search keys and dependency tracking stay in the evaluator.
+#[derive(Clone)]
+pub(super) struct Registrations {
+    stored: u64,
+    red_version: u64,
+    inst_prefixes: LayeredSet,
+    scoped: LayeredSet,
+}
+
+impl Registrations {
+    pub(super) fn cache(&self) -> XCache {
+        XCache { red_version: self.red_version, inst_prefixes: self.inst_prefixes.clone(),
+            scoped: self.scoped.clone(), stores: self.stored, ..XCache::default() }
+    }
 }
 
 #[derive(Clone, Default)]
 pub struct XCache {
     /// Cached answers keyed by normalized goal + local-instance tokens, with a small bucket per key so entries
     /// under distinct per-class instance signatures (e.g. before/after `open N`) coexist.
-    map: FxHashMap<Box<[u32]>, smallvec::SmallVec<[XEntry; 2]>>,
+    map: FxHashMap<Box<[u32]>, Vec<XEntry>>,
     /// Type-only index for `.noMVars` queries (Lean 4.37's `relevant` tier): answers keyed by the goal type alone
     /// and checked against only the local instances whose classes the search consulted.
-    relevant: FxHashMap<Box<[u32]>, smallvec::SmallVec<[RelevantEntry; 4]>>,
+    relevant: FxHashMap<Box<[u32]>, Vec<RelevantEntry>>,
     /// The version of the reducibility statuses (`info::Reducibility::version`) the answers were found under.
     pub(crate) red_version: u64,
     /// The hidden target last checked, and whether it is an instance or a prefix of one.
@@ -177,13 +194,13 @@ impl XCache {
     }
     /// Drop the answers kept for later declarations.
     pub fn clear_answers(&mut self) {
-        self.map.clear();
-        self.relevant.clear();
-        self.shapes.clear();
-        self.shape_info.clear();
+        crate::shared::clear_map(&mut self.map);
+        crate::shared::clear_map(&mut self.relevant);
+        crate::shared::clear_map(&mut self.shapes);
+        crate::shared::clear_vec(&mut self.shape_info);
         self.shape_generation += 1;
-        for b in &mut self.inst_blocks { b.clear(); }
-        for s in &mut self.shaped { s.clear(); }
+        for b in &mut self.inst_blocks { crate::shared::clear_map(b); }
+        for s in &mut self.shaped { crate::shared::clear_map(s); }
     }
 }
 
@@ -447,9 +464,9 @@ impl Meta {
         })
     }
 
-    fn build_class_sigs(&self, deps: &super::synth::SynthDeps) -> smallvec::SmallVec<[(Name, u64); 4]> {
+    fn build_class_sigs(&self, deps: &super::synth::SynthDeps) -> Box<[(Name, u64)]> {
         if deps.classes.is_empty() {
-            smallvec::smallvec![(Name::ANON, self.local.all_classes_sig)]
+            Box::from([(Name::ANON, self.local.all_classes_sig)])
         } else {
             deps.classes.iter().map(|&cls| (cls, self.local.class_sig(cls))).collect()
         }
@@ -730,7 +747,7 @@ impl Meta {
                 bucket.push(entry);
             }
         } else {
-            self.xcache.map.insert(k.toks.into_boxed_slice(), smallvec::smallvec![entry]);
+            self.xcache.map.insert(k.toks.into_boxed_slice(), vec![entry]);
         }
     }
 
@@ -799,7 +816,7 @@ impl Meta {
             has_custom_unfold: self.can_unfold_custom.is_some(),
         };
         let rel_entry = RelevantEntry {
-            classes: deps.classes.clone(),
+            classes: deps.classes.as_slice().into(),
             rel_toks,
             entry,
         };
@@ -821,7 +838,7 @@ impl Meta {
                 bucket.push(rel_entry);
             }
         } else {
-            self.xcache.relevant.insert(base_key.toks.into_boxed_slice(), smallvec::smallvec![rel_entry]);
+            self.xcache.relevant.insert(base_key.toks.into_boxed_slice(), vec![rel_entry]);
         }
         Ok(())
     }
@@ -1448,8 +1465,12 @@ impl XCache {
             !entries.is_empty()
         });
     }
+    pub(super) fn registrations(&self) -> Registrations {
+        Registrations { stored: self.stores, red_version: self.red_version,
+            inst_prefixes: self.inst_prefixes.clone(), scoped: self.scoped.clone() }
+    }
     pub(crate) fn environment(&self) -> Self {
-        Self { red_version: self.red_version, inst_prefixes: self.inst_prefixes.clone(), scoped: self.scoped.clone(), ..Self::default() }
+        self.registrations().cache()
     }
 }
 
@@ -1637,9 +1658,9 @@ mod tests {
             }
         };
         check(&mut m);
-        m.lassign[ui as usize] = Some(zero);
+        m.lassign.set(ui as usize, Some(zero));
         check(&mut m);
-        m.lassign[ui as usize] = None;
+        m.lassign.set(ui as usize, None);
         check(&mut m);
     }
 
@@ -1766,13 +1787,13 @@ mod invalidation_tests {
     fn a_reducibility_change_keeps_the_answers_found_before_its_constant_existed() {
         let mut c = XCache::default();
         for (key, consts) in [(1u32, 5u32), (2, 7), (3, 10)] {
-            c.map.insert(Box::from([key]), smallvec::smallvec![XEntry {
+            c.map.insert(Box::from([key]), vec![XEntry {
                 answer: None,
                 subtree_classes: 0,
                 found: Default::default(),
                 consts,
                 stored: 0,
-                class_sigs: smallvec::SmallVec::new(),
+                class_sigs: Box::default(),
                 consulted_hints: false,
                 read_pending_depth: None,
                 hints_sig: 0,
@@ -1786,7 +1807,6 @@ mod invalidation_tests {
         kept.sort();
         assert_eq!(kept, [1, 2]);
     }
-
     #[test]
     fn alpha_xkey_bails_on_let_and_unassigned_mvar_type_without_fallback() {
         use super::super::{MKind, Meta};
@@ -1849,6 +1869,25 @@ mod invalidation_tests {
         m.push_overlay_reducibility(&[(existing, Red::Reducible)]);
         let k8 = m.xkey(goal, &[], true).unwrap();
         assert!(m.xcache_get(&k8).is_none());
+    }
+
+    #[test]
+    fn xcache_buckets_stay_compact_and_release_on_clear() {
+        assert_eq!(std::mem::size_of::<Vec<super::RelevantEntry>>(), 24);
+        assert_eq!(std::mem::size_of::<Vec<XEntry>>(), 24);
+        assert!(std::mem::size_of::<XEntry>() <= 128, "XEntry grew to {}", std::mem::size_of::<XEntry>());
+        assert!(std::mem::size_of::<super::RelevantEntry>() <= 160, "RelevantEntry grew to {}", std::mem::size_of::<super::RelevantEntry>());
+        let mut c = XCache::default();
+        c.map.reserve(10_000);
+        c.relevant.reserve(10_000);
+        c.shapes.reserve(20_000);
+        c.shape_info.reserve(20_000);
+        assert!(c.map.capacity() >= 10_000 && c.relevant.capacity() >= 10_000);
+        c.clear_answers();
+        assert_eq!(c.map.capacity(), 0);
+        assert_eq!(c.relevant.capacity(), 0);
+        assert_eq!(c.shapes.capacity(), 0);
+        assert_eq!(c.shape_info.capacity(), 0);
     }
 
 }

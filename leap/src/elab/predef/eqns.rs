@@ -7,29 +7,29 @@ use crate::expr::{E, Expr};
 use crate::meta::msg_data::MsgData;
 use crate::meta::{R, Transparency, err};
 use crate::name::Name;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Reducibility when each definition enabled realizations. Imported declarations share the
 /// import environment. Consecutive declarations with the same view share its persistent roots.
 #[derive(Clone, Default)]
 pub(in crate::elab) struct EquationViews {
-    imported: Option<Rc<crate::info::Reducibility>>,
-    latest: Option<Rc<crate::info::Reducibility>>,
-    definitions: crate::elab::PersistentMap<Name, Rc<crate::info::Reducibility>>,
+    imported: Option<Arc<crate::info::Reducibility>>,
+    latest: Option<Arc<crate::info::Reducibility>>,
+    definitions: crate::elab::PersistentMap<Name, Arc<crate::info::Reducibility>>,
 }
 
 impl EquationViews {
     pub(in crate::elab) fn new_file(&mut self, red: &crate::info::Reducibility) {
         self.definitions.clear();
-        self.imported = Some(Rc::new(red.clone()));
+        self.imported = Some(Arc::new(red.clone()));
         self.latest = self.imported.clone();
     }
 
     pub(in crate::elab) fn enable(&mut self, name: Name, red: &crate::info::Reducibility) {
         if self.definitions.contains_key(&name) { return; }
-        let latest = self.latest.get_or_insert_with(|| Rc::new(red.clone()));
+        let latest = self.latest.get_or_insert_with(|| Arc::new(red.clone()));
         if !latest.same_view(red) {
-            *latest = Rc::new(red.clone());
+            *latest = Arc::new(red.clone());
         }
         self.definitions.insert(name, latest.clone());
     }
@@ -43,7 +43,7 @@ impl<C: Core> Elab<C> {
     fn in_equation_view<T>(&mut self, owner: Name, f: impl FnOnce(&mut Self) -> T) -> T {
         let view = self.command.equation_views.definitions.get(&owner).or_else(|| {
             self.m.module_of(owner).filter(|&m| m != self.module).and(self.command.equation_views.imported.as_ref())
-        }).map(Rc::as_ref);
+        }).map(Arc::as_ref);
         if let Some(red) = view.filter(|red| !red.same_view(&self.m.info().red)) {
             let mark = self.aux_restore.len();
             let saved_xcache = self.m.stash_xcache();
@@ -126,12 +126,12 @@ impl<C: Core> Elab<C> {
         let saved_transparency = self.m.transparency();
         self.m.set_transparency(Transparency::Default);
         let hb = self.m.enter_realization_heartbeats();
-        let r = self.in_empty_lctx(|me| me.with_exporting(false, |me| {
+        let r = self.in_realization_scope(|me| me.in_empty_lctx(|me| me.with_exporting(false, |me| {
             let view = me.m.enter_view(false);
             let r = me.without_tactic_hygiene(|me| me.unfold_eqn_for_core(c, non_rec));
             me.m.leave_view(view);
             r
-        }));
+        })));
         self.m.leave_realization_heartbeats(hb);
         self.m.set_transparency(saved_transparency);
         self.info.enabled = info_enabled;
@@ -182,6 +182,19 @@ impl<C: Core> Elab<C> {
         if self.unfold_eqn_for(c, true)?.is_none() { return Ok(None); }
         let name = self.eq_like_name(c, "eq_unfold");
         if self.realizes(name) {
+            if self.m.find(name).is_some() {
+                let warn_names: Vec<Name> = match self.realization_of(name) {
+                    Some(made) => made.iter().copied().filter(|n| !self.branch_realized.contains(n)).collect(),
+                    None => if !self.branch_realized.contains(&name) { vec![name] } else { Vec::new() },
+                };
+                self.replay_found_realization(name);
+                for n in warn_names {
+                    if let Some(decl) = self.m.find(n).cloned() {
+                        self.warn_if_realization_uses_sorry(&decl)?;
+                    }
+                }
+                return Ok(Some(name));
+            }
             self.realize_const(c, name, |me| me.with_equation_options(c, |me| {
                 let pointwise = me.unfold_eqn_for(c, true)?.expect("unfolding equation in its realization context");
                 let info = me.m.find(pointwise).cloned().ok_or_else(|| crate::meta::Ex::error("missing unfolding equation"))?;
@@ -641,11 +654,22 @@ impl<C: Core> Elab<C> {
                 // Lean 4.37 `mkEqns` realizes all equations in a single `realizeConst declName eq1`.
                 // A proof branch that realizes them again receives the first realization's diagnostics
                 // and replays its memo (including `c.eq_def`, matchers, and `eq_1..eq_n`).
-                if let Some(made) = self.realization_of(eq1) {
+                let made = self.realization_of(eq1);
+                let warn_names: Vec<Name> = made
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .copied()
+                    .filter(|n| !self.branch_realized.contains(n))
+                    .collect();
+                self.replay_realization_of(eq1);
+                for n in warn_names {
+                    if let Some(c) = self.m.find(n).cloned() {
+                        self.warn_if_realization_uses_sorry(&c)?;
+                    }
+                }
+                if let Some(made) = made {
                     for &n in made.iter() {
-                        if !self.branch_realized.contains(&n) && let Some(c) = self.m.find(n).cloned() {
-                            self.warn_if_realization_uses_sorry(&c)?;
-                        }
                         self.note_realized(n);
                         self.replayed.push(n);
                     }
@@ -697,7 +721,7 @@ impl<C: Core> Elab<C> {
             let start = self.realizes(eq1).then(|| self.realization_start());
             self.check_realization_owner(c, None)?;
             let saved_branch = std::mem::take(&mut self.branch_realized);
-            let mut r = self.with_equation_options(c, |me| me.simple_equation(c, eq1));
+            let mut r = self.in_realization_scope(|me| me.with_equation_options(c, |me| me.simple_equation(c, eq1)));
             if r.is_ok() && let Some(s) = &start
                 && let Err(x) = self.commit_realization_aux(s)
             {
@@ -717,7 +741,7 @@ impl<C: Core> Elab<C> {
         let exporting = self.realization_exporting(c, eq1);
         let saved_branch = std::mem::take(&mut self.branch_realized);
         let mut names = Vec::new();
-        let mut r = self.with_equation_options(c, |me| me.with_exporting(exporting, |me| me.without_tactic_hygiene(|me| {
+        let mut r = self.in_realization_scope(|me| me.with_equation_options(c, |me| me.with_exporting(exporting, |me| me.without_tactic_hygiene(|me| {
             let base = if me.m.st_ref().names.is_private(eq1) { me.mk_private_name(eq1) } else { eq1 };
             let types = me.eqn_realization_value(|me| {
                 me.with_fresh_aux_name_base(base, |me| {
@@ -744,7 +768,7 @@ impl<C: Core> Elab<C> {
                 names.push(n);
             }
             Ok(())
-        })));
+        }))));
         if r.is_ok() && let Some(s) = &start
             && let Err(x) = self.commit_realization_aux(s)
         {

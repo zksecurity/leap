@@ -202,13 +202,14 @@ crate::prim! {
 }
 crate::prim! {
     /// `Lean.initLLVM`: the initializer of `Lean.Compiler.IR.EmitLLVM`, which has run with its module's.
-    pub(crate) fn init_llvm(rt, _w: Erased) -> Obj {
-        Ok(Obj::<crate::view::IoResult<Any>>::ok(Obj::scalar(0)).erase())
+    pub(crate) fn init_llvm(rt, _w: Erased) -> Obj<crate::view::IoResult<Any>> {
+        Ok(Obj::<crate::view::IoResult<Any>>::ok(Obj::scalar(0)))
     }
 }
 crate::prim! {
     /// `Lean.emitLLVM (env modName filepath)`: Lean's `Lean.IR.emitLLVM`, through the bindings above.
     pub(crate) fn emit_llvm(rt, env: Obj, module: Obj, path: Obj, _w: Erased) -> Obj {
+        rt.check_reader_side_effect()?;
         let f = rt.find_str("Lean.IR.emitLLVM").ok_or_else(|| crate::interp::Trap("Lean.IR.emitLLVM is not loaded".into()))?;
         rt.call_values(f, vec![Value::Obj(env), Value::Obj(module), Value::Obj(path), Value::Scalar(bx(0) as u64)])
     }

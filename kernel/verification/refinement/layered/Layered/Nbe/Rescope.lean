@@ -25,6 +25,7 @@ mutual
     | const {n us cls} : (∀ u ∈ us, Lvl.AllowedIn [] u) → CHeadMono (.const n us cls)
     | proj {owner field recv} : CValMono recv → CHeadMono (.proj owner field recv)
     | stuck {fn} : CValMono fn → CHeadMono (.stuck fn)
+    | letVal {v ty} : CValMono v → CValMono ty → CHeadMono (.letVal v ty)
 
   inductive CValMono : CVal → Prop where
     | neutral {h args} : CHeadMono h → (∀ (i : Nat) (hi : i < args.length), CValMono (args[i]'hi)) →
@@ -72,6 +73,7 @@ private theorem CValMono_of_tagRel {fits}
   | const _ _ => intro hm; cases hm with | const h => exact .const h
   | proj _ ihr => intro hm; cases hm with | proj h => exact .proj (ihr h)
   | stuck _ ihf => intro hm; cases hm with | stuck h => exact .stuck (ihf h)
+  | letVal _ _ ihv iht => intro hm; cases hm with | letVal hv ht => exact .letVal (ihv hv) (iht ht)
   | nil => intro _ _ hi; cases hi
   | cons _ _ iha ihr =>
     intro hm i hi
@@ -148,6 +150,7 @@ theorem derives_rescope_aux {W : World} {Δ : Ctx} {f : Form}
   | whnfRefl => intro _ _ _ _ _; exact .whnfRefl
   | whnfStep _ _ ih1 ih2 => intro ps sc u p _; exact .whnfStep (ih1 ps sc u p trivial) (ih2 ps sc u p trivial)
   | stepLocal _ _ h3 ih1 ih2 => intro ps sc u p _; exact .stepLocal (ih1 ps sc u p trivial) (ih2 ps sc u p trivial) h3
+  | stepLet _ ih => intro ps sc u p _; exact .stepLet (ih ps sc u p trivial)
   | stepProj _ _ _ ih1 ih2 ih3 =>
     intro ps sc u p _; exact .stepProj (ih1 ps sc u p trivial) (ih2 ps sc u p trivial) (ih3 ps sc u p trivial)
   | stepSucc h1 h2 h3 h4 h5 _ ih =>
@@ -261,26 +264,22 @@ theorem derives_rescope_aux {W : World} {Δ : Ctx} {f : Form}
     intro ps sc u p _
     exact .convProof h1 h2 (ih1 ps sc u p trivial) (ih2 ps sc u p trivial) (ih3 ps sc u p trivial)
       (fun hd => ih4 hd ps sc u p trivial) (fun hd => ih5 hd ps sc u p trivial)
-  | convEta _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ hf1 hf2 _ _ _ _
-      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 _ _ ih9 ih10 ih11 ih12 =>
+  | convEta _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _
+      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 =>
     intro ps sc u p _
     exact .convEta (ih1 ps sc u p trivial) (ih2 ps sc u p trivial) h3
       (ih3 ps sc u p trivial) (ih4 ps sc u p trivial)
       (fun hd => ih5 hd ps sc u p trivial) (fun hd => ih6 hd ps sc u p trivial)
       h8 h9 h10 h11 h12 (ih7 ps sc u p trivial) (ih8 ps sc u p trivial)
-      (by simpa [Ctx.rescope] using hf1) (by simpa [Ctx.rescope] using hf2)
       (fun hd => ih9 hd ps sc u p trivial) (fun hd => ih10 hd ps sc u p trivial)
-      (fun hd => ih11 hd ps sc u p trivial) (fun hd => ih12 hd ps sc u p trivial)
-  | convEtaR _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ hf1 hf2 _ _ _ _
-      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 _ _ ih9 ih10 ih11 ih12 =>
+  | convEtaR _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _
+      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 =>
     intro ps sc u p _
     exact .convEtaR (ih1 ps sc u p trivial) (ih2 ps sc u p trivial) h3
       (ih3 ps sc u p trivial) (ih4 ps sc u p trivial)
       (fun hd => ih5 hd ps sc u p trivial) (fun hd => ih6 hd ps sc u p trivial)
       h8 h9 h10 h11 h12 (ih7 ps sc u p trivial) (ih8 ps sc u p trivial)
-      (by simpa [Ctx.rescope] using hf1) (by simpa [Ctx.rescope] using hf2)
       (fun hd => ih9 hd ps sc u p trivial) (fun hd => ih10 hd ps sc u p trivial)
-      (fun hd => ih11 hd ps sc u p trivial) (fun hd => ih12 hd ps sc u p trivial)
   | convNatL h1 _ ih => intro ps sc u p _; exact .convNatL h1 (ih ps sc u p trivial)
   | convNatR h1 _ ih => intro ps sc u p _; exact .convNatR h1 (ih ps sc u p trivial)
   | convStructEta _ ih => intro ps sc u p _; exact .convStructEta (ih ps sc u p trivial)
@@ -383,6 +382,7 @@ theorem derives_rescope_aux {W : World} {Δ : Ctx} {f : Form}
       rcases hok with ⟨hu, hm⟩
       cases hm with
       | stuck hf => exact .headStuck (ihV ps sc u p ⟨hu, hf⟩)
+  | headLet => intro _ _ _ _ _; exact .headLet
   | inferBound h1 h2 _ ih => intro ps sc u p _; exact .inferBound h1 h2 (ih ps sc u p trivial)
   | inferFree h1 h2 h3 => intro _ _ _ _ _; exact .inferFree h1 h2 h3
   | @inferSort Δ g σ e j u0 h1 h2 hgate =>

@@ -201,6 +201,7 @@ private theorem cleanHead_dropNatKnown_iff (W : World) (S_drop : U32 → Bool) (
   | .const _ _ _ => Iff.rfl
   | .proj _ _ recv => and_congr_right fun _ => cleanVal_dropNatKnown_iff W S_drop F_ok recv
   | .stuck fn => cleanVal_dropNatKnown_iff W S_drop F_ok fn
+  | .letVal v ty => and_congr (cleanVal_dropNatKnown_iff W S_drop F_ok v) (cleanVal_dropNatKnown_iff W S_drop F_ok ty)
 
 private theorem cleanSpine_dropNatKnown_iff (W : World) (S_drop : U32 → Bool) (F_ok : Nat → Prop) :
     ∀ sp : List CVal, CleanSpine (dropNatKnownWorld W S_drop) S_drop F_ok sp ↔ CleanSpine W S_drop F_ok sp
@@ -253,6 +254,7 @@ private theorem maskHead_dropNatKnown_eq (W : World) (S_drop : U32 → Bool) (F_
   | .const _ _ _ => rfl
   | .proj _ _ recv => by simp only [maskHead, maskVal_dropNatKnown_eq W S_drop F_ok recv]
   | .stuck fn => by simp only [maskHead, maskVal_dropNatKnown_eq W S_drop F_ok fn]
+  | .letVal v ty => by simp only [maskHead, maskVal_dropNatKnown_eq W S_drop F_ok v, maskVal_dropNatKnown_eq W S_drop F_ok ty]
 
 private theorem maskSpine_dropNatKnown_eq (W : World) (S_drop : U32 → Bool) (F_ok : Nat → Prop) :
     ∀ sp : List CVal, maskSpine (dropNatKnownWorld W S_drop) S_drop F_ok sp = maskSpine W S_drop F_ok sp
@@ -388,6 +390,7 @@ def NoNatHead (W : World) (S_drop : U32 → Bool) (F_ok : Nat → Prop) : CHead 
   | .const n _ _ => S_drop n = false ∧ (W.natOp n = none ∨ ¬ W.authorized n)
   | .proj owner _ recv => S_drop owner = false ∧ NoNatVal W S_drop F_ok recv
   | .stuck fn => NoNatVal W S_drop F_ok fn
+  | .letVal v ty => NoNatVal W S_drop F_ok v ∧ NoNatVal W S_drop F_ok ty
 
 def NoNatVal (W : World) (S_drop : U32 → Bool) (F_ok : Nat → Prop) : CVal → Prop
   | .neutral h args => NoNatHead W S_drop F_ok h ∧ NoNatSpine W S_drop F_ok args
@@ -876,6 +879,7 @@ theorem tagRel_noNat_iff {W : World} {S_drop : U32 → Bool} {F_ok : Nat → Pro
   | const _ _ => exact Iff.rfl
   | proj _ ih => exact and_congr_right fun _ => ih
   | stuck _ ih => exact ih
+  | letVal _ _ ih1 ih2 => exact and_congr ih1 ih2
   | nil => exact Iff.rfl
   | cons _ _ ih1 ih2 => exact and_congr ih1 ih2
   | env _ ih => exact ih
@@ -908,6 +912,7 @@ private theorem noNatHead_maskHead_aux (W : World) (S_drop : U32 → Bool) (F_ok
   | .const _ _ _, h => h
   | .proj _ _ recv, h => ⟨h.1, noNatVal_maskVal_aux W S_drop F_ok recv h.2⟩
   | .stuck fn, h => noNatVal_maskVal_aux W S_drop F_ok fn h
+  | .letVal v ty, ⟨hv, hty⟩ => ⟨noNatVal_maskVal_aux W S_drop F_ok v hv, noNatVal_maskVal_aux W S_drop F_ok ty hty⟩
 
 private theorem noNatSpine_maskSpine_aux (W : World) (S_drop : U32 → Bool) (F_ok : Nat → Prop) :
     ∀ sp : List CVal, NoNatSpine W S_drop F_ok sp → NoNatSpine W S_drop F_ok (maskSpine W S_drop F_ok sp)
@@ -1218,6 +1223,9 @@ theorem derives_swap_nat_known
     obtain ⟨ch, dh⟩ := ih1 hLoc ⟨noNatEnvFor_empty _ _ _ _, hct⟩
     obtain ⟨cr, dr⟩ := ih2 hLoc ⟨ch, hin.2⟩
     exact ⟨cr, .stepLocal dh dr h3⟩
+  | stepLet _ ih =>
+    obtain ⟨cr, dr⟩ := ih hLoc ⟨hin.1.1, hin.2⟩
+    exact ⟨cr, .stepLet dr⟩
   | stepProj _ _ _ ih1 ih2 ih3 =>
     obtain ⟨crv', d1⟩ := ih1 hLoc hin.1.2
     obtain ⟨cg, d2⟩ := ih2 hLoc ⟨crv', hin.1.1⟩
@@ -1417,34 +1425,26 @@ theorem derives_swap_nat_known
     obtain ⟨cty, d3⟩ := ih3 hLoc hin.2
     exact ⟨trivial, .convProof h1 h2 d1 d2 d3 (fun hd => (ih4 hd hLoc ⟨ctx, cty⟩).2)
       (fun hd => (ih5 hd hLoc ⟨cty, ctx⟩).2)⟩
-  | convEta _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 =>
+  | convEta _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 =>
     obtain ⟨ct, d1⟩ := ih1 hLoc hin.2
     obtain ⟨cP, d2⟩ := ih2 hLoc ct
     obtain ⟨cdl, d3⟩ := ih3 hLoc hin.1
     obtain ⟨cdt, d4⟩ := ih4 hLoc cP
     obtain ⟨cbl, d7⟩ := ih7 hLoc ⟨hin.1, ⟨cdl, trivial⟩⟩
     obtain ⟨cbo, d8⟩ := ih8 hLoc ⟨hin.2, ⟨cdl, trivial⟩⟩
-    obtain ⟨ctl, d9⟩ := ih9 (noNatLocals_rescope hLoc _ _ _ _)
-      ⟨noNatEnvFor_push hin.1.2.2.2 ⟨cdl, trivial⟩, hin.1.2.1⟩
-    obtain ⟨ctb, d10⟩ := ih10 (noNatLocals_rescope hLoc _ _ _ _) cbo
     exact ⟨trivial, .convEta d1 d2 h3 d3 d4 (fun hd => (ih5 hd hLoc ⟨cdl, cdt⟩).2)
-      (fun hd => (ih6 hd hLoc ⟨cdt, cdl⟩).2) h8 h9 h10 h11 h12 d7 d8 d9 d10
-      (fun hd => (ih11 hd hLoc ⟨ctl, ctb⟩).2) (fun hd => (ih12 hd hLoc ⟨ctb, ctl⟩).2)
-      (fun hd => (ih13 hd hLoc ⟨cbl, cbo⟩).2) (fun hd => (ih14 hd hLoc ⟨cbo, cbl⟩).2)⟩
-  | convEtaR _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 =>
+      (fun hd => (ih6 hd hLoc ⟨cdt, cdl⟩).2) h8 h9 h10 h11 h12 d7 d8
+      (fun hd => (ih9 hd hLoc ⟨cbl, cbo⟩).2) (fun hd => (ih10 hd hLoc ⟨cbo, cbl⟩).2)⟩
+  | convEtaR _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 =>
     obtain ⟨ct, d1⟩ := ih1 hLoc hin.1
     obtain ⟨cP, d2⟩ := ih2 hLoc ct
     obtain ⟨cdl, d3⟩ := ih3 hLoc hin.2
     obtain ⟨cdt, d4⟩ := ih4 hLoc cP
     obtain ⟨cbl, d7⟩ := ih7 hLoc ⟨hin.2, ⟨cdl, trivial⟩⟩
     obtain ⟨cbo, d8⟩ := ih8 hLoc ⟨hin.1, ⟨cdl, trivial⟩⟩
-    obtain ⟨ctl, d9⟩ := ih9 (noNatLocals_rescope hLoc _ _ _ _)
-      ⟨noNatEnvFor_push hin.2.2.2.2 ⟨cdl, trivial⟩, hin.2.2.1⟩
-    obtain ⟨ctb, d10⟩ := ih10 (noNatLocals_rescope hLoc _ _ _ _) cbo
     exact ⟨trivial, .convEtaR d1 d2 h3 d3 d4 (fun hd => (ih5 hd hLoc ⟨cdl, cdt⟩).2)
-      (fun hd => (ih6 hd hLoc ⟨cdt, cdl⟩).2) h8 h9 h10 h11 h12 d7 d8 d9 d10
-      (fun hd => (ih11 hd hLoc ⟨ctl, ctb⟩).2) (fun hd => (ih12 hd hLoc ⟨ctb, ctl⟩).2)
-      (fun hd => (ih13 hd hLoc ⟨cbl, cbo⟩).2) (fun hd => (ih14 hd hLoc ⟨cbo, cbl⟩).2)⟩
+      (fun hd => (ih6 hd hLoc ⟨cdt, cdl⟩).2) h8 h9 h10 h11 h12 d7 d8
+      (fun hd => (ih9 hd hLoc ⟨cbl, cbo⟩).2) (fun hd => (ih10 hd hLoc ⟨cbo, cbl⟩).2)⟩
   | @convNatL _ k c h args h1 _ ih =>
     have ⟨h1', cc⟩ := swap_natCtor hDecl hcf hKnownClean hW hnm h1 hin.1
     exact ⟨trivial, .convNatL h1' (ih hLoc ⟨cc, hin.2⟩).2⟩
@@ -1573,6 +1573,7 @@ theorem derives_swap_nat_known
   | headStuck _ ih =>
     obtain ⟨cτ, d1⟩ := ih hLoc hin
     exact ⟨cτ, .headStuck d1⟩
+  | headLet => exact ⟨hin.2, .headLet⟩
   | inferBound h1 h2 _ ih =>
     obtain ⟨cτ, d1⟩ := ih hLoc (noNatEnvFor_bound h1 h2 hin.1)
     exact ⟨cτ, .inferBound (hNode ▸ h1) h2 d1⟩
@@ -1665,7 +1666,10 @@ theorem derives_swap_nat_known
     obtain ⟨cvt, d3⟩ := ih3 hLoc ⟨noNatEnvFor_letVal h1 hin.1, cleanNoNatTerm_letVal h1 hin.2⟩
     obtain ⟨ctv, d4⟩ := ih4 hLoc ⟨noNatEnvFor_letTy h1 hin.1, cleanNoNatTerm_letTy h1 hin.2⟩
     obtain ⟨cx, d7⟩ := ih7 hLoc ⟨noNatEnvFor_letVal h1 hin.1, cleanNoNatTerm_letVal h1 hin.2⟩
-    obtain ⟨cτ, d8⟩ := ih8 hLoc ⟨noNatEnvFor_push (noNatEnvFor_letBody h1 hin.1) cx,
+    obtain ⟨cτ, d8⟩ := ih8 hLoc ⟨noNatEnvFor_push (noNatEnvFor_letBody h1 hin.1) (by
+      split
+      · exact ⟨⟨cx, ctv⟩, trivial⟩
+      · exact cx),
       cleanNoNatTerm_letBody h1 hin.2⟩
     exact ⟨cτ, .letFull (hNode ▸ h1) d1 d2 d3 d4 (fun hd => (ih5 hd hLoc ⟨ctv, cvt⟩).2)
       (fun hd => (ih6 hd hLoc ⟨cvt, ctv⟩).2) d7 d8⟩
@@ -1915,6 +1919,7 @@ private theorem noNatHead_world_imp {W₁ W₂ : World} {S_drop : U32 → Bool} 
   | .const n _ _, h => ⟨h.1, by simpa [hNatOp, hAuth n h.1] using h.2⟩
   | .proj _ _ recv, h => ⟨h.1, noNatVal_world_imp hNode hNatOp hAuth hNK recv h.2⟩
   | .stuck fn, h => noNatVal_world_imp hNode hNatOp hAuth hNK fn h
+  | .letVal v ty, ⟨hv, hty⟩ => ⟨noNatVal_world_imp hNode hNatOp hAuth hNK v hv, noNatVal_world_imp hNode hNatOp hAuth hNK ty hty⟩
 
 private theorem noNatSpine_world_imp {W₁ W₂ : World} {S_drop : U32 → Bool} {F_ok : Nat → Prop}
     (hNode : W₁.node = W₂.node) (hNatOp : W₁.natOp = W₂.natOp)

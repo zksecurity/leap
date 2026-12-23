@@ -60,7 +60,7 @@ pub type Prim<H> = fn(&mut Rt<H>, &[u64]) -> R<u64>;
 
 /// How a call from IR runs a function. (`rc-check` builds call through [`Rt::call`], which checks borrowed arguments.)
 #[cfg_attr(feature = "rc-check", allow(dead_code))]
-enum Entry<H: Host> {
+pub(crate) enum Entry<H: Host> {
     /// Through [`Rt::call`].
     Slow,
     /// From its body.
@@ -182,18 +182,30 @@ impl<H: Host> std::ops::IndexMut<usize> for Entries<H> {
 
 /// Imported constant values after their initializers have run in the owner runtime.
 /// Object values are persistent or shared with a permanent reference in the owner runtime.
+#[derive(Clone)]
 pub struct InitializedConstants {
     imported: usize,
     directory_key: Option<blake3::Hash>,
     values: Vec<(u32, usize, InitializedValue)>,
+    roots: Vec<Obj>,
 }
 
+#[derive(Clone, Copy)]
 enum InitializedValue {
     Persistent(u64),
     Shared(u64),
 }
 
-// SAFETY: `initialized_constants` accepts only persistent or shared object values. Persistent
+impl InitializedValue {
+    fn entry<H: Host>(self) -> Entry<H> {
+        match self {
+            Self::Persistent(v) => Entry::Const(v),
+            Self::Shared(v) => Entry::ConstShared(v),
+        }
+    }
+}
+
+// SAFETY: `initialized_value` accepts only persistent or shared object values. Persistent
 // reference cells synchronize reads and writes when another runtime accesses them.
 unsafe impl Send for InitializedConstants {}
 
@@ -207,6 +219,56 @@ impl<H: Host> Copy for Entry<H> {}
 /// The words before a callee's frame that say where its call returns to.
 #[cfg_attr(feature = "rc-check", allow(dead_code))]
 const RET: u32 = 4;
+
+enum WideFlow { Next, Jump(u32), Ret(u64) }
+
+macro_rules! rt_sl {
+    ($args:expr, $a:expr, $n:expr) => {{
+        // SAFETY: `flatten` emits `(a, n)` slices within `p.args`.
+        #[allow(unused_unsafe)]
+        let s = unsafe { std::slice::from_raw_parts(($args).add($a as usize), $n as usize) };
+        s
+    }};
+}
+macro_rules! rt_fval {
+    ($fp:expr, $x:expr) => {{
+        // SAFETY: `flatten` allocates `p.nvars` frame slots at `fp` covering every variable index `$x`.
+        #[allow(unused_unsafe)]
+        let v: u64 = unsafe { *($fp).add($x as usize) };
+        v
+    }};
+}
+macro_rules! rt_ref_at {
+    ($fp:expr, $x:expr) => {{
+        // SAFETY: variable `$x` in `fp` holds a live Lean value for this instruction.
+        #[allow(unused_unsafe)]
+        let r: Ref<'_> = unsafe { Ref::from_word(*($fp).add($x as usize)) };
+        r
+    }};
+}
+macro_rules! rt_obj_at {
+    ($fp:expr, $x:expr) => {{
+        // SAFETY: variable `$x` in `fp` holds an owned Lean value consumed (or exclusively mutated) by this instruction.
+        #[allow(unused_unsafe)]
+        let o: Obj = unsafe { Obj::from_word(*($fp).add($x as usize)) };
+        o
+    }};
+}
+macro_rules! rt_wr {
+    ($fp:expr, $x:expr, $v:expr) => {{
+        let v = $v;
+        // SAFETY: `flatten` allocates `p.nvars` frame slots at `fp` covering variable index `$x`.
+        #[allow(unused_unsafe)]
+        unsafe { *($fp).add($x as usize) = v }
+    }};
+}
+macro_rules! rt_table_at {
+    ($tables:expr, $idx:expr) => {{
+        // SAFETY: `flatten` sizes each branch table in `p.tables` for every index read here.
+        #[allow(unused_unsafe)]
+        unsafe { *($tables).add($idx) }
+    }};
+}
 
 /// Argument words of a call, on the Rust stack up to `INLINE` of them.
 const INLINE: usize = 12;
@@ -233,10 +295,15 @@ fn with_closure_args<T>(c: Obj, append: impl FnOnce(&mut [u64]), k: impl FnOnce(
 #[inline(always)]
 unsafe fn with_vals<T>(fp: *mut u64, a: &[u32], k: impl FnOnce(&[u64]) -> T) -> T {
     if a.len() <= INLINE {
-        let mut b = [0u64; INLINE];
+        let mut b = [std::mem::MaybeUninit::<u64>::uninit(); INLINE];
         // SAFETY: caller guarantees every index in `a` is within the frame at `fp`, and `a.len() <= INLINE`.
-        unsafe { copy_args(b.as_mut_ptr(), fp, a); }
-        k(&b[..a.len()])
+        // `copy_args` initializes the first `a.len()` words of `b`.
+        let slice = unsafe {
+            let ptr = b.as_mut_ptr() as *mut u64;
+            copy_args(ptr, fp, a);
+            std::slice::from_raw_parts(ptr, a.len())
+        };
+        k(slice)
     } else {
         // SAFETY: caller guarantees every index in `a` is within the frame at `fp`.
         let v: Vec<u64> = a.iter().map(|&a| unsafe { val(fp, a) }).collect();
@@ -703,12 +770,62 @@ impl<H: Host> ImportedFunctions<H> {
     }
 
     #[inline(always)]
+    fn quick_is_expand_to(&self, id: usize, target: u32) -> bool {
+        match &self.storage {
+            ImportedStorage::Eager(fns) => matches!(fns[id].kind, Kind::Expand(t) if t == target),
+            ImportedStorage::Mapped { src, .. } => src.is_expand_to_at(id, target),
+        }
+    }
+
+    #[inline(always)]
     fn quick_native(&self, id: usize) -> Option<crate::native::NativeFn> {
         match &self.storage {
             ImportedStorage::Eager(fns) => fns[id].native,
             ImportedStorage::Mapped { chunks, .. } => {
                 chunks[id / FN_CHUNK].get().and_then(|c| c[id % FN_CHUNK].native)
             }
+        }
+    }
+
+    #[inline(always)]
+    fn quick_code(&self, id: usize) -> Option<&'static crate::prog::Prog> {
+        match &self.storage {
+            ImportedStorage::Eager(fns) => fns[id].code,
+            ImportedStorage::Mapped { chunks, .. } => {
+                chunks[id / FN_CHUNK].get().and_then(|c| c[id % FN_CHUNK].code)
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn quick_return_type(&self, id: usize) -> Option<crate::ir::Ty> {
+        match &self.storage {
+            ImportedStorage::Eager(fns) => fns[id].head.as_ref().map(Head::return_type),
+            ImportedStorage::Mapped { src, .. } => src.quick_ret_code(id).map(crate::ir::ty_of_code),
+        }
+    }
+
+    #[inline(always)]
+    fn quick_arity(&self, id: usize) -> Option<usize> {
+        match &self.storage {
+            ImportedStorage::Eager(fns) => fns[id].head.as_ref().map(Head::params_len),
+            ImportedStorage::Mapped { src, .. } => src.quick_arity(id),
+        }
+    }
+
+    #[inline]
+    fn quick_sorry_dep(&self, id: usize) -> Option<String> {
+        match &self.storage {
+            ImportedStorage::Eager(fns) => fns[id].head.as_ref().and_then(Head::sorry_dep),
+            ImportedStorage::Mapped { src, .. } => src.quick_sorry_dep(id),
+        }
+    }
+
+    #[inline]
+    fn check_sig(&self, id: usize, sig: &crate::typed::Sig) -> Option<Result<(), String>> {
+        match &self.storage {
+            ImportedStorage::Eager(fns) => fns[id].head.as_ref().map(|h| h.check_sig(sig)),
+            ImportedStorage::Mapped { src, .. } => src.quick_sig_bytes(id).map(|b| sig.check_packed(b)),
         }
     }
 
@@ -747,6 +864,11 @@ pub struct LocalDecls {
     decls: Vec<(u32, Ref<'static, crate::views::Name>, Obj<crate::views::IrDecl>)>,
     /// ID and name of each registered function.
     registered: Vec<(u32, Ref<'static, crate::views::Name>)>,
+    /// Imports may be initialized from an artifact after the immutable
+    /// directory was built. Their values can contain closures, so the two
+    /// runtimes must use the same function numbers.
+    initialized: Option<(LinkDirectory, Vec<(u32, u32, InitializedValue)>)>,
+    initialized_roots: Vec<Obj>,
     /// ID and name of each function with nothing to install.
     refused: Vec<(u32, Ref<'static, crate::views::Name>)>,
 }
@@ -759,8 +881,33 @@ impl LocalDecls {
     pub fn refused(&self) -> &[(u32, Ref<'static, crate::views::Name>)] { &self.refused }
 }
 
+/// Closures in initialized registries also call code linked after import.
+/// Runtimes sharing those registries agree on the number for each name.
+/// They still load bodies and resolve missing declarations independently.
+#[derive(Default)]
+struct LinkNames {
+    names: Vec<PublishedObj<crate::views::Name>>,
+    by_hash: FxHashMap<u64, smallvec::SmallVec<[usize; 1]>>,
+}
+
+impl LinkNames {
+    fn intern(&mut self, n: Ref<'_, crate::views::Name>) -> usize {
+        let bucket = self.by_hash.entry(crate::name::hash(n)).or_default();
+        for &slot in bucket.iter() {
+            if crate::name::eq(self.names[slot].acquire().borrow(), n) { return slot; }
+        }
+        let slot = self.names.len();
+        self.names.push(PublishedObj::pure(n.to_owned()).expect("a function name"));
+        bucket.push(slot);
+        slot
+    }
+}
+
+type LinkDirectory = std::sync::Arc<std::sync::Mutex<LinkNames>>;
+
 /// A runtime's immutable import directory and function numbering. A runtime over it runs no startup initializers.
 pub struct SharedImports<H: Host> {
+    linked: LinkDirectory,
     functions: SharedFunctions<H>,
     names: crate::load::FunctionIndex,
     reduced: FxHashMap<u32, u32>,
@@ -796,20 +943,33 @@ impl<H: Host> Functions<H> {
         if !self.imported.is_empty() && self.added.is_empty() {
             return;
         }
-        debug_assert!(self.imported.is_empty());
-        let fns = std::mem::take(&mut self.added).into_boxed_slice();
+        let fns: Box<[Fun<H>]> = if self.imported.is_empty() {
+            std::mem::take(&mut self.added).into_boxed_slice()
+        } else {
+            let imported_len = self.imported.len();
+            let mut combined = Vec::with_capacity(imported_len + self.added.len());
+            for id in 0..imported_len {
+                if let Some(changed) = self.changed.remove(&(id as u32)) {
+                    combined.push(*changed);
+                } else {
+                    combined.push(self.imported.get(id).clone());
+                }
+            }
+            combined.append(&mut self.added);
+            combined.into_boxed_slice()
+        };
         let shared_heads = fns.iter().enumerate().filter(|(_, fun)| fun.head.as_ref().is_some_and(Head::needs_sharing)).map(|(id, _)| id as u32).collect();
-        self.changed.clear();
+        self.changed = FxHashMap::default();
         self.changed_bits = vec![0u64; fns.len().div_ceil(64)].into_boxed_slice();
         self.imported = std::sync::Arc::new(ImportedFunctions { storage: ImportedStorage::Eager(fns), shared_heads });
     }
 
     fn install_mapped(&mut self, src: crate::load::MappedRows, registered: FxHashMap<u32, (Kind<H>, bool)>) {
-        debug_assert!(self.imported.is_empty() && self.added.is_empty());
         let n = src.len();
         let nchunks = n.div_ceil(FN_CHUNK);
         let chunks = (0..nchunks).map(|_| std::sync::OnceLock::new()).collect();
-        self.changed.clear();
+        self.added = Vec::new();
+        self.changed = FxHashMap::default();
         self.changed_bits = vec![0u64; n.div_ceil(64)].into_boxed_slice();
         self.imported = std::sync::Arc::new(ImportedFunctions {
             storage: ImportedStorage::Mapped {
@@ -827,7 +987,7 @@ impl<H: Host> Functions<H> {
     /// The name of function `id` of the imported directory. While the rest of the imports load over a restored prefix
     /// directory, before [`Functions::finish_imports`], the directory's functions are still added ones.
     #[inline(always)]
-    pub(crate) fn imported_name(&self, id: usize) -> Ref<'static, crate::views::Name> {
+    pub fn imported_name(&self, id: usize) -> Ref<'static, crate::views::Name> {
         let n = self.imported.len();
         if id < n {
             self.imported.name_at(id)
@@ -849,6 +1009,48 @@ impl<H: Host> Functions<H> {
         } else {
             self.added[id - n].head.as_ref().map(Head::source_addr)
         }
+    }
+
+    #[inline(always)]
+    pub fn has_head(&self, id: usize) -> bool {
+        let n = self.imported.len();
+        if id < n {
+            if !self.is_changed(id) {
+                self.imported.quick_decl_addr(id).is_some()
+            } else {
+                self.changed[&(id as u32)].head.is_some()
+            }
+        } else {
+            self.added[id - n].head.is_some()
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn quick_is_expand_to(&self, id: usize, target: u32) -> bool {
+        let n = self.imported.len();
+        if id < n {
+            if !self.is_changed(id) {
+                self.imported.quick_is_expand_to(id, target)
+            } else {
+                matches!(self.changed[&(id as u32)].kind, Kind::Expand(t) if t == target)
+            }
+        } else {
+            matches!(self.added[id - n].kind, Kind::Expand(t) if t == target)
+        }
+    }
+
+    #[inline]
+    pub(crate) fn changed_is_empty(&self) -> bool {
+        self.changed.is_empty()
+    }
+
+    pub(crate) fn changed_iter(&self) -> impl Iterator<Item = (u32, &Fun<H>)> {
+        self.changed.iter().map(|(&id, fun)| (id, fun.as_ref()))
+    }
+
+    #[inline]
+    pub(crate) fn added_slice(&self) -> &[Fun<H>] {
+        &self.added
     }
 
     #[inline(always)]
@@ -874,6 +1076,76 @@ impl<H: Host> Functions<H> {
         }
     }
 
+    #[inline(always)]
+    pub(crate) fn quick_code(&self, id: usize) -> Option<&'static crate::prog::Prog> {
+        let n = self.imported.len();
+        if id < n {
+            if !self.is_changed(id) {
+                self.imported.quick_code(id)
+            } else {
+                self.changed[&(id as u32)].code
+            }
+        } else {
+            self.added[id - n].code
+        }
+    }
+
+    #[inline(always)]
+    pub fn quick_return_type(&self, id: usize) -> Option<crate::ir::Ty> {
+        let n = self.imported.len();
+        if id < n {
+            if !self.is_changed(id) {
+                self.imported.quick_return_type(id)
+            } else {
+                self.changed[&(id as u32)].head.as_ref().map(Head::return_type)
+            }
+        } else {
+            self.added[id - n].head.as_ref().map(Head::return_type)
+        }
+    }
+
+    #[inline(always)]
+    pub fn quick_arity(&self, id: usize) -> Option<usize> {
+        let n = self.imported.len();
+        if id < n {
+            if !self.is_changed(id) {
+                self.imported.quick_arity(id)
+            } else {
+                self.changed[&(id as u32)].head.as_ref().map(Head::params_len)
+            }
+        } else {
+            self.added[id - n].head.as_ref().map(Head::params_len)
+        }
+    }
+
+    #[inline]
+    pub fn quick_sorry_dep(&self, id: usize) -> Option<String> {
+        let n = self.imported.len();
+        if id < n {
+            if !self.is_changed(id) {
+                self.imported.quick_sorry_dep(id)
+            } else {
+                self.changed[&(id as u32)].head.as_ref().and_then(Head::sorry_dep)
+            }
+        } else {
+            self.added[id - n].head.as_ref().and_then(Head::sorry_dep)
+        }
+    }
+
+    #[inline]
+    pub(crate) fn check_sig(&self, id: usize, sig: &crate::typed::Sig) -> Option<Result<(), String>> {
+        let n = self.imported.len();
+        if id < n {
+            if !self.is_changed(id) {
+                self.imported.check_sig(id, sig)
+            } else {
+                self.changed[&(id as u32)].head.as_ref().map(|h| h.check_sig(sig))
+            }
+        } else {
+            self.added[id - n].head.as_ref().map(|h| h.check_sig(sig))
+        }
+    }
+
     /// `(arity, is_extern, is_prim, is_missing)` for function `id` without materializing untouched `Mapped` chunks.
     #[inline(always)]
     pub(crate) fn quick_slot_meta(&self, id: usize) -> (u16, bool, bool, bool) {
@@ -887,6 +1159,12 @@ impl<H: Host> Functions<H> {
         } else {
             self.added.get(id - n).map_or((0, true, false, true), fun_slot_meta)
         }
+    }
+
+    /// Whether function `id` is extern (or missing/disallowed in the current active scope).
+    #[inline(always)]
+    pub fn is_extern(&self, id: u32) -> bool {
+        self.quick_slot_meta(id as usize).1
     }
 
     /// Candidate primitive IDs when the imported table is `Mapped`, avoiding scanning untouched chunks.
@@ -997,6 +1275,8 @@ impl<H: Host> std::ops::IndexMut<usize> for Functions<H> {
 
 /// What the interpreter asks of its host: the meaning of external objects (store handles).
 pub trait Host: Sized {
+    /// Resolve effects deferred to the owner before changing any shared cell.
+    fn readers_interrupted(_: &mut Rt<Self>) -> R<()> { Ok(()) }
     /// Whether values returned by host primitives can contain handles local to the current elaboration.
     fn can_hold_local_handles(&self) -> bool;
     /// Native context in which newly allocated mutable cells may retain external handles: where the host keeps it, so
@@ -1007,6 +1287,10 @@ pub trait Host: Sized {
     /// taken from it, which may since have been freed (a scalar when there is neither). A host reads `previous` only
     /// once it has certified it itself: its address alone vouches for nothing.
     fn retain_cell_value(_: &mut Rt<Self>, _target: usize, value: Ref<'_>, _previous: usize) -> R<Obj> { Ok(value.to_owned()) }
+
+    /// Expand runtime-owned representations in an initialized cell into Lean data.
+    /// The caller checks the resulting graph before permitting a reader.
+    fn share_cell_value(_: &mut Rt<Self>, _: Ref<'_>) -> R<Obj> { trap("runtime-local initialized value") }
     /// Whether an already-persistent global constant is pure-immutable (no Promise, unstable Task, or host version handle).
     fn check_global_constant(_: &mut Rt<Self>, _value: Ref<'_>) -> bool { true }
     fn ext_tag(rt: &mut Rt<Self>, o: Ref<'_>) -> R<usize>;
@@ -1108,6 +1392,67 @@ impl<H: Host> ByText<H> {
                 eq && s.next().is_none()
             })
             .map(|e| (e.1, e.2))
+    }
+}
+
+/// A runtime's registered primitives and overrides ([`Rt::registry`]).
+pub(crate) struct Registry<'a, H: Host> {
+    suffixes: &'a rustc_hash::FxHashSet<u64>,
+    prims: &'a ByText<H>,
+    overrides: &'a ByText<H>,
+    specialized: &'a ByText<H>,
+}
+
+impl<H: Host> Registry<'_, H> {
+    /// The implementation registered for function `name`, and whether it replaces the function (host override).
+    pub(crate) fn kind(&self, name: Ref<'_, crate::views::Name>) -> (Kind<H>, bool) {
+        if !self.may_be_registered(name) {
+            return (Kind::Missing, false);
+        }
+        let mut prefixes = smallvec::SmallVec::new();
+        let h = text_hashes(name, &mut prefixes);
+        let over = self.override_of(name, h, &prefixes);
+        let kind = match over.or_else(|| self.prims.get(h, name)) {
+            Some((p, o)) => Kind::prim(p, o),
+            None => Kind::Missing,
+        };
+        (kind, over.is_some())
+    }
+
+    /// Whether `name` can be a registered primitive, override or specialization of one (`registered_suffixes`), so
+    /// that most names skip hashing their whole text.
+    fn may_be_registered(&self, name: Ref<'_, crate::views::Name>) -> bool {
+        let registered = |n: Ref<'_, crate::views::Name>| {
+            matches!(n.view(), NameView::Anonymous) || self.suffixes.contains(&component_hash(n))
+        };
+        if registered(name) {
+            return true;
+        }
+        let mut n = name;
+        while let Some(pre) = prefix(n.view()) {
+            if let Some((c, parent)) = str_part(n) && (c == b"_at_" || c.starts_with(b"spec_")) && registered(parent) {
+                return true;
+            }
+            n = pre;
+        }
+        false
+    }
+
+    /// The override of function `name`: its own, or that of the function it specializes.
+    fn override_of(&self, name: Ref<'_, crate::views::Name>, h: u64, prefixes: &[(Ref<'_, crate::views::Name>, u64)]) -> Option<(Prim<H>, Own)> {
+        if let Some(o) = self.overrides.get(h, name).or_else(|| self.specialized.get(h, name)) {
+            return Some(o);
+        }
+        // A specialization can name several enclosing specializations. Prefer the narrowest
+        // registered seam, including the owner just before its `spec_i` suffix.
+        for (i, &(n, _)) in prefixes.iter().enumerate() {
+            if let Some((component, _)) = str_part(n) && (component == b"_at_" || component.starts_with(b"spec_")) {
+                let (parent, hash) = prefixes.get(i + 1).copied()
+                    .unwrap_or((crate::name::anonymous(), 0xcbf29ce484222325));
+                if let Some(o) = self.specialized.get(hash, parent) { return Some(o); }
+            }
+        }
+        None
     }
 }
 
@@ -1255,12 +1600,120 @@ fn core_builtin(n: Ref<'_, crate::views::Name>) -> Option<Bi> {
 /// The id of a function the host calls that is not loaded.
 pub(crate) const UNRESOLVED: u32 = u32::MAX;
 
+/// Initialized reference cells reachable from values shared by the command owner and reader.
+pub struct SharedRefState {
+    cells: std::sync::RwLock<rustc_hash::FxHashSet<usize>>,
+    registered_roots: std::sync::Mutex<rustc_hash::FxHashSet<usize>>,
+    image_count: usize,
+    paused: std::sync::atomic::AtomicBool,
+    retired: std::sync::atomic::AtomicBool,
+    interruption: std::sync::OnceLock<&'static str>,
+    quiesced: std::sync::atomic::AtomicBool,
+    active: std::sync::Mutex<usize>,
+    idle: std::sync::Condvar,
+}
+
+/// Keeps the owner gate live until the reader has finished or unwound.
+pub struct SharedRefJob {
+    state: std::sync::Arc<SharedRefState>,
+    completed: bool,
+}
+
+impl SharedRefJob {
+    /// A speculative result that needs the owner invalidates the other
+    /// readers, which may be waiting for its preliminary proof.
+    pub fn interrupt(&self, reason: &'static str) -> bool {
+        self.state.interrupt(reason)
+    }
+
+    pub fn finish(mut self, succeeded: bool) {
+        self.state.end_job(succeeded);
+        self.completed = true;
+    }
+}
+
+impl Drop for SharedRefJob {
+    fn drop(&mut self) {
+        if !self.completed { self.state.end_job(false); }
+    }
+}
+
+impl SharedRefState {
+    pub fn new(cells: rustc_hash::FxHashSet<usize>, image_count: usize) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            cells: std::sync::RwLock::new(cells), registered_roots: std::sync::Mutex::new(rustc_hash::FxHashSet::default()),
+            image_count, paused: std::sync::atomic::AtomicBool::new(false),
+            retired: std::sync::atomic::AtomicBool::new(false),
+            interruption: std::sync::OnceLock::new(),
+            quiesced: std::sync::atomic::AtomicBool::new(false), active: std::sync::Mutex::new(0), idle: std::sync::Condvar::new(),
+        })
+    }
+
+    pub fn retired(&self) -> bool { self.retired.load(std::sync::atomic::Ordering::Acquire) }
+    fn paused(&self) -> bool { self.paused.load(std::sync::atomic::Ordering::Acquire) }
+    // An owner write closes admission and waits before touching the slot.
+    // Accepted jobs still see unchanged values. A forbidden reader action
+    // invalidates its result even when a nested Lean task catches the trap.
+    pub fn interruption(&self) -> Option<&'static str> { self.interruption.get().copied() }
+    fn interrupted(&self) -> bool { self.interruption().is_some() }
+    fn interrupt(&self, reason: &'static str) -> bool {
+        let first = self.interruption.set(reason).is_ok();
+        self.retired.store(true, std::sync::atomic::Ordering::Release);
+        first
+    }
+    pub fn image_count(&self) -> usize { self.image_count }
+    fn quiesced(&self) -> bool { self.quiesced.load(std::sync::atomic::Ordering::Acquire) }
+    pub fn begin_job(self: &std::sync::Arc<Self>) -> Option<SharedRefJob> {
+        let mut active = self.active.lock().expect("command reader gate");
+        if self.retired() || self.paused() { return None; }
+        *active += 1;
+        Some(SharedRefJob { state: std::sync::Arc::clone(self), completed: false })
+    }
+    pub fn end_job(&self, succeeded: bool) {
+        let mut active = self.active.lock().expect("command reader gate");
+        *active = active.checked_sub(1).expect("reader job was active");
+        if !succeeded { self.retired.store(true, std::sync::atomic::Ordering::Release); }
+        if *active == 0 {
+            // An interrupted proof hands its effects back to the owner.
+            // Its next write must still pass through the owner hook.
+            if self.retired() && !self.interrupted() { self.quiesced.store(true, std::sync::atomic::Ordering::Release); }
+            self.idle.notify_all();
+        }
+    }
+    pub fn retire_and_wait(&self) {
+        self.retired.store(true, std::sync::atomic::Ordering::Release);
+        self.pause_and_wait();
+    }
+
+    fn pause_and_wait(&self) {
+        let mut active = self.active.lock().expect("command reader gate");
+        self.paused.store(true, std::sync::atomic::Ordering::Release);
+        while *active != 0 { active = self.idle.wait(active).expect("command reader gate"); }
+        self.quiesced.store(true, std::sync::atomic::Ordering::Release);
+    }
+    fn resume(&self) {
+        let active = self.active.lock().expect("command reader gate");
+        assert!(*active == 0 && self.quiesced() && self.paused());
+        self.quiesced.store(false, std::sync::atomic::Ordering::Release);
+        self.paused.store(false, std::sync::atomic::Ordering::Release);
+    }
+
+    fn contains(&self, addr: usize) -> bool { self.cells.read().expect("command reader cells").contains(&addr) }
+    fn register(&self, cells: impl IntoIterator<Item = usize>) {
+        self.cells.write().expect("command reader cells").extend(cells);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SharedRefRole { Owner, Reader }
+
 pub struct Rt<H: Host> {
     pub fns: Functions<H>,
     /// Typed primitives whose signatures disagree with the declarations added since [`Rt::refuse_signature_errors`].
-    signature_errors: Vec<String>,
+    pub(crate) signature_errors: Vec<String>,
     /// The functions of [`crate::calls::CALLS`], by index: each one's id here, or [`UNRESOLVED`] ([`Rt::resolve_calls`]).
     pub(crate) calls: Vec<u32>,
+    linked: std::cell::OnceCell<LinkDirectory>,
     by_name: NameMap<u32>,
     /// The names the process this one was forked from registered ([`Rt::begin_learning`]), read here and never written:
     /// a forked lane registers into `by_name`, a table of its own, so that it copies none of the inherited table's
@@ -1320,6 +1773,8 @@ pub struct Rt<H: Host> {
     /// The declarations with initializers (`IO Unit` ones and those giving a declaration's value), in the order stock
     /// Lean runs them.
     pub init_order: Vec<u32>,
+    /// Startup initializers completed in source order for another runtime using this function directory.
+    pub initialized_startup: Vec<u32>,
     /// Where each of the imported initializers [`crate::load::load`] listed in `init_order` comes from, in its order:
     /// its image's index and whether it is a regular `[init]` (not `[builtin_init]`). The host takes it with the
     /// order, to run the initializers of the images a program imports and keep the others for an import at run time.
@@ -1339,11 +1794,16 @@ pub struct Rt<H: Host> {
     /// The value last taken from each converted cell (an escaped or shared one, `ST.Ref.take`), unowned, by the cell's
     /// address: the cell's next write offers it to the host as the value it replaces ([`Host::retain_cell_value`]).
     pub(crate) taken: rustc_hash::FxHashMap<usize, usize>,
+    shared_init_roots: FxHashMap<usize, Obj>,
+    /// Initialized cells whose contents the owner changed since the preceding reader.
+    changed_cells: FxHashMap<usize, Obj>,
     /// What this forked process learns for its parent ([`crate::learned`]).
     pub(crate) learning: Option<Box<crate::learned::Learning>>,
     /// The key of the function directory the imports were numbered by, when they come from or go to the directory
     /// cache: runs under the same key number every imported function alike.
     pub(crate) directory_key: Option<blake3::Hash>,
+    /// Trusted read directories and optional writable directory for persisted native slot sidecars (`.slots-*`).
+    pub(crate) slots_cache: crate::native::SlotsCache,
     /// Address of the current module's `fileName` string object (`0` outside a module).
     pub(crate) file_name_ptr: usize,
     /// Whether Lean code inspected the content, length, hash, or equality of the current module's `fileName`.
@@ -1358,6 +1818,7 @@ pub struct Rt<H: Host> {
     pub(crate) ref_undo: Option<RefUndoLog>,
     /// The enclosing probe scopes' `(local_context, log)`, innermost last, while a probe scope is nested in another.
     pub(crate) ref_undo_stack: Vec<(Option<(usize, usize)>, Option<RefUndoLog>)>,
+    shared_refs: Option<(std::sync::Arc<SharedRefState>, SharedRefRole)>,
 }
 
 /// Undo log of pre-existing `ST.Ref` mutations during a single non-interference probe scope.
@@ -1374,10 +1835,20 @@ pub struct RefUndoLog {
 thread_local! {
     static FILE_NAME_CAPI: std::cell::Cell<(usize, bool)> = const { std::cell::Cell::new((0, false)) };
     static REF_UNDO_WATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static COMMAND_RUNTIME: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether `ST.Ref` undo tracking is currently armed on this thread (disables the `Bi::RefTake` fast path).
 #[inline(always)]
+pub(crate) fn ref_cross_runtime() -> bool { COMMAND_RUNTIME.get() != 0 }
+
+/// A native environment lookup can await another command while it
+/// borrows the runtime. Park its task manager for the duration, just as
+/// when waiting for a worker's reply with the runtime borrowed mutably.
+pub fn wait_for_command<T>(wait: impl FnOnce() -> T) -> T {
+    crate::tasks::while_parked(COMMAND_RUNTIME.get(), wait)
+}
+
 pub(crate) fn ref_undo_watching() -> bool {
     REF_UNDO_WATCH.with(|c| c.get())
 }
@@ -1395,7 +1866,12 @@ pub(crate) fn observe_str_capi(addr: usize) {
 
 impl<H: Host> Rt<H> {
     pub fn new(host: H) -> Self {
-        Rt { registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), import_thunks: false, trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), learning: None, directory_key: None, file_name_ptr: 0, file_name_observed: false, ref_undo_active: false, ref_undo_local_context: None, ref_undo: None, ref_undo_stack: Vec::new() }
+        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), import_thunks: false, trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), changed_cells: FxHashMap::default(), learning: None, directory_key: None, slots_cache: Default::default(), file_name_ptr: 0, file_name_observed: false, ref_undo_active: false, ref_undo_local_context: None, ref_undo: None, ref_undo_stack: Vec::new(), shared_refs: None }
+    }
+
+    /// Configure where resolved native call-slot sidecars are read from and persisted.
+    pub fn set_slots_cache(&mut self, cache: crate::native::SlotsCache) {
+        self.slots_cache = cache;
     }
 
     /// Hide imported IR declarations and `@[export]` symbols belonging to images outside `in_scope`
@@ -1561,6 +2037,94 @@ impl<H: Host> Rt<H> {
         }
     }
 
+    pub fn set_shared_refs(&mut self, state: std::sync::Arc<SharedRefState>, role: SharedRefRole) {
+        COMMAND_RUNTIME.set(self.tasks.owner_id());
+        self.shared_refs = Some((state, role));
+    }
+
+    pub fn clear_shared_refs(&mut self) {
+        COMMAND_RUNTIME.set(0);
+        self.shared_refs = None;
+        self.shared_init_roots.clear();
+        self.changed_cells.clear();
+    }
+
+    pub fn shared_ref_state(&self) -> Option<(&std::sync::Arc<SharedRefState>, SharedRefRole)> {
+        self.shared_refs.as_ref().map(|(state, role)| (state, *role))
+    }
+
+    pub fn check_reader_side_effect(&self) -> R<()> {
+        if let Some((state, SharedRefRole::Reader)) = &self.shared_refs {
+            state.interrupt("external IO");
+            return trap("command reader performed external IO");
+        }
+        Ok(())
+    }
+
+    // An interrupted job's result is discarded, but its remaining
+    // reads still have the original initialized graph. The owner waits
+    // for every admitted job before any mutation, including a take.
+    /// A reader may evaluate an initialized thunk in its own runtime.
+    /// The owner can publish a result containing private handles only
+    /// after every reader has released the initialized graph.
+    pub(crate) fn reader_forces_locally(&mut self, thunk: Ref<'_>) -> R<bool> {
+        let Some((state, role)) = &self.shared_refs else { return Ok(false) };
+        if !state.contains(thunk.addr()) { return Ok(false); }
+        if *role == SharedRefRole::Reader { return Ok(true); }
+        self.check_shared_ref_write(thunk)?;
+        Ok(false)
+    }
+
+    pub(crate) fn check_shared_ref_write(&mut self, reference: Ref<'_>) -> R<()> {
+        if reference.is_shared_cell()
+            && let Some((state, role)) = &self.shared_refs
+            && state.contains(reference.addr()) {
+            match role {
+                SharedRefRole::Reader => {
+                    state.interrupt("initialized reference write");
+                    return trap("command reader wrote an initialized reference");
+                }
+                SharedRefRole::Owner => {
+                    let state = std::sync::Arc::clone(state);
+                    if !state.quiesced() {
+                        let active = self.tasks.is_active();
+                        self.tasks.set_active(false);
+                        state.pause_and_wait();
+                        self.tasks.set_active(active);
+                        if state.interrupted() { H::readers_interrupted(self)?; }
+                    }
+                    // Capture the cell, not the value. Ref.modify can leave it
+                    // empty between take and put, and can write other cells.
+                    if !state.retired() {
+                        self.changed_cells.entry(reference.addr()).or_insert_with(|| reference.to_owned());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Called only at a command boundary. The owner has finished all
+    /// writes, and the gate still excludes every accepted or queued job.
+    pub fn prepare_shared_refs(&mut self) -> Result<(), String> {
+        let Some((state, SharedRefRole::Owner)) = &self.shared_refs else { return Ok(()) };
+        if state.retired() { return Err("command reader retired".into()); }
+        if self.changed_cells.is_empty() { return Ok(()); }
+        let state = std::sync::Arc::clone(state);
+        let roots: Vec<_> = self.changed_cells.drain().map(|(_, c)| c).collect();
+        match self.prepare_initialized_roots(&roots) {
+            Ok(cells) => {
+                state.register(cells);
+                state.resume();
+                Ok(())
+            }
+            Err((_, kind)) => {
+                state.retire_and_wait();
+                Err(format!("changed initialized value contains {kind:?}"))
+            }
+        }
+    }
+
     /// Record the pre-mutation value of `reference` if it is a pre-existing `ST.Ref` in the active undo scope.
     #[inline(always)]
     pub(crate) fn note_ref_before_write(&mut self, reference: Ref<'_>) {
@@ -1651,6 +2215,13 @@ impl<H: Host> Rt<H> {
                     // Shared between threads before the reference the packet takes, so that its counts are atomic.
                     decl.mark_mt();
                     local.decls.push((id as u32, f.name(), decl.to_owned()));
+                    if let Some(&init) = self.inits.get(&(id as u32))
+                        && let Some((value, root)) = self.initialized_value(id, self.entry[id])
+                    {
+                        let (_, values) = local.initialized.get_or_insert_with(|| (self.link_names().clone(), Vec::new()));
+                        values.push((id as u32, init, value));
+                        if let Some(root) = root { local.initialized_roots.push(root); }
+                    }
                 }
                 _ if f.kind.is_prim() => local.registered.push((id as u32, f.name())),
                 _ => local.refused.push((id as u32, f.name())),
@@ -1661,18 +2232,51 @@ impl<H: Host> Rt<H> {
 
     /// Install another runtime's [`Rt::local_decls`] here, over the same imports: each declaration under its name,
     /// replacing what the name had, and each registered function by its name. The ID here of each function installed,
-    /// by its ID there; a refused one has none. IDs differ between runtimes beyond the imports, since a function gets
-    /// the next ID when a runtime first refers to its name.
+    /// by its ID there. Runtimes with a shared directory use the same
+    /// number, including for a name first referenced by a reader.
     pub fn install_local_decls(&mut self, local: &LocalDecls) -> FxHashMap<u32, u32> {
         let mut ids = FxHashMap::default();
+        if let Some(directory) = self.linked.get().cloned() {
+            let linked = directory.lock().expect("linked function names");
+            self.reserve_links(&linked, linked.names.len());
+        }
         for (id, name, decl) in &local.decls {
-            self.replace_ir_decl(decl.borrow());
-            ids.insert(*id, self.fun_id_of(*name));
+            let target = self.fun_id_of(*name);
+            if self.fns.quick_decl_addr(target as usize) != Some(decl.borrow().addr()) {
+                self.replace_ir_decl(decl.borrow());
+            }
+            ids.insert(*id, target);
         }
         for &(id, name) in &local.registered {
             ids.insert(id, self.fun_id_of(name));
         }
+        // Install after the bodies. A nullary [init] declaration's IR
+        // is unreachable, and re-running its initializer would give the
+        // reader a different global reference or register a second linter.
+        if let Some((source, values)) = &local.initialized {
+            assert!(self.linked.get().is_some_and(|target| std::sync::Arc::ptr_eq(source, target)),
+                "initialized declarations require a shared function directory");
+            for root in &local.initialized_roots {
+                self.shared_init_roots.entry(root.borrow().addr()).or_insert_with(|| root.clone());
+            }
+            for &(id, init, value) in values {
+                assert_eq!(ids[&id], id);
+                self.uninitialized.remove(&id);
+                self.inits.insert(id, init);
+                self.entry[id as usize] = value.entry();
+            }
+        }
         ids
+    }
+
+    fn link_names(&self) -> &LinkDirectory {
+        self.linked.get_or_init(|| {
+            let mut ids = LinkNames::default();
+            for (slot, f) in self.fns.added.iter().enumerate() {
+                assert_eq!(ids.intern(f.name()), slot, "duplicate local function name");
+            }
+            std::sync::Arc::new(std::sync::Mutex::new(ids))
+        })
     }
 
     /// Share the already linked import directory with another runtime in this process.
@@ -1680,6 +2284,7 @@ impl<H: Host> Rt<H> {
         let imported = self.fns.imported_len() as u32;
         let only_imported = |(name, target): (&u32, &u32)| *name < imported && *target < imported;
         SharedImports {
+            linked: self.link_names().clone(),
             functions: self.fns.share_imported(),
             names: if self.imported_names.is_empty() {
                 crate::load::FunctionIndex::new_prefix(&self.fns, imported as usize)
@@ -1696,6 +2301,7 @@ impl<H: Host> Rt<H> {
     /// Install a linked directory without decoding its image declarations again.
     pub(crate) fn install_shared_imports(&mut self, shared: SharedImports<H>) {
         assert!(self.entry.is_empty(), "shared imports require a fresh runtime");
+        assert!(self.linked.set(shared.linked).is_ok(), "shared imports installed once");
         self.entry.resize_slow(shared.functions.0.len());
         self.fns.install_shared_empty(shared.functions);
         self.imported_names = shared.names;
@@ -1712,44 +2318,159 @@ impl<H: Host> Rt<H> {
         self.fns.install_shared(shared);
     }
 
-    /// Take the imported constants' process-wide initialized values for another runtime.
-    pub fn initialized_constants(&self) -> InitializedConstants {
+    fn initialized_value(&self, id: usize, entry: Entry<H>) -> Option<(InitializedValue, Option<Obj>)> {
+        Some(match entry {
+            Entry::Const(value) => {
+                let head = self.fns[id].head.as_ref().expect("an initialized constant's declaration");
+                let root = if head.ret_is_obj() && value & 1 == 0 {
+                    // SAFETY: `Entry::Const` for an object return type holds a persistent live Lean object.
+                    let root = unsafe { Ref::from_word(value) };
+                    assert!(root.is_persistent(), "an initialized constant must be persistent");
+                    root.mark_mt();
+                    Some(root.to_owned())
+                } else { None };
+                (InitializedValue::Persistent(value), root)
+            }
+            Entry::ConstShared(value) => {
+                // SAFETY: `Entry::ConstShared` holds a shared thread-safe Lean object with a permanent reference.
+                let root = unsafe { Ref::from_word(value) };
+                assert!(root.is_mt(), "a shared initialized constant must be thread-safe");
+                (InitializedValue::Shared(value), Some(root.to_owned()))
+            }
+            _ => return None,
+        })
+    }
+
+    /// Share the initialized import values, leaving runtime-owned constants
+    /// to their initializers in the new runtime.
+    pub fn initialized_constants(&self, private: &[u32]) -> InitializedConstants {
         let imported = self.fns.imported_len();
+        let mut roots = Vec::new();
         let values = self.entry.iter_non_slow(imported).filter_map(|(id, entry)| {
-            let value = match entry {
-                Entry::Const(value) => {
-                    let head = self.fns[id].head.as_ref().expect("an initialized constant's declaration");
-                    if head.ret_is_obj() && value & 1 == 0 {
-                        // SAFETY: `Entry::Const` for an object return type holds a persistent live Lean object.
-                        assert!(unsafe { Ref::from_word(value) }.is_persistent(), "an initialized constant must be persistent");
-                    }
-                    InitializedValue::Persistent(value)
-                }
-                Entry::ConstShared(value) => {
-                    // SAFETY: `Entry::ConstShared` holds a shared thread-safe Lean object with a permanent reference.
-                    assert!(unsafe { Ref::from_word(value) }.is_mt(), "a shared initialized constant must be thread-safe");
-                    InitializedValue::Shared(value)
-                }
-                _ => return None,
-            };
-            Some((id as u32, self.fns[id].name_addr(), value))
+            let f = id as u32;
+            if private.contains(&f) { return None; }
+            // A computed nullary declaration can cache this runtime's native handles.
+            if self.host.can_hold_local_handles() && !self.inits.contains_key(&f) { return None; }
+            let (value, root) = self.initialized_value(id, entry)?;
+            if let Some(root) = root { roots.push(root); }
+            Some((f, self.fns[id].name_addr(), value))
         }).collect();
-        InitializedConstants { imported, directory_key: self.directory_key.clone(), values }
+        InitializedConstants { imported, directory_key: self.directory_key, values, roots }
+    }
+
+    /// Visit every reachable initialized value before another runtime reads it.
+    fn inspect_initialized_roots(&self, roots: &[Obj]) -> Result<rustc_hash::FxHashSet<usize>, (usize, ObjKind)> {
+        let mut todo = Vec::new();
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut cells = rustc_hash::FxHashSet::default();
+        for root in roots {
+            todo.push(root.clone());
+            while let Some(value) = todo.pop() {
+                let r = value.borrow();
+                if r.is_scalar() || !seen.insert(r.addr()) { continue; }
+                match r.object_kind() {
+                    ObjKind::Ref => {
+                        if !r.is_shared_cell() { return Err((root.borrow().addr(), ObjKind::Ref)); }
+                        cells.insert(r.addr());
+                        if self.taken.contains_key(&r.addr()) { return Err((root.borrow().addr(), ObjKind::Ref)); }
+                        todo.push(r.read_ref_cell(false));
+                    }
+                    ObjKind::Ctor(_) | ObjKind::Array | ObjKind::Closure => {
+                        todo.extend(r.children().map(Ref::to_owned));
+                    }
+                    ObjKind::Task if r.task_state().stable => {
+                        if let Some(value) = r.task_result() { todo.push(value.to_owned()); }
+                    }
+                    ObjKind::Thunk if r.thunk_value_ref().is_some() => {
+                        // A forced thunk keeps its published value for the
+                        // lifetime of the thunk. Inspect it like a pure task.
+                        todo.push(r.thunk_value_owned().expect("forced thunk"));
+                    }
+                    ObjKind::Thunk if r.is_shared_cell() => {
+                        let Some(f) = r.thunk_take_shared_closure() else {
+                            return Err((root.borrow().addr(), ObjKind::Thunk));
+                        };
+                        if !f.borrow().is_shared_cell() || f.borrow().closure().is_none() {
+                            r.thunk_restore_closure(f);
+                            return Err((root.borrow().addr(), ObjKind::Thunk));
+                        }
+                        todo.push(f.clone());
+                        r.thunk_restore_closure(f);
+                        cells.insert(r.addr());
+                    }
+                    ObjKind::External | ObjKind::Promise | ObjKind::Thunk | ObjKind::Task => {
+                        return Err((root.borrow().addr(), r.object_kind()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(cells)
+    }
+
+    /// Under exclusive ownership, an initialized reference can contain
+    /// terms represented by this runtime's native handles. Keep the cell
+    /// identity and replace only those representations with constructors.
+    fn prepare_initialized_roots(&mut self, roots: &[Obj]) -> Result<rustc_hash::FxHashSet<usize>, (usize, ObjKind)> {
+        loop {
+            let error = match self.inspect_initialized_roots(roots) {
+                Ok(cells) => return Ok(cells),
+                Err(e @ (_, ObjKind::External)) => e,
+                Err(e) => return Err(e),
+            };
+            let cell = roots.iter().find(|r| r.borrow().addr() == error.0).expect("initialized root").borrow();
+            if cell.object_kind() != ObjKind::Ref { return Err(error); }
+            let value = cell.read_ref_cell(false);
+            let portable = H::share_cell_value(self, value.borrow()).map_err(|_| error)?;
+            if value.borrow().same(portable.borrow()) { return Err(error); }
+            self.inspect_initialized_roots(std::slice::from_ref(&portable)).map_err(|_| error)?;
+            drop(cell.swap_shared_ref(portable));
+        }
+    }
+
+    pub fn initialized_ref_cells(&mut self, initialized: &InitializedConstants) -> Result<rustc_hash::FxHashSet<usize>, String> {
+        self.prepare_initialized_roots(&initialized.roots).map_err(|(addr, kind)| {
+            let id = initialized.values.iter().find(|(_, _, v)| match *v {
+                InitializedValue::Persistent(word) | InitializedValue::Shared(word) => word as usize == addr,
+            }).expect("initialized root");
+            format!("initialized {} contains {kind:?}", self.name_of(id.0))
+        })
+    }
+
+    /// Register initialized values from the current module before its declarations enter a reader job.
+    pub fn register_local_initialized(&mut self, local: &LocalDecls) -> Result<(), String> {
+        let Some((state, SharedRefRole::Owner)) = &self.shared_refs else {
+            return Err("local initialized values need an owner reader gate".into());
+        };
+        let state = std::sync::Arc::clone(state);
+        let fresh: Vec<_> = {
+            let known = state.registered_roots.lock().expect("command reader roots");
+            local.initialized_roots.iter().filter(|root| !known.contains(&root.borrow().addr())).cloned().collect()
+        };
+        let cells = self.inspect_initialized_roots(&fresh)
+            .map_err(|(_, kind)| format!("module initializer contains {kind:?}"))?;
+        state.register(cells);
+        let mut known = state.registered_roots.lock().expect("command reader roots");
+        for root in fresh {
+            let addr = root.borrow().addr();
+            known.insert(addr);
+            self.shared_init_roots.insert(addr, root);
+        }
+        Ok(())
     }
 
     /// Reuse initialized import values after verifying that the imported functions have the same IDs.
     pub fn install_initialized_constants(&mut self, initialized: InitializedConstants) {
         assert_eq!(self.fns.imported_len(), initialized.imported, "compiler imports differ");
         assert_eq!(self.directory_key, initialized.directory_key, "compiler function directory differs");
+        self.shared_init_roots = initialized.roots.into_iter().map(|root| {
+            let addr = root.borrow().addr();
+            (addr, root)
+        }).collect();
         for (id, name, value) in initialized.values {
             assert_eq!(self.fns[id as usize].name_addr(), name, "compiler function numbering differs");
-            self.entry[id as usize] = match value {
-                InitializedValue::Persistent(value) => Entry::Const(value),
-                InitializedValue::Shared(value) => Entry::ConstShared(value),
-            };
+            self.entry[id as usize] = value.entry();
         }
-        self.init_order.clear();
-        self.init_origins.clear();
     }
 
     #[inline]
@@ -1769,25 +2490,6 @@ impl<H: Host> Rt<H> {
         for (i, _) in name.match_indices('.') {
             self.registered_suffixes.insert(hash_bytes(name[i + 1..].bytes()));
         }
-    }
-
-    /// Whether `name` can be a registered primitive, override or specialization of one (`registered_suffixes`), so
-    /// that most names skip hashing their whole text.
-    fn may_be_registered(&self, name: Ref<'_, crate::views::Name>) -> bool {
-        let registered = |n: Ref<'_, crate::views::Name>| {
-            matches!(n.view(), NameView::Anonymous) || self.registered_suffixes.contains(&component_hash(n))
-        };
-        if registered(name) {
-            return true;
-        }
-        let mut n = name;
-        while let Some(pre) = prefix(n.view()) {
-            if let Some((c, parent)) = str_part(n) && (c == b"_at_" || c.starts_with(b"spec_")) && registered(parent) {
-                return true;
-            }
-            n = pre;
-        }
-        false
     }
 
     /// Replace the function `name`, whatever its IR, by a primitive (the host's boundary), before the IR
@@ -1843,22 +2545,6 @@ impl<H: Host> Rt<H> {
         out
     }
 
-    /// The override of function `name`: its own, or that of the function it specializes.
-    fn override_of(&self, name: Ref<'_, crate::views::Name>, h: u64, prefixes: &[(Ref<'_, crate::views::Name>, u64)]) -> Option<(Prim<H>, Own)> {
-        if let Some(o) = self.overrides.get(h, name).or_else(|| self.specialized.get(h, name)) {
-            return Some(o);
-        }
-        // A specialization can name several enclosing specializations. Prefer the narrowest
-        // registered seam, including the owner just before its `spec_i` suffix.
-        for (i, &(n, _)) in prefixes.iter().enumerate() {
-            if let Some((component, _)) = str_part(n) && (component == b"_at_" || component.starts_with(b"spec_")) {
-                let (parent, hash) = prefixes.get(i + 1).copied()
-                    .unwrap_or((crate::name::anonymous(), 0xcbf29ce484222325));
-                if let Some(o) = self.specialized.get(hash, parent) { return Some(o); }
-            }
-        }
-        None
-    }
 
     /// The arguments `args`, as function `f` takes them, that are not erased: what a function of `f`'s relevant
     /// parameters takes (an extern's `@[export]` implementation, as stock's `emitSimpleExternalCall` passes them; a
@@ -1872,6 +2558,19 @@ impl<H: Host> Rt<H> {
     /// [`Own::Decl`] does with those it neither keeps nor passes on.
     pub fn release_given(&self, args: &[u64]) {
         self.release_owned(self.current(), args);
+    }
+
+    /// Resolve a lazily loaded specialization before its override inspects
+    /// the argument types with [`Rt::object_arg`].
+    pub fn resolve_current_head(&mut self) -> R<()> {
+        let f = self.current();
+        if self.fns[f as usize].head.is_none() {
+            H::resolve(self, f)?;
+            if self.fns[f as usize].head.is_none() {
+                return trap(format!("no IR for {}", self.name_of(f)));
+            }
+        }
+        Ok(())
     }
 
     /// Argument `i` of the running function's arguments `args`, borrowed while they are, when its declaration passes
@@ -1948,19 +2647,31 @@ impl<H: Host> Rt<H> {
 
     /// Send the `_redArg` variants of replaced functions to the replacements (after the IR is added).
     pub fn link_reduced(&mut self) {
-        for f in 0..self.fns.len() {
-            if !self.fns[f].kind.is_prim() || self.fns[f].head.is_none() {
-                continue;
+        if let Some(ids) = self.fns.mapped_primitive_candidates() {
+            for f in ids {
+                self.link_reduced_one(f as usize);
             }
-            let red = crate::name::mk_str(self.fns[f].name().to_owned(), "_redArg");
-            if let Some(r) = self.find_name(red.borrow())
-                && self.fns[r as usize].head.is_some()
-                && !self.fns[r as usize].kind.is_prim()
-            {
+        } else {
+            for f in 0..self.fns.len() {
+                self.link_reduced_one(f);
+            }
+        }
+    }
+
+    fn link_reduced_one(&mut self, f: usize) {
+        if !self.fns.quick_slot_meta(f).2 || !self.fns.has_head(f) {
+            return;
+        }
+        let red = crate::name::mk_str(self.fns.imported_name(f).to_owned(), "_redArg");
+        if let Some(r) = self.find_name(red.borrow())
+            && self.fns.has_head(r as usize)
+            && !self.fns.quick_slot_meta(r as usize).2
+        {
+            if !self.fns.quick_is_expand_to(r as usize, f as u32) {
                 self.fns[r as usize].kind = Kind::Expand(f as u32);
-                self.entry.set_slow(r as usize);
-                self.reduced_original.insert(f as u32, r);
             }
+            self.entry.set_slow(r as usize);
+            self.reduced_original.insert(f as u32, r);
         }
     }
 
@@ -1986,7 +2697,7 @@ impl<H: Host> Rt<H> {
             crate::views::IrDeclView::Extern(x) => x.f(),
         };
         let id = self.fun_id_of(name);
-        if self.fns[id as usize].head.is_some() {
+        if self.fns.has_head(id as usize) {
             return Some(id);
         }
         let f = &mut self.fns[id as usize];
@@ -2072,35 +2783,112 @@ impl<H: Host> Rt<H> {
         self.fallback_native.insert(f, n);
     }
 
-    /// Call `f` from native code, as the interpreter's `invoke` calls a primitive whose entry is resolved.
+    #[cfg(not(feature = "rc-check"))]
+    #[inline(always)]
+    pub(crate) fn entry_copy(&self, f: u32) -> Entry<H> {
+        self.entry.get_copy(f as usize)
+    }
+
+    #[cfg(not(feature = "rc-check"))]
+    #[inline(always)]
+    pub(crate) fn call_prim_fast(&mut self, f: u32, pf: Prim<H>, mut owned: u64, args: &[u64]) -> R<u64> {
+        let base = self.frames.len();
+        self.frames.push(f);
+        let result = if self.meter.is_none() {
+            pf(self, args)
+        } else {
+            self.call_metered_primitive(f, pf, args)
+        };
+        while owned != 0 {
+            // SAFETY: `owned` marks parameters passed owned to an `Own::Borrow` primitive.
+            drop(unsafe { Obj::from_word(args[owned.trailing_zeros() as usize]) });
+            owned &= owned - 1;
+        }
+        if result.is_ok() {
+            self.frames.pop();
+        } else {
+            self.unwind_frames(base, true);
+        }
+        result
+    }
+
+    #[cfg(not(feature = "rc-check"))]
+    #[inline(always)]
+    pub(crate) fn call_ir_fast(&mut self, f: u32, code: &'static Prog, args: &[u64]) -> R<u64> {
+        if self.meter.is_none() {
+            return self.enter(f, code, args);
+        }
+        let metered = self.meter_switch(1);
+        let result = self.enter(f, code, args);
+        self.meter_switch(metered);
+        result
+    }
+
+    #[cfg(not(feature = "rc-check"))]
+    #[inline(always)]
+    fn call_native_fast(&mut self, n: crate::native::NativeFn, args: &[u64]) -> R<u64> {
+        if self.meter.is_none() {
+            return self.call_native(n, args);
+        }
+        let metered = self.meter_switch(1);
+        let result = self.call_native(n, args);
+        self.meter_switch(metered);
+        result
+    }
+
+    /// Reset any cached `Entry::Ir` whose declaration address lies in one of `ranges` (sorted by `begin`)
+    /// and now has native code in a loaded image, so functions interpreted before a library loads upgrade
+    /// on their next call while functions without native code keep `Entry::Ir`.
+    pub(crate) fn reset_ir_entries_in_ranges(&mut self, ranges: &[(usize, usize)]) {
+        if ranges.is_empty() {
+            return;
+        }
+        let len = self.entry.len;
+        let mut to_reset = Vec::new();
+        for (chunk_idx, slot) in self.entry.chunks.iter().enumerate() {
+            let Some(chunk) = slot.as_deref() else { continue; };
+            let base = chunk_idx * ENTRY_CHUNK;
+            for (off, entry) in chunk.iter().enumerate() {
+                if !matches!(entry, Entry::Ir(_)) {
+                    continue;
+                }
+                let id = base + off;
+                if id >= len {
+                    break;
+                }
+                if let Some(addr) = self.fns.quick_decl_addr(id) {
+                    let i = ranges.partition_point(|&(_, end)| end <= addr);
+                    if i < ranges.len() && addr >= ranges[i].0 {
+                        to_reset.push(id);
+                    }
+                }
+            }
+        }
+        for id in to_reset {
+            if self.has_image_native(id as u32) {
+                self.entry.set_slow(id);
+            }
+        }
+    }
+
+    /// Call `f` from native code, dispatching resolved primitives, IR, and native entries directly.
     #[inline]
     pub(crate) fn call_from_native(&mut self, f: u32, args: &[u64]) -> R<u64> {
         #[cfg(not(feature = "rc-check"))]
-        if let Entry::Prim(pf, mut owned) = self.entry[f as usize]
-            && !self.trace && self.profile.is_none()
-        {
-            self.frames.push(f);
-            let result = if self.meter.is_none() {
-                pf(self, args)
-            } else {
-                self.call_metered_native_primitive(f, pf, args)
-            };
-            while owned != 0 {
-                // SAFETY: `owned` marks parameters passed owned to an `Own::Borrow` primitive.
-                drop(unsafe { Obj::from_word(args[owned.trailing_zeros() as usize]) });
-                owned &= owned - 1;
+        if !self.trace && self.profile.is_none() {
+            match self.entry.get_copy(f as usize) {
+                Entry::Prim(pf, owned) => return self.call_prim_fast(f, pf, owned, args),
+                Entry::Ir(code) => return self.call_ir_fast(f, code, args),
+                Entry::Native(n) => return self.call_native_fast(n, args),
+                _ => {}
             }
-            let r = result?;
-            self.frames.pop();
-            return Ok(r);
         }
         self.call(f, args)
     }
 
-    #[cfg(not(feature = "rc-check"))]
     #[cold]
     #[inline(never)]
-    fn call_metered_native_primitive(&mut self, f: u32, primitive: Prim<H>, args: &[u64]) -> R<u64> {
+    fn call_metered_primitive(&mut self, f: u32, primitive: Prim<H>, args: &[u64]) -> R<u64> {
         let metered = self.meter_switch(if self.fns[f as usize].host { 2 } else { 1 });
         let result = primitive(self, args);
         self.meter_switch(metered);
@@ -2168,11 +2956,29 @@ impl<H: Host> Rt<H> {
     pub fn fun_id_of(&mut self, name: Ref<'_, crate::views::Name>) -> u32 {
         if let Some(i) = self.find_name(name) { return i; }
         let name = name.lasting();
-        let i = self.fns.len() as u32;
-        let (kind, host) = self.registered_kind(name);
-        self.install_head(name, None, kind, host);
+        let i = if let Some(directory) = self.linked.get().cloned() {
+            let mut linked = directory.lock().expect("linked function names");
+            let slot = linked.intern(name);
+            self.reserve_links(&linked, slot + 1);
+            (self.fns.imported_len() + slot) as u32
+        } else {
+            let i = self.fns.len() as u32;
+            let (kind, host) = self.registered_kind(name);
+            self.install_head(name, None, kind, host);
+            i
+        };
         self.by_name.insert(NameKey::of(name), i);
         i
+    }
+
+    /// Reserve slots without making another runtime's private declarations
+    /// visible in this runtime's name index.
+    fn reserve_links(&mut self, linked: &LinkNames, end: usize) {
+        for slot in self.fns.added.len()..end {
+            let name = linked.names[slot].acquire().borrow().lasting();
+            let (kind, host) = self.registered_kind(name);
+            self.install_head(name, None, kind, host);
+        }
     }
 
     /// The address of the C function an `extern` declaration `f` names, when a loaded native library defines it.
@@ -2186,6 +2992,7 @@ impl<H: Host> Rt<H> {
     /// as the declaration has them, through Lean's C ABI. Lean code the C function applies (`lean_apply_n`) or calls
     /// (`@[export]` declarations) runs on this runtime ([`crate::capi::Current`]); a trap there is the call's.
     fn call_foreign(&mut self, f: u32, p: usize, args: &[u64]) -> R<u64> {
+        self.check_reader_side_effect()?;
         let (passed, ret) = {
             let head = self.fns[f as usize].head.as_ref().expect("a foreign extern's signature");
             let unsupported = |t: &Ty| matches!(t, Ty::Float | Ty::Float32 | Ty::Struct | Ty::Union);
@@ -2208,18 +3015,19 @@ impl<H: Host> Rt<H> {
         })
     }
 
-    pub(crate) fn registered_kind(&mut self, name: Ref<'_, crate::views::Name>) -> (Kind<H>, bool) {
-        if !self.may_be_registered(name) {
-            return (Kind::Missing, false);
-        }
-        let mut prefixes = smallvec::SmallVec::new();
-        let h = text_hashes(name, &mut prefixes);
-        let over = self.override_of(name, h, &prefixes);
-        let kind = match over.or_else(|| self.prims.get(h, name)) {
-            Some((p, o)) => Kind::prim(p, o),
-            None => Kind::Missing,
-        };
-        (kind, over.is_some())
+    /// The implementation registered for function `name`, and whether it replaces the function (host override).
+    pub(crate) fn registered_kind(&self, name: Ref<'_, crate::views::Name>) -> (Kind<H>, bool) {
+        self.registry().kind(name)
+    }
+
+    /// The registrations, for threads to read together.
+    pub(crate) fn registry(&self) -> Registry<'_, H> {
+        Registry { suffixes: &self.registered_suffixes, prims: &self.prims, overrides: &self.overrides, specialized: &self.specialized }
+    }
+
+    #[cfg(test)]
+    fn override_of(&self, name: Ref<'_, crate::views::Name>, h: u64, prefixes: &[(Ref<'_, crate::views::Name>, u64)]) -> Option<(Prim<H>, Own)> {
+        self.registry().override_of(name, h, prefixes)
     }
 
     pub(crate) fn install_head(&mut self, name: Ref<'static, crate::views::Name>, head: Option<Head>, kind: Kind<H>, host: bool) {
@@ -2228,6 +3036,7 @@ impl<H: Host> Rt<H> {
     }
 
     /// Install a complete directory of validated function heads.
+    #[cfg(test)]
     pub(crate) fn install_imports(&mut self, functions: Vec<Fun<H>>) {
         debug_assert!(self.fns.is_empty() && self.entry.is_empty());
         self.entry.resize_slow(functions.len());
@@ -2240,12 +3049,36 @@ impl<H: Host> Rt<H> {
         rows: crate::load::MappedRows,
         registered: FxHashMap<u32, (Kind<H>, bool)>,
     ) {
-        debug_assert!(self.fns.imported.is_empty());
-        debug_assert!(self.fns.added.is_empty() || self.fns.added.len() == rows.len());
-        self.fns.added = Vec::new();
+        debug_assert!(self.fns.is_empty() || self.fns.len() == rows.len());
+        self.install_mapped_imports_unchecked(rows, registered);
+    }
+
+    fn install_mapped_imports_unchecked(&mut self, rows: crate::load::MappedRows, registered: FxHashMap<u32, (Kind<H>, bool)>) {
         self.by_name = Default::default();
         self.entry.resize_slow(rows.len());
         self.fns.install_mapped(rows, registered);
+    }
+
+    /// Install a lazy directory that extends the one installed, whose functions keep their IDs: nothing has changed
+    /// or added a function since.
+    pub(crate) fn extend_mapped_imports(
+        &mut self,
+        rows: crate::load::MappedRows,
+        registered: FxHashMap<u32, (Kind<H>, bool)>,
+    ) {
+        assert!(self.fns.added.is_empty() && self.fns.changed.is_empty() && self.fns.len() <= rows.len(),
+            "extending an imported directory that changed");
+        self.install_mapped_imports_unchecked(rows, registered);
+    }
+
+    /// Whether the imports can link into a directory without a function of their own each ([`crate::load::load`]): no
+    /// function is registered yet, and adding a declaration has no effect beyond its function (no native code waits for
+    /// one by name, and this process learns none).
+    pub(crate) fn links_directory_privately(&self) -> bool {
+        self.fns.added.is_empty() && self.fns.changed.is_empty() && self.by_name.is_empty()
+            && self.inherited_by_name.is_empty() && self.linked.get().is_none() && self.learning.is_none()
+            && self.signature_errors.is_empty()
+            && self.native.as_ref().is_none_or(|st| st.pending_named.is_empty())
     }
 
     /// Keep the names registered so far as the inherited ones, which a forked process reads but does not write: its
@@ -2290,14 +3123,29 @@ impl<H: Host> Rt<H> {
         self.imported_names.find_hashed(hash, &self.fns, matches)
     }
 
-    /// Find a function by dot-separated string components, releasing the temporary lookup name.
+    /// Find a function by dot-separated string components without allocating temporary `Name` objects.
     pub fn find_str(&self, name: &str) -> Option<u32> {
+        use std::hash::BuildHasher as _;
         // A numeric component is a number (a private name's).
-        let name = name.split('.').fold(Obj::<crate::views::Name>::anonymous_impl(), |n, c| match c.parse::<u64>() {
-            Ok(k) => crate::name::mk_num(n, k),
-            Err(_) => crate::name::mk_str(n, c),
-        });
-        self.find_name(name.borrow())
+        let mut lean_hash = 1723u64;
+        for comp in name.split('.') {
+            let k = match comp.parse::<u64>() {
+                Ok(num) => num,
+                Err(_) => crate::name::string_hash(comp.as_bytes()),
+            };
+            lean_hash = crate::name::mix_hash(lean_hash, k);
+        }
+        let hash = rustc_hash::FxBuildHasher.hash_one(lean_hash);
+        self.find_hashed(hash, |mut cand| {
+            for comp in name.rsplit('.') {
+                cand = match (comp.parse::<u64>(), cand.view()) {
+                    (Ok(num), crate::views::NameView::Num(x)) if x.i().to_machine::<u64>() == Some(num) => x.pre(),
+                    (Err(_), crate::views::NameView::Str(x)) if x.str().bytes() == comp.as_bytes() => x.pre(),
+                    _ => return false,
+                };
+            }
+            cand.is_scalar()
+        })
     }
 
     pub fn name_of(&self, f: u32) -> String {
@@ -2637,8 +3485,9 @@ impl<H: Host> Rt<H> {
         let mut wrong = Vec::new();
         let calls = crate::calls::CALLS.iter().map(|(name, sig)| {
             let Some(f) = self.find_str(name) else { return UNRESOLVED };
-            match &self.fns[f as usize].head {
-                Some(h) => if let Err(e) = sig.check(h) { wrong.push(format!("{name}: {e}")) },
+            match self.fns.check_sig(f as usize, sig) {
+                Some(Ok(())) => {}
+                Some(Err(e)) => wrong.push(format!("{name}: {e}")),
                 None => wrong.push(format!("{name} has no declaration")),
             }
             f
@@ -2658,7 +3507,7 @@ impl<H: Host> Rt<H> {
     }
 
     pub fn arity(&self, f: u32) -> Option<usize> {
-        self.fns[f as usize].head.as_ref().map(|h| h.params_len())
+        self.fns.quick_arity(f as usize)
     }
 
     /// Call function `f` with arguments the caller keeps: those `f` takes owned are retained for it.
@@ -2670,9 +3519,11 @@ impl<H: Host> Rt<H> {
             // The primitive borrows every argument. No owned IR argument crosses this boundary.
             let base = self.frames.len();
             self.frames.push(f);
-            let metered = self.meter_switch(if self.fns[f as usize].host { 2 } else { 1 });
-            let result = p(self, args);
-            self.meter_switch(metered);
+            let result = if self.meter.is_none() {
+                p(self, args)
+            } else {
+                self.call_metered_primitive(f, p, args)
+            };
             self.unwind_frames(base, result.is_err());
             return result;
         }
@@ -2689,8 +3540,12 @@ impl<H: Host> Rt<H> {
 
     /// Call function `f` with arguments as its declaration takes them (owned or borrowed).
     pub fn call(&mut self, f: u32, args: &[u64]) -> R<u64> {
-        let native = self.fns[f as usize].host && self.fns[f as usize].kind.is_prim();
-        let metered = self.meter_switch(if native { 2 } else { 1 });
+        let metered = if self.meter.is_none() {
+            0
+        } else {
+            let native = self.fns[f as usize].host && self.fns[f as usize].kind.is_prim();
+            self.meter_switch(if native { 2 } else { 1 })
+        };
         let base = self.frames.len();
         if base == 0 && let Some(p) = &mut self.profile { p.reset(); }
         #[cfg(feature = "rc-check")]
@@ -2706,7 +3561,9 @@ impl<H: Host> Rt<H> {
         let r = self.call_checked(f, args);
         if base == 0 && let Some(p) = &mut self.profile { p.sample(&[f]); }
         self.unwind_frames(base, r.is_err());
-        self.meter_switch(metered);
+        if self.meter.is_some() {
+            self.meter_switch(metered);
+        }
         r
     }
 
@@ -2789,9 +3646,11 @@ impl<H: Host> Rt<H> {
             }
             self.resolve_primitive_entry(f);
             self.frames.push(f);
-            let metered = self.meter_switch(if self.fns[f as usize].host { 2 } else { 1 });
-            let result = p(self, args);
-            self.meter_switch(metered);
+            let result = if self.meter.is_none() {
+                p(self, args)
+            } else {
+                self.call_metered_primitive(f, p, args)
+            };
             if own == Own::Borrow {
                 if let Entry::Prim(_, mut owned) = self.entry[f as usize] {
                     while owned != 0 {
@@ -2972,11 +3831,27 @@ impl<H: Host> Rt<H> {
         r
     }
 
-    /// Call one-shot initializer `f`: when it runs interpreted from IR with no cached code yet, execute its
-    /// decoded/loaded `Prog` on the stack and drop it right away instead of leaking it permanently.
+    /// Call one-shot initializer `f`: dispatch compiled image/native initializers directly without
+    /// materializing `self.fns[f]` or allocating an `Entry` chunk, and when an initializer runs
+    /// interpreted from IR with no cached code yet, execute its decoded `Prog` on the stack and drop it.
     fn call_oneshot_init(&mut self, f: u32, args: &[u64]) -> R<u64> {
         #[cfg(not(feature = "rc-check"))]
         if !self.trace && self.profile.is_none() && self.learning.is_none() {
+            if !args.is_empty() && self.fns.quick_is_pure_ir(f as usize) == Some(true) {
+                let native = self.fns.quick_native(f as usize).or_else(|| {
+                    self.resolve_image_native(f)
+                        .filter(|&(_, has_params)| has_params)
+                        .map(|(n, _)| n)
+                });
+                if let Some(n) = native {
+                    let metered = self.meter_switch(1);
+                    let base = self.frames.len();
+                    let r = self.call_native(n, args);
+                    self.unwind_frames(base, r.is_err());
+                    self.meter_switch(metered);
+                    return r;
+                }
+            }
             let fun = &self.fns[f as usize];
             if matches!(fun.kind, Kind::Ir)
                 && fun.code.is_none()
@@ -3005,7 +3880,7 @@ impl<H: Host> Rt<H> {
         let mut failed = Vec::new();
         for f in std::mem::take(&mut self.init_order) {
             match self.run_init(f) {
-                Ok(Ok(())) => {}
+                Ok(Ok(())) => self.initialized_startup.push(f),
                 Ok(Err(e)) => failed.push(format!("{}: {}", self.name_of(f), Self::io_error_text(e.borrow()))),
                 Err(Trap(t)) => {
                     self.trapped_frames.clear();
@@ -3036,7 +3911,7 @@ impl<H: Host> Rt<H> {
         if self.inits.contains_key(&f) {
             return Ok(self.initialized_constant(f)?.map(|v| {
                 // The constant table keeps its own lifetime; initialization returns an owned token.
-                if self.fns[f as usize].head.as_ref().unwrap().ret_is_obj() {
+                if self.fns.quick_return_type(f as usize).unwrap().is_obj() {
                     // SAFETY: the initialized constant's owned return reference.
                     drop(unsafe { Obj::from_word(v) });
                 }
@@ -3132,19 +4007,19 @@ impl<H: Host> Rt<H> {
             }
             // The initializer's `IO α` boxes a scalar `α`; the declaration holds it unboxed, as EmitC's
             // initialization unboxes it.
-            let ret = self.fns[f as usize].head.as_ref().unwrap().return_type();
+            let ret = self.fns.quick_return_type(f as usize).unwrap();
             if ret.is_obj() { a.into_raw() as u64 } else { unbox_scalar_ref(&ret, a.borrow()) }
         } else if !self.trace
-            && let Some(n) = self.fns[f as usize].native.or_else(|| self.resolve_image_native(f).map(|(n, _)| n))
+            && let Some(n) = self.fns.quick_native(f as usize).or_else(|| self.resolve_image_native(f).map(|(n, _)| n))
         {
             self.call_native(n, &[])?
-        } else if let Some(code) = self.fns[f as usize].code {
+        } else if let Some(code) = self.fns.quick_code(f as usize) {
             self.enter(f, code, &[])?
         } else {
             let prog = self.code(f);
             self.enter(f, &prog, &[])?
         };
-        let ret_obj = self.fns[f as usize].head.as_ref().unwrap().ret_is_obj();
+        let ret_obj = self.fns.quick_return_type(f as usize).unwrap().is_obj();
         let mut shared = false;
         if ret_obj && v != 0 && v & 1 == 0 {
             // SAFETY: the constant's non-scalar object value, owned until marked persistent below.
@@ -3180,16 +4055,17 @@ impl<H: Host> Rt<H> {
 
     /// Call `g` from the frame at `fp` with arguments `a`: an IR function directly in a new frame, anything else
     /// through [`Rt::call`].
-    #[inline(always)]
+    #[inline(never)]
     fn invoke(&mut self, g: u32, fp: *mut u64, a: &[u32]) -> R<u64> {
         #[cfg(not(feature = "rc-check"))]
         match self.entry.get_copy(g as usize) {
+            Entry::Prim(pf, owned) => return self.invoke_prim(g, pf, owned, fp, a),
+            Entry::Native(n) => return self.invoke_native(n, g, fp, a),
             Entry::Ir(p) if !self.trace => {
                 if let Some(pr) = &mut self.profile { pr.call(&self.frames); }
                 let nfp = self.stack.frame(p, 0)?;
                 for (i, &y) in a.iter().enumerate() {
-                    // SAFETY: `a.len() <= p.nvars` and every index `y` lies within caller frame `fp`.
-                    unsafe { *nfp.add(i) = val(fp, y) };
+                    rt_wr!(nfp, i, rt_fval!(fp, y));
                 }
                 let base = self.frames.len();
                 self.frames.push(g);
@@ -3198,33 +4074,9 @@ impl<H: Host> Rt<H> {
                 self.unwind_frames(base, r.is_err());
                 return r;
             }
-            Entry::Prim(pf, owned) if !self.trace && self.profile.is_none() => {
-                // SAFETY: every index in `a` lies within `fp`; `owned` marks owned arguments of an `Own::Borrow` primitive.
-                return unsafe {
-                    with_vals(fp, a, |vs| {
-                        self.frames.push(g);
-                        let metered = self.meter_switch(if self.fns[g as usize].host { 2 } else { 1 });
-                        let result = pf(self, vs);
-                        self.meter_switch(metered);
-                        let mut m = owned;
-                        while m != 0 {
-                            drop(Obj::from_word(vs[m.trailing_zeros() as usize]));
-                            m &= m - 1;
-                        }
-                        let r = result?;
-                        self.frames.pop();
-                        Ok(r)
-                    })
-                };
-            }
-            Entry::Native(n) if !self.trace => {
-                // SAFETY: every index in `a` lies within `fp`.
-                return unsafe { with_vals(fp, a, |vs| self.call_native(n, vs)) };
-            }
             _ => {}
         }
-        // SAFETY: every index in `a` lies within `fp`.
-        unsafe { with_vals(fp, a, |vs| self.call(g, vs)) }
+        self.invoke_slow(g, fp, a)
     }
 
     #[inline(always)]
@@ -3316,27 +4168,85 @@ impl<H: Host> Rt<H> {
         Ok(e)
     }
 
+    #[cold]
+    #[inline(never)]
+    fn ext_proj_cold<'a>(&mut self, o: Ref<'a>, i: usize) -> R<Ref<'a>> {
+        H::ext_proj(self, o, i)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn ext_tag_cold(&mut self, o: Ref<'_>) -> R<usize> {
+        H::ext_tag(self, o)
+    }
+
     #[inline(always)]
     fn proj_ref<'a>(&mut self, o: Ref<'a>, i: usize) -> R<Ref<'a>> {
         if let Some(fields) = o.ctor_fields() {
             Ok(fields[i])
         } else {
-            H::ext_proj(self, o, i)
+            self.ext_proj_cold(o, i)
         }
     }
 
     #[cfg(not(feature = "rc-check"))]
-    #[inline(always)]
+    #[inline(never)]
+    fn invoke_prim(&mut self, g: u32, pf: Prim<H>, owned: u64, fp: *mut u64, a: &[u32]) -> R<u64> {
+        if !self.trace && self.profile.is_none() {
+            // SAFETY: every index in `a` lies within `fp`.
+            return unsafe { with_vals(fp, a, |vs| self.call_prim_fast(g, pf, owned, vs)) };
+        }
+        // SAFETY: every index in `a` lies within `fp`.
+        unsafe { with_vals(fp, a, |vs| self.call(g, vs)) }
+    }
+
+    #[cfg(not(feature = "rc-check"))]
+    #[inline(never)]
+    fn invoke_native(&mut self, n: crate::native::NativeFn, g: u32, fp: *mut u64, a: &[u32]) -> R<u64> {
+        if !self.trace {
+            // SAFETY: every index in `a` lies within `fp`.
+            return unsafe { with_vals(fp, a, |vs| self.call_native(n, vs)) };
+        }
+        // SAFETY: every index in `a` lies within `fp`.
+        unsafe { with_vals(fp, a, |vs| self.call(g, vs)) }
+    }
+
+    #[inline(never)]
+    fn invoke_slow(&mut self, g: u32, fp: *mut u64, a: &[u32]) -> R<u64> {
+        // SAFETY: every index in `a` lies within `fp`.
+        unsafe { with_vals(fp, a, |vs| self.call(g, vs)) }
+    }
+
+    #[cfg(not(feature = "rc-check"))]
+    #[cold]
+    #[inline(never)]
+    fn tail_frame_heap(&mut self, q: &Prog, fp: *mut u64, fixed: usize, a: &[u32]) -> R<*mut u64> {
+        let mut heap = Vec::with_capacity(a.len());
+        for &y in a {
+            heap.push(rt_fval!(fp, y));
+        }
+        self.stack.pop(fp);
+        let nfp = self.stack.frame(q, 0)?;
+        for (i, v) in heap.into_iter().enumerate() {
+            rt_wr!(nfp, fixed + i, v);
+        }
+        Ok(nfp)
+    }
+
+    #[cfg(not(feature = "rc-check"))]
+    #[inline(never)]
+    /// Cold/object path for [`Op::Bi2`] and [`Op::BiCase`].
+    ///
     /// # Safety
     /// Words in `a` must hold valid live Lean object values (owned or borrowed as required by `bi`).
-    unsafe fn eval_bi2(&mut self, bi: Bi, a: [u64; 2]) -> R<Option<u64>> {
+    unsafe fn eval_bi2_slow(&mut self, bi: Bi, a: [u64; 2]) -> R<Option<u64>> {
         if self.file_name_ptr != 0 {
             match bi {
-                Bi::StrEq => {
+                Bi::StrEq | Bi::StrAppend => {
                     self.observe_str(a[0] as usize);
                     self.observe_str(a[1] as usize);
                 }
-                Bi::StrAtEnd | Bi::StrGet { .. } | Bi::StrNext { .. } | Bi::BytesSize { string: true } => {
+                Bi::StrPush | Bi::StrAtEnd | Bi::StrGet { .. } | Bi::StrNext { .. } | Bi::BytesSize { string: true } => {
                     self.observe_str(a[0] as usize);
                 }
                 Bi::NameStr => {
@@ -3348,6 +4258,8 @@ impl<H: Host> Rt<H> {
         // SAFETY: caller guarantees `a` holds valid live Lean values matching `bi`'s ABI.
         unsafe {
             Ok(match bi {
+                Bi::StrAppend => Some(Obj::from_word(a[0]).cast::<crate::view::Str>().push_str(Ref::from_word(a[1]).cast()).into_raw() as u64),
+                Bi::StrPush => Some(Obj::from_word(a[0]).cast::<crate::view::Str>().push_char(char::from_u32(a[1] as u32).unwrap_or('\u{fffd}')).into_raw() as u64),
                 Bi::ExprApp => Some(self.expr_app(Obj::from_word(a[0]), Obj::from_word(a[1]))?.into_raw() as u64),
                 Bi::ExprCleanup => Some(self.cleanup_annotations(Obj::from_word(a[0]))?.into_raw() as u64),
                 Bi::ExprHash => Some(self.expr_data(Ref::from_word(a[0]))? as u32 as u64),
@@ -3367,6 +4279,278 @@ impl<H: Host> Rt<H> {
         Ok(if e.same(root.borrow()) { root } else { e.to_owned() })
     }
 
+    #[cold]
+    #[inline(never)]
+    fn trap_case_missing(&self, tg: usize, y: u32, addr: Option<usize>) -> R<u64> {
+        match addr {
+            Some(a) => trap(format!("no alternative for tag {tg} of x_{y} = {a:x} in {}", self.name_of(self.current()))),
+            None => trap(format!("no alternative for tag {tg} of x_{y} in {}", self.name_of(self.current()))),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn trap_unreachable(&self) -> R<u64> {
+        trap(format!("unreachable code in {}", self.name_of(self.current())))
+    }
+
+    #[inline(never)]
+    fn op_ctor(&mut self, cidx: u8, scalar: usize, fp: *mut u64, fields: &[u32]) -> u64 {
+        let o = Obj::ctor_of(cidx, fields.iter().map(|&y| rt_obj_at!(fp, y)), scalar);
+        o.into_raw() as u64
+    }
+
+    #[inline(never)]
+    fn op_ref_read(&mut self, r: Ref<'_>, take: bool, fp: *mut u64, args: &[u32], g: u32) -> R<u64> {
+        #[cfg(not(feature = "rc-check"))]
+        if !self.trace {
+            if take {
+                self.check_shared_ref_write(r)?;
+                self.note_ref_before_write(r);
+            }
+            let value = r.read_ref_cell(take).into_raw();
+            if take && (r.is_shared_cell() || r.cell_context() == crate::obj::ESCAPED_CONTEXT) {
+                self.taken.insert(r.addr(), value as usize);
+            }
+            return Ok(value as u64);
+        }
+        #[cfg(feature = "rc-check")]
+        let _ = (r, take);
+        self.invoke(g, fp, args)
+    }
+
+    #[inline(never)]
+    fn op_ref_write(&mut self, swap: bool, fp: *mut u64, args: &[u32], g: u32) -> R<u64> {
+        #[cfg(not(feature = "rc-check"))]
+        if !self.trace {
+            let (r, v) = (rt_ref_at!(fp, args[2]), rt_obj_at!(fp, args[3]));
+            if swap {
+                let old = crate::prims::sys::swap_ref(self, r, v)?;
+                return Ok(old.into_raw() as u64);
+            } else {
+                crate::prims::sys::ref_set(self, r, v)?;
+                return Ok(bx(0) as u64);
+            }
+        }
+        #[cfg(feature = "rc-check")]
+        let _ = swap;
+        self.invoke(g, fp, args)
+    }
+
+    #[inline(never)]
+    fn op_bi(&mut self, bi: Bi, fp: *mut u64, args: &[u32], g: u32) -> R<u64> {
+        #[cfg(feature = "rc-check")]
+        let _ = bi;
+        #[cfg(not(feature = "rc-check"))]
+        if !self.trace {
+            let mut v = [0u64; INLINE_ARGS];
+            for (d, &y) in v.iter_mut().zip(args) {
+                *d = rt_fval!(fp, y);
+            }
+            if self.file_name_ptr != 0
+                && matches!(bi, Bi::StrGet { .. } | Bi::StrNext { .. } | Bi::ByteGet { string: true, .. })
+            {
+                self.observe_str(v[0] as usize);
+            }
+            if let Some(r) = eval_bi_obj(bi, &v) {
+                return Ok(r);
+            }
+        }
+        self.invoke(g, fp, args)
+    }
+
+    #[inline(never)]
+    fn op_reset(o: Obj, n: usize) -> u64 {
+        o.reset_ctor(n).into_raw() as u64
+    }
+
+    #[inline(never)]
+    fn op_reuse(o: Obj, cidx: u8, scalar: usize, upd: bool, fp: *mut u64, args: &[u32]) -> u64 {
+        o.reuse_ctor_of(cidx, scalar, upd, args.iter().map(|&z| rt_obj_at!(fp, z))).into_raw() as u64
+    }
+
+    #[inline(never)]
+    fn op_sproj(&mut self, r: Ref<'_>, n: usize, off: usize, sc: Sc) -> R<u64> {
+        if r.is_external() {
+            H::ext_sproj(self, r, n, off)
+        } else {
+            Ok(match sc {
+                Sc::U8 => r.scalar_field::<u8>(n, off) as u64,
+                Sc::U16 => r.scalar_field::<u16>(n, off) as u64,
+                Sc::U32 | Sc::Float32 => r.scalar_field::<u32>(n, off) as u64,
+                _ => r.scalar_field::<u64>(n, off),
+            })
+        }
+    }
+
+    #[inline(never)]
+    fn op_pap(&mut self, g: u32, fp: *mut u64, fields: &[u32]) -> R<u64> {
+        // A function whose IR the runtime lacks is the host's to resolve, as for a call.
+        let arity = match self.arity(g) {
+            Some(arity) => arity,
+            None => {
+                H::resolve(self, g)?;
+                self.arity(g).ok_or_else(|| Trap(format!("partial application of {} without a declaration", self.name_of(g))))?
+            }
+        };
+        let c = Obj::closure_from_fn(g, arity as u16, fields.len() as u16, |i| rt_obj_at!(fp, fields[i]));
+        Ok(c.into_raw() as u64)
+    }
+
+    #[inline(never)]
+    fn op_box(sc: Sc, v: u64) -> u64 { box_sc(sc, v) }
+
+    #[inline(never)]
+    fn op_unbox(sc: Sc, r: Ref<'_>) -> u64 { unbox_sc(sc, r) }
+
+    #[inline(never)]
+    fn op_set(x: Obj, i: usize, y: Obj) {
+        let mut o = std::mem::ManuallyDrop::new(x);
+        o.set_field_unowned(i, y);
+    }
+
+    #[inline(never)]
+    fn op_set_tag(x: Obj, c: u8) {
+        let mut o = std::mem::ManuallyDrop::new(x);
+        o.set_tag(c);
+    }
+
+    #[inline(never)]
+    fn op_uset(x: Obj, i: usize, v: u64) {
+        let mut o = std::mem::ManuallyDrop::new(x);
+        o.set_usize_field(i, v as usize);
+    }
+
+    #[inline(never)]
+    fn op_sset(x: Obj, n: usize, off: usize, v: u64, sc: Sc) {
+        let mut o = std::mem::ManuallyDrop::new(x);
+        match sc {
+            Sc::U8 => o.set_scalar_field(n, off, v as u8),
+            Sc::U16 => o.set_scalar_field(n, off, v as u16),
+            Sc::U32 | Sc::Float32 => o.set_scalar_field(n, off, v as u32),
+            _ => o.set_scalar_field(n, off, v),
+        }
+    }
+
+    #[inline(never)]
+    fn op_apply_slow(&mut self, c: Obj, fp: *mut u64, args: &[u32]) -> R<u64> {
+        #[cfg(not(feature = "rc-check"))]
+        if !self.trace
+            && let Some((g, arity, fixed)) = c.borrow().closure_info()
+            && fixed + args.len() == arity
+        {
+            let ent = self.entry.get_copy(g as usize);
+            return with_closure_args(
+                c,
+                // SAFETY: `dst.len() == args.len()` and `args` indices lie in `fp`.
+                |dst| unsafe { copy_args(dst.as_mut_ptr(), fp, args) },
+                |values| self.call_applied_entry(ent, g, values),
+            );
+        }
+        // SAFETY: `args` indices lie in `fp` and hold owned Lean values transferred to `apply_words`.
+        let r = unsafe { with_vals(fp, args, |vs| self.apply_words(c, vs)) }?;
+        Ok(r.into_raw() as u64)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn op_wide(&mut self, w: WideOp, fp: *mut u64, args_ptr: *const u32, tables_ptr: *const u32) -> R<WideFlow> {
+        match w {
+            WideOp::Ctor { x, cidx, size, scalar, a } => {
+                let v = self.op_ctor(cidx as u8, scalar as usize, fp, rt_sl!(args_ptr, a, size));
+                rt_wr!(fp, x, v);
+            }
+            WideOp::CtorRet { cidx, size, scalar, a } => {
+                return Ok(WideFlow::Ret(self.op_ctor(cidx as u8, scalar as usize, fp, rt_sl!(args_ptr, a, size))));
+            }
+            WideOp::Reset { x, n, y } => rt_wr!(fp, x, Self::op_reset(rt_obj_at!(fp, y), n as usize)),
+            WideOp::Reuse { x, y, cidx, size, scalar, upd, a } => {
+                rt_wr!(fp, x, Self::op_reuse(rt_obj_at!(fp, y), cidx as u8, scalar as usize, upd, fp, rt_sl!(args_ptr, a, size)));
+            }
+            WideOp::Proj { x, i, y } => {
+                let v = self.proj_ref(rt_ref_at!(fp, y), i as usize)?.addr() as u64;
+                rt_wr!(fp, x, v);
+            }
+            WideOp::UProj { x, i, y } => rt_wr!(fp, x, rt_ref_at!(fp, y).scalar_field::<u64>(i as usize, 0)),
+            WideOp::SProj { x, n, off, y, sc } => {
+                let v = self.op_sproj(rt_ref_at!(fp, y), n as usize, off as usize, sc)?;
+                rt_wr!(fp, x, v);
+            }
+            WideOp::Fap { x, f, a, n } => {
+                let v = self.invoke(f, fp, rt_sl!(args_ptr, a, n))?;
+                rt_wr!(fp, x, v);
+            }
+            WideOp::Pap { x, f, a, n } => {
+                let v = self.op_pap(f, fp, rt_sl!(args_ptr, a, n))?;
+                rt_wr!(fp, x, v);
+            }
+            WideOp::Ap { x, c, a, n } => {
+                let v = self.op_apply_slow(rt_obj_at!(fp, c), fp, rt_sl!(args_ptr, a, n))?;
+                rt_wr!(fp, x, v);
+            }
+            WideOp::Tail { f, a, n } => return Ok(WideFlow::Ret(self.invoke(f, fp, rt_sl!(args_ptr, a, n))?)),
+            WideOp::TailAp { c, a, n } => return Ok(WideFlow::Ret(self.op_apply_slow(rt_obj_at!(fp, c), fp, rt_sl!(args_ptr, a, n))?)),
+            WideOp::Box { x, y, sc } => rt_wr!(fp, x, Self::op_box(sc, rt_fval!(fp, y))),
+            WideOp::Unbox { x, y, sc } => rt_wr!(fp, x, Self::op_unbox(sc, rt_ref_at!(fp, y))),
+            WideOp::Val { x, v } => rt_wr!(fp, x, v),
+            WideOp::Constant { x, f } => {
+                let v = self.invoke(f, fp, &[])?;
+                rt_wr!(fp, x, v);
+            }
+            WideOp::IsShared { x, y } => rt_wr!(fp, x, rt_ref_at!(fp, y).is_shared() as u64),
+            WideOp::Set { x, i, y } => Self::op_set(rt_obj_at!(fp, x), i as usize, rt_obj_at!(fp, y)),
+            WideOp::SetTag { x, c } => Self::op_set_tag(rt_obj_at!(fp, x), c as u8),
+            WideOp::USet { x, i, y } => Self::op_uset(rt_obj_at!(fp, x), i as usize, rt_fval!(fp, y)),
+            WideOp::SSet { x, n, off, y, sc } => Self::op_sset(rt_obj_at!(fp, x), n as usize, off as usize, rt_fval!(fp, y), sc),
+            WideOp::Inc { x, n } => rt_ref_at!(fp, x).retain_n(n),
+            WideOp::Incs { a, n } => {
+                for pair in rt_sl!(args_ptr, a, 2 * n).chunks_exact(2) {
+                    rt_ref_at!(fp, pair[0]).retain_n(pair[1]);
+                }
+            }
+            WideOp::Dec { x } => drop(rt_obj_at!(fp, x)),
+            WideOp::Decs { a, n } => {
+                for &y in rt_sl!(args_ptr, a, n) { drop(rt_obj_at!(fp, y)); }
+            }
+            WideOp::Del { x } => rt_obj_at!(fp, x).del(),
+            WideOp::Ret { y } => return Ok(WideFlow::Ret(rt_fval!(fp, y))),
+            WideOp::Jmp { to, a, n } => {
+                for pair in rt_sl!(args_ptr, a, 2 * n).chunks_exact(2) {
+                    rt_wr!(fp, pair[0], rt_fval!(fp, pair[1]));
+                }
+                return Ok(WideFlow::Jump(to));
+            }
+            WideOp::Case { y, t, len } => {
+                let r = rt_ref_at!(fp, y);
+                let tg = match r.header() {
+                    None => r.unbox(),
+                    Some(h) if h.tag == EXTERNAL => self.ext_tag_cold(r)?,
+                    Some(h) => h.tag as usize,
+                };
+                let e = if tg < len as usize { rt_table_at!(tables_ptr, t as usize + tg) } else { rt_table_at!(tables_ptr, t as usize + len as usize) };
+                if e == NONE { return self.trap_case_missing(tg, y, Some(r.addr())).map(WideFlow::Ret); }
+                return Ok(WideFlow::Jump(e));
+            }
+            WideOp::CaseU { y, t, len } => {
+                let tg = rt_fval!(fp, y) as usize;
+                let e = if tg < len as usize { rt_table_at!(tables_ptr, t as usize + tg) } else { rt_table_at!(tables_ptr, t as usize + len as usize) };
+                if e == NONE { return self.trap_case_missing(tg, y, Some(tg)).map(WideFlow::Ret); }
+                return Ok(WideFlow::Jump(e));
+            }
+            WideOp::Bi { x, bi, a, n, f } => {
+                let v = self.op_bi(bi, fp, rt_sl!(args_ptr, a, n), f)?;
+                rt_wr!(fp, x, v);
+            }
+            WideOp::TailSelf { a, n } => {
+                for pair in rt_sl!(args_ptr, a, 2 * n).chunks_exact(2) {
+                    rt_wr!(fp, pair[0], rt_fval!(fp, pair[1]));
+                }
+                return Ok(WideFlow::Jump(0));
+            }
+        }
+        Ok(WideFlow::Next)
+    }
+
     /// Run body `p` in the frame at `fp`. Calls to functions that run from IR continue in this loop: the
     /// callee's frame follows the words of its return ([`RET`]: the caller's body, its frame, the operation after
     /// the call, and the result variable), and `depth` counts the calls the loop is in.
@@ -3375,49 +4559,11 @@ impl<H: Host> Rt<H> {
         let (mut ops, mut args, mut tables) = (p.ops.as_ptr(), p.args.as_ptr(), p.tables.as_ptr());
         // Sampling charges inline primitives to their caller, as it does inlined IR bodies.
         let inline = !self.trace;
-        // Argument list `n` from `a` of the side array.
-        macro_rules! sl {
-            ($a:expr, $n:expr) => {{
-                // SAFETY: `flatten` emits `(a, n)` slices within `p.args`.
-                #[allow(unused_unsafe)]
-                let s = unsafe { std::slice::from_raw_parts(args.add($a as usize), $n as usize) };
-                s
-            }};
-        }
-        macro_rules! fval {
-            ($x:expr) => {{
-                // SAFETY: `flatten` allocates `p.nvars` frame slots at `fp` covering every variable index `$x`.
-                #[allow(unused_unsafe)]
-                let v: u64 = unsafe { *fp.add($x as usize) };
-                v
-            }};
-        }
-        macro_rules! ref_at {
-            ($x:expr) => {{
-                // SAFETY: variable `$x` in `fp` holds a live Lean value for this instruction.
-                #[allow(unused_unsafe)]
-                let r: Ref<'_> = unsafe { Ref::from_word(*fp.add($x as usize)) };
-                r
-            }};
-        }
-        macro_rules! obj_at {
-            ($x:expr) => {{
-                // SAFETY: variable `$x` in `fp` holds an owned Lean value consumed (or exclusively mutated) by this instruction.
-                #[allow(unused_unsafe)]
-                let o: Obj = unsafe { Obj::from_word(*fp.add($x as usize)) };
-                o
-            }};
-        }
-        macro_rules! wr {
-            ($x:expr, $v:expr) => {{
-                let v = $v;
-                // SAFETY: `flatten` allocates `p.nvars` frame slots at `fp` covering variable index `$x`.
-                #[allow(unused_unsafe)]
-                unsafe {
-                    *fp.add($x as usize) = v
-                }
-            }};
-        }
+        macro_rules! sl { ($a:expr, $n:expr) => { rt_sl!(args, $a, $n) }; }
+        macro_rules! fval { ($x:expr) => { rt_fval!(fp, $x) }; }
+        macro_rules! ref_at { ($x:expr) => { rt_ref_at!(fp, $x) }; }
+        macro_rules! obj_at { ($x:expr) => { rt_obj_at!(fp, $x) }; }
+        macro_rules! wr { ($x:expr, $v:expr) => { rt_wr!(fp, $x, $v) }; }
         let mut pc = ops;
         macro_rules! jump {
             ($to:expr) => {{
@@ -3426,12 +4572,7 @@ impl<H: Host> Rt<H> {
                 pc = target;
             }};
         }
-        macro_rules! table_at {
-            ($idx:expr) => {{
-                // SAFETY: `flatten` sizes each branch table in `p.tables` for every index read here.
-                unsafe { *tables.add($idx) }
-            }};
-        }
+        macro_rules! table_at { ($idx:expr) => { rt_table_at!(tables, $idx) }; }
         macro_rules! entry_of {
             ($g:expr) => {{
                 self.entry.get_copy($g as usize)
@@ -3455,102 +4596,59 @@ impl<H: Host> Rt<H> {
                 wr!(x, v);
             }};
         }
-        macro_rules! apply_closure {
-            ($tail:expr, $x:ident, $c:ident, $a:ident, $n:ident) => {{
-                let (tail, x, c, a, n) = ($tail, $x, $c, $a, $n);
-                // A closure of a function that runs from IR, applied to the arguments it lacks: its call
-                // continues in this loop, as `Fap`'s, the closure consumed as `apply` consumes it.
-                #[cfg(not(feature = "rc-check"))]
-                {
-                    if !self.trace && let Some((g, arity, fixed)) = ref_at!(c).closure_info() {
-                        if fixed + n as usize == arity
-                            && let Entry::Ir(q) = entry_of!(g)
-                        {
-                            if let Some(pr) = &mut self.profile { pr.call(&self.frames); }
-                            let co = obj_at!(c);
-                            let nfp = if tail {
-                                // The argument variables overlap the caller's replacement frame.
-                                // SAFETY: `sl!(a, n)` indices lie in `fp`; `nfp` has room for `arity == fixed + n` arguments.
-                                unsafe { with_vals(fp, sl!(a, n), |values| {
-                                    self.stack.pop(fp);
-                                    let nfp = self.stack.frame(q, 0)?;
-                                    std::ptr::copy_nonoverlapping(values.as_ptr(), nfp.add(fixed), values.len());
-                                    Ok::<_, Trap>(nfp)
-                                }) }?
-                            } else { self.stack.frame(q, RET)? };
-                            // SAFETY: `nfp` has room for `fixed` captured arguments at `0..fixed`.
-                            let cap_dst = unsafe { std::slice::from_raw_parts_mut(nfp, fixed) };
-                            co.take_closure_captures(cap_dst);
-                            if !tail {
-                                // SAFETY: `nfp.add(fixed)` has room for `n` new arguments; `sl!(a, n)` indices lie in `fp`.
-                                unsafe { copy_args(nfp.add(fixed), fp, sl!(a, n)); }
-                            }
-                            if tail {
-                                *self.frames.last_mut().expect("IR tail caller") = g;
-                            } else {
-                                self.frames.push(g);
-                                // SAFETY: `self.stack.frame(q, RET)` reserved `RET` return words below `nfp`.
-                                unsafe {
-                                    let r = nfp.sub(RET as usize);
-                                    *r = p as *const Prog as u64;
-                                    *r.add(1) = fp as u64;
-                                    *r.add(2) = pc as u64;
-                                    *r.add(3) = x as u64;
-                                }
-                                depth += 1;
-                            }
-                            (p, fp) = (q, nfp);
-                            (ops, args, tables) = (p.ops.as_ptr(), p.args.as_ptr(), p.tables.as_ptr());
-                            pc = ops;
-                            continue;
-                        }
-                        if fixed + n as usize == arity {
-                            let result = with_closure_args(
-                                obj_at!(c),
-                                // SAFETY: `dst.len() == n` and `sl!(a, n)` indices lie in `fp`.
-                                |dst| unsafe { copy_args(dst.as_mut_ptr(), fp, sl!(a, n)) },
-                                |values| self.call_applied(g, values),
-                            )?;
-                            if tail { return_value!(result); } else { wr!(x, result); }
-                            continue;
-                        }
-                    }
-                }
-                // SAFETY: `sl!(a, n)` indices lie in `fp` and hold owned Lean values transferred to `apply_words`.
-                let r = unsafe { with_vals(fp, sl!(a, n), |vs| self.apply_words(obj_at!(c), vs)) }?;
-                if tail { return_value!(r.into_raw() as u64); } else { wr!(x, r.into_raw() as u64); }
-            }};
-        }
         loop {
             // SAFETY: `pc` points to a valid `Op` inside `p.ops` (programs end with a terminator).
             let op = unsafe { &*pc };
             // SAFETY: advancing past the fetched `Op` stays within or at the end of `p.ops`.
             pc = unsafe { pc.add(1) };
             match *op {
-                Op::Tail { f: g, a, n, .. } => {
+                Op::Tail { f: g, a, n } => {
+                    let ent = entry_of!(g);
+                    let sl_a = sl!(a, n);
                     #[cfg(not(feature = "rc-check"))]
-                    if let Entry::Ir(q) = entry_of!(g)
-                        && !self.trace
-                    {
-                        if let Some(pr) = &mut self.profile { pr.call(&self.frames); }
-                        // Arguments can overlap the replacement frame. Its return words remain below fp.
-                        // SAFETY: `sl!(a, n)` indices lie in `fp`; `nfp` has room for `q.np == n` arguments.
-                        let nfp = unsafe { with_vals(fp, sl!(a, n), |values| {
-                            self.stack.pop(fp);
-                            let nfp = self.stack.frame(q, 0)?;
-                            std::ptr::copy_nonoverlapping(values.as_ptr(), nfp, values.len());
-                            Ok::<_, Trap>(nfp)
-                        }) }?;
-                        *self.frames.last_mut().expect("IR tail caller") = g;
-                        (p, fp) = (q, nfp);
-                        (ops, args, tables) = (p.ops.as_ptr(), p.args.as_ptr(), p.tables.as_ptr());
-                        pc = ops;
-                        continue;
+                    match ent {
+                        Entry::Ir(q) if !self.trace => {
+                            if let Some(pr) = &mut self.profile { pr.call(&self.frames); }
+                            let nfp = if sl_a.len() <= INLINE {
+                                let mut tmp = [0u64; INLINE];
+                                for (d, &y) in tmp.iter_mut().zip(sl_a) { *d = fval!(y); }
+                                self.stack.pop(fp);
+                                let nfp = self.stack.frame(q, 0)?;
+                                for (i, &v) in tmp[..sl_a.len()].iter().enumerate() { rt_wr!(nfp, i, v); }
+                                nfp
+                            } else {
+                                self.tail_frame_heap(q, fp, 0, sl_a)?
+                            };
+                            *self.frames.last_mut().expect("IR tail caller") = g;
+                            (p, fp) = (q, nfp);
+                            (ops, args, tables) = (p.ops.as_ptr(), p.args.as_ptr(), p.tables.as_ptr());
+                            pc = ops;
+                            continue;
+                        }
+                        Entry::Prim(pf, owned) => {
+                            let v = self.invoke_prim(g, pf, owned, fp, sl_a)?;
+                            return_value!(v);
+                            continue;
+                        }
+                        Entry::Native(nf) => {
+                            let v = self.invoke_native(nf, g, fp, sl_a)?;
+                            return_value!(v);
+                            continue;
+                        }
+                        _ => {}
                     }
-                    let v = self.invoke(g, fp, sl!(a, n))?;
+                    let v = self.invoke_slow(g, fp, sl_a)?;
                     return_value!(v);
                 }
-                Op::Fap { x, f: g, a, n } => {
+                Op::Fap { x, f: g, a, .. } | Op::IncFap { x, f: g, a, .. } => {
+                    let n = match *op {
+                        Op::IncFap { value, count, n, .. } => {
+                            ref_at!(value).retain_n(count as u32);
+                            n as u16
+                        }
+                        Op::Fap { n, .. } => n,
+                        _ => unreachable!(),
+                    };
                     let ent = entry_of!(g);
                     #[cfg(not(feature = "rc-check"))]
                     if let Entry::Ir(q) = ent
@@ -3575,17 +4673,19 @@ impl<H: Host> Rt<H> {
                         pc = ops;
                         continue;
                     }
-                    match ent {
-                        Entry::Const(v) => { wr!(x, v); continue; }
+                    let v = match ent {
+                        Entry::Const(v) => v,
                         Entry::ConstShared(v) => {
                             // SAFETY: `v` is a permanent shared constant object.
                             unsafe { Ref::from_word(v) }.retain_n(1);
-                            wr!(x, v);
-                            continue;
+                            v
                         }
-                        _ => {}
-                    }
-                    let v = self.invoke(g, fp, sl!(a, n))?;
+                        #[cfg(not(feature = "rc-check"))]
+                        Entry::Prim(pf, owned) => self.invoke_prim(g, pf, owned, fp, sl!(a, n))?,
+                        #[cfg(not(feature = "rc-check"))]
+                        Entry::Native(nf) => self.invoke_native(nf, g, fp, sl!(a, n))?,
+                        _ => self.invoke_slow(g, fp, sl!(a, n))?,
+                    };
                     wr!(x, v);
                 }
                 Op::Constant { x, f: g } => {
@@ -3610,11 +4710,24 @@ impl<H: Host> Rt<H> {
                     let value = self.proj_ref(ref_at!(z), j as usize)?.addr() as u64;
                     wr!(next, value);
                 }
-                Op::Inc { x, n } => ref_at!(x).retain_n(n),
+                Op::Inc { x, n } => ref_at!(x).retain_n(n as u32),
+                Op::Inc2 { x0, n0, x1, n1 } => {
+                    ref_at!(x0).retain_n(n0 as u32);
+                    ref_at!(x1).retain_n(n1 as u32);
+                }
                 Op::Dec { x } => drop(obj_at!(x)),
+                Op::Dec2 { x0, x1 } => {
+                    drop(obj_at!(x0));
+                    drop(obj_at!(x1));
+                }
+                Op::Dec3 { x0, x1, x2 } => {
+                    drop(obj_at!(x0));
+                    drop(obj_at!(x1));
+                    drop(obj_at!(x2));
+                }
                 Op::Incs { a, n } => {
-                    for p in sl!(a, 2 * n).chunks_exact(2) {
-                        ref_at!(p[0]).retain_n(p[1]);
+                    for pair in sl!(a, 2 * n as u32).chunks_exact(2) {
+                        ref_at!(pair[0]).retain_n(pair[1]);
                     }
                 }
                 Op::Decs { a, n } => {
@@ -3624,15 +4737,15 @@ impl<H: Host> Rt<H> {
                 }
                 Op::ProjInc { x, i, y, n } => {
                     let v = self.proj_ref(ref_at!(y), i as usize)?;
-                    v.retain_n(n);
+                    v.retain_n(n as u32);
                     wr!(x, v.addr() as u64);
                 }
                 Op::TakeProj { x, i, y, n } => {
-                    let v = match obj_at!(y).take_ctor_field(i as usize, n) {
+                    let v = match obj_at!(y).take_ctor_field(i as usize, n as u32) {
                         Ok(v) => v.into_raw() as u64,
                         Err(o) => {
-                            let v = H::ext_proj(self, o.borrow(), i as usize)?;
-                            v.retain_n(n);
+                            let v = self.ext_proj_cold(o.borrow(), i as usize)?;
+                            v.retain_n(n as u32);
                             let word = v.addr() as u64;
                             drop(o);
                             word
@@ -3640,25 +4753,55 @@ impl<H: Host> Rt<H> {
                     };
                     wr!(x, v);
                 }
+                Op::Case1 { y, t0, def } => {
+                    let r = ref_at!(y);
+                    let tg = match r.header() {
+                        None => r.unbox(),
+                        Some(h) if h.tag == EXTERNAL => self.ext_tag_cold(r)?,
+                        Some(h) => h.tag as usize,
+                    };
+                    let e = if tg == 0 { t0 } else { def };
+                    if e == NONE { return self.trap_case_missing(tg, y as u32, Some(r.addr())); }
+                    jump!(e);
+                }
+                Op::Case2 { y, t0, t1 } => {
+                    let r = ref_at!(y);
+                    let tg = match r.header() {
+                        None => r.unbox(),
+                        Some(h) if h.tag == EXTERNAL => self.ext_tag_cold(r)?,
+                        Some(h) => h.tag as usize,
+                    };
+                    let e = if tg == 0 { t0 } else if tg == 1 { t1 } else { NONE };
+                    if e == NONE { return self.trap_case_missing(tg, y as u32, Some(r.addr())); }
+                    jump!(e);
+                }
                 Op::Case { y, t, len } => {
                     let r = ref_at!(y);
                     let tg = match r.header() {
                         None => r.unbox(),
-                        Some(h) if h.tag == EXTERNAL => H::ext_tag(self, r)?,
+                        Some(h) if h.tag == EXTERNAL => self.ext_tag_cold(r)?,
                         Some(h) => h.tag as usize,
                     };
-                    let e = if tg < len as usize { table_at!(t as usize + tg) } else { table_at!((t + len) as usize) };
-                    if e == NONE {
-                        return trap(format!("no alternative for tag {tg} of x_{y} = {:x} in {}", r.addr(), self.name_of(self.current())));
-                    }
+                    let e = if tg < len as usize { table_at!(t as usize + tg) } else { table_at!(t as usize + len as usize) };
+                    if e == NONE { return self.trap_case_missing(tg, y as u32, Some(r.addr())); }
+                    jump!(e);
+                }
+                Op::Case1U { y, t0, def } => {
+                    let tg = fval!(y) as usize;
+                    let e = if tg == 0 { t0 } else { def };
+                    if e == NONE { return self.trap_case_missing(tg, y as u32, Some(tg)); }
+                    jump!(e);
+                }
+                Op::Case2U { y, t0, t1 } => {
+                    let tg = fval!(y) as usize;
+                    let e = if tg == 0 { t0 } else if tg == 1 { t1 } else { NONE };
+                    if e == NONE { return self.trap_case_missing(tg, y as u32, Some(tg)); }
                     jump!(e);
                 }
                 Op::CaseU { y, t, len } => {
                     let tg = fval!(y) as usize;
-                    let e = if tg < len as usize { table_at!(t as usize + tg) } else { table_at!((t + len) as usize) };
-                    if e == NONE {
-                        return trap(format!("no alternative for tag {tg} of x_{y} = {tg:x} in {}", self.name_of(self.current())));
-                    }
+                    let e = if tg < len as usize { table_at!(t as usize + tg) } else { table_at!(t as usize + len as usize) };
+                    if e == NONE { return self.trap_case_missing(tg, y as u32, Some(tg)); }
                     jump!(e);
                 }
                 Op::Ret { y } => {
@@ -3667,240 +4810,272 @@ impl<H: Host> Rt<H> {
                 Op::ValRet { v } => {
                     return_value!(v);
                 }
+                Op::Ctor1 { x, y0, cidx } => {
+                    wr!(x, Obj::ctor(cidx, [obj_at!(y0)], 0).into_raw() as u64);
+                }
+                Op::Ctor2 { x, y0, y1, cidx } => {
+                    wr!(x, Obj::ctor(cidx, [obj_at!(y0), obj_at!(y1)], 0).into_raw() as u64);
+                }
+                Op::CtorRet1 { y0, cidx } => {
+                    return_value!(Obj::ctor(cidx, [obj_at!(y0)], 0).into_raw() as u64);
+                }
+                Op::CtorRet2 { y0, y1, cidx } => {
+                    return_value!(Obj::ctor(cidx, [obj_at!(y0), obj_at!(y1)], 0).into_raw() as u64);
+                }
                 Op::CtorRet { cidx, size, scalar, a } => {
-                    let o = Obj::ctor_of(cidx as u8, sl!(a, size).iter().map(|&y| obj_at!(y)), scalar as usize);
-                    return_value!(o.into_raw() as u64);
+                    let v = self.op_ctor(cidx, scalar as usize, fp, sl!(a, size));
+                    return_value!(v);
                 }
                 Op::Ctor { x, cidx, size, scalar, a } => {
-                    let o = Obj::ctor_of(cidx as u8, sl!(a, size).iter().map(|&y| obj_at!(y)), scalar as usize);
-                    wr!(x, o.into_raw() as u64);
+                    let v = self.op_ctor(cidx, scalar as usize, fp, sl!(a, size));
+                    wr!(x, v);
                 }
                 Op::Val { x, v } => wr!(x, v),
+                Op::ValPair { x, y, first, second } => { wr!(x, first as u64); wr!(y, second as u64); }
                 Op::Jump { to } => jump!(to),
                 Op::MoveJump { to, x, y } => {
                     wr!(x, fval!(y));
                     jump!(to);
                 }
+                Op::Move2Jump { to, x0, y0, x1, y1 } => {
+                    wr!(x0, fval!(y0));
+                    wr!(x1, fval!(y1));
+                    jump!(to);
+                }
                 Op::Jmp { to, a, n } => {
-                    for pair in sl!(a, 2 * n).chunks_exact(2) {
+                    for pair in sl!(a, 2 * n as u32).chunks_exact(2) {
                         wr!(pair[0], fval!(pair[1]));
                     }
                     jump!(to);
                 }
-                Op::RefRead { x, reference, take, a, n, f: g } => {
+                Op::ArrayGet { x, erased, array, index, flags, f: g } => {
+                    let owned = (flags & 1) != 0;
+                    let usize_idx = (flags & 2) != 0;
                     #[cfg(not(feature = "rc-check"))]
                     if inline {
-                        let r = ref_at!(reference);
-                        if take {
-                            self.note_ref_before_write(r);
-                        }
-                        let value = r.read_ref_cell(take).into_raw();
-                        if take && (r.is_shared_cell() || r.cell_context() == crate::obj::ESCAPED_CONTEXT) {
-                            self.taken.insert(r.addr(), value as usize);
-                        }
-                        wr!(x, value as u64);
-                        continue;
-                    }
-                    #[cfg(feature = "rc-check")]
-                    let _ = (reference, take);
-                    let value = self.invoke(g, fp, sl!(a, n))?;
-                    wr!(x, value);
-                }
-                Op::RefWrite { x, reference, value, swap, a, f: g } => {
-                    #[cfg(not(feature = "rc-check"))]
-                    if inline {
-                        let (r, v) = (ref_at!(reference), obj_at!(value));
-                        if swap {
-                            let old = crate::prims::sys::swap_ref(self, r, v)?;
-                            wr!(x, old.into_raw() as u64);
-                        } else {
-                            crate::prims::sys::ref_set(self, r, v)?;
-                            wr!(x, bx(0) as u64);
-                        }
-                        continue;
-                    }
-                    #[cfg(feature = "rc-check")]
-                    let _ = (reference, value, swap);
-                    let value = self.invoke(g, fp, sl!(a, 5))?;
-                    wr!(x, value);
-                }
-                Op::ArrayGet { x, erased, array, index, owned, usize, f: g } => {
-                    #[cfg(not(feature = "rc-check"))]
-                    if inline {
-                        let index = fval!(index);
-                        let index = if usize { index as usize } else { (index >> 1) as usize };
-                        let value = ref_at!(array).array_get(index);
+                        let idx = fval!(index);
+                        let idx = if usize_idx { idx as usize } else { (idx >> 1) as usize };
+                        let value = ref_at!(array).array_get(idx);
                         let word = if owned { value.to_owned().into_raw() as u64 } else { value.addr() as u64 };
                         wr!(x, word);
                         continue;
                     }
                     #[cfg(feature = "rc-check")]
-                    let _ = (owned, usize);
+                    let _ = (owned, usize_idx);
                     // The proof argument is erased as the type argument is.
-                    let value = self.invoke(g, fp, &[erased, array, index, erased])?;
+                    let value = self.invoke(g, fp, &[erased as u32, array as u32, index as u32, erased as u32])?;
                     wr!(x, value);
-                }
-                Op::Bi { x, bi, a, n, f: g } => {
-                    #[cfg(feature = "rc-check")]
-                    let _ = (bi, inline);
-                    #[cfg(not(feature = "rc-check"))]
-                    if inline {
-                        let mut v = [0u64; INLINE_ARGS];
-                        for (d, &y) in v.iter_mut().zip(sl!(a, n)) {
-                            *d = fval!(y);
-                        }
-                        if self.file_name_ptr != 0
-                            && matches!(bi, Bi::StrGet { .. } | Bi::StrNext { .. } | Bi::ByteGet { string: true, .. })
-                        {
-                            self.observe_str(v[0] as usize);
-                        }
-                        if let Some(r) = eval_bi_obj(bi, &v) {
-                            wr!(x, r);
-                            continue;
-                        }
-                    }
-                    let v = self.invoke(g, fp, sl!(a, n))?;
-                    wr!(x, v);
                 }
                 Op::Bi2 { x, bi, y, z, n, f: g } => {
                     #[cfg(feature = "rc-check")]
                     let _ = bi;
                     #[cfg(not(feature = "rc-check"))]
-                    // SAFETY: frame variables `y` and `z` hold live Lean values matching `bi`'s ABI.
-                    if inline && let Some(r) = unsafe { self.eval_bi2(bi, [fval!(y), fval!(z)])? } {
-                        wr!(x, r);
-                        continue;
+                    if inline {
+                        let r = match bi {
+                            Bi::ArraySize => Some(bx(ref_at!(z).array_size()) as u64),
+                            Bi::ArrayUSize => Some(ref_at!(z).array_size() as u64),
+                            Bi::ExprIs(tag) if !ref_at!(y).is_external() => Some(u64::from(ref_at!(y).tag() == tag)),
+                            Bi::ExprData if !ref_at!(y).is_external() => {
+                                let r = ref_at!(y);
+                                Some(r.scalar_field::<u64>(r.num_objs(), 0))
+                            }
+                            Bi::ExprHash if !ref_at!(y).is_external() => {
+                                let r = ref_at!(y);
+                                Some(r.scalar_field::<u64>(r.num_objs(), 0) as u32 as u64)
+                            }
+                            Bi::ExprHas { shift, width } if !ref_at!(y).is_external() => {
+                                let r = ref_at!(y);
+                                let d = r.scalar_field::<u64>(r.num_objs(), 0);
+                                Some(u64::from((d >> shift) & ((1u64 << width) - 1) != 0))
+                            }
+                            _ => {
+                                let av = [fval!(y), fval!(z)];
+                                match eval_bi_scalar_fast(bi, av) {
+                                    Some(res) => res,
+                                    // SAFETY: frame variables `y` and `z` hold live Lean values matching `bi`'s ABI.
+                                    None => unsafe { self.eval_bi2_slow(bi, av)? },
+                                }
+                            }
+                        };
+                        if let Some(r) = r {
+                            wr!(x, r);
+                            continue;
+                        }
                     }
-                    let ys = [y, z];
+                    let ys = [y as u32, z as u32];
                     let v = self.invoke(g, fp, &ys[..n as usize])?;
                     wr!(x, v);
                 }
-                Op::BiCase { x, bi, y, z, f: g, t } => {
+                Op::BiCase { x, bi, y, z, t } => {
                     #[cfg(not(feature = "rc-check"))]
-                    // SAFETY: frame variables `y` and `z` hold live Lean values matching `bi`'s ABI.
-                    let value = if inline { unsafe { self.eval_bi2(bi, [fval!(y), fval!(z)])? } } else { None };
+                    let value = if inline {
+                        match bi {
+                            Bi::ExprIs(tag) if !ref_at!(y).is_external() => Some(u64::from(ref_at!(y).tag() == tag)),
+                            Bi::ExprHas { shift, width } if !ref_at!(y).is_external() => {
+                                let r = ref_at!(y);
+                                let d = r.scalar_field::<u64>(r.num_objs(), 0);
+                                Some(u64::from((d >> shift) & ((1u64 << width) - 1) != 0))
+                            }
+                            _ => {
+                                let av = [fval!(y), fval!(z)];
+                                match eval_bi_bool_fast(bi, av) {
+                                    Some(res) => res,
+                                    // SAFETY: frame variables `y` and `z` hold live Lean values matching `bi`'s ABI.
+                                    None => unsafe { self.eval_bi2_slow(bi, av)? },
+                                }
+                            }
+                        }
+                    } else { None };
                     #[cfg(feature = "rc-check")]
                     let value = None;
                     let value = match value {
                         Some(value) => value,
                         None => {
-                            let ys = [y, z];
+                            let g = table_at!(t as usize + 2);
+                            let ys = [y as u32, z as u32];
                             self.invoke(g, fp, &ys[..bi.bool_args().expect("Boolean operation")])?
                         }
                     };
                     wr!(x, value);
                     let next = if value <= 1 { table_at!(t as usize + value as usize) } else { NONE };
-                    if next == NONE { return trap(format!("no alternative for tag {value} of x_{x} in {}", self.name_of(self.current()))); }
+                    if next == NONE { return self.trap_case_missing(value as usize, x as u32, None); }
                     jump!(next);
                 }
-                Op::TailSelf { a, n } => {
-                    for pair in sl!(a, 2 * n).chunks_exact(2) {
+                Op::TailSelf { a, .. } | Op::TailAdd { a, .. } => {
+                    let n = match *op {
+                        Op::TailAdd { x, y, z, step, n, .. } => {
+                            wr!(z, u64::from(step));
+                            let sum = if inline && !cfg!(feature = "rc-check") {
+                                fval!(y).wrapping_add(u64::from(step))
+                            } else {
+                                let f = sl!(a, 2 * n as u32 + 1)[2 * n as usize];
+                                self.invoke(f, fp, &[y as u32, z as u32])?
+                            };
+                            wr!(x, sum);
+                            n as u16
+                        }
+                        Op::TailSelf { n, .. } => n,
+                        _ => unreachable!(),
+                    };
+                    for pair in sl!(a, 2 * n as u32).chunks_exact(2) {
                         wr!(pair[0], fval!(pair[1]));
                     }
                     pc = ops;
                 }
-                Op::Reset { x, n, y } => {
-                    wr!(x, obj_at!(y).reset_ctor(n as usize).into_raw() as u64);
-                }
-                Op::Reuse { x, y, cidx, size, scalar, upd, a } => {
-                    let o = obj_at!(y).reuse_ctor_of(cidx as u8, scalar as usize, upd, sl!(a, size).iter().map(|&z| obj_at!(z)));
-                    wr!(x, o.into_raw() as u64);
-                }
-                Op::UProj { x, i, y } => wr!(x, ref_at!(y).scalar_field::<u64>(i as usize, 0)),
-                Op::SProj { x, n, off, y, sc } => {
-                    let r = ref_at!(y);
-                    let v = if r.is_external() {
-                        H::ext_sproj(self, r, n as usize, off as usize)?
-                    } else {
-                        match sc {
-                            Sc::U8 => r.scalar_field::<u8>(n as usize, off as usize) as u64,
-                            Sc::U16 => r.scalar_field::<u16>(n as usize, off as usize) as u64,
-                            Sc::U32 | Sc::Float32 => r.scalar_field::<u32>(n as usize, off as usize) as u64,
-                            _ => r.scalar_field::<u64>(n as usize, off as usize),
+                Op::Ap { c, a, n, .. } | Op::TailAp { c, a, n } => {
+                    let tail = matches!(*op, Op::TailAp { .. });
+                    let x = match *op { Op::Ap { x, .. } => x, _ => 0 };
+                    #[cfg(not(feature = "rc-check"))]
+                    if !self.trace
+                        && let Some((g, arity, fixed)) = ref_at!(c).closure_info()
+                        && fixed + n as usize == arity
+                        && let Entry::Ir(q) = entry_of!(g)
+                    {
+                        if let Some(pr) = &mut self.profile { pr.call(&self.frames); }
+                        let co = obj_at!(c);
+                        let nfp = if tail {
+                            let sl_a = sl!(a, n);
+                            if sl_a.len() <= INLINE {
+                                let mut tmp = [0u64; INLINE];
+                                for (d, &y) in tmp.iter_mut().zip(sl_a) { *d = fval!(y); }
+                                self.stack.pop(fp);
+                                let nfp = self.stack.frame(q, 0)?;
+                                for (i, &v) in tmp[..sl_a.len()].iter().enumerate() { rt_wr!(nfp, fixed + i, v); }
+                                nfp
+                            } else {
+                                self.tail_frame_heap(q, fp, fixed, sl_a)?
+                            }
+                        } else { self.stack.frame(q, RET)? };
+                        // SAFETY: `nfp` has room for `fixed` captured arguments at `0..fixed`.
+                        let cap_dst = unsafe { std::slice::from_raw_parts_mut(nfp, fixed) };
+                        co.take_closure_captures(cap_dst);
+                        if !tail {
+                            // SAFETY: `nfp.add(fixed)` has room for `n` new arguments; `sl!(a, n)` indices lie in `fp`.
+                            unsafe { copy_args(nfp.add(fixed), fp, sl!(a, n)); }
+                            self.frames.push(g);
+                            // SAFETY: `self.stack.frame(q, RET)` reserved `RET` return words below `nfp`.
+                            unsafe {
+                                let r = nfp.sub(RET as usize);
+                                *r = p as *const Prog as u64;
+                                *r.add(1) = fp as u64;
+                                *r.add(2) = pc as u64;
+                                *r.add(3) = x as u64;
+                            }
+                            depth += 1;
+                        } else {
+                            *self.frames.last_mut().expect("IR tail caller") = g;
                         }
-                    };
+                        (p, fp) = (q, nfp);
+                        (ops, args, tables) = (p.ops.as_ptr(), p.args.as_ptr(), p.tables.as_ptr());
+                        pc = ops;
+                        continue;
+                    }
+                    let v = self.op_apply_slow(obj_at!(c), fp, sl!(a, n))?;
+                    if tail { return_value!(v); } else { wr!(x, v); }
+                }
+                Op::RefRead { x, reference, take, a, n, f: g } => {
+                    let v = self.op_ref_read(ref_at!(reference), take, fp, sl!(a, n), g)?;
                     wr!(x, v);
                 }
-                Op::Pap { x, f: g, a, n } => {
-                    // A function whose IR the runtime lacks is the host's to resolve, as for a call.
-                    let arity = match self.arity(g) {
-                        Some(arity) => arity,
-                        None => {
-                            H::resolve(self, g)?;
-                            self.arity(g).ok_or_else(|| Trap(format!("partial application of {} without a declaration", self.name_of(g))))?
-                        }
-                    };
-                    let fields = sl!(a, n);
-                    let c = Obj::closure_from_fn(g, arity as u16, n as u16, |i| obj_at!(fields[i]));
-                    wr!(x, c.into_raw() as u64);
+                Op::RefWrite { x, swap, a, f: g } => {
+                    let v = self.op_ref_write(swap, fp, sl!(a, 5), g)?;
+                    wr!(x, v);
                 }
-                Op::Ap { x, c, a, n } => apply_closure!(false, x, c, a, n),
-                Op::TailAp { x, c, a, n } => apply_closure!(true, x, c, a, n),
-                Op::Box { x, y, sc } => wr!(x, box_sc(sc, fval!(y))),
-                Op::Unbox { x, y, sc } => wr!(x, unbox_sc(sc, ref_at!(y))),
-                Op::ValPair { x, y, first, second } => { wr!(x, first); wr!(y, second); }
+                Op::Bi { x, bi, a, n, f: g } => {
+                    let v = self.op_bi(bi, fp, sl!(a, n), g)?;
+                    wr!(x, v);
+                }
+                Op::Reset { x, n, y } => wr!(x, Self::op_reset(obj_at!(y), n as usize)),
+                Op::Reuse { x, y, cidx, size, scalar, upd, a } => {
+                    wr!(x, Self::op_reuse(obj_at!(y), cidx, scalar as usize, upd, fp, sl!(a, size)));
+                }
+                Op::UProj { x, i, y } => wr!(x, ref_at!(y).scalar_field::<u64>(i as usize, 0)),
+                Op::SProj { x, n, off, y, sc } => wr!(x, self.op_sproj(ref_at!(y), n as usize, off as usize, sc)?),
+                Op::Pap { x, f: g, a, n } => wr!(x, self.op_pap(g, fp, sl!(a, n))?),
+                Op::Box { x, y, sc } => wr!(x, Self::op_box(sc, fval!(y))),
+                Op::Unbox { x, y, sc } => wr!(x, Self::op_unbox(sc, ref_at!(y))),
                 Op::IsShared { x, y } => wr!(x, ref_at!(y).is_shared() as u64),
-                Op::SharedCase { x, y, t } => {
+                Op::SharedCase { x, y, t0, t1 } => {
                     let value = ref_at!(y).is_shared() as u64;
                     wr!(x, value);
-                    let next = table_at!(t as usize + value as usize);
-                    if next == NONE { return trap(format!("no alternative for tag {value} of x_{x} in {}", self.name_of(self.current()))); }
+                    let next = if value == 0 { t0 } else { t1 };
+                    if next == NONE { return self.trap_case_missing(value as usize, x as u32, None); }
                     jump!(next);
                 }
-                Op::Set { x, i, y } => {
-                    let mut o = std::mem::ManuallyDrop::new(obj_at!(x));
-                    o.set_field_unowned(i as usize, obj_at!(y));
-                }
-                Op::SetTag { x, c } => {
-                    let mut o = std::mem::ManuallyDrop::new(obj_at!(x));
-                    o.set_tag(c as u8);
-                }
-                Op::USet { x, i, y } => {
-                    let mut o = std::mem::ManuallyDrop::new(obj_at!(x));
-                    o.set_usize_field(i as usize, fval!(y) as usize);
-                }
-                Op::SSet { x, n, off, y, sc } => {
-                    let mut o = std::mem::ManuallyDrop::new(obj_at!(x));
-                    let v = fval!(y);
-                    match sc {
-                        Sc::U8 => o.set_scalar_field(n as usize, off as usize, v as u8),
-                        Sc::U16 => o.set_scalar_field(n as usize, off as usize, v as u16),
-                        Sc::U32 | Sc::Float32 => o.set_scalar_field(n as usize, off as usize, v as u32),
-                        _ => o.set_scalar_field(n as usize, off as usize, v),
-                    }
-                }
+                Op::Set { x, i, y } => Self::op_set(obj_at!(x), i as usize, obj_at!(y)),
+                Op::SetTag { x, c } => Self::op_set_tag(obj_at!(x), c),
+                Op::USet { x, i, y } => Self::op_uset(obj_at!(x), i as usize, fval!(y)),
+                Op::SSet { x, n, off, y, sc } => Self::op_sset(obj_at!(x), n as usize, off as usize, fval!(y), sc),
                 Op::Del { x } => obj_at!(x).del(),
-                Op::Unreachable => return trap(format!("unreachable code in {}", self.name_of(self.current()))),
+                Op::Wide { idx } => match self.op_wide(p.wide[idx as usize], fp, args, tables)? {
+                    WideFlow::Next => {}
+                    WideFlow::Jump(to) => jump!(to),
+                    WideFlow::Ret(v) => return_value!(v),
+                },
+                Op::Unreachable => return self.trap_unreachable(),
             }
         }
     }
 
     /// A saturated closure's arguments follow its declaration's ownership. Resolved primitives need no IR decoding
     /// or ownership scan, but retain their frame for native re-entry and trap attribution.
+    #[inline]
     fn call_applied(&mut self, f: u32, args: &[u64]) -> R<u64> {
         #[cfg(not(feature = "rc-check"))]
         if !self.trace && self.profile.is_none() {
-            match self.entry.get_copy(f as usize) {
-                Entry::Ir(code) => {
-                    let metered = self.meter_switch(1);
-                    let result = self.enter(f, code, args);
-                    self.meter_switch(metered);
-                    return result;
-                }
-                Entry::Prim(p, mut owned) => {
-                    let base = self.frames.len();
-                    self.frames.push(f);
-                    let metered = self.meter_switch(if self.fns[f as usize].host { 2 } else { 1 });
-                    let result = p(self, args);
-                    self.meter_switch(metered);
-                    self.unwind_frames(base, result.is_err());
-                    while owned != 0 {
-                        // SAFETY: owned argument bit from `resolve_primitive_entry` for an `Own::Borrow` primitive.
-                        drop(unsafe { Obj::from_word(args[owned.trailing_zeros() as usize]) });
-                        owned &= owned - 1;
-                    }
-                    return result;
-                }
+            let ent = self.entry.get_copy(f as usize);
+            return self.call_applied_entry(ent, f, args);
+        }
+        self.call(f, args)
+    }
+
+    #[cfg(not(feature = "rc-check"))]
+    #[inline]
+    fn call_applied_entry(&mut self, ent: Entry<H>, f: u32, args: &[u64]) -> R<u64> {
+        if !self.trace && self.profile.is_none() {
+            match ent {
+                Entry::Ir(code) => return self.call_ir_fast(f, code, args),
+                Entry::Prim(p, owned) => return self.call_prim_fast(f, p, owned, args),
                 Entry::Native(n) => return self.call_native(n, args),
                 _ => {}
             }
@@ -4468,11 +5643,11 @@ mod tests {
     fn ir<H: Host>(rt: &mut Rt<H>, name: &str, np: u32, ops: Vec<Op>, args: Vec<u32>) -> u32 {
         let f = named(rt, name);
         let nvars = ops.iter().map(|op| match *op {
-            Op::Ctor { x, .. } | Op::Fap { x, .. } | Op::Val { x, .. } | Op::Bi2 { x, .. } | Op::Tail { x, .. } | Op::Pap { x, .. } => x + 1,
-            Op::Ret { y } => y + 1,
+            Op::Ctor { x, .. } | Op::Fap { x, .. } | Op::Val { x, .. } | Op::Bi2 { x, .. } | Op::Pap { x, .. } => x as u32 + 1,
+            Op::Ret { y } => y as u32 + 1,
             _ => 0,
         }).max().unwrap_or(0).max(np).max(2);
-        let p = Box::leak(Box::new(Prog { ops, args, tables: Vec::new(), nvars, np, erased: false }));
+        let p = Box::leak(Box::new(Prog { ops, args, tables: Vec::new(), wide: Vec::new(), nvars, np, erased: false }));
         rt.fns[f as usize].head = Some(DeclHead::new(rt.fns[f as usize].name(), (0..np).map(|x| Param { x, borrow: true, ty: Ty::U64 }).collect(), Ty::U64, None).into());
         rt.fns[f as usize].kind = Kind::Ir;
         rt.fns[f as usize].code = Some(p);
@@ -4547,7 +5722,7 @@ mod tests {
                 match arity {
                     0 => assert!(p.ops.iter().any(|op| matches!(op, Op::Jump { .. }))),
                     1 => assert!(p.ops.iter().any(|op| matches!(op, Op::MoveJump { .. }))),
-                    _ => assert!(p.ops.iter().any(|op| matches!(op, Op::Jmp { .. }))),
+                    _ => assert!(p.ops.iter().any(|op| matches!(op, Op::Jmp { .. } | Op::Move2Jump { .. }))),
                 }
                 rt.fns[f as usize].code = Some(p);
                 rt.entry[f as usize] = Entry::Ir(p);
@@ -4682,6 +5857,92 @@ mod tests {
                 drop((result, cell));
             }
         }
+    }
+
+    #[test]
+    fn inlined_ref_take_checks_shared_ref_write() {
+        let mk_take_fn = |rt: &mut Rt<TestHost>| {
+            let take = crate::prims::sys::ref_take::<TestHost>();
+            rt.prim("ST.Prim.Ref.take", take.imp, Own::Typed(take.sig));
+            let g = named(rt, "ST.Prim.Ref.take");
+            rt.fns[g as usize].head = Some(DeclHead::new(
+                rt.fns[g as usize].name(),
+                (0..4).map(|x| Param { x, borrow: true, ty: if x == 2 { Ty::Object } else { Ty::Erased } }).collect(),
+                Ty::Object,
+                None,
+            ).into());
+            let f = ir(rt, "take_reference", 1, vec![], vec![]);
+            let code = Code {
+                params: vec![0],
+                nvars: 2,
+                jps: vec![],
+                body: Block {
+                    instrs: vec![Instr::VDecl(1, Ty::Object, Expr::Fap(g, vec![Arg::Erased, Arg::Erased, Arg::Var(0), Arg::Erased]))],
+                    term: Box::new(Term::Ret(Arg::Var(1))),
+                },
+            };
+            let p = Box::leak(Box::new(flatten(f, code, &|g| rt.builtin(g))));
+            assert!(matches!(p.ops[0], Op::RefRead { take: true, .. }));
+            rt.fns[f as usize].code = Some(p);
+            rt.entry[f as usize] = Entry::Ir(p);
+            f
+        };
+
+        let value = Obj::string("shared cell value");
+        let value_addr = value.borrow().addr();
+        let cell = Obj::new_cell(value);
+        cell.mark_mt();
+        let mut cells = rustc_hash::FxHashSet::default();
+        cells.insert(cell.borrow().addr());
+        let state = SharedRefState::new(cells, 0);
+
+        let mut reader_rt = Rt::new(TestHost);
+        let reader_f = mk_take_fn(&mut reader_rt);
+        reader_rt.set_shared_refs(std::sync::Arc::clone(&state), SharedRefRole::Reader);
+        let reader_job = state.begin_job().unwrap();
+        assert!(reader_rt.call(reader_f, &[cell.borrow().addr() as u64]).is_err());
+        assert_eq!(cell.borrow().cell_value_addr(), value_addr);
+        reader_job.finish(false);
+        reader_rt.clear_shared_refs();
+
+        let mut owner_cells = rustc_hash::FxHashSet::default();
+        owner_cells.insert(cell.borrow().addr());
+        let state = SharedRefState::new(owner_cells, 0);
+        let mut owner = Rt::new(TestHost);
+        let owner_f = mk_take_fn(&mut owner);
+        owner.set_shared_refs(std::sync::Arc::clone(&state), SharedRefRole::Owner);
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let reader_state = std::sync::Arc::clone(&state);
+        let reader = std::thread::spawn(move || {
+            let job = reader_state.begin_job().unwrap();
+            ready_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            assert!(!reader_state.interrupted());
+            assert!(reader_state.begin_job().is_none());
+            job.finish(true);
+        });
+        ready_rx.recv().unwrap();
+        let release_state = std::sync::Arc::clone(&state);
+        let releaser = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while !release_state.paused() && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            let paused = release_state.paused();
+            release_tx.send(()).unwrap();
+            paused
+        });
+        let taken = obj_word(owner.call(owner_f, &[cell.borrow().addr() as u64]).unwrap());
+        assert!(releaser.join().unwrap(), "inlined ref take did not pause reader before writing");
+        reader.join().unwrap();
+        assert!(state.quiesced());
+        assert_eq!(taken.borrow().addr(), value_addr);
+        assert_eq!(cell.borrow().cell_value_addr(), 0);
+        let put = crate::prims::sys::ref_put::<TestHost>();
+        (put.imp)(&mut owner, &[0, 0, cell.borrow().addr() as u64, bx(41) as u64, 0]).unwrap();
+        owner.clear_shared_refs();
+        drop((taken, cell));
     }
 
     #[test]
@@ -4864,13 +6125,13 @@ mod tests {
 
     #[test]
     fn constructor_returns_preserve_owned_fields_and_nested_return_frames() {
-        for fields in [1, 2, 3, 8, 9, 12] {
+        for fields in [1u32, 2, 3, 8, 9, 12] {
             for fused in [false, true] {
                 for nested in [false, true] {
                     for through_join in [false, true] {
                         let mut rt = Rt::new(TestHost);
-                        let leaf = ir(&mut rt, "constructor_return", 1, vec![Op::Inc { x: 0, n: fields },
-                            Op::Ctor { x: 1, cidx: 7, size: fields, scalar: 0, a: 0 }, Op::Ret { y: 1 }], vec![0; fields as usize]);
+                        let leaf = ir(&mut rt, "constructor_return", 1, vec![Op::Inc { x: 0, n: fields as u16 },
+                            Op::Ctor { x: 1, cidx: 7, size: fields as u8, scalar: 0, a: 0 }, Op::Ret { y: 1 }], vec![0; fields as usize]);
                         if fused {
                             let code = Code { params: vec![0], nvars: 3,
                                 body: Block { instrs: vec![Instr::Inc(0, fields, false),
@@ -4882,7 +6143,7 @@ mod tests {
                                     body: Block { instrs: vec![], term: Box::new(Term::Ret(Arg::Var(2))) } }] };
                             let p = Box::leak(Box::new(flatten(leaf, code, &|_| None)));
                             assert_eq!(p.ops.len(), 2);
-                            assert!(matches!(p.ops[1], Op::CtorRet { cidx: 7, size, .. } if size == fields));
+                            assert!(matches!(p.ops[1], Op::CtorRet { cidx: 7, size, .. } if size as u32 == fields as u32) || matches!(p.ops[1], Op::CtorRet1 { cidx: 7, .. } if fields == 1) || matches!(p.ops[1], Op::CtorRet2 { cidx: 7, .. } if fields == 2));
                             rt.fns[leaf as usize].code = Some(p);
                             rt.entry[leaf as usize] = Entry::Ir(p);
                         }
@@ -4919,7 +6180,7 @@ mod tests {
                 rt.fns[native as usize].kind = Kind::prim(identity, Own::Decl);
                 rt.entry[native as usize] = Entry::Slow;
                 let tail = ir(&mut rt, "primitive_tail", 1, vec![
-                    Op::Tail { x: 1, f: native, a: 0, n: 1 }, Op::Unreachable], vec![0]);
+                    Op::Tail { f: native, a: 0, n: 1 }, Op::Unreachable], vec![0]);
                 let caller = ir(&mut rt, "primitive_tail_caller", 1, vec![
                     Op::Fap { x: 1, f: tail, a: 0, n: 1 }, Op::Ret { y: 1 }], vec![0]);
                 for f in [native, tail, caller] {
@@ -5022,6 +6283,174 @@ mod tests {
     }
 
     #[test]
+    fn initialized_local_references_join_the_reader_gate() {
+        let cell = Obj::new_cell(Obj::scalar(7));
+        let root = Obj::ctor(0, [cell.clone()], 0);
+        root.mark_mt();
+        let mut owner = Rt::new(TestHost);
+        let state = SharedRefState::new(rustc_hash::FxHashSet::default(), 0);
+        let local = LocalDecls { initialized_roots: vec![root], ..LocalDecls::default() };
+        assert!(owner.register_local_initialized(&local).is_err());
+        owner.set_shared_refs(std::sync::Arc::clone(&state), SharedRefRole::Owner);
+        owner.register_local_initialized(&local).unwrap();
+        assert!(state.contains(cell.borrow().addr()));
+        owner.register_local_initialized(&local).unwrap();
+        owner.check_shared_ref_write(cell.borrow()).unwrap();
+        assert!(state.paused() && state.quiesced());
+        assert!(state.begin_job().is_none());
+        owner.prepare_shared_refs().unwrap();
+        state.begin_job().unwrap().finish(true);
+    }
+
+    #[test]
+    fn a_local_initialized_cell_quiesces_an_active_reader_before_owner_write() {
+        let cell = Obj::new_cell(Obj::scalar(7));
+        let root = Obj::ctor(0, [cell.clone()], 0);
+        root.mark_mt();
+        let mut owner = Rt::new(TestHost);
+        let state = SharedRefState::new(rustc_hash::FxHashSet::default(), 0);
+        owner.set_shared_refs(std::sync::Arc::clone(&state), SharedRefRole::Owner);
+        owner.register_local_initialized(&LocalDecls {
+            initialized_roots: vec![root], ..LocalDecls::default()
+        }).unwrap();
+        let (started, ready) = std::sync::mpsc::channel();
+        let (release, proceed) = std::sync::mpsc::channel();
+        let reader_state = std::sync::Arc::clone(&state);
+        let reader = std::thread::spawn(move || {
+            let job = reader_state.begin_job().expect("reader starts");
+            started.send(()).unwrap();
+            proceed.recv().unwrap();
+            assert!(reader_state.paused());
+            assert!(!reader_state.interrupted());
+            assert!(reader_state.begin_job().is_none());
+            job.finish(true);
+        });
+        ready.recv().unwrap();
+        let release_state = std::sync::Arc::clone(&state);
+        let releaser = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while !release_state.paused() && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            let paused = release_state.paused();
+            release.send(()).unwrap();
+            paused
+        });
+        owner.check_shared_ref_write(cell.borrow()).unwrap();
+        assert!(releaser.join().unwrap(), "the owner did not pause the reader before the write");
+        reader.join().unwrap();
+        assert!(state.quiesced());
+    }
+
+    #[test]
+    fn owner_writes_are_validated_together_before_admission_resumes() {
+        let a = Obj::new_cell(Obj::scalar(1));
+        let b = Obj::new_cell(Obj::scalar(2));
+        let nested = Obj::new_cell(Obj::scalar(3));
+        a.mark_mt();
+        b.mark_mt();
+        let mut rt = Rt::new(TestHost);
+        let cells = rt.inspect_initialized_roots(&[a.clone(), b.clone()]).unwrap();
+        let state = SharedRefState::new(cells, 0);
+        rt.set_shared_refs(state.clone(), SharedRefRole::Owner);
+        crate::prims::sys::swap_ref(&mut rt, a.borrow(), Obj::scalar(4)).unwrap();
+        crate::prims::sys::swap_ref(&mut rt, b.borrow(), nested.clone()).unwrap();
+        assert!(state.begin_job().is_none());
+        rt.prepare_shared_refs().unwrap();
+        assert!(state.contains(nested.borrow().addr()));
+        state.begin_job().unwrap().finish(true);
+        crate::prims::sys::swap_ref(&mut rt, nested.borrow(), Obj::new_thunk_in(Obj::scalar(0), 0)).unwrap();
+        assert!(rt.prepare_shared_refs().is_err());
+        assert!(state.retired());
+        assert!(state.begin_job().is_none());
+        rt.clear_shared_refs();
+    }
+
+    #[test]
+    fn a_forced_initializer_thunk_exposes_its_nested_references() {
+        let cell = Obj::new_cell(Obj::scalar(7));
+        let root = crate::prims::sys::pure_thunk(cell.clone());
+        root.mark_mt();
+        let rt = Rt::new(TestHost);
+        let cells = rt.inspect_initialized_roots(&[root]).unwrap();
+        assert!(cells.contains(&cell.borrow().addr()));
+        let lazy = Obj::new_thunk_in(Obj::scalar(0), 0);
+        assert!(matches!(rt.inspect_initialized_roots(&[lazy]), Err((_, ObjKind::Thunk))));
+    }
+
+    #[test]
+    fn an_initialized_thunk_keeps_its_closure_until_owner_publication() {
+        let cell = Obj::new_cell(Obj::scalar(7));
+        let mut rt = Rt::new(TestHost);
+        let id = ir(&mut rt, "return_thunk_cell", 2, vec![Op::Ret { y: 0 }], vec![]);
+        let head = rt.fns[id as usize].head.as_mut().unwrap();
+        head.ret = Ty::Object;
+        head.params[0].ty = Ty::Object;
+        head.params[0].borrow = false;
+        head.params[1].ty = Ty::Object;
+        let f = Obj::closure_of(id, 2, vec![cell.clone()]);
+        let thunk = Obj::new_thunk_in(f, 0);
+        thunk.mark_mt();
+        let cells = rt.inspect_initialized_roots(std::slice::from_ref(&thunk)).unwrap();
+        assert!(cells.contains(&cell.borrow().addr()));
+        let state = SharedRefState::new(cells, 0);
+        rt.set_shared_refs(state.clone(), SharedRefRole::Reader);
+        for _ in 0..2 {
+            let job = state.begin_job().unwrap();
+            let local = crate::prims::sys::thunk_force(&mut rt, thunk.borrow()).unwrap();
+            assert!(local.borrow().same(cell.borrow()));
+            assert!(thunk.borrow().thunk_value_ref().is_none());
+            job.finish(true);
+        }
+        // An unrelated job can retire the pool while a primitive is
+        // running. Its sibling must still be able to read the graph.
+        let running = state.begin_job().unwrap();
+        let other = state.begin_job().unwrap();
+        other.interrupt("interrupted test reader");
+        other.finish(false);
+        assert!(state.begin_job().is_none());
+        let local = crate::prims::sys::thunk_force(&mut rt, thunk.borrow()).unwrap();
+        assert!(local.borrow().same(cell.borrow()));
+        assert!(thunk.borrow().thunk_value_ref().is_none());
+        assert!(rt.check_shared_ref_write(cell.borrow()).is_err());
+        running.finish(false);
+        rt.clear_shared_refs();
+        rt.set_shared_refs(state.clone(), SharedRefRole::Owner);
+        let published = crate::prims::sys::thunk_force(&mut rt, thunk.borrow()).unwrap();
+        assert!(published.borrow().same(cell.borrow()));
+        assert!(thunk.borrow().thunk_value_ref().unwrap().same(cell.borrow()));
+        assert!(state.quiesced());
+        rt.clear_shared_refs();
+    }
+
+    #[test]
+    fn retiring_a_reader_waits_for_all_readers() {
+        let state = SharedRefState::new(rustc_hash::FxHashSet::default(), 0);
+        let first = state.begin_job().unwrap();
+        let second = state.begin_job().unwrap();
+        first.finish(false);
+        assert!(state.retired());
+        assert!(!state.quiesced());
+        assert!(state.begin_job().is_none());
+        second.finish(true);
+        assert!(state.quiesced());
+        state.retire_and_wait();
+    }
+
+    #[test]
+    fn an_unwound_reader_job_releases_the_owner_gate() {
+        let state = SharedRefState::new(rustc_hash::FxHashSet::default(), 0);
+        let reader = std::sync::Arc::clone(&state);
+        let thread = std::thread::spawn(move || {
+            let _job = reader.begin_job().expect("reader starts");
+            panic!("reader job failed");
+        });
+        assert!(thread.join().is_err());
+        state.retire_and_wait();
+        assert!(state.retired() && state.quiesced());
+    }
+
+    #[test]
     fn shared_import_base_keeps_runtime_changes_local() {
         let mut owner = Rt::new(TestHost);
         let name = Obj::<crate::views::Name>::of_str("Shared.import").persist();
@@ -5044,15 +6473,60 @@ mod tests {
         assert!(matches!(owner.fns[0].kind, Kind::Ir));
     }
 
+    // `Decl.extern name params type entries`, no parameters, an object result, no extern entries.
+    fn extern_decl(name: &str) -> Obj<crate::views::IrDecl> {
+        Obj::ctor(1, [Obj::<crate::views::Name>::of_str(name).erase(), Obj::array(std::iter::empty()), Obj::scalar(7), Obj::scalar(0)], 0)
+            .downcast().unwrap()
+    }
+
+    #[test]
+    fn shared_registries_use_one_numbering_for_functions_linked_after_import() {
+        let mut owner = Rt::new(TestHost);
+        owner.add_ir_decl(extern_decl("Global.imported").borrow());
+        owner.fns.finish_imports();
+        let intern = |rt: &mut Rt<TestHost>, s| rt.fun_id_of(Obj::<crate::views::Name>::of_str(s).borrow());
+        let missing = intern(&mut owner, "Global.referenced");
+        let mut worker = Rt::new(TestHost);
+        worker.install_shared_imports(owner.shared_imports());
+        let first = intern(&mut worker, "Worker.first");
+        let callback = intern(&mut owner, "Local.callback");
+        assert_ne!(first, callback);
+        assert_ne!(first, missing);
+        owner.add_ir_decl(extern_decl("Local.callback").borrow());
+        let local = owner.local_decls();
+        let numbers = worker.install_local_decls(&local);
+        assert_eq!(numbers[&callback], callback);
+        assert_eq!(worker.name_of(callback), "Local.callback");
+        assert_eq!(intern(&mut worker, "Global.referenced"), missing);
+        assert_eq!(intern(&mut owner, "Worker.first"), first);
+        let mut later = Rt::new(TestHost);
+        later.install_shared_imports(owner.shared_imports());
+        assert_eq!(intern(&mut later, "Local.callback"), callback);
+        assert_eq!(intern(&mut later, "Worker.first"), first);
+    }
+
+    #[test]
+    fn initialized_artifact_values_follow_their_declarations() {
+        let mut owner = Rt::new(TestHost);
+        owner.fns.finish_imports();
+        let mut reader = Rt::new(TestHost);
+        reader.install_shared_imports(owner.shared_imports());
+        owner.add_ir_decl(extern_decl("Imported.cell").borrow());
+        owner.add_ir_decl(extern_decl("Imported.init").borrow());
+        let cell = owner.find_str("Imported.cell").unwrap();
+        let init = owner.find_str("Imported.init").unwrap();
+        owner.inits.insert(cell, init);
+        owner.entry[cell as usize] = Entry::Const(bx(37) as u64);
+        let decls = owner.local_decls();
+        reader.install_local_decls(&decls);
+        assert_eq!(reader.inits[&cell], init);
+        assert_eq!(reader.constant(cell).unwrap(), bx(37) as u64);
+    }
+
     /// Another runtime over the same imports installs a runtime's own declarations and its replacement of an imported
     /// one by name, under its own IDs; a name only referenced is refused.
     #[test]
     fn local_decls_install_by_name_in_another_runtime() {
-        // `Decl.extern name params type entries`, no parameters, an object result, no extern entries.
-        fn extern_decl(name: &str) -> Obj<crate::views::IrDecl> {
-            Obj::ctor(1, [Obj::<crate::views::Name>::of_str(name).erase(), Obj::array(std::iter::empty()), Obj::scalar(7), Obj::scalar(0)], 0)
-                .downcast().unwrap()
-        }
         let source = |rt: &Rt<TestHost>, f: u32| rt.fns[f as usize].head.as_ref().unwrap().source().unwrap().addr();
         let mut owner = Rt::new(TestHost);
         owner.add_ir_decl(extern_decl("Local.imported").borrow());
@@ -5264,7 +6738,7 @@ mod tests {
                     for fused in [false, true] {
                         let mut rt = Rt::new(TestHost);
                         let f = ir(&mut rt, "owned_projection", 1, vec![
-                            Op::ProjInc { x: 1, i: index, y: 0, n: count },
+                            Op::ProjInc { x: 1, i: index as u16, y: 0, n: count as u16 },
                             Op::Dec { x: 0 }, Op::Ret { y: 1 },
                         ], vec![]);
                         if fused {
@@ -5386,6 +6860,79 @@ mod tests {
     }
 
     #[test]
+    fn tail_add_preserves_wrapping_and_parallel_argument_moves() {
+        fn add(_: &mut Rt<TestHost>, args: &[u64]) -> R<u64> {
+            assert_eq!(args[1], 1);
+            Ok(args[0].wrapping_add(args[1]))
+        }
+        let mut rt = Rt::new(TestHost);
+        rt.prim("word_add", add, Own::Decl);
+        let plus = named(&mut rt, "word_add");
+        let f = ir(&mut rt, "advance", 4, vec![], vec![]);
+        for result in [1, 3] {
+            let code = Code { params: vec![0, 1, 2, 3], nvars: 7, jps: vec![], body: Block {
+                instrs: vec![],
+                term: Box::new(Term::Case(Obj::<crate::views::Name>::anonymous_impl(), 0, Ty::U64, vec![
+                    (Some(0), false, Block { instrs: vec![], term: Box::new(Term::Ret(Arg::Var(result))) }),
+                    (None, false, Block {
+                        instrs: vec![
+                            Instr::VDecl(4, Ty::U64, Expr::Lit(Lit::number(1))),
+                            Instr::VDecl(5, Ty::U64, Expr::Fap(plus, vec![Arg::Var(0), Arg::Var(4)])),
+                            Instr::VDecl(6, Ty::U64, Expr::Fap(f, vec![Arg::Var(5), Arg::Var(2), Arg::Var(1), Arg::Var(4)])),
+                        ],
+                        term: Box::new(Term::Ret(Arg::Var(6))),
+                    }),
+                ])),
+            }};
+            let narrow = flatten(f, code.clone(), &|_| Some(Bi::Add(32)));
+            assert!(matches!(narrow.ops.last(), Some(Op::TailSelf { .. })));
+            let p = Box::leak(Box::new(flatten(f, code, &|_| Some(Bi::Add(64)))));
+            assert!(matches!(p.ops.last(), Some(Op::TailAdd { step: 1, .. })));
+            rt.fns[f as usize].code = Some(p);
+            rt.entry[f as usize] = Entry::Ir(p);
+            for trace in [false, true] {
+                rt.trace = trace;
+                for (start, swapped) in [(u64::MAX, 29), (u64::MAX - 1, 17)] {
+                    assert_eq!(rt.call(f, &[start, 17, 29, 0]).unwrap(), if result == 1 { swapped } else { 1 });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn retain_before_call_preserves_counts_and_argument_order() {
+        fn check(_: &mut Rt<TestHost>, args: &[u64]) -> R<u64> {
+            assert_eq!(args[0], 17);
+            assert_eq!(ref_word(args[1]).ref_count(), 3);
+            Ok(23)
+        }
+        let mut rt = Rt::new(TestHost);
+        rt.prim("check_count", check, Own::Decl);
+        let check = named(&mut rt, "check_count");
+        let f = ir(&mut rt, "retain_call", 2, vec![], vec![]);
+        rt.fns[f as usize].head.as_mut().unwrap().params[0].ty = Ty::Object;
+        let code = Code { params: vec![0, 1], nvars: 3, jps: vec![], body: Block {
+            instrs: vec![
+                Instr::Inc(0, 2, false),
+                Instr::VDecl(2, Ty::U64, Expr::Fap(check, vec![Arg::Var(1), Arg::Var(0)])),
+                Instr::Dec(0, 1, false),
+                Instr::Dec(0, 1, false),
+            ],
+            term: Box::new(Term::Ret(Arg::Var(2))),
+        }};
+        let p = Box::leak(Box::new(flatten(f, code, &|_| None)));
+        assert!(matches!(p.ops[0], Op::IncFap { count: 2, .. }));
+        rt.fns[f as usize].code = Some(p);
+        rt.entry[f as usize] = Entry::Ir(p);
+        let held = Obj::string("borrowed");
+        for trace in [false, true] {
+            rt.trace = trace;
+            assert_eq!(rt.call(f, &[held.borrow().addr() as u64, 17]).unwrap(), 23);
+            assert_eq!(held.borrow().ref_count(), 1);
+        }
+    }
+
+    #[test]
     fn literal_pairs_preserve_scalar_object_and_branch_values() {
         fn check(_: &mut Rt<TestHost>, a: &[u64]) -> R<u64> {
             assert_eq!(a[0], u64::MAX);
@@ -5414,8 +6961,8 @@ mod tests {
             instrs: vec![], term: Box::new(Term::Case(Obj::<crate::views::Name>::anonymous_impl(), 0, Ty::U8, alts)),
         }};
         let p = flatten(f, code, &|_| None);
-        assert_eq!(std::mem::size_of::<Op>(), 32);
-        assert_eq!(p.ops.iter().filter(|op| matches!(op, Op::ValPair { .. })).count(), 4);
+        assert_eq!(std::mem::size_of::<Op>(), 16);
+        assert_eq!(p.ops.iter().filter(|op| matches!(op, Op::ValPair { .. })).count(), 2);
         let p = Box::leak(Box::new(p));
         rt.fns[f as usize].head = Some(DeclHead::new(rt.fns[f as usize].name(), vec![Param { x: 0, borrow: false, ty: Ty::U8 }], Ty::U8, None).into());
         rt.fns[f as usize].kind = Kind::Ir;
@@ -5637,7 +7184,7 @@ mod tests {
                 let mut rt = Rt::new(TestHost);
                 rt.trace = trace;
                 let target = ir(&mut rt, "captured_tail_target", 2, vec![], vec![]);
-                let p = Box::leak(Box::new(Prog { ops: vec![Op::Ret { y: 0 }], args: vec![], tables: vec![], nvars: 8, np: 2, erased: false }));
+                let p = Box::leak(Box::new(Prog { ops: vec![Op::Ret { y: 0 }], args: vec![], tables: vec![], wide: vec![], nvars: 8, np: 2, erased: false }));
                 rt.fns[target as usize].code = Some(p);
                 rt.entry[target as usize] = Entry::Ir(p);
                 let tail = ir(&mut rt, "captured_tail_apply", 2, vec![], vec![]);
@@ -5699,10 +7246,10 @@ mod tests {
                 Op::Val { x: 2, v: bx(1) as u64 },
                 Op::Bi2 { x: 1, bi: Bi::NatSub, y: 1, z: 2, n: 2, f: subtract },
                 Op::Pap { x: 3, f, a: 0, n: 1 },
-                Op::TailAp { x: 0, c: 3, a: 1, n: 1 },
+                Op::TailAp { c: 3, a: 1, n: 1 },
                 Op::Fap { x: 0, f: leaf, a: 0, n: 1 },
                 Op::Ret { y: 0 },
-            ], args: vec![0, 1], tables: vec![], nvars: 4, np: 2, erased: false };
+            ], args: vec![0, 1], tables: vec![], wide: vec![], nvars: 4, np: 2, erased: false };
             program.tables = vec![5, 1];
             let p = Box::leak(Box::new(program));
             rt.fns[f as usize].code = Some(p);
@@ -5750,9 +7297,9 @@ mod tests {
                     let caller_head = rt.fns[caller as usize].head.as_mut().unwrap();
                     caller_head.ret = Ty::Object;
                     for param in &mut caller_head.params { param.ty = Ty::Object; param.borrow = false; }
-                    let op = if tail { Op::TailAp { x: count + 1, c: 0, a: 0, n: count } }
-                        else { Op::Ap { x: count + 1, c: 0, a: 0, n: count } };
-                    let code = Box::leak(Box::new(Prog { ops: vec![op, Op::Ret { y: count + 1 }], args: (1..=count).collect(), tables: vec![], nvars: count + 2, np: count + 1, erased: false }));
+                    let op = if tail { Op::TailAp { c: 0, a: 0, n: count as u16 } }
+                        else { Op::Ap { x: (count + 1) as u16, c: 0, a: 0, n: count as u16 } };
+                    let code = Box::leak(Box::new(Prog { ops: vec![op, Op::Ret { y: (count + 1) as u16 }], args: (1..=count).collect(), tables: vec![], wide: vec![], nvars: count + 2, np: count + 1, erased: false }));
                     rt.fns[caller as usize].code = Some(code);
                     rt.entry[caller as usize] = Entry::Ir(code);
                     for _ in 0..2 {
@@ -5795,8 +7342,8 @@ mod tests {
                     param.borrow = false;
                 }
                 let p = Box::leak(Box::new(Prog {
-                    ops: vec![Op::Pap { x: n + 1, f: target, a: 0, n }, Op::Ret { y: n + 1 }],
-                    args: (0..n).collect(), tables: vec![], nvars: n + 2, np: n + 1, erased: false,
+                    ops: vec![Op::Pap { x: (n + 1) as u16, f: target, a: 0, n: n as u16 }, Op::Ret { y: (n + 1) as u16 }],
+                    args: (0..n).collect(), tables: vec![], wide: vec![], nvars: n + 2, np: n + 1, erased: false,
                 }));
                 rt.fns[caller as usize].code = Some(p);
                 rt.entry[caller as usize] = Entry::Ir(p);
@@ -5842,13 +7389,13 @@ mod tests {
                 Op::CaseU { y: 0, t: 0, len: 1 },
                 Op::Val { x: 1, v: 1 },
                 Op::Bi2 { x: 0, bi: Bi::Sub(64), y: 0, z: 1, n: 2, f: subtract },
-                Op::Tail { x: 0, f: other, a: 0, n: 1 },
+                Op::Tail { f: other, a: 0, n: 1 },
                 Op::Ret { y: 0 },
                 Op::Fap { x: 0, f: leaf, a: 0, n: 0 },
                 Op::Ret { y: 0 },
             ], vec![0]);
             let old = rt.fns[f as usize].code.unwrap();
-            let mut program = Prog { tables: vec![], ops: old.ops.clone(), args: old.args.clone(), nvars: old.nvars, np: old.np, erased: old.erased };
+            let mut program = Prog { tables: vec![], wide: old.wide.clone(), ops: old.ops.clone(), args: old.args.clone(), nvars: old.nvars, np: old.np, erased: old.erased };
             program.tables = vec![5, 1];
             let p = Box::leak(Box::new(program));
             rt.fns[f as usize].code = Some(p);
@@ -5885,16 +7432,16 @@ mod tests {
             Op::Ret { y: 6 },
         ], vec![0, 1, 2]);
         let old = rt.fns[b as usize].code.unwrap();
-        let p = Box::leak(Box::new(Prog { nvars: 7, erased: true, ops: old.ops.clone(), args: old.args.clone(), tables: vec![], np: 3 }));
+        let p = Box::leak(Box::new(Prog { nvars: 7, erased: true, ops: old.ops.clone(), args: old.args.clone(), tables: vec![], wide: old.wide.clone(), np: 3 }));
         rt.fns[b as usize].code = Some(p);
         rt.entry[b as usize] = Entry::Ir(p);
         let a = ir(&mut rt, "tail_owned_a", 1, vec![
             Op::Val { x: 1, v: 17 },
-            Op::Tail { x: 0, f: b, a: 0, n: 3 },
+            Op::Tail { f: b, a: 0, n: 3 },
             Op::Ret { y: 0 },
         ], vec![1, 0, 2]);
         let old = rt.fns[a as usize].code.unwrap();
-        let p = Box::leak(Box::new(Prog { erased: true, ops: old.ops.clone(), args: old.args.clone(), tables: vec![], nvars: 3, np: 1 }));
+        let p = Box::leak(Box::new(Prog { erased: true, ops: old.ops.clone(), args: old.args.clone(), tables: vec![], wide: old.wide.clone(), nvars: 3, np: 1 }));
         rt.fns[a as usize].code = Some(p);
         rt.entry[a as usize] = Entry::Ir(p);
         let root = ir(&mut rt, "tail_owned_root", 1, vec![
@@ -6028,6 +7575,25 @@ mod tests {
     }
 
     #[test]
+    fn each_runtime_initializes_its_own_frontend_state() {
+        let mut owner = Rt::new(TestHost);
+        let init = ir(&mut owner, "newState", 1, vec![Op::Unreachable], vec![]);
+        let cell = ir(&mut owner, "state", 0, vec![Op::Unreachable], vec![]);
+        let global = ir(&mut owner, "registration", 0, vec![Op::Unreachable], vec![]);
+        owner.fns.finish_imports();
+        owner.inits.insert(cell, init);
+        owner.entry[cell as usize] = Entry::Const(bx(1) as u64);
+        owner.entry[global as usize] = Entry::Const(bx(2) as u64);
+        let mut reader = Rt::new(TestHost);
+        reader.install_shared_imports(owner.shared_imports());
+        reader.install_initialized_constants(owner.initialized_constants(&[cell]));
+        assert!(owner.has_value(cell));
+        assert!(!reader.has_value(cell));
+        assert_eq!(reader.inits.get(&cell), Some(&init));
+        assert!(reader.has_value(global));
+    }
+
+    #[test]
     fn imported_shared_constant_keeps_its_ownership_in_another_runtime() {
         let name = Obj::<crate::views::Name>::of_str("shared_import_constant").persist();
         let declaration = |rt: &mut Rt<TestHost>| {
@@ -6043,15 +7609,19 @@ mod tests {
         value.mark_mt();
         let value_addr = value.into_raw() as u64;
         owner.entry[f as usize] = Entry::ConstShared(value_addr);
-        let initialized = owner.initialized_constants();
+        let initialized = owner.initialized_constants(&[]);
 
         let mut reader = Rt::new(TestHost);
         let g = declaration(&mut reader);
         reader.install_initialized_constants(initialized);
         assert!(matches!(reader.entry[g as usize], Entry::ConstShared(_)));
+        assert_eq!(ref_word(value_addr).ref_count(), -2);
         let result = obj_word(reader.call(g, &[]).unwrap());
         assert_eq!(result.borrow().addr() as u64, value_addr);
+        assert_eq!(ref_word(value_addr).ref_count(), -3);
         drop(result);
+        assert_eq!(ref_word(value_addr).ref_count(), -2);
+        drop(reader);
         assert_eq!(ref_word(value_addr).ref_count(), -1);
     }
 
@@ -6458,8 +8028,8 @@ mod tests {
                 rt.host.resolved += 1;
                 rt.fns[f as usize].head = Some(DeclHead::new(
                     rt.fns[f as usize].name(),
-                    vec![Param { x: 0, borrow: true, ty: Ty::U64 }],
-                    Ty::U64,
+                    vec![Param { x: 0, borrow: true, ty: Ty::Object }],
+                    Ty::Object,
                     None,
                 ).into());
                 let code = Code {
@@ -6476,13 +8046,23 @@ mod tests {
         fn delegating_prim(rt: &mut Rt<LazyHost>, a: &[u64]) -> R<u64> {
             rt.fallback(a)
         }
+        fn inspecting_prim(rt: &mut Rt<LazyHost>, a: &[u64]) -> R<u64> {
+            rt.resolve_current_head()?;
+            assert_eq!(rt.object_arg(a, 0).unwrap().unbox(), 49);
+            rt.fallback(a)
+        }
         let mut rt = Rt::new(LazyHost { resolved: 0 });
         rt.prim("Lazy.spec", delegating_prim, Own::Borrow);
+        rt.prim("Lazy.inspect", inspecting_prim, Own::Borrow);
         let f = rt.fun_id_of(Obj::<crate::views::Name>::of_str("Lazy.spec").persist());
         assert!(rt.fns[f as usize].head.is_none());
         assert_eq!(rt.call(f, &[99]).unwrap(), 99);
         assert_eq!(rt.host.resolved, 1);
         assert!(rt.fns[f as usize].head.is_some());
+        let g = rt.fun_id_of(Obj::<crate::views::Name>::of_str("Lazy.inspect").persist());
+        assert!(rt.fns[g as usize].head.is_none());
+        assert_eq!(rt.call(g, &[99]).unwrap(), 99);
+        assert_eq!(rt.host.resolved, 2);
     }
 
     #[test]
@@ -6550,6 +8130,440 @@ mod tests {
         let arg = Obj::scalar(42);
         let out = rt.call(caller, &[arg.into_raw() as u64, closure.into_raw() as u64]).unwrap();
         assert_eq!(out, Obj::scalar(42).into_raw() as u64);
+    }
+
+    #[test]
+    fn find_str_matches_find_name() {
+        struct DummyHost;
+        impl Host for DummyHost {
+            fn can_hold_local_handles(&self) -> bool { false }
+            fn ext_tag(_: &mut Rt<Self>, _: Ref<'_>) -> R<usize> { unreachable!() }
+            fn ext_proj<'a>(_: &mut Rt<Self>, _: Ref<'a>, _: usize) -> R<Ref<'a>> { unreachable!() }
+            fn ext_sproj(_: &mut Rt<Self>, _: Ref<'_>, _: usize, _: usize) -> R<u64> { unreachable!() }
+        }
+        let mut rt = Rt::new(DummyHost);
+        let samples = [
+            "",
+            "Lean",
+            "0",
+            "42",
+            "Lean.00",
+            "_private.Lean.Namespace.0.Lean.namespacesExt",
+            "a.b.c.123.d.e.f.g.h",
+        ];
+        let ids: Vec<u32> = samples.iter().map(|s| {
+            let name = s.split('.').fold(Obj::<crate::views::Name>::anonymous_impl(), |n, c| match c.parse::<u64>() {
+                Ok(k) => crate::name::mk_num(n, k),
+                Err(_) => crate::name::mk_str(n, c),
+            });
+            rt.fun_id_of(name.borrow())
+        }).collect();
+        for (&s, &id) in samples.iter().zip(&ids) {
+            assert_eq!(rt.find_str(s), Some(id), "lookup {s:?}");
+        }
+        assert_eq!(rt.find_str("Lean.0"), Some(ids[4]));
+        assert_eq!(rt.find_str("Missing.Name"), None);
+        assert_eq!(rt.find_str("Lean.Namespace"), None);
+    }
+
+    #[test]
+    fn interp_array_set_and_get_oob_match_stock_stderr() {
+        use crate::typed::Erased;
+        thread_local! {
+            static STDERR_LINES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+            static PUT_ID: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        }
+        crate::prim! {
+            fn mock_put_str(_rt, s: Obj, _w: Erased) -> Obj {
+                STDERR_LINES.with(|lines| lines.borrow_mut().push(s.borrow().str().to_string()));
+                Ok(Obj::ctor(0, [Obj::scalar(0), Obj::scalar(0)], 0))
+            }
+        }
+        crate::prim! {
+            fn mock_of_handle(_rt, _h: Obj) -> Obj {
+                let put = Obj::closure_of(PUT_ID.with(|p| p.get()), 2, Vec::new());
+                Ok(Obj::ctor(0, [Obj::scalar(0), Obj::scalar(0), Obj::scalar(0), Obj::scalar(0), put], 0))
+            }
+        }
+        crate::prim! {
+            fn mock_set_if_in_bounds(_rt, _t: Erased, arr: Obj<crate::view::Array<Any>>, i: Ref, v: Obj) -> Obj<crate::view::Array<Any>> {
+                Ok(arr.set(i.index(), v))
+            }
+        }
+
+        let mut rt = Rt::new(TestHost);
+        crate::externs::register(&mut rt);
+        let put = mock_put_str::<TestHost>();
+        rt.prim("Test.mockPutStr", put.imp, crate::interp::Own::Typed(put.sig));
+        let of_h = mock_of_handle::<TestHost>();
+        rt.prim("IO.FS.Stream.ofHandle", of_h.imp, crate::interp::Own::Typed(of_h.sig));
+        let set_if = mock_set_if_in_bounds::<TestHost>();
+        rt.prim("Array.setIfInBounds", set_if.imp, crate::interp::Own::Typed(set_if.sig));
+        let intern_fn = |rt: &mut Rt<TestHost>, name: &str| rt.fun_id_of(Obj::<crate::views::Name>::of_str(name).persist());
+        PUT_ID.with(|p| p.set(intern_fn(&mut rt, "Test.mockPutStr")));
+        let of_h_name = Obj::<crate::views::Name>::of_str("IO.FS.Stream.ofHandle").persist();
+        let of_h_id = rt.fun_id_of(of_h_name);
+        rt.fns[of_h_id as usize].head = Some(DeclHead::new(
+            of_h_name,
+            vec![Param { x: 0, borrow: false, ty: Ty::Object }],
+            Ty::Object,
+            None,
+        ).into());
+
+        let bi_lookup = |rt: &Rt<TestHost>, id: u32| crate::prog::builtin(&rt.name_of(id));
+        let install_wrapper = |rt: &mut Rt<TestHost>, wrapper: &str, callee: &str, params: Vec<Param>, args: Vec<Arg>| -> u32 {
+            let cid = rt.fun_id_of(Obj::<crate::views::Name>::of_str(callee).persist());
+            let wname = Obj::<crate::views::Name>::of_str(wrapper).persist();
+            let wid = rt.fun_id_of(wname);
+            let nvars = params.len() as u32 + 1;
+            let pvars: Vec<u32> = (0..params.len() as u32).collect();
+            rt.fns[wid as usize].head = Some(DeclHead::new(wname, params, Ty::Object, None).into());
+            let code = Code {
+                params: pvars,
+                nvars,
+                body: Block {
+                    instrs: vec![Instr::VDecl(nvars - 1, Ty::Object, Expr::Fap(cid, args))],
+                    term: Box::new(Term::Ret(Arg::Var(nvars - 1))),
+                },
+                jps: vec![],
+            };
+            let prog = Box::leak(Box::new(flatten(wid, code, &|id| bi_lookup(rt, id))));
+            assert!(prog.ops.iter().any(|op| matches!(op, crate::prog::Op::Bi { .. })), "{wrapper} must lower to Op::Bi");
+            rt.fns[wid as usize].kind = Kind::Ir;
+            rt.fns[wid as usize].code = Some(prog);
+            rt.entry[wid as usize] = Entry::Ir(prog);
+            wid
+        };
+
+        let set_bang = install_wrapper(
+            &mut rt, "Test.callSetBang", "Array.set!",
+            vec![Param { x: 0, borrow: false, ty: Ty::Object }, Param { x: 1, borrow: true, ty: Ty::Object }, Param { x: 2, borrow: false, ty: Ty::Object }],
+            vec![Arg::Erased, Arg::Var(0), Arg::Var(1), Arg::Var(2)],
+        );
+        let set_if_fn = install_wrapper(
+            &mut rt, "Test.callSetIf", "Array.setIfInBounds",
+            vec![Param { x: 0, borrow: false, ty: Ty::Object }, Param { x: 1, borrow: true, ty: Ty::Object }, Param { x: 2, borrow: false, ty: Ty::Object }],
+            vec![Arg::Erased, Arg::Var(0), Arg::Var(1), Arg::Var(2)],
+        );
+        let get_owned = install_wrapper(
+            &mut rt, "Test.callGetOwned", "Array.get!Internal",
+            vec![Param { x: 0, borrow: true, ty: Ty::Object }, Param { x: 1, borrow: true, ty: Ty::Object }, Param { x: 2, borrow: true, ty: Ty::Object }],
+            vec![Arg::Erased, Arg::Var(0), Arg::Var(1), Arg::Var(2)],
+        );
+        let get_borrowed = install_wrapper(
+            &mut rt, "Test.callGetBorrowed", "Array.get!InternalBorrowed",
+            vec![Param { x: 0, borrow: true, ty: Ty::Object }, Param { x: 1, borrow: true, ty: Ty::Object }, Param { x: 2, borrow: true, ty: Ty::Object }],
+            vec![Arg::Erased, Arg::Var(0), Arg::Var(1), Arg::Var(2)],
+        );
+
+        let take_lines = || STDERR_LINES.with(|lines| std::mem::take(&mut *lines.borrow_mut()));
+        let big = Obj::<crate::view::Nat>::of_big(num_bigint::BigInt::from(1u128 << 100)).erase();
+
+        // 1. Array.set! in-bounds: updates silently.
+        let _ = take_lines();
+        let arr = Obj::array([Obj::string("a"), Obj::string("b")].into_iter());
+        let out = obj_word(rt.call(set_bang, &[arr.into_raw() as u64, bx(1) as u64, Obj::string("c").into_raw() as u64]).unwrap());
+        assert!(take_lines().is_empty());
+        assert_eq!(out.borrow().array_get(1).str(), "c");
+        drop(out);
+
+        // 2. Array.set! OOB (small and big Nat): prints stock error, returns array unchanged, drops v.
+        for idx_word in [bx(5) as u64, big.borrow().addr() as u64] {
+            let _ = take_lines();
+            let v_keep = Obj::string("dropme");
+            let v_arg = v_keep.clone();
+            let arr = Obj::array([Obj::string("a"), Obj::string("b")].into_iter());
+            let out = obj_word(rt.call(set_bang, &[arr.into_raw() as u64, idx_word, v_arg.into_raw() as u64]).unwrap());
+            assert_eq!(take_lines(), ["Error: index out of bounds\n"]);
+            assert_eq!(out.borrow().array_size(), 2);
+            assert_eq!(out.borrow().array_get(0).str(), "a");
+            assert_eq!(out.borrow().array_get(1).str(), "b");
+            assert_eq!(v_keep.borrow().ref_count(), 1, "OOB set! must drop v");
+            drop(out);
+        }
+
+        // 3. Array.setIfInBounds OOB (small and big Nat): silent no-op, drops v.
+        for idx_word in [bx(5) as u64, big.borrow().addr() as u64] {
+            let _ = take_lines();
+            let v_keep = Obj::string("dropme");
+            let v_arg = v_keep.clone();
+            let arr = Obj::array([Obj::string("a"), Obj::string("b")].into_iter());
+            let out = obj_word(rt.call(set_if_fn, &[arr.into_raw() as u64, idx_word, v_arg.into_raw() as u64]).unwrap());
+            assert!(take_lines().is_empty());
+            assert_eq!(out.borrow().array_size(), 2);
+            assert_eq!(v_keep.borrow().ref_count(), 1, "OOB setIfInBounds must drop v");
+            drop(out);
+        }
+
+        // 4. Array.get!Internal and Array.get!InternalBorrowed OOB (small and big Nat): both print stock error.
+        let arr = Obj::array([Obj::string("a"), Obj::string("b")].into_iter());
+        let def = Obj::string("def");
+        // In-bounds borrowed: silent and returns element without bumping RC.
+        let _ = take_lines();
+        let inb = rt.call(get_borrowed, &[def.borrow().addr() as u64, arr.borrow().addr() as u64, bx(1) as u64]).unwrap();
+        assert!(take_lines().is_empty());
+        assert_eq!(inb, arr.borrow().array_get(1).addr() as u64);
+        assert_eq!(arr.borrow().array_get(1).ref_count(), 1);
+
+        for idx_word in [bx(5) as u64, big.borrow().addr() as u64] {
+            let _ = take_lines();
+            let got = obj_word(rt.call(get_owned, &[def.borrow().addr() as u64, arr.borrow().addr() as u64, idx_word]).unwrap());
+            assert_eq!(take_lines(), ["Error: index out of bounds\n"]);
+            assert_eq!(got.borrow().str(), "def");
+            drop(got);
+            assert_eq!(def.borrow().ref_count(), 1);
+
+            let _ = take_lines();
+            let got_b = rt.call(get_borrowed, &[def.borrow().addr() as u64, arr.borrow().addr() as u64, idx_word]).unwrap();
+            assert_eq!(take_lines(), ["Error: index out of bounds\n"]);
+            assert_eq!(got_b, def.borrow().addr() as u64);
+            assert_eq!(def.borrow().ref_count(), 1, "borrowed OOB get! must not bump default RC");
+        }
+    }
+
+    #[test]
+    fn compact_op_size_and_wide_fallback() {
+        assert_eq!(std::mem::size_of::<Op>(), 16);
+        let mut rt = Rt::new(TestHost);
+        let f_name = Obj::<crate::views::Name>::of_str("Test.wideFallback").persist();
+        let f = rt.fun_id_of(f_name);
+        rt.fns[f as usize].head = Some(DeclHead::new(
+            f_name,
+            vec![Param { x: 0, borrow: false, ty: Ty::Object }],
+            Ty::Object,
+            None,
+        ).into());
+        // Put 65_540 distinct variables in an untaken branch first so `renumber` assigns indices > `u16::MAX`
+        // to the taken branch, forcing `Op::Wide` for Ctor, Proj, Inc, Dec, Case, and Ret without running 65k ops.
+        let pad = 65_540u32;
+        let hi = pad + 1;
+        let pad_instrs: Vec<Instr> = (1..=pad)
+            .map(|v| Instr::VDecl(v, Ty::U64, Expr::Lit(Lit::Num(Obj::<crate::view::Nat>::small(0).persist()))))
+            .collect();
+        let code = Code {
+            params: vec![0],
+            nvars: hi + 4,
+            jps: vec![],
+            body: Block {
+                instrs: vec![],
+                term: Box::new(Term::Case(
+                    Obj::<crate::views::Name>::anonymous_impl(),
+                    0,
+                    Ty::Object,
+                    vec![
+                        (Some(99), false, Block { instrs: pad_instrs, term: Box::new(Term::Ret(Arg::Var(0))) }),
+                        (None, false, Block {
+                            instrs: vec![
+                                Instr::VDecl(hi, Ty::Object, Expr::Ctor(CtorInfo { cidx: 1, size: 1, usize: 0, ssize: 0 }, vec![Arg::Var(0)])),
+                                Instr::VDecl(hi + 1, Ty::Object, Expr::Proj(0, hi)),
+                                Instr::Inc(hi + 1, 1, false),
+                                Instr::Dec(hi, 1, false),
+                            ],
+                            term: Box::new(Term::Case(
+                                Obj::<crate::views::Name>::anonymous_impl(),
+                                hi + 1,
+                                Ty::Object,
+                                vec![
+                                    (Some(0), false, Block {
+                                        instrs: vec![Instr::VDecl(hi + 2, Ty::Object, Expr::Lit(Lit::Num(Obj::<crate::view::Nat>::small(10).persist())))],
+                                        term: Box::new(Term::Ret(Arg::Var(hi + 2))),
+                                    }),
+                                    (None, false, Block {
+                                        instrs: vec![Instr::VDecl(hi + 3, Ty::Object, Expr::Lit(Lit::Num(Obj::<crate::view::Nat>::small(20).persist())))],
+                                        term: Box::new(Term::Ret(Arg::Var(hi + 3))),
+                                    }),
+                                ],
+                            )),
+                        }),
+                    ],
+                )),
+            },
+        };
+        let p = Box::leak(Box::new(flatten(f, code, &|_| None)));
+        assert!(p.ops.iter().any(|op| matches!(op, Op::Wide { .. })));
+        assert!(!p.wide.is_empty());
+        rt.fns[f as usize].kind = Kind::Ir;
+        rt.fns[f as usize].code = Some(p);
+        rt.entry[f as usize] = Entry::Ir(p);
+
+        assert_eq!(rt.call(f, &[Obj::scalar(0).into_raw() as u64]).unwrap(), Obj::scalar(10).into_raw() as u64);
+        assert_eq!(rt.call(f, &[Obj::scalar(7).into_raw() as u64]).unwrap(), Obj::scalar(20).into_raw() as u64);
+    }
+
+    #[test]
+    fn compact_case_ctor_move_ops_and_prepared_roundtrip() {
+        // 1. Compact `Case2U` (exhaustive 2-way scalar case) traps on tag >= 2, and `CtorRet2`/`Move2Jump` work.
+        let mut rt = Rt::new(TestHost);
+        let f_name = Obj::<crate::views::Name>::of_str("Test.compactCase2U").persist();
+        let f = rt.fun_id_of(f_name);
+        rt.fns[f as usize].head = Some(DeclHead::new(
+            f_name,
+            vec![Param { x: 0, borrow: false, ty: Ty::U8 }],
+            Ty::Object,
+            None,
+        ).into());
+        let code = Code {
+            params: vec![0],
+            nvars: 6,
+            jps: vec![JoinPoint {
+                params: vec![Param { x: 1, borrow: false, ty: Ty::Object }, Param { x: 2, borrow: false, ty: Ty::Object }],
+                body: Block {
+                    instrs: vec![Instr::VDecl(5, Ty::Object, Expr::Ctor(CtorInfo { cidx: 0, size: 2, usize: 0, ssize: 0 }, vec![Arg::Var(1), Arg::Var(2)]))],
+                    term: Box::new(Term::Ret(Arg::Var(5))),
+                },
+            }],
+            body: Block {
+                instrs: vec![
+                    Instr::VDecl(3, Ty::Object, Expr::Lit(Lit::Num(Obj::<crate::view::Nat>::small(11).persist()))),
+                    Instr::VDecl(4, Ty::Object, Expr::Lit(Lit::Num(Obj::<crate::view::Nat>::small(22).persist()))),
+                ],
+                term: Box::new(Term::Case(
+                    Obj::<crate::views::Name>::anonymous_impl(),
+                    0,
+                    Ty::U8,
+                    vec![
+                        (Some(0), false, Block { instrs: vec![], term: Box::new(Term::Jmp(0, vec![Arg::Var(3), Arg::Var(4)])) }),
+                        (Some(1), false, Block { instrs: vec![], term: Box::new(Term::Jmp(0, vec![Arg::Var(4), Arg::Var(3)])) }),
+                    ],
+                )),
+            },
+        };
+        let p = Box::leak(Box::new(flatten(f, code, &|_| None)));
+        assert!(p.ops.iter().any(|op| matches!(op, Op::Case2U { .. })));
+        assert!(p.ops.iter().any(|op| matches!(op, Op::Move2Jump { .. })));
+        assert!(p.ops.iter().any(|op| matches!(op, Op::CtorRet2 { .. })));
+        rt.fns[f as usize].kind = Kind::Ir;
+        rt.fns[f as usize].code = Some(p);
+        rt.entry[f as usize] = Entry::Ir(p);
+
+        let r0 = obj_word(rt.call(f, &[0]).unwrap());
+        assert_eq!(r0.borrow().ctor_fields().unwrap()[0].unbox(), 11);
+        assert_eq!(r0.borrow().ctor_fields().unwrap()[1].unbox(), 22);
+        let r1 = obj_word(rt.call(f, &[1]).unwrap());
+        assert_eq!(r1.borrow().ctor_fields().unwrap()[0].unbox(), 22);
+        assert_eq!(r1.borrow().ctor_fields().unwrap()[1].unbox(), 11);
+        assert!(rt.call(f, &[2]).is_err());
+
+        // 2. Prepared store round-trip patches function IDs inside `BiCase`, `TailAdd`, and `Op::Wide` (`WideOp::Fap`).
+        #[cfg(not(feature = "rc-check"))]
+        {
+            let dir = std::env::temp_dir().join(format!("leap-prep-compact-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let dummy = Obj::ctor(0, [], 0).persist();
+            let begin = dummy.addr();
+            let mk_img = || vec![crate::prepared::PreparedImage { name: "Mod".into(), begin, size: 64, hash: [7u8; 32] }];
+
+            let build_prog = |rt: &mut Rt<TestHost>, id_name: &str, f_name_str: &str, hi_var: u32| -> (u32, Prog) {
+                let id_n = Obj::<crate::views::Name>::of_str(id_name).persist();
+                let id_f = rt.fun_id_of(id_n);
+                rt.fns[id_f as usize].head = Some(DeclHead::new(
+                    id_n,
+                    vec![Param { x: 0, borrow: false, ty: Ty::U64 }],
+                    Ty::U64,
+                    None,
+                ).into());
+                let id_prog = Box::leak(Box::new(flatten(
+                    id_f,
+                    Code { params: vec![0], nvars: 1, jps: vec![], body: Block { instrs: vec![], term: Box::new(Term::Ret(Arg::Var(0))) } },
+                    &|_| None,
+                )));
+                rt.fns[id_f as usize].kind = Kind::Ir;
+                rt.fns[id_f as usize].code = Some(id_prog);
+                rt.entry[id_f as usize] = Entry::Ir(id_prog);
+
+                let lt_f = rt.fun_id_of(Obj::<crate::views::Name>::of_str("UInt64.decLt").persist());
+                let add_f = rt.fun_id_of(Obj::<crate::views::Name>::of_str("UInt64.add").persist());
+
+                let f_n = Obj::<crate::views::Name>::of_str(f_name_str).persist();
+                let f = rt.fun_id_of(f_n);
+                let decl_head = DeclHead::new(
+                    f_n,
+                    vec![Param { x: 0, borrow: false, ty: Ty::U64 }, Param { x: 1, borrow: false, ty: Ty::U64 }],
+                    Ty::U64,
+                    None,
+                );
+                let mut packed = Vec::new();
+                decl_head.pack(&mut packed);
+                let leaked: &'static [u8] = Box::leak(packed.into_boxed_slice());
+                let table = register_packed_signatures(leaked);
+                rt.fns[f as usize].head = Some(Head::from_image_packed(dummy, table, 0));
+
+                // `loop i n`: if `i < n` then `loop (i + 1) n` (`BiCase` + `TailAdd`) else `id_f i` (`WideOp::Fap`).
+                // An untaken inner branch defines 65_540 variables first so `hi_var` renumbers past `u16::MAX`.
+                let pad_instrs: Vec<Instr> = (6..hi_var)
+                    .map(|v| Instr::VDecl(v, Ty::U64, Expr::Lit(Lit::Num(Obj::<crate::view::Nat>::small(0).persist()))))
+                    .collect();
+                let code = Code {
+                    params: vec![0, 1],
+                    nvars: hi_var + 2,
+                    jps: vec![],
+                    body: Block {
+                        instrs: vec![Instr::VDecl(2, Ty::U8, Expr::Fap(lt_f, vec![Arg::Var(0), Arg::Var(1)]))],
+                        term: Box::new(Term::Case(
+                            Obj::<crate::views::Name>::anonymous_impl(),
+                            2,
+                            Ty::U8,
+                            vec![
+                                (Some(1), false, Block {
+                                    instrs: vec![
+                                        Instr::VDecl(3, Ty::U64, Expr::Lit(Lit::Num(Obj::<crate::view::Nat>::small(1).persist()))),
+                                        Instr::VDecl(4, Ty::U64, Expr::Fap(add_f, vec![Arg::Var(0), Arg::Var(3)])),
+                                        Instr::VDecl(5, Ty::U64, Expr::Fap(f, vec![Arg::Var(4), Arg::Var(1)])),
+                                    ],
+                                    term: Box::new(Term::Ret(Arg::Var(5))),
+                                }),
+                                (Some(0), false, Block {
+                                    instrs: vec![],
+                                    term: Box::new(Term::Case(
+                                        Obj::<crate::views::Name>::anonymous_impl(),
+                                        2,
+                                        Ty::U8,
+                                        vec![
+                                            (Some(9), false, Block { instrs: pad_instrs, term: Box::new(Term::Ret(Arg::Var(0))) }),
+                                            (None, false, Block {
+                                                instrs: vec![Instr::VDecl(hi_var, Ty::U64, Expr::Fap(id_f, vec![Arg::Var(0)]))],
+                                                term: Box::new(Term::Ret(Arg::Var(hi_var))),
+                                            }),
+                                        ],
+                                    )),
+                                }),
+                            ],
+                        )),
+                    },
+                };
+                let p = flatten(f, code, &|g| {
+                    if g == lt_f { Some(Bi::Lt(64)) } else if g == add_f { Some(Bi::Add(64)) } else { None }
+                });
+                (f, p)
+            };
+
+            let mut rt1 = Rt::new(TestHost);
+            rt1.open_prepared(dir.clone(), mk_img());
+            let (f1, p1) = build_prog(&mut rt1, "Test.prepId", "Test.prepLoop", 70_000);
+            assert!(p1.ops.iter().any(|op| matches!(op, Op::BiCase { .. })));
+            assert!(p1.ops.iter().any(|op| matches!(op, Op::TailAdd { .. })));
+            assert!(p1.ops.iter().any(|op| matches!(op, Op::Wide { .. })));
+            rt1.record_prepared(f1, &p1, &[], &[], &[]);
+            rt1.save_prepared();
+
+            // Reload in a fresh `Rt` where extra names shift every function ID.
+            let mut rt2 = Rt::new(TestHost);
+            for k in 0..10 {
+                rt2.fun_id_of(Obj::<crate::views::Name>::of_str(&format!("Test.shift{k}")).persist());
+            }
+            rt2.open_prepared(dir.clone(), mk_img());
+            let (f2, _) = build_prog(&mut rt2, "Test.prepId", "Test.prepLoop", 70_000);
+            assert_ne!(f1, f2);
+            let loaded = Box::leak(Box::new(rt2.prepared_code(f2).expect("prepared hit")));
+            assert!(loaded.ops.iter().any(|op| matches!(op, Op::BiCase { .. })));
+            assert!(loaded.ops.iter().any(|op| matches!(op, Op::TailAdd { .. })));
+            assert!(loaded.ops.iter().any(|op| matches!(op, Op::Wide { .. })));
+            rt2.fns[f2 as usize].kind = Kind::Ir;
+            rt2.fns[f2 as usize].code = Some(loaded);
+            rt2.entry[f2 as usize] = Entry::Ir(loaded);
+            assert_eq!(rt2.call(f2, &[0, 5]).unwrap(), 5);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
 }

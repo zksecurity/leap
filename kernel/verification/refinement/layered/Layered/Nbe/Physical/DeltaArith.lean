@@ -1,8 +1,10 @@
 import Layered.Nbe.Physical.RegionLookup
 import Layered.Nbe.Physical.Contracts
 import LeapRefinement.Host.PureRun
+import LeapRefinement.Host.Twin.Bodies.L002_1
 import LeapRefinement.Host.Twin.Bodies.L002_2
-import LeapRefinement.Host.Twin.Bodies.L015_0
+import LeapRefinement.Host.Twin.Bodies.L003_2
+import LeapRefinement.Host.Twin.Bodies.L016_1
 import Layered.Nbe.Physical.CoreBodiesC1
 import Layered.Nbe.Physical.InvBatchE
 
@@ -178,7 +180,7 @@ private theorem pendingChain_origRoot_usable {W G Δ en add one vOne origRoot aO
     have hsvApp : (EngineRd en).slotVal app = some (.Neutral (.Const add ls .Definition) sp) := by
       simp [Rd.slotVal, hgetApp, hslApp]
     have huAppCur : UsableBy (G.handles.val app) (G.handles.val curR) :=
-      (hinv.neuOrigin app (.Const add ls .Definition) sp [curR, one] hsvApp hsp).2 curR (by simp)
+      (hinv.neuOrigin app (.Const add ls .Definition) sp [curR, one] hsvApp hsp).2.1 curR (by simp)
     exact (huAppCur.trans huOpApp).trans ih
 
 private theorem pendingChain_below {W G en add one vOne origRoot aOrig curRoot aCur revP k}
@@ -570,7 +572,7 @@ private theorem inc_push {W : World} {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {r
                 (CVal.Below.neutral_inv hCurBel).2 va0 (by simp)
               have hA0Allow : (G.handles.val a0).Allows Δ :=
                 (hinv.neuOrigin cur (.Const add ls .Definition) sp [a0, one]
-                  hsvCur hspH).2 a0 (by simp) Δ hCurAllow
+                  hsvCur hspH).2.1 a0 (by simp) Δ hCurAllow
               have hRevEq : pending1.val.reverse = (root, cur) :: pending.val.reverse := by
                 rw [vec_push_eq hpush, List.reverse_append]; rfl
               have hCurR' : ReadsVal (EngineRd en) cur
@@ -958,7 +960,7 @@ private theorem inc_after_unfold {W : World} {G G2 G3 : Ghost} {Δ : Ctx}
       have hAppUsParts : ∀ u ∈ [root, one],
           UsableBy (G2.handles.val application) (G2.handles.val u) :=
         (hp03.inv.neuOrigin application (.Const add ls .Definition) sp [root, one]
-          hsvApp2 hsp).2
+          hsvApp2 hsp).2.1
       have hJoinRefApp : (LocalOrigin.joinList ([root, one].map G2.handles.val)).Refines
           (G2.handles.val application) :=
         origin_joinList_refines_of_parts (fun o ho => by

@@ -266,6 +266,15 @@ fn extra_mod_uses_of_an_equation_proof_s_split_if_stay_in_its_realization() {
     check_project(&[("CompPoly", include_str!("../fixtures/extra_mod_uses_equation_simp_if.lean"))]);
 }
 
+/// A public matcher congruence equation realized via `simp` calls `SplitIf.simpIfTarget` inside
+/// `realizeConst`: its `Lean.Meta.Tactic.SplitIf` use must stay out of both local and exported
+/// `extraModUses` (`CompStark.Poseidon2.ArkLib`'s `getElem_applyM4`).
+#[test]
+fn extra_mod_uses_of_a_match_congr_realization_split_if_stay_in_its_realization() {
+    let uses = extra_mod_use_modules(include_str!("../fixtures/extra_mod_uses_match_congr_split_if.lean"));
+    assert!(!uses.iter().any(|m| m == "Lean.Meta.Tactic.SplitIf"), "SplitIf leaked into exported extraModUses: {uses:?}");
+}
+
 /// Lean code that elaborates a lemma through `evalTactic` inside a well-founded definition's `decreasing_by` records
 /// the lemma's module as an extra module use (Strata's `term_by_mem` in `EliminateExceptions`).
 #[test]
@@ -372,4 +381,32 @@ fn simp_records_dependencies_in_the_callers_checked_environment() {
 fn simp_dependencies_follow_the_callers_entries_at_export() {
     let uses = exported_mod_uses(include_str!("../fixtures/simp_mod_use_order.lean"));
     assert_eq!(&uses[..3], ["Lean.Elab.Tactic.Simp", "Lean.Meta.Tactic.Simp.Rewrite", "Init.Core"]);
+}
+
+/// The proof and the top-level syntax walk each record the first use of a tactic.
+/// Later proofs inherit the main branch's entry. Cover native macro and Lean tactic writes.
+#[test]
+fn syntax_dependencies_follow_async_proof_entries() {
+    let source = include_str!("../fixtures/proof_syntax_mod_uses.lean");
+    assert_eq!(exported_mod_uses(source), [
+        "Init.Notation", "Init.Tactics", "Init.Notation", "Init.Tactics",
+        "Init.Grind.Tactics", "Init.Grind.Tactics",
+    ]);
+}
+
+#[test]
+fn syntax_dependencies_share_synchronous_proof_entries() {
+    let source = include_str!("../fixtures/proof_syntax_mod_uses.lean");
+    let sync = source.replacen("public theorem", "set_option Elab.async false\n\npublic theorem", 1);
+    assert_eq!(exported_mod_uses(&sync), [
+        "Init.Notation", "Init.Tactics", "Init.Notation", "Init.Grind.Tactics",
+    ]);
+}
+
+/// Only the proof has recorded omega. A discarded Lean environment, a rejected tactic
+/// alternative and an example must each leave the main branch free to record it.
+#[test]
+fn proof_mod_uses_follow_environment_rollback() {
+    let uses = exported_mod_uses(include_str!("../fixtures/proof_mod_uses_rollback.lean"));
+    assert_eq!(uses.iter().filter(|m| *m == "Init.Omega").count(), 2, "{uses:?}");
 }

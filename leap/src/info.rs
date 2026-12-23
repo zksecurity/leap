@@ -136,7 +136,7 @@ pub struct RedScopeEvent {
     pub change: RedScopeChange,
 }
 
-pub type RedScope = std::rc::Rc<Vec<RedScopeEvent>>;
+pub type RedScope = std::sync::Arc<Vec<RedScopeEvent>>;
 
 /// A persistent entry in `reducibilityExtraExt`.
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -147,7 +147,7 @@ struct RedExtra {
 }
 
 /// Imported reducibility entries share one source index. A view retains its visible sources and local overrides.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Reducibility {
     entries: SharedMap<Name, Option<Red>>,
     imported: RedIndex,
@@ -157,8 +157,6 @@ pub struct Reducibility {
     scope: RedScope,
     #[serde(skip)]
     overrides: SharedMap<Name, Red>,
-    #[serde(skip, default = "red_memo")]
-    memo: std::cell::OnceCell<Box<[std::cell::Cell<Option<(Name, Red)>>; 1024]>>,
     /// Equal versions are the same statuses: every change, and every copy read back, takes a version never used
     /// before, and a clone keeps it. What was computed from the statuses holds while the version is unchanged.
     #[serde(skip, default = "red_version")]
@@ -170,23 +168,11 @@ fn red_version() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-fn red_memo() -> std::cell::OnceCell<Box<[std::cell::Cell<Option<(Name, Red)>>; 1024]>> {
-    std::cell::OnceCell::new()
-}
-
 impl Default for Reducibility {
     fn default() -> Self {
         Self { entries: SharedMap::default(), imported: RedIndex::default(), sources: Default::default(),
             extra: Default::default(), scope: Default::default(), overrides: SharedMap::default(),
-            memo: red_memo(), version: red_version() }
-    }
-}
-
-impl Clone for Reducibility {
-    fn clone(&self) -> Self {
-        Self { entries: self.entries.clone(), imported: self.imported.clone(), sources: self.sources.clone(),
-            extra: self.extra.clone(), scope: self.scope.clone(), overrides: self.overrides.clone(),
-            memo: red_memo(), version: self.version }
+            version: red_version() }
     }
 }
 
@@ -210,7 +196,6 @@ impl Reducibility {
             });
             if active && self.overrides.get(&name) != Some(&status) {
                 self.overrides.insert(name, status);
-                self.memo.take();
                 self.changed();
             }
             return;
@@ -220,7 +205,7 @@ impl Reducibility {
 
     /// Install the local state of `reducibilityExtraExt` in the current lexical scope.
     pub(crate) fn set_scope(&mut self, scope: &RedScope) -> bool {
-        if std::rc::Rc::ptr_eq(&self.scope, scope) {
+        if std::sync::Arc::ptr_eq(&self.scope, scope) {
             return false;
         }
         self.scope.clone_from(scope);
@@ -273,7 +258,6 @@ impl Reducibility {
             return false;
         }
         self.overrides = overrides;
-        self.memo.take();
         self.changed();
         true
     }
@@ -284,14 +268,20 @@ impl Reducibility {
     #[inline(always)]
     fn slot(n: Name) -> usize { (n.0.wrapping_mul(0x9e37_79b9) >> 22) as usize }
     fn lookup(&self, n: Name) -> Red {
-        let table = self.memo.get_or_init(|| vec![std::cell::Cell::new(None); 1024].into_boxed_slice().try_into().unwrap());
-        let memo = &table[Self::slot(n)];
-        if let Some((key, value)) = memo.get() && key == n { return value; }
+        // A single table per evaluator serves every immutable version, including
+        // old ones temporarily selected for a realization.
+        thread_local! {
+            static MEMO: [std::cell::Cell<Option<(u64, Name, Red)>>; 1024] =
+                const { [const { std::cell::Cell::new(None) }; 1024] };
+        }
+        let slot = Self::slot(n);
+        if let Some((version, key, value)) = MEMO.with(|table| table[slot].get())
+            && version == self.version && key == n { return value; }
         let value = if !self.overrides.is_empty() { self.overrides.get(&n) } else { None }
             .or_else(|| self.get(&n))
             .copied()
             .unwrap_or(Red::Semireducible);
-        memo.set(Some((n, value)));
+        MEMO.with(|table| table[slot].set(Some((self.version, n, value))));
         value
     }
     #[inline]
@@ -300,14 +290,15 @@ impl Reducibility {
         self.imported.lookup_visible(n, &self.sources)
     }
     pub fn insert(&mut self, n: Name, value: Red) -> Option<Red> {
-        if let Some(m) = self.memo.get() { m[Self::slot(n)].set(None); }
+        if !self.entries.is_empty() && self.entries.get(&n) == Some(&Some(value)) {
+            return Some(value);
+        }
         let old = self.get(&n).copied();
         self.entries.insert(n, Some(value));
         if old != Some(value) { self.changed(); }
         old
     }
     pub fn remove(&mut self, n: &Name) -> Option<Red> {
-        if let Some(m) = self.memo.get() { m[Self::slot(*n)].set(None); }
         let old = self.get(n).copied();
         if self.imported.contains_key(n) { self.entries.insert(*n, None); }
         else { self.entries.remove(n); }
@@ -321,20 +312,16 @@ impl Reducibility {
         self.extra.clear();
         self.scope = Default::default();
         self.overrides.clear();
-        self.memo.take();
         self.changed();
     }
-    fn import_source(&mut self, index: &RedIndex, source: u32) {
-        self.imported = index.clone();
+    fn import_source(&mut self, source: u32) {
         let word = source as usize / 64;
         if self.sources.len() <= word { self.sources.resize(word + 1, 0); }
         self.sources[word] |= 1 << (source % 64);
-        self.memo.take();
         self.changed();
     }
     fn set_imported(&mut self, index: RedIndex) {
         self.imported = index;
-        self.memo.take();
         self.changed();
     }
     fn from_flat(
@@ -350,7 +337,6 @@ impl Reducibility {
             extra,
             scope: Default::default(),
             overrides: Default::default(),
-            memo: red_memo(),
             version: red_version(),
         }
     }
@@ -361,7 +347,7 @@ pub struct InstEntry {
     pub name: Name,
     pub class: Name,
     pub prio: crate::record::InstancePriority,
-    pub synth_order: std::rc::Rc<Vec<u32>>,
+    pub synth_order: std::sync::Arc<Vec<u32>>,
     pub scope: Option<Name>,
     /// The module that added it ([`ALWAYS`] for none).
     pub module: u32,
@@ -372,14 +358,14 @@ pub struct InstEntry {
 pub(crate) struct InstanceView {
     id: u64,
     len: usize,
-    bits: std::rc::Rc<Vec<u64>>,
+    bits: std::sync::Arc<Vec<u64>>,
 }
 
 impl InstanceView {
     fn new(len: usize, bits: Vec<u64>) -> Self {
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self { id, len, bits: std::rc::Rc::new(bits) }
+        Self { id, len, bits: std::sync::Arc::new(bits) }
     }
     fn contains(&self, index: u32) -> bool {
         let i = index as usize;
@@ -392,7 +378,7 @@ pub enum InstanceScopeAction {
     Open(Name),
     Local(Name, crate::record::InstancePriority),
     Erase(Name),
-    View(std::rc::Rc<InstanceViewChange>),
+    View(std::sync::Arc<InstanceViewChange>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -417,7 +403,7 @@ pub struct InstanceScopeEvent {
     pub action: InstanceScopeAction,
 }
 
-pub type InstanceScope = std::rc::Rc<Vec<InstanceScopeEvent>>;
+pub type InstanceScope = std::sync::Arc<Vec<InstanceScopeEvent>>;
 
 /// The module of entries every declaration sees (Lean's builtin ones).
 pub const ALWAYS: u32 = u32::MAX;
@@ -670,22 +656,31 @@ pub struct SimpSet {
     /// more records.
     chains: im::Vector<Vec<u32>>,
     /// The chains of `chains` that mapped theorems are in, by their index.
-    flat_chains: im::HashMap<u32, u32, rustc_hash::FxBuildHasher>,
+    flat_chains: crate::shared::LayeredCopyMap<u32, u32>,
     /// The last record of each declaration in `thms`, which starts its list through `SetSlot::prev`, and the
     /// directions of its records (bit `inv`).
-    last_of: im::HashMap<Name, (u32, u8), rustc_hash::FxBuildHasher>,
+    last_of: crate::shared::LayeredCopyMap<Name, (u32, u8)>,
     /// The adds and erasures, in load order and the mapped set's included, of the declarations added in both
     /// directions or erased: what their `lemmaNames` and `erased` are folded from (`fold_events`).
-    events: im::HashMap<Name, Vec<DirEvent>, rustc_hash::FxBuildHasher>,
+    events: crate::shared::LayeredMap<Name, Vec<DirEvent>>,
     /// How many of `events` are erasures.
     erase_events: u32,
     /// The declarations to unfold added and erased, in load order.
     unfold: im::Vector<UnfoldEntry>,
     /// The equation lemmas registered for definitions of the set (`toUnfoldThms`), in load order.
-    pub(crate) unfold_thms: im::HashMap<Name, Vec<(Vec<Name>, UnfoldSource)>, rustc_hash::FxBuildHasher>,
+    pub(crate) unfold_thms: crate::shared::LayeredMap<Name, Vec<(Vec<Name>, UnfoldSource)>>,
 }
 
 impl SimpSet {
+    pub(crate) fn freeze_for_lane(&mut self) {
+        self.pre.freeze_for_lane();
+        self.post.freeze_for_lane();
+        self.flat_chains.freeze_for_lane();
+        self.last_of.freeze_for_lane();
+        self.events.freeze_for_lane();
+        self.unfold_thms.freeze_for_lane();
+    }
+
     pub(crate) fn thm(&self, i: u32) -> SetThm {
         let t = &self.thms[i as usize].thm;
         SetThm {
@@ -852,14 +847,17 @@ struct SimpEntry {
         InfoNameSet, InfoNameSet),
 }
 
-/// The entries [`Info::simp_entries`] keeps, and whether an entry is applying its records.
+/// The latest applications of simp records in one evaluator. Entries depend
+/// on names interned in its store and are separate from the shared sets.
 #[derive(Default)]
-struct SimpEntries {
-    entering: bool,
+pub(crate) struct SimpEntries {
     kept: Vec<SimpEntry>,
 }
 
-/// The entries [`Info::simp_entries`] keeps.
+impl SimpEntries {
+    pub(crate) fn clear(&mut self) { self.kept.clear(); }
+}
+
 const SIMP_ENTRIES: usize = 16;
 
 /// Saved simp-set and defeq-tag state for a lightweight calling-environment overlay.
@@ -1891,10 +1889,10 @@ pub struct UnificationHintScope {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UnificationHintAction {
     Open(Name),
-    View(std::rc::Rc<UnificationHintView>),
+    View(std::sync::Arc<UnificationHintView>),
 }
 
-pub type UnificationHintScopes = std::rc::Rc<Vec<UnificationHintScope>>;
+pub type UnificationHintScopes = std::sync::Arc<Vec<UnificationHintScope>>;
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct UnificationHints {
@@ -1956,13 +1954,6 @@ pub struct Info {
     /// them (`Meta::add_entry`), which [`Info::simp_set`] shows after the mapped sets.
     pub(crate) simp_data: crate::shared::Shared<FxHashMap<Name, crate::shared::Shared<SimpSet>>>,
     saved_simp: crate::shared::Shared<Vec<SavedSimpSet>>,
-    /// What the latest entries of Lean code's environment made of the module's simp sets ([`Info::entered_simp`]),
-    /// shared by the clones of this state. Native runs enter the same environment again and again (`overlay::enter`),
-    /// each time adding the same theorems to sets the saved entries share, which copies each set the entry adds to;
-    /// an entry adding the same theorems to the same sets takes the sets the first one made. The kept entries keep
-    /// the sets they made alive, and the module's own change to its sets drops them: they share the sets the entry
-    /// left alone, which the change would copy.
-    simp_entries: std::rc::Rc<std::cell::RefCell<SimpEntries>>,
     /// Simp entries added in the zygote while an asynchronous `simp-restage` helper child is writing `simp-N.bin`.
     pub(crate) simp_restage_delta: Option<Vec<SimpDelta>>,
     /// Unscoped instance entries added in the zygote while an asynchronous `inst-restage` helper child is writing `inst-N.bin`.
@@ -1994,7 +1985,7 @@ pub struct Info {
     /// The instances the current view sees.
     pub(crate) inst_view: InstanceView,
     /// Which of the first `inst_private.0` instances have a private name.
-    inst_private: (usize, std::rc::Rc<Vec<u64>>),
+    inst_private: (usize, std::sync::Arc<Vec<u64>>),
     /// Visible registrations in each namespace, in the order the import view added them.
     pub(crate) scoped_instances: SharedMap<Name, im::Vector<u32>>,
     /// Lean's `defaultInstanceExtension`: each class's default instances with their priorities and modules, in load
@@ -2028,6 +2019,8 @@ pub struct Info {
     /// empty): the module that recorded it, the dependency's module, whether exported and whether `meta`. A lane adds
     /// to a layer of its own over the zygote's set.
     pub extra_mod_uses: crate::shared::LayeredMap<(u32, Name, bool, bool), ()>,
+    /// The entries in [`Self::extra_mod_uses`], in insertion order.
+    pub extra_mod_use_order: im::Vector<(u32, Name, bool, bool)>,
     /// The attributes each module gave declarations of other modules (Lean's `indirectModUseExt` entries): the
     /// module, the declaration and the attribute.
     pub indirect_mod_uses: crate::shared::LayeredMap<(u32, Name, String), ()>,
@@ -2063,9 +2056,19 @@ pub struct Info {
     /// `coinductive_fixpoint` (Lean's `WF` and `PartialFixpoint` `eqnInfoExt`).
     pub wf_rec: InfoNameSet,
     pub partial_fixpoint: InfoNameSet,
+    /// Instances with `@[method_specs]` (`Lean.Meta.MethodSpecs.methodSpecsAttr`).
+    pub method_specs: SharedMap<Name, MethodSpecsAttr>,
     views: crate::shared::Shared<Views>,
     /// True in a single-module forked lane: inherited view caches stay read-only and are never retired.
     in_lane: bool,
+}
+
+/// The data `@[method_specs]` keeps for an instance (`MethodSpecsAttrData`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MethodSpecsAttr {
+    pub class: Name,
+    /// Whether the spec theorems are private.
+    pub private_specs: bool,
 }
 
 /// A user congruence theorem: its name, the positions of its hypotheses, its priority.
@@ -2128,10 +2131,31 @@ impl Info {
     /// Write the data to `elab.bin`, `simp.bin`, and `inst.bin` in `dir`, after the stamp of the snapshot whose name
     /// table holds its names and the fingerprint of the types it is written as.
     pub fn save(&self, dir: &std::path::Path, stamp: u64) -> std::io::Result<()> {
+        self.save_inner(dir, stamp, false)
+    }
+    /// Prepare a full dependency-snapshot view using `names` (dropped before writing `elab.bin` so
+    /// snapshot-save peak memory does not overlap with `Names`), then write `elab.bin`, `simp.bin`,
+    /// and `inst.bin` in `dir`, consuming `self` so the partial reducibility view (without `red.entries`)
+    /// cannot be queried or passed to plain [`Info::save`].
+    ///
+    /// Requires `self.added` to contain `Added::Red` entries in non-decreasing `source_order` (checked by
+    /// `save_elab` when skipping `red.entries` diffing).
+    pub fn save_snapshot_view(
+        mut self,
+        names: Names,
+        from: Option<(usize, usize)>,
+        dir: &std::path::Path,
+        stamp: u64,
+    ) -> std::io::Result<()> {
+        self.prepare_snapshot_view(&names, from);
+        drop(names);
+        self.save_inner(dir, stamp, true)
+    }
+    fn save_inner(&self, dir: &std::path::Path, stamp: u64, full_red_from_added: bool) -> std::io::Result<()> {
         let base = self.simp_sets.backing.is_some().then_some(&*self.simp_sets);
         SimpSets::save_merged(base, &self.simp_data, &dir.join("simp.bin"), stamp)?;
         self.inst_trie.save(&dir.join("inst.bin"), stamp, SCHEMA)?;
-        flat::save_elab(self, &dir.join("elab.bin"), stamp, SCHEMA)
+        flat::save_elab(self, &dir.join("elab.bin"), stamp, SCHEMA, full_red_from_added)
     }
     /// The data `save` wrote to `dir`, for the snapshot with `stamp`.
     pub fn read(dir: &std::path::Path, stamp: u64) -> Info {
@@ -2254,6 +2278,7 @@ struct Views {
     free_layers: Vec<usize>,
     base_sources: usize,
     bases: FxHashMap<u64, usize>,
+    last_base_key: Option<u64>,
     checkpoints: FxHashSet<u64>,
     readers: FxHashMap<u32, usize>,
     /// The materialized checkpoints of each distinct dependency import chain and its last reader.
@@ -2509,7 +2534,7 @@ impl Info {
         let n = self.instances.len();
         let (known, private) = &mut self.inst_private;
         if *known < n {
-            let bits = std::rc::Rc::make_mut(private);
+            let bits = std::sync::Arc::make_mut(private);
             bits.resize(n.div_ceil(64), 0);
             for i in *known..n {
                 if names.is_private(self.instances.at(i).name) { bits[i / 64] |= 1 << (i % 64); }
@@ -2518,9 +2543,42 @@ impl Info {
         }
     }
 
-    /// Release cached multi-module import views once the sole module in a single-module build has entered its view.
+    /// Release cached multi-module import views once the sole module in a single-module build has entered its view,
+    /// while preserving the dependency view index (`base_flat`, `red`, `disk`, `disk_keys`, `base_sources`) and the
+    /// single deepest dependency-prefix layer already shared with `self` so later declaration-time views
+    /// (`clone_module_view` for `realization_environment(true)` or `import_root_environment`) stay O(1) and keep
+    /// using the shared `RedIndex` instead of flattening `Added::Red` into an `im::HashMap`.
     pub fn clear_views(&mut self) {
-        self.views = Default::default();
+        self.views.checkpoints.clear();
+        self.views.checkpoints.shrink_to_fit();
+        self.views.readers.clear();
+        self.views.readers.shrink_to_fit();
+        self.views.dependency_chains.clear();
+        self.views.dependency_chains.shrink_to_fit();
+        self.views.planned = false;
+        self.views.reader = 0;
+        self.views.project_views.clear();
+        self.views.project_views.shrink_to_fit();
+        self.views.project_tick = 0;
+        let retained = self.views.last_base_key.and_then(|key| {
+            let slot = self.views.bases.get(&key).copied()?;
+            let view = self.views.layers.get_mut(slot)?.take()?;
+            Some((key, view))
+        });
+        self.views.bases.clear();
+        self.views.bases.shrink_to_fit();
+        self.views.layers.clear();
+        self.views.free_layers.clear();
+        self.views.free_layers.shrink_to_fit();
+        if let Some((key, view)) = retained {
+            self.views.layers.push(Some(Box::new(View::default())));
+            self.views.layers.push(Some(view));
+            self.views.bases.insert(key, 1);
+            self.views.last_base_key = Some(key);
+        } else {
+            self.views.last_base_key = None;
+        }
+        self.views.layers.shrink_to_fit();
     }
 
     /// Mark this `Info` as belonging to a forked single-module lane: freeze layered base maps and keep inherited
@@ -2553,6 +2611,10 @@ impl Info {
         self.backward_defeq.freeze_for_lane();
         self.wf_rec.freeze_for_lane();
         self.partial_fixpoint.freeze_for_lane();
+        self.inst_trie.freeze_for_lane();
+        for set in self.simp_data.values_mut() {
+            set.freeze_for_lane();
+        }
     }
 
     /// Number of in-memory simp theorem records accumulated in `simp_data` (not yet flushed to a mapped `simp.bin`).
@@ -2568,7 +2630,6 @@ impl Info {
             return Ok(0);
         }
         assert!(self.saved_simp.is_empty(), "restage_simp inside an open local simp scope");
-        self.forget_entered_simp();
         let stamp = self.simp_sets.stamp;
         let base = self.simp_sets.backing.is_some().then_some(&*self.simp_sets);
         SimpSets::save_merged(base, &self.simp_data, path, stamp)?;
@@ -2592,7 +2653,6 @@ impl Info {
     /// Start recording simp mutations arriving while a forked helper writes `simp-N.bin`.
     pub fn begin_async_restage_simp(&mut self) {
         assert!(self.saved_simp.is_empty(), "restage_simp inside an open local simp scope");
-        self.forget_entered_simp();
         self.simp_restage_delta = Some(Vec::new());
     }
 
@@ -2613,7 +2673,6 @@ impl Info {
     /// Map the finished `simp-N.bin` as `simp_sets`, clear `simp_data`, and replay any mutations that arrived meanwhile.
     pub fn finish_async_restage_simp(&mut self, path: &std::path::Path) {
         assert!(self.saved_simp.is_empty(), "finish_async_restage_simp inside an open local simp scope");
-        self.forget_entered_simp();
         let stamp = self.simp_sets.stamp;
         self.simp_sets = SimpSets::default().into();
         self.simp_data = Default::default();
@@ -2630,7 +2689,7 @@ impl Info {
                     self.simp_data.entry(set).or_default().unfold.push_back(entry);
                 }
                 SimpDelta::UnfoldThms(set, unfold, thms, source) => {
-                    self.simp_data.entry(set).or_default().unfold_thms.entry(unfold).or_default().push((thms, source));
+                    self.simp_data.entry(set).or_default().unfold_thms.entry_or_default_mut(unfold).push((thms, source));
                 }
             }
         }
@@ -2678,9 +2737,13 @@ impl Info {
             live_views, self.views.layers.len(), self.views.project_views.len(), self.views.bases.len(),
         )
     }
+    /// Cached prefixes retain the visible sources and overrides. Keeping the imported index
+    /// here would pin a different persistent map root at every checkpoint as the project grows.
     fn capture_view(&self) -> View {
+        let mut red = self.red.clone();
+        red.set_imported(RedIndex::default());
         View {
-            red: self.red.clone(),
+            red,
             default_instances: self.default_instances.clone(),
             custom_eliminators: self.custom_eliminators.clone(),
             ext_theorems: self.ext_theorems.clone(),
@@ -2695,8 +2758,11 @@ impl Info {
             scoped_instances: self.scoped_instances.clone(),
         }
     }
-    fn restore_view(&mut self, view: &View) {
+    fn restore_view(&mut self, view: &View, views: &Views) {
         self.red = view.red.clone();
+        // Dependencies are immutable and project prefix keys include each source's entry counts.
+        // Entries added for other sources are invisible through this prefix's source bits.
+        if views.disk.is_some() { self.red.set_imported(views.red.clone()); }
         self.default_instances = view.default_instances.clone();
         self.custom_eliminators = view.custom_eliminators.clone();
         self.ext_theorems = view.ext_theorems.clone();
@@ -2765,9 +2831,7 @@ impl Info {
         if let Some((count, key)) = saved.filter(|(count, _)| *count > prefix * 2) {
             let path = views.disk.as_ref().expect("dependency view cache").join(format!("{key:016x}.bin"));
             let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            let mut view: View = bincode::deserialize(&bytes).expect("dependency view");
-            // Dependency entries are immutable; every resident view can share their source index.
-            view.red.set_imported(views.red.clone());
+            let view: View = bincode::deserialize(&bytes).expect("dependency view");
             layer = views.alloc_layer(Box::new(view));
             views.bases.insert(key, layer);
             prefix = count;
@@ -2776,10 +2840,10 @@ impl Info {
         for (i, &(_, key)) in dependencies.iter().enumerate().skip(prefix) {
             let count = i + 1;
             if !views.materializes(count, dependencies.len(), key) { continue; }
-            self.restore_view(views.layers[layer].as_ref().expect("live import view"));
+            self.restore_view(views.layers[layer].as_ref().expect("live import view"), &views);
             for &(m, _) in &dependencies[first..count] {
                 let (added, imported) = views.source_runs(m).expect("indexed source");
-                if views.disk.is_some() { self.red.import_source(&views.red, views.source_pos(m)); }
+                if views.disk.is_some() { self.red.import_source(views.source_pos(m)); }
                 self.apply_view_source(names, modules, visible, m, &added, &imported, views.disk.is_some());
             }
             layer = views.alloc_layer(Box::new(self.capture_view()));
@@ -2787,14 +2851,14 @@ impl Info {
             first = count;
             if count.is_power_of_two() && !views.disk_keys.contains(&key) {
                 if let Some(disk) = &views.disk {
-                    let mut saved = views.layers[layer].as_ref().expect("live import view").clone();
-                    saved.red.set_imported(RedIndex::default());
-                    let bytes = bincode::serialize(&saved).expect("serialize dependency view");
+                    let saved = views.layers[layer].as_ref().expect("live import view");
+                    let bytes = bincode::serialize(saved).expect("serialize dependency view");
                     crate::env::replace(&disk.join(format!("{key:016x}.bin")), &bytes).expect("save dependency view");
                     views.disk_keys.insert(key);
                 }
             }
         }
+        views.last_base_key = dependencies.last().map(|&(_, key)| key);
         let dep_prefix = base_prefix_key(hash.finish(), dependencies.len());
         self.extend_view(names, modules, visible, &mut views, layer, dep_prefix, &sources[split..]);
         self.views = views;
@@ -2841,29 +2905,28 @@ impl Info {
         let shared_red = views.disk.is_some();
         if let Some(cp) = proj_checkpoint {
             let base = views.layers[cp].as_ref().expect("live import view");
-            self.restore_view(base);
+            self.restore_view(base, &views);
         } else {
             if let Some((count, key)) = saved.filter(|(count, _)| *count > prefix * 2) {
                 let path = views.disk.as_ref().expect("dependency view cache").join(format!("{key:016x}.bin"));
                 let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-                let mut view: View = bincode::deserialize(&bytes).expect("dependency view");
-                view.red.set_imported(views.red.clone());
-                self.restore_view(&view);
+                let view: View = bincode::deserialize(&bytes).expect("dependency view");
+                self.restore_view(&view, &views);
                 prefix = count;
             } else if let Some(Some(base)) = views.layers.get(layer) {
-                self.restore_view(base);
+                self.restore_view(base, &views);
             } else {
-                self.restore_view(&View::default());
+                self.restore_view(&View::default(), &views);
             }
             for &m in &dependencies[prefix..] {
                 let (added, imported) = views.source_runs(m).expect("indexed source");
-                if shared_red { self.red.import_source(&views.red, views.source_pos(m)); }
+                if shared_red { self.red.import_source(views.source_pos(m)); }
                 self.apply_view_source(names, modules, visible, m, &added, &imported, shared_red);
             }
         }
         for m in pending {
             let (added, instances) = views.source_runs(m).expect("indexed source");
-            if shared_red { self.red.import_source(&views.red, views.source_pos(m)); }
+            if shared_red { self.red.import_source(views.source_pos(m)); }
             self.apply_view_source(names, modules, visible, m, &added, &instances, shared_red);
         }
         self.views = views;
@@ -2930,6 +2993,14 @@ impl Info {
     /// branch points can update one view without retaining their intermediate persistent-map roots.
     pub fn plan_views(&mut self, modules: &crate::modules::Modules, targets: impl IntoIterator<Item = u32>) {
         use std::hash::{Hash, Hasher};
+        let targets: Vec<u32> = targets.into_iter().collect();
+        if targets.len() <= 1 {
+            // A build with at most one target has no cross-target branch points or mid-build retirement;
+            // skip indexing and the full dependency visibility matrix while still enabling sparse project
+            // checkpoints (`ENTRIES_PER_CHECKPOINT`) in `extend_view`.
+            self.views.planned = true;
+            return;
+        }
         let mut views = std::mem::take(&mut self.views);
         views.index(self);
         let mut children = FxHashMap::default();
@@ -3029,14 +3100,14 @@ impl Info {
             pending.push((m, prefix));
         }
         let base = views.layers[checkpoint].as_ref().expect("live import view");
-        self.restore_view(base);
+        self.restore_view(base, views);
         if pending.is_empty() { return; }
         // Short suffixes are cheaper to replay than to keep as persistent maps and tries.
         const ENTRIES_PER_CHECKPOINT: usize = 256;
         let mut entries = 0;
         for (m, step_prefix) in pending {
             let (added, instances) = views.source_runs(m).expect("indexed source");
-            if views.disk.is_some() { self.red.import_source(&views.red, views.source_pos(m)); }
+            if views.disk.is_some() { self.red.import_source(views.source_pos(m)); }
             self.apply_view_source(names, modules, visible, m, &added, &instances, views.disk.is_some());
             entries += added.len() + instances.len();
             if !planned || entries >= ENTRIES_PER_CHECKPOINT {
@@ -3132,13 +3203,13 @@ mod tests {
         let (n, ns) = (Name(1), Name(2));
         red.insert(n, Red::Irreducible);
         let open = RedScopeEvent { after: 0, change: RedScopeChange::Open(ns) };
-        red.set_scope(&std::rc::Rc::new(vec![open.clone()]));
+        red.set_scope(&std::sync::Arc::new(vec![open.clone()]));
         assert_eq!(red.lookup(n), Red::Irreducible);
         red.add_extra(Some(ns), n, Red::Semireducible);
         assert_eq!(red.lookup(n), Red::Semireducible);
 
         let local = RedScopeEvent { after: 1, change: RedScopeChange::Local(n, Red::Reducible) };
-        let section = std::rc::Rc::new(vec![open, local]);
+        let section = std::sync::Arc::new(vec![open, local]);
         red.set_scope(&section);
         assert_eq!(red.lookup(n), Red::Reducible);
         red.insert(n, Red::ImplicitReducible);
@@ -3148,7 +3219,7 @@ mod tests {
         red.set_scope(&Default::default());
         assert_eq!(red.lookup(n), Red::ImplicitReducible);
         let open_again = RedScopeEvent { after: 2, change: RedScopeChange::Open(ns) };
-        red.set_scope(&std::rc::Rc::new(vec![open_again]));
+        red.set_scope(&std::sync::Arc::new(vec![open_again]));
         assert_eq!(red.lookup(n), Red::Semireducible);
         red.set_scope(&Default::default());
         assert_eq!(red.lookup(n), Red::ImplicitReducible);
@@ -3190,6 +3261,8 @@ mod tests {
         base.insert(n, Red::Reducible);
         assert_eq!(base.lookup(n), Red::Reducible);
         let mut branch = base.clone();
+        assert_eq!(branch.insert(n, Red::Reducible), Some(Red::Reducible));
+        assert!(base.same_view(&branch));
         branch.insert(n, Red::Irreducible);
         assert_eq!(base.lookup(n), Red::Reducible);
         assert_eq!(branch.lookup(n), Red::Irreducible);
@@ -3200,16 +3273,108 @@ mod tests {
     }
 
     #[test]
+    fn cached_prefix_uses_the_current_index_with_its_own_visibility() {
+        let mut names = Names::new();
+        let mut modules = crate::modules::Modules::empty();
+        let a = modules.add_module(names.of("A"), &[], false);
+        let b = modules.add_module(names.of("B"), &[(a, false, false, true)], false);
+        let target = names.of("target");
+        let record = |status: &str| crate::record::Record::Reducibility {
+            name: target, status: status.into(), scope: None,
+        };
+        let mut info = Info::default();
+        let dir = std::env::temp_dir().join(format!("leap-red-prefix-{}", std::process::id()));
+        info.cache_views(&dir);
+        info.add_record(&mut names, &record("reducible"), a);
+        info.module_view(&names, &modules, &modules.visible(a));
+        assert_eq!(info.red(target), Red::Reducible);
+        let saved = info.red.clone();
+        info.add_record(&mut names, &record("irreducible"), b);
+        info.module_view(&names, &modules, &modules.visible(b));
+        assert_eq!(info.red(target), Red::Irreducible);
+        assert_eq!(saved.lookup(target), Red::Reducible);
+        assert_eq!(info.views.project_views.len(), 2);
+        for layer in info.views.layers.iter().flatten() {
+            assert!(layer.red.imported.links.is_empty());
+        }
+        info.module_view(&names, &modules, &modules.visible(a));
+        assert_eq!(info.red(target), Red::Reducible);
+        assert!(info.red.imported.ptr_eq(&info.views.red));
+        info.layer_for_lane();
+        for (m, status) in [(b, Red::Irreducible), (a, Red::Reducible)] {
+            info.module_view(&names, &modules, &modules.visible(m));
+            assert_eq!(info.red(target), status);
+            assert!(info.red.imported.ptr_eq(&info.views.red));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn clear_views_preserves_shared_red_index_and_current_dep_prefix() {
+        let mut names = Names::new();
+        let mut modules = crate::modules::Modules::empty();
+        let a = modules.add_module(names.of("A"), &[], false);
+        let b = modules.add_module(names.of("B"), &[(a, false, false, true)], false);
+        let c = modules.add_module(names.of("C"), &[(b, false, false, true)], false);
+        let target_a = names.of("targetA");
+        let target_b = names.of("targetB");
+        let record = |name: Name, status: &str| crate::record::Record::Reducibility {
+            name, status: status.into(), scope: None,
+        };
+        let mut info = Info::default();
+        info.add_record(&mut names, &record(target_a, "reducible"), a);
+        info.add_record(&mut names, &record(target_b, "irreducible"), b);
+        let dir = std::env::temp_dir().join(format!("leap-clear-views-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        info.cache_views(&dir);
+        // Enter C (whose dependency prefix covers both A and B, creating a power-of-two checkpoint
+        // at count=1 and count=2).
+        info.module_view(&names, &modules, &modules.visible(c));
+        assert_eq!(info.red(target_a), Red::Reducible);
+        assert_eq!(info.red(target_b), Red::Irreducible);
+        assert!(info.red.entries.is_empty());
+        assert!(info.views.bases.len() >= 2);
+
+        info.clear_views();
+        // Multi-module intermediate layers and planning scratch are released, while disk cache,
+        // shared RedIndex, and the single deepest dependency-prefix layer remain intact.
+        assert!(info.views.disk.is_some());
+        assert_eq!(info.views.base_sources, 2);
+        assert_eq!(info.views.bases.len(), 1);
+        assert_eq!(info.views.layers.len(), 2);
+        assert!(info.views.project_views.is_empty());
+
+        // `realization_environment(true)` drops `c` from `visible` and calls `clone_module_view`.
+        let mut imported_vis = modules.visible(c);
+        imported_vis.remove(c);
+        let cloned = info.clone_module_view(&names, &modules, &imported_vis, info.instances.len());
+        assert_eq!(cloned.red(target_a), Red::Reducible);
+        assert_eq!(cloned.red(target_b), Red::Irreducible);
+        assert!(cloned.red.entries.is_empty(), "clone_module_view must reuse shared RedIndex without flattening Added::Red");
+        assert!(cloned.red.imported.ptr_eq(&info.views.red));
+
+        // A distinct import root (`import_root_environment`) after `clear_views` also keeps using
+        // `views.disk` + shared `RedIndex` instead of flattening `Added::Red` into `red.entries`.
+        let cloned_a = info.clone_module_view(&names, &modules, &modules.visible(a), info.instances.len());
+        assert_eq!(cloned_a.red(target_a), Red::Reducible);
+        assert_eq!(cloned_a.red(target_b), Red::Semireducible);
+        assert!(cloned_a.red.entries.is_empty(), "distinct import root after clear_views must still use shared RedIndex");
+        assert!(cloned_a.red.imported.ptr_eq(&info.views.red));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn imported_reducibility_views_share_entries_and_isolate_overrides() {
         let n = Name(1);
         let mut index = RedIndex::default();
         index.insert_source(n, 0, Red::Reducible);
         index.insert_source(n, 65, Red::Irreducible);
         let mut base = Reducibility::default();
-        base.import_source(&index, 0);
+        base.set_imported(index.clone());
+        base.import_source(0);
         assert_eq!(base.lookup(n), Red::Reducible);
         let mut branch = base.clone();
-        branch.import_source(&index, 65);
+        branch.import_source(65);
         assert_eq!(branch.lookup(n), Red::Irreducible);
         assert_eq!(base.lookup(n), Red::Reducible);
         assert!(base.imported.ptr_eq(&branch.imported));
@@ -3222,14 +3387,16 @@ mod tests {
         assert_eq!(restored.lookup(n), Red::ImplicitReducible);
         index.insert_source(n, 0, Red::InstanceReducible);
         let mut updated = base.clone();
-        updated.import_source(&index, 0);
+        updated.set_imported(index.clone());
+        updated.import_source(0);
         assert_eq!(updated.lookup(n), Red::InstanceReducible);
         assert_eq!(base.lookup(n), Red::Reducible);
         // Out-of-order source insertion still prefers the highest visible source.
         index.insert_source(n, 10, Red::Reducible);
         let mut multi = Reducibility::default();
-        multi.import_source(&index, 10);
-        multi.import_source(&index, 65);
+        multi.set_imported(index.clone());
+        multi.import_source(10);
+        multi.import_source(65);
         assert_eq!(multi.lookup(n), Red::Irreducible);
         branch.clear();
         assert_eq!(branch.get(&n), None);

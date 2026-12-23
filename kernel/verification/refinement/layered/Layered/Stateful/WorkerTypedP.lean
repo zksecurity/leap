@@ -148,7 +148,7 @@ private theorem workerCheckTyped_readbackP {o : Option InputId} {rows : U32 → 
             split at done <;> cases Result.ok_injective done <;> exact ⟨_, post⟩
           | Err err =>
             cases err with
-            | Unsupported d =>
+            | Unsupported d | Internal d =>
               obtain ⟨done, _⟩ := body_lift_ok nextRun
               cases Result.ok_injective done
               exact ⟨_, post⟩
@@ -274,7 +274,7 @@ theorem workerInfer_readbackP {o : Option InputId} {rows : U32 → Option env.De
   have post := ReadbackPostIn.of_engine (outer.toIn (some .full)) corePost
   obtain ⟨pref, cut⟩ := body_prefix _ _ inferRun
   have legal : AllReplies (LegalReply pureSessionProgram.closures o) after := allReplies_suffix (cut ▸ legal)
-  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L022_0.eq_body] at run
+  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L023_1.eq_body] at run
   cases inferred with
   | Ok val =>
     obtain ⟨finish, _⟩ := body_lift_ok run
@@ -1735,8 +1735,8 @@ private theorem workerQuote_member1_head_stuck {o : Option InputId} {rows : U32 
       e1.val < termLen E.t.scope ∧ QuoteCleanIn (some .full) E G1 Δ (fun W S F => CleanHead W S F ch) (.Ok e1) ∧
       QuoteLitIn (some .full) E G1 Δ (fun bytes W F => LitHead W (strGate bytes) F ch) (.Ok e1)) ∨
     (∃ G1 p, s = .inr p ∧ ReadbackPostIn (some .full) rows G Δ en p.2 G1 ∧ QuoteOut p.1 p.2 ∧
-      QuoteCleanIn (some .full) p.2 G1 Δ (fun W S F => CleanHead W S F ch) p.1 ∧
-      QuoteLitIn (some .full) p.2 G1 Δ (fun bytes W F => LitHead W (strGate bytes) F ch) p.1 ∧ (∀ f, p.1 = .Err f → FailureAt G1 Δ p.2 f)) := by
+      QuoteCleanIn (some .full) p.2 G1 Δ (fun W S F => CleanVal W S F (.neutral ch es)) p.1 ∧
+      QuoteLitIn (some .full) p.2 G1 Δ (fun bytes W F => LitVal W (strGate bytes) F (.neutral ch es)) p.1 ∧ (∀ f, p.1 = .Err f → FailureAt G1 Δ p.2 f)) := by
   obtain ⟨⟨r1, en1⟩, after, hq, hs⟩ := bind_call_ok hs
   obtain ⟨f0, rfl, hrf⟩ : ∃ f0, ch = .stuck f0 ∧ ReadsVal (EngineRd en) f f0 := by
     cases hhr with
@@ -1794,8 +1794,8 @@ private theorem workerQuote_member1_neutral {o : Option InputId} {rows : U32 →
         e1.val < termLen E.t.scope ∧ QuoteCleanIn (some .full) E G1 Δ (fun W S F => CleanHead W S F ch) (.Ok e1) ∧
         QuoteLitIn (some .full) E G1 Δ (fun bytes W F => LitHead W (strGate bytes) F ch) (.Ok e1)) ∨
       (∃ G1 p, s = .inr p ∧ ReadbackPostIn (some .full) rows G Δ en p.2 G1 ∧ QuoteOut p.1 p.2 ∧
-        QuoteCleanIn (some .full) p.2 G1 Δ (fun W S F => CleanHead W S F ch) p.1 ∧
-        QuoteLitIn (some .full) p.2 G1 Δ (fun bytes W F => LitHead W (strGate bytes) F ch) p.1 ∧ (∀ f, p.1 = .Err f → FailureAt G1 Δ p.2 f)) := by
+        QuoteCleanIn (some .full) p.2 G1 Δ (fun W S F => CleanVal W S F (.neutral ch es)) p.1 ∧
+        QuoteLitIn (some .full) p.2 G1 Δ (fun bytes W F => LitVal W (strGate bytes) F (.neutral ch es)) p.1 ∧ (∀ f, p.1 = .Err f → FailureAt G1 Δ p.2 f)) := by
     clear h
     cases hd with
     | Var level ty =>
@@ -1828,6 +1828,46 @@ private theorem workerQuote_member1_neutral {o : Option InputId} {rows : U32 →
       have hli' : en.s.locals.val[id.val]? = some li := by rw [← hiv]; exact vec_index hli
       obtain ⟨hp, hlt, hcl, hli⟩ := workerQuote_member1_local hinv ho hsv hhr hspr ha legal hli' nodeRun
       exact .inl ⟨G, _, _, _, rfl, hp, hlt, hcl, hli⟩
+    | Let val0 ty0 =>
+      dsimp only at hs
+      obtain ⟨⟨r1, en1⟩, after, applyRun, hs⟩ := bind_body_ok hs
+      obtain ⟨xv, tv, rfl, hxv, _⟩ : ∃ xv tv, ch = .letVal xv tv ∧ ReadsVal (EngineRd en) val0 xv ∧ ReadsVal (EngineRd en) ty0 tv := by
+        cases hhr with | letVal hv ht => exact ⟨_, _, rfl, hv, ht⟩
+      have hbx : xv.Below en.d.val := by cases hbh with | letVal hx _ => exact hx
+      obtain ⟨vs, hsph, _⟩ := SpineHandles.of_reads hspr
+      obtain ⟨hGv, husable, hheadCh⟩ := hinv.neuOrigin v (.Let val0 ty0) sp vs hsv hsph
+      have hheadA : (headOrigin G (EngineRd en) (.Let val0 ty0)).Allows Δ := by
+        rw [hGv] at ha; exact LocalOrigin.join_allows_left ha
+      have hvalA : (G.handles.val val0).Allows Δ := hheadCh.1 Δ hheadA
+      have hvsA : ∀ u ∈ vs, (G.handles.val u).Allows Δ := fun u hu => husable u hu Δ ha
+      have hj : ((G.handles.val val0).join (LocalOrigin.joinList (vs.map G.handles.val))).Allows Δ :=
+        (LocalOrigin.joinList_allows_refines hvalA (fun o' ho' => by
+          obtain ⟨u, hu, rfl⟩ := List.mem_map.mp ho'; exact hvsA u hu)).1
+      obtain ⟨G1, hp1e, hout⟩ := Knot.engine_apply_spine_soundP (worldIn (some .full) en) o q legal hinv
+        hxv hspr hsph hbx hbel hvalA hvsA (bodyAt_of applyRun)
+      obtain ⟨_, cut⟩ := body_prefix _ _ applyRun
+      have afterLegal := allReplies_suffix (cut ▸ legal)
+      have hp1 := ReadbackPostIn.of_engine ho hp1e
+      cases r1 with
+      | Err _ =>
+        obtain ⟨finish, _⟩ := MBody.evalWith_lift_ok hs
+        cases Result.ok_injective finish
+        exact .inr ⟨G1, _, rfl, hp1, (fun _ he => by cases he), QuoteCleanIn.err, QuoteLitIn.err,
+          fun _ hf => by cases hf; exact FailureAt.of_engineIn ho hp1e hout⟩
+      | Ok applied =>
+        obtain ⟨vr, hvr, hsc, hus, hev⟩ := hout
+        obtain ⟨p, after2, hq, hs⟩ := bind_call_ok hs
+        obtain ⟨finish, _⟩ := MBody.evalWith_lift_ok hs
+        cases Result.ok_injective finish
+        obtain ⟨G2, hp2, hout2, hcl2, hli2, hfa2⟩ := (ih 0 _ after p after2 hq).2 afterLegal
+          (flat.of_mapKeep (hp1.map arcGetMutLaw)) hp1.inv hp1.outer hvr
+          (by rw [hp1.d]; exact hsc _ ⟨hbx, hbel⟩) (hus Δ hj) (Knot.point_self _ _)
+        refine .inr ⟨G2, p, rfl, hp1.trans hp2, hout2, fun W T S F hX hT hW hP => ?_,
+          fun bytes W T F hX hT hW hL hP => ?_, hfa2⟩
+        · obtain ⟨hX1, hT1⟩ := hp2.later hX hT
+          exact hcl2 W T S F hX hT hW (clean_out_ev hev hj (hp1.later hX1 hT1).1 hT1 hW ⟨hP.1.1, hP.2⟩)
+        · obtain ⟨hX1, hT1⟩ := hp2.later hX hT
+          exact hli2 bytes W T F hX hT hW hL (lit_out_ev hev hj (hp1.later hX1 hT1).1 hT1 hW hL ⟨hP.1.1, hP.2⟩)
     | Proj n i s1 =>
       dsimp only at hs
       obtain ⟨⟨r1, en1⟩, after, hq, hs⟩ := bind_call_ok hs
@@ -1913,8 +1953,7 @@ private theorem workerQuote_member1_neutral {o : Option InputId} {rows : U32 →
         hfa2⟩
   · obtain ⟨h, _⟩ := MBody.evalWith_lift_ok h
     cases Result.ok_injective h
-    exact ⟨G1, hp1, hout1, fun W T S F hX hT hW hP => hcl1 W T S F hX hT hW hP.1,
-      fun bytes W T F hX hT hW hL hP => hli1 bytes W T F hX hT hW hL hP.1, hfa1⟩
+    exact ⟨G1, hp1, hout1, hcl1, hli1, hfa1⟩
 
 private theorem workerQuote_member1 {o : Option InputId} {rows : U32 → Option env.Decl} (x : QuoteIn 1) :
     Leap.Host.Occurrence.MBodySpec (quoteMemberSpec o rows) (quoteMemberSpec o rows 1 x) (quoteMembers 1 x) := by
@@ -4222,7 +4261,7 @@ theorem workerCheckTyped_certP {W : Layered.Nbe.World} {o : Option InputId}
               cases Result.ok_injective done
           | Err err =>
             cases err with
-            | Unsupported _ =>
+            | Unsupported _ | Internal _ =>
               obtain ⟨done, _⟩ := body_lift_ok nextRun
               cases Result.ok_injective done
             | Invalid _ =>
