@@ -16,12 +16,8 @@ revision = git("rev-parse", "--verify", f"{commit}^{{commit}}").strip()
 if json.loads((build / "metadata.json").read_text())["revision"] != revision:
     sys.exit("Prepared build is for another revision")
 record = json.loads((build / "build.json").read_text())
-# The publisher also handles older release lines and republishing immutable tags.
-if not git("ls-tree", revision, "--", "leap/pgo"):
-    if "pgo" in record:
-        sys.exit("Unexpected profile in a build of a revision without PGO")
-    print(f"Publishing {revision} without PGO (no profile in this revision)")
-    sys.exit(0)
+if not git("ls-tree", revision, "--", "leap/pgo/training.txt"):
+    sys.exit(f"{revision} has no release profile (leap/pgo). Train one with bench/pgo.sh")
 
 pgo = record.get("pgo")
 if not pgo:
