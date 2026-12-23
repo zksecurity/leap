@@ -77,3 +77,37 @@ info: theorem afterSynchronous : And True (Family fun y => u y) :=
 -/
 #guard_msgs in
 #print afterSynchronous
+
+-- An answer without binders is the same for every proof. It is still searched for again: a trace shows that, and a
+-- smaller budget can end it.
+set_option pp.explicit false
+class Plain (n : Nat) : Prop
+instance zero : Plain 0 := ⟨⟩
+instance succ (n : Nat) [Plain n] : Plain (n + 1) := ⟨⟩
+theorem found60 : True ∧ Plain 60 := ⟨trivial, inferInstance⟩
+/--
+trace: [Meta.synthInstance.cache] cached: OfNat Nat 60
+---
+trace: [Meta.synthInstance.cache] new: Plain 60
+-/
+#guard_msgs in
+set_option trace.Meta.synthInstance.cache true in
+theorem traced : True ∧ Plain 60 := ⟨trivial, inferInstance⟩
+/--
+error: failed to synthesize
+  Plain 60
+(deterministic) timeout at `typeclass`, maximum number of heartbeats (1) has been reached
+
+Note: Use `set_option synthInstance.maxHeartbeats <num>` to set the limit.
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+
+Hint: Additional diagnostic information may be available using the `set_option diagnostics true` command.
+-/
+#guard_msgs in
+set_option synthInstance.maxHeartbeats 1 in
+theorem limited : True ∧ Plain 60 := ⟨trivial, inferInstance⟩
+theorem again : True ∧ Plain 60 := ⟨trivial, inferInstance⟩
+abbrev found50 : Plain 50 := inferInstance
+set_option synthInstance.maxHeartbeats 1 in
+theorem limitedAfterDefinition : True ∧ Plain 50 := ⟨trivial, inferInstance⟩

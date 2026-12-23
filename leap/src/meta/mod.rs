@@ -2024,6 +2024,9 @@ pub struct Meta {
     /// Order of instance answer writes in this engine. Stashing or restoring
     /// the cache must not reuse a number held by a live checkpoint.
     xcache_store_seq: u64,
+    /// The asynchronous proofs running, one inside another's command, by their number (`Meta::enter_proof_answers`).
+    running_proofs: Vec<u32>,
+    proofs_started: u32,
     /// The environment's modules, for per-module environments (`enter_module`).
     pub modules: Option<crate::modules::Modules>,
     /// The kernel declarations are checked with, when a run has one (a file build does).
@@ -2333,6 +2336,8 @@ impl Meta {
             dirty_l: Vec::new(),
             xcache: xcache::XCache::with_red_version(caches_red),
             xcache_store_seq: 0,
+            running_proofs: Vec::new(),
+            proofs_started: 0,
             environment_generation: 0,
             branch_view_changes: 0,
             entries_version: 0,
