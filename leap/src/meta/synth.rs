@@ -95,6 +95,12 @@ impl State {
         self.subgoal_cache.clear();
     }
 
+    /// Another environment's state follows: no answer, and no goal that stands for those equal to it up to binder names.
+    pub(super) fn leave_environment(&mut self) {
+        self.clear_answers();
+        self.alpha_keys = Default::default();
+    }
+
     /// A new instance scope: both views' candidate caches cleared.
     pub fn clear_scope_caches(&mut self) {
         for scope in &mut self.scopes {
@@ -455,6 +461,7 @@ impl Meta {
         if let Some(c) = xhit
             && self.answer_levels_in_goal(&c, ty)
         {
+            self.own_answer_read();
             self.synth.cache.insert(key, (c.clone(), hit_deps));
             let plain = matches!(&c, Some(a) if a.num_mvars == 0 && a.lparams.is_empty());
             let result = self.trace_cached(ty, c)?;
@@ -554,13 +561,14 @@ impl Meta {
                 }
             }
             if !searched_hidden {
+                let search = self.number_search();
                 if let Some(k) = xk
                     && (k.alpha || !nested)
                 {
-                    self.xcache_put_sized(k, &v, summary.size, sc_classes, &deps);
+                    self.xcache_put_sized(k, &v, summary.size, sc_classes, &deps, search);
                 }
                 if xcache_allowed && alpha_ok {
-                    self.xcache_put_relevant(key_ty, own_insts.as_deref().unwrap_or(&key.1), &v, summary.size, sc_classes, &deps)?;
+                    self.xcache_put_relevant(key_ty, own_insts.as_deref().unwrap_or(&key.1), &v, summary.size, sc_classes, &deps, search)?;
                 }
             }
             self.synth.cache.insert(key, (v, deps));
@@ -972,7 +980,7 @@ impl Meta {
         Ok(r)
     }
 
-    fn synth_alpha_key(&mut self, e: Expr) -> Expr {
+    pub(super) fn synth_alpha_key(&mut self, e: Expr) -> Expr {
         self.synth.alpha_keys.key(&self.st, e)
     }
 
@@ -1632,7 +1640,8 @@ impl Meta {
                             if can_x && self.xcache_len() < 16384
                                 && let Some(xk) = entry.subgoal_xkey.take()
                             {
-                                self.xcache_put_sized(xk, &None, 1, subtree_classes, &deps);
+                                let search = self.number_search();
+                                self.xcache_put_sized(xk, &None, 1, subtree_classes, &deps, search);
                             }
                         }
                     }
@@ -1836,7 +1845,8 @@ impl Meta {
             if !self.searched_hidden.get() && self.synth.searches == s.start_searches && self.xcache_len() < 16384
                 && let Some(xk) = subgoal_xkey
             {
-                self.xcache_put_sized(xk, &None, 1, 0, &deps);
+                let search = self.number_search();
+                self.xcache_put_sized(xk, &None, 1, 0, &deps, search);
             }
             return Ok(());
         }
@@ -2268,7 +2278,8 @@ impl Meta {
             if !self.searched_hidden.get() && self.synth.searches == s.start_searches && self.xcache_len() < 16384
                 && let Some(xk) = cache_keys.1
             {
-                self.xcache_put_sized(xk, &Some(ans.res.clone()), ans.size, subtree_classes, &deps);
+                let search = self.number_search();
+                self.xcache_put_sized(xk, &Some(ans.res.clone()), ans.size, subtree_classes, &deps, search);
             }
         }
         Ok(())
