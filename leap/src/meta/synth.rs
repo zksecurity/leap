@@ -18,7 +18,7 @@ pub struct Cached {
 /// Key shared by `synthInstance` and cross-search canonical subgoal caches.
 pub type SynthKey = (u64, Vec<u32>, Expr, u32, u64);
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SynthDeps {
     pub(crate) classes: SmallVec<[Name; 8]>,
     pub(crate) hints: bool,
@@ -41,6 +41,8 @@ impl SynthDeps {
             self.read_pending_depth = other.read_pending_depth;
         }
     }
+    /// Whether it has dependencies of instance searches, besides the unification hints.
+    pub(crate) fn has_searches(&self) -> bool { !self.classes.is_empty() || self.read_pending_depth.is_some() }
     pub(crate) fn finalize(&mut self) {
         self.classes.sort_unstable();
         self.classes.dedup();
@@ -56,8 +58,10 @@ pub struct State {
     pub cache: Answers,
     /// Declaration-local canonical answers for mvar-free tabled subgoals reused across searches.
     subgoal_cache: FxHashMap<SynthKey, CachedSubgoal>,
-    /// Dependencies (consulted classes and unification hints) accumulated by the active search.
+    /// Dependencies (consulted classes and unification hints) accumulated by the active search or comparison.
     pub(crate) deps: SynthDeps,
+    /// The comparisons running, each of which collects its own dependencies (`Meta::with_own_deps`).
+    pub(crate) comparing: u32,
     /// The instance view answers are found in: the module's, then each change of its instances, their reducibility or
     /// the instance scope, chained (`change_view`). Going back to an earlier view (`restore_entries`) finds its
     /// answers again, and an instance Lean code adds is a view of its own, as Lean's `modifyEnv` drops the
@@ -365,6 +369,9 @@ impl Meta {
         flags | (h.finish() | 1) << 17
     }
 
+    /// Whether something running collects dependencies: a search, or a comparison whose result is kept.
+    pub(super) fn records_deps(&self) -> bool { self.searching > 0 || self.synth.comparing > 0 }
+
     fn synth_core(&mut self, ty: Expr) -> R<Option<Expr>> {
         self.synth.searches += 1;
         let ty = self.instantiate_mvars(ty);
@@ -380,7 +387,7 @@ impl Meta {
         if let Some((c, deps)) = self.synth.cache.get(&key).cloned()
             && deps.read_pending_depth.is_none_or(|d| d == self.opts.max_synth_pending_depth)
         {
-            if self.searching > 0 {
+            if self.records_deps() {
                 self.synth.merge_deps(&deps);
             }
             return self.trace_cached(ty, c);
@@ -395,7 +402,7 @@ impl Meta {
         {
             match sc.ans {
                 None => {
-                    if self.searching > 0 {
+                    if self.records_deps() {
                         self.synth.merge_deps(&sc.deps);
                     }
                     self.synth.cache.insert(key, (None, sc.deps));
@@ -404,7 +411,7 @@ impl Meta {
                 Some(ans) => {
                     let expr = self.fvars_in_context(self.lctx, ans.res.expr);
                     if self.all_fvars_in_ctx(expr, self.lctx) {
-                        if self.searching > 0 {
+                        if self.records_deps() {
                             self.synth.merge_deps(&sc.deps);
                         }
                         let c = Some(Cached { expr, num_mvars: 0, lparams: Vec::new() });
@@ -427,34 +434,24 @@ impl Meta {
         } else {
             self.xkey(key_ty, own_insts.as_deref().unwrap_or(&key.1), alpha_ok)
         };
-        let outer_deps_before_hit = if self.searching > 0 {
-            Some(std::mem::take(&mut self.synth.deps))
-        } else {
-            self.synth.deps = SynthDeps::default();
-            None
-        };
+        let outer_deps_before_hit = std::mem::take(&mut self.synth.deps);
         let xhit = if let Some(k) = &xk {
             self.xcache_get(k)
         } else {
             None
         };
         let xhit = match xhit {
-            Some(c) => Some(c),
+            Some(c) => Ok(Some(c)),
             None if xcache_allowed && alpha_ok => {
-                self.xcache_get_relevant(key_ty, own_insts.as_deref().unwrap_or(&key.1))?
+                self.xcache_get_relevant(key_ty, own_insts.as_deref().unwrap_or(&key.1))
             }
-            None => None,
+            None => Ok(None),
         };
-        let hit_deps = match outer_deps_before_hit {
-            Some(outer) => {
-                let d = std::mem::replace(&mut self.synth.deps, outer);
-                if xhit.is_some() {
-                    self.synth.merge_deps(&d);
-                }
-                d
-            }
-            None => std::mem::take(&mut self.synth.deps),
-        };
+        let hit_deps = std::mem::replace(&mut self.synth.deps, outer_deps_before_hit);
+        let xhit = xhit?;
+        if xhit.is_some() && self.records_deps() {
+            self.synth.merge_deps(&hit_deps);
+        }
         if let Some(c) = xhit
             && self.answer_levels_in_goal(&c, ty)
         {
@@ -495,6 +492,8 @@ impl Meta {
         self.level_assign_depth = level_assign_depth;
         self.restore(saved);
         self.lazy_mvar_tys.truncate(saved_lazy);
+        // What failed depended on what it read too: `synthPending` goes on after an error of a stuck search.
+        if r.is_err() && self.records_deps() { self.synth.merge_deps(&deps); }
         let (abst, summary) = r?;
         let result = match &abst {
             None => None,
@@ -506,11 +505,12 @@ impl Meta {
                 self.searching -= 1;
                 let apply_deps = std::mem::replace(&mut self.synth.deps, outer_deps2);
                 deps.merge(&apply_deps);
+                if ar.is_err() && self.records_deps() { self.synth.merge_deps(&deps); }
                 ar?
             }
         };
         deps.finalize();
-        if self.searching > 0 {
+        if self.records_deps() {
             self.synth.merge_deps(&deps);
         }
         let cache_val = match (&abst, result) {
@@ -2355,7 +2355,7 @@ impl Meta {
             self.lctx = saved;
             return class.map(|_| false);
         }
-        if self.searching > 0 {
+        if self.records_deps() {
             self.synth.deps.read_pending_depth = Some(self.opts.max_synth_pending_depth);
         }
         if self.synth.pending_depth > self.opts.max_synth_pending_depth {

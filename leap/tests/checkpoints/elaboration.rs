@@ -1248,6 +1248,31 @@ fn metaprogram_environment_overlay_reaches_native_meta_and_simp() {
     check_project(&[("Aeneas", include_str!("../fixtures/meta_env_overlay.lean"))]);
 }
 
+/// An instance answer found through a `local unif_hint` ends with the hint, also when its search took the comparison
+/// that used the hint from an earlier one.
+#[test]
+fn instance_answers_end_with_the_unification_hint_they_used() {
+    check_project(&[("CompPoly", include_str!("../fixtures/local_unification_hint.lean"))]);
+}
+
+/// A comparison that ran an instance search depends on the instances it found, and so does an answer that reuses it.
+#[test]
+fn instance_answers_end_with_the_local_instance_their_unification_hint_used() {
+    check_project(&[("CompPoly", include_str!("../fixtures/local_instance_of_a_unification_hint.lean"))]);
+}
+
+/// A comparison of closed terms that ran an instance search is not reused where the local instances differ.
+#[test]
+fn comparisons_with_instance_searches_follow_the_local_instances() {
+    check_project(&[("CompPoly", include_str!("../fixtures/instance_search_in_a_comparison.lean"))]);
+}
+
+/// A comparison's results end with its call in the caches of every setting, those the call switches to among them.
+#[test]
+fn comparisons_forget_an_earlier_calls_results_in_every_setting() {
+    check_project(&[("Aeneas", include_str!("../fixtures/comparison_cache_sets.lean"))]);
+}
+
 /// Typeclass search stays within the default heartbeat budget when a local `let` or `have` carries a delayed proof.
 #[test]
 fn delayed_let_value_does_not_exhaust_synth_heartbeats() {

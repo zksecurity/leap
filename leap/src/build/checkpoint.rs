@@ -704,7 +704,7 @@ fn install_prefetched_artifact_timed(
         }
         if !restored_unexposed.is_empty() {
             let mapped_k = meta.root_kernels.sources.image_index(k as u32);
-            if let Some(res) = meta.with_live_kernel(|kernel| kernel.register_unexposed_defs(&[(mapped_k, restored_unexposed.clone())])) {
+            if let Some(res) = meta.with_live_kernel(|kernel| kernel.register_unexposed_defs(mapped_k, restored_unexposed.clone())) {
                 res.unwrap_or_else(|e| panic!("{module}: registering unexposed defs after repack: {e}"));
             }
         }
@@ -731,7 +731,7 @@ fn install_prefetched_artifact_timed(
         assert_eq!(cx.artifacts.kernel_hash(k), Some(kernel_hash), "{module}: preinstalled workspace kernel section hash mismatch");
         if !restored_unexposed.is_empty() {
             let mapped_k = meta.root_kernels.sources.image_index(k as u32);
-            if let Some(res) = meta.with_live_kernel(|kernel| kernel.register_unexposed_defs(&[(mapped_k, restored_unexposed.clone())])) {
+            if let Some(res) = meta.with_live_kernel(|kernel| kernel.register_unexposed_defs(mapped_k, restored_unexposed.clone())) {
                 res.unwrap_or_else(|e| panic!("{module}: registering preinstalled ws unexposed defs: {e}"));
             }
         }
@@ -971,7 +971,7 @@ fn install_repack_only_artifact(
         assert_eq!(cx.artifacts.kernel_hash(k), Some(kernel_hash), "{module}: preinstalled workspace kernel section hash mismatch");
         if !restored_unexposed.is_empty() {
             let mapped_k = meta.root_kernels.sources.image_index(k as u32);
-            if let Some(res) = meta.with_live_kernel(|kernel| kernel.register_unexposed_defs(&[(mapped_k, restored_unexposed.clone())])) {
+            if let Some(res) = meta.with_live_kernel(|kernel| kernel.register_unexposed_defs(mapped_k, restored_unexposed.clone())) {
                 res.unwrap_or_else(|e| panic!("{module}: registering preinstalled ws unexposed defs: {e}"));
             }
         }
