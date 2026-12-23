@@ -3229,12 +3229,36 @@ mod tests {
                             Obj::array_of(std::iter::once(Obj::<LcnfArg>::fvar(d_let_fv.clone()))),
                         ),
                     );
+                    let target_name = Obj::<Name>::of_str("MyTarget");
+                    let us = Obj::list_of([u_b, u_a].into_iter());
+                    let unused_spec = Obj::<LcnfArg>::type_(
+                        terms::constructors::mk_const(
+                            rt,
+                            Obj::<Name>::of_str("lcUnusedSpec"),
+                            Obj::list_of(std::iter::empty()),
+                        )
+                        .unwrap(),
+                    );
+                    // Lean 4.38 `mkKey`: interior `none` becomes `.type (.const `lcUnusedSpec [])`
+                    // and trailing `none`s are dropped.
+                    let arg_mask = Obj::array_of(
+                        [
+                            Obj::some(Obj::<LcnfArg>::fvar(p_fv.clone())),
+                            Obj::none(),
+                            Obj::some(Obj::<LcnfArg>::fvar(d1_call_fv.clone())),
+                            Obj::some(Obj::<LcnfArg>::type_(sort_a.clone())),
+                            Obj::some(Obj::<LcnfArg>::erased()),
+                            Obj::none(),
+                        ]
+                        .into_iter(),
+                    );
                     let body = Obj::<LcnfLetValue>::const_(
-                        Obj::<Name>::of_str("MyTarget"),
-                        Obj::list_of([u_b, u_a].into_iter()),
+                        target_name.clone(),
+                        us.clone(),
                         Obj::array_of(
                             [
                                 Obj::<LcnfArg>::fvar(p_fv.clone()),
+                                unused_spec,
                                 Obj::<LcnfArg>::fvar(d1_call_fv.clone()),
                                 Obj::<LcnfArg>::type_(sort_a),
                                 Obj::<LcnfArg>::erased(),
@@ -3262,7 +3286,9 @@ mod tests {
                             vec![
                                 Value::Obj(params_arr.clone().erase()),
                                 Value::Obj(decls_arr.clone().erase()),
-                                Value::Obj(body.clone().erase()),
+                                Value::Obj(target_name.clone().erase()),
+                                Value::Obj(us.clone().erase()),
+                                Value::Obj(arg_mask.clone().erase()),
                                 Value::Obj(comp_ctx_obj.clone().erase()),
                                 Value::Obj(comp_st_ref.clone().erase()),
                                 Value::Obj(c_ctx.clone().erase()),
