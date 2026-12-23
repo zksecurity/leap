@@ -51,7 +51,7 @@ pub struct LocalInsts {
     class_sig: im::HashMap<Name, u64, rustc_hash::FxBuildHasher>,
     /// Cumulative hash across all classes (fallback when an entry has no recorded consulted classes).
     pub(super) all_classes_sig: u64,
-    /// Bumped only when an erasure's class could not be resolved.
+    /// Hash of the erasures whose class could not be resolved.
     pub(super) global_sig: u64,
 }
 
@@ -137,6 +137,9 @@ impl Meta {
             self.local.local_count = 0;
         }
     }
+
+    /// A class was registered: a constant whose type is of it is an instance now.
+    pub(super) fn forget_instance_keys(&mut self) { self.local.keys.clear(); }
 
     /// The instance view after registering the instance record `r`.
     pub(super) fn registered_view(&mut self, r: &crate::record::Record) {
@@ -298,7 +301,7 @@ impl Meta {
                     if let Some((_, class)) = self.local_instance_keys(*name) {
                         self.local.mix_class_sig(class, 2, *name, &[]);
                     } else {
-                        self.local.global_sig += 1;
+                        self.local.mix_global_sig(2, *name);
                     }
                 }
                 InstanceScopeAction::View(change) => self.apply_instance_view_change(change),
@@ -322,7 +325,7 @@ impl Meta {
             if let Some((_, class)) = self.local_instance_keys(name) {
                 self.local.mix_class_sig(class, 5, name, &[]);
             } else {
-                self.local.global_sig = self.local.global_sig.wrapping_add(1);
+                self.local.mix_global_sig(5, name);
             }
         }
         for &name in &change.erased {
@@ -332,7 +335,7 @@ impl Meta {
             if let Some((_, class)) = self.local_instance_keys(name) {
                 self.local.mix_class_sig(class, 4, name, &[]);
             } else {
-                self.local.global_sig = self.local.global_sig.wrapping_add(1);
+                self.local.mix_global_sig(4, name);
             }
         }
         for leaf in &change.leaves {
@@ -417,6 +420,8 @@ impl Meta {
         let Ok(super::synth_order::SynthOrder::Ready { order, .. }) = order else { return };
         let index = self.allocate_instance(name, class, prio, order);
         self.insert_active_instance(index, &keys);
+        // Its keys are those of its type now. A registration of the same name and priority has its own.
+        self.local.mix_class_sig(class, 6, name, &[]);
     }
 
     fn allocate_instance(&mut self, name: Name, class: Name, prio: crate::record::InstancePriority, order: Vec<u32>) -> u32 {
@@ -531,6 +536,14 @@ impl LocalInsts {
     #[inline]
     pub(super) fn class_sig(&self, class: Name) -> u64 {
         self.class_sig.get(&class).copied().unwrap_or(0)
+    }
+
+    /// A change to instance `name` whose class could not be resolved.
+    fn mix_global_sig(&mut self, tag: u8, name: Name) {
+        use std::hash::{Hash, Hasher};
+        let mut h = rustc_hash::FxHasher::default();
+        (self.global_sig, tag, name).hash(&mut h);
+        self.global_sig = h.finish().max(1);
     }
 
     fn mix_class_sig(&mut self, class: Name, tag: u8, name: Name, prio: &[u32]) {
@@ -910,12 +923,13 @@ impl Meta {
 
     /// Go back to the entries `save_entries` saved, its local instances in force again.
     pub fn restore_entries(&mut self, saved: EntriesSnapshot) {
-        let xcache_unchanged = self.info.default_instance_record_count() == saved.info.default_instance_record_count()
-            && self.info.classes.len() == saved.info.classes.len();
+        let xcache_unchanged = self.info.class_version() == saved.info.class_version();
+        let hints_unchanged = self.info.unification_hints.version() == saved.info.unification_hints.version();
         let inst_unchanged = xcache_unchanged
             && self.info.red.version() == saved.info.red.version()
+            && self.info.instance_version() == saved.info.instance_version()
             && self.info.instances.len() == saved.info.instances.len()
-            && self.info.unification_hints.version() == saved.info.unification_hints.version()
+            && hints_unchanged
             && self.synth.view == saved.view
             && self.local.base == saved.local.base
             && self.local.local_count == saved.local.local_count
@@ -935,6 +949,7 @@ impl Meta {
             self.truncate_instance_lparams(self.local.base);
             self.prepare_instance_indexes();
             self.invalidate_instance_scope_inner(!xcache_unchanged);
+            if !hints_unchanged { self.xcache.drop_consulted_hints(); }
         } else {
             self.prepare_instance_lparams();
             if gen_changed {
