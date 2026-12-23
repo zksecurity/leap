@@ -1,0 +1,150 @@
+# The Linux aarch64 build of a release: a commit pushed to a branch release-aarch64/NAME is built, checked and its binary
+# cache made on GitHub's hosted arm64 runners, with no secrets and a read-only token. The run's artifacts are the release
+# build (`release`, release/build.sh's output) and each cached package's archive (`cache-ID`, release/aarch64/packages.py's
+# IDs), which the publisher takes from a run of the release's commit that succeeded (release/README.md). Packages' code
+# runs only as a user of its own (release/aarch64/unprivileged.sh). Actions and Lean's installer are pinned by commit.
+name: aarch64 release
+on:
+  push:
+    branches: [release-aarch64/**]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  tests:
+    name: Unit tests
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - &machine
+        name: Toolchains
+        run: bash release/aarch64/machine.sh
+      # leap's tests start the leap-elab beside them.
+      - run: (cd leap && cargo build --release -q && cd lean-meta && lake build -q)
+      - run: bash bench/gate/unit-tests.sh "$RUNNER_TEMP/unit" || { grep -hE '^test .*FAILED$|panicked at|^error' -A 3 "$RUNNER_TEMP"/unit/*.log; exit 1; }
+  set:
+    name: Toolchain set
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - *checkout
+      - *machine
+      - name: Lean core and LeapMeta from source, against stock's
+        run: bash release/aarch64/set.sh "$HOME/deps"
+      - name: The native library's calls
+        run: |
+          tools=$(cd leap && rustc --print sysroot)/lib/rustlib/aarch64-unknown-linux-gnu/bin
+          python3 -B bench/gate/aarch64-calls.py "$tools/llvm-objdump" "$HOME/.cache/leap/native/objects"
+      - name: The smoke project
+        run: |
+          ln -s "$HOME/deps/leap/set" "$HOME/code/leap-scratch/deps/leap/$(python3 -B bench/leapmeta-key.py dir HEAD)"
+          (cd leap && LEAP_TOOLCHAIN=$HOME/deps/leap/set ./native.sh target/release/leap-elab)
+          bash bench/leap-build/smoke.sh
+      - run: tar -C "$HOME/deps/leap" --zstd -cf "$RUNNER_TEMP/set.tar.zst" set
+      - uses: &upload actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: set
+          path: ${{ runner.temp }}/set.tar.zst
+          compression-level: 0
+          retention-days: 7
+  build:
+    name: Release build
+    needs: set
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - *checkout
+      - *machine
+      - uses: &download actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: set
+          path: ${{ runner.temp }}/set
+      - run: |
+          tar -C "$RUNNER_TEMP/set" --zstd -xf "$RUNNER_TEMP/set/set.tar.zst"
+          bash release/build.sh . "$RUNNER_TEMP/set/set" "$RUNNER_TEMP/release"
+      - uses: *upload
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
+  mathlib:
+    name: Mathlib against stock
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 300
+    steps:
+      - *checkout
+      - &release
+        uses: *download
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+      - run: bash release/aarch64/unprivileged.sh "$RUNNER_TEMP/release" "" "$RUNNER_TEMP/comparison" aarch64/mathlib.sh
+      - if: always()
+        uses: *upload
+        with:
+          name: mathlib-comparison
+          path: ${{ runner.temp }}/comparison
+          retention-days: 30
+  packages:
+    name: The cached packages
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    outputs:
+      builds: ${{ steps.list.outputs.builds }}
+    steps:
+      - *checkout
+      - id: list
+        run: |
+          builds=$(python3 -B release/aarch64/packages.py)
+          echo "$builds"
+          echo "builds=$builds" >> "$GITHUB_OUTPUT"
+  cache:
+    name: Cache of ${{ matrix.build.id }}
+    needs: [build, packages]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        build: ${{ fromJSON(needs.packages.outputs.builds) }}
+    steps:
+      - *checkout
+      - *release
+      - env:
+          SCRIPT: ${{ matrix.build.script }}
+          ARGS: ${{ matrix.build.args }}
+        run: |
+          read -ra args <<< "$ARGS"
+          status=0
+          bash release/aarch64/unprivileged.sh "$RUNNER_TEMP/release" "" "$RUNNER_TEMP/out" "$SCRIPT" "${args[@]}" || status=$?
+          tail -n 40 "$RUNNER_TEMP"/out/*.log
+          exit "$status"
+      - uses: *upload
+        with:
+          name: cache-${{ matrix.build.id }}
+          path: ${{ runner.temp }}/out
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
+  user:
+    name: A user's first build
+    needs: [build, cache]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *release
+      - uses: *download
+        with:
+          pattern: cache-*
+          path: ${{ runner.temp }}/caches
+      - run: bash release/aarch64/unprivileged.sh "$RUNNER_TEMP/release" "$RUNNER_TEMP/caches" "$RUNNER_TEMP/user" aarch64/user.sh /opt/leap/input

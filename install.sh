@@ -17,15 +17,20 @@
 # files at LEAP_DOWNLOAD_URL/TAG (GitHub's release downloads). LEAP_GITHUB_TOKEN, a GitHub token that can read
 # zksecurity/leap, authorizes every request, and the release files then come through GitHub's API: a private
 # repository's releases have no public download URL.
-# leap needs Linux on x86_64 with AVX2 (x86-64-v3), git, a C compiler (`cc`, for projects with C code) and `nm`.
+# leap needs Linux on x86_64 with AVX2 (x86-64-v3) or on aarch64, git, a C compiler (`cc`, for projects with C code) and `nm`.
 set -eu
 repo=${LEAP_RELEASE_URL:-https://raw.githubusercontent.com/zksecurity/leap/main}
 download=${LEAP_DOWNLOAD_URL:-https://github.com/zksecurity/leap/releases/download}
 home=${LEAP_HOME:-$HOME/.leap}
 
 fail() { echo "install.sh: $*" >&2; exit 1; }
-[ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] || fail "leap runs on Linux x86_64 only"
-grep -qw avx2 /proc/cpuinfo || fail "leap needs a CPU with AVX2 (x86-64-v3)"
+[ "$(uname -s)" = Linux ] || fail "leap runs on Linux only"
+arch=$(uname -m)
+case $arch in
+  x86_64) grep -qw avx2 /proc/cpuinfo || fail "leap needs a CPU with AVX2 (x86-64-v3)" ;;
+  aarch64) ;;
+  *) fail "leap runs on x86_64 and aarch64 only, not on $arch" ;;
+esac
 for tool in curl tar sha256sum git cc nm; do
   command -v "$tool" > /dev/null || fail "leap needs $tool; install it first"
 done
@@ -65,14 +70,17 @@ case $tag in v[0-9]* | [0-9]*.*-[0-9]*.*) ;; *) fail "not a release tag: $tag" ;
 lean=$(printf '%s\n' "$tags" | awk -v t="$tag" '$1 == t {print $2; exit}')
 [ -n "$lean" ] || fail "no release $tag in $repo/release/tags.txt"
 toolchain=leanprover--lean4---v$lean
-name=leap-$tag-linux-x86_64
+name=leap-$tag-linux-$arch
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# SHA256SUMS has a line for the release's tarball of each platform it is built for.
+asset SHA256SUMS "$tmp/SHA256SUMS" -sS
+awk -v n="$name.tar.gz" '$2 == n' "$tmp/SHA256SUMS" > "$tmp/sum"
+[ -s "$tmp/sum" ] || fail "leap $tag has no build for Linux $arch"
 echo "Downloading leap $tag"
 asset "$name.tar.gz" "$tmp/$name.tar.gz" --progress-bar
 echo "Verifying and extracting leap $tag..."
-asset SHA256SUMS "$tmp/SHA256SUMS" -sS
-(cd "$tmp" && sha256sum -c --quiet SHA256SUMS) || fail "the download does not match the release's SHA256SUMS"
+(cd "$tmp" && sha256sum -c --quiet sum) || fail "the download does not match the release's SHA256SUMS"
 
 # An earlier install's releases (releases/TAG, before the layout named the Lean version: all Lean 4.35.0) move to
 # toolchains/4.35.0/TAG, with current and the toolchain link following them. Only a whole release moves, and never over
