@@ -123,6 +123,7 @@ fn command() {
             build::deps::empty(std::path::Path::new(&args[2]), std::path::Path::new(&args[3]), std::path::Path::new(&args[4]));
         }
         Some("kernel-names") => build::kernel_names::run(std::path::Path::new(&args[2]), &args[3..]),
+        Some("kernel-names-index") => build::kernel_names::write_index(std::path::Path::new(&args[2]), std::path::Path::new(&args[3]), &args[4]),
         Some("repeated-names") => build::deps::repeated_names(std::path::Path::new(&args[2]), &args[3..]),
         Some("deps-set") => {
             // deps-set OUT BASE SET: the dependency set of the build in OUT over its dependency set BASE (build/deps.rs).

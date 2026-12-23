@@ -6513,6 +6513,14 @@ fn commit_module(cx: &mut Cx, m: &str, k: usize, start: usize, consts: &[&crate:
     let i0 = crate::instr::count_with_workers();
     if cx.artifacts.open[k] {
         assert!(consts.is_empty(), "{m}: an open root with declarations");
+        // Trial (`LEAP_TRIAL_NAMES`, an index `kernel-names-index` wrote, and `LEAP_TRIAL_NAMES_SET`, the set it is of).
+        if let (Some(index), Some(set)) = (std::env::var_os("LEAP_TRIAL_NAMES"), std::env::var_os("LEAP_TRIAL_NAMES_SET")) {
+            let t = std::time::Instant::now();
+            let stores = [cx.artifacts.dir.clone(), std::path::Path::new(&std::env::var_os("HOME").unwrap()).join(".cache/leap/artifacts"), std::path::Path::new(&set).join("artifacts")];
+            let closure = cx.artifacts.closure_present(k);
+            let (ok, what) = super::kernel_names::check(std::path::Path::new(&index), &closure, |h| stores.iter().find_map(|s| crate::artifact::Artifact::open(s, h).ok()).expect("a module's artifact"));
+            lean_rt::interp::trial_mark(&format!("names check {} in {} us: {what}", if ok { "allows" } else { "REFUSES" }, t.elapsed().as_micros()));
+        }
         return Err(Status::Open);
     }
     let section = match cx.e.m.kernel.as_mut().map(|kernel| kernel.commit_module(crate::kernel::worker::Provenance::Source)) {

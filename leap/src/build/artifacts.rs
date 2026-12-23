@@ -69,6 +69,13 @@ pub(super) struct Artifacts {
 }
 
 impl Artifacts {
+    /// Trial: the modules `k` imports, directly or not, each with the artifact the build has of it.
+    pub(super) fn closure_present(&self, k: usize) -> Vec<(&str, Hash)> {
+        let (mut seen, mut stack) = (vec![false; self.names.len()], vec![k]);
+        while let Some(j) = stack.pop() { for &(i, _) in &self.direct[j] { if !std::mem::replace(&mut seen[i], true) { stack.push(i); } } }
+        (0..seen.len()).filter(|&j| seen[j]).map(|j| (self.names[j].as_str(), self.present[j].expect("an imported module's artifact").0)).collect()
+    }
+
     pub(super) fn new(
         dir: PathBuf,
         set: &super::deps::DependencySet,

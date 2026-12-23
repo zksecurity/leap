@@ -55,9 +55,9 @@ fn head(b: &[u8]) -> Head {
 /// refers to and by spelling, and the declarations (module, row) its type mentions.
 struct Body { theorem: bool, kind: u8, params: Vec<String>, by_ref: u128, by_name: u128, mentions: Vec<(u32, u32)> }
 
-fn bodies(b: &[u8], me: u32, h: &Head, module: &FxHashMap<&str, u32>, heads: &[Head], wanted: &FxHashSet<u32>) -> Vec<(u32, Body)> {
+fn bodies(b: &[u8], me: u32, h: &Head, module: &dyn Fn(&str) -> u32, name: &dyn Fn(u32, u32) -> u128, wanted: &FxHashSet<u32>) -> Vec<(u32, Body)> {
     let mut r = Reader { b, at: h.terms_at };
-    let owner: Vec<u32> = h.refs.iter().map(|(m, _)| module[m.as_str()]).collect();
+    let owner: Vec<u32> = h.refs.iter().map(|(m, _)| module(m)).collect();
     let at = |(slot, i): (u32, u32)| (if slot == SELF { me } else { owner[slot as usize] }, i);
     let mut terms: Vec<(u128, u128)> = Vec::new();
     let mut shape: Vec<(Option<(u32, u32)>, [u32; 3])> = Vec::new();
@@ -70,7 +70,7 @@ fn bodies(b: &[u8], me: u32, h: &Head, module: &FxHashMap<&str, u32>, heads: &[H
             2 | 7 => {
                 let x = at(r.row()); c = Some(x); let mut rest = vec![t];
                 let (a, b) = if t == 2 { for (_, i) in r.rows() { rest.extend(h.levels[i as usize].to_le_bytes()); } (0, 0) } else { rest.extend(r.u32().to_le_bytes()); child(&mut r, 0) };
-                (digest(&[&rest, &x.0.to_le_bytes(), &x.1.to_le_bytes(), &a.to_le_bytes()]), digest(&[&rest, heads[x.0 as usize].decls[x.1 as usize].as_bytes(), &b.to_le_bytes()]))
+                (digest(&[&rest, &x.0.to_le_bytes(), &x.1.to_le_bytes(), &a.to_le_bytes()]), digest(&[&rest, &name(x.0, x.1).to_le_bytes(), &b.to_le_bytes()]))
             }
             3..=6 => { let mut v = Vec::new(); for n in 0..(if t == 6 { 3 } else { 2 }) { v.push(child(&mut r, n)); } let f = |p: fn(&(u128, u128)) -> u128| { let mut s = vec![t]; for x in &v { s.extend(p(x).to_le_bytes()); } digest(&[&s]) }; (f(|x| x.0), f(|x| x.1)) }
             8 => { let n = r.u32(); let d = digest(&[b"n", r.bytes(4 * n as usize)]); (d, d) }
@@ -123,7 +123,7 @@ pub fn run(dir: &std::path::Path, roots: &[String]) {
     for c in declared.values() { for &(m, i) in c { wanted[m as usize].insert(i); } }
     let need: Vec<usize> = (0..arts.len()).filter(|&k| !wanted[k].is_empty()).collect();
     let t2 = std::time::Instant::now();
-    let read = super::par::map(&need, |&k| bodies(sec(k), k as u32, &heads[k], &module, &heads, &wanted[k]));
+    let read = super::par::map(&need, |&k| bodies(sec(k), k as u32, &heads[k], &|m| module[m], &|m, i| spelled(&heads[m as usize].decls[i as usize]), &wanted[k]));
     let bodies_ms = t2.elapsed().as_millis();
     let body: FxHashMap<(u32, u32), Body> = need.iter().zip(read).flat_map(|(&k, v)| v.into_iter().map(move |(i, b)| ((k as u32, i), b))).collect();
     eprintln!("{} modules, {total} declarations, sections {} MB; set opened {} ms, names read {heads_ms} ms, {} modules' types {bodies_ms} ms; sections naming another hash of an import than the set's: {}", arts.len(),
@@ -150,3 +150,135 @@ pub fn run(dir: &std::path::Path, roots: &[String]) {
 }
 
 fn heads_name(set: &super::deps::DependencySet, k: u32) -> String { set.modules[k as usize].header.module.clone() }
+
+fn spelled(name: &str) -> u128 { digest(&[name.as_bytes()]) }
+
+/// An index of the names of a root's import closure, for [`check`]: for each module its name, artifact, kernel section and
+/// imports; each declaration's name by module and row, and the declarations sorted by name; the names repeated in the
+/// closure, and those the repeated ones' statements mention.
+struct Index { map: memmap2::Mmap }
+
+const MODULE: usize = 16 + 32 + 32 + 8;
+
+impl Index {
+    fn count(&self, i: usize) -> usize { u32::from_le_bytes(self.map[4 * i..4 * i + 4].try_into().unwrap()) as usize }
+    /// Where part `i` starts: modules, imports, names by row, declarations by name, repeated names, mentioned names.
+    fn at(&self, i: usize) -> usize { 32 + (0..i).map(|j| self.count(j) * [MODULE, 4, 16, 24, 16, 16][j]).sum::<usize>() }
+    fn u128(&self, at: usize) -> u128 { u128::from_le_bytes(self.map[at..at + 16].try_into().unwrap()) }
+    fn u32(&self, at: usize) -> u32 { u32::from_le_bytes(self.map[at..at + 4].try_into().unwrap()) }
+    fn name(&self, m: u32, row: u32) -> u128 { self.u128(self.at(2) + 16 * (self.u32(self.at(0) + m as usize * MODULE + 84) + row) as usize) }
+    fn imports(&self, m: usize) -> impl Iterator<Item = u32> + '_ {
+        let start = |m: usize| if m == self.count(0) { self.count(1) } else { self.u32(self.at(0) + m * MODULE + 80) as usize };
+        (start(m)..start(m + 1)).map(|i| self.u32(self.at(1) + 4 * i))
+    }
+    fn copies(&self, name: u128) -> Vec<(u32, u32)> {
+        let (at, n) = (self.at(3), self.count(3));
+        let (mut lo, mut hi) = (0, n);
+        while lo < hi { let mid = (lo + hi) / 2; if self.u128(at + 24 * mid) < name { lo = mid + 1 } else { hi = mid } }
+        (lo..n).take_while(|&i| self.u128(at + 24 * i) == name).map(|i| (self.u32(at + 24 * i + 16), self.u32(at + 24 * i + 20))).collect()
+    }
+    fn has(&self, part: usize, name: u128) -> bool {
+        let (at, mut lo, mut hi) = (self.at(part), 0, self.count(part));
+        while lo < hi { let mid = (lo + hi) / 2; if self.u128(at + 16 * mid) < name { lo = mid + 1 } else { hi = mid } }
+        lo < self.count(part) && self.u128(at + 16 * lo) == name
+    }
+}
+
+/// Write ROOT's index from SET, a set with every module of its closure, or say why its names do not allow one.
+pub fn write_index(out: &std::path::Path, dir: &std::path::Path, root: &str) {
+    let t0 = std::time::Instant::now();
+    let set = super::deps::DependencySet::load(dir);
+    let all: FxHashMap<&str, usize> = set.modules.iter().enumerate().map(|(k, m)| (m.header.module.as_str(), k)).collect();
+    let arts: Vec<_> = set.modules.iter().map(|m| m.open()).collect();
+    let ids: Vec<usize> = (0..arts.len()).collect();
+    let heads = super::par::map(&ids, |&k| head(arts[k].section(Section::Kernel).unwrap()));
+    let mut seen = FxHashSet::default();
+    let mut stack: Vec<usize> = heads[all[root]].imports.iter().map(|(m, _)| all[m.as_str()]).collect();
+    while let Some(j) = stack.pop() { if seen.insert(j) { stack.extend(heads[j].imports.iter().map(|(m, _)| all[m.as_str()])); } }
+    let mut here: Vec<usize> = seen.into_iter().collect(); here.sort();
+    let pos: FxHashMap<&str, u32> = here.iter().enumerate().map(|(p, &k)| (set.modules[k].header.module.as_str(), p as u32)).collect();
+    let names: Vec<Vec<u128>> = super::par::map(&here, |&k| heads[k].decls.iter().map(|n| spelled(n)).collect());
+    let hash = |k: usize| arts[k].place(Section::Kernel).unwrap().2;
+    for &k in &here { for (m, x) in heads[k].imports.iter().chain(&heads[k].refs) { assert!(hash(all[m.as_str()]) == *x, "{} names another section of {m}", set.modules[k].header.module); } }
+    let mut sorted: Vec<(u128, u32, u32)> = names.iter().enumerate().flat_map(|(p, v)| v.iter().enumerate().map(move |(i, &n)| (n, p as u32, i as u32))).collect();
+    sorted.sort_unstable();
+    let mut wanted: Vec<FxHashSet<u32>> = vec![Default::default(); here.len()];
+    let mut groups: Vec<&[(u128, u32, u32)]> = sorted.chunk_by(|a, b| a.0 == b.0).filter(|g| g.iter().any(|x| x.1 != g[0].1)).collect();
+    groups.sort_by_key(|g| g[0].0);
+    for g in &groups { for x in *g { wanted[x.1 as usize].insert(x.2); } }
+    let need: Vec<usize> = (0..here.len()).filter(|&p| !wanted[p].is_empty()).collect();
+    let read = super::par::map(&need, |&p| bodies(arts[here[p]].section(Section::Kernel).unwrap(), p as u32, &heads[here[p]], &|m| pos[m], &|m, i| names[m as usize][i as usize], &wanted[p]));
+    let body: FxHashMap<(u32, u32), Body> = need.iter().zip(read).flat_map(|(&p, v)| v.into_iter().map(move |(i, b)| ((p as u32, i), b))).collect();
+    let repeated: Vec<u128> = groups.iter().map(|g| g[0].0).collect();
+    let mut mentioned: Vec<u128> = Vec::new();
+    for g in &groups {
+        let first = &body[&(g[0].1, g[0].2)];
+        for x in *g { let b = &body[&(x.1, x.2)]; assert!(b.theorem && b.params == first.params && b.by_name == first.by_name, "copies that differ"); mentioned.extend(b.mentions.iter().map(|m| names[m.0 as usize][m.1 as usize])); }
+    }
+    mentioned.sort_unstable(); mentioned.dedup();
+    assert!(!mentioned.iter().any(|m| repeated.binary_search(m).is_ok()), "a repeated name's statement mentions a repeated name");
+    let mut imports: Vec<u32> = Vec::new(); let mut modules = Vec::new(); let mut row = 0u32;
+    for (p, &k) in here.iter().enumerate() {
+        modules.extend(spelled(&set.modules[k].header.module).to_le_bytes()); modules.extend(arts[k].hash); modules.extend(hash(k));
+        modules.extend((imports.len() as u32).to_le_bytes()); modules.extend(row.to_le_bytes()); row += names[p].len() as u32;
+        imports.extend(heads[k].imports.iter().map(|(m, _)| pos[m.as_str()]));
+    }
+    let mut bytes: Vec<u8> = Vec::new();
+    for n in [here.len(), imports.len(), row as usize, sorted.len(), repeated.len(), mentioned.len(), 0, 0] { bytes.extend((n as u32).to_le_bytes()); }
+    bytes.extend(modules); for i in imports { bytes.extend(i.to_le_bytes()); }
+    for v in &names { for n in v { bytes.extend(n.to_le_bytes()); } }
+    for (n, m, i) in &sorted { bytes.extend(n.to_le_bytes()); bytes.extend(m.to_le_bytes()); bytes.extend(i.to_le_bytes()); }
+    for n in repeated.iter().chain(&mentioned) { bytes.extend(n.to_le_bytes()); }
+    std::fs::write(out, &bytes).unwrap();
+    println!("{root}: {} modules, {row} declarations, {} repeated names; index of {:.1} MB in {} ms", here.len(), repeated.len(), bytes.len() as f64 / 1e6, t0.elapsed().as_millis());
+}
+
+/// Whether the names of a closure allow leaving its root open: `closure` has each module and its artifact, `open` maps the
+/// artifacts that the index at `path` does not have. Says what it read.
+pub fn check(path: &std::path::Path, closure: &[(&str, Hash)], open: impl Fn(&Hash) -> crate::artifact::Artifact + Sync) -> (bool, String) {
+    let index = Index { map: crate::artifact::map_immutable(&std::fs::File::open(path).unwrap()).unwrap() };
+    let n = index.count(0);
+    let modules = index.at(0);
+    let pos: FxHashMap<u128, u32> = (0..n).map(|p| (index.u128(modules + p * MODULE), p as u32)).collect();
+    let artifact = |p: usize| -> Hash { index.map[modules + p * MODULE + 16..][..32].try_into().unwrap() };
+    let section = |p: usize| -> Hash { index.map[modules + p * MODULE + 48..][..32].try_into().unwrap() };
+    let mut inside = vec![false; n];
+    let mut changed: Vec<(u32, Hash)> = Vec::new();
+    let mut added: FxHashMap<&str, u32> = Default::default();
+    for (m, h) in closure {
+        match pos.get(&spelled(m)) {
+            Some(&p) => { inside[p as usize] = true; if artifact(p as usize) != *h { changed.push((p, *h)); } }
+            None => { let p = (n + added.len()) as u32; added.insert(m, p); changed.push((p, *h)); }
+        }
+    }
+    let place = |m: &str| added.get(m).copied().unwrap_or_else(|| pos[&spelled(m)]);
+    let arts = super::par::map(&changed, |(_, h)| open(h));
+    let sec = |a: &crate::artifact::Artifact| -> Vec<u8> { a.section(Section::Kernel).unwrap().to_vec() };
+    let secs = super::par::map(&arts, sec);
+    let heads = super::par::map(&secs, |s| head(s));
+    let now: FxHashMap<u32, usize> = changed.iter().enumerate().map(|(i, c)| (c.0, i)).collect();
+    let current = |p: u32| now.get(&p).map_or_else(|| section(p as usize), |&i| arts[i].place(Section::Kernel).unwrap().2);
+    let mut coherent = heads.iter().all(|h| h.imports.iter().chain(&h.refs).all(|(m, x)| current(place(m)) == *x));
+    if !changed.is_empty() { coherent &= (0..n).all(|p| !inside[p] || now.contains_key(&(p as u32)) || index.imports(p).all(|j| !now.contains_key(&j) || current(j) == section(j as usize))); }
+    let names: Vec<Vec<u128>> = heads.iter().map(|h| h.decls.iter().map(|n| spelled(n)).collect()).collect();
+    let mut groups: FxHashMap<u128, Vec<(u32, u32)>> = Default::default();
+    for (i, v) in names.iter().enumerate() { for (r, &x) in v.iter().enumerate() { groups.entry(x).or_default().push((changed[i].0, r as u32)); } }
+    for (x, c) in &mut groups { c.extend(index.copies(*x).into_iter().filter(|(m, _)| inside[*m as usize] && !now.contains_key(m))); }
+    groups.retain(|_, c| c.iter().any(|x| x.0 != c[0].0));
+    let mut wanted: std::collections::BTreeMap<u32, FxHashSet<u32>> = Default::default();
+    for c in groups.values() { for &(m, r) in c { wanted.entry(m).or_default().insert(r); } }
+    let name = |m: u32, r: u32| now.get(&m).map_or_else(|| index.name(m, r), |&i| names[i][r as usize]);
+    let need: Vec<(u32, FxHashSet<u32>)> = wanted.into_iter().collect();
+    let read = super::par::map(&need, |(m, w)| match now.get(m) {
+        Some(&i) => bodies(&secs[i], *m, &heads[i], &place, &name, w),
+        None => { let a = open(&artifact(*m as usize)); let s = sec(&a); bodies(&s, *m, &head(&s), &place, &name, w) }
+    });
+    let body: FxHashMap<(u32, u32), Body> = need.iter().zip(read).flat_map(|((m, _), v)| v.into_iter().map(move |(i, b)| ((*m, i), b))).collect();
+    let mut same = true;
+    for (x, c) in &groups {
+        let first = &body[&c[0]];
+        same &= index.has(4, *x) || !index.has(5, *x);
+        for at in c { let b = &body[at]; same &= b.theorem && b.params == first.params && b.by_name == first.by_name && !b.mentions.iter().any(|m| { let n = name(m.0, m.1); index.has(4, n) || groups.contains_key(&n) }); }
+    }
+    (coherent && same, format!("{} of {} modules changed, {} declarations, {} repeated names in {} modules, coherent {coherent}, same {same}", changed.len(), closure.len(), names.iter().map(Vec::len).sum::<usize>(), groups.len(), need.len()))
+}
