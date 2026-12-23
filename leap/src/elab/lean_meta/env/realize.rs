@@ -1050,10 +1050,15 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
         let core_state = rt.host.replace_core_state(None);
         let realizing = std::mem::take(&mut rt.host.realizing);
         let adds_native = rt.host.adds_native.take();
+        let depth = rt.host.realize_scope.as_ref().map_or(1, |s| s.borrow().depth + 1);
+        let prev_realize_scope = rt.host.realize_scope.replace(Rc::new(std::cell::RefCell::new(
+            super::super::RealizeRunScope { depth, runs: 0, lmvar_counts: Vec::new() },
+        )));
         let result = super::super::state::initial(rt, &[]).and_then(|initial| {
             drop(initial);
             f(rt)
         });
+        rt.host.realize_scope = prev_realize_scope;
         super::super::messages::freeze(rt);
         rt.host.adds_native = adds_native;
         rt.host.realizing = realizing;
