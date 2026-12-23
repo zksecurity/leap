@@ -1321,6 +1321,11 @@ fn open_root_renaming() {
 /// each as `.recursor`, rejecting any pre-existing non-recursor at the next index (#644).
 #[test]
 fn inductive_aux_rec_name_collision() {
+    let fixture = Project::temporary("ind_aux_rec_collision");
+    let root = &fixture.0;
+    let (leap, home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+    let lakefile = "name = \"auxrec\"\ndefaultTargets = [\"Test\"]\n\n[[lean_lib]]\nname = \"Test\"\nglobs = [\"Test.+\"]\n";
     let defs = concat!(
         "def T.rec_2 : Nat := 0\n",
         "def U.rec_1 : Nat := 0\n",
@@ -1328,7 +1333,7 @@ fn inductive_aux_rec_name_collision() {
         "def C.rec_1 : Nat := 0\n",
     );
     let consumer = concat!(
-        "import Aeneas.Command\n",
+        "import Test.Defs\n",
         "inductive T | mk (xs : List T)\n",
         "#check T\n",
         "inductive U | mk\n",
@@ -1336,25 +1341,6 @@ fn inductive_aux_rec_name_collision() {
         "coinductive C : Prop where | mk : C → C\n",
         "def cOk : Prop := C\n",
     );
-    let project = fixture_failing(&[
-        ("Aeneas.Command", defs),
-        ("Aeneas", consumer),
-    ]);
-    let out = project.0.join("out");
-    let stderr = run_build(&project, &out, "Aeneas", &[]);
-    let row = rows(&out).into_iter().find(|r| r["module"] == "Aeneas").unwrap_or_else(|| panic!("{stderr}"));
-    assert_eq!(row["status"], "failed", "{row}\n{stderr}");
-    let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap();
-    let errors: Vec<_> = messages.lines().filter_map(|s| s.split_once(": error: ").map(|(_, msg)| msg)).collect();
-    assert_eq!(errors, [
-        "AddConstAsyncResult.commitConst: constant has kind Lean.ConstantKind.defn but expected Lean.ConstantKind.recursor",
-        "AddConstAsyncResult.commitConst: constant has kind Lean.ConstantKind.defn but expected Lean.ConstantKind.recursor",
-        "AddConstAsyncResult.commitConst: constant has kind Lean.ConstantKind.axiom but expected Lean.ConstantKind.recursor",
-    ], "{messages}");
-    assert!(messages.contains("T : Type"), "{messages}");
-
-    // Module files: unexposed imported `public def` appears as `.axiom` in `toKernelEnv`,
-    // `@[expose] public def` and `import all` appear as `.defn`, and `private def` does not collide.
     let mod_defs = concat!(
         "module\n",
         "public def M.rec_2 : Nat := 0\n",
@@ -1363,23 +1349,90 @@ fn inductive_aux_rec_name_collision() {
     );
     let mod_consumer = concat!(
         "module\n",
-        "import Aeneas.Command\n",
+        "import Test.ModDefs\n",
         "public inductive M | mk (xs : List M)\n",
         "public inductive E | mk (xs : List E)\n",
         "public inductive P | mk (xs : List P)\n",
     );
-    let mod_project = fixture_failing(&[
-        ("Aeneas.Command", mod_defs),
-        ("Aeneas", mod_consumer),
-    ]);
-    let mod_out = mod_project.0.join("out");
-    let mod_stderr = run_build(&mod_project, &mod_out, "Aeneas", &[]);
-    let mod_row = rows(&mod_out).into_iter().find(|r| r["module"] == "Aeneas").unwrap_or_else(|| panic!("{mod_stderr}"));
-    assert_eq!(mod_row["status"], "failed", "{mod_row}\n{mod_stderr}");
-    let mod_messages = std::fs::read_to_string(mod_out.join("Aeneas.messages")).unwrap();
-    let mod_errors: Vec<_> = mod_messages.lines().filter_map(|s| s.split_once(": error: ").map(|(_, msg)| msg)).collect();
-    assert_eq!(mod_errors, [
+    let write_ws = |dir: &std::path::Path| {
+        std::fs::create_dir_all(dir.join("Test")).unwrap();
+        for (rel, src) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            ("lakefile.toml", lakefile),
+            ("Test/Defs.lean", defs),
+            ("Test/Use.lean", consumer),
+            ("Test/ModDefs.lean", mod_defs),
+            ("Test/ModUse.lean", mod_consumer),
+        ] {
+            std::fs::write(dir.join(rel), src).unwrap();
+        }
+    };
+
+    let extract_errors = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter_map(|s| s.split_once(": error: ").map(|(_, msg)| msg.to_owned()))
+            .collect()
+    };
+    let expected_plain = [
+        "AddConstAsyncResult.commitConst: constant has kind Lean.ConstantKind.defn but expected Lean.ConstantKind.recursor",
+        "AddConstAsyncResult.commitConst: constant has kind Lean.ConstantKind.defn but expected Lean.ConstantKind.recursor",
+        "AddConstAsyncResult.commitConst: constant has kind Lean.ConstantKind.axiom but expected Lean.ConstantKind.recursor",
+    ];
+    let expected_mod = [
         "AddConstAsyncResult.commitConst: constant has kind Lean.ConstantKind.axiom but expected Lean.ConstantKind.recursor",
         "AddConstAsyncResult.commitConst: constant has kind Lean.ConstantKind.defn but expected Lean.ConstantKind.recursor",
-    ], "{mod_messages}");
+    ];
+
+    // 1. Verify stock Lean produces the exact same errors on both files.
+    let ws_stock = root.join("stock");
+    write_ws(&ws_stock);
+    let lake = elan.join("toolchains").join(toolchain).join("bin/lake");
+    let run_lake = |target: &str| {
+        let mut cmd = Command::new(&lake);
+        cmd.current_dir(&ws_stock)
+            .args(["build", target])
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        run_fixture_command(&mut cmd)
+    };
+    let s_use = run_lake("Test.Use");
+    assert!(!s_use.status.success(), "stock Test.Use unexpectedly succeeded");
+    let s_use_out = format!("{}\n{}", String::from_utf8_lossy(&s_use.stdout), String::from_utf8_lossy(&s_use.stderr));
+    assert_eq!(extract_errors(&s_use_out), expected_plain, "stock Test.Use:\n{s_use_out}");
+    assert!(s_use_out.contains("T : Type"), "stock Test.Use:\n{s_use_out}");
+
+    let s_mod = run_lake("Test.ModUse");
+    assert!(!s_mod.status.success(), "stock Test.ModUse unexpectedly succeeded");
+    let s_mod_out = format!("{}\n{}", String::from_utf8_lossy(&s_mod.stdout), String::from_utf8_lossy(&s_mod.stderr));
+    assert_eq!(extract_errors(&s_mod_out), expected_mod, "stock Test.ModUse:\n{s_mod_out}");
+
+    // 2. Verify Leap matches stock on both files.
+    let ws_leap = root.join("leap");
+    write_ws(&ws_leap);
+    let run_leap = |target: &str| {
+        let mut cmd = Command::new(&leap);
+        cmd.current_dir(&ws_leap)
+            .args(["build", target])
+            .env("HOME", &home)
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+            .env("LEAP_BUILD_LANES", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE");
+        run_fixture_command(&mut cmd)
+    };
+    let l_use = run_leap("Test.Use");
+    assert!(!l_use.status.success(), "leap Test.Use unexpectedly succeeded");
+    let l_use_out = format!("{}\n{}", String::from_utf8_lossy(&l_use.stdout), String::from_utf8_lossy(&l_use.stderr));
+    assert_eq!(extract_errors(&l_use_out), expected_plain, "leap Test.Use:\n{l_use_out}");
+    assert!(l_use_out.contains("T : Type"), "leap Test.Use:\n{l_use_out}");
+
+    let l_mod = run_leap("Test.ModUse");
+    assert!(!l_mod.status.success(), "leap Test.ModUse unexpectedly succeeded");
+    let l_mod_out = format!("{}\n{}", String::from_utf8_lossy(&l_mod.stdout), String::from_utf8_lossy(&l_mod.stderr));
+    assert_eq!(extract_errors(&l_mod_out), expected_mod, "leap Test.ModUse:\n{l_mod_out}");
 }
