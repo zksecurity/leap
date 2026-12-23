@@ -293,6 +293,24 @@ impl Lease {
         None
     }
 
+    /// Discard a kernel snapshot refused by the worker. Take the writer and
+    /// project locks while still a reader, so neither replacement nor pruning
+    /// can change the entry between releasing our lease and taking it exclusively.
+    /// Never wait for another build, which may itself need a lease we hold.
+    pub(super) fn discard_refused(mut self) -> io::Result<()> {
+        if self.is_bundled() {
+            return Err(io::Error::other("read-only bundled snapshot"));
+        }
+        let root = self.path.parent().unwrap();
+        let key = self.path.file_name().unwrap().to_str().unwrap();
+        let _writer = lock_exclusive_path(&root.join(format!("{key}.build")), true)?;
+        let _project = lock_exclusive_path(&root.join(".lock"), true)?;
+        drop(self.file.take());
+        let _exclusive = try_lock_existing_exclusive(&root.join(format!("{key}.lease")))?
+            .ok_or_else(|| io::Error::other("snapshot in use"))?;
+        fs::remove_dir_all(&self.path)
+    }
+
     /// Acquire a writer lease, returning filesystem errors to the caller.
     pub fn try_acquire(source: &Path, key: &str) -> io::Result<Self> {
         let (root, retention) = project_cache(source);

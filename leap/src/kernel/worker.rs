@@ -1866,9 +1866,19 @@ impl BuildKernel {
 
     /// The slot translation belongs to the speculative image. On refusal a
     /// compact bootstrap must see the original indices, including for hidden names.
-    pub(crate) fn await_projected_bootstrap(&mut self, sources: &mut KernelSources) -> Result<(), String> {
-        assert!(self.has_pending_bootstrap());
-        self.await_bootstrap_image().inspect_err(|_| sources.image_slots = None)
+    pub(crate) fn load_dependency_image(
+        &mut self,
+        sources: &mut KernelSources,
+        path: &std::path::Path,
+        sections: &[(u32, crate::artifact::Hash)],
+        unexposed_defs: &HiddenByModule,
+    ) -> Result<(), String> {
+        if self.has_pending_bootstrap() {
+            self.await_bootstrap_image()
+        } else {
+            let hidden = sources.image_hidden(unexposed_defs, sections);
+            self.load_bootstrap_image(path, sections.to_vec(), hidden)
+        }.inspect_err(|_| sources.image_slots = None)
     }
 
     /// The bytes of the kernel sections this kernel replayed since it loaded its image.
@@ -9369,8 +9379,9 @@ mod tests {
         let (mut kernel, thread) = test_command_kernel();
         let mut sources = KernelSources::default();
         sources.image_slots = Some((vec![1, 0], 2));
-        kernel.load_bootstrap_image_async(&path, vec![(1, [1; 32]), (0, [2; 32])], vec![]).unwrap();
-        assert!(kernel.await_projected_bootstrap(&mut sources).is_err());
+        let sections = vec![(1, [1; 32]), (0, [2; 32])];
+        kernel.load_bootstrap_image_async(&path, sections.clone(), vec![]).unwrap();
+        assert!(kernel.load_dependency_image(&mut sources, &path, &sections, &Default::default()).is_err());
         assert_eq!(sources.image_index(0), 0);
         assert!(kernel.installed_sections().is_empty());
         kernel.load_and_replay_bootstrap_async(None, BootstrapSections {

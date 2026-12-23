@@ -1668,20 +1668,7 @@ impl WsKernelCapture {
 /// Dependency kernel image backing a preselected workspace kernel image (either already leased on disk, or built
 /// on demand only if the workspace kernel image fails to load or fails mid-install verification).
 pub(super) enum WsFallbackDep {
-    /// The projected image is leased but might not have been read: on a
-    /// workspace hit only the extension needs to be loaded by the kernel.
-    Projected {
-        path: PathBuf,
-        sections: Vec<(u32, crate::artifact::Hash)>,
-        base_key: crate::artifact::Hash,
-        dir: PathBuf,
-        layers: Option<super::deps::Layers>,
-        dep_partial_axioms_len: usize,
-    },
-    Ready {
-        path: std::path::PathBuf,
-        sections: Vec<(u32, crate::artifact::Hash)>,
-    },
+    Ready(super::driver::DependencyImage),
     BuildOnDemand {
         source: std::path::PathBuf,
         key: String,
@@ -1695,7 +1682,7 @@ pub(super) enum WsFallbackDep {
 impl WsFallbackDep {
     fn expected_sections(&self) -> &[(u32, crate::artifact::Hash)] {
         match self {
-            Self::Ready { sections, .. } | Self::Projected { sections, .. } => sections,
+            Self::Ready(image) => &image.sections,
             Self::BuildOnDemand { expected_sections, .. } => expected_sections,
         }
     }
@@ -2132,21 +2119,7 @@ impl<'a> Zygote<'a> {
 
     fn install_fallback_dep(&mut self, dep: WsFallbackDep) {
         let image = match dep {
-            WsFallbackDep::Ready { path, sections } => {
-                super::driver::install_dependencies_from_path(self.cx, &path, sections)
-                    .unwrap_or_else(|e| panic!("loading the dependencies' kernel image: {e}"));
-                return;
-            }
-            WsFallbackDep::Projected { path, sections, dir, layers, dep_partial_axioms_len, .. } => {
-                let Err(e) = super::driver::install_dependencies_from_path(self.cx, &path, sections) else { return };
-                eprintln!("projected kernel image unreadable ({e}); replaying dependencies");
-                self.cx.e.m.root_kernels.sources.image_slots = None;
-                self.shared_base_key = None;
-                self.ws_kernel_capture = None;
-                let hashes = self.cache.as_ref().expect("workspace cache").set_hashes;
-                let compact = super::driver::reopen_for_replay(&dir, layers, self.layout, hashes);
-                super::driver::compact_dependency_image(self.cx, &compact, dep_partial_axioms_len)
-            }
+            WsFallbackDep::Ready(image) => image,
             WsFallbackDep::BuildOnDemand {
                 source,
                 key,
@@ -2167,8 +2140,11 @@ impl<'a> Zygote<'a> {
                 )
             }
         };
-        super::driver::install_dependencies(self.cx, &image);
-        self.fallback_dep_lease = Some(image);
+        self.fallback_dep_lease = super::driver::install_dependencies(self.cx, image);
+        if self.fallback_dep_lease.is_none() && self.shared_base_key.take().is_some() {
+            // Compact recovery invalidates the projected registry and its capture.
+            self.ws_kernel_capture = None;
+        }
     }
 
     /// Initialize the zygote's kernel worker from a cached workspace-prefix kernel image when available
@@ -2179,8 +2155,10 @@ impl<'a> Zygote<'a> {
         fallback_dep: WsFallbackDep,
         ws_kernel_source: Option<&Path>,
         preselected: Option<PreselectedWsKernel>,
+        shared_projection: Option<crate::artifact::Hash>,
     ) -> Option<fs::File> {
         if let Some(cache_source) = ws_kernel_source {
+            self.shared_base_key = shared_projection;
             super::cache::sweep_ws_kernel_staging(cache_source);
         }
         let ws_prefix = if ws_kernel_source.is_some() && self.dep_kernel_cache.is_none() {
@@ -2189,9 +2167,6 @@ impl<'a> Zygote<'a> {
             Vec::new()
         };
 
-        if let WsFallbackDep::Projected { base_key, .. } = &fallback_dep {
-            self.shared_base_key = Some(*base_key);
-        }
         // A short edit may use a shared image without paying for a write at
         // shutdown, whether the dependencies are built together or projected.
         let long = self.remaining_unpublished() >= MIN_WS_KERNEL_IMAGE_MODULES;
@@ -2402,10 +2377,13 @@ impl<'a> Zygote<'a> {
                 ));
             }
         }
-        // A packed workspace base can already be installed. For a shared image
-        // over external dependencies, load the base only on a miss or refusal.
-        if self.cx.e.m.root_kernels.sources.image.is_none() {
-            self.install_fallback_dep(fallback_dep);
+        // The projected dependency image can already be installed when a
+        // workspace extension misses. Keep its lease through worker restarts.
+        match fallback_dep {
+            WsFallbackDep::Ready(image) if self.cx.e.m.root_kernels.sources.image.is_some() => {
+                self.fallback_dep_lease = Some(image);
+            }
+            dep => self.install_fallback_dep(dep),
         }
         if let Some(kernel) = self.cx.e.m.kernel.as_mut() {
             let mods: Vec<(u32, String)> = (self.layout.deps..self.layout.names.len())
@@ -2446,7 +2424,7 @@ impl<'a> Zygote<'a> {
             return;
         }
         self.install_fallback_dep(fb.dep);
-        let Some(kernel) = self.cx.e.m.kernel.as_mut() else { return };
+        let kernel = self.cx.e.m.kernel.as_mut().expect("the build's kernel");
         let mods: Vec<(u32, String)> = (self.layout.deps..self.layout.names.len())
             .filter(|&k| self.lane.selected[k])
             .map(|k| (self.cx.e.m.root_kernels.sources.image_index(k as u32), self.layout.names[k].clone()))

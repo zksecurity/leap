@@ -1342,6 +1342,59 @@ impl Exts {
         self.enclosing_scopes.iter().rev().any(|scope| self.scope_sees_build_module(scope, id))
     }
 
+    fn module_visibility_rank_for(&self, cur: Option<Name>, im: Option<&Images>, module: &str) -> Option<usize> {
+        if let Some(&mod_id) = self.artifacts.module_names.ids.get(module) {
+            if let Some(depth) = self
+                .enclosing_scopes
+                .iter()
+                .enumerate()
+                .find_map(|(depth, scope)| self.scope_sees_build_module(scope, mod_id).then_some(depth))
+            {
+                return Some(depth);
+            }
+            if self.project.iter().any(|&(m, _)| m == mod_id) {
+                return Some(self.enclosing_scopes.len());
+            }
+            if let Some(cur) = cur
+                && let Some(h) = self.headers.get(&cur.0)
+                && h.from_modules
+                && h.build_pos.contains_key(&mod_id)
+            {
+                return Some(self.enclosing_scopes.len());
+            }
+            return None;
+        }
+        match &self.visible {
+            None => Some(self.enclosing_scopes.len()),
+            Some(vis) => {
+                let idx = self.module_indices.get(module).copied().or_else(|| {
+                    im?.modules().iter().enumerate().find_map(|(i, m)| {
+                        (lean_rt::name::to_string(m.name) == module).then_some(i)
+                    })
+                })?;
+                if let Some(depth) = self
+                    .enclosing_scopes
+                    .iter()
+                    .enumerate()
+                    .find_map(|(depth, scope)| self.scope_sees_image(scope, idx).then_some(depth))
+                {
+                    return Some(depth);
+                }
+                if vis.contains_key(&idx) {
+                    return Some(self.enclosing_scopes.len());
+                }
+                if let Some(cur) = cur
+                    && let Some(h) = self.headers.get(&cur.0)
+                    && h.from_modules
+                    && h.image_pos.contains_key(&idx)
+                {
+                    return Some(self.enclosing_scopes.len());
+                }
+                None
+            }
+        }
+    }
+
     fn cached_ir_decl(
         &self,
         name: Ref<'_>,
@@ -12671,50 +12724,14 @@ fn ir_name_key_encoded(bytes: &[u8]) -> IrNameKey {
     ir_name_key(&text)
 }
 
-/// Whether `module` (a build module or dependency image name) is visible in `host`'s current import view
-/// or any enclosing elaboration scope suspended around an isolated scope.
-pub(super) fn is_module_visible_by_name<C: Core>(host: &H<C>, module: &str) -> bool {
-    if let Some(&mod_id) = host.exts.artifacts.module_names.ids.get(module) {
-        if host.exts.project.iter().any(|&(m, _)| m == mod_id) {
-            return true;
-        }
-        if host.has_elab() {
-            let cur = host.elab_ref().module;
-            if cur != Name::ANON
-                && let Some(h) = host.exts.headers.get(&cur.0)
-                && h.from_modules
-                && h.build_pos.contains_key(&mod_id)
-            {
-                return true;
-            }
-        }
-        return host.exts.enclosing_sees_build_module(mod_id);
-    }
-    match &host.exts.visible {
-        None => true,
-        Some(vis) => {
-            let idx = host.exts.module_indices.get(module).copied().or_else(|| {
-                host.im.modules().iter().enumerate().find_map(|(i, m)| {
-                    (lean_rt::name::to_string(m.name) == module).then_some(i)
-                })
-            });
-            let Some(idx) = idx else { return false; };
-            if vis.contains_key(&idx) {
-                return true;
-            }
-            if host.has_elab() {
-                let cur = host.elab_ref().module;
-                if cur != Name::ANON
-                    && let Some(h) = host.exts.headers.get(&cur.0)
-                    && h.from_modules
-                    && h.image_pos.contains_key(&idx)
-                {
-                    return true;
-                }
-            }
-            host.exts.enclosing_scopes.iter().rev().any(|scope| host.exts.scope_sees_image(scope, idx))
-        }
-    }
+/// Visibility rank of `module` (a build module or dependency image name) in `host`, ordered
+/// outermost scope first (`Some(0)` is the module being built when inside isolated scopes, falling
+/// inward to `Some(enclosing_scopes.len())` for the active scope, or `None` when not visible).
+/// Matches stock Lean's `dlsym(RTLD_DEFAULT, sym)` over the dynlibs loaded by the frontend for
+/// the module being built.
+pub(super) fn module_visibility_rank<C: Core>(host: &H<C>, module: &str) -> Option<usize> {
+    let cur = host.has_elab().then(|| host.elab_ref().module).filter(|&m| m != Name::ANON);
+    host.exts.module_visibility_rank_for(cur, Some(&host.im), module)
 }
 
 /// Whether function `f` (with Lean name `raw`) has more than one IR owner across loaded modules or shadows an
@@ -12859,7 +12876,13 @@ pub fn visible_dep_ir_decl<C: Core>(rt: &mut Rt<H<C>>, f: u32, n: Ref<'_>) -> Op
     let cur = rt.host.has_elab().then(|| rt.elab().module).filter(|&m| m != Name::ANON);
     let img = cur
         .and_then(|m| imported(rt, m).ok())
+        .filter(|header| header.from_modules)
         .and_then(|header| owners.iter().copied().find(|i| header.image_pos.contains_key(i)))
+        .or_else(|| {
+            rt.host.exts.visible.as_ref().and_then(|vis| {
+                owners.iter().copied().find(|i| vis.contains_key(i))
+            })
+        })
         .or_else(|| {
             rt.host.exts.enclosing_scopes.iter().rev().find_map(|scope| {
                 owners.iter().copied().find(|&i| rt.host.exts.scope_sees_image(scope, i))
@@ -12961,11 +12984,11 @@ pub fn enclosing_local_ir_decl<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> Option
         if st_ref.is_scalar() || st_ref.num_objs() < 2 {
             continue;
         }
-        let smap = st_ref.field(1);
-        if smap.is_scalar() || smap.num_objs() < 2 {
+        let decl_pair = st_ref.field(1);
+        if decl_pair.is_scalar() || decl_pair.num_objs() < 2 {
             continue;
         }
-        let Ok(local) = smap.field(1).downcast::<lean::PersistentHashMap<lean::Name, Any>>() else {
+        let Ok(local) = decl_pair.field(1).downcast::<lean::PersistentHashMap<lean::Name, Any>>() else {
             continue;
         };
         let entry = super::phm::phm_find(local, hash, |other| {
@@ -15955,12 +15978,26 @@ pub(super) fn imported_parser_first_tokens<C: Core>(
     rt: &mut Rt<H<C>>,
     decl: Name,
 ) -> R<Option<crate::parse::engine::First>> {
+    Ok(imported_parser_info(rt, None, decl)?.map(|(_, first)| first))
+}
+
+/// Leading flag and `First` tokens recorded in `Lean.Parser.parserExtension`'s imported `OLeanEntry.parser`
+/// for `decl` (optionally naming its defining module `module_hint` when `decl` itself is invisible in `env`).
+pub(super) fn imported_parser_info<C: Core>(
+    rt: &mut Rt<H<C>>,
+    module_hint: Option<&str>,
+    decl: Name,
+) -> R<Option<(bool, crate::parse::engine::First)>> {
     // A module currently being elaborated has not yet exported its `OLeanEntry.parser` entries,
     // so its own parsers must be evaluated eagerly. When warming an already-restored module's
     // parsers in the zygote (`is_restore_view()`), its entries are already installed, so keep
     // them lazy rather than evaluating them eagerly.
-    let Some(owner) = rt.elab().m.defining_module_of(decl) else {
-        return Ok(None);
+    let owner = match module_hint {
+        Some(m) => rt.elab().m.st().names.of(m),
+        None => match rt.elab().m.defining_module_of(decl) {
+            Some(owner) => owner,
+            None => return Ok(None),
+        },
     };
     let current = rt.elab().module;
     let restoring = rt.elab().m.is_restore_view();
@@ -16040,7 +16077,7 @@ pub(super) fn imported_parser_first_tokens<C: Core>(
                     lean::FirstTokensView::Tokens(t) => crate::parse::engine::First::Tokens(names(t.field0())),
                     lean::FirstTokensView::OptTokens(t) => crate::parse::engine::First::Opt(names(t.field0())),
                 };
-                return Ok(Some(first));
+                return Ok(Some((p.leading(), first)));
             }
         }
     }
@@ -18652,6 +18689,55 @@ mod import_tests {
         assert!(exts.cached_ir_decl(probe.borrow().erase(), None, Some(ModuleId(0))).is_none());
         exts.build_ir_cache.clear();
         assert!(exts.cached_ir_decl(probe.borrow().erase(), None, None).is_none());
+    }
+
+    #[test]
+    fn module_visibility_rank_prefers_outermost_then_current() {
+        let mut exts = Exts::default();
+        let mod_a = exts.intern_module("Sib.A");
+        let mod_b = exts.intern_module("Sib.B");
+        let mod_c = exts.intern_module("Sib.C");
+        let _mod_unimp = exts.intern_module("Sib.Unimported");
+        exts.module_indices.insert("Dep.A".into(), 10);
+        exts.module_indices.insert("Dep.B".into(), 20);
+        exts.module_indices.insert("Dep.Unimported".into(), 30);
+
+        let mut cur_vis = FxHashMap::default();
+        cur_vis.insert(20, false);
+        exts.visible = Some(Shared::from(cur_vis));
+        exts.project = Shared::from(vec![(mod_b, false)]);
+
+        let mut outer_vis = FxHashMap::default();
+        outer_vis.insert(10, false);
+        // Outermost enclosing scope imports Sib.C and Dep.A; innermost imports Sib.A; current imports Sib.B and Dep.B.
+        exts.enclosing_scopes.push(EnclosingScope {
+            module: Name(1),
+            self_mod: None,
+            visible: Some(Shared::from(outer_vis)),
+            project: Shared::from(vec![(mod_c, false)]),
+            base: ExtensionStates::default(),
+        });
+        exts.enclosing_scopes.push(EnclosingScope {
+            module: Name(2),
+            self_mod: None,
+            visible: Some(Shared::from(FxHashMap::default())),
+            project: Shared::from(vec![(mod_a, false)]),
+            base: ExtensionStates::default(),
+        });
+
+        assert_eq!(exts.module_visibility_rank_for(None, None, "Sib.C"), Some(0));
+        assert_eq!(exts.module_visibility_rank_for(None, None, "Sib.A"), Some(1));
+        assert_eq!(exts.module_visibility_rank_for(None, None, "Sib.B"), Some(2));
+        assert_eq!(exts.module_visibility_rank_for(None, None, "Sib.Unimported"), None);
+
+        assert_eq!(exts.module_visibility_rank_for(None, None, "Dep.A"), Some(0));
+        assert_eq!(exts.module_visibility_rank_for(None, None, "Dep.B"), Some(2));
+        assert_eq!(exts.module_visibility_rank_for(None, None, "Dep.Unimported"), None);
+
+        // Without enclosing scopes, the current scope is outermost (rank 0).
+        exts.enclosing_scopes.clear();
+        assert_eq!(exts.module_visibility_rank_for(None, None, "Sib.B"), Some(0));
+        assert_eq!(exts.module_visibility_rank_for(None, None, "Dep.B"), Some(0));
     }
 
     #[test]
