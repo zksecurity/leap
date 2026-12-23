@@ -2000,7 +2000,7 @@ impl SetDataBin {
         })
     }
 
-    /// Read a snapshot's binary module data file (`LSDT0002`).
+    /// Read a snapshot's binary module data file (`LSDT0003`).
     pub(crate) fn read(path: &Path) -> Result<Self, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         Self::decode(bytes).ok_or_else(|| format!("{}: invalid set module data", path.display()))
