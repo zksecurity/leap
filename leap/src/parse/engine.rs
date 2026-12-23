@@ -1729,6 +1729,49 @@ impl Category {
         }
     }
 
+    /// Replace parser node `old` with `new` across this category's dispatch tables while preserving
+    /// token indexing, priorities, and registration order.
+    pub(super) fn replace_pid(&mut self, decl: Name, old: Pid, new: Pid) {
+        if self.decls.get(&decl) == Some(&old) {
+            self.decls.insert(decl, new);
+        }
+        let t = &mut self.tables;
+        for (leading, table) in [(true, &mut t.leading_table), (false, &mut t.trailing_table)] {
+            let mut moved_prios: smallvec::SmallVec<[u32; 2]> = smallvec::SmallVec::new();
+            let replacements: Vec<_> = table.iter()
+                .filter(|(_, row)| row.iter().any(|&(parser, _)| parser == old))
+                .map(|(key, row)| {
+                    let updated: Arc<[(Pid, u32)]> = row.iter().map(|&(parser, prio)| {
+                        if parser == old {
+                            if !moved_prios.contains(&prio) {
+                                moved_prios.push(prio);
+                            }
+                            (new, prio)
+                        } else {
+                            (parser, prio)
+                        }
+                    }).collect();
+                    (key.clone(), updated)
+                })
+                .collect();
+            for (key, candidates) in replacements {
+                table.insert(key, candidates);
+            }
+            for prio in moved_prios {
+                if let Some(seqs) = t.indexed_reg.remove(&(leading, old, prio)) {
+                    t.indexed_reg.insert((leading, new, prio), seqs);
+                }
+            }
+        }
+        for list in [&mut t.leading_parsers, &mut t.trailing_parsers] {
+            for (parser, _) in list.iter_mut() {
+                if *parser == old {
+                    *parser = new;
+                }
+            }
+        }
+    }
+
     pub(super) fn add_flat_tokens<'a>(&mut self, decl: Name, leading: bool, p: Pid, prio: u32, tks: impl Iterator<Item = &'a str>) {
         self.decls.insert(decl, p);
         let seq = self.tables.alloc_seq();

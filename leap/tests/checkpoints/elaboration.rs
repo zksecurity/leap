@@ -1071,8 +1071,12 @@ fn lazy_imported_parser_refuses_invisible_helper_and_missing_category() {
         [[require]]\nname = \"dep\"\npath = \"packages/dep\"\n\
         [[lean_lib]]\nname = \"AppAll\"\n\
         [[lean_lib]]\nname = \"AppPub\"\n\
+        [[lean_lib]]\nname = \"AppPubNative\"\n\
+        [[lean_lib]]\nname = \"AppPubOk\"\n\
         [[lean_lib]]\nname = \"AppWithCat\"\n\
-        [[lean_lib]]\nname = \"AppNoCat\"\n";
+        [[lean_lib]]\nname = \"AppNoCat\"\n\
+        [[lean_lib]]\nname = \"AppNoCatNative\"\n\
+        [[lean_lib]]\nname = \"AppNoCatOk\"\n";
 
     let dep_src = r#"module
 public import Lean.Parser.Types
@@ -1117,6 +1121,8 @@ run_cmd do
   let s := p.fn.run ictx { env, options := {} } st.tokens (Lean.Parser.mkParserState ictx.inputString)
   if let some err := s.errorMsg then throwError err.toString
 "#;
+    let app_pub_native_src = "module\npublic import Dep\ndef failPub : Nat := priv_kw_refused_test\n";
+    let app_pub_ok_src = "module\npublic import Dep\ndef okPub : Nat := 1\n";
     let app_with_cat_seed = "module\nmeta import DepCat\npublic import DepCatParser\ndef seedCat : Nat := 0\n";
     let app_with_cat_src = "module\nmeta import DepCat\npublic import DepCatParser\nmeta import Lean.Elab.Command\nrun_cmd do Lean.logInfo m!\"hasTerm={(Lean.Parser.parserExtension.getState (← Lean.getEnv)).categories.contains `term}\"\ndef okCat : Nat := 1\n";
     let app_no_cat_src = r#"module
@@ -1131,6 +1137,8 @@ run_cmd do
   let s := p.fn.run ictx { env, options := {} } st.tokens (Lean.Parser.mkParserState ictx.inputString)
   if let some err := s.errorMsg then throwError err.toString
 "#;
+    let app_no_cat_native_src = "module\npublic import DepCatParser\ndef failCat : Nat := cat_kw_refused_test 1\n";
+    let app_no_cat_ok_src = "module\npublic import DepCatParser\ndef okCat : Nat := 1\n";
 
     for (name, bin) in [("stock", elan.join("toolchains").join(toolchain).join("bin/lake")), ("leap", leap)] {
         let workspace = root.join(name);
@@ -1144,8 +1152,12 @@ run_cmd do
             ("packages/dep/DepCatParser.lean", dep_cat_parser_src),
             ("AppAll.lean", if name == "leap" { app_all_seed } else { app_all_src }),
             ("AppPub.lean", app_pub_src),
+            ("AppPubNative.lean", app_pub_native_src),
+            ("AppPubOk.lean", app_pub_ok_src),
             ("AppWithCat.lean", if name == "leap" { app_with_cat_seed } else { app_with_cat_src }),
             ("AppNoCat.lean", app_no_cat_src),
+            ("AppNoCatNative.lean", app_no_cat_native_src),
+            ("AppNoCatOk.lean", app_no_cat_ok_src),
         ] {
             fs::write(workspace.join(path), source).unwrap();
         }
@@ -1193,6 +1205,23 @@ run_cmd do
         }
         assert!(pub_msg.contains("depPrivHelper"), "{name} AppPub error should mention depPrivHelper:\n{pub_msg}");
 
+        let pub_ok_out = run("AppPubOk");
+        assert!(pub_ok_out.status.success(), "{name} AppPubOk must succeed without invoking pubParser:\n{}", log_of(&pub_ok_out));
+
+        let pub_nat_out = run("AppPubNative");
+        let pub_nat_msg = log_of(&pub_nat_out);
+        assert!(!pub_nat_out.status.success(), "{name} AppPubNative must fail in native source parsing:\n{pub_nat_msg}");
+        if name == "leap" {
+            assert!(
+                pub_nat_msg.contains("Dependencies cached (1 module).") && !pub_nat_msg.contains("Building dependency set"),
+                "expected AppPubNative to run over the same cached Dep snapshot:\n{pub_nat_msg}",
+            );
+        }
+        assert!(
+            pub_nat_msg.contains("failed to load parser `pubParser`: Unknown constant `_private.Dep.0.depPrivHelper`"),
+            "{name} AppPubNative error mismatch:\n{pub_nat_msg}",
+        );
+
         // 2. Sub-scenario B: missing category over shared `{DepCat, DepCatParser}` snapshot.
         let out = run("AppWithCat");
         assert!(out.status.success(), "{name} AppWithCat (seed/first) must succeed:\n{}", log_of(&out));
@@ -1217,6 +1246,23 @@ run_cmd do
             );
         }
         assert!(cat_msg.contains("myRefusedCat"), "{name} AppNoCat error should mention myRefusedCat:\n{cat_msg}");
+
+        let cat_ok_out = run("AppNoCatOk");
+        assert!(cat_ok_out.status.success(), "{name} AppNoCatOk must succeed without invoking pubCatParser:\n{}", log_of(&cat_ok_out));
+
+        let cat_nat_out = run("AppNoCatNative");
+        let cat_nat_msg = log_of(&cat_nat_out);
+        assert!(!cat_nat_out.status.success(), "{name} AppNoCatNative must fail in native source parsing:\n{cat_nat_msg}");
+        if name == "leap" {
+            assert!(
+                cat_nat_msg.contains("Dependencies cached (") && !cat_nat_msg.contains("Building dependency set"),
+                "expected AppNoCatNative to run over the same cached DepCat+DepCatParser snapshot:\n{cat_nat_msg}",
+            );
+        }
+        assert!(
+            cat_nat_msg.contains("failed to load parser `pubCatParser`: unknown parser category `myRefusedCat`"),
+            "{name} AppNoCatNative error mismatch:\n{cat_nat_msg}",
+        );
     }
 }
 

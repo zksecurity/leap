@@ -13,13 +13,13 @@ use super::engine::{
     Antiquot, Behavior, Category, First, Graph, Kinds, LeanParser, LitInfo, P, PInfo, Pid, PpOp, Scope, Scoped, Tables,
     Written,
 };
-use super::parsers::{AliasInfo, Consts, Parsers};
+use super::parsers::{AliasInfo, Consts, DeclDep, Parsers};
 use super::tokens::{FlatTrie, FlatTrieEdge, FlatTrieNode, TokenStr, TokenTable};
 use crate::name::{Name, NameDelta, NameSet, Names};
 
 const MAGIC: [u8; 8] = *b"LEAPPRS1";
-const VERSION: u32 = 3;
-const NUM_SECTIONS: usize = 28;
+const VERSION: u32 = 4;
+const NUM_SECTIONS: usize = 29;
 
 const SEC_NAMES: usize = 0;
 const SEC_META: usize = 1;
@@ -49,6 +49,7 @@ const SEC_BUILTIN_TBL_ROWS: usize = 24;
 const SEC_BUILTIN_CANDS: usize = 25;
 const SEC_BUILTIN_DECLS: usize = 26;
 const SEC_CLOSURES: usize = 27;
+const SEC_PS_DECL_DEPS: usize = 28;
 
 const MAX_BITSET_NAME: u32 = 64 * 1024 * 1024;
 
@@ -220,8 +221,29 @@ pub(super) struct FlatSymbolSlot {
 pub(super) struct FlatPsDeclSlot {
     pub(super) name: u32,
     pub(super) pid: u32,
+    pub(super) dep_start: u32,
+    pub(super) dep_len: u16,
     pub(super) leading: u8,
-    pub(super) _pad: [u8; 7],
+    pub(super) _pad: u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(super) struct FlatPsDeclDep {
+    pub(super) name: u32,
+    pub(super) kind: u8,
+    pub(super) _pad: [u8; 3],
+}
+
+impl FlatPsDeclDep {
+    #[inline]
+    pub(super) fn into_dep(self) -> DeclDep {
+        if self.kind == 0 {
+            DeclDep::Const(Name(self.name))
+        } else {
+            DeclDep::Cat(Name(self.name))
+        }
+    }
 }
 
 #[repr(C)]
@@ -1099,6 +1121,21 @@ impl FlatParsers {
     }
 
     pub(super) fn ps_decl_get(&self, n: Name) -> Option<(bool, Pid)> {
+        self.ps_decl_slot(n).map(|s| (s.leading != 0, s.pid))
+    }
+
+    pub(super) fn ps_decl_deps(&self, n: Name) -> Option<&[FlatPsDeclDep]> {
+        let s = self.ps_decl_slot(n)?;
+        if s.dep_len == 0 {
+            return None;
+        }
+        let all: &[FlatPsDeclDep] = bytemuck::cast_slice(self.bytes(SEC_PS_DECL_DEPS));
+        let a = s.dep_start as usize;
+        let b = a + s.dep_len as usize;
+        all.get(a..b)
+    }
+
+    fn ps_decl_slot(&self, n: Name) -> Option<FlatPsDeclSlot> {
         let tbl = self.ps_decls_table();
         if tbl.is_empty() {
             return None;
@@ -1111,7 +1148,7 @@ impl FlatParsers {
                 return None;
             }
             if s.name == n.0 {
-                return Some((s.leading != 0, s.pid));
+                return Some(s);
             }
             slot = (slot + 1) & mask;
         }
@@ -1509,6 +1546,7 @@ impl FlatParsers {
             check_section::<FlatU32Kv>(mmap.len(), hdr.sections[SEC_BUILTIN_CANDS])?,
             check_section::<FlatU32Kv>(mmap.len(), hdr.sections[SEC_BUILTIN_DECLS])?,
             check_section::<u8>(mmap.len(), hdr.sections[SEC_CLOSURES])?,
+            check_section::<FlatPsDeclDep>(mmap.len(), hdr.sections[SEC_PS_DECL_DEPS])?,
         ];
 
         check_table_mask(sections[SEC_G_INFO_TABLE][1] / std::mem::size_of::<FlatU32Kv>(), hdr.g_infos_mask, "g_infos")?;
@@ -1919,20 +1957,33 @@ pub(super) fn write_parsers_with(
         .collect();
     unsupported_holes.sort_unstable_by_key(|kv| (kv.key, kv.val));
 
-    // 4. Parsers::decls.
+    // 4. Parsers::decls and decl_deps.
     let all_ps_decls = ps.collect_all_decls();
+    let mut ps_decl_deps: Vec<FlatPsDeclDep> = Vec::new();
     let (ps_decls_table, ps_decls_mask) = if all_ps_decls.is_empty() {
         (Vec::new(), 0)
     } else {
         let cap = (all_ps_decls.len() * 2).next_power_of_two().max(4);
         let mask = cap - 1;
-        let mut tbl = vec![FlatPsDeclSlot { name: u32::MAX, pid: 0, leading: 0, _pad: [0; 7] }; cap];
+        let mut tbl = vec![FlatPsDeclSlot { name: u32::MAX, pid: 0, dep_start: 0, dep_len: 0, leading: 0, _pad: 0 }; cap];
         for (n, (leading, pid)) in all_ps_decls {
+            let dep_start = ps_decl_deps.len() as u32;
+            let mut dep_len = 0u16;
+            if let Some(deps) = ps.decl_deps_for_save(n) {
+                for dep in deps {
+                    let (name, kind) = match dep {
+                        DeclDep::Const(c) => (c.0, 0),
+                        DeclDep::Cat(c) => (c.0, 1),
+                    };
+                    ps_decl_deps.push(FlatPsDeclDep { name, kind, _pad: [0; 3] });
+                }
+                dep_len = u16::try_from(ps_decl_deps.len() as u32 - dep_start).expect("decl deps fit u16");
+            }
             let mut slot = hash_u32(n.0) & mask;
             while tbl[slot].name != u32::MAX {
                 slot = (slot + 1) & mask;
             }
-            tbl[slot] = FlatPsDeclSlot { name: n.0, pid, leading: leading as u8, _pad: [0; 7] };
+            tbl[slot] = FlatPsDeclSlot { name: n.0, pid, dep_start, dep_len, leading: leading as u8, _pad: 0 };
         }
         (tbl, mask as u32)
     };
@@ -2203,6 +2254,7 @@ pub(super) fn write_parsers_with(
     sections[SEC_BUILTIN_CANDS] = push_section(&mut out, bytemuck::cast_slice(&flat_cands));
     sections[SEC_BUILTIN_DECLS] = push_section(&mut out, bytemuck::cast_slice(&flat_cat_decls));
     sections[SEC_CLOSURES] = push_section(&mut out, closures_blob);
+    sections[SEC_PS_DECL_DEPS] = push_section(&mut out, bytemuck::cast_slice(&ps_decl_deps));
 
     let hdr = Header {
         magic: MAGIC,

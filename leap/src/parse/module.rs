@@ -364,20 +364,25 @@ impl Frontend {
                 crate::parse::engine::DeferredScoped::Flat(flat_entry) => {
                     let prev_len = compiled.len();
                     ps.decode_deferred_flat(*flat_entry, &mut compiled);
-                    for entry in compiled.iter().skip(prev_len) {
+                    for entry in compiled.iter_mut().skip(prev_len) {
                         if let crate::parse::engine::Scoped::Category(c, _) = entry {
                             cats.insert(*c);
                         }
+                        ps.validate_scoped_entry(src, &cats, entry);
                     }
                 }
                 crate::parse::engine::DeferredScoped::Decoded(entry) => {
-                    if let crate::parse::engine::Scoped::Category(c, _) = entry {
-                        cats.insert(*c);
-                    }
+                    let prev_len = compiled.len();
                     ps.push_deferred_scoped(entry.clone(), &mut compiled);
+                    for entry in compiled.iter_mut().skip(prev_len) {
+                        if let crate::parse::engine::Scoped::Category(c, _) = entry {
+                            cats.insert(*c);
+                        }
+                        ps.validate_scoped_entry(src, &cats, entry);
+                    }
                 }
-                crate::parse::engine::DeferredScoped::Raw(module, e) => match ps.read(src, &cats, e) {
-                    Ok(x) => {
+                crate::parse::engine::DeferredScoped::Raw(module, e) => match ps.read_imported(src, &cats, Some(&**module), e) {
+                    Ok((x, _)) => {
                         if let crate::parse::engine::Scoped::Category(c, _) = &x {
                             cats.insert(*c);
                         }

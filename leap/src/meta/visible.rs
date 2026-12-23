@@ -221,6 +221,25 @@ impl Meta {
         }
         Some((i, axiom))
     }
+
+    /// Whether constant `n` is visible in the non-exporting environment (`Environment.find?` at import time).
+    pub(crate) fn contains_non_exporting(&self, n: Name) -> bool {
+        if self.is_hidden(n) {
+            return false;
+        }
+        if let Some(i) = self.env.index_of(n) {
+            if self.is_kernel_only(i) {
+                return true;
+            }
+            let Some(v) = &self.visible_constants else {
+                return true;
+            };
+            if self.modules.as_ref().expect("modules").seen_as(v, i, || self.env.kind_tag(&self.st, i) == Kind::AXIOM).is_some() {
+                return true;
+            }
+        }
+        self.pending_nested(n, false).is_some()
+    }
     /// The `i`-th constant, or its axiom form.
     #[inline]
     pub(crate) fn materialized(&self, i: usize, axiom: bool) -> &crate::env::Const {
