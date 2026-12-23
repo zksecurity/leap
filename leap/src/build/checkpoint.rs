@@ -2356,6 +2356,11 @@ impl<'a> Zygote<'a> {
             self.cx.e.m.kernel_replayed.push((native.index, at.clone(), from_user_cache));
             self.cx.e.m.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, from_user_cache));
         }
+        // The sections that wait stay sources: an import root takes them, and a kernel that starts again.
+        for (index, at, from_user_cache) in self.cx.e.m.kernel_deferred.iter().cloned().collect::<Vec<_>>() {
+            let native = self.cx.artifacts.native(index as usize, self.cx.e.m.modules.as_ref().expect("the build's modules"));
+            self.cx.e.m.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, from_user_cache));
+        }
     }
 
     /// Compile all dependency parser entries once in the zygote so every forked lane shares them.
@@ -3798,6 +3803,16 @@ impl<'a> Zygote<'a> {
                 }
             }
             self.spared = demanded.into_iter().map(|d| !d).collect();
+            // A withdrawn module can need one that waits, and so can another import of its that goes to the kernel now.
+            if self.cx.e.m.kernel_deferred.iter().any(|&(index, _, _)| !self.spared[index as usize]) {
+                lean_rt::interp::trial_mark("a waiting section is needed after all");
+                self.flush_deferred_workspace_kernel();
+            }
+            // Trial (`LEAP_TRIAL_LEAVE_IMAGE`): leave the workspace's image as soon as sections wait.
+            if std::env::var_os("LEAP_TRIAL_LEAVE_IMAGE").is_some() && self.ws_kernel_fallback.is_some() && !self.cx.e.m.kernel_deferred.is_empty() {
+                lean_rt::interp::trial_mark(&format!("left the image with {} sections waiting", self.cx.e.m.kernel_deferred.len()));
+                self.fallback_from_ws_kernel_image();
+            }
         }
         let warm_zygote = remaining_source > 1 && !self.is_remaining_chain();
         let installed_before = self.installed_count;
