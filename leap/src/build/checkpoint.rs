@@ -1415,6 +1415,8 @@ pub(super) struct Zygote<'a> {
     dep_kernel_boundary_done: bool,
     /// Pre-existing checkpoint kernel digests deferred until `init_kernel_image` loads the initial image.
     deferred_preexisting: Vec<(u32, crate::artifact::Hash)>,
+    /// Identity of the dependency artifacts in their leased image's physical order.
+    shared_base_key: Option<crate::artifact::Hash>,
     /// Pending capture of the cached workspace-prefix kernel image once all prefix modules are settled.
     ws_kernel_capture: Option<WsKernelCapture>,
     /// Recovery metadata to fall back to the dependency kernel image if a preinstalled workspace module fails verification.
@@ -1862,7 +1864,7 @@ impl<'a> Zygote<'a> {
             cached_from_user: vec![false; n], published_rows: vec![None; n], info_dirty: true,
             pending_kernel_restage: None, pending_dep_write: None, pending_simp_restage: None, pending_inst_restage: None,
             dep_kernel_cache, dep_kernel_boundary_done: false,
-            deferred_preexisting, ws_kernel_capture: None, ws_kernel_fallback: None, fallback_dep_lease: None, precomputed_hits,
+            deferred_preexisting, shared_base_key: None, ws_kernel_capture: None, ws_kernel_fallback: None, fallback_dep_lease: None, precomputed_hits,
             module_digests, iface_hit: vec![false; n], iface_keys: vec![None; n],
             exact_all, exact_required,
             baseline_overrides, baseline_consistent,
@@ -2117,6 +2119,10 @@ impl<'a> Zygote<'a> {
             }
         };
         self.fallback_dep_lease = super::driver::install_dependencies(self.cx, image);
+        if self.fallback_dep_lease.is_none() && self.shared_base_key.take().is_some() {
+            // Compact recovery invalidates the projected registry and its capture.
+            self.ws_kernel_capture = None;
+        }
     }
 
     /// Initialize the zygote's kernel worker from a cached workspace-prefix kernel image when available
@@ -2127,8 +2133,10 @@ impl<'a> Zygote<'a> {
         fallback_dep: WsFallbackDep,
         ws_kernel_source: Option<&Path>,
         preselected: Option<PreselectedWsKernel>,
+        shared_projection: Option<crate::artifact::Hash>,
     ) -> Option<fs::File> {
         if let Some(cache_source) = ws_kernel_source {
+            self.shared_base_key = shared_projection;
             super::cache::sweep_ws_kernel_staging(cache_source);
         }
         let ws_prefix = if ws_kernel_source.is_some() && self.dep_kernel_cache.is_none() {
@@ -2137,6 +2145,10 @@ impl<'a> Zygote<'a> {
             Vec::new()
         };
 
+        // A short edit may use a shared image without paying for a write at
+        // shutdown, whether the dependencies are built together or projected.
+        let capture = (self.shared_base_key.is_none() && self.dep_kernel_cache.is_none())
+            || self.remaining_unpublished() >= MIN_WS_KERNEL_IMAGE_MODULES;
         let had_preselected = preselected.is_some();
         // 1. Try preselected reusable workspace kernel image (superset or partial prefix aligned with `self.layout`).
         if let Some(cache_source) = ws_kernel_source
@@ -2197,7 +2209,7 @@ impl<'a> Zygote<'a> {
                         .filter(|&&(k, _, _)| in_ws_image.contains(&(k as u32)))
                         .count();
                     let delta_count = ws_prefix.len().saturating_sub(preinstalled_prefix_count);
-                    if delta_count >= MIN_WS_KERNEL_IMAGE_MODULES {
+                    if capture && delta_count >= MIN_WS_KERNEL_IMAGE_MODULES {
                         let target_indices: Vec<usize> = ws_prefix.iter().map(|&(k, _, _)| k).collect();
                         self.ws_kernel_capture = Some(WsKernelCapture::new(
                             cache_source.to_path_buf(),
@@ -2293,15 +2305,18 @@ impl<'a> Zygote<'a> {
                     }
                 }
             }
-            self.ws_kernel_capture = Some(WsKernelCapture::new(
-                cache_source.to_path_buf(),
-                prefix_indices,
-                Vec::new(),
-                false,
-                true,
-            ));
+            if capture {
+                self.ws_kernel_capture = Some(WsKernelCapture::new(
+                    cache_source.to_path_buf(),
+                    prefix_indices,
+                    Vec::new(),
+                    false,
+                    true,
+                ));
+            }
         } else if let Some(cache_source) = ws_kernel_source
-            && self.cx.e.m.root_kernels.sources.image_slots.is_none()
+            && capture
+            && (self.cx.e.m.root_kernels.sources.image_slots.is_none() || self.shared_base_key.is_some())
         {
             // 3. Cold / initial build (including combined dep+workspace first use): capture the shared workspace
             // prefix (every selected workspace module imported by another selected module) once settled, overlapping
@@ -2567,6 +2582,9 @@ impl<'a> Zygote<'a> {
 
     /// The identity of modules `0..n`, the base a kernel image is over ([`base_identity`]).
     fn base_artifacts(&mut self, n: usize) -> Option<crate::artifact::Hash> {
+        if let Some(key) = self.shared_base_key {
+            return (n == self.layout.deps).then_some(key);
+        }
         let (deps, set_hashes) = (self.layout.deps, self.cache.as_ref().map(|c| c.set_hashes));
         let base = base_identity(n, deps, set_hashes, |j| self.built_artifact(j))?;
         let Some((slots, _)) = &self.cx.e.m.root_kernels.sources.image_slots else { return Some(base) };
@@ -4905,7 +4923,12 @@ impl<'a> Zygote<'a> {
             return;
         }
         let ws_len = installed.len() - dep_end;
-        if (at_shutdown && self.exact_all) || ws_len < 128 || (!from_ws_image && ws_len < 256 && replayed < (32 << 20)) {
+        // A long cold build can amortize the first shared image even if the
+        // project contributes few bytes compared with its external dependencies.
+        let cold_shared = !strict_target_only && (self.shared_base_key.is_some() || self.dep_kernel_cache.is_some());
+        if (at_shutdown && self.exact_all) || ws_len < 128
+            || (!cold_shared && !from_ws_image && ws_len < 256 && replayed < (32 << 20))
+        {
             self.ws_kernel_capture.as_mut().unwrap().started = true;
             return;
         }
@@ -6326,23 +6349,46 @@ fn validate_ws_manifest_against_sections(
     true
 }
 
+/// A combined dependency and project build writes the base key in physical
+/// module order. Reconstruct that order from the authorized dependency image,
+/// checking every slot and section before looking up an extension.
+pub(super) fn projected_dependency_key(
+    sections: &[(u32, crate::artifact::Hash)],
+    hashes: &[crate::artifact::Hash],
+    sources: &crate::kernel::worker::KernelSources,
+    kernel_hash: impl Fn(usize) -> Option<crate::artifact::Hash>,
+) -> Option<crate::artifact::Hash> {
+    let logical = workspace_permutation(sections, hashes.len(), sources, kernel_hash)?;
+    Some(super::deps::DependencySet::key_of(logical.iter().map(|&i| &hashes[i])))
+}
+
 /// Only an exact permutation of the dependency slots leaves workspace indices unchanged.
+fn workspace_permutation(
+    sections: &[(u32, crate::artifact::Hash)],
+    dep_end: usize,
+    sources: &crate::kernel::worker::KernelSources,
+    kernel_hash: impl Fn(usize) -> Option<crate::artifact::Hash>,
+) -> Option<Vec<usize>> {
+    let (slots, end) = sources.image_slots.as_ref()?;
+    if slots.len() != dep_end || *end as usize != dep_end { return None; }
+    let mut logical = vec![usize::MAX; dep_end];
+    for (index, &slot) in slots.iter().enumerate() {
+        let entry = logical.get_mut(slot as usize)?;
+        if std::mem::replace(entry, index) != usize::MAX { return None; }
+    }
+    validate_dep_sections_with(sections, dep_end, |i| kernel_hash(logical[i])).then_some(logical)
+}
+
 fn validate_workspace_base(
     sections: &[(u32, crate::artifact::Hash)],
     dep_end: usize,
     sources: &crate::kernel::worker::KernelSources,
     kernel_hash: impl Fn(usize) -> Option<crate::artifact::Hash>,
 ) -> bool {
-    let Some((slots, end)) = &sources.image_slots else {
+    if sources.image_slots.is_none() {
         return validate_dep_sections_with(sections, dep_end, kernel_hash);
-    };
-    if slots.len() != dep_end || *end as usize != dep_end { return false; }
-    let mut logical = vec![None; dep_end];
-    for (index, &slot) in slots.iter().enumerate() {
-        let Some(entry) = logical.get_mut(slot as usize) else { return false };
-        if entry.replace(index).is_some() { return false; }
     }
-    validate_dep_sections_with(sections, dep_end, |i| kernel_hash(logical[i]?))
+    workspace_permutation(sections, dep_end, sources, kernel_hash).is_some()
 }
 
 fn validate_ws_sections_for_capture(
@@ -7849,6 +7895,20 @@ mod tests {
             sources.image_slots = Some(slots);
             assert!(!validate_workspace_base(&physical, 3, &sources, lookup));
         }
+    }
+
+    #[test]
+    fn projected_key_matches_combined_build_order_even_for_equal_sections() {
+        let mut sources = crate::kernel::worker::KernelSources::default();
+        let hashes = [[0; 32], [1; 32], [2; 32]];
+        let sections = [(0, [3; 32]), (2, [3; 32]), (1, [3; 32])];
+        let key = |s: &_| projected_dependency_key(&sections, &hashes, s, |_| Some([3; 32]));
+        assert_eq!(key(&sources), None);
+        sources.image_slots = Some((vec![0, 2, 1], 3));
+        let combined = super::super::deps::DependencySet::key_of([&hashes[0], &hashes[2], &hashes[1]]);
+        assert_eq!(key(&sources), Some(combined));
+        sources.image_slots = Some((vec![0, 1, 2], 3));
+        assert_ne!(key(&sources), Some(combined));
     }
 
     #[test]

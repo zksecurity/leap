@@ -405,6 +405,9 @@ fn build_with(
     // The bundled working set also applies to a program split off its toolchain above.
     let mut started_list = super::startup_files::prefetch(inputs, &set, &base, selected_build_count);
     let mut precomputed_user_cache = None;
+    let mut bootstrap_lease_early: Option<DependencyImage> = None;
+    let mut early_kernel_hashes: Option<Vec<(u32, crate::artifact::Hash)>> = None;
+    let mut early_sources = crate::kernel::worker::KernelSources::default();
     let mut preselected_ws_kernel = None;
     let mut preselected_dep_sections: Option<Vec<(u32, crate::artifact::Hash)>> = None;
     if lanes.is_some()
@@ -427,17 +430,43 @@ fn build_with(
             preferred_stand_ins: &preferred_stand_ins,
         };
         let mut precomputed = super::checkpoint::precompute_user_cache(&layout, &selected, &ci);
-        if super::checkpoint::has_ws_kernel_candidates(cache_source)
-            && let Some(dep_sections) = try_read_dep_kernel_sections(&set.key(), set.modules.len(), cache_source)
-                .or_else(|| is_ws_set.then(|| expected_ws_dep_kernel_sections(&set, cache_source)).flatten())
+        let mut base_artifacts = set.key();
+        let dep_sections = if !super::checkpoint::has_ws_kernel_candidates(cache_source) {
+            None
+        } else if let Some(sections) = try_read_dep_kernel_sections(&base_artifacts, set.modules.len(), cache_source) {
+            Some(sections)
+        } else if is_ws_set {
+            expected_ws_dep_kernel_sections(&set, cache_source)
+        } else if stripe.is_none() && !*startup_only
+            && let Some(plan) = packed_kernel_image_plan(&set, &layout, cache_source, Projection::Dependencies)
+        {
+            // Pin the authorized image before alignment. Supersets can serve this
+            // build, but only a permutation leaves the workspace slots unchanged.
+            early_sources.image_slots = Some(plan.slots);
+            let sections = if let Some(key) = super::checkpoint::projected_dependency_key(
+                &plan.image.sections, &set_hashes, &early_sources, |k| Some(plan.sections[k].1),
+            ) {
+                base_artifacts = key;
+                Some(plan.image.sections.clone())
+            } else {
+                None
+            };
+            early_kernel_hashes = Some(plan.sections);
+            bootstrap_lease_early = Some(plan.image);
+            sections
+        } else {
+            None
+        };
+        if let Some(dep_sections) = dep_sections
             && let Some(pre) = super::checkpoint::select_reusable_ws_kernel(
                 cache_source,
                 &dep_sections,
-                &set.key(),
+                &base_artifacts,
                 &layout,
                 &selected,
                 &precomputed,
             )
+            && (early_sources.image_slots.is_none() || pre.sections.starts_with(&dep_sections))
         {
             let ws_entries = pre.manifest_entries();
             if let Some(old_to_new) = layout.align_to_ws_kernel(&ws_entries, &mut selected) {
@@ -526,14 +555,11 @@ fn build_with(
     // The meta layer imports the dependencies alone; the project's modules are the build's own.
     startup_phase("input plan", &mut phase);
     let snap = deps.join("snap");
-    let mut bootstrap_lease_early: Option<DependencyImage> = None;
     let mut preselected_dep_lease: Option<DependencyImage> = None;
     let mut preselected_ws_fallback_dep: Option<super::checkpoint::WsFallbackDep> = None;
     let mut deferred_dep_replay: Option<DeferredDepKernelReplay> = None;
-    let mut early_kernel_hashes: Option<Vec<(u32, crate::artifact::Hash)>> = None;
     let mut projected_replay = Vec::new();
     let mut projected_prefix = None;
-    let mut early_sources = crate::kernel::worker::KernelSources::default();
     let mut pending_live_ws_placed: Option<Vec<crate::kernel::worker::SectionAt>> = None;
     if is_ws_set
         && preselected_ws_kernel.is_some()
@@ -712,7 +738,8 @@ fn build_with(
     {
         None
     } else if kernel_worker.is_ok() {
-        let can_project = set.layers.is_some() && layout.dep_end == layout.deps && stripe.is_none() && run_main.is_none();
+        let can_project = preselected_ws_kernel.is_none() && set.layers.is_some()
+            && layout.dep_end == layout.deps && stripe.is_none() && run_main.is_none();
         let prep = if is_ws_set && can_project {
             packed_kernel_image(&set, &layout, cache_source, true, &mut m.root_kernels.sources, &mut artifacts)
                 .unwrap_or_else(|| start_prepare_dependencies(&mut artifacts, &modules, &set, &layout, cache_source, false, &mut m.root_kernels.sources))
@@ -1099,12 +1126,20 @@ fn build_with(
                 dep_end: layout.dep_end,
             });
         let cached = cache.as_ref().map(|cache| super::checkpoint::CacheInputs { cache, base, set_hashes: &set_hashes, set_digests: &set_digests, settings: &settings, native_keys: &native_keys, leap_only, preferred_stand_ins: &preferred_stand_ins });
+        let sources = &cx.e.m.root_kernels.sources;
+        let shared_projection = if !is_ws_set && layout.dep_end == layout.deps && sources.image_slots.is_some() {
+            bootstrap_lease.as_ref().and_then(|image| {
+                super::checkpoint::projected_dependency_key(&image.sections, &set_hashes, sources, |k| cx.artifacts.kernel_hash(k))
+            })
+        } else {
+            None
+        };
         let ws_kernel_source = (defer_kernel_init
             && matches!(inputs, super::Inputs::Plan { .. })
             && !toolchain
             && parser_bootstrap.is_none()
             && cached.is_some()
-            && (cx.e.m.root_kernels.sources.image_slots.is_none() || cached_prefix))
+            && (sources.image_slots.is_none() || cached_prefix || shared_projection.is_some()))
             .then_some(cache_source);
         let can_arm_ws_capture = !defer_kernel_init
             && is_ws_set
@@ -1129,6 +1164,7 @@ fn build_with(
                 fallback_dep,
                 ws_kernel_source,
                 preselected_ws_kernel,
+                shared_projection,
             );
         } else if can_arm_ws_capture {
             zygote.arm_ws_kernel_capture(cache_source);
