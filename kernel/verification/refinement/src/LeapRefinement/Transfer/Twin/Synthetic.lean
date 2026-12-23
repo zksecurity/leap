@@ -138,6 +138,40 @@ theorem synthetic.require_src {env1 : env.Environment} {context : synthetic.Cont
     simp only [core.option.Option.ok_or_else]
     exact (body_lift_ok h).1
 
+/-- A returning pure run of `Context::is_hidden_native_call` on a cursor of legal replies gives the source equation. -/
+theorem synthetic.Context.is_hidden_native_call_src
+    {ctx : synthetic.Context} {ev : env.Environment} {n : U32} {arity : Usize}
+    (hw : FlatBaseOK alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord ev.names.base)
+    {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool}
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Twin.Body.Kernel.synthetic.Context.is_hidden_native_call ctx ev n arity).eval
+      (Twin.Body.Kernel.synthetic.Context.is_hidden_native_call ctx ev n arity).entry q =
+      Result.ok (r, rest)) :
+    synthetic.Context.is_hidden_native_call ctx ev n arity = Result.ok r := by
+  rw [Twin.Body.Kernel.synthetic.Context.is_hidden_native_call.eq_body] at h
+  unfold synthetic.Context.is_hidden_native_call
+  obtain ⟨o, ho, h⟩ := body_bind_lift_ok h
+  rw [ho, bind_ok]
+  obtain ⟨b, hb, h⟩ := body_bind_lift_ok h
+  rw [hb, bind_ok]
+  by_cases hbt : b = true
+  · replace h := (body_dite_pos hbt).symm.trans h
+    simp only [hbt, ↓reduceIte]
+    obtain ⟨na, hna, h⟩ := body_bind_lift_ok h
+    rw [hna, bind_ok]
+    obtain ⟨i, hi, h⟩ := body_bind_lift_ok h
+    rw [hi, bind_ok]
+    cases Result.ok_injective hna
+    obtain ⟨a1, _, hc, h⟩ := body_bind_ok h
+    have hc' : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+        alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord ev.names i = Result.ok a1 :=
+      Leap.Host.Accessors.arena_index_transfer .ArcStr hw hq hc
+    rw [hc', bind_ok]
+    exact (body_lift_ok h).1
+  · replace h := (body_dite_neg hbt).symm.trans h
+    simp only [hbt]
+    exact (body_lift_ok h).1
+
 end Leap.Host.Transfer
 
 end

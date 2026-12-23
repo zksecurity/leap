@@ -1,5 +1,12 @@
+import Layered.Nbe.Physical.ChainReplay
 import Layered.Stateful.EvalPollSimWF
+import LeapRefinement.Host.Twin.Bodies.L000_11
+import LeapRefinement.Host.Twin.Bodies.L001_3
+import LeapRefinement.Host.Twin.Bodies.L002_2
+import LeapRefinement.Host.Twin.Bodies.L002_3
+import LeapRefinement.Host.Twin.Bodies.L003_4
 import LeapRefinement.Host.Twin.Bodies.L014_0
+import LeapRefinement.Host.Twin.Bodies.L015_0
 import Lean
 
 /-!
@@ -21,6 +28,28 @@ open Leap.Host Leap.Host.Occurrence Leap.Host.PureRun Leap.Host.Transfer
 open Leap.Statement Leap.EndStatement Leap.Refinement.Terms
 open Layered.Stateful.EvalPollSim Layered.Stateful.EvalPollSim.Ext
 open Layered.Stateful.EvalPollSim.Pure Layered.Stateful.EvalPollSim.WF
+
+namespace Layered.Stateful.EvalPollSim.Ext
+open Layered.Nbe.Physical Layered.Stateful.EvalPollSim.WF
+
+theorem congruent_chain_src {en : nbe.Engine} {x y : nbe.V} {own : Option InputId}
+    {q rest : Cursor pureSignature} {r : Bool × nbe.Engine}
+    (hwf : EvalTransferWF en) (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Twin.Body.Kernel.nbe.Engine.congruent_chain en x y).eval
+      (Twin.Body.Kernel.nbe.Engine.congruent_chain en x y).entry q = Result.ok (r, rest)) :
+    nbe.Engine.congruent_chain en x y = Result.ok r := by
+  refine ChainReplay.congruent_chain_src ?_
+    (by intros; exact absent_arguments_src (by assumption) (by assumption) (by assumption))
+    ?_ hwf hq h
+  · intro e x y own q rest b e' wf legal run
+    have src := same_head_src wf legal run
+    have ff := WF.nbe.Engine.same_head.teuc_wf _ _ _ e x y _ (teuc_of_evalTransferWF e wf) src
+    exact ⟨src, evalTransferWF_of_teuc (WF.EvalTransferWF.toStatic wf) ff.2⟩
+  · intro e x y b e' wf src
+    have ff := WF.nbe.Engine.absent_pair.teuc_wf _ _ _ e x y _ (teuc_of_evalTransferWF e wf) src
+    exact evalTransferWF_of_teuc (WF.EvalTransferWF.toStatic wf) ff.2
+
+end Layered.Stateful.EvalPollSim.Ext
 
 namespace Layered.Stateful.EvalPollSim.Mutual
 
@@ -51,10 +80,6 @@ theorem terms_deref_teuc {t₀ : term.Terms} {env₀ : env.Environment} {ctx₀ 
   unfold term.Terms.Insts.CoreOpsDerefDerefStorage.deref at h
   cases Result.ok_injective h
   exact congrArg term.Terms.scope ht
-
-derive_tok_ok Kernel.nbe.Engine.positive_under_loop
-derive_tok_ok Kernel.nbe.Engine.positive_under
-derive_tok_ok Kernel.nbe.Engine.positive_instance
 
 /-! ### 2. `AllFalsePolls` cursor splitting helpers -/
 
@@ -103,6 +128,71 @@ theorem nbe.Engine.charge_probe.ext_sim
   obtain ⟨htok, ht, henv, hctx, hs, _⟩ := charge_probe_false_poll run hfalse
   exact ⟨htok tok₀, trivial, ht.trans he.1, henv.trans he.2.1, hctx.trans he.2.2.1,
     hs ▸ he.2.2.2.1, hs ▸ he.2.2.2.2⟩
+
+theorem nbe.Engine.native_allowed.ext_sim
+    (_ : StaticTransferWF t₀ env₀) (tok₀ : limits.CancelToken)
+    {en : nbe.Engine} {n : U32} {r : core.result.Result Bool nbe.Fail × nbe.Engine}
+    (he : TEUCFrame.holds t₀ env₀ ctx₀ en)
+    (_ : AllReplies (LegalReply pureClosures own) q)
+    (hfalse : ∀ used, q = used ++ rest → AllFalsePolls used)
+    (run : (Twin.Body.Kernel.nbe.Engine.native_allowed en n).eval
+      (Twin.Body.Kernel.nbe.Engine.native_allowed en n).entry q = Result.ok (r, rest)) :
+    nbe.Engine.native_allowed (HasWithToken.setTok tok₀ en) n = Result.ok (HasWithToken.setTok tok₀ r) ∧
+      TEUCFrame.holds t₀ env₀ ctx₀ r := by
+  rw [Twin.Body.Kernel.nbe.Engine.native_allowed.eq_body] at run
+  unfold nbe.Engine.native_allowed
+  obtain ⟨bOff, hbOff, run⟩ := body_bind_lift_ok run
+  rw [show nbe.Native.Insts.CoreCmpPartialEqNative.eq (HasWithToken.setTok tok₀ en).native nbe.Native.Off =
+    Result.ok bOff from hbOff, bind_ok]
+  cases bOff with
+  | true =>
+    have h1 := (body_lift_ok ((body_dite_pos (rfl : true = true)).symm.trans run)).1
+    cases Result.ok_injective h1
+    exact ⟨rfl, trivial, he⟩
+  | false =>
+    replace run := (body_dite_neg (by decide : ¬ (false = true))).symm.trans run
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    obtain ⟨oAuth, hoAuth, run⟩ := body_bind_lift_ok run
+    rw [show std.collections.hash.map.HashMap.get core.cmp.EqU32 U32.Insts.CoreHashHash
+      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher (core.borrow.Borrow.Blanket U32)
+      U32.Insts.CoreHashHash core.cmp.EqU32 (HasWithToken.setTok tok₀ en).s.native n =
+      Result.ok oAuth from hoAuth, bind_ok]
+    cases oAuth with
+    | some allowed =>
+      have h1 := (body_lift_ok run).1
+      cases Result.ok_injective h1
+      exact ⟨rfl, trivial, he⟩
+    | none =>
+      obtain ⟨demand, hdemand, run⟩ := body_bind_lift_ok run
+      rw [show nbe.Native.Insts.CoreCmpPartialEqNative.eq (HasWithToken.setTok tok₀ en).native nbe.Native.OnDemand =
+        Result.ok demand from hdemand, bind_ok]
+      cases demand with
+      | false =>
+        have h1 := (body_lift_ok ((body_dite_neg (by decide : ¬ (false = true))).symm.trans run)).1
+        cases Result.ok_injective h1
+        exact ⟨rfl, trivial, he⟩
+      | true =>
+        replace run := (body_dite_pos (rfl : true = true)).symm.trans run
+        simp only [↓reduceIte]
+        obtain ⟨b2, hb2, run⟩ := body_bind_lift_ok run
+        obtain ⟨⟨answer, next⟩, mid, hbeat, run⟩ := body_bind_ok run
+        obtain ⟨h1, rfl⟩ := body_lift_ok run
+        obtain ⟨htok, ht, henv, hctx, hs, _⟩ := heartbeat_false_poll hbeat hfalse
+        have hstop : limits.Budget.stop (HasWithToken.setTok tok₀ en).budget = Result.ok (HasWithToken.setTok tok₀ b2) := by
+          unfold limits.Budget.stop at hb2 ⊢; cases Result.ok_injective hb2; rfl
+        rw [hstop, bind_ok]
+        have hbeat' : nbe.Engine.heartbeat { HasWithToken.setTok tok₀ en with wanted := some n, budget := HasWithToken.setTok tok₀ b2 } =
+            Result.ok (answer, HasWithToken.setTok tok₀ next) := htok tok₀
+        rw [hbeat', bind_ok]
+        cases answer with
+        | Ok _ =>
+          cases Result.ok_injective h1
+          exact ⟨rfl, trivial, ht.trans he.1, henv.trans he.2.1, hctx.trans he.2.2.1,
+            hs ▸ he.2.2.2.1, hs ▸ he.2.2.2.2⟩
+        | Err u =>
+          cases Result.ok_injective h1
+          exact ⟨rfl, trivial, ht.trans he.1, henv.trans he.2.1, hctx.trans he.2.2.1,
+            hs ▸ he.2.2.2.1, hs ▸ he.2.2.2.2⟩
 
 -- 3-31. 29 `nbe.Engine.*` non-polling externals
 theorem nbe.Engine.absent_arguments.ext_sim
@@ -278,19 +368,33 @@ theorem nbe.Engine.impl.known.ext_sim
   exact ⟨Pure.nbe.Engine.impl.known.tok_ok tok₀ en k what r hsrc,
     WF.nbe.Engine.impl.known.teuc_wf t₀ env₀ ctx₀ en k what r he hsrc⟩
 
-theorem nbe.Engine.impl.string_expansion_supported.ext_sim
+theorem nbe.Engine.impl.string_shape_supported.ext_sim
     (hst : StaticTransferWF t₀ env₀) (tok₀ : limits.CancelToken)
     {en : nbe.Engine} {r : Bool × nbe.Engine}
     (he : TEUCFrame.holds t₀ env₀ ctx₀ en)
     (hleg : AllReplies (LegalReply pureClosures own) q)
     (_ : ∀ used, q = used ++ rest → AllFalsePolls used)
-    (run : (Twin.Body.Kernel.nbe.Engine.impl.string_expansion_supported en).eval
-      (Twin.Body.Kernel.nbe.Engine.impl.string_expansion_supported en).entry q = Result.ok (r, rest)) :
-    nbe.Engine.impl.string_expansion_supported (HasWithToken.setTok tok₀ en) = Result.ok (HasWithToken.setTok tok₀ r) ∧
+    (run : (Twin.Body.Kernel.nbe.Engine.impl.string_shape_supported en).eval
+      (Twin.Body.Kernel.nbe.Engine.impl.string_shape_supported en).entry q = Result.ok (r, rest)) :
+    nbe.Engine.impl.string_shape_supported (HasWithToken.setTok tok₀ en) = Result.ok (HasWithToken.setTok tok₀ r) ∧
       TEUCFrame.holds t₀ env₀ ctx₀ r := by
-  have hsrc := string_expansion_supported_src (evalTransferWF_of_teuc hst he) hleg run
-  exact ⟨Pure.nbe.Engine.impl.string_expansion_supported.tok_ok tok₀ en r hsrc,
-    WF.nbe.Engine.impl.string_expansion_supported.teuc_wf t₀ env₀ ctx₀ en r he hsrc⟩
+  have hsrc := string_shape_supported_src (evalTransferWF_of_teuc hst he) hleg run
+  exact ⟨Pure.nbe.Engine.impl.string_shape_supported.tok_ok tok₀ en r hsrc,
+    WF.nbe.Engine.impl.string_shape_supported.teuc_wf t₀ env₀ ctx₀ en r he hsrc⟩
+
+theorem nbe.Engine.byte_array_type.ext_sim
+    (hst : StaticTransferWF t₀ env₀) (tok₀ : limits.CancelToken)
+    {en : nbe.Engine} {r : core.result.Result nbe.V nbe.Fail × nbe.Engine}
+    (he : TEUCFrame.holds t₀ env₀ ctx₀ en)
+    (hleg : AllReplies (LegalReply pureClosures own) q)
+    (_ : ∀ used, q = used ++ rest → AllFalsePolls used)
+    (run : (Twin.Body.Kernel.nbe.Engine.byte_array_type en).eval
+      (Twin.Body.Kernel.nbe.Engine.byte_array_type en).entry q = Result.ok (r, rest)) :
+    nbe.Engine.byte_array_type (HasWithToken.setTok tok₀ en) = Result.ok (HasWithToken.setTok tok₀ r) ∧
+      TEUCFrame.holds t₀ env₀ ctx₀ r := by
+  have hsrc := byte_array_type_src (evalTransferWF_of_teuc hst he) hleg run
+  exact ⟨Pure.nbe.Engine.byte_array_type.tok_ok tok₀ en r hsrc,
+    WF.nbe.Engine.byte_array_type.teuc_wf t₀ env₀ ctx₀ en r he hsrc⟩
 
 theorem nbe.Engine.import_level.ext_sim
     (hst : StaticTransferWF t₀ env₀) (tok₀ : limits.CancelToken)
@@ -455,19 +559,6 @@ theorem nbe.Engine.pi_uses_binder.ext_sim
   exact ⟨Pure.nbe.Engine.pi_uses_binder.tok_ok tok₀ en pi r hsrc,
     WF.nbe.Engine.pi_uses_binder.teuc_wf t₀ env₀ ctx₀ en pi r he hsrc⟩
 
-theorem nbe.Engine.positive_instance.ext_sim
-    (hst : StaticTransferWF t₀ env₀) (tok₀ : limits.CancelToken)
-    {en : nbe.Engine} {l : U32} {params : Slice U32} {levels : nbe.List} {r : Bool}
-    (he : TEUCFrame.holds t₀ env₀ ctx₀ en)
-    (hleg : AllReplies (LegalReply pureClosures own) q)
-    (_ : ∀ used, q = used ++ rest → AllFalsePolls used)
-    (run : (Twin.Body.Kernel.nbe.Engine.positive_instance en l params levels).eval
-      (Twin.Body.Kernel.nbe.Engine.positive_instance en l params levels).entry q = Result.ok (r, rest)) :
-    nbe.Engine.positive_instance (HasWithToken.setTok tok₀ en) l params levels = Result.ok r ∧
-      TEUCFrame.holds t₀ env₀ ctx₀ r := by
-  have hsrc := positive_instance_src (evalTransferWF_of_teuc hst he) hleg run
-  exact ⟨Pure.nbe.Engine.positive_instance.tok_ok tok₀ en l params levels r hsrc, trivial⟩
-
 theorem nbe.Engine.same_closure.ext_sim
     (hst : StaticTransferWF t₀ env₀) (tok₀ : limits.CancelToken)
     {en : nbe.Engine} {x y : nbe.V} {r : core.result.Result Bool nbe.Fail × nbe.Engine}
@@ -496,19 +587,19 @@ theorem nbe.Engine.same_head.ext_sim
   exact ⟨Pure.nbe.Engine.same_head.tok_ok tok₀ en x y r hsrc,
     WF.nbe.Engine.same_head.teuc_wf t₀ env₀ ctx₀ en x y r he hsrc⟩
 
-theorem nbe.Engine.string_parts.ext_sim
+theorem nbe.Engine.congruent_chain.ext_sim
     (hst : StaticTransferWF t₀ env₀) (tok₀ : limits.CancelToken)
-    {en : nbe.Engine} {r : core.result.Result (U32 × U32 × U32 × U32 × U32) nbe.Fail × nbe.Engine}
+    {en : nbe.Engine} {x y : nbe.V} {r : Bool × nbe.Engine}
     (he : TEUCFrame.holds t₀ env₀ ctx₀ en)
     (hleg : AllReplies (LegalReply pureClosures own) q)
     (_ : ∀ used, q = used ++ rest → AllFalsePolls used)
-    (run : (Twin.Body.Kernel.nbe.Engine.string_parts en).eval
-      (Twin.Body.Kernel.nbe.Engine.string_parts en).entry q = Result.ok (r, rest)) :
-    nbe.Engine.string_parts (HasWithToken.setTok tok₀ en) = Result.ok (HasWithToken.setTok tok₀ r) ∧
+    (run : (Twin.Body.Kernel.nbe.Engine.congruent_chain en x y).eval
+      (Twin.Body.Kernel.nbe.Engine.congruent_chain en x y).entry q = Result.ok (r, rest)) :
+    nbe.Engine.congruent_chain (HasWithToken.setTok tok₀ en) x y = Result.ok (HasWithToken.setTok tok₀ r) ∧
       TEUCFrame.holds t₀ env₀ ctx₀ r := by
-  have hsrc := string_parts_src (evalTransferWF_of_teuc hst he) hleg run
-  exact ⟨Pure.nbe.Engine.string_parts.tok_ok tok₀ en r hsrc,
-    WF.nbe.Engine.string_parts.teuc_wf t₀ env₀ ctx₀ en r he hsrc⟩
+  have hsrc := congruent_chain_src (evalTransferWF_of_teuc hst he) hleg run
+  exact ⟨Pure.nbe.Engine.congruent_chain.tok_ok tok₀ en x y r hsrc,
+    WF.nbe.Engine.congruent_chain.teuc_wf t₀ env₀ ctx₀ en x y r he hsrc⟩
 
 theorem nbe.Engine.string_type.ext_sim
     (hst : StaticTransferWF t₀ env₀) (tok₀ : limits.CancelToken)
@@ -657,6 +748,131 @@ theorem nbe.View.name.ext_sim
       (Twin.Body.Kernel.nbe.View.name vw n).entry q = Result.ok (r, rest)) :
     nbe.View.name vw n = Result.ok r ∧ TEUCFrame.holds t₀ env₀ ctx₀ r :=
   ⟨nbe.View.name_src (hvw.2 ▸ hst.namesWF) hleg run, trivial⟩
+
+/-- A returning legal twin run of `View::reducible` gives the source equation. -/
+theorem nbe.View.reducible_src
+    {vw : nbe.View} {ctx : synthetic.Context} {v : nbe.V}
+    (hw : ArenaWF vw.env.names)
+    {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool}
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Twin.Body.Kernel.nbe.View.reducible vw ctx v).eval
+      (Twin.Body.Kernel.nbe.View.reducible vw ctx v).entry q = Result.ok (r, rest)) :
+    nbe.View.reducible vw ctx v = Result.ok r := by
+  rw [Twin.Body.Kernel.nbe.View.reducible.eq_body] at h
+  unfold nbe.View.reducible
+  let P : Unit → (nbe.View × nbe.V × term.Terms × nbe.Store × env.Environment × nbe.Known × synthetic.Context) →
+      Cursor pureSignature → Bool → Cursor pureSignature → Prop :=
+    fun _ arg q0 out _ =>
+      ArenaWF arg.2.2.2.2.1.names →
+      AllReplies (LegalReply pureClosures own) q0 →
+      nbe.View.reducible_loop arg.1 arg.2.1 arg.2.2.1 arg.2.2.2.1 arg.2.2.2.2.1 arg.2.2.2.2.2.1 arg.2.2.2.2.2.2 = Result.ok out
+  refine Body.mutual_spec (spec := P) _ (fun _ arg callCore hcall q0 out r0 hr hw0 hq0 => ?_)
+    () (vw, v, vw.t, vw.s, vw.env, vw.known, ctx) q r rest h hw hq
+  rcases arg with ⟨self, v0, t0, s0, e0, k0, ctx0⟩
+  dsimp only at hr ⊢
+  rw [nbe.View.reducible_loop.eq_def]
+  obtain ⟨v1, hv1, hr⟩ := bind_lift_ok hr
+  rw [hv1, bind_ok]
+  cases v1 with
+  | Neutral hd sp =>
+    cases hd with
+    | Local id => exact (MBody.evalWith_lift_ok hr).1
+    | Proj _ _ s1 =>
+      exact hcall () (self, s1, t0, s0, e0, k0, ctx0) q0 out r0 (MBody.evalWith_call_ok hr) hw0 hq0
+    | Const n _ c =>
+      cases c with
+      | Definition =>
+        dsimp only at hr ⊢
+        obtain ⟨b, hb, hr⟩ := bind_lift_ok hr
+        rw [hb, bind_ok]
+        by_cases hbt : b = true
+        · replace hr := (evalWith_dite_pos hbt).symm.trans hr
+          simp only [hbt, ↓reduceIte]
+          obtain ⟨i, hi, hr⟩ := bind_lift_ok hr
+          rw [hi, bind_ok]
+          obtain ⟨i1, hi1, hr⟩ := bind_lift_ok hr
+          rw [hi1, bind_ok]
+          exact synthetic.Context.is_hidden_native_call_src hw0.base hq0 (MBody.evalWith_ofBody_ok hr)
+        · replace hr := (evalWith_dite_neg hbt).symm.trans hr
+          simp only [hbt]
+          exact (MBody.evalWith_lift_ok hr).1
+      | _ => exact (MBody.evalWith_lift_ok hr).1
+    | _ => exact (MBody.evalWith_lift_ok hr).1
+  | _ => exact (MBody.evalWith_lift_ok hr).1
+
+theorem nbe.View.reducible.ext_sim
+    (hst : StaticTransferWF t₀ env₀) (_ : limits.CancelToken)
+    {vw : nbe.View} {ctx : synthetic.Context} {v : nbe.V} {r : Bool}
+    (hvw : TEUCFrame.holds t₀ env₀ ctx₀ vw) (_ : TEUCFrame.holds t₀ env₀ ctx₀ ctx)
+    (hleg : AllReplies (LegalReply pureClosures own) q)
+    (_ : ∀ used, q = used ++ rest → AllFalsePolls used)
+    (run : (Twin.Body.Kernel.nbe.View.reducible vw ctx v).eval
+      (Twin.Body.Kernel.nbe.View.reducible vw ctx v).entry q = Result.ok (r, rest)) :
+    nbe.View.reducible vw ctx v = Result.ok r ∧ TEUCFrame.holds t₀ env₀ ctx₀ r :=
+  ⟨nbe.View.reducible_src (hvw.2 ▸ hst.namesWF) hleg run, trivial⟩
+
+theorem nbe.View.reduces_first.ext_sim
+    (hst : StaticTransferWF t₀ env₀) (_ : limits.CancelToken)
+    {vw : nbe.View} {ctx : synthetic.Context} {v : nbe.V} {r : Bool}
+    (hvw : TEUCFrame.holds t₀ env₀ ctx₀ vw) (_ : TEUCFrame.holds t₀ env₀ ctx₀ ctx)
+    (hleg : AllReplies (LegalReply pureClosures own) q)
+    (_ : ∀ used, q = used ++ rest → AllFalsePolls used)
+    (run : (Twin.Body.Kernel.nbe.View.reduces_first vw ctx v).eval
+      (Twin.Body.Kernel.nbe.View.reduces_first vw ctx v).entry q = Result.ok (r, rest)) :
+    nbe.View.reduces_first vw ctx v = Result.ok r ∧ TEUCFrame.holds t₀ env₀ ctx₀ r := by
+  refine ⟨?_, trivial⟩
+  rw [Twin.Body.Kernel.nbe.View.reduces_first.eq_body] at run
+  unfold nbe.View.reduces_first
+  obtain ⟨v1, hv1, run⟩ := body_bind_lift_ok run
+  rw [hv1, bind_ok]
+  cases v1 with
+  | Neutral hd _ =>
+    cases hd with
+    | Local _ => exact nbe.View.reducible_src (hvw.2 ▸ hst.namesWF) hleg run
+    | Proj _ _ s1 => exact nbe.View.reducible_src (hvw.2 ▸ hst.namesWF) hleg run
+    | _ => exact (body_lift_ok run).1
+  | _ => exact (body_lift_ok run).1
+
+theorem nbe.View.is_definition.ext_sim
+    (hst : StaticTransferWF t₀ env₀) (_ : limits.CancelToken)
+    {vw : nbe.View} {ctx : synthetic.Context} {v : nbe.V} {r : Bool}
+    (hvw : TEUCFrame.holds t₀ env₀ ctx₀ vw) (_ : TEUCFrame.holds t₀ env₀ ctx₀ ctx)
+    (hleg : AllReplies (LegalReply pureClosures own) q)
+    (_ : ∀ used, q = used ++ rest → AllFalsePolls used)
+    (run : (Twin.Body.Kernel.nbe.View.is_definition vw ctx v).eval
+      (Twin.Body.Kernel.nbe.View.is_definition vw ctx v).entry q = Result.ok (r, rest)) :
+    nbe.View.is_definition vw ctx v = Result.ok r ∧ TEUCFrame.holds t₀ env₀ ctx₀ r := by
+  refine ⟨?_, trivial⟩
+  rw [Twin.Body.Kernel.nbe.View.is_definition.eq_body] at run
+  unfold nbe.View.is_definition
+  obtain ⟨v1, hv1, run⟩ := body_bind_lift_ok run
+  rw [hv1, bind_ok]
+  cases v1 with
+  | Neutral hd sp =>
+    cases hd with
+    | Const n _ c =>
+      cases c with
+      | Definition =>
+        dsimp only at run ⊢
+        obtain ⟨b, hb, run⟩ := body_bind_lift_ok run
+        rw [hb, bind_ok]
+        by_cases hbt : b = true
+        · replace run := (body_dite_pos hbt).symm.trans run
+          simp only [hbt, ↓reduceIte]
+          obtain ⟨i, hi, run⟩ := body_bind_lift_ok run
+          rw [hi, bind_ok]
+          obtain ⟨i1, hi1, run⟩ := body_bind_lift_ok run
+          rw [hi1, bind_ok]
+          obtain ⟨b1, _, hcall, run⟩ := body_bind_ok run
+          have hcall' := synthetic.Context.is_hidden_native_call_src (hvw.2 ▸ hst.namesWF).base hleg hcall
+          rw [hcall', bind_ok]
+          exact (body_lift_ok run).1
+        · replace run := (body_dite_neg hbt).symm.trans run
+          simp only [hbt]
+          exact (body_lift_ok run).1
+      | _ => exact (body_lift_ok run).1
+    | _ => exact (body_lift_ok run).1
+  | _ => exact (body_lift_ok run).1
 
 theorem nbe.View.nonrec_structure.ext_sim
     (hst : StaticTransferWF t₀ env₀) (_ : limits.CancelToken)

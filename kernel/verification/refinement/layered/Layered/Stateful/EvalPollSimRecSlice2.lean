@@ -21,6 +21,10 @@ split_l014_rec Engine.conv_delta 48
 split_l014_rec Engine.conv_delta 32
 split_l014_rec Engine.conv_delta 16
 split_l014_rec Engine.conv_delta 16
+split_l014_rec Engine.conv_delta 32
+split_l014_rec Engine.conv_delta 32
+split_l014_rec Engine.conv_delta 48
+split_l014_rec Engine.conv_delta 48
 derive_l014_rec Engine.conv_delta
 derive_l014_rec Engine.conv_spines
 derive_l014_rec Engine.conv_spines_loop
@@ -47,9 +51,6 @@ derive_l014_rec Engine.infer_compound.closure.Insts.CoreOpsFunctionFnOncePairMut
 derive_l014_rec Engine.infer.closure_2.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once
 derive_l014_rec Engine.infer.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once
 split_l014_rec Engine.projection_type_loop0_loop0 58
-split_l014_rec Engine.projection_type_loop0_loop0 46
-split_l014_rec Engine.projection_type_loop0_loop0 23
-split_l014_rec Engine.projection_type_loop0_loop0 1
 derive_l014_rec Engine.projection_type_loop0_loop0
 derive_l014_rec Engine.eval_let
 derive_l014_rec Engine.eval_let_loop

@@ -375,9 +375,6 @@ theorem inductive_nested_check_original_ctors_accepted {own : Option InputId}
       ArenaWF outStore.u.levels ∧ Layered.Nbe.LevelMapFlatOK outStore.u := by
   rw [Twin.Body.Kernel.inductive.Nested.check_original_ctors.eq_body] at run
   unfold inductive.Nested.check_original_ctors
-  obtain ⟨it, hit, run⟩ := body_bind_lift_ok run
-  obtain ⟨m, hm, run⟩ := body_bind_lift_ok run
-  obtain ⟨ns, hns, run⟩ := body_bind_lift_ok run
   obtain ⟨context, hctx, run⟩ := body_bind_lift_ok run
   obtain ⟨c, hc, run⟩ := body_bind_lift_ok run
   obtain ⟨⟨store, _⟩, midSt, stRun, run⟩ := body_bind_ok run
@@ -408,6 +405,7 @@ theorem inductive_nested_check_original_ctors_accepted {own : Option InputId}
     obtain ⟨⟨t1, checks1⟩, hinto, hfin⟩ := bind_eq_ok (body_lift_ok run).1
     cases (Prod.mk.inj (Result.ok_injective hfin)).1
   | Ok params =>
+    obtain ⟨i2, hi2, run⟩ := body_bind_lift_ok run
     obtain ⟨⟨checked, ck2⟩, midC, cRun, run⟩ := body_bind_ok run
     obtain ⟨⟨t1, checks1⟩, hinto, hfin⟩ := bind_eq_ok (body_lift_ok run).1
     cases checked with
@@ -418,16 +416,16 @@ theorem inductive_nested_check_original_ctors_accepted {own : Option InputId}
         (Twin.Body.Kernel.inductive.param_locals ck i1.d.ty self.np).bind fun r =>
           match r.1 with
           | .Ok params =>
-            Twin.Body.Kernel.inductive.check_ctors r.2 ctors inds params.deref self.levels.deref result ns.deref
+            Twin.Body.Kernel.inductive.check_ctors r.2 ctors inds params.deref self.levels.deref result i2.is_impredicative
               inductive.Fields.Restored
           | .Err e => Body.lift (Result.ok (.Err e, r.2))
-      let src : Result (core.result.Result (Bool × alloc.vec.Vec (alloc.vec.Vec (Option (U32 × Usize))))
+      let src : Result (core.result.Result (alloc.vec.Vec (alloc.vec.Vec (Option (U32 × Usize))))
           (error_ast.Error error.Diagnostic) × check.Checker) := do
         let ck ← check.Checker.with_safety self.config input.t input.env c1 store v self.unsafe_
         let (r, ck1) ← inductive.param_locals ck i1.d.ty self.np
         match r with
         | .Ok params =>
-          inductive.check_ctors ck1 ctors inds params.deref self.levels.deref result ns.deref
+          inductive.check_ctors ck1 ctors inds params.deref self.levels.deref result i2.is_impredicative
             inductive.Fields.Restored
         | .Err e => Result.ok (.Err e, ck1)
       have hsecRun : body.eval body.entry midTk = .ok ((.Ok chVal, ck2), midC) :=
@@ -480,9 +478,9 @@ theorem inductive_nested_check_original_ctors_accepted {own : Option InputId}
       | Ok params0 =>
         refine ⟨?_, rfl, rfl, TermsFlatWF.of_evalTransferWF ck2WF, ck2WF.termLevelMapFlat,
           ck2WF.storeLevelsWF, ck2WF.storeLevelMapFlat⟩
-        exact bind_ok_of hit (bind_ok_of hm (bind_ok_of hns (bind_ok_of hctx (bind_ok_of hc (bind_ok_of hstSrc
+        exact bind_ok_of hctx (bind_ok_of hc (bind_ok_of hstSrc
           (bind_ok_of htkSrc (bind_ok_of hc1 (bind_ok_of hv (bind_ok_of hck0 (bind_ok_of hi1
-            (bind_ok_of hp0 (bind_ok_of hc0 (bind_ok_of hinto' rfl)))))))))))))
+            (bind_ok_of hp0 (bind_ok_of hi2 (bind_ok_of hc0 (bind_ok_of hinto' rfl)))))))))))
 
 /-! ### `Nested::check_occurrences` -/
 

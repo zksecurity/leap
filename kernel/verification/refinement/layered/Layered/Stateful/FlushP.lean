@@ -166,6 +166,7 @@ def SingleBaseImage (s : parse.Input) (baseImg : Option (alloc.sync.Arc flat.Ima
   baseMatches s.t.scope.wide_masks.base ∧
   baseMatches s.t.scope.nats.base ∧
   baseMatches s.t.scope.strs.base ∧
+  baseMatches s.t.scope.byte_arrays.base ∧
   baseMatches s.t.scope.free_bounds.base ∧
   baseMatches s.t.u.levels.base ∧
   baseMatches s.env.names.base ∧
@@ -248,7 +249,7 @@ theorem session_supplier {s : parse.Input} {k : Model.K} {g : RepGhost} {ctr : N
     (h : Rep s k g ctr) : FlushInput s k g ∧ SafeRowsFor s k g := by
   obtain ⟨ready, good, phys, rows, marks, caches, jobs⟩ := h
   have p := phys.core
-  obtain ⟨_, _, _, _, _, _, _, _, map, _, _, nmFlat, _, declFlat⟩ := p.unpacked
+  obtain ⟨_, _, _, _, _, _, _, _, _, map, _, _, nmFlat, _, declFlat⟩ := p.unpacked
   have levelMap : LevelMapBaseOK s.t := by
     intro fm hf
     rw [map] at hf
@@ -382,12 +383,12 @@ structure CheckOnePost (s₀ : parse.Input) (g : RepGhost) (t t' : term.Terms)
 
 theorem packedHintsKept {t t' : term.Terms} (h : Layered.Stateful.TermsBackingKept t t') :
     t'.scope.hints.packed = t.scope.hints.packed := by
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, eq, -⟩ := h
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, eq, -⟩ := h
   exact eq
 
 theorem baseLenKept {t t' : term.Terms} (h : Layered.Stateful.TermsBackingKept t t') :
     t'.scope.base_len = t.scope.base_len := by
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, eq, -⟩ := h
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, eq, -⟩ := h
   exact eq
 
 theorem forkPackedHints {t child owner : term.Terms} {lease : term.TermsLease}
@@ -399,7 +400,7 @@ theorem forkPackedHints {t child owner : term.Terms} {lease : term.TermsLease}
   obtain ⟨inst, _, call⟩ := bind_eq_ok call
   cases Result.ok_injective call
   unfold scope_backend.Storage.fork_leased at scRun
-  iterate 7 obtain ⟨_, _, scRun⟩ := bind_eq_ok scRun
+  iterate 8 obtain ⟨_, _, scRun⟩ := bind_eq_ok scRun
   obtain ⟨⟨⟨hints, hl⟩, hintsOwner⟩, hintsRun, scRun⟩ := bind_eq_ok scRun
   iterate 5 obtain ⟨_, _, scRun⟩ := bind_eq_ok scRun
   cases Result.ok_injective scRun
@@ -724,6 +725,7 @@ private theorem workerCheckTyped_store_postP {o : Option InputId} {rows : U32 �
       arenaVals_prefix_of_extends before.wide_masks after.wide_masks post.xN.wide_masks,
       arenaVals_prefix_of_extends before.nats after.nats post.xN.nats,
       arenaVals_prefix_of_extends before.strs after.strs post.xN.strs,
+      arenaVals_prefix_of_extends before.byte_arrays after.byte_arrays post.xN.byte_arrays,
       arenaVals_prefix_of_extends outer.levels.mem post.outer.levels.mem post.xL⟩
   exact ⟨⟨post.outer.store, post.outer.levels, post.outer.inst⟩, termsPrefix, keep, flat.of_mapKeep keep,
     by rw [← post.env, ← post.context]; exact post.outer.env,
@@ -841,7 +843,8 @@ private theorem workerPrefixExtends {a b : term.Terms}
     workerArenaExtends wa.level_args wb.level_args pre.level_args,
     workerArenaExtends wa.wide_masks wb.wide_masks pre.wide_masks,
     workerArenaExtends wa.nats wb.nats pre.nats,
-    workerArenaExtends wa.strs wb.strs pre.strs⟩,
+    workerArenaExtends wa.strs wb.strs pre.strs,
+    workerArenaExtends wa.byte_arrays wb.byte_arrays pre.byte_arrays⟩,
     workerArenaExtends ha.levels.mem hb.levels.mem pre.levels⟩
 
 private theorem workerCheckpointEqual {a b : term.Terms} {cp : term.TermsCheckpoint}
@@ -862,7 +865,8 @@ private theorem workerCheckpointEqual {a b : term.Terms} {cp : term.TermsCheckpo
   unfold term.Terms.checkpoint scope_backend.Storage.checkpoint at run ⊢
   rw [lens wa.packed wb.packed eq.packed, lens wa.extra wb.extra eq.extra,
     lens wa.level_args wb.level_args eq.level_args, lens wa.wide_masks wb.wide_masks eq.wide_masks,
-    lens wa.nats wb.nats eq.nats, lens wa.strs wb.strs eq.strs, lens ha.levels.mem hb.levels.mem levels]
+    lens wa.nats wb.nats eq.nats, lens wa.strs wb.strs eq.strs,
+    lens wa.byte_arrays wb.byte_arrays eq.byte_arrays, lens ha.levels.mem hb.levels.mem levels]
   exact run
 
 private theorem workerForkEq {a b : term.Terms}
@@ -965,9 +969,9 @@ private theorem worker_staticWorld_snapshot {t : term.Terms} {ev ev' : env.Envir
       exact Result.ok_injective (opleft.symm.trans opright)
     · rw [dite_eq_right found, dite_eq_right (fun h => found (agree.mpr h))]
   · funext n
-    change ((∃ op s, nameAt ev' n = .ok s ∧ native.Op.of s = .ok (some op)) ∧ _) =
-      ((∃ op s, nameAt ev n = .ok s ∧ native.Op.of s = .ok (some op)) ∧ _)
-    exact propext (and_congr (exists_congr fun op => ops n op) (receipt n))
+    simp only [byteOpAt, names]
+  · funext n
+    exact propext (receipt n)
 
 private theorem workerSelectedStore_seed {s₀ : parse.Input} {k : Model.K} {g : RepGhost}
     {t : term.Terms} {ev : env.Environment} {job : parse.Job} {st selected : nbe.Store}
@@ -1575,6 +1579,7 @@ private theorem workerDeclarationLoop_cert_coreP
           arenaVals_prefix_of_extends before.wide_masks after.wide_masks post.xN.wide_masks,
           arenaVals_prefix_of_extends before.nats after.nats post.xN.nats,
           arenaVals_prefix_of_extends before.strs after.strs post.xN.strs,
+          arenaVals_prefix_of_extends before.byte_arrays after.byte_arrays post.xN.byte_arrays,
           arenaVals_prefix_of_extends outerConfigured.levels.mem post.outer.levels.mem post.xL⟩
       rwa [sameT] at hp
     have checkedFlat : LevelMapBaseOK checked.t :=
@@ -1717,7 +1722,7 @@ theorem check_declaration_soundP
       EnvOK t' ev job.context g.rows →
       ∀ n, (staticWorld t' ev job.context job.context.known).authorized n →
         NatReservedOK (staticWorld t' ev job.context job.context.known) :=
-    fun _ _ _ env' _ auth => auth.2.natReservedOK env' known.knownOK
+    fun _ _ _ env' _ auth => auth.natReservedOK env' known.knownOK
   have dTyBoundS : job.decl.ty.val < termLen s.t.scope :=
     workerTermClosed_lt_termLen src valid.closed.1
   have dValBoundS : ∀ v, job.value = some v → v.val < termLen s.t.scope := fun v hv =>
@@ -2124,7 +2129,7 @@ theorem check_job_phys_frameP
       EnvOK t' ev job.context g.rows →
       ∀ n, (staticWorld t' ev job.context job.context.known).authorized n →
         NatReservedOK (staticWorld t' ev job.context job.context.known) :=
-    fun _ _ _ env' _ auth => auth.2.natReservedOK env' knownRes.knownOK
+    fun _ _ _ env' _ auth => auth.natReservedOK env' knownRes.knownOK
   obtain ⟨outPhys, outNames, outPre, outBack, outMap, outFlat, outHints,
     outStorePhys, outChecked, outStrings, loopErr⟩ :=
     workerDeclarationLoop_full_postP dead ht hn flat hhint selectedPhys
@@ -2345,13 +2350,14 @@ private theorem TermsForkEq.refl (t : term.Terms) : TermsForkEq t t :=
 
 private theorem TermsForkEq.reverse_prefix {a b : term.Terms}
     (h : TermsForkEq a b) : TermsPrefix b a := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · rw [h.2.1.packed]
   · rw [h.2.1.extra]
   · rw [h.2.1.level_args]
   · rw [h.2.1.wide_masks]
   · rw [h.2.1.nats]
   · rw [h.2.1.strs]
+  · rw [h.2.1.byte_arrays]
   · rw [h.1.2.2.2]
 
 private theorem index_slice {α : Type} {s : Slice α} {i : Usize} {x : α}
@@ -2792,8 +2798,8 @@ theorem work_run_soundP {o : Option InputId} {s₀ : parse.Input} {k : Model.K} 
     have orderRead : work.order = os := Result.ok_injective hos
     subst ev js os
     first
-    | rw [Twin.Body.Kernel.parse.worker_entry.i463611463.LeapRefinement.Host.Twin.Bodies.L037_0.eq_body] at run
-    | rw [Twin.Body.Kernel.parse.worker_entry.i443521468.LeapRefinement.Host.Twin.Bodies.L037_0.eq_body] at run
+    | rw [Twin.Body.Kernel.parse.worker_entry.i463611463.LeapRefinement.Host.Twin.Bodies.L038_0.eq_body] at run
+    | rw [Twin.Body.Kernel.parse.worker_entry.i443521468.LeapRefinement.Host.Twin.Bodies.L038_0.eq_body] at run
   all_goals
     obtain ⟨base, cp, run⟩ := body_bind_lift_ok run
     obtain ⟨budget, _, run⟩ := body_bind_lift_ok run
@@ -2880,6 +2886,7 @@ structure ActiveBatch (s₀ : parse.Input) (k : Model.K) (g : RepGhost)
     s.t.scope.wide_masks.base.flat.isNone = s₀.t.scope.wide_masks.base.flat.isNone ∧
     s.t.scope.nats.base.flat.isNone = s₀.t.scope.nats.base.flat.isNone ∧
     s.t.scope.strs.base.flat.isNone = s₀.t.scope.strs.base.flat.isNone ∧
+    s.t.scope.byte_arrays.base.flat.isNone = s₀.t.scope.byte_arrays.base.flat.isNone ∧
     s.t.scope.free_bounds.base.flat.isNone = s₀.t.scope.free_bounds.base.flat.isNone ∧
     s.t.u.levels.base.flat.isNone = s₀.t.u.levels.base.flat.isNone ∧
     s.env.names.base.flat.isNone = s₀.env.names.base.flat.isNone ∧
@@ -2905,7 +2912,7 @@ structure ActiveBatch (s₀ : parse.Input) (k : Model.K) (g : RepGhost)
     s.level_param_ids = s₀.level_param_ids ∧ s.level_masks = s₀.level_masks ∧
     s.param_mask_table = s₀.param_mask_table ∧ s.param_mask_ids = s₀.param_mask_ids ∧
     s.expr_param_ok = s₀.expr_param_ok ∧
-    s.string_package = s₀.string_package ∧ s.fingerprints = s₀.fingerprints ∧
+    packageFlags s = packageFlags s₀ ∧ s.fingerprints = s₀.fingerprints ∧
     s.package_verdicts = s₀.package_verdicts ∧ s.clique = s₀.clique ∧
     s.root = s₀.root ∧ s.root_view = s₀.root_view ∧ s.threads = s₀.threads ∧
     s.recording_deps = s₀.recording_deps ∧
@@ -3386,22 +3393,22 @@ private theorem deadContext_names_in {ev : env.Environment} {ctx : synthetic.Con
   · intro o ho n hn
     subst o
     obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp ho
-    have iSlots : i < 25 := by
-      simpa only [ctx.names.property, show (25#usize).val = 25 from rfl] using
+    have iSlots : i < 31 := by
+      simpa only [ctx.names.property, show (31#usize).val = 31 from rfl] using
         (List.getElem?_eq_some_iff.mp hi).1
     have iSpellings : i < synthetic.SPELLINGS.val.length := by
       simpa [synthetic.SPELLINGS.property] using iSlots
     let text := synthetic.SPELLINGS.val[i]
     apply bounded (text := text) ⟨i, List.getElem?_eq_getElem iSpellings⟩
     have small : i < 2 ^ UScalarTy.Usize.numBits :=
-      iSlots.trans (25#usize).hBounds
+      iSlots.trans (31#usize).hBounds
     let j : Usize := UScalar.ofNatCore i small
     have pos : synthetic.position text = .ok (some j) := by
       unfold synthetic.position core.slice.Slice.binary_search
       simp only [lift, bind_ok, Array.to_slice, Slice.from_val, synthetic.SPELLINGS.property]
       have search := spelling_search_indexed ⟨i, iSlots⟩
       dsimp only [Fin.val, Shared0A.Insts.CoreCmpOrd] at search
-      simp only [show (25#usize).val = 25 from rfl, text, search, bind_ok]
+      simp only [show (31#usize).val = 31 from rfl, text, search, bind_ok]
       have fits : i < 2 ^ System.Platform.numBits := small
       simp [fits, core.result.Result.ok]
       exact UScalar.eq_of_val_eq rfl
@@ -3534,6 +3541,7 @@ private theorem scope_retire_after_fork {a child owner out : scope_backend.Stora
   obtain ⟨⟨⟨_, _⟩, _⟩, hWide, fork⟩ := bind_eq_ok fork
   obtain ⟨⟨⟨_, _⟩, _⟩, hNats, fork⟩ := bind_eq_ok fork
   obtain ⟨⟨⟨_, _⟩, _⟩, hStrings, fork⟩ := bind_eq_ok fork
+  obtain ⟨⟨⟨_, _⟩, _⟩, hBytes, fork⟩ := bind_eq_ok fork
   obtain ⟨⟨⟨_, _⟩, _⟩, hBounds, fork⟩ := bind_eq_ok fork
   obtain ⟨⟨⟨_, _⟩, _⟩, hHints, fork⟩ := bind_eq_ok fork
   iterate 5 obtain ⟨_, _, fork⟩ := bind_eq_ok fork
@@ -3545,13 +3553,15 @@ private theorem scope_retire_after_fork {a child owner out : scope_backend.Stora
   obtain ⟨_, hRWide, retire⟩ := bind_eq_ok retire
   obtain ⟨_, hRNats, retire⟩ := bind_eq_ok retire
   obtain ⟨_, hRStrings, retire⟩ := bind_eq_ok retire
+  obtain ⟨_, hRBytes, retire⟩ := bind_eq_ok retire
   obtain ⟨_, hRBounds, retire⟩ := bind_eq_ok retire
   obtain ⟨_, hRHints, retire⟩ := bind_eq_ok retire
   cases Result.ok_injective retire
   rw [arena_retire_after_fork hPacked hRPacked, arena_retire_after_fork hExtra hRExtra,
     arena_retire_after_fork hArgs hRArgs, arena_retire_after_fork hWide hRWide,
     arena_retire_after_fork hNats hRNats, arena_retire_after_fork hStrings hRStrings,
-    arena_retire_after_fork hBounds hRBounds, hints_retire_after_fork hHints hRHints]
+    arena_retire_after_fork hBytes hRBytes, arena_retire_after_fork hBounds hRBounds,
+    hints_retire_after_fork hHints hRHints]
 
 private theorem universes_retire_after_fork {a child owner out : term.Universes}
     {levels : verified_arena.ArenaLease} {map : verified_interner.InternerLease}
@@ -3745,6 +3755,7 @@ private theorem ActiveBatch.retire_store
   obtain ⟨wide, hw, hscope'⟩ := bind_eq_ok hscope'
   obtain ⟨nats, hnat, hscope'⟩ := bind_eq_ok hscope'
   obtain ⟨strs, hstr, hscope'⟩ := bind_eq_ok hscope'
+  obtain ⟨bytes, hbytes, hscope'⟩ := bind_eq_ok hscope'
   obtain ⟨free, hf, hscope'⟩ := bind_eq_ok hscope'
   obtain ⟨hints, hh, hscope'⟩ := bind_eq_ok hscope'
   cases Result.ok_injective hscope'
@@ -3762,12 +3773,13 @@ private theorem ActiveBatch.retire_store
   have := retireArena_fields hw
   have := retireArena_fields hnat
   have := retireArena_fields hstr
+  have := retireArena_fields hbytes
   have := retireArena_fields hf
   have := retireInterner_fields hheads
   have := retireInterner_fields hprevious
   have := retireArena_fields hl
   have := retireInterner_fields hm
-  subst packed extra args wide nats strs free heads previous levels map
+  subst packed extra args wide nats strs bytes free heads previous levels map
   have decrement (u : Usize) (hu : u.val = n + 1) :
       (u.wrapping_sub 1#usize).val = n := by
     have le : (1#usize).val ≤ u.val := by
@@ -3778,7 +3790,7 @@ private theorem ActiveBatch.retire_store
     rw [hu] at eq
     exact eq
   have leases := h.termLeases
-  obtain ⟨np, ne, na, nw, nn, ns, nf, nh, nprev, nl, nm⟩ := leases
+  obtain ⟨np, ne, na, nw, nn, ns, nb, nf, nh, nprev, nl, nm⟩ := leases
   exact { h with
     termsPhys := ht
     termNames := hn
@@ -3786,7 +3798,7 @@ private theorem ActiveBatch.retire_store
     termsEq := h.termsEq
     envHandles := h.envHandles
     termLeases := ⟨decrement _ np, decrement _ ne, decrement _ na, decrement _ nw,
-      decrement _ nn, decrement _ ns, decrement _ nf, decrement _ nh, decrement _ nprev,
+      decrement _ nn, decrement _ ns, decrement _ nb, decrement _ nf, decrement _ nh, decrement _ nprev,
       decrement _ nl, decrement _ nm⟩
     freeTailEmpty := h.freeTailEmpty
     pool := hpool
@@ -4210,7 +4222,7 @@ theorem settle_batch_loop_frameP
         apply hreg worker (hcons ▸ List.mem_cons_of_mem _ hw) work
         exact hsub _ hwork
 local notation "settleMapError" =>
-  Leap.Host.Twin.Body.Kernel.core.result.Result.map_errT0ErrorDiagnosticErrorDiagnosticsettle_batchclosure_1.i355998548.LeapRefinement.Host.Twin.Bodies.L039_0
+  Leap.Host.Twin.Body.Kernel.core.result.Result.map_errT0ErrorDiagnosticErrorDiagnosticsettle_batchclosure_1.i355998548.LeapRefinement.Host.Twin.Bodies.L040_0
 
 private theorem settle_batch_exitP
     {o : Option InputId} {used rest : Cursor pureSignature} {σ σ' : ReplyState}
@@ -4395,8 +4407,10 @@ private theorem releasedBatch_post {s₀ s out : parse.Input} {k : Model.K}
   let pre := act.entry.phys
   let preCaches := act.entry.caches
   obtain ⟨_, sameView, sameTransaction, sameNames, sameLevelsMap, sameExprs, sameCtx, sameGen,
-    sameDeps, sameUndo, _, _, _, _, _, sameString, sameFingerprints, samePackage, sameClique,
+    sameDeps, sameUndo, _, _, _, _, _, sameFlags, sameFingerprints, samePackage, sameClique,
     sameRoot, _, sameThreads, sameRecording, sameWritten, hc, sameIntern, compact⟩ := act.untouched
+  have sameString : out.string_package = s₀.string_package := congrArg Prod.snd sameFlags
+  have sameBytes : out.byte_array_package = s₀.byte_array_package := congrArg Prod.fst sameFlags
   have fork : TermsForkEq out.t s₀.t := ⟨act.termsEq, act.nodeArenas, act.levelMap⟩
   have forkBack : TermsForkEq s₀.t out.t :=
     ⟨⟨fork.1.2.1, fork.1.1, fork.1.2.2.1.symm, fork.1.2.2.2.symm⟩, fork.2.1.symm, fork.2.2.symm⟩
@@ -4439,17 +4453,17 @@ private theorem releasedBatch_post {s₀ s out : parse.Input} {k : Model.K}
   have holder : HolderOK out.t out.env out.base_verdicts.1 out.base_verdicts.2 :=
     moveHolder act.baseHolder
   have backing : Layered.Stateful.TermsBackingKept s₀.t out.t := by
-    obtain ⟨_, _, _, _, p₀, e₀, a₀, w₀, n₀, s₀', f₀, h₀, prev₀, l₀, m₀, _⟩ := pre.unleased
-    obtain ⟨_, _, _, _, p, e, a, w, n, s, f, h, prev, l, m, _⟩ := unleased
-    obtain ⟨mp, me, ma, mw, mn, ms, mf, ml, _, _⟩ := act.arenaMappedness
+    obtain ⟨_, _, _, _, p₀, e₀, a₀, w₀, n₀, s₀', b₀, f₀, h₀, prev₀, l₀, m₀, _⟩ := pre.unleased
+    obtain ⟨_, _, _, _, p, e, a, w, n, s, b, f, h, prev, l, m, _⟩ := unleased
+    obtain ⟨mp, me, ma, mw, mn, ms, mb, mf, ml, _, _⟩ := act.arenaMappedness
     exact ⟨p.trans p₀.symm, e.trans e₀.symm, a.trans a₀.symm, w.trans w₀.symm, n.trans n₀.symm,
-      s.trans s₀'.symm, f.trans f₀.symm, mp, me, ma, mw, mn, ms, mf, h.trans h₀.symm,
+      s.trans s₀'.symm, b.trans b₀.symm, f.trans f₀.symm, mp, me, ma, mw, mn, ms, mb, mf, h.trans h₀.symm,
       prev.trans prev₀.symm, act.packedHints, act.baseLen, l.trans l₀.symm, ml,
       m.trans m₀.symm, congrArg Option.isNone act.levelMap, fun _ => act.termsPhys.store.hints.hintBasesUnpacked⟩
   have envBacking : EnvBackingKept s₀.env out.env := by
-    obtain ⟨dl₀, nl₀, n₀, k₀, _, _, _, _, _, _, _, _, _, _, _, undo₀⟩ := pre.unleased
-    obtain ⟨dl, nl, n, k, _, _, _, _, _, _, _, _, _, _, _, undo⟩ := unleased
-    obtain ⟨_, _, _, _, _, _, _, _, mn, mk⟩ := act.arenaMappedness
+    obtain ⟨dl₀, nl₀, n₀, k₀, _, _, _, _, _, _, _, _, _, _, _, _, undo₀⟩ := pre.unleased
+    obtain ⟨dl, nl, n, k, _, _, _, _, _, _, _, _, _, _, _, _, undo⟩ := unleased
+    obtain ⟨_, _, _, _, _, _, _, _, _, mn, mk⟩ := act.arenaMappedness
     exact ⟨alloc.vec.Vec.ext _ _ (dl.trans dl₀.symm), alloc.vec.Vec.ext _ _ (nl.trans nl₀.symm),
       n.trans n₀.symm, k.trans k₀.symm, mn, mk,
       congrArg (fun m => m.flat.isNone) maps.2, congrArg (fun m => m.flat.isNone) sameIntern,
@@ -4570,7 +4584,8 @@ private theorem releasedBatch_post {s₀ s out : parse.Input} {k : Model.K}
       rw [sameRecording, sameDeps, sameTermCells, declares, off]
       simpa only [off, Bool.false_eq_true, ↓reduceIte] using closed
   have literals : LiteralAdmission cleared := by
-    refine ⟨fun enabled nm mem => spelling nm (preCaches.literals.cached (sameString ▸ enabled) nm mem), ?_⟩
+    refine ⟨fun enabled nm mem => spelling nm (preCaches.literals.cached (sameString ▸ enabled) nm mem),
+      fun enabled nm mem => spelling nm (preCaches.literals.cachedBytes (sameBytes ▸ enabled) nm mem), ?_⟩
     intro root nm marked node
     apply spelling nm (preCaches.literals.memo root nm ?_ ?_)
     · unfold DepMarked at marked ⊢
@@ -4588,21 +4603,21 @@ private theorem releasedBatch_post {s₀ s out : parse.Input} {k : Model.K}
   have clearedPhysical : FlushPhysical cleared g.rows := by
     cases physical
     constructor <;> assumption
-  have stringPkgSafe : StringPackageOK cleared := by
-    refine ⟨fun enabled nm hnm => ?_, fun e x marked cell => ?_⟩
+  have literalPkgsSafe : LiteralPackagesOK cleared := by
+    intro pkg; refine ⟨fun enabled nm hnm => ?_, fun e x marked cell => ?_⟩
     · obtain ⟨text, h, d, hsp, hcell, hspell, hdecl, hu, hp, hden⟩ :=
-        preCaches.stringPackageSafe.1 (sameString ▸ enabled) nm hnm
+        (preCaches.literalPackagesSafe pkg).1 (sameFlags ▸ enabled) nm hnm
       have hnameCells := arenaCell_agree pre.keys.tables.1 keys.tables.1 envAgrees.2.2.2.2.2.2.1
       exact ⟨text, h, d, hsp, by rw [hnameCells]; exact hcell, (keptSpelling text).trans hspell,
         (lookupDeclInMap_agree envAgrees h).trans hdecl, hu, hp, hden.mono forward⟩
-    · rw [sameString]
-      apply preCaches.stringPackageSafe.2 e x _ (sameTermCells ▸ cell)
-      unfold DepMarked at marked ⊢
-      rw [sameRecording, sameDeps, preCaches.constant.1] at marked
-      simpa only [preCaches.constant.1, Bool.false_eq_true, ↓reduceIte] using marked
+    · exact (congrArg pkg.flag sameFlags).trans (by
+        apply (preCaches.literalPackagesSafe pkg).2 e x _ (sameTermCells ▸ cell)
+        unfold DepMarked at marked ⊢
+        rw [sameRecording, sameDeps, preCaches.constant.1] at marked
+        simpa only [preCaches.constant.1, Bool.false_eq_true, ↓reduceIte] using marked)
   refine ⟨frame, backward, act.guarded, empty, ⟨⟨rfl, act.entry.notFailed.2⟩,
     clearedPhysical, shape, envOK, journals, ?_, RepJobs.of_empty empty (RepJobsModel.of_flushed empty)⟩⟩
-  exact ⟨cached, packageHolder, holder, pool, poolPhys, entry, literals, stringPkgSafe,
+  exact ⟨cached, packageHolder, holder, pool, poolPhys, entry, literals, literalPkgsSafe,
     preCaches.natLitVisible.of_transport forward.2.2.2.2.2
       (fun e marked => by
         unfold DepMarked at marked ⊢
@@ -4650,6 +4665,7 @@ private theorem extendingBase_after_diagnostic {s : parse.Input} {t : term.Terms
     wideMasksLe := w.wideMasksLe.trans (arenaLen_le_of_growth step.scope.wide_masks)
     natsLe := w.natsLe.trans (arenaLen_le_of_growth step.scope.nats)
     strsLe := w.strsLe.trans (arenaLen_le_of_growth step.scope.strs)
+    byteArraysLe := w.byteArraysLe.trans (arenaLen_le_of_growth step.scope.byte_arrays)
     levelsLe := w.levelsLe.trans (arenaLen_le_of_growth step.levels)
     namesLe := w.namesLe
     prefixKeys := w.prefixKeys
@@ -4662,6 +4678,7 @@ private theorem extendingBase_after_diagnostic {s : parse.Input} {t : term.Terms
     prefixWideMasks := ?_
     prefixNats := ?_
     prefixStrs := ?_
+    prefixByteArrays := ?_
     declsFlat := w.declsFlat }⟩
   · intro i hi
     have read := w.prefixLevels i hi
@@ -4697,6 +4714,9 @@ private theorem extendingBase_after_diagnostic {s : parse.Input} {t : term.Terms
   · intro i hi val atNew
     rw [arenaCell_eq_of_extension wf.strs cell.strs (hi.trans_le w.strsLe)] at atNew
     exact w.prefixStrs i hi val atNew
+  · intro i hi val atNew
+    rw [arenaCell_eq_of_extension wf.byte_arrays cell.byte_arrays (hi.trans_le w.byteArraysLe)] at atNew
+    exact w.prefixByteArrays i hi val atNew
 
 /-- Mapped diagnostic import extends the released term store, retaining the shared frame and
 the input image. The node replay preserves UTF-8 by checking each new string's fingerprint. -/
@@ -4749,7 +4769,7 @@ private theorem settlement_import_attachedP
   have kept := frame.image img same
   have scope := step.growth.scope
   simpa only [SingleBaseImage, scope.packed.base, scope.extra.base, scope.level_args.base,
-    scope.wide_masks.base, scope.nats.base, scope.strs.base,
+    scope.wide_masks.base, scope.nats.base, scope.strs.base, scope.byte_arrays.base,
     congrArg verified_arena.Arena.base scope.freeBounds, step.growth.levels.base,
     (show post.u.map.base.flat = released.t.u.map.base.flat from step.mapKeep),
     packedHintsKept step.backing] using kept
@@ -4790,7 +4810,7 @@ private theorem settleMapError_frameP
     FlushFrame s₀ { released with t := post } g ∧
       (r = .Ok () → verdict = .Ok () ∧ post = released.t) := by
   obtain ⟨rest, run⟩ := of_bodyAt run
-  rw [Twin.Body.Kernel.core.result.Result.map_errT0ErrorDiagnosticErrorDiagnosticsettle_batchclosure_1.i355998548.LeapRefinement.Host.Twin.Bodies.L039_0.eq_body] at run
+  rw [Twin.Body.Kernel.core.result.Result.map_errT0ErrorDiagnosticErrorDiagnosticsettle_batchclosure_1.i355998548.LeapRefinement.Host.Twin.Bodies.L040_0.eq_body] at run
   cases verdict with
   | Ok u =>
     obtain ⟨out, ret, run⟩ := body_bind_lift_ok run
@@ -4935,7 +4955,7 @@ private theorem FlushFrame.refl {s : parse.Input} {k : Model.K} {g : RepGhost}
   growth := ArenasExtend.refl _
   physical := entry.phys
   termsBacking := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, id⟩
+    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, id⟩
   envBacking := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   mapKeep := rfl
   env := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
@@ -5233,18 +5253,18 @@ local macro "replay_arena_freeze" kind:term " with " appendSource:ident " using 
 private theorem base_append_level_src {base : storage.Base (level_ast.Univ)}
     {tail : alloc.vec.Vec (level_ast.Univ)} {q rest : Cursor pureSignature}
     {out : storage.Base (level_ast.Univ) × alloc.vec.Vec (level_ast.Univ)}
-    (run : let b := Twin.Body.Kernel.storage.Base.append.i2962644282.LeapRefinement.Host.Twin.Bodies.L000_11 base tail
+    (run : let b := Twin.Body.Kernel.storage.Base.append.i2962644282.LeapRefinement.Host.Twin.Bodies.L000_12 base tail
       b.eval b.entry q = .ok (out, rest)) :
     storage.Base.append base tail = .ok out := by
-  replay_base_append .level using Twin.Body.Kernel.storage.Base.append.i2962644282.LeapRefinement.Host.Twin.Bodies.L000_11.eq_body
+  replay_base_append .level using Twin.Body.Kernel.storage.Base.append.i2962644282.LeapRefinement.Host.Twin.Bodies.L000_12.eq_body
 
 private theorem arena_freeze_level_src {o : Option InputId} {a : verified_arena.Arena (level_ast.Univ)}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena (level_ast.Univ)}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i2547216067.LeapRefinement.Host.Twin.Bodies.L000_11 a
+    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i2547216067.LeapRefinement.Host.Twin.Bodies.L000_12 a
       b.eval b.entry q = .ok (out, rest)) :
     verified_arena.Arena.freeze a = .ok out := by
-  replay_arena_freeze .levelBase with base_append_level_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i2547216067.LeapRefinement.Host.Twin.Bodies.L000_11.eq_body
+  replay_arena_freeze .levelBase with base_append_level_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i2547216067.LeapRefinement.Host.Twin.Bodies.L000_12.eq_body
 
 private theorem free_tail_loop_src {o : Option InputId} {q rest : Cursor pureSignature}
     {s out : scope_backend.Storage} {start stop i : Usize}
@@ -5358,18 +5378,18 @@ private theorem arena_freeze_packed_src {o : Option InputId} {a : verified_arena
 private theorem base_append_pair_src {base : storage.Base (Array U32 2#usize)}
     {tail : alloc.vec.Vec (Array U32 2#usize)} {q rest : Cursor pureSignature}
     {out : storage.Base (Array U32 2#usize) × alloc.vec.Vec (Array U32 2#usize)}
-    (run : let b := Twin.Body.Kernel.storage.Base.append.i4136462744.LeapRefinement.Host.Twin.Bodies.L000_8 base tail
+    (run : let b := Twin.Body.Kernel.storage.Base.append.i2217315144.LeapRefinement.Host.Twin.Bodies.L000_9 base tail
       b.eval b.entry q = .ok (out, rest)) :
     storage.Base.append base tail = .ok out := by
-  replay_base_append .pair using Twin.Body.Kernel.storage.Base.append.i4136462744.LeapRefinement.Host.Twin.Bodies.L000_8.eq_body
+  replay_base_append .pair using Twin.Body.Kernel.storage.Base.append.i2217315144.LeapRefinement.Host.Twin.Bodies.L000_9.eq_body
 
 private theorem arena_freeze_pair_src {o : Option InputId} {a : verified_arena.Arena (Array U32 2#usize)}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena (Array U32 2#usize)}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i1212831201.LeapRefinement.Host.Twin.Bodies.L000_8 a
+    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i839885201.LeapRefinement.Host.Twin.Bodies.L000_9 a
       b.eval b.entry q = .ok (out, rest)) :
     verified_arena.Arena.freeze a = .ok out := by
-  replay_arena_freeze .pairBase with base_append_pair_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i1212831201.LeapRefinement.Host.Twin.Bodies.L000_8.eq_body
+  replay_arena_freeze .pairBase with base_append_pair_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i839885201.LeapRefinement.Host.Twin.Bodies.L000_9.eq_body
 
 private theorem base_append_level_args_src {base : storage.Base (U32)}
     {tail : alloc.vec.Vec (U32)} {q rest : Cursor pureSignature}
@@ -5435,74 +5455,105 @@ private theorem arena_freeze_strs_src {o : Option InputId} {a : verified_arena.A
     verified_arena.Arena.freeze a = .ok out := by
   replay_arena_freeze .strsBase with base_append_strs_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i303975177.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
 
+private theorem base_append_byteArrays_src {base : storage.Base (alloc.sync.Arc (alloc.vec.Vec U8))}
+    {tail : alloc.vec.Vec (alloc.sync.Arc (alloc.vec.Vec U8))} {q rest : Cursor pureSignature}
+    {out : storage.Base (alloc.sync.Arc (alloc.vec.Vec U8)) × alloc.vec.Vec (alloc.sync.Arc (alloc.vec.Vec U8))}
+    (run : let b := Twin.Body.Kernel.storage.Base.append.i1906575336.LeapRefinement.Host.Twin.Bodies.L002_6 base tail
+      b.eval b.entry q = .ok (out, rest)) :
+    storage.Base.append base tail = .ok out := by
+  replay_base_append .byteArrays using Twin.Body.Kernel.storage.Base.append.i1906575336.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
+
+private theorem arena_freeze_byteArrays_src {o : Option InputId} {a : verified_arena.Arena (alloc.sync.Arc (alloc.vec.Vec U8))}
+    {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena (alloc.sync.Arc (alloc.vec.Vec U8))}
+    (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
+    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i3258205041.LeapRefinement.Host.Twin.Bodies.L002_6 a
+      b.eval b.entry q = .ok (out, rest)) :
+    verified_arena.Arena.freeze a = .ok out := by
+  replay_arena_freeze .byteArraysBase with base_append_byteArrays_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i3258205041.LeapRefinement.Host.Twin.Bodies.L002_6.eq_body
+
 private noncomputable abbrev scopeFreezeTail (s : scope_backend.Storage) (packedReady : Bool) :
     Result (verified_arena.Arena (Array U32 2#usize) × verified_arena.Arena U32 ×
       verified_arena.Arena U64 × verified_arena.Arena (alloc.sync.Arc num_bigint.biguint.BigUint) ×
-      verified_arena.Arena (alloc.sync.Arc String) × verified_arena.Arena (Array U32 2#usize) ×
+      verified_arena.Arena (alloc.sync.Arc String) × verified_arena.Arena (alloc.sync.Arc (alloc.vec.Vec U8)) × verified_arena.Arena (Array U32 2#usize) ×
       scope_backend.TermHints × Bool) :=
   if packedReady
   then
     do
-    let (b4, a7) ← verified_arena.Arena.freeze s.extra
+    let (b4, a8) ← verified_arena.Arena.freeze s.extra
     if b4
     then
-      let (b5, a8) ← verified_arena.Arena.freeze s.level_args
+      let (b5, a9) ← verified_arena.Arena.freeze s.level_args
       if b5
       then
-        let (b6, a9) ← verified_arena.Arena.freeze s.wide_masks
+        let (b6, a10) ← verified_arena.Arena.freeze s.wide_masks
         if b6
         then
-          let (b7, a10) ← verified_arena.Arena.freeze s.nats
+          let (b7, a11) ← verified_arena.Arena.freeze s.nats
           if b7
           then
-            let (b8, a11) ← verified_arena.Arena.freeze s.strs
+            let (b8, a12) ← verified_arena.Arena.freeze s.strs
             if b8
             then
-              let (b9, a12) ←
-                verified_arena.Arena.freeze s.free_bounds
+              let (b9, a13) ←
+                verified_arena.Arena.freeze s.byte_arrays
               if b9
               then
-                let (b10, i) ←
-                  verified_interner.Interner.freeze
-                    U32.Insts.CoreHashHash core.cmp.EqU32
-                    U32.Insts.Leap_kernelStorageStableHash
-                    core.marker.CopyU32 core.clone.CloneU32
-                    PairU32U32.Insts.Leap_kernelStoragePageRecord
-                    s.hints.heads
+                let (b10, a14) ←
+                  verified_arena.Arena.freeze s.free_bounds
                 if b10
                 then
-                  let (ok2, i1) ←
+                  let (b11, i) ←
                     verified_interner.Interner.freeze
                       U32.Insts.CoreHashHash core.cmp.EqU32
                       U32.Insts.Leap_kernelStorageStableHash
                       core.marker.CopyU32 core.clone.CloneU32
                       PairU32U32.Insts.Leap_kernelStoragePageRecord
-                      s.hints.previous
-                  Result.ok (a7, a8, a9, a10, a11, a12,
-                    { s.hints with heads := i, previous := i1 },
-                    ok2)
+                      s.hints.heads
+                  if b11
+                  then
+                    let (ok2, i1) ←
+                      verified_interner.Interner.freeze
+                        U32.Insts.CoreHashHash core.cmp.EqU32
+                        U32.Insts.Leap_kernelStorageStableHash
+                        core.marker.CopyU32 core.clone.CloneU32
+                        PairU32U32.Insts.Leap_kernelStoragePageRecord
+                        s.hints.previous
+                    Result.ok (a8, a9, a10, a11, a12,
+                      a13, a14,
+                      { s.hints with heads := i, previous := i1 },
+                      ok2)
+                  else
+                    Result.ok (a8, a9, a10, a11, a12,
+                      a13, a14, { s.hints with heads := i }, false)
                 else
-                  Result.ok (a7, a8, a9, a10, a11, a12,
-                    { s.hints with heads := i }, false)
-              else Result.ok (a7, a8, a9, a10, a11, a12, s.hints, false)
+                  Result.ok (a8, a9, a10, a11, a12,
+                    a13, a14, s.hints, false)
+              else
+                Result.ok (a8, a9, a10, a11, a12,
+                  a13, s.free_bounds, s.hints, false)
             else
-              Result.ok (a7, a8, a9, a10, a11, s.free_bounds, s.hints,
+              Result.ok (a8, a9, a10, a11, a12,
+                s.byte_arrays, s.free_bounds, s.hints,
                 false)
           else
-            Result.ok (a7, a8, a9, a10, s.strs, s.free_bounds,
-              s.hints, false)
+            Result.ok (a8, a9, a10, a11, s.strs,
+              s.byte_arrays, s.free_bounds, s.hints, false)
         else
-          Result.ok (a7, a8, a9, s.nats, s.strs, s.free_bounds,
+          Result.ok (a8, a9, a10, s.nats,
+            s.strs, s.byte_arrays, s.free_bounds,
             s.hints, false)
       else
-        Result.ok (a7, a8, s.wide_masks, s.nats, s.strs,
-          s.free_bounds, s.hints, false)
+        Result.ok (a8, a9, s.wide_masks,
+          s.nats, s.strs, s.byte_arrays, s.free_bounds,
+          s.hints, false)
     else
-      Result.ok (a7, s.level_args, s.wide_masks, s.nats,
-        s.strs, s.free_bounds, s.hints, false)
+      Result.ok (a8, s.level_args,
+        s.wide_masks, s.nats, s.strs, s.byte_arrays,
+        s.free_bounds, s.hints, false)
   else
-    Result.ok (s.extra, s.level_args, s.wide_masks, s.nats,
-      s.strs, s.free_bounds, s.hints, false)
+    Result.ok (s.extra, s.level_args,
+      s.wide_masks, s.nats, s.strs, s.byte_arrays,
+      s.free_bounds, s.hints, false)
 
 
 set_option hygiene false in
@@ -5561,6 +5612,7 @@ theorem scope_freeze_src {o : Option InputId} {q rest : Cursor pureSignature}
       replay_scope_freeze_packed arena_freeze_wide_masks_src
       replay_scope_freeze_packed arena_freeze_nats_src
       replay_scope_freeze_packed arena_freeze_strs_src
+      replay_scope_freeze_packed arena_freeze_byteArrays_src
       replay_scope_freeze_packed arena_freeze_pair_src
       replay_scope_freeze_packed Leap.Host.Transfer.verified_interner.Interner.freeze.i1696678116_src
       obtain ⟨last, _, hz, run⟩ := body_bind_ok run
@@ -6039,6 +6091,7 @@ private theorem terms_freeze_unpack {t t' : term.Terms}
       verified_arena.Arena.freeze sc1.wide_masks = .ok (true, t'.scope.wide_masks) ∧
       verified_arena.Arena.freeze sc1.nats = .ok (true, t'.scope.nats) ∧
       verified_arena.Arena.freeze sc1.strs = .ok (true, t'.scope.strs) ∧
+      verified_arena.Arena.freeze sc1.byte_arrays = .ok (true, t'.scope.byte_arrays) ∧
       verified_arena.Arena.freeze sc1.free_bounds = .ok (true, t'.scope.free_bounds) ∧
       verified_interner.Interner.freeze U32.Insts.CoreHashHash core.cmp.EqU32
         U32.Insts.Leap_kernelStorageStableHash core.marker.CopyU32 core.clone.CloneU32
@@ -6080,7 +6133,7 @@ private theorem terms_freeze_unpack {t t' : term.Terms}
   simp only [Bool.false_eq_true, ↓reduceIte] at hsc
   obtain ⟨sc1, hft, hsc⟩ := bind_eq_ok hsc
   obtain ⟨⟨b3, a⟩, ha, hsc⟩ := bind_eq_ok hsc
-  obtain ⟨⟨a1, a2, a3, a4, a5, a6, th, ok1⟩, hif, hsc⟩ := bind_eq_ok hsc
+  obtain ⟨⟨a1, a2, a3, a4, a5, a6, aBounds, th, ok1⟩, hif, hsc⟩ := bind_eq_ok hsc
   obtain ⟨hok1, hscEq⟩ := Prod.mk.inj (Result.ok_injective hsc)
   subst hok1
   subst hscEq
@@ -6117,6 +6170,11 @@ private theorem terms_freeze_unpack {t t' : term.Terms}
   cases b9
   case false => simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at hif
   simp only [↓reduceIte] at hif
+  obtain ⟨⟨bBounds, aBoundsFrozen⟩, haBoundsFrozen, hif⟩ := bind_eq_ok hif
+  simp only [Aeneas.Std.uncurry_apply_pair] at hif
+  cases bBounds
+  case false => simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at hif
+  simp only [↓reduceIte] at hif
   obtain ⟨⟨b10, i⟩, hi, hif⟩ := bind_eq_ok hif
   simp only [Aeneas.Std.uncurry_apply_pair] at hif
   cases b10
@@ -6125,8 +6183,8 @@ private theorem terms_freeze_unpack {t t' : term.Terms}
   obtain ⟨⟨ok2, i1⟩, hi1, hif⟩ := bind_eq_ok hif
   have hEq := Result.ok_injective hif
   simp only [Prod.mk.injEq] at hEq
-  obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ := hEq
-  exact ⟨sc1, hft, ha, ha7, ha8, ha9, ha10, ha11, ha12, hi, hi1, hal⟩
+  obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ := hEq
+  exact ⟨sc1, hft, ha, ha7, ha8, ha9, ha10, ha11, ha12, haBoundsFrozen, hi, hi1, hal⟩
 
 private theorem hintChains_after_freeze {t t' : term.Terms}
     (hHints : Layered.Terms.HintChainsOK t.scope)
@@ -6134,7 +6192,7 @@ private theorem hintChains_after_freeze {t t' : term.Terms}
     (hFreeze : term.Terms.freeze t = .ok t')
     (hPrior : Layered.Check.HintChainsOK t.scope) :
     Layered.Check.HintChainsOK t'.scope := by
-  obtain ⟨sc1, hft, _, _, _, _, _, _, _, hhH, hhP, _⟩ := terms_freeze_unpack hFreeze
+  obtain ⟨sc1, hft, _, _, _, _, _, _, _, _, hhH, hhP, _⟩ := terms_freeze_unpack hFreeze
   obtain ⟨_, _, _, _, _, hshape⟩ := Layered.Stateful.flush_free_tail_backing hft
   have hHeadsEq : sc1.hints.heads = t.scope.hints.heads := by rw [hshape]
   have hPrevEq : sc1.hints.previous = t.scope.hints.previous := by rw [hshape]
@@ -6171,11 +6229,13 @@ private theorem terms_freeze_singleBaseImage {t t' : term.Terms}
       ∃ fl0, t.scope.nats.base.flat = some fl0 ∧ fl0.pages = some pg) ∧
     (∀ fl, t'.scope.strs.base.flat = some fl → ∀ pg, fl.pages = some pg →
       ∃ fl0, t.scope.strs.base.flat = some fl0 ∧ fl0.pages = some pg) ∧
+    (∀ fl, t'.scope.byte_arrays.base.flat = some fl → ∀ pg, fl.pages = some pg →
+      ∃ fl0, t.scope.byte_arrays.base.flat = some fl0 ∧ fl0.pages = some pg) ∧
     (∀ fl, t'.scope.free_bounds.base.flat = some fl → ∀ pg, fl.pages = some pg →
       ∃ fl0, t.scope.free_bounds.base.flat = some fl0 ∧ fl0.pages = some pg) ∧
     (∀ fl, t'.u.levels.base.flat = some fl → ∀ pg, fl.pages = some pg →
       ∃ fl0, t.u.levels.base.flat = some fl0 ∧ fl0.pages = some pg) := by
-  obtain ⟨sc1, hft, ha0, ha1, ha2, ha3, ha4, ha5, ha6, _, _, hal⟩ := terms_freeze_unpack hFreeze
+  obtain ⟨sc1, hft, ha0, ha1, ha2, ha3, ha4, ha5, haBytes, ha6, _, _, hal⟩ := terms_freeze_unpack hFreeze
   obtain ⟨_, hfb, _, _, _, hshape⟩ := Layered.Stateful.flush_free_tail_backing hft
   have h0 := (arena_freeze_flat_meta ha0).2.2
   have h1 := (arena_freeze_flat_meta ha1).2.2
@@ -6183,11 +6243,12 @@ private theorem terms_freeze_singleBaseImage {t t' : term.Terms}
   have h3 := (arena_freeze_flat_meta ha3).2.2
   have h4 := (arena_freeze_flat_meta ha4).2.2
   have h5 := (arena_freeze_flat_meta ha5).2.2
+  have hBytes := (arena_freeze_flat_meta haBytes).2.2
   have h6 := (arena_freeze_flat_meta ha6).2.2
   have hU := (arena_freeze_flat_meta hal).2.2
-  rw [hshape] at h0 h1 h2 h3 h4 h5
+  rw [hshape] at h0 h1 h2 h3 h4 h5 hBytes
   rw [hfb] at h6
-  exact ⟨h0, h1, h2, h3, h4, h5, h6, hU⟩
+  exact ⟨h0, h1, h2, h3, h4, h5, hBytes, h6, hU⟩
 
 private theorem flushNameKeysOK_of_cells {ev₀ ev : env.Environment}
     (h0 : NameKeysOK ev₀) (hN : ArenaWF ev.names) (hK : ArenaWF ev.name_keys)
@@ -6286,7 +6347,7 @@ private theorem ActiveBatch.of_dispatch_init
      hFrozenLen, hLevelsVals⟩
   have hPrefix : Layered.Check.TermsPrefix s₀.t tFrozen :=
     ⟨by rw [hArenas.packed], by rw [hArenas.extra], by rw [hArenas.level_args],
-     by rw [hArenas.wide_masks], by rw [hArenas.nats], by rw [hArenas.strs],
+     by rw [hArenas.wide_masks], by rw [hArenas.nats], by rw [hArenas.strs], by rw [hArenas.byte_arrays],
      by rw [hLevelsVals]⟩
   have hTermFlatPages := terms_freeze_singleBaseImage hFreeze
   unfold env.Environment.snapshot_for_checking at hSnap
@@ -6386,7 +6447,7 @@ private theorem ActiveBatch.of_dispatch_init
     | _ => trivial
   have hUnl := hp.unleased
   have hTermLeases : TermsLeasesEq tFrozen 0 := by
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [hBack.1, hUnl.2.2.2.2.1]; rfl
     · rw [hBack.2.1, hUnl.2.2.2.2.2.1]; rfl
     · rw [hBack.2.2.1, hUnl.2.2.2.2.2.2.1]; rfl
@@ -6394,10 +6455,11 @@ private theorem ActiveBatch.of_dispatch_init
     · rw [hBack.2.2.2.2.1, hUnl.2.2.2.2.2.2.2.2.1]; rfl
     · rw [hBack.2.2.2.2.2.1, hUnl.2.2.2.2.2.2.2.2.2.1]; rfl
     · rw [hBack.2.2.2.2.2.2.1, hUnl.2.2.2.2.2.2.2.2.2.2.1]; rfl
-    · rw [hBack.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, hUnl.2.2.2.2.2.2.2.2.2.2.2.1]; rfl
-    · rw [hBack.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, hUnl.2.2.2.2.2.2.2.2.2.2.2.2.1]; rfl
-    · rw [hBack.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, hUnl.2.2.2.2.2.2.2.2.2.2.2.2.2.1]; rfl
+    · rw [hBack.2.2.2.2.2.2.2.1, hUnl.2.2.2.2.2.2.2.2.2.2.2.1]; rfl
+    · rw [hBack.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, hUnl.2.2.2.2.2.2.2.2.2.2.2.2.1]; rfl
+    · rw [hBack.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, hUnl.2.2.2.2.2.2.2.2.2.2.2.2.2.1]; rfl
     · rw [hBack.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, hUnl.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1]; rfl
+    · rw [hBack.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, hUnl.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1]; rfl
   have hHintIdx : HintIndexOK tFrozen.scope.hints tFrozen.scope namesOwner := by
     have h0 := HintIndexOK.of_backing_prefix hp.hintIndex hp.terms htPhys hPrefix hBack
     intro hi hit
@@ -6469,26 +6531,32 @@ private theorem ActiveBatch.of_dispatch_init
       quotValid := hp.quotValid
       journaled := envJournaled_of_cells entry.journaled rfl rfl rfl hNoVals0 hKoVals0
       termLeases := hTermLeases
-      envLeased := ⟨hNoLeases, hKoLeases, hHoldDVal, hHoldNVal, hUnl.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2⟩
+      envLeased := ⟨hNoLeases, hKoLeases, hHoldDVal, hHoldNVal, hUnl.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2⟩
       hintIndex := hHintIdx
-      packedHints := hBack.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
-      baseLen := hBack.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+      packedHints := hBack.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+      baseLen := hBack.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
       arenaMappedness :=
-        ⟨hBack.2.2.2.2.2.2.2.1, hBack.2.2.2.2.2.2.2.2.1, hBack.2.2.2.2.2.2.2.2.2.1,
-         hBack.2.2.2.2.2.2.2.2.2.2.1, hBack.2.2.2.2.2.2.2.2.2.2.2.1,
-         hBack.2.2.2.2.2.2.2.2.2.2.2.2.1, hBack.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
-         hBack.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, hNoFlatNone, hKoFlatNone⟩
+        ⟨hBack.2.2.2.2.2.2.2.2.1,
+         hBack.2.2.2.2.2.2.2.2.2.1,
+         hBack.2.2.2.2.2.2.2.2.2.2.1,
+         hBack.2.2.2.2.2.2.2.2.2.2.2.1,
+         hBack.2.2.2.2.2.2.2.2.2.2.2.2.1,
+         hBack.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
+         hBack.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
+         hBack.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
+         hBack.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, hNoFlatNone, hKoFlatNone⟩
       hintChains := fun prior => hintChains_after_freeze hp.terms.store.hints hFrozenLen hFreeze prior
       image := fun img hImg => by
-        rcases hImg with ⟨hp0, he0, hl0, hw0, hn0, hs0, hfb0, hu0, hnm0, hnk0, hum0, hnmap0, hni0, hd0, hhi0⟩
+        rcases hImg with ⟨hp0, he0, hl0, hw0, hn0, hs0, hb0, hfb0, hu0, hnm0, hnk0, hum0, hnmap0, hni0, hd0, hhi0⟩
         refine ⟨fun fl hfl pg hpg => by obtain ⟨fl0, h1, h2⟩ := hTermFlatPages.1 fl hfl pg hpg; exact hp0 fl0 h1 pg h2,
           fun fl hfl pg hpg => by obtain ⟨fl0, h1, h2⟩ := hTermFlatPages.2.1 fl hfl pg hpg; exact he0 fl0 h1 pg h2,
           fun fl hfl pg hpg => by obtain ⟨fl0, h1, h2⟩ := hTermFlatPages.2.2.1 fl hfl pg hpg; exact hl0 fl0 h1 pg h2,
           fun fl hfl pg hpg => by obtain ⟨fl0, h1, h2⟩ := hTermFlatPages.2.2.2.1 fl hfl pg hpg; exact hw0 fl0 h1 pg h2,
           fun fl hfl pg hpg => by obtain ⟨fl0, h1, h2⟩ := hTermFlatPages.2.2.2.2.1 fl hfl pg hpg; exact hn0 fl0 h1 pg h2,
           fun fl hfl pg hpg => by obtain ⟨fl0, h1, h2⟩ := hTermFlatPages.2.2.2.2.2.1 fl hfl pg hpg; exact hs0 fl0 h1 pg h2,
-          fun fl hfl pg hpg => by obtain ⟨fl0, h1, h2⟩ := hTermFlatPages.2.2.2.2.2.2.1 fl hfl pg hpg; exact hfb0 fl0 h1 pg h2,
-          fun fl hfl pg hpg => by obtain ⟨fl0, h1, h2⟩ := hTermFlatPages.2.2.2.2.2.2.2 fl hfl pg hpg; exact hu0 fl0 h1 pg h2,
+          fun fl hfl pg hpg => by obtain ⟨fl0, h1, h2⟩ := hTermFlatPages.2.2.2.2.2.2.1 fl hfl pg hpg; exact hb0 fl0 h1 pg h2,
+          fun fl hfl pg hpg => by obtain ⟨fl0, h1, h2⟩ := hTermFlatPages.2.2.2.2.2.2.2.1 fl hfl pg hpg; exact hfb0 fl0 h1 pg h2,
+          fun fl hfl pg hpg => by obtain ⟨fl0, h1, h2⟩ := hTermFlatPages.2.2.2.2.2.2.2.2 fl hfl pg hpg; exact hu0 fl0 h1 pg h2,
           fun fl hfl pg hpg => by
             rw [hNoEq] at hfl
             obtain ⟨fl0, h1, h2⟩ := hAnFlatPages fl hfl pg hpg
@@ -6499,7 +6567,7 @@ private theorem ActiveBatch.of_dispatch_init
             exact hnk0 fl0 h1 pg h2,
           fun fa hfa fl hfl pg hpg => hum0 fa (hMapKeep ▸ hfa) fl hfl pg hpg,
           hnmap0, hni0, hd0,
-          fun hi hhi => hhi0 hi (by rw [← hBack.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1]; exact hhi)⟩
+          fun hi hhi => hhi0 hi (by rw [← hBack.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1]; exact hhi)⟩
       extendsImage := fun img _ prior => by
         obtain ⟨w⟩ := prior
         have hPc := arenaCell_agree hp.terms.store.terms.store.packed htPhys.store.terms.store.packed hArenas.packed
@@ -6508,6 +6576,7 @@ private theorem ActiveBatch.of_dispatch_init
         have hWc := arenaCell_agree hp.terms.store.terms.store.wide_masks htPhys.store.terms.store.wide_masks hArenas.wide_masks
         have hNc := arenaCell_agree hp.terms.store.terms.store.nats htPhys.store.terms.store.nats hArenas.nats
         have hSc := arenaCell_agree hp.terms.store.terms.store.strs htPhys.store.terms.store.strs hArenas.strs
+        have hBc := arenaCell_agree hp.terms.store.terms.store.byte_arrays htPhys.store.terms.store.byte_arrays hArenas.byte_arrays
         have hUc := arenaCell_agree hp.terms.levels.mem htPhys.levels.mem hLevelsVals
         have hPl := arenaLen_agree hp.terms.store.terms.store.packed htPhys.store.terms.store.packed hArenas.packed
         have hEl := arenaLen_agree hp.terms.store.terms.store.extra htPhys.store.terms.store.extra hArenas.extra
@@ -6515,6 +6584,7 @@ private theorem ActiveBatch.of_dispatch_init
         have hWl := arenaLen_agree hp.terms.store.terms.store.wide_masks htPhys.store.terms.store.wide_masks hArenas.wide_masks
         have hNl := arenaLen_agree hp.terms.store.terms.store.nats htPhys.store.terms.store.nats hArenas.nats
         have hSl := arenaLen_agree hp.terms.store.terms.store.strs htPhys.store.terms.store.strs hArenas.strs
+        have hBl := arenaLen_agree hp.terms.store.terms.store.byte_arrays htPhys.store.terms.store.byte_arrays hArenas.byte_arrays
         have hUl := arenaLen_agree hp.terms.levels.mem htPhys.levels.mem hLevelsVals
         exact ⟨{ w with
           packedLe := by change _ ≤ arenaLen tFrozen.scope.packed; rw [hPl]; exact w.packedLe
@@ -6523,6 +6593,7 @@ private theorem ActiveBatch.of_dispatch_init
           wideMasksLe := by change _ ≤ arenaLen tFrozen.scope.wide_masks; rw [hWl]; exact w.wideMasksLe
           natsLe := by change _ ≤ arenaLen tFrozen.scope.nats; rw [hNl]; exact w.natsLe
           strsLe := by change _ ≤ arenaLen tFrozen.scope.strs; rw [hSl]; exact w.strsLe
+          byteArraysLe := by change _ ≤ arenaLen tFrozen.scope.byte_arrays; rw [hBl]; exact w.byteArraysLe
           levelsLe := by change _ ≤ arenaLen tFrozen.u.levels; rw [hUl]; exact w.levelsLe
           namesLe := by change _ ≤ arenaLen namesOwner; rw [hOwnerLen]; exact w.namesLe
           prefixKeys := fun i hi => by change (arenaCell keysOwner i).bind _ = _; rw [hOwnerKCell]; exact w.prefixKeys i hi
@@ -6543,6 +6614,7 @@ private theorem ActiveBatch.of_dispatch_init
           prefixWideMasks := fun i hi v hcell => w.prefixWideMasks i hi v (by rwa [hWc] at hcell)
           prefixNats := fun i hi v hcell => w.prefixNats i hi v (by rwa [hNc] at hcell)
           prefixStrs := fun i hi v hcell => w.prefixStrs i hi v (by rwa [hSc] at hcell)
+          prefixByteArrays := fun i hi v hcell => w.prefixByteArrays i hi v (by rwa [hBc] at hcell)
           declsFlat := w.declsFlat }⟩
       freeTailEmpty := hFreeTail
       pool := fun st hst => ⟨entry.caches.pool st hst, entry.caches.poolPhys st hst⟩
@@ -6582,6 +6654,7 @@ private theorem ActiveBatch.fork_leased
   obtain ⟨⟨⟨_, _⟩, wO⟩, hw, hsc⟩ := bind_eq_ok hsc
   obtain ⟨⟨⟨_, _⟩, nO⟩, hn, hsc⟩ := bind_eq_ok hsc
   obtain ⟨⟨⟨_, _⟩, sO⟩, hs, hsc⟩ := bind_eq_ok hsc
+  obtain ⟨⟨⟨_, _⟩, bO⟩, hb, hsc⟩ := bind_eq_ok hsc
   obtain ⟨⟨⟨_, _⟩, fbO⟩, hfb, hsc⟩ := bind_eq_ok hsc
   obtain ⟨⟨⟨hC, hL⟩, hO⟩, hh, hsc⟩ := bind_eq_ok hsc
   have hsc :
@@ -6592,16 +6665,16 @@ private theorem ActiveBatch.fork_leased
         let c3 ← verified_cache.Cache.Insts.CoreDefaultDefault.default
         let i ← pO.len
         Result.ok ((({
-            packed := _, extra := _, level_args := _, wide_masks := _, nats := _, strs := _,
+            packed := _, extra := _, level_args := _, wide_masks := _, nats := _, strs := _, byte_arrays := _,
             free_bounds := _, free_tail := alloc.vec.Vec.new U32, free_tail_base := core.num.Usize.MAX,
             hints := hC, free_names := c, subst_cache := c1, abstract_cache := c2, block_cache := c3,
             values := alloc.vec.Vec.new U32, base_len := i } : scope_backend.Storage),
           ({
-            packed := _, extra := _, level_args := _, wide_masks := _, nats := _, strs := _,
+            packed := _, extra := _, level_args := _, wide_masks := _, nats := _, strs := _, byte_arrays := _,
             free_bounds := _, hints := hL } : scope_backend.StorageLease)),
           { s.t.scope with
             packed := pO, extra := eO, level_args := laO, wide_masks := wO, nats := nO,
-            strs := sO, free_bounds := fbO, hints := hO })) = Result.ok ((scC, _), scO) := hsc
+            strs := sO, byte_arrays := bO, free_bounds := fbO, hints := hO })) = Result.ok ((scC, _), scO) := hsc
   obtain ⟨_, _, hsc⟩ := bind_eq_ok hsc
   obtain ⟨_, _, hsc⟩ := bind_eq_ok hsc
   obtain ⟨_, _, hsc⟩ := bind_eq_ok hsc
@@ -6644,12 +6717,13 @@ private theorem ActiveBatch.fork_leased
   obtain ⟨_, _, _, _, rfl, _, hwAdd⟩ := arena_fork_leased_meta h.termsPhys.store.terms.store.wide_masks hw
   obtain ⟨_, _, _, _, rfl, _, hnAdd⟩ := arena_fork_leased_meta h.termsPhys.store.terms.store.nats hn
   obtain ⟨_, _, _, _, rfl, _, hsAdd⟩ := arena_fork_leased_meta h.termsPhys.store.terms.store.strs hs
+  obtain ⟨_, _, _, _, rfl, _, hbAdd⟩ := arena_fork_leased_meta h.termsPhys.store.terms.store.byte_arrays hb
   obtain ⟨_, _, _, _, rfl, _, hfbAdd⟩ := arena_fork_leased_meta h.termsPhys.store.terms.store.free_bounds hfb
   obtain ⟨_, _, _, _, rfl, _, hlAdd⟩ := arena_fork_leased_meta h.termsPhys.levels.mem hl
   obtain ⟨rfl, _, hhhAdd⟩ := interner_fork_leased_meta _ _ _ _ hhh
   obtain ⟨rfl, _, hhpAdd⟩ := interner_fork_leased_meta _ _ _ _ hhp
   obtain ⟨rfl, _, hmAdd⟩ := interner_fork_leased_meta _ _ _ _ hm
-  obtain ⟨np, ne, na, nw, nn, ns, nf, nh, nprev, nl, nm⟩ := h.termLeases
+  obtain ⟨np, ne, na, nw, nn, ns, nb, nf, nh, nprev, nl, nm⟩ := h.termLeases
   have hChildForkStep := forkTerms_cells h.termsPhys hcPhys hcArenas hcLevels hfork0
   have hChildFork : TermsForkEq _ s₀.t :=
     hChildForkStep.trans ⟨h.termsEq, h.nodeArenas, h.levelMap⟩
@@ -6668,7 +6742,7 @@ private theorem ActiveBatch.fork_leased
       termsEq := h.termsEq
       envHandles := h.envHandles
       termLeases := ⟨by rw [hpAdd, np], by rw [heAdd, ne], by rw [hlaAdd, na], by rw [hwAdd, nw],
-        by rw [hnAdd, nn], by rw [hsAdd, ns], by rw [hfbAdd, nf], by rw [hhhAdd, nh],
+        by rw [hnAdd, nn], by rw [hsAdd, ns], by rw [hbAdd, nb], by rw [hfbAdd, nf], by rw [hhhAdd, nh],
         by rw [hhpAdd, nprev], by rw [hlAdd, nl], by rw [hmAdd, nm]⟩
       freeTailEmpty := h.freeTailEmpty
       hintChains := fun prior => by
@@ -7148,7 +7222,7 @@ theorem check_queued_with_order_simP
   obtain ⟨empty, hempty, run⟩ := run.lift_bind
   cases empty
   · rw [dite_eq_right Bool.false_ne_true] at run
-    erw [Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L041_0.eq_body] at run
+    erw [Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L042_0.eq_body] at run
     obtain ⟨⟨settled, guarded⟩, body, ret⟩ := run.bind_lift
     have result : Result.ok (settled, { guarded with transaction_failed := false }) = .ok (r, out) := by
       simp only [core.mem.replace, entry.notFailed.1] at ret
@@ -7211,10 +7285,10 @@ theorem flush_with_order_simP
   obtain ⟨⟨checked, mid⟩, first, last, rfl, hcheck, hfinish⟩ := BodyRun.bind hrun
   obtain ⟨_, hfirst, _⟩ := SimpleReplies.split legal
   obtain ⟨frame, hok⟩ := check_queued_with_order_simP hrep safe inv hfirst hcheck
-  change BodyRun ((Leap.Host.Twin.Body.Kernel.core.result.Result.and_then.i3263203804.LeapRefinement.Host.Twin.Bodies.L042_0
+  change BodyRun ((Leap.Host.Twin.Body.Kernel.core.result.Result.and_then.i3263203804.LeapRefinement.Host.Twin.Bodies.L043_0
     checked mid).bind fun result => Body.lift (parse.transaction.Input.transaction_result mid result)) _ _ _ at hfinish
   obtain ⟨post, hand, htransaction⟩ := BodyRun.bind_lift hfinish
-  rw [Leap.Host.Twin.Body.Kernel.core.result.Result.and_then.i3263203804.LeapRefinement.Host.Twin.Bodies.L042_0.eq_body] at hand
+  rw [Leap.Host.Twin.Body.Kernel.core.result.Result.and_then.i3263203804.LeapRefinement.Host.Twin.Bodies.L043_0.eq_body] at hand
   cases checked with
   | Ok u =>
     cases u
@@ -7347,7 +7421,7 @@ theorem rep_checkpoint_okP
       unfold parse.transaction.Input.checkpoint_after_flush
       have hp := hrep.2.2.1.core
       have frozen := terms_freeze_src hp.terms.store.terms.store.packed.base
-        (fun fm hfm => by have hlm := hp.unpacked.2.2.2.2.2.2.2.2.1; rw [hlm] at hfm; cases hfm)
+        (fun fm hfm => by have hlm := hp.unpacked.2.2.2.2.2.2.2.2.2.1; rw [hlm] at hfm; cases hfm)
         hq freezeRun
       have beginning := environment_begin_src beginLegal beginRun
       simp only [requestRun, frozen, beginning, bind_ok]
@@ -7380,7 +7454,7 @@ private theorem begin_transaction_readyP {s : parse.Input} {ev : env.Environment
     change Std.bind (env.MapLedger.held s.env.decls_ledger)
       (fun b => if b then Result.ok true else Result.ok (decide (s.env.saved_decls_undo > 0#usize))) = _
     rw [checkpoint_held_of_empty unleased.1, bind_ok]
-    simp [unleased.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2]
+    simp [unleased.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2]
   have noDecls : declsHeld = false := Result.ok_injective (hdecls.symm.trans decls)
   subst declsHeld
   replace run := (body_dite_neg Bool.false_ne_true).symm.trans run
@@ -7597,7 +7671,7 @@ theorem rep_rollback_ownedP
     rw [termsEq] at frozenRun
     have frozenSource : term.Terms.freeze s.t = .ok frozen :=
       terms_freeze_src (s := s) hp.terms.store.terms.store.packed.base
-        (fun fm hfm => by have hlm := hp.unpacked.2.2.2.2.2.2.2.2.1; rw [hlm] at hfm; cases hfm)
+        (fun fm hfm => by have hlm := hp.unpacked.2.2.2.2.2.2.2.2.2.1; rw [hlm] at hfm; cases hfm)
         hq frozenRun
     have frozenPhysical := (terms_freeze_phys_frame hp.terms hp.termNames frozenSource).1
     have frozenBacking := terms_freeze_backing frozenSource
@@ -7607,7 +7681,7 @@ theorem rep_rollback_ownedP
     obtain ⟨rewound, _, rewind, run⟩ := body_bind_ok run
     have rewindSource := Leap.Host.Transfer.term.Terms.rewind_unpacked_src
       frozenPhysical.store.terms.store
-      frozenUnpacked.2.2.2.2.2.2.2.2.1 legal rewind
+      frozenUnpacked.2.2.2.2.2.2.2.2.2.1 legal rewind
     have legal := cursor_after legal rewind
     obtain ⟨scratch, forgotten, run⟩ := body_bind_lift_ok run
     have scratchShape :
@@ -7644,18 +7718,19 @@ theorem rep_rollback_ownedP
     have kept := env_rollback_backing rollEnvSource
     have nameFlat : ev.name_map.flat = none := by
       have packed := kept.2.2.2.2.2.2.1
-      rw [hp.unpacked.2.2.2.2.2.2.2.2.2.2.2.1] at packed
+      rw [hp.unpacked.2.2.2.2.2.2.2.2.2.2.2.2.1] at packed
       exact Option.isNone_iff_eq_none.mp packed
     have declFlat : ev.decls.flat = none := by
       have packed := kept.2.2.2.2.2.2.2.2.1
-      rw [hp.unpacked.2.2.2.2.2.2.2.2.2.2.2.2.2] at packed
+      rw [hp.unpacked.2.2.2.2.2.2.2.2.2.2.2.2.2.2] at packed
       exact Option.isNone_iff_eq_none.mp packed
     obtain ⟨refreshed, _, refresh, run⟩ := body_bind_ok run
     let beforeRefresh : parse.Input := { scratch with
       env := ev, names := names, levels := levels, exprs := exprs, count := m.cp.count, recording_deps := false,
       stream_memo := { param_ok := streamParamsOk, deps_ok := streamDepsOk },
       dependencies := deps, level_masks := masks, expr_param_ok := paramsOk,
-      dependency_undo := undoTail, string_package := m.cp.string_package, views := views }
+      dependency_undo := undoTail, byte_array_package := m.cp.byte_array_package,
+      string_package := m.cp.string_package, views := views }
     have idle : ViewsIdle beforeRefresh rest.length := viewsIdle.congr rfl rfl
     have refreshedSource := Leap.Host.Transfer.parse.views.Input.refresh_context_src
       (self := beforeRefresh) (force := true)
@@ -7904,18 +7979,18 @@ local macro "unpacked_arc_map " arc:ident mapBody:ident " at " run:ident
 private theorem unpackedVisitLevelInterner {o : Option InputId} {q rest : Cursor pureSignature}
     {cache : verified_interner.Interner level_ast.Univ U32} {budget : parse.pages.Budget} {out}
     (hq : AllReplies (LegalReply pureSessionProgram.closures o) q) (hf : cache.base.flat = none)
-    (h : evalReleaseBody (i2808477289.LeapRefinement.Host.Twin.Bodies.L001_4
+    (h : evalReleaseBody (i2808477289.LeapRefinement.Host.Twin.Bodies.L001_5
       budget cache) q = .ok (out, rest)) : out = (budget, cache) := by
-  unfold i2808477289.LeapRefinement.Host.Twin.Bodies.L001_4 at h
+  unfold i2808477289.LeapRefinement.Host.Twin.Bodies.L001_5 at h
   refine unpackedVisit ?_ ?_ h
   · intro p tail hmut
-    unfold i3170974163.LeapRefinement.Host.Twin.Bodies.L001_4 at hmut
+    unfold i3170974163.LeapRefinement.Host.Twin.Bodies.L001_5 at hmut
     refine unpackedCachePagesMut (wrap := fun base => { cache with base := base }) ?_ hmut
     intro result remain harc
-    unpacked_arc_map i1516972294.LeapRefinement.Host.Twin.Bodies.L001_4
-      i3513541095.LeapRefinement.Host.Twin.Bodies.L001_4 at harc with hq, hf
+    unpacked_arc_map i1516972294.LeapRefinement.Host.Twin.Bodies.L001_5
+      i3513541095.LeapRefinement.Host.Twin.Bodies.L001_5 at harc with hq, hf
   · simp only [
-      Twin.Body.Kernel.verified_interner.Interner.Insts.Leap_kernelStoragePageCachePair.pages.i3267826927.LeapRefinement.Host.Twin.Bodies.L001_4,
+      Twin.Body.Kernel.verified_interner.Interner.Insts.Leap_kernelStoragePageCachePair.pages.i3267826927.LeapRefinement.Host.Twin.Bodies.L001_5,
       alloc.sync.Arc.deref, lift, bind_ok, storage.Map.Insts.Leap_kernelStoragePageCachePair.pages,
       hf, core.option.Option.as_ref]
 
@@ -7924,64 +7999,71 @@ start_proof unpackedScopeTrimPass {o : Option InputId} {q rest : Cursor pureSign
     (hq : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (h : evalReleaseBody (Twin.Body.Kernel.scope_backend.Storage.trim_pass s.t.scope budget)
       q = .ok (out, rest)) : out = (s.t.scope, budget) := by
-  obtain ⟨hp, he, ha, hw, hn, hs, hb, _⟩ := hu
+  obtain ⟨hp, he, ha, hw, hn, hs, hbytes, hb, _⟩ := hu
   unfold Twin.Body.Kernel.scope_backend.Storage.trim_pass at h
   obtain ⟨a, q₁, run, h⟩ := body_bind_ok h
   have legal₁ := releaseCursorSuffix hq run
   have eq : a = (budget, s.t.scope.packed) := by
-    unpacked_arena_visit i4227463359.LeapRefinement.Host.Twin.Bodies.L000_10
-      i3134639538.LeapRefinement.Host.Twin.Bodies.L000_10
-      i4120713175.LeapRefinement.Host.Twin.Bodies.L000_10 at run with s.t.scope.packed, hq, hp
+    unpacked_arena_visit i4227463359.LeapRefinement.Host.Twin.Bodies.L000_11
+      i3134639538.LeapRefinement.Host.Twin.Bodies.L000_11
+      i4120713175.LeapRefinement.Host.Twin.Bodies.L000_11 at run with s.t.scope.packed, hq, hp
   subst a
   obtain ⟨a, q₂, run, h⟩ := body_bind_ok h
   have legal₂ := releaseCursorSuffix legal₁ run
   have eq : a = (budget, s.t.scope.extra) := by
-    unpacked_arena_visit i2163598328.LeapRefinement.Host.Twin.Bodies.L000_10
-      i734584529.LeapRefinement.Host.Twin.Bodies.L000_10
-      i1458559391.LeapRefinement.Host.Twin.Bodies.L000_10 at run with s.t.scope.extra, legal₁, he
+    unpacked_arena_visit i2163598328.LeapRefinement.Host.Twin.Bodies.L000_11
+      i734584529.LeapRefinement.Host.Twin.Bodies.L000_11
+      i1458559391.LeapRefinement.Host.Twin.Bodies.L000_11 at run with s.t.scope.extra, legal₁, he
   subst a
   obtain ⟨a, q₃, run, h⟩ := body_bind_ok h
-  clear * - ha hw hn hs hb h run legal₂
+  clear * - ha hw hn hs hbytes hb h run legal₂
 
 resume_proof unpackedScopeTrimPass := by
   have legal₃ := releaseCursorSuffix legal₂ run
   have eq : a = (budget, s.t.scope.level_args) := by
-    unpacked_arena_visit i1273455923.LeapRefinement.Host.Twin.Bodies.L000_10
-      i1585774436.LeapRefinement.Host.Twin.Bodies.L000_10
-      i1685856456.LeapRefinement.Host.Twin.Bodies.L000_10 at run with s.t.scope.level_args, legal₂, ha
+    unpacked_arena_visit i1273455923.LeapRefinement.Host.Twin.Bodies.L000_11
+      i1585774436.LeapRefinement.Host.Twin.Bodies.L000_11
+      i1685856456.LeapRefinement.Host.Twin.Bodies.L000_11 at run with s.t.scope.level_args, legal₂, ha
   subst a
   obtain ⟨a, q₄, run, h⟩ := body_bind_ok h
-  clear * - hw hn hs hb h run legal₃
-
-resume_proof unpackedScopeTrimPass := by
   have legal₄ := releaseCursorSuffix legal₃ run
   have eq : a = (budget, s.t.scope.wide_masks) := by
-    unpacked_arena_visit i3390629112.LeapRefinement.Host.Twin.Bodies.L000_10
-      i4002152244.LeapRefinement.Host.Twin.Bodies.L000_10
-      i1788638063.LeapRefinement.Host.Twin.Bodies.L000_10 at run with s.t.scope.wide_masks, legal₃, hw
+    unpacked_arena_visit i3390629112.LeapRefinement.Host.Twin.Bodies.L000_11
+      i4002152244.LeapRefinement.Host.Twin.Bodies.L000_11
+      i1788638063.LeapRefinement.Host.Twin.Bodies.L000_11 at run with s.t.scope.wide_masks, legal₃, hw
   subst a
   obtain ⟨a, q₅, run, h⟩ := body_bind_ok h
+  clear * - hn hs hbytes hb h run legal₄
+
+resume_proof unpackedScopeTrimPass := by
   have legal₅ := releaseCursorSuffix legal₄ run
   have eq : a = (budget, s.t.scope.nats) := by
-    unpacked_arena_visit i2867786309.LeapRefinement.Host.Twin.Bodies.L000_10
-      i3656721854.LeapRefinement.Host.Twin.Bodies.L000_10
-      i1688405007.LeapRefinement.Host.Twin.Bodies.L000_10 at run with s.t.scope.nats, legal₄, hn
+    unpacked_arena_visit i2867786309.LeapRefinement.Host.Twin.Bodies.L000_11
+      i3656721854.LeapRefinement.Host.Twin.Bodies.L000_11
+      i1688405007.LeapRefinement.Host.Twin.Bodies.L000_11 at run with s.t.scope.nats, legal₄, hn
   subst a
   obtain ⟨a, q₆, run, h⟩ := body_bind_ok h
-  clear * - hs hb h run legal₅
-
-finish_proof unpackedScopeTrimPass := by
   have legal₆ := releaseCursorSuffix legal₅ run
   have eq : a = (budget, s.t.scope.strs) := by
-    unpacked_arena_visit i4170767556.LeapRefinement.Host.Twin.Bodies.L000_10
-      i3759648656.LeapRefinement.Host.Twin.Bodies.L000_10
-      i2189042690.LeapRefinement.Host.Twin.Bodies.L000_10 at run with s.t.scope.strs, legal₅, hs
+    unpacked_arena_visit i4170767556.LeapRefinement.Host.Twin.Bodies.L000_11
+      i3759648656.LeapRefinement.Host.Twin.Bodies.L000_11
+      i2189042690.LeapRefinement.Host.Twin.Bodies.L000_11 at run with s.t.scope.strs, legal₅, hs
+  subst a
+  obtain ⟨a, _, run, h⟩ := body_bind_ok h
+  clear * - hbytes hb h run legal₆
+
+finish_proof unpackedScopeTrimPass := by
+  have legal₇ := releaseCursorSuffix legal₆ run
+  have eq : a = (budget, s.t.scope.byte_arrays) := by
+    unpacked_arena_visit i3043381895.LeapRefinement.Host.Twin.Bodies.L000_11
+      i3780790392.LeapRefinement.Host.Twin.Bodies.L000_11
+      i2100825847.LeapRefinement.Host.Twin.Bodies.L000_11 at run with s.t.scope.byte_arrays, legal₆, hbytes
   subst a
   obtain ⟨a, _, run, h⟩ := body_bind_ok h
   have eq : a = (budget, s.t.scope.free_bounds) := by
-    unpacked_arena_visit i2163598328.LeapRefinement.Host.Twin.Bodies.L000_10
-      i734584529.LeapRefinement.Host.Twin.Bodies.L000_10
-      i1458559391.LeapRefinement.Host.Twin.Bodies.L000_10 at run with s.t.scope.free_bounds, legal₆, hb
+    unpacked_arena_visit i2163598328.LeapRefinement.Host.Twin.Bodies.L000_11
+      i734584529.LeapRefinement.Host.Twin.Bodies.L000_11
+      i1458559391.LeapRefinement.Host.Twin.Bodies.L000_11 at run with s.t.scope.free_bounds, legal₇, hb
   subst a
   exact (Result.ok_injective (Leap.Host.PureRun.body_lift_ok h).1).symm
 
@@ -7990,7 +8072,7 @@ start_proof unpackedEnvTrimPass {o : Option InputId} {q rest : Cursor pureSignat
     (hq : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (h : evalReleaseBody (Twin.Body.Kernel.env.Environment.trim_pass s.env budget) q = .ok (out, rest)) :
     out = (s.env, budget) := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, hn, hk, hm, hi, hd⟩ := hu
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, hn, hk, hm, hi, hd⟩ := hu
   unfold Twin.Body.Kernel.env.Environment.trim_pass at h
   obtain ⟨a, _, run, h⟩ := body_bind_ok h
   have legal₁ := releaseCursorSuffix hq run
@@ -8049,7 +8131,7 @@ private theorem unpackedVisitInput {o : Option InputId} {q rest : Cursor pureSig
     (h : evalReleaseBody (Twin.Body.Kernel.parse.pages.Budget.visit_input budget s) q = .ok (out, rest)) :
     out = (budget, s) := by
   have huFields := hu
-  obtain ⟨_, _, _, _, _, _, _, hlevels, hmap, _⟩ := huFields
+  obtain ⟨_, _, _, _, _, _, _, _, hlevels, hmap, _⟩ := huFields
   unfold Twin.Body.Kernel.parse.pages.Budget.visit_input at h
   obtain ⟨a, _, run, h⟩ := body_bind_ok h
   have legal₁ := releaseCursorSuffix hq run
@@ -8058,9 +8140,9 @@ private theorem unpackedVisitInput {o : Option InputId} {q rest : Cursor pureSig
   obtain ⟨a, _, run, h⟩ := body_bind_ok h
   have legal₂ := releaseCursorSuffix legal₁ run
   have eq : a = (budget, s.t.u.levels) := by
-    unpacked_arena_visit i1226498283.LeapRefinement.Host.Twin.Bodies.L001_4
-      i3409193514.LeapRefinement.Host.Twin.Bodies.L001_4
-      i3310733411.LeapRefinement.Host.Twin.Bodies.L001_4 at run with s.t.u.levels, legal₁, hlevels
+    unpacked_arena_visit i1226498283.LeapRefinement.Host.Twin.Bodies.L001_5
+      i3409193514.LeapRefinement.Host.Twin.Bodies.L001_5
+      i3310733411.LeapRefinement.Host.Twin.Bodies.L001_5 at run with s.t.u.levels, legal₁, hlevels
   subst a
   obtain ⟨a, _, run, h⟩ := body_bind_ok h
   have legal₃ := releaseCursorSuffix legal₂ run
@@ -8389,6 +8471,7 @@ private theorem extendingBase_of_prefix {s : parse.Input} {t : term.Terms}
     wideMasksLe := w.wideMasksLe.trans (arenaLen_le_of_extends wf.wide_masks wf'.wide_masks cell.wide_masks)
     natsLe := w.natsLe.trans (arenaLen_le_of_extends wf.nats wf'.nats cell.nats)
     strsLe := w.strsLe.trans (arenaLen_le_of_extends wf.strs wf'.strs cell.strs)
+    byteArraysLe := w.byteArraysLe.trans (arenaLen_le_of_extends wf.byte_arrays wf'.byte_arrays cell.byte_arrays)
     levelsLe := w.levelsLe.trans (arenaLen_le_of_extends old.levels.mem new.levels.mem grow.2.2.2.1)
     namesLe := w.namesLe
     prefixKeys := w.prefixKeys
@@ -8401,6 +8484,7 @@ private theorem extendingBase_of_prefix {s : parse.Input} {t : term.Terms}
     prefixWideMasks := ?_
     prefixNats := ?_
     prefixStrs := ?_
+    prefixByteArrays := ?_
     declsFlat := w.declsFlat }⟩
   · intro i hi
     have read := w.prefixLevels i hi
@@ -8436,6 +8520,9 @@ private theorem extendingBase_of_prefix {s : parse.Input} {t : term.Terms}
   · intro i hi val atNew
     rw [arenaCell_eq_of_extension wf.strs cell.strs (hi.trans_le w.strsLe)] at atNew
     exact w.prefixStrs i hi val atNew
+  · intro i hi val atNew
+    rw [arenaCell_eq_of_extension wf.byte_arrays cell.byte_arrays (hi.trans_le w.byteArraysLe)] at atNew
+    exact w.prefixByteArrays i hi val atNew
 
 private theorem singleBaseImage_of_packing {s : parse.Input} {t' : term.Terms}
     {img : Option (alloc.sync.Arc flat.Image)}
@@ -8443,7 +8530,7 @@ private theorem singleBaseImage_of_packing {s : parse.Input} {t' : term.Terms}
     (hmap : Layered.Session.MapKeep s.t t')
     (himg : SingleBaseImage s img) : SingleBaseImage { s with t := t' } img := by
   simpa only [SingleBaseImage, hpk.packed, hpk.extra, hpk.level_args, hpk.wide_masks,
-    hpk.nats, hpk.strs, hpk.free_bounds, hpk.levels,
+    hpk.nats, hpk.strs, hpk.byte_arrays, hpk.free_bounds, hpk.levels,
     (show t'.u.map.base.flat = s.t.u.map.base.flat from hmap), packedHintsKept hbk] using himg
 
 private theorem flushInput_of_query_terms {s : parse.Input} {k : Model.K} {g : RepGhost}
@@ -8489,7 +8576,7 @@ private theorem flushInput_of_query_terms {s : parse.Input} {k : Model.K} {g : R
         env0.grow hxN before.terms.levels.mem hp'.levels.mem hxL
       have hWext := staticWorld_extends_grow (kn := ctx.known) (by rw [← same]; exact dead) env0 env1 hxN hxL
         (fun _ _ h => h) (fun _ _ h => h) (fun _ _ h => h)
-      exact ⟨same, jobRows, G, hrows, known, env1, inv0.mono_world hWext (fun _ _ _ h => h), locs⟩
+      exact ⟨same, jobRows, G, hrows, known, env1, inv0.mono_world hWext (fun _ _ _ h => h) (fun _ _ _ h => h) (fun _ _ h => ⟨h.1, h.2⟩), locs⟩
   have hpoolPhys : ∀ st ∈ out.stores.val, StorePhysOK st t'.scope s.env.names := fun st mem =>
     storePhysOK_mono before.terms.store.terms.store hp'.store.terms.store
       before.keys.tables.1 before.keys.tables.1 (preCaches.poolPhys st mem) grow.1 grow.2.1
@@ -8510,7 +8597,7 @@ private theorem flushInput_of_query_terms {s : parse.Input} {k : Model.K} {g : R
         · cases h
         · exact .inr ⟨y, hxN.cells _ _ hy⟩
   have hlit : LiteralAdmission out := by
-    refine ⟨preCaches.literals.cached, fun u nm hm hl => ?_⟩
+    refine ⟨preCaches.literals.cached, preCaches.literals.cachedBytes, fun u nm hm hl => ?_⟩
     obtain ⟨y, hy⟩ := preCaches.entry.1.2.2.present hm
     obtain ⟨raw, hraw⟩ := before.terms.store.terms.decodes u
       (termCell_some_lt before.terms.store.terms.store.packed hy)
@@ -8519,19 +8606,21 @@ private theorem flushInput_of_query_terms {s : parse.Input} {k : Model.K} {g : R
     have hcell : ∀ z, termCell t'.scope e.val = some z → termCell s.t.scope e.val = some z :=
       fun z hz => by rw [hx', Option.some.inj ((hxN.cells _ _ hx').symm.trans hz)]
     have needs' : ((∃ k, termCell s.t.scope e.val = some (.Nat k)) ∧ nm ∈ natLitNames) ∨
-        ((∃ str, termCell s.t.scope e.val = some (.Str str)) ∧ nm ∈ strLitNames) := by
-      rcases needs with ⟨⟨k, cell⟩, mem⟩ | ⟨⟨str, cell⟩, mem⟩
+        ((∃ str, termCell s.t.scope e.val = some (.Str str)) ∧ nm ∈ strLitNames) ∨
+        ((∃ bs, termCell s.t.scope e.val = some (.ByteArray bs)) ∧ nm ∈ byteArrayLitNames) := by
+      rcases needs with ⟨⟨k, cell⟩, mem⟩ | ⟨⟨str, cell⟩, mem⟩ | ⟨⟨bs, cell⟩, mem⟩
       · exact .inl ⟨⟨k, hcell _ cell⟩, mem⟩
-      · exact .inr ⟨⟨str, hcell _ cell⟩, mem⟩
+      · exact .inr (.inl ⟨⟨str, hcell _ cell⟩, mem⟩)
+      · exact .inr (.inr ⟨⟨bs, hcell _ cell⟩, mem⟩)
     exact preCaches.literals.memo u nm hm ⟨e, below', needs'⟩
-  have hspOK : StringPackageOK out := by
-    refine ⟨fun hf nm hnm => ?_, fun e x hm hc => ?_⟩
-    · obtain ⟨text, h, d, hsp, hcell, hspell, hdecl, hu, hp, hden⟩ := preCaches.stringPackageSafe.1 hf nm hnm
+  have hspOK : LiteralPackagesOK out := by
+    intro pkg; refine ⟨fun hf nm hnm => ?_, fun e x hm hc => ?_⟩
+    · obtain ⟨text, h, d, hsp, hcell, hspell, hdecl, hu, hp, hden⟩ := (preCaches.literalPackagesSafe pkg).1 hf nm hnm
       exact ⟨text, h, d, hsp, hcell, hspell, hdecl, hu, hp, hden.mono grow⟩
     · obtain ⟨y, hy⟩ := preCaches.entry.1.2.2.present hm
-      have hyx : y = .Str x := Option.some.inj ((hxN.cells _ _ hy).symm.trans hc)
+      have hyx : y = pkg.node x := Option.some.inj ((hxN.cells _ _ hy).symm.trans hc)
       subst hyx
-      exact preCaches.stringPackageSafe.2 e x hm hy
+      exact (preCaches.literalPackagesSafe pkg).2 e x hm hy
   have hnatVis : NatLiteralVisibleOK out :=
     preCaches.natLitVisible.of_transport grow.2.2.2.2.2 (fun _ h => h)
       (fun e n hm hc => by
@@ -9043,14 +9132,14 @@ private theorem flushPhysical_denotationArenas {s : parse.Input} {rows : U32 →
     (hp : FlushPhysical s rows) : DenotationArenasOK s :=
   ⟨hp.keys, hp.terms, hp.termNames⟩
 
-private theorem flushInput_stringFlag {s : parse.Input} {k : Model.K} {g : RepGhost}
-    (flag : Bool) (hrep : FlushInput s k g)
-    (cached : flag = true → ∀ nm ∈ strLitNames, Spelled s.env nm)
-    (admitted : flag = true → StringPackageAdmitted s)
-    (mono : s.string_package = true → flag = true) :
-    FlushInput { s with string_package := flag } k g ∧
-      FlushFrame s { s with string_package := flag } g := by
-  let out : parse.Input := { s with string_package := flag }
+private theorem flushInput_packageFlags {s : parse.Input} {k : Model.K} {g : RepGhost}
+    (flags : Bool × Bool) (hrep : FlushInput s k g)
+    (cached : CachedPackages s.env flags)
+    (admitted : ∀ pkg : LiteralPackage, pkg.flag flags = true → LiteralPackageAdmitted s pkg.names)
+    (mono : PackageMono (packageFlags s) flags) :
+    FlushInput { s with byte_array_package := flags.1, string_package := flags.2 } k g ∧
+      FlushFrame s { s with byte_array_package := flags.1, string_package := flags.2 } g := by
+  let out : parse.Input := { s with byte_array_package := flags.1, string_package := flags.2 }
   have hphys : FlushPhysical out g.rows := {
     terms := hrep.phys.terms
     termNames := hrep.phys.termNames
@@ -9068,10 +9157,10 @@ private theorem flushInput_stringFlag {s : parse.Input} {k : Model.K} {g : RepGh
     declsFlat := hrep.phys.declsFlat
     closuresFlat := hrep.phys.closuresFlat
   }
-  have lit : LiteralAdmission out := ⟨cached, hrep.caches.literals.memo⟩
-  have spOK : StringPackageOK out :=
-    ⟨fun hf nm hnm => admitted hf nm hnm,
-     fun e x hmark hcell => mono (hrep.caches.stringPackageSafe.2 e x hmark hcell)⟩
+  have lit : LiteralAdmission out := ⟨cached.1, cached.2, hrep.caches.literals.memo⟩
+  have spOK : LiteralPackagesOK out := fun pkg =>
+    ⟨fun hf nm hnm => admitted pkg hf nm hnm,
+     fun e x hmark hcell => mono pkg ((hrep.caches.literalPackagesSafe pkg).2 e x hmark hcell)⟩
   have hx : ArenasExtend s out := ArenasExtend.refl s
   have fp : FingerprintsAgree s out := ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ h => h,
     fun n d h => by rw [declaration_identity_congr n rfl rfl rfl rfl]; exact h⟩
@@ -9089,7 +9178,7 @@ private theorem flushInput_stringFlag {s : parse.Input} {k : Model.K} {g : RepGh
     growth := ArenasExtend.refl _
     physical := hphys
     termsBacking := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-      rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, id⟩
+      rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, id⟩
     envBacking := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
     mapKeep := rfl
     env := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
@@ -9115,25 +9204,26 @@ private theorem flushInput_stringFlag {s : parse.Input} {k : Model.K} {g : RepGh
   }
   exact ⟨hrep', hframe⟩
 
-private theorem query_checkStringLiterals_step {o : Option InputId} {q rest : Cursor pureSignature}
+private theorem query_checkLiteralPackages_step {o : Option InputId} {q rest : Cursor pureSignature}
     {s s' : parse.Input} {k : Model.K} {g : RepGhost} {e : U32}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (hrep : FlushInput s k g)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.parse.Input.check_string_literals s e).eval
-      (Twin.Body.Kernel.parse.Input.check_string_literals s e).entry q = .ok ((r, s'), rest)) :
-    s' = { s with string_package := s'.string_package } ∧
+    (run : (Twin.Body.Kernel.parse.Input.check_literal_packages s e).eval
+      (Twin.Body.Kernel.parse.Input.check_literal_packages s e).entry q = .ok ((r, s'), rest)) :
+    s' = { s with byte_array_package := s'.byte_array_package, string_package := s'.string_package } ∧
     FlushInput s' k g ∧ FlushFrame s s' g := by
   have wf := hrep.phys.terms.store.terms.store
-  have hsrc : s.check_string_literals e = .ok (r, s') :=
-    Leap.Host.Transfer.parse.Input.check_string_literals_src wf.packed wf.extra wf.level_args
+  have hsrc : s.check_literal_packages e = .ok (r, s') :=
+    Leap.Host.Transfer.parse.Input.check_literal_packages_src wf.packed wf.extra wf.level_args
       hrep.phys.terms.levels.mem hrep.phys.keys.tables.1 hrep.phys.nameMapFlat hrep.phys.declsFlat
       hrep.phys.closuresFlat legal run
   obtain ⟨same, ready, admitted, mono, _⟩ :=
-    check_string_literals_flag hrep.phys.keys.tables hrep.phys.terms.store.terms
-      hrep.caches.literals.cached hrep.caches.stringPackageSafe.1 hsrc
-  obtain ⟨hrep', hframe⟩ := flushInput_stringFlag s'.string_package hrep ready admitted mono
-  rw [← same] at hrep' hframe
+    check_literal_packages_flag hrep.phys.keys.tables hrep.phys.terms.store.terms
+      (namedDecls_of_rows hrep.phys.envRows) hrep.caches.literals.packages (fun pkg => (hrep.caches.literalPackagesSafe pkg).1) hsrc
+  obtain ⟨hrep', hframe⟩ := flushInput_packageFlags (packageFlags s') hrep ready admitted mono
+  have flags : s' = { s with byte_array_package := (packageFlags s').1, string_package := (packageFlags s').2 } := same
+  rw [← flags] at hrep' hframe
   exact ⟨same, hrep', hframe⟩
 
 private theorem safeRows_flushed_mono {s s' : parse.Input} {k : Model.K} {g : RepGhost}
@@ -9569,7 +9659,7 @@ start_proof query_simP_proof {o : Option InputId} {used rest : Cursor pureSignat
           dsimp only at run4
           obtain ⟨hself2, hnd⟩ := hS2.1 self2 rfl
           subst self2
-          -- Decompose s3 and s4 (has_free_at + check_string_literals)
+          -- Decompose s3 and s4 (has_free_at + check_literal_packages)
           obtain ⟨s3, q3, s3Run, run5⟩ := MBody.evalWith_bind_ok run4
           obtain ⟨u3, hq3⟩ := member_prefix hpre _ _ s3Run
           obtain ⟨uAfter3, hafter3⟩ := member_prefix hpre _ _ run5
@@ -9593,7 +9683,7 @@ start_proof query_simP_proof {o : Option InputId} {used rest : Cursor pureSignat
           have hS4 :
               (∀ self3 query2, s4 = .inl (self3, query2) →
                 query2 = qry ∧
-                self3 = { self1 with string_package := self3.string_package } ∧
+                self3 = { self1 with byte_array_package := self3.byte_array_package, string_package := self3.string_package } ∧
                 FlushInput self3 k.flushed g ∧ FlushFrame self1 self3 g ∧
                 (match (generalizing := false) qry with
                   | .Whnf e | .Infer e => scope_backend.Storage.has_free_at self3.t.scope e = .ok false
@@ -9606,7 +9696,7 @@ start_proof query_simP_proof {o : Option InputId} {used rest : Cursor pureSignat
                 (hqryE : match (generalizing := false) qry with | .Whnf e' | .Infer e' => e' = e | .DefEq _ _ => False) :
                 (∀ self3 query2, s4 = .inl (self3, query2) →
                   query2 = qry ∧
-                  self3 = { self1 with string_package := self3.string_package } ∧
+                  self3 = { self1 with byte_array_package := self3.byte_array_package, string_package := self3.string_package } ∧
                   FlushInput self3 k.flushed g ∧ FlushFrame self1 self3 g ∧
                   (match (generalizing := false) qry with
                     | .Whnf e | .Infer e => scope_backend.Storage.has_free_at self3.t.scope e = .ok false
@@ -9651,7 +9741,7 @@ start_proof query_simP_proof {o : Option InputId} {used rest : Cursor pureSignat
                 have hlegLit : AllReplies (LegalReply pureSessionProgram.closures o) uLit :=
                   fun x hx => hlegFreeRest x (List.mem_append_left _ hx)
                 obtain ⟨same3, hrep3, hframe3⟩ :=
-                  query_checkStringLiterals_step hrep1 hlegLit (body_truncate _ (hqLit ▸ litRun))
+                  query_checkLiteralPackages_step hrep1 hlegLit (body_truncate _ (hqLit ▸ litRun))
                 obtain ⟨done, _⟩ := MBody.evalWith_lift_ok s4Run
                 cases r1 with
                 | Err e1 =>
@@ -9745,7 +9835,7 @@ start_proof query_simP_proof {o : Option InputId} {used rest : Cursor pureSignat
                   have hlegL1Rest : AllReplies (LegalReply pureSessionProgram.closures o) uL1Rest :=
                     fun x hx => hlegF2Rest x (List.mem_append_right _ hx)
                   obtain ⟨same3, hrep3, hframe3⟩ :=
-                    query_checkStringLiterals_step hrep1 hlegL1 (body_truncate _ (hqL1 ▸ litRun1))
+                    query_checkLiteralPackages_step hrep1 hlegL1 (body_truncate _ (hqL1 ▸ litRun1))
                   cases r1 with
                   | Err e1 =>
                     dsimp only at s3Run
@@ -9767,8 +9857,8 @@ start_proof query_simP_proof {o : Option InputId} {used rest : Cursor pureSignat
                     have hlegL2 : AllReplies (LegalReply pureSessionProgram.closures o) uL2 :=
                       fun x hx => hlegL1Rest x (List.mem_append_left _ hx)
                     obtain ⟨same4, hrep4, hframe4⟩ :=
-                      query_checkStringLiterals_step hrep3 hlegL2 (body_truncate _ (hqL2 ▸ litRun2))
-                    have same14 : s4' = { self1 with string_package := s4'.string_package } := by
+                      query_checkLiteralPackages_step hrep3 hlegL2 (body_truncate _ (hqL2 ▸ litRun2))
+                    have same14 : s4' = { self1 with byte_array_package := s4'.byte_array_package, string_package := s4'.string_package } := by
                       rw [same4, same3]
                     obtain ⟨done, _⟩ := MBody.evalWith_lift_ok s3Run
                     cases r2 with
