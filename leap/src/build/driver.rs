@@ -3738,8 +3738,8 @@ fn cache_scope(
     }
     Some(match verdict {
         FileNameVerdict::Unobserved => Scope::Portable,
-        FileNameVerdict::Prefix { last, digest } => Scope::Conditional { prefix: Some((last, digest)) },
-        FileNameVerdict::Full => Scope::Conditional { prefix: None },
+        FileNameVerdict::Prefix { last, digest } => Scope::Conditional { prefix: Some((last, digest)), named: false },
+        FileNameVerdict::Full { named } => Scope::Conditional { prefix: None, named },
     })
 }
 
@@ -4564,6 +4564,11 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     entries.retain(|r| !matches!(r, crate::record::Record::ExtraModUse { .. }));
     entries.extend(uses.into_iter().map(|(module, exported, meta)| crate::record::Record::ExtraModUse { module, exported, meta }));
     let entries = module_records(e, entries, &own);
+    if let Some(kernel) = &mut e.m.kernel {
+        let i0 = crate::instr::count_with_workers();
+        kernel.keep_module(&e.m.env, &own);
+        stages.check += delta(crate::instr::count_with_workers(), i0);
+    }
     let refs: Vec<&crate::env::Const> = consts.iter().collect();
     if !refs.is_empty() {
         // The kernel checks while the caller writes the module's persistent-extension entries.
@@ -6568,7 +6573,7 @@ fn store_artifact_opt(cx: &mut Cx, k: usize, origin: crate::artifact::Origin, co
     if !unexposed.is_empty() {
         let mapped_k = cx.e.m.root_kernels.sources.image_index(k as u32);
         if let Some(kernel) = cx.e.m.kernel.as_mut() {
-            kernel.register_unexposed_defs(&[(mapped_k, unexposed)])
+            kernel.register_unexposed_defs(mapped_k, unexposed)
                 .unwrap_or_else(|e| panic!("registering unexposed definitions for {}: {e}", cx.artifacts.name(k)));
         }
     }
@@ -6976,20 +6981,22 @@ mod tests {
         let missing_hash = [0xAA; 32];
         assert_eq!(scope(None, &missing_hash, ""), None);
         assert_eq!(scope(Some(Unobserved), &missing_hash, ""), None);
-        assert_eq!(scope(Some(Full), &missing_hash, ""), None);
+        assert_eq!(scope(Some(Full { named: true }), &missing_hash, ""), None);
 
         let hdr = Header { module: "Mod".into(), origin: Origin::Built, base: [1; 32], direct: Vec::new() };
         let pure_hash = crate::artifact::store(&store, &hdr, &[], &[(Section::Constants, b"pure body")]).unwrap();
         assert_eq!(scope(None, &pure_hash, ""), None);
         assert_eq!(scope(Some(Unobserved), &pure_hash, ""), Some(Scope::Portable));
-        assert_eq!(scope(Some(Full), &pure_hash, ""), Some(Scope::Conditional { prefix: None }));
-        assert_eq!(scope(Some(Prefix { last: 3, digest: [7; 32] }), &pure_hash, ""), Some(Scope::Conditional { prefix: Some((3, [7; 32])) }));
+        for named in [true, false] {
+            assert_eq!(scope(Some(Full { named }), &pure_hash, ""), Some(Scope::Conditional { prefix: None, named }));
+        }
+        assert_eq!(scope(Some(Prefix { last: 3, digest: [7; 32] }), &pure_hash, ""), Some(Scope::Conditional { prefix: Some((3, [7; 32])), named: false }));
         assert_eq!(scope(Some(Unobserved), &pure_hash, &format!("1:0: info: {}\n", canon.display())), Some(Scope::PathDependent));
 
         let embedded = format!("prefix {} suffix", canon.display());
         let embed_hash = crate::artifact::store(&store, &hdr, &[], &[(Section::Constants, embedded.as_bytes())]).unwrap();
         assert_eq!(scope(Some(Unobserved), &embed_hash, ""), Some(Scope::PathDependent));
-        assert_eq!(scope(Some(Full), &embed_hash, ""), Some(Scope::PathDependent));
+        assert_eq!(scope(Some(Full { named: true }), &embed_hash, ""), Some(Scope::PathDependent));
         let ws_embedded = format!("ws {}", root.canonicalize().unwrap().display());
         let ws_hash = crate::artifact::store(&store, &hdr, &[], &[(Section::Constants, ws_embedded.as_bytes())]).unwrap();
         assert_eq!(scope(Some(Unobserved), &ws_hash, ""), Some(Scope::PathDependent));

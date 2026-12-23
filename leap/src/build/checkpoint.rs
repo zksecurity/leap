@@ -264,6 +264,8 @@ impl RestoreWarmup {
 pub(super) struct PrefetchedArtifact {
     artifact: Artifact,
     verified: bool,
+    /// The kernel has the module already ([`Zygote::renew_manifest`]).
+    in_kernel: bool,
     output: ModuleData,
     records: Vec<u8>,
 }
@@ -283,6 +285,8 @@ struct RepackModuleData {
 struct PrefetchedRepack {
     artifact: Artifact,
     verified: bool,
+    /// As [`PrefetchedArtifact::in_kernel`].
+    in_kernel: bool,
     output: RepackModuleData,
 }
 
@@ -311,6 +315,15 @@ impl PrefetchedForRepack {
             Self::Full(p) => &p.output.visibility,
             Self::RepackOnly(p) => &p.output.visibility,
         }
+    }
+
+    /// The same module from `artifact`, which this build wrote of it, `in_kernel` or not yet.
+    fn rewritten(mut self, artifact: Artifact, in_kernel: bool) -> Self {
+        match &mut self {
+            Self::Full(p) => (p.artifact, p.verified, p.in_kernel) = (artifact, false, in_kernel),
+            Self::RepackOnly(p) => (p.artifact, p.verified, p.in_kernel) = (artifact, false, in_kernel),
+        }
+        self
     }
 
     /// Its artifact completed when partial (`partial::whole_artifact`); a failure to complete it ends the process.
@@ -345,7 +358,7 @@ fn prefetch_repack_artifact(store: &Path, module: &str, hash: &crate::artifact::
     let output: RepackModuleData = crate::json::from_slice_deep(
         artifact.section(Section::Module).unwrap_or_else(|e| panic!("{module}: {e}")),
     ).expect("repack module data");
-    PrefetchedRepack { artifact, verified, output }
+    PrefetchedRepack { artifact, verified, in_kernel: false, output }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -373,7 +386,7 @@ pub(super) fn prefetch_artifact(store: &Path, module: &str, hash: &crate::artifa
         artifact.section(Section::Module).unwrap_or_else(|e| panic!("{module}: {e}")),
     ).expect("module data");
     let records = artifact.section(Section::Records).unwrap_or_else(|e| panic!("{module}: {e}")).to_vec();
-    PrefetchedArtifact { artifact, verified, output, records }
+    PrefetchedArtifact { artifact, verified, in_kernel: false, output, records }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -449,7 +462,7 @@ fn install_prefetched_artifact_timed(
     pipeline_kernel: bool,
     mut timings: Option<&mut RestoreTimings>,
 ) -> Option<([u64; 3], Option<crate::artifact::Hash>)> {
-    let PrefetchedArtifact { artifact, verified: verified_manifest, mut output, records } = prefetched;
+    let PrefetchedArtifact { artifact, verified: verified_manifest, in_kernel, mut output, records } = prefetched;
     let mut needs_repack = false;
     if verified_manifest {
         if artifact.header != cx.artifacts.header(k, artifact.header.origin) {
@@ -551,7 +564,7 @@ fn install_prefetched_artifact_timed(
         }
     }
     let already_in_dep_kernel = is_zygote && meta.kernel_preinstalled.remove(&(k as u32));
-    let already_in_ws_kernel = is_zygote && meta.ws_kernel_preinstalled.remove(&(k as u32));
+    let already_in_ws_kernel = in_kernel || is_zygote && meta.ws_kernel_preinstalled.remove(&(k as u32));
     let prev_partial_axioms = cx.artifacts.partial_axioms().len();
     let prev_unexposed_defs = cx.artifacts.unexposed_defs().clone();
     let restored_unexposed = if already_in_dep_kernel {
@@ -704,7 +717,7 @@ fn install_prefetched_artifact_timed(
         }
         if !restored_unexposed.is_empty() {
             let mapped_k = meta.root_kernels.sources.image_index(k as u32);
-            if let Some(res) = meta.with_live_kernel(|kernel| kernel.register_unexposed_defs(&[(mapped_k, restored_unexposed.clone())])) {
+            if let Some(res) = meta.with_live_kernel(|kernel| kernel.register_unexposed_defs(mapped_k, restored_unexposed.clone())) {
                 res.unwrap_or_else(|e| panic!("{module}: registering unexposed defs after repack: {e}"));
             }
         }
@@ -731,7 +744,7 @@ fn install_prefetched_artifact_timed(
         assert_eq!(cx.artifacts.kernel_hash(k), Some(kernel_hash), "{module}: preinstalled workspace kernel section hash mismatch");
         if !restored_unexposed.is_empty() {
             let mapped_k = meta.root_kernels.sources.image_index(k as u32);
-            if let Some(res) = meta.with_live_kernel(|kernel| kernel.register_unexposed_defs(&[(mapped_k, restored_unexposed.clone())])) {
+            if let Some(res) = meta.with_live_kernel(|kernel| kernel.register_unexposed_defs(mapped_k, restored_unexposed.clone())) {
                 res.unwrap_or_else(|e| panic!("{module}: registering preinstalled ws unexposed defs: {e}"));
             }
         }
@@ -867,7 +880,7 @@ fn install_repack_only_artifact(
     defer_kernel: bool,
 ) -> Option<([u64; 3], u32)> {
     debug_assert!(!super::recovery::in_lane(), "repack-only restore is zygote-only");
-    let PrefetchedRepack { artifact, verified: verified_manifest, output } = prefetched;
+    let PrefetchedRepack { artifact, verified: verified_manifest, in_kernel, output } = prefetched;
     if verified_manifest {
         if artifact.header != cx.artifacts.header(k, artifact.header.origin) {
             return None;
@@ -923,7 +936,7 @@ fn install_repack_only_artifact(
         }
     }
     let already_in_dep_kernel = meta.kernel_preinstalled.remove(&(k as u32));
-    let already_in_ws_kernel = meta.ws_kernel_preinstalled.remove(&(k as u32));
+    let already_in_ws_kernel = in_kernel || meta.ws_kernel_preinstalled.remove(&(k as u32));
     let prev_partial_axioms = cx.artifacts.partial_axioms().len();
     let restored_unexposed = if already_in_dep_kernel {
         Default::default()
@@ -971,7 +984,7 @@ fn install_repack_only_artifact(
         assert_eq!(cx.artifacts.kernel_hash(k), Some(kernel_hash), "{module}: preinstalled workspace kernel section hash mismatch");
         if !restored_unexposed.is_empty() {
             let mapped_k = meta.root_kernels.sources.image_index(k as u32);
-            if let Some(res) = meta.with_live_kernel(|kernel| kernel.register_unexposed_defs(&[(mapped_k, restored_unexposed.clone())])) {
+            if let Some(res) = meta.with_live_kernel(|kernel| kernel.register_unexposed_defs(mapped_k, restored_unexposed.clone())) {
                 res.unwrap_or_else(|e| panic!("{module}: registering preinstalled ws unexposed defs: {e}"));
             }
         }
@@ -1030,7 +1043,7 @@ fn finish_elaborator_restore(
     warm_zygote: bool,
 ) -> [u64; 3] {
     debug_assert!(!super::recovery::in_lane(), "upgrade restore is zygote-only");
-    let PrefetchedArtifact { artifact, verified: _, mut output, records } = prefetched;
+    let PrefetchedArtifact { artifact, verified: _, in_kernel: _, mut output, records } = prefetched;
     let t0 = crate::instr::count_with_workers();
     super::driver::enter_module_restore(cx, module, false);
     crate::elab::lean_meta::install_module_entries(
@@ -1355,6 +1368,12 @@ pub(super) struct Zygote<'a> {
     last_frozen_replayed: usize,
     /// Cumulative parallel repack stats: `(count, sum_ms, max_ms, dispatch_ms)`.
     repack_stats: (usize, u64, u64, u64),
+    /// How many interface hits got a present manifest without a check ([`Zygote::renew_manifest`]), and how many did not,
+    /// by reason.
+    renewed: usize,
+    not_renewed: std::collections::BTreeMap<&'static str, usize>,
+    /// [`import_changed_for_kernel`] of each pair of an import's artifacts it compared.
+    compared_imports: FxHashMap<(crate::artifact::Hash, crate::artifact::Hash), Option<&'static str>>,
     /// Multi-lane zygote warm-up deferred (`Some(defer_dep_parsers)`) while at most one unpublished module is
     /// ready to elaborate (avoiding upfront parser/extension/image-cache warming when early-cutoff eliminates
     /// downstream work).
@@ -1766,7 +1785,7 @@ impl<'a> Zygote<'a> {
             module_digests, iface_hit: vec![false; n], iface_keys: vec![None; n],
             exact_all, exact_required,
             baseline_overrides, baseline_consistent,
-            in_flight_repacks: Default::default(), active_lanes: 0, last_frozen_replayed, repack_stats: (0, 0, 0, 0),
+            in_flight_repacks: Default::default(), active_lanes: 0, last_frozen_replayed, repack_stats: (0, 0, 0, 0), renewed: 0, not_renewed: Default::default(), compared_imports: Default::default(),
             deferred_multi_lane_warm: None,
             published_on_stand_ins: vec![None; n] }
     }
@@ -3062,6 +3081,71 @@ impl<'a> Zygote<'a> {
         Some(false)
     }
 
+    /// The artifact `old` of module `k` written again over the present artifacts of its imports, with the kernel section
+    /// `kernel` and every other section unchanged.
+    fn store_over_current_imports(&self, k: usize, old: &Artifact, kernel: &[u8]) -> Artifact {
+        let m = &self.layout.names[k];
+        let artifacts = &self.cx.artifacts;
+        let mut sections: Vec<(Section, &[u8])> = [Section::Constants, Section::Records, Section::Module]
+            .map(|kind| (kind, old.section(kind).unwrap_or_else(|e| panic!("{m}: {e}")))).to_vec();
+        sections.push((Section::Kernel, kernel));
+        sections.extend([Section::Entries, Section::ColdEntries, Section::Ir].into_iter().filter_map(|kind| Some((kind, old.section(kind).ok()?))));
+        let hash = crate::artifact::store_refs(&artifacts.dir, &artifacts.header(k, old.header.origin), &artifacts.manifest_refs(k), &sections)
+            .unwrap_or_else(|e| output::fatal(format_args!("store repacked artifact for {m} in {}", artifacts.dir.display()), e));
+        Artifact::open(&artifacts.dir, &hash).unwrap_or_else(|e| panic!("{m}: opening repacked artifact: {e}"))
+    }
+
+    /// Why the kernel must check module `k` again over its imports' present artifacts, going by its artifact `old`; none
+    /// when each import has the kernel section it had, and what a section does not bind is the same too: how the import
+    /// imports others, and the forms in which it exports its declarations ([`import_changed_for_kernel`]). `k` is an
+    /// interface hit: its source, its settings and the interfaces of its imports are those it was built with.
+    fn kernel_inputs_changed(&mut self, k: usize, old: &Artifact) -> Option<&'static str> {
+        let was = old.manifest().unwrap_or_else(|e| panic!("{}: {e}", self.layout.names[k]));
+        let is = self.cx.artifacts.manifest_refs(k);
+        if was.len() != is.len() || was.iter().zip(&is).any(|(a, b)| a.module != b.module || a.stand_in != b.stand_in) {
+            return Some("other imports");
+        }
+        let changed: Vec<_> = was.iter().zip(&is).filter(|(a, b)| a.hash != b.hash).map(|(a, b)| (a.hash, b.hash)).collect();
+        let cache = self.cache.as_ref().expect("the user's cache the module came from").cache.store();
+        let stores = [self.cx.artifacts.dir.as_path(), cache];
+        changed.into_iter().find_map(|pair| *self.compared_imports.entry(pair).or_insert_with(|| import_changed_for_kernel(&stores, &pair.0, &pair.1)))
+    }
+
+    /// Bring the manifest of module `k`, an interface hit whose imports have other artifacts now, up to date without
+    /// checking its declarations again: the kernel imports the section of the user's cache's artifact as it is over the
+    /// present imports, which it accepts only if every kernel section the section names is the installed one, and then
+    /// the artifact is written again with that section and the present manifest. The module as it was when the kernel has
+    /// to check it again.
+    fn renew_manifest(&mut self, k: usize, prefetched: PrefetchedForRepack, from_user_cache: bool) -> Result<PrefetchedForRepack, PrefetchedForRepack> {
+        let changed = if from_user_cache { self.kernel_inputs_changed(k, prefetched.artifact()) } else { Some("not from the user's cache") };
+        if let Some(why) = changed {
+            *self.not_renewed.entry(why).or_insert(0) += 1;
+            return Err(prefetched);
+        }
+        let prefetched = prefetched.into_whole();
+        let artifact = prefetched.artifact();
+        let m = &self.layout.names[k];
+        let (offset, len, hash) = artifact.place(Section::Kernel).unwrap_or_else(|e| panic!("{m}: {e}"));
+        let at = crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: offset as u64, len: len as u64, hash };
+        self.flush_deferred_workspace_kernel();
+        let native = self.cx.artifacts.native(k, self.cx.e.m.modules.as_ref().expect("the build's modules"));
+        let mapped = self.cx.e.m.root_kernels.sources.image_module(native.clone());
+        let imported = self.cx.e.m.with_live_kernel(|kernel| kernel.import_cached_section(mapped.clone(), at.clone())).expect("the build's kernel");
+        if let Err(why) = imported {
+            eprintln!("{m}: the kernel does not take its section over its imports now, checking it again: {why}");
+            *self.not_renewed.entry("refused by the kernel").or_insert(0) += 1;
+            return Err(prefetched);
+        }
+        let meta = &mut self.cx.e.m;
+        meta.kernel_replayed.push((native.index, at.clone(), true));
+        meta.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, true));
+        self.cx.artifacts.set_kernel(k, hash);
+        let kernel = artifact.section(Section::Kernel).unwrap_or_else(|e| panic!("{m}: {e}"));
+        let renewed = self.store_over_current_imports(k, artifact, kernel);
+        self.renewed += 1;
+        Ok(prefetched.rewritten(renewed, true))
+    }
+
     /// Collect transitive kernel imports of `modules` in `kernel_replayed[frozen_count..] ∪ kernel_deferred`,
     /// preserving topological import order. The frozen prefix is downward-closed under imports, so the
     /// search only needs to visit modules outside that prefix, including deferred workspace sections.
@@ -3233,36 +3317,16 @@ impl<'a> Zygote<'a> {
             let elapsed_ms = item.started_at.elapsed().as_millis() as u64;
             match item.session.finish() {
                 Ok((new_kernel_hash, new_kernel_bytes)) => {
-                    let new_hash = {
-                        let art = item.prefetched.artifact();
-                        let header = self.cx.artifacts.header(k, art.header.origin);
-                        let new_manifest = self.cx.artifacts.manifest_refs(k);
-                        let mut sections: Vec<(Section, &[u8])> = vec![
-                            (Section::Constants, art.section(Section::Constants).unwrap_or_else(|e| panic!("{m}: {e}"))),
-                            (Section::Records, art.section(Section::Records).unwrap_or_else(|e| panic!("{m}: {e}"))),
-                            (Section::Module, art.section(Section::Module).unwrap_or_else(|e| panic!("{m}: {e}"))),
-                            (Section::Kernel, &new_kernel_bytes),
-                        ];
-                        for sec_kind in [Section::Entries, Section::ColdEntries, Section::Ir] {
-                            if let Ok(bytes) = art.section(sec_kind) {
-                                sections.push((sec_kind, bytes));
-                            }
-                        }
-                        crate::artifact::store_refs(&self.cx.artifacts.dir, &header, &new_manifest, &sections)
-                            .unwrap_or_else(|e| output::fatal(format_args!("store repacked artifact for {m} in {}", self.cx.artifacts.dir.display()), e))
-                    };
-                    let new_artifact = Artifact::open(&self.cx.artifacts.dir, &new_hash)
-                        .unwrap_or_else(|e| panic!("{m}: opening repacked artifact: {e}"));
+                    let new_artifact = self.store_over_current_imports(k, item.prefetched.artifact(), &new_kernel_bytes);
+                    let new_hash = new_artifact.hash;
                     let (_, _, stored_k_hash) = new_artifact.place(Section::Kernel).unwrap_or_else(|e| panic!("{m}: {e}"));
                     debug_assert_eq!(stored_k_hash, new_kernel_hash);
 
                     let start = (crate::instr::count_with_workers(), crate::instr::cycles_with_workers());
                     let defer_kernel = self.defer_workspace_kernel() && k >= self.layout.dep_end;
                     let all_imports_held = self.lane.imports[k].iter().all(|&j| j < self.layout.deps || self.held.present[j]);
-                    match item.prefetched {
-                        PrefetchedForRepack::Full(mut pf) if all_imports_held => {
-                            pf.artifact = new_artifact;
-                            pf.verified = false;
+                    match item.prefetched.rewritten(new_artifact, false) {
+                        PrefetchedForRepack::Full(pf) if all_imports_held => {
                             let (install, _) = self.stripe.install_prefetched(
                                 self.cx, self.layout, k, &item.row, &new_hash, pf, self.held,
                                 false, defer_kernel, item.warm_zygote, false,
@@ -3293,14 +3357,11 @@ impl<'a> Zygote<'a> {
                         }
                         other => {
                             let rpf = match other {
-                                PrefetchedForRepack::RepackOnly(mut r) => {
-                                    r.artifact = new_artifact;
-                                    r.verified = false;
-                                    r
-                                }
+                                PrefetchedForRepack::RepackOnly(r) => r,
                                 PrefetchedForRepack::Full(p) => PrefetchedRepack {
-                                    artifact: new_artifact,
-                                    verified: false,
+                                    artifact: p.artifact,
+                                    verified: p.verified,
+                                    in_kernel: p.in_kernel,
                                     output: RepackModuleData {
                                         visibility: p.output.visibility,
                                         partial_axioms: p.output.partial_axioms,
@@ -3492,31 +3553,42 @@ impl<'a> Zygote<'a> {
                     self.withdraw_stale_install(k);
                     return false;
                 };
+                let mut pf = pf;
+                let mut renewed = false;
                 if self.iface_hit[k] && self.baseline_overrides[k].is_none() && self.cx.e.m.kernel.is_some() {
                     match self.classify_async_repack(k, &pf) {
                         None => {
                             self.withdraw_stale_install(k);
                             return false;
                         }
-                        Some(true) => {
-                            repack_wave.push(PendingRepack { k, old_hash: hash, row: item.row, prefetched: pf, warm_zygote });
-                            return false;
-                        }
+                        Some(true) => match self.renew_manifest(k, pf, item.from_user_cache) {
+                            Ok(new) => (pf, renewed) = (new, true),
+                            Err(prefetched) => {
+                                repack_wave.push(PendingRepack { k, old_hash: hash, row: item.row, prefetched, warm_zygote });
+                                return false;
+                            }
+                        },
                         Some(false) => {}
                     }
                 }
                 let PrefetchedForRepack::RepackOnly(rpf) = pf else {
                     unreachable!("RepackOnly batch item always prefetches RepackOnly");
                 };
+                let current = rpf.artifact.hash;
                 let Some(mapped_mod) = self.stripe.install_repack_only(
-                    self.cx, self.layout, k, &item.row, &hash, rpf, item.from_user_cache, defer_kernel,
+                    self.cx, self.layout, k, &item.row, &current, rpf, item.from_user_cache && !renewed, defer_kernel,
                 ) else {
+                    assert!(!renewed, "{}: the kernel has it, but its restore was refused", self.layout.names[k]);
                     self.withdraw_stale_install(k);
                     return false;
                 };
-                let updated = self.clear_iface_hit_if_exact(k, &item.row);
+                let (updated, store) = if renewed {
+                    (self.on_repacked(k, hash, current, &item.row), self.cx.artifacts.dir.clone())
+                } else {
+                    (self.clear_iface_hit_if_exact(k, &item.row), item.store)
+                };
                 self.published_rows[k] = Some(updated);
-                self.repack_settled[k] = Some(RepackSettled { store: item.store, hash, mapped_mod });
+                self.repack_settled[k] = Some(RepackSettled { store, hash: current, mapped_mod });
                 *installed_kernel = true;
                 if !defer_kernel {
                     self.note_non_target_kernel_install(k);
@@ -3533,11 +3605,19 @@ impl<'a> Zygote<'a> {
                 if self.iface_hit[k] && self.baseline_overrides[k].is_none() && self.cx.e.m.kernel.is_some()
                     && let Some(hash) = item.hash
                 {
-                    let Some(pf) = prefetched else {
+                    let Some(mut pf) = prefetched else {
                         self.withdraw_stale_install(k);
                         return false;
                     };
-                    match self.classify_async_repack(k, &pf) {
+                    let mut class = self.classify_async_repack(k, &pf);
+                    let mut renewed = false;
+                    if class == Some(true) && self.lane.imports[k].iter().all(|&j| j < self.layout.deps || self.held.present[j]) {
+                        match self.renew_manifest(k, pf, item.from_user_cache) {
+                            Ok(new) => (pf, renewed, class) = (new, true, Some(false)),
+                            Err(old) => pf = old,
+                        }
+                    }
+                    match class {
                         None => {
                             self.withdraw_stale_install(k);
                             return false;
@@ -3550,16 +3630,18 @@ impl<'a> Zygote<'a> {
                             let PrefetchedForRepack::Full(full_pf) = pf else {
                                 unreachable!("Full batch item always prefetches Full");
                             };
-                            let (install, repacked) = self.stripe.install_prefetched(
-                                self.cx, self.layout, k, &item.row, &hash, full_pf, self.held,
-                                item.from_user_cache, defer_kernel, warm_zygote, false,
+                            let current = full_pf.artifact.hash;
+                            let (install, _) = self.stripe.install_prefetched(
+                                self.cx, self.layout, k, &item.row, &current, full_pf, self.held,
+                                item.from_user_cache && !renewed, defer_kernel, warm_zygote, false,
                             );
                             if install == Install::Stale {
+                                assert!(!renewed, "{}: the kernel has it, but its restore was refused", self.layout.names[k]);
                                 self.withdraw_stale_install(k);
                                 return false;
                             }
-                            if let Some(new_hash) = repacked {
-                                let _ = self.on_repacked(k, hash, new_hash, &item.row);
+                            if renewed {
+                                let _ = self.on_repacked(k, hash, current, &item.row);
                             } else if install == Install::Installed {
                                 let _ = self.clear_iface_hit_if_exact(k, &item.row);
                             }
@@ -5307,6 +5389,29 @@ impl<'a> Zygote<'a> {
                 sum_ms as f64 / 1e3, max_ms as f64 / 1e3, dispatch_ms as f64 / 1e3,
             );
         }
+        if self.renewed > 0 || !self.not_renewed.is_empty() {
+            let checked: Vec<String> = self.not_renewed.iter().map(|(why, n)| format!("{n} {why}")).collect();
+            eprintln!("renewed {} manifests; checked again: {}", self.renewed, if checked.is_empty() { "none".into() } else { checked.join(", ") });
+        }
+    }
+}
+
+/// What the kernel sees differently of an import whose artifact was `was` and is `is`, each in one of `stores`: its
+/// section, the flags of its own imports, or the forms in which it exports its declarations (`None` when none changed).
+fn import_changed_for_kernel(stores: &[&Path], was: &crate::artifact::Hash, is: &crate::artifact::Hash) -> Option<&'static str> {
+    let open = |hash| stores.iter().find_map(|store| Artifact::open(store, hash).ok());
+    let (Some(was), Some(is)) = (open(was), open(is)) else { return Some("an import's earlier artifact is gone") };
+    let section = |a: &Artifact, kind| a.place(kind).map(|(_, _, hash)| hash);
+    match (section(&was, Section::Kernel), section(&is, Section::Kernel)) {
+        (Ok(a), Ok(b)) if a == b => {}
+        _ => return Some("an import's kernel section changed"),
+    }
+    if was.header.direct != is.header.direct { return Some("an import imports others in another way"); }
+    if section(&was, Section::Module) == section(&is, Section::Module) { return None; }
+    let forms = |a: &Artifact| crate::json::from_slice_deep::<RepackModuleData>(a.section(Section::Module).ok()?).ok().map(|m| (m.visibility, m.partial_axioms));
+    match (forms(&was), forms(&is)) {
+        (Some(a), Some(b)) if a == b => None,
+        _ => Some("an import exports in other forms"),
     }
 }
 
@@ -7331,6 +7436,37 @@ mod tests {
         assert!(lane.is_published(1));
         assert_eq!(stripe.load(1, false).unwrap()["module"], "M1");
         assert!(stripe.load(1, false).unwrap().get("again").is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An import's new artifact asks for no new check of its importers when its kernel section, its own imports' flags and
+    /// the forms it exports its declarations in are the old one's, whatever else differs.
+    #[test]
+    fn an_import_changes_for_the_kernel_by_its_section_its_imports_and_its_forms() {
+        use crate::artifact::{DirectImport, Header, Origin, store};
+        let dir = std::env::temp_dir().join(format!("leap-import-changed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (one, two) = (dir.join("one"), dir.join("two"));
+        let make = |at: &Path, kernel: &[u8], module: serde_json::Value| {
+            let header = Header { module: "M".into(), origin: Origin::Built, base: [0; 32], direct: Vec::new() };
+            store(at, &header, &[], &[(Section::Module, module.to_string().as_bytes()), (Section::Kernel, kernel)]).unwrap()
+        };
+        let forms = |axioms: serde_json::Value| serde_json::json!({"module": true, "axioms": axioms});
+        let was = make(&one, b"section", serde_json::json!({"visibility": forms(serde_json::json!([])), "parser": 1}));
+        let compare = |is: &crate::artifact::Hash| import_changed_for_kernel(&[&one, &two], &was, is);
+        assert_eq!(compare(&make(&two, b"section", serde_json::json!({"visibility": forms(serde_json::json!([])), "parser": 2}))), None);
+        assert_eq!(compare(&make(&two, b"another", serde_json::json!({"visibility": forms(serde_json::json!([])), "parser": 1}))),
+            Some("an import's kernel section changed"));
+        assert_eq!(compare(&make(&two, b"section", serde_json::json!({"visibility": forms(serde_json::json!([["M", "hidden"]]))}))),
+            Some("an import exports in other forms"));
+        assert_eq!(compare(&make(&two, b"section", serde_json::json!({"visibility": forms(serde_json::json!([])), "partial_axioms": [["M", "loop"]]}))),
+            Some("an import exports in other forms"));
+        let direct = vec![DirectImport { module: "N".into(), public: true, all: false, meta: false }];
+        let header = Header { module: "M".into(), origin: Origin::Built, base: [0; 32], direct };
+        let module = serde_json::json!({"visibility": forms(serde_json::json!([])), "parser": 1}).to_string();
+        let other = store(&two, &header, &[], &[(Section::Module, module.as_bytes()), (Section::Kernel, b"section")]).unwrap();
+        assert_eq!(compare(&other), Some("an import imports others in another way"));
+        assert_eq!(compare(&[7; 32]), Some("an import's earlier artifact is gone"));
         fs::remove_dir_all(&dir).unwrap();
     }
 

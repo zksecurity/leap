@@ -1881,7 +1881,7 @@ pub struct Meta {
     hint_index: unification_hint::Index,
     pub(crate) hint_overlay: Option<std::sync::Arc<unification_hint::Overlay>>,
     /// `attribute [local instance]` constants, and erased instances.
-    pub local_insts: Vec<(Name, crate::record::InstancePriority)>,
+    pub local_insts: Vec<std::sync::Arc<crate::info::LocalInstance>>,
     pub local: localinst::LocalInsts,
     pub erased_insts: Vec<Name>,
     pub fresh: u64,

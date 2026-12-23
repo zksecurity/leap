@@ -1206,6 +1206,14 @@ impl BuildKernel {
         }
     }
 
+    /// The module ends with constants `own`. Checks of any others, such as realizations every kept environment left,
+    /// are taken back. The module's submission checks again what was layered above them.
+    pub(crate) fn keep_module(&mut self, env: &Env, own: &FxHashSet<Name>) {
+        if let Self::Background(w) = self {
+            w.keep_module(env, own);
+        }
+    }
+
     /// A declaration the elaborator refuses before the kernel sees it, as the kernel refuses one it checks after its
     /// command (`addDeclCore`'s checking task): its error `message`, and `fallback` with the constant the kernel takes
     /// instead (`replacement`; none when the declaration's own constant, an axiom at its type, is the replacement).
@@ -1536,14 +1544,14 @@ impl BuildKernel {
         }
     }
 
-    /// Register unexposed non-partial definitions `(module_index, display_names)` outside any module.
-    pub(crate) fn register_unexposed_defs(&mut self, entries: &[(u32, HiddenNames)]) -> Result<(), String> {
-        if entries.is_empty() { return Ok(()); }
+    /// Register `names`, unexposed non-partial definitions of module `module`, before anything else the kernel process
+    /// is asked from here on. Those of consecutive modules go in one request ([`Worker::send_unexposed`]): after each such
+    /// request the process publishes its state for the sessions it opens, and the next one copies the table of them all.
+    pub(crate) fn register_unexposed_defs(&mut self, module: u32, names: HiddenNames) -> Result<(), String> {
         match self {
             Self::Background(w) => {
-                w.finish_pending()?;
-                w.request(&Request::RegisterUnexposedDefs(entries.to_vec()));
-                w.answer()??;
+                w.ensure_connected()?;
+                w.unexposed.push((module, names));
                 Ok(())
             }
             #[cfg(test)]
@@ -1645,7 +1653,8 @@ impl BuildKernel {
         }
     }
 
-    /// Drain already-ready replies for pipelined imports / `begin_module_async` without blocking.
+    /// Drain already-ready replies for pipelined imports / `begin_module_async` without blocking, but for the reply to
+    /// gathered unexposed definitions ([`Self::register_unexposed_defs`]), which it sends and waits for.
     /// Returns `Ok(true)` once every queued import/begin request has been acknowledged.
     pub fn try_flush_imports(&mut self) -> Result<bool, String> {
         match self {
@@ -1902,6 +1911,7 @@ impl BuildKernel {
         })();
         let _ = std::fs::remove_file(image);
         let Self::Background(mut new) = replacement? else { unreachable!("a started kernel worker") };
+        old.unexposed.clear();
         let _ = old.finish_pending();
         old.request(&Request::Retire);
         let _ = old.answer();
@@ -2441,6 +2451,8 @@ pub struct Worker {
     submitted: u64,
     /// Pipelined `Request::ImportSection` / `Request::ImportCachedSection` requests awaiting their `Ok(())` replies.
     pending_imports: usize,
+    /// Unexposed definitions by module, registered before the next request ([`Self::send_unexposed`]).
+    unexposed: Vec<(u32, HiddenNames)>,
     /// In-flight `Request::BeginModule` started by [`BuildKernel::begin_module_start`], awaiting its single reply.
     pending_begin_module: Option<u32>,
     /// Outcome recorded if `finish_pending` settled `pending_begin_module` before [`BuildKernel::begin_module_finish`],
@@ -2698,6 +2710,19 @@ impl Worker {
         retracted
     }
 
+    fn keep_module(&mut self, env: &Env, own: &FxHashSet<Name>) {
+        // The recursors only the kernel has belong to their inductive block.
+        let keeps = |n: Name| own.contains(&n) || env.index_of(n).is_some_and(|i| env.is_kernel_only(i));
+        let discarded: Vec<Name> = self.kept.tentative.iter().flat_map(|layer| &layer.names)
+            .chain(self.pending.iter().flat_map(|batch| batch.names.iter().map(|(n, ..)| n)))
+            .copied().filter(|&n| !keeps(n)).collect();
+        if !discarded.is_empty() {
+            let retracted = self.retract(env, &discarded);
+            self.kept.parked.extend(retracted);
+        }
+        self.kept.parked.retain(|installation| keeps(installation.name));
+    }
+
     /// Retract the absent names (`Self::absent`) once a request in this view for `cs` declares one, or mentions one in
     /// what it can send or in `terms` (`mentions_any`): the kernel then checks without the declarations the view lacks.
     /// A request sends at most `cs`, the parked declarations it replays (`Kept::with_parked`) and the forms the kernel
@@ -2905,7 +2930,7 @@ impl Worker {
     /// The worker on these pipes, once it reports that it is ready.
     fn ready(child: Option<Child>, input: Box<dyn Write + Send>, output: Box<dyn Read + Send>, fd: std::os::fd::RawFd) -> Result<BuildKernel, String> {
         let mut worker = Worker {
-            output: BufReader::new(output), input: BufWriter::new(input), fd, endpoint: EndpointId { pid: 0, slot: 0, serial: 0 }, child, pending: VecDeque::new(), submitted: 0, pending_imports: 0, pending_begin_module: None, settled_begin_module: None, pending_bootstrap: None, import_failure: None, deferred_failure: None, lost: None, child_exited: None,
+            output: BufReader::new(output), input: BufWriter::new(input), fd, endpoint: EndpointId { pid: 0, slot: 0, serial: 0 }, child, pending: VecDeque::new(), submitted: 0, pending_imports: 0, unexposed: Vec::new(), pending_begin_module: None, settled_begin_module: None, pending_bootstrap: None, import_failure: None, deferred_failure: None, lost: None, child_exited: None,
             kept: Kept::default(), absent: FxHashSet::default(), branch: None, revision: None, own_from: 0, report: None, refused: Vec::new(), refused_before: Default::default(), limits: Default::default(),
             installed: Vec::new(), replayed: 0, active_module: None, registered: Vec::new(), retired: Vec::new(),
             trust_log: None, owns_trust_log: false, ended: false,
@@ -2917,6 +2942,7 @@ impl Worker {
 
     fn request(&mut self, request: &Request) {
         if self.lost.is_some() { return; }
+        assert!(self.unexposed.is_empty(), "a kernel request before the unexposed definitions registered ahead of it");
         // Any other request makes the open tentative layers part of the module, as the worker does.
         if settles(request) { self.kept.settle(); }
         // A kernel process that ended is reported by the answer awaited next.
@@ -3051,7 +3077,20 @@ impl Worker {
             }
         }
     }
+    /// Register the unexposed definitions gathered since the last request. The process may have taken some of a list it
+    /// refuses, and would check against bodies its importers do not see: it is not asked again.
+    fn send_unexposed(&mut self) -> Result<(), String> {
+        if self.unexposed.is_empty() { return Ok(()); }
+        let unexposed = std::mem::take(&mut self.unexposed);
+        if let Err(reason) = self.finish_pending() {
+            self.unexposed = unexposed;
+            return Err(reason);
+        }
+        self.request(&Request::RegisterUnexposedDefs(unexposed));
+        self.answer()?.map(|_| ()).map_err(|refused| self.retire(refused))
+    }
     fn drain_ready(&mut self) -> Result<(), String> {
+        self.send_unexposed()?;
         while self.pending_imports > 0 {
             let ready = !self.output.buffer().is_empty()
                 || matches!(leap_sys::process::poll_read(self.fd, 0), Ok(true));
@@ -3069,6 +3108,7 @@ impl Worker {
         self.ensure_connected()
     }
     fn drain_imports(&mut self) -> Result<(), String> {
+        self.send_unexposed()?;
         while self.pending_imports > 0 {
             let _ = self.drain_one_import();
             if self.lost.is_some() {
@@ -3085,6 +3125,7 @@ impl Worker {
     /// otherwise be read as the request's, a pending begin-module, a submitted batch, and a recorded failure.
     fn settle_before_pipelined(&mut self) -> Result<(), String> {
         self.ensure_connected()?;
+        self.send_unexposed()?;
         if self.pending_bootstrap.is_some() || self.pending_begin_module.is_some() || !self.pending.is_empty() || self.deferred_failure.is_some() || self.import_failure.is_some() {
             self.finish_pending()?;
         }
@@ -3138,6 +3179,7 @@ impl Worker {
 
     /// Settle queued work for callers that handle a lost endpoint themselves.
     fn finish_pending(&mut self) -> Result<(), String> {
+        self.send_unexposed()?;
         self.finish_bootstrap()?;
         self.drain_imports()?;
         self.finish_begin_module()?;
@@ -7883,6 +7925,61 @@ mod tests {
 
     fn check_reply(result: Result<Vec<u8>, RequestError>) -> Response {
         Response { result, diagnostic: None, instructions: 0, cpu: [0; 2], cycles: 0, counters_sound: true }
+    }
+
+    /// A worker's client whose requests `sent` receives, with the replies `replies` ahead.
+    fn scripted_client(replies: Vec<Response>) -> (BuildKernel, std::os::unix::net::UnixStream) {
+        use std::os::fd::AsRawFd;
+        let (client, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut endpoint = Endpoint::local();
+        send(&mut peer, &endpoint.response(Ok(endpoint.id.bytes().to_vec()), None, false)).unwrap();
+        for reply in &replies { send(&mut peer, reply).unwrap(); }
+        let fd = client.as_raw_fd();
+        (Worker::ready(None, Box::new(client.try_clone().unwrap()), Box::new(client), fd).unwrap(), peer)
+    }
+
+    fn hidden(name: &str) -> HiddenNames { vec![vec![Component::Str(name.into())]].into() }
+
+    #[test]
+    fn unexposed_definitions_of_consecutive_modules_go_in_one_request_ahead_of_the_next() {
+        let (mut kernel, sent) = scripted_client((0..3).map(|_| check_reply(Ok(Vec::new()))).collect());
+        let mut sent = BufReader::new(sent);
+        kernel.register_unexposed_defs(1, hidden("a")).unwrap();
+        kernel.register_unexposed_defs(2, hidden("b")).unwrap();
+        kernel.register_modules(&[(3, "M".into())]).unwrap();
+        kernel.register_unexposed_defs(3, hidden("c")).unwrap();
+        kernel.flush_imports().unwrap();
+        kernel.flush_imports().unwrap();
+        let Some(Request::RegisterUnexposedDefs(first)) = receive_next(&mut sent).unwrap() else { panic!("the first request") };
+        assert_eq!(first, vec![(1, hidden("a")), (2, hidden("b"))]);
+        assert!(matches!(receive_next(&mut sent).unwrap(), Some(Request::RegisterModules(_))));
+        let Some(Request::RegisterUnexposedDefs(second)) = receive_next(&mut sent).unwrap() else { panic!("the third request") };
+        assert_eq!(second, vec![(3, hidden("c"))]);
+        assert!(sent.buffer().is_empty());
+    }
+
+    #[test]
+    fn a_refused_image_leaves_the_unexposed_definitions_registered_before_it() {
+        let replies = [Ok(Vec::new()), Err(RequestError::Refused("no such image".into())), Ok(Vec::new())];
+        let (mut kernel, sent) = scripted_client(replies.into_iter().map(check_reply).collect());
+        let mut sent = BufReader::new(sent);
+        kernel.register_unexposed_defs(1, hidden("a")).unwrap();
+        assert!(kernel.load_bootstrap_image(std::path::Path::new("missing"), Vec::new(), Vec::new()).is_err());
+        kernel.register_modules(&[(2, "M".into())]).unwrap();
+        let Some(Request::RegisterUnexposedDefs(first)) = receive_next(&mut sent).unwrap() else { panic!("the first request") };
+        assert_eq!(first, vec![(1, hidden("a"))]);
+        assert!(matches!(receive_next(&mut sent).unwrap(), Some(Request::LoadBootstrapImage(..))));
+        assert!(matches!(receive_next(&mut sent).unwrap(), Some(Request::RegisterModules(_))));
+    }
+
+    #[test]
+    fn a_kernel_that_refuses_unexposed_definitions_is_not_asked_again() {
+        let (mut kernel, _sent) = scripted_client(vec![check_reply(Err(RequestError::Refused("no such definition".into())))]);
+        kernel.register_unexposed_defs(1, hidden("a")).unwrap();
+        kernel.register_unexposed_defs(2, hidden("b")).unwrap();
+        assert!(kernel.flush_imports().unwrap_err().starts_with(LOST_IN_REQUEST));
+        assert!(kernel.register_unexposed_defs(3, hidden("c")).unwrap_err().starts_with(LOST_IDLE));
+        assert!(kernel.fork_async("unused", 1).unwrap_err().starts_with(LOST_IDLE));
     }
 
     #[test]

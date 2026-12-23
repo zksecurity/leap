@@ -5786,6 +5786,8 @@ impl Workspace {
         let include = sysroot.join("include/lean");
         std::fs::create_dir_all(&include).unwrap_or_else(|e| fail(&format!("{}: {e}", include.display())));
         for (name, text) in LEAN_HEADERS {
+            // `version.h` names stock's x86-64 platform (`LEAN_PLATFORM_TARGET`): C code gets the host's.
+            let text = &*text.replace("x86_64-unknown-linux-gnu", lean_rt::TARGET_TRIPLE);
             let dest = include.join(name);
             if std::fs::read_to_string(&dest).ok().as_deref() != Some(text) {
                 write_atomic(&dest, text.as_bytes()).unwrap_or_else(|e| fail(&format!("{}: {e}", dest.display())));
@@ -7487,6 +7489,11 @@ impl Workspace {
         if all.is_empty() { fail(&format!("`@{package}` has no modules")); }
         let mine: Vec<usize> = all.iter().copied().filter(|i| kept.contains(i)).collect();
         let omitted = all.len() - mine.len();
+        if omitted > 0 {
+            // Those that depend on their path themselves, also another package's, which take the modules that import them along.
+            let tied: Vec<&str> = entries.iter().filter(|(_, _, e)| e.path_dependent || e.has_external_abs).map(|(m, _, _)| m.as_str()).collect();
+            eprintln!("left out as path-dependent, with the modules that import them: {}", tied.join(", "));
+        }
         // The cache the entries are read from: the home cache, also when this run caches apart from it.
         let root = crate::elab::lean_meta::cache_base_dir().unwrap_or_else(crate::elab::lean_meta::cache_dir);
         let mut manifest = crate::build::dependency_cache::Manifest::default();
@@ -11318,7 +11325,7 @@ pub fn lean_main(args: &[String]) -> i32 {
         return 0;
     }
     if args.iter().any(|a| a == "--version" || a == "-v") {
-        println!("Lean (version {LEAN_VERSION_TAG}, x86_64-unknown-linux-gnu, commit {LEAP_COMMIT}, leap)");
+        println!("Lean (version {LEAN_VERSION_TAG}, {}, commit {LEAP_COMMIT}, leap)", lean_rt::TARGET_TRIPLE);
         return 0;
     }
     if args.iter().any(|a| a == "--print-prefix") {

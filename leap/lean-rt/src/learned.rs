@@ -167,18 +167,29 @@ impl<H: Host> Rt<H> {
     /// A function whose code [`Rt::absorb`] prepares: one run from its IR declaration.
     fn preparable(&self, f: u32) -> bool {
         let fun = &self.fns[f as usize];
-        matches!(fun.kind, Kind::Ir) && !fun.host && fun.native.is_none() && !self.has_image_native(f) && fun.head.is_some()
+        matches!(fun.kind, Kind::Ir)
+            && !fun.host
+            && fun.native.is_none()
+            && !self.has_image_native(f)
+            && !self.has_pending_direct_callees(f)
+            && fun.head.is_some()
     }
 
     /// Take what forked processes learned: add each declaration at the address a process kept (in an image or build
     /// region it inherited from this one at its fork, so the same object here: this process never unmaps either) whose
     /// name is the one learned, decode each function's
     /// signature, prepare the code of each function with a declaration and no code yet, and compute each constant
-    /// without an initializer that a process computed: one that fails is left to the processes, as before. A constant
+    /// without an initializer that a process computed without an effect: one that fails is left to the processes. A
+    /// process that already has the value of a constant with an effect (one that writes a reference or prints a message)
+    /// learns the constants made from it all the same, so one that needs a constant no process learned is left to the
+    /// processes too: computed here, the effect would be missing from each of their modules. A constant
     /// no process computed stays uncomputed, as Lean's interpreter computes a constant at its first use: a closed term
     /// of a function never called may not terminate. Returns the declarations added and the functions prepared.
     pub fn absorb(&mut self, learned: &[Learned]) -> (usize, usize) {
         let (mut added, mut prepared) = (0, 0);
+        // Add declarations first so pending precompiled modules activate before preparing IR code.
+        let mut entries = Vec::with_capacity(learned.len());
+        let mut computed_ids = Vec::new();
         for (name, addr, computed) in learned {
             let f = if *addr != 0
                 // SAFETY: `save_learned` keeps only addresses in images or build regions inherited from this process at fork.
@@ -191,25 +202,42 @@ impl<H: Host> Rt<H> {
                     self.add_ir_decl(decl);
                     added += 1;
                 }
-                f
+                Some(f)
             } else {
-                let Some(f) = self.find_encoded(name) else { continue };
-                f
+                self.find_encoded(name)
             };
+            if let Some(f) = f {
+                entries.push((f, *computed));
+            }
+        }
+        for (f, computed) in entries {
             // Decode the signature (`Head`'s `Deref`) here, before the fork, rather than in each process.
             if let Some(h) = &self.fns[f as usize].head { let _: &crate::ir::DeclHead = h; }
             if self.fns[f as usize].code.is_none() && self.preparable(f) {
                 self.code_of(f);
                 prepared += 1;
             }
-            if *computed && !self.fns[f as usize].const_failed && self.computable(f) {
+            if computed {
+                self.pure_constants.insert(f);
+                computed_ids.push(f);
+            }
+        }
+        // Each constant once all of this report's are known: a report lists them in no order of need.
+        self.absorbing = true;
+        for f in computed_ids {
+            if !self.fns[f as usize].const_failed && self.computable(f) {
                 // A constant's value is persistent, or shared with a reference for each use.
                 match self.constant(f) {
                     Ok(v) => self.release_constant_use(f, v),
-                    Err(_) => self.fns[f as usize].const_failed = true,
+                    Err(_) => {
+                        self.fns[f as usize].const_failed = true;
+                        // The refusal is handled: its frames are not the next trap's.
+                        self.trapped_frames.clear();
+                    }
                 }
             }
         }
+        self.absorbing = false;
         self.refuse_signature_errors();
         (added, prepared)
     }

@@ -684,7 +684,8 @@ impl Published {
     }
 
     /// Release indexed nodes to a fixpoint across unindexed wrappers and non-compound holders (`Task`/`Thunk`/`External`).
-    /// Used on LSP rollback where `end_module` never runs.
+    /// Kept separate from single-pass [`Self::collect`] so batch builds do not rescan `Published::nodes`; used on LSP
+    /// rollback where `end_module` never runs.
     fn collect_fixpoint(&mut self, persistent: &mut super::persistent::Persistent) {
         let mut dead: Vec<ObjId> = Vec::new();
         loop {
@@ -878,7 +879,7 @@ impl Objects {
     }
 
     /// [`Objects::copy_immutable`]'s value, of `root`'s type.
-    pub(crate) fn copy<C: Core, T: lean_rt::verified::Shape>(&mut self, rt: &mut Rt<MetaHost<C>>, root: Ref<'_, T>) -> R<Obj<T>> {
+    pub(crate) fn copy<C: Core, T: lean_rt::verified::Shape + lean_rt::obj::Erasable>(&mut self, rt: &mut Rt<MetaHost<C>>, root: Ref<'_, T>) -> R<Obj<T>> {
         self.copy_immutable(rt, root.erase())?.0.downcast().or_else(trap)
     }
 

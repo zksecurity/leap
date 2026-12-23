@@ -18,8 +18,39 @@ pub struct Cached {
 /// Key shared by `synthInstance` and cross-search canonical subgoal caches.
 pub type SynthKey = (u64, Vec<u32>, Expr, u32, u64);
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SynthDeps {
+    pub(crate) classes: SmallVec<[Name; 8]>,
+    pub(crate) hints: bool,
+    pub(crate) read_pending_depth: Option<u32>,
+}
+
+impl SynthDeps {
+    #[inline]
+    pub(crate) fn record_class(&mut self, class: Name) {
+        if !self.classes.contains(&class) {
+            self.classes.push(class);
+        }
+    }
+    pub(crate) fn merge(&mut self, other: &SynthDeps) {
+        for &c in &other.classes {
+            self.record_class(c);
+        }
+        self.hints |= other.hints;
+        if other.read_pending_depth.is_some() {
+            self.read_pending_depth = other.read_pending_depth;
+        }
+    }
+    /// Whether it has dependencies of instance searches, besides the unification hints.
+    pub(crate) fn has_searches(&self) -> bool { !self.classes.is_empty() || self.read_pending_depth.is_some() }
+    pub(crate) fn finalize(&mut self) {
+        self.classes.sort_unstable();
+        self.classes.dedup();
+    }
+}
+
 /// `synthInstance` answers (Lean's `SynthInstanceCache`).
-pub type Answers = FxHashMap<SynthKey, Option<Cached>>;
+pub type Answers = FxHashMap<SynthKey, (Option<Cached>, SynthDeps)>;
 
 #[derive(Default)]
 pub struct State {
@@ -27,6 +58,10 @@ pub struct State {
     pub cache: Answers,
     /// Declaration-local canonical answers for mvar-free tabled subgoals reused across searches.
     subgoal_cache: FxHashMap<SynthKey, CachedSubgoal>,
+    /// Dependencies (consulted classes and unification hints) accumulated by the active search or comparison.
+    pub(crate) deps: SynthDeps,
+    /// The comparisons running, each of which collects its own dependencies (`Meta::with_own_deps`).
+    pub(crate) comparing: u32,
     /// The instance view answers are found in: the module's, then each change of its instances, their reducibility or
     /// the instance scope, chained (`change_view`). Going back to an earlier view (`restore_entries`) finds its
     /// answers again, and an instance Lean code adds is a view of its own, as Lean's `modifyEnv` drops the
@@ -81,6 +116,13 @@ impl State {
         let mut h = std::hash::DefaultHasher::new();
         (self.view, change).hash(&mut h);
         self.view = h.finish();
+    }
+    #[inline]
+    pub(crate) fn record_class(&mut self, class: Name) {
+        self.deps.record_class(class);
+    }
+    pub(crate) fn merge_deps(&mut self, other: &SynthDeps) {
+        self.deps.merge(other);
     }
 }
 
@@ -177,6 +219,7 @@ struct CachedSubgoal {
     /// Canonical class-head bitmask of table keys touched strictly inside this goal's subtree, or `u64::MAX` when
     /// the entry is valid only for top-level searches (multi-answer subtree, live child generator, or pending resumes).
     subtree_classes: u64,
+    deps: SynthDeps,
 }
 
 struct RootSummary {
@@ -325,6 +368,9 @@ impl Meta {
         flags | (std::hash::Hasher::finish(&h) | 1) << 17
     }
 
+    /// Whether something running collects dependencies: a search, or a comparison whose result is kept.
+    pub(super) fn records_deps(&self) -> bool { self.searching > 0 || self.synth.comparing > 0 }
+
     fn synth_core(&mut self, ty: Expr) -> R<Option<Expr>> {
         self.synth.searches += 1;
         self.synth.requests += 1;
@@ -338,7 +384,12 @@ impl Meta {
             (insts.iter().map(|&x| self.st.fvar_root(x)).collect(), Some(insts))
         };
         let key = (self.synth.view, key_insts, self.synth_alpha_key(key_ty), self.synth.pending_depth, self.synth_cache_flags());
-        if let Some(c) = self.synth.cache.get(&key).cloned() {
+        if let Some((c, deps)) = self.synth.cache.get(&key).cloned()
+            && deps.read_pending_depth.is_none_or(|d| d == self.opts.max_synth_pending_depth)
+        {
+            if self.records_deps() {
+                self.synth.merge_deps(&deps);
+            }
             return self.trace_cached(ty, c);
         }
         let subgoal_eligible = !has_outs && !self.opts.trace_meta.any_enabled() && !self.opts.trace_profiler
@@ -350,14 +401,20 @@ impl Meta {
         {
             match sc.ans {
                 None => {
-                    self.synth.cache.insert(key, None);
+                    if self.records_deps() {
+                        self.synth.merge_deps(&sc.deps);
+                    }
+                    self.synth.cache.insert(key, (None, sc.deps));
                     return self.trace_cached(ty, None);
                 }
                 Some(ans) => {
                     let expr = self.fvars_in_context(self.lctx, ans.res.expr);
                     if self.all_fvars_in_ctx(expr, self.lctx) {
+                        if self.records_deps() {
+                            self.synth.merge_deps(&sc.deps);
+                        }
                         let c = Some(Cached { expr, num_mvars: 0, lparams: Vec::new() });
-                        self.synth.cache.insert(key, c.clone());
+                        self.synth.cache.insert(key, (c.clone(), sc.deps));
                         return self.trace_cached(ty, c);
                     }
                 }
@@ -375,7 +432,14 @@ impl Meta {
             && let Some(c) = self.xcache_get(k)
             && self.answer_levels_in_goal(&c, ty)
         {
-            self.synth.cache.insert(key, c.clone());
+            let mut hit_deps = SynthDeps::default();
+            if let Some(class) = self.is_class(key_ty)? {
+                hit_deps.record_class(class);
+            }
+            if self.records_deps() {
+                self.synth.merge_deps(&hit_deps);
+            }
+            self.synth.cache.insert(key, (c.clone(), hit_deps));
             let plain = matches!(&c, Some(a) if a.num_mvars == 0 && a.lparams.is_empty());
             let result = self.trace_cached(ty, c)?;
             // The answer stands for the search another declaration made, whose `applyAbstractResult?` checked it:
@@ -397,6 +461,7 @@ impl Meta {
         self.depth += 1;
 
         let outer_hidden = self.searched_hidden.replace(false);
+        let outer_deps = std::mem::take(&mut self.synth.deps);
         self.searching += 1;
         let mut goal_eq_ty = false;
         let r = (|| {
@@ -405,16 +470,33 @@ impl Meta {
             self.tc_main_budgeted(goal)
         })();
         self.searching -= 1;
+        let mut deps = std::mem::replace(&mut self.synth.deps, outer_deps);
         let searched_hidden = self.searched_hidden.replace(outer_hidden || self.searched_hidden.get());
         self.depth -= 1;
         self.level_assign_depth = level_assign_depth;
         self.restore(saved);
         self.lazy_mvar_tys.truncate(saved_lazy);
+        // What failed depended on what it read too: `synthPending` goes on after an error of a stuck search.
+        if r.is_err() && self.records_deps() { self.synth.merge_deps(&deps); }
         let (abst, summary) = r?;
         let result = match &abst {
             None => None,
-            Some(c) => self.apply_abstract(ty, c)?,
+            Some(c) => {
+                // `apply_abstract` unifies `outParam`s against the goal and may consult unification hints.
+                let outer_deps2 = std::mem::take(&mut self.synth.deps);
+                self.searching += 1;
+                let ar = self.apply_abstract(ty, c);
+                self.searching -= 1;
+                let apply_deps = std::mem::replace(&mut self.synth.deps, outer_deps2);
+                deps.merge(&apply_deps);
+                if ar.is_err() && self.records_deps() { self.synth.merge_deps(&deps); }
+                ar?
+            }
         };
+        deps.finalize();
+        if self.records_deps() {
+            self.synth.merge_deps(&deps);
+        }
         let cache_val = match (&abst, result) {
             (None, _) => Some(None),
             (Some(c), Some(res)) if c.num_mvars == 0 && c.lparams.is_empty() && !has_outs => {
@@ -440,6 +522,7 @@ impl Meta {
                         ans: None,
                         touched: sc_touched,
                         subtree_classes: sc_classes,
+                        deps: deps.clone(),
                     });
                 } else if let (Some(res), Some(ans)) = (result, summary.ans)
                     && ans.res.expr == res
@@ -450,6 +533,7 @@ impl Meta {
                         ans: Some(ans),
                         touched: sc_touched,
                         subtree_classes: sc_classes,
+                        deps: deps.clone(),
                     });
                 }
             }
@@ -459,7 +543,7 @@ impl Meta {
             {
                 self.xcache_put_sized(k, &v, summary.size, sc_classes);
             }
-            self.synth.cache.insert(key, v);
+            self.synth.cache.insert(key, (v, deps));
         }
         self.trace_leaf(Class::Synth, |_| crate::md!["result ", trace_result(result)]);
         Ok(result)
@@ -1135,6 +1219,9 @@ impl Meta {
             let Some(class) = self.is_class(body)? else {
                 return Err(Ex::error("type class instance expected"));
             };
+            if self.searching > 0 {
+                self.synth.record_class(class);
+            }
             let reducible_class_field = self.opts.reducible_class_field;
             let cands = match self.star_key(body).map(|key| (key, reducible_class_field)) {
                 Some(k) => match self.synth.scope(self.exporting).star_insts.get(&k) {
@@ -1517,6 +1604,7 @@ impl Meta {
                                     ans: None,
                                     touched,
                                     subtree_classes,
+                                    deps: SynthDeps::default(),
                                 });
                             }
                             if can_x && self.xcache_len() < 16384
@@ -1634,6 +1722,7 @@ impl Meta {
                                         ans: None,
                                         touched: xc_touched.clone(),
                                         subtree_classes: xc_classes,
+                                        deps: SynthDeps::default(),
                                     });
                                     self.lctx = saved;
                                     Self::record_touched_subtree(s, parent, xc_touched.as_deref(), xc_classes);
@@ -1656,6 +1745,7 @@ impl Meta {
                                             ans: Some(ans.clone()),
                                             touched: xc_touched.clone(),
                                             subtree_classes: xc_classes,
+                                            deps: SynthDeps::default(),
                                         });
                                         self.lctx = saved;
                                         Self::record_touched_subtree(s, parent, xc_touched.as_deref(), xc_classes);
@@ -1706,6 +1796,7 @@ impl Meta {
                     ans: None,
                     touched: Some(SmallVec::new()),
                     subtree_classes: 0,
+                    deps: SynthDeps::default(),
                 });
             }
             if !self.searched_hidden.get() && self.synth.searches == s.start_searches && self.xcache_len() < 16384
@@ -2135,6 +2226,7 @@ impl Meta {
                     ans: Some(ans.clone()),
                     touched,
                     subtree_classes,
+                    deps: SynthDeps::default(),
                 });
             }
             if !self.searched_hidden.get() && self.synth.searches == s.start_searches && self.xcache_len() < 16384
@@ -2227,7 +2319,9 @@ impl Meta {
             self.lctx = saved;
             return class.map(|_| false);
         }
-        self.synth.requests += 1;
+        if self.records_deps() {
+            self.synth.deps.read_pending_depth = Some(self.opts.max_synth_pending_depth);
+        }
         if self.synth.pending_depth > self.opts.max_synth_pending_depth {
             self.trace_leaf(Class::Pending, |_| "too many nested synthPending invocations".into());
             self.record_synth_pending_failure(ty);
@@ -2316,7 +2410,7 @@ mod tests {
         m.env.push(Const { name: instance, lparams: vec![], ty: first_type, kind: Kind::Axiom, unsafe_: false });
         let value = m.st.cnst(instance, &[]);
         let first_key = m.synth_alpha_key(first_type);
-        m.synth.cache.insert((m.synth.view, vec![], first_key, 0, m.synth_cache_flags()), Some(Cached { expr: value, num_mvars: 0, lparams: vec![] }));
+        m.synth.cache.insert((m.synth.view, vec![], first_key, 0, m.synth_cache_flags()), (Some(Cached { expr: value, num_mvars: 0, lparams: vec![] }), Default::default()));
         assert_eq!(m.synth_instance(second_type).unwrap(), Some(value));
         assert_eq!(m.table_key(first_type), m.table_key(second_type));
         let different = m.st.lam(y, BI::Default, prop, prop);
@@ -2340,12 +2434,12 @@ mod tests {
         assert_eq!(outside, m.synth_cache_flags());
         let prop = m.st.prop();
         let outer = (m.synth.view, vec![], prop, 0, outside);
-        m.synth.cache.insert(outer.clone(), None);
+        m.synth.cache.insert(outer.clone(), (None, Default::default()));
         let saved = m.enter_zeta_tracking();
         assert!(m.synth.cache.is_empty());
         let bvar = m.st.bvar(0);
         let inner = (m.synth.view, vec![], bvar, 0, outside);
-        m.synth.cache.insert(inner.clone(), None);
+        m.synth.cache.insert(inner.clone(), (None, Default::default()));
         m.exit_zeta_tracking(saved);
         assert!(m.synth.cache.contains_key(&outer) && !m.synth.cache.contains_key(&inner));
     }

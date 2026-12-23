@@ -344,9 +344,13 @@ impl Meta {
                         toks.extend([1, event.after as u32, ns.0]);
                     }
                 }
-                crate::info::InstanceScopeAction::Local(n, prio) => {
-                    toks.extend([2, event.after as u32, n.0, prio.words().len() as u32]);
-                    toks.extend_from_slice(prio.words());
+                crate::info::InstanceScopeAction::Local(inst) => {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = rustc_hash::FxHasher::default();
+                    (&inst.class, &inst.synth_order, &inst.keys).hash(&mut h);
+                    let kh = h.finish();
+                    toks.extend([2, event.after as u32, inst.name.0, inst.priority.words().len() as u32, kh as u32, (kh >> 32) as u32]);
+                    toks.extend_from_slice(inst.priority.words());
                 }
                 crate::info::InstanceScopeAction::Erase(n) => {
                     toks.extend([3, n.0]);
@@ -365,9 +369,13 @@ impl Meta {
             }
             toks.push(u32::MAX - 3);
             toks.push(self.local_insts.len() as u32);
-            for (n, prio) in &self.local_insts {
-                toks.extend([n.0, prio.words().len() as u32]);
-                toks.extend_from_slice(prio.words());
+            for inst in &self.local_insts {
+                use std::hash::{Hash, Hasher};
+                let mut h = rustc_hash::FxHasher::default();
+                (&inst.class, &inst.synth_order, &inst.keys).hash(&mut h);
+                let kh = h.finish();
+                toks.extend([inst.name.0, inst.priority.words().len() as u32, kh as u32, (kh >> 32) as u32]);
+                toks.extend_from_slice(inst.priority.words());
             }
             toks.push(u32::MAX - 3);
             toks.extend(self.erased_insts.iter().map(|n| n.0));
