@@ -213,9 +213,9 @@ fn theorem_statements_can_refer_to_matching_helpers_from_different_owners() {
 }
 
 #[test]
-fn a_visible_axiom_keeps_the_whole_claim_or_helper_bucket_strict() {
+fn a_visible_axiom_or_masked_definition_keeps_the_whole_bucket_strict() {
     for order in [[2, 0, 1], [1, 2, 0], [0, 1, 2]] {
-        for mixed_helper in [false, true] {
+        for (mixed_helper, masked) in [(false, false), (true, false), (true, true)] {
             let mut b = base();
             let (d, f) = predicate(&mut b);
             let helper = b.input.env.name("helper");
@@ -231,8 +231,14 @@ fn a_visible_axiom_keeps_the_whole_claim_or_helper_bucket_strict() {
                 module(&mut b.input, i, &imports, |input| {
                     if i == 2 && mixed_helper {
                         let name = input.declaration_name(helper);
-                        input.declare(Declaration::Axiom {
-                            signature: Signature { name, params: vec![], ty: b.p }, unsafe_: false,
+                        let signature = Signature { name, params: vec![], ty: b.p };
+                        input.declare(if masked {
+                            Declaration::Definition {
+                                signature, value: b.hp, hints: crate::env::Hints::Regular(1),
+                                safety: crate::declaration::Safety::Safe,
+                            }
+                        } else {
+                            Declaration::Axiom { signature, unsafe_: false }
                         })?;
                         return input.flush();
                     }
@@ -249,8 +255,13 @@ fn a_visible_axiom_keeps_the_whole_claim_or_helper_bucket_strict() {
                     theorem(input, name, ty, value)
                 }).unwrap();
             }
+            if masked {
+                b.input.register_unexposed_defs(2, &[helper]).unwrap();
+            }
             for imports in [[0, 1, 2], [2, 1, 0]] {
-                let err = module(&mut b.input, 3, &imports, |_| Ok(())).unwrap_err();
+                let cp = b.input.checkpoint().unwrap();
+                let err = b.input.enter_module_view(3, "Root", &imports, &[], false, &[]).unwrap_err();
+                b.input.rollback(cp).unwrap();
                 assert!(err.to_string().contains("environment already contains 'T'"), "{err}");
             }
             // A failed entry rolls back. The third row is hidden in the next view.
@@ -2140,4 +2151,43 @@ fn helper_eligibility_requires_safe_nonpartial_theorems_with_matching_parameters
     }
     input.env.replace_view_declaration(Arc::new(right));
     assert!(TheoremPairs::default().matches(&input.views, &input.env, &input.t, a, c));
+}
+
+#[test]
+fn matching_helper_references_require_every_universe_argument() {
+    for width in [1, 8] {
+        for differ in [false, true] {
+            let mut b = base();
+            let (d, f) = predicate(&mut b);
+            let helper = b.input.env.name("helper");
+            let claim = b.input.env.name("T");
+            let params: Vec<_> = (0..width).map(|i| b.input.env.name(&format!("u{i}"))).collect();
+            for owner in [0, 1] {
+                module(&mut b.input, owner, &[], |input| {
+                    let name = input.declaration_name(helper);
+                    input.declare(Declaration::Theorem {
+                        signature: Signature { name, params: params.clone(), ty: b.p },
+                        value: b.hp,
+                    })?;
+                    input.flush()?;
+                    let mut levels = vec![0; width];
+                    if differ && owner == 1 {
+                        levels[width - 1] = input.t.succ(0);
+                    }
+                    let h = input.t.constant(name, &levels);
+                    let ty = input.t.app(d, h);
+                    let value = input.t.app(f, h);
+                    let name = input.declaration_name(claim);
+                    theorem(input, name, ty, value)
+                }).unwrap();
+            }
+            let entry = module(&mut b.input, 2, &[0, 1], |_| Ok(()));
+            if differ {
+                let err = entry.unwrap_err();
+                assert!(err.to_string().contains("environment already contains 'T'"), "{err}");
+            } else {
+                entry.unwrap();
+            }
+        }
+    }
 }
