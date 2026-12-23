@@ -4891,6 +4891,7 @@ impl<'a> Zygote<'a> {
     fn try_capture_ws_kernel_image_inner(&mut self, at_shutdown: bool, needed_targets_ready: bool) {
         if output::skip_cache_writes() {
             self.ws_kernel_capture = None;
+            if image_below().is_some() { lean_rt::interp::trial_mark("no capture: 1"); }
             return;
         }
         if self.cx.e.m.kernel.is_none()
@@ -4898,14 +4899,17 @@ impl<'a> Zygote<'a> {
             || self.pending_simp_restage.is_some()
             || self.pending_inst_restage.is_some()
         {
+            if image_below().is_some() { lean_rt::interp::trial_mark("no capture: 2"); }
             return;
         }
         if !at_shutdown && self.dep_kernel_cache.is_some() && !self.dep_kernel_boundary_done {
+            if image_below().is_some() { lean_rt::interp::trial_mark("no capture: 3"); }
             return;
         }
         // A retiring worker only limits concurrent lane dispatch and worker swaps.
         // At shutdown the current worker writes its own snapshot without a swap.
         if !ws_capture_worker_ready(at_shutdown, || self.cx.e.m.kernel.as_mut().unwrap().has_retired_alive()) {
+            if image_below().is_some() { lean_rt::interp::trial_mark("no capture: 4"); }
             return;
         }
         if self.pending_dep_write.as_ref().is_some_and(|w| w.progress().is_done(&mut self.cx.e.m.kernel)) {
@@ -4913,13 +4917,16 @@ impl<'a> Zygote<'a> {
             dep_write.finish(&mut self.cx.e.m.kernel);
         }
         if defer_ws_capture_for_pending_dep_write(self.pending_dep_write.is_some(), &mut self.ws_kernel_capture) {
+            if image_below().is_some() { lean_rt::interp::trial_mark("no capture: 5"); }
             return;
         }
         let Some(capture) = self.ws_kernel_capture.as_ref() else { return };
         if capture.started {
+            if image_below().is_some() { lean_rt::interp::trial_mark("no capture: 6"); }
             return;
         }
         if !at_shutdown && !needed_targets_ready && !capture.target_indices.iter().all(|&k| self.is_kernel_settled(k)) {
+            if image_below().is_some() { lean_rt::interp::trial_mark("no capture: 7"); }
             return;
         }
         let dep_end = self.layout.dep_end;
@@ -4932,20 +4939,24 @@ impl<'a> Zygote<'a> {
         // (avoiding multi-second writes for small 16–64-module incremental prefixes like LSP dep builds).
         if from_ws_image && replayed < (32 << 20) {
             self.ws_kernel_capture.as_mut().unwrap().started = true;
+            if image_below().is_some() { lean_rt::interp::trial_mark("no capture: 8"); }
             return;
         }
         let installed: Vec<(u32, crate::artifact::Hash)> =
             self.cx.e.m.kernel.as_ref().unwrap().installed_sections().to_vec();
         if installed.len() < dep_end + MIN_WS_KERNEL_IMAGE_MODULES {
+            if image_below().is_some() { lean_rt::interp::trial_mark("no capture: 9"); }
             return;
         }
         let ws_len = installed.len() - dep_end;
         if image_below().is_none() && ((at_shutdown && self.exact_all) || ws_len < 128 || (!from_ws_image && ws_len < 256 && replayed < (32 << 20))) {
             self.ws_kernel_capture.as_mut().unwrap().started = true;
+            if image_below().is_some() { lean_rt::interp::trial_mark("no capture: 10"); }
             return;
         }
         let dep_sections = &installed[..dep_end];
         if !validate_dep_sections_with(dep_sections, dep_end, |i| self.cx.artifacts.kernel_hash(i)) {
+            if image_below().is_some() { lean_rt::interp::trial_mark("no capture: 11"); }
             return;
         }
         let mut by_idx: rustc_hash::FxHashMap<u32, WsKernelManifestEntry> =
@@ -4957,6 +4968,7 @@ impl<'a> Zygote<'a> {
             let target_set = &self.ws_kernel_capture.as_ref().unwrap().target_set;
             if installed[dep_end..].iter().any(|&(idx, _)| !by_idx.contains_key(&idx) && !target_set.contains(&(idx as usize))) {
                 self.ws_kernel_capture.as_mut().unwrap().started = true;
+                if image_below().is_some() { lean_rt::interp::trial_mark("no capture: 12"); }
                 return;
             }
         }
@@ -4965,17 +4977,21 @@ impl<'a> Zygote<'a> {
             let k = idx as usize;
             if let Some(existing) = by_idx.get(&idx) {
                 if existing.kernel_hash != k_hash {
+                    if image_below().is_some() { lean_rt::interp::trial_mark("no capture: 13"); }
                     return;
                 }
                 continue;
             }
             if k < dep_end || k >= self.layout.names.len() {
+                if image_below().is_some() { lean_rt::interp::trial_mark("no capture: 14"); }
                 return;
             }
             let Some(art_hash) = self.baseline_overrides[k].or_else(|| self.published_artifact(k)) else {
+                if image_below().is_some() { lean_rt::interp::trial_mark("no capture: 15"); }
                 return;
             };
             if self.cx.artifacts.kernel_hash(k) != Some(k_hash) {
+                if image_below().is_some() { lean_rt::interp::trial_mark("no capture: 16"); }
                 return;
             }
             prefix_artifacts.push((k, art_hash));
@@ -4987,6 +5003,7 @@ impl<'a> Zygote<'a> {
             });
         }
         if by_idx.len() != ws_len {
+            if image_below().is_some() { lean_rt::interp::trial_mark("no capture: 17"); }
             return;
         }
         let mut manifest_modules: Vec<WsKernelManifestEntry> = by_idx.into_values().collect();
@@ -5000,6 +5017,7 @@ impl<'a> Zygote<'a> {
             modules: manifest_modules,
         };
         if !validate_ws_sections_for_capture(&installed, dep_end, &prefix_artifacts, &manifest, &self.cx.artifacts) {
+            if image_below().is_some() { lean_rt::interp::trial_mark("no capture: 18"); }
             return;
         }
         self.ws_kernel_capture.as_mut().unwrap().started = true;
@@ -5009,15 +5027,18 @@ impl<'a> Zygote<'a> {
         let cache_key = ws_kernel_image_key(dep_sections, &base_artifacts, &key_items);
         let ws_root = super::cache::ws_kernel_root(&cache_source);
         if super::cache::snapshot_complete(&ws_root.join(&cache_key), &cache_key) {
+            if image_below().is_some() { lean_rt::interp::trial_mark("no capture: 19"); }
             return;
         }
         let Some(worker_pid) = self.cx.e.m.kernel.as_ref().and_then(|k| k.worker_pid()) else {
+            if image_below().is_some() { lean_rt::interp::trial_mark("no capture: 20"); }
             return;
         };
         let staging = match super::cache::WsKernelStaging::create(&cache_source) {
             Ok(s) => s,
             Err(e) => {
                 output::cache_failure(&ws_root.join(".staging"), e);
+                if image_below().is_some() { lean_rt::interp::trial_mark("no capture: 21"); }
                 return;
             }
         };
