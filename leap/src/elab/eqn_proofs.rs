@@ -90,7 +90,11 @@ impl<C: Core> Elab<C> {
     /// Whether `n` is a constant of an imported module: of another module of the build, or of the dependencies'
     /// snapshot.
     pub(in crate::elab) fn is_imported_const(&self, n: Name) -> bool {
-        self.m.module_of(n).is_some() || self.m.env().index_of(n).is_some_and(|i| i < self.m.env().imported_len())
+        if self.m.installed_modules().is_some() {
+            self.m.module_of(n).is_some()
+        } else {
+            self.m.env().index_of(n).is_some_and(|i| i < self.m.env().imported_len())
+        }
     }
 
     pub(super) fn check_realization_owner(&self, owner: Name, const_name: Option<Name>) -> R<()> {

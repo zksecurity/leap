@@ -740,6 +740,11 @@ fn outer_tactic_info_resumes_after_nested_commands() {
     assert!(!messages.contains("is not explicitly referenced"), "{messages}");
 }
 
+#[test]
+fn focused_tactic_goals_keep_shared_assignments() {
+    check_project(&[("Aeneas", include_str!("../fixtures/focused_tactic_assignments.lean"))]);
+}
+
 /// Lean starts each liftTermElabM with its own Core budget, including native Meta calls.
 #[test]
 fn lifted_term_uses_its_own_heartbeat_origin() {
@@ -1077,8 +1082,14 @@ fn lazy_imported_parser_refuses_invisible_helper_and_missing_category() {
         [[require]]\nname = \"dep\"\npath = \"packages/dep\"\n\
         [[lean_lib]]\nname = \"AppAll\"\n\
         [[lean_lib]]\nname = \"AppPub\"\n\
+        [[lean_lib]]\nname = \"AppPubNative\"\n\
+        [[lean_lib]]\nname = \"AppPubOk\"\n\
         [[lean_lib]]\nname = \"AppWithCat\"\n\
-        [[lean_lib]]\nname = \"AppNoCat\"\n";
+        [[lean_lib]]\nname = \"AppNoCat\"\n\
+        [[lean_lib]]\nname = \"AppNoCatNative\"\n\
+        [[lean_lib]]\nname = \"AppNoCatOk\"\n\
+        [[lean_lib]]\nname = \"AppPretty\"\n\
+        [[lean_lib]]\nname = \"AppNoLean\"\n";
 
     let dep_src = r#"module
 public import Lean.Parser.Types
@@ -1123,6 +1134,8 @@ run_cmd do
   let s := p.fn.run ictx { env, options := {} } st.tokens (Lean.Parser.mkParserState ictx.inputString)
   if let some err := s.errorMsg then throwError err.toString
 "#;
+    let app_pub_native_src = "module\npublic import Dep\ndef failPub : Nat := priv_kw_refused_test\n";
+    let app_pub_ok_src = "module\npublic import Dep\ndef okPub : Nat := 1\n";
     let app_with_cat_seed = "module\nmeta import DepCat\npublic import DepCatParser\ndef seedCat : Nat := 0\n";
     let app_with_cat_src = "module\nmeta import DepCat\npublic import DepCatParser\nmeta import Lean.Elab.Command\nrun_cmd do Lean.logInfo m!\"hasTerm={(Lean.Parser.parserExtension.getState (← Lean.getEnv)).categories.contains `term}\"\ndef okCat : Nat := 1\n";
     let app_no_cat_src = r#"module
@@ -1137,6 +1150,10 @@ run_cmd do
   let s := p.fn.run ictx { env, options := {} } st.tokens (Lean.Parser.mkParserState ictx.inputString)
   if let some err := s.errorMsg then throwError err.toString
 "#;
+    let app_no_cat_native_src = "module\npublic import DepCatParser\ndef failCat : Nat := cat_kw_refused_test 1\n";
+    let app_no_cat_ok_src = "module\npublic import DepCatParser\ndef okCat : Nat := 1\n";
+    let app_pretty_src = "module\npublic import Dep\n#check (Nat.zero : Nat)\n";
+    let app_no_lean_src = "module\npublic section\ntheorem mod_without_lean (n k : Nat) : n + k = k + n := Nat.add_comm n k\n";
 
     for (name, bin) in [("stock", elan.join("toolchains").join(toolchain).join("bin/lake")), ("leap", leap)] {
         let workspace = root.join(name);
@@ -1150,8 +1167,14 @@ run_cmd do
             ("packages/dep/DepCatParser.lean", dep_cat_parser_src),
             ("AppAll.lean", if name == "leap" { app_all_seed } else { app_all_src }),
             ("AppPub.lean", app_pub_src),
+            ("AppPubNative.lean", app_pub_native_src),
+            ("AppPubOk.lean", app_pub_ok_src),
             ("AppWithCat.lean", if name == "leap" { app_with_cat_seed } else { app_with_cat_src }),
             ("AppNoCat.lean", app_no_cat_src),
+            ("AppNoCatNative.lean", app_no_cat_native_src),
+            ("AppNoCatOk.lean", app_no_cat_ok_src),
+            ("AppPretty.lean", app_pretty_src),
+            ("AppNoLean.lean", app_no_lean_src),
         ] {
             fs::write(workspace.join(path), source).unwrap();
         }
@@ -1163,6 +1186,22 @@ run_cmd do
             command
                 .current_dir(&workspace)
                 .args(["build", target])
+                .env("LAKE_NO_CACHE", "1")
+                .env("LEAP_BUILD_LANES", "1")
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH")
+                .env_remove("LEAP_BUILD_CACHE");
+            run_fixture_command(&mut command)
+        };
+        let run_many = |targets: &[&str]| {
+            let mut command = Command::new(&bin);
+            if name == "leap" {
+                command.env("HOME", &leap_home).env("ELAN_HOME", &elan);
+            }
+            command
+                .current_dir(&workspace)
+                .arg("build")
+                .args(targets)
                 .env("LAKE_NO_CACHE", "1")
                 .env("LEAP_BUILD_LANES", "1")
                 .env_remove("LEAN_PATH")
@@ -1199,6 +1238,23 @@ run_cmd do
         }
         assert!(pub_msg.contains("depPrivHelper"), "{name} AppPub error should mention depPrivHelper:\n{pub_msg}");
 
+        let pub_ok_out = run("AppPubOk");
+        assert!(pub_ok_out.status.success(), "{name} AppPubOk must succeed without invoking pubParser:\n{}", log_of(&pub_ok_out));
+
+        let pub_nat_out = run("AppPubNative");
+        let pub_nat_msg = log_of(&pub_nat_out);
+        assert!(!pub_nat_out.status.success(), "{name} AppPubNative must fail in native source parsing:\n{pub_nat_msg}");
+        if name == "leap" {
+            assert!(
+                pub_nat_msg.contains("Dependencies cached (1 module).") && !pub_nat_msg.contains("Building dependency set"),
+                "expected AppPubNative to run over the same cached Dep snapshot:\n{pub_nat_msg}",
+            );
+        }
+        assert!(
+            pub_nat_msg.contains("failed to load parser `pubParser`: Unknown constant `_private.Dep.0.depPrivHelper`"),
+            "{name} AppPubNative error mismatch:\n{pub_nat_msg}",
+        );
+
         // 2. Sub-scenario B: missing category over shared `{DepCat, DepCatParser}` snapshot.
         let out = run("AppWithCat");
         assert!(out.status.success(), "{name} AppWithCat (seed/first) must succeed:\n{}", log_of(&out));
@@ -1223,6 +1279,32 @@ run_cmd do
             );
         }
         assert!(cat_msg.contains("myRefusedCat"), "{name} AppNoCat error should mention myRefusedCat:\n{cat_msg}");
+
+        let cat_ok_out = run("AppNoCatOk");
+        assert!(cat_ok_out.status.success(), "{name} AppNoCatOk must succeed without invoking pubCatParser:\n{}", log_of(&cat_ok_out));
+
+        let cat_nat_out = run("AppNoCatNative");
+        let cat_nat_msg = log_of(&cat_nat_out);
+        assert!(!cat_nat_out.status.success(), "{name} AppNoCatNative must fail in native source parsing:\n{cat_nat_msg}");
+        if name == "leap" {
+            assert!(
+                cat_nat_msg.contains("Dependencies cached (") && !cat_nat_msg.contains("Building dependency set"),
+                "expected AppNoCatNative to run over the same cached DepCat+DepCatParser snapshot:\n{cat_nat_msg}",
+            );
+        }
+        assert!(
+            cat_nat_msg.contains("failed to load parser `pubCatParser`: unknown parser category `myRefusedCat`"),
+            "{name} AppNoCatNative error mismatch:\n{cat_nat_msg}",
+        );
+
+        // 3. Sub-scenario C: a `module` file that does not import `Lean` built on the same lane after a
+        // module that pretty-prints an identifier must still dispatch builtin `Lean.Parser.Term.ident`.
+        let no_lean_out = run_many(&["AppPretty", "AppNoLean"]);
+        assert!(
+            no_lean_out.status.success(),
+            "{name} AppPretty + AppNoLean must succeed without importing Lean:\n{}",
+            log_of(&no_lean_out),
+        );
     }
 }
 
@@ -1303,4 +1385,10 @@ fn erased_instances_leave_the_class_they_were_registered_for() {
 #[test]
 fn instance_answers_of_a_proof_end_with_it() {
     check_project(&[("CompPoly", include_str!("../fixtures/instance_answers_of_a_proof.lean"))]);
+}
+
+/// A bare root in a renaming declaration needs the anonymous namespace from imports.
+#[test]
+fn open_root_renaming() {
+    check_project(&[("CompPoly", include_str!("../fixtures/open_root_renaming.lean"))]);
 }

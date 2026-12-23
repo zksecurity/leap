@@ -244,6 +244,16 @@ pub(super) enum LeanParserSlot {
     Lazy(Name),
 }
 
+/// Leading flag and `First` tokens of an imported `Lean.Parser.parserExtension` parser entry, if loaded.
+pub fn imported_parser_info<C: Core>(
+    e: &mut Elab<C>,
+    module: Option<&str>,
+    decl: Name,
+) -> Option<(bool, First)> {
+    let mut m = meta(e).ok()?;
+    super::env::imported_parser_info(&mut m.rt, module, decl).ok().flatten()
+}
+
 /// Keep the Lean parser produced by a declaration or alias applied to the supplied parsers.
 pub fn eval_parser<C: Core>(e: &mut Elab<C>, parser: LeanParser, args: &[Obj]) -> Result<(u32, PInfo), String> {
     let mut m = meta(e)?;
