@@ -155,9 +155,10 @@ def check(release: Release) -> None:
             inside = tar.extractfile(f"{name}/metadata.json")
             if inside is None or json.loads(inside.read()) != json.loads((build / "metadata.json").read_text()):
                 raise Refused(f"{build}'s metadata.json is not its tarball's")
-            for binary, recorded in json.loads((build / "build.json").read_text())["binaries"].items():
+            recorded = json.loads((build / "build.json").read_text())["binaries"]
+            for binary in ("leap-elab", "leap-launch"):
                 packed = tar.extractfile(f"{name}/bin/{binary}")
-                if packed is None or hashlib.sha256(packed.read()).hexdigest() != recorded["sha256"]:
+                if packed is None or hashlib.sha256(packed.read()).hexdigest() != recorded.get(binary, {}).get("sha256"):
                     raise Refused(f"{build}'s build.json is not of its tarball's {binary}")
     profile = subprocess.run([sys.executable, "-B", str(HERE / "check-pgo.py"), release.revision, str(release.builds["linux-x86_64"])],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

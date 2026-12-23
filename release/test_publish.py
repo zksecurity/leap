@@ -235,14 +235,15 @@ class Publish(unittest.TestCase):
         # build.json of another build of the same commit: its profile says nothing about the tarball's binaries.
         arm = self.build(self.main, "4.37.0", "linux-aarch64")
         for build in (self.b36, arm):
+            kept = (build / "build.json").read_text()
+            record = json.loads(kept)
             for binary in ("leap-elab", "leap-launch"):
-                with self.subTest(build=build.name, binary=binary):
-                    kept = (build / "build.json").read_text()
-                    record = json.loads(kept)
-                    record["binaries"][binary]["sha256"] = "0" * 64
-                    (build / "build.json").write_text(json.dumps(record))
-                    self.refused(f"build.json is not of its tarball's {binary}", self.b36, self.b37, arm)
-                    (build / "build.json").write_text(kept)
+                others = {b: r for b, r in record["binaries"].items() if b != binary}
+                for binaries in ({**others, binary: {"sha256": "0" * 64}}, others):
+                    with self.subTest(build=build.name, binaries=binaries):
+                        (build / "build.json").write_text(json.dumps({**record, "binaries": binaries}))
+                        self.refused(f"build.json is not of its tarball's {binary}", self.b36, self.b37, arm)
+            (build / "build.json").write_text(kept)
 
     def test_a_change_after_the_training_stops_both(self) -> None:
         self.write("leap/fix.rs", "a fix")
