@@ -2,6 +2,10 @@ import Model.ProofParts
 import Layered.Stateful.Flush
 import Layered.Stateful.HostBridge
 import Layered.Check.VerifierNatRows
+import Layered.Check.CtorWorld
+import Layered.Check.NativeFrame
+import Layered.Stateful.Native.Spelling
+import Layered.Stateful.Native.StringReceipt
 import Layered.Check.RowNodesCongr
 import Layered.Stateful.Native.Sound
 
@@ -163,6 +167,9 @@ private theorem workerGen_known {s : parse.Input} (keys : NameKeysOK s.env)
     atSlot 4 _ _ (by decide) rfl rfl, atSlot 5 _ _ (by decide) rfl rfl,
     atSlot 6 _ _ (by decide) rfl rfl, atSlot 7 _ _ (by decide) rfl rfl,
     atSlot 8 _ _ (by decide) rfl rfl, atSlot 9 _ _ (by decide) rfl rfl,
+    atSlot 14 _ _ (by decide) rfl rfl, atSlot 15 _ _ (by decide) rfl rfl,
+    atSlot 16 _ _ (by decide) rfl rfl, atSlot 17 _ _ (by decide) rfl rfl,
+    atSlot 18 _ _ (by decide) rfl rfl, atSlot 19 _ _ (by decide) rfl rfl,
     atSlot 10 _ _ (by decide) rfl rfl, atSlot 11 _ _ (by decide) rfl rfl,
     atSlot 12 _ _ (by decide) rfl rfl, atSlot 13 _ _ (by decide) rfl rfl⟩
 
@@ -273,6 +280,7 @@ private theorem workerTermTree {s : parse.Input} {ev : env.Environment}
   | proj hc hn _ ih => exact .proj (cell hc) (workerDecodeName_of hn) ih
   | natLit hc => exact .natLit (cell hc)
   | strLit hc => exact .strLit (cell hc)
+  | byteArrayLit hc => exact .byteArrayLit (cell hc)
 
 private theorem workerRowCoupled {s : parse.Input} {ev : env.Environment}
     {ctx : synthetic.Context} {kn : nbe.Known} {raw : env.Decl} {r : Model.Row}
@@ -300,13 +308,13 @@ private theorem workerRowCoupled {s : parse.Input} {ev : env.Environment}
     cases eq
     exact ⟨_, _, rawKind, workerTermTree kind.1⟩
   case Inductive.former.refine_5 =>
-    intro np ni ctors rec refl nst as_ res idx eq
+    intro np ni ctors rec nst as_ res idx imp isK proj eta large eq
     simp only [declInfo, rawKind] at eq
     cases eq
-    obtain ⟨hNp, hNi, hCs, hRec, hRefl, hNst, hAs, hRes, hIdx⟩ := kind
+    obtain ⟨hNp, hNi, hCs, hRec, hNst, hAs, hRes, hIdx, hImp, hK, hProj, hEta, hLarge⟩ := kind
     refine ⟨_, _, _, _, ?_, hCs.imp (fun _ _ h => workerDecodeName_of h),
       hAs.imp (fun _ _ h => workerDecodeName_of h), workerLevelTree hRes, workerLevelTree hIdx⟩
-    simpa only [hNp, hNi, hRec, hRefl, hNst] using modelKind
+    simpa only [hNp, hNi, hRec, hNst, hImp, hK, hProj, hEta, hLarge] using modelKind
   case Constructor.ctor.refine_6 =>
     intro ind np nf eq
     simp only [declInfo, rawKind] at eq
@@ -372,7 +380,7 @@ private theorem workerReadLevels {ζ : Sigs} {E : Env ζ} {pre : Metalean.Checke
     {t : Model.Term} {e : Expr ζ ps.length n}
     (read : Model.Reads E R ρ ps hnd Ξ φ t e) : t.LevelsIn ps := by
   induction read with
-  | bound _ | free _ | natLit _ | strLit _ => trivial
+  | bound _ | free _ | natLit _ | strLit _ | byteArrayLit _ => trivial
   | sort hl => exact workerLevelParams hl
   | const hls hhead =>
     clear hhead
@@ -391,7 +399,7 @@ private theorem term_levelsIn_of_rename {ν : Model.Renaming} {ps : List Model.N
     ∀ (t : Model.Term), (t.rename ν).LevelsIn ps → t.LevelsIn ps := by
   intro t
   induction t with
-  | bound _ | free _ | natLit _ | strLit _ => intro _; trivial
+  | bound _ | free _ | natLit _ | strLit _ | byteArrayLit _ => intro _; trivial
   | sort _ | const _ _ => intro h; exact h
   | app _ _ ih1 ih2 | lam _ _ ih1 ih2 | pi _ _ ih1 ih2 =>
     rintro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
@@ -430,12 +438,12 @@ theorem workerRowLevels {P : Model.Pred} {ν : Model.Renaming} {r : Model.Row}
 theorem workerTree_hasStr {nodes : Nat → Option expr_ast.Node}
     {srcLevels : Nat → Option level_ast.Univ} {decodeName : U32 → Option Model.Name}
     {e : U32} {t : Model.Term} (ht : PhysTermTree nodes srcLevels decodeName e t) :
-    Layered.Check.CTermHasStr (fun u => nodes u.val) e → Model.TermHasStrTree t := by
+    Layered.Check.CTermHasLiteral (fun u => nodes u.val) e .str → Model.TermHasStrTree t := by
   have eqNode {u : U32} {a b : expr_ast.Node} (h1 : nodes u.val = some a) (h2 : nodes u.val = some b) : a = b :=
     Option.some.inj (h1.symm.trans h2)
   induction ht with
   | strLit _ => intro _; trivial
-  | bound h | free h | sort h _ | const h _ _ | natLit h =>
+  | bound h | free h | sort h _ | const h _ _ | natLit h | byteArrayLit h =>
     intro hs; cases hs <;> exact absurd (eqNode h ‹_›) (by simp)
   | app h _ _ ihf iha =>
     intro hs; simp only [Model.TermHasStrTree]
@@ -468,6 +476,47 @@ theorem workerTree_hasStr {nodes : Nat → Option expr_ast.Node}
     | projRecv h' s => cases eqNode h h'; exact ihs s
     | _ => exact absurd (eqNode h ‹_›) (by simp)
 
+theorem workerTree_hasByteArray {nodes : Nat → Option expr_ast.Node}
+    {srcLevels : Nat → Option level_ast.Univ} {decodeName : U32 → Option Model.Name}
+    {e : U32} {t : Model.Term} (ht : PhysTermTree nodes srcLevels decodeName e t) :
+    Layered.Check.CTermHasLiteral (fun u => nodes u.val) e .byteArray → Model.TermHasByteArrayTree t := by
+  have eqNode {u : U32} {a b : expr_ast.Node} (h1 : nodes u.val = some a) (h2 : nodes u.val = some b) : a = b :=
+    Option.some.inj (h1.symm.trans h2)
+  induction ht with
+  | byteArrayLit _ => intro _; trivial
+  | bound h | free h | sort h _ | const h _ _ | natLit h | strLit h =>
+    intro hs; cases hs <;> exact absurd (eqNode h ‹_›) (by simp)
+  | app h _ _ ihf iha =>
+    intro hs; simp only [Model.TermHasByteArrayTree]
+    cases hs with
+    | appL h' s => cases eqNode h h'; exact .inl (ihf s)
+    | appR h' s => cases eqNode h h'; exact .inr (iha s)
+    | _ => exact absurd (eqNode h ‹_›) (by simp)
+  | lam h _ _ ihd ihb =>
+    intro hs; simp only [Model.TermHasByteArrayTree]
+    cases hs with
+    | lamDom h' s => cases eqNode h h'; exact .inl (ihd s)
+    | lamBody h' s => cases eqNode h h'; exact .inr (ihb s)
+    | _ => exact absurd (eqNode h ‹_›) (by simp)
+  | pi h _ _ ihd ihb =>
+    intro hs; simp only [Model.TermHasByteArrayTree]
+    cases hs with
+    | piDom h' s => cases eqNode h h'; exact .inl (ihd s)
+    | piBody h' s => cases eqNode h h'; exact .inr (ihb s)
+    | _ => exact absurd (eqNode h ‹_›) (by simp)
+  | letE h _ _ _ iht ihv ihb =>
+    intro hs; simp only [Model.TermHasByteArrayTree]
+    cases hs with
+    | letTy h' s => cases eqNode h h'; exact .inl (iht s)
+    | letVal h' s => cases eqNode h h'; exact .inr (.inl (ihv s))
+    | letBody h' s => cases eqNode h h'; exact .inr (.inr (ihb s))
+    | _ => exact absurd (eqNode h ‹_›) (by simp)
+  | proj h _ _ ihs =>
+    intro hs; simp only [Model.TermHasByteArrayTree]
+    cases hs with
+    | projRecv h' s => cases eqNode h h'; exact ihs s
+    | _ => exact absurd (eqNode h ‹_›) (by simp)
+
 private theorem workerTree_hasNat {nodes : Nat → Option expr_ast.Node}
     {srcLevels : Nat → Option level_ast.Univ} {decodeName : U32 → Option Model.Name}
     {e : U32} {t : Model.Term} (ht : PhysTermTree nodes srcLevels decodeName e t) :
@@ -476,7 +525,7 @@ private theorem workerTree_hasNat {nodes : Nat → Option expr_ast.Node}
     Option.some.inj (h1.symm.trans h2)
   induction ht with
   | natLit _ => intro _; trivial
-  | bound h | free h | sort h _ | const h _ _ | strLit h =>
+  | bound h | free h | sort h _ | const h _ _ | strLit h | byteArrayLit h =>
     intro hs; cases hs <;> exact absurd (eqNode h ‹_›) (by simp)
   | app h _ _ ihf iha =>
     intro hs; simp only [Model.TermHasNatTree]
@@ -512,25 +561,27 @@ private theorem workerTree_hasNat {nodes : Nat → Option expr_ast.Node}
 /-- A string occurrence in a model row witnesses a string literal in its syntax tree. -/
 theorem rowHasStrTree_of_rowHasString {text : String} {r : Model.Row}
     (h : RowHasString text r) : Model.RowHasStrTree r := by
-  have go : ∀ (t : Model.Term), TermHasString text t → Model.TermHasStrTree t := by
-    intro t
-    induction t with
-    | strLit _ => intro _; trivial
-    | app _ _ ihf iha =>
-      rintro (hf | ha)
-      · exact .inl (ihf hf)
-      · exact .inr (iha ha)
-    | lam _ _ ihd ihb | pi _ _ ihd ihb =>
-      rintro (hd | hb)
-      · exact .inl (ihd hd)
-      · exact .inr (ihb hb)
-    | letE _ _ _ iht ihv ihb =>
-      rintro (ht | hv | hb)
-      · exact .inl (iht ht)
-      · exact .inr (.inl (ihv hv))
-      · exact .inr (.inr (ihb hb))
-    | proj _ _ _ ihs => intro hs; exact ihs hs
-    | _ => intro h; exact h.elim
+  have go : ∀ (t : Model.Term), TermHasString text t → Model.TermHasStrTree t :=
+    fun _ => termHasString_to_tree
+  rcases h with hty | hkind
+  · exact .inl (go _ hty)
+  · right
+    cases hk : r.kind with
+    | definition v hints =>
+      rw [hk] at hkind
+      exact go _ hkind
+    | recursor np ni nm nmin rules k ind =>
+      rw [hk] at hkind
+      obtain ⟨rl, hmem, hs⟩ := hkind
+      exact ⟨rl, hmem, go _ hs⟩
+    | _ =>
+      rw [hk] at hkind
+      exact hkind.elim
+
+theorem rowHasByteArrayTree_of_rowHasBytes {text : List UInt8} {r : Model.Row}
+    (h : RowHasBytes text r) : Model.RowHasByteArrayTree r := by
+  have go : ∀ (t : Model.Term), TermHasBytes text t → Model.TermHasByteArrayTree t :=
+    fun _ => termHasBytes_to_tree
   rcases h with hty | hkind
   · exact .inl (go _ hty)
   · right
@@ -550,12 +601,6 @@ private theorem fixedOfNatLit {sp : Model.Name} (h : sp ∈ Model.natLitNames) :
     sp ∈ fixedSpellings ∧ sp ∈ Model.fixedNames := by
   simp only [Model.natLitNames, List.mem_cons, List.not_mem_nil, or_false] at h
   rcases h with rfl | rfl | rfl <;> exact ⟨by decide, by decide⟩
-
-private theorem fixedOfStrLit {sp : Model.Name} (h : sp ∈ Model.strLitNames) :
-    sp ∈ fixedSpellings ∧ sp ∈ Model.fixedNames := by
-  simp only [Model.strLitNames, List.mem_cons, List.not_mem_nil, or_false] at h
-  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-    exact ⟨by decide, by decide⟩
 
 private theorem natLitNames_eq : natLitNames = Model.natLitNames := rfl
 private theorem strLitNames_eq : strLitNames = Model.strLitNames := rfl
@@ -656,102 +701,6 @@ private theorem workerNatFreeEq {t : term.Terms} {ev : env.Environment}
     · obtain ⟨s, read, spell⟩ := right.choose_spec
       exact (left ⟨_, s, (nameCell n _).mp read, spell⟩).elim
     · rfl
-
-private theorem workerStringOfStr {bytes : Str} {text : String}
-    (utf : strToUTF8? bytes = some text) : StdModel.stringOfStr bytes = .ok text := by
-  unfold strToUTF8? at utf
-  have ba : ByteArray.mk (bytes.val.map fun b => UInt8.ofNat b.val).toArray =
-      ByteArray.mk (bytes.val.toArray.map fun b => b.val.toUInt8) := by
-    congr 1
-    simp [Nat.toUInt8]
-  simp only [StdModel.stringOfStr, ba, utf]
-
-private theorem workerSpellingTwoStrings {ev : env.Environment} {n : U32} {label : String}
-    (denotes : NameKeyDenotes (arenaCell ev.name_keys) n (.str (.str .anonymous "Nat") label)) :
-    native.spelling ev n = .ok ("Nat." ++ label) := by
-  cases denotes with
-  | str outer bytes outerPrefix =>
-    rename_i middle piece
-    cases outerPrefix with
-    | str inner natBytes root =>
-      rename_i rootId natPart
-      cases root with
-      | root rootCell =>
-        have readOuter := Terms.arena_index_of_cell (i := UScalar.cast .Usize n) (by rwa [cast_usize_val])
-        have readInner := Terms.arena_index_of_cell (i := UScalar.cast .Usize middle) (by rwa [cast_usize_val])
-        have readRoot := Terms.arena_index_of_cell (i := UScalar.cast .Usize rootId) (by rwa [cast_usize_val])
-        have fp : alloc.string.String.Insts.CoreConvertFromShared0Str.from piece = .ok label :=
-          workerStringOfStr bytes
-        have fn : alloc.string.String.Insts.CoreConvertFromShared0Str.from natPart = .ok "Nat" :=
-          workerStringOfStr natBytes
-        have max2 : 2 ≤ Usize.max := by
-          have := Layered.Terms.u32_max_le_usize_max
-          rw [U32.max_eq] at this
-          omega
-        let parts1 : alloc.vec.Vec (Bool × String) := .from [(false, label)] (by simp; omega)
-        let parts2 : alloc.vec.Vec (Bool × String) := .from [(false, label), (false, "Nat")] (by simpa using max2)
-        have push1 : alloc.vec.Vec.push (alloc.vec.Vec.new (Bool × String)) (false, label) = .ok parts1 := by
-          unfold alloc.vec.Vec.push
-          simp [alloc.vec.Vec.new, parts1, U32.max_eq]
-        have push2 : alloc.vec.Vec.push parts1 (false, "Nat") = .ok parts2 := by
-          unfold alloc.vec.Vec.push
-          simp [parts1, parts2, U32.max_eq, alloc.vec.Vec.from, alloc.vec.Vec.val, Slice.from_val]
-        have readKeys : native.spelling_loop0 n ev.name_keys (alloc.vec.Vec.new (Bool × String)) = .ok (rootId, parts2) := by
-          change verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index env.NameKey.Insts.Leap_kernelStoragePageRecord
-            ev.name_keys (UScalar.cast .Usize n) = _ at readOuter
-          change verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index env.NameKey.Insts.Leap_kernelStoragePageRecord
-            ev.name_keys (UScalar.cast .Usize middle) = _ at readInner
-          change verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index env.NameKey.Insts.Leap_kernelStoragePageRecord
-            ev.name_keys (UScalar.cast .Usize rootId) = _ at readRoot
-          rw [native.spelling_loop0]
-          simp only [lift, bind_ok, readOuter, alloc.sync.Arc.as_ref, fp, push1]
-          change native.spelling_loop0 middle ev.name_keys parts1 = _
-          rw [native.spelling_loop0]
-          simp only [lift, bind_ok, readInner, alloc.sync.Arc.as_ref, fn, push2]
-          change native.spelling_loop0 rootId ev.name_keys parts2 = _
-          rw [native.spelling_loop0]
-          simp only [lift, bind_ok, readRoot]
-        unfold native.spelling env.Environment.impl.name_keys
-        simp only [bind_ok, readKeys, Aeneas.Std.uncurry_apply_pair]
-        have len : alloc.vec.Vec.len parts2 = 2#usize := by apply UScalar.eq_of_val_eq; rfl
-        have one : Usize.wrapping_sub 2#usize 1#usize = 1#usize := by
-          apply UScalar.eq_of_val_eq; exact Leap.Refinement.Models.uscalar_wrapping_sub_val _ _ (by decide)
-        have zero : Usize.wrapping_sub 1#usize 1#usize = 0#usize := by
-          apply UScalar.eq_of_val_eq; exact Leap.Refinement.Models.uscalar_wrapping_sub_val _ _ (by decide)
-        have gt2 : (2#usize : Usize) > 0#usize := by scalar_tac
-        have gt1 : (1#usize : Usize) > 0#usize := by scalar_tac
-        have ngt0 : ¬ (0#usize : Usize) > 0#usize := by scalar_tac
-        have read1 : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice (Bool × String)) parts2 1#usize =
-            .ok (false, "Nat") := by rfl
-        have read0 : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice (Bool × String)) parts2 0#usize =
-            .ok (false, label) := by rfl
-        have noPrivate : alloc.string.String.Insts.CoreCmpPartialEqShared0Str.eq "Nat" (toStr "_private") = .ok false := by
-          unfold alloc.string.String.Insts.CoreCmpPartialEqShared0Str.eq alloc.string.String.Insts.CoreCmpPartialEqStr.eq
-          rw [strOfString_stringOfStr (workerStringOfStr natBytes), bind_ok]
-          have named : natPart = toStr "Nat" :=
-            strOfString_eq_toStr (strOfString_stringOfStr (workerStringOfStr natBytes))
-              (lit_fits "Nat" (by decide)) |>.2 rfl
-          rw [named]
-          have different : toStr "Nat" ≠ toStr "_private" := by
-            intro eq
-            have bytes := congrArg bv eq
-            simp only [bv, toStr_ascii (s := "Nat") (lit_fits _ (by decide)) (by simp),
-              toStr_ascii (s := "_private") (lit_fits _ (by decide)) (by simp)] at bytes
-            cases bytes
-          simp [different]
-        simp only [len, gt2, ↓reduceIte, lift, bind_ok, one, read1, Aeneas.Std.uncurry_apply_pair,
-          Bool.false_eq_true, noPrivate, alloc.string.String.new]
-        rw [native.spelling_loop2]
-        simp only [gt2, ↓reduceIte, lift, bind_ok, one, read1, Aeneas.Std.uncurry_apply_pair,
-          alloc.string.String.Insts.CoreOpsDerefDerefStr.deref, strOfString_stringOfStr (workerStringOfStr natBytes),
-          alloc.string.String.push_str, workerStringOfStr natBytes, gt1, alloc.string.String.push]
-        change native.spelling_loop2 parts2 1#usize "Nat." = _
-        rw [native.spelling_loop2]
-        simp only [gt1, ↓reduceIte, lift, bind_ok, zero, read0, Aeneas.Std.uncurry_apply_pair,
-          alloc.string.String.Insts.CoreOpsDerefDerefStr.deref, strOfString_stringOfStr (workerStringOfStr bytes),
-          alloc.string.String.push_str, workerStringOfStr bytes, ngt0]
-        rw [native.spelling_loop2]
-        simp
 
 private def workerOpSuffix : native.Op → String
   | .Add => "add" | .Sub => "sub" | .Mul => "mul" | .Pow => "pow"
@@ -896,7 +845,7 @@ private theorem staticWorld_natOp_to_opOfSpelling {t : term.Terms} {ev ev₀ : e
       arenaCell_agree keys₀.tables.2.1 keys.tables.2.1 snap.2.2.2
     have den : NameKeyDenotes (arenaCell ev.name_keys) n (.str (.str .anonymous "Nat") (workerOpSuffix h.choose)) :=
       hkc.symm ▸ den₀
-    exact ⟨_, workerSpellingTwoStrings den, txt ▸ readOp⟩
+    exact ⟨_, spellingTwoStrings (base := "Nat") (lit_fits _ (by decide)) (by decide) den, txt ▸ readOp⟩
   · cases read
 
 private theorem workerExprDenotesLevels {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
@@ -922,6 +871,7 @@ private theorem workerExprDenotesLevels {ζ : Sigs} {E : Env ζ} {K : HeadRuleSe
   | letE hc _ _ _ ih1 ih2 ih3 => exact .letE hc ih1 ih2 ih3
   | natLit hc hlit => exact .natLit hc hlit
   | strLit hc hlit => exact .strLit hc hlit
+  | byteArrayLit hc hlit => exact .byteArrayLit hc hlit
   | proj hc hres hco hdec hcu hlt hf _ hty hst hgp ih =>
     exact .proj hc hres hco hdec hcu hlt hf ih hty hst hgp
 
@@ -938,10 +888,10 @@ private theorem workerRowWithCells {L : LogicalWorld} {nodes : Nat → Option ex
   · intro v hints shape safe
     obtain ⟨vt, read, proj, typing, eq⟩ := body v hints shape safe
     exact ⟨vt, workerExprDenotesLevels hS (read.mono_nodes hGrow), proj.mono_nodes hGrow, typing, eq⟩
-  · intro np ni ctors rec refl nst all res idx shape
-    obtain ⟨ι, η, ss, dec, co, decor, pn, ins, alls, ctors, noRec, exchange, levels, ul, eq, ev, den⟩ :=
-      former np ni ctors rec refl nst all res idx shape
-    exact ⟨ι, η, ss, dec, co, decor, pn, ins, alls, ctors, noRec, exchange, levels, ul, eq,
+  · intro np ni ctors rec nst all res idx imp isK proj eta large shape
+    obtain ⟨ι, η, ss, dec, co, decor, pn, ins, alls, ctors, noRec, exchange, levels, projection, structureEta, ul, eq, ev, den⟩ :=
+      former np ni ctors rec nst all res idx imp isK proj eta large shape
+    exact ⟨ι, η, ss, dec, co, decor, pn, ins, alls, ctors, noRec, exchange, levels, projection, structureEta, ul, eq,
       rawUnivEval_congr_u32 hS ev, den⟩
   · intro ind np nf shape
     obtain ⟨ι, η, ss, c, oi, coord, resolves, ico, p, f, tele⟩ := ctor ind np nf shape
@@ -976,6 +926,8 @@ private theorem workerAgreeWithCells {W : Layered.Nbe.World} {g : GenContextC} {
   levelsAgree := fun l u h => rawUnivEval_congr_u32 hS (agree.levelsAgree l u h)
   reservedBuiltins := agree.reservedBuiltins
   nativeSound := agree.nativeSound
+  byteOpSound := agree.byteOpSound
+  strProjSound := agree.strProjSound
   propProjMotiveOK := agree.propProjMotiveOK
 
 private theorem workerBooleanSlots {ev : env.Environment} {kn : nbe.Known} {b ff tt : U32}
@@ -1093,39 +1045,38 @@ including the string slots used by literal-bearing rows. -/
 theorem worker_keep_closed {W : Layered.Nbe.World} {gen : GenContextC}
     {C : List Model.Row} {decodeName : U32 → Option Model.Name}
     (hc : PhysWorldCoupled W gen decodeName C) (hClosed : Model.RowRefsClosed C)
-    (hStrInConeOf : (∃ r ∈ C, Model.RowHasStrTree r) → StrLitInCone W gen C decodeName) :
+    (hStrInConeOf : (∃ r ∈ C, Model.RowHasStrTree r) → StrLitInCone W gen C decodeName)
+    (hBytesInConeOf : (∃ r ∈ C, Model.RowHasByteArrayTree r) → ByteLitInCone W gen C decodeName) :
     KeepClosed W (keepOfCone C decodeName) := by
   apply keepClosed_of_coneRefsClosed hc hClosed
-  intro h r d hrC hdec hd hstrD
+  intro h r d hrC hdec hd kind hstrD
   obtain ⟨d', hd', hrow⟩ := hc.coneRow h r hrC hdec
   rw [hd] at hd'; cases hd'
   have hNodesEq : (fun u : U32 => nodesOfWorld W u.val) = W.node := funext (nodesOfWorld_u32 W)
-  have hRowStr : Model.RowHasStrTree r := by
-    rcases hstrD with hty | ⟨val, hints, hk, hv⟩ | ⟨np, ni, nm, nmin, rules, kf, ind, rl, hk, hrl, hrhs⟩
-    · exact .inl (workerTree_hasStr hrow.ty (hNodesEq.symm ▸ hty))
-    · obtain ⟨vt, hst, hrk, hpt⟩ := hrow.kindDef val hints hk
-      exact .inr (by simp [hrk]; exact workerTree_hasStr hpt (hNodesEq.symm ▸ hv))
-    · obtain ⟨rls, indN, hrk, _, hfa⟩ := hrow.kindRec np ni nm nmin rules kf ind hk
-      have memLeft : ∀ {xs : List env.Rule} {ys : List Model.Rule},
-          List.Forall₂ (fun (a : env.Rule) (b : Model.Rule) =>
-            decodeName a.ctor = some b.ctor ∧ a.nfields.val = b.nfields ∧
-              PhysTermTree (nodesOfWorld W) (srcLevelsOfWorld W) decodeName a.rhs b.rhs) xs ys →
-          ∀ {x}, x ∈ xs → ∃ y ∈ ys,
-            decodeName x.ctor = some y.ctor ∧ x.nfields.val = y.nfields ∧
-              PhysTermTree (nodesOfWorld W) (srcLevelsOfWorld W) decodeName x.rhs y.rhs := by
-        intro xs ys hfa
-        induction hfa with
-        | nil => intro _ hx; cases hx
-        | cons hab _ ih =>
-          intro _ hx
-          rcases List.mem_cons.mp hx with rfl | hx
-          · exact ⟨_, List.mem_cons_self, hab⟩
-          · obtain ⟨y, hy, hr⟩ := ih hx
-            exact ⟨y, List.mem_cons_of_mem _ hy, hr⟩
-      obtain ⟨rlM, hrlM, _, _, hpt⟩ := memLeft hfa hrl
-      exact .inr (by simp [hrk]; exact ⟨rlM, hrlM, workerTree_hasStr hpt (hNodesEq.symm ▸ hrhs)⟩)
-  have hS : StrLitInCone W gen C decodeName := hStrInConeOf ⟨r, hrC, hRowStr⟩
-  exact stringKnownKept_of_cone hc hS
+  cases kind with
+  | str =>
+    have hRowStr : Model.RowHasStrTree r := by
+      rcases hstrD with hty | ⟨val, hints, hk, hv⟩ | ⟨np, ni, nm, nmin, rules, kf, ind, rl, hk, hrl, hrhs⟩
+      · exact .inl (workerTree_hasStr hrow.ty (hNodesEq.symm ▸ hty))
+      · obtain ⟨vt, hst, hrk, hpt⟩ := hrow.kindDef val hints hk
+        exact .inr (by simp [hrk]; exact workerTree_hasStr hpt (hNodesEq.symm ▸ hv))
+      · obtain ⟨rls, indN, hrk, _, hfa⟩ := hrow.kindRec np ni nm nmin rules kf ind hk
+        obtain ⟨rlM, hrlM, _, _, hpt⟩ := List.Forall₂.mem_left hfa hrl
+        exact .inr (by simp [hrk]; exact ⟨rlM, hrlM, workerTree_hasStr hpt (hNodesEq.symm ▸ hrhs)⟩)
+    have hS : StrLitInCone W gen C decodeName := hStrInConeOf ⟨r, hrC, hRowStr⟩
+    exact stringKnownKept_of_cone hc hS
+
+  | byteArray =>
+    have hRowStr : Model.RowHasByteArrayTree r := by
+      rcases hstrD with hty | ⟨val, hints, hk, hv⟩ | ⟨np, ni, nm, nmin, rules, kf, ind, rl, hk, hrl, hrhs⟩
+      · exact .inl (workerTree_hasByteArray hrow.ty (hNodesEq.symm ▸ hty))
+      · obtain ⟨vt, hst, hrk, hpt⟩ := hrow.kindDef val hints hk
+        exact .inr (by simp [hrk]; exact workerTree_hasByteArray hpt (hNodesEq.symm ▸ hv))
+      · obtain ⟨rls, indN, hrk, _, hfa⟩ := hrow.kindRec np ni nm nmin rules kf ind hk
+        obtain ⟨rlM, hrlM, _, _, hpt⟩ := List.Forall₂.mem_left hfa hrl
+        exact .inr (by simp [hrk]; exact ⟨rlM, hrlM, workerTree_hasByteArray hpt (hNodesEq.symm ▸ hrhs)⟩)
+    have hS : ByteLitInCone W gen C decodeName := hBytesInConeOf ⟨r, hrC, hRowStr⟩
+    exact byteArrayKnownKept_of_cone hc hS
 
 private theorem workerMaskKeep {W : Layered.Nbe.World} {H keep : U32 → Bool}
     (off : ∀ n, keep n = true → H n = false)
@@ -1135,7 +1086,7 @@ private theorem workerMaskKeep {W : Layered.Nbe.World} {H keep : U32 → Bool}
   refine ⟨fun n d m hk hd edge => closed.rowClosed n d m hk (same hk hd) ?_,
     fun n d hk hd => closed.declSafe n d hk (same hk hd),
     fun n d hk hd => closed.declNoFree n d hk (same hk hd),
-    fun n d hk hd => closed.declStrClean n d hk (same hk hd)⟩
+    fun n d hk hd => closed.declLitClean n d hk (same hk hd)⟩
   cases edge with
   | ty h hc => exact .ty (same hk h) hc
   | defVal h hs he hc => exact .defVal (same hk h) hs he hc
@@ -1170,6 +1121,61 @@ private theorem workerMaskRestrict {W : Layered.Nbe.World} {H keep : U32 → Boo
   | false => rfl
   | true => simp [off n hk]
 
+private theorem snapshotByteSpelling {ev ev₀ : env.Environment} (keys₀ : NameKeysOK ev₀)
+    (snap : EnvSnapshotOf ev ev₀) (keys : FlushNameKeysOK ev)
+    {n : U32} {op : ByteOp} (read : byteOpAt ev n = some op) :
+    native.spelling ev n = .ok (match op with
+      | .size => "ByteArray.size"
+      | .getAsNat => "ByteArray.getAsNat!") := by
+  have eq := arenaCell_agree keys₀.tables.1 keys.tables.1 snap.2.2.1
+  have eqK := arenaCell_agree keys₀.tables.2.1 keys.tables.2.1 snap.2.2.2
+  have same : byteOpAt ev₀ n = some op := by
+    unfold byteOpAt at read ⊢
+    rwa [eq] at read
+  have ext : IndexExtends ev₀.name_keys ev.name_keys :=
+    .of_extends (fun i _ h => (congrFun eqK i).trans h)
+  cases op <;> exact native_spelling_mono ext (byteOp_spelling keys₀.tables same)
+
+private theorem snapshotStringSpelling {s : parse.Input} {ev : env.Environment}
+    {rows : U32 → Option env.Decl} {ctx : synthetic.Context} {n : U32}
+    {decodeName : U32 → Option Model.Name} (keys : NameKeysOK s.env)
+    (snap : EnvSnapshotOf ev s.env) (flush : FlushNameKeysOK ev) (envOK : EnvOK s.t ev ctx rows)
+    (decode : ∀ {i nm}, DenotesName s i nm → decodeName i = some nm)
+    (known : decodeName n = some `String.ofList) (receipt : NativeMatch s.t ev ctx n) :
+    native.spelling ev n = .ok "String.ofList" := by
+  obtain ⟨d, row, _, _⟩ := receipt.queryRow
+  have named := envOK.rowsNamed n d (Result.ok_injective ((envOK.table.map n).symm.trans row))
+  have len : arenaLen ev.names = arenaLen s.env.names := by
+    rw [← arenaVals_length flush.tables.1, ← arenaVals_length keys.tables.1, snap.2.2.1]
+  obtain ⟨nm, den⟩ := denotesName_total_of_wf (s := s) keys
+    (n := n) (by rw [← keys.tables.2.2.1, ← len]; exact named)
+  obtain rfl := Option.some.inj ((decode den).symm.trans known)
+  apply stringOfList_spelling
+  rw [arenaCell_agree keys.tables.2.1 flush.tables.2.1 snap.2.2.2]
+  exact den
+
+private theorem workerLiteralRows {entry ev : env.Environment} {t : term.Terms}
+    {ctx : synthetic.Context} {H : U32 → Bool} {allowed : U32 → Prop}
+    {gen : GenContextC} {decodeName : U32 → Option Model.Name} {C : List Model.Row}
+    {rows : U32 → Option env.Decl} (origin : EntryMask entry ev H) (table : EnvRows ev rows)
+    (hc : PhysWorldCoupled (maskWorld { staticWorld t ev ctx ctx.known with authorized := allowed } H)
+      gen decodeName C) {n : U32} (auth : EntryAuthorized entry ctx.known n) :
+    let W := maskWorld { staticWorld t ev ctx ctx.known with authorized := allowed } H
+    (∀ s, native.spelling ev n = .ok s → native.Op.of (toStr s) = .ok none →
+      ByteLitInCone W gen C decodeName) ∧
+    (native.spelling ev n = .ok "String.ofList" → StrLitInCone W gen C decodeName) := by
+  have known : GenKnownMatch (maskWorld (staticWorld t ev ctx ctx.known) H) gen :=
+    genKnownMatch_of_known
+      (W := maskWorld { staticWorld t ev ctx ctx.known with authorized := allowed } H)
+      (Eq.refl ctx.known) hc.knownMatch
+  constructor
+  · intro s spelling literal sp mem
+    obtain ⟨m, d, res, row, safe⟩ := origin.bytes table auth spelling literal known sp mem
+    exact ⟨m, d, res, row, safe, hc.keepSpelling (byteLit_mem_fixedSpellings mem) res row safe⟩
+  · intro spelling sp mem
+    obtain ⟨m, d, res, row, safe⟩ := origin.string table auth spelling known sp mem
+    exact ⟨m, d, res, row, safe, hc.keepSpelling (strLit_mem_fixedSpellings mem) res row safe⟩
+
 start_proof worker_cone_native_proof
     {s : parse.Input} {k : Model.K} {rows : U32 → Option env.Decl} {ev : env.Environment}
     {ctx : synthetic.Context} {gen : GenContextC} {decodeName : U32 → Option Model.Name}
@@ -1182,10 +1188,13 @@ start_proof worker_cone_native_proof
     (hdecode : ∀ {h n}, DenotesName s h n → decodeName h = some n)
     (hHosts : Model.Hosts P ν C) (hClosed : Model.RowRefsClosed C)
     {H : U32 → Bool} (visible : KnownKept (staticWorld s.t ev ctx ctx.known) (fun n => !H n))
-    (hc : PhysWorldCoupled (maskWorld (staticWorld s.t ev ctx ctx.known) H) gen decodeName C)
-    (hKeepClosed : KeepClosed (maskWorld (staticWorld s.t ev ctx ctx.known) H) (keepOfCone C decodeName)) :
-    ConeNativeVerified P ν (maskWorld (staticWorld s.t ev ctx ctx.known) H) gen decodeName C hc := by
-  let base := staticWorld s.t ev ctx ctx.known
+    {entry : env.Environment} {allowed : U32 → Prop}
+    (origin : EntryMask entry ev H)
+    (gate : ∀ n, allowed n → NativeMatch s.t ev ctx n ∧ EntryAuthorized entry ctx.known n)
+    (hc : PhysWorldCoupled (maskWorld ({ staticWorld s.t ev ctx ctx.known with authorized := allowed }) H) gen decodeName C)
+    (hKeepClosed : KeepClosed (maskWorld ({ staticWorld s.t ev ctx ctx.known with authorized := allowed }) H) (keepOfCone C decodeName)) :
+    ConeNativeVerified P ν (maskWorld ({ staticWorld s.t ev ctx ctx.known with authorized := allowed }) H) gen decodeName C hc := by
+  let base := { staticWorld s.t ev ctx ctx.known with authorized := allowed }
   let W := maskWorld base H
   have off (n : U32) (hk : keepOfCone C decodeName n = true) : H n = false := by
     obtain ⟨r, hr, dec⟩ := keepOfCone_eq_true_iff.mp hk
@@ -1200,21 +1209,21 @@ start_proof worker_cone_native_proof
   have hSpellsInCone := hc.spellingsInCone
   let W₀ := natFreeWorld s.t ev ctx.known
   have hW₀Eq : W₀ = { base with authorized := fun _ => False } :=
-    workerNatFreeEq hsnapE.1
+    workerNatFreeEq (ctx := ctx) hsnapE.1
   let L := predLogicalWorld P ν W gen decodeName C hDecodeInj List.nil List.nodup_nil false false
   let N := { L with srcLevels := arenaCell s.t.u.levels }
   let keep (m : U32) : Bool := keepOfCone C decodeName m || (W₀.decl m).isNone
   let S_drop (m : U32) : Bool := !keep m
   have hc₀ : PhysWorldCoupled (maskWorld W₀ H) gen decodeName C := by
     rw [hW₀Eq]
-    obtain ⟨a, b, d, f, km, g1, g2, g3, g4, g5, g6, g7, g8, g9⟩ := hc
-    rcases km with ⟨k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, k13, k14⟩
-    exact ⟨a, b, d, f, ⟨k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, k13, k14⟩,
-      g1, g2, g3, g4, g5, g6, g7, g8, g9⟩
+    obtain ⟨a, b, d, f, km, g1, g2, g3, g4, g5, g6, g7, g8, g9, g10⟩ := hc
+    rcases km with ⟨k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, k13, k14, k15, k16, k17, k18, k19, k20⟩
+    exact ⟨a, b, d, f, ⟨k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, k13, k14, k15, k16, k17, k18, k19, k20⟩,
+      g1, g2, g3, g4, g5, g6, g7, g8, g9, g10⟩
   have hKeepClosed₀ : KeepClosed W₀ (keepOfCone C decodeName) := by
     rw [hW₀Eq]
     refine ⟨fun n d m hk hd he => hKeepBase.rowClosed n d m hk hd ?_,
-      hKeepBase.declSafe, hKeepBase.declNoFree, hKeepBase.declStrClean⟩
+      hKeepBase.declSafe, hKeepBase.declNoFree, hKeepBase.declLitClean⟩
     cases he with
     | ty hd' hc => exact .ty hd' hc
     | defVal hd' hs hk' hc => exact .defVal hd' hs hk' hc
@@ -1242,7 +1251,7 @@ start_proof worker_cone_native_proof
     have h0 : WorldAgreesC (restrictWorld (maskWorld W₀ H) (keepOfCone C decodeName)) gen
         (fun m => keepOfCone C decodeName m = true)
         (predLogicalWorld P ν (maskWorld W₀ H) gen decodeName C hc₀.decodeInj List.nil List.nodup_nil false false) :=
-      worldAgreesC_of_hosts hc₀ hHosts hClosed (by rintro ⟨_, _, _, _, auth⟩; exact auth.elim)
+      worldAgreesC_of_hosts hc₀ hHosts hClosed (by rintro ⟨_, auth⟩; exact auth.elim)
     have hL0 : predLogicalWorld P ν (maskWorld W₀ H) gen decodeName C hc₀.decodeInj List.nil List.nodup_nil false false = L := by
       have hn : nodesOfWorld (maskWorld W₀ H) = nodesOfWorld W := by
         funext i; unfold nodesOfWorld; split <;> simp [hW₀Eq, W, maskWorld]
@@ -1269,15 +1278,16 @@ start_proof worker_cone_native_proof
   have vf : VerifyPhysOK s.t ev ctx ctx.known :=
     ⟨hphysTerms.store, hphysTerms.levels, hphysTerms.inst,
       ⟨rows, hEnvOK⟩, hsnapE.2.2.tables.2.1.base, hKnownRes, Layered.Stateful.Native.declsMapAgree_of_envRows hsnapE.1⟩
-  rintro ⟨witness, op, _, _, auth⟩
-  obtain ⟨⟨hN, rN⟩, ⟨hZ, rZ⟩, ⟨hS, rS⟩⟩ := nativeMatch_knownNat auth.2
+  rintro ⟨witness, permitted⟩
+  have auth := (gate witness permitted).1
+  obtain ⟨⟨hN, rN⟩, ⟨hZ, rZ⟩, ⟨hS, rS⟩⟩ := nativeMatch_knownNat auth
   have hknN : ctx.known.nat = some hN :=
     Result.ok_injective ((hKnownRes 0 (toStr "Nat") ctx.known.nat rfl rfl).symm.trans rN)
   have hknZ : ctx.known.nat_zero = some hZ :=
     Result.ok_injective ((hKnownRes 1 (toStr "Nat.zero") ctx.known.nat_zero rfl rfl).symm.trans rZ)
   have hknS : ctx.known.nat_succ = some hS :=
     Result.ok_injective ((hKnownRes 2 (toStr "Nat.succ") ctx.known.nat_succ rfl rfl).symm.trans rS)
-  have natSafe := auth.2.natReservedOK hEnvOK hKnownRes.knownOK
+  have natSafe := auth.natReservedOK hEnvOK hKnownRes.knownOK
   obtain ⟨_, dZ, rdZ, sfZ⟩ := natSafe.1 hZ hknZ
   obtain ⟨_, dS, rdS, sfS⟩ := natSafe.2 hS hknS
   have rdZ : W.decl hZ = some dZ := by
@@ -1366,15 +1376,37 @@ start_proof worker_cone_native_proof
           keepOfCone C decodeName tt = true ∧
           DenotesHead N b 0 B.bool ∧ DenotesHead N ff 0 B.ff ∧ DenotesHead N tt 0 B.tt) by
     obtain ⟨Bl, trueHead, falseHead, boolHeads⟩ := hBoolsEx
-    refine ⟨Pe, Bl, hLitN, ?_, ?_, ?_⟩
+    have keyInj : ∀ sp ∈ strLitNames, ∀ m₁ m₂,
+        NameKeyDenotes (arenaCell ev.name_keys) m₁ sp → gen.resolve sp = some m₂ → m₁ = m₂ := by
+      intro sp hsp m₁ m₂ hden hres
+      have hkc := arenaCell_agree hkeysS.tables.2.1 hsnapE.2.2.tables.2.1 hsnapE.2.1.2.2.2
+      rw [hkc] at hden
+      exact hDecodeInj m₁ m₂ sp (hdecode hden)
+        (hSpellsDecode sp (Layered.Session.strLit_fixed sp hsp) m₂ hres)
+    have readings : LiteralWorld s.t ev ctx ctx.known ctx.known S_drop gen
+        (fun m => keepOfCone C decodeName m = true) N Pe Bl := by
+      refine ⟨vf, hKnownNew, .refl _, rfl, rfl, rfl, hsubW, hcleanW, hAgreeMasked, ?_, ?_⟩
+      · intro na ze su hn hz hs
+        have hna : na = hN := Option.some.inj (hn.symm.trans hknN)
+        have hze : ze = hZ := Option.some.inj (hz.symm.trans hknZ)
+        have hsu : su = hS := Option.some.inj (hs.symm.trans hknS)
+        subst hna hze hsu
+        exact ⟨.ofKey hKeepN, .ofKey hKeepZ, .ofKey hKeepS,
+          hNatHead na hknN, hZeroHead ze hknZ, hSuccHead su hknS, hLitN⟩
+      · intro b ff tt hrun
+        obtain ⟨B, eq, hKB, hKF, hKT, hb, hf, ht⟩ := boolHeads b ff tt hrun
+        exact ⟨B, eq, .ofKey hKB, .ofKey hKF, .ofKey hKT, hb, hf, ht⟩
+
+    refine ⟨Pe, Bl, hLitN, ?_, ?_, ?_, ?_⟩
     · intro j hsafeJ
       obtain ⟨B, eq, occ, rc, res, co, den⟩ := trueHead j hsafeJ
       exact ⟨B, occ, rc, eq, res, co, den⟩
     · intro j hsafeJ
       obtain ⟨B, eq, occ, rc, res, co, den⟩ := falseHead j hsafeJ
       exact ⟨B, occ, rc, eq, res, co, den⟩
-    · intro cname opC occ rc _ opReadC authC resC coC
-      obtain ⟨d, hread, harity, hsafeC⟩ := authC.2.queryRow
+    · intro cname opC occ rc _ opReadC allowedC resC coC
+      have authC := (gate cname allowedC).1
+      obtain ⟨d, hread, harity, hsafeC⟩ := authC.queryRow
       have hrow : rows cname = some d := Result.ok_injective ((hEnvOK.table.map cname).symm.trans hread)
       have hKeepC : keepOfCone C decodeName cname = true := by
         change (if keepOfCone C decodeName cname = true then some (handleOcc cname) else none) = some occ at resC
@@ -1394,26 +1426,58 @@ start_proof worker_cone_native_proof
       have atHead : DenotesHead N cname 0 hOp := ⟨occ, coord, resC, coC, hden⟩
       refine ⟨hOp, hden, Layered.Stateful.Native.nativeMatch_verifiedClosed
         (S_drop := S_drop) (L := N) (P := Pe) (Bl := Bl)
-        authC.2 vf hKnownNew (fun sp hsp m₁ m₂ hden hres => by
-          have hkc := arenaCell_agree hkeysS.tables.2.1 hsnapE.2.2.tables.2.1 hsnapE.2.1.2.2.2
-          rw [hkc] at hden
-          exact hDecodeInj m₁ m₂ sp (hdecode hden)
-            (hSpellsDecode sp (Layered.Session.strLit_fixed sp hsp) m₂ hres))
-        rfl rfl rfl hsubW hcleanW hSdropC hAgreeMasked
+        authC vf hKnownNew keyInj rfl rfl rfl hsubW hcleanW hSdropC hAgreeMasked
         (staticWorld_natOp_to_opOfSpelling (t := s.t) (ctx := ctx) (kn := ctx.known) hkeysS hsnapE.2.1 hsnapE.2.2 opReadC)
-        (.ofKey hKeepC) ?_ atHead ?_ ?_⟩
-      · intro d' hread'
-        rw [hReadM] at hread'; cases hread'; exact hsafeC
-      · intro na ze su hn hz hs
-        have hna : na = hN := Option.some.inj (hn.symm.trans hknN)
-        have hze : ze = hZ := Option.some.inj (hz.symm.trans hknZ)
-        have hsu : su = hS := Option.some.inj (hs.symm.trans hknS)
-        subst hna hze hsu
-        exact ⟨.ofKey hKeepN, .ofKey hKeepZ, .ofKey hKeepS,
-          hNatHead na hknN, hZeroHead ze hknZ, hSuccHead su hknS, hLitN⟩
-      · intro b ff tt hrun
-        obtain ⟨B, eq, hKB, hKF, hKT, hb, hf, ht⟩ := boolHeads b ff tt hrun
-        exact ⟨B, eq, .ofKey hKB, .ofKey hKF, .ofKey hKT, hb, hf, ht⟩
+        (.ofKey hKeepC) ?_ atHead readings.peano readings.bools⟩
+      intro d' hread'
+      rw [hReadM] at hread'; cases hread'; exact hsafeC
+    · have clean : ∀ i, keepOfCone C decodeName i = true → S_drop i = false :=
+        fun i eq => by simp [S_drop, keep, eq]
+      have byteClean : ByteArrayKnownKept W (keepOfCone C decodeName) →
+          ByteArrayKnownClean (maskWorld W₀ S_drop) S_drop := by
+        rintro ⟨ba, ar, am, ui, ofn, li, ni, co⟩
+        exact ⟨fun i e => clean i (ba i e), fun i e => clean i (ar i e), fun i e => clean i (am i e),
+          fun i e => clean i (ui i e), fun i e => clean i (ofn i e), fun i e => clean i (li i e),
+          fun i e => clean i (ni i e), fun i e => clean i (co i e)⟩
+      constructor
+      · apply readings.byteSound (W := restrictWorld W (keepOfCone C decodeName)) keyInj
+        intro n size occ _ op auth res
+        obtain ⟨receipt, entryAuth⟩ := gate n auth
+        have spelling : native.spelling ev n = .ok (byteSelector size) := by
+          cases size <;> exact snapshotByteSpelling hkeysS hsnapE.2.1 hsnapE.2.2 op
+        have literal : native.Op.of (toStr (byteSelector size)) = .ok none := by
+          cases size
+          · exact byteGet_not_nat
+          · exact byteSize_not_nat
+        have source := (workerLiteralRows origin hsnapE.1 hc entryAuth).1 _ spelling literal
+        have inCone : keepOfCone C decodeName n = true := by
+          change (if keepOfCone C decodeName n = true then some (handleOcc n) else none) = some occ at res
+          split at res
+          · assumption
+          · cases res
+        exact ⟨receipt, spelling, clean n inCone, .ofKey inCone,
+          byteClean (byteArrayKnownKept_of_cone hc source)⟩
+      · apply readings.stringSound (W := restrictWorld W (keepOfCone C decodeName)) keyInj
+        · change WorldExtends _ { W₀ with authorized := _ }
+          rw [hW₀Eq]
+          refine ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, ?_, rfl,
+            fun _ _ h => h, fun _ _ h => h, fun _ h => h⟩
+          intro n d hd
+          have row := (restrict_decl_some hd).2
+          change (if H n then none else base.decl n) = some d at row
+          split at row
+          · cases row
+          · exact row
+        intro ol slot auth
+        obtain ⟨receipt, entryAuth⟩ := gate ol auth
+        have decoded := hSpellsDecode `String.ofList (by decide) ol
+          (hKnownMatch.string_of_list.symm.trans slot)
+        have spelling := snapshotStringSpelling hkeysS hsnapE.2.1 hsnapE.2.2 hEnvOK hdecode decoded receipt
+        have source := (workerLiteralRows origin hsnapE.1 hc entryAuth).2 spelling
+        obtain ⟨str, ofList, ch, ofn, bytes⟩ := stringKnownKept_of_cone hc source
+        exact ⟨receipt, spelling, .ofKey (ofList ol slot),
+          fun i e => clean i (str i e), fun i e => clean i (ofList i e),
+          fun i e => clean i (ch i e), fun i e => clean i (ofn i e), byteClean bytes⟩
 
   revert hBoolWitness
 
@@ -1476,8 +1540,8 @@ finish_proof worker_cone_native_proof := by
     · intro _ _ _ hrun
       exact (hBoolIn (hBoolWitness hrun).1).elim
 
-/-- The receipt runs in the physical environment. Its cone may hide fresh declarations
-provided the five builtin slots used for native arithmetic remain visible. -/
+/-- A package receipt supplies a verifier run at entry as well as a current
+run. Fresh block declarations can be hidden without losing the entry rows. -/
 theorem worker_cone_native_masked
     {s : parse.Input} {k : Model.K} {rows : U32 → Option env.Decl} {ev : env.Environment}
     {ctx : synthetic.Context} {gen : GenContextC} {decodeName : U32 → Option Model.Name}
@@ -1490,11 +1554,13 @@ theorem worker_cone_native_masked
     (hdecode : ∀ {h n}, DenotesName s h n → decodeName h = some n)
     (hHosts : Model.Hosts P ν C) (hClosed : Model.RowRefsClosed C)
     {H : U32 → Bool} (visible : KnownKept (staticWorld s.t ev ctx ctx.known) (fun n => !H n))
-    (hc : PhysWorldCoupled (maskWorld (staticWorld s.t ev ctx ctx.known) H) gen decodeName C)
-    (hKeepClosed : KeepClosed (maskWorld (staticWorld s.t ev ctx ctx.known) H) (keepOfCone C decodeName)) :
-    ConeNativeVerified P ν (maskWorld (staticWorld s.t ev ctx ctx.known) H) gen decodeName C hc :=
-  worker_cone_native_proof hphysTerms hkeysS hsnapE hEnvOK hKnownRes hKnownNew hinv
-    hsub hdecode hHosts hClosed visible hc hKeepClosed
+    {entry : env.Environment} (origin : EntryMask entry ev H)
+    (hc : PhysWorldCoupled (maskWorld (packageWorld entry (staticWorld s.t ev ctx ctx.known)) H) gen decodeName C)
+    (hKeepClosed : KeepClosed (maskWorld (packageWorld entry (staticWorld s.t ev ctx ctx.known)) H) (keepOfCone C decodeName)) :
+    ConeNativeVerified P ν (maskWorld (packageWorld entry (staticWorld s.t ev ctx ctx.known)) H) gen decodeName C hc :=
+  worker_cone_native_proof (allowed := (packageWorld entry (staticWorld s.t ev ctx ctx.known)).authorized)
+    hphysTerms hkeysS hsnapE hEnvOK hKnownRes hKnownNew hinv
+    hsub hdecode hHosts hClosed visible origin (fun _ h => h) hc hKeepClosed
 
 /-- A cached checker verifies native operations in every host of its closed logical cone. -/
 theorem worker_cone_native
@@ -1513,8 +1579,10 @@ theorem worker_cone_native
     ConeNativeVerified P ν (staticWorld s.t ev ctx ctx.known) gen decodeName C hc := by
   have visible : KnownKept (staticWorld s.t ev ctx ctx.known) (fun _ => !false) :=
     ⟨fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl⟩
-  have step := worker_cone_native_masked (s := s) (gen := gen) (H := fun _ => false) hphysTerms hkeysS hsnapE
-    hEnvOK hKnownRes hKnownNew hinv hsub hdecode hHosts hClosed visible
+  have step := worker_cone_native_proof (allowed := (staticWorld s.t ev ctx ctx.known).authorized)
+    (s := s) (gen := gen) (H := fun _ => false) hphysTerms hkeysS hsnapE
+    hEnvOK hKnownRes hKnownNew hinv hsub hdecode hHosts hClosed visible (.refl ev)
+    (fun _ h => ⟨h, s.t, ctx, hKnownRes, h⟩)
   rw [maskWorld_false] at step
   exact step hc hKeepClosed
 
@@ -1545,11 +1613,11 @@ start_proof worker_declDerivesCert_sound_proof
   have hjobMem : job ∈ s.jobs.val := List.mem_of_getElem? hj
   have jobOK : JobOK s g.rows job := hjobs.jobs job hjobMem
   obtain ⟨e', he', _, ⟨row, hrowsEq, _, hdenRow⟩, hbody, hmentions, hspec, hspelled,
-    hnatC, hboolC, hnatL, hstrL⟩ := hjobs.model.entries j hjLt
+    hnatC, hboolC, hnatL, hstrL, hbytesL⟩ := hjobs.model.entries j hjLt
   have hjobEq : s.jobs.val[j]'hjLt = job := Option.some.inj ((List.getElem?_eq_getElem hjLt).symm.trans hj)
   have hidxEq : (deferredIndices k.entries)[j]'(hjobs.model.lenEq ▸ hjLt) = idx :=
     Option.some.inj ((List.getElem?_eq_getElem (hjobs.model.lenEq ▸ hjLt)).symm.trans hidx)
-  rw [hidxEq] at he' hmentions hspec hnatC hboolC hnatL hstrL
+  rw [hidxEq] at he' hmentions hspec hnatC hboolC hnatL hstrL hbytesL
   rw [hjobEq] at hdenRow hbody hspec hspelled
   have heEq : e' = e := Option.some.inj (he'.symm.trans he)
   subst e'
@@ -1651,13 +1719,17 @@ start_proof worker_declDerivesCert_sound_proof
     exact hReadyInCone sp hf1 hf2 (hnatL htrig sp hsp)
   have hStrInConeOf : ((∃ r ∈ C, Model.RowHasStrTree r) ∨ Model.DeclHasStrTree e.decl) →
       StrLitInCone W gen C decodeName := fun htrig sp hsp => by
-    have ⟨hf1, hf2⟩ := fixedOfStrLit hsp
+    have ⟨hf1, hf2⟩ := strLit_mem_fixedSpellings hsp
     exact hReadyInCone sp hf1 hf2 (hstrL htrig sp hsp)
+  have hBytesInConeOf : ((∃ r ∈ C, Model.RowHasByteArrayTree r) ∨ Model.DeclHasByteArrayTree e.decl) →
+      ByteLitInCone W gen C decodeName := fun htrig sp hsp => by
+    have ⟨hf1, hf2⟩ := byteLit_mem_fixedSpellings hsp
+    exact hReadyInCone sp hf1 hf2 (hbytesL htrig sp hsp)
   intro hClosed P ν hHosts _
 
   clear * - hphysTerms hkeysS henvRowsS hsafeSound hinv he hsnapE hcert jobOK row hrowsEq hdenRow
-    hbody hmentions hspelled hnatC hboolC hnatL hstrL hEnvOK hKnownRes hKnownNew hDecodeInj
-    hKnownMatch hSpellsDecode hSpellsInCone hReserved hConeNoFree hConeRow hNatInConeOf hStrInConeOf
+    hbody hmentions hspelled hnatC hboolC hnatL hstrL hbytesL hEnvOK hKnownRes hKnownNew hDecodeInj
+    hKnownMatch hSpellsDecode hSpellsInCone hReserved hConeNoFree hConeRow hNatInConeOf hStrInConeOf hBytesInConeOf
     P ν hClosed hHosts hReadyInCone hspecShort
 
 resume_proof worker_declDerivesCert_sound_proof := by
@@ -1696,12 +1768,15 @@ resume_proof worker_declDerivesCert_sound_proof := by
     coneLevelsScoped := fun r hrC => workerRowLevels (hHosts r hrC)
     natLitInCone := fun h => hNatInConeOf (.inl h)
     strLitInCone := fun text ⟨r, hrC, hstr⟩ =>
-      (hStrInConeOf (.inl ⟨r, hrC, rowHasStrTree_of_rowHasString hstr⟩)).toHeads text }
+      (hStrInConeOf (.inl ⟨r, hrC, rowHasStrTree_of_rowHasString hstr⟩)).toHeads text
+    byteLitInCone := fun bs ⟨r, hrC, hb⟩ =>
+      (hBytesInConeOf (.inl ⟨r, hrC, rowHasByteArrayTree_of_rowHasBytes hb⟩)).toHeads bs }
 
   revert hc
 
 resume_proof worker_declDerivesCert_sound_proof := by
   have hKeepClosed := worker_keep_closed hc hClosed (fun hr => hStrInConeOf (.inl hr))
+    (fun hr => hBytesInConeOf (.inl hr))
   suffices hNatVer : ConeNativeVerified P ν W gen decodeName C hc by
     -- Shared mentions/nat/str bridge from `e.decl`
     have hMentionsOf : ∀ {eH : U32} {tM : Model.Term},
@@ -1732,7 +1807,7 @@ resume_proof worker_declDerivesCert_sound_proof := by
       workerTermTree hdenRow.type
     have hnoFreeTy : NoFree W.node job.decl.ty := Layered.Check.TermClosed.noFree jobOK.closed.1
     -- Dispatch the 4 safe declaration kinds of `JobBodyMatches`
-    cases hdecl : e.decl <;> rw [hdecl] at hbody hRowOf hmentions hnatL hstrL
+    cases hdecl : e.decl <;> rw [hdecl] at hbody hRowOf hmentions hnatL hstrL hbytesL
     all_goals try exact hbody.elim
     · -- axiom sig u
       rename_i sig u
@@ -1753,8 +1828,10 @@ resume_proof worker_declDerivesCert_sound_proof := by
           (hMentionsOf hty' (fun nm h => by rw [hdecl]; exact h))
           (fun hn => hNatInConeOf (.inr (by
             rw [hdecl]; exact workerTree_hasNat hty' (hNodesEq.symm ▸ hn))))
-          (fun hs => hStrInConeOf (.inr (by
-            rw [hdecl]; exact workerTree_hasStr hty' (hNodesEq.symm ▸ hs))))
+          (fun {kind} hs => by
+            cases kind with
+            | str => exact hStrInConeOf (.inr (by rw [hdecl]; exact workerTree_hasStr hty' (hNodesEq.symm ▸ hs)))
+            | byteArray => exact hBytesInConeOf (.inr (by rw [hdecl]; exact workerTree_hasByteArray hty' (hNodesEq.symm ▸ hs))))
           trivial
       · exact hbody.elim
     · -- definition sig v hints safety
@@ -1780,14 +1857,18 @@ resume_proof worker_declDerivesCert_sound_proof := by
           (hMentionsOf hty' (fun nm h => by rw [hdecl]; exact List.mem_append_left _ h))
           (fun hn => hNatInConeOf (.inr (by
             rw [hdecl]; exact .inl (workerTree_hasNat hty' (hNodesEq.symm ▸ hn)))))
-          (fun hs => hStrInConeOf (.inr (by
-            rw [hdecl]; exact .inl (workerTree_hasStr hty' (hNodesEq.symm ▸ hs)))))
+          (fun {kind} hs => by
+            cases kind with
+            | str => exact hStrInConeOf (.inr (by rw [hdecl]; exact .inl (workerTree_hasStr hty' (hNodesEq.symm ▸ hs))))
+            | byteArray => exact hBytesInConeOf (.inr (by rw [hdecl]; exact .inl (workerTree_hasByteArray hty' (hNodesEq.symm ▸ hs)))))
           ⟨hvTree, hnoFreeV,
             hMentionsOf hvTree (fun nm h => by rw [hdecl]; exact List.mem_append_right _ h),
             fun hn => hNatInConeOf (.inr (by
               rw [hdecl]; exact .inr (workerTree_hasNat hvTree (hNodesEq.symm ▸ hn)))),
-            fun hs => hStrInConeOf (.inr (by
-              rw [hdecl]; exact .inr (workerTree_hasStr hvTree (hNodesEq.symm ▸ hs))))⟩
+            fun {kind} hs => by
+              cases kind with
+              | str => exact hStrInConeOf (.inr (by rw [hdecl]; exact .inr (workerTree_hasStr hvTree (hNodesEq.symm ▸ hs))))
+              | byteArray => exact hBytesInConeOf (.inr (by rw [hdecl]; exact .inr (workerTree_hasByteArray hvTree (hNodesEq.symm ▸ hs))))⟩
       · exact hbody.elim
       · exact hbody.elim
     · -- theorem sig v
@@ -1811,14 +1892,18 @@ resume_proof worker_declDerivesCert_sound_proof := by
         (hMentionsOf hty' (fun nm h => by rw [hdecl]; exact List.mem_append_left _ h))
         (fun hn => hNatInConeOf (.inr (by
           rw [hdecl]; exact .inl (workerTree_hasNat hty' (hNodesEq.symm ▸ hn)))))
-        (fun hs => hStrInConeOf (.inr (by
-          rw [hdecl]; exact .inl (workerTree_hasStr hty' (hNodesEq.symm ▸ hs)))))
+        (fun {kind} hs => by
+          cases kind with
+          | str => exact hStrInConeOf (.inr (by rw [hdecl]; exact .inl (workerTree_hasStr hty' (hNodesEq.symm ▸ hs))))
+          | byteArray => exact hBytesInConeOf (.inr (by rw [hdecl]; exact .inl (workerTree_hasByteArray hty' (hNodesEq.symm ▸ hs)))))
         ⟨hvTree, hnoFreeV,
           hMentionsOf hvTree (fun nm h => by rw [hdecl]; exact List.mem_append_right _ h),
           fun hn => hNatInConeOf (.inr (by
             rw [hdecl]; exact .inr (workerTree_hasNat hvTree (hNodesEq.symm ▸ hn)))),
-          fun hs => hStrInConeOf (.inr (by
-            rw [hdecl]; exact .inr (workerTree_hasStr hvTree (hNodesEq.symm ▸ hs))))⟩
+          fun {kind} hs => by
+            cases kind with
+            | str => exact hStrInConeOf (.inr (by rw [hdecl]; exact .inr (workerTree_hasStr hvTree (hNodesEq.symm ▸ hs))))
+            | byteArray => exact hBytesInConeOf (.inr (by rw [hdecl]; exact .inr (workerTree_hasByteArray hvTree (hNodesEq.symm ▸ hs))))⟩
     · -- opaque sig v u
       rename_i sig v u
       cases u
@@ -1841,14 +1926,18 @@ resume_proof worker_declDerivesCert_sound_proof := by
           (hMentionsOf hty' (fun nm h => by rw [hdecl]; exact List.mem_append_left _ h))
           (fun hn => hNatInConeOf (.inr (by
             rw [hdecl]; exact .inl (workerTree_hasNat hty' (hNodesEq.symm ▸ hn)))))
-          (fun hs => hStrInConeOf (.inr (by
-            rw [hdecl]; exact .inl (workerTree_hasStr hty' (hNodesEq.symm ▸ hs)))))
+          (fun {kind} hs => by
+            cases kind with
+            | str => exact hStrInConeOf (.inr (by rw [hdecl]; exact .inl (workerTree_hasStr hty' (hNodesEq.symm ▸ hs))))
+            | byteArray => exact hBytesInConeOf (.inr (by rw [hdecl]; exact .inl (workerTree_hasByteArray hty' (hNodesEq.symm ▸ hs)))))
           ⟨hvTree, hnoFreeV,
             hMentionsOf hvTree (fun nm h => by rw [hdecl]; exact List.mem_append_right _ h),
             fun hn => hNatInConeOf (.inr (by
               rw [hdecl]; exact .inr (workerTree_hasNat hvTree (hNodesEq.symm ▸ hn)))),
-            fun hs => hStrInConeOf (.inr (by
-              rw [hdecl]; exact .inr (workerTree_hasStr hvTree (hNodesEq.symm ▸ hs))))⟩
+            fun {kind} hs => by
+              cases kind with
+              | str => exact hStrInConeOf (.inr (by rw [hdecl]; exact .inr (workerTree_hasStr hvTree (hNodesEq.symm ▸ hs))))
+              | byteArray => exact hBytesInConeOf (.inr (by rw [hdecl]; exact .inr (workerTree_hasByteArray hvTree (hNodesEq.symm ▸ hs))))⟩
       · exact hbody.elim
 
 finish_proof worker_declDerivesCert_sound_proof := by
