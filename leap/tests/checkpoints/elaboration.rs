@@ -1317,3 +1317,10 @@ fn local_instances_have_the_keys_of_their_own_attribute() {
 fn erased_instances_leave_the_class_they_were_registered_for() {
     check_project(&[("CompPoly", include_str!("../fixtures/erased_instances_of_a_folded_class.lean"))]);
 }
+
+/// An instance answer keeps the binder names of the goal it was found for: a proof's answers are not those of later
+/// declarations.
+#[test]
+fn instance_answers_of_a_proof_end_with_it() {
+    check_project(&[("CompPoly", include_str!("../fixtures/instance_answers_of_a_proof.lean"))]);
+}
