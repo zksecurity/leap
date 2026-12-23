@@ -1415,20 +1415,24 @@ run_cmd liftTermElabM do
   logInfo m!"binder order {order}"
 "#;
     let completed = [r#"import Lean
-open Lean Elab Command Meta
+open Lean Elab Command Meta Tactic
+
+elab "probe_order" : tactic => do
+  let mut order := #[]
+  for _ in [:5] do
+    let pair ← withLocalDeclD `x (mkConst ``Nat) fun x =>
+      withLocalDeclD `y (mkConst ``Nat) fun y => do
+        let ids : Std.HashSet FVarId := ({} : Std.HashSet FVarId).insert x.fvarId! |>.insert y.fvarId!
+        return ids.toArray.map fun id => if id == x.fvarId! then 0 else 1
+    order := order.push pair
+  logInfo m!"proof order {order}"
 
 theorem self_imp (p : Prop) : p → p := by
-  run_tac do
-    let mut order := #[]
-    for _ in [:5] do
-      let pair ← withLocalDeclD `x (mkConst ``Nat) fun x =>
-        withLocalDeclD `y (mkConst ``Nat) fun y => do
-          let ids : Std.HashSet FVarId := ({} : Std.HashSet FVarId).insert x.fvarId! |>.insert y.fvarId!
-          return ids.toArray.map fun id => if id == x.fvarId! then 0 else 1
-      order := order.push pair
-    logInfo m!"proof order {order}"
+  probe_order
   intro h; exact h
-theorem self_imp2 (p : Prop) : p → p := by intro h; exact h
+theorem self_imp2 (p : Prop) : p → p := by
+  probe_order
+  intro h; exact h
 "#, probe].concat();
     let project = fixture_header_references(&[("Aeneas", &completed)]);
     let mut reference = None;
@@ -1450,18 +1454,20 @@ theorem self_imp2 (p : Prop) : p → p := by intro h; exact h
     }
 
     let resumed = [r#"import Lean
-open Lean Elab Command Meta
+open Lean Elab Command Meta Tactic
+
+elab "probe_order" : tactic => do
+  let mut order := #[]
+  for _ in [:5] do
+    let pair ← withLocalDeclD `x (mkConst ``Nat) fun x =>
+      withLocalDeclD `y (mkConst ``Nat) fun y => do
+        let ids : Std.HashSet FVarId := ({} : Std.HashSet FVarId).insert x.fvarId! |>.insert y.fvarId!
+        return ids.toArray.map fun id => if id == x.fvarId! then 0 else 1
+    order := order.push pair
+  logInfo m!"proof order {order}"
 
 theorem needs_kernel : 1 + 1 = 2 := by
-  run_tac do
-    let mut order := #[]
-    for _ in [:5] do
-      let pair ← withLocalDeclD `x (mkConst ``Nat) fun x =>
-        withLocalDeclD `y (mkConst ``Nat) fun y => do
-          let ids : Std.HashSet FVarId := ({} : Std.HashSet FVarId).insert x.fvarId! |>.insert y.fvarId!
-          return ids.toArray.map fun id => if id == x.fvarId! then 0 else 1
-      order := order.push pair
-    logInfo m!"proof order {order}"
+  probe_order
   decide +kernel
 "#, probe].concat();
     let project = fixture_header_references(&[("Aeneas", &resumed)]);
