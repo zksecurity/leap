@@ -17634,6 +17634,8 @@ pub(super) fn handle_field<'a, C: Core>(rt: &mut Rt<H<C>>, o: Ref<'a>, i: usize,
 /// The scalar field at offset 0 of the environment's external object `o` of kind `k`, when it has one.
 pub(super) fn handle_scalar<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>, k: usize) -> Option<u64> {
     match k {
+        // `SMap.stage₁`: false, as for every environment after its imports.
+        K_CONSTS => Some(0),
         K_MODULE_DATA => Some(module_data_is_module(rt, o)),
         _ => None,
     }
