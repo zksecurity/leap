@@ -6603,10 +6603,13 @@ fn repacked_status_row(row: &Value, new_hash: &crate::artifact::Hash, on_baselin
 }
 
 /// When a private edit changed a `module` file `k` (`V_0 -> V_1`) without changing `pub_hash` or `kernel_pub_hash`,
-/// downstream `iface_hit` modules still carry consistent manifests over `V_0`. If no unpublished module sees the private
-/// part of `k` ([`sees_present_bodies`]), `k` is not required to hold an exact manifest via `LEAP_EXACT_SET=1` or
-/// `LEAP_EXACT_TARGETS`, and no cached importer stays on an artifact over `V_1`, substitute `V_0` as `k`'s kernel/restore
-/// baseline so all downstream `iface_hit` modules and any cached `ws_kernel_image` match without kernel-only repacking.
+/// downstream `iface_hit` modules still carry consistent manifests over `V_0`. Substitute `V_0` as `k`'s kernel/restore
+/// baseline, so that all of them and any cached `ws_kernel_image` match without kernel-only repacking, unless
+/// - an unpublished module sees the private part of `k` ([`sees_present_bodies`]),
+/// - `k` is required to hold an exact manifest via `LEAP_EXACT_SET=1` or `LEAP_EXACT_TARGETS`,
+/// - an exact hit that imports `k` stays on its artifact, which is over `V_1`, or
+/// - an `iface_hit` module that no choice of baselines makes consistent, which the build therefore checks or builds
+///   again, sees the private part of `k`.
 fn resolve_kernel_baseline(
     layout: &Layout,
     selected: &[bool],
@@ -6617,9 +6620,8 @@ fn resolve_kernel_baseline(
     resolve_kernel_baseline_with(layout, selected, c, hits, exact_all, exact_required)
 }
 
-/// The modules whose private parts a module of `unpublished` sees when it is built: those the kernel exposes to it
-/// (`Modules::body_visibility`), which for a file outside the module system are all below it. A cached module needs no
-/// mark: its key names the whole content of what it sees privately.
+/// The modules whose private parts a module of `unpublished` sees when it is checked: those the kernel exposes to it
+/// (`Modules::body_visibility`), which for a file outside the module system are all below it.
 fn sees_present_bodies(layout: &Layout, unpublished: &[usize]) -> Vec<bool> {
     let mut seen = vec![false; layout.names.len()];
     let mut below: Vec<usize> = Vec::new();
@@ -6694,6 +6696,25 @@ fn resolve_kernel_baseline_with(
         }
     }
 
+    // Whether an artifact can stand for a module's present one, as far as the module alone decides it, and its manifest.
+    let mut candidates: rustc_hash::FxHashMap<(usize, crate::artifact::Hash), Option<Vec<crate::artifact::Import>>> = Default::default();
+    let stand_in_for = |k: usize, v0: &crate::artifact::Hash, present: &super::interface::SelfDigests| {
+        let v0_art = Artifact::open(store, v0).ok()?;
+        let data = crate::json::from_slice_deep::<ModuleData>(v0_art.section(Section::Module).ok()?).ok()?;
+        let v0_self = data.self_digests?;
+        (v0_self.pub_hash == present.pub_hash
+            && v0_self.meta_hash == present.meta_hash
+            && v0_self.kernel_pub_hash == present.kernel_pub_hash
+            && v0_art.header.module == layout.names[k]
+            && v0_art.header.direct.len() == layout.imports[k].len()
+            && v0_art.header.direct.iter().zip(&layout.imports[k]).all(|(d, (j, flags))| {
+                d.module == layout.names[*j]
+                    && d.public == flags.contains('p')
+                    && d.all == flags.contains('a')
+                    && d.meta == flags.contains('m')
+            })).then(|| v0_art.manifest().ok()).flatten()
+    };
+
     loop {
         // Collect candidate baseline hash `V_0` referenced by `iface_needed` direct importers for each exact-hit boundary.
         let mut candidate_v0: Vec<Option<Option<crate::artifact::Hash>>> = vec![None; n];
@@ -6739,24 +6760,8 @@ fn resolve_kernel_baseline_with(
             if !hk.from_iface {
                 let mut chosen = hk.entry.artifact;
                 if let Some(Some(v0)) = candidate_v0[k]
-                    && let Ok(v0_art) = Artifact::open(store, &v0)
-                    && let Ok(mod_bytes) = v0_art.section(Section::Module)
-                    && let Ok(data) = crate::json::from_slice_deep::<ModuleData>(mod_bytes)
-                    && let Some(v0_self) = data.self_digests
-                    && v0_self.pub_hash == hk.digests.self_d.pub_hash
-                    && v0_self.meta_hash == hk.digests.self_d.meta_hash
-                    && v0_self.kernel_pub_hash == hk.digests.self_d.kernel_pub_hash
-                    && v0_art.header.module == layout.names[k]
-                    && v0_art.header.direct.len() == layout.imports[k].len()
-                    && v0_art.header.direct.iter().zip(&layout.imports[k]).all(|(d, (j, flags))| {
-                        d.module == layout.names[*j]
-                            && d.public == flags.contains('p')
-                            && d.all == flags.contains('a')
-                            && d.meta == flags.contains('m')
-                    })
-                    && v0_art.manifest().is_ok_and(|m| {
-                        m.iter().all(|imp| imp.module == layout.names[k] || name_to_effective.get(imp.module.as_str()) == Some(&imp.hash))
-                    })
+                    && let Some(manifest) = candidates.entry((k, v0)).or_insert_with(|| stand_in_for(k, &v0, &hk.digests.self_d))
+                    && manifest.iter().all(|imp| imp.module == layout.names[k] || name_to_effective.get(imp.module.as_str()) == Some(&imp.hash))
                 {
                     baseline_overrides[k] = Some(v0);
                     chosen = v0;
@@ -6774,19 +6779,20 @@ fn resolve_kernel_baseline_with(
             }
         }
 
-        // An exact hit names the present artifacts of its imports. One that stays while an import goes back to `V_0` would
-        // be stale over it, and built again over a private part it may see: that import stays too, and with it all it
-        // rested on, so settle the others anew.
+        // An exact hit names the present artifacts of its imports: one that stays while an import goes back to `V_0` would
+        // be stale over it. That import stays then, and what it rests on in turn.
         let mut settled = true;
-        for d in layout.dep_end..n {
+        for d in (layout.dep_end..n).rev() {
             let exact = hits[d].as_ref().and_then(|o| o.as_ref()).is_some_and(|h| !h.from_iface);
-            if !needed[d] || !exact || baseline_overrides[d].is_some() { continue; }
+            if !needed[d] || !exact || baseline_overrides[d].is_some() && !present[d] { continue; }
             for &(j, _) in &layout.imports[d] {
-                if baseline_overrides[j].is_some() {
-                    present[j] = true;
-                    settled = false;
-                }
+                if baseline_overrides[j].is_some() && !std::mem::replace(&mut present[j], true) { settled = false; }
             }
+        }
+        // An interface hit left inconsistent is checked or built again, over the private parts it sees.
+        let again: Vec<usize> = iface_needed.iter().copied().filter(|&k| !baseline_consistent[k]).collect();
+        for (j, seen) in sees_present_bodies(layout, &again).into_iter().enumerate() {
+            if seen && baseline_overrides[j].is_some() && !std::mem::replace(&mut present[j], true) { settled = false; }
         }
         if settled {
             return if any_consistent { (baseline_overrides, baseline_consistent) } else { empty() };
@@ -7857,18 +7863,18 @@ mod tests {
         let (f0, f1) = (digests(1, 1), digests(1, 2));
         let (f_0, f_1) = (write("F", &[], &[], f0), write("F", &[], &[], f1));
         let b = write("B", &[("F", false)], &[("F", f_0)], digests(3, 3));
+        let resolve = |names: &[&str], imports: Vec<Vec<(usize, &'static str)>>, hits: Vec<Option<Option<PrecomputedHit>>>| {
+            let n = names.len();
+            let layout = Layout { names: names.iter().map(|m| m.to_string()).collect(), imports, stock: vec![usize::MAX; n], files: vec![PathBuf::new(); n],
+                module: vec![true; n], deps: 0, dep_end: 0, unbuildable: Default::default(), sourceless: vec![false; n], oleans: vec![None; n] };
+            resolve_kernel_baseline_with(&layout, &vec![true; n], &ci, &hits, false, vec![false; n])
+        };
         for private in [false, true] {
             let flags = if private { "a" } else { "p" };
             let (m0, m1) = (digests(4, 4), digests(4, 5));
             let m_0 = write("M", &[("F", private)], &[("F", f_0)], m0);
             let m_1 = write("M", &[("F", private)], &[("F", f_1)], m1);
             // U imports B and M: nothing cached names `M_0`, so M stays, and F with it.
-            let resolve = |names: &[&str], imports: Vec<Vec<(usize, &'static str)>>, hits: Vec<Option<Option<PrecomputedHit>>>| {
-                let n = names.len();
-                let layout = Layout { names: names.iter().map(|m| m.to_string()).collect(), imports, stock: vec![usize::MAX; n], files: vec![PathBuf::new(); n],
-                    module: vec![true; n], deps: 0, dep_end: 0, unbuildable: Default::default(), sourceless: vec![false; n], oleans: vec![None; n] };
-                resolve_kernel_baseline_with(&layout, &vec![true; n], &ci, &hits, false, vec![false; n])
-            };
             let (overrides, consistent) = resolve(&["F", "B", "M", "U"], vec![vec![], vec![(0, "p")], vec![(0, flags)], vec![(1, "p"), (2, "p")]],
                 vec![hit(f_1, false, f1), hit(b, true, digests(3, 3)), hit(m_1, false, m1), Some(None)]);
             assert_eq!((overrides, consistent), (vec![None; 4], vec![false; 4]), "private: {private}");
@@ -7883,6 +7889,24 @@ mod tests {
                 vec![hit(f_1, false, f1), hit(b, true, digests(3, 3)), hit(m_1, false, m1), hit(h, true, digests(6, 6)), Some(None)]);
             assert_eq!((overrides, consistent), (vec![Some(f_0), None, Some(m_0), None, None], vec![false, true, false, true, false]), "private: {private}");
         }
+
+        // Seer, an interface hit, sees F privately and was built over `F_1` and `G_0`; since then G got another proof.
+        // Other names `F_0`. Over it Seer would be checked again against F's old private part, so F stays, and G goes back.
+        let (g0, g1) = (digests(7, 7), digests(7, 8));
+        let (g_0, g_1) = (write("G", &[], &[], g0), write("G", &[], &[], g1));
+        let shape = || (["F", "G", "Other", "Seer", "U"], vec![vec![], vec![], vec![(0, "p")], vec![(0, "a"), (1, "p")], vec![(2, "p"), (3, "p")]]);
+        let other = write("Other", &[("F", false)], &[("F", f_0)], digests(8, 8));
+        let seer = write("Seer", &[("F", true), ("G", false)], &[("F", f_1), ("G", g_0)], digests(9, 9));
+        let (names, imports) = shape();
+        let (overrides, consistent) = resolve(&names, imports,
+            vec![hit(f_1, false, f1), hit(g_1, false, g1), hit(other, true, digests(8, 8)), hit(seer, true, digests(9, 9)), Some(None)]);
+        assert_eq!((overrides, consistent), (vec![None, Some(g_0), None, None, None], vec![false, false, false, true, false]));
+        // One that sees F privately and fits the baseline is no reason to keep F.
+        let seer = write("Seer", &[("F", true), ("G", false)], &[("F", f_0), ("G", g_0)], digests(9, 9));
+        let (names, imports) = shape();
+        let (overrides, consistent) = resolve(&names, imports,
+            vec![hit(f_1, false, f1), hit(g_1, false, g1), hit(other, true, digests(8, 8)), hit(seer, true, digests(9, 9)), Some(None)]);
+        assert_eq!((overrides, consistent), (vec![Some(f_0), Some(g_0), None, None, None], vec![false, false, true, true, false]));
         fs::remove_dir_all(&dir).unwrap();
     }
 

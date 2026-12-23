@@ -86,8 +86,27 @@ got = build("above seer")
 print(f"baseline: then an edit above Seer: built {' '.join(got[0])}, {got[1]} repacked, {got[2]} renewed")
 assert got[0] == ["Top"] and got[1] == 3, got
 
+# Seer sees Below privately, and Ground plainly. It is built with a new private theorem of Below, and Ground gets another
+# proof afterwards: Seer names Below's present artifact and Ground's earlier one, Other2 Below's earlier one. The next edit
+# above finds Seer cached, and must not check it over an earlier Below, which has no such theorem.
+def below(extra):
+    return "module\npublic theorem low (n : Nat) : n + 0 = n := Nat.add_zero n\n" + extra
+edited("Below", below(""))
+edited("Ground", "module\npublic theorem ground (n : Nat) : 0 + n = n := Nat.zero_add n\n")
+edited("Other2", "module\npublic import Proj.Below\npublic theorem other2 (n : Nat) : n + 0 = n := low n\n")
+edited("Seer2", "module\nimport all Proj.Below\nimport Proj.Ground\npublic theorem seer2 (n : Nat) : n + 0 = n := low n\n")
+edited("Above", "module\npublic import Proj.Other2\npublic import Proj.Seer2\npublic theorem above (n : Nat) : n + 0 = n := other2 n\n")
+build("the five")
+edited("Below", below("theorem helper (n : Nat) : n + 0 = n := Nat.add_zero n\n"))
+edited("Seer2", "module\nimport all Proj.Below\nimport Proj.Ground\npublic theorem seer2 (n : Nat) : n + 0 = n := helper n\n")
+expect("a private theorem that Seer2 uses", build("helper"), ["Below", "Seer2"])
+edited("Ground", "module\npublic theorem ground (n : Nat) : 0 + n = n := (fun h => h) (Nat.zero_add n)\n")
+expect("another proof in Ground", build("ground"), ["Ground"])
+edited("Above", "module\npublic import Proj.Other2\npublic import Proj.Seer2\npublic theorem above2 (n : Nat) : n + 0 = n := seer2 n\n")
+expect("then an edit above", build("above"), ["Above"], checked=1)
+
 # Top sees Base privately: Base's present artifact is the one it is built over.
-edited("Top", "module\nimport all Proj.Base\npublic import Proj.Hub\npublic theorem priv (n : Nat) : n + shown = n + 1 := rfl\n")
+edited("Top", "module\nimport all Proj.Base\npublic import Proj.Hub\ntheorem priv (n : Nat) : n + shown = n + 1 := rfl\n")
 assert build("private")[0] == ["Top"]
 edited("Base", base(4))
 assert build("a proof below a private import")[0] == ["Base", "Seer", "Top"], "a module that sees the proof was left cached"
