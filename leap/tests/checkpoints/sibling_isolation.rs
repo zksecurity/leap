@@ -630,11 +630,10 @@ fn sibling_isolation_dep_runtime() {
 }
 
 // =========================================================================
-// Layer 3: Env::tables and Info (structures, classes, instances, recursion)
+// Layer 3: Env::tables, DefinitionMetadata, and Info
 // =========================================================================
 
 #[test]
-#[ignore = "tracked by #530 layer 3"]
 fn sibling_isolation_def() {
     check_sibling_isolation(&SiblingCase {
         name: "sib_def",
@@ -653,7 +652,6 @@ fn sibling_isolation_def() {
 }
 
 #[test]
-#[ignore = "tracked by #530 layer 3"]
 fn sibling_isolation_structure() {
     check_sibling_isolation(&SiblingCase {
         name: "sib_structure",
@@ -672,7 +670,6 @@ fn sibling_isolation_structure() {
 }
 
 #[test]
-#[ignore = "tracked by #530 layer 3"]
 fn sibling_isolation_class_instance() {
     check_sibling_isolation(&SiblingCase {
         name: "sib_class_inst",
@@ -691,7 +688,6 @@ fn sibling_isolation_class_instance() {
 }
 
 #[test]
-#[ignore = "tracked by #530 layer 3"]
 fn sibling_isolation_wf_rec() {
     check_sibling_isolation(&SiblingCase {
         name: "sib_wf_rec",
@@ -716,7 +712,6 @@ fn sibling_isolation_wf_rec() {
 }
 
 #[test]
-#[ignore = "tracked by #530 layer 3"]
 fn sibling_isolation_struct_rec() {
     check_sibling_isolation(&SiblingCase {
         name: "sib_struct_rec",
@@ -735,7 +730,6 @@ fn sibling_isolation_struct_rec() {
 }
 
 #[test]
-#[ignore = "tracked by #530 layer 3"]
 fn sibling_isolation_matcher() {
     check_sibling_isolation(&SiblingCase {
         name: "sib_matcher",
@@ -751,6 +745,148 @@ fn sibling_isolation_matcher() {
         ],
         precompile: false,
     });
+}
+
+/// Two sibling modules inside a dependency package declare colliding `structure`, `class` + `instance`,
+/// well-founded recursion, and structural recursion. Exercises multi-owner `elab.bin`, `lazy_deps.bin`,
+/// and `set-data.bin` (`BaseRecEqnIndex`) across `-j 1`, `-j 4`, and warm snapshot reuse.
+#[test]
+fn sibling_isolation_dep_info() {
+    let fixture = Project::temporary("sib_dep_info");
+    let root = &fixture.0;
+    let (leap, base_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+
+    let fresh_home = |tag: &str| {
+        let h = root.join(format!("home-{tag}"));
+        let cache = h.join(".cache/leap");
+        std::fs::create_dir_all(cache.join("toolchains")).unwrap();
+        std::os::unix::fs::symlink(
+            base_home.join(".cache/leap/toolchains").join(toolchain),
+            cache.join("toolchains").join(toolchain),
+        ).unwrap();
+        std::os::unix::fs::symlink(
+            base_home.join(".cache/leap/native"),
+            cache.join("native"),
+        ).unwrap();
+        h
+    };
+
+    let dep_lakefile = "name = \"dep_info\"\ndefaultTargets = [\"DepA\", \"DepB\"]\n\n[[lean_lib]]\nname = \"DepA\"\n\n[[lean_lib]]\nname = \"DepB\"\n";
+    let app_lakefile = "name = \"app\"\ndefaultTargets = [\"App\"]\n\n[[require]]\nname = \"dep_info\"\npath = \"packages/dep_info\"\n\n[[lean_lib]]\nname = \"App\"\nglobs = [\"App.+\"]\n";
+    let dep_a = concat!(
+        "structure DepFoo where x : Nat\n",
+        "class DepCls (α : Type) where v : Nat\n",
+        "instance : DepCls Nat := ⟨11⟩\n",
+        "def depWf (n : Nat) : Nat := if h : n = 0 then 1 else 1 + depWf (n / 2)\ntermination_by n\n",
+        "def depSr : Nat → Nat | 0 => 1 | n + 1 => 1 + depSr n\n",
+    );
+    let dep_b = concat!(
+        "structure DepFoo where y : String\n",
+        "class DepCls (α : Type) where v : Nat\n",
+        "instance : DepCls Nat := ⟨22⟩\n",
+        "def depWf (n : Nat) : Nat := if h : n = 0 then 10 else 2 + depWf (n / 2)\ntermination_by n\n",
+        "def depSr : Nat → Nat | 0 => 10 | n + 1 => 2 + depSr n\n",
+    );
+    let app_files = [
+        (
+            "App/UseA.lean",
+            concat!(
+                "import DepA\n",
+                "def fooA : DepFoo := { x := 7 }\n",
+                "example : fooA.x = 7 := rfl\n",
+                "example : DepCls.v Nat = 11 := rfl\n",
+                "theorem wfA : depWf 2 = 3 := by simp [depWf]\n",
+                "theorem srA (n : Nat) : depSr (n + 1) = 1 + depSr n := by simp [depSr]\n",
+                "theorem indA (n : Nat) : depWf n ≥ 1 := by fun_induction depWf n with | case1 => omega | case2 n h ih => omega\n",
+            ),
+        ),
+        (
+            "App/UseB.lean",
+            concat!(
+                "import DepB\n",
+                "def fooB : DepFoo := { y := \"ok\" }\n",
+                "example : fooB.y = \"ok\" := rfl\n",
+                "example : DepCls.v Nat = 22 := rfl\n",
+                "theorem wfB : depWf 2 = 14 := by simp [depWf]\n",
+                "theorem srB (n : Nat) : depSr (n + 1) = 2 + depSr n := by simp [depSr]\n",
+                "theorem indB (n : Nat) : depWf n ≥ 10 := by fun_induction depWf n with | case1 => omega | case2 n h ih => omega\n",
+            ),
+        ),
+    ];
+    let write_ws = |dir: &std::path::Path| {
+        std::fs::create_dir_all(dir.join("packages/dep_info")).unwrap();
+        std::fs::create_dir_all(dir.join("App")).unwrap();
+        for (rel, src) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            ("lakefile.toml", app_lakefile),
+            ("packages/dep_info/lakefile.toml", dep_lakefile),
+            ("packages/dep_info/DepA.lean", dep_a),
+            ("packages/dep_info/DepB.lean", dep_b),
+        ] {
+            std::fs::write(dir.join(rel), src).unwrap();
+        }
+        for &(rel, body) in &app_files {
+            std::fs::write(dir.join(rel), body).unwrap();
+        }
+    };
+
+    let ws_stock = root.join("stock");
+    write_ws(&ws_stock);
+    let mut stock_cmd = Command::new(elan.join("toolchains").join(toolchain).join("bin/lake"));
+    stock_cmd
+        .current_dir(&ws_stock)
+        .args(["build"])
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let stock_out = run_fixture_command(&mut stock_cmd);
+    assert!(
+        stock_out.status.success(),
+        "sib_dep_info: stock lake build failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&stock_out.stdout),
+        String::from_utf8_lossy(&stock_out.stderr),
+    );
+
+    let ws_j1 = root.join("leap-j1");
+    write_ws(&ws_j1);
+    let r_j1 = run_sibling_leap_build(&leap, &fresh_home("j1"), &elan, &ws_j1, "1", "sib_dep_info/j1");
+    assert!(r_j1.artifacts.contains_key("App.UseA") && r_j1.artifacts.contains_key("App.UseB"));
+
+    let ws_j4 = root.join("leap-j4");
+    write_ws(&ws_j4);
+    let home_j4 = fresh_home("j4");
+    let r_j4 = run_sibling_leap_build(&leap, &home_j4, &elan, &ws_j4, "4", "sib_dep_info/j4");
+    assert_eq!(r_j1.artifacts, r_j4.artifacts, "sib_dep_info: -j 1 and -j 4 artifact hashes must match");
+    assert_eq!(r_j1.messages, r_j4.messages, "sib_dep_info: -j 1 and -j 4 messages must match");
+
+    // Warm incremental build over cached elab.bin / lazy_deps.bin / set-data.bin.
+    let warm_a = "import DepA\ndef warmFooA : DepFoo := { x := 9 }\nexample : warmFooA.x = 9 := rfl\ntheorem warmWfA : depWf 0 = 1 := by simp [depWf]\n";
+    let warm_b = "import DepB\ndef warmFooB : DepFoo := { y := \"w\" }\nexample : warmFooB.y = \"w\" := rfl\ntheorem warmWfB : depWf 0 = 10 := by simp [depWf]\n";
+    std::fs::write(ws_j4.join("App/WarmA.lean"), warm_a).unwrap();
+    std::fs::write(ws_j4.join("App/WarmB.lean"), warm_b).unwrap();
+    let warm = run_sibling_leap_build(&leap, &home_j4, &elan, &ws_j4, "4", "sib_dep_info/warm-j4");
+    assert!(warm.artifacts.contains_key("App.WarmA") && warm.artifacts.contains_key("App.WarmB"));
+
+    // Compare the warm build's artifacts and messages for all four App modules against a fresh cold build.
+    let ws_final_cold = root.join("leap-final-cold");
+    write_ws(&ws_final_cold);
+    std::fs::write(ws_final_cold.join("App/WarmA.lean"), warm_a).unwrap();
+    std::fs::write(ws_final_cold.join("App/WarmB.lean"), warm_b).unwrap();
+    let cold_final = run_sibling_leap_build(&leap, &fresh_home("final-cold"), &elan, &ws_final_cold, "4", "sib_dep_info/final-cold");
+    for m in ["App.UseA", "App.UseB", "App.WarmA", "App.WarmB"] {
+        assert_eq!(
+            warm.artifacts.get(m),
+            cold_final.artifacts.get(m),
+            "sib_dep_info: warm vs cold artifact hash mismatch for {m}"
+        );
+        assert_eq!(
+            warm.messages.get(m),
+            cold_final.messages.get(m),
+            "sib_dep_info: warm vs cold messages mismatch for {m}"
+        );
+    }
 }
 
 // =========================================================================

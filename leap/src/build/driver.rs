@@ -2182,11 +2182,11 @@ fn load_snapshot(base_dir: &Path, prefix: &[SnapshotModule]) -> Option<LoadedBas
     // Validate wf/structural equation indices against the 24-byte ConstSection header of only the
     // modules that actually contribute wf or structural entries.
     let mut eqn_bounds: FxHashMap<usize, (Option<u32>, Option<u32>)> = FxHashMap::default();
-    for (_, &(mod_idx, wf_idx, _)) in &raw.wf_map {
+    for (&(_, _), &(mod_idx, wf_idx)) in &raw.wf_map {
         let e = eqn_bounds.entry(mod_idx as usize).or_insert((None, None));
         e.0 = Some(e.0.map_or(wf_idx, |cur| cur.max(wf_idx)));
     }
-    for (_, &(mod_idx, struct_idx, _)) in &raw.structural_map {
+    for (&(_, _), &(mod_idx, struct_idx)) in &raw.structural_map {
         let e = eqn_bounds.entry(mod_idx as usize).or_insert((None, None));
         e.1 = Some(e.1.map_or(struct_idx, |cur| cur.max(struct_idx)));
     }
@@ -2598,19 +2598,19 @@ fn deps_snapshot_with_hook(
                 }
                 for i in 0..sec.wf_count() {
                     let name = sec.decode_name(sec.wf_name_id(i), &mut sink, &mut memo);
-                    wf_map.insert(name, (k as u32, i as u32, k as u32));
+                    wf_map.insert((name, k as u32), (k as u32, i as u32));
                 }
                 for i in 0..sec.structural_count() {
                     let name = sec.decode_name(sec.structural_name_id(i), &mut sink, &mut memo);
-                    structural_map.insert(name, (k as u32, i as u32, k as u32));
+                    structural_map.insert((name, k as u32), (k as u32, i as u32));
                 }
                 module_recs.push(crate::env::ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, lazy_consts.len() as u32] });
                 info.load_bytes(&mut st.names, &rec_bytes, k as u32, &module.header.module);
             }
         }
         startup_phase("cache lazy index & metadata", &mut phase);
-        let wf_lazy: Vec<_> = wf_map.into_iter().map(|(n, (m, i, owner))| (n, m, i, owner)).collect();
-        let structural_lazy: Vec<_> = structural_map.into_iter().map(|(n, (m, i, owner))| (n, m, i, owner)).collect();
+        let wf_lazy: Vec<_> = wf_map.into_iter().map(|((n, owner), (m, i))| (n, m, i, owner)).collect();
+        let structural_lazy: Vec<_> = structural_map.into_iter().map(|((n, owner), (m, i))| (n, m, i, owner)).collect();
         let modules_txt: String = set.names().map(|n| format!("{n}\n")).collect();
         let imports_txt: String = set.imports().iter()
             .map(|is| is.iter().map(|(j, f)| format!("{j}{f}")).collect::<Vec<_>>().join(" ") + "\n").collect();
@@ -4777,7 +4777,8 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         if crate::tactic_dump::enabled() {
             if crate::tactic_dump::done(fe.file.pos) {
                 let refs: Vec<_> = consts.iter().collect();
-                let bin = super::write::Writer::module_in(&e.m.st, &e.m.env, &refs, &e.m.env.tables.structural);
+                let cur_mod = e.m.modules.as_ref().and_then(|m| m.current);
+                let bin = super::write::Writer::module_in(&e.m.st, &e.m.env, &refs, cur_mod);
                 std::fs::write(cx.out.join("command.bin"), bin).expect("diagnostic command terms");
                 return Status::Probed;
             }
@@ -5586,15 +5587,14 @@ fn discard_prefix(cx: &mut Cx, m: &str, start: usize) -> bool {
 /// Forget the environment's constants from the `start`-th on: a module's partial build.
 pub(super) fn forget_since(meta: &mut crate::meta::Meta, start: usize) {
     let partial: Vec<crate::name::Name> = (start..meta.env.len()).map(|i| meta.env.name_at(i)).collect();
+    let cur_mod = meta.modules.as_ref().and_then(|m| m.current);
     for n in partial {
         if meta.env.index_of(n).is_some_and(|i| i >= start) {
             meta.env.forget(n);
         }
         meta.env.unlist(n, |i| i < start);
-        meta.env.tables.wf.remove(&n);
-        meta.env.tables.structural.remove(&n);
-        meta.env.tables.wf_lazy.remove(&n);
-        meta.env.tables.structural_lazy.remove(&n);
+        meta.env.remove_wf_for_module(n, cur_mod);
+        meta.env.remove_structural_for_module(n, cur_mod);
     }
     meta.kernel_pending.clear();
 }
@@ -6296,18 +6296,20 @@ fn install_stand_in(cx: &mut Cx, m: &str, k: usize, s: StandIn, limits: &crate::
     use crate::modules::Exported;
     let StandIn { consts, wf, wf_packers, structural, visibility: mut v, records, parse, regions } = s;
     let prev_rec = cx.e.install_stand_in_recursion(&wf, &wf_packers, &structural);
-    let mut prev_wf: Vec<(Name, Option<crate::env::WfEqnInfo>)> = Vec::with_capacity(wf.len());
-    let mut prev_structural: Vec<(Name, Option<crate::env::StructuralEqnInfo>)> = Vec::with_capacity(structural.len());
+    let mut prev_wf: Vec<(Name, u32, Option<crate::env::WfEqnInfo>)> = Vec::with_capacity(wf.len());
+    let mut prev_structural: Vec<(Name, u32, Option<crate::env::StructuralEqnInfo>)> = Vec::with_capacity(structural.len());
     let meta = &mut cx.e.m;
     for (n, mut w) in wf {
         w.ty = meta.st.persist(w.ty).expect("the persistent segment is full");
         w.value = meta.st.persist(w.value).expect("the persistent segment is full");
-        prev_wf.push((n, meta.env.tables.wf.insert(n, w)));
+        let owner = w.module;
+        prev_wf.push((n, owner, meta.env.insert_wf(n, w)));
     }
     for (n, mut s) in structural {
         s.ty = meta.st.persist(s.ty).expect("the persistent segment is full");
         s.value = meta.st.persist(s.value).expect("the persistent segment is full");
-        prev_structural.push((n, meta.env.tables.structural.insert(n, s)));
+        let owner = s.module;
+        prev_structural.push((n, owner, meta.env.insert_structural(n, s)));
     }
     let attempt = (|| -> Result<(), OleanError> {
         let meta = &mut cx.e.m;
@@ -6494,16 +6496,16 @@ fn install_stand_in(cx: &mut Cx, m: &str, k: usize, s: StandIn, limits: &crate::
     if matches!(attempt, Err(OleanError::Retryable { .. })) || (attempt.is_ok() && !keep_installed) {
         cx.e.rollback_stand_in_recursion(prev_rec);
         let meta = &mut cx.e.m;
-        for (n, prev) in prev_wf.into_iter().rev() {
+        for (n, owner, prev) in prev_wf.into_iter().rev() {
             match prev {
-                Some(old) => { meta.env.tables.wf.insert(n, old); }
-                None => { meta.env.tables.wf.remove(&n); }
+                Some(old) => { meta.env.insert_wf(n, old); }
+                None => { meta.env.remove_wf_for_module(n, Some(owner)); }
             }
         }
-        for (n, prev) in prev_structural.into_iter().rev() {
+        for (n, owner, prev) in prev_structural.into_iter().rev() {
             match prev {
-                Some(old) => { meta.env.tables.structural.insert(n, old); }
-                None => { meta.env.tables.structural.remove(&n); }
+                Some(old) => { meta.env.insert_structural(n, old); }
+                None => { meta.env.remove_structural_for_module(n, Some(owner)); }
             }
         }
     }
@@ -6729,7 +6731,8 @@ fn finish(cx: &mut Cx, m: &str, k: usize, stock: usize, start: usize, consts: &[
     };
     let jsonl: String = entries.iter().map(|e| format!("{}\n", e.to_json(&cx.e.m.st.names))).collect();
     let i0 = crate::instr::raw();
-    let bin = super::write::Writer::module_in(&cx.e.m.st, &cx.e.m.env, consts, &cx.e.m.env.tables.structural);
+    let cur_mod = cx.e.m.modules.as_ref().and_then(|m| m.current);
+    let bin = super::write::Writer::module_in(&cx.e.m.st, &cx.e.m.env, consts, cur_mod);
     output::write(cx.out.join(format!("{m}.bin")), &bin);
     output::write(cx.out.join(format!("{m}.jsonl")), &jsonl);
     stages.write += delta(crate::instr::raw(), i0);
@@ -6856,13 +6859,15 @@ fn store_artifact_opt(cx: &mut Cx, k: usize, origin: crate::artifact::Origin, co
     use crate::artifact::Section;
     assert!(data.self_digests.is_none(), "ModuleData passed to store_artifact_opt must not carry self_digests");
     let module_data_raw = serde_json::to_vec(&data).expect("module data");
-    let constants = super::write::Writer::checkpoint(&cx.e.m.st, consts, &cx.e.m.env);
+    let cur_mod = cx.e.m.modules.as_ref().and_then(|m| m.current);
+    let constants = super::write::Writer::checkpoint_in(&cx.e.m.st, consts, &cx.e.m.env, cur_mod);
     let records_bytes = crate::record_bin::encode(&cx.e.m.st.names, records);
     let header = cx.artifacts.header(k, origin);
     let (self_digests, section_hashes) = super::interface::compute_self_digests_with_hashes(&super::interface::DigestInputs {
         header: &header,
         st: &cx.e.m.st,
         env: &cx.e.m.env,
+        module: cur_mod,
         consts,
         records,
         parser,
@@ -8088,13 +8093,11 @@ mod tests {
             ns: &crate::parse::parsers::TopScope,
         };
         let mut src = crate::parse::parsers::Src::new(&mut tables, None);
-        let mut fe = crate::parse::module::Frontend {
-            file: crate::parse::module::File::new(""),
-            scopes: Vec::new(),
-            delimits_local: Vec::new(),
-            imports: vec![crate::parse::state::Import { module: "WsMod".into(), exported: true, all: false }],
-            is_module: false,
-        };
+        let mut fe = crate::parse::module::Frontend::for_test(
+            "",
+            vec![crate::parse::state::Import { module: "WsMod".into(), exported: true, all: false }],
+            false,
+        );
         fe.start_once(&mut loaded, &mut src, &export);
         assert!(fe.scope().tokens.contains("my_ws_tok"), "scope_once must apply precompiled flat global entries");
         assert!(!fe.scope().tokens.contains("my_scoped_tok"), "scoped token must remain inactive before open");
