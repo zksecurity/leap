@@ -836,7 +836,6 @@ impl Meta {
         // Whether a goal is of a class decides between no answer and an error.
         if matches!(r, crate::record::Record::Class { .. }) {
             self.synth.change_view(self.info.class_version());
-            self.forget_instance_keys();
         }
     }
 

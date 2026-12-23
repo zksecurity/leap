@@ -5,7 +5,7 @@ use super::{Meta, realize::Checkpoint};
 use crate::core::{Core, EntriesSaved};
 use crate::env::{Const, Env, Hints, Kind, Store};
 use crate::expr::{BI, E, Expr};
-use crate::info::{InstanceLeafChange, InstanceScopeAction, InstanceScopeEvent, InstanceViewChange, Red, UnificationHintAction, UnificationHintScope, UnificationHintView};
+use crate::info::{InstanceLeafChange, InstanceScopeAction, InstanceScopeEvent, InstanceViewChange, LocalInstance, Red, UnificationHintAction, UnificationHintScope, UnificationHintView};
 use crate::modules::Exported;
 use crate::name::Name;
 use crate::record::Record;
@@ -244,11 +244,9 @@ impl World {
                 self.m.select_record_layers(&|layer| (layer > depth * 4 && layer < depth * 4 + 4).then(|| x >> (layer % 4) & 1 == 1));
             }
             Kinds::Open => self.push_scope(InstanceScopeAction::Open(namespace)),
-            Kinds::Local => {
-                let (name, ..) = self.instances[x as usize % self.instances.len()];
-                if self.m.env.index_of(name).is_none() { return; }
-                self.push_scope(InstanceScopeAction::Local(name, [1000u32, 10, 3000][y as usize % 3].into()));
-            }
+            Kinds::Local => if let Some(Record::Instance { name, class, priority, synth_order, keys, .. }) = self.instance(x, y, None) {
+                self.push_scope(InstanceScopeAction::Local(Arc::new(LocalInstance { name, class, priority, synth_order, keys })));
+            },
             Kinds::Erase => {
                 let (name, ..) = self.instances[x as usize % self.instances.len()];
                 self.push_scope(InstanceScopeAction::Erase(name));
