@@ -51,7 +51,7 @@ theorem whnf_zero_of_reduce {g : GenContextC} {rows : U32 → Option env.Decl}
     (hlv : parse.query.check_levels ck' w = Result.ok (.Ok ()))
     (ht : ck.en.t = t) (henv : ck.en.env = ev) {ctx : synthetic.Context} (hctx : ck.en.context = ctx)
     (hkn : ck.en.known = kn) (hpar : Δ.params = params.val)
-    (hqp : QuotePost rows G' Δ ck.en ck'.en G'')
+    (hqp : QuotePost .full rows G' Δ ck.en ck'.en G'')
     (hmot : ∀ g, ReduceMotive g ck'.en G'' Δ ck.en.d.val e w) :
     ck'.en.env = ev ∧ ck'.en.context = ctx ∧ ck'.en.known = kn ∧
     TermArenasExtend t.scope ck'.en.t.scope ∧ ArenaExtends t.u.levels ck'.en.t.u.levels ∧
@@ -108,7 +108,7 @@ theorem infer_zero_of_infer {g : GenContextC} {rows : U32 → Option env.Decl}
     (hlv : parse.query.check_levels ck' w = Result.ok (.Ok ()))
     (ht : ck.en.t = t) (henv : ck.en.env = ev) {ctx : synthetic.Context} (hctx : ck.en.context = ctx)
     (hkn : ck.en.known = kn) (hloc : ck.en.locals.val = []) (hpar : Δ.params = params.val)
-    (hqp : QuotePost rows G' Δ ck.en ck'.en G'') (hlocs : ck'.en.locals = ck.en.locals)
+    (hqp : QuotePost .full rows G' Δ ck.en ck'.en G'') (hlocs : ck'.en.locals = ck.en.locals)
     (hmot : ∀ g, InferMotive g ck'.en G'' Δ ck.en.d.val e w) :
     ck'.en.env = ev ∧ ck'.en.context = ctx ∧ ck'.en.known = kn ∧
     TermArenasExtend t.scope ck'.en.t.scope ∧ ArenaExtends t.u.levels ck'.en.t.u.levels ∧
@@ -182,7 +182,7 @@ theorem whnf_pos_of_reduce {g : GenContextC} {rows : U32 → Option env.Decl}
     (ht : ck.en.t = t) (henv : ck.en.env = ev) {ctx : synthetic.Context} (hctx : ck.en.context = ctx)
     (hkn : ck.en.known = kn) (hloc : ck.en.locals.val = []) (hpar : Δ.params = params.val)
     (hev : e.val < termLen t.scope)
-    (hqp2 : QuotePost rows G' Δ ck1.en ck2.en G'') (hlocs2 : ck2.en.locals = ck1.en.locals)
+    (hqp2 : QuotePost .full rows G' Δ ck1.en ck2.en G'') (hlocs2 : ck2.en.locals = ck1.en.locals)
     (hwl : w0.val < termLen ck2.en.t.scope)
     (hmot : ∀ g, ReduceMotive g ck2.en G'' Δ ck1.en.d.val r w0) :
     ck'.en.env = ev ∧ ck'.en.context = ctx ∧ ck'.en.known = kn ∧
@@ -362,7 +362,7 @@ theorem infer_pos_of_infer {g : GenContextC} {rows : U32 → Option env.Decl}
     (ht : ck.en.t = t) (henv : ck.en.env = ev) {ctx : synthetic.Context} (hctx : ck.en.context = ctx)
     (hkn : ck.en.known = kn) (hloc : ck.en.locals.val = []) (hpar : Δ.params = params.val)
     (hev : e.val < termLen t.scope)
-    (hqp2 : QuotePost rows G' Δ ck1.en ck2.en G'') (hlocs2 : ck2.en.locals = ck1.en.locals)
+    (hqp2 : QuotePost .full rows G' Δ ck1.en ck2.en G'') (hlocs2 : ck2.en.locals = ck1.en.locals)
     (hwl : w0.val < termLen ck2.en.t.scope)
     (hmot : ∀ g, InferMotive g ck2.en G'' Δ ck1.en.d.val r w0)
     (avoids : ∀ i, Avoids (engineWorld ck1.en) r i) :

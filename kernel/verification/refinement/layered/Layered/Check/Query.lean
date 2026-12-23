@@ -406,14 +406,14 @@ theorem openSteps_post {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx} {
       Inv (engineWorld c.en) G Δ c.en → OuterOK rows c.en → RawTermDenotes (termCell c.en.t.scope) e te →
       List.Forall₂ (RawTermDenotes (termCell c.en.t.scope)) ls.val fs →
       (ls.val ≠ [] → c.en.locals.val ≠ []) →
-      QuotePost rows G Δ c.en c'.en G ∧ c'.gadgets = c.gadgets ∧
+      QuotePost .full rows G Δ c.en c'.en G ∧ c'.gadgets = c.gadgets ∧
         (ls'.val ≠ [] → c'.en.locals.val ≠ []) ∧
         ∃ tb fs', RawTermDenotes (termCell c'.en.t.scope) body tb ∧
           List.Forall₂ (RawTermDenotes (termCell c'.en.t.scope)) ls'.val fs' := by
   induction hs with
   | done =>
     intro te fs hinv ho hte hls hloc
-    exact ⟨QuotePost.refl hinv ho, rfl, hloc, te, fs, hte, hls⟩
+    exact ⟨QuotePost.refl (scope := .full) hinv ho, rfl, hloc, te, fs, hte, hls⟩
   | @lamFirst c ls e ty b ty1 t1 x c1 ls1 k c' ls' body hq hcell hsub hloc' hpush _ ih =>
     intro te fs hinv ho hte hls hlne
     have hdv : (alloc.vec.Vec.deref ls).val = ls.val := by simp [alloc.vec.Vec.deref, Slice.from_val]
@@ -421,7 +421,7 @@ theorem openSteps_post {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx} {
     have hls' : List.Forall₂ (RawTermDenotes (termCell c.en.t.scope)) (alloc.vec.Vec.deref ls).val fs := by
       rw [hdv]; exact hls
     obtain ⟨rt, rb, rfl, hty, hb⟩ := rtd_lam_of_cell hcell hte
-    obtain ⟨hq1, -⟩ := subst_many_post (values := alloc.vec.Vec.deref ls) hinv ho hlne' hty hls' hsub
+    obtain ⟨hq1, -⟩ := subst_many_post (scope := .full) (en := c.en) (values := alloc.vec.Vec.deref ls) hinv ho hlne' hty hls' hsub
     obtain ⟨xv, -, hlv, hxc, hgad, hq2⟩ :=
       checker_local_post (ck := { c with en := { c.en with t := t1 } }) hq1.inv hq1.outer hloc'
     have hx12 := hq1.xN.trans hq2.xN
@@ -438,7 +438,7 @@ theorem openSteps_post {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx} {
     have hls' : List.Forall₂ (RawTermDenotes (termCell c.en.t.scope)) (alloc.vec.Vec.deref ls).val fs := by
       rw [hdv]; exact hls
     obtain ⟨rt, rv, rb, rfl, hty, hv, hb⟩ := rtd_let_of_cell hcell hte
-    obtain ⟨hq1, -⟩ := subst_many_post (values := alloc.vec.Vec.deref ls) hinv ho hlne' hty hls' hsub
+    obtain ⟨hq1, -⟩ := subst_many_post (scope := .full) (en := c.en) (values := alloc.vec.Vec.deref ls) hinv ho hlne' hty hls' hsub
     obtain ⟨hq1b, -⟩ := subst_many_post (en := { c.en with t := t1 }) (values := alloc.vec.Vec.deref ls)
       hq1.inv hq1.outer hlne' (hv.mono hq1.xN.cells) (hls'.imp fun _ _ h => h.mono hq1.xN.cells) hsub2
     obtain ⟨xv, -, hlv, hxc, hgad, hq2⟩ :=
@@ -471,13 +471,13 @@ theorem openRun_post {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx}
       List.Forall₂ (RawTermDenotes (termCell c.en.t.scope)) ls.val fs →
       List.Forall₂ (RawTermDenotes (termCell c.en.t.scope)) bs.val gs →
       (ls.val ≠ [] → c.en.locals.val ≠ []) →
-      QuotePost rows G Δ c.en c'.en G ∧ c'.gadgets = c.gadgets ∧
+      QuotePost .full rows G Δ c.en c'.en G ∧ c'.gadgets = c.gadgets ∧
         ∃ fs' gs', List.Forall₂ (RawTermDenotes (termCell c'.en.t.scope)) ls'.val fs' ∧
           List.Forall₂ (RawTermDenotes (termCell c'.en.t.scope)) bs'.val gs' := by
   induction hr with
   | nil =>
     intro tes fs gs hinv ho _ hls hbs _
-    exact ⟨QuotePost.refl hinv ho, rfl, fs, gs, hls, hbs⟩
+    exact ⟨QuotePost.refl (scope := .full) hinv ho, rfl, fs, gs, hls, hbs⟩
   | @cons c ls bs e es q q' c1 ls1 body r t1 bs1 c' ls' bs' hs hsub hpush _ _ ih =>
     intro tes fs gs hinv ho hes hls hbs hlne
     obtain _ | ⟨hte, hes'⟩ := hes
@@ -613,7 +613,7 @@ theorem openSteps_first {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx}
     have hls' : List.Forall₂ (RawTermDenotes (termCell c.en.t.scope)) (alloc.vec.Vec.deref ls).val fs := by
       rw [hdv]; exact hls
     obtain ⟨rt, rb, rfl, hty, hb⟩ := rtd_lam_of_cell hcell hte
-    obtain ⟨hq1, hty1⟩ := subst_many_post (values := alloc.vec.Vec.deref ls) hinv ho hlne' hty hls' hsub
+    obtain ⟨hq1, hty1⟩ := subst_many_post (scope := .full) (en := c.en) (values := alloc.vec.Vec.deref ls) hinv ho hlne' hty hls' hsub
     obtain ⟨xv, hxv, hlv, hxc, -, hq2⟩ :=
       checker_local_post (ck := { c with en := { c.en with t := t1 } }) hq1.inv hq1.outer hloc'
     have hx12 := hq1.xN.trans hq2.xN
@@ -639,7 +639,7 @@ theorem openSteps_first {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx}
     have hls' : List.Forall₂ (RawTermDenotes (termCell c.en.t.scope)) (alloc.vec.Vec.deref ls).val fs := by
       rw [hdv]; exact hls
     obtain ⟨rt, rv, rb, rfl, hty, hv, hb⟩ := rtd_let_of_cell hcell hte
-    obtain ⟨hq1, hty1⟩ := subst_many_post (values := alloc.vec.Vec.deref ls) hinv ho hlne' hty hls' hsub
+    obtain ⟨hq1, hty1⟩ := subst_many_post (scope := .full) (en := c.en) (values := alloc.vec.Vec.deref ls) hinv ho hlne' hty hls' hsub
     obtain ⟨hq1b, hv1⟩ := subst_many_post (en := { c.en with t := t1 }) (values := alloc.vec.Vec.deref ls)
       hq1.inv hq1.outer hlne' (hv.mono hq1.xN.cells) (hls'.imp fun _ _ h => h.mono hq1.xN.cells) hsub2
     obtain ⟨xv, hxv, hlv, hxc, -, hq2⟩ :=
@@ -707,7 +707,7 @@ private theorem openSteps_chain {rows : U32 → Option env.Decl} {G : Ghost}
     have hls' : List.Forall₂ (RawTermDenotes (termCell c.en.t.scope)) (alloc.vec.Vec.deref ls).val fs := by
       rw [hdv]; exact hls
     obtain ⟨rt, rb, rfl, hty, hb⟩ := rtd_lam_of_cell hcell hte
-    obtain ⟨hq1, -⟩ := subst_many_post (values := alloc.vec.Vec.deref ls) hinv ho hlne' hty hls' hsub
+    obtain ⟨hq1, -⟩ := subst_many_post (scope := .full) (en := c.en) (values := alloc.vec.Vec.deref ls) hinv ho hlne' hty hls' hsub
     obtain ⟨xv, -, hlv, hxc, -, hq2⟩ :=
       checker_local_post (ck := { c with en := { c.en with t := t1 } }) hq1.inv hq1.outer hloc'
     have hx12 := hq1.xN.trans hq2.xN
@@ -734,7 +734,7 @@ private theorem openSteps_chain {rows : U32 → Option env.Decl} {G : Ghost}
     have hls' : List.Forall₂ (RawTermDenotes (termCell c.en.t.scope)) (alloc.vec.Vec.deref ls).val fs := by
       rw [hdv]; exact hls
     obtain ⟨rt, rv, rb, rfl, hty, hv, hb⟩ := rtd_let_of_cell hcell hte
-    obtain ⟨hq1, -⟩ := subst_many_post (values := alloc.vec.Vec.deref ls) hinv ho hlne' hty hls' hsub
+    obtain ⟨hq1, -⟩ := subst_many_post (scope := .full) (en := c.en) (values := alloc.vec.Vec.deref ls) hinv ho hlne' hty hls' hsub
     obtain ⟨hq1b, -⟩ := subst_many_post (en := { c.en with t := t1 }) (values := alloc.vec.Vec.deref ls)
       hq1.inv hq1.outer hlne' (hv.mono hq1.xN.cells) (hls'.imp fun _ _ h => h.mono hq1.xN.cells) hsub2
     obtain ⟨xv, -, hlv, hxc, -, hq2⟩ :=
