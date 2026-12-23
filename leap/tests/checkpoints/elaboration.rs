@@ -292,6 +292,12 @@ fn synth_cache_spans_cleaned_locals() {
     check_project(&[("Aeneas", include_str!("../fixtures/synth_cache_cleaned_locals.lean"))]);
 }
 
+/// Typeclass search stays within the default heartbeat budget when a local `let` or `have` carries a delayed proof.
+#[test]
+fn delayed_let_value_does_not_exhaust_synth_heartbeats() {
+    check_project(&[("Aeneas", include_str!("../fixtures/delayed_let_synth_budget.lean"))]);
+}
+
 /// Instance retrieval keeps a goal's candidates per reduction settings: a let-bound type a search under simp's
 /// `zetaDelta := false` left folded unfolds in a later search under `zetaDelta := true`.
 #[test]
@@ -1271,4 +1277,11 @@ fn comparisons_with_instance_searches_follow_the_local_instances() {
 #[test]
 fn comparisons_forget_an_earlier_calls_results_in_every_setting() {
     check_project(&[("Aeneas", include_str!("../fixtures/comparison_cache_sets.lean"))]);
+}
+
+/// Two scoped registrations of one instance, before and after its type's constant became reducible, have different
+/// keys, and an answer found with one is no answer for the other.
+#[test]
+fn instance_answers_tell_registrations_with_other_keys_apart() {
+    check_project(&[("CompPoly", include_str!("../fixtures/scoped_instance_keys.lean"))]);
 }
