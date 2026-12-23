@@ -64,6 +64,8 @@ struct Supervisor {
 
 static SUPERVISOR: OnceLock<Supervisor> = OnceLock::new();
 static CACHE_FAILURE: OnceLock<String> = OnceLock::new();
+static IMAGE_WARNING: OnceLock<String> = OnceLock::new();
+const IMAGE_PREFIX: &str = "warning: cannot repair kernel image ";
 
 pub(super) fn supervise() -> io::Result<()> {
     let errors = Errors::open()?;
@@ -85,7 +87,9 @@ pub(super) fn error_fd() -> std::os::fd::RawFd {
 pub(super) fn check() {
     if let Some(s) = supervisor() {
         while let Some(message) = s.errors.receive() {
-            if message.starts_with(WARNING) {
+            if message.starts_with(IMAGE_PREFIX) {
+                let _ = IMAGE_WARNING.set(message);
+            } else if message.starts_with(WARNING) {
                 let _ = CACHE_FAILURE.set(message);
             } else {
                 stop(s.parent.as_deref(), &message);
@@ -96,8 +100,22 @@ pub(super) fn check() {
 
 pub(super) fn finish() {
     check();
-    if let Some(s) = supervisor() && let Some(message) = CACHE_FAILURE.get() {
-        report(s.parent.as_deref(), message);
+    if let Some(s) = supervisor() {
+        match (IMAGE_WARNING.get(), CACHE_FAILURE.get()) {
+            (Some(image), Some(cache)) => report(s.parent.as_deref(), &format!("{image}. {cache}")),
+            (Some(message), None) | (None, Some(message)) => report(s.parent.as_deref(), message),
+            (None, None) => {}
+        }
+    }
+}
+
+/// A refused image does not prevent other cache writes.
+pub(super) fn image_warning(path: &Path, error: impl std::fmt::Display) {
+    let message = format!("{IMAGE_PREFIX}{} ({error}). Future builds may replay dependencies", path.display());
+    if supervisor().is_some() {
+        let _ = IMAGE_WARNING.set(message);
+    } else {
+        report(std::env::var(DESTINATION).ok().as_deref(), &message);
     }
 }
 

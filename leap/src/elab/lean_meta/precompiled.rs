@@ -33,7 +33,9 @@ thread_local! {
     static EXPORT_HANDLES: RefCell<Vec<lean_rt::capi::Dynlib>> = RefCell::new(Vec::new());
 }
 
-/// Resolve an `@[export]` C symbol scoped to the modules visible in `host`.
+/// Resolve an `@[export]` C symbol scoped to the modules visible in `host`, preferring the
+/// outermost scope first (the module being built, whose dynlibs stock Lean's frontend loads for
+/// `dlsym(RTLD_DEFAULT, sym)`), falling inward only when no outer scope sees an owner.
 /// Returns `None` when `sym` is not a loaded Lean `@[export]` symbol (caller falls back to `dlsym`),
 /// `Some(Some(addr))` when a visible module exports `sym`, and `Some(None)` when only unimported modules do.
 pub(super) fn resolve_export_symbol<C: Core>(host: &MetaHost<C>, sym: &str) -> Option<Option<usize>> {
@@ -42,8 +44,11 @@ pub(super) fn resolve_export_symbol<C: Core>(host: &MetaHost<C>, sym: &str) -> O
         let owners = map.get(sym)?;
         let addr = owners
             .iter()
-            .find(|(module, _, _)| super::env::is_module_visible_by_name(host, module))
-            .map(|&(_, _, addr)| addr);
+            .filter_map(|(module, _, addr)| {
+                super::env::module_visibility_rank(host, module).map(|rank| (rank, *addr))
+            })
+            .min_by_key(|&(rank, _)| rank)
+            .map(|(_, addr)| addr);
         Some(addr)
     })
 }

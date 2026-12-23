@@ -205,19 +205,20 @@ pub struct CommandRoots {
 #[derive(Clone, Default)]
 pub(super) struct DefinitionMetadata {
     /// Lean's `defHeightOverrideExt`: the heights `getMaxHeight` takes for the structural `_f` helpers, abbreviations.
-    pub(super) height_overrides: PersistentMap<Name, u32>,
+    /// Keyed by `(decl, owner_module)` so sibling modules declaring the same name stay isolated.
+    pub(super) height_overrides: PersistentMap<(Name, Name), u32>,
     /// Structural and well-founded recursion metadata (`Structural.eqnInfoExt`
-    /// and `WF.eqnInfoExt`) of the environment, indexed by each function of a
-    /// clique. Local definitions, stand-in installs, and workspace checkpoints
+    /// and `WF.eqnInfoExt`) of the environment, indexed by `(function, owner_module)`.
+    /// Local definitions, stand-in installs, and workspace checkpoints
     /// live here; immutable dependency-snapshot cliques live lazily in `rec_eqn_base`.
-    pub(super) rec_eqn_infos: PersistentMap<Name, std::sync::Arc<predef::fun_ind::RecEqnInfo>>,
+    pub(super) rec_eqn_infos: PersistentMap<(Name, Name), std::sync::Arc<predef::fun_ind::RecEqnInfo>>,
     /// Lazily queried binary index of the dependency snapshot's recursion cliques (`set-data.bin`).
     pub(super) rec_eqn_base: Option<std::sync::Arc<predef::fun_ind::BaseRecEqnIndex>>,
     /// The fixpoint information of the functions defined by `partial_fixpoint` and its lattice variants
-    /// (`PartialFixpoint.eqnInfoExt`).
-    pub(super) pf_eqn_infos: PersistentMap<Name, std::sync::Arc<predef::partial_fixpoint::EqnInfo>>,
-    /// The argument correspondences of native functional principles.
-    pub(super) fun_ind_infos: PersistentMap<Name, predef::fun_ind::FunIndInfo>,
+    /// (`PartialFixpoint.eqnInfoExt`), keyed by `(function, owner_module)`.
+    pub(super) pf_eqn_infos: PersistentMap<(Name, Name), std::sync::Arc<predef::partial_fixpoint::EqnInfo>>,
+    /// The argument correspondences of native functional principles, keyed by `(induct_name, owner_module)`.
+    pub(super) fun_ind_infos: PersistentMap<(Name, Name), predef::fun_ind::FunIndInfo>,
 }
 
 /// Lean replays a realization's snapshot task with its constants. The entries are
@@ -456,7 +457,7 @@ mod tests {
         live.scope.ns = inner;
         live.decl_refs.insert(decl, site(12));
         live.marked_meta.insert(decl);
-        live.definitions.height_overrides.insert(decl, 3);
+        live.definitions.height_overrides.insert((decl, Name::ANON), 3);
         live.realizations_enabled.insert(decl, 0);
         live.realization_offsets.insert(decl, (1, 2));
         live.top_level_commands = 2;
@@ -473,7 +474,7 @@ mod tests {
         live.suppressed_decls.insert(decl);
         live.marked_meta.truncate(0);
         live.proof_branches.insert(decl, vec![decl].into());
-        live.definitions.height_overrides.insert(decl, 4);
+        live.definitions.height_overrides.insert((decl, Name::ANON), 4);
         live.realizations_enabled.clear();
         live.top_level_commands += 1;
         live.realization_owners_generation = 11;
@@ -498,7 +499,7 @@ mod tests {
         assert_eq!(resumed.scopes[0].saved.ns, outer);
         assert!(resumed.decl_refs.ptr_eq(&lint.decl_refs));
         assert!(resumed.marked_meta.contains(&decl));
-        assert_eq!(resumed.definitions.height_overrides[&decl], 3);
+        assert_eq!(resumed.definitions.height_overrides[&(decl, Name::ANON)], 3);
         assert!(resumed.realizations_enabled.ptr_eq(&lint.realizations_enabled));
         assert_eq!(resumed.realization_offsets[&decl], (1, 2));
         assert!(!resumed.realization_offsets.contains_key(&inner));
@@ -516,7 +517,7 @@ mod tests {
         assert!(elab.command.decl_refs.is_empty());
         assert!(elab.command.realizations_enabled.is_empty());
         assert!(elab.command.definitions.height_overrides.ptr_eq(&lint.definitions.height_overrides));
-        assert_eq!(elab.command.definitions.height_overrides[&decl], 3);
-        assert_eq!(lint.definitions.height_overrides[&decl], 3);
+        assert_eq!(elab.command.definitions.height_overrides[&(decl, Name::ANON)], 3);
+        assert_eq!(lint.definitions.height_overrides[&(decl, Name::ANON)], 3);
     }
 }

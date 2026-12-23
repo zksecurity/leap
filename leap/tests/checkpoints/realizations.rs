@@ -1174,7 +1174,7 @@ theorem consumer : (fun (_ : (⟨0, p0⟩ : Fin 1) = ⟨0, p0⟩) => True) (by d
 }
 
 /// Functional induction and `mutual_induct` on recursive functions defined in a dependency package
-/// resolve through the dependency snapshot's lazy `set-data.bin` (`LSDT0002`) recursion index,
+/// resolve through the dependency snapshot's lazy `set-data.bin` (`LSDT0003`) recursion index,
 /// matching stock Lean.
 #[test]
 fn dependency_set_functional_and_mutual_induction() {
@@ -1284,18 +1284,18 @@ theorem depEven_mutual_unfold_self :
         }
     }
 
-    // Confirm the dependency snapshot wrote `set-data.bin` in LSDT0002 format.
+    // Confirm the dependency snapshot wrote `set-data.bin` in LSDT0003 format.
     let snaps = leap_home.join(".cache/leap/snapshots");
-    let mut found_lsdt2 = false;
+    let mut found_lsdt3 = false;
     if let Ok(rd) = fs::read_dir(&snaps) {
         for entry in rd.flatten() {
             let p = entry.path().join("set-data.bin");
-            if let Ok(bytes) = fs::read(&p) && bytes.starts_with(b"LSDT0002") {
-                found_lsdt2 = true;
+            if let Ok(bytes) = fs::read(&p) && bytes.starts_with(b"LSDT0003") {
+                found_lsdt3 = true;
             }
         }
     }
-    assert!(found_lsdt2, "expected an LSDT0002 set-data.bin snapshot under {}", snaps.display());
+    assert!(found_lsdt3, "expected an LSDT0003 set-data.bin snapshot under {}", snaps.display());
 }
 
 /// `#check` requests the induction principle and discards its environment.
@@ -1395,5 +1395,287 @@ fn proofs_sharing_a_branch_realization_export_no_entries() {
         let entries: Vec<_> = records.lines()
             .filter(|line| (line.contains("congrKinds") || line.contains("funIndInfo")) && line.contains(r#"["base","entry"]"#)).collect();
         assert!(entries.is_empty(), "{width}: {entries:?}");
+    }
+}
+
+/// Top-level theorem proof bodies run in a schedule-independent Lean run-ID slice, so commands and attributes
+/// that iterate a `Std.HashSet FVarId` observe the same binder order and produce the same artifact whether proofs
+/// run inline, on proof readers, or resume on the owner.
+#[test]
+fn proof_body_runs_keep_fvar_hashset_order_schedule_independent() {
+    let probe = r#"
+run_cmd liftTermElabM do
+  let mut order := #[]
+  for _ in [:10] do
+    let pair ← withLocalDeclD `x (mkConst ``Nat) fun x =>
+      withLocalDeclD `y (mkConst ``Nat) fun y => do
+        let ids : Std.HashSet FVarId := ({} : Std.HashSet FVarId).insert x.fvarId! |>.insert y.fvarId!
+        return ids.toArray.map fun id => if id == x.fvarId! then 0 else 1
+    order := order.push pair
+  logInfo m!"binder order {order}"
+"#;
+    let completed = [r#"import Lean
+open Lean Elab Command Meta Tactic
+
+elab "probe_order" : tactic => do
+  let mut order := #[]
+  for _ in [:5] do
+    let pair ← withLocalDeclD `x (mkConst ``Nat) fun x =>
+      withLocalDeclD `y (mkConst ``Nat) fun y => do
+        let ids : Std.HashSet FVarId := ({} : Std.HashSet FVarId).insert x.fvarId! |>.insert y.fvarId!
+        return ids.toArray.map fun id => if id == x.fvarId! then 0 else 1
+    order := order.push pair
+  logInfo m!"proof order {order}"
+
+theorem self_imp (p : Prop) : p → p := by
+  probe_order
+  intro h; exact h
+theorem self_imp2 (p : Prop) : p → p := by
+  probe_order
+  intro h; exact h
+"#, probe].concat();
+    let project = fixture_header_references(&[("Aeneas", &completed)]);
+    let mut reference = None;
+    for width in ["0", "1", "2"] {
+        let out = project.0.join(width);
+        let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+        let row = rows(&out).remove(0);
+        assert_eq!(row["status"], "built", "{width}: {log}");
+        assert_eq!(log.contains("proof reader: completed=2 resumed=0 "), width != "0", "{width}: {log}");
+        let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap();
+        assert!(messages.contains("proof order ") && messages.contains("binder order "), "{width}: {messages}");
+        match &reference {
+            None => reference = Some((messages, row["artifact"].clone())),
+            Some((ref_messages, ref_artifact)) => {
+                assert_eq!(&messages, ref_messages, "{width}: messages differed from inline");
+                assert_eq!(&row["artifact"], ref_artifact, "{width}: artifact differed from inline");
+            }
+        }
+    }
+
+    // Two proofs sharing an on-demand `fun_induction` realization (`pairLists.induct`): inline warms the
+    // realization in the first proof while parallel proof readers realize it independently; isolating realization
+    // frames keeps the second proof's `probe_order` identical across widths 0, 1, 2.
+    let shared_realization = [r#"import Lean
+open Lean Elab Command Meta Tactic
+
+elab "probe_order" : tactic => do
+  let mut order := #[]
+  for _ in [:5] do
+    let pair ← withLocalDeclD `x (mkConst ``Nat) fun x =>
+      withLocalDeclD `y (mkConst ``Nat) fun y => do
+        let ids : Std.HashSet FVarId := ({} : Std.HashSet FVarId).insert x.fvarId! |>.insert y.fvarId!
+        return ids.toArray.map fun id => if id == x.fvarId! then 0 else 1
+    order := order.push pair
+  logInfo m!"proof order {order}"
+
+def pairLists {α β} : List α → List β → List (α × β)
+  | [], _ => []
+  | _, [] => []
+  | a :: as, b :: bs => (a, b) :: pairLists as bs
+termination_by structural x => x
+
+theorem pairLength {α β} (xs : List α) (ys : List β) :
+    (pairLists xs ys).length = xs.length.min ys.length := by
+  induction xs, ys using pairLists.induct <;> simp [pairLists, *]
+
+theorem pairBound {α β} (xs : List α) (ys : List β) :
+    (pairLists xs ys).length ≤ xs.length := by
+  induction xs, ys using pairLists.induct
+  · probe_order; simp [pairLists]
+  · simp [pairLists]
+  · simp [pairLists, *]
+"#, probe].concat();
+    let project = fixture_header_references(&[("Aeneas", &shared_realization)]);
+    let mut reference = None;
+    for width in ["0", "1", "2"] {
+        let out = project.0.join(width);
+        let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+        let row = rows(&out).remove(0);
+        assert_eq!(row["status"], "built", "{width}: {log}");
+        assert_eq!(log.contains("proof reader: completed=2 resumed=0 "), width != "0", "{width}: {log}");
+        let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap();
+        assert!(messages.contains("proof order ") && messages.contains("binder order "), "{width}: {messages}");
+        match &reference {
+            None => reference = Some((messages, row["artifact"].clone())),
+            Some((ref_messages, ref_artifact)) => {
+                assert_eq!(&messages, ref_messages, "{width}: shared-realization messages differed from inline");
+                assert_eq!(&row["artifact"], ref_artifact, "{width}: shared-realization artifact differed from inline");
+            }
+        }
+    }
+
+    let resumed = [r#"import Lean
+open Lean Elab Command Meta Tactic
+
+elab "probe_order" : tactic => do
+  let mut order := #[]
+  for _ in [:5] do
+    let pair ← withLocalDeclD `x (mkConst ``Nat) fun x =>
+      withLocalDeclD `y (mkConst ``Nat) fun y => do
+        let ids : Std.HashSet FVarId := ({} : Std.HashSet FVarId).insert x.fvarId! |>.insert y.fvarId!
+        return ids.toArray.map fun id => if id == x.fvarId! then 0 else 1
+    order := order.push pair
+  logInfo m!"proof order {order}"
+
+theorem needs_kernel : 1 + 1 = 2 := by
+  probe_order
+  decide +kernel
+"#, probe].concat();
+    let project = fixture_header_references(&[("Aeneas", &resumed)]);
+    let mut reference = None;
+    for width in ["0", "1", "2"] {
+        let out = project.0.join(width);
+        let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+        let row = rows(&out).remove(0);
+        assert_eq!(row["status"], "built", "{width}: {log}");
+        assert_eq!(log.contains("resumed=1 "), width != "0", "{width}: {log}");
+        let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap();
+        assert!(messages.contains("proof order ") && messages.contains("binder order "), "{width}: {messages}");
+        match &reference {
+            None => reference = Some((messages, row["artifact"].clone())),
+            Some((ref_messages, ref_artifact)) => {
+                assert_eq!(&messages, ref_messages, "{width}: messages differed from inline");
+                assert_eq!(&row["artifact"], ref_artifact, "{width}: artifact differed from inline");
+            }
+        }
+    }
+}
+
+/// Realizations executed inside `isolated_scope` (such as `Lean.Meta.realizeValue`) must produce the same `_uniq`
+/// names and `Std.HashSet FVarId` iteration order whether earlier proofs realized declarations inline on the owner
+/// or on separate proof readers, both inside a later proof and in a subsequent top-level command.
+#[test]
+fn isolated_realization_scope_keeps_fvar_hashset_order_schedule_independent() {
+    let source = r#"import Lean
+open Lean Elab Command Meta Tactic
+
+structure ProbeKey where
+  tag : Nat
+  deriving BEq, Hashable, TypeName
+
+structure ProbeVal where
+  order : String
+  deriving TypeName
+
+def probeOrder : MetaM (Array (Array Nat)) := do
+  let mut order := #[]
+  for _ in [:5] do
+    let pair ← withLocalDeclD `x (mkConst ``Nat) fun x =>
+      withLocalDeclD `y (mkConst ``Nat) fun y => do
+        let ids : Std.HashSet FVarId := ({} : Std.HashSet FVarId).insert x.fvarId! |>.insert y.fvarId!
+        return ids.toArray.map fun id => if id == x.fvarId! then 0 else 1
+    order := order.push pair
+  return order
+
+elab "probe_term" : term => do
+  let order ← probeOrder
+  return mkStrLit (toString order)
+
+def runProbeTerm : MetaM String := do
+  let e ← (Lean.Elab.Term.elabTerm (← `(probe_term)) none).run'
+  match e with
+  | .lit (.strVal s) => return s
+  | _ => return toString e
+
+elab "probe_first_fvar" : term => do
+  let n ← withLocalDeclD `x (mkConst ``Nat) fun x => return toString x.fvarId!.name
+  return mkStrLit n
+
+def runFirstFVar : MetaM String := do
+  let e ← (Lean.Elab.Term.elabTerm (← `(probe_first_fvar)) none).run'
+  match e with
+  | .lit (.strVal s) => return s
+  | _ => return toString e
+
+structure ProbeTask where
+  first : String
+  task : Task String
+  deriving TypeName
+
+def pairLists {α β} : List α → List β → List (α × β)
+  | [], _ => []
+  | _, [] => []
+  | a :: as, b :: bs => (a, b) :: pairLists as bs
+termination_by structural x => x
+
+def anchorT1 : Nat := 0
+def anchorA : Nat := 1
+def anchorB : Nat := 2
+def anchorInner : Nat := 3
+def anchorExit : Nat := 4
+
+run_cmd liftCoreM do
+  enableRealizationsForConst ``anchorT1
+  enableRealizationsForConst ``anchorA
+  enableRealizationsForConst ``anchorB
+  enableRealizationsForConst ``anchorInner
+  enableRealizationsForConst ``anchorExit
+
+elab "warm_realize_in_t1" : tactic => do
+  let _ : ProbeVal ← Lean.Meta.realizeValue ``anchorT1 (ProbeKey.mk 0) do
+    return ⟨← runProbeTerm⟩
+
+elab "probe_realize_in_proof" : tactic => do
+  let val : ProbeVal ← Lean.Meta.realizeValue ``anchorA (ProbeKey.mk 1) do
+    let first ← runFirstFVar
+    let ctx ← readThe Core.Context
+    let st ← getThe Core.State
+    let task ← BaseIO.asTask do
+      match ← (runFirstFVar.run').toIO ctx st |>.toBaseIO with
+      | .ok (s, _) => return s
+      | .error _ => return "err"
+    let inner : ProbeVal ← Lean.Meta.realizeValue ``anchorInner (ProbeKey.mk 10) do
+      return ⟨← runProbeTerm⟩
+    let taskFVar := task.get
+    if taskFVar == first || taskFVar == "err" then
+      throwError "task inside isolated_scope repeated or failed: first={first} task={taskFVar}"
+    let outer ← runProbeTerm
+    return ⟨inner.order ++ "|" ++ outer ++ "|" ++ toString (first != taskFVar)⟩
+  logInfo m!"proof realize order {val.order}"
+
+theorem t1 {α β} (xs : List α) (ys : List β) :
+    (pairLists xs ys).length = xs.length.min ys.length := by
+  warm_realize_in_t1
+  induction xs, ys using pairLists.induct <;> simp [pairLists, *]
+
+theorem t2 : 1 = 1 := by
+  probe_realize_in_proof
+  rfl
+
+run_cmd do
+  let val : ProbeVal ← liftTermElabM <| Lean.Meta.realizeValue ``anchorB (ProbeKey.mk 2) do
+    return ⟨← runProbeTerm⟩
+  let pt : ProbeTask ← liftTermElabM <| Lean.Meta.realizeValue ``anchorExit (ProbeKey.mk 3) do
+    let first ← runFirstFVar
+    let ctx ← readThe Core.Context
+    let st ← getThe Core.State
+    let task ← BaseIO.asTask do
+      match ← (runFirstFVar.run').toIO ctx st |>.toBaseIO with
+      | .ok (s, _) => return s
+      | .error _ => return "err"
+    return ⟨first, task⟩
+  let afterExit := pt.task.get
+  if afterExit == pt.first || afterExit == "err" then
+    throwError "post-exit task inside isolated_scope repeated or failed: first={pt.first} task={afterExit}"
+  logInfo m!"cmd realize order {val.order} postExitDistinct={pt.first != afterExit}"
+"#;
+    let project = fixture_header_references(&[("Aeneas", source)]);
+    let mut reference = None;
+    for width in ["0", "1", "2"] {
+        let out = project.0.join(width);
+        let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+        let row = rows(&out).remove(0);
+        let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap_or_default();
+        assert_eq!(row["status"], "built", "{width}: {messages}\n{log}");
+        assert_eq!(log.contains("proof reader: completed=2 resumed=0 "), width != "0", "{width}: {log}");
+        assert!(messages.contains("proof realize order ") && messages.contains("cmd realize order "), "{width}: {messages}");
+        match &reference {
+            None => reference = Some((messages, row["artifact"].clone())),
+            Some((ref_messages, ref_artifact)) => {
+                assert_eq!(&messages, ref_messages, "{width}: isolated-scope messages differed from inline");
+                assert_eq!(&row["artifact"], ref_artifact, "{width}: isolated-scope artifact differed from inline");
+            }
+        }
     }
 }
