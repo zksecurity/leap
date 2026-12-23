@@ -3899,11 +3899,6 @@ impl<'a> Zygote<'a> {
                 lean_rt::interp::trial_mark("a waiting section is needed after all");
                 self.flush_deferred_workspace_kernel();
             }
-            // Trial (`LEAP_TRIAL_LEAVE_IMAGE`): leave the workspace's image as soon as sections wait.
-            if std::env::var_os("LEAP_TRIAL_LEAVE_IMAGE").is_some() && self.ws_kernel_fallback.is_some() && !self.cx.e.m.kernel_deferred.is_empty() {
-                lean_rt::interp::trial_mark(&format!("left the image with {} sections waiting", self.cx.e.m.kernel_deferred.len()));
-                self.fallback_from_ws_kernel_image();
-            }
         }
         let warm_zygote = remaining_source > 1 && !self.is_remaining_chain();
         let installed_before = self.installed_count;
@@ -5510,6 +5505,11 @@ impl<'a> Zygote<'a> {
     }
 
     pub(super) fn fork_kernel(&mut self, lane: usize, threads: usize) -> Result<Option<(String, crate::kernel::worker::EndpointId)>, String> {
+        // Trial (`LEAP_TRIAL_LEAVE_IMAGE`): leave the workspace's image before a lane starts while sections wait.
+        if std::env::var_os("LEAP_TRIAL_LEAVE_IMAGE").is_some() && self.ws_kernel_fallback.is_some() && !self.cx.e.m.kernel_deferred.is_empty() {
+            lean_rt::interp::trial_mark(&format!("left the image with {} sections waiting", self.cx.e.m.kernel_deferred.len()));
+            self.fallback_from_ws_kernel_image();
+        }
         // Each checker owns a separate term store. On short source files the batches
         // are small, so budget one store per 32 KiB of input, up to the idle cores.
         // Converting an olean checks whole batches independently of its source size.
