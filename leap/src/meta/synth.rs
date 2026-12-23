@@ -70,9 +70,6 @@ pub struct State {
     pub pending_depth: u32,
     /// Searches started (`synth_core` calls), counted to tell whether a search ran others inside it.
     searches: u64,
-    /// Requests for an instance, counted to tell whether a comparison made some: its result then depends on the local
-    /// instances and on the `synthPending` depth, which can refuse one.
-    pub(super) requests: u64,
     alpha_keys: super::termcache::ShapeKeys<true>,
     has_binder: FxHashMap<Expr, bool>,
     /// The candidate caches of one instance scope, one per environment view (index: `Meta::exporting`), so
@@ -373,7 +370,6 @@ impl Meta {
 
     fn synth_core(&mut self, ty: Expr) -> R<Option<Expr>> {
         self.synth.searches += 1;
-        self.synth.requests += 1;
         let ty = self.instantiate_mvars(ty);
         let (ty, key_ty, has_outs) = self.tc_preprocess(ty)?;
         let insts = self.ctx_insts(self.lctx);
@@ -398,6 +394,7 @@ impl Meta {
             && !self.expr_has_binder(key_ty);
         if subgoal_eligible
             && let Some(sc) = self.synth.subgoal_cache.get(&(key.0, key.1.clone(), key_ty, key.3, key.4)).cloned()
+            && sc.deps.read_pending_depth.is_none_or(|d| d == self.opts.max_synth_pending_depth)
         {
             match sc.ans {
                 None => {
@@ -1600,11 +1597,13 @@ impl Meta {
                                 (None, u64::MAX)
                             };
                             if let Some(skey) = entry.subgoal_cache_key.take() {
+                                let mut deps = self.synth.deps.clone();
+                                deps.finalize();
                                 self.synth.subgoal_cache.insert(skey, CachedSubgoal {
                                     ans: None,
                                     touched,
                                     subtree_classes,
-                                    deps: SynthDeps::default(),
+                                    deps,
                                 });
                             }
                             if can_x && self.xcache_len() < 16384
@@ -1669,12 +1668,17 @@ impl Meta {
                 self.synth.pending_depth,
                 self.synth_cache_flags(),
             );
-            if let Some(hit) = self.synth.subgoal_cache.get(&skey).cloned() {
+            if let Some(hit) = self.synth.subgoal_cache.get(&skey).cloned()
+                && hit.deps.read_pending_depth.is_none_or(|d| d == self.opts.max_synth_pending_depth)
+            {
                 let disjoint = (hit.subtree_classes != u64::MAX && (s.table_classes & hit.subtree_classes) == 0)
                     || hit.touched.as_ref().is_some_and(|ts| ts.iter().all(|k| !s.table.contains_key(k)));
                 if disjoint {
                     match hit.ans {
                         None => {
+                            if self.searching > 0 {
+                                self.synth.merge_deps(&hit.deps);
+                            }
                             self.lctx = saved;
                             Self::record_touched_subtree(s, parent, hit.touched.as_deref(), hit.subtree_classes);
                             s.table_classes |= key_bit;
@@ -1684,6 +1688,9 @@ impl Meta {
                         Some(cached_ans) => {
                             let expr = self.fvars_in_context(self.lctx, cached_ans.res.expr);
                             if self.all_fvars_in_ctx(expr, self.lctx) {
+                                if self.searching > 0 {
+                                    self.synth.merge_deps(&hit.deps);
+                                }
                                 let ans = if expr == cached_ans.res.expr {
                                     cached_ans
                                 } else {
@@ -1715,6 +1722,8 @@ impl Meta {
                     {
                         xcache_present = true;
                         if xc_classes != u64::MAX && (s.table_classes & xc_classes) == 0 {
+                            let mut deps = self.synth.deps.clone();
+                            deps.finalize();
                             let xc_touched = (xc_classes == 0).then(SmallVec::new);
                             match xc {
                                 None => {
@@ -1722,7 +1731,7 @@ impl Meta {
                                         ans: None,
                                         touched: xc_touched.clone(),
                                         subtree_classes: xc_classes,
-                                        deps: SynthDeps::default(),
+                                        deps,
                                     });
                                     self.lctx = saved;
                                     Self::record_touched_subtree(s, parent, xc_touched.as_deref(), xc_classes);
@@ -1745,7 +1754,7 @@ impl Meta {
                                             ans: Some(ans.clone()),
                                             touched: xc_touched.clone(),
                                             subtree_classes: xc_classes,
-                                            deps: SynthDeps::default(),
+                                            deps,
                                         });
                                         self.lctx = saved;
                                         Self::record_touched_subtree(s, parent, xc_touched.as_deref(), xc_classes);
@@ -1792,11 +1801,13 @@ impl Meta {
         let (insts, levels) = candidates?;
         if insts.is_empty() {
             if let Some(skey) = subgoal_cache_key {
+                let mut deps = self.synth.deps.clone();
+                deps.finalize();
                 self.synth.subgoal_cache.insert(skey, CachedSubgoal {
                     ans: None,
                     touched: Some(SmallVec::new()),
                     subtree_classes: 0,
-                    deps: SynthDeps::default(),
+                    deps,
                 });
             }
             if !self.searched_hidden.get() && self.synth.searches == s.start_searches && self.xcache_len() < 16384
@@ -2222,11 +2233,13 @@ impl Meta {
         if (cache_keys.0.is_some() || cache_keys.1.is_some()) && self.all_fvars_below(ans.res.expr, s.base_fvars) {
             let (touched, subtree_classes) = reuse.unwrap_or((None, u64::MAX));
             if let Some(skey) = cache_keys.0 {
+                let mut deps = self.synth.deps.clone();
+                deps.finalize();
                 self.synth.subgoal_cache.insert(skey, CachedSubgoal {
                     ans: Some(ans.clone()),
                     touched,
                     subtree_classes,
-                    deps: SynthDeps::default(),
+                    deps,
                 });
             }
             if !self.searched_hidden.get() && self.synth.searches == s.start_searches && self.xcache_len() < 16384
