@@ -230,6 +230,7 @@ pub struct Frontend {
 pub struct Saved {
     scopes: Vec<Arc<Scope>>,
     delimits_local: Vec<bool>,
+    imported_cats: rustc_hash::FxHashSet<Name>,
 }
 
 impl Frontend {
@@ -401,13 +402,18 @@ impl Frontend {
 
     /// The parser state, for `Frontend::restore`.
     pub fn save(&self) -> Saved {
-        Saved { scopes: self.scopes.clone(), delimits_local: self.delimits_local.clone() }
+        Saved {
+            scopes: self.scopes.clone(),
+            delimits_local: self.delimits_local.clone(),
+            imported_cats: self.imported_cats.clone(),
+        }
     }
 
     /// Go back to the parser state `save` gave.
     pub fn restore(&mut self, s: &Saved) {
         self.scopes.clone_from(&s.scopes);
         self.delimits_local.clone_from(&s.delimits_local);
+        self.imported_cats.clone_from(&s.imported_cats);
         self.checked_pids.clear();
     }
 

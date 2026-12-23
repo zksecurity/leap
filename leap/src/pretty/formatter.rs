@@ -680,7 +680,10 @@ impl<'a, 'b> Formatter<'a, 'b> {
             self.cats = self.ps.builtin.cats.keys().copied().collect();
         }
         let cats = self.cats.clone();
-        let (_, p) = self.ps.parser_of_decl(self.src, &cats, decl).map_err(|e| Fail::Error(format!("no formatter for kind {ks}: {e}")))?;
+        let (_, p) = match self.ps.cached_decl(decl) {
+            Some(r) => r,
+            None => self.ps.parser_of_decl(self.src, &cats, decl).map_err(|e| Fail::Error(format!("no formatter for kind {ks}: {e}")))?,
+        };
         let pos = Self::expr_pos(self.cur());
         self.with_maybe_tag(pos, |f| f.run(p))
     }

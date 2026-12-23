@@ -159,6 +159,22 @@ pub struct Parsers {
     upgraded_first: Vec<(Pid, super::engine::First, Vec<super::tokens::TokenStr>)>,
 }
 
+/// Error returned while loading a parser declaration, distinguishing errors raised by stock Lean's
+/// `mkParserOfConstantCore` / `compileParserDescrCore` (which `mkLazyImportedParser` turns into a
+/// lazy `P::Error` placeholder) from internal evaluator failures.
+enum ParserLoadErr {
+    Stock(String),
+    Other(String),
+}
+
+impl ParserLoadErr {
+    fn into_string(self) -> String {
+        match self {
+            Self::Stock(s) | Self::Other(s) => s,
+        }
+    }
+}
+
 /// A visibility or category check that Lean's `mkLazyImportedParser` / `mkParserOfConstantCore`
 /// performs when loading an imported parser declaration in an importer's environment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -599,6 +615,12 @@ impl Parsers {
         self.flat.as_ref().and_then(|f| f.ps_decl_get(*decl))
     }
 
+    /// Return an already-compiled parser declaration without re-checking importer visibility or categories
+    /// (used by the pretty printer, which initializes only builtin categories).
+    pub fn cached_decl(&self, decl: Name) -> Option<(bool, Pid)> {
+        self.decl_get(&decl)
+    }
+
     fn decl_insert(&mut self, decl: Name, r: (bool, Pid)) {
         if self.lane_mode {
             self.lane_decls.insert(decl, Some(r));
@@ -1027,16 +1049,16 @@ impl Parsers {
     }
 
     fn apply_alias(&mut self, src: &mut Src, name: Name, arity: usize,
-        compile_args: impl FnOnce(&mut Self, &mut Src) -> R<Vec<Pid>>) -> R<Pid>
+        compile_args: impl FnOnce(&mut Self, &mut Src) -> Result<Vec<Pid>, ParserLoadErr>) -> Result<Pid, ParserLoadErr>
     {
         let parser_name = || src.names().display(name);
         match (self.alias_info.get(&name).map(|info| info.arity), arity) {
             (Some(actual), _) if actual == arity => {}
-            (None, _) => return Err(format!("parser `{}` was not found", parser_name())),
-            (Some(actual), 0) => return Err(format!("parser `{}` is not a constant, it takes {} argument{}",
-                parser_name(), if actual == 1 { "one" } else { "two" }, if actual == 1 { "" } else { "s" })),
-            (Some(_), _) => return Err(format!("parser `{}` does not take {}",
-                parser_name(), if arity == 1 { "one argument" } else { "two arguments" })),
+            (None, _) => return Err(ParserLoadErr::Other(format!("parser `{}` was not found", parser_name()))),
+            (Some(actual), 0) => return Err(ParserLoadErr::Other(format!("parser `{}` is not a constant, it takes {} argument{}",
+                parser_name(), if actual == 1 { "one" } else { "two" }, if actual == 1 { "" } else { "s" }))),
+            (Some(_), _) => return Err(ParserLoadErr::Other(format!("parser `{}` does not take {}",
+                parser_name(), if arity == 1 { "one argument" } else { "two arguments" }))),
         }
         let args = compile_args(self, src)?;
         let Some(alias) = (if self.lane_mode {
@@ -1044,9 +1066,9 @@ impl Parsers {
         } else {
             self.aliases.get(&name)
         }).cloned() else {
-            return self.eval(src, |e| e.lean_application(LeanParser::Alias(name), args));
+            return self.eval(src, |e| e.lean_application(LeanParser::Alias(name), args)).map_err(ParserLoadErr::Other);
         };
-        let V::App(Head::Ctor(_), fields) = alias else { return Err("alias value".into()) };
+        let V::App(Head::Ctor(_), fields) = alias else { return Err(ParserLoadErr::Other("alias value".into())) };
         let mut builtin = src.builtin();
         self.eval(&mut builtin, |e| {
             let mut parser = e.force_pub(&fields[1])?;
@@ -1054,12 +1076,12 @@ impl Parsers {
                 parser = e.apply(parser, Eval::thunk(V::P(arg)))?;
             }
             e.to_parser(parser)
-        })
+        }).map_err(ParserLoadErr::Other)
     }
 
     /// The parser of a declaration (`mkParserOfConstant`), with whether it is leading.
     pub fn parser_of_decl(&mut self, src: &mut Src, cats: &FxHashSet<Name>, decl: Name) -> R<(bool, Pid)> {
-        self.parser_of_decl_with_deps(src, cats, decl, None)
+        self.parser_of_decl_with_deps(src, cats, decl, None).map_err(ParserLoadErr::into_string)
     }
 
     fn parser_of_decl_with_deps(
@@ -1068,9 +1090,9 @@ impl Parsers {
         cats: &FxHashSet<Name>,
         decl: Name,
         out_deps: Option<&mut Vec<DeclDep>>,
-    ) -> R<(bool, Pid)> {
+    ) -> Result<(bool, Pid), ParserLoadErr> {
         if let Some(r) = self.decl_get(&decl) {
-            self.check_decl_deps(src, |c| cats.contains(&c), decl)?;
+            self.check_decl_deps(src, |c| cats.contains(&c), decl).map_err(ParserLoadErr::Stock)?;
             if let Some(out) = out_deps {
                 push_dep(out, DeclDep::Const(decl));
                 self.extend_decl_deps(decl, out);
@@ -1082,20 +1104,20 @@ impl Parsers {
             Some(c) => (false, c.ty, c.ready_value()),
             None => match src.boot().and_then(|(_, benv)| benv.get_eager(decl)) {
                 Some(c) => (true, c.ty, c.ready_value()),
-                None => return Err(format!("Unknown constant `{}`", src.names().display(decl))),
+                None => return Err(ParserLoadErr::Stock(format!("Unknown constant `{}`", src.names().display(decl)))),
             },
         };
         let mut deps = vec![DeclDep::Const(decl)];
         let cex = if in_boot { src.boot().unwrap().0 } else { src.ex() };
-        let E::Const(ty, _) = cex.get(cty) else { return Err("parser type".into()) };
+        let E::Const(ty, _) = cex.get(cty) else { return Err(ParserLoadErr::Other("parser type".into())) };
         let r = if ty == self.c.parser || ty == self.c.trailing_parser {
             let p = if in_boot {
                 let mut bsrc = src.builtin();
-                self.eval(&mut bsrc, |e| e.parser_of(decl))?
+                self.eval(&mut bsrc, |e| e.parser_of(decl)).map_err(ParserLoadErr::Other)?
             } else if src.boot().is_some() {
-                self.eval_fresh(src, |e| e.parser_of(decl))?
+                self.eval_fresh(src, |e| e.parser_of(decl)).map_err(ParserLoadErr::Other)?
             } else {
-                self.eval(src, |e| e.parser_of(decl))?
+                self.eval(src, |e| e.parser_of(decl)).map_err(ParserLoadErr::Other)?
             };
             (ty == self.c.parser, p)
         } else if ty == self.c.descr || ty == self.c.trailing_descr {
@@ -1106,25 +1128,25 @@ impl Parsers {
                     let mut e = Eval::new(&mut bsrc, &mut self.g, &self.k, &mut self.memo);
                     let r = e.eval(&Rc::new(Vec::new()), val).and_then(|v| Self::force_descr(&self.c.descr_ctors, &mut e, v));
                     self.failures.append(&mut e.failures);
-                    r?
+                    r.map_err(ParserLoadErr::Other)?
                 } else {
                     let mut memo = Memo::default();
                     let mut e = Eval::new(src, &mut self.g, &self.k, &mut memo);
                     let r = e.eval(&Rc::new(Vec::new()), val).and_then(|v| Self::force_descr(&self.c.descr_ctors, &mut e, v));
                     self.failures.append(&mut e.failures);
-                    r?
+                    r.map_err(ParserLoadErr::Other)?
                 };
                 self.compile_descr(src, cats, descr, &mut deps)?
             } else {
-                let v = self.eval(src, |e| e.eval(&Rc::new(Vec::new()), val))?;
+                let v = self.eval(src, |e| e.eval(&Rc::new(Vec::new()), val)).map_err(ParserLoadErr::Other)?;
                 self.compile(src, cats, v, &mut deps)?
             };
             (ty == self.c.descr, p)
         } else {
-            return Err(format!(
+            return Err(ParserLoadErr::Stock(format!(
                 "unexpected parser type at `{}` (`ParserDescr`, `TrailingParserDescr`, `Parser` or `TrailingParser` expected)",
                 src.names().display(decl),
-            ));
+            )));
         };
         // Give each compiled declaration its own `Pid` when it shares an underlying node (e.g. `.parser helper`)
         // so lazy first-dispatch validation attributes errors to the registered declaration name.
@@ -1175,7 +1197,7 @@ impl Parsers {
         })
     }
 
-    fn compile_descr(&mut self, src: &mut Src, cats: &FxHashSet<Name>, d: Descr, deps: &mut Vec<DeclDep>) -> R<Pid> {
+    fn compile_descr(&mut self, src: &mut Src, cats: &FxHashSet<Name>, d: Descr, deps: &mut Vec<DeclDep>) -> Result<Pid, ParserLoadErr> {
         match d {
             Descr::Const(n) => self.apply_alias(src, n, 0, |_, _| Ok(Vec::new())),
             Descr::Unary(n, p) => self.apply_alias(src, n, 1, |ps, src| Ok(vec![ps.compile_descr(src, cats, *p, deps)?])),
@@ -1186,7 +1208,7 @@ impl Parsers {
                 let p = self.compile_descr(src, cats, *p, deps)?;
                 let f = self.c.leading_node;
                 let mut bsrc = src.builtin();
-                self.eval(&mut bsrc, |e| e.apply_parser(f, vec![V::Name(kind), V::Nat(prec), V::P(p)]))
+                self.eval(&mut bsrc, |e| e.apply_parser(f, vec![V::Name(kind), V::Nat(prec), V::P(p)])).map_err(ParserLoadErr::Other)
             }
             Descr::NodeWithAntiquot(name, kind, p) => {
                 let p = self.compile_descr(src, cats, *p, deps)?;
@@ -1196,7 +1218,7 @@ impl Parsers {
                     let t = e.of_bool_v(true);
                     let q = e.apply_parser(f, vec![V::Str(name), V::Name(kind), V::P(p), t])?;
                     e.apply_parser(wc, vec![V::Name(kind), V::P(q)])
-                })
+                }).map_err(ParserLoadErr::Other)
             }
             Descr::SepBy { one, p, sep, psep, allow_trailing } => {
                 let p = self.compile_descr(src, cats, *p, deps)?;
@@ -1206,18 +1228,18 @@ impl Parsers {
                 self.eval(&mut bsrc, |e| {
                     let allow = e.of_bool_v(allow_trailing);
                     e.apply_parser(f, vec![V::P(p), V::Str(sep), V::P(psep), allow])
-                })
+                }).map_err(ParserLoadErr::Other)
             }
             Descr::TrailingNode(kind, prec, lhs_prec, p) => {
                 let p = self.compile_descr(src, cats, *p, deps)?;
                 let f = self.c.trailing_node;
                 let mut bsrc = src.builtin();
-                self.eval(&mut bsrc, |e| e.apply_parser(f, vec![V::Name(kind), V::Nat(prec), V::Nat(lhs_prec), V::P(p)]))
+                self.eval(&mut bsrc, |e| e.apply_parser(f, vec![V::Name(kind), V::Nat(prec), V::Nat(lhs_prec), V::P(p)])).map_err(ParserLoadErr::Other)
             }
             Descr::Symbol(s) => {
                 let f = self.c.symbol;
                 let mut bsrc = src.builtin();
-                self.eval(&mut bsrc, |e| e.apply_parser(f, vec![V::Str(s)]))
+                self.eval(&mut bsrc, |e| e.apply_parser(f, vec![V::Str(s)])).map_err(ParserLoadErr::Other)
             }
             Descr::NonReservedSymbol(s, include_ident) => {
                 let f = self.c.non_reserved_symbol;
@@ -1225,7 +1247,7 @@ impl Parsers {
                 self.eval(&mut bsrc, |e| {
                     let b = e.of_bool_v(include_ident);
                     e.apply_parser(f, vec![V::Str(s), b])
-                })
+                }).map_err(ParserLoadErr::Other)
             }
             Descr::UnicodeSymbol(s, ascii, preserve) => {
                 let f = self.c.unicode_symbol;
@@ -1233,27 +1255,27 @@ impl Parsers {
                 self.eval(&mut bsrc, |e| {
                     let b = e.of_bool_v(preserve);
                     e.apply_parser(f, vec![V::Str(s), V::Str(ascii), b])
-                })
+                }).map_err(ParserLoadErr::Other)
             }
             Descr::Parser(n) => Ok(self.parser_of_decl_with_deps(src, cats, n, Some(deps))?.1),
             Descr::Cat(n, rbp) => {
                 if !cats.contains(&n) {
-                    return Err(format!("unknown parser category `{}`", src.names().display(n)));
+                    return Err(ParserLoadErr::Stock(format!("unknown parser category `{}`", src.names().display(n))));
                 }
                 push_dep(deps, DeclDep::Cat(n));
                 let f = self.c.category_parser;
                 let mut bsrc = src.builtin();
-                self.eval(&mut bsrc, |e| e.apply_parser(f, vec![V::Name(n), V::Nat(rbp)]))
+                self.eval(&mut bsrc, |e| e.apply_parser(f, vec![V::Name(n), V::Nat(rbp)])).map_err(ParserLoadErr::Other)
             }
         }
     }
 
     /// `compileParserDescr`.
-    fn compile(&mut self, src: &mut Src, cats: &FxHashSet<Name>, d: V, deps: &mut Vec<DeclDep>) -> R<Pid> {
-        let V::App(Head::Ctor(c), args) = d else { return Err("parser description".into()) };
-        let ctor = self.c.descr_ctors.get(&c).ok_or("parser description constructor")?.clone();
-        let args: Vec<V> = self.eval(src, |e| args.iter().map(|a| e.force_pub(a)).collect::<R<Vec<V>>>())?;
-        let name = |src: &mut Src, ps: &mut Parsers, v: &V| ps.eval(src, |e| e.name(&Eval::thunk(v.clone())));
+    fn compile(&mut self, src: &mut Src, cats: &FxHashSet<Name>, d: V, deps: &mut Vec<DeclDep>) -> Result<Pid, ParserLoadErr> {
+        let V::App(Head::Ctor(c), args) = d else { return Err(ParserLoadErr::Other("parser description".into())) };
+        let ctor = self.c.descr_ctors.get(&c).ok_or_else(|| ParserLoadErr::Other("parser description constructor".into()))?.clone();
+        let args: Vec<V> = self.eval(src, |e| args.iter().map(|a| e.force_pub(a)).collect::<R<Vec<V>>>()).map_err(ParserLoadErr::Other)?;
+        let name = |src: &mut Src, ps: &mut Parsers, v: &V| ps.eval(src, |e| e.name(&Eval::thunk(v.clone()))).map_err(ParserLoadErr::Other);
         match ctor.as_str() {
             "const" | "unary" | "binary" => {
                 let n = name(src, self, &args[0])?;
@@ -1264,7 +1286,7 @@ impl Parsers {
             "node" => {
                 let p = self.compile(src, cats, args[2].clone(), deps)?;
                 let f = self.c.leading_node;
-                self.eval(src, |e| e.apply_parser(f, vec![args[0].clone(), args[1].clone(), V::P(p)]))
+                self.eval(src, |e| e.apply_parser(f, vec![args[0].clone(), args[1].clone(), V::P(p)])).map_err(ParserLoadErr::Other)
             }
             "nodeWithAntiquot" => {
                 let p = self.compile(src, cats, args[2].clone(), deps)?;
@@ -1273,30 +1295,30 @@ impl Parsers {
                     let t = e.of_bool_v(true);
                     let q = e.apply_parser(f, vec![args[0].clone(), args[1].clone(), V::P(p), t])?;
                     e.apply_parser(wc, vec![args[1].clone(), V::P(q)])
-                })
+                }).map_err(ParserLoadErr::Other)
             }
             "sepBy" | "sepBy1" => {
                 let p = self.compile(src, cats, args[0].clone(), deps)?;
                 let psep = self.compile(src, cats, args[2].clone(), deps)?;
                 let f = if ctor == "sepBy" { self.c.sep_by } else { self.c.sep_by1 };
-                self.eval(src, |e| e.apply_parser(f, vec![V::P(p), args[1].clone(), V::P(psep), args[3].clone()]))
+                self.eval(src, |e| e.apply_parser(f, vec![V::P(p), args[1].clone(), V::P(psep), args[3].clone()])).map_err(ParserLoadErr::Other)
             }
             "trailingNode" => {
                 let p = self.compile(src, cats, args[3].clone(), deps)?;
                 let f = self.c.trailing_node;
-                self.eval(src, |e| e.apply_parser(f, vec![args[0].clone(), args[1].clone(), args[2].clone(), V::P(p)]))
+                self.eval(src, |e| e.apply_parser(f, vec![args[0].clone(), args[1].clone(), args[2].clone(), V::P(p)])).map_err(ParserLoadErr::Other)
             }
             "symbol" => {
                 let f = self.c.symbol;
-                self.eval(src, |e| e.apply_parser(f, vec![args[0].clone()]))
+                self.eval(src, |e| e.apply_parser(f, vec![args[0].clone()])).map_err(ParserLoadErr::Other)
             }
             "nonReservedSymbol" => {
                 let f = self.c.non_reserved_symbol;
-                self.eval(src, |e| e.apply_parser(f, vec![args[0].clone(), args[1].clone()]))
+                self.eval(src, |e| e.apply_parser(f, vec![args[0].clone(), args[1].clone()])).map_err(ParserLoadErr::Other)
             }
             "unicodeSymbol" => {
                 let f = self.c.unicode_symbol;
-                self.eval(src, |e| e.apply_parser(f, vec![args[0].clone(), args[1].clone(), args[2].clone()]))
+                self.eval(src, |e| e.apply_parser(f, vec![args[0].clone(), args[1].clone(), args[2].clone()])).map_err(ParserLoadErr::Other)
             }
             "parser" => {
                 let n = name(src, self, &args[0])?;
@@ -1305,11 +1327,11 @@ impl Parsers {
             "cat" => {
                 let n = name(src, self, &args[0])?;
                 if !cats.contains(&n) {
-                    return Err(format!("unknown parser category `{}`", src.names().display(n)));
+                    return Err(ParserLoadErr::Stock(format!("unknown parser category `{}`", src.names().display(n))));
                 }
                 push_dep(deps, DeclDep::Cat(n));
                 let f = self.c.category_parser;
-                self.eval(src, |e| e.apply_parser(f, vec![args[0].clone(), args[1].clone()]))
+                self.eval(src, |e| e.apply_parser(f, vec![args[0].clone(), args[1].clone()])).map_err(ParserLoadErr::Other)
             }
             _ => unreachable!(),
         }
@@ -1871,18 +1893,19 @@ impl Parsers {
     ) -> R<(Scoped, bool)> {
         use super::flat_export::EntryView;
         if let EntryView::Parser { cat, decl, prio } = e {
-            match self.parser_of_decl(src, cats, decl) {
+            match self.parser_of_decl_with_deps(src, cats, decl, None) {
                 Ok((leading, p)) => {
                     let first = self.g.info(p).first.clone();
                     return Ok((Scoped::Parser { cat, decl, leading, p, prio, first }, false));
                 }
-                Err(err) => {
-                    if is_stock_lazy_load_error(&err)
-                        && let Some((leading, first)) = src.imported_parser_info(module, decl)
-                    {
+                Err(ParserLoadErr::Stock(err)) => {
+                    if let Some((leading, first)) = src.imported_parser_info(module, decl) {
                         let p = self.lazy_error_pid(src, decl, &err);
                         return Ok((Scoped::Parser { cat, decl, leading, p, prio, first }, true));
                     }
+                    return Err(format!("{}: {err}", src.names().display(decl)));
+                }
+                Err(ParserLoadErr::Other(err)) => {
                     return Err(format!("{}: {err}", src.names().display(decl)));
                 }
             }
@@ -2012,12 +2035,6 @@ impl Parsers {
     pub fn ctx(scope: Arc<Scope>) -> Ctx {
         Ctx { prec: 0, quot_depth: 0, suppress_inside_quot: false, saved_pos: None, forbidden: Rc::new(Vec::new()), scope, opened: Rc::new(Vec::new()), verso: false, verso_module: None }
     }
-}
-
-fn is_stock_lazy_load_error(err: &str) -> bool {
-    err.starts_with("Unknown constant `")
-        || err.starts_with("unknown parser category `")
-        || err.starts_with("unexpected parser type at `")
 }
 
 fn push_dep(deps: &mut Vec<DeclDep>, dep: DeclDep) {
