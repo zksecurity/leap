@@ -1465,9 +1465,9 @@ pub struct Exts {
     /// caches a negative "no binding needed" result) for the currently active isolated scope.
     closure_bind_cache: FxHashMap<u32, u32>,
     /// `(cur_decl_map_addr, artifacts.owners_revision)` for which `closure_bind_cache` is valid.
-    closure_bind_cache_key: (usize, u64),
+    closure_bind_cache_key: (usize, usize),
     /// Saved `(closure_bind_cache, closure_bind_cache_key)` for each frame pushed onto `enclosing_scopes`.
-    enclosing_bind_caches: Vec<(FxHashMap<u32, u32>, (usize, u64))>,
+    enclosing_bind_caches: Vec<(FxHashMap<u32, u32>, (usize, usize))>,
     /// Re-entrancy guard while `bind_isolated_closure_target` scopes a closure's reachable IR.
     binding_closure_target: bool,
     /// Function IDs installed under unique `_leap_eval.<k>` names by `scope_ir_decls`.
