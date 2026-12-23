@@ -1599,6 +1599,27 @@ struct WsKernelCapture {
     cache_source: std::path::PathBuf,
     /// Number of installed workspace sections at which a partial image is useful.
     window: std::ops::Range<usize>,
+    /// A temporary restage replaces the worker's base and unlinks the mapped file.
+    restaged_bytes: Option<u64>,
+}
+
+impl WsKernelCapture {
+    fn fits(&self, image: Option<&Path>, replayed: u64) -> bool {
+        let base = match (self.restaged_bytes, image) {
+            (Some(bytes), _) => bytes,
+            (None, None) => 0,
+            (None, Some(path)) => match path.metadata() {
+                Ok(m) => m.len(),
+                Err(e) => {
+                    eprintln!("workspace kernel image skipped: cannot size {}: {e}", path.display());
+                    return false;
+                }
+            },
+        };
+        // Replayed sections are an estimate of the packed delta. Publication
+        // checks the actual file length again before reserving any space.
+        super::cache::ws_kernel_fits(base.saturating_add(replayed), "estimated image")
+    }
 }
 
 /// Count only modules imported by another selected module. Leaves never need
@@ -2051,6 +2072,7 @@ impl<'a> Zygote<'a> {
         self.ws_kernel_capture = ws_capture_window(unpublished, imported).map(|window| WsKernelCapture {
             cache_source: cache_source.to_path_buf(),
             window,
+            restaged_bytes: None,
         });
     }
 
@@ -4075,11 +4097,22 @@ impl<'a> Zygote<'a> {
                         })
                         .collect();
                     let hidden = self.cx.e.m.root_kernels.sources.image_hidden(self.cx.artifacts.unexposed_defs(), &pending.snapshot_sections);
+                    // The worker unlinks its temporary image during the swap.
+                    let size = self.ws_kernel_capture.as_ref().map(|_| pending.image.metadata());
                     let res = self.cx.e.m.kernel.as_mut()
                         .expect("live kernel worker during restage")
                         .restage(&pending.image, pending.snapshot_sections.clone(), &mapped_tail, &hidden);
                     match res {
                         Ok(()) => {
+                            if let (Some(capture), Some(size)) = (self.ws_kernel_capture.as_mut(), size) {
+                                match size {
+                                    Ok(m) => capture.restaged_bytes = Some(m.len()),
+                                    Err(e) => {
+                                        eprintln!("workspace kernel image skipped: cannot size {}: {e}", pending.image.display());
+                                        self.ws_kernel_capture = None;
+                                    }
+                                }
+                            }
                             self.cx.e.m.kernel_replayed.drain(..pending.snapshot_replayed_len);
                             self.ws_kernel_fallback = None;
                             if let Some(trace) = &mut self.trace {
@@ -4708,6 +4741,11 @@ impl<'a> Zygote<'a> {
             return;
         }
         let replayed = kernel.replayed_since_image();
+        let image = self.cx.e.m.root_kernels.sources.image.as_ref().map(|(path, _)| path.as_path());
+        if !capture.fits(image, replayed) {
+            self.ws_kernel_capture = None;
+            return;
+        }
         let installed = kernel.installed_sections().to_vec();
         let remaining = self.remaining_unpublished();
         if remaining == 0 { return; }
@@ -8893,6 +8931,20 @@ mod stand_in_validation_tests {
         assert!(window.contains(&469));
         assert!(window.contains(&500)); // A temporary restage finished late.
         assert!(!window.contains(&939));
+    }
+
+    #[test]
+    fn workspace_capture_checks_the_current_base_and_delta_before_writing() {
+        let dir = std::env::temp_dir();
+        let image = dir.join(format!("leap-ws-budget-{}", std::process::id()));
+        let mut capture = WsKernelCapture { cache_source: dir, window: 16..32, restaged_bytes: None };
+        fs::File::create_new(&image).unwrap().set_len(9 << 30).unwrap();
+        assert!(!capture.fits(Some(&image), 0));
+        fs::remove_file(image).unwrap();
+        capture.restaged_bytes = Some(5 << 30);
+        assert!(capture.fits(None, 1 << 30));
+        assert!(!capture.fits(None, 4 << 30));
+        assert!(!capture.fits(None, u64::MAX));
     }
 
     #[test]
