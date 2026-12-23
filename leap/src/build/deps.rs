@@ -1619,6 +1619,114 @@ pub fn toolchain_programs(dir: &Path) -> Result<(), String> {
         If you set LEAP_TOOLCHAIN, point it at a complete toolchain set.", dir.display()))
 }
 
+/// Trial (`repeated-names SET ROOT...`): the names that more than one module of ROOT's full import closure in SET declares,
+/// private and `meta` imports included, a JSON line for each root: how many, the kinds of their copies, the modules, and how
+/// many would pass a witness rule (one module other than the root that imports every copy; at most one copy no theorem).
+pub fn repeated_names(dir: &Path, roots: &[String]) {
+    let set = DependencySet::load(dir);
+    let index: rustc_hash::FxHashMap<&str, usize> = set.modules.iter().enumerate().map(|(k, m)| (m.header.module.as_str(), k)).collect();
+    let imports: Vec<Vec<usize>> = set.modules.iter().map(|m| m.header.direct.iter().map(|d| index[d.module.as_str()]).collect()).collect();
+    let mut st = crate::env::Store::empty();
+    let mut declared: rustc_hash::FxHashMap<crate::name::Name, smallvec::SmallVec<[(u32, u8); 2]>> = Default::default();
+    let empty = Default::default();
+    for (k, m) in set.modules.iter().enumerate() {
+        let a = m.open();
+        let sec = super::const_section::ConstSection::of_artifact(&a).unwrap_or_else(|e| panic!("{}: {e}", m.header.module));
+        let mut memo = super::const_section::DecodeMemo::default();
+        let mut sink = super::const_section::MutStoreSink { st: &mut st, persist: false, renamed: &empty };
+        for i in 0..sec.const_count() {
+            let name = sec.decode_name(sec.const_name_and_lparams(i).0, &mut sink, &mut memo);
+            let copies = declared.entry(name).or_default();
+            // A module that declares a name again exports its last copy.
+            match copies.iter_mut().find(|c| c.0 == k as u32) { Some(c) => c.1 = sec.kind_tag(i), None => copies.push((k as u32, sec.kind_tag(i))) }
+        }
+    }
+    let closure = |root: usize| {
+        let mut seen = vec![false; imports.len()];
+        let mut stack = imports[root].clone();
+        while let Some(j) = stack.pop() { if !std::mem::replace(&mut seen[j], true) { stack.extend(&imports[j]); } }
+        seen
+    };
+    let repeated: Vec<(crate::name::Name, &smallvec::SmallVec<[(u32, u8); 2]>)> = declared.iter().filter(|(_, c)| c.len() > 1).map(|(&n, c)| (n, c)).collect();
+    // Whether every copy has the first one's universe parameters and type: decoded into one store.
+    let mut same: rustc_hash::FxHashMap<crate::name::Name, bool> = Default::default();
+    let mut types: Vec<(crate::name::Name, crate::expr::Expr)> = Vec::new();
+    {
+        let mut of_module: std::collections::BTreeMap<u32, Vec<crate::name::Name>> = Default::default();
+        for (n, copies) in &repeated { for c in copies.iter() { of_module.entry(c.0).or_default().push(*n); } }
+        let mut first: rustc_hash::FxHashMap<crate::name::Name, (Vec<crate::name::Name>, crate::expr::Expr)> = Default::default();
+        for (k, names) in of_module {
+            let wanted: rustc_hash::FxHashSet<crate::name::Name> = names.into_iter().collect();
+            let a = set.modules[k as usize].open();
+            let sec = super::const_section::ConstSection::of_artifact(&a).unwrap();
+            let mut memo = super::const_section::DecodeMemo::default();
+            let mut last: rustc_hash::FxHashMap<crate::name::Name, crate::env::Const> = Default::default();
+            for i in 0..sec.const_count() {
+                let mut sink = super::const_section::MutStoreSink { st: &mut st, persist: false, renamed: &empty };
+                let name = sec.decode_name(sec.const_name_and_lparams(i).0, &mut sink, &mut memo);
+                if wanted.contains(&name) { let (c, _) = sec.decode_const_shell(i, None, true, &mut sink, &mut memo); last.insert(name, c); }
+            }
+            for (name, c) in last {
+                let here = (c.lparams.to_vec(), c.ty);
+                types.push((name, c.ty));
+                match first.get(&name) {
+                    None => { first.insert(name, here); same.entry(name).or_insert(true); }
+                    Some(f) => { let eq = f.0 == here.0 && st.expr_eqv(f.1, here.1); if !eq { same.insert(name, false); } }
+                }
+            }
+        }
+    }
+    // The repeated names that each repeated name's statement mentions, in any of its copies.
+    let is_repeated: rustc_hash::FxHashSet<crate::name::Name> = repeated.iter().map(|(n, _)| *n).collect();
+    let mut mentions: rustc_hash::FxHashMap<crate::name::Name, rustc_hash::FxHashSet<crate::name::Name>> = Default::default();
+    for (n, ty) in &types {
+        let (mut todo, mut seen) = (vec![*ty], rustc_hash::FxHashSet::default());
+        while let Some(e) = todo.pop() {
+            if !seen.insert(e) { continue; }
+            match st.ex.get(e) {
+                crate::expr::E::Const(c, _) => { if is_repeated.contains(&c) { mentions.entry(*n).or_default().insert(c); } }
+                crate::expr::E::Proj(c, _, x) => { if is_repeated.contains(&c) { mentions.entry(*n).or_default().insert(c); } todo.push(x); }
+                crate::expr::E::App(a, b) | crate::expr::E::Lam(_, _, a, b) | crate::expr::E::Pi(_, _, a, b) => todo.extend([a, b]),
+                crate::expr::E::Let(_, t, v, b, _) => todo.extend([t, v, b]),
+                crate::expr::E::MData(_, x) => todo.push(x),
+                _ => {}
+            }
+        }
+    }
+    let closures: std::cell::RefCell<rustc_hash::FxHashMap<usize, Vec<bool>>> = Default::default();
+    for root in roots {
+        // `*`: a module that imports every module of the set.
+        let r = match index.get(root.as_str()) { Some(&r) => r, None if root == "*" => usize::MAX, None => { println!("{}", serde_json::json!({"root": root, "error": "not in the set"})); continue } };
+        let seen = if r == usize::MAX { vec![true; imports.len()] } else { closure(r) };
+        let mut names = Vec::new();
+        for (name, copies) in &repeated {
+            let here: Vec<(u32, u8)> = copies.iter().copied().filter(|c| seen[c.0 as usize]).collect();
+            if here.len() < 2 { continue; }
+            let last = here.iter().map(|c| c.0 as usize).max().unwrap();
+            let witness = (last..imports.len()).find(|&w| w != r && seen[w] && {
+                let mut cs = closures.borrow_mut();
+                let c = cs.entry(w).or_insert_with(|| closure(w));
+                here.iter().all(|h| h.0 as usize == w || c[h.0 as usize])
+            });
+            // For each repeated name `q` in the statement: the copies of `q` that each copy's module has in its closure or is.
+            let inside: Vec<serde_json::Value> = mentions.get(name).into_iter().flatten().map(|q| {
+                let owners: Vec<u32> = declared[q].iter().map(|c| c.0).collect();
+                let views: Vec<Vec<String>> = here.iter().map(|h| {
+                    let mut cs = closures.borrow_mut();
+                    let c = cs.entry(h.0 as usize).or_insert_with(|| closure(h.0 as usize));
+                    owners.iter().filter(|&&o| o == h.0 || c[o as usize]).map(|&o| set.modules[o as usize].header.module.clone()).collect()
+                }).collect();
+                let in_root = owners.iter().filter(|&&o| seen[o as usize]).count();
+                serde_json::json!({"name": st.names.display(*q), "copies_in_root": in_root, "one_declaration": in_root < 2 || views.iter().all(|v| v.len() == 1 && *v == views[0]), "views": views})
+            }).collect();
+            names.push(serde_json::json!({"mentions": inside, "name": st.names.display(*name), "copies": here.iter().map(|c| (set.modules[c.0 as usize].header.module.clone(), c.1)).collect::<Vec<_>>(),
+                "same_statement": same[name], "witness": witness.map(|w| set.modules[w].header.module.clone())}));
+        }
+        let own = if r == usize::MAX { 0 } else { let a = set.modules[r].open(); super::const_section::ConstSection::of_artifact(&a).unwrap().const_count() };
+        println!("{}", serde_json::json!({"root": root, "own_constants": own, "closure": seen.iter().filter(|&&b| b).count(), "repeated": names.len(), "names": names}));
+    }
+}
+
 /// The Lean core a toolchain set holds, by its contents: the SHA-256 (hex) of its manifest's lines outside LeapMeta,
 /// each with its newline (what `grep -v '^LeapMeta' SET/modules.txt | sha256sum` prints). A project's dependency set
 /// records this hash in `core-id` for [`for_core`] to check.

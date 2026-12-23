@@ -2701,6 +2701,7 @@ fn intern_name(
 /// traversed first so builtin initializers register in stock `lean`'s import order (for example, `grind`'s
 /// `solverExtensionsRef` where Cutsat precedes AC) regardless of what a project imports.
 fn load_images_with_names(path: &str, names: Vec<String>) -> (Images, Vec<String>) {
+lean_rt::interp::trial_mark("load_images begins");
     let mut ordered = STARTUP_ROOTS.with(|r| r.borrow().clone())
         .unwrap_or_else(|| STOCK_STARTUP_ROOTS.iter().map(|s| (*s).to_string()).collect());
     let mut seen: rustc_hash::FxHashSet<String> = ordered.iter().cloned().collect();
@@ -2715,6 +2716,7 @@ fn load_images_with_names(path: &str, names: Vec<String>) -> (Images, Vec<String
     if prepare_startup_pack(&ordered) != StartupPackMatch::Full {
         prefault_artifact_headers(&ordered);
     }
+lean_rt::interp::trial_mark("pack mapped");
     let mut img_cache = ArtifactImageCache::new();
     let roots: Vec<_> = ordered
         .iter()
@@ -2733,6 +2735,7 @@ fn load_images_with_names(path: &str, names: Vec<String>) -> (Images, Vec<String
             }
         },
     );
+lean_rt::interp::trial_mark("images imported");
     let mod_names: Vec<String> = images
         .modules()
         .iter()
@@ -2744,6 +2747,7 @@ fn load_images_with_names(path: &str, names: Vec<String>) -> (Images, Vec<String
                 .unwrap_or_else(|| name_string(m.name))
         })
         .collect();
+lean_rt::interp::trial_mark("images named");
     save_region_headers();
     (images, mod_names)
 }
@@ -3000,6 +3004,7 @@ impl<C: Core> Meta<C> {
         let log_startup = std::env::var_os("LEAP_LOG_STARTUP").is_some();
         let mut t_phase = std::time::Instant::now();
         let mut log_meta = |label: &str| {
+            lean_rt::interp::trial_mark(label);
             if log_startup {
                 eprintln!("  meta.{label}: {} ms", t_phase.elapsed().as_millis());
             }
@@ -3254,6 +3259,7 @@ impl<C: Core> Meta<C> {
             }
             let t = std::time::Instant::now();
             let n = rt.init_order.len();
+    lean_rt::interp::trial_mark("inits chosen");
             let failed = rt.run_inits();
             rt.host.initializer_failures.extend(failed.iter().cloned());
             rt.release_prepared_cache();
@@ -3263,6 +3269,7 @@ impl<C: Core> Meta<C> {
                     eprintln!("[init] failed: {f}");
                 }
             }
+lean_rt::interp::trial_mark("inits run");
             if fresh {
                 let initialized_modules: Vec<Obj<lean_rt::views::Name>> = (0..rt.host.im.modules().len()).filter(|&i| runs[i])
                     .map(|i| rt.host.im.module_name(i).to_owned()).collect();
@@ -5240,7 +5247,8 @@ pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: 
             rt.elab().m.set_server_level(module, server);
         })
         .and_then(|()| traces::begin_profile(rt))
-        .and_then(|()| match env::run_initializers(rt, module)? {
+        .and_then(|()| { lean_rt::interp::trial_mark("options"); let r = env::run_initializers(rt, module)?; lean_rt::interp::trial_mark("initializers"); Ok(r) })
+        .and_then(|r| match r {
             Ok(()) => {
                 rt.release_prepared_cache();
                 crate::elab::return_freed_memory();

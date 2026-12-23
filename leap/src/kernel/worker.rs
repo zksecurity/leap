@@ -5189,6 +5189,7 @@ fn requests(
                 | Request::WriteImage(..)
                 | Request::Quit
         );
+        if std::env::var_os("LEAP_TRIAL_MARKS").is_some() { let d = format!("{:?}", std::mem::discriminant(&request)); lean_rt::interp::trial_mark(&format!("checker request {d}")); }
         let check = matches!(request, Request::Check(..));
         let checking = matches!(request, Request::Check(..) | Request::CheckStrict(..) | Request::Tentative(..)
             | Request::Probe(..) | Request::KernelQuery(..) | Request::Inductive(..));

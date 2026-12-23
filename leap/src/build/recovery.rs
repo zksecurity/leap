@@ -1070,6 +1070,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 if was_concurrent {
                     for p in running.values_mut() { p.was_concurrent = true; }
                 }
+                lean_rt::interp::trial_mark(&format!("forked lane {i} for {mod_name}"));
                 running.insert(pid, LaneProcess {
                     lane: i,
                     modules,
@@ -1102,6 +1103,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
         let any = !done_pids.is_empty();
         for (pid, status) in done_pids {
             let process = leaving.remove(&pid).expect("a leaving lane process");
+            lean_rt::interp::trial_mark(&format!("reaped lane {}", process.lane));
             if !(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == NEXT_MODULE) {
                 eprintln!("lane {}'s process ended after its module with status {status:#x}", process.lane);
                 if leap_sys::process::wait_status(status).signal() == Some(libc::SIGKILL) {
@@ -1125,6 +1127,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
         zygote.emit_progress();
         zygote.poll_restages();
         zygote.absorb();
+        lean_rt::interp::trial_mark("loop");
         reap_leaving(&mut leaving, &mut idle, &mut oom_tracker, &mut outside_kernel_losses);
         let mut install_paused = false;
         for round in 0..2 {

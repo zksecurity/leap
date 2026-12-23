@@ -1840,6 +1840,20 @@ pub struct RefUndoLog {
     pub non_undoable: bool,
 }
 
+/// Trial (`LEAP_TRIAL_MARKS`, a file): one line per step of a build from any of its processes: the clock (us), pid, this
+/// process's user and kernel CPU time (us), its minor faults, and the step that ended.
+pub fn trial_mark(name: &str) {
+    static FILE: std::sync::OnceLock<Option<std::fs::File>> = std::sync::OnceLock::new();
+    let file = FILE.get_or_init(|| std::env::var_os("LEAP_TRIAL_MARKS")
+        .map(|p| std::fs::File::options().create(true).append(true).open(p).expect("the marks' file")));
+    let Some(mut file) = file.as_ref() else { return };
+    // SAFETY: `getrusage` fills a zeroed `rusage`.
+    let u = unsafe { let mut u: libc::rusage = std::mem::zeroed(); libc::getrusage(libc::RUSAGE_SELF, &mut u); u };
+    let us = |t: libc::timeval| t.tv_sec as u64 * 1_000_000 + t.tv_usec as u64;
+    let line = format!("{} {} {} {} {} {name}\n", leap_sys::uv::hrtime() / 1000, std::process::id(), us(u.ru_utime), us(u.ru_stime), u.ru_minflt);
+    let _ = std::io::Write::write_all(&mut file, line.as_bytes());
+}
+
 thread_local! {
     static FILE_NAME_CAPI: std::cell::Cell<(usize, bool)> = const { std::cell::Cell::new((0, false)) };
     static REF_UNDO_WATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };

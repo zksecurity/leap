@@ -694,6 +694,7 @@ impl CandidateEntry {
 }
 
 /// What the cache has for a module's key.
+#[derive(Clone)]
 pub(crate) struct Entry {
     pub(crate) artifact: Hash,
     /// The module's messages, as its build wrote them (`M.messages`).

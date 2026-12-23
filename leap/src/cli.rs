@@ -4870,6 +4870,30 @@ impl Workspace {
         };
         let prior_set = (!is_deps).then(|| self.set());
         let hits = cached_prefix(&cache, base_view, &unbuilt, &settings, native_keys, &self.dir, prior_set.as_deref(), cfg.no_olean, true, !is_deps, &preferred_stand_ins);
+        // Trial: the misses that may be open roots, each with its module key and its imports, and the artifacts known here.
+        let open_trial = std::env::var_os("LEAP_TRIAL_OPEN_ROOTS").is_some() && !is_deps && !matches!(exact_set, ExactSet::All);
+        // What an executable's root needs is committed in the build: never open.
+        let committed = match exact_set { ExactSet::Targets(roots) if open_trial => transitive_module_closure(plan, roots), _ => Default::default() };
+        let mut open_misses: Vec<(String, crate::artifact::Hash, Vec<String>)> = Vec::new();
+        let mut open_known: rustc_hash::FxHashMap<String, crate::artifact::Hash> = Default::default();
+        let open_dir = crate::artifact::user_cache().join("deferred-leaves");
+        if open_trial && hits.len() < unbuilt.len() {
+            let hit: rustc_hash::FxHashSet<&str> = hits.iter().map(|h| h.0.as_str()).collect();
+            let (toolchain, canon_ws) = (base_view.toolchain_key(), crate::build::user_cache::canonical_path(&self.dir));
+            for m in unbuilt.iter().filter(|m| !hit.contains(m.name.as_str()) && !committed.contains(m.name.as_str())) {
+                let Some(mk) = cache.module_key_for_file(&m.file, &toolchain, &m.name, settings[&m.name].get(), native_keys.get(&m.name).map(String::as_str), &canon_ws) else { continue };
+                open_misses.push((m.name.clone(), mk, m.imports.iter().map(|i| i.module.clone()).collect()));
+            }
+            let wanted: rustc_hash::FxHashSet<&str> = open_misses.iter().flat_map(|m| m.2.iter().map(String::as_str)).collect();
+            open_known.extend(base_view.hashes_map().into_iter().filter(|(n, _)| wanted.contains(n)).map(|(n, h)| (n.to_owned(), h)));
+            open_known.extend(hits.iter().filter(|h| !h.3 && wanted.contains(h.0.as_str())).map(|h| (h.0.clone(), h.2.artifact)));
+        }
+        let open_record = |known: &rustc_hash::FxHashMap<String, crate::artifact::Hash>, (_, mk, imports): &(String, crate::artifact::Hash, Vec<String>)| {
+            let imports: Option<Vec<_>> = imports.iter().map(|i| known.get(i).copied()).collect();
+            imports.map(|i| open_dir.join(crate::artifact::hex(&crate::build::user_cache::UserCache::key(mk, &i))))
+        };
+        let still_open = !open_misses.is_empty() && open_misses.len() == unbuilt.len() - hits.len() && open_misses.iter().all(|m| open_record(&open_known, m).is_some_and(|p| p.exists()));
+        lean_rt::interp::trial_mark(&format!("front looked for open roots: {} misses, all open {still_open}", unbuilt.len() - hits.len()));
         let any_required_iface_hit = match exact_set {
             ExactSet::None => false,
             ExactSet::All => hits.iter().any(|(_, _, _, is_iface)| *is_iface),
@@ -4878,11 +4902,16 @@ impl Workspace {
                 hits.iter().any(|(m, _, _, is_iface)| *is_iface && needed.contains(m.as_str()))
             }
         };
-        if hits.len() == unbuilt.len() && !any_required_iface_hit {
+        if (hits.len() == unbuilt.len() || still_open) && !any_required_iface_hit {
             let hits: Vec<(String, crate::build::user_cache::Entry, bool)> =
                 hits.into_iter().map(|(m, _, entry, is_iface)| (m, entry, is_iface)).collect();
             let base_stand_ins = base_on_stand_ins(&base_set, plan);
             cached_build(&cache, plan, &base_stand_ins, out, &hits);
+            if still_open {
+                use std::io::Write;
+                let mut status = std::fs::File::options().append(true).open(out.join("status.jsonl")).expect("the build's rows");
+                for (m, ..) in &open_misses { writeln!(status, "{}", serde_json::json!({"module": m, "status": "built", "cached": true, "open": true})).expect("an open root's row"); }
+            }
             if !is_deps && !unbuilt.is_empty() {
                 let n = unbuilt.len();
                 let noun = if n == 1 { "module" } else { "modules" };
@@ -4928,10 +4957,14 @@ impl Workspace {
             let has_uncovered_scheduled = scheduled
                 .iter()
                 .any(|m| !present.contains(m.as_str()) && !exact_names.contains(m.as_str()));
+            lean_rt::interp::trial_mark(&format!("front hits known: {} exact, {} to build", exact_hits.len(), uncached_names.len()));
+            let mut beside: Option<Vec<(String, crate::build::user_cache::Entry)>> = None;
             let ws_set = if !is_deps
                 && !cfg.olean_only
                 && has_uncovered_scheduled
                 && exact_hits.len() >= WS_PREFIX_MIN_MODULES
+                // Trial (`LEAP_TRIAL_NO_BASE`): the elaborator starts from the dependencies alone.
+                && std::env::var_os("LEAP_TRIAL_NO_BASE").is_none()
             {
                 let prefix_hits = common_ws_prefix_hits(&unbuilt, &exact_hits, &uncached_names);
                 let covered = crate::build::covers_workspace_hits(base_view, &exact_hits, &uncached_names);
@@ -4939,12 +4972,17 @@ impl Workspace {
                     None
                 } else {
                     let min = if covered { prefix_hits.len() } else { WS_PREFIX_MIN_MODULES };
-                    select_or_create_ws_prefix_set_in(&ws_sets_root(), workspace_hash(&self.dir), base_view,
-                        cache.store(), &prefix_hits, cfg.no_olean, min)
+                    let set = select_or_create_ws_prefix_set_in(&ws_sets_root(), workspace_hash(&self.dir), base_view,
+                        cache.store(), &prefix_hits, cfg.no_olean, min);
+                    if pack_beside() && prefix_hits.len() >= min && set.as_ref().is_none_or(|s| s.covered.len() * 4 < prefix_hits.len() * 3) {
+                        beside = Some(prefix_hits.iter().map(|&(m, e)| (m.to_owned(), e.clone())).collect());
+                    }
+                    set
                 }
             } else {
                 None
             };
+            lean_rt::interp::trial_mark(&format!("front base: {}", ws_set.as_ref().map_or("none".into(), |w| format!("{} covering {}", w.dir.file_name().unwrap().to_string_lossy(), w.covered.len()))));
             let unbuilt_len = unbuilt.len();
             let total = replayed_count + unbuilt_len;
             let mut ws_covered_count: usize = 0;
@@ -5034,6 +5072,7 @@ impl Workspace {
             } else {
                 scheduled.iter().filter(|m| !present.contains(m.as_str())).map(String::as_str).collect()
             };
+            lean_rt::interp::trial_mark("front chose the base");
             let run_plan_guard = self.write_run_plan(
                 plan,
                 native_files,
@@ -5041,9 +5080,27 @@ impl Workspace {
                 (!is_deps && oleans.is_empty()).then_some((&present, &ws_covered_names, &*native_keys)),
                 cfg,
             );
+            lean_rt::interp::trial_mark("front wrote the plan");
             let mut build = Command::new(std::env::current_exe().expect("this executable"));
             own_build(&mut build);
             build.arg("build").arg("--plan").arg(run_plan_guard.path()).arg(&build_base).arg(out);
+            let packing = beside.map(|hits| {
+                let (base, store, workspace, no_olean) = (base.to_path_buf(), cache.store().to_path_buf(), workspace_hash(&self.dir), cfg.no_olean);
+                let (plan, dir, target) = (run_plan_guard.path().to_path_buf(), self.dir.clone(), targets[0].to_owned());
+                std::thread::spawn(move || {
+                    let set = load_set(&base);
+                    let hits: Vec<(&str, &crate::build::user_cache::Entry)> = hits.iter().map(|(m, e)| (m.as_str(), e)).collect();
+                    let Some(ws) = choose_ws_prefix_set_in(&ws_sets_root(), workspace, crate::build::deps::SetView::Full(&set), &store, &hits, no_olean, WS_PREFIX_MIN_MODULES, false) else { return };
+                    lean_rt::interp::trial_mark("beside: packed the base");
+                    let temp = TempDir::new("leap-beside");
+                    let mut prepare = Command::new(std::env::current_exe().expect("this executable"));
+                    own_build(&mut prepare);
+                    let done = prepare.arg("build").arg("--plan").arg(&plan).arg(&ws.dir).arg(temp.path().join("out")).arg("--startup-only").arg(&target)
+                        .current_dir(&dir).stdin(Stdio::null()).output().expect("prepare the base");
+                    lean_rt::interp::trial_mark(&format!("beside: prepared the base, {}", done.status));
+                    if !done.status.success() { eprintln!("beside: {}", String::from_utf8_lossy(&done.stderr)); }
+                })
+            });
             if targets.len() > 16 {
                 let targets_file = out.with_extension("targets");
                 std::fs::write(&targets_file, format!("{}\n", targets.join("\n")))
@@ -5165,8 +5222,21 @@ impl Workspace {
                 is_deps,
                 &scope,
             );
+            if !open_misses.is_empty() && let Ok(status) = std::fs::read_to_string(out.join("status.jsonl")) {
+                let rows: Vec<serde_json::Value> = status.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+                for r in &rows { if r.get("ifaceHit").is_none() && let (Some(m), Some(a)) = (r["module"].as_str(), r["artifact"].as_str()) { open_known.insert(m.to_owned(), crate::artifact::of_hex(a).expect("an artifact")); } }
+                for r in rows.iter().filter(|r| r["open"] == true && r["status"] == "built" && r.get("ifaceHit").is_none()) {
+                    let m = r["module"].as_str().expect("a module");
+                    let messages = std::fs::metadata(out.join(format!("{m}.messages"))).is_ok_and(|f| f.len() > 0);
+                    if !messages && let Some(record) = open_misses.iter().find(|o| o.0 == m).and_then(|o| open_record(&open_known, o)) {
+                        std::fs::create_dir_all(&open_dir).and_then(|()| std::fs::write(&record, "")).expect("an open root's record");
+                    }
+                }
+            }
             drop(ws_lease);
             drop(stand_ins_spill);
+            if let Some(packing) = packing { packing.join().expect("pack beside"); }
+            lean_rt::interp::trial_mark("front joined the packing");
             if let Some(oleans) = original_oleans {
                 let run_plan = Plan::load(run_plan_guard.path());
                 assert_eq!(run_plan.modules.len(), oleans.len(), "run plan module count changed");
@@ -7743,6 +7813,7 @@ fn log_line(cfg: BuildCfg, line: &str) {
 
 /// Ephemeral build-phase status banner: replaced in place on a TTY, plain line otherwise.
 fn log_progress(cfg: BuildCfg, line: &str) {
+    lean_rt::interp::trial_mark(line);
     if cfg.show_info() {
         write_log_line(cfg, line, true);
     }
@@ -8562,6 +8633,7 @@ fn run_build_streaming(
         .stderr(log_file)
         .spawn()
         .expect("run the build");
+    lean_rt::interp::trial_mark("front spawned the build");
     let mut guard = ActiveChildGuard::arm(child.id());
 
     let plan_warnings: rustc_hash::FxHashMap<&str, &[String]> = stream_warnings
@@ -8613,6 +8685,7 @@ fn run_build_streaming(
                         SeenRow::Cached(index)
                     };
                     seen_modules.insert(module.to_owned(), now);
+                    lean_rt::interp::trial_mark(&format!("front reports {module}"));
                     failed.extend(match now {
                         SeenRow::Held(_) => continue,
                         // Without a look at its messages: a lane may write some now, which the final row tells.
@@ -8651,7 +8724,7 @@ fn run_build_streaming(
             log_progress(cfg, "Loading toolchain and dependency snapshot...");
         }
         match child.try_wait().expect("poll the build") {
-            Some(status) => break status,
+            Some(status) => { lean_rt::interp::trial_mark("front saw the build end"); break status }
             None => std::thread::sleep(stream_poll_interval(started.elapsed(), last_activity.elapsed())),
         }
     };
@@ -9708,6 +9781,10 @@ fn common_ws_prefix_hits<'a>(
         .collect()
 }
 
+/// Trial (`LEAP_TRIAL_PACK_BESIDE`): the build uses the best base there is, and what would have been a new one is packed
+/// beside it, with its startup caches, for the next edit.
+fn pack_beside() -> bool { std::env::var_os("LEAP_TRIAL_PACK_BESIDE").is_some() }
+
 fn select_or_create_ws_prefix_set_in(
     root: &Path,
     workspace: crate::artifact::Hash,
@@ -9716,6 +9793,21 @@ fn select_or_create_ws_prefix_set_in(
     exact_hits: &[(&str, &crate::build::user_cache::Entry)],
     no_olean: bool,
     min_modules: usize,
+) -> Option<SelectedWsSet> {
+    let old_only = pack_beside() || std::env::var_os("LEAP_TRIAL_NO_NEW_BASE").is_some();
+    choose_ws_prefix_set_in(root, workspace, base_set, store, exact_hits, no_olean, min_modules, old_only)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn choose_ws_prefix_set_in(
+    root: &Path,
+    workspace: crate::artifact::Hash,
+    base_set: crate::build::deps::SetView<'_>,
+    store: &Path,
+    exact_hits: &[(&str, &crate::build::user_cache::Entry)],
+    no_olean: bool,
+    min_modules: usize,
+    old_only: bool,
 ) -> Option<SelectedWsSet> {
     if exact_hits.len() < min_modules {
         return None;
@@ -9760,7 +9852,8 @@ fn select_or_create_ws_prefix_set_in(
                     }
                 }
             }
-            if !ok || covered_count < min_modules || covered_count * 4 < exact_hits.len() * 3 {
+            // Trial (`LEAP_TRIAL_NO_NEW_BASE`): any compatible base there is, and never a new one.
+            if !ok || covered_count < min_modules || covered_count * 4 < exact_hits.len() * 3 && !old_only {
                 continue;
             }
             let mtime = std::fs::metadata(dir.join("ws-meta.bin"))
@@ -9792,6 +9885,7 @@ fn select_or_create_ws_prefix_set_in(
         }
     }
 
+    if old_only { return None; }
     // 2. Pack a new ws-set containing all exact-hit workspace modules over `base_set`.
     if std::fs::create_dir_all(root).is_err() {
         return None;
